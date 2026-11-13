@@ -272,8 +272,7 @@ impl LiveApi {
             method,
             path,
             headers,
-            body.map(|b| serde_json::to_vec(&b).unwrap())
-                .unwrap_or_default(),
+            body.map_or_default(|b| serde_json::to_vec(&b).unwrap()),
         )
     }
 

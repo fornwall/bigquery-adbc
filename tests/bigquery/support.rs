@@ -258,10 +258,6 @@ impl Drop for TempFile {
 ///
 /// Fails the test unless it is already unwinding. During unwinding, prints the leaked resource
 /// instead of causing a double panic that would abort the process.
-#[expect(
-    clippy::print_stderr,
-    reason = "a leaked scratch resource has to be named, and a drop guard has no other channel"
-)]
 pub(crate) fn report_failed_cleanup(what: &str, error: &dyn std::fmt::Display) {
     assert!(std::thread::panicking(), "failed to {what}: {error}");
     eprintln!("leaked: failed to {what} while the test was already failing: {error}");

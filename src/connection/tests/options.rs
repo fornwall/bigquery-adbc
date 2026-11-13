@@ -344,10 +344,7 @@ fn the_bigquery_namespace_aliases_are_read_only() {
                 connection.get_option_bytes(key.clone()).unwrap_err(),
                 "bytes",
             ),
-            (
-                connection.get_option_double(key.clone()).unwrap_err(),
-                "a double",
-            ),
+            (connection.get_option_double(key).unwrap_err(), "a double"),
         ] {
             assert_eq!(failure.status, Status::NotFound, "{name}");
             assert_eq!(

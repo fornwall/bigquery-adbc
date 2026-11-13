@@ -1097,7 +1097,7 @@ fn unreadable_statement_options_are_reported_by_their_own_key() {
             statement.get_option_string(key.clone()).err(),
             statement.get_option_bytes(key.clone()).err(),
             statement.get_option_int(key.clone()).err(),
-            statement.get_option_double(key.clone()).err(),
+            statement.get_option_double(key).err(),
         ]
         .into_iter()
         .flatten()

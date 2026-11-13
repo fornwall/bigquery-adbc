@@ -583,8 +583,7 @@ impl MetadataClient {
         Page::decode(&body, "BigQuery dataset listing", "datasets", |entry| {
             Ok(entry
                 .value::<DatasetReference>("datasetReference")?
-                .map(|reference| reference.dataset_id)
-                .unwrap_or_default())
+                .map_or_default(|reference| reference.dataset_id))
         })
         .map_err(MetadataError::Failed)
     }
@@ -620,11 +619,7 @@ impl MetadataClient {
         let body = self.read(operation, &url).await?;
         Document::decode(&body, "BigQuery dataset metadata")
             .and_then(|mut document| document.value::<DatasetReference>("datasetReference"))
-            .map(|reference| {
-                reference
-                    .map(|reference| reference.dataset_id)
-                    .unwrap_or_default()
-            })
+            .map(|reference| reference.map_or_default(|reference| reference.dataset_id))
             .map_err(MetadataError::Failed)
     }
 

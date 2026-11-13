@@ -645,12 +645,7 @@ fn an_explicit_endpoint_overrides_a_refused_uri_host_in_either_order() {
                     auth_type.clone(),
                     token.clone(),
                 ],
-                vec![
-                    explicit.clone(),
-                    auth_type.clone(),
-                    token.clone(),
-                    uri.clone(),
-                ],
+                vec![explicit, auth_type.clone(), token.clone(), uri.clone()],
             ] {
                 let mut driver = BigQueryDriver::try_new().unwrap();
                 let database = driver.new_database_with_opts(options).unwrap();

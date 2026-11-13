@@ -95,11 +95,9 @@ impl OptionOnlyOutcome {
 
     /// Empty schema carrying the job ID as `BIGQUERY:query_id` for dbt 2.0.
     pub(super) fn schema(&self) -> Schema {
-        let metadata = self
-            .job
-            .as_ref()
-            .map(|job| Metadata::new().with(BIGQUERY_SCHEMA_METADATA_QUERY_ID, job.clone()))
-            .unwrap_or_default();
+        let metadata = self.job.as_ref().map_or_default(|job| {
+            Metadata::new().with(BIGQUERY_SCHEMA_METADATA_QUERY_ID, job.clone())
+        });
         Schema::new_with_metadata(Fields::empty(), metadata)
     }
 }

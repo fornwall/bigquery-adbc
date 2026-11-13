@@ -68,17 +68,10 @@ fn assert_cancels(
                                  failed: {error}"
                             );
                         }
-                        #[expect(
-                            clippy::print_stderr,
-                            reason = "a skipped assertion has to say so, and the test harness \
-                                      offers no other channel"
-                        )]
-                        {
-                            eprintln!(
-                                "skipping: the BigQuery {what} completed before the \
-                                 cancellation could be delivered"
-                            );
-                        }
+                        eprintln!(
+                            "skipping: the BigQuery {what} completed before the \
+                             cancellation could be delivered"
+                        );
                         return false;
                     }
                     assert!(

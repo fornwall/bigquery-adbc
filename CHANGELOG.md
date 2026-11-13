@@ -7,6 +7,7 @@ changes.
 
 ### Changed
 
+- Raise the minimum Rust version and pinned build toolchain to 1.100.0, including Python wheels.
 - Pin Apache Arrow ADBC to `99941f1` for Rust, C++ validation and Python development/integration
   environments, including the Python manager fixes for repeated statement close and boolean
   connection options. Published Python wheels still allow `adbc-driver-manager>=1.13,<2`.

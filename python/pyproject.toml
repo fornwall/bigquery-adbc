@@ -161,7 +161,7 @@ skip = "*-musllinux_*"
 archs = ["native"]
 build-frontend = "uv"
 build-verbosity = 1
-environment = { RUSTUP_TOOLCHAIN="1.99.1" }
+environment = { RUSTUP_TOOLCHAIN="1.100.0" }
 test-requires = ["packaging>=26.3", "pytest", "setuptools>=84.2.1"]
 test-extras = ["dbapi"]
 test-command = [
@@ -172,13 +172,13 @@ test-command = [
 [tool.cibuildwheel.linux]
 manylinux-x86_64-image = "manylinux_2_28"
 manylinux-aarch64-image = "manylinux_2_28"
-before-all = "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.99.1"
+before-all = "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.100.0"
 # Fixed container paths allow registry and git-checkout path remapping. RUSTFLAGS
 # also includes --icf=all because it overrides any flags from Cargo configuration;
 # only x86-64's default linker, rust-lld, accepts it.
 # Platform environments replace the top-level table, so repeat RUSTUP_TOOLCHAIN.
 # Size measurements are in docs/BINARY-SIZE.md.
-environment = { CARGO_HOME="/opt/bigquery-adbc/cargo", CARGO_TARGET_DIR="/tmp/bigquery-adbc-target", RUSTUP_HOME="/opt/bigquery-adbc/rustup", RUSTUP_TOOLCHAIN="1.99.1", PATH="/opt/bigquery-adbc/cargo/bin:$PATH", RUSTFLAGS="--remap-path-prefix=/opt/bigquery-adbc/cargo/registry/src/= --remap-path-prefix=/opt/bigquery-adbc/cargo/git/checkouts/= -Clink-arg=-Wl,--icf=all" }
+environment = { CARGO_HOME="/opt/bigquery-adbc/cargo", CARGO_TARGET_DIR="/tmp/bigquery-adbc-target", RUSTUP_HOME="/opt/bigquery-adbc/rustup", RUSTUP_TOOLCHAIN="1.100.0", PATH="/opt/bigquery-adbc/cargo/bin:$PATH", RUSTFLAGS="--remap-path-prefix=/opt/bigquery-adbc/cargo/registry/src/= --remap-path-prefix=/opt/bigquery-adbc/cargo/git/checkouts/= -Clink-arg=-Wl,--icf=all" }
 
 # aarch64 links with GNU ld, which has no --icf. Appended assignments apply in order, so this
 # RUSTFLAGS replaces the Linux value above and every other variable stays.

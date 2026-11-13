@@ -187,7 +187,7 @@ fn unchanged_nested_structs_preserve_array_identity_after_validation() {
             ))]
             .into(),
             vec![column],
-            nulls.clone(),
+            nulls,
         ));
         let schema = Arc::new(Schema::new(vec![Field::new(
             "outer",

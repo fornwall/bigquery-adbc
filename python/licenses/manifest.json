@@ -1,12 +1,12 @@
 {
   "files": {
-    "RUST-STD.html": "9f40ba5efa153e0acbca8b55ce74ac8fd88d142c3825fa618866bdd6c8ce5125",
+    "RUST-STD.html": "1232786a7fe0072ed4b970520ff4269c9e686c406311af8350b555ea4e8c040e",
     "THIRD_PARTY_LICENSES.txt": "d0530699bb8f2109ee410425f6f9a702fc284a37738b26e12b67765d0de87d05"
   },
   "inputs": {
     "Cargo.lock": "13829dd191d7579049e0d2b8e7d2483ba0c5226024b7970c0edbc64d07d13b93",
-    "Cargo.toml": "0f175c2e392512e424a5db57e2ed83c538ce06322298d9270c70a08f509a820d",
-    "rust-toolchain": "1.99.1"
+    "Cargo.toml": "9d39c3e29715109aacffa9786c965931af1b915eaa82aea0dcb38844b3d750c0",
+    "rust-toolchain": "1.100.0"
   },
   "packages": [
     {
