@@ -7,6 +7,19 @@ the [README](../README.md); for dbt 2.0, [DBT.md](DBT.md). `G<n>` and `UP-<n>` I
 [adbc-spec]: https://arrow.apache.org/adbc/current/format/specification.html
 [go-comparison]: GO-DRIVER-COMPARISON.md
 
+## Native API
+
+- Option getters other than the progress getters wait for a running execution, because FFI calls
+  serialize on the handle's state mutex.
+- The shared library must stay loaded for the life of the process, because `AdbcDriver.release`
+  does not join the runtime's worker threads. The reference C driver manager never unloads drivers.
+- Handles and result streams do not survive `fork`, because the runtime's worker threads do not; a
+  child must open its own database. Through the C API, an inherited handle returns `INVALID_STATE`,
+  and releasing an inherited handle or result stream leaks it, since its destructors could wait on
+  locks held by threads the fork did not copy. In Rust, a blocking call panics.
+- FFI imports trust the producer's memory. The C Data Interface carries no allocation lengths, so
+  even `validate_full` can read out of bounds if producer-supplied offsets overstate an allocation.
+
 ## Rust API
 
 The C ABI and the Python package are the supported interfaces. The Rust crate (library
@@ -287,6 +300,9 @@ Conversion rules:
 - BigQuery stores `TIME`, `DATETIME`, `TIMESTAMP` and `INTERVAL` at microsecond precision, so bound
   or ingested nanosecond values are truncated, nested values included. `DATETIME` and `TIMESTAMP`
   round down (`-1,999 ns` becomes `-2 us`); `TIME` and `INTERVAL` truncate towards zero.
+- An `INTERVAL` whose time part exceeds 2,562,047:47:16.854775, the most Arrow's nanosecond field
+  holds, fails the read with `INVALID_DATA` on both REST and Storage Read, though BigQuery allows
+  87,840,000 hours. Select it as `CAST(x AS STRING)` or as the `EXTRACT` parts you need.
 - A `REPEATED` column has no null state, so a NULL list ingested into one reads back as an empty
   array. A NULL element inside a list is rejected.
 - A `TIMESTAMP`, `DATETIME` or `TIME` column declaring more than six sub-second digits returns
@@ -347,6 +363,10 @@ the driver ends the session once BigQuery's answer names it. A failed or unanswe
 any session it created for BigQuery to expire. Later transactions begin in the same session while
 BigQuery keeps it.
 
+- Without `bigquery.location`, a transaction session is created in the default dataset's location,
+  or where BigQuery places it (the US) without one. A manual-commit query on data in another
+  location then fails with a misleading `Access Denied`, though it succeeds in autocommit mode. Set
+  `bigquery.location` for such transactions.
 - A `COMMIT TRANSACTION` or `ROLLBACK TRANSACTION` in SQL, alone or in a script, ends the
   transaction, and the next statement starts a new one. A confirmed atomic statement failure or a
   refused submission leaves the transaction and its earlier work open.
@@ -599,6 +619,9 @@ Execution:
 
 Columns and values:
 
+- Storage Write schemas are fixed for an ingestion. The driver ignores
+  `AppendRowsResponse.updated_schema`, so a concurrent incompatible change fails with
+  `SCHEMA_MISMATCH_*` before commit.
 - Append matches columns by name, ignoring case and order. An omitted nullable or repeated column
   takes its default value, or else becomes NULL or an empty array. A `REQUIRED` column must be
   bound even when it has a default value, since Storage Write refuses an append that omits it.

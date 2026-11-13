@@ -729,7 +729,7 @@ can. Go also exports the `AdbcDriverBigQueryInit` spelling.
 Before Arrow imports bound data, this driver checks stream callbacks, descriptors, nesting depth,
 alignment and lengths; defects return `INVALID_ARGUMENT`, the statement stays usable and rejected
 inputs are released. The checks still require valid producer-owned memory ([native API
-limitations](LIMITATIONS.md#native-api)). A null handle returns `INVALID_ARGUMENT` (Go:
+contracts](REFERENCE.md#native-api)). A null handle returns `INVALID_ARGUMENT` (Go:
 `INVALID_STATE`), and a panic returns `INTERNAL` and poisons the affected handles. Go passes input
 to Arrow Go unchecked and drops a bound array's top-level null bitmap, so invalid input can crash it
 or lose null rows.

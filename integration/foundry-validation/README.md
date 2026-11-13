@@ -61,7 +61,10 @@ widens or converts stay covered.
 
 Both scratch datasets are in one project, so catalog tests validate explicit qualification and
 setting the current project back to itself, not switching projects, and the statistics override
-accepts stale approximate counts (UP-38); see [validation gaps](../../docs/LIMITATIONS.md#validation-gaps).
+accepts stale approximate counts ([UP-38](../../docs/UPSTREAM.md#up-38-driver-foundry-assumes-approximate-statistics-are-immediately-current)).
+Cross-project switching is covered by
+[`test_current_catalog_and_schema_changes`](../../python/tests/test_bigquery.py), and an exact
+public-table row count by [`gets_public_table_statistics`](../../tests/bigquery/metadata.rs).
 
 ## Baselines
 
