@@ -269,6 +269,8 @@ by default (G87). A destination query returns the schema and no rows, where Go r
 Complete first responses stay on REST and any continuation selects Storage Read before rows are
 delivered, so REST's 20 MiB row limit only applies when Storage Read is disabled or unavailable; Go
 reads every result through Storage Read, even an empty one.
+REST result requests here allow 60 seconds for response headers and then 60 seconds between
+nonempty body chunks, allowing a progressing download to outlast the header deadline.
 
 ### G47. Submission retries preserve identity, and named jobs can be recovered
 
@@ -335,6 +337,13 @@ metadata.
 
 A failed Storage Read reader construction drops owned resources. Go's `ipcReaderFromArrowIterator`
 leaks its IPC reader on later `buildField` or metadata failures; the fork fixes this.
+
+### G137. Storage Read connections belong to individual results
+
+Each result opens its own Storage Read client, so paused results cannot exhaust another result's
+HTTP/2 receive window. Parallel streams and resumptions within the result share that client.
+Go [enables one Storage Read client per connection](https://github.com/adbc-drivers/bigquery/blob/main/go/connection.go)
+and shares its SDK transport across results; the fork does the same.
 
 ## Errors and diagnostics
 
@@ -526,6 +535,15 @@ Metadata reads and blind patches retry transient failures up to five attempts; `
 retries only rejections that applied nothing, and the authorized-view patch re-reads the access list
 ([authorized views](DBT.md#authorized-views)). Go's SDK retries reads, inserts and patches on HTTP
 500, 502, 503 and 504, `backendError` and `rateLimitExceeded` until the context ends.
+
+### G136. Authorized-view grants resolve numeric view projects
+
+Numeric view projects are resolved through `tables.list` before checking or adding a grant.
+Repeating a grant with the project number or canonical ID therefore matches the same ACL entry.
+The lookup requires `bigquery.tables.list` on the view's dataset; canonical view names skip it.
+The fork [compares project spellings literally](https://github.com/dbt-labs/bigquery-adbc/blob/main/go/table_ops.go)
+and can append duplicate entries after BigQuery canonicalizes a project number. The active Go
+driver does not expose this dbt-only operation.
 
 ## Configuration and authentication
 

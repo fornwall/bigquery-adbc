@@ -19,20 +19,6 @@ refer to [GO-DRIVER-COMPARISON.md](GO-DRIVER-COMPARISON.md).
 - With Storage Read disabled or unavailable, a row over 20 MiB on a later REST page fails the read,
   since readers never switch after delivering rows
   ([Storage Read](REFERENCE.md#reading-large-results-through-the-storage-read-api)).
-- All Storage Read traffic on a database shares one HTTP/2 connection, so three paused readers can
-  starve its other reads and new read sessions into `TIMEOUT` while BigQuery is healthy
-  ([flow control](REFERENCE.md#reading-large-results-through-the-storage-read-api)).
-- A REST request, response body included, must finish within 60 seconds, so a result page needs
-  its size in 60 seconds of bandwidth: about 1.4 Mbit/s for an ordinary 10 MB page, but 16 Mbit/s
-  for a row of control characters, `<` or `>` near the 20 MiB limit, which BigQuery sends as 120 MB
-  of JSON. A completion read that BigQuery answered late leaves less time.
-
-### Authentication and access
-
-- [Authorized-view grants](DBT.md#authorized-views) compare view projects literally, but BigQuery
-  stores a numeric view project as its canonical ID, so repeating a grant with a numeric view
-  project can append duplicate ACL entries, as in the dbt-labs fork. Numeric source-dataset projects
-  do not cause this. Use the canonical project ID in view names.
 
 ## Validation gaps
 

@@ -323,11 +323,14 @@ Conversion rules:
 - A wait for a query, table copy or CSV load gives up after ten minutes of consecutive retryable
   failures (transport errors, timeouts, retryable statuses such as 5xx). The window restarts
   whenever BigQuery reports the job unfinished or returns results, and is checked between rounds of
-  requests, so a wait can overrun by one round: about ten minutes for a query and five for a copy or
-  load, with every request at its 60-second timeout. The error carries the last failure and says
+  requests, so an in-flight round can outlast it. The error carries the last failure and says
   the job's outcome is unknown, so check the job before running it again. The driver requests
   cancellation of the unfinished job, except for a statement it runs outside any operation, such
   as a `COMMIT`.
+- REST query-result requests allow 60 seconds for response headers, then 60 seconds without a
+  nonempty response-body chunk. A download that keeps progressing can take longer overall;
+  cancellation and the 128 MiB response-size ceiling still apply. Other ordinary REST requests
+  retain a 60-second whole-request timeout, and connection setup is bounded at 30 seconds.
 - A job that `jobs.get` reports finished without an error completes without reading results when
   they could add nothing, as for DML and other statements that return no rows; its counts and
   statement type come from the job.
@@ -556,11 +559,9 @@ response carrying rows resets it. Five failures in a row fail the read with `TIM
 10 minutes on a dead connection, and after up to 62 minutes on a stream that opens and then stays
 silent.
 
-A paused reader never trips its own limit, but every read on a database shares one HTTP/2
-connection and its 5 MiB flow-control window, of which each stream can hold 2 MiB unread. Three
-paused readers can therefore starve every other read and new `CreateReadSession` call on that
-database, which fail with `TIMEOUT` if the readers stay paused. Finish or release a result before
-starting another that must make progress.
+A paused reader never trips its own limit. Each result owns a Storage Read HTTP/2 connection for
+session creation, streams and resumptions, so paused results cannot exhaust another result's
+receive window. Unordered streams within one result share that result's connection.
 
 ### Result-schema metadata
 

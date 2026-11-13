@@ -40,6 +40,10 @@ handles and the shared library must stay loaded; a `fork` child gets a new runti
    under batch and byte budgets; dropping the reader cancels the work. Complete pages of at most 32
    rows and 4 KiB skip the pipeline and convert on the first read.
 
+Each Storage Read result owns its client and HTTP/2 connection, sharing credentials with its
+database. A paused result cannot consume another result's connection receive window. Parallel
+streams and resumptions within one result reuse its client; releasing the result cancels its work.
+
 `src/arrow_ipc_bigquery` is a small Arrow IPC codec, including LZ4 frames, covering only what
 BigQuery sends and accepts. It replaces `arrow-ipc` to keep the library small
 ([BINARY-SIZE.md](BINARY-SIZE.md)) and is fuzzed because it parses network input.
@@ -63,7 +67,7 @@ BigQuery sends and accepts. It replaces `arrow-ipc` to keep the library small
 | `src/config`, `src/driver/uri.rs` | Options, URIs, credentials and endpoint trust. |
 | `src/options` | Option keys and values; `src/python_options.rs` generates the Python enums from them. |
 | `src/identifiers.rs`, `src/duration.rs` | Identifier validation and quoting; Go-style durations. |
-| `src/clients.rs` | Lazily created REST and Storage clients sharing one configuration snapshot; a closed database's REST connection pool passes to the driver's next database (`src/rest/client.rs`). |
+| `src/clients.rs` | Cached REST and Storage Write clients and per-result Storage Read clients sharing one configuration snapshot; a closed database's REST connection pool passes to the driver's next database (`src/rest/client.rs`). |
 | `src/rest` | REST client, wire models and retry rules; `src/rest/rejection` classifies BigQuery's errors. |
 | `src/connection` | Metadata: `GetObjects`, `GetTableSchema`, `GetStatistics` and `GetInfo`. |
 | `src/transaction.rs` | Manual-commit state over BigQuery sessions, shared by a connection and its statements. |

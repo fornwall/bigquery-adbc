@@ -7,6 +7,13 @@ changes.
 
 ### Fixed
 
+- Authorized-view grants resolve numeric view projects before comparing or adding ACL entries,
+  preventing duplicate grants. Resolving a numeric view project requires `bigquery.tables.list` on
+  the view's dataset; canonical project IDs need no additional lookup.
+- Storage Read results use independent connections, so paused readers cannot starve unrelated
+  reads or new read sessions into timeouts.
+- REST query-result downloads can continue beyond 60 seconds while data arrives. Response headers
+  and gaps between response-body chunks still have a 60-second timeout.
 - Block further SQL in manual-commit mode when a script or an unverified query may have ended the
   transaction. An explicit ADBC commit, rollback or autocommit change resolves the state; later
   statements can no longer silently autocommit after an unobserved transaction end.

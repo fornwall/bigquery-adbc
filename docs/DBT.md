@@ -147,9 +147,11 @@ returns `ALREADY_EXISTS`.
 
 The option maps each view to its source datasets, for example:
 `{"project.marts.my_view": [{"project": "project", "dataset": "raw"}]}`.
-The driver patches each dataset's access list under an ETag and retries conflicting updates. Use
-canonical project IDs in view names: a numeric one
-[can duplicate grants](LIMITATIONS.md#authentication-and-access), as in the fork.
+The driver patches each dataset's access list under an ETag and retries conflicting updates.
+Numeric view projects are resolved to canonical IDs before checking or adding grants, so repeated
+grants stay idempotent. This lookup requires `bigquery.tables.list` on the view's dataset; use its
+canonical project ID when the granting identity cannot list that dataset's tables. Canonical view
+names and numeric source-dataset projects need no extra lookup.
 
 ### Dataset location
 
