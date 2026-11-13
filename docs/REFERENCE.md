@@ -348,9 +348,16 @@ any session it created for BigQuery to expire. Later transactions begin in the s
 BigQuery keeps it.
 
 - A `COMMIT TRANSACTION` or `ROLLBACK TRANSACTION` in SQL, alone or in a script, ends the
-  transaction, and the next statement starts a new one. A statement that fails leaves the
-  transaction and its earlier work open, including one BigQuery aborts for a concurrent update and
-  DDL, which BigQuery refuses in a transaction except on temporary tables and functions.
+  transaction, and the next statement starts a new one. A confirmed atomic statement failure or a
+  refused submission leaves the transaction and its earlier work open.
+- If a script fails, or the driver cannot determine whether SQL ended the transaction, further
+  SQL returns `INVALID_STATE` until an ADBC commit, rollback or enabling autocommit resolves the
+  state. This includes failed or cancelled script inspection.
+  Even a single statement can require this boundary if its failure names no job or statement type.
+  Failed inspection preserves a successful query's result, except that cancellation returns
+  `CANCELLED` even though the SQL ran. Work already committed cannot be rolled back.
+  If the explicit boundary finds no transaction, it returns `INVALID_STATE` and ends the session;
+  manual mode starts a new transaction on the next statement.
 - Commit, rollback and a `BEGIN` in an existing session ignore cancellation for up to a minute,
   plus ten seconds to end the session after a failure. Releasing a connection with a transaction
   open rolls it back and ends the session, which the release waits for within the same limits,

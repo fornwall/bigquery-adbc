@@ -19,23 +19,22 @@ use crate::rest::json::decode_json;
 
 use super::response::QueryMetadata;
 
-/// Whether the completed statement `metadata` describes ended its session's transaction.
-///
-/// Only a script or procedure costs a request, a `jobs.list` that needs the
-/// `bigquery.jobs.list` permission. If it fails, the transaction is assumed active, and a later
-/// commit or rollback reports it lost. Only cancellation propagates: the statement already ran.
+/// Whether the completed statement ended its transaction; `None` means unknown.
+/// Only scripts and procedures need `jobs.list`. Inspection failures must not turn a completed
+/// statement into a failed one that callers might replay; only cancellation propagates.
 pub(super) async fn ended_transaction(
     client: &JobClient,
     operation: Option<&Operation>,
     metadata: &QueryMetadata,
-) -> Result<bool> {
+) -> Result<Option<bool>> {
     match metadata.statement_type.as_str() {
-        "COMMIT_TRANSACTION" | "ROLLBACK_TRANSACTION" => Ok(true),
+        "COMMIT_TRANSACTION" | "ROLLBACK_TRANSACTION" => Ok(Some(true)),
+        "" => Ok(None),
         "SCRIPT" | "CALL" => match &metadata.job_reference {
             Some(script) => script_ended_transaction(client, operation, script).await,
-            None => Ok(false),
+            None => Ok(None),
         },
-        _ => Ok(false),
+        _ => Ok(Some(false)),
     }
 }
 
@@ -43,7 +42,7 @@ async fn script_ended_transaction(
     client: &JobClient,
     operation: Option<&Operation>,
     script: &JobReference,
-) -> Result<bool> {
+) -> Result<Option<bool>> {
     let children = match client.latest_child_job(operation, script).await {
         Ok(body) => decode_json::<ChildJobs>(&body, "the BigQuery jobs.list response"),
         Err(failure) if failure.status == Status::Cancelled => {
@@ -52,20 +51,16 @@ async fn script_ended_transaction(
         Err(failure) => Err(failure),
     };
     match children {
-        // A script whose statements created no child job left the transaction as it was.
-        Ok(children) => Ok(children
-            .jobs
-            .first()
-            .is_some_and(ChildJob::ended_transaction)),
+        Ok(children) => Ok(children.jobs.first().and_then(ChildJob::ended_transaction)),
         Err(failure) => {
             diag!(
                 Warn,
-                "assuming the BigQuery transaction is still active: could not tell whether \
-                 script job {} ended it (status {:?})",
+                "BigQuery transaction state is unknown: could not tell whether script job {} \
+                 ended it (status {:?}); further SQL requires an ADBC commit or rollback",
                 job_name(script),
                 failure.status
             );
-            Ok(false)
+            Ok(None)
         }
     }
 }
@@ -100,18 +95,18 @@ struct ChildQueryStatistics {
 }
 
 impl ChildJob {
-    /// A child without query statistics proves nothing, so it leaves the transaction active.
-    fn ended_transaction(&self) -> bool {
-        let Some(statistics) = &self.statistics else {
-            return false;
-        };
-        let Some(query) = &statistics.query else {
-            return false;
-        };
-        matches!(
-            query.statement_type.as_str(),
-            "COMMIT_TRANSACTION" | "ROLLBACK_TRANSACTION"
-        ) || statistics.transaction_info.is_none()
+    fn ended_transaction(&self) -> Option<bool> {
+        let statistics = self.statistics.as_ref()?;
+        let query = statistics.query.as_ref()?;
+        if query.statement_type.is_empty() {
+            return None;
+        }
+        Some(
+            matches!(
+                query.statement_type.as_str(),
+                "COMMIT_TRANSACTION" | "ROLLBACK_TRANSACTION"
+            ) || statistics.transaction_info.is_none(),
+        )
     }
 }
 

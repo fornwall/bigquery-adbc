@@ -130,7 +130,8 @@ fn complete_in_session(
     let runtime = &context.execution.runtime;
     let client = client_for(runtime, &context.execution.state, &plan)?;
     let job_timeout_ms = plan.options.job_timeout_ms;
-    runtime.block_on(async {
+    context.operation.check()?;
+    let outcome: std::result::Result<CompletedQuery, AttemptFailure> = runtime.block_on(async {
         let complete = complete_query_with_progress(
             runtime,
             client.clone(),
@@ -140,17 +141,46 @@ fn complete_in_session(
             context.progress,
             what,
         )
-        .await
-        .map_err(|failure| explain_job_timeout(failure, job_timeout_ms))?;
+        .await?;
         // A statement carries a session only inside the driver's transaction. When the caller's
         // SQL ends that transaction, the next statement must begin a new one.
         if let Some(session_id) = context.session_id
             && !context.options.dry_run
-            && ended_transaction(&client, Some(context.operation), &complete.metadata).await?
         {
-            context.transaction.ended_by_statement(session_id);
+            match ended_transaction(&client, Some(context.operation), &complete.metadata).await? {
+                Some(true) => context.transaction.ended_by_statement(session_id),
+                Some(false) => {}
+                None => context.transaction.mark_uncertain(session_id),
+            }
         }
         Ok(complete)
+    });
+    outcome.map_err(|failure| {
+        // Scripts can commit before failing. A confirmed atomic failure or a submission
+        // refused before creating a job leaves the transaction untouched.
+        let failed_atomically =
+            matches!(&failure, AttemptFailure::Terminal(terminal) if terminal.reissuable_statement);
+        let mut failure = explain_job_timeout(failure.into_error(what), job_timeout_ms);
+        let not_created = failure.details.as_ref().is_some_and(|details| {
+            details.iter().any(|(key, value)| {
+                key == crate::error::DETAIL_JOB_VERDICT && value == b"not_created"
+            })
+        });
+        if let Some(session_id) = context.session_id
+            && !context.options.dry_run
+            && !failed_atomically
+            && !not_created
+            && !session_expired(&failure)
+            && !no_active_transaction(&failure)
+        {
+            context.transaction.mark_uncertain(session_id);
+            append_remedy(
+                &mut failure,
+                "the transaction state is unknown; use the ADBC commit or rollback call before \
+                 executing more SQL; earlier work may already have committed",
+            );
+        }
+        failure
     })
 }
 
@@ -190,15 +220,17 @@ pub(super) fn complete_context_query(
         QueryJobCreation::Optional,
     )?;
     let client = client_for(runtime, state, &plan)?;
-    runtime.block_on(complete_query_with_progress(
-        runtime,
-        client,
-        plan,
-        QueryResultMode::MetadataOnly,
-        context.operation,
-        None,
-        what,
-    ))
+    runtime
+        .block_on(complete_query_with_progress(
+            runtime,
+            client,
+            plan,
+            QueryResultMode::MetadataOnly,
+            context.operation,
+            None,
+            what,
+        ))
+        .map_err(|failure| failure.into_error(what))
 }
 
 /// Executes a fresh query, rerunning the SQL only for terminal transient failures, and publishes
@@ -211,7 +243,7 @@ pub(super) async fn complete_query_with_progress(
     operation: Option<&Operation>,
     progress: Option<&ExecutionProgress>,
     context: &str,
-) -> Result<CompletedQuery> {
+) -> std::result::Result<CompletedQuery, AttemptFailure> {
     if let Some(operation) = operation {
         operation.check()?;
     }
@@ -230,7 +262,6 @@ pub(super) async fn complete_query_with_progress(
         .await
         {
             Ok(completed) => return Ok(completed),
-            Err(AttemptFailure::Request(failure)) => return Err(failure),
             Err(AttemptFailure::Terminal(terminal))
                 if reissues < MAX_JOB_REISSUES && terminal.may_reissue() =>
             {
@@ -243,9 +274,7 @@ pub(super) async fn complete_query_with_progress(
                 plan = plan.reissue();
                 reissues += 1;
             }
-            Err(AttemptFailure::Terminal(terminal)) => {
-                return Err(job_error(context, terminal.job.as_ref(), &terminal.errors));
-            }
+            Err(failure) => return Err(failure),
         }
     }
 }
@@ -386,6 +415,13 @@ pub(super) enum AttemptFailure {
 }
 
 impl AttemptFailure {
+    fn into_error(self, context: &str) -> Error {
+        match self {
+            Self::Request(failure) => failure,
+            Self::Terminal(terminal) => job_error(context, terminal.job.as_ref(), &terminal.errors),
+        }
+    }
+
     fn with_job_link(self, reference: Option<&JobReference>) -> Self {
         match self {
             Self::Request(failure) => Self::Request(with_job_link(failure, reference)),

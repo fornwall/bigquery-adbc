@@ -26,7 +26,7 @@ impl BigQueryConnection {
                 let context = self.transaction_context();
                 match context.run_to_verdict(&session_id, "COMMIT TRANSACTION") {
                     Err(source) if commit_refused(&source) => {
-                        finish.failed(session_id)?;
+                        finish.failed()?;
                         Err(source)
                     }
                     outcome => {
@@ -61,7 +61,7 @@ impl BigQueryConnection {
         match context.run_to_verdict(&session_id, sql) {
             Ok(()) => finish.succeeded(session_id),
             Err(source) if !rollback && commit_refused(&source) => {
-                finish.failed(session_id)?;
+                finish.failed()?;
                 Err(source)
             }
             Err(source) => {
@@ -138,9 +138,7 @@ fn commit_refused(failure: &adbc_core::error::Error) -> bool {
 /// end the session, says what became of it (`ended`), and what the connection does `next`.
 ///
 /// A lost transaction ended outside the driver's view: its session expired, which rolled it
-/// back, or a script ended it and then failed or could not be inspected (see
-/// `crate::query::transaction_end`), after which BigQuery autocommits every later statement in
-/// the session.
+/// back, or a script ended it and then failed or could not be inspected.
 fn ended_session_error(
     mut failure: adbc_core::error::Error,
     committing: bool,
@@ -150,8 +148,7 @@ fn ended_session_error(
     let what = if transaction_lost(&failure) {
         failure.status = Status::InvalidState;
         "the BigQuery transaction had already ended: its session expired, which rolled it back, \
-         or a script ran COMMIT or ROLLBACK, after which later statements committed individually \
-         (use the ADBC commit and rollback calls instead)"
+         or a script ran COMMIT or ROLLBACK; earlier work may already have committed"
     } else if committing {
         "BigQuery did not say whether the transaction was committed, so check the data before \
          retrying; ending the session discards its changes unless the commit took effect"

@@ -384,6 +384,12 @@ verdict as named jobs, ignoring cancellation for up to a minute, and only a refu
 failure. Without `bigquery.location` the session uses the default dataset's location, where Go's
 lands in the US.
 
+SQL transaction endings also advance the driver's state. When a failed script or unavailable job
+metadata leaves the transaction state unknown, further SQL returns `INVALID_STATE` until an ADBC
+transaction boundary resolves it. Go retains only the session ID and explicitly leaves mixing
+ADBC transaction calls with SQL transaction statements undefined; later SQL can autocommit in a
+session whose transaction ended.
+
 ### G40. Snapshot isolation is an accepted and reported isolation level
 
 The isolation level accepts `default` and `snapshot` as no-ops and reads back snapshot, which is

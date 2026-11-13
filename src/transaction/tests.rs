@@ -115,14 +115,43 @@ fn failed_begin_remains_in_manual_mode_without_a_session() {
 #[test]
 fn failed_finish_restores_the_active_transaction() {
     let state = active_state();
-    let (session_id, finish) = finishing(&state);
-    finish.failed(session_id).unwrap();
+    let (_, finish) = finishing(&state);
+    finish.failed().unwrap();
 
     assert!(!state.is_autocommit().unwrap());
     assert!(matches!(
         state.begin_query().unwrap(),
         QueryTransaction::Active(session_id) if session_id.as_ref() == "shared-session"
     ));
+}
+
+#[test]
+fn uncertain_transactions_require_an_explicit_boundary() {
+    let state = active_state();
+    state.mark_uncertain("another-session");
+    assert!(state.begin_query().is_ok());
+    state.mark_uncertain("shared-session");
+    state.disable_autocommit().unwrap();
+    assert!(!state.is_autocommit().unwrap());
+    assert_eq!(
+        state.begin_query().unwrap_err().status,
+        Status::InvalidState
+    );
+    assert_eq!(state.session_id().unwrap_err().status, Status::InvalidState);
+
+    let (_, finish) = finishing(&state);
+    finish.failed().unwrap();
+    assert!(state.begin_query().is_err());
+    let EnableAutocommit::Active(_, finish) = state.begin_enable_autocommit().unwrap() else {
+        panic!("expected an active transaction");
+    };
+    drop(finish);
+    assert!(state.begin_query().is_err());
+
+    let (session, finish) = finishing(&state);
+    finish.succeeded(session).unwrap();
+    let (previous, _) = start_query(&state);
+    assert_eq!(previous.as_deref(), Some("shared-session"));
 }
 
 #[test]
@@ -169,11 +198,10 @@ fn enabling_autocommit_distinguishes_idle_and_active_transactions() {
     assert!(active.is_autocommit().unwrap());
 
     let active = active_state();
-    let EnableAutocommit::Active(session_id, finish) = active.begin_enable_autocommit().unwrap()
-    else {
+    let EnableAutocommit::Active(_, finish) = active.begin_enable_autocommit().unwrap() else {
         panic!("active transaction was not returned")
     };
-    finish.failed(session_id).unwrap();
+    finish.failed().unwrap();
     assert!(!active.is_autocommit().unwrap());
 }
 
@@ -194,7 +222,7 @@ fn transaction_transitions_reject_competing_operations() {
     start.failed(None).unwrap();
 
     let state = active_state();
-    let (session_id, finish) = finishing(&state);
+    let (_, finish) = finishing(&state);
     for error in [
         state.begin_query().unwrap_err(),
         state.begin_finish("roll back").unwrap_err(),
@@ -203,7 +231,7 @@ fn transaction_transitions_reject_competing_operations() {
     ] {
         assert_eq!(error.status, Status::InvalidState);
     }
-    finish.failed(session_id).unwrap();
+    finish.failed().unwrap();
 }
 
 #[test]
@@ -274,9 +302,9 @@ fn releasing_reports_the_session_to_end_and_refuses_later_work() {
 #[test]
 fn releasing_during_a_transition_leaves_the_session_alone() {
     let state = active_state();
-    let (session_id, finish) = finishing(&state);
+    let (_, finish) = finishing(&state);
     assert!(state.release().is_none());
-    finish.failed(session_id).unwrap();
+    finish.failed().unwrap();
     assert!(state.release().is_some(), "the restored session still ends");
 }
 
@@ -323,8 +351,8 @@ fn only_a_transaction_no_other_statement_joined_is_begun_again() {
     assert!(joined.begin_replacing("shared-session").is_none());
 
     let restored = active_state();
-    let (session_id, finish) = finishing(&restored);
-    finish.failed(session_id).unwrap();
+    let (_, finish) = finishing(&restored);
+    finish.failed().unwrap();
     assert!(restored.begin_replacing("shared-session").is_none());
 }
 

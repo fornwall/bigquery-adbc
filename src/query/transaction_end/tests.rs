@@ -28,7 +28,7 @@ fn child(statement_type: &str, in_transaction: bool) -> Value {
 
 /// Decides for `metadata` against a mock answering `responses`, and returns the decision with
 /// the number of requests made.
-fn decide(metadata: &QueryMetadata, responses: Vec<(u16, Value)>) -> (Result<bool>, usize) {
+fn decide(metadata: &QueryMetadata, responses: Vec<(u16, Value)>) -> (Result<Option<bool>>, usize) {
     let (endpoint, captured) = capture_requests(responses);
     let runtime = new_runtime().unwrap();
     let decision = runtime.block_on(ended_transaction(
@@ -49,13 +49,14 @@ fn a_lone_statement_needs_no_request() {
         ("BEGIN_TRANSACTION", false),
     ] {
         let (decision, requests) = decide(&metadata(statement_type, true), Vec::new());
-        assert_eq!(decision.unwrap(), ended, "{statement_type}");
+        assert_eq!(decision.unwrap(), Some(ended), "{statement_type}");
         assert_eq!(requests, 0, "{statement_type}");
     }
-    // A jobless script has no children to inspect.
-    let (decision, requests) = decide(&metadata("SCRIPT", false), Vec::new());
-    assert!(!decision.unwrap());
-    assert_eq!(requests, 0);
+    for (statement_type, job) in [("SCRIPT", false), ("CALL", false), ("", true)] {
+        let (decision, requests) = decide(&metadata(statement_type, job), Vec::new());
+        assert_eq!(decision.unwrap(), None);
+        assert_eq!(requests, 0);
+    }
 }
 
 /// The shapes observed live: a script ends the transaction when its newest child commits, rolls
@@ -70,30 +71,28 @@ fn a_scripts_newest_child_decides() {
         (child("SELECT", true), false),
         (child("BEGIN_TRANSACTION", true), false),
         (child("CREATE_TABLE_AS_SELECT", true), false),
-        // Nothing ran in a child job, or nothing says what the child was.
-        (json!({}), false),
-        (json!({"jobs": [{}]}), false),
-        (json!({"jobs": [{"statistics": {}}]}), false),
     ] {
         for statement_type in ["SCRIPT", "CALL"] {
             let (decision, requests) =
                 decide(&metadata(statement_type, true), vec![(200, newest.clone())]);
-            assert_eq!(decision.unwrap(), ended, "{statement_type} {newest}");
+            assert_eq!(decision.unwrap(), Some(ended), "{statement_type} {newest}");
             assert_eq!(requests, 1);
         }
     }
 }
 
-/// `bigquery.jobs.list` is a permission running queries does not need, so a refused listing
-/// leaves the transaction as the driver knew it rather than failing a statement that ran.
 #[test]
-fn a_refused_or_unreadable_listing_leaves_the_transaction_active() {
+fn missing_or_unreadable_children_leave_the_transaction_unknown() {
     for response in [
-        (403, error_body("accessDenied", "no bigquery.jobs.list")),
+        (403, error_body("accessDenied", "jobs.list denied")),
         ok(json!({"jobs": "not a list"})),
+        ok(json!({})),
+        ok(json!({"jobs": [{}]})),
+        ok(json!({"jobs": [{"statistics": {}}]})),
+        ok(child("", true)),
     ] {
         let (decision, requests) = decide(&metadata("SCRIPT", true), vec![response]);
-        assert!(!decision.unwrap());
+        assert_eq!(decision.unwrap(), None);
         assert_eq!(requests, 1);
     }
 }

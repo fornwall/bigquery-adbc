@@ -692,6 +692,43 @@ fn a_script_that_commits_ends_the_drivers_transaction() {
     assert_eq!(read_single_i64(&mut statement), 2);
 }
 
+#[test]
+#[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
+fn a_script_that_commits_then_fails_blocks_further_sql() {
+    let table = scratch_table("uncertain_transaction");
+    let _drop = DropTable::table(&table);
+    let mut observer = connect_with_dataset_at("US");
+    execute_sql(
+        &mut observer,
+        &format!("CREATE TABLE `{table}` (value INT64)"),
+    );
+    let mut connection = connect_with_dataset_at("US");
+    set_option(&mut connection, OptionConnection::AutoCommit, false);
+    let mut statement = prepare_query(
+        &mut connection,
+        &format!("INSERT `{table}` VALUES (1); COMMIT TRANSACTION; SELECT ERROR('after commit')"),
+    );
+    let failure = statement.execute_update().unwrap_err();
+    assert_eq!(failure.status, Status::InvalidArguments, "{failure}");
+    assert!(failure.message.contains("after commit"), "{failure}");
+    assert_eq!(count_rows(&mut observer, &table), 1);
+
+    statement
+        .set_sql_query(format!("INSERT `{table}` VALUES (2)"))
+        .unwrap();
+    assert_eq!(
+        statement.execute_update().unwrap_err().status,
+        Status::InvalidState
+    );
+    assert_eq!(
+        connection.rollback().unwrap_err().status,
+        Status::InvalidState
+    );
+    statement.execute_update().unwrap();
+    connection.rollback().unwrap();
+    assert_eq!(count_rows(&mut observer, &table), 1);
+}
+
 /// Narrow rows over REST arrive in pages of 100,000, the first `jobs.query` response included, and
 /// follow their page tokens without losing, repeating or reordering a row. A batch never spans
 /// pages, so each page boundary shows as a short batch.

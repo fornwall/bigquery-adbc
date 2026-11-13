@@ -22,6 +22,7 @@ fn connection_with_open_transaction() -> (crate::BigQueryConnection, CapturedSer
 fn complete() -> serde_json::Value {
     json!({
         "jobComplete": true,
+        "statementType": "INSERT",
         "jobReference": {"projectId":"fixture-project","jobId":"lifecycle-job"}
     })
 }
@@ -1170,6 +1171,48 @@ fn a_commit_statement_in_the_callers_sql_makes_the_next_statement_begin_again() 
             "INSERT dataset.table VALUES (43)",
             "ROLLBACK TRANSACTION",
             "CALL BQ.ABORT_SESSION('mock-session')",
+        ],
+    );
+}
+
+#[test]
+fn an_uninspectable_script_blocks_sql_until_an_explicit_boundary() {
+    let script = "COMMIT TRANSACTION; SELECT 1";
+    let mut completed = complete();
+    completed["statementType"] = json!("SCRIPT");
+    let (mut connection, requests) = connection_with_open_transaction_then(vec![
+        ok(completed),
+        (403, error_body("accessDenied", "jobs.list denied")),
+        (400, transaction_lost()),
+        ok(complete()),
+        ok(session_created("new-session")),
+        ok(complete()),
+        ok(complete()),
+        ok(complete()),
+    ]);
+    execute(&mut connection, script).unwrap();
+    let failure = execute(&mut connection, "INSERT dataset.table VALUES (43)").unwrap_err();
+    assert_failure(
+        &failure,
+        Status::InvalidState,
+        &["transaction state is unknown"],
+    );
+    assert_eq!(
+        connection.rollback().unwrap_err().status,
+        Status::InvalidState
+    );
+    execute(&mut connection, "INSERT dataset.table VALUES (44)").unwrap();
+    drop(connection);
+    assert_sql_after_preamble(
+        requests,
+        &[
+            script,
+            "ROLLBACK TRANSACTION",
+            "CALL BQ.ABORT_SESSION('mock-session')",
+            "BEGIN TRANSACTION",
+            "INSERT dataset.table VALUES (44)",
+            "ROLLBACK TRANSACTION",
+            "CALL BQ.ABORT_SESSION('new-session')",
         ],
     );
 }

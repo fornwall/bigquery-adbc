@@ -80,15 +80,17 @@ fn complete(
     result_mode: QueryResultMode,
     context: &str,
 ) -> Result<CompletedQuery> {
-    runtime.block_on(complete_query_with_progress(
-        runtime,
-        client,
-        plan,
-        result_mode,
-        None,
-        None,
-        context,
-    ))
+    runtime
+        .block_on(complete_query_with_progress(
+            runtime,
+            client,
+            plan,
+            result_mode,
+            None,
+            None,
+            context,
+        ))
+        .map_err(|failure| failure.into_error(context))
 }
 
 /// Runs `plan` for its rows against `endpoint`.

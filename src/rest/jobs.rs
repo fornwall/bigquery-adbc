@@ -710,8 +710,7 @@ impl JobClient {
     }
 
     /// Lists the most recent child job of a script or procedure job; `jobs.list` sorts newest
-    /// first. The full projection, because the minimal one omits `statementType` and
-    /// `transactionInfo`. Needs `bigquery.jobs.list`, which running queries does not.
+    /// first. The full projection includes `statementType` and `transactionInfo`.
     pub(crate) async fn latest_child_job(
         &self,
         operation: Option<&Operation>,
@@ -1330,8 +1329,8 @@ impl InferredSubmission {
             .map_err(|failure| with_job_link(failure, Some(&reference)))
     }
 
-    /// Listing needs `bigquery.jobs.list` but no location. Keep the search independent of local
-    /// cancellation: finding the reference lets us cancel remotely.
+    /// Listing the caller's jobs needs no extra IAM permission or location. Keep it independent
+    /// of local cancellation: finding the reference lets us cancel remotely.
     async fn search_recent_jobs(&self, resolved: &mut JobReference) -> Result<Option<Found>> {
         let earliest = self
             .submitted_at

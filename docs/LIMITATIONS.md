@@ -8,13 +8,6 @@ Open limitations and missing test coverage. Behavior is documented in the
 
 ### Transactions and query execution
 
-- Manual-commit mode silently becomes autocommit when the driver misses SQL that ends the
-  transaction: a script commits or rolls back and then fails; the credentials lack
-  `bigquery.jobs.list` to inspect the script's child jobs; a cancel interrupts that inspection (the
-  script then reports `CANCELLED` though it ran); or `jobs.query` loses the response to a
-  transaction-ending statement and the follow-up `jobs.get` fails. Later statements autocommit
-  until an ADBC commit, rollback or autocommit change gets "No active transaction found"
-  (`INVALID_STATE`) and ends the session.
 - Without `bigquery.location`, a transaction session is created in the default dataset's location,
   or where BigQuery places it (the US) without one. A manual-commit query on data in another
   location then fails with a misleading `Access Denied`, though it succeeds in autocommit mode. Set
@@ -72,6 +65,9 @@ Open limitations and missing test coverage. Behavior is documented in the
 
 ## Validation gaps
 
+- Blocking further SQL after an uninspectable transaction-ending statement has mock coverage for
+  a denied child-job listing, cancellation and unavailable job metadata. A script that
+  commits and then fails has live coverage.
 - No live test uses a workload or workforce identity provider or driver-managed impersonation.
   Their token exchanges, refresh and failure handling have mock coverage only, and JSON
   impersonation principal inference unit coverage only.

@@ -163,15 +163,17 @@ fn natural_query_responses_publish_progress_without_an_extra_request() {
     let progress = Arc::new(ExecutionProgress::default());
     let executing_progress = Arc::clone(&progress);
     let execute = thread::spawn(move || {
-        runtime.block_on(complete_query_with_progress(
-            &runtime,
-            client,
-            plan(StatementQueryOptions::default()),
-            QueryResultMode::Rows,
-            None,
-            Some(&executing_progress),
-            "test",
-        ))
+        runtime
+            .block_on(complete_query_with_progress(
+                &runtime,
+                client,
+                plan(StatementQueryOptions::default()),
+                QueryResultMode::Rows,
+                None,
+                Some(&executing_progress),
+                "test",
+            ))
+            .map_err(|failure| failure.into_error("test"))
     });
 
     wait_for_first_poll

@@ -18,7 +18,7 @@ fn session_created() -> (u16, serde_json::Value) {
 }
 
 fn finished() -> (u16, serde_json::Value) {
-    completed_job("job", json!({}))
+    completed_job("job", json!({"statementType": "INSERT"}))
 }
 
 fn sql_of(requests: &[CapturedRequest]) -> Vec<&str> {
@@ -434,4 +434,139 @@ fn a_lazy_parameter_row_joins_the_transaction_after_an_adbc_boundary() {
             QueryTransaction::Active(_)
         ));
     }
+}
+
+#[test]
+fn a_failed_or_unverified_script_blocks_later_queries() {
+    for verified in [false, true] {
+        let failure = json!({"reason": "invalidQuery", "message": "after commit"});
+        let verification = if verified {
+            done_job(
+                "script",
+                json!({
+                    "status": {"errorResult": failure},
+                    "statistics": {"query": {"statementType": "SCRIPT"}},
+                }),
+            )
+        } else {
+            google_rejection(
+                403,
+                "PERMISSION_DENIED",
+                "accessDenied",
+                "cannot inspect job",
+            )
+        };
+        let (endpoint, requests) = capture_requests(vec![
+            completed_job(
+                "script",
+                json!({"statementType": "SCRIPT", "errors": [failure]}),
+            ),
+            verification,
+        ]);
+        let mut statement = statement_in_session(&endpoint, "mock-session");
+        statement
+            .set_sql_query("COMMIT TRANSACTION; SELECT ERROR('after commit')")
+            .unwrap();
+        let failure = statement.execute_update().unwrap_err();
+        if verified {
+            assert_failure(&failure, Status::InvalidArguments, &["after commit"]);
+        }
+        statement.set_sql_query(INSERT).unwrap();
+        assert_failure(
+            &statement.execute_update().unwrap_err(),
+            Status::InvalidState,
+            &["transaction state is unknown"],
+        );
+        requests.served(2);
+    }
+}
+
+#[test]
+fn a_confirmed_atomic_failure_leaves_the_transaction_usable() {
+    let failure = json!({"reason": "invalidQuery", "message": "fails"});
+    let (endpoint, requests) = capture_requests(vec![
+        completed_job(
+            "select",
+            json!({"statementType": "SELECT", "errors": [failure]}),
+        ),
+        done_job(
+            "select",
+            json!({
+                "status": {"errorResult": failure},
+                "statistics": {"query": {"statementType": "SELECT"}},
+            }),
+        ),
+        finished(),
+    ]);
+    let mut statement = statement_in_session(&endpoint, "mock-session");
+    statement.set_sql_query("SELECT ERROR('fails')").unwrap();
+    assert_eq!(
+        statement.execute_update().unwrap_err().status,
+        Status::InvalidArguments
+    );
+    statement.set_sql_query(INSERT).unwrap();
+    statement.execute_update().unwrap();
+    requests.served(3);
+}
+
+#[test]
+fn missing_statement_metadata_blocks_later_queries() {
+    let (endpoint, requests) = capture_requests(vec![
+        ok(json!({
+            "jobComplete": false,
+            "jobReference": {"projectId": "fixture-project", "jobId": "commit", "location": "EU"}
+        })),
+        completed_job("commit", json!({})),
+        google_rejection(
+            403,
+            "PERMISSION_DENIED",
+            "accessDenied",
+            "cannot inspect job",
+        ),
+    ]);
+    let mut statement = statement_in_session(&endpoint, "mock-session");
+    statement.set_sql_query("COMMIT TRANSACTION").unwrap();
+    statement.execute_update().unwrap();
+    statement.set_sql_query(INSERT).unwrap();
+    assert_eq!(
+        statement.execute_update().unwrap_err().status,
+        Status::InvalidState
+    );
+    requests.served(3);
+}
+
+#[test]
+fn cancelling_script_inspection_blocks_later_queries() {
+    let (seen, waiting) = sync_channel(0);
+    let (release, released) = sync_channel(0);
+    let (endpoint, requests) = capture_requests_responding(2, move |request| {
+        Some(if request.line.starts_with("GET") {
+            seen.send(()).unwrap();
+            released.recv().unwrap();
+            ok(json!({"jobs": []}))
+        } else {
+            completed_job("script", json!({"statementType": "SCRIPT"}))
+        })
+    });
+    let mut statement = statement_in_session(&endpoint, "mock-session");
+    statement
+        .set_sql_query("COMMIT TRANSACTION; SELECT 1")
+        .unwrap();
+    let cancel = statement.get_cancel_handle();
+    let canceller = std::thread::spawn(move || {
+        waiting.recv().unwrap();
+        cancel.try_cancel().unwrap();
+        release.send(()).unwrap();
+    });
+    assert_eq!(
+        statement.execute_update().unwrap_err().status,
+        Status::Cancelled
+    );
+    canceller.join().unwrap();
+    statement.set_sql_query(INSERT).unwrap();
+    assert_eq!(
+        statement.execute_update().unwrap_err().status,
+        Status::InvalidState
+    );
+    requests.served(2);
 }

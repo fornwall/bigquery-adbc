@@ -7,6 +7,9 @@ changes.
 
 ### Fixed
 
+- Block further SQL in manual-commit mode when a script or an unverified query may have ended the
+  transaction. An explicit ADBC commit, rollback or autocommit change resolves the state; later
+  statements can no longer silently autocommit after an unobserved transaction end.
 - Confirmed failed jobs expose `adbc.bigquery.job.error_reason`, matching the dbt Go fork's
   retry signal. Request failures, unverified results and unfinished jobs do not carry it.
   Unverified query results also no longer claim a `bigquery.job.verdict` of `failed`.

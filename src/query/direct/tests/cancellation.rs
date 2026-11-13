@@ -176,7 +176,8 @@ fn cancellation_after_the_post_keeps_the_late_response_and_cancels_its_job() {
             None,
             "test",
         ))
-        .unwrap_err();
+        .unwrap_err()
+        .into_error("test");
     drop(decode_permit);
     operation.finish();
     cancel.join().unwrap();

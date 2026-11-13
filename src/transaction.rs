@@ -36,21 +36,13 @@ enum State {
         /// Until then, that statement's first query is the only one that can run in the
         /// transaction: every other query that is not a dry run takes it from `begin_query`.
         joined: bool,
+        /// A query may have ended the transaction, but its outcome could not be checked.
+        uncertain: bool,
     },
     ManualFinishing,
     /// The connection was released in manual-commit mode, which ended its transaction; the
     /// statements that outlive it may not run anything.
     Released,
-}
-
-impl State {
-    /// An active transaction other statements may have run in.
-    fn joined(session_id: Arc<str>) -> Self {
-        Self::ManualActive {
-            session_id,
-            joined: true,
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -127,6 +119,7 @@ impl QueryStart<'_> {
         self.0.complete(State::ManualActive {
             session_id,
             joined: false,
+            uncertain: false,
         })
     }
 
@@ -149,9 +142,14 @@ impl Finish<'_> {
         })
     }
 
-    /// Restores the transaction active in `session_id`, which BigQuery refused to commit.
-    pub(crate) fn failed(self, session_id: Arc<str>) -> Result<()> {
-        self.0.complete(State::joined(session_id))
+    /// Restores the prior state after BigQuery refused to commit.
+    pub(crate) fn failed(mut self) -> Result<()> {
+        let previous = self
+            .0
+            .on_drop
+            .take()
+            .expect("an unfinished transition has a prior state");
+        self.0.complete(previous)
     }
 
     /// Stays in manual mode without a session, for a caller that ends the session itself.
@@ -167,8 +165,7 @@ impl Finish<'_> {
 
 impl TransactionState {
     fn state(&self) -> MutexGuard<'_, State> {
-        // The lock guards one enum value written only in whole assignments, so a panicking holder
-        // cannot leave a torn value and a poisoned guard is recovered rather than reported.
+        // The enum remains valid if a holder panics, so a poisoned guard can be recovered.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -196,6 +193,9 @@ impl TransactionState {
 
     pub(crate) fn session_id(&self) -> Result<Option<Arc<str>>> {
         match &*self.state() {
+            State::ManualActive {
+                uncertain: true, ..
+            } => Err(uncertain_transaction()),
             State::Autocommit | State::ManualIdle { session_id: None } => Ok(None),
             State::ManualIdle {
                 session_id: Some(session_id),
@@ -223,7 +223,12 @@ impl TransactionState {
         let mut state = self.state();
         match &mut *state {
             State::Autocommit => Ok(QueryTransaction::Autocommit),
-            State::ManualActive { session_id, joined } => {
+            State::ManualActive {
+                uncertain: true, ..
+            } => Err(uncertain_transaction()),
+            State::ManualActive {
+                session_id, joined, ..
+            } => {
                 *joined = true;
                 Ok(QueryTransaction::Active(session_id.clone()))
             }
@@ -238,6 +243,19 @@ impl TransactionState {
             }
             State::ManualStarting | State::ManualFinishing => Err(transition_in_progress()),
             State::Released => Err(connection_released()),
+        }
+    }
+
+    /// Blocks further SQL until an explicit transaction boundary resolves the uncertainty.
+    pub(crate) fn mark_uncertain(&self, session_id: &str) {
+        if let State::ManualActive {
+            session_id: active,
+            uncertain,
+            ..
+        } = &mut *self.state()
+            && **active == *session_id
+        {
+            *uncertain = true;
         }
     }
 
@@ -286,6 +304,7 @@ impl TransactionState {
         let State::ManualActive {
             session_id,
             joined: false,
+            ..
         } = &*state
         else {
             return None;
@@ -301,18 +320,21 @@ impl TransactionState {
 
     pub(crate) fn begin_finish(&self, operation: &str) -> Result<FinishTransaction<'_>> {
         let mut state = self.state();
-        match &*state {
+        match &mut *state {
             State::Autocommit => Err(invalid_state(format!(
                 "cannot {operation} while BigQuery autocommit is enabled; set \
                  {ADBC_CONNECTION_OPTION_AUTOCOMMIT} to false before the first statement of a \
                  transaction"
             ))),
             State::ManualIdle { .. } => Ok(FinishTransaction::Idle),
-            State::ManualActive { session_id, .. } => {
+            State::ManualActive {
+                session_id, joined, ..
+            } => {
                 let session_id = session_id.clone();
-                *state = State::ManualFinishing;
+                *joined = true;
+                let previous = std::mem::replace(&mut *state, State::ManualFinishing);
                 drop(state);
-                let finish = Finish(Transition::new(self, State::joined(session_id.clone())));
+                let finish = Finish(Transition::new(self, previous));
                 Ok(FinishTransaction::Active(session_id, finish))
             }
             State::ManualStarting | State::ManualFinishing => Err(transition_in_progress()),
@@ -353,18 +375,21 @@ impl TransactionState {
 
     pub(crate) fn begin_enable_autocommit(&self) -> Result<EnableAutocommit<'_>> {
         let mut state = self.state();
-        match &*state {
+        match &mut *state {
             State::Autocommit => Ok(EnableAutocommit::Idle(None)),
             State::ManualIdle { session_id } => {
                 let session_id = session_id.clone();
                 *state = State::Autocommit;
                 Ok(EnableAutocommit::Idle(session_id))
             }
-            State::ManualActive { session_id, .. } => {
+            State::ManualActive {
+                session_id, joined, ..
+            } => {
                 let session_id = session_id.clone();
-                *state = State::ManualFinishing;
+                *joined = true;
+                let previous = std::mem::replace(&mut *state, State::ManualFinishing);
                 drop(state);
-                let finish = Finish(Transition::new(self, State::joined(session_id.clone())));
+                let finish = Finish(Transition::new(self, previous));
                 Ok(EnableAutocommit::Active(session_id, finish))
             }
             State::ManualStarting | State::ManualFinishing => Err(transition_in_progress()),
@@ -507,6 +532,13 @@ fn connection_released() -> adbc_core::error::Error {
     invalid_state(
         "the BigQuery connection this statement belongs to was released with autocommit \
          disabled, which ended its transaction; create the statement on an open connection",
+    )
+}
+
+fn uncertain_transaction() -> adbc_core::error::Error {
+    invalid_state(
+        "the BigQuery transaction state is unknown after a query; use the ADBC commit or rollback \
+         call before executing more SQL; earlier work may already have committed",
     )
 }
 
