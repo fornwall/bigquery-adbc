@@ -161,7 +161,7 @@ jobs:
           BIGQUERY_ADBC_WHEEL_PYTHON: ${{ matrix.python-version }}
         run: scripts/run-offline-python-tests.sh
 
-  # Build from the sdist, then test the installed wheel with the released driver manager.
+  # Build from the sdist, then test with the released and pinned driver managers.
   # This catches missing source files and undeclared runtime dependencies.
   python-package:
     name: Python sdist and wheel
@@ -196,6 +196,16 @@ jobs:
           uv venv .venv-wheel-test
           uv pip install --python .venv-wheel-test/bin/python \
             "${wheel}[dbapi]" pytest
+          uv pip check --python .venv-wheel-test/bin/python
+          .venv-wheel-test/bin/python -m pytest -q -p no:cacheprovider \
+            python/tests/test_installed_wheel.py
+
+      - name: Test the installed wheel with the pinned adbc-driver-manager
+        run: |
+          uv export --project python --locked --no-dev --no-emit-project --no-hashes \
+            --output-file .venv-wheel-test/pinned-requirements.txt
+          uv pip install --python .venv-wheel-test/bin/python \
+            --requirements .venv-wheel-test/pinned-requirements.txt
           uv pip check --python .venv-wheel-test/bin/python
           .venv-wheel-test/bin/python -m pytest -q -p no:cacheprovider \
             python/tests/test_installed_wheel.py

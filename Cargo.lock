@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "adbc_core"
 version = "0.26.0"
-source = "git+https://github.com/apache/arrow-adbc?rev=5565c52cb71006e3f6322c8821de6955775f631d#5565c52cb71006e3f6322c8821de6955775f631d"
+source = "git+https://github.com/apache/arrow-adbc?rev=99941f19426f28ce0c4fddd280bef2897a464c81#99941f19426f28ce0c4fddd280bef2897a464c81"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -14,7 +14,7 @@ dependencies = [
 [[package]]
 name = "adbc_driver_manager"
 version = "0.26.0"
-source = "git+https://github.com/apache/arrow-adbc?rev=5565c52cb71006e3f6322c8821de6955775f631d#5565c52cb71006e3f6322c8821de6955775f631d"
+source = "git+https://github.com/apache/arrow-adbc?rev=99941f19426f28ce0c4fddd280bef2897a464c81#99941f19426f28ce0c4fddd280bef2897a464c81"
 dependencies = [
  "adbc_core",
  "adbc_ffi",
@@ -31,7 +31,7 @@ dependencies = [
 [[package]]
 name = "adbc_ffi"
 version = "0.26.0"
-source = "git+https://github.com/apache/arrow-adbc?rev=5565c52cb71006e3f6322c8821de6955775f631d#5565c52cb71006e3f6322c8821de6955775f631d"
+source = "git+https://github.com/apache/arrow-adbc?rev=99941f19426f28ce0c4fddd280bef2897a464c81#99941f19426f28ce0c4fddd280bef2897a464c81"
 dependencies = [
  "adbc_core",
  "arrow-array",

@@ -48,6 +48,10 @@ uv run --project python --locked pytest -q python/tests/test_api.py  # one test 
 uv run --project python --locked ruff format --config python/ruff.toml examples python integration scripts tests tools
 ```
 
+`tool.uv.sources` pins the Python driver manager to the same ADBC Git revision as `Cargo.toml`
+and the integration suites. Published wheels keep their released driver-manager dependency range;
+CI runs the installed-wheel tests with both the released manager and the Git pin.
+
 `tests/test_installed_wheel.py` needs an installed wheel: CI installs one built from the sdist, and
 the live runner below runs it too. Ruff is configured in `python/ruff.toml` and Pyrefly in
 `python/pyproject.toml`. An editable install does not compile Rust; to use a native driver from it:

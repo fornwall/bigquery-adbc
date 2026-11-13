@@ -1,18 +1,18 @@
 {
   "files": {
     "RUST-STD.html": "9f40ba5efa153e0acbca8b55ce74ac8fd88d142c3825fa618866bdd6c8ce5125",
-    "THIRD_PARTY_LICENSES.txt": "cf34d65a5635dc8358650ba81205830a56a15288ca6a98e44f38f777d2d14c55"
+    "THIRD_PARTY_LICENSES.txt": "d0530699bb8f2109ee410425f6f9a702fc284a37738b26e12b67765d0de87d05"
   },
   "inputs": {
-    "Cargo.lock": "843017f41c0653a4730c7813cd3a4ca39c2b8f47ef68df8f82496c15859365dc",
-    "Cargo.toml": "dba3056157233a3824625e6607726d32758a4bc38d3da634973e59e82723e8f9",
+    "Cargo.lock": "13829dd191d7579049e0d2b8e7d2483ba0c5226024b7970c0edbc64d07d13b93",
+    "Cargo.toml": "0f175c2e392512e424a5db57e2ed83c538ce06322298d9270c70a08f509a820d",
     "rust-toolchain": "1.99.1"
   },
   "packages": [
     {
       "license": "Apache-2.0",
       "name": "adbc_core",
-      "source": "git+https://github.com/apache/arrow-adbc?rev=5565c52cb71006e3f6322c8821de6955775f631d#5565c52cb71006e3f6322c8821de6955775f631d",
+      "source": "git+https://github.com/apache/arrow-adbc?rev=99941f19426f28ce0c4fddd280bef2897a464c81#99941f19426f28ce0c4fddd280bef2897a464c81",
       "version": "0.26.0"
     },
     {

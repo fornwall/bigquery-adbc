@@ -5,6 +5,12 @@ changes.
 
 ## [Unreleased]
 
+### Changed
+
+- Pin Apache Arrow ADBC to `99941f1` for Rust, C++ validation and Python development/integration
+  environments, including the Python manager fixes for repeated statement close and boolean
+  connection options. Published Python wheels still allow `adbc-driver-manager>=1.13,<2`.
+
 ## [0.7.0] - 2026-11-11
 
 ### Changed

@@ -17,7 +17,7 @@ DEPENDENCIES AND DOCUMENT REFERENCES
 
 adbc_core 0.26.0
 License declaration: Apache-2.0
-Source: git+https://github.com/apache/arrow-adbc?rev=5565c52cb71006e3f6322c8821de6955775f631d#5565c52cb71006e3f6322c8821de6955775f631d
+Source: git+https://github.com/apache/arrow-adbc?rev=99941f19426f28ce0c4fddd280bef2897a464c81#99941f19426f28ce0c4fddd280bef2897a464c81
   [ebf31b3d15a1750ee6e7b880a14de13bcb6736b19d61c4fcef0ac3c816c34729] src/constants.rs (source notice 1)
   [ebf31b3d15a1750ee6e7b880a14de13bcb6736b19d61c4fcef0ac3c816c34729] src/error.rs (source notice 1)
   [ebf31b3d15a1750ee6e7b880a14de13bcb6736b19d61c4fcef0ac3c816c34729] src/lib.rs (source notice 1)

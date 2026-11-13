@@ -132,7 +132,7 @@ required-features = ["benchmark"]
 
 [dependencies]
 # Keep all ADBC crates on this lockstep revision.
-adbc_core = { git = "https://github.com/apache/arrow-adbc", rev = "5565c52cb71006e3f6322c8821de6955775f631d" }
+adbc_core = { git = "https://github.com/apache/arrow-adbc", rev = "99941f19426f28ce0c4fddd280bef2897a464c81" }
 arrow-array = { version = "60.1.0", default-features = false, features = ["ffi"] }
 arrow-buffer = { version = "60.1.0", default-features = false }
 # Type-erased gathers avoid linking arrow-select's per-type kernels; see docs/BINARY-SIZE.md.
@@ -184,7 +184,7 @@ tokio-util = { version = "0.7.20", default-features = false, features = ["io"] }
 tracing = { version = "0.1.44", default-features = false, features = ["std", "release_max_level_off"] }
 
 [dev-dependencies]
-adbc_driver_manager = { git = "https://github.com/apache/arrow-adbc", rev = "5565c52cb71006e3f6322c8821de6955775f631d" }
+adbc_driver_manager = { git = "https://github.com/apache/arrow-adbc", rev = "99941f19426f28ce0c4fddd280bef2897a464c81" }
 # Oracle for the type-erased gathers.
 arrow-select = { version = "60.1.0", default-features = false }
 # Independent IPC oracle and compressed test fixtures; excluded from the shipped driver.
@@ -192,7 +192,7 @@ arrow-ipc = { version = "60.1.0", default-features = false, features = ["lz4"] }
 # Frame encoding for the LZ4 decoder's tests.
 lz4_flex = { version = "0.14.0", default-features = false, features = ["frame"] }
 # Entry-point type for ManagedDriver::load_static tests.
-adbc_ffi = { git = "https://github.com/apache/arrow-adbc", rev = "5565c52cb71006e3f6322c8821de6955775f631d" }
+adbc_ffi = { git = "https://github.com/apache/arrow-adbc", rev = "99941f19426f28ce0c4fddd280bef2897a464c81" }
 # Cleartext HTTP/2 server for multiplexing tests.
 h2 = { version = "0.4.20", default-features = false }
 # Paused-clock tests reach upstream's token-cache refresh without waiting it out.

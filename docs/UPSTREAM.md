@@ -12,7 +12,7 @@ The findings apply to these revisions:
 | Component | Revision | Relationship to this repository |
 | --- | --- | --- |
 | Google Cloud Rust | [`9ba3387`](https://github.com/googleapis/google-cloud-rust/commit/9ba338718561739ab257e87502516d4be42dd5d1) | Cargo pin; BigQuery 1.0.0, auth 1.18.0. |
-| Apache Arrow ADBC | [`5565c52`](https://github.com/apache/arrow-adbc/commit/5565c52cb71006e3f6322c8821de6955775f631d) | Rust, C++ validation and Python integration pins. Python packaging allows `adbc-driver-manager>=1.13,<2`. |
+| Apache Arrow ADBC | [`99941f1`](https://github.com/apache/arrow-adbc/commit/99941f19426f28ce0c4fddd280bef2897a464c81) | Rust, C++ validation and Python development/integration pins. Python packaging allows `adbc-driver-manager>=1.13,<2`. |
 | [Driver Foundry](https://github.com/adbc-drivers) validation | [`f063165`](https://github.com/adbc-drivers/validation/commit/f0631651f79bd01b67c5776be6fe3b7fbfbe083b) | Integration pin. |
 | `h2` | 0.4.20 and [`e64c166`](https://github.com/hyperium/h2/commit/e64c1662ebb14794fc19cbcbb5b5dd0f67925f27) | Cargo uses 0.4.20; upstream `master` at this commit has UP-94. |
 | `idna_adapter` | 1.0.0 | Cargo pin selecting the stub back end of `idna` 1.1.0. |
@@ -65,8 +65,6 @@ cannot show whether the service is fixed.
 | UP-104 | Subject-token reads are unbounded | `google-cloud-auth` | Local finding; driver bounds URI-supplied files | None |
 | UP-140 | A permanent token failure is served for good | `google-cloud-auth` | Local finding; driver rebuilds the credential | None |
 | UP-141 | Each token exchange builds a new HTTP client | `google-cloud-auth` | Local finding; no workaround | None |
-| UP-150 | A second `AdbcStatement.close()` miscounts open statements | ADBC Python driver manager | Local finding; DB-API cursors close once | None |
-| UP-151 | A boolean connection option is set twice | ADBC Python driver manager | Local finding; pass `"true"` or `"false"` | None |
 
 ## UP-19: BigQuery Storage Write corrupts Arrow day-time intervals
 
@@ -90,7 +88,7 @@ can return `NOT_FOUND` for longer than the driver's bounded retries (`pending_wr
 
 ## UP-27: ADBC validation cannot select exactly representable temporal inputs
 
-[`TestSqlIngestTemporalType`](https://github.com/apache/arrow-adbc/blob/5565c52cb71006e3f6322c8821de6955775f631d/c/validation/adbc_validation_statement.cc#L370)
+[`TestSqlIngestTemporalType`](https://github.com/apache/arrow-adbc/blob/99941f19426f28ce0c4fddd280bef2897a464c81/c/validation/adbc_validation_statement.cc#L370)
 ingests `-42`, `0` and `42` in the selected unit, so nanosecond inputs cannot round-trip through
 BigQuery's microseconds. `validation-quirks.patch` adds `IngestTemporalValueMultiplier`, which the
 adapter sets to 1,000 for nanosecond timestamps and durations.
@@ -150,7 +148,7 @@ check, so the driver also checks that field in credential documents.
 ## UP-46: Rust ADBC option conversions include rejected payloads in errors
 
 `adbc_core`'s `bool` and `IngestMode`
-[option conversions](https://github.com/apache/arrow-adbc/blob/5565c52cb71006e3f6322c8821de6955775f631d/rust/core/src/options.rs)
+[option conversions](https://github.com/apache/arrow-adbc/blob/99941f19426f28ce0c4fddd280bef2897a464c81/rust/core/src/options.rs)
 format the rejected value into their errors, exposing a secret passed to the wrong option.
 `src/options.rs` decodes them with payload-free errors instead.
 
@@ -406,23 +404,3 @@ build a `reqwest::Client` for every token they mint, so each mint reloads the sy
 certificates (about 16 M instructions on Linux, [Sequential databases](PERFORMANCE.md#sequential-databases))
 and opens a new TCP and TLS connection. No builder option supplies a client. A new database's first
 token, which most of a short query's remaining start-up time waits for, pays both.
-
-## UP-150: a second `AdbcStatement.close()` miscounts open statements
-
-The Python manager's [`AdbcStatement.close`](https://github.com/apache/arrow-adbc/blob/5565c52cb71006e3f6322c8821de6955775f631d/python/adbc_driver_manager/adbc_driver_manager/_lib.pyx#L1550)
-decrements its connection's open-statement count before checking whether the statement is already
-released (1.13.0 too). Closing a statement twice, including `close()` inside its `with` block,
-raises `RuntimeError: Underflow in closing this AdbcStatement`. With another statement open, the
-second close succeeds instead and lets `AdbcConnection.close()` release the connection under that
-statement, whose own close then raises. This driver keeps such a statement usable; DB-API cursors
-close their statement once.
-
-## UP-151: the Python manager sets a boolean connection option twice
-
-[`AdbcConnection.__init__`](https://github.com/apache/arrow-adbc/blob/5565c52cb71006e3f6322c8821de6955775f631d/python/adbc_driver_manager/adbc_driver_manager/_lib.pyx#L897)
-converts a `bool` value to `"true"` or `"false"` and sets it, then falls through an `if` that
-should be `elif` and sets the converted bytes again with `AdbcConnectionSetOptionBytes` (1.13.0
-too). This driver refuses bytes for a string option, so `dbapi.connect(conn_kwargs={key: True})`
-fails with `INVALID_ARGUMENT`. Database and statement options are unaffected; pass connection
-options as the strings `"true"` and `"false"`, as the `bigquery_adbc` option types already
-require.

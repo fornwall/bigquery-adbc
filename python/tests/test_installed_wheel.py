@@ -95,6 +95,43 @@ def test_native_database_reports_an_unset_uri_as_not_found() -> None:
         database.close()
 
 
+@pytest.mark.skipif(
+    adbc_driver_manager.__version__ == "1.13.0",
+    reason="statement close fix requires apache/arrow-adbc#5023 (included in the Git pin)",
+)
+@pytest.mark.parametrize("keep_sibling_open", [False, True])
+def test_native_statement_close_is_idempotent(keep_sibling_open: bool) -> None:
+    with (
+        adbc_driver_manager.AdbcDatabase(**_offline_options()) as database,
+        adbc_driver_manager.AdbcConnection(database) as connection,
+    ):
+        sibling = adbc_driver_manager.AdbcStatement(connection) if keep_sibling_open else None
+        try:
+            with adbc_driver_manager.AdbcStatement(connection) as statement:
+                statement.close()
+            if sibling is not None:
+                with pytest.raises(RuntimeError, match="Cannot close AdbcConnection with open AdbcStatement"):
+                    connection.close()
+                sibling.set_sql_query("SELECT 1")
+        finally:
+            if sibling is not None:
+                sibling.close()
+
+
+@pytest.mark.skipif(
+    adbc_driver_manager.__version__ == "1.13.0",
+    reason="boolean option fix requires apache/arrow-adbc#5022 (included in the Git pin)",
+)
+@pytest.mark.parametrize("autocommit", [False, True])
+def test_native_connection_accepts_boolean_options(autocommit: bool) -> None:
+    key = driver.ConnectionOptions.AUTOCOMMIT
+    with (
+        adbc_driver_manager.AdbcDatabase(**_offline_options()) as database,
+        adbc_driver_manager.AdbcConnection(database, **{key: autocommit}) as connection,
+    ):
+        assert connection.get_option(key) == str(autocommit).lower()
+
+
 @pytest.mark.parametrize(
     ("uri", "expected"),
     [
