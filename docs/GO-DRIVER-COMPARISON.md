@@ -346,7 +346,9 @@ reserved for failures BigQuery documents as retryable. This driver also maps HTT
 `INVALID_ARGUMENT`, and keeps an unavailable ADC metadata server `UNAUTHENTICATED`
 ([errors](REFERENCE.md#errors)). Errors carry structured details and, for `invalidQuery` and
 `accessDenied`, SQLSTATE `42000`; Go's carry only a status and message. Both end a failed job's
-message with `(Query: <console URL>)`. These statuses differ:
+message with `(Query: <console URL>)`. This driver also carries the fork's
+`adbc.bigquery.job.error_reason` for confirmed failed jobs ([dbt contract](DBT.md#statement-operations));
+here it also covers seed and copy jobs. These statuses differ:
 
 | Condition | This driver | Go driver |
 | --- | --- | --- |

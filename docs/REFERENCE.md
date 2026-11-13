@@ -381,6 +381,7 @@ follow as `<reason>: <message>`. `AdbcErrorGetDetail` exposes these keys when av
 | `bigquery.error.location` | BigQuery's error location |
 | `bigquery.job_id` | The job ID |
 | `bigquery.job.verdict` | What the failure proves about its job: `failed` when the job reported it, `not_created` when BigQuery refused the submission or never received it. A failure without it proves neither |
+| `adbc.bigquery.job.error_reason` | `status.errorResult.reason` from a confirmed `DONE` and failed job, for dbt-compatible retry decisions. Absent for request errors, unverified results, unfinished jobs and dry runs |
 | `bigquery.error.http_status` | The HTTP status of a REST call |
 | `bigquery.error.rpc_code` | The status code of a gRPC call |
 | A protobuf type name, such as `google.rpc.ErrorInfo` | A structured `google.rpc.Status` detail as UTF-8 ProtoJSON, including `@type`. Repeated types keep the service's order; untyped details are skipped. |

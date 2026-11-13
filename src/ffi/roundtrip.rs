@@ -58,6 +58,52 @@ fn anonymous_database_at(endpoint: &str) -> impl Database {
         .unwrap()
 }
 
+/// The dbt retry signal must survive the real manager's ADBC 1.1 error-detail callbacks.
+#[test]
+fn exported_query_error_keeps_the_confirmed_job_error_reason() {
+    let reference =
+        json!({"projectId": "fixture-project", "jobId": "failed-job", "location": "EU"});
+    let (endpoint, requests) = capture_requests(vec![
+        (
+            200,
+            json!({
+                "jobComplete": true,
+                "jobReference": reference,
+                "errors": [{"reason": "backendError", "message": "unverified"}]
+            }),
+        ),
+        (
+            200,
+            json!({
+                "jobReference": reference,
+                "status": {
+                    "state": "DONE",
+                    "errorResult": {"reason": "invalidQuery", "message": "failed"}
+                }
+            }),
+        ),
+    ]);
+    let mut connection = anonymous_database_at(&endpoint).new_connection().unwrap();
+    let mut statement = connection.new_statement().unwrap();
+    statement.set_sql_query("SELECT 1 / 0").unwrap();
+    let failure = statement.execute_update().unwrap_err();
+
+    assert_eq!(failure.status, Status::InvalidArguments);
+    assert_eq!(
+        failure
+            .details
+            .unwrap()
+            .into_iter()
+            .filter(|(key, _)| key == "adbc.bigquery.job.error_reason")
+            .collect::<Vec<_>>(),
+        vec![(
+            "adbc.bigquery.job.error_reason".to_owned(),
+            b"invalidQuery".to_vec()
+        )]
+    );
+    requests.served(2);
+}
+
 /// The option set before ConnectionInit must reach GetObjects through the exported API, stay
 /// local to that connection, and switch back to pattern matching when disabled after Init.
 #[test]

@@ -35,6 +35,7 @@ use crate::test_support::http::{capture_requests, capture_requests_gated, error_
 
 mod attempt;
 mod cancellation;
+mod error_details;
 mod poll;
 mod progress;
 mod reference;

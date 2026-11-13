@@ -5,6 +5,12 @@ changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- Confirmed failed jobs expose `adbc.bigquery.job.error_reason`, matching the dbt Go fork's
+  retry signal. Request failures, unverified results and unfinished jobs do not carry it.
+  Unverified query results also no longer claim a `bigquery.job.verdict` of `failed`.
+
 ### Changed
 
 - Refresh Arrow, Google Cloud SDK and Foundry validation Git pins, Rust and Python lockfiles,

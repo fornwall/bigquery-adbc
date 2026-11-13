@@ -97,6 +97,13 @@ Query aliases carry dbt's labels, timeout, priority and maximum bytes billed; re
 `bigquery.query.reservation`. `link_failed_job` is accepted without effect. dbt's `--empty` is SQL
 rewriting, not a driver dry run.
 
+Confirmed failed jobs expose the `adbc.bigquery.job.error_reason` detail introduced by the fork's
+[`33c3274`](https://github.com/dbt-labs/bigquery-adbc/commit/33c327446c2cea5546b12f4f0851ca7c097c5dc7),
+with BigQuery's `status.errorResult.reason`. Request errors and unverified results never carry
+this retry signal. It describes the final failed attempt after any
+[driver retries](REFERENCE.md#query-submission-and-cancellation), and is also available for failed
+seed and copy jobs.
+
 | dbt feature | Option family / behavior |
 | --- | --- |
 | CSV seeds | `adbc.bigquery.ingest.csv_*`; see [below](#csv-seeds). |

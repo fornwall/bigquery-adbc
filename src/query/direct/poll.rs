@@ -11,7 +11,7 @@ use adbc_core::error::Status;
 use tokio::time::Instant;
 
 use crate::cancellation::{self, Operation};
-use crate::error::{failure_reason, job_error};
+use crate::error::{failure_reason, query_error};
 use crate::query::ExecutionProgress;
 use crate::rest::jobs::{JobClient, JobReference, QueryResultsRead};
 use crate::rest::retry::retryable_failure;
@@ -208,7 +208,7 @@ pub(super) async fn confirmed_terminal_query_errors(
         // A DONE job without `errorResult` succeeded; its `errors` are warnings.
         JobVerdict::Succeeded(_) => Ok(None),
         JobVerdict::Cancelled(cancelled) => Err(AttemptFailure::Request(cancelled)),
-        JobVerdict::Running | JobVerdict::Unverified => Err(AttemptFailure::Request(job_error(
+        JobVerdict::Running | JobVerdict::Unverified => Err(AttemptFailure::Request(query_error(
             context,
             Some(reference),
             &unverified,

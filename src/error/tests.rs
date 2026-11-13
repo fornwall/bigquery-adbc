@@ -12,7 +12,7 @@ fn proto(reason: &str, location: &str, message: impl Into<String>) -> ErrorProto
     }
 }
 
-/// The failure of a query BigQuery answered without creating a job.
+/// The failure of a dry run, which has no durable job.
 fn failed(errors: &[ErrorProto]) -> Error {
     job_error(CONTEXT, None, errors)
 }
@@ -155,6 +155,7 @@ fn a_failed_job_names_itself_in_the_message_and_the_details() {
             detail(DETAIL_REASON, "invalidQuery"),
             detail(DETAIL_LOCATION, "query"),
             detail(DETAIL_JOB_ID, "billing-project:US.adbc_job_1"),
+            detail(DETAIL_JOB_ERROR_REASON, "invalidQuery"),
             detail(DETAIL_JOB_VERDICT, "failed"),
         ])
     );

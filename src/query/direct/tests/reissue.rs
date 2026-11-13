@@ -48,6 +48,18 @@ fn terminal_transient_failures_reissue_three_times_with_fresh_request_ids() {
     )
     .unwrap_err();
     assert_eq!(failure.status, Status::IO);
+    assert_eq!(
+        failure
+            .details
+            .as_ref()
+            .unwrap()
+            .iter()
+            .filter(|(key, _)| key == crate::error::DETAIL_JOB_ERROR_REASON)
+            .map(|(_, value)| value.as_slice())
+            .collect::<Vec<_>>(),
+        vec![b"tableUnavailable".as_slice()],
+        "only the final attempt's reason is exported"
+    );
     assert!(failure.message.ends_with(
         " (Query: https://console.cloud.google.com/bigquery?project=project&j=bq:EU:job-3&page=queryresults)"
     ));

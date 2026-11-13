@@ -107,6 +107,11 @@ fn a_refused_query_carries_its_sqlstate_and_structured_details() {
             "{sql}: {failure:?}"
         );
         assert_eq!(failure.vendor_code, http_status, "{sql}: {failure:?}");
+        assert_eq!(
+            detail("adbc.bigquery.job.error_reason"),
+            None,
+            "a request refusal must not signal a failed job: {failure:?}"
+        );
         assert_eq!(failure.sqlstate, sqlstate, "{sql}: {failure:?}");
         assert!(
             failure.message.contains(&format!("{reason}: ")),

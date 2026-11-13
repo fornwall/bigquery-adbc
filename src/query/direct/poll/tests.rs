@@ -610,4 +610,12 @@ fn an_undecodable_verification_body_reports_the_unverified_errors() {
         "{failure:?}"
     );
     assert_eq!(requests.len(), 2, "the results read and one job fetch");
+    assert!(!crate::error::has_job_verdict(&failure));
+    assert!(
+        failure
+            .details
+            .unwrap()
+            .iter()
+            .all(|(key, _)| key != crate::error::DETAIL_JOB_ERROR_REASON)
+    );
 }

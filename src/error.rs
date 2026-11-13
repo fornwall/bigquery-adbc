@@ -180,9 +180,28 @@ pub(crate) fn job_name(reference: &JobReference) -> String {
     }
 }
 
-/// Convert a failed query or job's service errors, naming the job (if any) in the message and as
-/// [`DETAIL_JOB_ID`]. `reference` is `None` for a query BigQuery answered without a job.
+/// Convert a confirmed terminal failure. Any `errors` must start with the `errorResult` of a
+/// `DONE` job. A dry run has no durable `reference`, so it carries no [`DETAIL_JOB_ERROR_REASON`].
 pub(crate) fn job_error(
+    context: &str,
+    reference: Option<&JobReference>,
+    errors: &[ErrorProto],
+) -> Error {
+    let mut failure = query_error(context, reference, errors);
+    if reference.is_some()
+        && let Some(primary) = errors.first()
+    {
+        failure.details.get_or_insert_default().push((
+            DETAIL_JOB_ERROR_REASON.to_owned(),
+            primary.reason.as_bytes().to_vec(),
+        ));
+    }
+    with_job_verdict(failure, "failed")
+}
+
+/// Report query errors and their job identity without claiming that the job failed. A results
+/// response's `errors` can be warnings, even when it reports completion.
+pub(crate) fn query_error(
     context: &str,
     reference: Option<&JobReference>,
     errors: &[ErrorProto],
@@ -199,7 +218,7 @@ pub(crate) fn job_error(
         ),
         None => bigquery_errors(context, errors, status),
     };
-    with_job_verdict(with_job_link(failure, reference), "failed")
+    with_job_link(failure, reference)
 }
 
 /// Name the job a failure came from: [`DETAIL_JOB_ID`] when the job is known, plus a console link
@@ -288,6 +307,10 @@ pub(crate) const DETAIL_JOB_ID: &str = "bigquery.job_id";
 /// reported it, `not_created` when BigQuery refused the submission or never received it. A failure
 /// without one proves nothing, whatever its status: the job may have run.
 pub(crate) const DETAIL_JOB_VERDICT: &str = "bigquery.job.verdict";
+
+/// The dbt-compatible detail carrying `status.errorResult.reason` only for a confirmed `DONE`
+/// and failed job. A request failure or unverified result must never carry this retry signal.
+pub(crate) const DETAIL_JOB_ERROR_REASON: &str = "adbc.bigquery.job.error_reason";
 
 /// The ADBC 1.1.0 detail key carrying, in decimal, the HTTP status the service answered with.
 pub(crate) const DETAIL_HTTP_STATUS: &str = "bigquery.error.http_status";

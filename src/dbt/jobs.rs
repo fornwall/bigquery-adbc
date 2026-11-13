@@ -264,7 +264,7 @@ fn decode_polled_job(body: &[u8], reference: &JobReference, what: &str) -> Resul
     ))
 }
 
-/// `errorResult` takes precedence over the state: BigQuery can report it before `DONE`.
+/// Only a `DONE` response establishes the job's outcome, even if it already has an `errorResult`.
 pub(super) fn validate_completed(job: &mut LoadOrCopyJob, what: &str) -> Result<()> {
     let status = job.status.as_mut().ok_or_else(|| {
         error(

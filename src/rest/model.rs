@@ -371,11 +371,14 @@ impl JobStatus {
         self.state == "DONE"
     }
 
-    /// Takes a terminal error list only when `errorResult` says the job failed.
+    /// Takes a terminal error list only when a `DONE` job's `errorResult` says it failed.
     ///
     /// `errors` usually repeats the primary error but is documented as errors *or warnings*, so it
-    /// cannot establish failure alone. A sparse response may carry only `errorResult`.
+    /// cannot establish failure alone. A sparse status may omit `errors` but must still be `DONE`.
     pub(crate) fn take_terminal_errors(&mut self) -> Option<Vec<ErrorProto>> {
+        if !self.is_done() {
+            return None;
+        }
         let primary = self.error_result.take()?;
         // The primary goes first, so status classification cannot pick a warning or a secondary
         // failure. A repeat compares equal because `debugInfo`, where it may differ, is not read.

@@ -192,7 +192,7 @@ fn the_authoritative_first_error_alone_decides_whether_a_job_is_rerun() {
 #[test]
 fn terminal_errors_lead_with_the_error_result() {
     let timed_out = json!({"reason": "stopped", "message": "Job timed out"});
-    for (status, expected) in [
+    for (mut status, expected) in [
         (json!({"errors": [{"reason": "warning"}]}), None),
         (
             json!({"errorResult": {"reason": "invalidQuery"}}),
@@ -213,6 +213,7 @@ fn terminal_errors_lead_with_the_error_result() {
             Some(vec!["stopped", ""]),
         ),
     ] {
+        status["state"] = json!("DONE");
         let body = serde_json::to_vec(&json!({"status": status})).unwrap();
         let mut response = JobResponse::decode(&body, "job response").unwrap();
         let errors = response.take_terminal_errors();

@@ -249,6 +249,10 @@ fn a_completed_job_reports_its_authoritative_error_first() {
     }"#);
     let failure = validate_completed(&mut failed, WHAT).unwrap_err();
     assert_eq!(failure.status, Status::Cancelled);
+    assert!(failure.details.as_ref().unwrap().contains(&(
+        crate::error::DETAIL_JOB_ERROR_REASON.to_owned(),
+        b"stopped".to_vec()
+    )));
     assert_eq!(
         failure.message,
         format!(
@@ -265,12 +269,12 @@ fn a_completed_job_reports_its_authoritative_error_first() {
         "the job ID goes out unflattened as well"
     );
 
-    // errorResult takes precedence over the state, which BigQuery can report before DONE.
+    // An errorResult before DONE does not establish completion.
     for (body, status, message) in [
         (
             r#"{"status":{"state":"RUNNING","errorResult":{"reason":"invalid","message":"bad"}}}"#,
-            Status::InvalidArguments,
-            format!("BigQuery {WHAT} job failed: invalid: bad"),
+            Status::InvalidData,
+            format!("BigQuery {WHAT} job response was not complete"),
         ),
         (
             r#"{"status":{"state":"RUNNING"}}"#,
