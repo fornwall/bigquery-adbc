@@ -163,6 +163,23 @@ User instructions for 1,000 `typed/convert/1024` iterations fell from 23.43 to 2
 which decode is 13.52, so conversion alone fell 25%. Check with
 `cargo test --locked --lib rows::scalars::`.
 
+### dbt option read-back
+
+Authorized-view JSON is serialized from borrowed source datasets, without intermediate JSON
+objects and cloned strings. `query_result` includes `dbt/authorization-get` for 1, 16 and 256
+views, each granting access to two datasets. Rust 1.100.0, locked release build, Linux x86-64,
+AMD Ryzen 9 7950X3D; allocation calls / requested bytes per getter:
+
+| Views | Before | After |
+| ---: | ---: | ---: |
+| 1 | 18 / 2,583 | 7 / 919 |
+| 16 | 234 / 34,408 | 58 / 11,216 |
+| 256 | 3,637 / 546,976 | 821 / 177,488 |
+
+Run `cargo bench --locked --features benchmark --bench query_result` to reproduce. The baseline
+is `f687a45` with the same benchmark cases added. These counts exclude fixture construction;
+concurrent builds prevented controlled timing comparisons.
+
 ### Ingest normalization
 
 **Decimal buffer reuse.** Decimal128/256 validation reuses value and null buffers when width and

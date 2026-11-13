@@ -3,7 +3,10 @@
 //! A view that reads another dataset must be listed in that dataset's access control list. dbt's
 //! `grant_access_to` model config sets this option. See `DBT.md`.
 
+use std::collections::BTreeMap;
+
 use adbc_core::error::Result;
+use serde::ser::SerializeStruct as _;
 
 use super::{parse_json_option, required_string};
 use crate::BigQueryStatementOption;
@@ -32,13 +35,22 @@ pub(crate) struct SourceDataset {
     dataset_id: String,
 }
 
-/// Authorized views configured on an ADBC statement by dbt 2.0.
-///
-/// The payload is parsed, validated, and resolved against the statement defaults when set, so a
-/// malformed one fails immediately. An empty string or an empty JSON object clears it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+impl serde::Serialize for SourceDataset {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        let mut dataset = serializer.serialize_struct("SourceDataset", 2)?;
+        dataset.serialize_field("dataset", &self.dataset_id)?;
+        dataset.serialize_field("project", self.project_id.as_str())?;
+        dataset.end()
+    }
+}
+
+/// Authorizations parsed and resolved against the statement defaults when set.
+#[derive(Debug, Default)]
 pub(crate) struct DatasetAuthorizationOptions {
-    views: Option<ViewAuthorizations>,
+    pub(super) views: Option<ViewAuthorizations>,
 }
 
 impl DatasetAuthorizationOptions {
@@ -46,30 +58,17 @@ impl DatasetAuthorizationOptions {
         self.views.is_some()
     }
 
-    pub(crate) fn set(&mut self, views: Option<ViewAuthorizations>) {
-        self.views = views;
-    }
-
     /// Serializes configured authorizations with fully qualified names in sorted order.
     pub(crate) fn option_value(&self) -> Result<Option<String>> {
         let Some(views) = self.views.as_deref() else {
             return Ok(None);
         };
-        // Filled with `insert` rather than `collect`: `serde_json::Map` is a `BTreeMap`, whose
-        // `FromIterator` sorts and so instantiates driftsort for this element type (kilobytes of
-        // code). See BINARY-SIZE.md.
-        let mut object = serde_json::Map::new();
+        // Sort by the rendered name, which can differ from component ordering (p-1 before p).
+        let mut object = BTreeMap::new();
         for (view, datasets) in views {
-            let mut authorized = Vec::with_capacity(datasets.len());
-            for dataset in datasets {
-                authorized.push(serde_json::json!({
-                    "project": dataset.project_id.as_str(),
-                    "dataset": dataset.dataset_id,
-                }));
-            }
-            object.insert(view.as_option_value(), serde_json::Value::Array(authorized));
+            object.insert(view.as_option_value(), datasets);
         }
-        option_value_json(&serde_json::Value::Object(object), "view authorizations").map(Some)
+        option_value_json(&object, "view authorizations").map(Some)
     }
 
     /// Adds each view to the access control list of every dataset it is configured for. Views

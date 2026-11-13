@@ -13,6 +13,7 @@ changes.
 
 ### Changed
 
+- Reduce allocations when reading back dbt authorized-view options.
 - Refresh Arrow, Google Cloud SDK and Foundry validation Git pins, Rust and Python lockfiles,
   and Python development tools. Google Cloud Rust now labels its BigQuery crate 0.20.0 after
   resetting the unreleased 1.0.0 version for further stabilization.

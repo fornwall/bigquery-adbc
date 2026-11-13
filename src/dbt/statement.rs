@@ -219,9 +219,8 @@ impl DbtStatementState {
         Ok(match option {
             BigQueryStatementOption::AuthorizeViewToDatasets => {
                 let value = string_value(key, value)?;
-                let views =
+                self.dataset_authorization.views =
                     parse_view_authorizations(&value, defaults.catalog, defaults.db_schema)?;
-                self.dataset_authorization.set(views);
                 self.dataset_authorization
                     .is_active()
                     .then_some(DbtMode::DatasetAuthorization)
