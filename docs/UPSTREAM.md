@@ -397,6 +397,8 @@ it once, so each failing request repeats that layer's exchanges (`src/config/rec
 
 ## UP-141: each token exchange builds a new HTTP client
 
+Status: Submitted upstream at https://github.com/googleapis/google-cloud-rust/pull/7459
+
 The pinned auth library's [user OAuth refresh](https://github.com/googleapis/google-cloud-rust/blob/9ba338718561739ab257e87502516d4be42dd5d1/src/auth/src/credentials/user_account.rs#L453),
 [`generateAccessToken` call](https://github.com/googleapis/google-cloud-rust/blob/9ba338718561739ab257e87502516d4be42dd5d1/src/auth/src/credentials/impersonated.rs#L989)
 and [STS exchange](https://github.com/googleapis/google-cloud-rust/blob/9ba338718561739ab257e87502516d4be42dd5d1/src/auth/src/credentials/internal/sts_exchange.rs#L107)
