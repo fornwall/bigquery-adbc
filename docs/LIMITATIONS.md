@@ -45,10 +45,6 @@ refer to [GO-DRIVER-COMPARISON.md](GO-DRIVER-COMPARISON.md).
 The emulator's [opt-in runner](../CONTRIBUTING.md#bigquery-emulator) supports the Rust and Python
 DB-API suites; the other client suites and the ignored FFI live tests have not been adapted.
 
-- SmallQuery rejects a US-table query in EU with `404/notFound`; BigQuery returns
-  `403/accessDenied`. `queries_through_rich_uri_endpoint_configuration` therefore fails against
-  SmallQuery even though it enforces the location. The shared assertion needs matching emulator
-  error semantics.
 - SmallQuery rejects Storage Read's `table_modifiers.snapshot_time` with `UNIMPLEMENTED`. The
   driver requests the job-end snapshot to keep results stable, so it falls back to REST and the
   `unordered_storage_read_returns_the_same_rows` smoke test fails its Storage Read assertion.

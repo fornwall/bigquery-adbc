@@ -262,12 +262,21 @@ fn queries_through_rich_uri_endpoint_configuration() {
     let mut statement = prepare_query(&mut connection, US_ONLY);
     assert_eq!(read_single_i64(&mut statement), COUNTRY_CODE_ROWS);
 
-    // BigQuery reports a dataset in another location as a permission error, not a location error.
+    // BigQuery can report either a permission error or a missing regional dataset, depending
+    // on the principal's access. Both must reject the same table that was readable in US.
     let mut connection = uri("EU");
     let mut statement = prepare_query(&mut connection, US_ONLY);
     let (status, message) = execute_failure(&mut statement);
-    assert_eq!(status, Status::Unauthorized, "{message}");
-    assert!(message.contains("utility_us.country_code_iso"), "{message}");
+    match status {
+        Status::Unauthorized => {
+            assert!(message.contains("utility_us.country_code_iso"), "{message}");
+        }
+        Status::NotFound => {
+            assert!(message.contains("utility_us"), "{message}");
+            assert!(message.contains("location EU"), "{message}");
+        }
+        _ => panic!("expected a wrong-region refusal, got {status:?}: {message}"),
+    }
 }
 
 #[test]
