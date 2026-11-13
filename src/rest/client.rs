@@ -1,4 +1,4 @@
-//! Shared HTTP connection pool with per-request deadlines and upload progress timeouts.
+//! Shared HTTP connection pool with per-request deadlines and transfer progress timeouts.
 
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -16,8 +16,9 @@ mod tests;
 /// Bounds TCP/TLS setup, including a blackholed endpoint or hung proxy.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Covers connection setup through the last response byte. Must exceed the 45 s server wait
-/// (`QUERY_COMPLETION_WAIT_MS`) and leave time to download a row page.
+/// Covers connection setup through the last response byte for control-plane requests. For query
+/// results, bounds the wait for response headers and each gap between response-body bytes instead.
+/// Must exceed the 45 s server wait (`QUERY_COMPLETION_WAIT_MS`).
 pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How long a connection with an open stream may stay silent before it is pinged. An unanswered
@@ -48,6 +49,8 @@ const MEDIA_RESPONSE_LIMIT: usize = 8 << 20;
 pub(super) enum TimeoutBudget {
     /// A deadline from connection start through the final response byte.
     Request,
+    /// A query result's headers are bounded, then its body is bounded by download progress.
+    QueryResult,
     /// No whole-request deadline; the connect timeout and [`UPLOAD_PROGRESS_TIMEOUT`] apply.
     MediaUpload,
 }
@@ -55,15 +58,15 @@ pub(super) enum TimeoutBudget {
 impl TimeoutBudget {
     pub(super) fn response_limit(self) -> usize {
         match self {
-            Self::Request => REQUEST_RESPONSE_LIMIT,
+            Self::Request | Self::QueryResult => REQUEST_RESPONSE_LIMIT,
             Self::MediaUpload => MEDIA_RESPONSE_LIMIT,
         }
     }
 
-    /// An additional response-body deadline only for requests without a whole-request deadline.
+    /// A fixed response-body deadline for small media-upload replies.
     pub(super) fn response_body_timeout(self) -> Option<Duration> {
         match self {
-            Self::Request => None,
+            Self::Request | Self::QueryResult => None,
             Self::MediaUpload => Some(MEDIA_RESPONSE_BODY_TIMEOUT),
         }
     }
@@ -79,6 +82,8 @@ pub(crate) struct RestClient {
     unauthenticated_remedy: Option<Arc<str>>,
     /// [`UPLOAD_PROGRESS_TIMEOUT`], which tests shorten.
     upload_progress_timeout: Duration,
+    /// [`REQUEST_TIMEOUT`], shortened by tests for both whole-request and query progress bounds.
+    request_timeout: Duration,
 }
 
 /// A connection pool, which the databases of one driver reuse one after another.
@@ -162,9 +167,19 @@ impl RestClient {
         self.upload_progress_timeout
     }
 
+    pub(super) fn request_timeout(&self) -> Duration {
+        self.request_timeout
+    }
+
     #[cfg(test)]
     pub(crate) fn with_upload_progress_timeout(mut self, timeout: Duration) -> Self {
         self.upload_progress_timeout = timeout;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_request_timeout(mut self, timeout: Duration) -> Self {
+        self.request_timeout = timeout;
         self
     }
 
@@ -182,8 +197,8 @@ impl RestClient {
             .request(method, format!("{url}{separator}prettyPrint=false"))
             .header(USER_AGENT_HEADER, self.user_agent.clone());
         match budget {
-            TimeoutBudget::Request => request.timeout(REQUEST_TIMEOUT),
-            TimeoutBudget::MediaUpload => request,
+            TimeoutBudget::Request => request.timeout(self.request_timeout),
+            TimeoutBudget::QueryResult | TimeoutBudget::MediaUpload => request,
         }
     }
 }
@@ -201,6 +216,9 @@ fn timeout_detail(budget: TimeoutBudget, connecting: bool) -> String {
     }
     if budget == TimeoutBudget::MediaUpload {
         return upload_progress_detail(UPLOAD_PROGRESS_TIMEOUT);
+    }
+    if budget == TimeoutBudget::QueryResult {
+        return "the HTTP transport timed out while receiving a query response".to_owned();
     }
     format!(
         "the driver's fixed {} s HTTP request timeout elapsed",
@@ -266,6 +284,21 @@ pub(super) fn response_body_timeout_error(context: &str, deadline: Duration) -> 
     )
 }
 
+#[cold]
+#[inline(never)]
+pub(super) fn query_response_timeout_error(context: &str, timeout: Duration, stage: &str) -> Error {
+    error(
+        failed_to(
+            context,
+            format_args!(
+                "the driver's fixed {} s HTTP query {stage} timeout elapsed",
+                timeout.as_secs()
+            ),
+        ),
+        Status::Timeout,
+    )
+}
+
 /// Classifies a transport failure and names any elapsed timeout.
 #[cold]
 #[inline(never)]
@@ -313,6 +346,7 @@ pub(crate) fn pooled_rest_client(
         user_agent,
         unauthenticated_remedy: None,
         upload_progress_timeout: UPLOAD_PROGRESS_TIMEOUT,
+        request_timeout: REQUEST_TIMEOUT,
     })
 }
 
@@ -338,6 +372,7 @@ fn build_client(what: &str, builder: reqwest::ClientBuilder) -> Result<RestClien
         user_agent: HeaderValue::from_static(USER_AGENT),
         unauthenticated_remedy: None,
         upload_progress_timeout: UPLOAD_PROGRESS_TIMEOUT,
+        request_timeout: REQUEST_TIMEOUT,
     })
 }
 

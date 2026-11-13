@@ -21,8 +21,8 @@ use tokio_util::io::ReaderStream;
 use crate::cancellation::{Operation, gate};
 use crate::error::{append_remedy, driver_defect, google_error, invalid_argument};
 use crate::rest::client::{
-    RestClient, TimeoutBudget, oversized_response_error, response_body_timeout_error,
-    transport_error, upload_stalled_error,
+    RestClient, TimeoutBudget, oversized_response_error, query_response_timeout_error,
+    response_body_timeout_error, transport_error, upload_stalled_error,
 };
 use crate::rest::rejection::service_error;
 
@@ -339,6 +339,12 @@ impl<'a> Request<'a> {
         self.start = Some(start.clone());
         self
     }
+
+    /// A potentially large query result body may outlast the header deadline while bytes arrive.
+    pub(super) fn with_query_result(mut self) -> Self {
+        self.timeout = TimeoutBudget::QueryResult;
+        self
+    }
 }
 
 /// Sends one authenticated request and returns the response status and body uninterpreted. A
@@ -429,6 +435,12 @@ pub(crate) async fn send(
         })
     };
     let response = gate(operation, async {
+        if timeout == TimeoutBudget::QueryResult {
+            let window = client.request_timeout();
+            return tokio::time::timeout(window, sent)
+                .await
+                .map_err(|_| query_response_timeout_error(context, window, "response-header"))?;
+        }
         let Some(progress) = progress else {
             return sent.await;
         };
@@ -441,7 +453,7 @@ pub(crate) async fn send(
     })
     .await??;
     let status = response.status();
-    let body = gate(operation, read_body(context, response, timeout)).await??;
+    let body = gate(operation, read_body(context, response, timeout, client)).await??;
     if status == reqwest::StatusCode::UNAUTHORIZED
         && let Some(remedy) = client.unauthenticated_remedy()
     {
@@ -474,6 +486,7 @@ async fn read_body(
     context: &str,
     mut response: reqwest::Response,
     budget: TimeoutBudget,
+    client: &RestClient,
 ) -> Result<bytes::Bytes> {
     let limit = budget.response_limit();
     let declared = response.content_length();
@@ -489,19 +502,40 @@ async fn read_body(
     let mut total = 0_usize;
     // Formatted lazily; only a failed read uses it.
     let read_context = || naming("read the response", context);
-    // One deadline for the whole body; a trickle never trips a per-read timeout.
+    // Small media-upload replies have one fixed deadline. Query result pages get a fresh window
+    // only when nonempty data arrives, independent of time spent waiting for their headers.
     let body_timeout = budget.response_body_timeout();
     let body_deadline =
         body_timeout.map(|timeout| (tokio::time::Instant::now() + timeout, timeout));
+    let progress_timeout = client.request_timeout();
+    let mut progress_deadline = tokio::time::Instant::now() + progress_timeout;
     loop {
-        let chunk = match body_deadline {
-            Some((deadline, timeout)) => tokio::time::timeout_at(deadline, response.chunk())
+        let chunk = if budget == TimeoutBudget::QueryResult {
+            tokio::time::timeout_at(progress_deadline, response.chunk())
                 .await
-                .map_err(|_| response_body_timeout_error(&read_context(), timeout))?,
-            None => response.chunk().await,
+                .map_err(|_| {
+                    query_response_timeout_error(
+                        &read_context(),
+                        progress_timeout,
+                        "response-body progress",
+                    )
+                })?
+        } else {
+            match body_deadline {
+                Some((deadline, timeout)) => tokio::time::timeout_at(deadline, response.chunk())
+                    .await
+                    .map_err(|_| response_body_timeout_error(&read_context(), timeout))?,
+                None => response.chunk().await,
+            }
         }
         .map_err(|source| transport_error(&read_context(), &source, budget))?;
         let Some(chunk) = chunk else { break };
+        if chunk.is_empty() {
+            continue;
+        }
+        if budget == TimeoutBudget::QueryResult {
+            progress_deadline = tokio::time::Instant::now() + progress_timeout;
+        }
 
         total = total.saturating_add(chunk.len());
         if total > limit {

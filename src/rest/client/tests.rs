@@ -241,6 +241,15 @@ fn per_request_timeouts_name_and_apply_their_own_budget() {
         .build()
         .unwrap();
     assert_eq!(request.timeout(), Some(&REQUEST_TIMEOUT));
+    let query = client
+        .request(
+            reqwest::Method::GET,
+            "http://127.0.0.1:1/query",
+            TimeoutBudget::QueryResult,
+        )
+        .build()
+        .unwrap();
+    assert_eq!(query.timeout(), None);
     let upload = client
         .request(
             reqwest::Method::POST,
@@ -357,12 +366,176 @@ fn the_response_ceilings_clear_every_documented_bigquery_response() {
         TimeoutBudget::Request.response_limit(),
         REQUEST_RESPONSE_LIMIT
     );
+    assert_eq!(
+        TimeoutBudget::QueryResult.response_limit(),
+        REQUEST_RESPONSE_LIMIT
+    );
     const { assert!(MEDIA_RESPONSE_LIMIT < BIGQUERY_MAXIMUM_ROW) };
     const {
         assert!(REQUEST_RESPONSE_LIMIT - BIGQUERY_MAXIMUM_ROW * JSON_ESCAPE_GROWTH > 4 << 20);
     };
     assert!(TimeoutBudget::Request.response_body_timeout().is_none());
     assert!(TimeoutBudget::MediaUpload.response_body_timeout().is_some());
+}
+
+/// Both the initial response and later result pages may take longer than the header budget to
+/// download. The long poll also spends part of that budget before it sends its first body byte.
+#[test]
+fn query_results_that_keep_arriving_outlast_the_request_timeout() {
+    use crate::rest::jobs::{JobClient, JobReference, QueryAnswer, QueryResultsRead};
+    use crate::rest::request::RequestStart;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let runtime = crate::runtime::new_runtime().unwrap();
+    runtime.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let window = Duration::from_secs(1);
+        let body = b"      {}";
+        let server = tokio::spawn(async move {
+            for method in ["POST", "GET"] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    head.push(socket.read_u8().await.unwrap());
+                }
+                assert!(head.starts_with(method.as_bytes()));
+                if method == "POST" {
+                    let mut request_body = [0; 2];
+                    socket.read_exact(&mut request_body).await.unwrap();
+                    assert_eq!(&request_body, b"{}");
+                }
+                tokio::time::sleep(window / 2).await;
+                socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+                for (index, byte) in body.iter().enumerate() {
+                    if index != 0 {
+                        tokio::time::sleep(window / 4).await;
+                    }
+                    // A client that wrongly applies a whole-response timeout closes the socket;
+                    // leave the failure to its assertion rather than panicking in the server.
+                    if socket.write_all(&[*byte]).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+
+        let client = http1_client().with_request_timeout(window);
+        let jobs = JobClient::new(anonymous(), Some(&endpoint), client);
+        let began = tokio::time::Instant::now();
+        let QueryAnswer::Response(first) = jobs
+            .query(
+                None,
+                "p",
+                bytes::Bytes::from_static(b"{}"),
+                &RequestStart::default(),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("unexpected replay of the initial query");
+        };
+        assert_eq!(first.as_ref(), body);
+        assert!(began.elapsed() > window * 2);
+        let reference = JobReference::new("p", None, "job".to_owned());
+        let began = tokio::time::Instant::now();
+        let page = jobs
+            .get_query_results(None, &reference, Some("next"), 10, QueryResultsRead::Page)
+            .await
+            .unwrap();
+        assert_eq!(page.as_ref(), body);
+        assert!(began.elapsed() > window * 2);
+        server.await.unwrap();
+    });
+}
+
+/// Removing the whole-request deadline must leave both a silent endpoint and a partially sent
+/// result bounded, and cancellation must still interrupt a body whose progress budget remains.
+#[test]
+fn query_response_headers_and_body_stalls_remain_bounded_and_cancellable() {
+    use crate::rest::request::RequestStart;
+    use adbc_core::CancelHandle as _;
+    use adbc_core::error::Status;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let runtime = crate::runtime::new_runtime().unwrap();
+    runtime.block_on(async {
+        for (answer_headers, cancel, expected) in [
+            (false, false, "response-header timeout"),
+            (true, false, "response-body progress timeout"),
+            (true, true, "operation was cancelled"),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/query", listener.local_addr().unwrap());
+            let (accepted, ready) = tokio::sync::oneshot::channel();
+            let (finished, stop) = tokio::sync::oneshot::channel::<()>();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    head.push(socket.read_u8().await.unwrap());
+                }
+                if answer_headers {
+                    socket
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{")
+                        .await
+                        .unwrap();
+                }
+                accepted.send(()).unwrap();
+                // A server that neither closes nor supplies the missing bytes.
+                let _ = stop.await;
+            });
+            let client = http1_client().with_request_timeout(Duration::from_secs(1));
+            let (cancellation, operation) = crate::test_support::cancellation::operation(
+                &runtime,
+                crate::clients::ClientState::for_test(),
+            );
+            let credentials = anonymous();
+            let start = RequestStart::default();
+            let request = Request::get(&url, "read query results")
+                .with_query_result()
+                .with_start_signal(&start);
+            let sending = send(Some(&operation), &credentials, &client, request);
+            let cancelling = async {
+                ready.await.unwrap();
+                if cancel {
+                    crate::cancellation::OperationCancelHandle(cancellation)
+                        .try_cancel()
+                        .unwrap();
+                }
+            };
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+                tokio::join!(sending, cancelling)
+            })
+            .await
+            .expect("the query request remained blocked");
+            let _ = finished.send(());
+            server.await.unwrap();
+            let failure = result.unwrap_err();
+            assert_eq!(
+                failure.status,
+                if cancel {
+                    Status::Cancelled
+                } else {
+                    Status::Timeout
+                }
+            );
+            assert_message(&failure, &[expected]);
+            assert!(
+                start.started(),
+                "an unanswered request may have run remotely"
+            );
+        }
+    });
 }
 
 /// How the upload endpoint in [`upload_through`] treats the body it is sent.

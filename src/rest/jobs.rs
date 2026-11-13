@@ -37,7 +37,8 @@ use crate::runtime::DetachedTask;
 ///
 /// Sent by [`JobClient::query_results_url`]. Initial `jobs.query` submission waits up to ten
 /// seconds for inline results. This completion wait must stay below the REST
-/// client's 60 s request timeout; `crate::query::direct::poll`'s poll floor assumes this value.
+/// client's 60 s response-header timeout; `crate::query::direct::poll`'s poll floor assumes this
+/// value.
 pub(crate) const QUERY_COMPLETION_WAIT_MS: u32 = 45_000;
 
 /// What [`JobClient::query`] got back.
@@ -602,8 +603,9 @@ impl JobClient {
             if !may_exist && let Some(operation) = operation {
                 operation.check()?;
             }
-            let request =
-                Request::post_json(&url, body.clone(), send_context).with_start_signal(start);
+            let request = Request::post_json(&url, body.clone(), send_context)
+                .with_query_result()
+                .with_start_signal(start);
             let response = send(None, &self.credentials, &self.http, request).await;
             may_exist |= may_have_created(start, &response);
             if attempt > 1
@@ -676,7 +678,9 @@ impl JobClient {
         let error_context = format!("failed to get the BigQuery {read}");
         let plan = Retry::for_job(self.service_delays, &error_context);
         let mut failure = match self
-            .retrying(operation, plan, &mut || Request::get(&url, &send_context))
+            .retrying(operation, plan, &mut || {
+                Request::get(&url, &send_context).with_query_result()
+            })
             .await
         {
             Ok(body) => return Ok(body),
