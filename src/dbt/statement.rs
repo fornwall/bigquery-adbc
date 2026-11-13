@@ -10,9 +10,10 @@ use arrow_schema::Schema;
 use crate::BigQueryStatementOption;
 use crate::cancellation::Cancellation;
 use crate::error::{
-    driver_defect, invalid_argument, invalid_state, not_implemented, wrong_option_type,
+    driver_defect, invalid_argument, invalid_state, not_implemented, option_value_json,
+    wrong_option_type,
 };
-use crate::options::{bytes_value, enum_value, integer_value, string_value};
+use crate::options::{bytes_value, enum_value, integer_value, json_object_value, string_value};
 use crate::query::{ExecutionContext, QualifiedTableName, QueryDefaults, StatementQueryOptions};
 use crate::statement::OptionOnlyOutcome;
 use crate::statement::sql_text::{has_no_statement, skip_comments};
@@ -261,17 +262,25 @@ impl DbtStatementState {
             }
             BigQueryStatementOption::UpdateColumnsDescription => {
                 let value = string_value(key, value)?;
-                self.table_mutation.set_descriptions(key, &value)?;
+                self.table_mutation.descriptions = json_object_value(
+                    key,
+                    &value,
+                    "a JSON object mapping column paths to string descriptions",
+                )?;
                 None
             }
             BigQueryStatementOption::UpdateColumnsPolicyTags => {
                 let value = string_value(key, value)?;
-                self.table_mutation.set_policy_tags(key, &value)?;
+                self.table_mutation.policy_tags = json_object_value(
+                    key,
+                    &value,
+                    "a JSON object mapping column paths to arrays of policy tag names",
+                )?;
                 None
             }
             BigQueryStatementOption::UpdateDescription => {
-                self.table_mutation
-                    .set_description(string_value(key, value)?);
+                let value = string_value(key, value)?;
+                self.table_mutation.description = (!value.is_empty()).then_some(value);
                 None
             }
             BigQueryStatementOption::DataprocPoolingTimeout => {
@@ -321,15 +330,19 @@ impl DbtStatementState {
             BigQueryStatementOption::CopyTableWriteDisposition => {
                 Some(self.table_copy.write_disposition.as_str().to_owned())
             }
-            BigQueryStatementOption::UpdateColumnsDescription => {
-                return self.table_mutation.descriptions_json();
-            }
-            BigQueryStatementOption::UpdateColumnsPolicyTags => {
-                return self.table_mutation.policy_tags_json();
-            }
-            BigQueryStatementOption::UpdateDescription => {
-                self.table_mutation.description().map(str::to_owned)
-            }
+            BigQueryStatementOption::UpdateColumnsDescription => self
+                .table_mutation
+                .descriptions
+                .as_deref()
+                .map(|value| option_value_json(value, "column descriptions"))
+                .transpose()?,
+            BigQueryStatementOption::UpdateColumnsPolicyTags => self
+                .table_mutation
+                .policy_tags
+                .as_deref()
+                .map(|value| option_value_json(value, "column policy tags"))
+                .transpose()?,
+            BigQueryStatementOption::UpdateDescription => self.table_mutation.description.clone(),
             // These read back through `option_bytes` and `option_int`.
             BigQueryStatementOption::CsvSchema
             | BigQueryStatementOption::DataprocPoolingTimeout => {
@@ -384,7 +397,8 @@ impl DbtStatementState {
     /// A configured python-model operation leaves every other execution mode. The three
     /// python-model families do not clear one another: execution precedence picks between them.
     fn python_model_mode(&self) -> Option<DbtMode> {
-        self.python_model_is_active()
+        self.python_model_operation()
+            .is_some()
             .then_some(DbtMode::PythonModel)
     }
 
@@ -395,7 +409,7 @@ impl DbtStatementState {
         {
             return SqlDisposition::Drop;
         }
-        if self.python_model_is_active() && is_select_one_statement(query) {
+        if self.python_model_operation().is_some() && is_select_one_statement(query) {
             return SqlDisposition::Drop;
         }
         // dbt 2.0 finalizes option-only operations with empty SQL, which its query-comment
@@ -404,7 +418,7 @@ impl DbtStatementState {
         if has_no_statement(query)
             && (self.csv_seed.is_active()
                 || self.table_copy.is_active()
-                || self.python_model_is_active())
+                || self.python_model_operation().is_some())
         {
             return SqlDisposition::Store;
         }
@@ -602,10 +616,6 @@ impl DbtStatementState {
             job,
             rows: None,
         })
-    }
-
-    fn python_model_is_active(&self) -> bool {
-        self.python_model_operation().is_some()
     }
 
     /// The configured Python-model operation in execution precedence order. Shared Dataproc

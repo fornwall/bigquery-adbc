@@ -11,8 +11,7 @@ use adbc_core::error::{Result, Status};
 
 use crate::BigQueryStatementOption;
 use crate::cancellation::Operation;
-use crate::error::{error, option_value_json};
-use crate::options::json_object_value;
+use crate::error::error;
 use crate::query::{ExecutionContext, QualifiedTableName};
 use crate::rest::metadata::TableView;
 use crate::rest::model::{PolicyTagList, TableFieldSchema, TableSchema};
@@ -21,15 +20,12 @@ use crate::types::{BigQueryType, folded_name};
 type ColumnDescriptions = BTreeMap<String, String>;
 type ColumnPolicyTags = BTreeMap<String, Vec<String>>;
 
-/// Table metadata configured on an ADBC statement by dbt 2.0.
-///
-/// Payloads are parsed when set, so a malformed one fails immediately, and kept in sorted maps so
-/// read-back is deterministic. An empty string or empty object clears a value.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Parsed table metadata options; sorted maps give deterministic JSON read-back.
+#[derive(Debug, Default)]
 pub(crate) struct TableMutationOptions {
-    description: Option<String>,
-    descriptions: Option<Arc<ColumnDescriptions>>,
-    policy_tags: Option<Arc<ColumnPolicyTags>>,
+    pub(super) description: Option<String>,
+    pub(super) descriptions: Option<Arc<ColumnDescriptions>>,
+    pub(super) policy_tags: Option<Arc<ColumnPolicyTags>>,
 }
 
 impl TableMutationOptions {
@@ -52,54 +48,7 @@ impl TableMutationOptions {
         keys
     }
 
-    /// Sets the table description; an empty value clears the option. This operation cannot clear
-    /// a table's description, and neither can the fork, which dispatches on a non-empty string.
-    pub(crate) fn set_description(&mut self, value: String) {
-        self.description = (!value.is_empty()).then_some(value);
-    }
-
-    pub(crate) fn description(&self) -> Option<&str> {
-        self.description.as_deref()
-    }
-
-    pub(crate) fn set_descriptions(&mut self, key: &str, value: &str) -> Result<()> {
-        self.descriptions = json_object_value(
-            key,
-            value,
-            "a JSON object mapping column paths to string descriptions",
-        )?;
-        Ok(())
-    }
-
-    pub(crate) fn set_policy_tags(&mut self, key: &str, value: &str) -> Result<()> {
-        self.policy_tags = json_object_value(
-            key,
-            value,
-            "a JSON object mapping column paths to arrays of policy tag names",
-        )?;
-        Ok(())
-    }
-
-    /// The canonical JSON of the column descriptions, or `None` while unset.
-    pub(crate) fn descriptions_json(&self) -> Result<Option<String>> {
-        self.descriptions
-            .as_deref()
-            .map(|descriptions| option_value_json(descriptions, "column descriptions"))
-            .transpose()
-    }
-
-    /// The canonical JSON of the column policy tags, or `None` while unset.
-    pub(crate) fn policy_tags_json(&self) -> Result<Option<String>> {
-        self.policy_tags
-            .as_deref()
-            .map(|policy_tags| option_value_json(policy_tags, "column policy tags"))
-            .transpose()
-    }
-
-    /// Runs whichever table metadata updates this statement configured.
-    ///
-    /// The two are independent patches of the same table, so a statement holding both runs both,
-    /// columns first as dbt's `persist_docs` does.
+    /// Applies column metadata before the table description, as dbt's `persist_docs` does.
     pub(crate) fn execute(
         &self,
         context: &ExecutionContext,
@@ -162,16 +111,8 @@ impl TableMutationOptions {
 /// map for both payloads, so each field is looked up once.
 type PathIndex<'a> = BTreeMap<String, (Option<&'a str>, Option<&'a [String]>)>;
 
-/// Applies the configured metadata to a table's schema, keyed by dotted column path.
-///
-/// A `STRUCT` field's children are named `parent.child`, the paths BigQuery reports in
-/// `INFORMATION_SCHEMA.COLUMN_FIELD_PATHS` and dbt uses in `persist_docs`; a field name never
-/// contains a dot. Paths naming nothing are ignored, as in dbt Core.
-///
-/// Paths match case-insensitively under BigQuery's own rule (see [`folded_name`]), since dbt
-/// forwards the model's casing and BigQuery resolves field names case-insensitively but preserves
-/// their case. The match cannot be ambiguous: BigQuery rejects sibling fields that fold alike, at
-/// every depth.
+/// Matches dbt's dotted column paths case-insensitively; unknown paths are ignored.
+/// BigQuery rejects dots in field names and sibling names that fold alike.
 fn apply_column_metadata(
     schema: &mut TableSchema,
     descriptions: Option<&ColumnDescriptions>,
