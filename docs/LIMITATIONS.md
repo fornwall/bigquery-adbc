@@ -11,8 +11,6 @@ refer to [GO-DRIVER-COMPARISON.md](GO-DRIVER-COMPARISON.md).
 - A query cancelled during its initial `jobs.query` cannot be stopped remotely if it finishes within
   the ten-second completion wait, or if submission retries never return a job reference
   ([submission and cancellation](REFERENCE.md#query-submission-and-cancellation)).
-- `adbc.statement.exec.incremental` is unsupported: `ExecutePartitions` waits for the job to
-  complete before returning its schema and partitions.
 
 ### Reading results
 
