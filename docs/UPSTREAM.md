@@ -64,7 +64,7 @@ cannot show whether the service is fixed.
 | UP-103 | Mixed-case non-ASCII hosts panic in debug builds | `idna_adapter` | Local finding; driver guards the URLs it hands on | None |
 | UP-104 | Subject-token reads are unbounded | `google-cloud-auth` | Local finding; driver bounds URI-supplied files | None |
 | UP-140 | A permanent token failure is served for good | `google-cloud-auth` | Local finding; driver rebuilds the credential | None |
-| UP-141 | Each token exchange builds a new HTTP client | `google-cloud-auth` | Local finding; no workaround | None |
+| UP-141 | Each token exchange builds a new HTTP client | `google-cloud-auth` | PR closed unmerged; no workaround | [#7459](https://github.com/googleapis/google-cloud-rust/pull/7459) |
 
 ## UP-19: BigQuery Storage Write corrupts Arrow day-time intervals
 
@@ -397,7 +397,9 @@ it once, so each failing request repeats that layer's exchanges (`src/config/rec
 
 ## UP-141: each token exchange builds a new HTTP client
 
-Status: Submitted upstream at https://github.com/googleapis/google-cloud-rust/pull/7459
+The [reuse PR was closed unmerged](https://github.com/googleapis/google-cloud-rust/pull/7459#issuecomment-6843483097):
+refreshes normally occur hourly, so idle connections likely expire before reuse, and reloading
+system roots may be desirable for long-running programs.
 
 The pinned auth library's [user OAuth refresh](https://github.com/googleapis/google-cloud-rust/blob/9ba338718561739ab257e87502516d4be42dd5d1/src/auth/src/credentials/user_account.rs#L453),
 [`generateAccessToken` call](https://github.com/googleapis/google-cloud-rust/blob/9ba338718561739ab257e87502516d4be42dd5d1/src/auth/src/credentials/impersonated.rs#L989)
