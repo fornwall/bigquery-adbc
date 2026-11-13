@@ -84,7 +84,7 @@ impl DatasetAuthorizationOptions {
                 let view = TableId {
                     project_id: project
                         .as_ref()
-                        .map_or(view.project_id().as_str(), |id| id.as_str()),
+                        .map_or_else(|| view.project_id().as_str(), |id| id.as_str()),
                     ..view.id()
                 };
                 for dataset in datasets {

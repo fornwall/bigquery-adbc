@@ -303,10 +303,10 @@ fn numeric_view_projects_are_resolved_before_comparing_or_appending_grants() {
     }});
     let (endpoint, captured) = capture_requests(vec![
         ok(canonical.clone()),
-        ok(json!({"etag": "first-etag", "access": [other_view.clone()]})),
+        ok(json!({"etag": "first-etag", "access": [other_view]})),
         ok(json!({})),
         ok(canonical),
-        ok(json!({"etag": "second-etag", "access": [other_view.clone(), granted_entry()]})),
+        ok(json!({"etag": "second-etag", "access": [other_view, granted_entry()]})),
     ]);
     let mut statement = test_statement_at(&endpoint);
     let configured = payload("123456789.analytics.granted_view", "987654321", "raw");
