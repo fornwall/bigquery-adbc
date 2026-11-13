@@ -11,7 +11,7 @@ use adbc_driver_bigquery::{
 use arrow_schema::DataType;
 
 use crate::support::{
-    DropTable, SCRATCH_DATASET, SHAKESPEARE_ROWS, TempFile, connect, connect_with_dataset,
+    COUNTRY_CODE_ROWS, DropTable, SCRATCH_DATASET, TempFile, connect, connect_with_dataset,
     db_option, execute_failure, execute_sql, i64_at, int64_batch, open_database, option_string,
     prepare_query, project, project_and_dataset_options, read_single_i64, read_single_string,
     scratch_fixture, scratch_table, set_option,
@@ -254,20 +254,20 @@ fn queries_through_rich_uri_endpoint_configuration() {
         .new_connection()
         .unwrap()
     };
-    const US_ONLY: &str = "SELECT COUNT(*) FROM `bigquery-public-data.samples.shakespeare`";
+    const US_ONLY: &str = "SELECT COUNT(*) FROM `bigquery-public-data.utility_us.country_code_iso`";
 
     let mut connection = uri("US");
     let mut statement = prepare_query(&mut connection, "SELECT @@project_id");
     assert_eq!(read_single_string(&mut statement), project);
     let mut statement = prepare_query(&mut connection, US_ONLY);
-    assert_eq!(read_single_i64(&mut statement), SHAKESPEARE_ROWS);
+    assert_eq!(read_single_i64(&mut statement), COUNTRY_CODE_ROWS);
 
     // BigQuery reports a dataset in another location as a permission error, not a location error.
     let mut connection = uri("EU");
     let mut statement = prepare_query(&mut connection, US_ONLY);
     let (status, message) = execute_failure(&mut statement);
     assert_eq!(status, Status::Unauthorized, "{message}");
-    assert!(message.contains("samples.shakespeare"), "{message}");
+    assert!(message.contains("utility_us.country_code_iso"), "{message}");
 }
 
 #[test]
@@ -517,18 +517,15 @@ fn creates_the_transaction_session_where_the_default_dataset_is() {
     set_option(
         &mut connection,
         OptionConnection::CurrentSchema,
-        "covid19_ecdc_eu",
+        "utility_eu",
     );
     set_option(
         &mut connection,
         OptionConnection::AutoCommit,
         ADBC_OPTION_VALUE_DISABLED,
     );
-    let mut statement = prepare_query(
-        &mut connection,
-        "SELECT COUNT(*) FROM covid_19_geographic_distribution_worldwide",
-    );
-    assert!(read_single_i64(&mut statement) > 0);
+    let mut statement = prepare_query(&mut connection, "SELECT COUNT(*) FROM country_code_iso");
+    assert_eq!(read_single_i64(&mut statement), COUNTRY_CODE_ROWS);
     connection.commit().unwrap();
 }
 
@@ -543,8 +540,8 @@ fn uses_current_catalog_and_schema_as_query_defaults() {
 
     let mut connection = database.new_connection().unwrap();
     // Created before the namespace changes, as a Python dbapi cursor is: it must still resolve
-    // `shakespeare` in the namespace current when it executes.
-    let mut early = prepare_query(&mut connection, "SELECT COUNT(*) FROM shakespeare");
+    // `country_code_iso` in the namespace current when it executes.
+    let mut early = prepare_query(&mut connection, "SELECT COUNT(*) FROM country_code_iso");
     assert_eq!(
         option_string(&connection, OptionConnection::CurrentCatalog),
         project()
@@ -558,7 +555,11 @@ fn uses_current_catalog_and_schema_as_query_defaults() {
         OptionConnection::CurrentCatalog,
         "bigquery-public-data",
     );
-    set_option(&mut connection, OptionConnection::CurrentSchema, "samples");
+    set_option(
+        &mut connection,
+        OptionConnection::CurrentSchema,
+        "utility_us",
+    );
     // Project IDs cannot contain `google`, so this one can never exist and turn the 404 into a 403.
     assert_eq!(
         connection
@@ -586,21 +587,21 @@ fn uses_current_catalog_and_schema_as_query_defaults() {
     );
     assert_eq!(
         option_string(&connection, OptionConnection::CurrentSchema),
-        "samples"
+        "utility_us"
     );
 
     let table_schema = connection
-        .get_table_schema(None, None, "shakespeare")
+        .get_table_schema(None, None, "country_code_iso")
         .unwrap();
-    assert_eq!(table_schema.field(0).name(), "word");
+    assert_eq!(table_schema.field(0).name(), "country_name");
 
-    let mut statement = prepare_query(&mut connection, "SELECT COUNT(*) FROM shakespeare");
+    let mut statement = prepare_query(&mut connection, "SELECT COUNT(*) FROM country_code_iso");
     assert_eq!(
         statement.execute_schema().unwrap().field(0).data_type(),
         &DataType::Int64
     );
-    assert_eq!(read_single_i64(&mut statement), SHAKESPEARE_ROWS);
-    assert_eq!(read_single_i64(&mut early), SHAKESPEARE_ROWS);
+    assert_eq!(read_single_i64(&mut statement), COUNTRY_CODE_ROWS);
+    assert_eq!(read_single_i64(&mut early), COUNTRY_CODE_ROWS);
 
     // Clearing the catalog makes unqualified names resolve in the billing project, which is then
     // what the current catalog reads back as.

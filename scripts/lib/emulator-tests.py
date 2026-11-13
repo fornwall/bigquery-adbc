@@ -96,56 +96,41 @@ def bootstrap(rest: str, integration_project: str) -> None:
         with opener.open(request, timeout=10) as response:
             return json.load(response)
 
-    for project, dataset in [
-        (integration_project, "sq_scratch"),
-        ("bigquery-public-data", "samples"),
-    ]:
+    fixture = json.loads((REPOSITORY_ROOT / "tests/fixtures/country_code_iso.json").read_text(encoding="utf-8"))
+    schema = fixture["schema"]
+    names = [field["name"] for field in schema["fields"]]
+    rows = [{"json": dict(zip(names, row, strict=True))} for row in fixture["rows"]]
+
+    post(
+        f"{integration_project}/datasets",
+        {"datasetReference": {"projectId": integration_project, "datasetId": "sq_scratch"}, "location": "US"},
+    )
+    # Both public copies contain the same rows. Preserve their names, schemas and locations so
+    # catalog, statistics and session tests use the same assertions against either backend.
+    for location in ("US", "EU"):
+        dataset = f"utility_{location.lower()}"
         post(
-            f"{project}/datasets",
+            "bigquery-public-data/datasets",
             {
-                "datasetReference": {"projectId": project, "datasetId": dataset},
-                "location": "US",
+                "datasetReference": {"projectId": "bigquery-public-data", "datasetId": dataset},
+                "location": location,
             },
         )
-    # Catalog-switching tests need a nonempty table in a second project. This is
-    # synthetic data with the public table's schema, not a copy of its contents.
-    table_path = "bigquery-public-data/datasets/samples/tables"
-    post(
-        table_path,
-        {
-            "tableReference": {
-                "projectId": "bigquery-public-data",
-                "datasetId": "samples",
-                "tableId": "shakespeare",
+        table_path = f"bigquery-public-data/datasets/{dataset}/tables"
+        post(
+            table_path,
+            {
+                "tableReference": {
+                    "projectId": "bigquery-public-data",
+                    "datasetId": dataset,
+                    "tableId": "country_code_iso",
+                },
+                "schema": schema,
             },
-            "description": "Synthetic one-row fixture for ADBC catalog-switching tests.",
-            "schema": {
-                "fields": [
-                    {"name": "word", "type": "STRING"},
-                    {"name": "word_count", "type": "INTEGER"},
-                    {"name": "corpus", "type": "STRING"},
-                    {"name": "corpus_date", "type": "INTEGER"},
-                ]
-            },
-        },
-    )
-    inserted = post(
-        f"{table_path}/shakespeare/insertAll",
-        {
-            "rows": [
-                {
-                    "json": {
-                        "word": "fixture",
-                        "word_count": 1,
-                        "corpus": "local",
-                        "corpus_date": 0,
-                    }
-                }
-            ]
-        },
-    )
-    if inserted.get("insertErrors"):
-        raise RuntimeError(f"emulator fixture insert failed: {inserted['insertErrors']}")
+        )
+        inserted = post(f"{table_path}/country_code_iso/insertAll", {"rows": rows})
+        if inserted.get("insertErrors"):
+            raise RuntimeError(f"emulator fixture insert failed: {inserted['insertErrors']}")
 
 
 def stop(process: subprocess.Popen[bytes] | None) -> None:
@@ -199,8 +184,8 @@ def main() -> int:
             "Environment: ADBC_BIGQUERY_EMULATOR_BIN names the emulator executable and "
             "BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT the project; both are required (no default). "
             "BIGQUERY_ADBC_PYTHON selects this runner's Python interpreter. "
-            "The fresh emulator contains its sq_scratch dataset in US and a synthetic one-row "
-            "bigquery-public-data.samples.shakespeare fixture. "
+            "The fresh emulator contains sq_scratch in US and both 278-row public country_code_iso "
+            "fixtures in bigquery-public-data.utility_us (US) and utility_eu (EU). "
             "Without a command, run six existing tests covering batch queries, scalar queries and dry runs, "
             "nested results, named parameters, Storage Write ingestion, and Storage Read. "
             "Example: scripts/run-emulator-tests.sh -- "

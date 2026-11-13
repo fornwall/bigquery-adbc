@@ -236,8 +236,16 @@ scripts/run-emulator-tests.sh -- scripts/run-python-tests.sh -m bigquery -q
 scripts/run-emulator-tests.sh -- cargo test --locked --test bigquery parameters:: -- --ignored
 ```
 
-The runner starts the emulator on ephemeral loopback ports, seeds `sq_scratch` in `US` and a one-row
-`bigquery-public-data.samples.shakespeare` fixture, and stops it afterward. The executable must accept
+The runner starts the emulator on ephemeral loopback ports, seeds `sq_scratch` in `US` and the public
+`bigquery-public-data.utility_us.country_code_iso` and `utility_eu.country_code_iso` tables in `US`
+and `EU`, and stops it afterward. Both tables use the same complete, 278-row
+[checked-in snapshot](tests/fixtures/country_code_iso.json), so bootstrap needs no cloud access and
+the tests use the same names, schemas, counts and values against either backend.
+`scripts/run-one-live-test.sh public_country_code_fixtures_match_both_regions` checks the snapshot
+against both public copies. To refresh it, read each table's schema with `tables.get` and all rows
+with `tabledata.list`, verify the copies agree, and store rows in field order sorted by `country_name`.
+
+The executable must accept
 `serve --host 127.0.0.1 --port 0 --grpc-port 0 --project <id> --log-requests` (with `--project`
 repeated) and print `REST listening on http://127.0.0.1:<port>` then
 `Storage gRPC listening on 127.0.0.1:<port>` on stdout; use a launcher script to adapt another

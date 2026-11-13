@@ -564,13 +564,13 @@ def test_current_catalog_and_schema_changes(bigquery_dataset: tuple[str, str]) -
         # A cursor keeps one statement, so one opened before the change must still see it.
         with connection.cursor() as cursor:
             connection.adbc_current_catalog = "bigquery-public-data"
-            connection.adbc_current_db_schema = "samples"
+            connection.adbc_current_db_schema = "utility_us"
             with pytest.raises(adbc_driver_manager.Error) as excinfo:
                 connection.adbc_current_catalog = "thiscatalogdoesnotexist"
             assert excinfo.value.status_code == adbc_driver_manager.AdbcStatusCode.NOT_FOUND
             assert connection.adbc_current_catalog == "bigquery-public-data"
-            cursor.execute("SELECT COUNT(*) FROM shakespeare")
-            assert cursor.fetchone()[0] > 0
+            cursor.execute("SELECT COUNT(*) FROM country_code_iso")
+            assert cursor.fetchone()[0] == 278
 
         connection.adbc_current_catalog = project
         connection.adbc_current_db_schema = dataset

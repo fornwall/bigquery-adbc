@@ -45,12 +45,13 @@ refer to [GO-DRIVER-COMPARISON.md](GO-DRIVER-COMPARISON.md).
 The emulator's [opt-in runner](../CONTRIBUTING.md#bigquery-emulator) supports the Rust and Python
 DB-API suites; the other client suites and the ignored FFI live tests have not been adapted.
 
-- The runner seeds a synthetic one-row `bigquery-public-data.samples.shakespeare` table with the
-  public schema for catalog-switching tests. `queries_through_rich_uri_endpoint_configuration`,
-  `uses_current_catalog_and_schema_as_query_defaults` and `gets_public_table_statistics` still need
-  its 164,656 rows, and `creates_the_transaction_session_where_the_default_dataset_is` needs
-  `bigquery-public-data.covid19_ecdc_eu.covid_19_geographic_distribution_worldwide` in `EU`, so
-  these four need real BigQuery or full fixtures.
+- SmallQuery rejects a US-table query in EU with `404/notFound`; BigQuery returns
+  `403/accessDenied`. `queries_through_rich_uri_endpoint_configuration` therefore fails against
+  SmallQuery even though it enforces the location. The shared assertion needs matching emulator
+  error semantics.
+- SmallQuery rejects Storage Read's `table_modifiers.snapshot_time` with `UNIMPLEMENTED`. The
+  driver requests the job-end snapshot to keep results stable, so it falls back to REST and the
+  `unordered_storage_read_returns_the_same_rows` smoke test fails its Storage Read assertion.
 - Tests that need real IAM, credentials, Cloud Storage, error responses, dataset metadata or
   regional job placement call `require_real_bigquery` (`tests/bigquery/backend.rs`) and refuse
   emulator mode.

@@ -288,8 +288,7 @@ fn executes_scalar_query_and_dry_run_schema() {
 #[test]
 #[ignore = "requires Google Cloud ADC and access to bigquery-public-data"]
 fn query_limits_change_what_bigquery_does() {
-    const REFUSED_SCAN: &str =
-        "SELECT COUNT(word) FROM `bigquery-public-data.samples.shakespeare` WHERE word != ''";
+    const REFUSED_SCAN: &str = "SELECT COUNT(country_name) FROM `bigquery-public-data.utility_us.country_code_iso` WHERE country_name != ''";
 
     let mut connection = connect(project());
     let mut statement = prepare_query(&mut connection, REFUSED_SCAN);
@@ -501,7 +500,9 @@ fn polled_results_report_the_statistics_their_response_omits() {
     );
     // A real table, so the statistics are nonzero.
     statement
-        .set_sql_query("SELECT word FROM `bigquery-public-data.samples.shakespeare` LIMIT 100")
+        .set_sql_query(
+            "SELECT country_name FROM `bigquery-public-data.utility_us.country_code_iso` LIMIT 100",
+        )
         .unwrap();
     let metadata = statement.execute().unwrap().schema().metadata().clone();
 

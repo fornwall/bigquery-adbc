@@ -415,9 +415,13 @@ fn exported_driver_streams_metadata_and_query() {
     assert!(unmatched.next().is_none());
 
     let table_schema = connection
-        .get_table_schema(Some("bigquery-public-data"), Some("samples"), "shakespeare")
+        .get_table_schema(
+            Some("bigquery-public-data"),
+            Some("utility_us"),
+            "country_code_iso",
+        )
         .unwrap();
-    assert_eq!(table_schema.field(0).name(), "word");
+    assert_eq!(table_schema.field(0).name(), "country_name");
     assert_eq!(table_schema.field(0).data_type(), &DataType::Utf8);
 
     connection
@@ -427,12 +431,12 @@ fn exported_driver_streams_metadata_and_query() {
         )
         .unwrap();
     connection
-        .set_option(OptionConnection::CurrentSchema, "samples".into())
+        .set_option(OptionConnection::CurrentSchema, "utility_us".into())
         .unwrap();
 
     let mut statement = connection.new_statement().unwrap();
     statement
-        .set_sql_query("SELECT COUNT(*) AS answer FROM shakespeare")
+        .set_sql_query("SELECT COUNT(*) AS answer FROM country_code_iso")
         .unwrap();
     let mut reader = statement.execute().unwrap();
     let batch = reader.next().unwrap().unwrap();

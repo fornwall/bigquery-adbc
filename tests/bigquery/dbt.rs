@@ -629,7 +629,10 @@ fn looks_up_dataset_locations_without_running_a_job() {
         })
     };
 
-    assert_eq!(lookup("bigquery-public-data", "samples").unwrap(), ["US"]);
+    assert_eq!(
+        lookup("bigquery-public-data", "utility_us").unwrap(),
+        ["US"]
+    );
     let scratch = lookup(project(), SCRATCH_DATASET).unwrap();
     assert_eq!(scratch.len(), 1);
     assert!(!scratch[0].is_empty());

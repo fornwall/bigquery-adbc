@@ -12,7 +12,7 @@ use arrow_array::{
 use arrow_schema::{DataType, Metadata};
 
 use crate::support::{
-    DropTable, SCRATCH_DATASET, SHAKESPEARE_ROWS, all_struct_values, connect, connect_at_location,
+    COUNTRY_CODE_ROWS, DropTable, SCRATCH_DATASET, all_struct_values, connect, connect_at_location,
     connect_with_dataset, execute_sql, nested_struct, prepare_query, project,
     report_failed_cleanup, scratch_bucket, scratch_table, str_at, str_value, typed,
 };
@@ -23,14 +23,20 @@ fn gets_public_table_schema() {
     let connection = connect(project());
 
     let schema = connection
-        .get_table_schema(Some("bigquery-public-data"), Some("samples"), "shakespeare")
+        .get_table_schema(
+            Some("bigquery-public-data"),
+            Some("utility_us"),
+            "country_code_iso",
+        )
         .unwrap();
 
-    assert_eq!(schema.fields().len(), 4);
-    assert_eq!(schema.field(0).name(), "word");
+    assert_eq!(schema.fields().len(), 10);
+    assert_eq!(schema.field(0).name(), "country_name");
     assert_eq!(schema.field(0).data_type(), &DataType::Utf8);
-    assert_eq!(schema.field(1).name(), "word_count");
-    assert_eq!(schema.field(1).data_type(), &DataType::Int64);
+    assert!(!schema.field(0).is_nullable());
+    assert_eq!(schema.field(1).name(), "fips_code");
+    assert_eq!(schema.field(1).data_type(), &DataType::Utf8);
+    assert!(schema.field(1).is_nullable());
     // dbt 2.0's get_relation requires the relation type in the schema metadata.
     assert_eq!(
         schema.metadata().get("Type").map(String::as_str),
@@ -40,7 +46,7 @@ fn gets_public_table_schema() {
     let missing = connection
         .get_table_schema(
             Some("bigquery-public-data"),
-            Some("samples"),
+            Some("utility_us"),
             "__bigquery_adbc_missing_table__",
         )
         .unwrap_err();
@@ -56,6 +62,51 @@ fn gets_public_table_schema() {
         details.contains(&("bigquery.error.reason".to_owned(), b"notFound".to_vec())),
         "details: {details:?}"
     );
+}
+
+/// Keep the offline snapshot identical to both public tables, including NULLs and field order.
+#[test]
+#[ignore = "requires Google Cloud ADC and access to bigquery-public-data"]
+fn public_country_code_fixtures_match_both_regions() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/country_code_iso.json")).unwrap();
+    let fields = fixture["schema"]["fields"].as_array().unwrap();
+    let expected_rows = fixture["rows"].as_array().unwrap();
+    assert_eq!(
+        expected_rows.len(),
+        usize::try_from(COUNTRY_CODE_ROWS).unwrap()
+    );
+
+    for (location, dataset) in [("US", "utility_us"), ("EU", "utility_eu")] {
+        let mut connection = connect_at_location(project(), location);
+        let mut statement = connection.new_statement().unwrap();
+        statement
+            .set_sql_query(format!(
+                "SELECT * FROM `bigquery-public-data.{dataset}.country_code_iso` ORDER BY country_name"
+            ))
+            .unwrap();
+        let reader = statement.execute().unwrap();
+        assert_eq!(reader.schema().fields().len(), fields.len());
+        for (actual, expected) in reader.schema().fields().iter().zip(fields) {
+            assert_eq!(actual.name(), expected["name"].as_str().unwrap());
+            assert_eq!(actual.data_type(), &DataType::Utf8);
+        }
+        let mut offset = 0;
+        for batch in reader {
+            let batch = batch.unwrap();
+            for row in 0..batch.num_rows() {
+                let expected = expected_rows[offset + row].as_array().unwrap();
+                assert_eq!(expected.len(), batch.num_columns());
+                for (column, value) in batch.columns().iter().zip(expected) {
+                    let column = typed::<StringArray>(column);
+                    let actual = (!column.is_null(row)).then(|| column.value(row));
+                    assert_eq!(actual, value.as_str(), "{dataset} row {}", offset + row);
+                }
+            }
+            offset += batch.num_rows();
+        }
+        assert_eq!(offset, expected_rows.len(), "{dataset}");
+    }
 }
 
 /// `get_table_schema` metadata for each relation kind, in the Go driver's spelling: a table's
@@ -193,16 +244,16 @@ fn described(connection: &BigQueryConnection, name: &str, expected: &[(&str, &st
 #[test]
 #[ignore = "requires Google Cloud ADC and access to bigquery-public-data"]
 fn lists_filtered_public_objects() {
-    let connection = connect("bigquery-public-data");
+    let mut connection = connect("bigquery-public-data");
 
     let mut reader = connection
         .get_objects(
             ObjectDepth::All,
             Some("bigquery-public-%"),
-            Some("samples"),
-            Some("shake%"),
+            Some("utility_us"),
+            Some("country%"),
             Some(vec!["TABLE"]),
-            Some("word"),
+            Some("country_name"),
         )
         .unwrap();
     let batch = reader.next().unwrap().unwrap();
@@ -211,38 +262,45 @@ fn lists_filtered_public_objects() {
 
     let db_schemas = nested_struct(batch.column(1));
     assert_eq!(db_schemas.len(), 1);
-    assert_eq!(str_value(db_schemas.column(0)), "samples");
+    assert_eq!(str_value(db_schemas.column(0)), "utility_us");
 
-    // Other public tables may match `shake%`, so only shakespeare's presence is asserted.
+    // Other public tables may match `country%`, so only country_code_iso's presence is asserted.
     let tables = nested_struct(db_schemas.column(1));
     let names = typed::<StringArray>(tables.column(0).as_ref());
-    let shakespeare = (0..tables.len())
-        .find(|row| names.value(*row) == "shakespeare")
-        .expect("the `shake%` filter did not match shakespeare");
+    let country_code_iso = (0..tables.len())
+        .find(|row| names.value(*row) == "country_code_iso")
+        .expect("the `country%` filter did not match country_code_iso");
     for row in 0..tables.len() {
         assert!(
-            names.value(row).starts_with("shake"),
-            "the `shake%` filter matched {}",
+            names.value(row).starts_with("country"),
+            "the `country%` filter matched {}",
             names.value(row)
         );
     }
 
     let columns = typed::<StructArray>(
         typed::<ListArray>(tables.column(2).as_ref())
-            .value(shakespeare)
+            .value(country_code_iso)
             .as_ref(),
     )
     .clone();
     assert_eq!(columns.len(), 1);
-    assert_eq!(str_value(columns.column(0)), "word");
+    assert_eq!(str_value(columns.column(0)), "country_name");
     assert!(reader.next().is_none());
 
+    // ADBC patterns have no escape syntax; literal mode keeps underscores in these names exact.
+    connection
+        .set_option(
+            BigQueryConnectionOption::GetObjectsDisableWildcards.into(),
+            "true".into(),
+        )
+        .unwrap();
     let mut exact = connection
         .get_objects(
             ObjectDepth::Tables,
             Some("bigquery-public-data"),
-            Some("samples"),
-            Some("shakespeare"),
+            Some("utility_us"),
+            Some("country_code_iso"),
             Some(vec!["TABLE"]),
             None,
         )
@@ -251,10 +309,10 @@ fn lists_filtered_public_objects() {
     assert_eq!(str_at(&batch, 0), "bigquery-public-data");
     let schemas = all_struct_values(batch.column(1));
     assert_eq!(schemas.len(), 1);
-    assert_eq!(str_value(schemas.column(0)), "samples");
+    assert_eq!(str_value(schemas.column(0)), "utility_us");
     let tables = all_struct_values(schemas.column(1));
     assert_eq!(tables.len(), 1);
-    assert_eq!(str_value(tables.column(0)), "shakespeare");
+    assert_eq!(str_value(tables.column(0)), "country_code_iso");
     assert_eq!(str_value(tables.column(1)), "TABLE");
     // `ObjectDepth::Tables` leaves the column list null; empty would claim there are no columns.
     assert!(typed::<ListArray>(tables.column(2).as_ref()).is_null(0));
@@ -265,28 +323,39 @@ fn lists_filtered_public_objects() {
 /// snapshot decorator to the table; `tables.list` answers a name that cannot be a dataset ID with
 /// 400. An exact filter naming any of them still matches nothing.
 #[test]
-#[ignore = "requires Google Cloud ADC and access to bigquery-public-data"]
+#[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
 fn an_exact_filter_that_is_not_an_id_matches_nothing() {
-    let connection = connect("bigquery-public-data");
+    // A wildcard-free table name keeps GetStatistics on its exact-lookup path too.
+    let table = scratch_table("exactfilter").replace('_', "");
+    let _cleanup = DropTable::table(&table);
+    let mut connection = connect_with_dataset();
+    execute_sql(
+        &mut connection,
+        &format!("CREATE TABLE `{table}` AS SELECT 1 AS id"),
+    );
 
-    for name in ["a*b", "shakespeare@0", "shakespeare@-3600000"] {
+    for name in [
+        "a*b".to_owned(),
+        format!("{table}@0"),
+        format!("{table}@-3600000"),
+    ] {
         let mut objects = connection
             .get_objects(
                 ObjectDepth::Tables,
                 None,
-                Some("samples"),
-                Some(name),
+                Some(SCRATCH_DATASET),
+                Some(&name),
                 None,
                 None,
             )
             .unwrap();
         let mut statistics = connection
-            .get_statistics(None, Some("samples"), Some(name), true)
+            .get_statistics(None, Some(SCRATCH_DATASET), Some(&name), true)
             .unwrap();
         for batch in [objects.next(), statistics.next()] {
             let schemas = all_struct_values(batch.unwrap().unwrap().column(1));
             assert_eq!(schemas.len(), 1, "{name}");
-            assert_eq!(str_value(schemas.column(0)), "samples");
+            assert_eq!(str_value(schemas.column(0)), SCRATCH_DATASET);
             assert_eq!(all_struct_values(schemas.column(1)).len(), 0, "{name}");
         }
     }
@@ -331,8 +400,8 @@ fn foreign_catalogs_are_enumerated_only_where_they_exist() {
     };
 
     for (db_schema, table) in [
-        (Some("samples"), Some("shakespeare")),
-        (Some("samples"), None),
+        (Some("utility_us"), Some("country_code_iso")),
+        (Some("utility_us"), None),
     ] {
         for batch in [
             objects(
@@ -346,7 +415,7 @@ fn foreign_catalogs_are_enumerated_only_where_they_exist() {
             assert_eq!(str_at(&batch, 0), "bigquery-public-data");
             let schemas = all_struct_values(batch.column(1));
             assert_eq!(schemas.len(), 1);
-            assert_eq!(str_value(schemas.column(0)), "samples");
+            assert_eq!(str_value(schemas.column(0)), "utility_us");
             assert!(!all_struct_values(schemas.column(1)).is_empty());
         }
     }
@@ -373,8 +442,8 @@ fn foreign_catalogs_are_enumerated_only_where_they_exist() {
     for catalog in ["adbc-no-such-project-7f3k2", "Nope"] {
         for (db_schema, table) in [
             (None, None),
-            (Some("samples"), None),
-            (Some("samples"), Some("shakespeare")),
+            (Some("utility_us"), None),
+            (Some("utility_us"), Some("country_code_iso")),
         ] {
             for depth in [ObjectDepth::Catalogs, ObjectDepth::All] {
                 let batch = objects(depth, catalog, db_schema, table);
@@ -422,14 +491,17 @@ fn gets_public_table_statistics() {
     let mut reader = connection
         .get_statistics(
             Some("bigquery-public-data"),
-            Some("samples"),
-            Some("shakespeare"),
+            Some("utility_us"),
+            Some("country_code_iso"),
             false,
         )
         .unwrap();
     assert_eq!(reader.schema(), schemas::GET_STATISTICS_SCHEMA.clone());
     let (table, rows, _) = row_count_statistic(&reader.next().unwrap().unwrap());
-    assert_eq!((table.as_str(), rows), ("shakespeare", SHAKESPEARE_ROWS));
+    assert_eq!(
+        (table.as_str(), rows),
+        ("country_code_iso", COUNTRY_CODE_ROWS)
+    );
     assert!(reader.next().is_none());
 }
 

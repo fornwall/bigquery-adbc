@@ -322,22 +322,36 @@ def test_emulator_runner_bootstraps_exports_and_cleans_up(tmp_path: Path, status
         "path": "/bigquery/v2/projects/emulator-project/datasets",
         "body": {"datasetReference": {"projectId": "emulator-project", "datasetId": "sq_scratch"}, "location": "US"},
     }
-    assert requests[1]["body"]["datasetReference"] == {
-        "projectId": "bigquery-public-data",
-        "datasetId": "samples",
-    }
-    assert requests[2]["body"]["tableReference"]["tableId"] == "shakespeare"
-    assert [field["name"] for field in requests[2]["body"]["schema"]["fields"]] == [
-        "word",
-        "word_count",
-        "corpus",
-        "corpus_date",
-    ]
-    assert (
-        requests[3]["path"]
-        == "/bigquery/v2/projects/bigquery-public-data/datasets/samples/tables/shakespeare/insertAll"
-    )
-    assert len(requests[3]["body"]["rows"]) == 1
+    assert len(requests) == 7
+    for start, location in [(1, "US"), (4, "EU")]:
+        dataset = f"utility_{location.lower()}"
+        assert requests[start]["body"] == {
+            "datasetReference": {"projectId": "bigquery-public-data", "datasetId": dataset},
+            "location": location,
+        }
+        table = requests[start + 1]["body"]
+        assert table["tableReference"] == {
+            "projectId": "bigquery-public-data",
+            "datasetId": dataset,
+            "tableId": "country_code_iso",
+        }
+        fields = table["schema"]["fields"]
+        assert len(fields) == 10
+        assert fields[0]["name"] == "country_name"
+        assert fields[0]["mode"] == "REQUIRED"
+        assert fields[1]["name"] == "fips_code"
+        assert fields[1]["mode"] == "NULLABLE"
+        inserted = requests[start + 2]
+        assert inserted["path"] == (
+            f"/bigquery/v2/projects/bigquery-public-data/datasets/{dataset}/tables/country_code_iso/insertAll"
+        )
+        rows = [row["json"] for row in inserted["body"]["rows"]]
+        assert len(rows) == 278
+        sweden = next(row for row in rows if row["country_name"] == "Sweden")
+        assert (sweden["alpha_2_code"], sweden["alpha_3_code"], sweden["numeric_code"]) == ("SE", "SWE", "752")
+        assert any(row["fips_code"] is None for row in rows)
+    assert requests[2]["body"]["schema"] == requests[5]["body"]["schema"]
+    assert requests[3]["body"]["rows"] == requests[6]["body"]["rows"]
     assert_process_stopped(tmp_path / "server.pid")
 
 

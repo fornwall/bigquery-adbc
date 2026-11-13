@@ -22,10 +22,10 @@ use arrow_buffer::{IntervalMonthDayNano, i256};
 use arrow_schema::{ArrowError, DataType, Field, Schema};
 
 pub(crate) use crate::project_config::project;
-/// The row count of `bigquery-public-data.samples.shakespeare`.
+/// The row count of `bigquery-public-data.utility_us.country_code_iso`.
 ///
 /// An exact count checks that an unqualified table name resolved to this fixture.
-pub(crate) const SHAKESPEARE_ROWS: i64 = 164_656;
+pub(crate) const COUNTRY_CODE_ROWS: i64 = 278;
 pub(crate) const SCRATCH_DATASET: &str = "sq_scratch";
 /// Cloud Storage bucket for dbt 2.0 object-write tests. Each test deletes its own objects.
 pub(crate) fn scratch_bucket() -> &'static str {
