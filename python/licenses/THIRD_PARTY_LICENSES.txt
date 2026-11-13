@@ -17,7 +17,7 @@ DEPENDENCIES AND DOCUMENT REFERENCES
 
 adbc_core 0.26.0
 License declaration: Apache-2.0
-Source: git+https://github.com/apache/arrow-adbc?rev=99941f19426f28ce0c4fddd280bef2897a464c81#99941f19426f28ce0c4fddd280bef2897a464c81
+Source: git+https://github.com/apache/arrow-adbc?rev=89fe37cf2050202685398cb50502e31a4d293306#89fe37cf2050202685398cb50502e31a4d293306
   [ebf31b3d15a1750ee6e7b880a14de13bcb6736b19d61c4fcef0ac3c816c34729] src/constants.rs (source notice 1)
   [ebf31b3d15a1750ee6e7b880a14de13bcb6736b19d61c4fcef0ac3c816c34729] src/error.rs (source notice 1)
   [ebf31b3d15a1750ee6e7b880a14de13bcb6736b19d61c4fcef0ac3c816c34729] src/lib.rs (source notice 1)
@@ -61,7 +61,7 @@ Source: registry+https://github.com/rust-lang/crates.io-index
 
 arrow 60.1.0
 License declaration: Apache-2.0
-Source: git+https://github.com/apache/arrow-rs?rev=eea5c84c61cca79eb86547adaa248fab5d949c2b#eea5c84c61cca79eb86547adaa248fab5d949c2b
+Source: git+https://github.com/apache/arrow-rs?rev=4454c7db5a78effea05a13a16e7f8385eff59c30#4454c7db5a78effea05a13a16e7f8385eff59c30
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] NOTICE.txt
   [7757169a172eaa0ec4a4c286f33ef847b841c03c26d2872171bcb6b9192610e8] benches/aggregate_kernels.rs (source notice 1)
@@ -139,13 +139,13 @@ Source: git+https://github.com/apache/arrow-rs?rev=eea5c84c61cca79eb86547adaa248
   [7757169a172eaa0ec4a4c286f33ef847b841c03c26d2872171bcb6b9192610e8] tests/timezone.rs (source notice 1)
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] upstream ../LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] upstream ../NOTICE.txt
-  [223635dddd4810a580835f8ca4d8d90fede8030a0349dfadf87eda6915672250] upstream ../licenserc.toml
+  [e25f88501bf4a08f3f42eefaee6b39f833083681d2c556538de70d4c05e993a9] upstream ../licenserc.toml
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] upstream LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] upstream NOTICE.txt
 
 arrow-arith 60.1.0
 License declaration: Apache-2.0
-Source: git+https://github.com/apache/arrow-rs?rev=eea5c84c61cca79eb86547adaa248fab5d949c2b#eea5c84c61cca79eb86547adaa248fab5d949c2b
+Source: git+https://github.com/apache/arrow-rs?rev=4454c7db5a78effea05a13a16e7f8385eff59c30#4454c7db5a78effea05a13a16e7f8385eff59c30
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] NOTICE.txt
   [7757169a172eaa0ec4a4c286f33ef847b841c03c26d2872171bcb6b9192610e8] benches/decimal_arithmetic.rs (source notice 1)
@@ -162,13 +162,13 @@ Source: git+https://github.com/apache/arrow-rs?rev=eea5c84c61cca79eb86547adaa248
   [7757169a172eaa0ec4a4c286f33ef847b841c03c26d2872171bcb6b9192610e8] src/temporal.rs (source notice 1)
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] upstream ../LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] upstream ../NOTICE.txt
-  [223635dddd4810a580835f8ca4d8d90fede8030a0349dfadf87eda6915672250] upstream ../licenserc.toml
+  [e25f88501bf4a08f3f42eefaee6b39f833083681d2c556538de70d4c05e993a9] upstream ../licenserc.toml
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] upstream LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] upstream NOTICE.txt
 
 arrow-array 60.1.0
 License declaration: Apache-2.0 AND MIT
-Source: git+https://github.com/apache/arrow-rs?rev=eea5c84c61cca79eb86547adaa248fab5d949c2b#eea5c84c61cca79eb86547adaa248fab5d949c2b
+Source: git+https://github.com/apache/arrow-rs?rev=4454c7db5a78effea05a13a16e7f8385eff59c30#4454c7db5a78effea05a13a16e7f8385eff59c30
   [a01a418b6ffb1de8f4c3814e386b35e1a93a14529b68f17d286550f355b298e1] LICENSE-MIT
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] NOTICE.txt
@@ -237,14 +237,14 @@ Source: git+https://github.com/apache/arrow-rs?rev=eea5c84c61cca79eb86547adaa248
   [7757169a172eaa0ec4a4c286f33ef847b841c03c26d2872171bcb6b9192610e8] src/types.rs (source notice 1)
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] upstream ../LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] upstream ../NOTICE.txt
-  [223635dddd4810a580835f8ca4d8d90fede8030a0349dfadf87eda6915672250] upstream ../licenserc.toml
+  [e25f88501bf4a08f3f42eefaee6b39f833083681d2c556538de70d4c05e993a9] upstream ../licenserc.toml
   [a01a418b6ffb1de8f4c3814e386b35e1a93a14529b68f17d286550f355b298e1] upstream LICENSE-MIT
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] upstream LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] upstream NOTICE.txt
 
 arrow-buffer 60.1.0
 License declaration: Apache-2.0
-Source: git+https://github.com/apache/arrow-rs?rev=eea5c84c61cca79eb86547adaa248fab5d949c2b#eea5c84c61cca79eb86547adaa248fab5d949c2b
+Source: git+https://github.com/apache/arrow-rs?rev=4454c7db5a78effea05a13a16e7f8385eff59c30#4454c7db5a78effea05a13a16e7f8385eff59c30
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] NOTICE.txt
   [7757169a172eaa0ec4a4c286f33ef847b841c03c26d2872171bcb6b9192610e8] benches/bit_mask.rs (source notice 1)
@@ -287,13 +287,13 @@ Source: git+https://github.com/apache/arrow-rs?rev=eea5c84c61cca79eb86547adaa248
   [7757169a172eaa0ec4a4c286f33ef847b841c03c26d2872171bcb6b9192610e8] src/util/mod.rs (source notice 1)
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] upstream ../LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] upstream ../NOTICE.txt
-  [223635dddd4810a580835f8ca4d8d90fede8030a0349dfadf87eda6915672250] upstream ../licenserc.toml
+  [e25f88501bf4a08f3f42eefaee6b39f833083681d2c556538de70d4c05e993a9] upstream ../licenserc.toml
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] upstream LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] upstream NOTICE.txt
 
 arrow-cast 60.1.0
 License declaration: Apache-2.0
-Source: git+https://github.com/apache/arrow-rs?rev=eea5c84c61cca79eb86547adaa248fab5d949c2b#eea5c84c61cca79eb86547adaa248fab5d949c2b
+Source: git+https://github.com/apache/arrow-rs?rev=4454c7db5a78effea05a13a16e7f8385eff59c30#4454c7db5a78effea05a13a16e7f8385eff59c30
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] NOTICE.txt
   [7757169a172eaa0ec4a4c286f33ef847b841c03c26d2872171bcb6b9192610e8] benches/cast_decimal.rs (source notice 1)
@@ -337,26 +337,26 @@ Source: git+https://github.com/apache/arrow-rs?rev=eea5c84c61cca79eb86547adaa248
   [7757169a172eaa0ec4a4c286f33ef847b841c03c26d2872171bcb6b9192610e8] tests/cast/struct.rs (source notice 1)
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] upstream ../LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] upstream ../NOTICE.txt
-  [223635dddd4810a580835f8ca4d8d90fede8030a0349dfadf87eda6915672250] upstream ../licenserc.toml
+  [e25f88501bf4a08f3f42eefaee6b39f833083681d2c556538de70d4c05e993a9] upstream ../licenserc.toml
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] upstream LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] upstream NOTICE.txt
 
 arrow-cmp 60.1.0
 License declaration: Apache-2.0
-Source: git+https://github.com/apache/arrow-rs?rev=eea5c84c61cca79eb86547adaa248fab5d949c2b#eea5c84c61cca79eb86547adaa248fab5d949c2b
+Source: git+https://github.com/apache/arrow-rs?rev=4454c7db5a78effea05a13a16e7f8385eff59c30#4454c7db5a78effea05a13a16e7f8385eff59c30
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] NOTICE.txt
   [7757169a172eaa0ec4a4c286f33ef847b841c03c26d2872171bcb6b9192610e8] benches/dict_cmp.rs (source notice 1)
   [7757169a172eaa0ec4a4c286f33ef847b841c03c26d2872171bcb6b9192610e8] src/lib.rs (source notice 1)
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] upstream ../LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] upstream ../NOTICE.txt
-  [223635dddd4810a580835f8ca4d8d90fede8030a0349dfadf87eda6915672250] upstream ../licenserc.toml
+  [e25f88501bf4a08f3f42eefaee6b39f833083681d2c556538de70d4c05e993a9] upstream ../licenserc.toml
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] upstream LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] upstream NOTICE.txt
 
 arrow-data 60.1.0
 License declaration: Apache-2.0
-Source: git+https://github.com/apache/arrow-rs?rev=eea5c84c61cca79eb86547adaa248fab5d949c2b#eea5c84c61cca79eb86547adaa248fab5d949c2b
+Source: git+https://github.com/apache/arrow-rs?rev=4454c7db5a78effea05a13a16e7f8385eff59c30#4454c7db5a78effea05a13a16e7f8385eff59c30
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] NOTICE.txt
   [7757169a172eaa0ec4a4c286f33ef847b841c03c26d2872171bcb6b9192610e8] src/byte_view.rs (source notice 1)
@@ -394,13 +394,13 @@ Source: git+https://github.com/apache/arrow-rs?rev=eea5c84c61cca79eb86547adaa248
   [7757169a172eaa0ec4a4c286f33ef847b841c03c26d2872171bcb6b9192610e8] src/transform/variable_size.rs (source notice 1)
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] upstream ../LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] upstream ../NOTICE.txt
-  [223635dddd4810a580835f8ca4d8d90fede8030a0349dfadf87eda6915672250] upstream ../licenserc.toml
+  [e25f88501bf4a08f3f42eefaee6b39f833083681d2c556538de70d4c05e993a9] upstream ../licenserc.toml
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] upstream LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] upstream NOTICE.txt
 
 arrow-ipc 60.1.0
 License declaration: Apache-2.0
-Source: git+https://github.com/apache/arrow-rs?rev=eea5c84c61cca79eb86547adaa248fab5d949c2b#eea5c84c61cca79eb86547adaa248fab5d949c2b
+Source: git+https://github.com/apache/arrow-rs?rev=4454c7db5a78effea05a13a16e7f8385eff59c30#4454c7db5a78effea05a13a16e7f8385eff59c30
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] NOTICE.txt
   [7757169a172eaa0ec4a4c286f33ef847b841c03c26d2872171bcb6b9192610e8] benches/ipc_reader.rs (source notice 1)
@@ -422,13 +422,13 @@ Source: git+https://github.com/apache/arrow-rs?rev=eea5c84c61cca79eb86547adaa248
   [7757169a172eaa0ec4a4c286f33ef847b841c03c26d2872171bcb6b9192610e8] tests/test_delta_dictionary.rs (source notice 1)
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] upstream ../LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] upstream ../NOTICE.txt
-  [223635dddd4810a580835f8ca4d8d90fede8030a0349dfadf87eda6915672250] upstream ../licenserc.toml
+  [e25f88501bf4a08f3f42eefaee6b39f833083681d2c556538de70d4c05e993a9] upstream ../licenserc.toml
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] upstream LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] upstream NOTICE.txt
 
 arrow-ord 60.1.0
 License declaration: Apache-2.0
-Source: git+https://github.com/apache/arrow-rs?rev=eea5c84c61cca79eb86547adaa248fab5d949c2b#eea5c84c61cca79eb86547adaa248fab5d949c2b
+Source: git+https://github.com/apache/arrow-rs?rev=4454c7db5a78effea05a13a16e7f8385eff59c30#4454c7db5a78effea05a13a16e7f8385eff59c30
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] NOTICE.txt
   [7757169a172eaa0ec4a4c286f33ef847b841c03c26d2872171bcb6b9192610e8] src/cmp.rs (source notice 1)
@@ -440,13 +440,13 @@ Source: git+https://github.com/apache/arrow-rs?rev=eea5c84c61cca79eb86547adaa248
   [7757169a172eaa0ec4a4c286f33ef847b841c03c26d2872171bcb6b9192610e8] src/sort.rs (source notice 1)
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] upstream ../LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] upstream ../NOTICE.txt
-  [223635dddd4810a580835f8ca4d8d90fede8030a0349dfadf87eda6915672250] upstream ../licenserc.toml
+  [e25f88501bf4a08f3f42eefaee6b39f833083681d2c556538de70d4c05e993a9] upstream ../licenserc.toml
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] upstream LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] upstream NOTICE.txt
 
 arrow-row 60.1.0
 License declaration: Apache-2.0
-Source: git+https://github.com/apache/arrow-rs?rev=eea5c84c61cca79eb86547adaa248fab5d949c2b#eea5c84c61cca79eb86547adaa248fab5d949c2b
+Source: git+https://github.com/apache/arrow-rs?rev=4454c7db5a78effea05a13a16e7f8385eff59c30#4454c7db5a78effea05a13a16e7f8385eff59c30
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] NOTICE.txt
   [7757169a172eaa0ec4a4c286f33ef847b841c03c26d2872171bcb6b9192610e8] src/fixed.rs (source notice 1)
@@ -456,13 +456,13 @@ Source: git+https://github.com/apache/arrow-rs?rev=eea5c84c61cca79eb86547adaa248
   [7757169a172eaa0ec4a4c286f33ef847b841c03c26d2872171bcb6b9192610e8] src/variable.rs (source notice 1)
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] upstream ../LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] upstream ../NOTICE.txt
-  [223635dddd4810a580835f8ca4d8d90fede8030a0349dfadf87eda6915672250] upstream ../licenserc.toml
+  [e25f88501bf4a08f3f42eefaee6b39f833083681d2c556538de70d4c05e993a9] upstream ../licenserc.toml
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] upstream LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] upstream NOTICE.txt
 
 arrow-schema 60.1.0
 License declaration: Apache-2.0
-Source: git+https://github.com/apache/arrow-rs?rev=eea5c84c61cca79eb86547adaa248fab5d949c2b#eea5c84c61cca79eb86547adaa248fab5d949c2b
+Source: git+https://github.com/apache/arrow-rs?rev=4454c7db5a78effea05a13a16e7f8385eff59c30#4454c7db5a78effea05a13a16e7f8385eff59c30
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] NOTICE.txt
   [7757169a172eaa0ec4a4c286f33ef847b841c03c26d2872171bcb6b9192610e8] benches/ffi.rs (source notice 1)
@@ -488,13 +488,13 @@ Source: git+https://github.com/apache/arrow-rs?rev=eea5c84c61cca79eb86547adaa248
   [7757169a172eaa0ec4a4c286f33ef847b841c03c26d2872171bcb6b9192610e8] src/schema.rs (source notice 1)
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] upstream ../LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] upstream ../NOTICE.txt
-  [223635dddd4810a580835f8ca4d8d90fede8030a0349dfadf87eda6915672250] upstream ../licenserc.toml
+  [e25f88501bf4a08f3f42eefaee6b39f833083681d2c556538de70d4c05e993a9] upstream ../licenserc.toml
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] upstream LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] upstream NOTICE.txt
 
 arrow-select 60.1.0
 License declaration: Apache-2.0
-Source: git+https://github.com/apache/arrow-rs?rev=eea5c84c61cca79eb86547adaa248fab5d949c2b#eea5c84c61cca79eb86547adaa248fab5d949c2b
+Source: git+https://github.com/apache/arrow-rs?rev=4454c7db5a78effea05a13a16e7f8385eff59c30#4454c7db5a78effea05a13a16e7f8385eff59c30
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] NOTICE.txt
   [7757169a172eaa0ec4a4c286f33ef847b841c03c26d2872171bcb6b9192610e8] benches/filter_bits.rs (source notice 1)
@@ -520,13 +520,13 @@ Source: git+https://github.com/apache/arrow-rs?rev=eea5c84c61cca79eb86547adaa248
   [7757169a172eaa0ec4a4c286f33ef847b841c03c26d2872171bcb6b9192610e8] src/zip.rs (source notice 1)
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] upstream ../LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] upstream ../NOTICE.txt
-  [223635dddd4810a580835f8ca4d8d90fede8030a0349dfadf87eda6915672250] upstream ../licenserc.toml
+  [e25f88501bf4a08f3f42eefaee6b39f833083681d2c556538de70d4c05e993a9] upstream ../licenserc.toml
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] upstream LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] upstream NOTICE.txt
 
 arrow-string 60.1.0
 License declaration: Apache-2.0
-Source: git+https://github.com/apache/arrow-rs?rev=eea5c84c61cca79eb86547adaa248fab5d949c2b#eea5c84c61cca79eb86547adaa248fab5d949c2b
+Source: git+https://github.com/apache/arrow-rs?rev=4454c7db5a78effea05a13a16e7f8385eff59c30#4454c7db5a78effea05a13a16e7f8385eff59c30
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] NOTICE.txt
   [7757169a172eaa0ec4a4c286f33ef847b841c03c26d2872171bcb6b9192610e8] src/binary_like.rs (source notice 1)
@@ -540,7 +540,7 @@ Source: git+https://github.com/apache/arrow-rs?rev=eea5c84c61cca79eb86547adaa248
   [7757169a172eaa0ec4a4c286f33ef847b841c03c26d2872171bcb6b9192610e8] src/substring.rs (source notice 1)
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] upstream ../LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] upstream ../NOTICE.txt
-  [223635dddd4810a580835f8ca4d8d90fede8030a0349dfadf87eda6915672250] upstream ../licenserc.toml
+  [e25f88501bf4a08f3f42eefaee6b39f833083681d2c556538de70d4c05e993a9] upstream ../licenserc.toml
   [03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72] upstream LICENSE.txt
   [e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6] upstream NOTICE.txt
 
@@ -833,7 +833,7 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2] LICENSE-APACHE
   [7365cc8878a1d7ce155a58c4ca09c3d7a6be413efa5334a80ea842912b669349] LICENSE-MIT
 
-errno 0.3.14
+errno 0.3.15
 License declaration: MIT OR Apache-2.0
 Source: registry+https://github.com/rust-lang/crates.io-index
   [a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2] LICENSE-APACHE
@@ -959,7 +959,7 @@ Source: registry+https://github.com/rust-lang/crates.io-index
 
 google-cloud-api 1.8.0
 License declaration: Apache-2.0
-Source: git+https://github.com/googleapis/google-cloud-rust?rev=9ba338718561739ab257e87502516d4be42dd5d1#9ba338718561739ab257e87502516d4be42dd5d1
+Source: git+https://github.com/googleapis/google-cloud-rust?rev=ccde00f3cd0a89b4c3c380d356b09b5695b4116a#ccde00f3cd0a89b4c3c380d356b09b5695b4116a
   [79f116abbf43c37607f2f1a57b8b6615ad0a589afa52e695812728fe9a74d73e] src/lib.rs (source notice 1)
   [79f116abbf43c37607f2f1a57b8b6615ad0a589afa52e695812728fe9a74d73e] src/model.rs (source notice 1)
   [79f116abbf43c37607f2f1a57b8b6615ad0a589afa52e695812728fe9a74d73e] src/model/debug.rs (source notice 1)
@@ -967,9 +967,9 @@ Source: git+https://github.com/googleapis/google-cloud-rust?rev=9ba338718561739a
   [79f116abbf43c37607f2f1a57b8b6615ad0a589afa52e695812728fe9a74d73e] src/model/serialize.rs (source notice 1)
   [cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30] upstream ../../../../LICENSE
 
-google-cloud-auth 1.18.0
+google-cloud-auth 1.19.0
 License declaration: Apache-2.0
-Source: git+https://github.com/googleapis/google-cloud-rust?rev=9ba338718561739ab257e87502516d4be42dd5d1#9ba338718561739ab257e87502516d4be42dd5d1
+Source: git+https://github.com/googleapis/google-cloud-rust?rev=ccde00f3cd0a89b4c3c380d356b09b5695b4116a#ccde00f3cd0a89b4c3c380d356b09b5695b4116a
   [d537bfdb5e150a25110d8265af23aeb96ab4483e825eea1360cb5eaf095d3e57] build.rs (source notice 1)
   [6cc237bcd2e6e398183d5b6b654e27da38582e6b7861c121d329f2655b5f0c29] src/access_boundary.rs (source notice 1)
   [d537bfdb5e150a25110d8265af23aeb96ab4483e825eea1360cb5eaf095d3e57] src/build_errors.rs (source notice 1)
@@ -1020,9 +1020,9 @@ Source: git+https://github.com/googleapis/google-cloud-rust?rev=9ba338718561739a
   [6cc237bcd2e6e398183d5b6b654e27da38582e6b7861c121d329f2655b5f0c29] tests/transient.rs (source notice 1)
   [cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30] upstream ../../LICENSE
 
-google-cloud-bigquery 1.0.0
+google-cloud-bigquery 0.20.0
 License declaration: Apache-2.0
-Source: git+https://github.com/googleapis/google-cloud-rust?rev=9ba338718561739ab257e87502516d4be42dd5d1#9ba338718561739ab257e87502516d4be42dd5d1
+Source: git+https://github.com/googleapis/google-cloud-rust?rev=ccde00f3cd0a89b4c3c380d356b09b5695b4116a#ccde00f3cd0a89b4c3c380d356b09b5695b4116a
   [6cc237bcd2e6e398183d5b6b654e27da38582e6b7861c121d329f2655b5f0c29] benchmarks/queries/src/args.rs (source notice 1)
   [6cc237bcd2e6e398183d5b6b654e27da38582e6b7861c121d329f2655b5f0c29] benchmarks/queries/src/main.rs (source notice 1)
   [6cc237bcd2e6e398183d5b6b654e27da38582e6b7861c121d329f2655b5f0c29] benchmarks/queries/src/metrics.rs (source notice 1)
@@ -1137,6 +1137,7 @@ Source: git+https://github.com/googleapis/google-cloud-rust?rev=9ba338718561739a
   [6cc237bcd2e6e398183d5b6b654e27da38582e6b7861c121d329f2655b5f0c29] src/write/pool.rs (source notice 1)
   [6cc237bcd2e6e398183d5b6b654e27da38582e6b7861c121d329f2655b5f0c29] src/write/retry_policy.rs (source notice 1)
   [6cc237bcd2e6e398183d5b6b654e27da38582e6b7861c121d329f2655b5f0c29] src/write/runner.rs (source notice 1)
+  [6cc237bcd2e6e398183d5b6b654e27da38582e6b7861c121d329f2655b5f0c29] src/write/schema.rs (source notice 1)
   [6cc237bcd2e6e398183d5b6b654e27da38582e6b7861c121d329f2655b5f0c29] src/write/status.rs (source notice 1)
   [6cc237bcd2e6e398183d5b6b654e27da38582e6b7861c121d329f2655b5f0c29] src/write/stream.rs (source notice 1)
   [6cc237bcd2e6e398183d5b6b654e27da38582e6b7861c121d329f2655b5f0c29] src/write/stream_type.rs (source notice 1)
@@ -1170,15 +1171,15 @@ Source: git+https://github.com/googleapis/google-cloud-rust?rev=9ba338718561739a
   [6cc237bcd2e6e398183d5b6b654e27da38582e6b7861c121d329f2655b5f0c29] tests/reader_tests.rs (source notice 1)
   [cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30] upstream ../../LICENSE
 
-google-cloud-bigquery-derive 0.2.0
+google-cloud-bigquery-derive 0.3.0
 License declaration: Apache-2.0
-Source: git+https://github.com/googleapis/google-cloud-rust?rev=9ba338718561739ab257e87502516d4be42dd5d1#9ba338718561739ab257e87502516d4be42dd5d1
+Source: git+https://github.com/googleapis/google-cloud-rust?rev=ccde00f3cd0a89b4c3c380d356b09b5695b4116a#ccde00f3cd0a89b4c3c380d356b09b5695b4116a
   [6cc237bcd2e6e398183d5b6b654e27da38582e6b7861c121d329f2655b5f0c29] src/lib.rs (source notice 1)
   [cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30] upstream ../../LICENSE
 
 google-cloud-bigquery-v2 1.1.0
 License declaration: Apache-2.0
-Source: git+https://github.com/googleapis/google-cloud-rust?rev=9ba338718561739ab257e87502516d4be42dd5d1#9ba338718561739ab257e87502516d4be42dd5d1
+Source: git+https://github.com/googleapis/google-cloud-rust?rev=ccde00f3cd0a89b4c3c380d356b09b5695b4116a#ccde00f3cd0a89b4c3c380d356b09b5695b4116a
   [79f116abbf43c37607f2f1a57b8b6615ad0a589afa52e695812728fe9a74d73e] src/builder.rs (source notice 1)
   [79f116abbf43c37607f2f1a57b8b6615ad0a589afa52e695812728fe9a74d73e] src/client.rs (source notice 1)
   [6cc237bcd2e6e398183d5b6b654e27da38582e6b7861c121d329f2655b5f0c29] src/job_poller.rs (source notice 1)
@@ -1209,7 +1210,7 @@ Source: git+https://github.com/googleapis/google-cloud-rust?rev=9ba338718561739a
 
 google-cloud-gax 1.15.0
 License declaration: Apache-2.0
-Source: git+https://github.com/googleapis/google-cloud-rust?rev=9ba338718561739ab257e87502516d4be42dd5d1#9ba338718561739ab257e87502516d4be42dd5d1
+Source: git+https://github.com/googleapis/google-cloud-rust?rev=ccde00f3cd0a89b4c3c380d356b09b5695b4116a#ccde00f3cd0a89b4c3c380d356b09b5695b4116a
   [d537bfdb5e150a25110d8265af23aeb96ab4483e825eea1360cb5eaf095d3e57] src/backoff_policy.rs (source notice 1)
   [d537bfdb5e150a25110d8265af23aeb96ab4483e825eea1360cb5eaf095d3e57] src/client_builder.rs (source notice 1)
   [2ceaf7af282272d93947405ab9f546a85585ae50aafe326f186e2927a9c688e7] src/error.rs (source notice 1)
@@ -1240,9 +1241,9 @@ Source: git+https://github.com/googleapis/google-cloud-rust?rev=9ba338718561739a
   [d537bfdb5e150a25110d8265af23aeb96ab4483e825eea1360cb5eaf095d3e57] tests/retry_throttler.rs (source notice 1)
   [cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30] upstream ../../LICENSE
 
-google-cloud-gax-internal 0.7.21
+google-cloud-gax-internal 0.7.22
 License declaration: Apache-2.0
-Source: git+https://github.com/googleapis/google-cloud-rust?rev=9ba338718561739ab257e87502516d4be42dd5d1#9ba338718561739ab257e87502516d4be42dd5d1
+Source: git+https://github.com/googleapis/google-cloud-rust?rev=ccde00f3cd0a89b4c3c380d356b09b5695b4116a#ccde00f3cd0a89b4c3c380d356b09b5695b4116a
   [2ceaf7af282272d93947405ab9f546a85585ae50aafe326f186e2927a9c688e7] build.rs (source notice 1)
   [2ceaf7af282272d93947405ab9f546a85585ae50aafe326f186e2927a9c688e7] echo-server/src/lib.rs (source notice 1)
   [d537bfdb5e150a25110d8265af23aeb96ab4483e825eea1360cb5eaf095d3e57] grpc-server/build.rs (source notice 1)
@@ -1321,7 +1322,7 @@ Source: git+https://github.com/googleapis/google-cloud-rust?rev=9ba338718561739a
 
 google-cloud-longrunning 1.14.0
 License declaration: Apache-2.0
-Source: git+https://github.com/googleapis/google-cloud-rust?rev=9ba338718561739ab257e87502516d4be42dd5d1#9ba338718561739ab257e87502516d4be42dd5d1
+Source: git+https://github.com/googleapis/google-cloud-rust?rev=ccde00f3cd0a89b4c3c380d356b09b5695b4116a#ccde00f3cd0a89b4c3c380d356b09b5695b4116a
   [286e5e6fa9e4a2e9d199c739b23b2b8cfe9b9676170a444a7b919484779084ca] src/builder.rs (source notice 1)
   [286e5e6fa9e4a2e9d199c739b23b2b8cfe9b9676170a444a7b919484779084ca] src/client.rs (source notice 1)
   [286e5e6fa9e4a2e9d199c739b23b2b8cfe9b9676170a444a7b919484779084ca] src/lib.rs (source notice 1)
@@ -1335,9 +1336,9 @@ Source: git+https://github.com/googleapis/google-cloud-rust?rev=9ba338718561739a
   [286e5e6fa9e4a2e9d199c739b23b2b8cfe9b9676170a444a7b919484779084ca] src/transport.rs (source notice 1)
   [cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30] upstream ../../../LICENSE
 
-google-cloud-lro 1.11.0
+google-cloud-lro 1.12.0
 License declaration: Apache-2.0
-Source: git+https://github.com/googleapis/google-cloud-rust?rev=9ba338718561739ab257e87502516d4be42dd5d1#9ba338718561739ab257e87502516d4be42dd5d1
+Source: git+https://github.com/googleapis/google-cloud-rust?rev=ccde00f3cd0a89b4c3c380d356b09b5695b4116a#ccde00f3cd0a89b4c3c380d356b09b5695b4116a
   [d537bfdb5e150a25110d8265af23aeb96ab4483e825eea1360cb5eaf095d3e57] src/details.rs (source notice 1)
   [d537bfdb5e150a25110d8265af23aeb96ab4483e825eea1360cb5eaf095d3e57] src/internal.rs (source notice 1)
   [d537bfdb5e150a25110d8265af23aeb96ab4483e825eea1360cb5eaf095d3e57] src/internal/aip151.rs (source notice 1)
@@ -1350,7 +1351,7 @@ Source: git+https://github.com/googleapis/google-cloud-rust?rev=9ba338718561739a
 
 google-cloud-rpc 1.6.0
 License declaration: Apache-2.0
-Source: git+https://github.com/googleapis/google-cloud-rust?rev=9ba338718561739ab257e87502516d4be42dd5d1#9ba338718561739ab257e87502516d4be42dd5d1
+Source: git+https://github.com/googleapis/google-cloud-rust?rev=ccde00f3cd0a89b4c3c380d356b09b5695b4116a#ccde00f3cd0a89b4c3c380d356b09b5695b4116a
   [286e5e6fa9e4a2e9d199c739b23b2b8cfe9b9676170a444a7b919484779084ca] src/lib.rs (source notice 1)
   [286e5e6fa9e4a2e9d199c739b23b2b8cfe9b9676170a444a7b919484779084ca] src/model.rs (source notice 1)
   [286e5e6fa9e4a2e9d199c739b23b2b8cfe9b9676170a444a7b919484779084ca] src/model/debug.rs (source notice 1)
@@ -1360,7 +1361,7 @@ Source: git+https://github.com/googleapis/google-cloud-rust?rev=9ba338718561739a
 
 google-cloud-type 1.6.0
 License declaration: Apache-2.0
-Source: git+https://github.com/googleapis/google-cloud-rust?rev=9ba338718561739ab257e87502516d4be42dd5d1#9ba338718561739ab257e87502516d4be42dd5d1
+Source: git+https://github.com/googleapis/google-cloud-rust?rev=ccde00f3cd0a89b4c3c380d356b09b5695b4116a#ccde00f3cd0a89b4c3c380d356b09b5695b4116a
   [286e5e6fa9e4a2e9d199c739b23b2b8cfe9b9676170a444a7b919484779084ca] src/lib.rs (source notice 1)
   [286e5e6fa9e4a2e9d199c739b23b2b8cfe9b9676170a444a7b919484779084ca] src/model.rs (source notice 1)
   [286e5e6fa9e4a2e9d199c739b23b2b8cfe9b9676170a444a7b919484779084ca] src/model/debug.rs (source notice 1)
@@ -1368,9 +1369,9 @@ Source: git+https://github.com/googleapis/google-cloud-rust?rev=9ba338718561739a
   [286e5e6fa9e4a2e9d199c739b23b2b8cfe9b9676170a444a7b919484779084ca] src/model/serialize.rs (source notice 1)
   [cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30] upstream ../../../LICENSE
 
-google-cloud-wkt 1.10.0
+google-cloud-wkt 1.11.0
 License declaration: Apache-2.0
-Source: git+https://github.com/googleapis/google-cloud-rust?rev=9ba338718561739ab257e87502516d4be42dd5d1#9ba338718561739ab257e87502516d4be42dd5d1
+Source: git+https://github.com/googleapis/google-cloud-rust?rev=ccde00f3cd0a89b4c3c380d356b09b5695b4116a#ccde00f3cd0a89b4c3c380d356b09b5695b4116a
   [2ceaf7af282272d93947405ab9f546a85585ae50aafe326f186e2927a9c688e7] src/any.rs (source notice 1)
   [2ceaf7af282272d93947405ab9f546a85585ae50aafe326f186e2927a9c688e7] src/duration.rs (source notice 1)
   [2ceaf7af282272d93947405ab9f546a85585ae50aafe326f186e2927a9c688e7] src/empty.rs (source notice 1)
@@ -1575,14 +1576,14 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a] LICENSE-APACHE
   [23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3] LICENSE-MIT
 
-jiff 0.2.42
+jiff 0.2.43
 License declaration: Unlicense OR MIT
 Source: registry+https://github.com/rust-lang/crates.io-index
   [01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f] COPYING
   [0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f] LICENSE-MIT
   [7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c] UNLICENSE
 
-jiff-core 0.1.4
+jiff-core 0.1.5
 License declaration: Unlicense OR MIT
 Source: registry+https://github.com/rust-lang/crates.io-index
   [01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f] COPYING
@@ -2040,17 +2041,17 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a] LICENSE-APACHE
   [23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3] LICENSE-MIT
 
-prost 0.14.5
+prost 0.14.6
 License declaration: Apache-2.0
 Source: registry+https://github.com/rust-lang/crates.io-index
   [a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2] LICENSE
 
-prost-derive 0.14.5
+prost-derive 0.14.6
 License declaration: Apache-2.0
 Source: registry+https://github.com/rust-lang/crates.io-index
   [a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2] LICENSE
 
-prost-types 0.14.5
+prost-types 0.14.6
 License declaration: Apache-2.0
 Source: registry+https://github.com/rust-lang/crates.io-index
   [a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2] LICENSE
@@ -2536,7 +2537,7 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4] LICENSE-APACHE
   [1c7cf76689c837a68ed8d704994e52a0f2940c087958f860d17f3186afbdcc0c] LICENSE-MIT
 
-rustls-webpki 0.103.16
+rustls-webpki 0.103.17
 License declaration: ISC
 Source: registry+https://github.com/rust-lang/crates.io-index
   [5b698ca13897be3afdb7174256fa1574f8c6892b8bea1a66dd6469d3fe27885a] LICENSE
@@ -3272,20 +3273,21 @@ License declaration: MIT
 Source: registry+https://github.com/rust-lang/crates.io-index
   [23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3] LICENSE-MIT
 
-zstd 0.14.3
+zstd 0.14.4
 License declaration: BSD-3-Clause
 Source: registry+https://github.com/rust-lang/crates.io-index
   [ce4868c8e4ebe47a7d4b3c93dbf6b802033e5ae2fa7638098173f80836daac60] LICENSE
 
-zstd-safe 8.2.0
+zstd-safe 8.3.0
 License declaration: BSD-3-Clause
 Source: registry+https://github.com/rust-lang/crates.io-index
   [ce4868c8e4ebe47a7d4b3c93dbf6b802033e5ae2fa7638098173f80836daac60] LICENSE
 
-zstd-sys 2.1.2+zstd.1.5.7
-License declaration: BSD-3-Clause
+zstd-sys 2.1.3+zstd.1.5.7
+License declaration: BSD-3-Clause AND BSD-2-Clause
 Source: registry+https://github.com/rust-lang/crates.io-index
   [ce4868c8e4ebe47a7d4b3c93dbf6b802033e5ae2fa7638098173f80836daac60] LICENSE
+  [982cd76c8a6b5c597aa999be672c4f16b953eb6d074fe29c0a931d7aae2c8fc2] LICENSE.BSD-2-Clause
   [bf7017a73a95ea63bf3716b13ec2bcd79c92942356e3408c6fb66332bad6d977] LICENSE.BSD-3-Clause
   [2b473bca128be535d093617cc204b2df792bf48d17e7f40496d115a49a2d14e6] src/bindings_zdict.rs (source notice 1)
   [2b473bca128be535d093617cc204b2df792bf48d17e7f40496d115a49a2d14e6] src/bindings_zdict_experimental.rs (source notice 1)
@@ -5405,85 +5407,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-
-
-==============================================================================
-DOCUMENT 223635dddd4810a580835f8ca4d8d90fede8030a0349dfadf87eda6915672250
-==============================================================================
-# SPDX-License-Identifier: Apache-2.0
-# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
-# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
-
-[header]
-# All three SPDX tags are required by the ASF source header policy:
-# https://www.apache.org/legal/src-headers.html#is-an-spdx-form-of-the-source-header-acceptable
-text = """
-SPDX-License-Identifier: Apache-2.0
-SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
-SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
-"""
-
-[files]
-excludes = [
-  # License and attribution texts do not need source-file headers.
-  "**/LICENSE*",
-  "**/NOTICE*",
-  # Git metadata and generated dependency/submodule commit lists.
-  ".gitattributes",
-  "**/.gitignore",
-  ".gitmodules",
-  ".gitmodules-commits",
-  "**/Cargo.lock",
-  # Test fixtures and expected output must retain their data formats.
-  "arrow-avro/test/data/*.avro",
-  "arrow-avro/test/data/*.avro.gz",
-  "arrow-csv/test/data/**/*.csv",
-  "arrow-json/test/data/*.json",
-  "arrow-json/test/data/*.json.gz",
-  "arrow-integration-test/data/*.json",
-  "parquet/tests/arrow_reader/*.bin",
-  "parquet/tests/arrow_reader/*.parquet",
-  "parquet/src/bin/parquet-fromcsv-help.txt",
-  # PEM certificates and private keys used by the Flight examples.
-  "arrow-flight/examples/data/*.pem",
-  "arrow-flight/examples/data/*.key",
-  # Preserve upstream ASF header formatting in files copied from apache/arrow.
-  "format/Flight.proto",
-  "format/FlightSql.proto",
-  "format/README.rst",
-  # Derived from the MIT-licensed chronoutil crate; retain its MIT notice.
-  "arrow-array/src/delta.rs",
-  # Generated by prost-build from ASF-licensed format/Flight.proto and
-  # format/FlightSql.proto; the generated files have no ASF header.
-  "arrow-flight/src/arrow.flight.protocol.rs",
-  "arrow-flight/src/sql/arrow.flight.protocol.sql.rs",
-  # We don't want license showing up on templates
-  ".github/pull_request_template.md",
-  ".github/ISSUE_TEMPLATE/bug_report.yml",
-  ".github/ISSUE_TEMPLATE/config.yml",
-  ".github/ISSUE_TEMPLATE/feature_request.yml",
-  # TODO: figure out this provenance
-  "arrow-flight/examples/data/gen_certs.sh",
-]
-
-[styles.markdown_asf]
-kind = "block"
-start = "<!---"
-prefix = "  "
-end = "-->"
-
-[[rules]]
-extensions = ["md"]
-style_out = "markdown_asf"
-
-# Preserve the line-comment headers in JavaScript and FlatBuffers schemas.
-[[rules]]
-extensions = ["cjs", "fbs"]
-style_out = "doubleslash"
-
-[[rules]]
-filenames = ["requirements.in", "requirements.txt"]
-style_out = "script"
 
 
 ==============================================================================
@@ -14992,6 +14915,40 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+
+==============================================================================
+DOCUMENT 982cd76c8a6b5c597aa999be672c4f16b953eb6d074fe29c0a931d7aae2c8fc2
+==============================================================================
+The decoders for legacy formats, in zstd/lib/legacy/, include code under the
+2-clause BSD license:
+
+BSD 2-Clause License
+
+Copyright (C) 2013-2016, Yann Collet.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+    * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
 ==============================================================================
@@ -24616,6 +24573,87 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+
+==============================================================================
+DOCUMENT e25f88501bf4a08f3f42eefaee6b39f833083681d2c556538de70d4c05e993a9
+==============================================================================
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+[header]
+# All three SPDX tags are required by the ASF source header policy:
+# https://www.apache.org/legal/src-headers.html#is-an-spdx-form-of-the-source-header-acceptable
+text = """
+SPDX-License-Identifier: Apache-2.0
+SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+"""
+
+[files]
+excludes = [
+  # Exclusion file for ATR which runs its own header check
+  ".rat-excludes",
+  # License and attribution texts do not need source-file headers.
+  "**/LICENSE*",
+  "**/NOTICE*",
+  # Git metadata and generated dependency/submodule commit lists.
+  ".gitattributes",
+  "**/.gitignore",
+  ".gitmodules",
+  ".gitmodules-commits",
+  "**/Cargo.lock",
+  # Test fixtures and expected output must retain their data formats.
+  "arrow-avro/test/data/*.avro",
+  "arrow-avro/test/data/*.avro.gz",
+  "arrow-csv/test/data/**/*.csv",
+  "arrow-json/test/data/*.json",
+  "arrow-json/test/data/*.json.gz",
+  "arrow-integration-test/data/*.json",
+  "parquet/tests/arrow_reader/*.bin",
+  "parquet/tests/arrow_reader/*.parquet",
+  "parquet/src/bin/parquet-fromcsv-help.txt",
+  # PEM certificates and private keys used by the Flight examples.
+  "arrow-flight/examples/data/*.pem",
+  "arrow-flight/examples/data/*.key",
+  # Preserve upstream ASF header formatting in files copied from apache/arrow.
+  "format/Flight.proto",
+  "format/FlightSql.proto",
+  "format/README.rst",
+  # Derived from the MIT-licensed chronoutil crate; retain its MIT notice.
+  "arrow-array/src/delta.rs",
+  # Generated by prost-build from ASF-licensed format/Flight.proto and
+  # format/FlightSql.proto; the generated files have no ASF header.
+  "arrow-flight/src/arrow.flight.protocol.rs",
+  "arrow-flight/src/sql/arrow.flight.protocol.sql.rs",
+  # We don't want license showing up on templates
+  ".github/pull_request_template.md",
+  ".github/ISSUE_TEMPLATE/bug_report.yml",
+  ".github/ISSUE_TEMPLATE/config.yml",
+  ".github/ISSUE_TEMPLATE/feature_request.yml",
+  # TODO: figure out this provenance
+  "arrow-flight/examples/data/gen_certs.sh",
+]
+
+[styles.markdown_asf]
+kind = "block"
+start = "<!---"
+prefix = "  "
+end = "-->"
+
+[[rules]]
+extensions = ["md"]
+style_out = "markdown_asf"
+
+# Preserve the line-comment headers in JavaScript and FlatBuffers schemas.
+[[rules]]
+extensions = ["cjs", "fbs"]
+style_out = "doubleslash"
+
+[[rules]]
+filenames = ["requirements.in", "requirements.txt"]
+style_out = "script"
 
 
 ==============================================================================

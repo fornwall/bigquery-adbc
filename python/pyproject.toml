@@ -45,12 +45,12 @@ dependencies = [
 [project.optional-dependencies]
 # The manager's dbapi extra also installs pandas; this Arrow API needs only PyArrow.
 dbapi = [
-    "pyarrow>=26.0.0",
+    "pyarrow>=26.0.1",
 ]
 # Everything needed for `Cursor.fetch_df()`, including the DB-API facade.
 pandas = [
     "pandas",
-    "pyarrow>=26.0.0",
+    "pyarrow>=26.0.1",
 ]
 
 [project.urls]
@@ -63,10 +63,10 @@ Changelog = "https://github.com/fornwall/bigquery-adbc/blob/main/CHANGELOG.md"
 [dependency-groups]
 dev = [
     "packaging>=26.3",
-    "pyarrow>=26.0.0",
+    "pyarrow>=26.0.1",
     "pyrefly>=1.4.1",
     "pytest>=9.2.0",
-    "ruff>=0.17.4",
+    "ruff>=0.17.5",
     "setuptools>=84.2.1",
     "types-setuptools>=84.2.0.20261104",
 ]
@@ -74,7 +74,7 @@ dev = [
 [tool.uv.sources]
 # Use the same ADBC revision as Cargo and the integration suites. Published metadata
 # keeps the released dependency range; CI tests both managers.
-adbc-driver-manager = { git = "https://github.com/apache/arrow-adbc.git", rev = "99941f19426f28ce0c4fddd280bef2897a464c81", subdirectory = "python/adbc_driver_manager" }
+adbc-driver-manager = { git = "https://github.com/apache/arrow-adbc.git", rev = "89fe37cf2050202685398cb50502e31a4d293306", subdirectory = "python/adbc_driver_manager" }
 
 [tool.uv]
 # The backend reads the version and compiles the driver from the parent tree.

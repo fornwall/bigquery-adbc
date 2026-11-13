@@ -15,7 +15,7 @@ Depend on it and on `adbc_core`, which defines the traits:
 
 ```toml
 bigquery-adbc = { git = "https://github.com/fornwall/bigquery-adbc", default-features = false }
-adbc_core = { git = "https://github.com/apache/arrow-adbc", rev = "99941f19426f28ce0c4fddd280bef2897a464c81" }
+adbc_core = { git = "https://github.com/apache/arrow-adbc", rev = "89fe37cf2050202685398cb50502e31a4d293306" }
 ```
 
 - `default-features = false` leaves out the `ffi` feature (the C ABI), so a shared library built on

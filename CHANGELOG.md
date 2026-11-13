@@ -7,12 +7,16 @@ changes.
 
 ### Changed
 
+- Refresh Arrow, Google Cloud SDK and Foundry validation Git pins, Rust and Python lockfiles,
+  and Python development tools. Google Cloud Rust now labels its BigQuery crate 0.20.0 after
+  resetting the unreleased 1.0.0 version for further stabilization.
 - Build the patched dbt from `main` at `790248bc27`, including the upstream fix that preserves
   nested column descriptions and policy tags in `persist_docs`.
 - Raise the minimum Rust version and pinned build toolchain to 1.100.0, including Python wheels.
-- Pin Apache Arrow ADBC to `99941f1` for Rust, C++ validation and Python development/integration
+- Pin Apache Arrow ADBC to `89fe37c` for Rust, C++ validation and Python development/integration
   environments, including the Python manager fixes for repeated statement close and boolean
-  connection options. Published Python wheels still allow `adbc-driver-manager>=1.13,<2`.
+  connection options, and removal of the manager's runtime `typing-extensions` dependency.
+  Published Python wheels still allow `adbc-driver-manager>=1.13,<2`.
 
 ## [0.7.0] - 2026-11-11
 

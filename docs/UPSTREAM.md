@@ -11,12 +11,16 @@ The findings apply to these revisions:
 
 | Component | Revision | Relationship to this repository |
 | --- | --- | --- |
-| Google Cloud Rust | [`9ba3387`](https://github.com/googleapis/google-cloud-rust/commit/9ba338718561739ab257e87502516d4be42dd5d1) | Cargo pin; BigQuery 1.0.0, auth 1.18.0. |
-| Apache Arrow ADBC | [`99941f1`](https://github.com/apache/arrow-adbc/commit/99941f19426f28ce0c4fddd280bef2897a464c81) | Rust, C++ validation and Python development/integration pins. Python packaging allows `adbc-driver-manager>=1.13,<2`. |
-| [Driver Foundry](https://github.com/adbc-drivers) validation | [`f063165`](https://github.com/adbc-drivers/validation/commit/f0631651f79bd01b67c5776be6fe3b7fbfbe083b) | Integration pin. |
-| `h2` | 0.4.20 and [`e64c166`](https://github.com/hyperium/h2/commit/e64c1662ebb14794fc19cbcbb5b5dd0f67925f27) | Cargo uses 0.4.20; upstream `master` at this commit has UP-94. |
+| Google Cloud Rust | [`ccde00f`](https://github.com/googleapis/google-cloud-rust/commit/ccde00f3cd0a89b4c3c380d356b09b5695b4116a) | Cargo pin; BigQuery 0.20.0, auth 1.19.0. |
+| Apache Arrow ADBC | [`89fe37c`](https://github.com/apache/arrow-adbc/commit/89fe37cf2050202685398cb50502e31a4d293306) | Rust, C++ validation and Python development/integration pins. Python packaging allows `adbc-driver-manager>=1.13,<2`. |
+| [Driver Foundry](https://github.com/adbc-drivers) validation | [`fa05ea3`](https://github.com/adbc-drivers/validation/commit/fa05ea3a8a131581b55efffe855ecdd37b276cf7) | Integration pin. |
+| `h2` | 0.4.20 and [`1fa08ad`](https://github.com/hyperium/h2/commit/1fa08adf223690035f602e899d3bc9be2897eee3) | Cargo uses 0.4.20; upstream `master` at this commit has UP-94. |
 | `idna_adapter` | 1.0.0 | Cargo pin selecting the stub back end of `idna` 1.1.0. |
 | dbt | [`790248b`](https://github.com/dbt-labs/dbt/commit/790248bc276c57ce56159cee28ff8eb6e5b6ab8d) | `tools/dbt-build` pin; an external client, not a Cargo dependency. |
+
+Google Cloud Rust reset the unreleased BigQuery crate version from 1.0.0 to 0.20.0
+[for more stabilization time](https://github.com/googleapis/google-cloud-rust/pull/7452); the pin
+above is newer. The updated SDK, ADBC and Foundry sources retain the findings below.
 
 Service findings come from observed failures; a driver test that normalizes or rejects the input
 cannot show whether the service is fixed.
@@ -87,7 +91,7 @@ can return `NOT_FOUND` for longer than the driver's bounded retries (`pending_wr
 
 ## UP-27: ADBC validation cannot select exactly representable temporal inputs
 
-[`TestSqlIngestTemporalType`](https://github.com/apache/arrow-adbc/blob/99941f19426f28ce0c4fddd280bef2897a464c81/c/validation/adbc_validation_statement.cc#L370)
+[`TestSqlIngestTemporalType`](https://github.com/apache/arrow-adbc/blob/89fe37cf2050202685398cb50502e31a4d293306/c/validation/adbc_validation_statement.cc#L370)
 ingests `-42`, `0` and `42` in the selected unit, so nanosecond inputs cannot round-trip through
 BigQuery's microseconds. `validation-quirks.patch` adds `IngestTemporalValueMultiplier`, which the
 adapter sets to 1,000 for nanosecond timestamps and durations.
@@ -122,7 +126,7 @@ ADBC's list ingest tests require null lists to read back as null, but BigQuery
 
 ## UP-38: Driver Foundry assumes approximate statistics are immediately current
 
-[`test_get_statistics`](https://github.com/adbc-drivers/validation/blob/f0631651f79bd01b67c5776be6fe3b7fbfbe083b/adbc_drivers_validation/tests/connection.py#L1188)
+[`test_get_statistics`](https://github.com/adbc-drivers/validation/blob/fa05ea3a8a131581b55efffe855ecdd37b276cf7/adbc_drivers_validation/tests/connection.py#L1188)
 requires an approximate row count of at least three right after ingesting three rows, but
 BigQuery's approximate metadata can report zero for over a minute. The override in
 `integration/foundry-validation/tests/test_connection.py` accepts any nonnegative count.
@@ -135,32 +139,32 @@ the table schema before writing (`src/ingest/schema.rs`), which misses a concurr
 
 ## UP-43: Endpoint overrides do not enforce credential-recipient trust
 
-The Storage clients' [host resolver](https://github.com/googleapis/google-cloud-rust/blob/9ba338718561739ab257e87502516d4be42dd5d1/src/gax-internal/src/host.rs)
+The Storage clients' [host resolver](https://github.com/googleapis/google-cloud-rust/blob/ccde00f3cd0a89b4c3c380d356b09b5695b4116a/src/gax-internal/src/host.rs)
 accepts any custom endpoint, including plain HTTP, and sends credentials to it, so
 `DatabaseConfig::validate_endpoints` (`src/config.rs`) restricts authenticated Storage
 and auxiliary overrides to HTTPS `googleapis.com` hosts unless
 `bigquery.allow_untrusted_endpoint=true`; a REST endpoint set as an option is trusted separately
-for Go/dbt compatibility. [Impersonation](https://github.com/googleapis/google-cloud-rust/blob/9ba338718561739ab257e87502516d4be42dd5d1/src/auth/src/credentials/impersonated.rs)
+for Go/dbt compatibility. [Impersonation](https://github.com/googleapis/google-cloud-rust/blob/ccde00f3cd0a89b4c3c380d356b09b5695b4116a/src/auth/src/credentials/impersonated.rs)
 sends the source token to `iamcredentials.{universe_domain}` without the service clients' universe
 check, so the driver also checks that field in credential documents.
 
 ## UP-46: Rust ADBC option conversions include rejected payloads in errors
 
 `adbc_core`'s `bool` and `IngestMode`
-[option conversions](https://github.com/apache/arrow-adbc/blob/99941f19426f28ce0c4fddd280bef2897a464c81/rust/core/src/options.rs)
+[option conversions](https://github.com/apache/arrow-adbc/blob/89fe37cf2050202685398cb50502e31a4d293306/rust/core/src/options.rs)
 format the rejected value into their errors, exposing a secret passed to the wrong option.
 `src/options.rs` decodes them with payload-free errors instead.
 
 ## UP-56: Storage Write's generated client links the RPCs its own writer never calls
 
-The [generated Storage clients](https://github.com/googleapis/google-cloud-rust/blob/9ba338718561739ab257e87502516d4be42dd5d1/src/bigquery/src/write/generated/gapic_storage/client.rs)
+The [generated Storage clients](https://github.com/googleapis/google-cloud-rust/blob/ccde00f3cd0a89b4c3c380d356b09b5695b4116a/src/bigquery/src/write/generated/gapic_storage/client.rs)
 hold a dynamic stub that links every RPC, including `FlushRows`, `SplitReadStream` and the
 generated `AppendRows`, which the driver never calls ([size](BINARY-SIZE.md#upstream-only-weights)).
 `PendingWriter` and `Read::builder()` offer no way around them.
 
 ## UP-61: Rust BigQuery's pending-stream appends have no timeout
 
-In `google-cloud-bigquery` 1.0.0, attempt timeouts and retry policies are configurable only on the
+In `google-cloud-bigquery` 0.20.0, attempt timeouts and retry policies are configurable only on the
 default-stream `WriterBuilder`, so nothing upstream bounds a pending-stream append. The driver
 bounds finalize and commit calls, and treats an append unanswered for five minutes as dead,
 reconnecting and replaying it at its offset.
@@ -173,7 +177,7 @@ their original offsets (`src/ingest/write/retry.rs`).
 
 ## UP-68: Rust BigQuery has no feature gating its unused query and generated surface
 
-The [crate manifest](https://github.com/googleapis/google-cloud-rust/blob/9ba338718561739ab257e87502516d4be42dd5d1/src/bigquery/Cargo.toml)
+The [crate manifest](https://github.com/googleapis/google-cloud-rust/blob/ccde00f3cd0a89b4c3c380d356b09b5695b4116a/src/bigquery/Cargo.toml)
 always builds the query modules, the `google-cloud-bigquery-v2` graph and `arrow` with IPC
 compression (including zstd's C library), though the driver uses only Storage Read and Write. LTO
 keeps that code out of the artifact, but it is still compiled.
@@ -181,7 +185,7 @@ keeps that code out of the artifact, but it is still compiled.
 ## UP-69: AWS credential formatting pulls in jiff
 
 `google-cloud-auth` depends on `jiff` only to format two AWS SigV4 date strings in
-[`aws_sourced.rs`](https://github.com/googleapis/google-cloud-rust/blob/9ba338718561739ab257e87502516d4be42dd5d1/src/auth/src/credentials/external_account_sources/aws_sourced.rs).
+[`aws_sourced.rs`](https://github.com/googleapis/google-cloud-rust/blob/ccde00f3cd0a89b4c3c380d356b09b5695b4116a/src/auth/src/credentials/external_account_sources/aws_sourced.rs).
 Its existing `time` dependency could produce both, removing `jiff` and `jiff-core`
 ([size](BINARY-SIZE.md#yaml-and-authentication-dependencies)). Integration tests do not exercise
 real AWS federation.
@@ -209,7 +213,7 @@ driver reports any type outside the five `GetTableTypes` advertises as `TABLE`
 
 ## UP-81: external-account `token_lifetime_seconds` is silently ignored
 
-The [external-account configuration](https://github.com/googleapis/google-cloud-rust/blob/9ba338718561739ab257e87502516d4be42dd5d1/src/auth/src/credentials/external_account.rs)
+The [external-account configuration](https://github.com/googleapis/google-cloud-rust/blob/ccde00f3cd0a89b4c3c380d356b09b5695b4116a/src/auth/src/credentials/external_account.rs)
 has no `service_account_impersonation.token_lifetime_seconds` field, so a credential document that
 sets it silently gets the 3600-second default. This affects `json_credential_file` and
 `json_credential_string`; the driver passes the field through unvalidated.
@@ -327,8 +331,8 @@ names and refuses an append into such a table with `NOT_IMPLEMENTED` before any 
 
 ## UP-100: SDK token exchanges follow redirects
 
-The pinned auth library's [user OAuth refresh](https://github.com/googleapis/google-cloud-rust/blob/9ba338718561739ab257e87502516d4be42dd5d1/src/auth/src/credentials/user_account.rs#L451-L470)
-and [STS exchange](https://github.com/googleapis/google-cloud-rust/blob/9ba338718561739ab257e87502516d4be42dd5d1/src/auth/src/credentials/internal/sts_exchange.rs#L100-L128)
+The pinned auth library's [user OAuth refresh](https://github.com/googleapis/google-cloud-rust/blob/ccde00f3cd0a89b4c3c380d356b09b5695b4116a/src/auth/src/credentials/user_account.rs#L451-L470)
+and [STS exchange](https://github.com/googleapis/google-cloud-rust/blob/ccde00f3cd0a89b4c3c380d356b09b5695b4116a/src/auth/src/credentials/internal/sts_exchange.rs#L100-L128)
 use reqwest's default redirect policy, with no builder option to change it, and HTTP 307 and 308
 resend the POST body with its refresh token and client secret or subject token. The driver's
 endpoint allowlist therefore does not constrain every recipient of these credentials; its own
@@ -369,9 +373,9 @@ the stub's `map_normalize` would fix it.
 
 ## UP-104: external-account subject-token reads are unbounded
 
-The pinned auth library's [file source](https://github.com/googleapis/google-cloud-rust/blob/9ba338718561739ab257e87502516d4be42dd5d1/src/auth/src/credentials/external_account_sources/file_sourced.rs#L57)
+The pinned auth library's [file source](https://github.com/googleapis/google-cloud-rust/blob/ccde00f3cd0a89b4c3c380d356b09b5695b4116a/src/auth/src/credentials/external_account_sources/file_sourced.rs#L57)
 reads `credential_source.file` with `std::fs::read_to_string` at every token fetch, synchronously
-on a runtime worker, and its [URL source](https://github.com/googleapis/google-cloud-rust/blob/9ba338718561739ab257e87502516d4be42dd5d1/src/auth/src/credentials/external_account_sources/url_sourced.rs#L88)
+on a runtime worker, and its [URL source](https://github.com/googleapis/google-cloud-rust/blob/ccde00f3cd0a89b4c3c380d356b09b5695b4116a/src/auth/src/credentials/external_account_sources/url_sourced.rs#L88)
 reads the whole response, neither with a size limit. A file such as `/dev/zero` exhausts memory and
 blocks the worker. The driver refuses a URI-supplied document whose file is not a regular file of
 at most 1 MiB (`src/config/credentials.rs`); a document set as an option, an ADC file, and a URL
@@ -379,7 +383,7 @@ source's response stay unbounded.
 
 ## UP-140: the token cache serves a permanent failure for good
 
-The pinned auth library's [`TokenCache`](https://github.com/googleapis/google-cloud-rust/blob/9ba338718561739ab257e87502516d4be42dd5d1/src/auth/src/token_cache.rs)
+The pinned auth library's [`TokenCache`](https://github.com/googleapis/google-cloud-rust/blob/ccde00f3cd0a89b4c3c380d356b09b5695b4116a/src/auth/src/token_cache.rs)
 ends its refresh task at the first failure classified as permanent, such as an IAM 403 or an OAuth
 `invalid_grant`, and returns it for the rest of the credential's life without asking again. Its
 first fetch starts when the credential is built, as a connection opens, so a refusal at that
@@ -393,9 +397,9 @@ The [reuse PR was closed unmerged](https://github.com/googleapis/google-cloud-ru
 refreshes normally occur hourly, so idle connections likely expire before reuse, and reloading
 system roots may be desirable for long-running programs.
 
-The pinned auth library's [user OAuth refresh](https://github.com/googleapis/google-cloud-rust/blob/9ba338718561739ab257e87502516d4be42dd5d1/src/auth/src/credentials/user_account.rs#L453),
-[`generateAccessToken` call](https://github.com/googleapis/google-cloud-rust/blob/9ba338718561739ab257e87502516d4be42dd5d1/src/auth/src/credentials/impersonated.rs#L989)
-and [STS exchange](https://github.com/googleapis/google-cloud-rust/blob/9ba338718561739ab257e87502516d4be42dd5d1/src/auth/src/credentials/internal/sts_exchange.rs#L107)
+The pinned auth library's [user OAuth refresh](https://github.com/googleapis/google-cloud-rust/blob/ccde00f3cd0a89b4c3c380d356b09b5695b4116a/src/auth/src/credentials/user_account.rs#L453),
+[`generateAccessToken` call](https://github.com/googleapis/google-cloud-rust/blob/ccde00f3cd0a89b4c3c380d356b09b5695b4116a/src/auth/src/credentials/impersonated.rs#L989)
+and [STS exchange](https://github.com/googleapis/google-cloud-rust/blob/ccde00f3cd0a89b4c3c380d356b09b5695b4116a/src/auth/src/credentials/internal/sts_exchange.rs#L107)
 build a `reqwest::Client` for every token they mint, so each mint reloads the system's root
 certificates (about 16 M instructions on Linux, [Sequential databases](PERFORMANCE.md#sequential-databases))
 and opens a new TCP and TLS connection. No builder option supplies a client. A new database's first

@@ -5,15 +5,12 @@ requires-python = "==3.15.*"
 [[package]]
 name = "adbc-driver-manager"
 version = "1.14.0.dev0"
-source = { git = "https://github.com/apache/arrow-adbc.git?subdirectory=python%2Fadbc_driver_manager&rev=99941f19426f28ce0c4fddd280bef2897a464c81#99941f19426f28ce0c4fddd280bef2897a464c81" }
-dependencies = [
-    { name = "typing-extensions" },
-]
+source = { git = "https://github.com/apache/arrow-adbc.git?subdirectory=python%2Fadbc_driver_manager&rev=89fe37cf2050202685398cb50502e31a4d293306#89fe37cf2050202685398cb50502e31a4d293306" }
 
 [[package]]
 name = "adbc-drivers-validation"
 version = "0.1"
-source = { git = "https://github.com/adbc-drivers/validation.git?rev=f0631651f79bd01b67c5776be6fe3b7fbfbe083b#f0631651f79bd01b67c5776be6fe3b7fbfbe083b" }
+source = { git = "https://github.com/adbc-drivers/validation.git?rev=fa05ea3a8a131581b55efffe855ecdd37b276cf7#fa05ea3a8a131581b55efffe855ecdd37b276cf7" }
 dependencies = [
     { name = "adbc-driver-manager" },
     { name = "bidict" },
@@ -56,8 +53,8 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "adbc-driver-manager", git = "https://github.com/apache/arrow-adbc.git?subdirectory=python%2Fadbc_driver_manager&rev=99941f19426f28ce0c4fddd280bef2897a464c81" },
-    { name = "adbc-drivers-validation", git = "https://github.com/adbc-drivers/validation.git?rev=f0631651f79bd01b67c5776be6fe3b7fbfbe083b" },
+    { name = "adbc-driver-manager", git = "https://github.com/apache/arrow-adbc.git?subdirectory=python%2Fadbc_driver_manager&rev=89fe37cf2050202685398cb50502e31a4d293306" },
+    { name = "adbc-drivers-validation", git = "https://github.com/adbc-drivers/validation.git?rev=fa05ea3a8a131581b55efffe855ecdd37b276cf7" },
 ]
 
 [[package]]
