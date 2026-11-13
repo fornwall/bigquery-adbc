@@ -209,7 +209,7 @@ covers OAuth scopes:
 | `scripts/run-oauth-live-test.sh` | Authorized-user ADC. Checks the same identity through discrete OAuth, authorized-user JSON file/string, and a temporary access token. |
 | `cargo +nightly -Zscript scripts/check-oauth-scope-narrowing.rs` | Authorized-user ADC granting `cloud-platform` and at least one other scope. Checks, through Google's `tokeninfo` endpoint, that the auth SDK restricts a refreshed user token to the requested subset of scopes. |
 | `scripts/run-service-account-live-test.sh` | A service-account key at `BIGQUERY_ADBC_SERVICE_ACCOUNT_KEY_FILE` (default `~/.config/gcloud/bigquery-adbc-integration-key.json`) for an account with `roles/bigquery.jobUser`. Tests file and inline credentials; if the key is missing, prints how to create one for `BIGQUERY_ADBC_SERVICE_ACCOUNT`. |
-| `scripts/run-storage-read-permission-fallback-live-test.sh` | Permission to impersonate `BIGQUERY_ADBC_STORAGE_READ_DENIED_SERVICE_ACCOUNT`, an account that can run queries but lacks `bigquery.readsessions.create`. |
+| `scripts/run-storage-read-permission-fallback-live-test.sh` | ADC with permission to impersonate `BIGQUERY_ADBC_STORAGE_READ_DENIED_SERVICE_ACCOUNT`, an account that can run queries but lacks `bigquery.readsessions.create`. Checks the driver's impersonation exchange and executing identity before exercising REST fallback. |
 
 The account variables default to `bigquery-adbc-integration` and `bigquery-adbc-no-readsession` in
 the selected project.

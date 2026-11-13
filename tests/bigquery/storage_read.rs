@@ -7,9 +7,8 @@ use adbc_core::error::{Error, Status};
 use adbc_core::options::OptionConnection;
 use adbc_core::{Connection, Database, Optionable, Statement};
 use adbc_driver_bigquery::{
-    BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE, BigQueryAuthenticationType, BigQueryConnection,
-    BigQueryConnectionOption, BigQueryDatabaseOption, BigQueryStatement, BigQueryStatementOption,
-    BigQueryWriteDisposition,
+    BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE, BigQueryConnection, BigQueryConnectionOption,
+    BigQueryDatabaseOption, BigQueryStatement, BigQueryStatementOption, BigQueryWriteDisposition,
 };
 use arrow_array::{Array, RecordBatch, RecordBatchReader};
 use arrow_schema::{ArrowError, DataType, Schema};
@@ -17,8 +16,8 @@ use arrow_schema::{ArrowError, DataType, Schema};
 use crate::support::{
     DropTable, assert_harvested_job_statistics, concatenated, connect, connect_with_dataset_at,
     db_option, execute_failure, execute_sql, int64_column, open_database, prepare_query, project,
-    read_all, row_count, schema_without_job_metadata, scratch_fixture, scratch_table, set_option,
-    typed,
+    read_all, read_single_string, row_count, schema_without_job_metadata, scratch_fixture,
+    scratch_table, set_option, typed,
 };
 
 /// Fixture row count. With [`PADDING`], the first `jobs.query` response (about 10 MB of JSON)
@@ -304,26 +303,27 @@ fn reads_ordered_results_inside_a_multi_threaded_host_runtime() {
 }
 
 /// A missing Storage Read permission falls back to a complete REST read instead of failing, and
-/// leaves the configured opt-out unchanged. The runner impersonates a keyless service account
-/// with `roles/bigquery.jobUser` but without `bigquery.readsessions.create`.
+/// leaves the configured opt-out unchanged. The driver exchanges ADC for a keyless service
+/// account's token, and BigQuery confirms that identity before the permission-sensitive read.
 #[test]
 #[ignore = "requires the keyless no-readsession service account in the integration project"]
 fn storage_read_permission_denied_falls_back_to_rest() {
     crate::backend::require_real_bigquery();
-    let access_token = std::env::var("BIGQUERY_ADBC_STORAGE_READ_DENIED_ACCESS_TOKEN")
-        .expect("BIGQUERY_ADBC_STORAGE_READ_DENIED_ACCESS_TOKEN must be set");
+    let service_account = std::env::var("BIGQUERY_ADBC_STORAGE_READ_DENIED_SERVICE_ACCOUNT")
+        .expect("BIGQUERY_ADBC_STORAGE_READ_DENIED_SERVICE_ACCOUNT must be set");
     let database = open_database([
         db_option(BigQueryDatabaseOption::ProjectId, project()),
         db_option(
-            BigQueryDatabaseOption::AuthenticationType,
-            BigQueryAuthenticationType::TemporaryAccessToken,
-        ),
-        db_option(
-            BigQueryDatabaseOption::AuthenticationAccessToken,
-            access_token,
+            BigQueryDatabaseOption::ImpersonationTargetPrincipal,
+            service_account.as_str(),
         ),
     ]);
     let mut connection = database.new_connection().unwrap();
+    assert_eq!(
+        read_single_string(&mut prepare_query(&mut connection, "SELECT SESSION_USER()")),
+        service_account,
+        "BigQuery must execute as the impersonated service account"
+    );
     let option: OptionConnection = BigQueryConnectionOption::UseStorageApiDisabledClient.into();
     assert_eq!(
         connection.get_option_string(option.clone()).unwrap(),

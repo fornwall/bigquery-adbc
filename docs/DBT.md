@@ -64,7 +64,7 @@ differences before switching:
 - Custom authentication endpoints have [additional constraints](REFERENCE.md#endpoint-overrides).
   An impersonated identity also uses the configured `quota_project` and may need permission to
   consume services there.
-- Successful Python-model jobs, WIF and driver-managed impersonation have
+- Successful Python-model jobs, WIF and dbt profile authentication beyond ADC have
   [validation gaps](LIMITATIONS.md#validation-gaps). Python-model cancellation can leave remote
   work running if its submission result was lost.
 - dbt itself does not clear removed policy tags and drops seed/copy job IDs

@@ -36,10 +36,8 @@ refer to [GO-DRIVER-COMPARISON.md](GO-DRIVER-COMPARISON.md).
 
 ## Validation gaps
 
-- No live test uses a workload or workforce identity provider or driver-managed impersonation.
-  Their token exchanges, refresh and failure handling have mock coverage only. The
-  [Storage Read permission test](../scripts/run-storage-read-permission-fallback-live-test.sh)
-  obtains an impersonated token through `gcloud`, so it does not exercise the driver's exchange.
+- No live test uses a workload or workforce identity provider. Their token exchanges, refresh and
+  failure handling have mock coverage only.
 - Successful Dataproc and Vertex AI execution and polling in `src/dbt` have mock coverage only. The
   live dbt suite checks a real Cloud Storage upload followed by a rejected Dataproc submission, not a
   successful Python model or Dataproc `requestId` deduplication.
