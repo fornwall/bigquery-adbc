@@ -25,7 +25,6 @@ struct ClientCache {
     rest: OnceLock<RestClient>,
     jobs: OnceLock<JobClient>,
     write: OnceLock<Arc<Write>>,
-    read: OnceLock<Read>,
 }
 
 /// Clients for one immutable database configuration. Changing database options replaces this
@@ -110,7 +109,6 @@ pub(crate) struct InitializedClients {
     pub(crate) rest: bool,
     pub(crate) jobs: bool,
     pub(crate) write: bool,
-    pub(crate) read: bool,
 }
 
 impl ClientState {
@@ -209,25 +207,23 @@ impl ClientState {
         })
     }
 
-    /// Async because Storage Read may initialize from a task already on the shared runtime.
-    /// `operation` gates the build, as in [`Self::write_client`].
+    /// A transport owned by one result, including its session creation and resumed streams.
+    /// Sharing one HTTP/2 connection would let paused results exhaust its receive window and
+    /// prevent unrelated results or new sessions from progressing. Credentials remain shared.
+    /// `operation` gates the async build, as in [`Self::write_client`].
     pub(crate) async fn read_client(
         &self,
         runtime: &SharedRuntime,
         operation: Option<&Operation>,
     ) -> Result<Read> {
-        if let Some(client) = self.cache.read.get() {
-            return Ok(client.clone());
-        }
         let configuration = self.configuration(runtime)?;
         let mut builder = Read::builder().with_credentials(configuration.credentials.clone());
         if let Some(endpoint) = configuration.endpoints.get(ServiceEndpointKind::Storage) {
             builder = builder.with_endpoint(endpoint);
         }
-        let client = gate(operation, Box::pin(builder.build()))
+        gate(operation, Box::pin(builder.build()))
             .await?
-            .map_err(|source| storage_client_error("Storage Read", &source))?;
-        Ok(self.cache.read.get_or_init(|| client).clone())
+            .map_err(|source| storage_client_error("Storage Read", &source))
     }
 
     /// A poisoned lock is recovered: no panic can leave a set of project IDs inconsistent.
@@ -294,7 +290,6 @@ impl ClientState {
             rest: self.cache.rest.get().is_some(),
             jobs: self.cache.jobs.get().is_some(),
             write: self.cache.write.get().is_some(),
-            read: self.cache.read.get().is_some(),
         }
     }
 

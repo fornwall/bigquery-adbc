@@ -238,7 +238,7 @@ fn a_silent_read_stream_resumes_and_then_exhausts_its_allowance() {
             result.unwrap();
         } else {
             let failure = result.unwrap_err();
-            let fragments = ["other unread results"];
+            let fragments = ["the connection may be slow or dead"];
             assert_failure(adbc_failure(&failure), Status::Timeout, &fragments);
         }
     }
@@ -264,10 +264,10 @@ fn a_dead_connection_fails_well_before_a_stream_that_opens_and_stays_silent() {
     }
 }
 
-/// A reader that stopped reading is not a stalled service. Reads share a connection's flow-control
-/// window, so a stream can go silent because its siblings' rows sit unread, and a queue the decoder
-/// has not emptied stops this stream being polled at all. Only once the reader makes room does
-/// silence count.
+/// A reader that stopped reading is not a stalled service. Streams of one result share a
+/// connection's flow-control window, so a stream can go silent because its siblings' rows sit
+/// unread, and a queue the decoder has not emptied stops this stream being polled at all. Only
+/// once the reader makes room does silence count.
 #[test]
 fn a_read_stream_is_not_stalled_while_the_reader_holds_it_back() {
     let schema = Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new(
@@ -471,7 +471,7 @@ mod mock_reads {
     use crate::rest::model::TableReference;
     use crate::runtime::SharedRuntime;
     use crate::test_support::grpc::{
-        INVALID_ARGUMENT, MockPlan, RESET, RESOURCE_EXHAUSTED, StorageMock, UNAVAILABLE,
+        INVALID_ARGUMENT, MockPlan, RESET, RESOURCE_EXHAUSTED, ReadEvent, StorageMock, UNAVAILABLE,
         ipc_messages,
     };
 
@@ -647,6 +647,89 @@ mod mock_reads {
         let mut options = QueryResultOptions::default();
         options.unordered_read = true;
         options
+    }
+
+    /// Three unread responses can consume the SDK's entire shared HTTP/2 connection window.
+    /// Wait until each actually runs out of send capacity, then require another result to open
+    /// its session and finish without draining those responses. Releasing them must reset their
+    /// RPCs, leaving no background download held up by the abandoned results.
+    #[test]
+    fn paused_results_do_not_block_other_results_or_new_sessions() {
+        let runtime = crate::runtime::new_runtime().unwrap();
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "value",
+            DataType::Utf8,
+            false,
+        )]));
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![Arc::new(StringArray::from(vec!["x".repeat(4 << 20)]))],
+        )
+        .unwrap();
+        let (read_schema, messages) = ipc_messages(&schema, std::slice::from_ref(&batch));
+        let (events, mut observed) = tokio::sync::mpsc::unbounded_channel();
+        let mock = StorageMock::start(
+            &runtime,
+            MockPlan {
+                read_schema,
+                read_responses: vec![(1, messages.into_iter().next().unwrap())],
+                read_events: Some(events),
+                ..MockPlan::default()
+            },
+        );
+        let clients = clients(&mock);
+        runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                let mut paused = Vec::new();
+                for call in 0..3 {
+                    let client = clients.read_client(&runtime, None).await.unwrap();
+                    let responses = client
+                        .read_rows()
+                        .set_read_stream("projects/p/locations/l/sessions/mock/streams/0")
+                        .send()
+                        .await
+                        .unwrap();
+                    paused.push((client, responses));
+                    assert_eq!(observed.recv().await, Some(ReadEvent::Blocked(call)));
+                }
+
+                let opened = super::open_reader(
+                    &runtime,
+                    &clients,
+                    None,
+                    QueryResultOptions::default(),
+                    &JobReference::new("project", None, "job".to_owned()),
+                    destination(),
+                    schema,
+                )
+                .await
+                .unwrap();
+                let Opened::Reader(reader) = opened else {
+                    panic!("the active result must use Storage Read");
+                };
+                let batches = tokio::task::spawn_blocking(move || {
+                    reader.collect::<Result<Vec<_>, ArrowError>>()
+                })
+                .await
+                .unwrap()
+                .unwrap();
+                assert_eq!(batches, [batch]);
+
+                drop(paused);
+                let mut closed = std::collections::HashSet::new();
+                while closed.len() < 4 {
+                    match observed.recv().await {
+                        Some(ReadEvent::Closed(call)) => assert!(closed.insert(call)),
+                        Some(ReadEvent::Blocked(3)) => {}
+                        event => panic!("expected each RPC to close, received {event:?}"),
+                    }
+                }
+            })
+            .await
+            .expect("paused results must not block an independent read or its session");
+        });
+        assert_eq!(mock.read_offsets(), [0; 4]);
+        assert_eq!(mock.session_user_agents().len(), 1);
     }
 
     #[test]

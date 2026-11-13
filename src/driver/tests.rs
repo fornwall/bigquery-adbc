@@ -37,8 +37,7 @@ pub(super) fn new_database() -> BigQueryDatabase {
     )
 }
 
-/// Builds every client the database can hand out and asserts the cache saw them all. The Storage
-/// Read client is skipped because building it opens a connection.
+/// Builds every cached client the database can hand out and asserts the cache saw them all.
 fn assert_all_clients_build(database: &BigQueryDatabase) {
     let state = database.clients().clone();
     state.rest_job_client(&database.runtime).unwrap();
@@ -53,7 +52,6 @@ fn assert_all_clients_build(database: &BigQueryDatabase) {
             rest: true,
             jobs: true,
             write: true,
-            read: false,
         }
     );
 }

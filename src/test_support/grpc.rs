@@ -47,6 +47,15 @@ pub(crate) const UNAVAILABLE: u32 = 14;
 /// proxy or load-balancer connection does. The client sees a transport error with no status.
 pub(crate) const RESET: u32 = u32::MAX;
 
+/// Transport events for tests that leave Storage Read responses unread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReadEvent {
+    /// This call exhausted its HTTP/2 send capacity and stayed blocked.
+    Blocked(usize),
+    /// The call completed or its response stream was released by the client.
+    Closed(usize),
+}
+
 /// Names a read stream issued by the scripted session. `ReadRows` rejects other names.
 fn read_stream_name(index: usize) -> String {
     format!("projects/p/locations/l/sessions/mock/streams/{index}")
@@ -82,6 +91,8 @@ pub(crate) struct MockPlan {
     /// the end of the list are never refused. [`read_breaks`](Self::read_breaks) instead ends an
     /// established stream, failing its first `next()`.
     pub(crate) read_open_refusals: Vec<u32>,
+    /// Observe actual HTTP/2 backpressure instead of queueing every response in the server.
+    pub(crate) read_events: Option<tokio::sync::mpsc::UnboundedSender<ReadEvent>>,
     /// End the `AppendRows` call once this many appends have been written, without acknowledging
     /// the last of them: the append landed, its acknowledgement did not. Fires once.
     pub(crate) tear_append_after: Option<usize>,
@@ -356,7 +367,13 @@ async fn serve_call(
             .await
         }
         "ReadRows" => match read_call {
-            Some((request, call)) => read_rows(&request, &mut sender, &plan, call),
+            Some((request, call)) => {
+                let status = read_rows(&request, &mut sender, &plan, call).await;
+                if let Some(events) = &plan.read_events {
+                    let _ = events.send(ReadEvent::Closed(call));
+                }
+                status
+            }
             // Unreachable: the block above builds this for exactly this method.
             None => INTERNAL,
         },
@@ -487,7 +504,7 @@ fn granted_read_streams(plan: &MockPlan) -> usize {
 ///
 /// The offset is resolved against the plan's own row counts, so a driver that resumed at the
 /// wrong row gets `OUT_OF_RANGE` rather than a plausible-looking stream.
-fn read_rows(
+async fn read_rows(
     request: &[u8],
     sender: &mut h2::SendStream<Bytes>,
     plan: &MockPlan,
@@ -508,17 +525,68 @@ fn read_rows(
         .get(call)
         .copied()
         .unwrap_or((usize::MAX, OK));
+    let mut reported_blocked = false;
     for (rows, batch) in plan.read_responses.iter().skip(start).take(limit) {
         let mut response = Vec::new();
         pb::int64_field(&mut response, 6, *rows);
         if !batch.is_empty() {
             pb::bytes_field(&mut response, 4, &pb::message(1, batch));
         }
-        if sender.send_data(frame(&response), false).is_err() {
+        let sent = match &plan.read_events {
+            Some(events) => {
+                send_read_frame(
+                    sender,
+                    frame(&response),
+                    events,
+                    call,
+                    &mut reported_blocked,
+                )
+                .await
+            }
+            None => sender.send_data(frame(&response), false),
+        };
+        if sent.is_err() {
             return UNAVAILABLE;
         }
     }
     status
+}
+
+/// Waits for real send capacity, so a blocked event proves that queued bytes cannot reach the
+/// client. A brief wait distinguishes sustained backpressure from ordinary frame scheduling.
+async fn send_read_frame(
+    sender: &mut h2::SendStream<Bytes>,
+    mut frame: Bytes,
+    events: &tokio::sync::mpsc::UnboundedSender<ReadEvent>,
+    call: usize,
+    reported_blocked: &mut bool,
+) -> Result<(), h2::Error> {
+    while !frame.is_empty() {
+        sender.reserve_capacity(frame.len());
+        let capacity = {
+            let mut pending = std::pin::pin!(std::future::poll_fn(|cx| sender.poll_capacity(cx)));
+            if *reported_blocked {
+                pending.await
+            } else {
+                match tokio::time::timeout(Duration::from_millis(100), &mut pending).await {
+                    Ok(capacity) => capacity,
+                    Err(_) => {
+                        *reported_blocked = true;
+                        let _ = events.send(ReadEvent::Blocked(call));
+                        pending.await
+                    }
+                }
+            }
+        };
+        let Some(capacity) = capacity else {
+            return Err(h2::Reason::CANCEL.into());
+        };
+        let count = capacity?.min(frame.len());
+        if count != 0 {
+            sender.send_data(frame.split_to(count), false)?;
+        }
+    }
+    Ok(())
 }
 
 /// The row a `ReadRowsRequest` asks to start at. An absent `offset` is the start of the stream.

@@ -458,9 +458,8 @@ async fn receive_rows(
 
 /// The stream's next item, or a failure once `limit` passes without a complete response.
 ///
-/// A full pipeline suspends the limit, because this reader has stopped reading. That covers only
-/// this read: every read on a database shares one HTTP/2 connection and its flow-control window,
-/// so rows another paused reader leaves unread can starve a healthy read, which then fails here.
+/// A full pipeline suspends the limit, because this reader has stopped reading. Parallel streams
+/// within this result share its transport, so one paused stream can hold back its siblings.
 async fn next_response(
     responses: &mut ResponseStream<ReadRowsResponse>,
     sink: &ResultSink,
@@ -479,8 +478,7 @@ async fn next_response(
 fn stalled(limit: Duration) -> GoogleError {
     GoogleError::timeout(format!(
         "(no complete response from BigQuery Storage Read in {} seconds; the connection may be \
-         slow or dead, or other unread results on this database, which share it, may be holding \
-         it back)",
+         slow or dead)",
         limit.as_secs()
     ))
 }
