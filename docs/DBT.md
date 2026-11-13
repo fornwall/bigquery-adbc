@@ -48,8 +48,9 @@ Both drivers stay cached separately, and `dbt.log` records the choice as
 
 ### Compatibility notes
 
-SQL models, tests, snapshots, seeds, `persist_docs`, partition copies and authorized views are
-supported. This remains experimental; review these differences before switching:
+SQL models, tests, snapshots, seeds, `persist_docs` (including nested column descriptions and policy
+tags), partition copies and authorized views are supported. This remains experimental; review these
+differences before switching:
 
 - Seed `column_types` keep precision, scale and length: `numeric(5,2)` rounds `123.456` to
   `123.46` and rejects `1234.56`; `string(3)` rejects `abcdef`. dbt drops the old seed table before
@@ -66,8 +67,8 @@ supported. This remains experimental; review these differences before switching:
 - Successful Python-model jobs, WIF and driver-managed impersonation have
   [validation gaps](LIMITATIONS.md#validation-gaps). Python-model cancellation can leave remote
   work running if its submission result was lost.
-- dbt itself drops nested column descriptions, removed policy tags and seed/copy job IDs
-  ([UP-77, UP-91 and UP-86](UPSTREAM.md)), with either driver.
+- dbt itself does not clear removed policy tags and drops seed/copy job IDs
+  ([UP-91 and UP-86](UPSTREAM.md)), with either driver.
 
 ## For developers
 

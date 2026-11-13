@@ -18,11 +18,13 @@ from run import (
     DBT_IDENTIFIER,
     EPHEMERAL_UNIQUE_ID,
     LIBRARY_NAME,
+    NESTED_COLUMN_DESCRIPTIONS,
     READ_PATH_EVENTS,
     assert_adapter_response_contract,
     assert_canonical_incremental_adapter_response,
     assert_dbt_driver_resolution,
     assert_local_driver_resolution,
+    assert_nested_persist_docs,
     assert_nodes_ran,
     assert_python_model_submission,
     built_driver,
@@ -34,6 +36,36 @@ from run import (
 )
 
 import benchmark
+
+
+class NestedPersistDocsTest(unittest.TestCase):
+    @staticmethod
+    def check(descriptions: dict[str, str | None]) -> None:
+        client = mock.Mock()
+        client.query.return_value.result.return_value = [
+            mock.Mock(field_path=path, description=description) for path, description in descriptions.items()
+        ]
+        assert_nested_persist_docs(client, "project", "dataset")
+
+    def test_complete_descriptions_pass(self) -> None:
+        self.check(dict(NESTED_COLUMN_DESCRIPTIONS))
+
+    def test_missing_fields_fail(self) -> None:
+        for path in NESTED_COLUMN_DESCRIPTIONS:
+            with self.subTest(path=path):
+                descriptions = dict(NESTED_COLUMN_DESCRIPTIONS)
+                del descriptions[path]
+                with self.assertRaisesRegex(RuntimeError, "description is None, expected"):
+                    self.check(descriptions)
+
+    def test_absent_or_wrong_descriptions_fail(self) -> None:
+        for path in NESTED_COLUMN_DESCRIPTIONS:
+            for description in (None, "", "wrong description"):
+                with (
+                    self.subTest(path=path, description=description),
+                    self.assertRaisesRegex(RuntimeError, "description is .*expected"),
+                ):
+                    self.check({**NESTED_COLUMN_DESCRIPTIONS, path: description})
 
 
 class DriverDiagnosticsTest(unittest.TestCase):

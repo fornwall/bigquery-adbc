@@ -16,7 +16,7 @@ The findings apply to these revisions:
 | [Driver Foundry](https://github.com/adbc-drivers) validation | [`f063165`](https://github.com/adbc-drivers/validation/commit/f0631651f79bd01b67c5776be6fe3b7fbfbe083b) | Integration pin. |
 | `h2` | 0.4.20 and [`e64c166`](https://github.com/hyperium/h2/commit/e64c1662ebb14794fc19cbcbb5b5dd0f67925f27) | Cargo uses 0.4.20; upstream `master` at this commit has UP-94. |
 | `idna_adapter` | 1.0.0 | Cargo pin selecting the stub back end of `idna` 1.1.0. |
-| dbt | [`ef0aa4d`](https://github.com/dbt-labs/dbt/commit/ef0aa4db3a70a7a5df5c4f008686e95f4fbab5e0) | `tools/dbt-build` pin; an external client, not a Cargo dependency. |
+| dbt | [`790248b`](https://github.com/dbt-labs/dbt/commit/790248bc276c57ce56159cee28ff8eb6e5b6ab8d) | `tools/dbt-build` pin; an external client, not a Cargo dependency. |
 
 Service findings come from observed failures; a driver test that normalizes or rejects the input
 cannot show whether the service is fixed.
@@ -40,7 +40,6 @@ cannot show whether the service is fixed.
 | UP-66 | Pending-stream `AppendRows` runner never reconnects | `google-cloud-bigquery` | Open; driver replays | [#6851](https://github.com/googleapis/google-cloud-rust/issues/6851) |
 | UP-68 | Unused query dependencies cannot be disabled | `google-cloud-bigquery` | SDK limitation | None |
 | UP-69 | AWS credential formatting pulls in jiff | `google-cloud-auth` | SDK limitation; no workaround | None |
-| UP-77 | Nested `persist_docs` paths dropped | `dbt-labs/dbt` | Open; fix PR pending | [#16487](https://github.com/dbt-labs/dbt/issues/16487), [#16488](https://github.com/dbt-labs/dbt/pull/16488) |
 | UP-78 | Listed relations attributed to the requested schema | `dbt-labs/dbt` | Mainline mitigation; depends on client and driver | None |
 | UP-79 | Unknown table type panics dbt | `dbt-labs/dbt` | Local finding; driver normalizes | None |
 | UP-81 | `token_lifetime_seconds` silently ignored | `google-cloud-auth` | Local finding; no workaround | None |
@@ -186,13 +185,6 @@ keeps that code out of the artifact, but it is still compiled.
 Its existing `time` dependency could produce both, removing `jiff` and `jiff-core`
 ([size](BINARY-SIZE.md#yaml-and-authentication-dependencies)). Integration tests do not exercise
 real AWS federation.
-
-## UP-77: dbt 2.0 re-nests dotted `persist_docs` paths before sending them
-
-[`update_columns_descriptions`](https://github.com/dbt-labs/dbt/blob/ef0aa4db3a70a7a5df5c4f008686e95f4fbab5e0/crates/dbt-adapter/src/adapter/adapter_impl.rs#L2756)
-re-nests dotted column paths to their top-level column, so nested descriptions and policy tags are
-silently never sent. The driver applies dotted paths at any depth; `integration/dbt/run.py` fails
-once they arrive. The open PR preserves the paths but does not clear removed policy tags (UP-91).
 
 ## UP-78: `list_relations_via_adbc` attributes every listed relation to the requested schema
 

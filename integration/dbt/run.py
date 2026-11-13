@@ -51,21 +51,18 @@ AUTHORIZED_VIEW_COLUMN_DESCRIPTIONS = {
     "order_date": "Order day, documented through the view's column metadata update.",
     "order_count": "Orders per day, documented through the view's column metadata update.",
 }
-# Descriptions from models/known_issues/schema.yml. dbt 2.0 persists top-level
-# descriptions but loses nested paths (UPSTREAM.md UP-77); assertions detect a change to either.
-NESTED_TOP_LEVEL_DESCRIPTIONS = {
+# Descriptions from models/known_issues/schema.yml, including fields inside structs and arrays.
+NESTED_COLUMN_DESCRIPTIONS = {
     "id": "Required identifier.",
     "array_of_structs": "Struct fields declared out of alphabetical order.",
     "struct_column": "Nested struct with separately documented fields.",
+    "array_of_structs.d": "First nested field.",
+    "array_of_structs.e": "Second nested field.",
+    "array_of_structs.b_id": "Third nested field.",
+    "array_of_structs.a_color": "Fourth nested field.",
+    "struct_column.id": "Nested identifier.",
+    "struct_column.taste": "Nested text.",
 }
-NESTED_FIELD_PATHS = (
-    "array_of_structs.d",
-    "array_of_structs.e",
-    "array_of_structs.b_id",
-    "array_of_structs.a_color",
-    "struct_column.id",
-    "struct_column.taste",
-)
 NODE_PREFIX = "model.bigquery_adbc_integration."
 REFRESHED_VIEW = "exotic_refreshed_materialized_view"
 # The driver writes diagnostics to standard error when this is set (REFERENCE.md, "Diagnostics").
@@ -876,11 +873,7 @@ def assert_column_description(table: bigquery.Table, column: str, expected: str)
 
 
 def assert_nested_persist_docs(client: bigquery.Client, project: str, dataset: str) -> None:
-    """Check top-level descriptions and the known loss of nested descriptions.
-
-    dbt 2.0's do_nest_column_data_types drops nested paths before sending
-    update_columns_descriptions (docs/UPSTREAM.md UP-77).
-    """
+    """Require persist_docs descriptions on top-level and nested columns."""
     descriptions = {
         row.field_path: row.description
         for row in client.query(f"""
@@ -893,14 +886,8 @@ where table_name = 'known_issues_contract_nested_types'
         raise RuntimeError(
             "known_issues_contract_nested_types reported no column field paths, so persist_docs could not be checked"
         )
-    for path, want in NESTED_TOP_LEVEL_DESCRIPTIONS.items():
+    for path, want in NESTED_COLUMN_DESCRIPTIONS.items():
         expect(f"known_issues_contract_nested_types.{path} description", descriptions.get(path), want)
-    if landed := {path: descriptions[path] for path in NESTED_FIELD_PATHS if descriptions.get(path)}:
-        raise RuntimeError(
-            "dbt 2.0 delivered nested persist_docs descriptions, which UPSTREAM.md UP-77 "
-            f"says it cannot: {landed!r}. Upstream has fixed it; assert them here, using "
-            "models/known_issues/schema.yml, and remove the KNOWN_ISSUES.md entry."
-        )
 
 
 def assert_table_descriptions(client: bigquery.Client, expected: dict[str, str | None], *, after: str) -> None:
