@@ -5,14 +5,14 @@
 
 use std::collections::BTreeMap;
 
-use adbc_core::error::Result;
+use adbc_core::error::{Result, Status};
 use serde::ser::SerializeStruct as _;
 
 use super::{parse_json_option, required_string};
 use crate::BigQueryStatementOption;
 use crate::cancellation::Operation;
 use crate::diag::diag;
-use crate::error::{invalid_argument, option_value_json};
+use crate::error::{error, invalid_argument, option_value_json};
 use crate::identifiers::ProjectIdentifier;
 use crate::identifiers::validate_dataset_id;
 use crate::query::{ExecutionContext, QualifiedTableName};
@@ -80,6 +80,13 @@ impl DatasetAuthorizationOptions {
         let client = context.state.metadata_client(&context.runtime)?;
         context.runtime.block_on(async {
             for (view, datasets) in views {
+                let project = canonical_view_project(&client, operation, view.id()).await?;
+                let view = TableId {
+                    project_id: project
+                        .as_ref()
+                        .map_or(view.project_id().as_str(), |id| id.as_str()),
+                    ..view.id()
+                };
                 for dataset in datasets {
                     let dataset = DatasetId {
                         project_id: dataset.project_id.as_str(),
@@ -91,6 +98,53 @@ impl DatasetAuthorizationOptions {
             Ok(())
         })
     }
+}
+
+/// Access lists store canonical project IDs. Only project numbers require another request, so a
+/// caller using canonical names need not have permission to list the view's dataset.
+async fn canonical_view_project(
+    client: &MetadataClient,
+    operation: &Operation,
+    view: TableId<'_>,
+) -> Result<Option<ProjectIdentifier>> {
+    if !view.project_id.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Ok(None);
+    }
+    let project = client
+        .get_dataset_project(
+            Some(operation),
+            DatasetId {
+                project_id: view.project_id,
+                dataset_id: view.dataset_id,
+            },
+        )
+        .await
+        .map_err(|source| {
+            let mut failure = source.into_error(&format!(
+                "failed to resolve the numeric project of authorized view {view}"
+            ));
+            if failure.status == Status::Unauthorized {
+                failure.message.push_str(
+                    "; use the canonical project ID in the view name, or grant \
+                     bigquery.tables.list on its dataset to resolve the project number",
+                );
+            }
+            failure
+        })?;
+    let project = project.and_then(|project| {
+        (!project.bytes().all(|byte| byte.is_ascii_digit()))
+            .then(|| ProjectIdentifier::try_new(project))
+            .flatten()
+    });
+    project.map(Some).ok_or_else(|| {
+        error(
+            format!(
+                "BigQuery returned no canonical project ID for authorized view {view}; \
+                 use the canonical project ID in the view name"
+            ),
+            Status::InvalidData,
+        )
+    })
 }
 
 /// Read-modify-write rounds one grant may take. Each race lost is another writer's success, so
@@ -106,10 +160,10 @@ const MAX_GRANT_ROUNDS: u32 = 16;
 async fn authorize(
     client: &MetadataClient,
     operation: &Operation,
-    view: &QualifiedTableName,
+    view: TableId<'_>,
     dataset: DatasetId<'_>,
 ) -> Result<()> {
-    let view_name = view.as_option_value();
+    let view_name = view.to_string();
     let action = format!("authorize view {view_name} on BigQuery dataset {dataset}");
     let mut round = 1;
     loop {
@@ -123,9 +177,9 @@ async fn authorize(
             })?;
         if metadata.access.iter().any(|entry| {
             authorized_view(entry).is_some_and(|existing| {
-                existing.project_id == view.project_id().as_str()
-                    && existing.dataset_id == view.dataset_id()
-                    && existing.table_id == view.table_id()
+                existing.project_id == view.project_id
+                    && existing.dataset_id == view.dataset_id
+                    && existing.table_id == view.table_id
             })
         }) {
             return Ok(());
@@ -133,7 +187,7 @@ async fn authorize(
         let mut access = metadata.access;
         // An authorized view carries no role: BigQuery grants it READ implicitly.
         access.push(
-            serde_json::value::to_raw_value(&AccessEntry { view: view.id() })
+            serde_json::value::to_raw_value(&AccessEntry { view })
                 .map_err(|source| encode_failure("the BigQuery dataset access entry", &source))?,
         );
         let body = encode_json(

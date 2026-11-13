@@ -125,7 +125,7 @@ fn destination_projects_keep_their_spelling_for_server_validation() {
             let table = parse(&format!("{value}.{path}.table"), None, None).unwrap();
             assert_eq!(table.project_id().as_str(), value);
             assert_eq!(table.dataset_id(), dataset);
-            assert_eq!(table.table_id(), "table");
+            assert_eq!(table.id().table_id, "table");
         }
     }
 }
@@ -156,7 +156,7 @@ fn a_four_part_reference_names_a_catalog_namespace_dataset() {
         let table = parse(value, Some(&project("default-project")), Some("default")).unwrap();
         assert_eq!(table.project_id().as_str(), project_id, "{value}");
         assert_eq!(table.dataset_id(), dataset_id, "{value}");
-        assert_eq!(table.table_id(), "table", "{value}");
+        assert_eq!(table.id().table_id, "table", "{value}");
         assert_eq!(table.as_option_value(), value);
         assert_eq!(
             serde_json::to_value(table.id()).unwrap(),
@@ -293,6 +293,6 @@ fn a_partition_decorator_survives_the_table_check() {
         let table = parse(value, Some(&default_project), None).unwrap();
         assert_eq!(table.project_id().as_str(), "analytics.example.com:project");
         assert_eq!(table.dataset_id(), "dataset");
-        assert_eq!(table.table_id(), "table$20240101");
+        assert_eq!(table.id().table_id, "table$20240101");
     }
 }

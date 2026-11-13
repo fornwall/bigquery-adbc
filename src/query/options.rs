@@ -154,10 +154,6 @@ impl QualifiedTableName {
         &self.dataset_id
     }
 
-    pub(crate) fn table_id(&self) -> &str {
-        &self.table_id
-    }
-
     pub(crate) fn dataset_key(&self) -> DatasetKey {
         (self.project_id.clone(), self.dataset_id.clone())
     }

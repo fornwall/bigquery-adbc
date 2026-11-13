@@ -90,12 +90,12 @@ const OBJECT_PATH_ESCAPE: &percent_encoding::AsciiSet = &percent_encoding::NON_A
     .remove(b'_')
     .remove(b'~');
 
-/// Issues one Cloud Storage JSON API request with ADC and returns its status and body. The driver
-/// cannot read objects back, so verification needs its own client; the quota project is pinned
+/// Issues one service request with ADC and returns its status and body. Verification needs its
+/// own client for Cloud Storage objects and dataset access lists; the quota project is pinned
 /// as in [`connect_to_storage`].
 ///
 /// Returns errors rather than panicking so [`DeleteObject`] can use it while unwinding.
-fn storage_request(
+fn authenticated_request(
     method: reqwest::Method,
     url: String,
 ) -> Result<(reqwest::StatusCode, Vec<u8>), Box<dyn std::error::Error>> {
@@ -143,7 +143,8 @@ struct DeleteObject(String);
 impl Drop for DeleteObject {
     fn drop(&mut self) {
         let scratch_bucket = scratch_bucket();
-        let deleted = match storage_request(reqwest::Method::DELETE, object_url(&self.0, "")) {
+        let deleted = match authenticated_request(reqwest::Method::DELETE, object_url(&self.0, ""))
+        {
             Ok((status, _)) if status.is_success() || status == reqwest::StatusCode::NOT_FOUND => {
                 return;
             }
@@ -649,6 +650,126 @@ fn looks_up_dataset_locations_without_running_a_job() {
     );
 }
 
+/// Repeated grants must compare the view's canonical project identity, even when dbt supplies a
+/// project number. A disposable source dataset keeps its access-list changes out of shared state.
+#[test]
+#[ignore = "requires ADC and permission to create a disposable dataset and a scratch view"]
+fn numeric_authorized_view_grants_are_idempotent() {
+    crate::backend::require_real_bigquery();
+    let project = project();
+    let project_number = integration_project_number();
+    let source = scratch_table("numeric_view_source");
+    let source_name = format!("{project}.{source}");
+    let view = scratch_table("numeric_authorized_view");
+    let _drop_source = DropTable::new("SCHEMA", &source_name);
+    let _drop_view = DropTable::new("VIEW", &view);
+    let mut connection = connect_with_dataset();
+
+    let mut location = connection.new_statement().unwrap();
+    set_option(
+        &mut location,
+        BigQueryStatementOption::GetDatasetLocation,
+        serde_json::json!({"project": project, "dataset": SCRATCH_DATASET}).to_string(),
+    );
+    let location = read_single_string(&mut location);
+    assert!(
+        location
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    );
+    execute_sql(
+        &mut connection,
+        &format!("CREATE SCHEMA `{source_name}` OPTIONS(location='{location}')"),
+    );
+    execute_sql(
+        &mut connection,
+        &format!("CREATE VIEW `{view}` AS SELECT 42 AS answer"),
+    );
+
+    let mut first_etag = None;
+    for spelling in [project_number.as_str(), project, project_number.as_str()] {
+        let mut grant = connection.new_statement().unwrap();
+        set_option(
+            &mut grant,
+            BigQueryStatementOption::AuthorizeViewToDatasets,
+            serde_json::json!({
+                format!("{spelling}.{SCRATCH_DATASET}.{view}"): [
+                    {"project": spelling, "dataset": source}
+                ],
+            })
+            .to_string(),
+        );
+        assert_eq!(grant.execute_update().unwrap(), Some(0));
+
+        let (status, body) = authenticated_request(
+            reqwest::Method::GET,
+            format!(
+                "https://bigquery.googleapis.com/bigquery/v2/projects/{project}/datasets/{source}?fields=access,etag"
+            ),
+        )
+        .unwrap();
+        assert!(status.is_success(), "dataset access lookup: HTTP {status}");
+        let metadata: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let grants = metadata["access"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|entry| entry.get("view"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            grants,
+            vec![&serde_json::json!({
+                "projectId": project, "datasetId": SCRATCH_DATASET, "tableId": view
+            })],
+            "repeating a numeric or canonical grant must leave exactly one authorization"
+        );
+        let etag = metadata["etag"].as_str().unwrap();
+        if let Some(first) = &first_etag {
+            assert_eq!(
+                etag, first,
+                "an existing grant must issue no dataset update"
+            );
+        } else {
+            first_etag = Some(etag.to_owned());
+        }
+    }
+}
+
+/// `projects.list` returns project numbers without requiring access to Resource Manager or the
+/// gcloud CLI's separate credentials. Page until the explicitly configured test project appears.
+fn integration_project_number() -> String {
+    let mut page_token = String::new();
+    loop {
+        let mut url =
+            reqwest::Url::parse("https://bigquery.googleapis.com/bigquery/v2/projects").unwrap();
+        url.query_pairs_mut()
+            .append_pair(
+                "fields",
+                "nextPageToken,projects(numericId,projectReference)",
+            )
+            .append_pair("pageToken", &page_token);
+        let (status, body) = authenticated_request(reqwest::Method::GET, url.to_string()).unwrap();
+        assert!(status.is_success(), "project number lookup: HTTP {status}");
+        let page: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        if let Some(projects) = page["projects"].as_array()
+            && let Some(found) = projects
+                .iter()
+                .find(|entry| entry["projectReference"]["projectId"] == project())
+        {
+            let number = found["numericId"].as_str().unwrap();
+            assert!(!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()));
+            return number.to_owned();
+        }
+        let next = page["nextPageToken"].as_str().unwrap_or_default();
+        assert!(
+            !next.is_empty(),
+            "the integration project is absent from projects.list"
+        );
+        assert_ne!(next, page_token, "projects.list repeated its page token");
+        page_token = next.to_owned();
+    }
+}
+
 /// dbt 2.0's Python-model upload against the Cloud Storage JSON API.
 ///
 /// Checks the stored source bytes and nested object key, plus the unknown affected-row count.
@@ -688,7 +809,7 @@ fn writes_a_dbt_python_model_source_to_cloud_storage() {
     );
 
     let (status, metadata) =
-        storage_request(reqwest::Method::GET, object_url(&object_name, "")).unwrap();
+        authenticated_request(reqwest::Method::GET, object_url(&object_name, "")).unwrap();
     assert!(status.is_success(), "HTTP {status}");
     let metadata: serde_json::Value = serde_json::from_slice(&metadata).unwrap();
     assert_eq!(
@@ -704,7 +825,8 @@ fn writes_a_dbt_python_model_source_to_cloud_storage() {
     );
 
     let (status, stored) =
-        storage_request(reqwest::Method::GET, object_url(&object_name, "?alt=media")).unwrap();
+        authenticated_request(reqwest::Method::GET, object_url(&object_name, "?alt=media"))
+            .unwrap();
     assert!(status.is_success(), "HTTP {status}");
     assert_eq!(
         std::str::from_utf8(&stored),

@@ -293,6 +293,105 @@ fn domain_scoped_projects_survive_authorization_paths_and_view_references() {
     );
 }
 
+/// BigQuery canonicalizes a numeric view project before storing its grant. Repeating the grant
+/// must find that canonical entry without confusing a same-named view in another project.
+#[test]
+fn numeric_view_projects_are_resolved_before_comparing_or_appending_grants() {
+    let canonical = json!({"tables": [{"tableReference": {"projectId": "data-project"}}]});
+    let other_view = json!({"view": {
+        "projectId": "another-project", "datasetId": "analytics", "tableId": "granted_view"
+    }});
+    let (endpoint, captured) = capture_requests(vec![
+        ok(canonical.clone()),
+        ok(json!({"etag": "first-etag", "access": [other_view.clone()]})),
+        ok(json!({})),
+        ok(canonical),
+        ok(json!({"etag": "second-etag", "access": [other_view.clone(), granted_entry()]})),
+    ]);
+    let mut statement = test_statement_at(&endpoint);
+    let configured = payload("123456789.analytics.granted_view", "987654321", "raw");
+    set_option(&mut statement, OPTION, configured.clone());
+    assert_eq!(statement.execute_update().unwrap(), Some(0));
+    assert_eq!(statement.execute_update().unwrap(), Some(0));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&option_string(&statement, OPTION)).unwrap(),
+        serde_json::from_str::<serde_json::Value>(&configured).unwrap(),
+        "execution must preserve the configured spelling"
+    );
+
+    let requests = captured.join().unwrap();
+    assert_eq!(requests.len(), 5, "a repeated grant must issue no patch");
+    assert_eq!(
+        requests[0].path(),
+        "/bigquery/v2/projects/123456789/datasets/analytics/tables?maxResults=1&fields=tables%28tableReference%28projectId%29%29"
+    );
+    assert_eq!(requests[3].path(), requests[0].path());
+    assert_eq!(
+        requests[1].path(),
+        "/bigquery/v2/projects/987654321/datasets/raw?fields=access%2Cetag"
+    );
+    assert_eq!(requests[2].header("If-Match"), Some("first-etag"));
+    assert_eq!(
+        requests[2].body["access"],
+        json!([other_view, granted_entry()])
+    );
+}
+
+/// Authorization itself needs no view-list permission. Canonical names keep that contract;
+/// numeric names that cannot be resolved fail before changing any source dataset.
+#[test]
+fn a_denied_numeric_view_lookup_explains_how_to_avoid_the_extra_permission() {
+    let (endpoint, captured) = capture_requests(vec![(
+        403,
+        error_body("accessDenied", "view listing denied"),
+    )]);
+    let mut statement = test_statement_at(&endpoint);
+    set_option(
+        &mut statement,
+        OPTION,
+        payload("123456789.analytics.granted_view", "data-project", "raw"),
+    );
+    let failure = statement.execute_update().unwrap_err();
+    assert_failure(
+        &failure,
+        Status::Unauthorized,
+        &[
+            "canonical project ID",
+            "bigquery.tables.list",
+            "view listing denied",
+        ],
+    );
+    assert_eq!(failure.vendor_code, 403);
+    assert_eq!(captured.join().unwrap().len(), 1);
+}
+
+#[test]
+fn a_numeric_view_lookup_must_return_a_canonical_project_before_any_grant() {
+    for metadata in [
+        json!({}),
+        json!({"tables": []}),
+        json!({"tables": [{}]}),
+        json!({"tables": [{"tableReference": {}}]}),
+        json!({"tables": [{"tableReference": {"projectId": ""}}]}),
+        json!({"tables": [{"tableReference": {"projectId": "123456789"}}]}),
+        json!({"tables": [{"tableReference": {"projectId": "other/project"}}]}),
+    ] {
+        let (endpoint, captured) = capture_requests(vec![ok(metadata)]);
+        let mut statement = test_statement_at(&endpoint);
+        set_option(
+            &mut statement,
+            OPTION,
+            payload("123456789.analytics.granted_view", "data-project", "raw"),
+        );
+        assert_failure(
+            &statement.execute_update().unwrap_err(),
+            Status::InvalidData,
+            &["no canonical project ID"],
+        );
+        assert_eq!(captured.join().unwrap().len(), 1);
+    }
+}
+
 /// dbt 2.0 sends one view per statement, but the option's shape is a map of lists; several
 /// views and several datasets must each be visited exactly once, in a deterministic order.
 #[test]

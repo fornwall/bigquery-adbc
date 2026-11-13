@@ -484,6 +484,28 @@ impl MetadataClient {
         Table::decode(&body).map_err(MetadataError::Failed)
     }
 
+    /// A table listing reports the canonical project ID even when requested with a project
+    /// number; `tables.get` and `datasets.get` echo the number instead. One table suffices, and
+    /// the caller handles an empty dataset or a missing project reference without guessing.
+    pub(crate) async fn get_dataset_project(
+        &self,
+        operation: Option<&Operation>,
+        dataset: DatasetId<'_>,
+    ) -> MetadataResult<Option<String>> {
+        let url = response_fields(
+            format!("{}/tables?maxResults=1", self.dataset_url(dataset)),
+            "tables(tableReference(projectId))",
+        );
+        let body = self.read(operation, &url).await?;
+        let page = Page::decode(&body, "BigQuery table listing", "tables", |document| {
+            Ok(document
+                .value::<TableReference>("tableReference")?
+                .map(|reference| reference.project_id))
+        })
+        .map_err(MetadataError::Failed)?;
+        Ok(page.items.into_iter().next().flatten())
+    }
+
     /// `tables.insert` of an empty table with `schema`, resent only after a rate-limit
     /// rejection. The response is ignored. `start` is set once an attempt may have created the
     /// table, so a failure that left it unset created nothing.
