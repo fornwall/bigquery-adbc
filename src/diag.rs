@@ -116,16 +116,11 @@ fn captured() -> MutexGuard<'static, Vec<String>> {
 /// others are among them: match on text only your own events contain, such as a job ID.
 #[cfg(test)]
 pub(crate) fn capture<R>(run: impl FnOnce() -> R) -> (R, Vec<String>) {
-    /// Ends the capture even when `run` panics.
-    struct Active;
-    impl Drop for Active {
-        fn drop(&mut self) {
-            CAPTURES.fetch_sub(1, Ordering::SeqCst);
-        }
-    }
-
     CAPTURES.fetch_add(1, Ordering::SeqCst);
-    let _active = Active;
+    // End the capture even when `run` panics.
+    let _active = std::mem::DropGuard::new((), |()| {
+        CAPTURES.fetch_sub(1, Ordering::SeqCst);
+    });
     let start = captured().len();
     let result = run();
     (result, captured()[start..].to_vec())

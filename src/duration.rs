@@ -11,7 +11,7 @@ pub(crate) fn parse_impersonation_lifetime(key: &str, value: &str) -> Result<std
     // wrong with them.
     let (negative, mut remaining) = match value.strip_prefix('-') {
         Some(unsigned) => (true, unsigned),
-        None => (false, value.strip_prefix('+').unwrap_or(value)),
+        None => (false, value.trim_prefix('+')),
     };
     let mut total_nanos = 0_u128;
     if remaining.is_empty() {

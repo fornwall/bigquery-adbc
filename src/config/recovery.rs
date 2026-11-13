@@ -1,6 +1,7 @@
 //! The wrapper that rebuilds a credential its token cache has given up on.
 
 use std::fmt;
+use std::mem::DropGuard;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -70,15 +71,6 @@ struct Current {
     credentials: Credentials,
 }
 
-/// Clears [`RecoveringCredentials::running`] when a rebuild ends, panicking or not.
-struct Running(Arc<AtomicBool>);
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
-}
-
 impl<F> fmt::Debug for RecoveringCredentials<F> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("RecoveringCredentials { credentials: <redacted> }")
@@ -109,7 +101,10 @@ where
         if self.running.swap(true, Ordering::AcqRel) {
             return None;
         }
-        let running = Running(self.running.clone());
+        // Clear the flag when the blocking rebuild ends, including on panic or after timeout.
+        let running = DropGuard::new(self.running.clone(), |running| {
+            running.store(false, Ordering::Release);
+        });
         let rebuild = self.rebuild.clone();
         let build = tokio::task::spawn_blocking(move || {
             let _running = running;
@@ -323,32 +318,35 @@ mod tests {
         assert_eq!(rebuilds.load(Ordering::Relaxed), 1);
     }
 
-    /// A configuration that no longer builds keeps the failed stack and its failure, and the next
-    /// request tries the rebuild again.
+    /// A rebuild that fails or panics keeps the failed stack and its failure, and the next request
+    /// tries the rebuild again.
     #[test]
-    fn a_failed_rebuild_returns_the_original_failure() {
-        let attempts = Arc::new(AtomicUsize::new(0));
-        let counted = attempts.clone();
-        let credentials = recovering_credentials(
-            Credentials::from(Refusing {
-                refusals: AtomicUsize::new(usize::MAX),
-                transient: false,
-                token: "first",
-                requests: Arc::default(),
-            }),
-            move || {
-                counted.fetch_add(1, Ordering::Relaxed);
-                Err(crate::error::invalid_argument("no longer builds"))
-            },
-        );
-        block_on(async {
-            for _ in 0..2 {
-                let failure = credentials.headers(Extensions::new()).await.unwrap_err();
-                assert!(!failure.is_transient());
-                assert!(failure.to_string().contains("refused"), "{failure}");
-            }
-        });
-        assert_eq!(attempts.load(Ordering::Relaxed), 2);
+    fn a_failed_or_panicking_rebuild_returns_the_original_failure_and_allows_a_retry() {
+        for panics in [false, true] {
+            let attempts = Arc::new(AtomicUsize::new(0));
+            let counted = attempts.clone();
+            let credentials = recovering_credentials(
+                Credentials::from(Refusing {
+                    refusals: AtomicUsize::new(usize::MAX),
+                    transient: false,
+                    token: "first",
+                    requests: Arc::default(),
+                }),
+                move || {
+                    counted.fetch_add(1, Ordering::Relaxed);
+                    assert!(!panics, "rebuild panicked");
+                    Err(crate::error::invalid_argument("no longer builds"))
+                },
+            );
+            block_on(async {
+                for _ in 0..2 {
+                    let failure = credentials.headers(Extensions::new()).await.unwrap_err();
+                    assert!(!failure.is_transient());
+                    assert!(failure.to_string().contains("refused"), "{failure}");
+                }
+            });
+            assert_eq!(attempts.load(Ordering::Relaxed), 2, "panics={panics}");
+        }
     }
 
     /// A rebuild that never finishes, as one reading a pipe could, holds no lock a request needs:

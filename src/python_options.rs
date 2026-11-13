@@ -98,7 +98,7 @@ fn values(
         .iter()
         .map(|(variant, value, doc)| {
             let name = screaming_snake(variant);
-            let name = name.strip_prefix(redundant).unwrap_or(&name).to_owned();
+            let name = name.trim_prefix(redundant).to_owned();
             member(name, doc, value)
         })
         .collect();

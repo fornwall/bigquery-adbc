@@ -105,7 +105,7 @@ pub(crate) fn parse_bigquery_uri(uri: &str) -> Result<Vec<(O, String)>> {
     })?;
     // A trailing slash names no further segment, and a URI assembled by joining a base with a
     // path routinely ends in one, so it is dropped rather than reported as a second segment.
-    let encoded_project = encoded_project.strip_suffix('/').unwrap_or(encoded_project);
+    let encoded_project = encoded_project.trim_suffix('/');
     if encoded_project.is_empty() || encoded_project.contains('/') {
         return Err(invalid_argument(
             "BigQuery URI must contain exactly one project ID path segment, as in \

@@ -745,7 +745,7 @@ fn is_select_one_statement(query: &str) -> bool {
 /// Comments may appear on either side of the optional statement terminator.
 fn is_statement_end(query: &str) -> bool {
     let tail = skip_comments(query);
-    has_no_statement(tail.strip_prefix(';').unwrap_or(tail))
+    has_no_statement(tail.trim_prefix(';'))
 }
 
 /// Reads a token ending at whitespace, a semicolon or a comment; returns the unconsumed suffix.
