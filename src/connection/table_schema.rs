@@ -19,19 +19,11 @@ use crate::types::temporal::civil_from_days;
 /// Missing values are omitted except `Type`, which dbt 2.0 requires.
 pub(super) fn table_schema_metadata(table: Table) -> Metadata {
     let mut metadata = Metadata::new();
-    // Always present, since dbt 2.0's get_relation fails without it; an empty type becomes
-    // TABLE, as in GetObjects.
     metadata.insert("Type", bigquery_table_type(&table.table_type));
-    if !table.description.is_empty() {
-        metadata.insert("Description", table.description);
-    }
+    insert_text(&mut metadata, "Description", table.description);
     if let Some(view) = table.view {
-        if !view.query.is_empty() {
-            metadata.insert("ViewQuery", view.query);
-        }
-        if let Some(use_legacy_sql) = view.use_legacy_sql {
-            metadata.insert("UseLegacySQL", use_legacy_sql.to_string());
-        }
+        insert_text(&mut metadata, "ViewQuery", view.query);
+        insert_option(&mut metadata, "UseLegacySQL", view.use_legacy_sql);
     }
     if !table.labels.is_empty() {
         metadata.insert("Labels", to_json(&table.labels));
@@ -52,23 +44,39 @@ pub(super) fn table_schema_metadata(table: Table) -> Metadata {
         table.range_partitioning,
         table.require_partition_filter,
     );
-    if let Some(formatted) = table
-        .expiration_time
-        .filter(|&epoch_ms| epoch_ms > 0)
-        .map(format_rfc3339_millis)
-    {
-        metadata.insert("ExpirationTime", formatted);
+    if let Some(epoch_ms) = table.expiration_time.filter(|&ms| ms > 0) {
+        metadata.insert("ExpirationTime", format_rfc3339_millis(epoch_ms));
     }
     insert_external_data_config(&mut metadata, table.external_data_configuration);
     if let Some(kms_key) = table
         .encryption_configuration
         .and_then(|configuration| configuration.kms_key_name)
-        .filter(|kms_key| !kms_key.is_empty())
     {
-        metadata.insert("EncryptionConfig.KMSKeyName", kms_key);
+        insert_text(&mut metadata, "EncryptionConfig.KMSKeyName", kms_key);
     }
     insert_materialized_view(&mut metadata, table.materialized_view, table.max_staleness);
     metadata
+}
+
+fn insert_text(metadata: &mut Metadata, key: &str, value: String) {
+    if !value.is_empty() {
+        metadata.insert(key, value);
+    }
+}
+
+fn insert_option(metadata: &mut Metadata, key: &str, value: Option<impl ToString>) {
+    if let Some(value) = value {
+        metadata.insert(key, value.to_string());
+    }
+}
+
+fn insert_duration(metadata: &mut Metadata, key: &str, millis: Option<u64>) {
+    if let Some(ms) = millis.filter(|&ms| ms > 0) {
+        metadata.insert(
+            key,
+            crate::duration::format_go_duration(std::time::Duration::from_millis(ms)),
+        );
+    }
 }
 
 /// The time and range partitioning keys, and the partition-filter requirement that governs both.
@@ -79,28 +87,18 @@ fn insert_partitioning(
     require_partition_filter: Option<bool>,
 ) {
     if let Some(partitioning) = time {
-        if !partitioning.r#type.is_empty() {
-            metadata.insert("TimePartitioning.Type", partitioning.r#type);
+        insert_text(metadata, "TimePartitioning.Type", partitioning.r#type);
+        if let Some(field) = partitioning.field {
+            insert_text(metadata, "TimePartitioning.Field", field);
         }
-        if let Some(field) = partitioning.field.filter(|field| !field.is_empty()) {
-            metadata.insert("TimePartitioning.Field", field);
-        }
-        if let Some(expiration_ms) = partitioning
-            .expiration_ms
-            .filter(|&expiration_ms| expiration_ms > 0)
-        {
-            metadata.insert(
-                "TimePartitioning.Expiration",
-                crate::duration::format_go_duration(std::time::Duration::from_millis(
-                    expiration_ms,
-                )),
-            );
-        }
+        insert_duration(
+            metadata,
+            "TimePartitioning.Expiration",
+            partitioning.expiration_ms,
+        );
     }
     if let Some(partitioning) = range {
-        if !partitioning.field.is_empty() {
-            metadata.insert("RangePartitioning.Field", partitioning.field);
-        }
+        insert_text(metadata, "RangePartitioning.Field", partitioning.field);
         if let Some(range) = partitioning.range {
             // Start, end, and interval arrive as INT64 values already rendered as strings.
             for (key, value) in [
@@ -108,18 +106,11 @@ fn insert_partitioning(
                 ("RangePartitioning.Range.End", range.end),
                 ("RangePartitioning.Range.Interval", range.interval),
             ] {
-                if !value.is_empty() {
-                    metadata.insert(key, value);
-                }
+                insert_text(metadata, key, value);
             }
         }
     }
-    if let Some(require_partition_filter) = require_partition_filter {
-        metadata.insert(
-            "RequirePartitionFilter",
-            require_partition_filter.to_string(),
-        );
-    }
+    insert_option(metadata, "RequirePartitionFilter", require_partition_filter);
 }
 
 /// External sources and their parsing options.
@@ -143,9 +134,7 @@ fn insert_external_data_config(
             external.metadata_cache_mode,
         ),
     ] {
-        if !value.is_empty() {
-            metadata.insert(key, value);
-        }
+        insert_text(metadata, key, value);
     }
     if !external.source_uris.is_empty() {
         metadata.insert(
@@ -159,39 +148,37 @@ fn insert_external_data_config(
             to_json(&external.decimal_target_types),
         );
     }
-    for (key, value) in [
-        ("ExternalDataConfig.AutoDetect", external.auto_detect),
-        (
-            "ExternalDataConfig.IgnoreUnknownValues",
-            external.ignore_unknown_values,
-        ),
-    ] {
-        if let Some(value) = value {
-            metadata.insert(key, value.to_string());
-        }
-    }
-    if let Some(max_bad_records) = external.max_bad_records {
-        metadata.insert(
-            "ExternalDataConfig.MaxBadRecords",
-            max_bad_records.to_string(),
-        );
-    }
+    insert_option(
+        metadata,
+        "ExternalDataConfig.AutoDetect",
+        external.auto_detect,
+    );
+    insert_option(
+        metadata,
+        "ExternalDataConfig.IgnoreUnknownValues",
+        external.ignore_unknown_values,
+    );
+    insert_option(
+        metadata,
+        "ExternalDataConfig.MaxBadRecords",
+        external.max_bad_records,
+    );
     if let Some(hive) = external.hive_partitioning_options {
-        if !hive.mode.is_empty() {
-            metadata.insert("ExternalDataConfig.HivePartitioningOptions.Mode", hive.mode);
-        }
-        if !hive.source_uri_prefix.is_empty() {
-            metadata.insert(
-                "ExternalDataConfig.HivePartitioningOptions.SourceURIPrefix",
-                hive.source_uri_prefix,
-            );
-        }
-        if let Some(require_partition_filter) = hive.require_partition_filter {
-            metadata.insert(
-                "ExternalDataConfig.HivePartitioningOptions.RequirePartitionFilter",
-                require_partition_filter.to_string(),
-            );
-        }
+        insert_text(
+            metadata,
+            "ExternalDataConfig.HivePartitioningOptions.Mode",
+            hive.mode,
+        );
+        insert_text(
+            metadata,
+            "ExternalDataConfig.HivePartitioningOptions.SourceURIPrefix",
+            hive.source_uri_prefix,
+        );
+        insert_option(
+            metadata,
+            "ExternalDataConfig.HivePartitioningOptions.RequirePartitionFilter",
+            hive.require_partition_filter,
+        );
     }
 }
 
@@ -204,33 +191,24 @@ fn insert_materialized_view(
     view: Option<MaterializedViewDefinition>,
     max_staleness: String,
 ) {
-    let Some(materialized_view) = view else {
-        return;
-    };
-    if !materialized_view.query.is_empty() {
-        metadata.insert("MaterializedView.Query", materialized_view.query);
-    }
-    if let Some(enable_refresh) = materialized_view.enable_refresh {
-        metadata.insert("MaterializedView.EnableRefresh", enable_refresh.to_string());
-    }
-    if let Some(allow_non_incremental) = materialized_view.allow_non_incremental_definition {
-        metadata.insert(
-            "MaterializedView.AllowNonIncrementalDefinition",
-            allow_non_incremental.to_string(),
-        );
-    }
-    if let Some(interval_ms) = materialized_view
-        .refresh_interval_ms
-        .filter(|&interval_ms| interval_ms > 0)
-    {
-        metadata.insert(
-            "MaterializedView.RefreshInterval",
-            crate::duration::format_go_duration(std::time::Duration::from_millis(interval_ms)),
-        );
-    }
-    if !max_staleness.is_empty() {
-        metadata.insert("MaterializedView.MaxStaleness", max_staleness);
-    }
+    let Some(view) = view else { return };
+    insert_text(metadata, "MaterializedView.Query", view.query);
+    insert_option(
+        metadata,
+        "MaterializedView.EnableRefresh",
+        view.enable_refresh,
+    );
+    insert_option(
+        metadata,
+        "MaterializedView.AllowNonIncrementalDefinition",
+        view.allow_non_incremental_definition,
+    );
+    insert_duration(
+        metadata,
+        "MaterializedView.RefreshInterval",
+        view.refresh_interval_ms,
+    );
+    insert_text(metadata, "MaterializedView.MaxStaleness", max_staleness);
 }
 
 /// Serializes a list of strings (in its significant order: clustering keys, declared source URIs)

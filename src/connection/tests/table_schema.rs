@@ -2,6 +2,7 @@
 //! table reference its three components resolve to.
 
 use super::*;
+use arrow_schema::Metadata;
 
 /// Table metadata, dry-run descriptions and executed results must expose the same temporal
 /// types, including inside STRUCTs and arrays. Pin the units and zones independently as well:
@@ -246,49 +247,35 @@ fn get_table_schema_populates_go_driver_metadata() {
         .get_table_schema(None, Some("dataset"), "events")
         .unwrap();
 
-    for (key, expected) in [
-        ("Type", "MATERIALIZED_VIEW"),
-        ("Description", "test table"),
-        ("Labels", r#"{"app":"reports","env":"dev"}"#),
-        ("ResourceTags", r#"{"tagKeys/1":"tagValues/2"}"#),
-        ("Clustering.Fields", r#"["id"]"#),
-        ("TimePartitioning.Type", "DAY"),
-        ("TimePartitioning.Field", "event_date"),
-        ("TimePartitioning.Expiration", "168h0m0s"),
-        ("RequirePartitionFilter", "true"),
-        ("ExpirationTime", "2026-01-01T00:00:00Z"),
-        (
-            "EncryptionConfig.KMSKeyName",
-            "projects/p/locations/l/keyRings/r/cryptoKeys/k",
-        ),
-        (
-            "MaterializedView.Query",
-            "SELECT event_date, id FROM dataset.events",
-        ),
-        ("MaterializedView.EnableRefresh", "true"),
-        ("MaterializedView.AllowNonIncrementalDefinition", "false"),
-        ("MaterializedView.RefreshInterval", "30m0s"),
-        ("MaterializedView.MaxStaleness", "0-0 0 8:0:0"),
-    ] {
-        assert_eq!(
-            schema.metadata().get(key).map(String::as_str),
-            Some(expected),
-            "{key}"
-        );
-    }
-    assert!(!schema.metadata().contains_key("RangePartitioning.Field"));
     assert_eq!(
-        schema
-            .field(1)
-            .metadata()
-            .get("Description")
-            .map(String::as_str),
-        Some("row id")
+        schema.metadata(),
+        &Metadata::from([
+            ("Type", "MATERIALIZED_VIEW"),
+            ("Description", "test table"),
+            ("Labels", r#"{"app":"reports","env":"dev"}"#),
+            ("ResourceTags", r#"{"tagKeys/1":"tagValues/2"}"#),
+            ("Clustering.Fields", r#"["id"]"#),
+            ("TimePartitioning.Type", "DAY"),
+            ("TimePartitioning.Field", "event_date"),
+            ("TimePartitioning.Expiration", "168h0m0s"),
+            ("RequirePartitionFilter", "true"),
+            ("ExpirationTime", "2026-01-01T00:00:00Z"),
+            (
+                "EncryptionConfig.KMSKeyName",
+                "projects/p/locations/l/keyRings/r/cryptoKeys/k",
+            ),
+            (
+                "MaterializedView.Query",
+                "SELECT event_date, id FROM dataset.events",
+            ),
+            ("MaterializedView.EnableRefresh", "true"),
+            ("MaterializedView.AllowNonIncrementalDefinition", "false"),
+            ("MaterializedView.RefreshInterval", "30m0s"),
+            ("MaterializedView.MaxStaleness", "0-0 0 8:0:0"),
+        ])
     );
-    assert_eq!(
-        schema.field(1).metadata().get("Type").map(String::as_str),
-        Some("INTEGER")
-    );
+    assert_eq!(schema.field(1).metadata()["Description"], "row id");
+    assert_eq!(schema.field(1).metadata()["Type"], "INTEGER");
     let request_line = &request.join().unwrap()[0].line;
     assert!(
         request_line.contains("view=BASIC"),
@@ -304,7 +291,6 @@ fn table_schema_and_statistics_request_the_metadata_each_consumes() {
         (
             200,
             json!({
-                "type": "TABLE",
                 "schema": {"fields": [{"name": "bucket", "type": "INTEGER"}]},
                 "description": "partitioned events",
                 "clustering": {"fields": ["bucket"]},
@@ -323,8 +309,17 @@ fn table_schema_and_statistics_request_the_metadata_each_consumes() {
         .unwrap();
     assert_eq!(schema.field(0).name(), "bucket");
     assert_eq!(
-        schema.metadata().get("Description").map(String::as_str),
-        Some("partitioned events")
+        schema.metadata(),
+        &Metadata::from([
+            ("Type", "TABLE"),
+            ("Description", "partitioned events"),
+            ("Clustering.Fields", r#"["bucket"]"#),
+            ("RangePartitioning.Field", "bucket"),
+            ("RangePartitioning.Range.Start", "0"),
+            ("RangePartitioning.Range.End", "1000"),
+            ("RangePartitioning.Range.Interval", "10"),
+            ("RequirePartitionFilter", "true"),
+        ])
     );
 
     let batch =
@@ -351,53 +346,19 @@ fn table_schema_and_statistics_request_the_metadata_each_consumes() {
 }
 
 #[test]
-fn range_partitioning_metadata_uses_the_go_driver_keys() {
-    let table = Table::decode(
-        br#"{
-            "rangePartitioning": {
-                "field": "bucket",
-                "range": {"start": "0", "end": "1000", "interval": "10"}
-            }
-        }"#,
-    )
-    .unwrap();
-    let metadata = table_schema_metadata(table);
-    for (key, expected) in [
-        ("RangePartitioning.Field", "bucket"),
-        ("RangePartitioning.Range.Start", "0"),
-        ("RangePartitioning.Range.End", "1000"),
-        ("RangePartitioning.Range.Interval", "10"),
-        // dbt 2.0's get_relation requires the key, so an empty table type falls back to TABLE.
-        ("Type", "TABLE"),
-    ] {
-        assert_eq!(
-            metadata.get(key).map(String::as_str),
-            Some(expected),
-            "{key}"
-        );
-    }
-}
-
-/// A view's SQL and an external table's source are reported with the Go driver's keys and value
-/// formats; a flag BigQuery omits stays absent rather than becoming `false`.
-#[test]
 fn view_and_external_table_metadata_use_the_go_driver_keys() {
     let view = Table::decode(
         br#"{"type": "VIEW", "view": {"query": "SELECT 1 AS x", "useLegacySql": false}}"#,
     )
     .unwrap();
-    let metadata = table_schema_metadata(view);
-    assert_eq!(metadata.get("Type").map(String::as_str), Some("VIEW"));
     assert_eq!(
-        metadata.get("ViewQuery").map(String::as_str),
-        Some("SELECT 1 AS x")
+        table_schema_metadata(view),
+        Metadata::from([
+            ("Type", "VIEW"),
+            ("ViewQuery", "SELECT 1 AS x"),
+            ("UseLegacySQL", "false"),
+        ])
     );
-    assert_eq!(
-        metadata.get("UseLegacySQL").map(String::as_str),
-        Some("false")
-    );
-    assert!(!metadata.contains_key("RequirePartitionFilter"));
-    assert!(!metadata.contains_key("Clustering.Fields"));
 
     let external = Table::decode(
         br#"{
@@ -422,56 +383,49 @@ fn view_and_external_table_metadata_use_the_go_driver_keys() {
         }"#,
     )
     .unwrap();
-    let metadata = table_schema_metadata(external);
-    for (key, expected) in [
-        ("Type", "EXTERNAL"),
-        ("ExternalDataConfig.SourceFormat", "CSV"),
-        (
-            "ExternalDataConfig.SourceURIs",
-            r#"["gs://bucket/a.csv","gs://bucket/b.csv"]"#,
-        ),
-        ("ExternalDataConfig.AutoDetect", "true"),
-        ("ExternalDataConfig.Compression", "GZIP"),
-        ("ExternalDataConfig.IgnoreUnknownValues", "false"),
-        ("ExternalDataConfig.MaxBadRecords", "5"),
-        ("ExternalDataConfig.HivePartitioningOptions.Mode", "AUTO"),
-        (
-            "ExternalDataConfig.HivePartitioningOptions.SourceURIPrefix",
-            "gs://bucket/",
-        ),
-        (
-            "ExternalDataConfig.HivePartitioningOptions.RequirePartitionFilter",
-            "true",
-        ),
-        (
-            "ExternalDataConfig.DecimalTargetTypes",
-            r#"["NUMERIC","STRING"]"#,
-        ),
-        (
-            "ExternalDataConfig.ConnectionID",
-            "project.region.connection",
-        ),
-        (
-            "ExternalDataConfig.ReferenceFileSchemaURI",
-            "gs://bucket/schema.parquet",
-        ),
-        ("ExternalDataConfig.MetadataCacheMode", "AUTOMATIC"),
-    ] {
-        assert_eq!(
-            metadata.get(key).map(String::as_str),
-            Some(expected),
-            "{key}"
-        );
-    }
-    assert!(!metadata.contains_key("ViewQuery"));
+    assert_eq!(
+        table_schema_metadata(external),
+        Metadata::from([
+            ("Type", "EXTERNAL"),
+            ("ExternalDataConfig.SourceFormat", "CSV"),
+            (
+                "ExternalDataConfig.SourceURIs",
+                r#"["gs://bucket/a.csv","gs://bucket/b.csv"]"#,
+            ),
+            ("ExternalDataConfig.AutoDetect", "true"),
+            ("ExternalDataConfig.Compression", "GZIP"),
+            ("ExternalDataConfig.IgnoreUnknownValues", "false"),
+            ("ExternalDataConfig.MaxBadRecords", "5"),
+            ("ExternalDataConfig.HivePartitioningOptions.Mode", "AUTO"),
+            (
+                "ExternalDataConfig.HivePartitioningOptions.SourceURIPrefix",
+                "gs://bucket/",
+            ),
+            (
+                "ExternalDataConfig.HivePartitioningOptions.RequirePartitionFilter",
+                "true",
+            ),
+            (
+                "ExternalDataConfig.DecimalTargetTypes",
+                r#"["NUMERIC","STRING"]"#,
+            ),
+            (
+                "ExternalDataConfig.ConnectionID",
+                "project.region.connection",
+            ),
+            (
+                "ExternalDataConfig.ReferenceFileSchemaURI",
+                "gs://bucket/schema.parquet",
+            ),
+            ("ExternalDataConfig.MetadataCacheMode", "AUTOMATIC"),
+        ])
+    );
 
-    // An external table described only by its source gets no invented keys.
     let sparse =
         Table::decode(br#"{"type": "EXTERNAL", "externalDataConfiguration": {}}"#).unwrap();
-    let metadata = table_schema_metadata(sparse);
     assert_eq!(
-        metadata.keys().map(String::as_str).collect::<Vec<_>>(),
-        vec!["Type"]
+        table_schema_metadata(sparse),
+        Metadata::from([("Type", "EXTERNAL")])
     );
 }
 
