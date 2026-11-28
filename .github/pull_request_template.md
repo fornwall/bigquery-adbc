@@ -1,9 +1,8 @@
-<!-- What does this change do, and why? Link any related issue. -->
+<!-- Describe the change, why it is needed and any related issue. -->
 
-## Checks
+## Validation
 
-<!-- List what you ran, and separate unit or mock tests from runs against real BigQuery. -->
+<!-- List the checks you ran. Identify any that used live BigQuery. -->
 
-- [ ] A behavior fix includes a regression test.
-- [ ] Behavior changes are documented, as listed in [Changes and review](https://github.com/fornwall/bigquery-adbc/blob/main/CONTRIBUTING.md#changes-and-review).
-- [ ] User-visible changes are in the [changelog](https://github.com/fornwall/bigquery-adbc/blob/main/CHANGELOG.md).
+- [ ] Behavior fixes include regression coverage.
+- [ ] Public behavior changes are documented in the [driver docs and changelog](https://github.com/fornwall/bigquery-adbc/blob/main/AGENTS.md#references-and-documentation).

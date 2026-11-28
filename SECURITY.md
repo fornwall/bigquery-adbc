@@ -1,25 +1,20 @@
 # Security policy
 
-bigquery-adbc is an experimental project with a single maintainer, and there is no guaranteed
-response time. Only the latest release and `main` are supported.
+bigquery-adbc accepts private vulnerability reports for the latest release and `main`. The project
+has one maintainer and cannot guarantee a response time.
 
 ## Reporting a vulnerability
 
-Report vulnerabilities through
-[GitHub private vulnerability reporting](https://github.com/fornwall/bigquery-adbc/security/advisories/new).
-Please don't open public issues for vulnerabilities. Include the driver revision, the impact and
-how to reproduce it, and remove real credentials and private data.
+Use [GitHub private vulnerability reporting](https://github.com/fornwall/bigquery-adbc/security/advisories/new).
+Include the driver revision, impact and steps to reproduce. Remove credentials and private data.
 
 ## Scope
 
-- **Credential handling:** credentials sent to a destination the
-  [endpoint rules](docs/REFERENCE.md#endpoint-overrides) don't allow, or exposed through errors,
-  diagnostics or option getters.
-- **The C ABI:** memory unsafety, or a panic crossing the boundary, in calls that meet the ADBC
-  contract.
-- **Decoding server responses:** memory unsafety, crashes or unbounded resource use when decoding
-  malformed Arrow IPC or REST JSON.
+- Credentials exposed through errors, logs, option getters or requests to a destination outside
+  the [endpoint rules](docs/REFERENCE.md#endpoint-overrides).
+- Memory safety errors or panics crossing the C boundary during calls that meet the ADBC contract.
+- Crashes, memory safety errors or unbounded resource use while decoding malformed server responses.
 
-Behavior described in the [known limitations](docs/LIMITATIONS.md) or as an open exposure in the
-endpoint rules is not a vulnerability, unless its impact is worse than documented. Report a
-dependency's vulnerability to that project, unless the driver's use of the dependency causes it.
+Check the [known limitations](docs/LIMITATIONS.md) and endpoint rules for documented exposures.
+Report an impact beyond those descriptions here. Report dependency issues to the dependency
+maintainer unless the driver's use of the dependency causes the vulnerability.
