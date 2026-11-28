@@ -87,3 +87,4 @@ with (
 
 The [driver reference](https://github.com/fornwall/bigquery-adbc/blob/main/docs/REFERENCE.md)
 lists option names, defaults, type mappings, error statuses and diagnostics.
+For wheel builds and tests, see [Contributing](https://github.com/fornwall/bigquery-adbc/blob/main/CONTRIBUTING.md#python-package).
