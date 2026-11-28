@@ -97,7 +97,7 @@ def test_native_database_reports_an_unset_uri_as_not_found() -> None:
 
 @pytest.mark.skipif(
     adbc_driver_manager.__version__ == "1.13.0",
-    reason="statement close fix requires apache/arrow-adbc#5023 (included in the Git pin)",
+    reason="statement close fix requires apache/arrow-adbc#5023 (not in the 1.13.0 release)",
 )
 @pytest.mark.parametrize("keep_sibling_open", [False, True])
 def test_native_statement_close_is_idempotent(keep_sibling_open: bool) -> None:
@@ -120,7 +120,7 @@ def test_native_statement_close_is_idempotent(keep_sibling_open: bool) -> None:
 
 @pytest.mark.skipif(
     adbc_driver_manager.__version__ == "1.13.0",
-    reason="boolean option fix requires apache/arrow-adbc#5022 (included in the Git pin)",
+    reason="boolean option fix requires apache/arrow-adbc#5022 (not in the 1.13.0 release)",
 )
 @pytest.mark.parametrize("autocommit", [False, True])
 def test_native_connection_accepts_boolean_options(autocommit: bool) -> None:

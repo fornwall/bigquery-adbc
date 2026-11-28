@@ -1,4 +1,11 @@
 {
+  "adbc_core 0.25.0": {
+    "revision": "1f9f5540dbcb695c540dfcdafeea421c7d94adb1",
+    "files": {
+      "arrow-adbc-LICENSE.txt": "https://raw.githubusercontent.com/apache/arrow-adbc/1f9f5540dbcb695c540dfcdafeea421c7d94adb1/LICENSE.txt",
+      "arrow-adbc-NOTICE.txt": "https://raw.githubusercontent.com/apache/arrow-adbc/1f9f5540dbcb695c540dfcdafeea421c7d94adb1/NOTICE.txt"
+    }
+  },
   "flatbuffers 25.12.19": {
     "revision": "7e163021e59cca4f8e1e35a7c828b5c6b7915953",
     "files": {

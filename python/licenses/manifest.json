@@ -1,19 +1,19 @@
 {
   "files": {
     "RUST-STD.html": "1232786a7fe0072ed4b970520ff4269c9e686c406311af8350b555ea4e8c040e",
-    "THIRD_PARTY_LICENSES.txt": "4b298227e5c6889bc1794a86cd871bdf71982450b91e0b0b919b433267d12cd4"
+    "THIRD_PARTY_LICENSES.txt": "281a437c1f8881f949988b849adc4b183b04d9316b26758dd7980d32fd70c6cc"
   },
   "inputs": {
-    "Cargo.lock": "2e0c9c25800c324bfdda04e77764a072340a05710f941c3db315ca11836953ae",
-    "Cargo.toml": "82fd7c8ed1c5b7e4ec729700591198b5fe79ea14c764c54206a9c3290dca32d1",
+    "Cargo.lock": "afa8b9ea8a30d122a31568a43bb9b299a9c7f0c44f18d46e2c7c0def40e0c68b",
+    "Cargo.toml": "4a1e0f10e3f02c70bc9f79b987b7212b4aac43bade07ee758e7179e54852121e",
     "rust-toolchain": "1.100.1"
   },
   "packages": [
     {
       "license": "Apache-2.0",
       "name": "adbc_core",
-      "source": "git+https://github.com/apache/arrow-adbc?rev=89fe37cf2050202685398cb50502e31a4d293306#89fe37cf2050202685398cb50502e31a4d293306",
-      "version": "0.26.0"
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "0.25.0"
     },
     {
       "license": "MIT OR Apache-2.0",

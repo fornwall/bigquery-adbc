@@ -14,39 +14,39 @@ if(BIGQUERY_VALIDATION_SANITIZE)
   add_link_options(-fsanitize=${BIGQUERY_VALIDATION_SANITIZE})
 endif()
 
-# Derive the Arrow ADBC revision from the Rust pins in ../../Cargo.toml so the
-# harness validates the revision the driver builds against; a restated SHA
-# drifts. Reconfigure when the manifest changes, and FORCE the cache value so a
-# pin bump overrides a stale CMakeCache.txt.
 set(BIGQUERY_CARGO_MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/../../Cargo.toml")
+set(BIGQUERY_CARGO_LOCK "${CMAKE_CURRENT_SOURCE_DIR}/../../Cargo.lock")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-             "${BIGQUERY_CARGO_MANIFEST}")
+             "${BIGQUERY_CARGO_MANIFEST}" "${BIGQUERY_CARGO_LOCK}")
+file(READ "${BIGQUERY_CARGO_LOCK}" BIGQUERY_CARGO_LOCK_CONTENTS)
 
-file(STRINGS "${BIGQUERY_CARGO_MANIFEST}" BIGQUERY_ADBC_PIN_LINES
-     REGEX "github\\.com/apache/arrow-adbc\"[^\"]*rev = \"[0-9a-f]+\"")
-set(BIGQUERY_ADBC_REVISIONS "")
-foreach(pin_line IN LISTS BIGQUERY_ADBC_PIN_LINES)
-  string(REGEX MATCH "rev = \"([0-9a-f]+)\"" _unused "${pin_line}")
-  list(APPEND BIGQUERY_ADBC_REVISIONS "${CMAKE_MATCH_1}")
+# Derive the Arrow ADBC release from the locked Rust crates so the harness
+# validates the release the driver builds against; a restated tag drifts.
+# Release N publishes the Rust crates as 0.N.0 and is tagged apache-arrow-adbc-N.
+# Reconfigure when the lock changes, and FORCE the cache value so a version bump
+# overrides a stale CMakeCache.txt.
+string(REGEX MATCHALL
+       "\nname = \"adbc_(core|driver_manager|ffi)\"\nversion = \"[^\"]+\""
+       BIGQUERY_ADBC_PINS "${BIGQUERY_CARGO_LOCK_CONTENTS}")
+set(BIGQUERY_ADBC_RELEASES "")
+foreach(pin IN LISTS BIGQUERY_ADBC_PINS)
+  if(NOT pin MATCHES "version = \"0\\.([0-9]+)\\.0\"$")
+    message(FATAL_ERROR "${BIGQUERY_CARGO_LOCK} locks an ADBC crate at a "
+                        "version that maps to no release tag:${pin}")
+  endif()
+  list(APPEND BIGQUERY_ADBC_RELEASES "${CMAKE_MATCH_1}")
 endforeach()
-if(NOT BIGQUERY_ADBC_REVISIONS)
-  message(FATAL_ERROR "no apache/arrow-adbc git pin found in "
-                      "${BIGQUERY_CARGO_MANIFEST}")
-endif()
-list(REMOVE_DUPLICATES BIGQUERY_ADBC_REVISIONS)
-list(LENGTH BIGQUERY_ADBC_REVISIONS BIGQUERY_ADBC_REVISION_COUNT)
-if(NOT BIGQUERY_ADBC_REVISION_COUNT EQUAL 1)
-  string(REPLACE ";" ", " BIGQUERY_ADBC_REVISION_LIST
-         "${BIGQUERY_ADBC_REVISIONS}")
+list(LENGTH BIGQUERY_ADBC_PINS BIGQUERY_ADBC_PIN_COUNT)
+list(REMOVE_DUPLICATES BIGQUERY_ADBC_RELEASES)
+list(LENGTH BIGQUERY_ADBC_RELEASES BIGQUERY_ADBC_RELEASE_COUNT)
+if(NOT BIGQUERY_ADBC_PIN_COUNT EQUAL 3 OR NOT BIGQUERY_ADBC_RELEASE_COUNT EQUAL 1)
   message(FATAL_ERROR
-          "${BIGQUERY_CARGO_MANIFEST} pins apache/arrow-adbc at "
-          "${BIGQUERY_ADBC_REVISION_COUNT} different revisions "
-          "(${BIGQUERY_ADBC_REVISION_LIST}); the driver and this harness must "
-          "build against one revision")
+          "${BIGQUERY_CARGO_LOCK} must lock adbc_core, adbc_driver_manager and "
+          "adbc_ffi once each at one ADBC release; found:${BIGQUERY_ADBC_PINS}")
 endif()
-set(ARROW_ADBC_TAG "${BIGQUERY_ADBC_REVISIONS}"
-    CACHE STRING "apache/arrow-adbc revision derived from Cargo.toml" FORCE)
-message(STATUS "Arrow ADBC revision from Cargo.toml: ${ARROW_ADBC_TAG}")
+set(ARROW_ADBC_TAG "apache-arrow-adbc-${BIGQUERY_ADBC_RELEASES}"
+    CACHE STRING "apache/arrow-adbc release tag derived from Cargo.lock" FORCE)
+message(STATUS "Arrow ADBC release from Cargo.lock: ${ARROW_ADBC_TAG}")
 
 # GetInfo reports the package version and the pinned BigQuery client library;
 # derive the adapter's expectations from the same sources.
@@ -54,10 +54,6 @@ file(STRINGS "${BIGQUERY_CARGO_MANIFEST}" BIGQUERY_DRIVER_VERSION
      REGEX "^version = \"[^\"]+\"$" LIMIT_COUNT 1)
 string(REGEX REPLACE "^version = \"([^\"]+)\"$" "\\1" BIGQUERY_DRIVER_VERSION
        "${BIGQUERY_DRIVER_VERSION}")
-set(BIGQUERY_CARGO_LOCK "${CMAKE_CURRENT_SOURCE_DIR}/../../Cargo.lock")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-             "${BIGQUERY_CARGO_LOCK}")
-file(READ "${BIGQUERY_CARGO_LOCK}" BIGQUERY_CARGO_LOCK_CONTENTS)
 string(REGEX MATCHALL "\nname = \"google-cloud-bigquery\"\nversion = \"[^\"]+\""
        BIGQUERY_CLIENT_PINS "${BIGQUERY_CARGO_LOCK_CONTENTS}")
 list(LENGTH BIGQUERY_CLIENT_PINS BIGQUERY_CLIENT_PIN_COUNT)
@@ -98,7 +94,6 @@ FetchContent_Declare(
   arrow_adbc
   GIT_REPOSITORY https://github.com/apache/arrow-adbc.git
   GIT_TAG ${ARROW_ADBC_TAG}
-  # A pinned non-tip SHA requires full history; do not add GIT_SHALLOW here.
   SOURCE_SUBDIR c
   PATCH_COMMAND
     "${CMAKE_COMMAND}" "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"

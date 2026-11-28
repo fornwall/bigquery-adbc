@@ -482,12 +482,12 @@ The driver can validate descriptors but cannot infer an allocation's actual capa
 
 ## Rust API
 
-The Rust crate is available from Git and its API is unstable. Use the `adbc_core` revision
+The Rust crate is available from Git and its API is unstable. Use the `adbc_core` version
 from [Cargo.toml](../Cargo.toml) so the trait types match, and lock the dependencies.
 
 ```toml
 bigquery-adbc = { git = "https://github.com/fornwall/bigquery-adbc", default-features = false }
-adbc_core = { git = "https://github.com/apache/arrow-adbc", rev = "89fe37cf2050202685398cb50502e31a4d293306" }
+adbc_core = "0.25.0"
 ```
 
 Disabling default features omits the C ABI. Cargo feature unification also applies the driver's

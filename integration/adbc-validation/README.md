@@ -28,7 +28,7 @@ manager. The Rust library uses its regular build.
 ## BigQuery expectations
 
 [coverage_baseline.txt](coverage_baseline.txt) lists skips and relaxed assertions. Offline
-collection checks it against the tests at the Apache ADBC revision pinned in [Cargo.toml](../../Cargo.toml).
+collection checks it against the tests at the Apache ADBC release locked in [Cargo.lock](../../Cargo.lock).
 The [adapter patch](patches/validation-quirks.patch) selects representable temporal inputs,
 accepts null arrays stored as empty, and isolates table names and metadata filters. A separate
 [Rust live test](../../CONTRIBUTING.md#live-tests) covers rapid table recreation under the same name.

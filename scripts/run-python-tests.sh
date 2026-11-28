@@ -13,12 +13,12 @@ require_bigquery_project
 
 python_executable=${BIGQUERY_ADBC_PYTHON:-python3}
 test_backend=$("$python_executable" "$repository_root/python/tests/bigquery_backend.py")
-# Integration validation uses the driver manager at the ADBC revision the Rust tests pin. CI's
-# installed-wheel suite separately tests the released driver manager.
-adbc_revision=$(sed -n 's|.*github\.com/apache/arrow-adbc"[^"]*rev = "\([0-9a-f]*\)".*|\1|p' \
-    "$repository_root/Cargo.toml" | sort -u)
-if [[ -z $adbc_revision || $adbc_revision == *$'\n'* ]]; then
-    echo "Cargo.toml must pin all Apache Arrow ADBC crates to one revision" >&2
+# Integration validation uses the driver manager release python/uv.lock pins. CI's
+# installed-wheel suite also tests the newest release the package metadata allows.
+adbc_manager_version=$(awk '/^name = "adbc-driver-manager"$/ { getline; print }' \
+    "$repository_root/python/uv.lock" | sed -n 's|^version = "\([0-9][0-9.]*\)"$|\1|p')
+if [[ ! $adbc_manager_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "python/uv.lock must lock one released adbc-driver-manager version" >&2
     exit 1
 fi
 
@@ -42,7 +42,7 @@ uv build --python "$python_executable" --wheel --out-dir "$work_directory/wheel"
 wheel=$(built_wheel "$work_directory/wheel")
 uv venv --python "$python_executable" "$venv"
 uv pip install --python "$venv/bin/python" \
-    "adbc-driver-manager[dbapi] @ git+https://github.com/apache/arrow-adbc.git@$adbc_revision#subdirectory=python/adbc_driver_manager" \
+    "adbc-driver-manager[dbapi]==$adbc_manager_version" \
     pandas 'polars>=2.0.0' 'setuptools>=84.0.0' pytest
 uv pip install --python "$venv/bin/python" --no-deps --force-reinstall "$wheel"
 uv pip check --python "$venv/bin/python"

@@ -4,8 +4,9 @@ version = 4
 
 [[package]]
 name = "adbc_core"
-version = "0.26.0"
-source = "git+https://github.com/apache/arrow-adbc?rev=89fe37cf2050202685398cb50502e31a4d293306#89fe37cf2050202685398cb50502e31a4d293306"
+version = "0.25.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d1448c5d1597ce04cf1228e9e096dc4dc0dc0d568080283824125c60b22c325"
 dependencies = [
  "arrow-array",
  "arrow-schema",

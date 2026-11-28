@@ -71,11 +71,6 @@ dev = [
     "types-setuptools>=84.2.0.20261104",
 ]
 
-[tool.uv.sources]
-# Use the same ADBC revision as Cargo and the integration suites. Published metadata
-# keeps the released dependency range; CI tests both managers.
-adbc-driver-manager = { git = "https://github.com/apache/arrow-adbc.git", rev = "89fe37cf2050202685398cb50502e31a4d293306", subdirectory = "python/adbc_driver_manager" }
-
 [tool.uv]
 # The backend reads the version and compiles the driver from the parent tree.
 cache-keys = [

@@ -52,6 +52,8 @@ REST and external identity-provider clients refuse redirects. See the [endpoint 
 | UP-87 | Python `adbc_clone` loses autocommit and the backend setting. | Open a second connection with `dbapi.connect()`. |
 | UP-92 | The Python manager's DB-API type objects can report both equality and inequality with the same Arrow type. | The package wraps the type objects with consistent comparisons. |
 | UP-95 | Python `Cursor.adbc_ingest` retains the last explicit catalog and schema. | Pass `catalog_name=""` and `db_schema_name=""` to restore defaults, or use a fresh cursor. |
+| UP-150 | Closing a Python manager `AdbcStatement` twice miscounts open statements. Alone it raises `RuntimeError`; beside another open statement it lets the connection close under that statement. | DB-API cursors close their statement once. [Manager fix](https://github.com/apache/arrow-adbc/pull/5023), not in 1.13.0 |
+| UP-151 | The Python manager sets a boolean connection option a second time as bytes, which the driver rejects with `INVALID_ARGUMENT`. | Pass `"true"` or `"false"`, as the `bigquery_adbc` option types do. [Manager fix](https://github.com/apache/arrow-adbc/pull/5022), not in 1.13.0 |
 
 ## dbt
 

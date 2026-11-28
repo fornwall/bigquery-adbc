@@ -200,7 +200,7 @@ jobs:
           .venv-wheel-test/bin/python -m pytest -q -p no:cacheprovider \
             python/tests/test_installed_wheel.py
 
-      - name: Test the installed wheel with the pinned adbc-driver-manager
+      - name: Test the installed wheel with the locked adbc-driver-manager
         run: |
           uv export --project python --locked --no-dev --no-emit-project --no-hashes \
             --output-file .venv-wheel-test/pinned-requirements.txt

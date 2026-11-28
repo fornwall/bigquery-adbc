@@ -3,7 +3,7 @@ name = "bigquery-adbc-foundry-validation"
 version = "0.0.0"
 requires-python = ">=3.15,<3.16"
 dependencies = [
-    "adbc-driver-manager @ git+https://github.com/apache/arrow-adbc.git@89fe37cf2050202685398cb50502e31a4d293306#subdirectory=python/adbc_driver_manager",
+    "adbc-driver-manager==1.13.0",
     "adbc-drivers-validation @ git+https://github.com/adbc-drivers/validation.git@fa05ea3a8a131581b55efffe855ecdd37b276cf7",
 ]
 
