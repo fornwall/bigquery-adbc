@@ -143,47 +143,36 @@ fn standard_options_accept_only_their_disabled_default() {
     }
 }
 
-/// Runs the bulk-ingest-method option assertions shared by both option scopes.
-fn assert_bulk_ingest_method_scope<O: Optionable>(
-    target: &mut O,
-    key: impl Into<O::Option> + Copy,
-) {
-    assert_eq!(
-        option_string(target, key),
-        BigQueryBulkIngestMethod::StorageWrite.as_str()
-    );
-    set_option(target, key, BigQueryBulkIngestMethod::StorageWrite);
-    for (value, expected) in [
-        (
-            OptionValue::String("load".to_owned()),
-            Status::NotImplemented,
-        ),
-        (
-            OptionValue::String("unknown".to_owned()),
-            Status::InvalidArguments,
-        ),
-        (OptionValue::Int(1), Status::InvalidArguments),
-    ] {
-        assert_eq!(set_option_error(target, key, value).status, expected);
-    }
-    assert_eq!(
-        target.get_option_int(key.into()).unwrap_err().status,
-        Status::NotFound
-    );
-}
-
 #[test]
 fn bulk_ingest_method_is_storage_write_at_connection_and_statement_scope() {
-    let connection_option = BigQueryConnectionOption::BulkIngestMethod;
-    let statement_option = BqOption::BulkIngestMethod;
-    let mut connection = test_connection();
-    assert_bulk_ingest_method_scope(&mut connection, connection_option);
-    let mut statement = connection.new_statement().unwrap();
-    assert_bulk_ingest_method_scope(&mut statement, statement_option);
+    fn check<O: Optionable>(target: &mut O, key: impl Into<O::Option> + Copy) {
+        assert_eq!(option_string(target, key), "storage_write");
+        set_option(target, key, "Storage_Write");
+        assert_eq!(option_string(target, key), "storage_write");
 
-    let connection_key: OptionConnection = connection_option.into();
-    let statement_key: OptionStatement = statement_option.into();
-    assert_eq!(connection_key.as_ref(), statement_key.as_ref());
+        let load = set_option_error(target, key, "LoAd");
+        assert_failure(&load, Status::NotImplemented, &["storage_write"]);
+        for value in [OptionValue::from("unknown"), "".into(), 1.into()] {
+            let error = set_option_error(target, key, value);
+            assert_failure(
+                &error,
+                Status::InvalidArguments,
+                &["bigquery.bulk_ingest.method"],
+            );
+            assert_message_omits(&error, &["unknown"]);
+        }
+        assert_eq!(
+            target.get_option_int(key.into()).unwrap_err().status,
+            Status::NotFound
+        );
+    }
+
+    let mut connection = test_connection();
+    check(&mut connection, BigQueryConnectionOption::BulkIngestMethod);
+    check(
+        &mut connection.new_statement().unwrap(),
+        BqOption::BulkIngestMethod,
+    );
 }
 
 /// Rejections shared by both scopes: non-positive and wrongly typed prefetch values.

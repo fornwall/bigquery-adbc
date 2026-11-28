@@ -13,9 +13,11 @@ use crate::error::{
     not_implemented, option_get_refusal, option_not_set, option_set_refusal, unknown_or_wrong_type,
     wrong_option_type,
 };
-use crate::ingest::parse_ingest_method;
 use crate::options::OptionKind;
-use crate::options::{boolean_option, boolean_value, integer_value, refuse_enabling, string_value};
+use crate::options::{
+    boolean_option, boolean_value, integer_value, refuse_enabling, string_value,
+    validate_ingest_method,
+};
 use crate::{BigQueryBulkIngestMethod, BigQueryConnectionOption, BigQueryDatabaseOption};
 
 impl Optionable for BigQueryConnection {
@@ -34,8 +36,7 @@ impl Optionable for BigQueryConnection {
                     self.get_objects_disable_wildcards = boolean_value(key.as_ref(), value)?;
                 }
                 BigQueryConnectionOption::BulkIngestMethod => {
-                    let value = string_value(key.as_ref(), value)?;
-                    parse_ingest_method(key.as_ref(), &value)?;
+                    validate_ingest_method(key.as_ref(), value)?;
                 }
                 BigQueryConnectionOption::PrefetchConcurrency => {
                     self.context.result_options.set_prefetch_concurrency(

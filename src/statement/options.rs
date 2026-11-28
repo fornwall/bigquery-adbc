@@ -13,12 +13,11 @@ use crate::error::{
     option_set_refusal, option_value_json, unknown_or_wrong_type, wrong_option_type,
 };
 use crate::identifiers::{ProjectIdentifier, validate_dataset_id, validate_table_id};
-use crate::ingest::parse_ingest_method;
 use crate::options::OptionKind;
 use crate::options::keys::OPTION_BIND_BY_NAME;
 use crate::options::{
     boolean_option, boolean_value, dataset_needs_a_project, enum_value, ingest_mode_value,
-    integer_value, json_object_value, refuse_enabling, string_value,
+    integer_value, json_object_value, refuse_enabling, string_value, validate_ingest_method,
 };
 use crate::parameters::ParameterMode;
 use crate::query::QualifiedTableName;
@@ -178,8 +177,7 @@ impl BigQueryStatement {
                 }
             }
             BigQueryStatementOption::BulkIngestMethod => {
-                let value = string_value(key, value)?;
-                parse_ingest_method(key, &value)?;
+                validate_ingest_method(key, value)?;
             }
             BigQueryStatementOption::ParameterMode => {
                 self.parameter_mode = enum_value(key, value)?;

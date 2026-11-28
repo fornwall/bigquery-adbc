@@ -18,8 +18,7 @@ use tokio::sync::Notify;
 
 use super::schema::normalize_schema;
 use super::write::NORMALIZED_ROWS;
-use super::{FirstBatch, parse_ingest_method, write_batches};
-use crate::BigQueryBulkIngestMethod;
+use super::{FirstBatch, write_batches};
 use crate::cancellation::{Cancellation, Operation, OperationCancelHandle};
 use crate::clients::ClientState;
 use crate::config::{DatabaseConfig, ServiceEndpointKind};
@@ -1095,32 +1094,6 @@ fn a_create_without_a_verdict_says_the_table_may_exist() {
         &["failed to create BigQuery ingest target project.dataset.events"],
     );
     assert_message_omits(&failure, &["may still have created", "create_append"]);
-}
-
-#[test]
-fn ingest_method_accepts_only_storage_write() {
-    const KEY: &str = "bigquery.bulk_ingest.method";
-    for value in ["storage_write", "STORAGE_WRITE", "Storage_Write"] {
-        assert_eq!(
-            parse_ingest_method(KEY, value).unwrap(),
-            BigQueryBulkIngestMethod::StorageWrite,
-            "{value}"
-        );
-    }
-    // The Go driver's value is refused by name in whatever case it was typed, so the caller
-    // is told what to use instead rather than being handed the generic enum rejection.
-    for value in ["load", "LOAD", "Load"] {
-        let error = parse_ingest_method(KEY, value).unwrap_err();
-        assert_eq!(error.status, Status::NotImplemented, "{value}");
-        assert!(error.message.contains("storage_write"), "{value}");
-    }
-    for value in ["", "StorageWrite", "storage-write"] {
-        let error = parse_ingest_method(KEY, value).unwrap_err();
-        assert_eq!(error.status, Status::InvalidArguments);
-        // Every enum rejection names the option key; none of them echo the value.
-        assert_message(&error, &[KEY]);
-        assert!(!error.message.contains(value) || value.is_empty());
-    }
 }
 
 // Ingests driven end to end against a scripted Storage Write server.

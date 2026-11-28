@@ -12,10 +12,9 @@ use adbc_core::options::IngestMode;
 use arrow_array::RecordBatchReader;
 use arrow_schema::Schema;
 
-use crate::BigQueryBulkIngestMethod;
 use crate::cancellation::Operation;
 use crate::clients::ClientState;
-use crate::error::{error, invalid_argument, not_implemented};
+use crate::error::error;
 use crate::identifiers::{ProjectIdentifier, write_quoted_identifier};
 use crate::query::{QueryContext, QueryDefaults, execute_driver_statement};
 use crate::rest::metadata::{MetadataClient, MetadataError, Table, TableId, TableView};
@@ -58,22 +57,6 @@ impl Default for IngestOptions {
             target_table: None,
         }
     }
-}
-
-pub(crate) fn parse_ingest_method(key: &str, value: &str) -> Result<BigQueryBulkIngestMethod> {
-    if let Some(method) = BigQueryBulkIngestMethod::from_name(value) {
-        return Ok(method);
-    }
-    // Match unsupported `load` case-insensitively, like supported enum values.
-    if value.eq_ignore_ascii_case("load") {
-        return Err(not_implemented(
-            "BigQuery load-job bulk ingestion is not implemented; use storage_write",
-        ));
-    }
-    Err(invalid_argument(format!(
-        "BigQuery option {key} must be one of {}",
-        crate::options::valid_enum_values::<BigQueryBulkIngestMethod>(),
-    )))
 }
 
 #[derive(Clone, Copy)]

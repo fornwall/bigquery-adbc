@@ -314,6 +314,16 @@ pub(crate) fn parse_enum<T: StringEnum>(key: &str, value: &str) -> Result<T> {
     T::from_name(value).ok_or_else(|| invalid_enum_value::<T>(key))
 }
 
+pub(crate) fn validate_ingest_method(key: &str, value: OptionValue) -> Result<()> {
+    let value = string_value(key, value)?;
+    if value.eq_ignore_ascii_case("load") {
+        return Err(not_implemented(
+            "BigQuery load-job bulk ingestion is not implemented; use storage_write",
+        ));
+    }
+    parse_enum::<values::BigQueryBulkIngestMethod>(key, &value).map(|_| ())
+}
+
 /// Decode an ADBC boolean string, ignoring ASCII case.
 ///
 /// Only the two ADBC spellings emitted by [`boolean_option`] are accepted.
