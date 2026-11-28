@@ -75,7 +75,7 @@ impl RecoveringCredentials {
             return Some(credentials);
         }
         let rebuild = self.rebuild.clone().try_lock_owned().ok()?;
-        let build = tokio::task::spawn_blocking(move || rebuild());
+        let build = tokio::task::spawn_blocking(move || rebuild().map_err(|error| error.message));
         let failure = match tokio::time::timeout(REBUILD_TIMEOUT, build).await {
             Ok(Ok(Ok(credentials))) => {
                 let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
@@ -83,7 +83,7 @@ impl RecoveringCredentials {
                 current.credentials = credentials.clone();
                 return Some(credentials);
             }
-            Ok(Ok(Err(error))) => error.message,
+            Ok(Ok(Err(message))) => message,
             Ok(Err(_)) => "the rebuild panicked".to_owned(),
             Err(_) => format!(
                 "the rebuild did not finish within {} s",
