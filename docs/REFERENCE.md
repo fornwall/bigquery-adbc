@@ -1,70 +1,18 @@
-# Driver reference
+# BigQuery ADBC driver reference
 
-Options, Arrow type mappings and behavior of this [ADBC][adbc-spec] driver. For installation, see
-the [README](../README.md); for dbt 2.0, [DBT.md](DBT.md). `G<n>` and `UP-<n>` IDs refer to the
-[Go driver comparison][go-comparison] and [UPSTREAM.md](UPSTREAM.md).
-
-[adbc-spec]: https://arrow.apache.org/adbc/current/format/specification.html
-[go-comparison]: GO-DRIVER-COMPARISON.md
-
-## Native API
-
-- Option getters other than the progress getters wait for a running execution, because FFI calls
-  serialize on the handle's state mutex.
-- The shared library must stay loaded for the life of the process, because `AdbcDriver.release`
-  does not join the runtime's worker threads. The reference C driver manager never unloads drivers.
-- Handles and result streams do not survive `fork`, because the runtime's worker threads do not; a
-  child must open its own database. Through the C API, an inherited handle returns `INVALID_STATE`,
-  and releasing an inherited handle or result stream leaks it, since its destructors could wait on
-  locks held by threads the fork did not copy. In Rust, a blocking call panics.
-- FFI imports trust the producer's memory. The C Data Interface carries no allocation lengths, so
-  even `validate_full` can read out of bounds if producer-supplied offsets overstate an allocation.
-
-## Rust API
-
-The C ABI and the Python package are the supported interfaces. The Rust crate (library
-`adbc_driver_bigquery`) is available only from Git, is unstable, and may change without notice.
-Depend on it and on `adbc_core`, which defines the traits:
-
-```toml
-bigquery-adbc = { git = "https://github.com/fornwall/bigquery-adbc", default-features = false }
-adbc_core = { git = "https://github.com/apache/arrow-adbc", rev = "89fe37cf2050202685398cb50502e31a4d293306" }
-```
-
-- `default-features = false` leaves out the `ffi` feature (the C ABI), so a shared library built on
-  this crate does not export `AdbcDriverBigqueryInit` and `AdbcDriverInit`.
-- The `adbc_core` revision must match the pin in `Cargo.toml`; other revisions define incompatible
-  trait types.
-- Cargo does not apply a dependency's patches: copy every `arrow*` entry of this repository's
-  [`[patch.crates-io]` table](../Cargo.toml) into your workspace root `Cargo.toml`, keep the Arrow
-  crates on that revision (the Storage Read decoder relies on its offset-validation fixes), and
-  commit your `Cargo.lock`.
-- The crate enables the `release_max_level_off` features of `log` and `tracing`, which feature
-  unification applies to the whole application. The driver's own [diagnostics](#diagnostics) are
-  unaffected.
-- The crate pins `idna_adapter` to 1.0.0, `idna`'s stub back end, which also applies to the whole
-  application: `url` refuses non-ASCII host names instead of mapping them to Punycode.
-- The API is synchronous. From async code, use `spawn_blocking`, or a multi-threaded Tokio runtime
-  where the driver can use `block_in_place`; a call inside a current-thread Tokio runtime panics.
-  Inside a Tokio runtime, `cancel` sends the remote job cancellation in the background and reports a
-  failure only as a [diagnostic](#diagnostics).
-- `BigQueryDatabaseOption`, `BigQueryConnectionOption` and `BigQueryStatementOption` are typed forms
-  of the option keys below and convert into the `adbc_core` option types.
-
-[`examples/query.rs`](../examples/query.rs) takes a project and query, connects with Application
-Default Credentials (ADC; run `gcloud auth application-default login` once), and reads Arrow
-batches. `execute()` returns a `RecordBatchReader` whose schema is available before the first batch.
+bigquery-adbc runs GoogleSQL and exchanges Arrow data through ADBC. This reference covers
+connection settings, type mappings and execution behavior. See the [quickstart](../README.md),
+[Python package](../python/README.md) or [dbt adapter guide](DBT.md) for client setup.
 
 ## Connection URIs
 
-The syntax matches the Go driver's:
-
 ```text
-bigquery://[Host]:[Port]/ProjectID?OAuthType=...&DatasetId=...&Location=...
+bigquery:///my-project?DatasetId=my_dataset&Location=US
 ```
 
-Host and port select an HTTPS REST endpoint, by default `bigquery.googleapis.com:443`, limited by the
-[endpoint rules](#endpoint-overrides). `OAuthType` defaults to `0`:
+The path selects the project. An optional host and port select the HTTPS REST endpoint, which
+defaults to `bigquery.googleapis.com:443`. The `OAuthType` parameter selects authentication
+and defaults to `0` (Application Default Credentials, or ADC).
 
 | `OAuthType` | Authentication | Required parameters |
 | --- | --- | --- |
@@ -73,207 +21,170 @@ Host and port select an HTTPS REST endpoint, by default `bigquery.googleapis.com
 | `2` | JSON credential string | `AuthCredentials` |
 | `3` | Discrete user OAuth | `AuthClientId`, `AuthClientSecret`, `AuthRefreshToken` |
 
-The other parameters are `DatasetId`, `Location`, `QuotaProject`, `ImpersonateTargetPrincipal`,
-`ImpersonateDelegates`, `ImpersonateScopes` and `ImpersonateLifetime`; names are case-sensitive.
-Duplicate, unknown, malformed, incompatible and incomplete parameters, user information, a fragment
-and more than one path segment return `INVALID_ARGUMENT`. Values are decoded like Go's
-`url.ParseQuery` (percent-escapes once, `+` as a space), so percent-encode credentials, including any
-literal `+` in a base64 key. `%00` is rejected, because option values are C strings.
+Other parameters are `DatasetId`, `Location`, `QuotaProject`, `ImpersonateTargetPrincipal`,
+`ImpersonateDelegates`, `ImpersonateScopes` and `ImpersonateLifetime`. Names are case-sensitive.
+Percent-encode literal plus signs as `%2B`. Duplicate, unknown or conflicting parameters,
+embedded NULs, user information, fragments and extra path segments return `INVALID_ARGUMENT`.
 
-Set the URI with the database option `uri` (`ADBC_OPTION_URI`). It resets the configuration to
-defaults before applying its values; options set before initialization apply after the URI whatever
-their order. Reading `uri` returns it with `AuthCredentials`, `AuthClientSecret` and
-`AuthRefreshToken` replaced by `<redacted>`; read individual options for the effective
-configuration.
+Setting `uri` resets the database configuration. During initialization the URI is applied first,
+then explicit options override it. The URI getter redacts credentials. Read individual options
+for the effective settings. See [endpoint overrides](#endpoint-overrides).
 
 ## Options
 
-| Namespace | Contents |
-| --- | --- |
-| `bigquery.*` | The driver's own option keys. Use these. |
-| `adbc.bigquery.sql.*` | Aliases that the Go driver and [dbt 2.0](DBT.md) send: `adbc.bigquery.sql.<suffix>` for most `bigquery.<suffix>` keys, plus `api_endpoint`, `storage_read_api_endpoint` and `auth_credentials` for `bigquery.endpoint`, `bigquery.storage_endpoint` and `bigquery.auth.credentials`. `bigquery.auth_type` values also accept an `adbc.bigquery.sql.auth_type.` prefix, and `bigquery.query.parameter_mode` accepts `adbc.bigquery.sql.query.parameter_mode_positional` and `adbc.bigquery.sql.query.parameter_mode_named`. Getters return canonical values; errors name the key as the caller spelled it. |
-| `adbc.bigquery.*` (no `sql`) | dbt 2.0 option-only operations with no `bigquery.*` equivalent; see [DBT.md](DBT.md). |
+Use `bigquery.*` keys for driver options and standard `adbc.*` keys for portable ADBC settings.
+Most Go/dbt `adbc.bigquery.sql.<suffix>` aliases map to `bigquery.<suffix>`. The aliases
+`api_endpoint`, `storage_read_api_endpoint` and `auth_credentials` map to `bigquery.endpoint`,
+`bigquery.storage_endpoint` and `bigquery.auth.credentials`. Auth types accept the Go
+`adbc.bigquery.sql.auth_type.` prefix. Parameter modes accept
+`adbc.bigquery.sql.query.parameter_mode_positional` and `adbc.bigquery.sql.query.parameter_mode_named`.
+See [dbt](DBT.md#statement-operations) for its additional `adbc.bigquery.*` operations.
 
-[Standard ADBC options](#standard-adbc-options) are also accepted. Use one spelling per option
-during initialization, because driver managers can reorder options.
-
-- Validation errors name the option and the expected type or values. They repeat the supplied value
-  only for endpoint hosts and ports, since a value sent under the wrong key can be a credential. A
-  credential file path, as an option or in `GOOGLE_APPLICATION_CREDENTIALS`, is not repeated
-  either; its errors give the operating system's cause and the remedy.
-- Setting an unknown key returns `NOT_IMPLEMENTED`, suggesting a similarly spelled key if one
-  exists, and setting a key on the wrong object returns it naming the object that takes the key;
-  getters return `NOT_FOUND` instead.
-- Optional string settings clear with `""`; JSON object options also accept `{}`. Booleans and enums
-  with defaults require a listed value. Reading an unset option without a default returns
-  `NOT_FOUND`, never `""`.
-- Integer options accept integers or base-10 strings and are read with `GetOptionInt`:
-  `bigquery.query.prefetch_concurrency`, `bigquery.query.job_timeout`,
-  `bigquery.query.max_bytes_billed` and `adbc.bigquery.dataproc.pooling_timeout`. Their reset rules
-  are listed below.
-- Booleans accept `true` and `false` in any case and read back lowercase; `1`, `yes` and `on` are
-  rejected. The driver's own keys (`bigquery.*`, `adbc.bigquery.*`) and enum values also ignore
-  ASCII case and read back as spelled here; standard `adbc.*` keys must match exactly.
-- Project identifiers (modern IDs, numbers and legacy domain-scoped IDs) are opaque; BigQuery checks
-  their validity and existence. An empty option value clears the option; otherwise an identifier
-  must be one resource-name segment, so `/`, `\`, ASCII control characters, `.` and `..` are
-  rejected. Qualified table options also accept `project.catalog.namespace.table`, a BigLake
-  Iceberg table whose dataset ID is `catalog.namespace`, as in BigQuery's SQL. A domain-scoped
-  project ends at the first dot after its colon, and any other project at the first dot.
-- These Go driver options return `NOT_IMPLEMENTED` with a reason: `bigquery.query.use_legacy_sql`,
+- Driver keys and enum values ignore ASCII case. Standard ADBC keys require an exact match.
+  Booleans accept `true` and `false` in any case. Integer options accept base-10 strings or
+  integers and use `GetOptionInt`.
+- Empty strings clear optional strings. JSON object options also accept `{}`. Unset options
+  without defaults and write-only credentials return `NOT_FOUND` on read. Unknown keys and
+  setters on the wrong object return `NOT_IMPLEMENTED`. Use one spelling per key at initialization.
+- Project IDs may be project numbers or domain-scoped IDs. Each must be a single resource
+  segment. Slashes, backslashes, control characters, `.` and `..` are invalid.
+- The following settings return `NOT_IMPLEMENTED`: `bigquery.query.use_legacy_sql`,
   `bigquery.query.allow_large_results`, `bigquery.query.disable_flattened_results`,
   `bigquery.query.result_buffer_size`, `bigquery.query.job_creation_mode`,
   `bigquery.query.results_format`, `bigquery.query.arrow_serialization_options.buffer_compression`
-  and `bigquery.bulk_ingest.compression` (G15, G28, G29, G87).
+  and `bigquery.bulk_ingest.compression`.
 
 ### Database options
 
 | Option | Meaning |
 | --- | --- |
-| `bigquery.project_id` | Project that runs and is billed for jobs; empty clears it. |
+| `bigquery.project_id` | Project that runs and pays for jobs. |
 | `bigquery.dataset_id` | Initial dataset for unqualified table names. |
-| `bigquery.location` | Location of every query, transaction session, and dbt 2.0 seed load and table copy. Without it, BigQuery infers each query's location, while a transaction session, seed load or table copy runs in the default or destination dataset's location, which the database caches for up to 32 datasets. |
+| `bigquery.location` | Location for queries, transaction sessions, dbt seeds and table copies. When unset, BigQuery infers query location. Sessions use the default dataset location when available. Seeds and copies use the destination dataset. |
 | `bigquery.auth_type` | `auth_bigquery` (default), `app_default_credentials`, `json_credential_file`, `json_credential_string`, `user_authentication`, `external_account`, `temporary_access_token`, or `anonymous`. The first two both use ADC. |
-| `bigquery.auth.credentials` | JSON credential file path or document, as selected by `auth_type`. Write-only. File mode rejects JSON documents, control characters, paths over 4,096 bytes and files over 1 MiB, and, for a path a URI supplies, anything but a regular file, such as a pipe or `/dev/stdin`; use `json_credential_string` for inline JSON, whose error for a value that is not a JSON object, such as a path, suggests `json_credential_file`. Destinations in the document follow the [endpoint rules](#endpoint-overrides). |
-| `bigquery.auth.credentials_type` | Optional check of the JSON credential type: `service_account`, `authorized_user`, `impersonated_service_account`, or `external_account`. |
-| `bigquery.auth.client_id` | OAuth client ID; required by `user_authentication`. |
-| `bigquery.auth.client_secret` | OAuth client secret; required by `user_authentication`. Write-only. |
-| `bigquery.auth.refresh_token` | OAuth refresh token; required by `user_authentication`. Write-only. |
-| `bigquery.auth.access_token` | Access token; required by `temporary_access_token`. Write-only. Never refreshed, so requests fail after it expires. |
-| `bigquery.auth.access_token_endpoint` | Where `user_authentication` redeems the refresh token; default `https://oauth2.googleapis.com/token`. Follows the [endpoint rules](#endpoint-overrides). |
-| `bigquery.auth.external_account.audience` | Required workload identity provider, such as `//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/pool/providers/provider`. Workforce pools need a complete credential document in `json_credential_string`. |
-| `bigquery.auth.external_account.request_url` | Required HTTPS identity-provider endpoint for `external_account`. HTTP requires `allow_untrusted_endpoint=true`; redirects are rejected. Write-only, since a URL query can contain secrets. |
-| `bigquery.auth.external_account.request_data` | Required form-encoded POST body for the identity provider, sent unchanged; the response's `access_token` is exchanged. Write-only. |
-| `bigquery.auth.external_account.impersonation_url` | Optional `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/<principal>:generateAccessToken` URL. Custom impersonation endpoints are rejected. |
+| `bigquery.auth.credentials` | JSON document or file path for the selected auth type. Write-only. File paths allow up to 4,096 bytes and files up to 1 MiB. A URI-supplied path must name a regular file. See [endpoint overrides](#endpoint-overrides). |
+| `bigquery.auth.credentials_type` | Optional expected document type. Accepts `service_account`, `authorized_user`, `impersonated_service_account` or `external_account`. |
+| `bigquery.auth.client_id` | OAuth client ID. Required by `user_authentication`. |
+| `bigquery.auth.client_secret` | OAuth client secret. Required by `user_authentication`. Write-only. |
+| `bigquery.auth.refresh_token` | OAuth refresh token. Required by `user_authentication`. Write-only. |
+| `bigquery.auth.access_token` | Access token. Required by `temporary_access_token`. Write-only. Never refreshed, so requests fail after it expires. |
+| `bigquery.auth.access_token_endpoint` | Where `user_authentication` redeems the refresh token. Default `https://oauth2.googleapis.com/token`. Follows the [endpoint rules](#endpoint-overrides). |
+| `bigquery.auth.external_account.audience` | Required workload identity pool provider resource name, starting `//iam.googleapis.com/`. For a workforce pool, supply a complete JSON credential document. |
+| `bigquery.auth.external_account.request_url` | Required identity-provider URL, normally HTTPS. Rejects redirects. Write-only. |
+| `bigquery.auth.external_account.request_data` | Required form-encoded POST body for the identity provider, sent unchanged. The response's `access_token` is exchanged. Write-only. |
+| `bigquery.auth.external_account.impersonation_url` | Optional IAM Credentials `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/<principal>:generateAccessToken` URL. |
 | `bigquery.auth.external_account.subject_token_type` | `urn:ietf:params:oauth:token-type:jwt` (default), or `urn:ietf:params:oauth:token-type:access_token` for a provider that returns an opaque token. |
-| `bigquery.auth.external_account.token_url` | Security Token Service (STS) endpoint; default `https://sts.googleapis.com/v1/token` with the credential's universe domain substituted. Follows the [endpoint rules](#endpoint-overrides). |
-| `bigquery.auth.quota_project` | Project ID or number sent as `x-goog-user-project`. Overrides `GOOGLE_CLOUD_QUOTA_PROJECT` with ADC; when unset, ADC keeps its normal environment and credential-file precedence. |
+| `bigquery.auth.external_account.token_url` | Security Token Service (STS) endpoint. Default `https://sts.googleapis.com/v1/token` with the credential's universe domain substituted. Follows the [endpoint rules](#endpoint-overrides). |
+| `bigquery.auth.quota_project` | Project sent as `x-goog-user-project`. Overrides the ADC quota project, including `GOOGLE_CLOUD_QUOTA_PROJECT`. |
 | `bigquery.auth.scopes` | Comma-separated base OAuth scopes ([authentication scopes](#authentication-scopes)). Rejected with `temporary_access_token` and `anonymous`, which mint no token. |
-| `bigquery.impersonate.target_principal` | Target service account email; required when delegates or a lifetime is set. Only ASCII letters, digits and `@ . - _` are allowed. |
-| `bigquery.impersonate.delegates` | Comma-separated delegation chain; each entry follows the `target_principal` rule. |
-| `bigquery.impersonate.scopes` | Comma-separated OAuth scopes for the impersonated token ([authentication scopes](#authentication-scopes)). Scopes alone do not enable impersonation; a temporary access token remains unchanged. |
-| `bigquery.impersonate.lifetime` | Positive Go duration up to 12 hours; default one hour. Above one hour, IAM requires `constraints/iam.allowServiceAccountCredentialLifetimeExtension` for the target account, checked at first use. |
-| `bigquery.endpoint` | REST endpoint override, trusted with the credentials on any host and scheme ([endpoint rules](#endpoint-overrides)). A bare `host[:port]` uses HTTPS; use an explicit `http://` for an emulator or HTTP proxy. |
+| `bigquery.impersonate.target_principal` | Target service account email. Required when delegates or a lifetime is set. Only ASCII letters, digits and `@ . - _` are allowed. |
+| `bigquery.impersonate.delegates` | Comma-separated delegation chain. Each entry follows the `target_principal` rule. |
+| `bigquery.impersonate.scopes` | Comma-separated OAuth scopes for the impersonated token ([authentication scopes](#authentication-scopes)). Scopes alone do not enable impersonation. A temporary access token remains unchanged. |
+| `bigquery.impersonate.lifetime` | Token lifetime as a positive Go duration. Default 1h, maximum 12h. Values above 1h require the IAM service account credential lifetime extension policy. |
+| `bigquery.endpoint` | BigQuery REST endpoint. A bare host uses HTTPS. This option explicitly trusts the destination with credentials. See [endpoint overrides](#endpoint-overrides). |
 | `bigquery.storage_endpoint` | BigQuery Storage endpoint override, for both Read and Write. |
-| `bigquery.gcs_endpoint` | Cloud Storage JSON API override for dbt python-model uploads; default `https://storage.googleapis.com`. |
-| `bigquery.dataproc_endpoint` | Dataproc override for dbt python-model Spark submissions; default `https://{region}-dataproc.googleapis.com`. An override replaces the whole host, including the region. |
-| `bigquery.vertex_endpoint` | Vertex AI override for dbt python-model notebook execution; default `https://{region}-aiplatform.googleapis.com`. An override replaces the whole host, including the region. |
-| `bigquery.allow_untrusted_endpoint` | Boolean, default `false`. Lifts the Google-host requirement of the [endpoint rules](#endpoint-overrides); the URLs must still parse. Cannot be set through a URI. |
+| `bigquery.gcs_endpoint` | Cloud Storage JSON API override for dbt python-model uploads. Default `https://storage.googleapis.com`. |
+| `bigquery.dataproc_endpoint` | Dataproc override for dbt python-model Spark submissions. Default `https://{region}-dataproc.googleapis.com`. An override replaces the whole host, including the region. |
+| `bigquery.vertex_endpoint` | Vertex AI override for dbt python-model notebook execution. Default `https://{region}-aiplatform.googleapis.com`. An override replaces the whole host, including the region. |
+| `bigquery.allow_untrusted_endpoint` | Default `false`. Set as a database option to permit other endpoint hosts and HTTP where supported. Unavailable through a URI. |
 | `bigquery.user_agent` | Printable ASCII text, such as `my-app/1.0`, appended to the driver's [user agent](#diagnostics). |
 
-A credential option that the selected `bigquery.auth_type` does not read returns
-`INVALID_ARGUMENT` when a connection is created. On a connection, `bigquery.project_id` and
-`bigquery.dataset_id` are read-only aliases of `adbc.connection.catalog` and
-`adbc.connection.db_schema`.
+A credential option unused by the selected auth type returns `INVALID_ARGUMENT` when the
+connection opens. On connections, `bigquery.project_id` and `bigquery.dataset_id` are read-only
+aliases for the current catalog and schema.
 
 #### Authentication scopes
 
-- The default scope is `https://www.googleapis.com/auth/cloud-platform`, except that user
-  credentials keep their consent grant. External tables over Google Sheets or Drive also need
-  `https://www.googleapis.com/auth/drive`.
-- Without an impersonation layer, the base credential uses `bigquery.auth.scopes`, else
-  `bigquery.impersonate.scopes`, else its default. `bigquery.impersonate.scopes` accepts dbt's
-  `adbc.bigquery.sql.impersonate.scopes` alias, so dbt's default Drive scope reaches
-  service-account keys and service-account ADC.
-- With an impersonation target, `bigquery.auth.scopes` configures the source credential; unset, the
-  source keeps its default scopes so it can call IAM even if the target only needs Drive.
-  `bigquery.impersonate.scopes` configures the final token. Discrete `external_account` credentials
-  fall back to `bigquery.impersonate.scopes` even with an impersonation layer.
-- Service-account, impersonated and external-account credentials request the configured scopes.
-  User credentials (`user_authentication`, and `authorized_user` JSON, including through ADC) can
-  only request a subset of their original consent grant: the bundled SDK sends the OAuth `scope`
-  field, and a refresh cannot add consent.
+The default scope is `https://www.googleapis.com/auth/cloud-platform`. User credentials keep
+their consent grant and can request a subset. Drive-backed external tables also need
+`https://www.googleapis.com/auth/drive`.
+
+Without impersonation, base credentials use `bigquery.auth.scopes`, then
+`bigquery.impersonate.scopes`, then their defaults. With an impersonation target, auth scopes
+apply to the source and impersonation scopes to the final token. The source keeps its default
+when auth scopes are unset, except discrete external-account credentials also fall back to
+impersonation scopes.
 
 ### Query and statement options
 
-Options with scope "Connection, statement" can be set on either; a new statement copies the
-connection's value. `bigquery.query.default_project_id` and `default_dataset_id` read back the
-defaults in effect, including the connection's.
+A new statement copies shared options from its connection. Statement dataset and project
+defaults follow subsequent connection changes unless explicitly set on the statement.
 
 | Option | Scope | Behavior |
 | --- | --- | --- |
-| `bigquery.get_objects.skip_table_metadata` | Connection | Boolean, default `true`. At `GetObjects` tables depth, skips per-table describes and returns null columns and constraints. `false` fetches constraints; columns stay null. Column and all depths are unaffected. |
-| `bigquery.get_objects.disable_wildcards` | Connection | Boolean, default `false`. `true` makes the `GetObjects` catalog, schema, table and column filters exact, case-sensitive names in which `%` and `_` match themselves, so names containing `_` get direct lookups ([metadata catalogs](#metadata-catalogs)). Unset filters still match everything; `GetStatistics` keeps pattern matching. |
+| `bigquery.get_objects.skip_table_metadata` | Connection | Default `true`. At table depth, skip per-table requests and return null columns and constraints. Set `false` to fetch constraints. |
+| `bigquery.get_objects.disable_wildcards` | Connection | Default `false`. Treat `%` and `_` literally in `GetObjects` filters, enabling direct dataset and table lookups. `GetStatistics` still uses patterns. |
 | `bigquery.bulk_ingest.method` | Connection, statement | `storage_write` (default and only supported value). `load` returns `NOT_IMPLEMENTED`. |
-| `bigquery.query.prefetch_concurrency` | Connection, statement | Positive integer, default `10`: the maximum REST row batches one reader converts concurrently. Fewer run once pending conversions hold 64 MiB of input, and driver-wide conversion is bounded by available parallelism. Not used by Storage Read. |
-| `bigquery.query.unordered_read` | Connection, statement | Boolean, default `false`. Lets Storage Read read several streams in parallel and return batches in arrival order. Rows are never lost or duplicated, but `ORDER BY` order is not kept. |
-| `bigquery.query.use_storage_api_disabled_client` | Connection, statement | Boolean, default `false`. `true` forces REST results; see [Storage Read](#reading-large-results-through-the-storage-read-api). |
-| `bigquery.query.default_project_id` | Statement | Project for the default dataset; empty restores the connection's current catalog. Clearing it returns `INVALID_STATE` while a statement default dataset is set and no connection catalog or database project can replace it. |
-| `bigquery.query.default_dataset_id` | Statement | Dataset for unqualified names; empty restores the connection's current schema. A non-empty value needs a project from the statement, connection or database, else `INVALID_STATE`. |
-| `bigquery.query.destination_table` | Statement | `table`, `dataset.table`, `project.dataset.table`, or `project.catalog.namespace.table` for a BigLake Iceberg table, completed from the statement and connection defaults; empty clears it. Execution writes the result there and returns its schema with no rows; partitions from `AdbcStatementExecutePartitions` read the table as the job left it, as `jobs.getQueryResults` does: with `WRITE_APPEND` that includes earlier rows, and later writes change nothing. |
+| `bigquery.query.prefetch_concurrency` | Connection, statement | Positive integer, default 10. Maximum REST batches converted concurrently per reader, subject to byte and CPU limits. |
+| `bigquery.query.unordered_read` | Connection, statement | Default `false`. Allow parallel Storage Read streams and return batches in arrival order, including for queries with `ORDER BY`. |
+| `bigquery.query.use_storage_api_disabled_client` | Connection, statement | Default `false`. Set `true` to force REST result reads. |
+| `bigquery.query.default_project_id` | Statement | Project for the default dataset. Empty restores the connection catalog. A statement default dataset still needs a project. |
+| `bigquery.query.default_dataset_id` | Statement | Dataset for unqualified names. Empty restores the connection schema. A nonempty value requires a project. |
+| `bigquery.query.destination_table` | Statement | Target for query results. Accepts `table`, `dataset.table`, `project.dataset.table` and `project.catalog.namespace.table`. Fills omitted parts from current defaults. Returns the schema with no rows. A partition reads the table as of job completion, including earlier rows for `WRITE_APPEND`. |
 | `bigquery.query.create_disposition` | Statement | `CREATE_IF_NEEDED` (default) or `CREATE_NEVER`. |
 | `bigquery.query.write_disposition` | Statement | `WRITE_EMPTY` (default), `WRITE_APPEND`, or `WRITE_TRUNCATE`. |
-| `bigquery.query.max_bytes_billed` | Statement | Integer maximum bytes billed. Zero clears the override; negative values are rejected. |
-| `bigquery.query.job_timeout` | Statement | Integer timeout in milliseconds. Zero clears the override; negative values are rejected. A job BigQuery stops at the timeout fails with `TIMEOUT`, naming this option; a cancelled job stays `CANCELLED`. |
-| `bigquery.query.reservation` | Statement | `projects/{project}/locations/{location}/reservations/{reservation}`, or `none` for on-demand billing where policy allows it; empty (default) clears the override. BigQuery validates the value. Query jobs and dbt 2.0 seed load and table copy jobs carry it. |
-| `bigquery.query.labels` | Statement | A JSON object of string job labels, such as `{"team":"data"}`, for every query job. Other formats, including `key=value`, return `INVALID_ARGUMENT`. Reads back as canonical JSON sorted by key. |
-| `bigquery.query.link_failed_job` | Statement | Boolean, accepted for Go driver and dbt 2.0 compatibility but ignored: a failed job's error always ends with its console link. |
+| `bigquery.query.max_bytes_billed` | Statement | Integer maximum bytes billed. Zero clears the override. Negative values are rejected. |
+| `bigquery.query.job_timeout` | Statement | Job timeout in milliseconds. Zero clears it. Negative values are invalid. A job stopped at the timeout returns `TIMEOUT`. |
+| `bigquery.query.reservation` | Statement | `projects/{project}/locations/{location}/reservations/{reservation}` or `none` for on-demand billing where permitted. Empty clears it. Applies to query, seed and copy jobs when supplied. |
+| `bigquery.query.labels` | Statement | Job labels as a JSON object of strings, such as `{"team":"data"}`. Read back in sorted key order. |
+| `bigquery.query.link_failed_job` | Statement | Compatibility boolean. Failed job errors always include their console link. |
 | `bigquery.query.priority` | Statement | `INTERACTIVE` (default) or `BATCH`. |
-| `bigquery.query.disable_query_cache` | Statement | Boolean; `true` disables the BigQuery query cache. |
-| `bigquery.query.dry_run` | Statement | Boolean. Validates without executing and returns an empty stream with the inferred schema and `-1` rows affected; `execute_partitions` returns `INVALID_STATE`, since a dry run creates no job. Bound parameters are typed from their schema and stay bound. For ingest statements, see [bulk ingest](#bulk-ingest); for dbt 2.0 operations, [DBT.md](DBT.md#statement-operations). |
+| `bigquery.query.disable_query_cache` | Statement | Boolean. `true` disables the BigQuery query cache. |
+| `bigquery.query.dry_run` | Statement | Validate SQL and return an empty stream with its inferred schema. Keeps parameter bindings. Partitioned execution returns `INVALID_STATE`. See [ingest](#bulk-ingest) and [dbt mutations](DBT.md#statement-operations). |
 | `bigquery.dataset.get_location` | Statement | JSON `{"project": ..., "dataset": ...}`. Execution returns that dataset's location instead of running SQL ([dataset location](DBT.md#dataset-location)). |
-| `bigquery.query.create_session` | Statement | Boolean; asks BigQuery to create a session, independent of ADBC transaction sessions. Execution returns `INVALID_STATE` while `adbc.connection.autocommit` is `false`, because queries then run in the transaction's session. |
-| `bigquery.query.parameter_mode` | Statement | `positional` (default) or `named`. `adbc.statement.bind_by_name` sets the same mode as a boolean; reading either key reports the current mode. |
+| `bigquery.query.create_session` | Statement | Request a BigQuery session. Execution in manual-commit mode returns `INVALID_STATE` because that mode manages its own session. |
+| `bigquery.query.parameter_mode` | Statement | `positional` (default) or `named`. `adbc.statement.bind_by_name` sets the same mode as a boolean. Reading either key reports the current mode. |
 | `bigquery.query.max_billing_tier` | Statement | Returns `NOT_IMPLEMENTED`, because Google deprecated the field. Use `bigquery.query.max_bytes_billed`. |
 
 ### Standard ADBC options
 
 | Option | Scope | Behavior |
 | --- | --- | --- |
-| `adbc.connection.autocommit` | Connection | Boolean, default `true`; `false` selects manual commit, which the [transactions](#transactions) section describes. |
-| `adbc.connection.readonly` | Connection | Only `false` is accepted, as a no-op; `true` returns `NOT_IMPLEMENTED`. Reads as `false`. |
-| `adbc.connection.transaction.isolation_level` | Connection | `adbc.connection.transaction.isolation.default` and `adbc.connection.transaction.isolation.snapshot` are accepted as no-ops; other levels return `NOT_IMPLEMENTED`. Reads as the snapshot level, which BigQuery transactions provide. |
-| `adbc.connection.catalog` | Connection | Current catalog: the project for unqualified names. Empty clears it; unqualified names, including a `GetTableSchema` table without a catalog, then resolve in `bigquery.project_id`, which the option then reads back and the metadata listings treat as the current project. |
-| `adbc.connection.db_schema` | Connection | Current schema: the dataset for unqualified names. Empty clears it. A change to either option reaches existing statements at their next execution; a statement's `bigquery.query.default_*` options take precedence. |
+| `adbc.connection.autocommit` | Connection | Default `true` at the driver level. Set `false` for [manual transactions](#transactions). |
+| `adbc.connection.readonly` | Connection | Only `false` is accepted, as a no-op. `true` returns `NOT_IMPLEMENTED`. Reads as `false`. |
+| `adbc.connection.transaction.isolation_level` | Connection | Accepts `adbc.connection.transaction.isolation.default` and `adbc.connection.transaction.isolation.snapshot`, and reads back snapshot. Other levels return `NOT_IMPLEMENTED`. |
+| `adbc.connection.catalog` | Connection | Project for unqualified names. Empty restores `bigquery.project_id`. Changes reach existing statements unless overridden. |
+| `adbc.connection.db_schema` | Connection | Dataset for unqualified names. Empty clears it. Changes reach existing statements unless overridden. |
 | `adbc.statement.bind_by_name` | Statement | Boolean, default `false`. Alias of `bigquery.query.parameter_mode`: `true` is `named`, `false` is `positional`. |
 | `adbc.ingest.mode` | Statement | `adbc.ingest.mode.` followed by `create` (default), `append`, `replace` or `create_append`. The DB-API accepts short names such as `mode="create"`. See [bulk ingest](#bulk-ingest). |
-| `adbc.ingest.target_table` | Statement | Table to ingest into. Setting it puts the statement in ingest mode; empty clears the target without discarding a SQL query already set. |
-| `adbc.ingest.target_catalog` | Statement | Project for the ingest target; empty clears it. Unset falls back to `bigquery.query.default_project_id`, then the connection's current catalog, then `bigquery.project_id`. |
-| `adbc.ingest.target_db_schema` | Statement | Dataset for the ingest target; empty clears it. Unset falls back to `bigquery.query.default_dataset_id`, then the connection's current schema. |
-| `adbc.ingest.temporary` | Statement | Only `false` is accepted, as a no-op; `true` returns `NOT_IMPLEMENTED`. |
-| `adbc.statement.exec.incremental` | Statement | Only `false` is accepted, as a no-op; `true` returns `NOT_IMPLEMENTED`. |
-| `adbc.statement.exec.progress` | Statement | Read-only double: bytes processed so far, from the responses execution already receives, then the final count once BigQuery reports it. Adds no polling requests. With several bound parameter rows every row's job counts, except that `ExecuteQuery` of a statement that returns rows counts the first. `GetParameterSchema` preserves the previous execution's progress, including when its dry run retries. |
-| `adbc.statement.exec.max_progress` | Statement | Read-only double: the final processed-byte count once a terminal response reports it, otherwise `0` (adbc.h's "maximum not known"). A fresh statement, a dry run and an option-only operation report `0`. |
+| `adbc.ingest.target_table` | Statement | Table to ingest into. Setting it puts the statement in ingest mode. Empty clears the target without discarding a SQL query already set. |
+| `adbc.ingest.target_catalog` | Statement | Project for the ingest target. Empty clears it. Unset falls back to `bigquery.query.default_project_id`, then the connection's current catalog, then `bigquery.project_id`. |
+| `adbc.ingest.target_db_schema` | Statement | Dataset for the ingest target. Empty clears it. Unset falls back to `bigquery.query.default_dataset_id`, then the connection's current schema. |
+| `adbc.ingest.temporary` | Statement | Only `false` is accepted, as a no-op. `true` returns `NOT_IMPLEMENTED`. |
+| `adbc.statement.exec.incremental` | Statement | Only `false` is accepted, as a no-op. `true` returns `NOT_IMPLEMENTED`. |
+| `adbc.statement.exec.progress` | Statement | Read-only double. Bytes processed in execution responses, without extra polling. For lazy parameter reads, counts the first execution. Parameter-schema discovery preserves the previous value. |
+| `adbc.statement.exec.max_progress` | Statement | Read-only double. Final processed-byte count when known, otherwise `0`. |
 
 ## Supported types
 
-Every result column and `GetTableSchema` field carries its BigQuery type as a GoogleSQL type literal
-in `BIGQUERY:type` field metadata. Bound parameters and bulk-ingest input accept the same spelling.
+Result and table-schema fields carry a GoogleSQL type literal in `BIGQUERY:type`. A list carries
+`ARRAY<T>` on its field and `T` on its item. RANGE accepts DATE, DATETIME or TIMESTAMP elements. Use GoogleSQL spelling for input
+annotations.
 
-| BigQuery type | Arrow type | `BIGQUERY:type` |
-| --- | --- | --- |
-| `INT64` | `Int64` | `INT64` |
-| `FLOAT64` | `Float64` | `FLOAT64` |
-| `NUMERIC` | `Decimal128(38, 9)` | `NUMERIC` |
-| `BIGNUMERIC` | `Decimal256(76, 38)` | `BIGNUMERIC` |
-| `BOOL` | `Boolean` | `BOOL` |
-| `STRING` | `Utf8` | `STRING` |
-| `BYTES` | `Binary` | `BYTES` |
-| `DATE` | `Date32` | `DATE` |
-| `DATETIME` | `Timestamp(Microsecond, None)` | `DATETIME` |
-| `TIME` | `Time64(Microsecond)` | `TIME` |
-| `TIMESTAMP` | `Timestamp(Microsecond, "UTC")` | `TIMESTAMP` |
-| `INTERVAL` | `Interval(MonthDayNano)` | `INTERVAL` |
-| `GEOGRAPHY` | `Utf8`, extension type `geoarrow.wkt` | `GEOGRAPHY` |
-| `JSON` | `Utf8`, extension type `arrow.json` | `JSON` |
-| `RANGE<T>` | `Struct<start: T, end: T>`, both bounds nullable | `RANGE<DATE>`, `RANGE<DATETIME>`, `RANGE<TIMESTAMP>` |
-| `ARRAY<T>` (a `REPEATED` field) | `List<T>` | `ARRAY<T>` on the list field, `T` on its item field |
-| `STRUCT<...>` | `Struct<...>` | ``STRUCT<`x` DATE>`` |
+| BigQuery type | Arrow type |
+| --- | --- |
+| `INT64` | `Int64` |
+| `FLOAT64` | `Float64` |
+| `NUMERIC` | `Decimal128(38, 9)` |
+| `BIGNUMERIC` | `Decimal256(76, 38)` |
+| `BOOL` | `Boolean` |
+| `STRING` | `Utf8` |
+| `BYTES` | `Binary` |
+| `DATE` | `Date32` |
+| `DATETIME` | `Timestamp(Microsecond, None)` |
+| `TIME` | `Time64(Microsecond)` |
+| `TIMESTAMP` | `Timestamp(Microsecond, "UTC")` |
+| `INTERVAL` | `Interval(MonthDayNano)` |
+| `GEOGRAPHY` | `Utf8`, extension type `geoarrow.wkt` |
+| `JSON` | `Utf8`, extension type `arrow.json` |
+| `RANGE<T>` | `Struct<start: T, end: T>`, both bounds nullable |
+| `ARRAY<T>` (a `REPEATED` field) | `List<T>` |
+| `STRUCT<...>` | `Struct<...>` |
 
-Only `GEOGRAPHY` and `JSON` set `ARROW:extension:name`; `GEOGRAPHY` also sets
-`ARROW:extension:metadata` to `{"crs":"EPSG:4326","crs_type":"authority_code","edges":"spherical"}`.
-
-Declared shapes live in metadata rather than the Arrow type, so `GetTableSchema` matches a
-`SELECT *` of the table: a `STRING(L)` or `BYTES(L)` length in `BIGQUERY:max_length`, and the
-precision and scale of a `NUMERIC(P, S)` or `BIGNUMERIC(P, S)` column (which keeps its family's full
-Arrow type) in `BIGQUERY:precision` and `BIGQUERY:scale`. A repeated column has these keys on the
-list field. `GetObjects` reports `P` and `S` as `xdbc_column_size` and `xdbc_decimal_digits`. Query
-results never declare a decimal shape. Bulk ingest honors the keys on a decimal field, so a table's
-schema ingested back creates the same column.
-
-For Go driver consumers, fields also carry these keys when BigQuery reports the information;
-unreported keys are omitted, never `"0"` or `""`. A list's `item` field carries none of them, only
-`BIGQUERY:type` and any Arrow extension keys its type needs.
+GEOGRAPHY also carries spherical EPSG:4326 GeoArrow metadata. Parameterized table columns use
+`BIGQUERY:max_length`, `BIGQUERY:precision` and `BIGQUERY:scale`. Decimal Arrow types retain
+their full family width. Repeated columns carry the parameters on the list field. Query results
+do not declare decimal precision or scale parameters.
 
 | Key | Present on | Value |
 | --- | --- | --- |
@@ -284,208 +195,113 @@ unreported keys are omitted, never `"0"` or `""`. A list's `item` field carries 
 | `Collation` | Fields with a non-empty collation | The collation |
 | `PolicyTags` | Columns with policy tags | The tag names as JSON, `{"names":[…]}` |
 
-Conversion rules:
+- Decimal inputs may use any Arrow decimal width. NUMERIC fits 29 integer and 9 fractional digits,
+  BIGNUMERIC 38 of each. The driver chooses the smallest family that fits, unless compatible
+  metadata selects one. Values must fit the declared Arrow precision. Negative scales are exact
+  at scale zero.
+- BigQuery uses microsecond precision. Nanosecond timestamps and datetimes round down, including
+  before the epoch. TIME and INTERVAL truncate towards zero. A result column declaring more
+  than six fractional digits for a time or timestamp requires a cast.
+- An interval whose time part exceeds Arrow's `2,562,047:47:16.854775` limit fails with
+  `INVALID_DATA`. Cast to STRING or select individual components.
+- BigQuery stores null arrays as empty. Null elements are rejected.
 
-- `BIGQUERY:type` never uses the REST spellings `INTEGER`, `FLOAT`, `BOOLEAN`, `RECORD`, `DECIMAL`
-  or `BIGDECIMAL`, which the driver accepts only from BigQuery itself. Caller-supplied metadata with
-  a REST spelling, or contradicting the Arrow type it annotates, is rejected with an error naming
-  the GoogleSQL type.
-- Decimal parameters and ingest fields may be Arrow `Decimal32`, `Decimal64`, `Decimal128` or
-  `Decimal256`. The driver picks the smallest BigQuery decimal type that holds the field's full
-  precision and scale (`NUMERIC` allows 29 integer and 9 fractional digits, `BIGNUMERIC` 38 of
-  each); compatible `BIGQUERY:type` metadata can select either explicitly. Negative Arrow scales are
-  exact at scale zero. Values must fit their declared Arrow precision even when the destination is
-  wider. An ingest field with explicit `BIGQUERY:precision` and `BIGQUERY:scale` accepts zero at any
-  negative source scale. Unsupported shapes are rejected before any request is sent.
-- BigQuery stores `TIME`, `DATETIME`, `TIMESTAMP` and `INTERVAL` at microsecond precision, so bound
-  or ingested nanosecond values are truncated, nested values included. `DATETIME` and `TIMESTAMP`
-  round down (`-1,999 ns` becomes `-2 us`); `TIME` and `INTERVAL` truncate towards zero.
-- An `INTERVAL` whose time part exceeds 2,562,047:47:16.854775, the most Arrow's nanosecond field
-  holds, fails the read with `INVALID_DATA` on both REST and Storage Read, though BigQuery allows
-  87,840,000 hours. Select it as `CAST(x AS STRING)` or as the `EXTRACT` parts you need.
-- A `REPEATED` column has no null state, so a NULL list ingested into one reads back as an empty
-  array. A NULL element inside a list is rejected.
-- A `TIMESTAMP`, `DATETIME` or `TIME` column declaring more than six sub-second digits returns
-  `NOT_IMPLEMENTED`, naming a `CAST` that makes it readable. BigQuery does not yet allow such
-  columns.
+## Query submission and cancellation
 
-## Behavior notes
+Ordinary GoogleSQL uses `jobs.query` with optional job creation and a ten-second completion wait.
+Short queries may have no job. Partitioned execution requires a job. Dry runs, explicit
+destinations and job-only settings use `jobs.insert`. Set `bigquery.query.job_timeout` for a
+job execution deadline.
 
-### Query submission and cancellation
+- Result downloads allow 60 seconds for headers and 60 seconds between nonempty body chunks, up
+  to 128 MiB per response. Other ordinary REST requests have a 60-second whole-request timeout.
+  Connection setup is limited to 30 seconds.
+- The driver checks for ten minutes of consecutive retryable polling failures between requests.
+  A response reporting progress or an unfinished job restarts the window. If the wait fails, the job's
+  outcome may be unknown. Inspect the job before resubmitting work.
+- Submission retries reuse their request or job ID. BigQuery may ignore request IDs for reads
+  and SQL transaction control. The driver's own transaction commands use named jobs. After a
+  lost `jobs.insert` response the driver looks up the job, even if a retry was refused. Without
+  `bigquery.location` it may need a regional job search. Errors identify jobs that may still run.
+- Cancellation stops local work and asks BigQuery to cancel an unfinished job asynchronously.
+  During submission it needs the returned or recovered job reference. A query that finishes
+  before the reference arrives cannot be stopped. An unpolled stream releases cancelled work
+  on its next read.
 
-- Ordinary queries use [`jobs.query`](https://docs.cloud.google.com/bigquery/docs/reference/rest/v2/jobs/query)
-  with `JOB_CREATION_OPTIONAL` and `timeoutMs: 10000`, so a short query can return its results
-  without a job. If BigQuery creates a job and the response is incomplete, the driver waits through
-  `jobs.getQueryResults` (up to 45 seconds per request). `AdbcStatementExecutePartitions` requires
-  job creation, because its descriptors need durable job references; dry runs and job-only options
-  use `jobs.insert`. None of this is configurable, and only `bigquery.query.job_timeout` sets an
-  execution deadline.
-- A wait for a query, table copy or CSV load gives up after ten minutes of consecutive retryable
-  failures (transport errors, timeouts, retryable statuses such as 5xx). The window restarts
-  whenever BigQuery reports the job unfinished or returns results, and is checked between rounds of
-  requests, so an in-flight round can outlast it. The error carries the last failure and says
-  the job's outcome is unknown, so check the job before running it again. The driver requests
-  cancellation of the unfinished job, except for a statement it runs outside any operation, such
-  as a `COMMIT`.
-- REST query-result requests allow 60 seconds for response headers, then 60 seconds without a
-  nonempty response-body chunk. A download that keeps progressing can take longer overall;
-  cancellation and the 128 MiB response-size ceiling still apply. Other ordinary REST requests
-  retain a 60-second whole-request timeout, and connection setup is bounded at 30 seconds.
-- A job that `jobs.get` reports finished without an error completes without reading results when
-  they could add nothing, as for DML and other statements that return no rows; its counts and
-  statement type come from the job.
-- Cancellation stops local work immediately and
-  [requests cancellation](https://docs.cloud.google.com/bigquery/docs/reference/rest/v2/jobs/cancel)
-  of any unfinished remote job, which BigQuery handles asynchronously. During the initial
-  `jobs.query`, the remote cancel waits for the response to name an unfinished job, so it can lag by
-  the ten-second completion wait plus transport delays, and a query that completes first cannot be
-  stopped. Ambiguous submissions keep recovering their job reference after cancellation; if none
-  arrives, the remote work cannot be cancelled.
-- BigQuery may ignore a `requestId` on read-only queries, so a resent submission may not recover the
-  original execution. It ignores one on `BEGIN`, `COMMIT` and `ROLLBACK TRANSACTION`, so the driver
-  submits its own with `jobs.insert`. Such a statement written in SQL still uses `jobs.query`: if
-  its answer is lost, the retry fails with "No active transaction found" and, like any definitive
-  answer to a retry, says the statement may still have run.
-- `jobs.insert` uses a driver-chosen job ID, stable across submission retries. If its answer is
-  lost, the driver fetches the job, also when a retry is refused, since that refusal is no verdict
-  on the lost attempt. Without a configured location, recovery tries the location named by a
-  duplicate-job response, US and EU, and known dataset locations, then
-  [lists the caller's recent jobs](https://docs.cloud.google.com/bigquery/docs/reference/rest/v2/jobs/list)
-  across regions for the exact ID, within 30 seconds; this needs no extra IAM permission. If
-  recovery fails, the error names the job that may still be running. Setting `bigquery.location`
-  avoids the search.
-- After EOF, an error or cancellation, a result stream releases its resources, keeping its schema
-  until the stream is released. An unpolled stream observes cancellation on its next read.
+## Transactions
 
-### Transactions
+With `adbc.connection.autocommit=false`, the first query needing a transaction runs
+`BEGIN TRANSACTION` in a BigQuery session. Subsequent transactions start lazily. Set
+`bigquery.location` when the data is outside the default dataset's region (or US when no dataset
+is configured).
 
-`adbc.connection.autocommit=false` selects manual commit; the BigQuery transaction session opens at
-the next query that needs one, with one `BEGIN TRANSACTION` job that creates it. A cancel stops
-waiting for that job at once (`CANCELLED`), and a job unanswered after a minute returns `TIMEOUT`;
-the driver ends the session once BigQuery's answer names it. A failed or unanswered `BEGIN` leaves
-any session it created for BigQuery to expire. Later transactions begin in the same session while
-BigQuery keeps it.
+- An SQL commit or rollback, including one in a script, ends the transaction. The next query
+  begins another. A confirmed atomic statement failure or refused submission keeps earlier work open.
+- If a failed script or unverified query may have ended the transaction, further SQL returns
+  `INVALID_STATE`. Call ADBC commit, rollback or enable autocommit to resolve the state. If the
+  transaction already ended, the boundary returns `INVALID_STATE` and ends the session. Work
+  already committed cannot be rolled back.
+- Cancellation during a new session's BEGIN stops the wait immediately. An unanswered BEGIN
+  times out after a minute. If the job later identifies its session, the driver ends it.
+  Commit, rollback and BEGIN in an existing session can take a minute, plus up to ten seconds
+  for cleanup. A definitively refused commit keeps the transaction open. An uncertain commit
+  returns `IO` or `TIMEOUT` and ends or attempts to end the session.
+- Closing the connection rolls back open work and ends the session. Inside a Tokio runtime,
+  cleanup runs in the background. Statements outliving a manual-mode connection return
+  `INVALID_STATE`. Bulk ingest and mutating dbt operations require autocommit.
 
-- Without `bigquery.location`, a transaction session is created in the default dataset's location,
-  or where BigQuery places it (the US) without one. A manual-commit query on data in another
-  location then fails with a misleading `Access Denied`, though it succeeds in autocommit mode. Set
-  `bigquery.location` for such transactions.
-- A `COMMIT TRANSACTION` or `ROLLBACK TRANSACTION` in SQL, alone or in a script, ends the
-  transaction, and the next statement starts a new one. A confirmed atomic statement failure or a
-  refused submission leaves the transaction and its earlier work open.
-- If a script fails, or the driver cannot determine whether SQL ended the transaction, further
-  SQL returns `INVALID_STATE` until an ADBC commit, rollback or enabling autocommit resolves the
-  state. This includes failed or cancelled script inspection.
-  Even a single statement can require this boundary if its failure names no job or statement type.
-  Failed inspection preserves a successful query's result, except that cancellation returns
-  `CANCELLED` even though the SQL ran. Work already committed cannot be rolled back.
-  If the explicit boundary finds no transaction, it returns `INVALID_STATE` and ends the session;
-  manual mode starts a new transaction on the next statement.
-- Commit, rollback and a `BEGIN` in an existing session ignore cancellation for up to a minute,
-  plus ten seconds to end the session after a failure. Releasing a connection with a transaction
-  open rolls it back and ends the session, which the release waits for within the same limits,
-  except inside a Tokio runtime (a Rust host's async code or blocking pool), where both run in the
-  background.
-- A commit keeps the transaction open only when BigQuery provably refused it, which
-  `bigquery.job.verdict` shows. Any other commit or rollback failure ends the session, or says that
-  could not be done or confirmed; a commit without a verdict returns `IO` or `TIMEOUT` and says
-  its outcome is unknown.
-- Bulk ingest and dbt 2.0 option-only operations other than `bigquery.dataset.get_location` are
-  refused in manual mode, and a statement that outlives a manual-mode connection returns
-  `INVALID_STATE`.
+## Errors
 
-### Errors
+A failed job's message names the project, location and ID and includes a console link. Use
+`AdbcErrorGetDetail` to distinguish a confirmed failure from an unknown outcome.
 
-Messages say which step failed: `BigQuery rejected the query` for a submission BigQuery refused,
-`BigQuery stopped the query` for one it stopped while answering the submission (such as at the job
-timeout), and `failed to submit` for one that got no verdict. When `jobs.query` submission retries
-end that way after an attempt that may have run the statement, the message adds that BigQuery may
-still have run it; a new submission would be a new execution, so check first. Attempts
-that could not connect (DNS, TCP, TLS) reached nothing. A job that fails after acceptance is named as
-`<project>:<location>.<id>`, and its message ends with the job's console link. BigQuery's errors
-follow as `<reason>: <message>`. `AdbcErrorGetDetail` exposes these keys when available:
-
-| Detail key | Contents |
+| Detail | Meaning |
 | --- | --- |
-| `bigquery.error.reason` | BigQuery's machine-readable error reason |
-| `bigquery.error.location` | BigQuery's error location |
-| `bigquery.job_id` | The job ID |
-| `bigquery.job.verdict` | What the failure proves about its job: `failed` when the job reported it, `not_created` when BigQuery refused the submission or never received it. A failure without it proves neither |
-| `adbc.bigquery.job.error_reason` | `status.errorResult.reason` from a confirmed `DONE` and failed job, for dbt-compatible retry decisions. Absent for request errors, unverified results, unfinished jobs and dry runs |
-| `bigquery.error.http_status` | The HTTP status of a REST call |
-| `bigquery.error.rpc_code` | The status code of a gRPC call |
-| A protobuf type name, such as `google.rpc.ErrorInfo` | A structured `google.rpc.Status` detail as UTF-8 ProtoJSON, including `@type`. Repeated types keep the service's order; untyped details are skipped. |
+| `bigquery.error.reason`, `bigquery.error.location` | BigQuery's machine-readable reason and error location, when available. |
+| `bigquery.job_id` | Job ID. |
+| `bigquery.job.verdict` | `failed` for a confirmed failed job. `not_created` for a submission definitely refused or never sent. If absent, the outcome is unproven. |
+| `adbc.bigquery.job.error_reason` | Final `status.errorResult.reason` from a confirmed failed job, including a dbt seed or copy. |
+| `bigquery.error.http_status`, `bigquery.error.rpc_code` | REST or gRPC status. |
+| Protobuf type name, e.g. `google.rpc.ErrorInfo` | Typed status detail in UTF-8 ProtoJSON, including `@type`. |
 
-ADBC 1.0 callers also receive the numeric status in `AdbcError::vendor_code`; ADBC 1.1 reserves that
-field for its layout sentinel. Structured `google.rpc.Status` details come from gRPC calls and dbt
-long-running operations. Of a REST rejection's error document only the first entry's `reason` and
-`location` are forwarded, since the rest can echo the request.
-Credential failures forward no `google.rpc.Status` details.
+`invalidQuery` and `accessDenied` set SQLSTATE `42000`. A disabled service returns
+`INVALID_STATE`, invalid credentials `UNAUTHENTICATED`, transient token failures `IO`, requests
+over BigQuery's 10 MB limit `INVALID_ARGUMENT`, and malformed responses `INVALID_DATA`.
+Token waits time out after about two minutes. Validation errors name the field or option and,
+when available, the row. They omit rejected cell values and credential paths.
 
-| Condition | Status |
+## Row counts
+
+The Python DB-API exposes `rows_affected` as `cursor.rowcount`. A value of `-1` means unknown.
+
+| Operation | Count |
 | --- | --- |
-| A service API not enabled in the project (`accessNotConfigured`, or a `SERVICE_DISABLED` `google.rpc.ErrorInfo`) | `INVALID_STATE`, keeping the service's message on how to enable it |
-| Credentials that cannot mint an access token | `UNAUTHENTICATED`, with a remedy for the configured credential; each later request asks the token service again |
-| A token service answering with a temporary failure, such as HTTP 503 | `IO`, retried like other transient failures |
-| A transient token-exchange failure for explicit credentials or impersonation, including a network failure | `IO`; a missing ambient ADC metadata server still returns `UNAUTHENTICATED` with setup advice |
-| A token service that accepts a connection and never answers, for any credential that mints tokens | `IO` after about two minutes; retries and later requests fail within seconds until a token arrives. A wait for a running job outlasts this like any other retryable failure |
-| A query request over BigQuery's 10 MB cap, SQL and parameter values included | `INVALID_ARGUMENT` (HTTP 413), naming the cap and what to shorten |
-| A JSON response that cannot be decoded | `INVALID_DATA`, reporting the document, error category, and line and column, without response values |
+| Query or script with a result | Result row count. |
+| DML | Number of affected rows, including zero. |
+| DDL, script without a result, dry run or explicit destination | `-1`. |
+| Multiple parameter rows | Sum for eager execution, or `-1` if any count is unknown or rows execute lazily. Empty input returns zero. |
+| Bulk ingest | Rows written, or zero for an ingest dry run. |
+| Dataset location | One row, or zero for a missing dataset. |
 
-`invalidQuery` and `accessDenied` set SQLSTATE `42000` (syntax error or access rule violation);
-other failures leave SQLSTATE unset. Driver-side parameter and ingest validation errors describe the
-field, type or constraint, and row where available, but never include rejected cell values, numeric
-and temporal values included.
+A script returns its last query result unless DML, DDL or ASSERT follows it. Partitioned execution
+completes all jobs before returning their summed count. SQL executed with a null output stream
+(`execute_update` in Rust) reports a DML count and otherwise returns `-1`.
 
-### Row counts
+## Bound parameters
 
-`AdbcStatementExecuteQuery` reports `rows_affected` before the result stream is read; the DB-API
-exposes it as `cursor.rowcount`, with `-1` meaning unknown.
+Use `?` for positional parameters. In named mode, each Arrow field binds the matching `@name`,
+ignoring ASCII case. Each parameter row executes once. Row-returning queries, including CALL,
+run the first parameter row before returning, then stream the rest in order. DML, DDL and
+destination queries run all rows before returning. Result schemas must agree across rows.
 
-| Statement | `rows_affected` |
-| --- | --- |
-| Query, or a script with a result | BigQuery's `totalRows` for the result: the rows the stream will yield, `0` when empty |
-| DML (`INSERT`, `UPDATE`, `DELETE`, `MERGE`) | Rows affected, `0` included |
-| DDL, a script without a result (even one ending in DML, which BigQuery reports no count for in a script), a dry run | `-1` |
-| A query with `bigquery.query.destination_table` | `-1`: BigQuery's `totalRows` counts the whole destination table |
-| Bound parameters | One row: that row's count, as above. Several rows of DML, DDL or a destination-table query: every row runs before the call returns, and the counts sum (`-1` if any is unknown). Several rows of a query returning results: `-1`, since rows after the first run while the stream is read. No row: `0` |
-| Bulk ingest | Rows written; `0` for a dry run |
-| `bigquery.dataset.get_location` | The rows returned: `1`, or `0` for a missing dataset |
-
-A script's result is its last query's, unless DML, DDL or `ASSERT` ran after that query; procedural
-statements such as `SET` and `IF` do not discard it.
-
-`AdbcStatementExecutePartitions` runs every job before it returns and reports the same counts,
-summed across parameter rows (`-1` if any is unknown). `AdbcStatementExecuteQuery` with a `NULL`
-`out`, like the Rust API's `execute_update`, reports the DML count, summed across parameter rows,
-and `-1` for any other SQL, a query included.
-
-### Bound parameters
-
-Placeholders are positional (`?`) by default; with `bigquery.query.parameter_mode=named` (or
-`adbc.statement.bind_by_name=true`) each Arrow field binds the `@name` it is named after,
-ignoring ASCII case only, as BigQuery matches them (`é` and `É` are two parameters). Each bound
-row runs as its own query job, and every row must yield the same result schema. `ExecuteQuery` of
-a statement that returns rows, including a stored-procedure `CALL`, runs the first row before it
-returns and each later row once the previous result is read, so results arrive in row order. DML,
-DDL, queries with an explicit destination table, and every other execute run all bound rows before
-returning; closing their empty result stream does not skip writes.
-
-- An execute consumes the binding, so executing again returns `INVALID_STATE` until the statement is
-  rebound. `ExecuteSchema` and dry runs read no row and keep the binding. On an unbound statement,
-  `ExecuteSchema` and `GetParameterSchema` let a dry run type the placeholders.
-- `Bind` and `BindStream` return `INVALID_ARGUMENT` for a schema nested more than 32 levels below the
-  batch, counting each child and dictionary as a level. BigQuery itself allows 15.
-- A value its parameter type cannot hold, such as a date after year 9999, returns `INVALID_DATA`
-  naming the parameter and row.
-- BigQuery ignores bound parameters the SQL never references, so binding too many columns is not
-  an error; a placeholder nothing binds returns `INVALID_ARGUMENT`. Without any binding, BigQuery
-  refuses `?` as "Positional parameters are not supported", and the error adds that the statement
-  has no bound parameters.
+An execute consumes its binding. Rebind before executing again. Dry runs and schema discovery
+keep the binding and can infer placeholder types without one. An unbound placeholder returns
+`INVALID_ARGUMENT`. BigQuery ignores extra parameters. Binding rejects nesting deeper than 32
+levels below the record batch. Values outside the target type return `INVALID_DATA`.
 
 | Arrow input | Parameter type |
 | --- | --- |
-| `Int8` to `Int64`, `UInt8` to `UInt64` | `INT64`; a `UInt64` above the `INT64` range is rejected |
+| `Int8` to `Int64`, `UInt8` to `UInt64` | `INT64`. A `UInt64` above the `INT64` range is rejected |
 | `Float16`, `Float32`, `Float64` | `FLOAT64`, widened exactly |
 | `Boolean` | `BOOL` |
 | `Utf8`, `LargeUtf8`, `Utf8View` | `STRING`, or `JSON` or `GEOGRAPHY` by extension type or `BIGQUERY:type` |
@@ -495,225 +311,129 @@ returning; closing their empty result stream does not skip writes.
 | `Timestamp` with a time zone, or without | `TIMESTAMP`, or `DATETIME` |
 | `Decimal32` to `Decimal256` | `NUMERIC` or `BIGNUMERIC`, as in the conversion rules above |
 | `Interval`, `Duration` (a duration's whole span is the time part) | `INTERVAL` |
-| `Null`, as pyarrow infers for an all-`None` column | A NULL of the scalar type its `BIGQUERY:type` names, else a `STRING` NULL; where the SQL needs another type, annotate the field or write `CAST(? AS INT64)`. BigQuery's refusal of such a `STRING` names every such field |
-| `List`, `LargeList`, `FixedSizeList`, `ListView`, `LargeListView` | `ARRAY`; a directly nested array or a NULL element is rejected |
+| `Null`, as pyarrow infers for an all-`None` column | A NULL of the scalar type named by `BIGQUERY:type`, defaulting to STRING. To select another type, annotate the field or cast the placeholder in SQL. |
+| `List`, `LargeList`, `FixedSizeList`, `ListView`, `LargeListView` | `ARRAY`. A directly nested array or a NULL element is rejected |
 | `Struct` | `STRUCT`, or `RANGE<T>` with that metadata and `start` and `end` fields |
 | `Dictionary` with integer keys | Its value type |
 
-### Reading large results through the Storage Read API
+## Reading large results through the Storage Read API
 
-A completed query job's results, including a script's, are read through the
-Storage Read API when the first response has a continuation token, or at any size when BigQuery
-refuses the first page because a row exceeds its 20 MiB response limit. A complete first response
-stays on REST. The path is chosen before the schema or any row is reported, and both return the
-same schema and values.
+A complete first page stays on REST. A continuation token, or an oversized row on the first page,
+selects Storage Read when available. Both paths return the same schema. After delivering rows,
+the reader keeps the selected transport. An oversized row on a later REST page fails the stream.
 
-REST is used instead when:
+The driver falls back to REST if the job's result table cannot be resolved, the destination is a
+single partition decorator, the session is empty, or its schema is unsupported or cannot be
+reconciled. Malformed schemas return `INVALID_DATA`. Session creation can also fall back on
+`PERMISSION_DENIED`, `UNIMPLEMENTED`, `RESOURCE_EXHAUSTED` or `INVALID_ARGUMENT`.
+Other failures propagate. Unavailable or failed connections retry for up to a minute. A session
+creation that never answers times out after two minutes.
 
-- BigQuery returns a complete result without creating a job;
-- the `jobs.get` naming the job's result table fails;
-- the results went to one partition of a destination table (`table$20240101`);
-- the read session is empty, or its Arrow schema uses an encoding outside BigQuery's documented
-  mapping or cannot be reconciled with the expected schema (a malformed schema fails with
-  `INVALID_DATA`);
-- `CreateReadSession` fails with `PERMISSION_DENIED` (no `bigquery.readsessions.create`),
-  `UNIMPLEMENTED` (an emulator, or an endpoint without the Storage API), `RESOURCE_EXHAUSTED` (the
-  rate limit), or `INVALID_ARGUMENT` (a table Storage Read refuses but REST reads, such as a
-  destination table with `require_partition_filter`).
+Permission and unimplemented-service refusals are cached per billing project within a database.
+To retry after a permission change, set `bigquery.query.use_storage_api_disabled_client=false`
+on the connection. Setting it on a statement affects only that statement's configuration.
 
-`CreateReadSession` retries `UNAVAILABLE` and connection failures for up to a minute. Any other
-status not listed above fails the read, as does a call unanswered for two minutes (`TIMEOUT`), even
-by a stalled TLS handshake. Fallback happens before the first batch reaches the caller, so no row
-is repeated, and is reported only as a `warn` [diagnostic](#diagnostics). Readers never switch after delivering
-rows, so with Storage Read disabled or unavailable, an oversized row on a later REST page fails the
-stream. If BigQuery refuses the first page, disabling Storage Read fails with `INVALID_ARGUMENT`,
-and a refused Storage Read attempt keeps that failure's status, vendor code, SQLSTATE and details
-alongside the REST size-limit explanation.
+Reads use one stream by default to preserve order. A result has its own Storage Read connection,
+including for parallel streams and resumptions. An unanswered stream open times out after two
+minutes. A stream with room for more data resumes after two minutes without a complete response.
+Each consecutive failure doubles that silence limit. Five failures give `TIMEOUT` after about
+10 minutes on a dead connection or up to 62 minutes on an open, silent stream.
 
-A `PERMISSION_DENIED` or `UNIMPLEMENTED` refusal, or a permission denial of that `jobs.get`, is
-cached per billing project for the whole database. Setting
-`bigquery.query.use_storage_api_disabled_client` to `false` on a connection clears the cache, for
-example after the permission is granted; setting it on a statement does not. The option reads back
-as configured, regardless of automatic fallback.
+Readers budget 200 completed batches and 64 MiB in backing allocations, plus 64 MiB of decoded
+inputs awaiting REST conversion. An oversized batch can use a whole budget. Active response
+pages, conversions and batches already returned to the caller use additional memory.
 
-Read sessions use one stream unless `bigquery.query.unordered_read` is `true` (G26). Reading a
-query's anonymous result table is free; a partition of a query with
-`bigquery.query.destination_table` reads that permanent table, billed at the data-extraction rate.
-A session reads the table as of the job's end, as REST does; once that is outside the table's
-time-travel window (at most seven days), BigQuery refuses the session and REST reads the result.
-A partition is read with the `prefetch_concurrency`, `unordered_read` and
-`use_storage_api_disabled_client` values of the statement that created it, whichever connection
-reads it. Pass partition descriptors from `AdbcStatementExecutePartitions` to
-`AdbcConnectionReadPartition` unchanged; malformed ones return `INVALID_ARGUMENT` before any request.
+Pass partition descriptors unchanged to `AdbcConnectionReadPartition`. They carry the creating
+statement's read options and read as of the job's end. Storage Read of an anonymous result table
+is free. Reading a permanent destination table can incur data-extraction charges. Beyond the
+table's time-travel window the driver falls back to REST.
 
-Readers buffer at most 200 completed batches and 64 MiB of their allocations, and pending REST
-conversions at most 64 MiB of decoded input. A larger batch takes the whole budget and waits until
-the reader's buffer is empty; a larger REST conversion can always proceed. These are not
-process memory limits: response pages, conversions in progress and batches returned to the
-application are outside them.
+## Result-schema metadata
 
-A `ReadRows` open unanswered for two minutes, or a stream that delivers no complete response for
-two minutes while the reader has room, counts as a failed attempt and resumes at the next unread
-row. Each consecutive failure doubles the stream's limit, to 32 minutes on the fifth attempt, and a
-response carrying rows resets it. Five failures in a row fail the read with `TIMEOUT`: after about
-10 minutes on a dead connection, and after up to 62 minutes on a stream that opens and then stays
-silent.
+`BIGQUERY:query_id` is the job ID or a jobless query's ID. Statistics appear only when BigQuery
+reports them. Counts are decimal strings. Each key also has a PascalCase alias, such as
+`BIGQUERY:Statistics:Query:StatementType`.
 
-A paused reader never trips its own limit. Each result owns a Storage Read HTTP/2 connection for
-session creation, streams and resumptions, so paused results cannot exhaust another result's
-receive window. Unordered streams within one result share that result's connection.
+- `BIGQUERY:statistics:query:total_bytes_processed` and `BIGQUERY:statistics:total_bytes_processed`
+- `BIGQUERY:statistics:query:total_bytes_billed`
+- `BIGQUERY:statistics:query:slot_millis`
+- `BIGQUERY:statistics:query:num_dml_affected_rows` (DML only)
+- `BIGQUERY:statistics:query:statement_type`
 
-### Result-schema metadata
+A SELECT requires a schema even for zero rows. Missing optional job metadata leaves the
+corresponding keys absent. The common partition schema omits per-job keys. Each partition's
+own stream carries them.
 
-`SELECT` results require a schema even without rows: a `SELECT` with no available result schema
-returns `INVALID_DATA`, even when a later job-metadata lookup identifies the statement type.
+## Bulk ingest
 
-Result schemas carry `BIGQUERY:query_id` (the job ID, or the `queryId` of a jobless response) and
-the statistics BigQuery reported, as decimal integer strings except the statement type. Unreported
-statistics are omitted, never written as zero. The schema `AdbcStatementExecutePartitions` returns
-carries none of these keys, since its partitions can be separate jobs; each partition's stream
-carries its own job's.
+Bulk ingest writes Arrow batches to a pending Storage Write stream and commits the rows together.
+Enable autocommit and select the target table, catalog and schema. Table preparation is separate
+from committing the rows.
 
-| Key | Notes |
+| Mode | Behavior |
 | --- | --- |
-| `BIGQUERY:statistics:query:total_bytes_processed` | |
-| `BIGQUERY:statistics:total_bytes_processed` | |
-| `BIGQUERY:statistics:query:total_bytes_billed` | |
-| `BIGQUERY:statistics:query:slot_millis` | |
-| `BIGQUERY:statistics:query:num_dml_affected_rows` | DML only |
-| `BIGQUERY:statistics:query:statement_type` | GoogleSQL statement type as reported by BigQuery, including for jobless results; never inferred from SQL. |
+| `create` | Requires a new table. A later failure can leave that table in place. |
+| `append` | Requires an existing, compatible table. |
+| `create_append` | Creates a missing table or appends to an existing one. |
+| `replace` | With a matching schema, uploads before truncating. With a different schema, recreates the table first. Failure after either DDL step can leave the table empty. |
 
-Each statistic is also written under its PascalCase alias, such as
-`BIGQUERY:Statistics:Query:StatementType`, which dbt 2.0 reads
-([list of aliases](DBT.md#result-metadata)). The public Rust constants name the lowercase keys;
-`BIGQUERY_SCHEMA_METADATA_JOB_KEYS` lists both spellings, for comparing schemas across jobs.
+Check the target before retrying an uncertain commit, which may have written every row.
+An unanswered append is replayed at its original offset after five minutes. Unanswered stream
+control calls time out after one minute. A dry run checks target, mode, schema and request room,
+retains the binding and returns zero. It does not inspect row values.
 
-Statistics come from the query's own responses, plus best-effort `jobs.get` requests when those omit
-the statement type or costs, or Storage Read needs the result table. Fetched metadata is reused. If
-fetching fails, the keys only it would supply are absent and the statement still succeeds.
-
-### Bulk ingest
-
-Bulk ingest uses the Storage Write API.
-
-| Mode | Table preparation and failure behavior |
-| --- | --- |
-| `create` | Requires a new table. If a later step fails, the created table is kept, and the error says so and suggests retrying with `append`; a failure before commit also reports that no rows were committed. A commit that ends without BigQuery's answer may have committed every row, so its error says to check the table before any retry instead. A creation that reached BigQuery but failed without its verdict, such as a lost response, says the table may exist and suggests `create_append`. |
-| `append` | Requires an existing compatible table. |
-| `create_append` | Creates a missing table, or appends to an existing compatible one. |
-| `replace` | With the same schema, uploads before truncating, so an upload failure or cancellation keeps the old rows; a failure after truncation can leave the table empty, and the error says so. With a different schema, recreates the table before uploading, so a later failure leaves the new, empty table, and the error says the old rows are gone. A cancel or lost response after a `TRUNCATE` or recreation is sent says the old rows may be gone, since BigQuery can finish such a statement. The `TRUNCATE` before the commit cannot be cancelled, and BigQuery stops it after ten minutes. |
-
-Execution:
-
-- Batches are converted and appended in request-sized windows.
-- An append unanswered for five minutes is replayed on a new connection at its original offset, and
-  a stream call unanswered for a minute fails with `TIMEOUT`, so a silently dead connection cannot
-  hang an ingest.
-- Bulk ingest returns `INVALID_STATE` while `adbc.connection.autocommit` is `false`, before any
-  request is sent or bound data is consumed: a Storage Write stream cannot join a session, and
-  BigQuery does not allow DDL that creates or drops permanent tables inside a transaction.
-- With `bigquery.query.dry_run`, an ingest validates instead of writing: it resolves the target,
-  converts the bound Arrow schema and checks that it leaves an append request room for rows,
-  checks the target against the ingest mode with one read-only table lookup, and reports zero
-  rows. Row values are not validated, and the data stays bound, so clearing the option and
-  executing again ingests it (G30).
-
-Columns and values:
-
-- Storage Write schemas are fixed for an ingestion. The driver ignores
-  `AppendRowsResponse.updated_schema`, so a concurrent incompatible change fails with
-  `SCHEMA_MISMATCH_*` before commit.
-- Append matches columns by name, ignoring case and order. An omitted nullable or repeated column
-  takes its default value, or else becomes NULL or an empty array. A `REQUIRED` column must be
-  bound even when it has a default value, since Storage Write refuses an append that omits it.
-  `JSON` and `GEOGRAPHY` columns also accept plain strings, which BigQuery parses as JSON text or
-  WKT, and `STRING` columns accept `GEOGRAPHY` values as WKT text. Arrow nullability need not match
-  `REQUIRED`, but Storage Write rejects actual NULL values in required columns.
-- An appended field adopts what the target column declares, and every value is checked against it.
-  A decimal takes the column's type, precision and scale; a value with a fractional digit the column
-  would round away, or too many integer digits, returns `INVALID_DATA` naming its row in the bound
-  stream. A string or bytes field without `BIGQUERY:max_length` takes the column's length, and a
-  declared one must fit the column's; unrelated Arrow extension annotations do not change this. A
-  field of Arrow type `Null`, which pandas and Polars infer for an all-null column, takes the
-  column's type unless the column is `REQUIRED`.
-- Column names must start with an ASCII letter or underscore and contain only ASCII letters, digits
-  and underscores. Storage Write cannot write flexible column names (such as `first name`), so an
-  append to a table with one at any depth returns `NOT_IMPLEMENTED`; `replace` recreates it (UP-96).
-- NULL structs with nullable scalar children are supported, and their hidden child values are
-  ignored. Storage Write rejects NULL structs with `REQUIRED` or `REPEATED` descendants, even when
-  the hidden values are valid; the error names the required field or reports `Null lists are not
-  allowed for repeated fields`.
-- RANGE lower bounds must precede their upper bounds after conversion to microsecond precision.
-  Equal or reversed bounds return `INVALID_DATA`; NULL bounds remain unbounded. A `RANGE<DATETIME>`
-  bound after `3600-12-31 23:59:59.999999` is rejected by Storage Write as an invalid timestamp,
-  with no driver workaround (UP-30).
-- Storage Write fails every append carrying an `ARRAY<TIMESTAMP>` field with `INTERNAL` (UP-90), so
-  bound data with one at any depth returns `NOT_IMPLEMENTED` naming the field before any request is
-  sent, in every mode and in a dry run. An append that omits an existing `ARRAY<TIMESTAMP>` column
-  is unaffected. To fill such a column, ingest the values as `ARRAY<STRUCT<ts TIMESTAMP>>` into a
-  staging table and convert them with SQL:
+- Append matches columns by name, ignoring order and case. Omitted nullable and repeated
+  columns take their default, NULL or an empty array. Required columns must be supplied even
+  when they have defaults. Concurrent incompatible schema changes can fail the ingest.
+- Values must fit the destination's decimal precision, scale and declared string/bytes length.
+  Refused values report their input row. An all-null Arrow field can take a nullable destination's
+  type. Plain strings can supply JSON or WKT geography.
+- Storage Write column names must match `[A-Za-z_][A-Za-z0-9_]*`. Appending to a table with a
+  flexible column name at any level returns `NOT_IMPLEMENTED`.
+- A NULL struct may have nullable scalar children. Required or repeated descendants can cause
+  Storage Write to reject it. RANGE bounds must be increasing at microsecond precision. A NULL
+  bound is unbounded. Storage Write rejects DATETIME bounds beyond `3600-12-31 23:59:59.999999`.
+- Bound `ARRAY<TIMESTAMP>` fields return `NOT_IMPLEMENTED` in every mode. An append may omit
+  such a destination column. To populate it, stage an `ARRAY<STRUCT<ts TIMESTAMP>>` and convert
+  it with SQL:
 
   ```sql
   INSERT INTO target (id, ts)
-  SELECT id, ARRAY(SELECT item.ts FROM UNNEST(ts) AS item WITH OFFSET AS position ORDER BY position)
+  SELECT id, ARRAY(SELECT item.ts FROM UNNEST(ts) AS item WITH OFFSET AS pos ORDER BY pos)
   FROM staging
   ```
 
-### Endpoint overrides
+## Endpoint overrides
 
-Endpoints receive the configured credentials. A URI or a credential document cannot send them
-somewhere new, but an explicit option can. Unless `bigquery.allow_untrusted_endpoint` is `true`:
+Endpoint settings determine where credentials are sent. By default the following rules apply.
 
-| Endpoint | Accepted |
+| Endpoint | Accepted destination |
 | --- | --- |
-| `bigquery.endpoint` or its Go/dbt aliases, set as an option | Any host and scheme, including an HTTP proxy; dbt's `api_endpoint` needs no other option. A value read back and set again counts as explicit, so copy options between databases only from a trusted source. |
-| A `bigquery://` URI's host | HTTPS on `googleapis.com` or a subdomain, or any host with `anonymous` authentication. An explicit `bigquery.endpoint` overrides it. |
-| Storage Read/Write, Cloud Storage, Dataproc and Vertex AI | HTTPS on `googleapis.com` or a subdomain, or any host with `anonymous` authentication (for emulators). A custom REST endpoint does not authorize these, and other Google Cloud universes need the opt-in. |
-| `bigquery.auth.access_token_endpoint`, which receives the client secret and refresh token | HTTPS on `googleapis.com`, a subdomain, or `accounts.google.com`. |
-| `bigquery.auth.external_account.token_url`, which receives the identity provider's subject token | HTTPS on `googleapis.com` or a subdomain. |
-| `token_uri`, `token_url` and `service_account_impersonation_url` in a `bigquery.auth.credentials` document (string or file), including nested `source_credentials` | HTTPS on `googleapis.com` or a subdomain; `token_uri` also `accounts.google.com`. |
+| Explicit `bigquery.endpoint` option and aliases | Any supported host and scheme, including HTTP. Anyone who can set this option can receive the credentials. |
+| URI host, Storage Read/Write, Cloud Storage, Dataproc or Vertex AI | HTTPS on `googleapis.com` or its subdomains. Anonymous authentication permits other hosts. |
+| OAuth access-token endpoint and document `token_uri` | Google APIs hosts over HTTPS, or `accounts.google.com` over HTTPS. |
+| STS endpoint, document `token_url` or `service_account_impersonation_url` | Google APIs hosts over HTTPS. Applies to nested source credentials. |
 
-- With impersonation configured through `bigquery.impersonate.*`, a credential document's
-  `universe_domain` must be `googleapis.com` too, because the source token goes to
-  `iamcredentials.{universe_domain}`.
-- A document's `credential_source` names your identity provider (the subject token goes to
-  `token_url`), so these rules do not apply to it. Application Default Credentials found through
-  the environment or `gcloud` are not checked at all: they are the machine owner's configuration.
-- A document a URI supplies through `AuthCredentials`, inline or by path, cannot name a
-  `credential_source.executable`, which the auth library runs once the machine sets
-  `GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES=1`, and its `credential_source.file` must be a regular
-  file of at most 1 MiB, which the library reads whole at every token fetch. This holds at any
-  `source_credentials` depth. Set `bigquery.auth.credentials` as an option to go beyond it;
-  `bigquery.allow_untrusted_endpoint` concerns hosts and does not lift it.
-- REST requests from one driver's databases reuse connection pools: a database opened after
-  another closed takes the pool it left, open connections included, while databases open together
-  keep pools of their own. Proxy variables are read when a pool is built, as Go reads them once per
-  process, and an idle connection can outlive its database by 90 seconds.
-- Hosts are ASCII. Endpoint options and proxy variables accept only ASCII host names. Every other
-  URL the driver hands the auth library, the URL options above and a document's destinations and
-  `credential_source` URLs, is refused if its host is non-ASCII (an internationalized or fullwidth
-  spelling) or percent-encoded, with or without the opt-in; write an internationalized host in
-  Punycode (`xn--`).
-- Validation runs when clients are built, so options can be set in any order.
-  `bigquery.allow_untrusted_endpoint` must be a database option; a URI cannot relax any check (G13).
-- Two exposures remain: an application that lets its own users set `bigquery.endpoint` lets them
-  receive its credentials, and an explicit `http://` endpoint sends a real token in cleartext.
-- Driver-issued REST requests and the custom external-account identity-provider request refuse
-  redirects. The bundled auth library still follows redirects during OAuth and STS exchanges, so a
-  307/308 response can replay the credential-bearing body to another host
-  ([UP-100](UPSTREAM.md#up-100-sdk-token-exchanges-follow-redirects)); endpoint checks cover only
-  the initial URL of those exchanges.
+`bigquery.allow_untrusted_endpoint=true` lifts host restrictions. Set it explicitly on the
+database. A URI cannot grant this trust. Explicit HTTP sends tokens in cleartext. Driver-validated
+URL hosts must be ASCII, including with opt-in. Use Punycode for internationalized names.
 
-### Table statistics
+A credential document's `credential_source` names the identity provider and may use a separate
+host. For URI-supplied credentials, executable sources are forbidden and file sources must be
+regular files of at most 1 MiB, including in nested documents. An endpoint opt-in does not
+relax those file rules. Machine-configured ADC is trusted. With option-configured impersonation,
+the credential document's `universe_domain` must be `googleapis.com` under the default rules.
 
-`GetStatistics` reports the standard `adbc.statistic.row_count` and the driver-defined statistics
-below, which `GetStatisticNames` lists. Unreported statistics are omitted, never reported as zero.
-Views and external tables have no statistics.
+The driver rejects redirects for its REST and external identity-provider requests. The auth SDK
+can follow redirects during OAuth and STS exchanges, so validation covers the initial URL only.
+See [UP-100](UPSTREAM.md#up-100-sdk-token-exchanges-follow-redirects). A reused REST pool keeps
+the proxy settings it read when created, and idle connections can outlive a database by 90 seconds.
 
-The row count is BigQuery's exact `numRows` as an `int64`. With a streaming buffer, the driver adds
-BigQuery's estimate of the buffered rows and reports the sum as an approximate `float64`. A
-materialized view's row count is also an approximate `float64`, since `numRows` counts what its last
-refresh stored. The others are `int64` values:
+## Table statistics
+
+`GetStatistics` returns `adbc.statistic.row_count` as an exact Int64 for a regular table. A
+streaming buffer or materialized view gives an approximate Float64. Views and external tables
+have no statistics. Other reported statistics are Int64. Missing values are omitted.
 
 | Name | Value | Reported as |
 | --- | --- | --- |
@@ -725,45 +445,57 @@ refresh stored. The others are `int64` values:
 | `bigquery.statistic.partition_count` | Number of partitions, which BigQuery updates with a delay. | approximate |
 | `bigquery.statistic.last_modified_time` | Last modification, epoch milliseconds. | exact |
 
-### Metadata catalogs
+## Metadata catalogs
 
-- A catalog filter naming a project makes `GetObjects` and `GetStatistics` enumerate that project,
-  whether or not it is the connection's own. Project IDs cannot contain `%` or `_`, so the match is
-  exact; a project that does not exist yields an empty result. A `NULL` or wildcard catalog filter
-  reports only the connection's current catalog, although the [ADBC specification][adbc-spec]
-  defines `NULL` as "do not filter": listing every visible project would need the Resource Manager
-  API, which the driver does not use (G34, G75).
-- `GetObjects` and `GetStatistics` include accessible hidden datasets (names starting with `_`) that
-  match the filters. They skip a listed table or dataset that has since been dropped, or that
-  BigQuery refuses with HTTP 403 `accessDenied` or no reason; other failures, and any failure of the
-  dataset walk itself or of `GetTableSchema`, are reported (G62, G72).
-- A table replaced between listing and describing is reported, and filtered, by its described type.
-- `GetObjects` reports `REQUIRED` and `REPEATED` columns as non-nullable in `xdbc_nullable` and
-  `xdbc_is_nullable`: a repeated column can be empty, but cannot contain a NULL array. Omitted modes
-  default to nullable.
-- Schema and table filters match case-sensitively. A filter without wildcards is looked up directly
-  and reports the name BigQuery resolves it to, which differs from the filter only in a dataset
-  created with `isCaseInsensitive`: there, `EVENTS` finds and reports `events` (G56, G74).
+`GetObjects` and `GetStatistics` enumerate the project named by a literal catalog filter,
+including projects other than the current one. A missing project gives an empty result. A null
+or wildcard filter searches only the current catalog. Both calls include accessible hidden
+datasets. Entries dropped during listing or refused with access-denied or reasonless HTTP 403
+are skipped. Other service restrictions fail the call.
 
-### Diagnostics
+Schema and table filters match case-sensitively. Direct lookup of a literal name follows
+BigQuery's rules in a case-insensitive dataset. A replaced table is reported by its described
+type. Required and repeated columns are non-nullable in both XDBC nullability fields.
 
-The driver writes diagnostics to standard error only if `ADBC_DRIVER_BIGQUERY_LOG_LEVEL` is set when
-the process creates its first driver, which the C API does at the first `AdbcDatabaseInit`. Values
-are case-insensitive: `error`, `warn` (or `warning`), `info` and `debug`; an empty value disables
-diagnostics, and any other value is reported once. Each event is one
-`TIMESTAMP [bigquery-adbc] LEVEL message` line on file descriptor 2, with a UTC RFC 3339 timestamp
-in milliseconds. Jupyter shows these lines in the kernel's console, not the cell.
+## Diagnostics
 
-```text
-2026-11-05T14:23:45.123Z [bigquery-adbc] DEBUG reading BigQuery job project.US.job-1 through Storage Read
+Set `ADBC_DRIVER_BIGQUERY_LOG_LEVEL` before the process first initializes the driver. Valid
+values are `error`, `warn` (or `warning`), `info` and `debug`, ignoring case. Unset or empty
+disables logging. Lines go to stderr with a UTC timestamp. In Jupyter they appear in the kernel
+console.
+
+Use `warn` for Storage Read fallbacks and failed metadata reads, cancellations or session cleanup.
+Use `debug` to see read paths and retries. REST and Storage Read send
+`User-Agent: bigquery-adbc/<version>` plus optional `bigquery.user_agent` text. Storage Write
+uses the SDK user agent.
+
+## Native API
+
+The C ABI serializes ordinary calls on a handle. Option getters can wait behind execution,
+except the progress getters. Keep the shared library loaded for the life of the process.
+After `fork`, open a new database in the child. Inherited C handles return `INVALID_STATE`
+and releasing them in the child leaks their inherited storage. A blocking Rust call on an
+inherited object panics.
+
+Arrow C Data and Stream producers must provide valid memory for every pointer and length.
+The driver can validate descriptors but cannot infer an allocation's actual capacity.
+
+## Rust API
+
+The Rust crate is available from Git and its API is unstable. Use the `adbc_core` revision
+from [Cargo.toml](../Cargo.toml) so the trait types match. Copy the workspace's Arrow
+`[patch.crates-io]` entries into your own root manifest and lock the dependencies.
+
+```toml
+bigquery-adbc = { git = "https://github.com/fornwall/bigquery-adbc", default-features = false }
+adbc_core = { git = "https://github.com/apache/arrow-adbc", rev = "89fe37cf2050202685398cb50502e31a4d293306" }
 ```
 
-| Level | Events |
-| --- | --- |
-| `warn` | Storage Read fallbacks; failed `jobs.get` metadata reads; a credential that could not be rebuilt after a refused token exchange; a failed background job cancel, naming the job that may keep running and billing; a script whose effect on the transaction could not be read; a failed session end; a transaction begun in a new session because BigQuery ended the previous one. |
-| `debug` | The read path of a result that outgrows its first response, once per result and naming the job: further REST pages, or Storage Read. Request, poll and job-search retries, including replayed ingest appends and waits for a new ingest target to become visible to Storage Write; an unknown BigQuery table type reported as `TABLE`; a transaction session left for BigQuery to place because the default dataset's location could not be read. |
+Disabling default features omits the C ABI. Cargo feature unification also applies the driver's
+`release_max_level_off` logging settings and ASCII-only `idna_adapter` pin to the host application.
 
-REST and Storage Read requests, including every row-stream open and resume, send
-`User-Agent: bigquery-adbc/<version>`, followed by a space and the `bigquery.user_agent` text when
-set, which Cloud Audit Logs record as `callerSuppliedUserAgent`. Storage Write requests cannot carry
-it (UP-93).
+The API is synchronous. From async code use `spawn_blocking` or a multithreaded Tokio runtime.
+A blocking call in a current-thread runtime panics. When called within Tokio, remote cancellation
+runs in the background and failures appear in diagnostics. The [Rust example](../examples/query.rs)
+opens a database and reads Arrow batches. The option key enums are `BigQueryDatabaseOption`,
+`BigQueryConnectionOption` and `BigQueryStatementOption`.

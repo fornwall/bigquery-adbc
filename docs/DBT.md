@@ -1,34 +1,23 @@
-# dbt 2
+# dbt with bigquery-adbc
 
-Try this driver with `dbt-bigquery-adbc`, a build of [dbt 2](https://github.com/dbt-labs/dbt)
-patched to use it for BigQuery. It runs alongside your normal `dbt` installation and uses your
-existing project and profiles. Other adapters are unchanged.
+`dbt-bigquery-adbc` is a build of dbt 2 that uses the Rust ADBC driver for BigQuery. It runs
+beside stock dbt and uses your existing dbt project and BigQuery profile.
 
-## For dbt users
+## Installing
 
-### Installing
-
-On Linux or macOS:
+On Linux or macOS, install the latest release in `~/.local/bin`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/fornwall/bigquery-adbc/main/tools/dbt-build/install.sh | sh -s -- --update
 ```
 
-This installs the latest released `dbt-bigquery-adbc` into `~/.local/bin`, verifies its checksum,
-and adds it to your shell's `PATH`, leaving your normal `dbt` binary, aliases and drivers alone.
-The first BigQuery connection downloads and verifies the matching driver. Like
-[dbt's installer](https://public.cdn.getdbt.com/fs/install/install.sh), the script takes
-`--prefix /path/to/prefix` to change the location and `--version 0.7.0` to select a bigquery-adbc
-release. Rerun it, or run `dbt-bigquery-adbc system update`, to update. On Windows, extract the
-`dbt-bigquery-adbc-…-windows-x86_64.zip` from
+The installer verifies the archive checksum and configures your shell's `PATH`. Use
+`--prefix PATH` for a different destination or `--version X.Y.Z` for a particular driver release.
+Update with `dbt-bigquery-adbc system update`. On Windows, extract the x86-64 ZIP from
 [GitHub releases](https://github.com/fornwall/bigquery-adbc/releases).
 
-Stock dbt downloads its own BigQuery driver from dbt Labs' CDN: the canonical `bigquery` driver,
-or, with `DBT_ADBC_BIGQUERY_USE_FOUNDRY=1`, the ADBC Driver Foundry build, `bigquery_foundry`.
-
-### Trying it in a project
-
-Run from your dbt project directory, using your existing BigQuery profile:
+Run these commands from the directory containing your dbt project. The first BigQuery connection
+downloads and verifies the matching native driver.
 
 ```sh
 dbt-bigquery-adbc --version
@@ -36,146 +25,97 @@ dbt-bigquery-adbc debug
 dbt-bigquery-adbc build
 ```
 
-`--version` names the driver release and the patched dbt commit. To compare with dbt's own
-BigQuery driver in the same build:
+For a comparison run, use `BIGQUERY_ADBC_USE_DBT_DRIVER=1 dbt-bigquery-adbc build`. This selects
+dbt's canonical BigQuery driver, or dbt's Foundry build if `DBT_ADBC_BIGQUERY_USE_FOUNDRY=1` is
+also set. The resolution appears in `dbt.log`. See the [build tools](../tools/dbt-build/README.md)
+and [integration tests](../integration/dbt/README.md).
 
-```sh
-BIGQUERY_ADBC_USE_DBT_DRIVER=1 dbt-bigquery-adbc build
-```
+## Project compatibility
 
-Both drivers stay cached separately, and `dbt.log` records the choice as
-`BigQuery driver resolved:`. See [build details](../tools/dbt-build/README.md) for driver selection and packaging.
+SQL models, snapshots, tests, seeds, partition copies, authorized views and nested column
+documentation are supported. When migrating a project, check these behaviors:
 
-### Compatibility notes
+- Seeds preserve declared precision, scale and length. A `numeric(5,2)` seed rounds `123.456` to
+  `123.46` and rejects `1234.56`. dbt drops an existing seed table before loading it, so a
+  failed seed can leave the table absent. Relative CSV paths resolve from the working directory.
+- A jobless query can populate the adapter's `job_id` with a query ID that `jobs.get` cannot
+  fetch. A macro that sets a destination table must query the table separately to read its rows.
+- Without a profile location, seeds and copies need `bigquery.datasets.get` for the destination.
+  Copies honor the timeout and reservation dbt sends. dbt does not forward them for seeds.
+- dbt drops seed and copy job IDs from its artifacts and does not clear a policy tag removed from
+  `persist_docs`. See [upstream issues](UPSTREAM.md#dbt).
+- Live tests use ADC. Successful Dataproc and Vertex AI jobs and other profile authentication
+  methods have [validation gaps](LIMITATIONS.md#validation-gaps).
 
-SQL models, tests, snapshots, seeds, `persist_docs` (including nested column descriptions and policy
-tags), partition copies and authorized views are supported. This remains experimental; review these
-differences before switching:
+## Database options
 
-- Seed `column_types` keep precision, scale and length: `numeric(5,2)` rounds `123.456` to
-  `123.46` and rejects `1234.56`; `string(3)` rejects `abcdef`. dbt drops the old seed table before
-  loading, so a failed load can leave it absent. Run from the project directory so that relative
-  CSV paths resolve.
-- An adapter response's `job_id` can be a jobless query ID, which `jobs.get` cannot fetch. Custom
-  macros that set a destination table must query it separately to fetch its rows.
-- Without a profile `location`, seeds and copies need `bigquery.datasets.get` to resolve their
-  destination. Copies honor the timeout and reservation dbt sends; dbt does not forward these
-  settings to seeds.
-- Custom authentication endpoints have [additional constraints](REFERENCE.md#endpoint-overrides).
-  An impersonated identity also uses the configured `quota_project` and may need permission to
-  consume services there.
-- Successful Python-model jobs, WIF and dbt profile authentication beyond ADC have
-  [validation gaps](LIMITATIONS.md#validation-gaps). Python-model cancellation can leave remote
-  work running if its submission result was lost.
-- dbt itself does not clear removed policy tags and drops seed/copy job IDs
-  ([UP-91 and UP-86](UPSTREAM.md)), with either driver.
+The adapter uses option aliases from the [dbt Go fork](https://github.com/dbt-labs/bigquery-adbc).
+Profile methods `oauth`, `service-account`, `service-account-json`, `oauth-secrets` and
+`external-oauth-wif` select ADC, JSON key file, inline JSON, OAuth tokens and external-account
+credentials respectively. Discrete WIF treats the identity provider's access token as a JWT by
+default. The impersonated identity uses the configured quota project and may need permission to
+consume services there. See [authentication scopes](REFERENCE.md#authentication-scopes) and
+[endpoint overrides](REFERENCE.md#endpoint-overrides).
 
-## For developers
+## Statement operations
 
-[`tools/dbt-build`](../tools/dbt-build/README.md#building) pins dbt and builds the patched binary.
-The [dbt integration suite](../integration/dbt/README.md) runs real projects against BigQuery and
-can `--compare` this driver with dbt's canonical one.
+Ordinary queries accept labels, timeout, priority, reservation and maximum bytes billed.
+`link_failed_job` has no effect. Confirmed failed jobs expose `adbc.bigquery.job.error_reason`
+with BigQuery's final `status.errorResult.reason`, including for failed seeds and copies.
 
-The compatibility contract follows
-[`dbt-labs/bigquery-adbc`](https://github.com/dbt-labs/bigquery-adbc), dbt's Go fork. dbt defines
-its options in `crates/dbt-adbc/src/bigquery.rs`; this driver's option-only operations live in
-[`src/dbt/`](../src/dbt). General option semantics are in [REFERENCE.md](REFERENCE.md), and
-inherited Go differences in [GO-DRIVER-COMPARISON.md](GO-DRIVER-COMPARISON.md).
+dbt also sends operations as statement options. Mutations require autocommit, ignore dbt's
+placeholder SQL and reject schema-only execution. Dry runs return `NOT_IMPLEMENTED` for
+mutations except seeds, which only check the file and schema.
 
-### Database options
-
-dbt sends the [`adbc.bigquery.sql.*` aliases](REFERENCE.md#options). Its profile methods `oauth`,
-`service-account`, `service-account-json`, `oauth-secrets` and `external-oauth-wif` map to ADC,
-JSON file, JSON string, refresh/access token and discrete WIF credentials respectively; WIF
-exchanges the identity provider's `access_token` as a JWT by default. dbt's `impersonate.scopes`
-also sets the base credential's scopes when no impersonation target is set, unless
-`bigquery.auth.scopes` overrides it ([authentication scopes](REFERENCE.md#authentication-scopes)).
-
-### Statement operations
-
-Query aliases carry dbt's labels, timeout, priority and maximum bytes billed; reservation uses
-`bigquery.query.reservation`. `link_failed_job` is accepted without effect. dbt's `--empty` is SQL
-rewriting, not a driver dry run.
-
-Confirmed failed jobs expose the `adbc.bigquery.job.error_reason` detail introduced by the fork's
-[`33c3274`](https://github.com/dbt-labs/bigquery-adbc/commit/33c327446c2cea5546b12f4f0851ca7c097c5dc7),
-with BigQuery's `status.errorResult.reason`. Request errors and unverified results never carry
-this retry signal. It describes the final failed attempt after any
-[driver retries](REFERENCE.md#query-submission-and-cancellation), and is also available for failed
-seed and copy jobs.
-
-| dbt feature | Option family / behavior |
+| Operation | Options |
 | --- | --- |
-| CSV seeds | `adbc.bigquery.ingest.csv_*`; see [below](#csv-seeds). |
-| Column descriptions and policy tags | `adbc.bigquery.table.update_columns_description` / `.update_columns_policy_tags`; JSON maps keyed by column path. |
-| Table descriptions | `adbc.bigquery.table.update_description`; may run together with a column update. |
-| Partition copies | `adbc.bigquery.copy_table.*`; source, destination and write disposition, including partition decorators. |
-| Authorized views | `adbc.bigquery.dataset.authorize_view_to_datasets`; see [below](#authorized-views). |
-| Dataset location | `bigquery.dataset.get_location`; see [below](#dataset-location). |
-| Python-model upload | `adbc.bigquery.write_gcs.*`. |
-| Python-model execution | `adbc.bigquery.create_batch.*`, `.dataproc.submit_job.*` or `.notebook_execute_job.*` for Dataproc Serverless, clusters or Vertex AI. |
+| Column descriptions and policy tags | `adbc.bigquery.table.update_columns_description` and `.update_columns_policy_tags` take JSON maps keyed by column path. |
+| Table description | `adbc.bigquery.table.update_description` can accompany a column update. |
+| Partition copy | `adbc.bigquery.copy_table.*` sets source, destination and write disposition. Partition decorators are supported. |
+| Python-model upload | `adbc.bigquery.write_gcs.*` requires a bucket and object name. |
+| Python-model execution | `adbc.bigquery.create_batch.*`, `adbc.bigquery.dataproc.submit_job.*` and `adbc.bigquery.notebook_execute_job.*` select Dataproc Serverless, cluster jobs and Vertex AI. |
 
-Mutating option-only operations require autocommit and replace ordinary SQL. The driver discards
-dbt's placeholder SQL, preserves service error statuses, and rejects `execute_schema` for them.
-Under `bigquery.query.dry_run` they return `NOT_IMPLEMENTED`; a seed only checks its file and
-schema.
-
-Python models keep dbt's `pooling_timeout`, `gsc_path` and `gsc_bucket` spellings; the timeout is
-in seconds and covers submission, polling and retries. Failed terminal job states are errors.
-Unlike the fork, a zero timeout means no deadline, a Cloud Storage write needs both bucket and
-object name, and a bigframes notebook needs `adbc.bigquery.create_batch.batch_id` and an existing
-`ONE_CLICK` runtime template unless `adbc.bigquery.notebook_execute_job.template_id` names one. The
-notebook runs as `adbc.bigquery.notebook_execute_job.service_account`, else the service account or
-impersonation target the credentials name, else as its template decides; the driver never guesses
-an `executionUser`.
+Python models use dbt's `pooling_timeout`, `gsc_path` and `gsc_bucket` spellings. The timeout
+covers submission, polling and retries, in seconds. Zero disables the deadline. Cancellation after
+a lost submission response can leave remote work running. A bigframes notebook requires a batch
+ID and either a configured template ID or an existing `ONE_CLICK` runtime template. It uses the
+explicit notebook service account, the identity named by the credentials or impersonation target,
+or the template's execution identity, in that order.
 
 ### CSV seeds
 
-A non-empty seed uses `adbc.bigquery.sql.query.destination_table` and
-`adbc.bigquery.ingest.csv_filepath`, `.csv_delimiter` and `.csv_schema` (Arrow IPC). The driver
-streams the CSV to a load job with the supplied schema, one header row and quoted newlines enabled.
-Defaults are `CREATE_IF_NEEDED` and `WRITE_EMPTY`; this path is separate from ADBC bulk ingestion.
-Declared `BIGQUERY:type` metadata keeps type parameters; unsupported types are rejected.
+Seeds use `adbc.bigquery.ingest.csv_filepath`, `.csv_delimiter`, `.csv_schema` (Arrow IPC) and
+`adbc.bigquery.sql.query.destination_table`. The driver uploads a CSV load job with one header
+row and quoted newlines enabled. The defaults are `CREATE_IF_NEEDED` and `WRITE_EMPTY`.
+`BIGQUERY:type` preserves declared type parameters. This is a separate API from ADBC bulk ingest.
 
-An upload that may have created the job is recovered by fetching it, never resent. One that sent
-nothing (it could not connect or obtain a token), or that BigQuery refused with a retryable reason
-such as a rate limit, is resent from the start of the file under the same job ID; a 409 naming that
-job then recovers it. A 409 naming no job, as for a `WRITE_EMPTY` load into a table with rows,
-returns `ALREADY_EXISTS`.
+A retryable rejection or a request that sent no data can restart the upload with the same job ID.
+After an ambiguous submission, the driver looks up the job. A conflict on a nonempty target
+under `WRITE_EMPTY` returns `ALREADY_EXISTS`.
 
 ### Authorized views
 
-The option maps each view to its source datasets, for example:
-`{"project.marts.my_view": [{"project": "project", "dataset": "raw"}]}`.
-The driver patches each dataset's access list under an ETag and retries conflicting updates.
-Numeric view projects are resolved to canonical IDs before checking or adding grants, so repeated
-grants stay idempotent. This lookup requires `bigquery.tables.list` on the view's dataset; use its
-canonical project ID when the granting identity cannot list that dataset's tables. Canonical view
-names and numeric source-dataset projects need no extra lookup.
+`adbc.bigquery.dataset.authorize_view_to_datasets` maps views to source datasets, for example
+`{"project.marts.my_view": [{"project": "project", "dataset": "raw"}]}`. The driver updates each
+access list under an ETag and retries conflicts. A numeric view project needs `bigquery.tables.list`
+on the view dataset to resolve its canonical ID and avoid duplicate grants.
 
 ### Dataset location
 
-`bigquery.dataset.get_location` takes `{"project": "project", "dataset": "marts"}` and calls
-`datasets.get`. It returns one non-nullable string column, `location`, with one row, or no rows
-for a missing dataset. Other failures remain errors. It permits manual-commit mode and schema-only
-execution, but not partitioned execution.
+`bigquery.dataset.get_location` takes `{"project":"project","dataset":"marts"}` and returns one
+string column, `location`. A missing dataset gives zero rows. It supports manual commit and
+schema-only execution. Partitioned execution is unsupported.
 
 ### Result metadata
 
-`BIGQUERY:query_id` becomes dbt's `query_id` and `job_id`. Seeds and copies return their job ID,
-which dbt discards (UP-86). Python-model results name the remote job.
-
-The statistic aliases dbt reads are `BIGQUERY:Statistics:Query:TotalBytesProcessed` (with fallback
-to `BIGQUERY:Statistics:TotalBytesProcessed`), `...:Query:TotalBytesBilled`, `...:Query:SlotMillis`,
-`...:Query:NumDMLAffectedRows` and `...:Query:StatementType`. See the
-[result metadata contract](REFERENCE.md#result-schema-metadata).
+dbt reads `BIGQUERY:query_id` as both query and job ID, and uses the PascalCase
+[statistics keys](REFERENCE.md#result-schema-metadata) for processed and billed bytes, slot
+milliseconds, DML rows and statement type. Python-model results name the remote job.
 
 ### Metadata
 
-`GetObjects` supports the fork's `skip_table_metadata` (default `true` here) and
-`disable_wildcards` options. The latter prevents `_` in dbt dataset names from acting as a pattern.
-`GetTableSchema` supplies dbt's unnamespaced keys: `Type`, `Description`, `TimePartitioning.*`,
-`RangePartitioning.*`, `RequirePartitionFilter`, `Clustering.Fields`, `Labels`, `ResourceTags`,
-`ExpirationTime`, `EncryptionConfig.KMSKeyName`, `ViewQuery`, `UseLegacySQL`, `ExternalDataConfig.*`
-and `MaterializedView.*`. dbt also reads field metadata `BIGQUERY:type`, `Type`, `Repeated` and
-`Description`. Missing-table errors keep the text dbt matches (`404 Not Found:` / `notFound:`).
+`GetObjects` supports `skip_table_metadata` and `disable_wildcards`. The latter makes underscores
+in dataset names literal. `GetTableSchema` includes the fork's unprefixed table properties for
+partitioning, labels, encryption, views and external data. dbt reads `BIGQUERY:type`, `Type`,
+`Repeated` and `Description` on fields. Missing-table errors include `404 Not Found:` or
+`notFound:` as expected by the adapter.
