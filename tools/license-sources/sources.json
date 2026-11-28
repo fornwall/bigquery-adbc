@@ -5,6 +5,78 @@
       "flatbuffers-LICENSE.txt": "https://raw.githubusercontent.com/google/flatbuffers/7e163021e59cca4f8e1e35a7c828b5c6b7915953/LICENSE"
     }
   },
+  "google-cloud-api 1.8.0": {
+    "revision": "38e533f01d980911303336743cfdfdf828d713b3",
+    "files": {
+      "google-cloud-rust-LICENSE.txt": "https://raw.githubusercontent.com/googleapis/google-cloud-rust/38e533f01d980911303336743cfdfdf828d713b3/LICENSE"
+    }
+  },
+  "google-cloud-auth 1.19.0": {
+    "revision": "e24ad834c5625ad15769f16f47c2f8a148848366",
+    "files": {
+      "google-cloud-rust-LICENSE.txt": "https://raw.githubusercontent.com/googleapis/google-cloud-rust/e24ad834c5625ad15769f16f47c2f8a148848366/LICENSE"
+    }
+  },
+  "google-cloud-bigquery 0.20.0": {
+    "revision": "e24ad834c5625ad15769f16f47c2f8a148848366",
+    "files": {
+      "google-cloud-rust-LICENSE.txt": "https://raw.githubusercontent.com/googleapis/google-cloud-rust/e24ad834c5625ad15769f16f47c2f8a148848366/LICENSE"
+    }
+  },
+  "google-cloud-bigquery-derive 0.3.0": {
+    "revision": "e24ad834c5625ad15769f16f47c2f8a148848366",
+    "files": {
+      "google-cloud-rust-LICENSE.txt": "https://raw.githubusercontent.com/googleapis/google-cloud-rust/e24ad834c5625ad15769f16f47c2f8a148848366/LICENSE"
+    }
+  },
+  "google-cloud-bigquery-v2 1.1.0": {
+    "revision": "38e533f01d980911303336743cfdfdf828d713b3",
+    "files": {
+      "google-cloud-rust-LICENSE.txt": "https://raw.githubusercontent.com/googleapis/google-cloud-rust/38e533f01d980911303336743cfdfdf828d713b3/LICENSE"
+    }
+  },
+  "google-cloud-gax 1.15.0": {
+    "revision": "373bb9cc698f45e1f63e41beef090924af2ac2a4",
+    "files": {
+      "google-cloud-rust-LICENSE.txt": "https://raw.githubusercontent.com/googleapis/google-cloud-rust/373bb9cc698f45e1f63e41beef090924af2ac2a4/LICENSE"
+    }
+  },
+  "google-cloud-gax-internal 0.7.22": {
+    "revision": "e24ad834c5625ad15769f16f47c2f8a148848366",
+    "files": {
+      "google-cloud-rust-LICENSE.txt": "https://raw.githubusercontent.com/googleapis/google-cloud-rust/e24ad834c5625ad15769f16f47c2f8a148848366/LICENSE"
+    }
+  },
+  "google-cloud-longrunning 1.14.0": {
+    "revision": "373bb9cc698f45e1f63e41beef090924af2ac2a4",
+    "files": {
+      "google-cloud-rust-LICENSE.txt": "https://raw.githubusercontent.com/googleapis/google-cloud-rust/373bb9cc698f45e1f63e41beef090924af2ac2a4/LICENSE"
+    }
+  },
+  "google-cloud-lro 1.12.0": {
+    "revision": "e24ad834c5625ad15769f16f47c2f8a148848366",
+    "files": {
+      "google-cloud-rust-LICENSE.txt": "https://raw.githubusercontent.com/googleapis/google-cloud-rust/e24ad834c5625ad15769f16f47c2f8a148848366/LICENSE"
+    }
+  },
+  "google-cloud-rpc 1.6.0": {
+    "revision": "544a5d8f29117f2611aeadc4b3d30843710371e2",
+    "files": {
+      "google-cloud-rust-LICENSE.txt": "https://raw.githubusercontent.com/googleapis/google-cloud-rust/544a5d8f29117f2611aeadc4b3d30843710371e2/LICENSE"
+    }
+  },
+  "google-cloud-type 1.6.0": {
+    "revision": "544a5d8f29117f2611aeadc4b3d30843710371e2",
+    "files": {
+      "google-cloud-rust-LICENSE.txt": "https://raw.githubusercontent.com/googleapis/google-cloud-rust/544a5d8f29117f2611aeadc4b3d30843710371e2/LICENSE"
+    }
+  },
+  "google-cloud-wkt 1.11.0": {
+    "revision": "e24ad834c5625ad15769f16f47c2f8a148848366",
+    "files": {
+      "google-cloud-rust-LICENSE.txt": "https://raw.githubusercontent.com/googleapis/google-cloud-rust/e24ad834c5625ad15769f16f47c2f8a148848366/LICENSE"
+    }
+  },
   "opentelemetry 0.33.1": {
     "revision": "372ebbc74d4dba71bb9820732f57f7316b4e7a1e",
     "files": {

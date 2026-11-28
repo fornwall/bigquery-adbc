@@ -4,7 +4,7 @@
 edition = "2024"
 
 [dependencies]
-google-cloud-auth = { git = "https://github.com/googleapis/google-cloud-rust", rev = "ccde00f3cd0a89b4c3c380d356b09b5695b4116a", default-features = false }
+google-cloud-auth = { version = "1.19.0", default-features = false }
 reqwest = { version = "=0.13.5", default-features = false, features = ["json", "query", "rustls-no-provider", "system-proxy"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 serde_json = "=1.0.154"
@@ -18,6 +18,13 @@ tokio = { version = "=1.54.1", features = ["rt", "time"] }
 //! CLOUDSDK_CONFIG; otherwise reads ~/.config/gcloud/application_default_credentials.json.
 //! This file works outside the repository. Cargo downloads and builds its dependencies.
 //! Only scope names are printed; credentials and tokens stay in memory.
+//!
+//! Use `cargo tree` to see which SDK version Cargo selected.
+//!
+//! ```sh
+//! cargo +nightly -Zscript tree --manifest-path scripts/check-oauth-scope-narrowing.rs \
+//!     -p google-cloud-auth --depth 0
+//! ```
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -27,7 +34,6 @@ use google_cloud_auth::credentials::user_account::Builder;
 use reqwest::{Client, RequestBuilder};
 use serde_json::{Value, json};
 
-const REVISION: &str = "ccde00f3cd0a89b4c3c380d356b09b5695b4116a";
 const TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
 const SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -74,7 +80,6 @@ async fn reproduce(adc: Value) -> Result<(), String> {
         .timeout(TIMEOUT)
         .build()
         .map_err(|_| "could not build the HTTP client")?;
-    println!("google-cloud-auth revision: {REVISION}");
     println!("Requested scope: {SCOPE}\n");
 
     let mut request = json!({
@@ -127,7 +132,7 @@ async fn reproduce(adc: Value) -> Result<(), String> {
         client
             .get("https://oauth2.googleapis.com/tokeninfo")
             .query(&[("access_token", token.token.as_str())]),
-        "Pinned SDK: with_scopes([cloud-platform]), checked with tokeninfo",
+        "SDK: with_scopes([cloud-platform]), checked with tokeninfo",
     )
     .await?;
 

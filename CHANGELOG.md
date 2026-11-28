@@ -26,9 +26,11 @@ changes.
 - Build the release driver and its dependencies with `opt-level = "z"`, reducing the stripped
   Linux x86-64 library size by 21.5%. The local wide-row REST decoding benchmark took 70% longer.
 - Reduce allocations when reading back dbt authorized-view options.
-- Refresh Arrow, Google Cloud SDK and Foundry validation Git pins, Rust and Python lockfiles,
-  and Python development tools. Google Cloud Rust now labels its BigQuery crate 0.20.0 after
-  resetting the unreleased 1.0.0 version for further stabilization.
+- Use the published Google Cloud Rust crates for BigQuery (0.20.0), authentication (1.19.0)
+  and GAX (1.15.0). Upstream reset the unreleased BigQuery 1.0.0 version to 0.20.0 for
+  further stabilization.
+- Refresh Arrow and Foundry validation Git pins, Rust and Python lockfiles, and Python
+  development tools.
 - Build the patched dbt from `main` at `790248bc27`, including the upstream fix that preserves
   nested column descriptions and policy tags in `persist_docs`.
 - Raise the minimum Rust version and pinned build toolchain to 1.100.0, including Python wheels.
