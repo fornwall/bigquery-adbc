@@ -2,7 +2,7 @@
 
 bigquery-adbc is a Rust driver for Google BigQuery. It runs GoogleSQL queries, returns Apache Arrow
 results, and writes Arrow batches to BigQuery through the Storage Write API. It implements the
-ADBC 1.0 and 1.1 C interfaces and ships Python wheels for Linux, macOS and Windows.
+Arrow Database Connectivity (ADBC) 1.0 and 1.1 C interfaces and ships Python wheels for Linux, macOS and Windows.
 
 The driver is experimental and AI-generated, with no reported production use. The
 [Go BigQuery ADBC driver](https://github.com/adbc-drivers/bigquery/tree/main/go) is an established alternative.

@@ -28,6 +28,9 @@ cargo bench --locked --features benchmark --bench rest_rows --no-run
 BENCH_COUNT=wide/convert/1024 perf stat -e instructions:u /path/to/rest_rows
 ```
 
+The [C ABI benchmark](../benches/ffi_calls.c) times individual vtable calls without network
+access. Its source includes the build command and invocation.
+
 ### dbt option read-back
 
 Reading the authorized-view option with 256 views and two source datasets per view used 821
@@ -90,7 +93,7 @@ scripts/run-one-live-test.sh bulk_ingests_many_small_batches --nocapture
 ## Sequential databases
 
 A closed database can pass its REST connection pool to the next database on the same driver.
-With one pool per database, 50 sequential databases made 816 million user-mode instructions
+With one pool per database, 50 sequential databases executed 816 million user-mode instructions
 against a local keep-alive server. Reuse took 23.8 million. On live BigQuery with user ADC,
 the median difference between a later database's first and second `SELECT 1` was 160 ms with a
 fresh pool and 125 ms with reuse (four runs of eleven databases each, Linux x86-64).

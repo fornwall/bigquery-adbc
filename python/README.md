@@ -59,13 +59,8 @@ empty string to restore the connection default.
 
 `dbapi.connect()` accepts database options in `db_kwargs`, connection options in `conn_kwargs`
 and a separate `autocommit` keyword. Explicit database options override URI settings. For named
-parameters, set the statement option on the cursor.
-
-```python
-from bigquery_adbc import ParameterMode, StatementOptions
-
-cursor.adbc_statement.set_options(**{StatementOptions.QUERY_PARAMETER_MODE: ParameterMode.NAMED})
-```
+parameters, pass a dictionary, as in `cursor.execute("SELECT @n", {"n": 7})`. Set other statement
+options with `cursor.adbc_statement.set_options(**options)`.
 
 The low-level `bigquery_adbc.connect()` returns an ADBC database handle. PyArrow can import
 its result streams directly.

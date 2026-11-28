@@ -1,7 +1,7 @@
 # Known limitations
 
-bigquery-adbc has two read and cancellation limits that can affect running queries. Other
-unsupported operations and input types are listed in the [driver reference](REFERENCE.md).
+Remote cancellation requires a BigQuery job ID, and REST paging limits the size of a result row.
+The [driver reference](REFERENCE.md) lists supported operations and input types.
 
 - A query may finish before its initial `jobs.query` response arrives. Remote cancellation
   needs a job reference, which is also unavailable if submission retries end without one.
@@ -24,6 +24,6 @@ unsupported operations and input types are listed in the [driver reference](REFE
 The [emulator runner](../CONTRIBUTING.md#bigquery-emulator) supports Rust and Python DB-API
 tests. Other client suites and the ignored FFI live tests require BigQuery.
 
-SmallQuery rejects Storage Read's job-end snapshot. The driver falls back to REST, so the smoke
+The SmallQuery emulator rejects Storage Read's job-end snapshot. The driver falls back to REST, so the smoke
 test that asserts a Storage Read path fails. Tests of real credentials, IAM, Cloud Storage,
 regional placement and service-specific responses explicitly require BigQuery.

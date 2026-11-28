@@ -131,8 +131,8 @@ and a custom logger. Its default includes errors.
 
 | Case | This driver | Go driver |
 | --- | --- | --- |
-| Unknown key set before `AdbcConnectionInit` | `NOT_IMPLEMENTED` from `SetOption` | Accepted. fails at `Init` |
-| Order buffered options apply at `Init` | Catalog before schema, otherwise as set. last value wins across aliases | Random, so `db_schema` can be validated against the wrong project |
+| Unknown key set before `AdbcConnectionInit` | `NOT_IMPLEMENTED` from `SetOption` | Accepts the option, then fails at `Init` |
+| Order buffered options apply at `Init` | Catalog before schema, otherwise as set. The last value wins across aliases | Random, so `db_schema` can be validated against the wrong project |
 | A buffered option fails at `Init` | `Init` fails and can be retried | A retry returns `INVALID_STATE` |
 | `GetOption` before `Init` | `NOT_FOUND` | `INVALID_STATE` |
 | Setting autocommit to its current value | No-op | `INVALID_STATE` |
@@ -153,6 +153,6 @@ and a custom logger. Its default includes errors.
 | `SetSqlQuery` | Clears the `adbc.ingest.target_*` options | Clears only `target_table` |
 | Reading `adbc.ingest.target_*` and `mode` | The value set (`NOT_FOUND` while unset). `mode` defaults to `create` | `NOT_FOUND` |
 | Invalid `adbc.ingest.target_*` value | `INVALID_ARGUMENT` from `SetOption` | Fails when writing |
-| `ExecutePartitions` on an ingest statement | Runs the ingest. no partitions | `NOT_IMPLEMENTED` (G8) |
+| `ExecutePartitions` on an ingest statement | Runs the ingest and returns no partitions | `NOT_IMPLEMENTED` (G8) |
 | `bigquery.query.create_session=true` with autocommit disabled | `INVALID_STATE` before any request | HTTP 400 from BigQuery |
 | `create_append` or `replace` when another writer creates the target first | Appends to, truncates or recreates it | Fails with the `tables.insert` conflict |

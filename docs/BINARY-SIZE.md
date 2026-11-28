@@ -53,11 +53,16 @@ BENCH_COUNT=wide/decode/1024 /usr/bin/time -f '%e' taskset -c 8 /path/to/rest_ro
 
 - The driver uses its own REST wire types and a BigQuery-specific Arrow IPC codec.
   In paired Linux release builds, using the full `arrow-ipc` crate added 1,323,880 bytes.
+- Nested REST documents use one JSON decoder per type. Decoding raw fields from slices saved
+  113,176 bytes. Result rows use a separate string decoder to avoid repeated UTF-8 checks.
+- Type-erased Arrow gathers avoid pulling per-type kernels into the library. Sharing FFI
+  dispatch and metadata column builders through trait objects saved 86,120 bytes in a paired build.
 - Release builds compile dependency tracing and logging out. The driver's own stderr
   [diagnostics](REFERENCE.md#diagnostics) remain available. Cargo feature unification also affects
   [Rust applications](REFERENCE.md#rust-api) that link the crate.
 - Linux wheels remap build paths. The x86-64 wheel also enables identical code folding for text
-  sections. The AArch64 wheel uses GNU ld and applies only the path remapping.
+  sections. In an x86-64 wheel build, folding saved 54,144 bytes and path remapping saved
+  37,376 bytes. The AArch64 wheel uses GNU ld and applies only the path remapping.
 - Keep compiler unwind support for the C boundary and overflow checks for Arrow indexing. Package
   settings and wheel linker flags are in [Cargo.toml](../Cargo.toml) and
   [pyproject.toml](../python/pyproject.toml).
