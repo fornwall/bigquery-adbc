@@ -1,11 +1,11 @@
 {
   "files": {
     "RUST-STD.html": "1232786a7fe0072ed4b970520ff4269c9e686c406311af8350b555ea4e8c040e",
-    "THIRD_PARTY_LICENSES.txt": "a896aa2fc98c2bf953cb562439a9696177ada2f99f1f1901bae629af0b62ebbe"
+    "THIRD_PARTY_LICENSES.txt": "4b298227e5c6889bc1794a86cd871bdf71982450b91e0b0b919b433267d12cd4"
   },
   "inputs": {
-    "Cargo.lock": "4f80eb554a79cd1b5584e8d37ca489da8eaa6f7d80234f99278837b1d8561604",
-    "Cargo.toml": "c0fc856d64a77cdb73e5183d7b23e830b041b19d414549dea7953863e63f2bf1",
+    "Cargo.lock": "2e0c9c25800c324bfdda04e77764a072340a05710f941c3db315ca11836953ae",
+    "Cargo.toml": "82fd7c8ed1c5b7e4ec729700591198b5fe79ea14c764c54206a9c3290dca32d1",
     "rust-toolchain": "1.100.1"
   },
   "packages": [
@@ -48,80 +48,80 @@
     {
       "license": "Apache-2.0",
       "name": "arrow",
-      "source": "git+https://github.com/apache/arrow-rs?rev=4454c7db5a78effea05a13a16e7f8385eff59c30#4454c7db5a78effea05a13a16e7f8385eff59c30",
-      "version": "60.1.0"
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "60.2.0"
     },
     {
       "license": "Apache-2.0",
       "name": "arrow-arith",
-      "source": "git+https://github.com/apache/arrow-rs?rev=4454c7db5a78effea05a13a16e7f8385eff59c30#4454c7db5a78effea05a13a16e7f8385eff59c30",
-      "version": "60.1.0"
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "60.2.0"
     },
     {
       "license": "Apache-2.0 AND MIT",
       "name": "arrow-array",
-      "source": "git+https://github.com/apache/arrow-rs?rev=4454c7db5a78effea05a13a16e7f8385eff59c30#4454c7db5a78effea05a13a16e7f8385eff59c30",
-      "version": "60.1.0"
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "60.2.0"
     },
     {
       "license": "Apache-2.0",
       "name": "arrow-buffer",
-      "source": "git+https://github.com/apache/arrow-rs?rev=4454c7db5a78effea05a13a16e7f8385eff59c30#4454c7db5a78effea05a13a16e7f8385eff59c30",
-      "version": "60.1.0"
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "60.2.0"
     },
     {
       "license": "Apache-2.0",
       "name": "arrow-cast",
-      "source": "git+https://github.com/apache/arrow-rs?rev=4454c7db5a78effea05a13a16e7f8385eff59c30#4454c7db5a78effea05a13a16e7f8385eff59c30",
-      "version": "60.1.0"
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "60.2.0"
     },
     {
       "license": "Apache-2.0",
       "name": "arrow-cmp",
-      "source": "git+https://github.com/apache/arrow-rs?rev=4454c7db5a78effea05a13a16e7f8385eff59c30#4454c7db5a78effea05a13a16e7f8385eff59c30",
-      "version": "60.1.0"
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "60.2.0"
     },
     {
       "license": "Apache-2.0",
       "name": "arrow-data",
-      "source": "git+https://github.com/apache/arrow-rs?rev=4454c7db5a78effea05a13a16e7f8385eff59c30#4454c7db5a78effea05a13a16e7f8385eff59c30",
-      "version": "60.1.0"
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "60.2.0"
     },
     {
       "license": "Apache-2.0",
       "name": "arrow-ipc",
-      "source": "git+https://github.com/apache/arrow-rs?rev=4454c7db5a78effea05a13a16e7f8385eff59c30#4454c7db5a78effea05a13a16e7f8385eff59c30",
-      "version": "60.1.0"
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "60.2.0"
     },
     {
       "license": "Apache-2.0",
       "name": "arrow-ord",
-      "source": "git+https://github.com/apache/arrow-rs?rev=4454c7db5a78effea05a13a16e7f8385eff59c30#4454c7db5a78effea05a13a16e7f8385eff59c30",
-      "version": "60.1.0"
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "60.2.0"
     },
     {
       "license": "Apache-2.0",
       "name": "arrow-row",
-      "source": "git+https://github.com/apache/arrow-rs?rev=4454c7db5a78effea05a13a16e7f8385eff59c30#4454c7db5a78effea05a13a16e7f8385eff59c30",
-      "version": "60.1.0"
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "60.2.0"
     },
     {
       "license": "Apache-2.0",
       "name": "arrow-schema",
-      "source": "git+https://github.com/apache/arrow-rs?rev=4454c7db5a78effea05a13a16e7f8385eff59c30#4454c7db5a78effea05a13a16e7f8385eff59c30",
-      "version": "60.1.0"
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "60.2.0"
     },
     {
       "license": "Apache-2.0",
       "name": "arrow-select",
-      "source": "git+https://github.com/apache/arrow-rs?rev=4454c7db5a78effea05a13a16e7f8385eff59c30#4454c7db5a78effea05a13a16e7f8385eff59c30",
-      "version": "60.1.0"
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "60.2.0"
     },
     {
       "license": "Apache-2.0",
       "name": "arrow-string",
-      "source": "git+https://github.com/apache/arrow-rs?rev=4454c7db5a78effea05a13a16e7f8385eff59c30#4454c7db5a78effea05a13a16e7f8385eff59c30",
-      "version": "60.1.0"
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "60.2.0"
     },
     {
       "license": "MIT OR Apache-2.0",

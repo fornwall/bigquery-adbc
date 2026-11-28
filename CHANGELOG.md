@@ -16,8 +16,9 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   wide-row REST decode benchmark took 70% longer. [Build and measurements](https://github.com/fornwall/bigquery-adbc/blob/main/docs/BINARY-SIZE.md#release-optimization-level).
 - Patched dbt preserves nested column descriptions and policy tags in `persist_docs`.
   Reading authorized-view options uses fewer allocations.
-- Building from source requires Rust 1.100.1. The driver uses the published Google Cloud
-  BigQuery 0.20.0, auth 1.19.0 and GAX 1.15.0 crates.
+- Building from source requires Rust 1.100.1. The driver uses the published Arrow 60.2.0,
+  Google Cloud BigQuery 0.20.0, auth 1.19.0 and GAX 1.15.0 crates. Rust dependents no longer
+  need Arrow `[patch.crates-io]` entries.
 
 ## [0.7.0] - 2026-11-11
 

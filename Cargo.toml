@@ -133,11 +133,11 @@ required-features = ["benchmark"]
 [dependencies]
 # Keep all ADBC crates on this lockstep revision.
 adbc_core = { git = "https://github.com/apache/arrow-adbc", rev = "89fe37cf2050202685398cb50502e31a4d293306" }
-arrow-array = { version = "60.1.0", default-features = false, features = ["ffi"] }
-arrow-buffer = { version = "60.1.0", default-features = false }
+arrow-array = { version = "60.2.0", default-features = false, features = ["ffi"] }
+arrow-buffer = { version = "60.2.0", default-features = false }
 # Type-erased gathers avoid linking arrow-select's per-type kernels; see docs/BINARY-SIZE.md.
-arrow-data = { version = "60.1.0", default-features = false }
-arrow-schema = { version = "60.1.0", default-features = false }
+arrow-data = { version = "60.2.0", default-features = false }
+arrow-schema = { version = "60.2.0", default-features = false }
 # The BigQuery-scoped IPC codec avoids linking the general-purpose arrow-ipc crate.
 flatbuffers = { version = "25.12.19", default-features = false }
 # Block decoding only; arrow_ipc_bigquery::compression parses the frames.
@@ -186,9 +186,9 @@ tracing = { version = "0.1.44", default-features = false, features = ["std", "re
 [dev-dependencies]
 adbc_driver_manager = { git = "https://github.com/apache/arrow-adbc", rev = "89fe37cf2050202685398cb50502e31a4d293306" }
 # Oracle for the type-erased gathers.
-arrow-select = { version = "60.1.0", default-features = false }
+arrow-select = { version = "60.2.0", default-features = false }
 # Independent IPC oracle and compressed test fixtures; excluded from the shipped driver.
-arrow-ipc = { version = "60.1.0", default-features = false, features = ["lz4"] }
+arrow-ipc = { version = "60.2.0", default-features = false, features = ["lz4"] }
 # Frame encoding for the LZ4 decoder's tests.
 lz4_flex = { version = "0.14.0", default-features = false, features = ["frame"] }
 # Entry-point type for ManagedDriver::load_static tests.
@@ -197,22 +197,6 @@ adbc_ffi = { git = "https://github.com/apache/arrow-adbc", rev = "89fe37cf205020
 h2 = { version = "0.4.20", default-features = false }
 # Paused-clock tests reach upstream's token-cache refresh without waiting it out.
 tokio = { version = "1.54.1", default-features = false, features = ["test-util"] }
-
-[patch.crates-io]
-# Keep all Arrow crates on one snapshot, including the Google client's target-gated dependencies.
-arrow = { git = "https://github.com/apache/arrow-rs", rev = "4454c7db5a78effea05a13a16e7f8385eff59c30" }
-arrow-arith = { git = "https://github.com/apache/arrow-rs", rev = "4454c7db5a78effea05a13a16e7f8385eff59c30" }
-arrow-array = { git = "https://github.com/apache/arrow-rs", rev = "4454c7db5a78effea05a13a16e7f8385eff59c30" }
-arrow-buffer = { git = "https://github.com/apache/arrow-rs", rev = "4454c7db5a78effea05a13a16e7f8385eff59c30" }
-arrow-cast = { git = "https://github.com/apache/arrow-rs", rev = "4454c7db5a78effea05a13a16e7f8385eff59c30" }
-arrow-cmp = { git = "https://github.com/apache/arrow-rs", rev = "4454c7db5a78effea05a13a16e7f8385eff59c30" }
-arrow-data = { git = "https://github.com/apache/arrow-rs", rev = "4454c7db5a78effea05a13a16e7f8385eff59c30" }
-arrow-ipc = { git = "https://github.com/apache/arrow-rs", rev = "4454c7db5a78effea05a13a16e7f8385eff59c30" }
-arrow-ord = { git = "https://github.com/apache/arrow-rs", rev = "4454c7db5a78effea05a13a16e7f8385eff59c30" }
-arrow-row = { git = "https://github.com/apache/arrow-rs", rev = "4454c7db5a78effea05a13a16e7f8385eff59c30" }
-arrow-schema = { git = "https://github.com/apache/arrow-rs", rev = "4454c7db5a78effea05a13a16e7f8385eff59c30" }
-arrow-select = { git = "https://github.com/apache/arrow-rs", rev = "4454c7db5a78effea05a13a16e7f8385eff59c30" }
-arrow-string = { git = "https://github.com/apache/arrow-rs", rev = "4454c7db5a78effea05a13a16e7f8385eff59c30" }
 
 # Keep file/line backtraces while reducing dependency build time and disk usage.
 [profile.dev.package."*"]

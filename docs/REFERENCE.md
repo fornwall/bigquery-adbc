@@ -483,8 +483,7 @@ The driver can validate descriptors but cannot infer an allocation's actual capa
 ## Rust API
 
 The Rust crate is available from Git and its API is unstable. Use the `adbc_core` revision
-from [Cargo.toml](../Cargo.toml) so the trait types match. Copy the workspace's Arrow
-`[patch.crates-io]` entries into your own root manifest and lock the dependencies.
+from [Cargo.toml](../Cargo.toml) so the trait types match, and lock the dependencies.
 
 ```toml
 bigquery-adbc = { git = "https://github.com/fornwall/bigquery-adbc", default-features = false }

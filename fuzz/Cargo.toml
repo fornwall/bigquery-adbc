@@ -1,5 +1,4 @@
-# A separate workspace for cargo-fuzz's profile and sanitizer flags. It does not inherit the root
-# `[patch.crates-io]`, so the patches below repeat it.
+# A separate workspace for cargo-fuzz's profile and sanitizer flags.
 [package]
 name = "bigquery-adbc-fuzz"
 version = "0.0.0"
@@ -15,30 +14,14 @@ cargo-fuzz = true
 ignored = ["bigquery-adbc"]
 
 [dependencies]
-arrow-array = "60.1.0"
-arrow-schema = "60.1.0"
+arrow-array = "60.2.0"
+arrow-schema = "60.2.0"
 libfuzzer-sys = "0.4.13"
 
 [dependencies.bigquery-adbc]
 path = ".."
 default-features = false
 features = ["fuzz-shim"]
-
-[patch.crates-io]
-# Keep all Arrow crates on one snapshot, including the Google client's target-gated dependencies.
-arrow = { git = "https://github.com/apache/arrow-rs", rev = "4454c7db5a78effea05a13a16e7f8385eff59c30" }
-arrow-arith = { git = "https://github.com/apache/arrow-rs", rev = "4454c7db5a78effea05a13a16e7f8385eff59c30" }
-arrow-array = { git = "https://github.com/apache/arrow-rs", rev = "4454c7db5a78effea05a13a16e7f8385eff59c30" }
-arrow-buffer = { git = "https://github.com/apache/arrow-rs", rev = "4454c7db5a78effea05a13a16e7f8385eff59c30" }
-arrow-cast = { git = "https://github.com/apache/arrow-rs", rev = "4454c7db5a78effea05a13a16e7f8385eff59c30" }
-arrow-cmp = { git = "https://github.com/apache/arrow-rs", rev = "4454c7db5a78effea05a13a16e7f8385eff59c30" }
-arrow-data = { git = "https://github.com/apache/arrow-rs", rev = "4454c7db5a78effea05a13a16e7f8385eff59c30" }
-arrow-ipc = { git = "https://github.com/apache/arrow-rs", rev = "4454c7db5a78effea05a13a16e7f8385eff59c30" }
-arrow-ord = { git = "https://github.com/apache/arrow-rs", rev = "4454c7db5a78effea05a13a16e7f8385eff59c30" }
-arrow-row = { git = "https://github.com/apache/arrow-rs", rev = "4454c7db5a78effea05a13a16e7f8385eff59c30" }
-arrow-schema = { git = "https://github.com/apache/arrow-rs", rev = "4454c7db5a78effea05a13a16e7f8385eff59c30" }
-arrow-select = { git = "https://github.com/apache/arrow-rs", rev = "4454c7db5a78effea05a13a16e7f8385eff59c30" }
-arrow-string = { git = "https://github.com/apache/arrow-rs", rev = "4454c7db5a78effea05a13a16e7f8385eff59c30" }
 
 [workspace]
 
