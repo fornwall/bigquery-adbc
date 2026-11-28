@@ -162,6 +162,10 @@ fn database_options_round_trip_and_redact_credentials() {
         assert!(!debug.contains(secret));
     }
     database.new_connection().unwrap();
+
+    let kind = BigQueryDatabaseOption::AuthenticationCredentialsType;
+    set_option(&mut database, kind, "");
+    assert_string_option(&database, kind, None);
 }
 
 #[test]

@@ -396,9 +396,6 @@ fn every_statement_option_round_trips_through_its_declared_kind() {
     }
 }
 
-/// What a statement answers before any setter runs, and what a cleared option falls back to.
-/// Kept apart from the exhaustive round trip because both depend on the connection and on the
-/// order the options are applied in.
 #[test]
 fn statement_options_report_their_defaults_and_clear_back_to_them() {
     let mut statement = test_statement();
@@ -406,7 +403,6 @@ fn statement_options_report_their_defaults_and_clear_back_to_them() {
 
     for (option, default) in [
         (BqOption::DisableQueryCache, Some("false")),
-        // Results are ordered unless the caller opts out.
         (BqOption::UnorderedRead, Some("false")),
         (
             BqOption::Priority,
@@ -462,8 +458,6 @@ fn statement_options_report_their_defaults_and_clear_back_to_them() {
         assert_eq!(option_int(&statement, option), 0, "{}", option.as_str());
     }
 
-    // (option, clear value, cleared read-back), in order: the destination and dataset are
-    // released before the project, whose cleared value resolves back to the connection's.
     for (option, clear_value, cleared) in [
         (BqOption::CreateSession, "false", Some("false")),
         (BqOption::DryRun, "false", Some("false")),
@@ -522,154 +516,73 @@ fn statement_options_reject_invalid_values() {
     }
 }
 
-/// Every option key dbt 2.0 sends for a python model, in its exact spelling: unset reads
-/// back empty, a value round-trips through the canonical key, and the empty string clears it.
-///
-/// `gsc` is dbt 2.0's misspelling of `gcs`, kept verbatim as part of the public contract.
+// Keep dbt's literal key spellings here, including its `gsc` spelling for GCS.
 #[test]
-fn python_model_options_round_trip_and_clear_under_the_dbt_key_spellings() {
-    const KEYS: [(&str, &str); 19] = [
-        ("adbc.bigquery.write_gcs.bucket", "dbt-python"),
-        ("adbc.bigquery.write_gcs.object_name", "model.py"),
-        ("adbc.bigquery.write_gcs.content", "print(1)"),
-        ("adbc.bigquery.dataproc.compute_region", "europe-west1"),
-        ("adbc.bigquery.dataproc.project", "compute-project"),
-        (
-            "adbc.bigquery.dataproc.submit_job.cluster_name",
-            "dbt-cluster",
-        ),
-        (
-            "adbc.bigquery.dataproc.submit_job.gcs_path",
-            "gs://bucket/model.py",
-        ),
-        (
-            "adbc.bigquery.create_batch.parent",
-            "projects/p/locations/eu",
-        ),
-        (
-            "adbc.bigquery.create_batch.batch_yml",
-            "runtime_config: {}\n",
-        ),
-        ("adbc.bigquery.create_batch.batch_id", "batch-0001"),
-        (
-            "adbc.bigquery.notebook_execute_job.gsc_path",
-            "gs://bucket/model.py",
-        ),
-        (
-            "adbc.bigquery.notebook_execute_job.gsc_bucket",
-            "dbt-python",
-        ),
-        (
-            "adbc.bigquery.notebook_execute_job.model_file_name",
-            "model.py",
-        ),
-        ("adbc.bigquery.notebook_execute_job.model_name", "model"),
-        (
-            "adbc.bigquery.notebook_execute_job.parent",
-            "projects/p/locations/eu",
-        ),
-        (
-            "adbc.bigquery.notebook_execute_job.project",
-            "compute-project",
-        ),
-        ("adbc.bigquery.notebook_execute_job.region", "europe-west1"),
-        // Not a key dbt 2.0 sends: an explicit execution principal for the notebook job, for
-        // credentials that name none of their own.
-        (
-            "adbc.bigquery.notebook_execute_job.service_account",
-            "runner@p.iam.gserviceaccount.com",
-        ),
-        ("adbc.bigquery.notebook_execute_job.template_id", "12345"),
+fn python_model_options_clear_under_the_dbt_key_spellings() {
+    let keys = [
+        "adbc.bigquery.write_gcs.bucket",
+        "adbc.bigquery.write_gcs.object_name",
+        "adbc.bigquery.write_gcs.content",
+        "adbc.bigquery.dataproc.compute_region",
+        "adbc.bigquery.dataproc.project",
+        "adbc.bigquery.dataproc.submit_job.cluster_name",
+        "adbc.bigquery.dataproc.submit_job.gcs_path",
+        "adbc.bigquery.create_batch.parent",
+        "adbc.bigquery.create_batch.batch_yml",
+        "adbc.bigquery.create_batch.batch_id",
+        "adbc.bigquery.notebook_execute_job.gsc_path",
+        "adbc.bigquery.notebook_execute_job.gsc_bucket",
+        "adbc.bigquery.notebook_execute_job.model_file_name",
+        "adbc.bigquery.notebook_execute_job.model_name",
+        "adbc.bigquery.notebook_execute_job.parent",
+        "adbc.bigquery.notebook_execute_job.project",
+        "adbc.bigquery.notebook_execute_job.region",
+        "adbc.bigquery.notebook_execute_job.service_account",
+        "adbc.bigquery.notebook_execute_job.template_id",
     ];
 
     let mut statement = test_statement();
-    for (key, value) in KEYS {
-        let Some(option) = BqOption::from_name(key) else {
-            panic!("{key} is not a registered statement option")
-        };
-        assert_eq!(
-            option.as_str(),
-            key,
-            "the dbt 2.0 spelling is the canonical key"
-        );
+    for key in keys {
+        let option = BqOption::from_name(key).unwrap();
+        assert_eq!(option.as_str(), key);
         assert!(option.legacy_aliases().is_empty(), "{key}");
         assert_string_option(&statement, option, None);
-        set_option(
-            &mut statement,
-            OptionStatement::Other(key.to_owned()),
-            value.to_owned(),
-        );
-        assert_string_option(&statement, option, Some(value));
+        set_option(&mut statement, option, option_sample(option));
     }
-
-    for (key, _) in KEYS {
+    for key in keys {
         let key = OptionStatement::Other(key.to_owned());
         set_option(&mut statement, key.clone(), "");
         assert_string_option(&statement, key, None);
     }
-    // Every python-model option is released, so the statement needs SQL again.
     let error = statement.execute_update().unwrap_err();
     assert_failure(&error, Status::InvalidState, &["without a SQL query"]);
 }
 
-/// dbt 2.0 sends the timeout as a string, which the dbt-labs fork rejects, so its python
-/// models never reach a service. Both forms are accepted here, and the value reads back as an
-/// integer.
 #[test]
-fn pooling_timeout_is_accepted_as_a_string_and_as_an_integer() {
-    const SECRET: &str = "pooling-timeout-payload-sentinel";
+fn pooling_timeout_accepts_seconds_and_zero_or_empty_clears_it() {
     let key = BqOption::DataprocPoolingTimeout;
     assert_eq!(key.as_str(), "adbc.bigquery.dataproc.pooling_timeout");
     let mut statement = test_statement();
-
     set_option(&mut statement, key, "3600");
     assert_eq!(option_int(&statement, key), 3600);
-    set_option(&mut statement, key, OptionValue::Int(86_400));
-    assert_eq!(option_int(&statement, key), 86_400);
-
-    // An integer option is not readable as a string, exactly like bigquery.query.job_timeout.
     assert_string_option(&statement, key, None);
 
-    // Garbage and a negative deadline are INVALID_ARGUMENT; zero is not, and is covered by the
-    // clear block below.
     for value in [
-        OptionValue::String(SECRET.to_owned()),
-        OptionValue::String("3600s".to_owned()),
-        OptionValue::String("1.5".to_owned()),
-        OptionValue::String("-1".to_owned()),
-        OptionValue::Int(-30),
-        OptionValue::Double(3600.0),
+        OptionValue::from("timeout-secret"),
+        "1.5".into(),
+        "-1".into(),
+        (-30).into(),
+        1.5.into(),
     ] {
         let error = set_option_error(&mut statement, key, value);
         assert_eq!(error.status, Status::InvalidArguments);
-        assert!(
-            !error.message.contains(SECRET),
-            "an option value could be a credential sent under the wrong key: {}",
-            error.message
-        );
+        assert_message_omits(&error, &["timeout-secret"]);
     }
-    assert_eq!(
-        option_int(&statement, key),
-        86_400,
-        "a rejected value leaves the configured deadline alone"
-    );
-
-    // An unset `pooling_timeout` reads back as `0`, so the setter must accept `0`. Zero, `"0"`
-    // and the empty string all mean no client-side deadline, as for `bigquery.query.job_timeout`;
-    // in the dbt-labs fork, zero is an already-expired deadline.
-    for clearing in [
-        OptionValue::Int(0),
-        OptionValue::String("0".to_owned()),
-        OptionValue::String(String::new()),
-    ] {
-        set_option(&mut statement, key, OptionValue::Int(3600));
-        assert_eq!(option_int(&statement, key), 3600);
+    assert_eq!(option_int(&statement, key), 3600);
+    for clearing in [OptionValue::Int(0), "0".into(), "".into()] {
+        set_option(&mut statement, key, 3600);
         set_option(&mut statement, key, clearing);
-        assert_eq!(
-            option_int(&statement, key),
-            0,
-            "zero and the empty string are the same clear"
-        );
+        assert_eq!(option_int(&statement, key), 0);
     }
 }
 

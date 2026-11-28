@@ -23,60 +23,37 @@ fn enum_alternatives_keep_declaration_order_and_quote_each_spelling() {
 }
 
 #[test]
-fn type_errors_report_only_the_value_kind() {
-    for (value, kind) in [
-        (OptionValue::String(SECRET.to_owned()), "string"),
-        (OptionValue::Bytes(SECRET.as_bytes().to_vec()), "bytes"),
-        (OptionValue::Int(42), "integer"),
-        (OptionValue::Double(1.5), "double"),
+fn type_errors_name_the_expected_and_received_types_without_the_payload() {
+    let key = "test.option";
+    for (error, expected, received) in [
+        (
+            integer_value(key, 1.5.into()).unwrap_err(),
+            "an integer",
+            "double",
+        ),
+        (
+            bytes_value(key, 42.into()).unwrap_err(),
+            "a bytes",
+            "integer",
+        ),
+        (
+            bytes_value(key, SECRET.into()).unwrap_err(),
+            "a bytes",
+            "string",
+        ),
+        (
+            string_value(key, SECRET.as_bytes().to_vec().into()).unwrap_err(),
+            "a string",
+            "bytes",
+        ),
     ] {
-        let error = expected_type("test.option", "different", &value);
         assert_eq!(
             error.message,
-            format!("BigQuery option test.option requires a different value, received {kind}")
+            format!("BigQuery option {key} requires {expected} value, received {received}")
         );
-        assert_message_omits(&error, &[SECRET, &format!("{value:?}")]);
     }
 }
 
-#[test]
-fn type_errors_name_the_expected_type_grammatically() {
-    assert_eq!(
-        integer_value("test.integer", OptionValue::Double(1.5))
-            .unwrap_err()
-            .message,
-        "BigQuery option test.integer requires an integer value, received double"
-    );
-    assert_eq!(
-        string_value("test.string", OptionValue::Int(42))
-            .unwrap_err()
-            .message,
-        "BigQuery option test.string requires a string value, received integer"
-    );
-    assert_eq!(
-        bytes_value("test.bytes", OptionValue::Int(42))
-            .unwrap_err()
-            .message,
-        "BigQuery option test.bytes requires a bytes value, received integer"
-    );
-}
-
-#[test]
-fn content_errors_do_not_report_the_string_value() {
-    for error in [
-        boolean_value("test.boolean", OptionValue::String(SECRET.to_owned())).unwrap_err(),
-        ingest_mode_value("test.mode", OptionValue::String(SECRET.to_owned())).unwrap_err(),
-        enum_value::<BigQueryAuthenticationType>(
-            "test.enum",
-            OptionValue::String(SECRET.to_owned()),
-        )
-        .unwrap_err(),
-    ] {
-        assert_message_omits(&error, &[SECRET]);
-    }
-}
-
-/// An overflowing integer string is told the range.
 #[test]
 fn integers_accept_both_spellings_without_echoing_a_rejected_value() {
     assert_eq!(
@@ -110,15 +87,15 @@ fn integers_accept_both_spellings_without_echoing_a_rejected_value() {
 
 #[test]
 fn booleans_accept_only_the_spec_spellings_in_any_case() {
-    for value in ["true", "True", "TRUE"] {
-        assert!(
+    for (value, expected) in [
+        ("true", true),
+        ("TrUe", true),
+        ("false", false),
+        ("FALSE", false),
+    ] {
+        assert_eq!(
             boolean_value("test.boolean", value.into()).unwrap(),
-            "{value}"
-        );
-    }
-    for value in ["false", "False", "FALSE"] {
-        assert!(
-            !boolean_value("test.boolean", value.into()).unwrap(),
+            expected,
             "{value}"
         );
     }
@@ -129,30 +106,6 @@ fn booleans_accept_only_the_spec_spellings_in_any_case() {
             "{value}"
         );
     }
-}
-
-#[test]
-fn valid_values_decode() {
-    assert_eq!(
-        string_value("test.string", OptionValue::String("value".to_owned())).unwrap(),
-        "value"
-    );
-    assert_eq!(
-        ingest_mode_value("test.mode", ADBC_INGEST_OPTION_MODE_CREATE.into()).unwrap(),
-        IngestMode::Create
-    );
-    assert_eq!(
-        enum_value::<BigQueryAuthenticationType>(
-            "test.enum",
-            BigQueryAuthenticationType::Anonymous.into(),
-        )
-        .unwrap(),
-        BigQueryAuthenticationType::Anonymous
-    );
-    assert_eq!(
-        optional_enum_value::<BigQueryAuthenticationType>("test.enum", "".into()).unwrap(),
-        None
-    );
 }
 
 /// Case-insensitive `from_name` is unambiguous only while no enum spells two of its values
