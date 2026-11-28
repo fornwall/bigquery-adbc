@@ -307,30 +307,21 @@ pub(crate) fn json_object_value<V: DeserializeOwned>(
 
 /// Decode one of the driver's string enums.
 pub(crate) fn enum_value<T: StringEnum>(key: &str, value: OptionValue) -> Result<T> {
-    let value = string_value(key, value)?;
-    T::from_name(&value).ok_or_else(|| invalid_enum_value::<T>(key))
+    parse_enum(key, &string_value(key, value)?)
 }
 
-/// Decode an optional string enum, treating the empty ADBC string as unset.
-pub(crate) fn optional_enum_value<T: StringEnum>(
-    key: &str,
-    value: OptionValue,
-) -> Result<Option<T>> {
-    let value = string_value(key, value)?;
-    if value.is_empty() {
-        Ok(None)
-    } else {
-        T::from_name(&value)
-            .map(Some)
-            .ok_or_else(|| invalid_enum_value::<T>(key))
-    }
+pub(crate) fn parse_enum<T: StringEnum>(key: &str, value: &str) -> Result<T> {
+    T::from_name(value).ok_or_else(|| invalid_enum_value::<T>(key))
 }
 
 /// Decode an ADBC boolean string, ignoring ASCII case.
 ///
 /// Only the two ADBC spellings emitted by [`boolean_option`] are accepted.
 pub(crate) fn boolean_value(key: &str, value: OptionValue) -> Result<bool> {
-    let value = string_value(key, value)?;
+    parse_boolean(key, &string_value(key, value)?)
+}
+
+pub(crate) fn parse_boolean(key: &str, value: &str) -> Result<bool> {
     if value.eq_ignore_ascii_case(ADBC_OPTION_VALUE_ENABLED) {
         Ok(true)
     } else if value.eq_ignore_ascii_case(ADBC_OPTION_VALUE_DISABLED) {

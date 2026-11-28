@@ -21,9 +21,7 @@ use crate::error::{
     unknown_or_wrong_type,
 };
 use crate::identifiers::{ProjectIdentifier, validate_dataset_id};
-use crate::options::{
-    OptionKind, boolean_option, boolean_value, enum_value, optional_enum_value, string_value,
-};
+use crate::options::{OptionKind, boolean_option, parse_boolean, parse_enum, string_value};
 use crate::{BigQueryAuthenticationType, BigQueryDatabaseOption};
 
 impl BigQueryDatabase {
@@ -95,17 +93,21 @@ fn apply_option(
             return Ok(false);
         }
         O::AllowUntrustedEndpoint => {
-            config.allow_untrusted_endpoint = boolean_value(key, OptionValue::String(value))?;
+            config.allow_untrusted_endpoint = parse_boolean(key, &value)?;
         }
         O::AuthenticationType => {
-            config.authentication_type = enum_value(key, OptionValue::String(value))?;
+            config.authentication_type = parse_enum(key, &value)?;
         }
         O::AuthenticationCredentials => {
             config.credentials = nonempty(value);
             config.credentials_from_uri = false;
         }
         O::AuthenticationCredentialsType => {
-            config.credentials_type = optional_enum_value(key, OptionValue::String(value))?;
+            config.credentials_type = if value.is_empty() {
+                None
+            } else {
+                Some(parse_enum(key, &value)?)
+            };
         }
         O::AuthenticationClientId => {
             config.user_authentication.client_id = nonempty(value);
@@ -122,7 +124,7 @@ fn apply_option(
             config.user_authentication.access_token_endpoint = nonempty(value);
         }
         O::AuthenticationQuotaProject => {
-            config.quota_project = ProjectIdentifier::from_option(key, value)?
+            config.quota_project = ProjectIdentifier::from_option(key, value)?;
         }
         O::AuthenticationScopes => {
             config.scopes = parse_comma_separated(key, &value, "OAuth scope URLs")?;
