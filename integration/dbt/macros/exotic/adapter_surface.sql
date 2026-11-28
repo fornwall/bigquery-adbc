@@ -41,7 +41,7 @@
       60005 rows of a 256-byte payload overflow BigQuery's first page. Explicitly disable
       Storage Read on this statement to exercise REST pagination independently of the
       driver's default routing policy. The canonical driver exits on this statement
-      (KNOWN_ISSUES.md).
+      (integration/dbt/README.md#coverage).
     #}
     {% if not var('canonical_driver', false) %}
     {% set paginated_response, paginated = adapter.execute(

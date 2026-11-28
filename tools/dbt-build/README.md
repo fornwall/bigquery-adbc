@@ -1,111 +1,52 @@
-# dbt with bigquery-adbc
+# dbt-bigquery-adbc build tools
 
-Builds [dbt](https://github.com/dbt-labs/dbt) at a pinned commit of its `main` branch, patched so
-that BigQuery uses this repository's driver instead of the one dbt downloads from its CDN; other
-adapters are unchanged. The binary is named `dbt-bigquery-adbc`, so it can sit beside `dbt` on
-`PATH`, and `--version` names the build and dbt commit:
-
-```text
-dbt (modified with bigquery-adbc 0.7.0) 790248bc27 2026-11-12
-```
-
-dbt's own version is unchanged everywhere else, including `dbt_version` in Jinja and artifacts.
-
-## Installing
-
-On Linux and macOS, install the latest release into `~/.local/bin`:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/fornwall/bigquery-adbc/main/tools/dbt-build/install.sh | sh -s -- --update
-```
-
-[`install.sh`](install.sh) is dbt's installer adapted to these releases, with the same options such
-as `--version`, `--prefix` and `--update` (pass them after `sh -s --`). It checks the archive
-against the release's `dbt-SHA256SUMS` and adds the directory to `PATH` in your shell's startup
-file. The binary is not notarized, so macOS refuses a browser-downloaded copy until
-`xattr -dr com.apple.quarantine <directory>`; a `curl` download avoids that.
-`dbt-bigquery-adbc system update` reruns the latest release's `install.sh`. Neither supports
-Windows; download its `.zip` from the release instead.
-See [the dbt user guide](../../docs/DBT.md) for trying it with an existing project.
-
-## Builds
-
-| | Release build | Non-release build |
-| --- | --- | --- |
-| Made from | A `vX.Y.Z` tag | Any other commit |
-| Published as | Assets of that GitHub release | Artifacts of the workflow run on `main` |
-| Driver version | `0.4.0` | `0.3.0-2-g5f7f5be`, with `-dirty` for a modified checkout |
-| Driver | Downloaded on first use | `lib/bigquery-adbc/` in the archive |
-
-A release build's first BigQuery connection downloads the driver from the same GitHub release into
-dbt's cache and verifies it against a SHA-256 compiled into the binary. A non-release build needs
-`lib/bigquery-adbc/` next to the binary or under the prefix `install.sh` uses; a symlink to the
-binary works, but a copy without the library fails rather than falling back to dbt's driver.
-Neither reads stock dbt's `lib/dbt/` for BigQuery, so both can share a prefix such as `~/.local`
-with a stock dbt without loading or replacing its driver.
-
-### Switching to dbt's driver
-
-`BIGQUERY_ADBC_USE_DBT_DRIVER=1`, read once per process, makes a run resolve BigQuery exactly as
-stock dbt does, including its `lib/dbt/` and `DBT_ADBC_BIGQUERY_USE_FOUNDRY` (otherwise ignored):
-
-```sh
-dbt-bigquery-adbc build                                 # this driver
-BIGQUERY_ADBC_USE_DBT_DRIVER=1 dbt-bigquery-adbc build  # dbt's driver
-```
-
-dbt caches the two drivers under different names in `~/.cache/com.getdbt/adbc/`, so once both are
-downloaded, runs switch without downloading again. `dbt.log` reports `BigQuery driver resolved:`
-followed by the driver used.
+`build.sh` builds dbt at a pinned revision with bigquery-adbc as its BigQuery driver. The
+executable is named `dbt-bigquery-adbc` and can share an installation prefix with stock dbt.
+For release installation and profile setup, see the [dbt guide](../../docs/DBT.md#installing).
 
 ## Building
 
-Needs [rustup](https://rustup.rs/), [uv](https://docs.astral.sh/uv/), `protoc` and a C toolchain;
-on Windows, Git Bash with Visual Studio's C++ tools, and `--driver-archive` for a non-release build.
+Install rustup, uv, `protoc` and a C toolchain. Windows builds need Git Bash and Visual Studio's
+C++ tools. From the repository root:
 
 ```sh
 tools/dbt-build/build.sh
 ```
 
-This works in `target/dbt-build/` and writes `dist/dbt-bigquery-adbc-<driver version>-<platform>.tar.gz`
-(`.zip` on Windows). A clean checkout of a release tag makes a release build, which needs that
-release's driver asset already published, because the binary carries its hash. Before packaging,
-the script runs `dbt debug` with the [smoke profile](smoke/profiles.yml), whose fake key this driver
-refuses with its own error, to check that dbt loads the driver; on a tag this checks the published
-asset on every platform.
+The script works in `target/dbt-build/` and writes a platform archive to `dist/`. It runs
+`dbt debug` with the [smoke profile](smoke/profiles.yml) to verify driver selection.
 
-| Option | Purpose |
+| Build | Driver resolution |
 | --- | --- |
-| `--driver-archive PATH` | Take a non-release build's library from this `tools/package_native.py` archive instead of building one. |
-| `--driver-url URL` | Make a release build that downloads from this URL, to try the flow before publishing. |
-| `--output-dir DIR` | Where to write the archive. |
-| `--work-dir DIR` | Where to fetch and build dbt. |
+| Clean release tag | Embeds the published driver asset's SHA-256. The first BigQuery connection downloads the library from that release and verifies it. Publish the driver asset before building dbt. |
+| Other commits | Packages the library under `lib/bigquery-adbc/`. Keep that directory with the installed executable. |
 
-## Testing
+Use `--driver-archive PATH` to supply a native archive for a non-release build (required on
+Windows). `--driver-url URL` exercises the release download using another location. Set
+`--work-dir DIR` and `--output-dir DIR` to change the build and archive directories.
 
-The [dbt integration suite](../../integration/dbt/README.md) runs against these builds. To exercise
-a release build's download before publishing, serve the compressed library and point a build at it
-(a loopback `http` URL needs no certificate, and the hash still applies):
+## Switching to dbt's driver
+
+Set `BIGQUERY_ADBC_USE_DBT_DRIVER=1` for one process to use stock dbt's driver selection,
+including `DBT_ADBC_BIGQUERY_USE_FOUNDRY`. The two libraries have separate cache entries.
+Look for `BigQuery driver resolved:` in `dbt.log` to confirm which loaded.
 
 ```sh
-uv run --no-project --python 3.14 --with "setuptools>=84.2.1" \
-  python tools/package_native.py --compressed-library --output-dir target/dbt-build/serve
-uv run --no-project --python 3.14 python -m http.server 8765 --bind 127.0.0.1 \
-  --directory target/dbt-build/serve &
-tools/dbt-build/build.sh --output-dir target/dbt-build/release --work-dir target/dbt-build/release \
-  --driver-url "http://127.0.0.1:8765/$(basename target/dbt-build/serve/*.zst)"
-uv run --directory integration/dbt --locked run.py \
-  --dbt-archive "$PWD"/target/dbt-build/release/dbt-bigquery-adbc-*.tar.gz
+dbt-bigquery-adbc build
+BIGQUERY_ADBC_USE_DBT_DRIVER=1 dbt-bigquery-adbc build
 ```
 
-Pass a published release's archive to `--dbt-archive` to test the real download.
+## Testing and updating dbt
 
-## Updating dbt
+Pass the built archive to the [live integration suite](../../integration/dbt/README.md):
 
-dbt commits `Cargo.lock` only on release tags, so [`Cargo.lock`](Cargo.lock) here pins the
-dependencies of the commit in `build.sh`. To move commits, update `DBT_COMMIT`, refresh the
-[patches](patches) until they apply, regenerate the lockfile in the fetched checkout, and rerun the
-integration suite, since dbt's `main` can change the options it sends:
+```sh
+uv run --directory integration/dbt --locked run.py --dbt-archive /absolute/path/to/archive
+```
+
+To update the dbt pin, change `DBT_COMMIT` in [build.sh](build.sh), rebase the [patches](patches)
+and refresh [Cargo.lock](Cargo.lock) from the fetched dbt checkout. Rerun the integration suite
+to check the options the new revision sends.
 
 ```sh
 cd target/dbt-build/dbt
