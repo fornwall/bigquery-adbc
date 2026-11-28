@@ -26,9 +26,7 @@ pub(crate) struct TransactionState {
 enum State {
     #[default]
     Autocommit,
-    ManualIdle {
-        session_id: Option<Arc<str>>,
-    },
+    ManualIdle(Option<Arc<str>>),
     ManualStarting,
     ManualActive {
         session_id: Arc<str>,
@@ -52,15 +50,16 @@ pub(crate) enum QueryTransaction<'a> {
     Start(Option<Arc<str>>, QueryStart<'a>),
 }
 
-#[derive(Debug)]
-pub(crate) enum FinishTransaction<'a> {
-    Idle,
-    Active(Arc<str>, Finish<'a>),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FinishAction {
+    Commit,
+    Rollback,
+    EnableAutocommit,
 }
 
 #[derive(Debug)]
-pub(crate) enum EnableAutocommit<'a> {
-    /// Autocommit is enabled, leaving the caller the idle session to end, if any.
+pub(crate) enum FinishTransaction<'a> {
+    /// Enabling autocommit hands back the idle session to close.
     Idle(Option<Arc<str>>),
     Active(Arc<str>, Finish<'a>),
 }
@@ -125,21 +124,18 @@ impl QueryStart<'_> {
 
     /// Stays in manual mode with no transaction, keeping `session_id` for the next statement.
     pub(crate) fn failed(self, session_id: Option<Arc<str>>) -> Result<()> {
-        self.0.complete(State::ManualIdle { session_id })
+        self.0.complete(State::ManualIdle(session_id))
     }
 }
 
-/// The ending half of [`TransactionState::begin_finish`] and
-/// [`TransactionState::begin_enable_autocommit`].
+/// Completes the transition started by [`TransactionState::begin_finish`].
 #[derive(Debug)]
 pub(crate) struct Finish<'a>(Transition<'a>);
 
 impl Finish<'_> {
     /// Stays in manual mode, keeping `session_id` for the next transaction.
     pub(crate) fn succeeded(self, session_id: Arc<str>) -> Result<()> {
-        self.0.complete(State::ManualIdle {
-            session_id: Some(session_id),
-        })
+        self.0.complete(State::ManualIdle(Some(session_id)))
     }
 
     /// Restores the prior state after BigQuery refused to commit.
@@ -154,7 +150,7 @@ impl Finish<'_> {
 
     /// Stays in manual mode without a session, for a caller that ends the session itself.
     pub(crate) fn abandoned(self) -> Result<()> {
-        self.0.complete(State::ManualIdle { session_id: None })
+        self.0.complete(State::ManualIdle(None))
     }
 
     /// Enters autocommit, for a caller that ends the session itself.
@@ -196,11 +192,10 @@ impl TransactionState {
             State::ManualActive {
                 uncertain: true, ..
             } => Err(uncertain_transaction()),
-            State::Autocommit | State::ManualIdle { session_id: None } => Ok(None),
-            State::ManualIdle {
-                session_id: Some(session_id),
+            State::Autocommit | State::ManualIdle(None) => Ok(None),
+            State::ManualIdle(Some(session_id)) | State::ManualActive { session_id, .. } => {
+                Ok(Some(session_id.clone()))
             }
-            | State::ManualActive { session_id, .. } => Ok(Some(session_id.clone())),
             State::ManualStarting | State::ManualFinishing => Err(transition_in_progress()),
             State::Released => Err(connection_released()),
         }
@@ -210,10 +205,10 @@ impl TransactionState {
         let mut state = self.state();
         match &*state {
             State::Autocommit => {
-                *state = State::ManualIdle { session_id: None };
+                *state = State::ManualIdle(None);
                 Ok(())
             }
-            State::ManualIdle { .. } | State::ManualActive { .. } => Ok(()),
+            State::ManualIdle(_) | State::ManualActive { .. } => Ok(()),
             State::ManualStarting | State::ManualFinishing => Err(transition_in_progress()),
             State::Released => Err(connection_released()),
         }
@@ -232,13 +227,13 @@ impl TransactionState {
                 *joined = true;
                 Ok(QueryTransaction::Active(session_id.clone()))
             }
-            State::ManualIdle { session_id } => {
-                let session_id = session_id.clone();
+            State::ManualIdle(session_id) => {
+                let session_id = session_id.take();
                 *state = State::ManualStarting;
                 drop(state);
                 // The drop restoration matches `QueryStart::failed`: whether the session survived
                 // the interrupted start is unknown, so it is not reused.
-                let transition = Transition::new(self, State::ManualIdle { session_id: None });
+                let transition = Transition::new(self, State::ManualIdle(None));
                 Ok(QueryTransaction::Start(session_id, QueryStart(transition)))
             }
             State::ManualStarting | State::ManualFinishing => Err(transition_in_progress()),
@@ -269,9 +264,7 @@ impl TransactionState {
         } = &*state
             && **active == *session_id
         {
-            *state = State::ManualIdle {
-                session_id: Some(active.clone()),
-            };
+            *state = State::ManualIdle(Some(active.clone()));
         }
     }
 
@@ -283,16 +276,13 @@ impl TransactionState {
     /// `TransactionContext::start`), the state no longer names it and nothing changes.
     pub(crate) fn forget_ended_session(&self, session_id: &str) -> bool {
         let mut state = self.state();
-        let State::ManualIdle {
-            session_id: Some(idle),
-        } = &*state
-        else {
+        let State::ManualIdle(Some(idle)) = &*state else {
             return false;
         };
         if **idle != *session_id {
             return false;
         }
-        *state = State::ManualIdle { session_id: None };
+        *state = State::ManualIdle(None);
         true
     }
 
@@ -314,19 +304,31 @@ impl TransactionState {
         }
         *state = State::ManualStarting;
         drop(state);
-        let transition = Transition::new(self, State::ManualIdle { session_id: None });
+        let transition = Transition::new(self, State::ManualIdle(None));
         Some(QueryStart(transition))
     }
 
-    pub(crate) fn begin_finish(&self, operation: &str) -> Result<FinishTransaction<'_>> {
+    pub(crate) fn begin_finish(&self, action: FinishAction) -> Result<FinishTransaction<'_>> {
         let mut state = self.state();
         match &mut *state {
-            State::Autocommit => Err(invalid_state(format!(
-                "cannot {operation} while BigQuery autocommit is enabled; set \
-                 {ADBC_CONNECTION_OPTION_AUTOCOMMIT} to false before the first statement of a \
-                 transaction"
-            ))),
-            State::ManualIdle { .. } => Ok(FinishTransaction::Idle),
+            State::Autocommit => {
+                let operation = match action {
+                    FinishAction::Commit => "commit",
+                    FinishAction::Rollback => "roll back",
+                    FinishAction::EnableAutocommit => return Ok(FinishTransaction::Idle(None)),
+                };
+                Err(invalid_state(format!(
+                    "cannot {operation} while BigQuery autocommit is enabled; set \
+                     {ADBC_CONNECTION_OPTION_AUTOCOMMIT} to false before the first statement of a \
+                     transaction"
+                )))
+            }
+            State::ManualIdle(session_id) if action == FinishAction::EnableAutocommit => {
+                let session_id = session_id.take();
+                *state = State::Autocommit;
+                Ok(FinishTransaction::Idle(session_id))
+            }
+            State::ManualIdle(_) => Ok(FinishTransaction::Idle(None)),
             State::ManualActive {
                 session_id, joined, ..
             } => {
@@ -358,12 +360,10 @@ impl TransactionState {
         let release = match &*state {
             State::Autocommit | State::ManualFinishing | State::Released => return None,
             State::ManualStarting => None,
-            State::ManualIdle { session_id } => {
-                session_id.clone().map(|session_id| SessionRelease {
-                    session_id,
-                    open_transaction: false,
-                })
-            }
+            State::ManualIdle(session_id) => session_id.clone().map(|session_id| SessionRelease {
+                session_id,
+                open_transaction: false,
+            }),
             State::ManualActive { session_id, .. } => Some(SessionRelease {
                 session_id: session_id.clone(),
                 open_transaction: true,
@@ -371,30 +371,6 @@ impl TransactionState {
         };
         *state = State::Released;
         release
-    }
-
-    pub(crate) fn begin_enable_autocommit(&self) -> Result<EnableAutocommit<'_>> {
-        let mut state = self.state();
-        match &mut *state {
-            State::Autocommit => Ok(EnableAutocommit::Idle(None)),
-            State::ManualIdle { session_id } => {
-                let session_id = session_id.clone();
-                *state = State::Autocommit;
-                Ok(EnableAutocommit::Idle(session_id))
-            }
-            State::ManualActive {
-                session_id, joined, ..
-            } => {
-                let session_id = session_id.clone();
-                *joined = true;
-                let previous = std::mem::replace(&mut *state, State::ManualFinishing);
-                drop(state);
-                let finish = Finish(Transition::new(self, previous));
-                Ok(EnableAutocommit::Active(session_id, finish))
-            }
-            State::ManualStarting | State::ManualFinishing => Err(transition_in_progress()),
-            State::Released => Err(connection_released()),
-        }
     }
 }
 

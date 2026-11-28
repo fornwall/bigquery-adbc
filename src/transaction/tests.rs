@@ -5,7 +5,7 @@ use adbc_core::error::Status;
 use serde_json::json;
 
 use super::{
-    EnableAutocommit, Finish, FinishTransaction, QueryStart, QueryTransaction, TransactionContext,
+    Finish, FinishAction, FinishTransaction, QueryStart, QueryTransaction, TransactionContext,
     TransactionState, googlesql_string_literal, outcome_unknown,
 };
 use crate::clients::ClientState;
@@ -77,11 +77,24 @@ fn manual_transactions_move_between_idle_and_active() {
     let (previous, start) = start_query(&state);
     assert!(previous.is_none());
 
+    start.failed(None).unwrap();
+    assert!(!state.is_autocommit().unwrap());
+    assert!(state.session_id().unwrap().is_none());
+
+    let (previous, start) = start_query(&state);
+    assert!(previous.is_none());
     start.started(Arc::from("shared-session")).unwrap();
     assert_eq!(
         state.session_id().unwrap().as_deref(),
         Some("shared-session")
     );
+
+    let (_, refused) = finishing(&state);
+    refused.failed().unwrap();
+    assert!(matches!(
+        state.begin_query().unwrap(),
+        QueryTransaction::Active(session_id) if session_id.as_ref() == "shared-session"
+    ));
 
     let (session_id, finish) = finishing(&state);
     finish.succeeded(session_id).unwrap();
@@ -91,38 +104,11 @@ fn manual_transactions_move_between_idle_and_active() {
         Some("shared-session")
     );
     assert!(matches!(
-        state.begin_finish("roll back").unwrap(),
-        FinishTransaction::Idle
+        state.begin_finish(FinishAction::Rollback).unwrap(),
+        FinishTransaction::Idle(None)
     ));
     let (previous, _start) = start_query(&state);
     assert_eq!(previous.as_deref(), Some("shared-session"));
-}
-
-#[test]
-fn failed_begin_remains_in_manual_mode_without_a_session() {
-    let state = TransactionState::default();
-    state.disable_autocommit().unwrap();
-    let (previous, start) = start_query(&state);
-    assert!(previous.is_none());
-    start.failed(None).unwrap();
-
-    assert!(!state.is_autocommit().unwrap());
-    assert!(state.session_id().unwrap().is_none());
-    let (previous, _start) = start_query(&state);
-    assert!(previous.is_none());
-}
-
-#[test]
-fn failed_finish_restores_the_active_transaction() {
-    let state = active_state();
-    let (_, finish) = finishing(&state);
-    finish.failed().unwrap();
-
-    assert!(!state.is_autocommit().unwrap());
-    assert!(matches!(
-        state.begin_query().unwrap(),
-        QueryTransaction::Active(session_id) if session_id.as_ref() == "shared-session"
-    ));
 }
 
 #[test]
@@ -142,7 +128,9 @@ fn uncertain_transactions_require_an_explicit_boundary() {
     let (_, finish) = finishing(&state);
     finish.failed().unwrap();
     assert!(state.begin_query().is_err());
-    let EnableAutocommit::Active(_, finish) = state.begin_enable_autocommit().unwrap() else {
+    let FinishTransaction::Active(_, finish) =
+        state.begin_finish(FinishAction::EnableAutocommit).unwrap()
+    else {
         panic!("expected an active transaction");
     };
     drop(finish);
@@ -170,13 +158,13 @@ fn an_abandoned_transaction_stays_manual_without_a_session() {
 fn enabling_autocommit_distinguishes_idle_and_active_transactions() {
     let idle = TransactionState::default();
     assert!(matches!(
-        idle.begin_enable_autocommit().unwrap(),
-        EnableAutocommit::Idle(None)
+        idle.begin_finish(FinishAction::EnableAutocommit).unwrap(),
+        FinishTransaction::Idle(None)
     ));
     idle.disable_autocommit().unwrap();
     assert!(matches!(
-        idle.begin_enable_autocommit().unwrap(),
-        EnableAutocommit::Idle(None)
+        idle.begin_finish(FinishAction::EnableAutocommit).unwrap(),
+        FinishTransaction::Idle(None)
     ));
     assert!(idle.is_autocommit().unwrap());
 
@@ -184,21 +172,25 @@ fn enabling_autocommit_distinguishes_idle_and_active_transactions() {
     let (session_id, finish) = finishing(&retained);
     finish.succeeded(session_id).unwrap();
     assert!(matches!(
-        retained.begin_enable_autocommit().unwrap(),
-        EnableAutocommit::Idle(Some(session_id))
+        retained.begin_finish(FinishAction::EnableAutocommit).unwrap(),
+        FinishTransaction::Idle(Some(session_id))
             if session_id.as_ref() == "shared-session"
     ));
     assert!(retained.is_autocommit().unwrap());
 
     let active = active_state();
-    let EnableAutocommit::Active(_, finish) = active.begin_enable_autocommit().unwrap() else {
+    let FinishTransaction::Active(_, finish) =
+        active.begin_finish(FinishAction::EnableAutocommit).unwrap()
+    else {
         panic!("active transaction was not returned")
     };
     finish.autocommit().unwrap();
     assert!(active.is_autocommit().unwrap());
 
     let active = active_state();
-    let EnableAutocommit::Active(_, finish) = active.begin_enable_autocommit().unwrap() else {
+    let FinishTransaction::Active(_, finish) =
+        active.begin_finish(FinishAction::EnableAutocommit).unwrap()
+    else {
         panic!("active transaction was not returned")
     };
     finish.failed().unwrap();
@@ -208,29 +200,25 @@ fn enabling_autocommit_distinguishes_idle_and_active_transactions() {
 #[test]
 fn transaction_transitions_reject_competing_operations() {
     let state = TransactionState::default();
+    let assert_busy = || {
+        for error in [
+            state.begin_query().unwrap_err(),
+            state.begin_finish(FinishAction::Commit).unwrap_err(),
+            state.begin_finish(FinishAction::Rollback).unwrap_err(),
+            state
+                .begin_finish(FinishAction::EnableAutocommit)
+                .unwrap_err(),
+            state.disable_autocommit().unwrap_err(),
+        ] {
+            assert_eq!(error.status, Status::InvalidState);
+        }
+    };
     state.disable_autocommit().unwrap();
     let (_, start) = start_query(&state);
-
-    for error in [
-        state.begin_query().unwrap_err(),
-        state.begin_finish("commit").unwrap_err(),
-        state.begin_enable_autocommit().unwrap_err(),
-        state.disable_autocommit().unwrap_err(),
-    ] {
-        assert_eq!(error.status, Status::InvalidState);
-    }
-    start.failed(None).unwrap();
-
-    let state = active_state();
+    assert_busy();
+    start.started(Arc::from("session")).unwrap();
     let (_, finish) = finishing(&state);
-    for error in [
-        state.begin_query().unwrap_err(),
-        state.begin_finish("roll back").unwrap_err(),
-        state.begin_enable_autocommit().unwrap_err(),
-        state.disable_autocommit().unwrap_err(),
-    ] {
-        assert_eq!(error.status, Status::InvalidState);
-    }
+    assert_busy();
     finish.failed().unwrap();
 }
 
@@ -411,9 +399,9 @@ fn a_session_creating_begin_past_its_deadline_times_out_and_ends_the_session() {
 
 /// Begins finishing the active transaction in `state`.
 fn finishing(state: &TransactionState) -> (Arc<str>, Finish<'_>) {
-    match state.begin_finish("commit").unwrap() {
+    match state.begin_finish(FinishAction::Commit).unwrap() {
         FinishTransaction::Active(session_id, finish) => (session_id, finish),
-        FinishTransaction::Idle => panic!("active transaction was not returned"),
+        FinishTransaction::Idle(_) => panic!("active transaction was not returned"),
     }
 }
 

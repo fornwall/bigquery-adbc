@@ -46,7 +46,7 @@ use crate::rest::metadata::{MetadataClient, MetadataError, TableId, TableView};
 use crate::rest::model::TableSchema;
 use crate::runtime::SharedRuntime;
 use crate::statement::BigQueryStatement;
-use crate::transaction::TransactionState;
+use crate::transaction::{FinishAction, TransactionState};
 use crate::types::schema::convert_schema;
 use table_metadata::{DatasetScan, ScannedTable, TableScan, table_metadata_error};
 use table_schema::{resolve_table_reference, table_schema_metadata};
@@ -523,11 +523,13 @@ impl Connection for BigQueryConnection {
     // A cancel finds an operation to accept, but neither call is cancellable; see
     // `TransactionContext::run_to_verdict`.
     fn commit(&mut self) -> Result<()> {
-        self.cancellation.run(|_| self.finish_transaction(false))
+        self.cancellation
+            .run(|_| self.finish_transaction(FinishAction::Commit))
     }
 
     fn rollback(&mut self) -> Result<()> {
-        self.cancellation.run(|_| self.finish_transaction(true))
+        self.cancellation
+            .run(|_| self.finish_transaction(FinishAction::Rollback))
     }
 
     fn read_partition(

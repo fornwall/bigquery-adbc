@@ -985,8 +985,10 @@ fn parameter_schema_cache_tracks_the_session_and_rejects_a_released_connection()
     assert_ne!(inside, outside);
     assert_eq!(statement.get_parameter_schema().unwrap(), inside);
 
-    let crate::transaction::EnableAutocommit::Active(_, finish) =
-        statement.transaction.begin_enable_autocommit().unwrap()
+    let crate::transaction::FinishTransaction::Active(_, finish) = statement
+        .transaction
+        .begin_finish(crate::transaction::FinishAction::EnableAutocommit)
+        .unwrap()
     else {
         panic!("expected an active transaction")
     };

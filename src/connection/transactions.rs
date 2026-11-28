@@ -6,75 +6,56 @@ use adbc_core::error::{Result, Status};
 use super::BigQueryConnection;
 use crate::query::ExecutionContext;
 use crate::transaction::{
-    EnableAutocommit, FinishTransaction, SessionEnd, SessionRelease, TransactionContext,
+    FinishAction, FinishTransaction, SessionEnd, SessionRelease, TransactionContext,
     no_active_transaction, outcome_unknown, session_expired,
 };
 
 impl BigQueryConnection {
     pub(super) fn set_autocommit(&self, enabled: bool) -> Result<()> {
-        if !enabled {
-            return self.transaction.disable_autocommit();
-        }
-        match self.transaction.begin_enable_autocommit()? {
-            EnableAutocommit::Idle(session_id) => {
-                if let Some(session_id) = session_id {
-                    self.transaction_context().abort(&session_id);
-                }
-                Ok(())
-            }
-            EnableAutocommit::Active(session_id, finish) => {
-                let context = self.transaction_context();
-                match context.run_to_verdict(&session_id, "COMMIT TRANSACTION") {
-                    Err(source) if commit_refused(&source) => {
-                        finish.failed()?;
-                        Err(source)
-                    }
-                    outcome => {
-                        finish.autocommit()?;
-                        let ended = context.abort(&session_id);
-                        outcome.map_err(|source| {
-                            ended_session_error(source, true, ended, "autocommit is now enabled")
-                        })
-                    }
-                }
-            }
+        if enabled {
+            self.finish_transaction(FinishAction::EnableAutocommit)
+        } else {
+            self.transaction.disable_autocommit()
         }
     }
 
-    /// Ends the active transaction with `COMMIT TRANSACTION` or `ROLLBACK TRANSACTION`.
-    ///
-    /// A commit BigQuery refused keeps the transaction active so the caller can retry or roll
-    /// back. Any other failure ends the session, which discards whatever was not committed; the
-    /// next statement opens a fresh session.
-    pub(super) fn finish_transaction(&self, rollback: bool) -> Result<()> {
-        let (sql, operation_name) = if rollback {
-            ("ROLLBACK TRANSACTION", "roll back")
-        } else {
-            ("COMMIT TRANSACTION", "commit")
-        };
-        let FinishTransaction::Active(session_id, finish) =
-            self.transaction.begin_finish(operation_name)?
-        else {
-            return Ok(());
-        };
+    pub(super) fn finish_transaction(&self, action: FinishAction) -> Result<()> {
         let context = self.transaction_context();
-        match context.run_to_verdict(&session_id, sql) {
-            Ok(()) => finish.succeeded(session_id),
-            Err(source) if !rollback && commit_refused(&source) => {
-                finish.failed()?;
-                Err(source)
+        let (session_id, finish) = match self.transaction.begin_finish(action)? {
+            FinishTransaction::Active(session_id, finish) => (session_id, finish),
+            FinishTransaction::Idle(session_id) => {
+                if let Some(id) = session_id {
+                    context.abort(&id);
+                }
+                return Ok(());
             }
-            Err(source) => {
-                finish.abandoned()?;
-                let ended = context.abort(&session_id);
-                Err(ended_session_error(
-                    source,
-                    !rollback,
-                    ended,
-                    "the next statement starts a new transaction",
-                ))
-            }
+        };
+        let committing = action != FinishAction::Rollback;
+        let sql = if committing {
+            "COMMIT TRANSACTION"
+        } else {
+            "ROLLBACK TRANSACTION"
+        };
+        let outcome = context.run_to_verdict(&session_id, sql);
+        // A definitive commit refusal leaves the transaction open for retry or rollback.
+        if let Err(source) = &outcome
+            && committing
+            && commit_refused(source)
+        {
+            finish.failed()?;
+            return outcome;
         }
+        let next = if action == FinishAction::EnableAutocommit {
+            finish.autocommit()?;
+            "autocommit is now enabled"
+        } else if outcome.is_ok() {
+            return finish.succeeded(session_id);
+        } else {
+            finish.abandoned()?;
+            "the next statement starts a new transaction"
+        };
+        let ended = context.abort(&session_id);
+        outcome.map_err(|source| ended_session_error(source, committing, ended, next))
     }
 
     fn transaction_context(&self) -> TransactionContext<'_> {

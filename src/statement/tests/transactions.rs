@@ -399,7 +399,9 @@ fn releasing_a_manual_connection_prevents_later_parameter_rows() {
 
 #[test]
 fn a_lazy_parameter_row_joins_the_transaction_after_an_adbc_boundary() {
-    for boundary in ["commit", "rollback"] {
+    use crate::transaction::FinishAction;
+
+    for boundary in [FinishAction::Commit, FinishAction::Rollback] {
         let (endpoint, requests) = capture_statements(vec![
             select_answer(&["1"]),
             finished(),
