@@ -1,7 +1,3 @@
-//! Configuration tests, split by subject.
-//!
-//! Shared imports and fixtures live here; each submodule covers one subject.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,9 +25,6 @@ fn settings(configure: impl FnOnce(&mut DatabaseConfig)) -> DatabaseConfig {
     config
 }
 
-/// A file holding `contents`, removed on drop even when an assertion fails. Lib tests share one
-/// process, so the name carries the test's label and the process id. Write and removal failures
-/// name the path.
 struct TemporaryFile(std::path::PathBuf);
 
 impl TemporaryFile {
@@ -77,7 +70,6 @@ fn service_account_key(client_email: &str) -> String {
     .to_string()
 }
 
-/// Settings that authenticate with `document` as a JSON credential string.
 fn json_credentials(document: impl Into<Secret>) -> DatabaseConfig {
     settings(|config| {
         config.authentication_type = BigQueryAuthenticationType::JsonCredentialString;
@@ -85,8 +77,6 @@ fn json_credentials(document: impl Into<Secret>) -> DatabaseConfig {
     })
 }
 
-/// User authentication whose refresh-token exchange goes to `token_endpoint`, with
-/// `bigquery.allow_untrusted_endpoint` set to `opt_in`.
 fn user_authentication_via(token_endpoint: &str, opt_in: bool) -> DatabaseConfig {
     settings(|config| {
         config.authentication_type = BigQueryAuthenticationType::UserAuthentication;
@@ -98,7 +88,6 @@ fn user_authentication_via(token_endpoint: &str, opt_in: bool) -> DatabaseConfig
     })
 }
 
-/// Settings that authenticate with the static access token `token`.
 fn temporary_access_token(token: &str) -> DatabaseConfig {
     settings(|config| {
         config.authentication_type = BigQueryAuthenticationType::TemporaryAccessToken;
@@ -106,7 +95,6 @@ fn temporary_access_token(token: &str) -> DatabaseConfig {
     })
 }
 
-/// The `tables.get` answer [`read_table_schema`] reads.
 fn table_resource() -> (u16, serde_json::Value) {
     crate::test_support::http::ok(serde_json::json!({
         "type": "TABLE", "schema": {"fields": [{"name": "id", "type": "INTEGER"}]}

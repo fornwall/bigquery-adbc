@@ -1,7 +1,3 @@
-//! Connection tests, split by subject.
-//!
-//! Shared imports and fixtures live here; each submodule holds one subject.
-
 use std::thread;
 
 use adbc_core::constants::{
@@ -77,12 +73,10 @@ fn not_found_response() -> serde_json::Value {
     error_body("notFound", "Not found")
 }
 
-/// One `tables.list` entry, as the service spells it.
 fn listed_table(table_id: &str) -> serde_json::Value {
     json!({"tableReference": {"tableId": table_id}, "type": "TABLE"})
 }
 
-/// A `tables.get` answer with one column, enough for a column-depth listing to describe.
 fn described_table() -> serde_json::Value {
     json!({
         "type": "TABLE",
@@ -94,8 +88,6 @@ fn described_table() -> serde_json::Value {
 /// `tables.get` before spawning the next.
 const TABLES: usize = 17;
 
-/// The table listing a crowded dataset answers with, followed by `described` successful
-/// `tables.get` responses.
 fn crowded_dataset_responses(described: usize) -> Vec<(u16, serde_json::Value)> {
     let listing = (0..TABLES)
         .map(|index| listed_table(&format!("table-{index:02}")))
@@ -105,7 +97,6 @@ fn crowded_dataset_responses(described: usize) -> Vec<(u16, serde_json::Value)> 
     responses
 }
 
-/// The one batch `get_objects` answers for `depth`, filtered by dataset, table and table type.
 fn objects_batch(
     connection: &crate::BigQueryConnection,
     depth: ObjectDepth,
@@ -113,15 +104,9 @@ fn objects_batch(
     table_name: Option<&str>,
     table_types: Option<Vec<&str>>,
 ) -> arrow_array::RecordBatch {
-    connection
-        .get_objects(depth, None, db_schema, table_name, table_types, None)
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
+    first_batch(connection.get_objects(depth, None, db_schema, table_name, table_types, None))
 }
 
-/// The one batch a metadata call answers with.
 fn first_batch(
     reader: adbc_core::error::Result<Box<dyn RecordBatchReader + Send + 'static>>,
 ) -> arrow_array::RecordBatch {

@@ -1,7 +1,3 @@
-//! Driver and database tests, split by subject.
-//!
-//! Shared imports and fixtures live here; each submodule covers one subject.
-
 use std::sync::Arc;
 
 use adbc_core::error::Status;
@@ -29,7 +25,6 @@ const AUTHORIZED_USER_JSON: &str = r#"{
     "token_uri": "http://127.0.0.1:1/token"
 }"#;
 
-/// A database on its own runtime, with no option set.
 pub(super) fn new_database() -> BigQueryDatabase {
     BigQueryDatabase::new(
         new_runtime().unwrap(),
@@ -37,7 +32,6 @@ pub(super) fn new_database() -> BigQueryDatabase {
     )
 }
 
-/// Builds every cached client the database can hand out and asserts the cache saw them all.
 fn assert_all_clients_build(database: &BigQueryDatabase) {
     let state = database.clients().clone();
     state.rest_job_client(&database.runtime).unwrap();

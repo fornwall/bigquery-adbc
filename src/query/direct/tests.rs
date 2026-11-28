@@ -1,7 +1,3 @@
-//! Direct query tests, split by subject.
-//!
-//! Shared imports and fixtures live here; each submodule covers one subject.
-
 use std::collections::HashSet;
 use std::net::TcpListener;
 use std::sync::{Arc, mpsc};
@@ -72,7 +68,6 @@ fn client_with_one_result_worker(endpoint: &str) -> (SharedRuntime, JobClient) {
     )
 }
 
-/// Blocks on one direct query execution, which every test below runs ungated.
 fn complete(
     runtime: &SharedRuntime,
     client: &JobClient,
@@ -93,7 +88,6 @@ fn complete(
         .map_err(|failure| failure.into_error(context))
 }
 
-/// Runs `plan` for its rows against `endpoint`.
 fn run(endpoint: &str, plan: QueryPlan) -> Result<CompletedQuery> {
     let (runtime, client) = job_client(endpoint);
     complete(&runtime, &client, plan, QueryResultMode::Rows, "test")

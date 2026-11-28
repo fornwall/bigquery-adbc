@@ -1,7 +1,3 @@
-//! Ingest schema tests, split by subject.
-//!
-//! Shared imports and fixtures live here; each submodule holds one subject.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -44,7 +40,6 @@ mod ranges;
 mod temporals;
 mod values;
 
-/// A one-column schema carrying one array's own Arrow type.
 fn one_column_schema(name: &str, data_type: &DataType, nullable: bool) -> Arc<Schema> {
     Arc::new(Schema::new(vec![Field::new(
         name,
@@ -53,12 +48,10 @@ fn one_column_schema(name: &str, data_type: &DataType, nullable: bool) -> Arc<Sc
     )]))
 }
 
-/// One column of a batch, viewed as the Arrow array type it must have.
 fn column_as<T: Array + 'static>(batch: &RecordBatch, index: usize) -> &T {
     array_as(batch.column(index))
 }
 
-/// A `RANGE` column over `element`, the one shape that carries a range element type.
 fn range(name: &str, element: &str) -> TableFieldSchema {
     TableFieldSchema {
         range_element_type: Some(FieldElementType {
