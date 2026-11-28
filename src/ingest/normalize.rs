@@ -257,9 +257,9 @@ fn normalize_column(column: &ArrayRef, field: &Field, site: &ValueSite<'_>) -> R
             DataType::Interval(IntervalUnit::MonthDayNano),
             DataType::Interval(IntervalUnit::MonthDayNano),
         ) => truncate_interval_precision(column, site),
-        (source, _) if decimal::needs_rescale(source, field) => {
+        (source, _) if let Some(target) = decimal::Target::for_rescale(source, field) => {
             validate_scalar_values(column, site)?;
-            decimal::rescale_decimal_column(column, field, site)
+            target.rescale(column, site)
         }
         _ => {
             validate_scalar_values(column, site)?;

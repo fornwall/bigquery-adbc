@@ -28,12 +28,9 @@ fn declaring(data_type: DataType, precision: u8, scale: i8) -> Field {
 }
 
 fn rescale(column: &ArrayRef, field: &Field) -> Result<ArrayRef> {
-    assert!(needs_rescale(column.data_type(), field));
-    rescale_decimal_column(column, field, &ValueSite::column("amount", 0))
+    super::super::normalize_column(column, field, &ValueSite::column("amount", 0))
 }
 
-/// A value read as NUMERIC's full `(38, 9)` fits a `NUMERIC(10, 2)` column when its dropped
-/// digits are zeroes; nulls, whose payloads are arbitrary, are not looked at.
 #[test]
 fn a_wider_decimal_narrows_exactly_into_its_columns_shape() {
     let column = decimal128(
@@ -54,8 +51,6 @@ fn a_wider_decimal_narrows_exactly_into_its_columns_shape() {
     );
 }
 
-/// Storage Write would round a value with more fractional digits than its column's scale, or
-/// store one with more integer digits, so each is refused by row rather than altered.
 #[test]
 fn a_value_that_does_not_fit_its_columns_shape_is_refused_by_row() {
     let field = Field::new("amount", DataType::Decimal128(10, 2), true);
@@ -80,8 +75,6 @@ fn a_value_that_does_not_fit_its_columns_shape_is_refused_by_row() {
     }
 }
 
-/// An array element travels at its type's full scale (Storage Write reads it there), but has to
-/// fit the shape its column declares.
 #[test]
 fn an_element_keeps_its_declared_shape_on_its_full_scale_wire_type() {
     let wire = declaring(DataType::Decimal128(38, 9), 10, 2);
@@ -93,8 +86,6 @@ fn an_element_keeps_its_declared_shape_on_its_full_scale_wire_type() {
     );
 }
 
-/// Every Arrow width reaches either column width, and plain BIGNUMERIC's values beyond its
-/// declared 76 digits are not refused.
 #[test]
 fn decimals_cross_widths_both_ways() {
     let narrow: ArrayRef = Arc::new(
@@ -136,9 +127,6 @@ fn decimals_cross_widths_both_ways() {
     );
 }
 
-/// Plain BIGNUMERIC's type reaches past its 76 declared digits, but a column declaring
-/// `BIGNUMERIC(76, 38)` stops at 38 integer digits, so a field declaring it is checked even on
-/// the type it shares with plain BIGNUMERIC.
 #[test]
 fn a_declared_bignumeric_76_38_is_bounded_by_its_precision() {
     let ten = i256::from_i128(10);
@@ -155,7 +143,8 @@ fn a_declared_bignumeric_76_38_is_bounded_by_its_precision() {
     let plain = Field::new("amount", DataType::Decimal256(76, 38), true);
     let declared = declaring(DataType::Decimal256(76, 38), 76, 38);
 
-    assert!(!needs_rescale(&DataType::Decimal256(76, 38), &plain));
+    let huge = column(39);
+    assert!(Arc::ptr_eq(&rescale(&huge, &plain).unwrap(), &huge));
     assert!(rescale(&column(38), &declared).is_ok());
     let failure = rescale(&column(39), &declared).unwrap_err();
     assert_eq!(

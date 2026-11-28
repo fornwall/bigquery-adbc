@@ -615,7 +615,7 @@ fn to_date32(column: &ArrayRef) -> CastResult {
 
 /// Widens a decimal into `T`, padding it to `scale` and validating every value against
 /// `precision`. Only a Storage Read column gets here: ingest rescales decimals to their field's
-/// declared shape itself (`rescale_decimal_column`).
+/// declared shape itself.
 ///
 /// A target whose physical domain outruns its declared precision is not validated, because no
 /// precision expresses that domain; see `spans_full_physical_domain`.
