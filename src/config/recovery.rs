@@ -1,8 +1,6 @@
-//! The wrapper that rebuilds a credential its token cache has given up on.
+//! Recover from permanent token-cache failures by rebuilding the failed credential layer.
 
 use std::fmt;
-use std::mem::DropGuard;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -21,28 +19,12 @@ const REBUILD_TIMEOUT: Duration = if cfg!(test) {
     Duration::from_secs(30)
 };
 
-/// Wraps one token-minting layer of a credential stack so a permanent failure is not served
-/// forever.
-///
-/// The auth library's token cache ends its refresh task at the first failure it classifies as
-/// permanent and returns that failure for the life of the credential (UP-140). Tokens are first
-/// requested when the credential is built, as a connection opens, so one refused exchange, such as
-/// an IAM grant that had not yet propagated, would fail every later request from the database's
-/// clients. Go's `oauth2` token sources ask again on the next request.
-///
-/// On a permanent failure this replaces the layer with one `rebuild` makes from the same validated
-/// configuration, over the same layer beneath, and asks the new one once. So each failing request
-/// repeats the failing layer's exchanges once, reusing a token the layer beneath still holds; a
-/// credential the auth library builds whole is one layer, all of whose exchanges repeat. Requests
-/// that fail together share one rebuild. A transient failure is returned as is: the token cache
-/// keeps retrying it.
-///
-/// The rebuild runs on the blocking pool, under [`REBUILD_TIMEOUT`], so no request waits on a lock
-/// a build holds. One that outlives the timeout fails its request with the original failure, and
-/// no other starts while it runs.
+/// The auth library stops refreshing a credential after a permanent failure (UP-140).
+/// Rebuild that layer once per failed request, preserving the layers beneath it. Concurrent
+/// requests share the replacement. Transient errors leave the token cache to retry.
 pub(super) fn recovering_credentials(
     credentials: Credentials,
-    rebuild: impl Fn() -> Result<Credentials> + Send + Sync + 'static,
+    rebuild: impl Fn() -> Result<Credentials> + Send + 'static,
 ) -> Credentials {
     Credentials::from(RecoveringCredentials {
         current: Mutex::new(Current {
@@ -50,37 +32,31 @@ pub(super) fn recovering_credentials(
             credentials,
         }),
         rebuilding: tokio::sync::Mutex::new(()),
-        running: Arc::new(AtomicBool::new(false)),
-        rebuild: Arc::new(rebuild),
+        rebuild: Arc::new(tokio::sync::Mutex::new(rebuild)),
     })
 }
 
-struct RecoveringCredentials<F> {
+struct RecoveringCredentials {
     /// Held only to read or replace the layer, never across a build or an exchange.
     current: Mutex<Current>,
     /// Taken by the request that rebuilds; the others that failed wait for it, then use its layer.
     rebuilding: tokio::sync::Mutex<()>,
-    /// Whether a rebuild is still running on the blocking pool, as one past its timeout may be.
-    running: Arc<AtomicBool>,
-    rebuild: Arc<F>,
+    /// Held by the blocking task until it exits, even if its request times out or is dropped.
+    rebuild: Arc<tokio::sync::Mutex<dyn Fn() -> Result<Credentials> + Send>>,
 }
 
-/// The layer in use, and how many times it has been replaced.
 struct Current {
     generation: u64,
     credentials: Credentials,
 }
 
-impl<F> fmt::Debug for RecoveringCredentials<F> {
+impl fmt::Debug for RecoveringCredentials {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("RecoveringCredentials { credentials: <redacted> }")
     }
 }
 
-impl<F> RecoveringCredentials<F>
-where
-    F: Fn() -> Result<Credentials> + Send + Sync + 'static,
-{
+impl RecoveringCredentials {
     /// A poisoned lock is recovered: the slot is only ever assigned whole.
     fn current(&self) -> (u64, Credentials) {
         let current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
@@ -98,18 +74,8 @@ where
         if generation != failed {
             return Some(credentials);
         }
-        if self.running.swap(true, Ordering::AcqRel) {
-            return None;
-        }
-        // Clear the flag when the blocking rebuild ends, including on panic or after timeout.
-        let running = DropGuard::new(self.running.clone(), |running| {
-            running.store(false, Ordering::Release);
-        });
-        let rebuild = self.rebuild.clone();
-        let build = tokio::task::spawn_blocking(move || {
-            let _running = running;
-            rebuild()
-        });
+        let rebuild = self.rebuild.clone().try_lock_owned().ok()?;
+        let build = tokio::task::spawn_blocking(move || rebuild());
         let failure = match tokio::time::timeout(REBUILD_TIMEOUT, build).await {
             Ok(Ok(Ok(credentials))) => {
                 let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
@@ -132,10 +98,7 @@ where
     }
 }
 
-impl<F> CredentialsProvider for RecoveringCredentials<F>
-where
-    F: Fn() -> Result<Credentials> + Send + Sync + 'static,
-{
+impl CredentialsProvider for RecoveringCredentials {
     async fn headers(
         &self,
         extensions: Extensions,
@@ -160,7 +123,6 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use google_cloud_auth::credentials::EntityTag;
@@ -252,8 +214,6 @@ mod tests {
             .block_on(future)
     }
 
-    /// A refusal that has since been resolved costs the request no failure: it is asked of a
-    /// rebuilt stack, which then serves every later request.
     #[test]
     fn a_permanent_refusal_is_asked_again_of_a_rebuilt_stack() {
         let (credentials, rebuilds, requests) = recovering(1, 0, false);
@@ -270,8 +230,6 @@ mod tests {
         assert_eq!(requests.load(Ordering::Relaxed), 3);
     }
 
-    /// A refusal that persists costs each request one rebuild, and fails it with the refusal the
-    /// rebuilt stack returned.
     #[test]
     fn a_persistent_refusal_costs_each_request_one_rebuild() {
         let (credentials, rebuilds, requests) = recovering(1, usize::MAX, false);
@@ -285,7 +243,6 @@ mod tests {
         assert_eq!(requests.load(Ordering::Relaxed), 6);
     }
 
-    /// The token cache retries a transient failure itself, so the stack is kept.
     #[test]
     fn a_transient_failure_keeps_the_stack() {
         let (credentials, rebuilds, _) = recovering(1, 0, true);
@@ -303,7 +260,6 @@ mod tests {
         assert_eq!(rebuilds.load(Ordering::Relaxed), 0);
     }
 
-    /// Requests that fail on the same stack share one replacement.
     #[test]
     fn requests_failing_together_rebuild_once() {
         let (credentials, rebuilds, _) = recovering(usize::MAX, 0, false);
@@ -318,26 +274,29 @@ mod tests {
         assert_eq!(rebuilds.load(Ordering::Relaxed), 1);
     }
 
-    /// A rebuild that fails or panics keeps the failed stack and its failure, and the next request
-    /// tries the rebuild again.
+    fn failing_rebuild(
+        rebuild: impl Fn(usize) + Send + 'static,
+    ) -> (Credentials, Arc<AtomicUsize>) {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let counted = attempts.clone();
+        let first = Credentials::from(Refusing {
+            refusals: AtomicUsize::new(usize::MAX),
+            transient: false,
+            token: "first",
+            requests: Arc::default(),
+        });
+        let credentials = recovering_credentials(first, move || {
+            rebuild(counted.fetch_add(1, Ordering::Relaxed));
+            Err(crate::error::invalid_argument("no longer builds"))
+        });
+        (credentials, attempts)
+    }
+
     #[test]
     fn a_failed_or_panicking_rebuild_returns_the_original_failure_and_allows_a_retry() {
         for panics in [false, true] {
-            let attempts = Arc::new(AtomicUsize::new(0));
-            let counted = attempts.clone();
-            let credentials = recovering_credentials(
-                Credentials::from(Refusing {
-                    refusals: AtomicUsize::new(usize::MAX),
-                    transient: false,
-                    token: "first",
-                    requests: Arc::default(),
-                }),
-                move || {
-                    counted.fetch_add(1, Ordering::Relaxed);
-                    assert!(!panics, "rebuild panicked");
-                    Err(crate::error::invalid_argument("no longer builds"))
-                },
-            );
+            let (credentials, attempts) =
+                failing_rebuild(move |_| assert!(!panics, "rebuild panicked"));
             block_on(async {
                 for _ in 0..2 {
                     let failure = credentials.headers(Extensions::new()).await.unwrap_err();
@@ -349,29 +308,14 @@ mod tests {
         }
     }
 
-    /// A rebuild that never finishes, as one reading a pipe could, holds no lock a request needs:
-    /// requests keep reaching the layer, the stuck one fails its request after the timeout, and no
-    /// second starts behind it. Once it ends, the next failure rebuilds again.
     #[test]
     fn a_stuck_rebuild_stalls_no_request_and_starts_no_other() {
         let (release, released) = std::sync::mpsc::channel::<()>();
-        let released = Mutex::new(released);
-        let attempts = Arc::new(AtomicUsize::new(0));
-        let counted = attempts.clone();
-        let credentials = recovering_credentials(
-            Credentials::from(Refusing {
-                refusals: AtomicUsize::new(usize::MAX),
-                transient: false,
-                token: "first",
-                requests: Arc::default(),
-            }),
-            move || {
-                if counted.fetch_add(1, Ordering::Relaxed) == 0 {
-                    let _ = released.lock().unwrap().recv();
-                }
-                Err(crate::error::invalid_argument("no longer builds"))
-            },
-        );
+        let (credentials, attempts) = failing_rebuild(move |attempt| {
+            if attempt == 0 {
+                let _ = released.recv();
+            }
+        });
         block_on(async {
             let started = tokio::time::Instant::now();
             let (stuck, universe) = tokio::join!(credentials.headers(Extensions::new()), async {
