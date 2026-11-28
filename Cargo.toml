@@ -153,7 +153,7 @@ futures-core = { version = "0.3.34", default-features = false }
 
 # Disable the default aws-lc TLS provider to avoid its CMake build and binary weight.
 # src/runtime.rs installs rustls's ring provider.
-google-cloud-auth = { version = "1.19.0", default-features = false }
+google-cloud-auth = { version = "1", default-features = false }
 google-cloud-bigquery = { version = "0.20.0", default-features = false }
 # REST uses src/rest and its compact models; bigquery-v2 is only a transitive dependency.
 google-cloud-gax = "1.15.0"

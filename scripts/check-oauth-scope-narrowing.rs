@@ -4,7 +4,7 @@
 edition = "2024"
 
 [dependencies]
-google-cloud-auth = { version = "1.19.0", default-features = false }
+google-cloud-auth = { version = "1", default-features = false }
 reqwest = { version = "=0.13.5", default-features = false, features = ["json", "query", "rustls-no-provider", "system-proxy"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 serde_json = "=1.0.154"
