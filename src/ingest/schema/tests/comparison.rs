@@ -16,6 +16,10 @@ fn fields_match(actual: &TableFieldSchema, expected: &TableFieldSchema) -> bool 
     )
 }
 
+fn admits(table: TableFieldSchema, data: TableFieldSchema) -> bool {
+    validate_existing_schema(ORDERS, Some(&table_schema([table])), &table_schema([data])).is_ok()
+}
+
 #[test]
 fn compares_bigquery_schema_semantically() {
     let mut actual = field("amount", "DECIMAL");
@@ -32,53 +36,25 @@ fn compares_bigquery_schema_semantically() {
 }
 
 #[test]
-fn appending_ignores_a_required_or_nullable_difference_in_either_direction() {
-    // DuckDB, pyarrow and pandas bind every column as nullable, so the mode is not compared;
-    // otherwise they could not append to a table with a REQUIRED column.
-    let required = table_schema([
-        field_mode("order_id", "INT64", "REQUIRED"),
-        record(
-            "customer",
-            "STRUCT",
-            [field_mode("id", "INT64", "REQUIRED")],
-        ),
-    ]);
-    let nullable = table_schema([
-        field_mode("order_id", "INT64", "NULLABLE"),
-        record(
-            "customer",
-            "STRUCT",
-            [field_mode("id", "INT64", "NULLABLE")],
-        ),
-    ]);
-    validate_existing_schema(ORDERS, Some(&required), &nullable)
-        .expect("a REQUIRED table accepts nullable data");
-    // The safe direction, non-null data into a nullable column, is accepted too.
-    validate_existing_schema(ORDERS, Some(&nullable), &required)
-        .expect("a NULLABLE table accepts non-nullable data");
-    // A column BigQuery reports with no mode at all means NULLABLE, and still matches.
-    validate_existing_schema(
-        ORDERS,
-        Some(&table_schema([field_mode("order_id", "INT64", "REQUIRED")])),
-        &table_schema([field("order_id", "INT64")]),
-    )
-    .expect("a column reported without a mode is NULLABLE");
-}
+fn append_compares_repeatedness_at_every_level() {
+    let schema = |mode| {
+        table_schema([
+            field_mode("order_id", "INT64", mode),
+            record("customer", "STRUCT", [field_mode("id", "INT64", mode)]),
+        ])
+    };
+    for mode in ["NULLABLE", ""] {
+        validate_existing_schema(ORDERS, Some(&schema("REQUIRED")), &schema(mode)).unwrap();
+        validate_existing_schema(ORDERS, Some(&schema(mode)), &schema("REQUIRED")).unwrap();
+    }
 
-#[test]
-fn appending_still_refuses_an_array_where_the_table_holds_a_scalar() {
     let scalar = table_schema([field_mode("tags", "STRING", "REQUIRED")]);
     let repeated = table_schema([field_mode("tags", "STRING", "REPEATED")]);
-
     let failure = validate_existing_schema(ORDERS, Some(&scalar), &repeated).unwrap_err();
-    assert_eq!(failure.status, Status::AlreadyExists);
-    // The message spells out the real modes, not the ones the comparison collapsed.
-    assert!(
-        failure.message.contains(
-            "column \"tags\" is STRING REQUIRED in the table but STRING REPEATED in the bound data"
-        ),
-        "unexpected message: {}",
-        failure.message
+    assert_failure(
+        &failure,
+        Status::AlreadyExists,
+        &["column \"tags\" is STRING REQUIRED in the table but STRING REPEATED in the bound data"],
     );
     validate_existing_schema(ORDERS, Some(&repeated), &scalar).unwrap_err();
 }
@@ -279,10 +255,6 @@ fn a_target_that_is_not_a_table_is_refused_by_its_type() {
 /// `FieldShape::accepts`).
 #[test]
 fn appending_admits_parameterized_data_whose_domain_fits_the_column() {
-    let admits = |table: TableFieldSchema, data: TableFieldSchema| {
-        validate_existing_schema(ORDERS, Some(&table_schema([table])), &table_schema([data]))
-            .is_ok()
-    };
     let numeric = |precision, scale| decimal(field("amount", "NUMERIC"), precision, scale);
     let string = |max_length| TableFieldSchema {
         max_length,
@@ -315,10 +287,6 @@ fn appending_admits_parameterized_data_whose_domain_fits_the_column() {
 /// string in a STRING column as it is; it refuses an `arrow.json` field for a STRING column.
 #[test]
 fn appending_admits_strings_that_storage_write_parses_or_keeps_unchanged() {
-    let admits = |table: TableFieldSchema, data: TableFieldSchema| {
-        validate_existing_schema(ORDERS, Some(&table_schema([table])), &table_schema([data]))
-            .is_ok()
-    };
     for kind in ["JSON", "GEOGRAPHY"] {
         assert!(
             admits(field("value", kind), field("value", "STRING")),

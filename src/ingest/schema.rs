@@ -435,19 +435,8 @@ fn no_columns(owner: &str) -> adbc_core::error::Error {
 
 pub(crate) fn arrow_schema_to_bigquery(schema: &Schema) -> Result<TableSchema> {
     validate_schema_nesting(schema.fields(), "BigQuery")?;
-    // `tables.insert` accepts an empty schema, and the table it creates can be neither queried
-    // nor appended to.
-    if schema.fields().is_empty() {
-        return Err(no_columns("the bound data"));
-    }
-    reject_duplicate_names(schema.fields(), "the bound data")?;
-    let fields = schema
-        .fields()
-        .iter()
-        .map(|field| arrow_field_to_bigquery(field))
-        .collect::<Result<Vec<_>>>()?;
     Ok(TableSchema {
-        fields,
+        fields: arrow_fields_to_bigquery(schema.fields(), "the bound data")?,
         ..Default::default()
     })
 }
@@ -526,17 +515,8 @@ fn arrow_field_to_bigquery(field: &Field) -> Result<TableFieldSchema> {
                     });
                 } else {
                     result.r#type = BigQueryType::Struct.rest().to_owned();
-                    let owner = format!("column {:?}", field.name());
-                    // BigQuery refuses an empty RECORD ("type RECORD but has no schema"); a
-                    // dry run sends no `tables.insert` and would accept it.
-                    if fields.is_empty() {
-                        return Err(no_columns(&owner));
-                    }
-                    reject_duplicate_names(fields, &owner)?;
-                    result.fields = fields
-                        .iter()
-                        .map(|field| arrow_field_to_bigquery(field))
-                        .collect::<Result<Vec<_>>>()?;
+                    result.fields =
+                        arrow_fields_to_bigquery(fields, &format!("column {:?}", field.name()))?;
                 }
             }
             DataType::List(item) => {
@@ -570,16 +550,22 @@ fn arrow_field_to_bigquery(field: &Field) -> Result<TableFieldSchema> {
     apply_max_length(field, result)
 }
 
-/// Rejects sibling fields BigQuery would read as one column: the Storage Write API resolves an
-/// Arrow field by name, so `id` and `ID` would both land in the same column of an existing table.
-fn reject_duplicate_names(fields: &Fields, owner: &str) -> Result<()> {
-    match case_duplicate(fields, folded_name) {
-        Some(((_, first), (_, second))) => Err(invalid_argument(format!(
+/// An empty table schema creates an unwritable table, and BigQuery rejects an empty STRUCT.
+/// Storage Write resolves sibling names case-insensitively.
+fn arrow_fields_to_bigquery(fields: &Fields, owner: &str) -> Result<Vec<TableFieldSchema>> {
+    if fields.is_empty() {
+        return Err(no_columns(owner));
+    }
+    if let Some(((_, first), (_, second))) = case_duplicate(fields, folded_name) {
+        return Err(invalid_argument(format!(
             "BigQuery column names are case-insensitive, so {owner} cannot carry both {first:?} \
              and {second:?}; rename one of them"
-        ))),
-        None => Ok(()),
+        )));
     }
+    fields
+        .iter()
+        .map(|field| arrow_field_to_bigquery(field))
+        .collect()
 }
 
 /// Rejects an Arrow integer whose complete domain BigQuery cannot represent, unlike a parameter
@@ -727,7 +713,7 @@ fn fields_match_exactly(actual: &[TableFieldSchema], expected: &[TableFieldSchem
     actual.len() == expected.len()
         && actual.iter().zip(expected).all(|(actual, expected)| {
             actual.name == expected.name
-                && field_shape(actual, true) == field_shape(expected, true)
+                && field_shape(actual) == field_shape(expected)
                 && fields_match_exactly(&actual.fields, &expected.fields)
         })
 }
@@ -773,13 +759,12 @@ fn collect_append_differences(
         };
         let prefix = path.len();
         path.push_str(&actual.name);
-        if field_shape(actual, false).accepts(&field_shape(expected, false)) {
+        let actual_shape = field_shape(actual);
+        let expected_shape = field_shape(expected);
+        if actual_shape.accepts(&expected_shape) {
             path.push('.');
             collect_append_differences(path, &actual.fields, &expected.fields, differences);
         } else {
-            // Always spell the real modes out, whatever the comparison ignored.
-            let actual_shape = field_shape(actual, true);
-            let expected_shape = field_shape(expected, true);
             differences.push(format!(
                 "column {path:?} is {actual_shape} in the table but {expected_shape} in the bound \
                  data"
@@ -811,12 +796,7 @@ fn quoted_column(path: &str, name: &str) -> String {
     format!("{:?}", format!("{path}{name}"))
 }
 
-/// One column's BigQuery type and mode: everything a comparison checks except the name and the
-/// nested fields the caller recurses into. `exact_mode` keeps `REQUIRED` and `NULLABLE` apart;
-/// without it only repeatedness counts.
-///
-/// Comparing the parts borrows rather than renders, so a schema that matches allocates nothing;
-/// `Display` spells the column out only for the columns that do not.
+/// Canonical type, constraints and mode, borrowed for comparison and displayed on mismatch.
 #[derive(PartialEq, Eq)]
 struct FieldShape<'a> {
     kind: &'a str,
@@ -873,14 +853,13 @@ impl FieldShape<'_> {
             );
         kind_fits
             && self.range_element == data.range_element
-            && self.mode == data.mode
+            && (self.mode == "REPEATED") == (data.mode == "REPEATED")
             && decimal_fits
             && length_fits
     }
 }
 
-fn field_shape(field: &TableFieldSchema, exact_mode: bool) -> FieldShape<'_> {
-    let mode = canonical_mode(&field.mode);
+fn field_shape(field: &TableFieldSchema) -> FieldShape<'_> {
     FieldShape {
         kind: googlesql_type_name(&field.r#type),
         range_element: field
@@ -889,13 +868,7 @@ fn field_shape(field: &TableFieldSchema, exact_mode: bool) -> FieldShape<'_> {
             .map(|element| googlesql_type_name(&element.r#type)),
         decimal: decimal_shape(field),
         max_length: field.max_length,
-        // Collapsing onto one spelling, rather than dropping the mode, keeps a repeated column
-        // distinguishable from a scalar one.
-        mode: if exact_mode || mode == "REPEATED" {
-            mode
-        } else {
-            "NULLABLE"
-        },
+        mode: canonical_mode(&field.mode),
     }
 }
 
