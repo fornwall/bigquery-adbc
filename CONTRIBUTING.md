@@ -201,13 +201,11 @@ BIGQUERY_ADBC_PROJECT_NUMBER="$(gcloud projects describe "$BIGQUERY_ADBC_INTEGRA
 scripts/run-one-live-test.sh bulk_ingests_after_rapid_table_recreation
 ```
 
-The other three skipped cases have scripts that set up their credentials, and a standalone check
-covers OAuth scopes:
+The following scripts set up credentials for the other three skipped cases.
 
 | Script | Requirements |
 | --- | --- |
 | `scripts/run-oauth-live-test.sh` | Authorized-user ADC. Checks the same identity through discrete OAuth, authorized-user JSON file/string, and a temporary access token. |
-| `cargo +nightly -Zscript scripts/check-oauth-scope-narrowing.rs` | Authorized-user ADC granting `cloud-platform` and at least one other scope. Checks, through Google's `tokeninfo` endpoint, that the auth SDK restricts a refreshed user token to the requested subset of scopes. |
 | `scripts/run-service-account-live-test.sh` | A service-account key at `BIGQUERY_ADBC_SERVICE_ACCOUNT_KEY_FILE` (default `~/.config/gcloud/bigquery-adbc-integration-key.json`) for an account with `roles/bigquery.jobUser`. Tests file and inline credentials; if the key is missing, prints how to create one for `BIGQUERY_ADBC_SERVICE_ACCOUNT`. |
 | `scripts/run-storage-read-permission-fallback-live-test.sh` | ADC with permission to impersonate `BIGQUERY_ADBC_STORAGE_READ_DENIED_SERVICE_ACCOUNT`, an account that can run queries but lacks `bigquery.readsessions.create`. Checks the driver's impersonation exchange and executing identity before exercising REST fallback. |
 
