@@ -33,7 +33,7 @@ changes.
   development tools.
 - Build the patched dbt from `main` at `790248bc27`, including the upstream fix that preserves
   nested column descriptions and policy tags in `persist_docs`.
-- Raise the minimum Rust version and pinned build toolchain to 1.100.0, including Python wheels.
+- Raise the minimum Rust version and pinned build toolchain to 1.100.1, including Python wheels.
 - Pin Apache Arrow ADBC to `89fe37c` for Rust, C++ validation and Python development/integration
   environments, including the Python manager fixes for repeated statement close and boolean
   connection options, and removal of the manager's runtime `typing-extensions` dependency.

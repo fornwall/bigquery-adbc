@@ -5,8 +5,8 @@
   },
   "inputs": {
     "Cargo.lock": "4f80eb554a79cd1b5584e8d37ca489da8eaa6f7d80234f99278837b1d8561604",
-    "Cargo.toml": "3b9011c3eb6cd86a1a643dbc7508394537cc7678c5368026e71811a404c8050f",
-    "rust-toolchain": "1.100.0"
+    "Cargo.toml": "c0fc856d64a77cdb73e5183d7b23e830b041b19d414549dea7953863e63f2bf1",
+    "rust-toolchain": "1.100.1"
   },
   "packages": [
     {

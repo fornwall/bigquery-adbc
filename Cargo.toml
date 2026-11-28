@@ -2,7 +2,7 @@
 name = "bigquery-adbc"
 version = "0.7.0"
 edition = "2024"
-rust-version = "1.100.0"
+rust-version = "1.100.1"
 description = "An Arrow ADBC driver for Google BigQuery"
 license = "Apache-2.0"
 repository = "https://github.com/fornwall/bigquery-adbc"
