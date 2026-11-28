@@ -171,14 +171,6 @@ impl QueryPlan {
     }
 
     #[cfg(test)]
-    pub(super) fn request_id(&self) -> Option<&str> {
-        match &self.identity {
-            QueryIdentity::Request(value) => Some(value),
-            QueryIdentity::Job(_) => None,
-        }
-    }
-
-    #[cfg(test)]
     pub(super) fn job_id(&self) -> Option<&str> {
         match &self.identity {
             QueryIdentity::Job(value) => Some(value),

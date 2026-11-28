@@ -15,8 +15,6 @@ use crate::{BigQueryCreateDisposition, BigQueryQueryPriority, BigQueryWriteDispo
 
 use super::QualifiedTableName;
 use super::QueryResultMode;
-#[cfg(test)]
-use super::plan::QueryIdentity;
 use super::plan::{QueryDefaultDataset, QueryPlan};
 
 impl QueryPlan {
@@ -54,30 +52,6 @@ impl QueryPlan {
     /// Whether this plan submits a job without a location, letting BigQuery infer it.
     pub(super) fn infers_job_location(&self) -> bool {
         self.inserts_job() && self.location.is_none() && !self.options.dry_run
-    }
-
-    #[cfg(test)]
-    pub(super) fn jobs_query_request(&self) -> Option<JobsQueryRequest<'_>> {
-        match self.identity() {
-            QueryIdentity::Request(request_id) => Some(JobsQueryRequest::new(
-                self,
-                request_id,
-                QueryResultMode::Rows,
-            )),
-            QueryIdentity::Job(_) => None,
-        }
-    }
-
-    /// The encoded `jobs.insert` body of a plan on the job route.
-    #[cfg(test)]
-    pub(super) fn jobs_insert_body(&self) -> Option<serde_json::Value> {
-        match self.identity() {
-            QueryIdentity::Job(job_id) => {
-                let request = self.job_request(job_id).unwrap();
-                Some(serde_json::from_slice(request.body()).unwrap())
-            }
-            QueryIdentity::Request(_) => None,
-        }
     }
 }
 
@@ -128,11 +102,6 @@ impl<'a> JobsQueryRequest<'a> {
             location: plan.location.as_deref(),
             job: job_options(plan),
         }
-    }
-
-    #[cfg(test)]
-    pub(super) fn request_id(&self) -> &str {
-        self.request_id
     }
 }
 
@@ -215,8 +184,8 @@ struct QueryFields<'a> {
     connection_properties: Option<[ConnectionProperty<'a>; 1]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     parameter_mode: Option<&'a str>,
-    #[serde(skip_serializing_if = "parameters_absent_or_empty")]
-    query_parameters: Option<&'a [QueryParameter]>,
+    #[serde(skip_serializing_if = "<[QueryParameter]>::is_empty")]
+    query_parameters: &'a [QueryParameter],
     #[serde(skip_serializing_if = "Option::is_none")]
     maximum_bytes_billed: Option<JsonInt<i64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -227,13 +196,7 @@ struct QueryFields<'a> {
 
 impl<'a> QueryFields<'a> {
     fn new(plan: &'a QueryPlan) -> Self {
-        let (parameter_mode, query_parameters) = match plan.parameters.as_ref() {
-            Some(parameters) => (
-                Some(parameters.mode.as_ref()),
-                Some(parameters.values.as_ref()),
-            ),
-            None => (None, None),
-        };
+        let parameters = plan.parameters.as_ref();
         let options = &plan.options;
         Self {
             query: &plan.sql,
@@ -245,8 +208,8 @@ impl<'a> QueryFields<'a> {
                     value,
                 }]
             }),
-            parameter_mode,
-            query_parameters,
+            parameter_mode: parameters.map(|p| p.mode.as_ref()),
+            query_parameters: parameters.map_or(&[], |p| p.values.as_ref()),
             maximum_bytes_billed: (options.maximum_bytes_billed != 0)
                 .then_some(JsonInt(options.maximum_bytes_billed)),
             create_session: options.create_session.then_some(true),
@@ -265,10 +228,6 @@ struct FormatOptions {
 struct ConnectionProperty<'a> {
     key: &'static str,
     value: &'a str,
-}
-
-fn parameters_absent_or_empty(value: &Option<&[QueryParameter]>) -> bool {
-    value.is_none_or(<[QueryParameter]>::is_empty)
 }
 
 #[cfg(test)]
