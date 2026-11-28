@@ -160,10 +160,6 @@ impl LoadOrCopyJob {
     }
 }
 
-pub(super) fn decode_job(body: &[u8], what: &str) -> Result<LoadOrCopyJob> {
-    decode_json(body, &format!("the BigQuery {what} job response"))
-}
-
 /// Waits for the job whose `jobs.insert` answered `body`, and checks that it succeeded.
 ///
 /// A 2xx proves the job was accepted, but its body may be truncated or malformed. A response that
@@ -193,7 +189,17 @@ pub(super) async fn wait_for_submitted(
     let mut job = Box::pin(wait_for_job(client, operation, &reference, job, what))
         .await
         .map_err(|failure| with_job_link(failure, Some(&reference)))?;
-    validate_completed(&mut job, what)?;
+    if let Some(errors) = job
+        .status
+        .as_mut()
+        .and_then(JobStatus::take_terminal_errors)
+    {
+        return Err(job_error(
+            &format!("BigQuery {what} job failed"),
+            job.job_reference.as_ref(),
+            &errors,
+        ));
+    }
     Ok(job)
 }
 
@@ -202,21 +208,10 @@ fn decode_resolved_job(
     requested: &JobReference,
     what: &str,
 ) -> Result<(LoadOrCopyJob, JobReference)> {
-    let job = decode_job(body, what)?;
-    let reference = resolved_reference(&job, requested, what)?;
+    let context = format!("the BigQuery {what} job response");
+    let job: LoadOrCopyJob = decode_json(body, &context)?;
+    let reference = requested.confirm(job.job_reference.as_ref(), &context)?;
     Ok((job, reference))
-}
-
-/// The canonical identity of the accepted job `job` describes. See [`JobReference::confirm`].
-fn resolved_reference(
-    job: &LoadOrCopyJob,
-    requested: &JobReference,
-    what: &str,
-) -> Result<JobReference> {
-    requested.confirm(
-        job.job_reference.as_ref(),
-        &format!("the BigQuery {what} job response"),
-    )
 }
 
 /// [`JobClient::poll`] handles transient failures, including a newly submitted job's 404, for one
@@ -249,8 +244,7 @@ async fn wait_for_job(
 }
 
 fn decode_polled_job(body: &[u8], reference: &JobReference, what: &str) -> Result<LoadOrCopyJob> {
-    let job = decode_job(body, what)?;
-    resolved_reference(&job, reference, what)?;
+    let (job, _) = decode_resolved_job(body, reference, what)?;
     let problem = match job.status.as_ref().map(|status| status.state.as_str()) {
         Some("PENDING" | "RUNNING" | "DONE") => return Ok(job),
         Some(state) if !state.is_empty() => {
@@ -262,30 +256,6 @@ fn decode_polled_job(body: &[u8], reference: &JobReference, what: &str) -> Resul
         format!("BigQuery {what} job {} poll {problem}", job_name(reference)),
         Status::InvalidData,
     ))
-}
-
-/// Only a `DONE` response establishes the job's outcome, even if it already has an `errorResult`.
-pub(super) fn validate_completed(job: &mut LoadOrCopyJob, what: &str) -> Result<()> {
-    let status = job.status.as_mut().ok_or_else(|| {
-        error(
-            format!("completed BigQuery {what} job has no status"),
-            Status::InvalidData,
-        )
-    })?;
-    if let Some(errors) = status.take_terminal_errors() {
-        return Err(job_error(
-            &format!("BigQuery {what} job failed"),
-            job.job_reference.as_ref(),
-            &errors,
-        ));
-    }
-    if !status.is_done() {
-        return Err(error(
-            format!("BigQuery {what} job response was not complete"),
-            Status::InvalidData,
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

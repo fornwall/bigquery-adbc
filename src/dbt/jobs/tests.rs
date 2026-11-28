@@ -7,13 +7,12 @@ use adbc_core::{CancelHandle as _, Connection as _, Statement as _};
 use arrow_schema::{DataType, Field, Schema};
 use serde_json::{Value as JsonValue, json};
 
-use super::{decode_polled_job, resolved_reference, validate_completed, wait_for_job};
-use crate::cancellation::{Cancellation, OperationCancelHandle};
-use crate::clients::ClientState;
-use crate::config::ServiceEndpointKind;
-use crate::rest::jobs::{JobClient, JobReference};
+use super::{decode_polled_job, decode_resolved_job, wait_for_submitted};
+use crate::cancellation::OperationCancelHandle;
+use crate::rest::jobs::JobReference;
 use crate::rest::retry::MAX_ATTEMPTS;
-use crate::runtime::new_runtime;
+use crate::test_support::UNREACHABLE_ENDPOINT;
+use crate::test_support::cancellation::{job_client, operation_at};
 use crate::test_support::driver::{test_connection_at, unlocated_connection_at};
 use crate::test_support::errors::assert_failure;
 use crate::test_support::http::{
@@ -29,13 +28,6 @@ fn requested() -> JobReference {
     JobReference::new("billing-project", Some("EU"), "job-1".to_owned())
 }
 
-fn job(body: &str) -> super::LoadOrCopyJob {
-    super::decode_job(body.as_bytes(), WHAT).unwrap()
-}
-
-/// The identity check is what keeps a recovered submission from being some other job: only the
-/// project and ID that were asked for are accepted, an inferred location is kept, and an explicit
-/// one may differ only in case.
 #[test]
 fn a_job_response_must_identify_the_job_that_was_requested() {
     for (body, expected) in [
@@ -59,7 +51,7 @@ fn a_job_response_must_identify_the_job_that_was_requested() {
              location EU",
         ),
     ] {
-        let failure = resolved_reference(&job(body), &requested(), WHAT).unwrap_err();
+        let failure = decode_resolved_job(body.as_bytes(), &requested(), WHAT).unwrap_err();
         assert_eq!(failure.status, Status::InvalidData);
         assert_eq!(
             failure.message,
@@ -68,8 +60,9 @@ fn a_job_response_must_identify_the_job_that_was_requested() {
     }
 
     let location = |body: &str, requested: &JobReference| {
-        resolved_reference(&job(body), requested, WHAT)
+        decode_resolved_job(body.as_bytes(), requested, WHAT)
             .unwrap()
+            .1
             .location
     };
     let inferred = r#"{"jobReference":{"projectId":"billing-project","jobId":"job-1"}}"#;
@@ -81,8 +74,6 @@ fn a_job_response_must_identify_the_job_that_was_requested() {
     assert_eq!(location(recased, &requested()).as_deref(), Some("eu"));
 }
 
-/// A poll accepts only the three states BigQuery runs a job through, and says which job and which
-/// states when it sees anything else.
 #[test]
 fn a_polled_job_reports_a_state_it_cannot_act_on() {
     let polled = |status: &str| {
@@ -110,8 +101,6 @@ fn a_polled_job_reports_a_state_it_cannot_act_on() {
     }
 }
 
-/// One poll's retries say nothing about the job, so failed polls neither end the wait nor cancel it:
-/// the wait goes on past the retries of several, and the job that finishes is returned.
 #[test]
 fn a_wait_outlasts_failed_polls_and_leaves_the_job_alone() {
     let polled = |state| {
@@ -128,23 +117,18 @@ fn a_wait_outlasts_failed_polls_and_leaves_the_job_alone() {
     responses.push((200, polled("DONE")));
     let staged = responses.len();
     let (endpoint, server) = capture_requests_until_stopped(responses);
-    let runtime = new_runtime().unwrap();
-    let client = JobClient::for_test(&endpoint).with_wait_outage(Duration::from_secs(600));
-    let cancellation = Cancellation::new(
-        runtime.clone(),
-        ClientState::for_test_at(ServiceEndpointKind::BigQuery, &endpoint),
-        "statement",
-    );
-    let operation = cancellation.begin();
-    operation.register_job(&requested()).unwrap();
-    let running = job(&polled("RUNNING").to_string());
+    let (runtime, client) = job_client(&endpoint);
+    let client = client.with_wait_outage(Duration::from_secs(600));
+    let (cancellation, operation) = operation_at(&runtime, &endpoint);
+    let mut running = polled("RUNNING");
+    running["status"]["errorResult"] = json!({"reason": "invalid", "message": "not terminal"});
 
     let finished = runtime
-        .block_on(wait_for_job(
+        .block_on(wait_for_submitted(
             &client,
             &operation,
             &requested(),
-            running,
+            &serde_json::to_vec(&running).unwrap(),
             WHAT,
         ))
         .unwrap();
@@ -160,8 +144,6 @@ fn a_wait_outlasts_failed_polls_and_leaves_the_job_alone() {
     );
 }
 
-/// A wait that ends on a failed poll links the job, as a query's does, whether the poll was
-/// refused or the polls failed for too long. Ending the wait cancels the job.
 #[test]
 fn a_failed_wait_links_its_job() {
     let unavailable = (503, error_body("backendError", "unavailable"));
@@ -182,14 +164,8 @@ fn a_failed_wait_links_its_job() {
         let polled = responses.len();
         responses.push(ok(json!({})));
         let (endpoint, server) = capture_requests_until_stopped(responses);
-        let runtime = new_runtime().unwrap();
-        let client = JobClient::for_test(&endpoint);
-        let cancellation = Cancellation::new(
-            runtime.clone(),
-            ClientState::for_test_at(ServiceEndpointKind::BigQuery, &endpoint),
-            "statement",
-        );
-        let operation = cancellation.begin();
+        let (runtime, client) = job_client(&endpoint);
+        let (cancellation, operation) = operation_at(&runtime, &endpoint);
         let submitted = json!({
             "jobReference": {"projectId": "billing-project", "jobId": "job-1", "location": "EU"},
             "status": {"state": "RUNNING"}
@@ -197,7 +173,7 @@ fn a_failed_wait_links_its_job() {
         .to_string();
 
         let failure = runtime
-            .block_on(super::wait_for_submitted(
+            .block_on(wait_for_submitted(
                 &client,
                 &operation,
                 &requested(),
@@ -231,23 +207,31 @@ fn a_failed_wait_links_its_job() {
     }
 }
 
-/// The authoritative failure is rendered first and never twice, even when its repeat in `errors`
-/// carries a `debugInfo` the primary lacks. The job names itself, and an unfinished response is
-/// not a result.
 #[test]
 fn a_completed_job_reports_its_authoritative_error_first() {
-    let mut failed = job(r#"{
-        "jobReference":{"projectId":"billing-project","jobId":"job-1","location":"EU"},
-        "status": {
-            "state": "DONE",
-            "errorResult": {"reason": "stopped", "message": "primary failure"},
-            "errors": [
-                {"reason": "invalidQuery", "message": "secondary failure"},
-                {"reason": "stopped", "message": "primary failure", "debugInfo": "x"}
-            ]
-        }
-    }"#);
-    let failure = validate_completed(&mut failed, WHAT).unwrap_err();
+    let (runtime, client) = job_client(UNREACHABLE_ENDPOINT);
+    let failure_for = |status| {
+        let (_cancellation, operation) = operation_at(&runtime, UNREACHABLE_ENDPOINT);
+        let body =
+            serde_json::to_vec(&json!({"jobReference": requested(), "status": status})).unwrap();
+        runtime
+            .block_on(wait_for_submitted(
+                &client,
+                &operation,
+                &requested(),
+                &body,
+                WHAT,
+            ))
+            .unwrap_err()
+    };
+    let failure = failure_for(json!({
+        "state": "DONE",
+        "errorResult": {"reason": "stopped", "message": "primary failure"},
+        "errors": [
+            {"reason": "invalidQuery", "message": "secondary failure"},
+            {"reason": "stopped", "message": "primary failure", "debugInfo": "x"}
+        ]
+    }));
     assert_eq!(failure.status, Status::Cancelled);
     assert!(failure.details.as_ref().unwrap().contains(&(
         crate::error::DETAIL_JOB_ERROR_REASON.to_owned(),
@@ -269,32 +253,12 @@ fn a_completed_job_reports_its_authoritative_error_first() {
         "the job ID goes out unflattened as well"
     );
 
-    // An errorResult before DONE does not establish completion.
-    for (body, status, message) in [
-        (
-            r#"{"status":{"state":"RUNNING","errorResult":{"reason":"invalid","message":"bad"}}}"#,
-            Status::InvalidData,
-            format!("BigQuery {WHAT} job response was not complete"),
-        ),
-        (
-            r#"{"status":{"state":"RUNNING"}}"#,
-            Status::InvalidData,
-            format!("BigQuery {WHAT} job response was not complete"),
-        ),
-        (
-            r#"{}"#,
-            Status::InvalidData,
-            format!("completed BigQuery {WHAT} job has no status"),
-        ),
-    ] {
-        let failure = validate_completed(&mut job(body), WHAT).unwrap_err();
-        assert_eq!((failure.status, failure.message), (status, message));
-    }
+    let missing = failure_for(json!({
+        "state": "DONE", "errorResult": {"reason":"notFound", "message":"Not found: Table p:d.missing"}
+    }));
+    assert_failure(&missing, Status::NotFound, &["notFound:"]);
 }
 
-/// A load reports the rows it wrote and a copy the rows it copied, or ADBC's unknown count when
-/// BigQuery reports none (a copy it satisfies as metadata) or a negative one, which adbc.h's
-/// `rows_affected` cannot carry.
 #[test]
 fn a_completed_job_reports_its_row_count_when_bigquery_gives_one() {
     for (statistics, loaded, copied) in [
@@ -312,19 +276,10 @@ fn a_completed_job_reports_its_row_count_when_bigquery_gives_one() {
             None,
         ),
     ] {
-        let mut job = job(&format!(
-            r#"{{"status":{{"state":"DONE"}},"statistics":{statistics}}}"#
-        ));
-        validate_completed(&mut job, WHAT).unwrap();
+        let job: super::LoadOrCopyJob =
+            serde_json::from_str(&format!(r#"{{"statistics":{statistics}}}"#)).unwrap();
         assert_eq!((job.output_rows(), job.copied_rows()), (loaded, copied));
     }
-
-    let mut missing = job(
-        r#"{"status":{"state":"DONE","errorResult":{"reason":"notFound","message":"Not found: Table p:d.missing"}}}"#,
-    );
-    let failure = validate_completed(&mut missing, WHAT).unwrap_err();
-    // dbt 2.0 classifies a missing relation by this prefix.
-    assert_failure(&failure, Status::NotFound, &["notFound:"]);
 }
 
 /// Where the mock datasets are: a single region, which a job reaches only with an explicit
