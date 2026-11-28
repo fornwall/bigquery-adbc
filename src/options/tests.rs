@@ -99,7 +99,7 @@ fn booleans_accept_only_the_spec_spellings_in_any_case() {
             "{value}"
         );
     }
-    for value in ["1", "yes", "on", " true", SECRET] {
+    for value in ["", "1", "yes", "on", " true", SECRET] {
         let error = boolean_value("test.boolean", value.into()).unwrap_err();
         assert_eq!(
             error.message, "BigQuery option test.boolean must be \"true\" or \"false\"",
