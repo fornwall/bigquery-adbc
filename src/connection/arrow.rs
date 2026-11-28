@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use adbc_core::error::Result;
 use arrow_array::{
-    ArrayRef, BooleanArray, Int16Array, Int32Array, ListArray, RecordBatch, RecordBatchIterator,
-    RecordBatchReader, StringArray, StructArray, UnionArray, new_empty_array,
+    Array, ArrayRef, BooleanArray, Int16Array, Int32Array, ListArray, RecordBatch,
+    RecordBatchIterator, RecordBatchReader, StringArray, StructArray, UnionArray, new_empty_array,
 };
 use arrow_buffer::{NullBufferBuilder, OffsetBufferBuilder, ScalarBuffer};
 use arrow_schema::{DataType, Field, Fields, SchemaRef, UnionMode};
@@ -43,26 +43,32 @@ pub(super) fn dense_union(
 }
 
 /// Flattens each parent's children into a list column. Absent collections become null lists.
-pub(super) fn nested_list_array<'a, P, C: 'a>(
+pub(super) fn nested_list_array<'a, P, C: 'a, A: Array + 'static>(
     parents: &'a [P],
     children: impl Fn(&'a P) -> Option<&'a [C]>,
-    item_type: &DataType,
-    build: impl FnOnce(Vec<&'a C>) -> Result<ArrayRef>,
+    build: impl FnOnce(&[&'a C]) -> Result<A>,
 ) -> Result<ListArray> {
     let child_count = parents
         .iter()
         .map(|parent| children(parent).map_or(0, <[C]>::len))
         .sum();
-    let mut lengths = Vec::with_capacity(parents.len());
     let mut flattened = Vec::with_capacity(child_count);
+    let mut offsets = OffsetBufferBuilder::<i32>::new(parents.len());
+    let mut nulls = NullBufferBuilder::new(parents.len());
     for parent in parents {
         let items = children(parent);
-        lengths.push(items.map(<[C]>::len));
-        if let Some(items) = items {
-            flattened.extend(items);
-        }
+        nulls.append(items.is_some());
+        let items = items.unwrap_or_default();
+        offsets.push_length(items.len());
+        flattened.extend(items);
     }
-    list_array(item_type, &lengths, build(flattened)?)
+    let values = build(&flattened)?;
+    Ok(ListArray::try_new(
+        Arc::new(Field::new_list_field(values.data_type().clone(), true)),
+        offsets.finish(),
+        Arc::new(values),
+        nulls.finish(),
+    )?)
 }
 
 /// Builds the catalog-name and nested-schema columns for `GetObjects` or `GetStatistics`.
@@ -71,11 +77,10 @@ pub(super) fn catalog_batch<'a, C, S: 'a>(
     catalogs: &'a [C],
     name: impl Fn(&'a C) -> &'a str,
     db_schemas: impl Fn(&'a C) -> Option<&'a [S]>,
-    db_schema_type: &DataType,
-    build: impl FnOnce(Vec<&'a S>) -> Result<ArrayRef>,
+    build: impl FnOnce(&[&'a S]) -> Result<StructArray>,
 ) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
     let names = string_column(&mut catalogs.iter().map(name));
-    let nested = nested_list_array(catalogs, db_schemas, db_schema_type, build)?;
+    let nested = nested_list_array(catalogs, db_schemas, build)?;
     let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(names), Arc::new(nested)])?;
     Ok(single_batch_reader(batch))
 }
@@ -86,36 +91,14 @@ pub(super) fn nested_struct<'a, P, C: 'a>(
     parents: &'a [P],
     name: impl Fn(&'a P) -> &'a str,
     children: impl Fn(&'a P) -> Option<&'a [C]>,
-    item_type: &DataType,
-    build: impl FnOnce(Vec<&'a C>) -> Result<ArrayRef>,
+    build: impl FnOnce(&[&'a C]) -> Result<StructArray>,
 ) -> Result<StructArray> {
     let names = string_column(&mut parents.iter().map(name));
-    let nested = nested_list_array(parents, children, item_type, build)?;
+    let nested = nested_list_array(parents, children, build)?;
     Ok(StructArray::try_new(
         struct_fields(data_type),
         vec![Arc::new(names), Arc::new(nested)],
         None,
-    )?)
-}
-
-/// Keeps list validation outside the generic builder to avoid duplicating it per metadata
-/// level. `None` creates a null list; `Some(0)` creates an empty one.
-fn list_array(
-    item_type: &DataType,
-    lengths: &[Option<usize>],
-    values: ArrayRef,
-) -> Result<ListArray> {
-    let mut offsets = OffsetBufferBuilder::<i32>::new(lengths.len());
-    let mut nulls = NullBufferBuilder::new(lengths.len());
-    for length in lengths {
-        offsets.push_length(length.unwrap_or_default());
-        nulls.append(length.is_some());
-    }
-    Ok(ListArray::try_new(
-        Arc::new(Field::new("item", item_type.clone(), true)),
-        offsets.finish(),
-        values,
-        nulls.finish(),
     )?)
 }
 
@@ -126,7 +109,6 @@ pub(super) fn string_column(values: &mut dyn Iterator<Item = &str>) -> StringArr
     StringArray::from_iter_values(values)
 }
 
-/// The nullable counterpart of [`string_column`].
 #[inline(never)]
 pub(super) fn optional_string_column(
     values: &mut dyn Iterator<Item = Option<&str>>,
@@ -139,7 +121,6 @@ pub(super) fn int16_column(values: &mut dyn Iterator<Item = i16>) -> Int16Array 
     Int16Array::from_iter_values(values)
 }
 
-/// The nullable counterpart of [`int16_column`].
 #[inline(never)]
 pub(super) fn optional_int16_column(values: &mut dyn Iterator<Item = Option<i16>>) -> Int16Array {
     values.collect()
@@ -150,7 +131,6 @@ pub(super) fn int32_column(values: &mut dyn Iterator<Item = i32>) -> Int32Array 
     Int32Array::from_iter_values(values)
 }
 
-/// The nullable counterpart of [`int32_column`].
 #[inline(never)]
 pub(super) fn optional_int32_column(values: &mut dyn Iterator<Item = Option<i32>>) -> Int32Array {
     values.collect()

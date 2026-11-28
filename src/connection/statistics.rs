@@ -104,8 +104,7 @@ pub(crate) fn statistics_reader(
         catalogs,
         |catalog| catalog.name.as_str(),
         |catalog| Some(catalog.db_schemas.as_slice()),
-        &schemas::STATISTICS_DB_SCHEMA_SCHEMA,
-        |db_schemas| Ok(Arc::new(build_db_schemas(&db_schemas)?) as ArrayRef),
+        build_db_schemas,
     )
 }
 
@@ -202,12 +201,11 @@ fn build_db_schemas(db_schemas: &[&StatisticDbSchema]) -> Result<StructArray> {
         db_schemas,
         |schema| schema.name.as_str(),
         |schema| Some(schema.statistics.as_slice()),
-        &schemas::STATISTICS_SCHEMA,
-        |statistics| Ok(Arc::new(build_statistics(statistics)?) as ArrayRef),
+        build_statistics,
     )
 }
 
-fn build_statistics(statistics: Vec<&TableStatistic>) -> Result<StructArray> {
+fn build_statistics(statistics: &[&TableStatistic]) -> Result<StructArray> {
     let table_names = string_column(
         &mut statistics
             .iter()

@@ -12,7 +12,6 @@ use std::sync::Arc;
 use adbc_core::error::Result;
 use adbc_core::schemas;
 use arrow_array::{ArrayRef, Int16Array, RecordBatchReader, StringArray, StructArray};
-use arrow_schema::DataType;
 
 use super::arrow::{
     boolean_column, catalog_batch, int16_column, int32_column, nested_list_array, nested_struct,
@@ -85,8 +84,7 @@ pub(crate) fn objects_reader(
         catalogs,
         |catalog| catalog.name.as_str(),
         |catalog| catalog.db_schemas.as_deref(),
-        &schemas::OBJECTS_DB_SCHEMA_SCHEMA,
-        |db_schemas| Ok(Arc::new(build_db_schemas(&db_schemas)?) as ArrayRef),
+        build_db_schemas,
     )
 }
 
@@ -96,8 +94,7 @@ fn build_db_schemas(db_schemas: &[&ObjectDbSchema]) -> Result<StructArray> {
         db_schemas,
         |schema| schema.name.as_str(),
         |schema| schema.tables.as_deref(),
-        &schemas::TABLE_SCHEMA,
-        |tables| Ok(Arc::new(build_tables(&tables)?) as ArrayRef),
+        build_tables,
     )
 }
 
@@ -105,17 +102,11 @@ fn build_tables(tables: &[&ObjectTable]) -> Result<StructArray> {
     let names = string_column(&mut tables.iter().map(|table| table.name.as_str()));
     let types = string_column(&mut tables.iter().map(|table| table.table_type));
 
-    let table_columns = nested_list_array(
-        tables,
-        |table| table.columns.as_deref(),
-        &schemas::COLUMN_SCHEMA,
-        |columns| Ok(Arc::new(build_columns(&columns)?) as ArrayRef),
-    )?;
+    let table_columns = nested_list_array(tables, |table| table.columns.as_deref(), build_columns)?;
     let table_constraints = nested_list_array(
         tables,
         |table| table.constraints.as_deref(),
-        &schemas::CONSTRAINT_SCHEMA,
-        |constraints| Ok(Arc::new(build_constraints(&constraints)?) as ArrayRef),
+        build_constraints,
     )?;
 
     Ok(StructArray::try_new(
@@ -194,28 +185,28 @@ fn build_columns(columns: &[&ObjectColumn]) -> Result<StructArray> {
     );
 
     let count = columns.len();
-    let null_i16 = || Arc::new(Int16Array::new_null(count)) as ArrayRef;
-    let null_string = || Arc::new(StringArray::new_null(count)) as ArrayRef;
+    let null_i16: ArrayRef = Arc::new(Int16Array::new_null(count));
+    let null_string: ArrayRef = Arc::new(StringArray::new_null(count));
     Ok(StructArray::try_new(
         struct_fields(&schemas::COLUMN_SCHEMA),
         vec![
             Arc::new(names),
             Arc::new(ordinal_positions),
             Arc::new(remarks),
-            null_i16(),
+            null_i16.clone(),
             Arc::new(xdbc_type_names),
             Arc::new(column_sizes),
             Arc::new(decimal_digits),
-            null_i16(),
+            null_i16.clone(),
             Arc::new(nullable),
             Arc::new(defaults),
-            null_i16(),
-            null_i16(),
+            null_i16.clone(),
+            null_i16,
             Arc::new(char_octet_lengths),
             Arc::new(is_nullable),
-            null_string(),
-            null_string(),
-            null_string(),
+            null_string.clone(),
+            null_string.clone(),
+            null_string,
             Arc::new(is_autoincrement),
             Arc::new(is_generated),
         ],
@@ -238,14 +229,12 @@ fn build_constraints(constraints: &[&ObjectConstraint]) -> Result<StructArray> {
     let column_names = nested_list_array(
         constraints,
         |constraint| Some(constraint.column_names.as_slice()),
-        &DataType::Utf8,
-        |names| Ok(Arc::new(string_column(&mut names.into_iter().map(String::as_str))) as ArrayRef),
+        |names| Ok(string_column(&mut names.iter().map(|name| name.as_str()))),
     )?;
     let column_usage = nested_list_array(
         constraints,
         |constraint| constraint.column_usage.as_deref(),
-        &schemas::USAGE_SCHEMA,
-        |usages| Ok(Arc::new(build_column_usage(&usages)?) as ArrayRef),
+        build_column_usage,
     )?;
 
     Ok(StructArray::try_new(
