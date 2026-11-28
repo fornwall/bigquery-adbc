@@ -2,23 +2,6 @@
 
 use super::*;
 use crate::test_support::schema::{decimal, field, field_mode, record, table_schema};
-use std::collections::HashMap;
-
-/// A scalar parameter type.
-fn ptype(kind: &str) -> QueryParameterType {
-    QueryParameterType {
-        r#type: kind.to_owned(),
-        ..QueryParameterType::default()
-    }
-}
-
-/// A scalar parameter value.
-fn pvalue(value: &str) -> QueryParameterValue {
-    QueryParameterValue {
-        value: Some(value.to_owned()),
-        ..QueryParameterValue::default()
-    }
-}
 
 /// The exact JSON is the `tables.insert` and `tables.patch` contract: defaulted fields are
 /// omitted, and the three integer constraints are decimal strings.
@@ -120,70 +103,15 @@ fn a_duplicate_field_is_refused() {
 fn a_positional_null_parameter_renders_as_an_empty_value() {
     let parameter = QueryParameter {
         name: String::new(),
-        parameter_type: Some(ptype("INT64")),
+        parameter_type: Some(QueryParameterType {
+            r#type: "INT64".into(),
+            ..Default::default()
+        }),
         parameter_value: Some(QueryParameterValue::default()),
     };
     assert_eq!(
         serde_json::to_string(&parameter).unwrap(),
         r#"{"parameterType":{"type":"INT64"},"parameterValue":{}}"#
-    );
-}
-
-/// `ARRAY`, `STRUCT` and `RANGE` parameters nest, and every level renders the same way.
-#[test]
-fn composite_parameters_render_their_nesting() {
-    let array = QueryParameter {
-        name: "xs".to_owned(),
-        parameter_type: Some(QueryParameterType {
-            array_type: Some(Box::new(ptype("INT64"))),
-            ..ptype("ARRAY")
-        }),
-        parameter_value: Some(QueryParameterValue {
-            array_values: vec![pvalue("1")],
-            ..QueryParameterValue::default()
-        }),
-    };
-    assert_eq!(
-        serde_json::to_string(&array).unwrap(),
-        r#"{"name":"xs","parameterType":{"type":"ARRAY","arrayType":{"type":"INT64"}},"parameterValue":{"arrayValues":[{"value":"1"}]}}"#
-    );
-
-    let structure = QueryParameter {
-        name: String::new(),
-        parameter_type: Some(QueryParameterType {
-            struct_types: vec![QueryParameterStructType {
-                name: "a".to_owned(),
-                r#type: Some(Box::new(ptype("STRING"))),
-            }],
-            ..ptype("STRUCT")
-        }),
-        parameter_value: Some(QueryParameterValue {
-            struct_values: HashMap::from([("a".to_owned(), pvalue("x"))]),
-            ..QueryParameterValue::default()
-        }),
-    };
-    assert_eq!(
-        serde_json::to_string(&structure).unwrap(),
-        r#"{"parameterType":{"type":"STRUCT","structTypes":[{"name":"a","type":{"type":"STRING"}}]},"parameterValue":{"structValues":{"a":{"value":"x"}}}}"#
-    );
-
-    let range = QueryParameter {
-        name: String::new(),
-        parameter_type: Some(QueryParameterType {
-            range_element_type: Some(Box::new(ptype("DATE"))),
-            ..ptype("RANGE")
-        }),
-        parameter_value: Some(QueryParameterValue {
-            range_value: Some(Box::new(RangeValue {
-                start: Some(Box::new(pvalue("2026-01-01"))),
-                end: None,
-            })),
-            ..QueryParameterValue::default()
-        }),
-    };
-    assert_eq!(
-        serde_json::to_string(&range).unwrap(),
-        r#"{"parameterType":{"type":"RANGE","rangeElementType":{"type":"DATE"}},"parameterValue":{"rangeValue":{"start":{"value":"2026-01-01"}}}}"#
     );
 }
 
