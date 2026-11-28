@@ -57,6 +57,14 @@ fn gathered_list_values_match_arrow_select_concat() {
         )])),
     ];
     for values in sources {
+        let full =
+            gather_retained_values(&values, &[(0, values.len())], values.data_type(), "values")
+                .unwrap();
+        assert!(Arc::ptr_eq(&full, &values));
+        let empty = gather_retained_values(&values, &[], values.data_type(), "values").unwrap();
+        assert!(empty.is_empty());
+        assert_eq!(empty.data_type(), values.data_type());
+
         // Coalesced, non-adjacent ranges are the only shape `compact_list_ranges` hands the
         // gather; a sliced source gathers through its logical window.
         for (source, ranges, label) in [
@@ -84,16 +92,6 @@ fn gathered_list_values_match_arrow_select_concat() {
             );
         }
     }
-}
-
-#[test]
-fn gathers_preserve_identity_and_emptiness_at_the_edges() {
-    let values: ArrayRef = Arc::new(Int64Array::from(vec![1, 2, 3]));
-    let full = gather_retained_values(&values, &[(0, 3)], values.data_type(), "values").unwrap();
-    assert!(Arc::ptr_eq(&full, &values));
-    let empty = gather_retained_values(&values, &[], values.data_type(), "values").unwrap();
-    assert!(empty.is_empty());
-    assert_eq!(empty.data_type(), values.data_type());
 }
 
 #[test]

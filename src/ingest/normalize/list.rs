@@ -16,7 +16,7 @@ use arrow_array::{
     Array, ArrayRef, GenericListArray, GenericListViewArray, ListArray, OffsetSizeTrait,
     new_empty_array,
 };
-use arrow_buffer::{ArrowNativeType, OffsetBuffer, ScalarBuffer};
+use arrow_buffer::{ArrowNativeType, OffsetBuffer};
 use arrow_data::transform::MutableArrayData;
 use arrow_schema::{DataType, Field};
 
@@ -33,7 +33,7 @@ pub(super) fn normalize_list_column(
     let field_name = site.name();
     // Gather before validation so NULL entries can hide invalid values. Use the original child
     // coordinates: compaction already builds fresh offsets and needs no intermediate window.
-    if nulls_hide_values(array) {
+    if array.offsets().has_non_empty_nulls(array.nulls()) {
         return normalize_noncanonical_list_column(
             array.values(),
             array.len(),
@@ -52,58 +52,25 @@ pub(super) fn normalize_list_column(
     )?;
     // NULL lists become empty arrays. Reuse unchanged lists, but compare the item field too:
     // normalization may attach decimal metadata without changing its physical values.
-    let normalized = if array.null_count() == 0
-        && Arc::ptr_eq(&child, &values)
-        && matches!(array.data_type(), DataType::List(original_item) if original_item == item)
-    {
-        column.clone()
-    } else {
-        // Validation preserves the original offsets. Only a changed child or list needs offsets
-        // rebased onto the child window, so unchanged request windows allocate no offset copy.
-        let offsets = if start == 0 {
-            array.offsets().clone()
+    let normalized =
+        if array.null_count() == 0 && Arc::ptr_eq(&child, &values) && array.value_field() == item {
+            column.clone()
         } else {
-            let first = array.offsets().first();
-            OffsetBuffer::new(ScalarBuffer::from(
-                array
-                    .value_offsets()
-                    .iter()
-                    .map(|offset| offset - first)
-                    .collect::<Vec<i32>>(),
-            ))
+            let offsets = array.offsets().clone().subtract(array.offsets().first());
+            Arc::new(
+                ListArray::try_new(item.clone(), offsets, values, None).map_err(|source| {
+                    error(
+                        format!("BigQuery ingest list field {field_name:?} is invalid: {source}"),
+                        Status::InvalidData,
+                    )
+                })?,
+            )
         };
-        Arc::new(
-            ListArray::try_new(item.clone(), offsets, values, None).map_err(|source| {
-                error(
-                    format!("BigQuery ingest list field {field_name:?} is invalid: {source}"),
-                    Status::InvalidData,
-                )
-            })?,
-        )
-    };
     reject_null_list_elements(&normalized, site)?;
     Ok(normalized)
 }
 
-/// Whether any NULL list entry addresses child values, which a normalized list drops.
-fn nulls_hide_values(array: &ListArray) -> bool {
-    if array.null_count() == 0 {
-        return false;
-    }
-    let windowed = array.value_offsets();
-    windowed
-        .iter()
-        .zip(windowed.iter().skip(1))
-        .enumerate()
-        .any(|(index, (start, end))| array.is_null(index) && start != end)
-}
-
-/// The slice of a list's child array that its offsets actually address, and its starting index.
-///
-/// Arrow slices a `ListArray` by slicing only its offset and null buffers; `values()` still
-/// returns the whole child. Checks and rebuilds must see only the window, or a NULL element or
-/// out-of-calendar date outside this batch would be reported against it. An unsliced list keeps
-/// both buffers, so the common case copies nothing.
+/// A sliced list retains its entire child. Only the addressed window belongs to this batch.
 fn list_value_window(array: &ListArray) -> (usize, ArrayRef) {
     let (start, end) = addressed_range(array);
     if start == 0 && end == array.values().len() {
@@ -112,16 +79,12 @@ fn list_value_window(array: &ListArray) -> (usize, ArrayRef) {
     (start, array.values().slice(start, end - start))
 }
 
-/// The child range a list's offsets address, end to end.
 fn addressed_range(array: &ListArray) -> (usize, usize) {
     let offsets = array.offsets();
     (offsets.first().as_usize(), offsets.last().as_usize())
 }
 
-/// BigQuery arrays hold no NULL elements, so a normalized list's child values must carry none.
-///
-/// The item field's nullability never reaches BigQuery (an ingest array is only a `REPEATED`
-/// field), so the driver must reject a NULL element itself before sending.
+/// BigQuery REPEATED fields cannot represent NULL elements.
 fn reject_null_list_elements(column: &ArrayRef, site: &ValueSite<'_>) -> Result<()> {
     let field_name = site.name();
     let list = downcast_array::<ListArray>(column, field_name)?;
@@ -129,9 +92,6 @@ fn reject_null_list_elements(column: &ArrayRef, site: &ValueSite<'_>) -> Result<
     if values.null_count() == 0 {
         return Ok(());
     }
-    // A sliced list keeps the whole child array (see `list_value_window`), so only the elements
-    // its offsets address belong to this batch. Those offsets are in the child's own coordinates,
-    // which is what the element site needs to name the entry holding a NULL.
     let (start, end) = addressed_range(list);
     let Some(element) = (start..end).find(|&index| values.is_null(index)) else {
         return Ok(());
@@ -243,7 +203,7 @@ where
 
     let normalized = ListArray::try_new(
         item.clone(),
-        OffsetBuffer::new(ScalarBuffer::from(normalized_offsets)),
+        OffsetBuffer::new(normalized_offsets.into()),
         values,
         None,
     )

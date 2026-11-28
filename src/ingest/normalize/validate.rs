@@ -380,13 +380,11 @@ fn first_too_long<T: ByteArrayType<Offset = i32>>(
     limit: usize,
     length: impl Fn(usize) -> usize,
 ) -> Option<(usize, usize)> {
-    let limit_bytes = i32::try_from(limit).unwrap_or(i32::MAX);
-    let offsets = array.value_offsets();
-    offsets
-        .iter()
-        .zip(offsets.iter().skip(1))
+    array
+        .offsets()
+        .lengths()
         .enumerate()
-        .filter(|&(index, (start, end))| end - start > limit_bytes && array.is_valid(index))
+        .filter(|&(index, bytes)| bytes > limit && array.is_valid(index))
         .map(|(index, _)| (index, length(index)))
         .find(|&(_, length)| length > limit)
 }
