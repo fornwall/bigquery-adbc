@@ -22,7 +22,9 @@ use crate::connection::{CurrentNamespace, Namespace};
 use crate::dbt::statement::{DbtStatementState, SqlDisposition};
 use crate::error::{invalid_state, not_implemented};
 use crate::ingest::{IngestContext, IngestOptions};
-use crate::parameters::{ParameterMode, explain_untyped_null, parameters_for_schema};
+use crate::parameters::{
+    ParameterMode, QueryParameters, explain_untyped_null, parameters_for_schema,
+};
 use crate::query::{
     ExecutionContext, ExecutionProgress, QueryDefaults, StatementQueryContext,
     StatementQueryOptions, empty_reader, execute_parameter_schema, execute_query,
@@ -308,11 +310,7 @@ impl BigQueryStatement {
         operation: &Operation,
         sql: &Arc<str>,
         parameters: Option<Vec<QueryParameter>>,
-        query: impl FnOnce(
-            StatementQueryContext<'_>,
-            &Arc<str>,
-            Option<(&str, Vec<QueryParameter>)>,
-        ) -> Result<T>,
+        query: impl FnOnce(StatementQueryContext<'_>, &Arc<str>, Option<QueryParameters>) -> Result<T>,
     ) -> Result<T> {
         let session_id = TransactionContext::new(&self.context, self.query_defaults())
             .execution_session(&self.transaction, operation, self.query_options.dry_run)?;
@@ -320,7 +318,10 @@ impl BigQueryStatement {
         query(
             self.query_context(session_id.as_deref(), operation),
             sql,
-            parameters.map(|parameters| (self.parameter_mode.as_bigquery_value(), parameters)),
+            parameters.map(|values| QueryParameters {
+                mode: self.parameter_mode,
+                values,
+            }),
         )
         .map_err(|failure| self.explain_typed_nulls(ParameterMode::explain_refusal(mode, failure)))
     }
@@ -345,7 +346,10 @@ impl BigQueryStatement {
         execute_schema(
             self.query_context(session_id.as_deref(), operation),
             sql,
-            Some((self.parameter_mode.as_bigquery_value(), parameters)),
+            Some(QueryParameters {
+                mode: self.parameter_mode,
+                values: parameters,
+            }),
         )
         .map_err(|failure| {
             self.explain_typed_nulls(ParameterMode::explain_refusal(
@@ -552,11 +556,8 @@ impl Statement for BigQueryStatement {
             execution: &execution,
             ..self.query_context(session_id.as_deref(), &operation)
         };
-        let result =
-            execute_parameter_schema(context, sql, self.parameter_mode.as_bigquery_value())
-                .map_err(|failure| {
-                    ParameterMode::explain_refusal(Some(self.parameter_mode), failure)
-                });
+        let result = execute_parameter_schema(context, sql, self.parameter_mode)
+            .map_err(|failure| ParameterMode::explain_refusal(Some(self.parameter_mode), failure));
         operation.finish();
         let schema = result?;
         *self.parameter_schema.borrow_mut() = Some(CachedParameterSchema {

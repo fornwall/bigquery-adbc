@@ -8,7 +8,7 @@ use arrow_schema::{ArrowError, Schema, SchemaRef};
 
 use crate::cancellation::Operation;
 use crate::error::error;
-use crate::parameters::{ParameterMode, ParameterPlan, explain_untyped_null};
+use crate::parameters::{ParameterMode, ParameterPlan, QueryParameters, explain_untyped_null};
 use crate::query::{ExecutionContext, StatementQueryContext, StatementQueryOptions, execute_query};
 use crate::rest::model::QueryParameter;
 use crate::transaction::{TransactionContext, TransactionState};
@@ -242,7 +242,10 @@ impl ParameterizedRecordBatchReader {
                         progress: None,
                     },
                     &self.sql,
-                    Some((self.parameter_mode.as_bigquery_value(), parameters)),
+                    Some(QueryParameters {
+                        mode: self.parameter_mode,
+                        values: parameters,
+                    }),
                 )
             })
             .and_then(|(reader, _)| {

@@ -28,7 +28,7 @@ fn failed_jobs_link_to_their_server_returned_location() {
         let (runtime, client) = job_client(&endpoint);
         let failure = complete(
             &runtime,
-            client,
+            &client,
             plan_at(StatementQueryOptions::default(), None),
             QueryResultMode::Rows,
             "query failed",
@@ -70,7 +70,7 @@ fn polling_failures_link_to_the_known_job_but_submission_rejections_do_not() {
         let (runtime, client) = job_client(&endpoint);
         let failure = complete(
             &runtime,
-            client,
+            &client,
             plan(StatementQueryOptions::default()),
             QueryResultMode::Rows,
             "query failed",

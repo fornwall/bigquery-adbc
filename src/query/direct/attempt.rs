@@ -36,7 +36,7 @@ pub(super) async fn execute_once(
     progress: Option<&ExecutionProgress>,
     context: &str,
 ) -> std::result::Result<CompletedQuery, AttemptFailure> {
-    match plan.identity() {
+    match &plan.identity {
         QueryIdentity::Request(request_id) => {
             let request = JobsQueryRequest::new(plan, request_id, decoder.result_mode);
             execute_jobs_query(

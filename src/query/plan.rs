@@ -1,17 +1,17 @@
 //! Endpoint-independent planning for one logical BigQuery query execution.
 //!
 //! A plan owns everything that can change what BigQuery executes, including its submission
-//! identity. HTTP retries resend a plan byte-for-byte; a whole-query reissue builds a new plan
-//! with a new identity. BigQuery may ignore a request ID for a read-only query.
+//! identity. HTTP retries resend a plan byte-for-byte; a whole-query reissue assigns a fresh
+//! identity to the same plan. BigQuery may ignore a request ID for a read-only query.
 
 use std::sync::Arc;
 
-use crate::rest::model::QueryParameter;
 use adbc_core::error::Result;
 
 use crate::clients::DatasetKey;
 use crate::error::invalid_state;
 use crate::identifiers::ProjectIdentifier;
+use crate::parameters::QueryParameters;
 use crate::rest::jobs::next_identity;
 use crate::rest::metadata::DatasetId;
 use crate::{BigQueryCreateDisposition, BigQueryQueryPriority, BigQueryWriteDisposition};
@@ -40,23 +40,23 @@ impl QueryJobCreation {
 /// The submission identity for one logical query execution, which also decides how it is
 /// submitted. Prefixed so a job ID and a request ID are never mistaken for one another in a log or
 /// a console.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(super) enum QueryIdentity {
     /// A `jobs.query` request ID. That route can return a complete jobless result in one round
     /// trip.
-    Request(Arc<str>),
+    Request(String),
     /// A caller-generated `jobs.insert` job ID, required for dry runs and job-only query
     /// configuration.
-    Job(Arc<str>),
+    Job(String),
 }
 
 impl QueryIdentity {
-    fn new_request() -> Self {
-        Self::Request(next_identity("req_").into())
-    }
-
-    fn new_job() -> Self {
-        Self::Job(next_identity("job_").into())
+    fn new(options: &StatementQueryOptions) -> Self {
+        if needs_job_insert(options) {
+            Self::Job(next_identity("job_"))
+        } else {
+            Self::Request(next_identity("req_"))
+        }
     }
 
     #[cfg(test)]
@@ -68,7 +68,7 @@ impl QueryIdentity {
 }
 
 /// A resolved default dataset, with the billing project already applied as the final fallback.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(super) struct QueryDefaultDataset {
     pub(super) project_id: ProjectIdentifier,
     pub(super) dataset_id: Arc<str>,
@@ -88,15 +88,8 @@ impl QueryDefaultDataset {
     }
 }
 
-/// Shared, so cloning a plan does not copy the parameter tree.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct QueryParameters {
-    pub(super) mode: Arc<str>,
-    pub(super) values: Arc<[QueryParameter]>,
-}
-
 /// One fully resolved logical query execution, independent of an HTTP endpoint or client.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug)]
 pub(super) struct QueryPlan {
     pub(super) project_id: ProjectIdentifier,
     pub(super) sql: Arc<str>,
@@ -108,7 +101,7 @@ pub(super) struct QueryPlan {
     /// `default_dataset`.
     pub(super) options: StatementQueryOptions,
     pub(super) job_creation: QueryJobCreation,
-    identity: QueryIdentity,
+    pub(super) identity: QueryIdentity,
 }
 
 impl QueryPlan {
@@ -126,7 +119,7 @@ impl QueryPlan {
         location: Option<&str>,
         session_id: Option<&str>,
         sql: Arc<str>,
-        parameters: Option<(&str, Vec<QueryParameter>)>,
+        parameters: Option<QueryParameters>,
         options: &StatementQueryOptions,
         job_creation: QueryJobCreation,
     ) -> Result<Self> {
@@ -139,15 +132,6 @@ impl QueryPlan {
             project_id: defaults.catalog.unwrap_or(&project_id).clone(),
             dataset_id: Arc::from(dataset_id),
         });
-        let parameters = parameters.map(|(mode, values)| QueryParameters {
-            mode: Arc::from(mode),
-            values: Arc::from(values),
-        });
-        let identity = if needs_job_insert(options) {
-            QueryIdentity::new_job()
-        } else {
-            QueryIdentity::new_request()
-        };
         Ok(Self {
             project_id,
             sql,
@@ -157,17 +141,13 @@ impl QueryPlan {
             parameters,
             options: options.clone(),
             job_creation,
-            identity,
+            identity: QueryIdentity::new(options),
         })
     }
 
     /// Whether this plan is submitted through `jobs.insert` rather than `jobs.query`.
     pub(super) const fn inserts_job(&self) -> bool {
         matches!(self.identity, QueryIdentity::Job(_))
-    }
-
-    pub(super) fn identity(&self) -> &QueryIdentity {
-        &self.identity
     }
 
     #[cfg(test)]
@@ -180,13 +160,8 @@ impl QueryPlan {
 
     /// Reuses the execution with a fresh idempotency identity, for a terminal job failure whose
     /// BigQuery reason permits running the SQL again. Transport retries reuse the original plan.
-    pub(super) fn reissue(mut self) -> Self {
-        self.identity = if self.inserts_job() {
-            QueryIdentity::new_job()
-        } else {
-            QueryIdentity::new_request()
-        };
-        self
+    pub(super) fn reissue(&mut self) {
+        self.identity = QueryIdentity::new(&self.options);
     }
 }
 

@@ -75,8 +75,8 @@ fn client_with_one_result_worker(endpoint: &str) -> (SharedRuntime, JobClient) {
 /// Blocks on one direct query execution, which every test below runs ungated.
 fn complete(
     runtime: &SharedRuntime,
-    client: JobClient,
-    plan: QueryPlan,
+    client: &JobClient,
+    mut plan: QueryPlan,
     result_mode: QueryResultMode,
     context: &str,
 ) -> Result<CompletedQuery> {
@@ -84,7 +84,7 @@ fn complete(
         .block_on(complete_query_with_progress(
             runtime,
             client,
-            plan,
+            &mut plan,
             result_mode,
             None,
             None,
@@ -96,5 +96,5 @@ fn complete(
 /// Runs `plan` for its rows against `endpoint`.
 fn run(endpoint: &str, plan: QueryPlan) -> Result<CompletedQuery> {
     let (runtime, client) = job_client(endpoint);
-    complete(&runtime, client, plan, QueryResultMode::Rows, "test")
+    complete(&runtime, &client, plan, QueryResultMode::Rows, "test")
 }

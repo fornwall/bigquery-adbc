@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use super::{JobsQueryRequest, QueryResultMode};
 
+use crate::parameters::{ParameterMode, QueryParameters};
 use crate::rest::model::{QueryParameter, QueryParameterType, QueryParameterValue};
 use crate::{BigQueryCreateDisposition, BigQueryQueryPriority, BigQueryWriteDisposition};
 
@@ -19,7 +20,7 @@ fn plan(
     defaults: QueryDefaults<'_>,
     location: Option<&str>,
     session_id: Option<&str>,
-    parameters: Option<(&str, Vec<QueryParameter>)>,
+    parameters: Option<QueryParameters>,
     job_creation: QueryJobCreation,
 ) -> QueryPlan {
     QueryPlan::new(
@@ -48,7 +49,7 @@ fn simple_plan(options: &StatementQueryOptions) -> QueryPlan {
 }
 
 fn request_body(plan: &QueryPlan) -> Value {
-    match plan.identity() {
+    match &plan.identity {
         QueryIdentity::Request(id) => {
             let request = JobsQueryRequest::new(plan, id, QueryResultMode::Rows);
             serde_json::from_slice(&request.encode().unwrap()).unwrap()
@@ -82,7 +83,7 @@ fn default_query_is_the_exact_compact_jobs_query_body() {
         json!({
             "query": "SELECT @answer AS answer",
             "useLegacySql": false,
-            "requestId": plan.identity().as_str(),
+            "requestId": plan.identity.as_str(),
             "formatOptions": {"useInt64Timestamp": true},
             "jobCreationMode": "JOB_CREATION_OPTIONAL",
             "timeoutMs": 10_000,
@@ -129,7 +130,10 @@ fn jobs_query_preserves_every_shared_option_and_required_job_mode() {
         Some("EU"),
         Some("session-123"),
         sql.as_str().into(),
-        Some(("NAMED", vec![parameter(Some("answer"), &value)])),
+        Some(QueryParameters {
+            mode: ParameterMode::Named,
+            values: vec![parameter(Some("answer"), &value)],
+        }),
         &options,
         QueryJobCreation::Required,
     )
@@ -140,7 +144,7 @@ fn jobs_query_preserves_every_shared_option_and_required_job_mode() {
         json!({
             "query": sql,
             "useLegacySql": false,
-            "requestId": plan.identity().as_str(),
+            "requestId": plan.identity.as_str(),
             "formatOptions": {"useInt64Timestamp": true},
             "jobCreationMode": "JOB_CREATION_REQUIRED",
             "timeoutMs": 10_000,
@@ -291,7 +295,10 @@ fn jobs_insert_is_the_exact_compact_job_envelope() {
         },
         Some("EU"),
         Some("session-123"),
-        Some(("POSITIONAL", vec![parameter(None, "42")])),
+        Some(QueryParameters {
+            mode: ParameterMode::Positional,
+            values: vec![parameter(None, "42")],
+        }),
         QueryJobCreation::Required,
     );
     assert!(plan.inserts_job());
@@ -338,9 +345,9 @@ fn jobs_insert_is_the_exact_compact_job_envelope() {
 #[test]
 fn empty_parameter_sets_keep_the_mode_but_omit_the_empty_array() {
     for (mode, options) in [
-        ("NAMED", StatementQueryOptions::default()),
+        (ParameterMode::Named, StatementQueryOptions::default()),
         (
-            "POSITIONAL",
+            ParameterMode::Positional,
             StatementQueryOptions {
                 dry_run: true,
                 ..StatementQueryOptions::default()
@@ -352,7 +359,10 @@ fn empty_parameter_sets_keep_the_mode_but_omit_the_empty_array() {
             QueryDefaults::default(),
             None,
             None,
-            Some((mode, Vec::new())),
+            Some(QueryParameters {
+                mode,
+                values: Vec::new(),
+            }),
             QueryJobCreation::Optional,
         );
         let value = request_body(&plan);
@@ -361,27 +371,32 @@ fn empty_parameter_sets_keep_the_mode_but_omit_the_empty_array() {
         } else {
             &value
         };
-        assert_eq!(query["parameterMode"], mode);
+        assert_eq!(query["parameterMode"], mode.as_bigquery_value());
         assert!(query.get("queryParameters").is_none(), "{query}");
     }
 }
 
 #[test]
-fn logical_identities_are_stable_across_clones_and_fresh_across_plans() {
-    for (priority, prefix) in [
-        (BigQueryQueryPriority::Interactive, "req_"),
-        (BigQueryQueryPriority::Batch, "job_"),
+fn reissues_change_only_the_submission_identity() {
+    for (priority, prefix, pointer) in [
+        (BigQueryQueryPriority::Interactive, "req_", "/requestId"),
+        (BigQueryQueryPriority::Batch, "job_", "/jobReference/jobId"),
     ] {
         let options = StatementQueryOptions {
             priority,
             ..Default::default()
         };
-        let plan = simple_plan(&options);
-        assert_eq!(request_body(&plan), request_body(&plan.clone()));
-        assert_ne!(plan.identity(), simple_plan(&options).identity());
-        let id = plan.identity().as_str();
-        assert!(id.starts_with(prefix), "{id}");
+        let mut plan = simple_plan(&options);
+        let mut expected = request_body(&plan);
+        let first = expected.pointer_mut(pointer).unwrap();
+        assert!(first.as_str().unwrap().starts_with(prefix));
+        plan.reissue();
+        let id = plan.identity.as_str();
+        assert!(id.starts_with(prefix));
         assert_eq!(id.len(), 36);
+        assert_ne!(first, id);
+        *first = json!(id);
+        assert_eq!(request_body(&plan), expected);
     }
 }
 

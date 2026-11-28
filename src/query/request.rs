@@ -208,7 +208,7 @@ impl<'a> QueryFields<'a> {
                     value,
                 }]
             }),
-            parameter_mode: parameters.map(|p| p.mode.as_ref()),
+            parameter_mode: parameters.map(|p| p.mode.as_bigquery_value()),
             query_parameters: parameters.map_or(&[], |p| p.values.as_ref()),
             maximum_bytes_billed: (options.maximum_bytes_billed != 0)
                 .then_some(JsonInt(options.maximum_bytes_billed)),

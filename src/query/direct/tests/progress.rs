@@ -43,7 +43,7 @@ fn initial_and_polled_row_pages_wait_for_the_decode_permit() {
         let execute = thread::spawn(move || {
             complete(
                 &worker,
-                client,
+                &client,
                 plan_at(StatementQueryOptions::default(), poll.then_some("EU")),
                 QueryResultMode::Rows,
                 "test",
@@ -88,8 +88,8 @@ fn natural_query_responses_publish_progress_without_an_extra_request() {
         runtime
             .block_on(complete_query_with_progress(
                 &runtime,
-                client,
-                plan(StatementQueryOptions::default()),
+                &client,
+                &mut plan(StatementQueryOptions::default()),
                 QueryResultMode::Rows,
                 None,
                 Some(&executing_progress),

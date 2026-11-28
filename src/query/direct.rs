@@ -18,6 +18,7 @@ use crate::cancellation::{self, Operation, gate};
 use crate::clients::ClientState;
 use crate::error::{append_remedy, driver_defect, failure_reason, job_error, with_job_link};
 use crate::identifiers::ProjectIdentifier;
+use crate::parameters::QueryParameters;
 use crate::query::ExecutionProgress;
 use crate::rest::jobs::{JobClient, JobReference};
 use crate::rest::model::ErrorProto;
@@ -54,12 +55,12 @@ pub(super) struct CompletedQuery {
 pub(super) fn complete_statement_query(
     context: StatementQueryContext<'_>,
     sql: &Arc<str>,
-    parameters: Option<(&str, Vec<crate::rest::model::QueryParameter>)>,
+    parameters: Option<QueryParameters>,
     job_creation: QueryJobCreation,
     result_mode: QueryResultMode,
     what: &str,
 ) -> Result<CompletedQuery> {
-    let plan = QueryPlan::new(
+    let mut plan = QueryPlan::new(
         context.execution.billing_project_id.as_ref(),
         context.execution.statement_defaults(context.options),
         context.execution.location.as_deref(),
@@ -69,19 +70,15 @@ pub(super) fn complete_statement_query(
         context.options,
         job_creation,
     )?;
-    let Some(ended) = context.session_id else {
-        return complete_in_session(context, plan, result_mode, what);
-    };
-    let failure = match complete_in_session(context, plan.clone(), result_mode, what) {
-        Err(failure) if session_expired(&failure) => failure,
-        // The caller's `COMMIT` ended the transaction unseen, perhaps on an attempt whose answer
-        // was lost: BigQuery does not deduplicate one by request ID. Left active, every later
-        // statement would autocommit in the session.
-        Err(failure) if no_active_transaction(&failure) => {
+    let outcome = complete_in_session(context, &mut plan, result_mode, what);
+    let (ended, failure) = match (context.session_id, outcome) {
+        (Some(ended), Err(failure)) if session_expired(&failure) => (ended, failure),
+        // The caller's COMMIT may have ended the transaction even if its answer was lost.
+        (Some(ended), Err(failure)) if no_active_transaction(&failure) => {
             context.transaction.ended_by_statement(ended);
             return Err(failure);
         }
-        outcome => return outcome,
+        (_, outcome) => return outcome,
     };
     let session_id = if context.options.dry_run {
         // A dry run in the idle session a committed transaction left fails once BigQuery has
@@ -112,29 +109,25 @@ pub(super) fn complete_statement_query(
         }
         Some(session_id)
     };
-    let mut plan = plan.reissue();
-    plan.session_id.clone_from(&session_id);
-    let context = StatementQueryContext {
-        session_id: session_id.as_deref(),
-        ..context
-    };
-    complete_in_session(context, plan, result_mode, what)
+    plan.reissue();
+    plan.session_id = session_id;
+    complete_in_session(context, &mut plan, result_mode, what)
 }
 
 fn complete_in_session(
     context: StatementQueryContext<'_>,
-    plan: QueryPlan,
+    plan: &mut QueryPlan,
     result_mode: QueryResultMode,
     what: &str,
 ) -> Result<CompletedQuery> {
     let runtime = &context.execution.runtime;
-    let client = client_for(runtime, &context.execution.state, &plan)?;
+    let client = client_for(runtime, &context.execution.state, plan)?;
     let job_timeout_ms = plan.options.job_timeout_ms;
     context.operation.check()?;
     let outcome: std::result::Result<CompletedQuery, AttemptFailure> = runtime.block_on(async {
         let complete = complete_query_with_progress(
             runtime,
-            client.clone(),
+            &client,
             plan,
             result_mode,
             Some(context.operation),
@@ -144,7 +137,7 @@ fn complete_in_session(
         .await?;
         // A statement carries a session only inside the driver's transaction. When the caller's
         // SQL ends that transaction, the next statement must begin a new one.
-        if let Some(session_id) = context.session_id
+        if let Some(session_id) = plan.session_id.as_deref()
             && !context.options.dry_run
         {
             match ended_transaction(&client, Some(context.operation), &complete.metadata).await? {
@@ -166,7 +159,7 @@ fn complete_in_session(
                 key == crate::error::DETAIL_JOB_VERDICT && value == b"not_created"
             })
         });
-        if let Some(session_id) = context.session_id
+        if let Some(session_id) = plan.session_id.as_deref()
             && !context.options.dry_run
             && !failed_atomically
             && !not_created
@@ -209,7 +202,7 @@ pub(super) fn complete_context_query(
     options: &StatementQueryOptions,
     what: &str,
 ) -> Result<CompletedQuery> {
-    let plan = QueryPlan::new(
+    let mut plan = QueryPlan::new(
         billing_project_id,
         context.defaults,
         context.location,
@@ -223,8 +216,8 @@ pub(super) fn complete_context_query(
     runtime
         .block_on(complete_query_with_progress(
             runtime,
-            client,
-            plan,
+            &client,
+            &mut plan,
             QueryResultMode::MetadataOnly,
             context.operation,
             None,
@@ -237,8 +230,8 @@ pub(super) fn complete_context_query(
 /// each response's reported cost into `progress`.
 pub(super) async fn complete_query_with_progress(
     runtime: &SharedRuntime,
-    client: JobClient,
-    mut plan: QueryPlan,
+    client: &JobClient,
+    plan: &mut QueryPlan,
     result_mode: QueryResultMode,
     operation: Option<&Operation>,
     progress: Option<&ExecutionProgress>,
@@ -257,7 +250,7 @@ pub(super) async fn complete_query_with_progress(
     let mut reissues = 0;
     loop {
         match Box::pin(execute_once(
-            &client, &decoder, &plan, operation, progress, context,
+            client, &decoder, plan, operation, progress, context,
         ))
         .await
         {
@@ -271,7 +264,7 @@ pub(super) async fn complete_query_with_progress(
                 pause_before_reissue(operation, reissues)
                     .await
                     .map_err(|failure| with_job_link(failure, terminal.job.as_ref()))?;
-                plan = plan.reissue();
+                plan.reissue();
                 reissues += 1;
             }
             Err(failure) => return Err(failure),

@@ -86,7 +86,7 @@ impl QueryRequestFixture {
 
     /// Serializes the production jobs.query request, without HTTP or server work.
     pub fn encode(&self) -> Vec<u8> {
-        let super::plan::QueryIdentity::Request(request_id) = self.0.identity() else {
+        let super::plan::QueryIdentity::Request(request_id) = &self.0.identity else {
             unreachable!("the fixture uses jobs.query");
         };
         super::request::JobsQueryRequest::new(&self.0, request_id, QueryResultMode::Rows)

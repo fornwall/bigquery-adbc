@@ -98,7 +98,7 @@ fn jobs_query_metadata_only_requests_no_rows_and_drops_an_unexpected_page() {
     let execute = thread::spawn(move || {
         let result = complete(
             &execute_runtime,
-            client,
+            &client,
             plan_at(StatementQueryOptions::default(), None),
             QueryResultMode::MetadataOnly,
             "test",
@@ -133,7 +133,7 @@ fn required_job_creation_rejects_responses_without_a_job_reference() {
         let (runtime, client) = job_client(&endpoint);
         let mut plan = plan(StatementQueryOptions::default());
         plan.job_creation = QueryJobCreation::Required;
-        let failure = complete(&runtime, client, plan, QueryResultMode::Rows, "test").unwrap_err();
+        let failure = complete(&runtime, &client, plan, QueryResultMode::Rows, "test").unwrap_err();
 
         assert_failure(
             &failure,
@@ -170,7 +170,7 @@ fn dry_insert_without_location_is_synchronous_and_does_not_invent_a_job() {
     let (runtime, client) = job_client(&endpoint);
     let completed = complete(
         &runtime,
-        client,
+        &client,
         plan_at(
             StatementQueryOptions {
                 dry_run: true,
@@ -292,7 +292,7 @@ fn a_lost_destination_insert_without_location_is_found_in_the_destination_datase
     let client = client.with_dataset_locations(state.dataset_locations(&runtime).unwrap());
     complete(
         &runtime,
-        client,
+        &client,
         plan,
         QueryResultMode::MetadataOnly,
         "test",
@@ -401,7 +401,7 @@ fn destination_insert_requests_no_rows_and_drops_an_unexpected_page() {
     let (runtime, client) = job_client(&endpoint);
     let completed = complete(
         &runtime,
-        client,
+        &client,
         plan,
         QueryResultMode::MetadataOnly,
         "test",
@@ -466,7 +466,7 @@ fn dry_insert_requires_a_done_status() {
     let (runtime, client) = job_client(&endpoint);
     let failure = complete(
         &runtime,
-        client,
+        &client,
         plan_at(
             StatementQueryOptions {
                 dry_run: true,

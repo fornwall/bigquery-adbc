@@ -169,8 +169,8 @@ fn cancellation_after_the_post_keeps_the_late_response_and_cancels_its_job() {
     let failure = runtime
         .block_on(complete_query_with_progress(
             &runtime,
-            client,
-            plan(StatementQueryOptions::default()),
+            &client,
+            &mut plan(StatementQueryOptions::default()),
             QueryResultMode::Rows,
             Some(&operation),
             None,

@@ -15,8 +15,7 @@ use crate::cancellation::Operation;
 use crate::clients::ClientState;
 use crate::error::error;
 use crate::identifiers::ProjectIdentifier;
-use crate::parameters::parameter_schema;
-use crate::rest::model::QueryParameter;
+use crate::parameters::{ParameterMode, QueryParameters, parameter_schema};
 use crate::runtime::SharedRuntime;
 
 mod context;
@@ -75,7 +74,7 @@ impl QueryResultMode {
 pub(crate) fn execute_query(
     context: StatementQueryContext<'_>,
     sql: &Arc<str>,
-    parameters: Option<(&str, Vec<QueryParameter>)>,
+    parameters: Option<QueryParameters>,
 ) -> Result<(Box<dyn RecordBatchReader + Send + 'static>, Option<i64>)> {
     let complete = direct::complete_statement_query(
         context,
@@ -117,7 +116,7 @@ pub(crate) struct QueryPartition {
 pub(crate) fn execute_query_partition_with_parameters(
     context: StatementQueryContext<'_>,
     sql: &Arc<str>,
-    parameters: Option<(&str, Vec<QueryParameter>)>,
+    parameters: Option<QueryParameters>,
 ) -> Result<QueryPartition> {
     let complete = direct::complete_statement_query(
         context,
@@ -235,7 +234,7 @@ pub(crate) fn execute_driver_statement(
 pub(crate) fn execute_update_with_parameters(
     context: StatementQueryContext<'_>,
     sql: &Arc<str>,
-    parameters: Option<(&str, Vec<QueryParameter>)>,
+    parameters: Option<QueryParameters>,
 ) -> Result<Option<i64>> {
     let complete = direct::complete_statement_query(
         context,
@@ -259,7 +258,7 @@ pub(crate) fn execute_update_with_parameters(
 pub(crate) fn execute_schema(
     context: StatementQueryContext<'_>,
     sql: &Arc<str>,
-    parameters: Option<(&str, Vec<QueryParameter>)>,
+    parameters: Option<QueryParameters>,
 ) -> Result<Schema> {
     let metadata = describe_query(context, sql, parameters, "BigQuery dry run failed")?;
     dry_run_schema(&metadata, "BigQuery dry run").map(|schema| schema.as_ref().clone())
@@ -268,12 +267,15 @@ pub(crate) fn execute_schema(
 pub(crate) fn execute_parameter_schema(
     context: StatementQueryContext<'_>,
     sql: &Arc<str>,
-    parameter_mode: &str,
+    mode: ParameterMode,
 ) -> Result<Schema> {
     let metadata = describe_query(
         context,
         sql,
-        Some((parameter_mode, Vec::new())),
+        Some(QueryParameters {
+            mode,
+            values: Vec::new(),
+        }),
         "BigQuery parameter schema dry run failed",
     )?;
     let parameters = metadata
@@ -294,7 +296,7 @@ pub(crate) fn execute_parameter_schema(
 fn describe_query(
     context: StatementQueryContext<'_>,
     sql: &Arc<str>,
-    parameters: Option<(&str, Vec<QueryParameter>)>,
+    parameters: Option<QueryParameters>,
     failure_context: &str,
 ) -> Result<response::QueryMetadata> {
     let options = StatementQueryOptions {

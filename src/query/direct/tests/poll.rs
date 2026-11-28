@@ -106,7 +106,7 @@ fn instant_incomplete_answers_are_paced_rather_than_spun_on() {
     let started = std::time::Instant::now();
     complete(
         &runtime,
-        client,
+        &client,
         plan(StatementQueryOptions::default()),
         QueryResultMode::Rows,
         "test",

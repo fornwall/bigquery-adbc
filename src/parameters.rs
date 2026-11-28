@@ -40,6 +40,12 @@ string_enum! {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct QueryParameters {
+    pub(crate) mode: ParameterMode,
+    pub(crate) values: Vec<QueryParameter>,
+}
+
 impl ParameterMode {
     pub(crate) const fn as_bigquery_value(self) -> &'static str {
         match self {

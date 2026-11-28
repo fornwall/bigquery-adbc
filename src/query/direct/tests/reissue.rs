@@ -111,22 +111,3 @@ fn a_failed_script_is_reported_rather_than_run_again() {
         );
     }
 }
-
-#[test]
-fn reissue_keeps_route_and_query_but_refreshes_identity() {
-    for mut options in [
-        StatementQueryOptions::default(),
-        StatementQueryOptions {
-            dry_run: true,
-            ..StatementQueryOptions::default()
-        },
-    ] {
-        options.reservation = Some(Arc::from("none"));
-        let original = plan(options);
-        let reissued = original.clone().reissue();
-        assert_eq!(reissued.inserts_job(), original.inserts_job());
-        assert_eq!(reissued.sql, original.sql);
-        assert_eq!(reissued.options, original.options);
-        assert_ne!(reissued.identity(), original.identity());
-    }
-}
