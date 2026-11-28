@@ -71,6 +71,27 @@ size -A libadbc_driver_bigquery.so
 The x86-64 Linux wheel is smaller by its
 [code folding and path remapping](#the-linux-wheel-folds-code-and-remaps-paths).
 
+## Release optimization level
+
+The release profile sets `opt-level = "z"` for the driver and its dependencies. On x86-64 Linux
+with Rust 1.100.0, the stripped library shrank from 8,716,168 bytes with the per-package profile
+at `7e244d9` to 6,845,576 bytes (21.5%).
+
+```sh
+cargo rustc --release --locked --lib --crate-type cdylib
+stat -c '%s' target/release/libadbc_driver_bigquery.so
+```
+
+In the local REST benchmark, decoding 1,000 pages of 1,024 rows with 16 columns took 0.93 s with
+the per-package profile and 1.58 s with `"z"` (medians of three runs per build, alternating
+order). Wall time includes fixture setup. Each run used CPU 8 on an AMD Ryzen 9 7950X3D.
+
+```sh
+cargo bench --locked --features benchmark --bench rest_rows --no-run
+# Use the benchmark executable path printed by Cargo.
+BENCH_COUNT=wide/decode/1024 /usr/bin/time -f '%e' taskset -c 8 /path/to/rest_rows
+```
+
 ## Release builds compile logging out
 
 The library installs no logger or subscriber, so its private `tracing` and `log` copies use
@@ -112,7 +133,7 @@ adding 44,800.
 | Spawned futures boxed as task types Tokio already instantiates (`DetachedTask`, `ProducerTask`) | -15,328; -12,640; -8,064 |
 | Session creation, transaction control and connection cleanup share one `Box<dyn FnOnce() + Send>` blocking-task type (`DriverRuntime::spawn_detached_blocking`; `.text` -11,392, `.eh_frame` -1,144); query submission and row conversion keep their own | -16,880 |
 | Boxing that shares no existing instantiation grows the file: `tables.get` fan-out task, `Operation::wait` | +1,504; +5,856 |
-| Per-package `opt-level`: control-plane crates at `"z"`, the HTTP and TLS stream glue at `"s"`, data-path crates at 3. Versus no per-package levels; versus the same crates at 14 `"z"` and 56 `"s"` | -1,177,480; -67,168 |
+| Former per-package profile, compared with Cargo's default release level and with the earlier mix of 14 crates at `"z"` and 56 at `"s"`, respectively | -1,177,480; -67,168 |
 | `flatbuffers`, which reads and writes only per-message IPC headers, at `"z"` ([throughput](#flatbuffers-at-z)) | -16,792 |
 | `adbc_core` (ADBC schemas, option names, errors) and `tokio-util` (cancellation tokens, the gRPC request buffer's sender) at `"z"`; `prost-types` there grows the file | -11,560; +1,152 |
 | No overflow checks in dependencies except the four `arrow-*` crates whose arithmetic feeds `unsafe` indexing | -105,256 |
@@ -129,19 +150,16 @@ adding 44,800.
 | Capped service-error summaries share one loop through a borrowed iterator | -1,600 |
 | Canonical option-enum names share one out-of-line case-insensitive scan; an unmatched name takes the legacy-alias lookup (keeping per-enum lookups `inline(never)` instead: +448; [speed](#shared-option-name-scan)) | -1,952 |
 
-The data-path crates at `opt-level` 3 are this crate, `arrow-*`, `serde_json`, `tokio`, `ring`,
-`lz4_flex`, `chrono`, `once_cell`, `prost` and `num-bigint`. The stream glue at `"s"` is
-`tokio-rustls`, `tonic-prost`, `http-body`, `http-body-util`, `httparse`, `slab` and `smallvec`;
-moving it to `"z"` would save 9,216 bytes. A root-package override
-(`[profile.release.package.bigquery-adbc]`) silently disables `strip = true` and ships a 15 MB
-library; the `"*"` spelling does not.
+The former profile kept data-path crates at level 3. Changing just the seven HTTP and TLS stream
+dependencies from `"s"` to `"z"` saved 9,216 bytes on that tree. A root-package override
+(`[profile.release.package.bigquery-adbc]`) disabled stripping and produced a 15 MB library.
 
 ### `flatbuffers` at `"z"`
 
 Alternating pinned runs of the `ipc` benchmark (`taskset -c 8`; base, `"z"`, `"z"`, base) kept
 every case's best median within -3% and +6% of the base, inside the base runs' own spread; the
 largest ratio is the 1-row scalar encode at 11 ns. `memchr`, which `serde_json` scans strings with,
-and `hashbrown` would save 2,816 and 2,072 bytes at `"s"`, but stay at 3.
+and `hashbrown` saved 2,816 and 2,072 bytes at `"s"` in the same per-package experiments.
 
 ### Shared option-name scan
 

@@ -23,6 +23,8 @@ changes.
 
 ### Changed
 
+- Build the release driver and its dependencies with `opt-level = "z"`, reducing the stripped
+  Linux x86-64 library size by 21.5%. The local wide-row REST decoding benchmark took 70% longer.
 - Reduce allocations when reading back dbt authorized-view options.
 - Refresh Arrow, Google Cloud SDK and Foundry validation Git pins, Rust and Python lockfiles,
   and Python development tools. Google Cloud Rust now labels its BigQuery crate 0.20.0 after
