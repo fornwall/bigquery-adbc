@@ -35,7 +35,7 @@ pub(crate) fn execute_csv_load(
     operation: &Operation,
     csv: CsvSeedFile<'_>,
     schema: &TableSchema,
-    delimiter: &str,
+    delimiter: char,
 ) -> Result<FinishedJob> {
     in_job_location(
         execution,
@@ -203,7 +203,7 @@ fn build_load_request(
     options: &StatementQueryOptions,
     destination: &QualifiedTableName,
     schema: &TableSchema,
-    delimiter: &str,
+    delimiter: char,
     reference: JobReference,
 ) -> Result<JobRequest> {
     let configuration = JobConfiguration::new(
@@ -235,7 +235,7 @@ pub(super) struct LoadConfiguration<'a> {
     destination_table: TableId<'a>,
     create_disposition: &'static str,
     write_disposition: &'static str,
-    field_delimiter: &'a str,
+    field_delimiter: char,
     skip_leading_rows: i32,
     allow_quoted_newlines: bool,
     source_format: &'static str,

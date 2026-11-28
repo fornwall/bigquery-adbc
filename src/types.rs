@@ -254,7 +254,7 @@ macro_rules! bigquery_types {
 
             /// Whether the type is complete on its own, rather than parameterized by element
             /// types.
-            const fn is_scalar(self) -> bool {
+            pub(crate) const fn is_scalar(self) -> bool {
                 match self {
                     $(Self::$variant => $scalar,)+
                 }

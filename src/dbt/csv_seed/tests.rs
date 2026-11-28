@@ -15,11 +15,8 @@ fn field(name: &str, physical_type: DataType, logical_type: &str) -> Field {
 
 /// The load job's schema fields for a seed declaring `fields`, as the JSON the job sends.
 fn load_fields(fields: Vec<Field>) -> JsonValue {
-    let mut options = CsvSeedOptions::default();
-    options
-        .set_schema(encode_schema_fixture(&Schema::new(fields)))
-        .unwrap();
-    serde_json::to_value(options.schema.unwrap()).unwrap()["fields"].take()
+    let schema = super::load_schema(&encode_schema_fixture(&Schema::new(fields))).unwrap();
+    serde_json::to_value(schema.fields).unwrap()
 }
 
 /// One nullable load column of `type`, with `parameters` such as a precision.
@@ -103,13 +100,10 @@ fn a_missing_seed_file_is_rejected_without_reading_the_seed() {
         .unwrap();
     let path = std::env::temp_dir().join(format!("adbc-missing-seed-{}.csv", std::process::id()));
     let _ = std::fs::remove_file(&path);
-    options.set_filepath(path.to_string_lossy().into_owned());
-
-    let mut directory = options.clone();
-    directory.set_filepath(std::env::temp_dir().to_string_lossy().into_owned());
-    // A directory opens on Unix and is refused as no regular file; Windows refuses to open it.
-    let error = directory.open_seed().unwrap_err();
+    options.filepath = Some(std::env::temp_dir().to_string_lossy().into_owned());
+    let error = options.open_seed().unwrap_err();
     assert_eq!(error.status, Status::InvalidArguments, "{}", error.message);
+    options.filepath = Some(path.to_string_lossy().into_owned());
     let error = options.open_seed().unwrap_err();
     assert_eq!(error.status, Status::InvalidArguments, "{}", error.message);
     assert!(
@@ -168,11 +162,11 @@ fn a_missing_seed_file_is_rejected_without_reading_the_seed() {
 #[test]
 fn delimiter_and_schema_are_validated_when_set() {
     let mut options = CsvSeedOptions::default();
-    assert_eq!(options.delimiter(), ",");
+    assert_eq!(options.delimiter, ',');
     options.set_delimiter("|").unwrap();
-    assert_eq!(options.delimiter(), "|");
+    assert_eq!(options.delimiter, '|');
     options.set_delimiter("").unwrap();
-    assert_eq!(options.delimiter(), ",");
+    assert_eq!(options.delimiter, ',');
     for delimiter in ["::", "§"] {
         let error = options.set_delimiter(delimiter).unwrap_err();
         assert_eq!(error.status, Status::InvalidArguments);

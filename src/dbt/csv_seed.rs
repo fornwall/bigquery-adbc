@@ -1,7 +1,7 @@
 //! dbt 2.0's option-only CSV seed ingestion adapter.
 
 use adbc_core::error::Result;
-use arrow_schema::{DataType, Field};
+use arrow_schema::Field;
 
 use super::missing_option;
 use super::statement::DbtOperation;
@@ -9,10 +9,12 @@ use crate::BigQueryStatementOption;
 use crate::arrow_ipc_bigquery::reader::decode_schema as decode_ipc_schema;
 use crate::error::{invalid_argument, not_implemented, unreadable_file};
 use crate::rest::model::{TableFieldSchema, TableSchema};
-use crate::types::decimal::{BigQueryDecimalType, bigquery_decimal_data_type, decimal_mapping};
+use crate::types::decimal::{
+    BigQueryDecimalType, DecimalMapping, bigquery_decimal_data_type, decimal_mapping,
+};
 use crate::types::{BIGQUERY_TYPE_METADATA_KEY, BigQueryType, scalar_arrow_field_type};
 
-const DEFAULT_DELIMITER: u8 = b',';
+const DEFAULT_DELIMITER: char = ',';
 
 /// An opened seed and the length snapshotted for its streamed multipart framing.
 #[derive(Debug)]
@@ -55,13 +57,11 @@ impl<'a> CsvSeedFile<'a> {
     }
 }
 
-#[derive(Clone)]
 pub(crate) struct CsvSeedOptions {
-    filepath: Option<String>,
-    delimiter: u8,
-    encoded_schema: Option<Vec<u8>>,
-    /// The load job's schema, built from the declared one when it is set.
-    schema: Option<TableSchema>,
+    pub(super) filepath: Option<String>,
+    pub(super) delimiter: char,
+    /// Keep the original IPC bytes for option read-back alongside the validated load schema.
+    schema: Option<(Vec<u8>, TableSchema)>,
 }
 
 impl std::fmt::Debug for CsvSeedOptions {
@@ -69,7 +69,7 @@ impl std::fmt::Debug for CsvSeedOptions {
         formatter
             .debug_struct("CsvSeedOptions")
             .field("filepath_set", &self.filepath.is_some())
-            .field("delimiter", &char::from(self.delimiter))
+            .field("delimiter", &self.delimiter)
             .field("schema_set", &self.schema.is_some())
             .finish()
     }
@@ -80,55 +80,34 @@ impl Default for CsvSeedOptions {
         Self {
             filepath: None,
             delimiter: DEFAULT_DELIMITER,
-            encoded_schema: None,
             schema: None,
         }
     }
 }
 
 impl CsvSeedOptions {
-    pub(crate) fn is_active(&self) -> bool {
-        self.filepath.is_some()
-    }
-
-    pub(crate) fn set_filepath(&mut self, value: String) {
-        self.filepath = (!value.is_empty()).then_some(value);
-    }
-
-    pub(crate) fn filepath(&self) -> Option<&str> {
-        self.filepath.as_deref()
-    }
-
     pub(crate) fn set_delimiter(&mut self, value: &str) -> Result<()> {
-        self.delimiter = if value.is_empty() {
-            DEFAULT_DELIMITER
-        } else {
-            match value.as_bytes() {
-                [delimiter] if delimiter.is_ascii() => *delimiter,
-                _ => {
-                    return Err(invalid_argument(format!(
-                        "BigQuery option {} must be one ASCII character",
-                        BigQueryStatementOption::CsvDelimiter.as_str()
-                    )));
-                }
+        self.delimiter = match value.as_bytes() {
+            [] => DEFAULT_DELIMITER,
+            [byte] if byte.is_ascii() => char::from(*byte),
+            _ => {
+                return Err(invalid_argument(format!(
+                    "BigQuery option {} must be one ASCII character",
+                    BigQueryStatementOption::CsvDelimiter.as_str()
+                )));
             }
         };
         Ok(())
     }
 
-    pub(crate) fn delimiter(&self) -> String {
-        char::from(self.delimiter).to_string()
-    }
-
     pub(crate) fn set_schema(&mut self, encoded: Vec<u8>) -> Result<()> {
         let schema = load_schema(&encoded)?;
-        self.encoded_schema = Some(encoded);
-        self.schema = Some(schema);
+        self.schema = Some((encoded, schema));
         Ok(())
     }
 
     pub(crate) fn encoded_schema(&self) -> Option<&[u8]> {
-        self.encoded_schema.as_deref()
+        self.schema.as_ref().map(|(encoded, _)| encoded.as_slice())
     }
 
     /// Opens the seed (see [`CsvSeedFile::open`]) and answers it with the load job's schema.
@@ -138,7 +117,7 @@ impl CsvSeedOptions {
             .filepath
             .as_deref()
             .ok_or_else(|| missing(BigQueryStatementOption::CsvFilepath))?;
-        let schema = self
+        let (_, schema) = self
             .schema
             .as_ref()
             .ok_or_else(|| missing(BigQueryStatementOption::CsvSchema))?;
@@ -146,12 +125,7 @@ impl CsvSeedOptions {
     }
 }
 
-/// The load job's schema for the declared Arrow schema.
-///
-/// Each column gets exactly the type its `BIGQUERY:type` metadata (dbt's `column_types`) declares,
-/// parameters included, as `CREATE TABLE` would give it; BigQuery parses the CSV text itself, so
-/// no Arrow value domain constrains the declaration. A column without that metadata takes the type
-/// its Arrow type implies.
+/// dbt's explicit column type overrides the Arrow type because BigQuery parses the CSV text.
 fn load_schema(encoded: &[u8]) -> Result<TableSchema> {
     let schema = decode_ipc_schema(encoded).map_err(|source| {
         invalid_argument(format!(
@@ -174,19 +148,15 @@ fn load_schema(encoded: &[u8]) -> Result<TableSchema> {
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TypeParameters {
-    Decimal {
-        decimal_type: BigQueryDecimalType,
-        precision: u8,
-        scale: i8,
-    },
-    MaxLength(i64),
+enum SeedType {
+    Plain(BigQueryType),
+    Decimal(DecimalMapping),
+    Limited(BigQueryType, i64),
 }
 
 fn load_field(field: &Field) -> Result<TableFieldSchema> {
     let logical_name = field.metadata().get(BIGQUERY_TYPE_METADATA_KEY);
-    let (logical_type, parameters) = match logical_name {
+    let seed_type = match logical_name {
         Some(logical_name) => parse_logical_type(logical_name).ok_or_else(|| {
             not_implemented(format!(
                 "BigQuery CSV seed field {:?} has unsupported GoogleSQL type {logical_name:?}",
@@ -195,15 +165,8 @@ fn load_field(field: &Field) -> Result<TableFieldSchema> {
         })?,
         None => logical_type_from_physical(field)?,
     };
-    if logical_type.canonical_data_type().is_none() {
-        return Err(not_implemented(format!(
-            "BigQuery CSV seed field {:?} has unsupported composite GoogleSQL type",
-            field.name(),
-        )));
-    }
     let mut result = TableFieldSchema {
         name: field.name().clone(),
-        r#type: logical_type.rest().to_owned(),
         mode: if field.is_nullable() {
             "NULLABLE"
         } else {
@@ -212,24 +175,31 @@ fn load_field(field: &Field) -> Result<TableFieldSchema> {
         .to_owned(),
         ..TableFieldSchema::default()
     };
-    match parameters {
-        Some(TypeParameters::Decimal {
-            decimal_type,
-            precision,
-            scale,
-        }) => {
+    let kind = match seed_type {
+        SeedType::Plain(kind) => kind,
+        SeedType::Limited(kind, length) => {
+            result.max_length = length;
+            kind
+        }
+        SeedType::Decimal(mapping) => {
             // Zero precision would read as the parameter-free type.
-            if precision == 0 {
+            if mapping.precision == 0 {
                 return Err(invalid_decimal(field, "precision must be at least 1"));
             }
-            bigquery_decimal_data_type(decimal_type, i64::from(precision), i64::from(scale))
+            result.precision = i64::from(mapping.precision);
+            result.scale = i64::from(mapping.scale);
+            bigquery_decimal_data_type(mapping.bigquery_type, result.precision, result.scale)
                 .map_err(|reason| invalid_decimal(field, &reason))?;
-            result.precision = i64::from(precision);
-            result.scale = i64::from(scale);
+            mapping.bigquery_type.bigquery_type()
         }
-        Some(TypeParameters::MaxLength(max_length)) => result.max_length = max_length,
-        None => {}
+    };
+    if !kind.is_scalar() {
+        return Err(not_implemented(format!(
+            "BigQuery CSV seed field {:?} has unsupported composite GoogleSQL type",
+            field.name(),
+        )));
     }
+    result.r#type = kind.rest().to_owned();
     Ok(result)
 }
 
@@ -241,10 +211,12 @@ fn invalid_decimal(field: &Field, reason: &str) -> adbc_core::error::Error {
     ))
 }
 
-fn parse_logical_type(value: &str) -> Option<(BigQueryType, Option<TypeParameters>)> {
+fn parse_logical_type(value: &str) -> Option<SeedType> {
     let upper = value.trim().to_ascii_uppercase();
-    let separator = upper.find(['<', '(']);
-    let name = separator.map_or(upper.as_str(), |index| upper[..index].trim());
+    let (name, parameters) = match upper.split_once('(') {
+        Some((name, tail)) => (name.trim_end(), Some(tail.strip_suffix(')')?)),
+        None => (upper.as_str(), None),
+    };
     let name = match name {
         "TEXT" => "STRING",
         "INTEGER" => "INT64",
@@ -255,67 +227,45 @@ fn parse_logical_type(value: &str) -> Option<(BigQueryType, Option<TypeParameter
         name => name,
     };
     let logical_type = BigQueryType::from_sql(name)?;
-    let parameters = match separator {
-        Some(index) if upper.as_bytes().get(index) == Some(&b'(') => {
-            let parameters = upper.get(index + 1..)?.strip_suffix(')')?;
-            match logical_type {
-                BigQueryType::Numeric | BigQueryType::BigNumeric => {
-                    let mut values = parameters.split(',').map(str::trim);
-                    let precision = values.next()?.parse().ok()?;
-                    let scale = values.next().map_or(Some(0), |value| value.parse().ok())?;
-                    if values.next().is_some() {
-                        return None;
-                    }
-                    Some(TypeParameters::Decimal {
-                        decimal_type: BigQueryDecimalType::from_name(logical_type.sql())?,
-                        precision,
-                        scale,
-                    })
-                }
-                BigQueryType::String | BigQueryType::Bytes => {
-                    let max_length = parameters.trim().parse::<i64>().ok()?;
-                    if max_length <= 0 {
-                        return None;
-                    }
-                    Some(TypeParameters::MaxLength(max_length))
-                }
-                _ => return None,
-            }
-        }
-        // Composite syntax is not valid for a scalar seed field. Composite CSV columns are not
-        // implemented, so reject the whole spelling rather than silently discarding its suffix.
-        Some(_) => return None,
-        None => None,
+    let Some(parameters) = parameters else {
+        return Some(SeedType::Plain(logical_type));
     };
-    Some((logical_type, parameters))
+    match logical_type {
+        BigQueryType::Numeric | BigQueryType::BigNumeric => {
+            let (precision, scale) = parameters.split_once(',').unwrap_or((parameters, "0"));
+            Some(SeedType::Decimal(DecimalMapping {
+                bigquery_type: BigQueryDecimalType::from_name(logical_type.sql())?,
+                precision: precision.trim().parse().ok()?,
+                scale: scale.trim().parse().ok()?,
+            }))
+        }
+        BigQueryType::String | BigQueryType::Bytes => {
+            let length = parameters.trim().parse().ok()?;
+            (length > 0).then_some(SeedType::Limited(logical_type, length))
+        }
+        _ => None,
+    }
 }
 
-fn logical_type_from_physical(field: &Field) -> Result<(BigQueryType, Option<TypeParameters>)> {
+fn logical_type_from_physical(field: &Field) -> Result<SeedType> {
     if let Some(logical_type) =
         scalar_arrow_field_type(field.data_type(), field, "BigQuery CSV seed field")?
     {
-        return Ok((logical_type, None));
+        return Ok(SeedType::Plain(logical_type));
     }
     match field.data_type() {
-        data_type @ (DataType::Decimal32(_, _)
-        | DataType::Decimal64(_, _)
-        | DataType::Decimal128(_, _)
-        | DataType::Decimal256(_, _)) => {
+        data_type if data_type.is_decimal() => {
             let mapping = decimal_mapping(data_type, None).map_err(|source| {
                 invalid_argument(format!(
                     "BigQuery CSV seed field {:?} has invalid Arrow decimal type: {source}",
                     field.name()
                 ))
             })?;
-            // Without a declaration the Arrow type decides, as for an ingest: declaring the
-            // widest BIGNUMERIC's (76, 38) would narrow the column below its Arrow domain.
-            let parameters =
-                (!mapping.narrows_its_arrow_domain()).then_some(TypeParameters::Decimal {
-                    decimal_type: mapping.bigquery_type,
-                    precision: mapping.precision,
-                    scale: mapping.scale,
-                });
-            Ok((mapping.bigquery_type.bigquery_type(), parameters))
+            Ok(if mapping.narrows_its_arrow_domain() {
+                SeedType::Plain(mapping.bigquery_type.bigquery_type())
+            } else {
+                SeedType::Decimal(mapping)
+            })
         }
         data_type => Err(not_implemented(format!(
             "BigQuery CSV seed field {:?} has unsupported Arrow type {data_type}",

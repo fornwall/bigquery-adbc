@@ -124,7 +124,7 @@ fn load_metadata_is_compact_explicit_and_keeps_job_options() {
         reservation: Some(Arc::from("projects/p/locations/EU/reservations/r")),
         ..StatementQueryOptions::default()
     };
-    let request = build_load_request(&options, &destination(), &schema, ";", reference()).unwrap();
+    let request = build_load_request(&options, &destination(), &schema, ';', reference()).unwrap();
     let body: serde_json::Value = serde_json::from_slice(request.body()).unwrap();
 
     assert_eq!(body["jobReference"]["projectId"], "example-project");

@@ -224,8 +224,8 @@ impl DbtStatementState {
             }
             BigQueryStatementOption::CsvFilepath => {
                 let value = string_value(key, value)?;
-                self.csv_seed.set_filepath(value);
-                self.csv_seed.is_active().then_some(DbtMode::CsvSeed)
+                self.csv_seed.filepath = (!value.is_empty()).then_some(value);
+                self.csv_seed.filepath.is_some().then_some(DbtMode::CsvSeed)
             }
             BigQueryStatementOption::CsvSchema => {
                 self.csv_seed.set_schema(bytes_value(key, value)?)?;
@@ -299,8 +299,8 @@ impl DbtStatementState {
             BigQueryStatementOption::GetDatasetLocation => {
                 self.dataset_location.option_value().map(str::to_owned)
             }
-            BigQueryStatementOption::CsvDelimiter => Some(self.csv_seed.delimiter()),
-            BigQueryStatementOption::CsvFilepath => self.csv_seed.filepath().map(str::to_owned),
+            BigQueryStatementOption::CsvDelimiter => Some(self.csv_seed.delimiter.to_string()),
+            BigQueryStatementOption::CsvFilepath => self.csv_seed.filepath.clone(),
             BigQueryStatementOption::CopyTableSource => self
                 .table_copy
                 .source
@@ -398,7 +398,7 @@ impl DbtStatementState {
         // machinery may turn into a lone comment. Neither may discard the CSV seed, table copy or
         // python-model state configured before it; otherwise, setting SQL still exits ingest.
         if has_no_statement(query)
-            && (self.csv_seed.is_active() || self.table_copy.is_active() || python_model)
+            && (self.csv_seed.filepath.is_some() || self.table_copy.is_active() || python_model)
         {
             return SqlDisposition::Store;
         }
@@ -411,7 +411,7 @@ impl DbtStatementState {
             Some(DbtOperation::DatasetAuthorization)
         } else if self.dataset_location.is_active() {
             Some(DbtOperation::DatasetLocation)
-        } else if self.csv_seed.is_active() {
+        } else if self.csv_seed.filepath.is_some() {
             Some(DbtOperation::CsvSeed)
         } else if self.table_mutation.is_active() {
             Some(DbtOperation::TableMutation)
@@ -472,7 +472,7 @@ impl DbtStatementState {
                     operation,
                     csv,
                     schema,
-                    &self.csv_seed.delimiter(),
+                    self.csv_seed.delimiter,
                 )
             })
             .map(OptionOnlyOutcome::from)
