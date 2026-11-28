@@ -40,8 +40,6 @@ impl BigQueryDatabase {
                     error
                 })?;
         }
-        // Applying the authority and credentials above went through the option path, which marks
-        // them explicit.
         staged.endpoint_from_uri = true;
         staged.credentials_from_uri = staged.credentials.is_some();
         self.config = staged;
@@ -79,12 +77,12 @@ fn apply_option(
         }
         // Project, dataset and location affect new connections, not cached clients.
         O::ProjectId => {
-            config.project_id = project_identifier(key, value)?;
+            config.project_id = ProjectIdentifier::from_option(key, value)?;
             return Ok(false);
         }
         O::DatasetId => {
             validate_dataset_id(&format!("BigQuery option {key}"), &value)?;
-            config.dataset_id = nonempty_arc(value);
+            config.dataset_id = nonempty(value);
             return Ok(false);
         }
         O::Location => {
@@ -93,7 +91,7 @@ fn apply_option(
                 &value,
                 "a location name such as US, EU, or us-central1",
             )?;
-            config.location = nonempty_arc(value);
+            config.location = nonempty(value);
             return Ok(false);
         }
         O::AllowUntrustedEndpoint => {
@@ -103,47 +101,49 @@ fn apply_option(
             config.authentication_type = enum_value(key, OptionValue::String(value))?;
         }
         O::AuthenticationCredentials => {
-            config.credentials = nonempty_secret(value);
+            config.credentials = nonempty(value);
             config.credentials_from_uri = false;
         }
         O::AuthenticationCredentialsType => {
             config.credentials_type = optional_enum_value(key, OptionValue::String(value))?;
         }
         O::AuthenticationClientId => {
-            config.user_authentication.client_id = nonempty_arc(value);
+            config.user_authentication.client_id = nonempty(value);
         }
         O::AuthenticationClientSecret => {
-            config.user_authentication.client_secret = nonempty_secret(value);
+            config.user_authentication.client_secret = nonempty(value);
         }
         O::AuthenticationRefreshToken => {
-            config.user_authentication.refresh_token = nonempty_secret(value);
+            config.user_authentication.refresh_token = nonempty(value);
         }
-        O::AuthenticationAccessToken => config.access_token = nonempty_secret(value),
+        O::AuthenticationAccessToken => config.access_token = nonempty(value),
         O::AuthenticationAccessTokenEndpoint => {
             reject_whitespace(key, &value, "a token endpoint URL")?;
-            config.user_authentication.access_token_endpoint = nonempty_arc(value);
+            config.user_authentication.access_token_endpoint = nonempty(value);
         }
-        O::AuthenticationQuotaProject => config.quota_project = project_identifier(key, value)?,
+        O::AuthenticationQuotaProject => {
+            config.quota_project = ProjectIdentifier::from_option(key, value)?
+        }
         O::AuthenticationScopes => {
             config.scopes = parse_comma_separated(key, &value, "OAuth scope URLs")?;
         }
         O::AuthenticationExternalAccountAudience => {
             reject_whitespace(key, &value, "a workload identity pool provider resource")?;
             reject_workforce_pool_audience(key, &value)?;
-            config.external_account.audience = nonempty_arc(value);
+            config.external_account.audience = nonempty(value);
         }
         O::AuthenticationExternalAccountRequestUrl => {
             reject_malformed_request_url(key, &value)?;
-            config.external_account.request_url = nonempty_secret(value);
+            config.external_account.request_url = nonempty(value);
         }
         O::AuthenticationExternalAccountRequestData => {
-            config.external_account.request_data = nonempty_secret(value);
+            config.external_account.request_data = nonempty(value);
         }
         O::AuthenticationExternalAccountImpersonationUrl => {
             if !value.is_empty() {
                 impersonation_principal(&value)?;
             }
-            config.external_account.impersonation_url = nonempty_arc(value);
+            config.external_account.impersonation_url = nonempty(value);
         }
         O::AuthenticationExternalAccountSubjectTokenType => {
             if !value.is_empty() && !SUBJECT_TOKEN_TYPES.contains(&value.as_str()) {
@@ -158,17 +158,17 @@ fn apply_option(
                     BigQueryAuthenticationType::JsonCredentialString.as_str(),
                 )));
             }
-            config.external_account.subject_token_type = nonempty_arc(value);
+            config.external_account.subject_token_type = nonempty(value);
         }
         O::AuthenticationExternalAccountTokenUrl => {
             reject_whitespace(key, &value, "a token endpoint URL")?;
-            config.external_account.token_url = nonempty_arc(value);
+            config.external_account.token_url = nonempty(value);
         }
         O::ImpersonationTargetPrincipal => {
             if !value.is_empty() && !valid_service_account_principal(&value) {
                 return Err(invalid_service_account_principal(key, None));
             }
-            config.impersonation.target_principal = nonempty_arc(value);
+            config.impersonation.target_principal = nonempty(value);
         }
         O::ImpersonationDelegates => {
             let delegates = parse_comma_separated(key, &value, "service account email addresses")?;
@@ -201,7 +201,7 @@ fn apply_option(
                     "BigQuery option {key} must be printable ASCII text, such as my-app/1.0"
                 )));
             }
-            config.user_agent = nonempty_arc(value);
+            config.user_agent = nonempty(value);
         }
     }
     Ok(true)
@@ -342,13 +342,6 @@ fn service_endpoint(option: BigQueryDatabaseOption) -> ServiceEndpointKind {
     ServiceEndpointKind::from_option(option).expect("the caller matched an endpoint option")
 }
 
-/// A project option's value, which the empty string clears.
-fn project_identifier(key: &str, value: String) -> Result<Option<ProjectIdentifier>> {
-    (!value.is_empty())
-        .then(|| ProjectIdentifier::try_new_from(&format!("the {key} option"), value))
-        .transpose()
-}
-
 /// A comma-separated list option, which is unset when empty.
 fn configured_list(option: BigQueryDatabaseOption, values: &[Arc<str>]) -> Result<String> {
     if values.is_empty() {
@@ -384,12 +377,8 @@ fn reject_whitespace(key: &str, value: &str, requirement: &str) -> Result<()> {
     Ok(())
 }
 
-fn nonempty_arc(value: String) -> Option<Arc<str>> {
-    (!value.is_empty()).then(|| Arc::from(value))
-}
-
-fn nonempty_secret(value: String) -> Option<Secret> {
-    (!value.is_empty()).then(|| Secret::from(value))
+fn nonempty<T: From<String>>(value: String) -> Option<T> {
+    (!value.is_empty()).then(|| T::from(value))
 }
 
 /// Splits a list option. An empty value clears the list; an empty entry is far more often a stray

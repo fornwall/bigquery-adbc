@@ -15,7 +15,7 @@ use crate::error::{
 };
 use crate::ingest::parse_ingest_method;
 use crate::options::OptionKind;
-use crate::options::{boolean_option, boolean_value, integer_value, string_value};
+use crate::options::{boolean_option, boolean_value, integer_value, refuse_enabling, string_value};
 use crate::{BigQueryBulkIngestMethod, BigQueryConnectionOption, BigQueryDatabaseOption};
 
 impl Optionable for BigQueryConnection {
@@ -72,18 +72,11 @@ impl Optionable for BigQueryConnection {
             OptionConnection::CurrentSchema => {
                 self.set_current_schema(&operation, string_value(key.as_ref(), value)?)
             }
-            // Accept the supported default; enabling read-only mode is unsupported.
-            OptionConnection::ReadOnly => {
-                if boolean_value(key.as_ref(), value)? {
-                    Err(not_implemented(format!(
-                        "BigQuery option {} cannot be enabled: read-only connections are not \
-                         implemented; restrict the credential's IAM permissions instead",
-                        key.as_ref()
-                    )))
-                } else {
-                    Ok(())
-                }
-            }
+            OptionConnection::ReadOnly => refuse_enabling(
+                key.as_ref(),
+                value,
+                "read-only connections are not implemented; restrict the credential's IAM permissions instead",
+            ),
             // Both spellings describe BigQuery's snapshot isolation.
             OptionConnection::IsolationLevel => {
                 let value = string_value(key.as_ref(), value)?;

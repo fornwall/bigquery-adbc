@@ -23,7 +23,7 @@ use adbc_core::options::{IngestMode, OptionValue};
 use serde::de::DeserializeOwned;
 use serde_json::error::Category;
 
-use crate::error::{invalid_argument, invalid_state};
+use crate::error::{invalid_argument, invalid_state, not_implemented};
 
 macro_rules! string_enum {
     (
@@ -340,6 +340,15 @@ pub(crate) fn boolean_value(key: &str, value: OptionValue) -> Result<bool> {
             "BigQuery option {key} must be {ADBC_OPTION_VALUE_ENABLED:?} or {ADBC_OPTION_VALUE_DISABLED:?}"
         )))
     }
+}
+
+pub(crate) fn refuse_enabling(key: &str, value: OptionValue, reason: &str) -> Result<()> {
+    if boolean_value(key, value)? {
+        return Err(not_implemented(format!(
+            "BigQuery option {key} cannot be enabled: {reason}"
+        )));
+    }
+    Ok(())
 }
 
 /// Render a boolean as the standard ADBC option string.

@@ -1,4 +1,4 @@
-//! BigQuery identifier validation and GoogleSQL quoting.
+//! BigQuery identifier validation and GoogleSQL quoting. Errors name the source and omit the value.
 
 use std::sync::Arc;
 
@@ -14,8 +14,6 @@ use crate::error::invalid_argument;
 pub(crate) struct ProjectIdentifier(Arc<str>);
 
 impl ProjectIdentifier {
-    /// Validates a project identifier for a caller that has no use for the rejection reason;
-    /// [`Self::try_new_from`] is the one that reports it.
     pub(crate) fn try_new(value: impl Into<Arc<str>>) -> Option<Self> {
         let value = value.into();
         let valid = !value.is_empty()
@@ -25,10 +23,6 @@ impl ProjectIdentifier {
         valid.then_some(Self(value))
     }
 
-    /// Validates a project identifier, naming where a rejected value came from.
-    ///
-    /// The value is never echoed, so `source` (the option key, URI component, or call argument)
-    /// identifies the input.
     pub(crate) fn try_new_from(source: &str, value: impl Into<Arc<str>>) -> Result<Self> {
         Self::try_new(value).ok_or_else(|| {
             invalid_argument(format!(
@@ -36,6 +30,13 @@ impl ProjectIdentifier {
                  slashes, backslashes or ASCII control characters, and cannot be \".\" or \"..\""
             ))
         })
+    }
+
+    /// An empty project option clears its override.
+    pub(crate) fn from_option(key: &str, value: String) -> Result<Option<Self>> {
+        (!value.is_empty())
+            .then(|| Self::try_new_from(&format!("the {key} option"), value))
+            .transpose()
     }
 
     pub(crate) fn as_str(&self) -> &str {
@@ -57,13 +58,9 @@ impl std::fmt::Display for ProjectIdentifier {
     }
 }
 
-/// Validates a BigQuery dataset ID, naming what the rejected value was supplied as.
-///
-/// The value itself is never echoed, so the subject is the only thing that identifies the input.
 pub(crate) fn validate_dataset_id(subject: &str, dataset_id: &str) -> Result<()> {
     let length = dataset_id.chars().count();
     if length > 1024 {
-        // The length is reported, though the value is not, so a caller knows how much to trim.
         return Err(invalid_argument(format!(
             "{subject} is {length} characters long; it cannot exceed 1,024 characters"
         )));
@@ -79,16 +76,8 @@ pub(crate) fn validate_dataset_id(subject: &str, dataset_id: &str) -> Result<()>
     Ok(())
 }
 
-/// Validates a BigQuery table ID against only what BigQuery cannot accept under any spelling,
-/// naming what the rejected value was supplied as.
-///
-/// Not the dataset rule, nor BigQuery's documented table-name grammar, which excludes the `$` of
-/// partition decorators (`model$20240101` is part of the table ID a copy job addresses). Only
-/// length, `/`, control characters, and dot segments are checked, so no table name BigQuery
-/// accepts is rejected. The length limit counts UTF-8 bytes, not characters (verified live:
-/// 512 `é` are accepted, 513 are not).
-///
-/// The value itself is never echoed, so the subject is the only thing that identifies the input.
+/// Table IDs can include partition decorators such as `model$20240101`. BigQuery's
+/// 1,024-byte limit counts UTF-8 bytes, including for non-ASCII names.
 pub(crate) fn validate_table_id(subject: &str, table_id: &str) -> Result<()> {
     if table_id.is_empty() {
         return Err(invalid_argument(format!("{subject} cannot be empty")));
@@ -112,14 +101,8 @@ pub(crate) fn validate_table_id(subject: &str, table_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Validates the catalog or namespace of a BigLake `catalog.namespace` dataset ID, naming what the
-/// rejected value was supplied as. The caller has already rejected an empty component.
-///
-/// BigQuery does not hold these to the dataset rule (verified live: it resolves `my-catalog.my-ns`
-/// but refuses the dataset `my-dataset`), so only `/` and control characters, which would break
-/// the dataset's resource-name segment, are checked.
-///
-/// The value itself is never echoed, so the subject is the only thing that identifies the input.
+/// BigLake accepts hyphens in `catalog.namespace`. Check each nonempty component
+/// as a resource path segment.
 pub(crate) fn validate_catalog_component(subject: &str, component: &str) -> Result<()> {
     if component.contains('/') || component.chars().any(char::is_control) {
         return Err(invalid_argument(format!(

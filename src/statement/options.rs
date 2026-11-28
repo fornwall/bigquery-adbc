@@ -18,7 +18,7 @@ use crate::options::OptionKind;
 use crate::options::keys::OPTION_BIND_BY_NAME;
 use crate::options::{
     boolean_option, boolean_value, dataset_needs_a_project, enum_value, ingest_mode_value,
-    integer_value, json_object_value, string_value,
+    integer_value, json_object_value, refuse_enabling, string_value,
 };
 use crate::parameters::ParameterMode;
 use crate::query::QualifiedTableName;
@@ -46,7 +46,7 @@ impl Optionable for BigQueryStatement {
                 Ok(())
             }
             key if let Some(option) = statement_option_key(key) => {
-                self.set_bigquery_option(option, key, value)
+                self.set_bigquery_option(option, key.as_ref(), value)
             }
             OptionStatement::IngestMode => {
                 self.ingest.mode = ingest_mode_value(key.as_ref(), value)?;
@@ -68,13 +68,14 @@ impl Optionable for BigQueryStatement {
                 Ok(())
             }
             OptionStatement::TargetCatalog => {
-                self.ingest.target_catalog = project_value(key.as_ref(), value)?;
+                self.ingest.target_catalog = ProjectIdentifier::from_option(
+                    key.as_ref(),
+                    string_value(key.as_ref(), value)?,
+                )?;
                 Ok(())
             }
             OptionStatement::TargetDbSchema => {
                 let value = string_value(key.as_ref(), value)?;
-                // Validated when set, like the other dataset options, so an unusable name fails
-                // here rather than at the first append.
                 validate_dataset_id(&format!("BigQuery option {}", key.as_ref()), &value)?;
                 self.ingest.target_db_schema = (!value.is_empty()).then_some(value);
                 Ok(())
@@ -96,35 +97,25 @@ impl Optionable for BigQueryStatement {
     }
 
     fn get_option_string(&self, key: Self::Option) -> Result<String> {
-        match &key {
+        let value = match &key {
             key if is_bind_by_name_option(key) => {
-                Ok(boolean_option(self.parameter_mode == ParameterMode::Named))
+                Some(boolean_option(self.parameter_mode == ParameterMode::Named))
             }
-            key if let Some(option) = statement_option_key(key) => self
-                .bigquery_option_string(option, key.as_ref())?
-                .ok_or_else(|| option_not_set(key.as_ref())),
-            OptionStatement::IngestMode => Ok(String::from(self.ingest.mode)),
-            OptionStatement::TargetTable => self
-                .ingest
-                .target_table
-                .clone()
-                .ok_or_else(|| option_not_set(key.as_ref())),
-            OptionStatement::TargetCatalog => self
-                .ingest
-                .target_catalog
-                .as_deref()
-                .map(str::to_owned)
-                .ok_or_else(|| option_not_set(key.as_ref())),
-            OptionStatement::TargetDbSchema => self
-                .ingest
-                .target_db_schema
-                .clone()
-                .ok_or_else(|| option_not_set(key.as_ref())),
+            key if let Some(option) = statement_option_key(key) => {
+                self.bigquery_option_string(option, key.as_ref())?
+            }
+            OptionStatement::IngestMode => Some(String::from(self.ingest.mode)),
+            OptionStatement::TargetTable => self.ingest.target_table.clone(),
+            OptionStatement::TargetCatalog => {
+                self.ingest.target_catalog.as_deref().map(str::to_owned)
+            }
+            OptionStatement::TargetDbSchema => self.ingest.target_db_schema.clone(),
             OptionStatement::Temporary | OptionStatement::Incremental => {
-                Ok(ADBC_OPTION_VALUE_DISABLED.to_owned())
+                Some(ADBC_OPTION_VALUE_DISABLED.to_owned())
             }
-            _ => Err(wrong_accessor(&key, "a string")),
-        }
+            _ => return Err(wrong_accessor(&key, "a string")),
+        };
+        value.ok_or_else(|| option_not_set(key.as_ref()))
     }
 
     fn get_option_bytes(&self, key: Self::Option) -> Result<Vec<u8>> {
@@ -171,31 +162,31 @@ impl BigQueryStatement {
     fn set_bigquery_option(
         &mut self,
         option: BigQueryStatementOption,
-        key: &OptionStatement,
+        key: &str,
         value: OptionValue,
     ) -> Result<()> {
         match option {
             dbt_statement_option!() => {
                 let defaults = self.context.statement_defaults(&self.query_options);
-                let mode = self.dbt.set_option(option, key.as_ref(), value, defaults)?;
+                let mode = self.dbt.set_option(option, key, value, defaults)?;
                 if let Some(mode) = mode {
                     self.enter_mode(StatementMode::Dbt(mode));
                 }
             }
             BigQueryStatementOption::BulkIngestMethod => {
-                let value = string_value(key.as_ref(), value)?;
-                parse_ingest_method(key.as_ref(), &value)?;
+                let value = string_value(key, value)?;
+                parse_ingest_method(key, &value)?;
             }
             BigQueryStatementOption::ParameterMode => {
-                self.parameter_mode = enum_value(key.as_ref(), value)?;
+                self.parameter_mode = enum_value(key, value)?;
             }
             BigQueryStatementOption::DestinationTable => {
-                let value = string_value(key.as_ref(), value)?;
+                let value = string_value(key, value)?;
                 self.query_options.destination_table =
-                    self.query_defaults().table_option(key.as_ref(), &value)?;
+                    self.query_defaults().table_option(key, &value)?;
             }
             BigQueryStatementOption::DefaultProjectId => {
-                let project = project_value(key.as_ref(), value)?;
+                let project = ProjectIdentifier::from_option(key, string_value(key, value)?)?;
                 if project.is_none()
                     && self.query_options.default_dataset_id.is_some()
                     && self.context.current_catalog.is_none()
@@ -203,20 +194,19 @@ impl BigQueryStatement {
                 {
                     let dataset = BigQueryStatementOption::DefaultDatasetId.as_str();
                     return Err(invalid_state(format!(
-                        "BigQuery option {} cannot be cleared while the statement option \
+                        "BigQuery option {key} cannot be cleared while the statement option \
                          {dataset} is set and no other project is configured; clear {dataset} \
                          first, or set the connection option adbc.connection.catalog or the \
                          database option bigquery.project_id",
-                        key.as_ref(),
                     )));
                 }
                 self.query_options.default_project_id = project;
             }
             BigQueryStatementOption::DefaultDatasetId => {
-                let value = string_value(key.as_ref(), value)?;
+                let value = string_value(key, value)?;
                 if !value.is_empty() && self.query_defaults().catalog.is_none() {
                     return Err(dataset_needs_a_project(
-                        &format!("the statement option {}", key.as_ref()),
+                        &format!("the statement option {key}"),
                         &[
                             "the statement option bigquery.query.default_project_id",
                             "the connection option adbc.connection.catalog",
@@ -224,68 +214,61 @@ impl BigQueryStatement {
                         ],
                     ));
                 }
-                // Validated when set, like the other dataset options, so the error names the
-                // option rather than surfacing from the service later.
-                validate_dataset_id(&format!("BigQuery option {}", key.as_ref()), &value)?;
+                validate_dataset_id(&format!("BigQuery option {key}"), &value)?;
                 self.query_options.default_dataset_id =
                     (!value.is_empty()).then(|| Arc::from(value));
             }
             BigQueryStatementOption::CreateDisposition => {
-                self.query_options.create_disposition = enum_value(key.as_ref(), value)?;
+                self.query_options.create_disposition = enum_value(key, value)?;
             }
             BigQueryStatementOption::WriteDisposition => {
-                self.query_options.write_disposition = enum_value(key.as_ref(), value)?;
+                self.query_options.write_disposition = enum_value(key, value)?;
             }
             BigQueryStatementOption::Priority => {
-                self.query_options.priority = enum_value(key.as_ref(), value)?;
+                self.query_options.priority = enum_value(key, value)?;
             }
             BigQueryStatementOption::MaximumBytesBilled => {
-                self.query_options.maximum_bytes_billed = override_value(key.as_ref(), value)?;
+                self.query_options.maximum_bytes_billed = override_value(key, value)?;
             }
             BigQueryStatementOption::JobTimeout => {
-                self.query_options.job_timeout_ms = override_value(key.as_ref(), value)?;
+                self.query_options.job_timeout_ms = override_value(key, value)?;
             }
             BigQueryStatementOption::Reservation => {
-                let value = string_value(key.as_ref(), value)?;
+                let value = string_value(key, value)?;
                 self.query_options.reservation = (!value.is_empty()).then(|| Arc::from(value));
             }
             BigQueryStatementOption::Labels => {
-                let value = string_value(key.as_ref(), value)?;
-                self.query_options.labels = json_object_value(
-                    key.as_ref(),
-                    &value,
-                    "a JSON object of string label values",
-                )?;
+                let value = string_value(key, value)?;
+                self.query_options.labels =
+                    json_object_value(key, &value, "a JSON object of string label values")?;
             }
             BigQueryStatementOption::LinkFailedJob => {
-                self.link_failed_job = boolean_value(key.as_ref(), value)?;
+                self.link_failed_job = boolean_value(key, value)?;
             }
             // Refused before its value is parsed: no value of a removed option is valid.
             BigQueryStatementOption::MaximumBillingTier => {
-                return Err(not_implemented(maximum_billing_tier_unsupported(
-                    key.as_ref(),
-                )));
+                return Err(not_implemented(maximum_billing_tier_unsupported(key)));
             }
             BigQueryStatementOption::PrefetchConcurrency => {
                 self.context
                     .result_options
-                    .set_prefetch_concurrency(key.as_ref(), integer_value(key.as_ref(), value)?)?;
+                    .set_prefetch_concurrency(key, integer_value(key, value)?)?;
             }
             BigQueryStatementOption::UnorderedRead => {
-                self.context.result_options.unordered_read = boolean_value(key.as_ref(), value)?;
+                self.context.result_options.unordered_read = boolean_value(key, value)?;
             }
             BigQueryStatementOption::UseStorageApiDisabledClient => {
                 // Only the connection setter clears the shared per-project Storage Read refusal.
-                self.context.result_options.use_storage_read = !boolean_value(key.as_ref(), value)?;
+                self.context.result_options.use_storage_read = !boolean_value(key, value)?;
             }
             BigQueryStatementOption::CreateSession => {
-                self.query_options.create_session = boolean_value(key.as_ref(), value)?;
+                self.query_options.create_session = boolean_value(key, value)?;
             }
             BigQueryStatementOption::DisableQueryCache => {
-                self.query_options.disable_query_cache = boolean_value(key.as_ref(), value)?;
+                self.query_options.disable_query_cache = boolean_value(key, value)?;
             }
             BigQueryStatementOption::DryRun => {
-                self.query_options.dry_run = boolean_value(key.as_ref(), value)?;
+                self.query_options.dry_run = boolean_value(key, value)?;
             }
         }
         Ok(())
@@ -368,24 +351,6 @@ impl BigQueryStatement {
         };
         Ok(Some(value))
     }
-}
-
-/// A project option's value, which the empty string clears.
-fn project_value(key: &str, value: OptionValue) -> Result<Option<ProjectIdentifier>> {
-    let value = string_value(key, value)?;
-    (!value.is_empty())
-        .then(|| ProjectIdentifier::try_new_from(&format!("the {key} option"), value))
-        .transpose()
-}
-
-/// A boolean option whose spec default `false` is all the statement does, and is a no-op.
-fn refuse_enabling(key: &str, value: OptionValue, reason: &str) -> Result<()> {
-    if boolean_value(key, value)? {
-        return Err(not_implemented(format!(
-            "BigQuery option {key} cannot be enabled: {reason}"
-        )));
-    }
-    Ok(())
 }
 
 /// An integer query option whose override zero clears and whose negative values mean nothing.
