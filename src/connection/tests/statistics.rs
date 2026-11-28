@@ -41,8 +41,7 @@ fn inaccessible_tables_leave_the_rest_of_the_dataset_discoverable() {
             assert_eq!(schemas.len(), 1);
             assert_eq!(string_at(schemas.column(0), 0), "_hidden");
             assert_eq!(child_structs(schemas.column(1)).len(), TABLES - 1);
-            let requests = requests.join().unwrap();
-            assert_eq!(requests.len(), TABLES + 2);
+            let requests = requests.served(TABLES + 2);
             assert!(requests[0].path().contains("all=true"));
         }
     }
@@ -79,8 +78,7 @@ fn an_unavailable_exact_table_falls_back_to_checking_its_dataset() {
                 if expected_schemas != 0 {
                     assert_eq!(child_structs(schemas.column(1)).len(), 0);
                 }
-                let requests = requests.join().unwrap();
-                assert_eq!(requests.len(), 2);
+                let requests = requests.served(2);
                 assert!(requests[0].path().contains("/tables/secret?"));
                 assert!(!requests[1].path().contains("/tables"));
             }
@@ -166,8 +164,7 @@ fn discovery_does_not_hide_dataset_denials_or_direct_schema_errors() {
                 .err()
                 .expect("a refused dataset request must fail discovery");
             assert_eq!(failure.status, Status::Unauthorized);
-            let requests = requests.join().unwrap();
-            assert_eq!(requests.len(), expected_requests);
+            let requests = requests.served(expected_requests);
             assert!(!requests.last().unwrap().path().contains("/tables"));
         }
     }
@@ -342,8 +339,7 @@ fn views_and_external_tables_report_no_statistics() {
     let statistics = child_structs(child_structs(batch.column(1)).column(1));
     assert_eq!(statistics.len(), 1);
     assert_eq!(string_at(statistics.column(0), 0), "stored");
-    let requests = requests.join().unwrap();
-    assert_eq!(requests.len(), 2);
+    let requests = requests.served(2);
     assert!(requests[1].path().contains("/tables/stored?"));
 
     for table_type in ["VIEW", "EXTERNAL"] {

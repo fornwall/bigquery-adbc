@@ -277,8 +277,7 @@ fn domain_scoped_projects_survive_authorization_paths_and_view_references() {
     );
     statement.execute().unwrap();
 
-    let requests = captured.join().unwrap();
-    assert_eq!(requests.len(), 2);
+    let requests = captured.served(2);
     assert_eq!(
         requests[0].path(),
         "/bigquery/v2/projects/example.com%3Asource/datasets/raw?fields=access%2Cetag"
@@ -569,8 +568,7 @@ fn a_rate_limited_access_list_patch_is_resent_under_the_same_etag() {
 
     assert_eq!(statement.execute_update().unwrap(), Some(0));
 
-    let requests = captured.join().unwrap();
-    assert_eq!(requests.len(), 3);
+    let requests = captured.served(3);
     for patch in &requests[1..] {
         assert!(patch.line.starts_with("PATCH "), "{}", patch.line);
         assert_eq!(patch.header("If-Match"), Some("dataset-etag"));

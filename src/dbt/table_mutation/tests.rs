@@ -167,8 +167,7 @@ fn dbt_column_metadata_update_applies_dotted_paths_and_preserves_the_schema() {
     assert_eq!(reader.schema().fields().len(), 0);
     assert!(reader.next().is_none());
 
-    let requests = captured.join().unwrap();
-    assert_eq!(requests.len(), 2);
+    let requests = captured.served(2);
     assert_eq!(
         requests[0].path(),
         "/bigquery/v2/projects/data-project/datasets/docs/tables/model_array?view=BASIC&fields=schema"

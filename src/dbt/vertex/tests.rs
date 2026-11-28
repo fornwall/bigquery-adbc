@@ -311,8 +311,7 @@ fn template_lookup_continues_past_empty_pages() {
         .execute_update()
         .unwrap();
 
-    let requests = captured.join().unwrap();
-    assert_eq!(requests.len(), 5);
+    let requests = captured.served(5);
     let first = requests[0].path();
     assert_eq!(
         requests[1].path(),
@@ -687,8 +686,7 @@ fn notebook_identity_can_be_derived_overridden_and_cleared() {
 
             assert_eq!(statement.execute_update().unwrap(), None);
 
-            let requests = captured.join().unwrap();
-            assert_eq!(requests.len(), 2);
+            let requests = captured.served(2);
             assert_eq!(
                 requests[0].body.get("serviceAccount"),
                 expected.map(|value| json!(value)).as_ref(),

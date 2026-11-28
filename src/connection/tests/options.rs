@@ -166,8 +166,7 @@ fn a_changed_current_namespace_is_validated_once() {
 
         assert_eq!(option_string(&connection, option), value);
         assert!(connection.context.state.initialized_clients().metadata);
-        let requests = requests.join().unwrap();
-        assert_eq!(requests.len(), 1);
+        let requests = requests.served(1);
         assert_eq!(requests[0].path(), path);
     }
 }
@@ -289,8 +288,7 @@ fn a_namespace_change_reaches_existing_statements() {
     statement.get_parameter_schema().unwrap();
     statement.execute_update().unwrap();
 
-    let requests = requests.join().unwrap();
-    assert_eq!(requests.len(), 4);
+    let requests = requests.served(4);
     let default_dataset = |request: &CapturedRequest| {
         let query = &request.body["configuration"]["query"];
         let body = if query.is_null() {
@@ -556,8 +554,7 @@ fn a_cleared_current_catalog_resolves_names_in_the_billing_project() {
         Some("test-project"),
     );
 
-    let requests = requests.join().unwrap();
-    assert_eq!(requests.len(), 2);
+    let requests = requests.served(2);
     assert!(
         requests[0]
             .path()

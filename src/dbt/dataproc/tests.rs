@@ -180,8 +180,7 @@ fn dbt_cluster_python_model_submits_one_pyspark_job_and_waits_for_it() {
         "a cluster job is reported by the ID Dataproc assigned it"
     );
 
-    let requests = captured.join().unwrap();
-    assert_eq!(requests.len(), 2);
+    let requests = captured.served(2);
     assert_eq!(
         requests[0].line,
         "POST /v1/projects/exec-project/regions/us-central1/jobs:submitAsOperation HTTP/1.1"
@@ -662,8 +661,7 @@ fn cancelling_a_submission_interrupts_the_poll_and_cancels_the_job() {
     );
     canceller.join().unwrap();
 
-    let requests = captured.join().unwrap();
-    assert_eq!(requests.len(), 2);
+    let requests = captured.served(2);
     assert_eq!(
         requests[1].line,
         "POST /v1/projects/exec-project/regions/us-central1/jobs/job-7:cancel HTTP/1.1",

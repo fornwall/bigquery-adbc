@@ -34,8 +34,7 @@ fn disabling_wildcards_switches_schema_discovery_to_exact_lookups() {
         assert_eq!(strings(schemas.column(0)), expected);
         assert!(list(schemas.column(1)).is_null(0));
     }
-    let requests = requests.join().unwrap();
-    assert_eq!(requests.len(), 3);
+    let requests = requests.served(3);
     for index in [0, 2] {
         assert_eq!(
             requests[index].path(),
@@ -99,8 +98,7 @@ fn literal_table_and_column_filters_preserve_depth_and_metadata_options() {
                         assert_eq!(string_at(columns.column(0), 0), name);
                     }
                 }
-                let requests = requests.join().unwrap();
-                assert_eq!(requests.len(), 1);
+                let requests = requests.served(1);
                 assert!(requests[0].path().starts_with(
                     "/bigquery/v2/projects/test-project/datasets/a_b/tables/events_2026?"
                 ));
@@ -141,8 +139,7 @@ fn literal_catalog_filters_do_not_expand_wildcards() {
         ));
         assert_eq!(batch.num_rows(), rows, "{filter:?}");
     }
-    let requests = requests.join().unwrap();
-    assert_eq!(requests.len(), 4);
+    let requests = requests.served(4);
     for (request, project) in
         requests
             .iter()

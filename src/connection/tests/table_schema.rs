@@ -115,8 +115,7 @@ fn temporal_schemas_agree_across_table_description_and_execution() {
         }
     }
 
-    let requests = requests.join().unwrap();
-    assert_eq!(requests.len(), 3);
+    let requests = requests.served(3);
     assert!(
         requests[0]
             .path()
@@ -344,8 +343,7 @@ fn table_schema_and_statistics_request_the_metadata_each_consumes() {
     );
     assert!(!typed::<BooleanArray>(statistics.column(4)).value(0));
 
-    let requests = requests.join().unwrap();
-    assert_eq!(requests.len(), 2);
+    let requests = requests.served(2);
     assert!(requests[0].path().contains("view=BASIC"));
     assert!(!requests[0].path().contains("numRows"));
     assert!(requests[1].path().contains("view=STORAGE_STATS"));

@@ -233,15 +233,15 @@ fn serve_gated(
     respond: impl FnOnce() -> bool + Send + 'static,
 ) -> (String, CapturedServer) {
     let mut respond = Some(respond);
-    let (endpoint, handle) = serve(responses.len(), None, jobs, move |index, _| {
+    let mut responses = responses.into_iter();
+    serve(responses.len(), None, jobs, move |_| {
         if let Some(respond) = respond.take()
             && !respond()
         {
             return ControlFlow::Break(());
         }
-        ControlFlow::Continue(Some(responses[index].clone()))
-    });
-    (endpoint, CapturedServer(handle))
+        ControlFlow::Continue(Some(responses.next().expect("unstaged request")))
+    })
 }
 
 /// Like [`capture_requests`], for a connection's statements, whose session control runs as jobs.
@@ -266,10 +266,9 @@ pub(crate) fn capture_statements_responding(
     count: usize,
     mut respond: impl FnMut(&CapturedRequest) -> Option<(u16, JsonValue)> + Send + 'static,
 ) -> (String, CapturedServer) {
-    let (endpoint, handle) = serve(count, None, true, move |_, request| {
+    serve(count, None, true, move |request| {
         ControlFlow::Continue(respond(request))
-    });
-    (endpoint, CapturedServer(handle))
+    })
 }
 
 /// What BigQuery answers a real `jobs.insert` with, given the answer staged for its statement: a
@@ -316,16 +315,15 @@ pub(crate) fn capture_requests_responding(
     count: usize,
     mut respond: impl FnMut(&CapturedRequest) -> Option<(u16, JsonValue)> + Send + 'static,
 ) -> (String, CapturedServer) {
-    let (endpoint, handle) = serve(count, None, false, move |_, request| {
+    serve(count, None, false, move |request| {
         ControlFlow::Continue(respond(request))
-    });
-    (endpoint, CapturedServer(handle))
+    })
 }
 
 /// A mock stopped by the test, for loops whose request count depends on jittered backoff.
 pub(crate) struct StoppableServer {
     stop: mpsc::Sender<()>,
-    handle: thread::JoinHandle<Vec<CapturedRequest>>,
+    handle: CapturedServer,
 }
 
 impl StoppableServer {
@@ -344,8 +342,9 @@ pub(crate) fn capture_requests_until_stopped(
     responses: Vec<(u16, JsonValue)>,
 ) -> (String, StoppableServer) {
     let (stop, stopped) = mpsc::channel();
-    let (endpoint, handle) = serve(responses.len(), Some(stopped), false, move |index, _| {
-        ControlFlow::Continue(Some(responses[index].clone()))
+    let mut responses = responses.into_iter();
+    let (endpoint, handle) = serve(responses.len(), Some(stopped), false, move |_| {
+        ControlFlow::Continue(responses.next())
     });
     (endpoint, StoppableServer { stop, handle })
 }
@@ -461,7 +460,7 @@ pub(crate) fn loopback_listener() -> TcpListener {
 
 /// Serves up to `count` requests on a fresh loopback listener, capturing each one.
 ///
-/// `respond` sees each request with its index and either answers it (`Some`), closes its
+/// `respond` either answers each request (`Some`), closes its
 /// connection unanswered (`None`), or ends the server (`Break`, before the request is answered).
 /// Without a `stop` signal the server panics once [`ACCEPT_TIMEOUT`] passes with requests still
 /// owed; with one, the signal ends the wait instead. `jobs` selects [`capture_statements`].
@@ -469,50 +468,47 @@ fn serve(
     count: usize,
     stop: Option<mpsc::Receiver<()>>,
     jobs: bool,
-    mut respond: impl FnMut(usize, &CapturedRequest) -> ControlFlow<(), Option<(u16, JsonValue)>>
+    mut respond: impl FnMut(&CapturedRequest) -> ControlFlow<(), Option<(u16, JsonValue)>>
     + Send
     + 'static,
-) -> (String, thread::JoinHandle<Vec<CapturedRequest>>) {
+) -> (String, CapturedServer) {
     let (listener, endpoint) = mock_listener();
     let handle = thread::spawn(move || {
         // Retire the port even after a panic, so stray requests cannot reach another test.
-        let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut requests = Vec::with_capacity(count);
-            let mut poll_owed = false;
-            // Unused connections from reqwest's pool must not consume staged responses.
-            while requests.len() < count || poll_owed {
-                let Some(mut stream) = accept(&listener, stop.as_ref()) else {
-                    break;
-                };
-                let Some(request) = read_captured_request(&mut stream) else {
-                    continue;
-                };
-                if jobs && request.line.starts_with("GET") && request.path().contains("/queries/") {
-                    poll_owed = false;
-                    write_response(&mut stream, 200, &json!({"jobComplete": true}));
-                    continue;
-                }
-                let reply = respond(requests.len(), &request);
-                if let ControlFlow::Continue(Some((status, response))) = reply {
-                    let (status, response) = if jobs {
-                        job_answer(&request, status, response)
-                    } else {
-                        (status, response)
-                    };
-                    poll_owed = jobs && names_a_finished_job(&request, status, &response);
-                    write_response(&mut stream, status, &response);
-                } else if reply.is_break() {
-                    requests.push(request);
-                    break;
-                }
-                requests.push(request);
+        let listener = std::mem::DropGuard::new(listener, retire);
+        let mut requests = Vec::with_capacity(count);
+        let mut poll_owed = false;
+        // Unused connections from reqwest's pool must not consume staged responses.
+        while requests.len() < count || poll_owed {
+            let Some(mut stream) = accept(&listener, stop.as_ref()) else {
+                break;
+            };
+            let Some(request) = read_captured_request(&mut stream) else {
+                continue;
+            };
+            if jobs && request.line.starts_with("GET") && request.path().contains("/queries/") {
+                poll_owed = false;
+                write_response(&mut stream, 200, &json!({"jobComplete": true}));
+                continue;
             }
-            requests
-        }));
-        retire(listener);
-        served.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            let reply = respond(&request);
+            if let ControlFlow::Continue(Some((status, response))) = reply {
+                let (status, response) = if jobs {
+                    job_answer(&request, status, response)
+                } else {
+                    (status, response)
+                };
+                poll_owed = jobs && names_a_finished_job(&request, status, &response);
+                write_response(&mut stream, status, &response);
+            } else if reply.is_break() {
+                requests.push(request);
+                break;
+            }
+            requests.push(request);
+        }
+        requests
     });
-    (endpoint, handle)
+    (endpoint, CapturedServer(handle))
 }
 
 /// Bounds how long each retired port holds a file descriptor.
