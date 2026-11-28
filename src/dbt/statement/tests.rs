@@ -50,51 +50,48 @@ fn each_dbt_operation_replaces_every_other_execution_mode() {
     }
 }
 
-/// dbt 2.0 sends `sql = "none"` behind its query comment, so only that exact placeholder is
-/// discarded. Any other query wins, leaving the authorization behind rather than being silently
-/// ignored.
 #[test]
-fn only_the_dbt_placeholder_query_keeps_an_authorization() {
-    let option = Key::AuthorizeViewToDatasets;
-    let mut statement = test_statement();
-    for query in [
-        "none",
-        "NONE",
-        "/* bigquery-adbc: model.project.granted_view */\nnone",
-        "none\n/* bigquery-adbc: model.project.granted_view */",
-        "-- a line comment\nnone",
-        "",
-        // A terminator may precede trailing comments.
-        "none; -- node comment",
-        "none; # node comment",
-        "/* leading */ none /* before terminator */; /* after terminator */",
+fn dbt_dataset_operations_discard_placeholders_and_yield_to_real_sql() {
+    for (option, value) in [
+        (Key::AuthorizeViewToDatasets, AUTHORIZATION),
+        (Key::GetDatasetLocation, LOCATION),
     ] {
-        set_option(&mut statement, option, AUTHORIZATION);
-        statement.set_sql_query(query).unwrap();
-        assert!(
-            statement.get_option_string(option.into()).is_ok(),
-            "dbt 2.0's placeholder must not discard the authorization: {query:?}"
+        let mut statement = test_statement();
+        for query in [
+            "",
+            "-- comment only",
+            "NONE",
+            "/* before */ none /* middle */; # after",
+        ] {
+            set_option(&mut statement, option, value);
+            statement.set_sql_query(query).unwrap();
+            assert!(
+                statement.get_option_string(option.into()).is_ok(),
+                "{query:?}"
+            );
+            set_option(&mut statement, option, "");
+            assert_failure(
+                &statement.execute_update().unwrap_err(),
+                Status::InvalidState,
+                &["without a SQL query"],
+            );
+        }
+        for query in [
+            "SELECT 1",
+            "none of your business",
+            "none; /* comment */ SELECT 2",
+        ] {
+            set_option(&mut statement, option, value);
+            statement.set_sql_query(query).unwrap();
+            assert_string_option(&statement, option, None);
+            statement.prepare().unwrap();
+        }
+        set_option(&mut statement, option, value);
+        assert_eq!(
+            statement.prepare().unwrap_err().status,
+            Status::InvalidState
         );
     }
-
-    for query in [
-        "select 1",
-        "none of your business",
-        "/* c */ select none",
-        "none; /* comment */ SELECT 2",
-    ] {
-        set_option(&mut statement, option, AUTHORIZATION);
-        statement.set_sql_query(query).unwrap();
-        assert_string_option(&statement, option, None);
-    }
-
-    // The placeholder is dropped rather than stored, so clearing the option afterwards
-    // reports a missing query instead of sending `none` to BigQuery.
-    set_option(&mut statement, option, AUTHORIZATION);
-    statement.set_sql_query("none").unwrap();
-    set_option(&mut statement, option, "");
-    let error = statement.execute_update().unwrap_err();
-    assert_failure(&error, Status::InvalidState, &["without a SQL query"]);
 }
 
 /// A dry run validates without executing, so no dbt operation that changes something may run

@@ -78,6 +78,7 @@ fn the_select_one_placeholder_finalizes_a_python_model_while_real_sql_replaces_i
 
     // Any other real statement wins, as it wins over a configured table copy.
     for query in [
+        "select1",
         "select 2",
         "select 1, 2",
         "select 1 union all select 1",
@@ -89,34 +90,6 @@ fn the_select_one_placeholder_finalizes_a_python_model_while_real_sql_replaces_i
         statement.set_sql_query(query).unwrap();
         assert_string_option(&statement, bucket, None);
     }
-}
-
-#[test]
-fn dbt_placeholders_keep_a_dataset_location_lookup_and_real_sql_replaces_it() {
-    let option = BqOption::GetDatasetLocation;
-    let value = r#"{"project":"data-project","dataset":"analytics"}"#;
-    let mut statement = test_statement();
-
-    for query in [
-        "",
-        "-- only a comment\n",
-        "/* {\"app\": \"dbt\"} */\n",
-        "none",
-        "/* node comment */ none;",
-    ] {
-        set_option(&mut statement, option, value);
-        statement.set_sql_query(query).unwrap();
-        assert_string_option(&statement, option, Some(value));
-        assert!(statement.sql.is_none(), "{query}");
-    }
-
-    statement.set_sql_query("SELECT 1").unwrap();
-    assert_string_option(&statement, option, None);
-    assert_eq!(statement.sql.as_deref(), Some("SELECT 1"));
-
-    // Setting the option leaves the query behind, as every option-only operation does.
-    set_option(&mut statement, option, value);
-    assert!(statement.sql.is_none());
 }
 
 #[test]

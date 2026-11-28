@@ -1,6 +1,5 @@
 //! The dbt state of one statement, which `BigQueryStatement` holds as a single field.
 
-use std::fmt::DebugStruct;
 use std::sync::Arc;
 
 use adbc_core::error::{Error, Result};
@@ -179,7 +178,7 @@ pub(crate) struct DbtExecution<'a> {
 }
 
 /// The configuration of every dbt operation a statement can run.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct DbtStatementState {
     csv_seed: CsvSeedOptions,
     dataset_authorization: DatasetAuthorizationOptions,
@@ -194,19 +193,6 @@ pub(crate) struct DbtStatementState {
 }
 
 impl DbtStatementState {
-    /// Writes this state's fields into the statement's debug output, at the level of its own.
-    pub(crate) fn debug_fields(&self, debug: &mut DebugStruct<'_, '_>) {
-        debug
-            .field("csv_seed", &self.csv_seed)
-            .field("dataset_authorization", &self.dataset_authorization)
-            .field("dataset_location", &self.dataset_location)
-            .field("table_mutation", &self.table_mutation)
-            .field("table_copy", &self.table_copy)
-            .field("gcs_write", &self.gcs_write)
-            .field("dataproc", &self.dataproc)
-            .field("notebook", &self.notebook);
-    }
-
     /// Applies one of the [`dbt_statement_option`] options, answering the mode the statement must
     /// now enter, if any. A failure leaves the statement's mode as it was.
     pub(crate) fn set_option(
@@ -283,8 +269,7 @@ impl DbtStatementState {
                 None
             }
             BigQueryStatementOption::DataprocPoolingTimeout => {
-                self.dataproc
-                    .set_pooling_timeout_seconds(parse_pooling_timeout(key, value)?);
+                self.dataproc.pooling_timeout_seconds = parse_pooling_timeout(key, value)?;
                 self.python_model_mode()
             }
             // The python-model text options: one string into the field the key names (an empty
@@ -356,15 +341,12 @@ impl DbtStatementState {
         })
     }
 
-    /// The value of a bytes option, itself `None` while unset; `None` for any other option.
-    pub(crate) fn option_bytes(&self, option: BigQueryStatementOption) -> Option<Option<&[u8]>> {
-        (option == BigQueryStatementOption::CsvSchema).then(|| self.csv_seed.encoded_schema())
+    pub(crate) fn csv_schema(&self) -> Option<&[u8]> {
+        self.csv_seed.encoded_schema()
     }
 
-    /// The value of an integer option; `None` for any other option.
-    pub(crate) fn option_int(&self, option: BigQueryStatementOption) -> Option<i64> {
-        (option == BigQueryStatementOption::DataprocPoolingTimeout)
-            .then(|| self.dataproc.pooling_timeout_option_value())
+    pub(crate) fn pooling_timeout_seconds(&self) -> i64 {
+        self.dataproc.pooling_timeout_seconds
     }
 
     /// Enters `mode`, clearing the options of every other dbt mode; `None` clears them all.
@@ -404,20 +386,19 @@ impl DbtStatementState {
     /// Classifies a query set while this state is configured.
     pub(crate) fn sql_disposition(&self, query: &str) -> SqlDisposition {
         if (self.dataset_authorization.is_active() || self.dataset_location.is_active())
-            && is_placeholder_statement(query)
+            && (has_no_statement(query) || matches_placeholder(query, &["none"]))
         {
             return SqlDisposition::Drop;
         }
-        if self.python_model_operation().is_some() && is_select_one_statement(query) {
+        let python_model = self.python_model_operation().is_some();
+        if python_model && matches_placeholder(query, &["select", "1"]) {
             return SqlDisposition::Drop;
         }
         // dbt 2.0 finalizes option-only operations with empty SQL, which its query-comment
         // machinery may turn into a lone comment. Neither may discard the CSV seed, table copy or
         // python-model state configured before it; otherwise, setting SQL still exits ingest.
         if has_no_statement(query)
-            && (self.csv_seed.is_active()
-                || self.table_copy.is_active()
-                || self.python_model_operation().is_some())
+            && (self.csv_seed.is_active() || self.table_copy.is_active() || python_model)
         {
             return SqlDisposition::Store;
         }
@@ -645,28 +626,17 @@ impl DbtStatementState {
         &mut self,
         option: BigQueryStatementOption,
     ) -> Option<&mut Option<String>> {
-        let Self {
-            gcs_write,
-            dataproc,
-            notebook,
-            ..
-        } = self;
-        gcs_write
+        self.gcs_write
             .text_slot_mut(option)
-            .or_else(|| dataproc.text_slot_mut(option))
-            .or_else(|| notebook.text_slot_mut(option))
+            .or_else(|| self.dataproc.text_slot_mut(option))
+            .or_else(|| self.notebook.text_slot_mut(option))
     }
 }
 
-/// Decodes `adbc.bigquery.dataproc.pooling_timeout`, in seconds.
-///
-/// dbt 2.0 sends the string form; the integer form is accepted too. Zero and the empty string
-/// mean no client-side deadline, so the unset value round-trips through `get_option_int` as `0`.
-/// In the dbt-labs fork, zero is an already-expired deadline instead. Negative values are
-/// rejected.
-fn parse_pooling_timeout(key: &str, value: OptionValue) -> Result<Option<i64>> {
+/// dbt sends the timeout as a string. Empty and zero both disable the deadline.
+fn parse_pooling_timeout(key: &str, value: OptionValue) -> Result<i64> {
     if matches!(&value, OptionValue::String(value) if value.trim().is_empty()) {
-        return Ok(None);
+        return Ok(0);
     }
     let seconds = integer_value(key, value)?;
     if seconds < 0 {
@@ -674,7 +644,7 @@ fn parse_pooling_timeout(key: &str, value: OptionValue) -> Result<Option<i64>> {
             "BigQuery option {key} must not be a negative number of seconds; zero and the empty string clear it"
         )));
     }
-    Ok((seconds > 0).then_some(seconds))
+    Ok(seconds)
 }
 
 /// Refuses an operation that changes something under `bigquery.query.dry_run`, before any
@@ -727,34 +697,18 @@ impl From<FinishedJob> for OptionOnlyOutcome {
     }
 }
 
-/// Recognizes dbt's `none` placeholder, allowing comments and a terminator. Other SQL
-/// replaces the configured view authorization or dataset location lookup.
-fn is_placeholder_statement(query: &str) -> bool {
-    const PLACEHOLDER: &str = "none";
-    match next_token(query) {
-        None => true,
-        Some((token, tail)) => token.eq_ignore_ascii_case(PLACEHOLDER) && is_statement_end(tail),
+/// Accept dbt's placeholder tokens with comments and an optional final semicolon.
+fn matches_placeholder(mut query: &str, words: &[&str]) -> bool {
+    for word in words {
+        let Some((token, tail)) = next_token(query) else {
+            return false;
+        };
+        if !token.eq_ignore_ascii_case(word) {
+            return false;
+        }
+        query = tail;
     }
-}
-
-/// Recognizes dbt's Python-model placeholder without discarding additional SQL.
-fn is_select_one_statement(query: &str) -> bool {
-    let Some((keyword, tail)) = next_token(query) else {
-        return false;
-    };
-    if !keyword.eq_ignore_ascii_case("select") {
-        return false;
-    }
-    let Some((literal, tail)) = next_token(tail) else {
-        return false;
-    };
-    literal == "1" && is_statement_end(tail)
-}
-
-/// Comments may appear on either side of the optional statement terminator.
-fn is_statement_end(query: &str) -> bool {
-    let tail = skip_comments(query);
-    has_no_statement(tail.trim_prefix(';'))
+    has_no_statement(skip_comments(query).trim_prefix(';'))
 }
 
 /// Reads a token ending at whitespace, a semicolon or a comment; returns the unconsumed suffix.

@@ -43,9 +43,8 @@ const MAX_POLL_DELAY: Duration = Duration::from_secs(10);
 pub(crate) struct DataprocOptions {
     compute_region: Option<String>,
     project: Option<String>,
-    /// Client-side deadline in seconds, positive when present. Zero, empty, and unset all mean no
-    /// deadline; a negative value is rejected when set.
-    pooling_timeout_seconds: Option<i64>,
+    /// Zero disables the client-side deadline.
+    pub(super) pooling_timeout_seconds: i64,
     submit_job_cluster_name: Option<String>,
     submit_job_gcs_path: Option<String>,
     create_batch_parent: Option<String>,
@@ -53,8 +52,6 @@ pub(crate) struct DataprocOptions {
     create_batch_batch_id: Option<String>,
 }
 
-// `pooling_timeout`, the one integer option, has its own accessors. Mode switching resets all
-// three python-model option structures together, including this timeout and the shared batch ID.
 text_slots!(DataprocOptions {
     DataprocComputeRegion => compute_region,
     DataprocProject => project,
@@ -75,15 +72,6 @@ impl DataprocOptions {
         self.submit_job_cluster_name.is_some() || self.submit_job_gcs_path.is_some()
     }
 
-    /// Applies a positive `pooling_timeout`, in seconds. `None` is no deadline at all.
-    pub(crate) fn set_pooling_timeout_seconds(&mut self, seconds: Option<i64>) {
-        self.pooling_timeout_seconds = seconds;
-    }
-
-    pub(crate) fn pooling_timeout_option_value(&self) -> i64 {
-        self.pooling_timeout_seconds.unwrap_or_default()
-    }
-
     /// The timeout starts here and covers submission and polling, including for Vertex AI.
     pub(super) fn poll_budget<'a>(
         &self,
@@ -93,14 +81,17 @@ impl DataprocOptions {
     ) -> PollBudget<'a> {
         // An unrepresentable deadline would never be reached, so it becomes no deadline rather
         // than an overflow panic.
-        let deadline = self.pooling_timeout_seconds.and_then(|seconds| {
+        let seconds = self.pooling_timeout_seconds;
+        let deadline = if seconds == 0 {
+            None
+        } else {
             Instant::now().checked_add(Duration::from_secs(seconds.unsigned_abs()))
-        });
+        };
         PollBudget {
             initial,
             maximum,
             deadline,
-            seconds: self.pooling_timeout_option_value(),
+            seconds,
             what,
         }
     }

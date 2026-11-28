@@ -119,11 +119,13 @@ impl Optionable for BigQueryStatement {
     }
 
     fn get_option_bytes(&self, key: Self::Option) -> Result<Vec<u8>> {
-        match statement_option_key(&key).and_then(|option| self.dbt.option_bytes(option)) {
-            Some(value) => value
+        match statement_option_key(&key) {
+            Some(BigQueryStatementOption::CsvSchema) => self
+                .dbt
+                .csv_schema()
                 .map(<[u8]>::to_vec)
                 .ok_or_else(|| option_not_set(key.as_ref())),
-            None => Err(wrong_accessor(&key, "bytes")),
+            _ => Err(wrong_accessor(&key, "bytes")),
         }
     }
 
@@ -140,7 +142,9 @@ impl Optionable for BigQueryStatement {
                 .context
                 .result_options
                 .prefetch_concurrency_option_value()),
-            Some(option) if let Some(value) = self.dbt.option_int(option) => Ok(value),
+            Some(BigQueryStatementOption::DataprocPoolingTimeout) => {
+                Ok(self.dbt.pooling_timeout_seconds())
+            }
             _ => Err(wrong_accessor(&key, "an integer")),
         }
     }

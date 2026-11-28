@@ -81,14 +81,13 @@ pub struct BigQueryStatement {
 
 impl std::fmt::Debug for BigQueryStatement {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut debug = formatter.debug_struct("BigQueryStatement");
-        debug
+        formatter
+            .debug_struct("BigQueryStatement")
             .field("context", &self.context)
             .field("query_options", &self.query_options)
             .field("sql", &self.sql)
-            .field("ingest", &self.ingest);
-        self.dbt.debug_fields(&mut debug);
-        debug
+            .field("ingest", &self.ingest)
+            .field("dbt", &self.dbt)
             .field("parameter_mode", &self.parameter_mode)
             .field("parameters", &self.parameters)
             .field("progress", &self.progress.current())
