@@ -62,3 +62,4 @@ REST and external identity-provider clients refuse redirects. See the [endpoint 
 | UP-79 | An unknown table type fails dbt's relation listing. Releases through 2.0.13 panic instead. | The driver reports unrecognized types as TABLE. |
 | UP-86 | dbt discards seed and copy job IDs. | The driver returns the ID but it is missing from `run_results.json`. |
 | UP-91 | Removing a policy tag from `persist_docs` sends no update for that column. | The tag stays in BigQuery. The driver cannot infer the requested removal. |
+| UP-152 | dbt pins Rust 1.96, whose `-C strip` misaligns the string table of macOS dylibs. macOS 27 refuses to load them, so every proc macro fails with "can't find crate". | The patched dbt build turns off rustc's stripping on macOS. The binary is stripped afterwards by the system `strip`. Rust 1.98 fixes it. [Rust issue](https://github.com/rust-lang/rust/issues/157750) |

@@ -151,6 +151,12 @@ identifier="(modified with bigquery-adbc $driver_version) ${DBT_COMMIT:0:10} $db
 # dbt pins its own toolchain, which rustup selects from the checkout it runs in.
 (
   cd "$source_dir"
+  # dbt's Rust 1.96 strips macOS dylibs into images that macOS 27 refuses to load (UP-152), so
+  # every proc macro fails with "can't find crate". Rust 1.98 fixes it. The system strip below
+  # still strips the binary.
+  if [ "$(uname -s)" = Darwin ]; then
+    export CARGO_PROFILE_RELEASE_STRIP=false
+  fi
   rustup toolchain install
   BIGQUERY_ADBC_DBT_IDENTIFIER=$identifier \
     cargo build --release --locked --bin dbt --target-dir "$work/target"
