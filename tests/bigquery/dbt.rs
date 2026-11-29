@@ -3,7 +3,7 @@
 
 use adbc_core::error::Status;
 use adbc_core::options::OptionValue;
-use adbc_core::{Connection, Database, Statement};
+use adbc_core::{Connection, Statement};
 use adbc_driver_bigquery::{
     BIGQUERY_SCHEMA_METADATA_QUERY_ID, BigQueryConnection, BigQueryDatabaseOption,
     BigQueryStatement, BigQueryStatementOption, BigQueryWriteDisposition,
@@ -12,9 +12,10 @@ use arrow_array::{Int64Array, StringArray};
 use base64::Engine;
 
 use crate::support::{
-    DropTable, SCRATCH_DATASET, TempFile, connect_with_dataset, connect_with_dataset_at,
-    count_rows, db_option, execute_sql, open_database, prepare_query, project, read_single_string,
-    report_failed_cleanup, scratch_bucket, scratch_table, set_option, single_batch, typed,
+    DropTable, SCRATCH_DATASET, TempFile, connect_with, connect_with_dataset,
+    connect_with_dataset_at, count_rows, db_option, execute_sql, project, query_batch,
+    query_string, read_single_string, report_failed_cleanup, scratch_bucket, scratch_table,
+    set_option, strings, typed,
 };
 
 /// An Arrow IPC stream with the CSV seed schema: `id`, `amount`, `civil`, `payload`, and `label`,
@@ -39,15 +40,13 @@ const CSV_SEED_SCHEMA_IPC_BASE64: &str = concat!(
 /// Cloud Storage bills the credentials' quota project, which for developer ADC may lack billing
 /// and then refuses the upload; BigQuery bills the job's project instead.
 fn connect_to_storage() -> BigQueryConnection {
-    open_database([
+    connect_with([
         db_option(BigQueryDatabaseOption::ProjectId, project()),
         db_option(
             BigQueryDatabaseOption::AuthenticationQuotaProject,
             project(),
         ),
     ])
-    .new_connection()
-    .unwrap()
 }
 
 /// A statement uploading `content` to `bucket` as `object`, the way dbt 2.0 writes a python
@@ -75,11 +74,6 @@ fn gcs_upload(
         content,
     );
     statement
-}
-
-/// A unique object name shaped like dbt 2.0's python model source, `{schema}/{alias}.py`.
-fn scratch_object(prefix: &str) -> String {
-    format!("{SCRATCH_DATASET}/{}.py", scratch_table(prefix))
 }
 
 /// The unreserved characters, so an object name reaches Cloud Storage as one path segment with
@@ -210,31 +204,22 @@ fn loads_dbt_csv_seeds_atomically_with_bigquery_csv_semantics() {
     let job_id = &loaded.schema.metadata()[BIGQUERY_SCHEMA_METADATA_QUERY_ID];
     assert!(job_id.starts_with("adbc_csv_"), "{job_id}");
 
-    let mut verify = prepare_query(
+    let batch = query_batch(
         &mut connection,
         &format!(
             "SELECT id, CAST(amount AS STRING), CAST(civil AS STRING), TO_HEX(payload), label \
              FROM `{table}` ORDER BY id"
         ),
     );
-    let batch = single_batch(&mut verify);
     assert_eq!(batch.num_rows(), 2);
+    assert_eq!(typed::<Int64Array>(batch.column(0)).values(), &[7, 8]);
+    assert_eq!(strings(batch.column(1)), [Some("1.24"), Some("-1.24")]);
     assert_eq!(
-        typed::<Int64Array>(batch.column(0).as_ref()).values(),
-        &[7, 8]
-    );
-    let strings = |column: usize| {
-        typed::<StringArray>(batch.column(column).as_ref())
-            .iter()
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(strings(1), [Some("1.24"), Some("-1.24")]);
-    assert_eq!(
-        strings(2),
+        strings(batch.column(2)),
         [Some("2026-01-02 03:04:05"), Some("2026-01-03 04:05:06")]
     );
-    assert_eq!(strings(3), [Some("4869"), Some("0001")]);
-    assert_eq!(strings(4), [Some("NULL"), Some("")]);
+    assert_eq!(strings(batch.column(3)), [Some("4869"), Some("0001")]);
+    assert_eq!(strings(batch.column(4)), [Some("NULL"), Some("")]);
 
     // The extension defaults to WRITE_EMPTY, unlike the Go fork's implicit WRITE_APPEND. BigQuery
     // refuses the upload with a 409 before creating a job, so no job may still run.
@@ -267,19 +252,13 @@ fn loads_dbt_csv_seeds_atomically_with_bigquery_csv_semantics() {
     );
     assert_eq!(seed.execute_update().unwrap(), Some(3));
 
-    let mut verify = prepare_query(
+    let batch = query_batch(
         &mut connection,
         &format!("SELECT id, label FROM `{table}` ORDER BY id"),
     );
-    let batch = single_batch(&mut verify);
+    assert_eq!(typed::<Int64Array>(batch.column(0)).values(), &[1, 2, 3]);
     assert_eq!(
-        typed::<Int64Array>(batch.column(0).as_ref()).values(),
-        &[1, 2, 3]
-    );
-    assert_eq!(
-        typed::<StringArray>(batch.column(1).as_ref())
-            .iter()
-            .collect::<Vec<_>>(),
+        strings(batch.column(1)),
         [
             Some("first\nline, with \"quotes\""),
             Some("second\nline"),
@@ -319,19 +298,13 @@ fn seeds_bigquery_reads_without_rows_or_with_a_byte_order_mark() {
         assert_eq!(count_rows(&mut connection, &table), rows, "{case}");
     }
 
-    let mut verify = prepare_query(
+    let batch = query_batch(
         &mut connection,
         &format!("SELECT id, CAST(amount AS STRING), label FROM `{table}`"),
     );
-    let batch = single_batch(&mut verify);
-    assert_eq!(typed::<Int64Array>(batch.column(0).as_ref()).values(), &[9]);
-    let strings = |column: usize| {
-        typed::<StringArray>(batch.column(column).as_ref())
-            .iter()
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(strings(1), [Some("1.5")]);
-    assert_eq!(strings(2), [Some("bom")]);
+    assert_eq!(typed::<Int64Array>(batch.column(0)).values(), &[9]);
+    assert_eq!(strings(batch.column(1)), [Some("1.5")]);
+    assert_eq!(strings(batch.column(2)), [Some("bom")]);
 }
 
 /// dbt's `column_types` reach the table exactly as declared, as `CREATE TABLE` would declare them:
@@ -376,16 +349,12 @@ fn seed_column_types_are_declared_exactly() {
     let mut seed = seed_statement(&mut connection, &table, &csv, Some(encoded_schema));
     assert_eq!(seed.execute_update().unwrap(), Some(1));
 
-    let mut columns = prepare_query(
-        &mut connection,
-        &format!(
-            "SELECT STRING_AGG(CONCAT(column_name, ' ', data_type), ', ' ORDER BY \
-             ordinal_position) FROM `{project}.{SCRATCH_DATASET}.INFORMATION_SCHEMA.COLUMNS` \
-             WHERE table_name = '{table}'"
-        ),
+    let columns = format!(
+        "SELECT STRING_AGG(CONCAT(column_name, ' ', data_type), ', ' ORDER BY ordinal_position) \
+         FROM `{project}.{SCRATCH_DATASET}.INFORMATION_SCHEMA.COLUMNS` WHERE table_name = '{table}'"
     );
     assert_eq!(
-        read_single_string(&mut columns),
+        query_string(&mut connection, &columns),
         "plain NUMERIC, parameterized NUMERIC(20, 4), widest BIGNUMERIC(76, 38), huge \
          BIGNUMERIC, short STRING(10)"
     );
@@ -481,16 +450,13 @@ fn copies_partitions_and_tables_without_running_a_query() {
         .unwrap(),
         Some(3)
     );
-    let mut layout = prepare_query(
-        &mut connection,
-        &format!(
-            "SELECT STRING_AGG(column_name ORDER BY column_name) \
-             FROM `{project}.{SCRATCH_DATASET}.INFORMATION_SCHEMA.COLUMNS` \
-             WHERE table_name = '{created}' \
-               AND (is_partitioning_column = 'YES' OR clustering_ordinal_position IS NOT NULL)"
-        ),
+    let layout = format!(
+        "SELECT STRING_AGG(column_name ORDER BY column_name) \
+         FROM `{project}.{SCRATCH_DATASET}.INFORMATION_SCHEMA.COLUMNS` \
+         WHERE table_name = '{created}' \
+           AND (is_partitioning_column = 'YES' OR clustering_ordinal_position IS NOT NULL)"
     );
-    assert_eq!(read_single_string(&mut layout), "day,id");
+    assert_eq!(query_string(&mut connection, &layout), "day,id");
 
     // WRITE_EMPTY is the default, so an unconfigured disposition refuses to overwrite data.
     let error = copy_table(
@@ -789,7 +755,8 @@ fn writes_a_dbt_python_model_source_to_cloud_storage() {
                                dbt.config(materialized=\"table\")\n\
                                return session.table(\"raw_τ\")\n";
 
-    let object_name = scratch_object("write_gcs");
+    // A unique name shaped like dbt 2.0's python model source, `{schema}/{alias}.py`.
+    let object_name = format!("{SCRATCH_DATASET}/{}.py", scratch_table("write_gcs"));
     // The name is a path, which the driver escapes whole into the upload's query string. Cloud
     // Storage must store it with its slashes intact rather than a literal `%2F` in the key.
     assert!(object_name.contains('/'), "{object_name}");

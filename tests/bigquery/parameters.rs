@@ -23,8 +23,8 @@ use crate::support::{
     bignumeric_extremes_select, bool_at, concatenated, connect, connect_at_location,
     connect_with_dataset_at, count_rows, date_value, decimal_domain_batch, decimal_domain_select,
     execute_sql, i64_at, int64_batch, interval_at, list_at, named_parameter_query, prepare_query,
-    project, read_all, schema_without_job_metadata, scratch_table, set_option, single_batch,
-    str_at, struct_at, ts_value, typed,
+    project, query_batch, read_all, schema_without_job_metadata, scratch_table, set_option,
+    single_batch, str_at, strings, struct_at, ts_value, typed,
 };
 
 #[test]
@@ -137,18 +137,10 @@ fn executes_named_parameters_for_each_bound_row() {
 
     let (schema, batches) = read_all(&mut statement);
     let columns = concatenated(&schema, &batches);
+    assert_eq!(typed::<Int64Array>(&columns[0]).values(), &[42, -10]);
+    assert_eq!(strings(&columns[1]), [Some("first"), None]);
     assert_eq!(
-        typed::<Int64Array>(columns[0].as_ref()).values(),
-        &[42, -10]
-    );
-    assert_eq!(
-        typed::<StringArray>(columns[1].as_ref())
-            .iter()
-            .collect::<Vec<_>>(),
-        [Some("first"), None]
-    );
-    assert_eq!(
-        typed::<TimestampMicrosecondArray>(columns[2].as_ref()).values(),
+        typed::<TimestampMicrosecondArray>(&columns[2]).values(),
         &[1_000_001, 2_000_002]
     );
 
@@ -405,7 +397,7 @@ fn executes_nested_parameters() {
     );
     let batch = single_batch(&mut statement);
     let doubled = list_at(&batch, 0).value(0);
-    assert_eq!(typed::<Int64Array>(doubled.as_ref()).values(), &[2, 4, 6]);
+    assert_eq!(typed::<Int64Array>(&doubled).values(), &[2, 4, 6]);
     assert_eq!(str_at(&batch, 1), "nested");
     assert_eq!(i64_at(&batch, 2), 42);
 }
@@ -689,9 +681,7 @@ fn binds_typed_null_parameters() {
     let batch = single_batch(&mut statement);
     let nulls = list_at(&batch, 0).value(0);
     assert_eq!(
-        typed::<BooleanArray>(nulls.as_ref())
-            .iter()
-            .collect::<Vec<_>>(),
+        typed::<BooleanArray>(&nulls).iter().collect::<Vec<_>>(),
         [Some(true); 12]
     );
 }
@@ -770,7 +760,7 @@ SELECT
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
 fn result_columns_bind_back_as_the_same_parameter_values() {
     let mut connection = connect(project());
-    let original = single_batch(&mut prepare_query(&mut connection, ROUND_TRIP_SELECT));
+    let original = query_batch(&mut connection, ROUND_TRIP_SELECT);
     assert_eq!(original.num_rows(), 1);
 
     let echo = original
@@ -907,7 +897,7 @@ fn inferred_parameter_schemas_bind_back_as_typed_nulls() {
     let batch = single_batch(&mut statement);
     let comparisons = list_at(&batch, 0).value(0);
     assert_eq!(
-        typed::<BooleanArray>(comparisons.as_ref()).null_count(),
+        typed::<BooleanArray>(&comparisons).null_count(),
         comparisons.len(),
         "{schema:?}"
     );
@@ -953,17 +943,9 @@ fn an_untyped_null_refused_as_a_string_names_its_field() {
         &format!("CREATE TABLE `{table}` (s STRING, n INT64)"),
     );
     let nulls = || {
-        RecordBatch::try_new(
-            Arc::new(Schema::new(vec![
-                Field::new("0", DataType::Null, true),
-                Field::new("1", DataType::Null, true),
-            ])),
-            vec![
-                Arc::new(NullArray::new(1)) as ArrayRef,
-                Arc::new(NullArray::new(1)) as ArrayRef,
-            ],
-        )
-        .unwrap()
+        let null = || Arc::new(NullArray::new(1)) as ArrayRef;
+        RecordBatch::try_from_iter_with_nullable([("0", null(), true), ("1", null(), true)])
+            .unwrap()
     };
     let hint = "; bound parameters 0 \"0\", 1 \"1\" are Arrow Null fields, which bind as STRING \
                 NULLs";

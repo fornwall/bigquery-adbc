@@ -2,10 +2,9 @@
 
 use std::sync::Arc;
 
-use adbc_core::constants::{ADBC_OPTION_VALUE_DISABLED, ADBC_OPTION_VALUE_ENABLED};
+use adbc_core::constants::ADBC_OPTION_VALUE_DISABLED;
 use adbc_core::error::{Error, Status};
-use adbc_core::options::OptionConnection;
-use adbc_core::{Connection, Database, Optionable, Statement};
+use adbc_core::{Connection, Statement};
 use adbc_driver_bigquery::{
     BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE, BigQueryConnection, BigQueryConnectionOption,
     BigQueryDatabaseOption, BigQueryStatement, BigQueryStatementOption, BigQueryWriteDisposition,
@@ -14,10 +13,10 @@ use arrow_array::{Array, RecordBatch, RecordBatchReader};
 use arrow_schema::{ArrowError, DataType, Schema};
 
 use crate::support::{
-    DropTable, assert_harvested_job_statistics, concatenated, connect, connect_with_dataset_at,
-    db_option, execute_failure, execute_sql, int64_column, open_database, prepare_query, project,
-    read_all, read_single_string, row_count, schema_without_job_metadata, scratch_fixture,
-    scratch_table, set_option, typed,
+    DropTable, assert_harvested_job_statistics, concatenated, connect, connect_with,
+    connect_with_dataset_at, db_option, execute_failure, execute_sql, int64_column, option_string,
+    prepare_query, project, query_string, read_all, row_count, schema_without_job_metadata,
+    scratch_fixture, scratch_table, set_option, typed,
 };
 
 /// Fixture row count. With [`PADDING`], the first `jobs.query` response (about 10 MB of JSON)
@@ -177,11 +176,7 @@ fn storage_path_statement(
     set_option(
         &mut statement,
         BigQueryStatementOption::UseStorageApiDisabledClient,
-        if storage_read {
-            ADBC_OPTION_VALUE_DISABLED
-        } else {
-            ADBC_OPTION_VALUE_ENABLED
-        },
+        !storage_read,
     );
     statement
 }
@@ -311,22 +306,21 @@ fn storage_read_permission_denied_falls_back_to_rest() {
     crate::backend::require_real_bigquery();
     let service_account = std::env::var("BIGQUERY_ADBC_STORAGE_READ_DENIED_SERVICE_ACCOUNT")
         .expect("BIGQUERY_ADBC_STORAGE_READ_DENIED_SERVICE_ACCOUNT must be set");
-    let database = open_database([
+    let mut connection = connect_with([
         db_option(BigQueryDatabaseOption::ProjectId, project()),
         db_option(
             BigQueryDatabaseOption::ImpersonationTargetPrincipal,
             service_account.as_str(),
         ),
     ]);
-    let mut connection = database.new_connection().unwrap();
     assert_eq!(
-        read_single_string(&mut prepare_query(&mut connection, "SELECT SESSION_USER()")),
+        query_string(&mut connection, "SELECT SESSION_USER()"),
         service_account,
         "BigQuery must execute as the impersonated service account"
     );
-    let option: OptionConnection = BigQueryConnectionOption::UseStorageApiDisabledClient.into();
+    let opt_out = BigQueryConnectionOption::UseStorageApiDisabledClient;
     assert_eq!(
-        connection.get_option_string(option.clone()).unwrap(),
+        option_string(&connection, opt_out),
         ADBC_OPTION_VALUE_DISABLED
     );
 
@@ -341,7 +335,7 @@ fn storage_read_permission_denied_falls_back_to_rest() {
     assert_eq!(int64_column(&batches), ascending());
 
     assert_eq!(
-        connection.get_option_string(option).unwrap(),
+        option_string(&connection, opt_out),
         ADBC_OPTION_VALUE_DISABLED,
         "automatic fallback must not change the configured opt-out"
     );
@@ -603,7 +597,7 @@ fn partitions_read_their_destination_table_as_their_job_left_it() {
             set_option(
                 &mut statement,
                 BigQueryStatementOption::UseStorageApiDisabledClient,
-                ADBC_OPTION_VALUE_ENABLED,
+                true,
             );
         }
         let mut result = statement.execute_partitions().unwrap();
@@ -678,7 +672,7 @@ fn reads_a_row_too_large_for_rest_through_storage_read() {
     let (schema, batches) = read_storage_path(&mut connection, LARGE_ROWS, true);
     assert_eq!(int64_column(&batches), [1, 2]);
     let columns = concatenated(&schema, &batches);
-    let big = typed::<arrow_array::StringArray>(columns[1].as_ref());
+    let big = typed::<arrow_array::StringArray>(&columns[1]);
     assert!((0..2).all(|row| big.value(row).len() == 21_000_000));
 
     let (_, failure) = execute_failure(&mut storage_path_statement(
@@ -705,10 +699,10 @@ fn reads_a_later_row_too_large_for_rest_through_storage_read() {
     let (schema, batches) = read_storage_path(&mut connection, SQL, true);
     assert_eq!(int64_column(&batches), (1..=2_001).collect::<Vec<i64>>());
     let columns = concatenated(&schema, &batches);
-    let payloads = typed::<arrow_array::ListArray>(columns[1].as_ref());
+    let payloads = typed::<arrow_array::ListArray>(&columns[1]);
     for row in 0..2_001 {
         let payload = payloads.value(row);
-        let values = typed::<arrow_array::StringArray>(payload.as_ref());
+        let values = typed::<arrow_array::StringArray>(&payload);
         let (count, width, character) = if row == 2_000 {
             (30, 800_000, b'x')
         } else {

@@ -29,10 +29,10 @@ fn reads_a_row_whose_escaped_json_is_six_times_its_size() {
     );
     let (schema, batches) = read_all(&mut statement);
     let columns = concatenated(&schema, &batches);
-    let rows = typed::<arrow_array::ListArray>(columns[0].as_ref());
+    let rows = typed::<arrow_array::ListArray>(&columns[0]);
     assert_eq!(rows.len(), 1);
     let row = rows.value(0);
-    let values = typed::<arrow_array::StringArray>(row.as_ref());
+    let values = typed::<arrow_array::StringArray>(&row);
     assert_eq!(values.len(), 20);
     for value in values {
         let value = value.unwrap();

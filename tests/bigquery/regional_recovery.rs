@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use adbc_core::error::Status;
-use adbc_core::{Database as _, Statement as _};
+use adbc_core::Statement as _;
 use adbc_driver_bigquery::{
     BigQueryConnection, BigQueryDatabaseOption, BigQueryQueryPriority, BigQueryStatementOption,
 };
@@ -15,8 +15,8 @@ use google_cloud_auth::credentials::{Builder, CacheableResource, Credentials};
 use serde_json::{Value, json};
 
 use crate::support::{
-    connect_at_location, db_option, execute_sql, open_database, prepare_query, project,
-    read_single_i64, report_failed_cleanup, scratch_table, set_option,
+    connect_at_location, connect_with, db_option, execute_sql, prepare_query, project, query_i64,
+    report_failed_cleanup, scratch_table, set_option,
 };
 
 const REGION: &str = "asia-northeast1";
@@ -64,12 +64,9 @@ fn regional_recovery_survives_lost_submission_responses() {
         assert_eq!(statement.execute_update().unwrap(), Some(1));
         let records = proxy.finish();
         assert_recovery(&records, loss);
-        let mut count = prepare_query(
-            &mut control,
-            &format!("SELECT COUNT(*) FROM `{table}` WHERE marker = '{marker}'"),
-        );
+        let count = format!("SELECT COUNT(*) FROM `{table}` WHERE marker = '{marker}'");
         assert_eq!(
-            read_single_i64(&mut count),
+            query_i64(&mut control, &count),
             1,
             "recovery duplicated the mutation"
         );
@@ -127,11 +124,7 @@ fn job_options(statement: &mut adbc_driver_bigquery::BigQueryStatement) {
         BigQueryQueryPriority::Batch,
     );
     set_option(statement, BigQueryStatementOption::JobTimeout, 120_000_i64);
-    set_option(
-        statement,
-        BigQueryStatementOption::DisableQueryCache,
-        "true",
-    );
+    set_option(statement, BigQueryStatementOption::DisableQueryCache, true);
 }
 
 #[derive(Clone, Copy)]
@@ -425,12 +418,10 @@ impl Proxy {
     }
 
     fn connection(&self) -> BigQueryConnection {
-        open_database([
+        connect_with([
             db_option(BigQueryDatabaseOption::ProjectId, project()),
             db_option(BigQueryDatabaseOption::Endpoint, self.endpoint.as_str()),
         ])
-        .new_connection()
-        .unwrap()
     }
 
     fn finish(mut self) -> Vec<Record> {

@@ -11,10 +11,10 @@ use adbc_driver_bigquery::{
 use arrow_schema::DataType;
 
 use crate::support::{
-    COUNTRY_CODE_ROWS, DropTable, SCRATCH_DATASET, TempFile, connect, connect_with_dataset,
-    db_option, execute_failure, execute_sql, i64_at, int64_batch, open_database, option_string,
-    prepare_query, project, project_and_dataset_options, read_single_i64, read_single_string,
-    scratch_fixture, scratch_table, set_option,
+    COUNTRY_CODE_ROWS, DropTable, SCRATCH_DATASET, TempFile, connect, connect_with,
+    connect_with_dataset, db_option, execute_failure, execute_sql, i64_at, int64_batch,
+    open_database, option_string, prepare_query, project, project_and_dataset_options, query_i64,
+    query_string, read_single_i64, read_single_string, scratch_fixture, scratch_table, set_option,
 };
 
 /// BigQuery resolves a numeric project to its assigned ID in returned job references. Both
@@ -29,13 +29,14 @@ fn numeric_project_identifiers_work_for_queries_metadata_and_copies() {
         !project_number.is_empty() && project_number.bytes().all(|byte| byte.is_ascii_digit()),
         "BIGQUERY_ADBC_PROJECT_NUMBER must contain decimal digits"
     );
-    let database = open_database([
+    let mut connection = connect_with([
         db_option(BigQueryDatabaseOption::ProjectId, project_number.as_str()),
         db_option(BigQueryDatabaseOption::DatasetId, SCRATCH_DATASET),
     ]);
-    let mut connection = database.new_connection().unwrap();
-    let mut query = prepare_query(&mut connection, "SELECT @@project_id");
-    assert_eq!(read_single_string(&mut query), project());
+    assert_eq!(
+        query_string(&mut connection, "SELECT @@project_id"),
+        project()
+    );
 
     let table = scratch_table("numeric_project");
     let copied = scratch_table("numeric_project_copy");
@@ -67,8 +68,8 @@ fn numeric_project_identifiers_work_for_queries_metadata_and_copies() {
         copied.clone(),
     );
     copy.execute_update().unwrap();
-    let mut verify = prepare_query(&mut connection, &format!("SELECT answer FROM `{copied}`"));
-    assert_eq!(read_single_i64(&mut verify), 42);
+    let answer = format!("SELECT answer FROM `{copied}`");
+    assert_eq!(query_i64(&mut connection, &answer), 42);
 }
 
 /// `SESSION_USER()` on the integration project, authenticated by `options`.
@@ -84,7 +85,7 @@ fn session_user(
     )
     .new_connection()
     .unwrap_or_else(|error| panic!("{what}: {error}"));
-    read_single_string(&mut prepare_query(&mut connection, "SELECT SESSION_USER()"))
+    query_string(&mut connection, "SELECT SESSION_USER()")
 }
 
 #[test]
@@ -246,27 +247,25 @@ fn queries_with_service_account_key_file_and_json_string() {
 fn queries_through_rich_uri_endpoint_configuration() {
     let project = project();
     let uri = |location| {
-        open_database([(
+        connect_with([(
             OptionDatabase::Uri,
             format!("bigquery://bigquery.googleapis.com/{project}?OAuthType=0&Location={location}")
                 .into(),
         )])
-        .new_connection()
-        .unwrap()
     };
     const US_ONLY: &str = "SELECT COUNT(*) FROM `bigquery-public-data.utility_us.country_code_iso`";
 
     let mut connection = uri("US");
-    let mut statement = prepare_query(&mut connection, "SELECT @@project_id");
-    assert_eq!(read_single_string(&mut statement), project);
-    let mut statement = prepare_query(&mut connection, US_ONLY);
-    assert_eq!(read_single_i64(&mut statement), COUNTRY_CODE_ROWS);
+    assert_eq!(
+        query_string(&mut connection, "SELECT @@project_id"),
+        project
+    );
+    assert_eq!(query_i64(&mut connection, US_ONLY), COUNTRY_CODE_ROWS);
 
     // BigQuery can report either a permission error or a missing regional dataset, depending
     // on the principal's access. Both must reject the same table that was readable in US.
     let mut connection = uri("EU");
-    let mut statement = prepare_query(&mut connection, US_ONLY);
-    let (status, message) = execute_failure(&mut statement);
+    let (status, message) = execute_failure(&mut prepare_query(&mut connection, US_ONLY));
     match status {
         Status::Unauthorized => {
             assert!(message.contains("utility_us.country_code_iso"), "{message}");
@@ -439,8 +438,8 @@ fn releasing_a_connection_rolls_back_its_open_transaction() {
     let mut next = connect_with_dataset();
     assert_eq!(update(&mut next, 3), Some(1));
     next.commit().unwrap();
-    let mut check = prepare_query(&mut setup, &format!("SELECT value FROM `{table}`"));
-    assert_eq!(read_single_i64(&mut check), 3);
+    let value = format!("SELECT value FROM `{table}`");
+    assert_eq!(query_i64(&mut setup, &value), 3);
 }
 
 /// A committed transaction leaves its session for the next one. Once BigQuery ends that session
@@ -533,8 +532,8 @@ fn creates_the_transaction_session_where_the_default_dataset_is() {
         OptionConnection::AutoCommit,
         ADBC_OPTION_VALUE_DISABLED,
     );
-    let mut statement = prepare_query(&mut connection, "SELECT COUNT(*) FROM country_code_iso");
-    assert_eq!(read_single_i64(&mut statement), COUNTRY_CODE_ROWS);
+    let count = "SELECT COUNT(*) FROM country_code_iso";
+    assert_eq!(query_i64(&mut connection, count), COUNTRY_CODE_ROWS);
     connection.commit().unwrap();
 }
 
@@ -664,10 +663,7 @@ fn queries_concurrently_on_independent_connections() {
         let running = (1..=4)
             .map(|n| {
                 scope.spawn(move || {
-                    let mut connection = connect(project());
-                    let mut statement =
-                        prepare_query(&mut connection, &format!("SELECT {n} * 7 AS value"));
-                    read_single_i64(&mut statement)
+                    query_i64(&mut connect(project()), &format!("SELECT {n} * 7 AS value"))
                 })
             })
             .collect::<Vec<_>>();

@@ -23,8 +23,8 @@ use crate::support::{
     DropTable, SCRATCH_DATASET, assert_harvested_job_statistics, assert_matches_dry_run, bool_at,
     connect, connect_at_location, connect_with_dataset, connect_with_dataset_at, count_rows,
     date_at, date_value, execute_failure, execute_sql, i64_at, int64_column, interval_at, list_at,
-    prepare_query, project, read_all, read_single_i64, scratch_fixture, scratch_table, set_option,
-    single_batch, str_at, str_value, struct_at, ts_at, ts_value, typed,
+    prepare_query, project, query_batch, query_i64, read_all, read_single_i64, scratch_fixture,
+    scratch_table, set_option, str_at, str_value, struct_at, ts_at, ts_value, typed,
 };
 
 #[test]
@@ -34,7 +34,7 @@ fn configures_query_destinations_dispositions_and_dry_runs() {
     let _drop_table = DropTable::table(&table);
     let mut connection = connect_with_dataset_at("US");
 
-    let mut destination = connection.new_statement().unwrap();
+    let mut destination = prepare_query(&mut connection, "SELECT 7 AS value");
     set_option(
         &mut destination,
         BigQueryStatementOption::DefaultProjectId,
@@ -60,11 +60,10 @@ fn configures_query_destinations_dispositions_and_dry_runs() {
         BigQueryStatementOption::WriteDisposition,
         BigQueryWriteDisposition::WriteTruncate,
     );
-    destination.set_sql_query("SELECT 7 AS value").unwrap();
     assert!(destination.execute().unwrap().next().is_none());
 
-    let mut verify = prepare_query(&mut connection, &format!("SELECT value FROM `{table}`"));
-    assert_eq!(read_single_i64(&mut verify), 7);
+    let value = format!("SELECT value FROM `{table}`");
+    assert_eq!(query_i64(&mut connection, &value), 7);
 
     set_option(
         &mut destination,
@@ -81,9 +80,8 @@ fn configures_query_destinations_dispositions_and_dry_runs() {
 
     assert_eq!(count_rows(&mut connection, &table), 2);
 
-    let mut dry_run = connection.new_statement().unwrap();
+    let mut dry_run = prepare_query(&mut connection, "SELECT 42 AS answer");
     set_option(&mut dry_run, BigQueryStatementOption::DryRun, "true");
-    dry_run.set_sql_query("SELECT 42 AS answer").unwrap();
     let mut reader = dry_run.execute().unwrap();
     assert_eq!(reader.schema().field(0).name(), "answer");
     assert_eq!(reader.schema().field(0).data_type(), &DataType::Int64);
@@ -132,8 +130,8 @@ fn a_destination_query_without_a_location_writes_its_table() {
     );
     assert!(statement.execute().unwrap().next().is_none());
 
-    let mut verify = prepare_query(&mut connection, &format!("SELECT value FROM `{table}`"));
-    assert_eq!(read_single_i64(&mut verify), 7);
+    let value = format!("SELECT value FROM `{table}`");
+    assert_eq!(query_i64(&mut connection, &value), 7);
 }
 
 /// A `project.catalog.namespace.table` destination names the BigLake dataset `catalog.namespace`,
@@ -232,29 +230,23 @@ fn executes_scalar_query_and_dry_run_schema() {
     let batch = reader.next().unwrap().unwrap();
     assert_eq!(batch.num_rows(), 1);
     assert_eq!(i64_at(&batch, 0), 42);
-    assert_eq!(
-        typed::<Float64Array>(batch.column(1).as_ref()).value(0),
-        1.25
-    );
+    assert_eq!(typed::<Float64Array>(batch.column(1)).value(0), 1.25);
     assert!(bool_at(&batch, 2));
     assert_eq!(str_at(&batch, 3), "hello");
-    assert_eq!(
-        typed::<BinaryArray>(batch.column(4).as_ref()).value(0),
-        &[1, 2, 3]
-    );
+    assert_eq!(typed::<BinaryArray>(batch.column(4)).value(0), &[1, 2, 3]);
     assert_eq!(ts_at(&batch, 5), 1_123_456);
     assert_eq!(date_at(&batch, 6), 1);
     assert_eq!(
-        typed::<Time64MicrosecondArray>(batch.column(7).as_ref()).value(0),
+        typed::<Time64MicrosecondArray>(batch.column(7)).value(0),
         1_123_456
     );
     assert_eq!(ts_at(&batch, 8), 1_123_456);
     assert_eq!(
-        typed::<Decimal128Array>(batch.column(9).as_ref()).value(0),
+        typed::<Decimal128Array>(batch.column(9)).value(0),
         123_456_000_000
     );
     assert_eq!(
-        typed::<Decimal256Array>(batch.column(10).as_ref()).value(0),
+        typed::<Decimal256Array>(batch.column(10)).value(0),
         i256::from_string("125000000000000000000000000000000000000").unwrap()
     );
     assert_eq!(
@@ -482,7 +474,11 @@ fn polled_results_report_the_statistics_their_response_omits() {
     let table = scratch_table("polled_stats");
     let _drop_table = DropTable::table(&table);
     let mut connection = connect_with_dataset_at("US");
-    let mut statement = connection.new_statement().unwrap();
+    // A real table, so the statistics are nonzero.
+    let mut statement = prepare_query(
+        &mut connection,
+        "SELECT country_name FROM `bigquery-public-data.utility_us.country_code_iso` LIMIT 100",
+    );
     set_option(
         &mut statement,
         BigQueryStatementOption::DestinationTable,
@@ -498,12 +494,6 @@ fn polled_results_report_the_statistics_their_response_omits() {
         BigQueryStatementOption::WriteDisposition,
         BigQueryWriteDisposition::WriteTruncate,
     );
-    // A real table, so the statistics are nonzero.
-    statement
-        .set_sql_query(
-            "SELECT country_name FROM `bigquery-public-data.utility_us.country_code_iso` LIMIT 100",
-        )
-        .unwrap();
     let metadata = statement.execute().unwrap().schema().metadata().clone();
 
     assert_eq!(
@@ -534,19 +524,19 @@ fn executes_nested_and_repeated_query() {
     let batch = reader.next().unwrap().unwrap();
 
     let integers = list_at(&batch, 0).value(0);
-    assert_eq!(typed::<Int64Array>(integers.as_ref()).values(), &[1, 2, 3]);
+    assert_eq!(typed::<Int64Array>(&integers).values(), &[1, 2, 3]);
 
     let record = struct_at(&batch, 1);
     assert_eq!(str_value(record.column(0)), "first");
-    let flags = typed::<ListArray>(record.column(1).as_ref()).value(0);
-    let flag_values = typed::<BooleanArray>(flags.as_ref());
+    let flags = typed::<ListArray>(record.column(1)).value(0);
+    let flag_values = typed::<BooleanArray>(&flags);
     assert!(flag_values.value(0));
     assert!(!flag_values.value(1));
 
     let records = list_at(&batch, 2).value(0);
-    let record_values = typed::<StructArray>(records.as_ref());
+    let record_values = typed::<StructArray>(&records);
     assert_eq!(
-        typed::<Int64Array>(record_values.column(0).as_ref()).values(),
+        typed::<Int64Array>(record_values.column(0)).values(),
         &[10, 20]
     );
 
@@ -559,11 +549,9 @@ fn executes_nested_and_repeated_query() {
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
 fn query_result_type_metadata_is_valid_googlesql() {
     let mut connection = connect(project());
-    let mut statement = connection.new_statement().unwrap();
-    set_option(&mut statement, BigQueryStatementOption::DryRun, "true");
-    statement
-        .set_sql_query(
-            r#"
+    let mut statement = prepare_query(
+        &mut connection,
+        r#"
             SELECT
               42 AS integer_value,
               1.25 AS float_value,
@@ -583,8 +571,8 @@ fn query_result_type_metadata_is_valid_googlesql() {
               [1.25] AS array_value,
               STRUCT(1.25 AS x, [42] AS ys) AS struct_value
             "#,
-        )
-        .unwrap();
+    );
+    set_option(&mut statement, BigQueryStatementOption::DryRun, "true");
 
     let schema = statement.execute_schema().unwrap();
     let rich_types = schema
@@ -626,11 +614,11 @@ fn query_result_type_metadata_is_valid_googlesql() {
     // Every emitted literal must be usable as a GoogleSQL type, so that a caller can cast to it,
     // rebind it, or repeat it in DDL. BigQuery's REST spellings FLOAT and RECORD are not.
     for rich_type in rich_types {
-        let mut probe = connection.new_statement().unwrap();
+        let mut probe = prepare_query(
+            &mut connection,
+            &format!("SELECT CAST(NULL AS {rich_type})"),
+        );
         set_option(&mut probe, BigQueryStatementOption::DryRun, "true");
-        probe
-            .set_sql_query(format!("SELECT CAST(NULL AS {rich_type})"))
-            .unwrap();
         if let Err(failure) = probe.execute_schema() {
             panic!("BigQuery rejected type metadata {rich_type:?}: {failure}");
         }
@@ -776,7 +764,7 @@ fn reads_unicode_control_characters_and_large_values() {
     const LARGE_CHARS: usize = PIECES * 1_000;
 
     let mut connection = connect(project());
-    let mut statement = prepare_query(
+    let batch = query_batch(
         &mut connection,
         &format!(
             "SELECT 'naïve café — ✅ 汉字 🐍' AS `名前 text`, \
@@ -786,7 +774,6 @@ fn reads_unicode_control_characters_and_large_values() {
              CAST(NULL AS STRING) AS missing"
         ),
     );
-    let batch = single_batch(&mut statement);
     assert_eq!(batch.schema().field(0).name(), "名前 text");
     assert_eq!(str_at(&batch, 0), "naïve café — ✅ 汉字 🐍");
     assert_eq!(str_at(&batch, 1), "\t\n\r\"\\\u{7f}\u{2028}");

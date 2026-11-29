@@ -30,8 +30,8 @@ use crate::support::{
     bignumeric_extremes_batch, bignumeric_extremes_select, concatenated, connect,
     connect_with_dataset, count_rows, date_at, decimal_domain_batch, decimal_domain_select,
     execute_sql, i64_at, ingest, ingest_batch, int64_batch, interval_at, option_string,
-    prepare_query, project, read_all, read_single_i64, read_single_string, scratch_fixture,
-    scratch_table, set_option, single_batch, str_at, struct_at, ts_at, typed,
+    prepare_query, project, query_batch, query_i64, query_string, read_all, scratch_fixture,
+    scratch_table, set_option, str_at, strings, struct_at, ts_at, typed,
 };
 
 #[test]
@@ -185,26 +185,23 @@ fn bulk_ingests_arrow_with_standard_lifecycle_modes() {
         .unwrap();
     assert_eq!(ingest.execute_update().unwrap(), Some(1));
 
-    let mut query = prepare_query(&mut connection, &format!("SELECT id FROM `{table}`"));
-    assert_eq!(read_single_i64(&mut query), 7);
-    query
-        .set_sql_query(format!("SELECT category FROM `{table}`"))
-        .unwrap();
-    assert_eq!(read_single_string(&mut query), "odd");
-    query
-        .set_sql_query(format!("SELECT amount FROM `{table}`"))
-        .unwrap();
+    let mut query = prepare_query(
+        &mut connection,
+        &format!("SELECT id, category, amount FROM `{table}`"),
+    );
     let mut reader = query.execute().unwrap();
     assert_eq!(
-        reader.schema().field(0).data_type(),
+        reader.schema().field(2).data_type(),
         &DataType::Decimal128(38, 9)
     );
-    let amounts = reader.next().unwrap().unwrap();
+    let batch = reader.next().unwrap().unwrap();
     // One row: `Replace` truncated the table.
-    assert_eq!(amounts.num_rows(), 1);
+    assert_eq!(batch.num_rows(), 1);
     assert!(reader.next().is_none());
+    assert_eq!(i64_at(&batch, 0), 7);
+    assert_eq!(str_at(&batch, 1), "odd");
     assert_eq!(
-        typed::<Decimal128Array>(amounts.column(0).as_ref()).value(0),
+        typed::<Decimal128Array>(batch.column(2)).value(0),
         7_000_000_000
     );
 }
@@ -325,12 +322,12 @@ fn bulk_ingests_after_rapid_table_recreation() {
         let (schema, batches) = read_all(&mut query);
         let columns = concatenated(&schema, &batches);
         assert_eq!(
-            typed::<Int64Array>(columns[0].as_ref()).values(),
+            typed::<Int64Array>(&columns[0]).values(),
             &[0, 1, 2, 3],
             "generation {generation} returned missing, extra or reordered rows on {table}"
         );
         assert_eq!(
-            typed::<Int64Array>(columns[1].as_ref()).values(),
+            typed::<Int64Array>(&columns[1]).values(),
             &[generation; 4],
             "generation {generation} returned stale rows on {table}"
         );
@@ -372,22 +369,18 @@ fn bulk_ingests_null_structs_with_hidden_invalid_children() {
     .unwrap();
     assert_eq!(ingest_batch(&mut connection, &table, batch), Some(2));
 
-    let mut query = prepare_query(
+    let batch = query_batch(
         &mut connection,
         &format!("SELECT id, payload FROM `{table}` ORDER BY id"),
     );
-    let batch = single_batch(&mut query);
     assert_eq!(batch.num_rows(), 2);
-    assert_eq!(
-        typed::<Int64Array>(batch.column(0).as_ref()).values(),
-        &[1, 2]
-    );
+    assert_eq!(typed::<Int64Array>(batch.column(0)).values(), &[1, 2]);
     let payload = struct_at(&batch, 1);
     assert!(payload.is_null(0));
     assert!(payload.is_valid(1));
-    assert_eq!(typed::<Date32Array>(payload.column(0).as_ref()).value(1), 1);
+    assert_eq!(typed::<Date32Array>(payload.column(0)).value(1), 1);
     assert_eq!(
-        typed::<TimestampMicrosecondArray>(payload.column(1).as_ref()).value(1),
+        typed::<TimestampMicrosecondArray>(payload.column(1)).value(1),
         86_400_000_000
     );
 }
@@ -480,11 +473,10 @@ fn bulk_ingests_batches_larger_than_the_append_rows_request_limit() {
         let rows = i64::try_from(rows).unwrap();
         assert_eq!(ingest_batch(&mut connection, &table, batch), Some(rows));
 
-        let mut query = prepare_query(
+        let result = query_batch(
             &mut connection,
             &format!("SELECT COUNT(*), SUM(BYTE_LENGTH(payload)) FROM `{table}`"),
         );
-        let result = single_batch(&mut query);
         assert_eq!(i64_at(&result, 0), rows);
         assert_eq!(i64_at(&result, 1), rows * i64::try_from(row_bytes).unwrap());
     }
@@ -526,11 +518,10 @@ fn bulk_ingests_decimals_by_value_domain() {
         ]
     );
 
-    let mut query = prepare_query(
+    assert_decimal_domain_result(&query_batch(
         &mut connection,
         &format!("{} FROM `{table}`", decimal_domain_select("")),
-    );
-    assert_decimal_domain_result(&single_batch(&mut query));
+    ));
 }
 
 /// BIGNUMERIC values read from BigQuery ingest back. A `BIGNUMERIC(76, 38)` column rejects the
@@ -555,14 +546,11 @@ fn bulk_ingests_bignumeric_across_the_whole_domain() {
         [&DataType::Decimal256(76, 38), &DataType::Decimal256(76, 38)]
     );
 
-    let mut query = prepare_query(
+    let extremes = bignumeric_extremes_select("largest", "smallest");
+    assert_bignumeric_extremes(&query_batch(
         &mut connection,
-        &format!(
-            "{} FROM `{table}`",
-            bignumeric_extremes_select("largest", "smallest")
-        ),
-    );
-    assert_bignumeric_extremes(&single_batch(&mut query));
+        &format!("{extremes} FROM `{table}`"),
+    ));
 }
 
 #[test]
@@ -600,14 +588,11 @@ fn bignumeric_ingest_distinguishes_parameterized_targets() {
         extremes(&mut connection, IngestMode::Replace).unwrap(),
         Some(1)
     );
-    let mut query = prepare_query(
+    let select = bignumeric_extremes_select("largest", "smallest");
+    assert_bignumeric_extremes(&query_batch(
         &mut connection,
-        &format!(
-            "{} FROM `{table}`",
-            bignumeric_extremes_select("largest", "smallest")
-        ),
-    );
-    assert_bignumeric_extremes(&single_batch(&mut query));
+        &format!("{select} FROM `{table}`"),
+    ));
     assert_eq!(
         extremes(&mut connection, IngestMode::Append).unwrap(),
         Some(1)
@@ -690,14 +675,13 @@ fn bulk_ingests_decimal_arrays_at_their_declared_scale() {
         (DataType::Decimal256(76, 38), Some("48"), Some("10"))
     );
 
-    let mut query = prepare_query(
+    let batch = query_batch(
         &mut connection,
         &format!(
             "SELECT TO_JSON_STRING(numeric), TO_JSON_STRING(bignumeric), \
              TO_JSON_STRING(nested) FROM `{table}`"
         ),
     );
-    let batch = single_batch(&mut query);
     assert_eq!(str_at(&batch, 0), r#"["0.01","-1.5","99999999.99"]"#);
     assert_eq!(str_at(&batch, 1), r#"["0.0000000001","-1.5"]"#);
     assert_eq!(str_at(&batch, 2), r#"{"xs":["0.01"]}"#);
@@ -746,7 +730,7 @@ fn bulk_ingests_range_values() {
     let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap();
     assert_eq!(ingest_batch(&mut connection, &table, batch), Some(1));
 
-    let mut query = prepare_query(
+    let batch = query_batch(
         &mut connection,
         &format!(
             "SELECT RANGE_START(date_range), RANGE_END(date_range), \
@@ -754,7 +738,6 @@ fn bulk_ingests_range_values() {
              RANGE_START(timestamp_range), RANGE_END(timestamp_range) FROM `{table}`"
         ),
     );
-    let batch = single_batch(&mut query);
     assert_eq!(date_at(&batch, 0), 1);
     assert_eq!(date_at(&batch, 1), 3);
     assert_eq!(ts_at(&batch, 2), 1_000_001);
@@ -842,12 +825,11 @@ fn refuses_array_timestamp_ingest_and_its_staging_workaround_works() {
              item WITH OFFSET AS position ORDER BY position) FROM `{staging}`"
         ),
     );
-    let mut query = prepare_query(
-        &mut connection,
-        &format!("SELECT TO_JSON_STRING(ts) FROM `{table}`"),
-    );
     assert_eq!(
-        read_single_string(&mut query),
+        query_string(
+            &mut connection,
+            &format!("SELECT TO_JSON_STRING(ts) FROM `{table}`")
+        ),
         r#"["1970-01-01T00:00:03Z","1970-01-01T00:00:01Z","1970-01-01T00:00:02Z"]"#
     );
 }
@@ -901,7 +883,7 @@ fn bulk_ingests_interval_and_duration_values() {
     .unwrap();
     assert_eq!(ingest_batch(&mut connection, &table, batch), Some(1));
 
-    let mut query = prepare_query(
+    let batch = query_batch(
         &mut connection,
         &format!(
             "SELECT * EXCEPT (two_days), \
@@ -909,7 +891,6 @@ fn bulk_ingests_interval_and_duration_values() {
              FROM `{table}`"
         ),
     );
-    let batch = single_batch(&mut query);
     for (column, expected) in [
         IntervalMonthDayNano::new(-25, 0, 0),
         IntervalMonthDayNano::new(0, -3, -14_706_008_000_000),
@@ -998,11 +979,10 @@ fn bulk_ingests_extension_columns_whose_storage_type_changes() {
     .unwrap();
     assert_eq!(ingest_batch(&mut connection, &table, batch), Some(1));
 
-    let mut query = prepare_query(
+    let batch = query_batch(
         &mut connection,
         &format!("SELECT TO_HEX(id), flag, document FROM `{table}`"),
     );
-    let batch = single_batch(&mut query);
     assert_eq!(str_at(&batch, 0), "07".repeat(16));
     assert_eq!(i64_at(&batch, 1), 1);
     assert_eq!(str_at(&batch, 2), r#"{"b": 1,  "a": 2}"#);
@@ -1058,15 +1038,12 @@ fn bulk_ingests_into_an_explicit_namespace_with_create_append() {
     }
 
     // Both runs' rows, each id twice.
-    let mut query = prepare_query(
+    let result = query_batch(
         &mut connection,
         &format!("SELECT label FROM `{qualified}` ORDER BY id"),
     );
-    let result = single_batch(&mut query);
     assert_eq!(
-        typed::<StringArray>(result.column(0).as_ref())
-            .iter()
-            .collect::<Vec<_>>(),
+        strings(result.column(0)),
         LABELS
             .iter()
             .flat_map(|label| [*label; 2])
@@ -1115,11 +1092,8 @@ fn bulk_ingests_many_small_batches() {
         started.elapsed()
     );
 
-    let mut query = prepare_query(
-        &mut connection,
-        &format!("SELECT COUNT(DISTINCT id) * 1000000 + COUNT(*) FROM `{table}`"),
-    );
-    assert_eq!(read_single_i64(&mut query), rows * 1_000_000 + rows);
+    let sql = format!("SELECT COUNT(DISTINCT id) * 1000000 + COUNT(*) FROM `{table}`");
+    assert_eq!(query_i64(&mut connection, &sql), rows * 1_000_000 + rows);
 }
 
 /// BigQuery accepts a flexible column name such as `first name`, but Storage Write fails every
@@ -1221,12 +1195,9 @@ fn appends_resolve_columns_by_name_and_refuse_what_storage_write_would_alter() {
         failure.message
     );
 
-    let mut query = prepare_query(
-        &mut connection,
-        &format!("SELECT TO_JSON_STRING(t) FROM `{table}` AS t"),
-    );
+    let sql = format!("SELECT TO_JSON_STRING(t) FROM `{table}` AS t");
     assert_eq!(
-        read_single_string(&mut query),
+        query_string(&mut connection, &sql),
         concat!(
             r#"{"id":1,"amount":"12.3","customer":{"id":null,"name":"Ada"},"tags":[],"#,
             r#""labels":["new"],"note":null,"origin":"adbc"}"#
@@ -1285,12 +1256,9 @@ fn appends_take_null_column_types_and_string_lengths_from_the_table() {
         failure.message
     );
 
-    let mut query = prepare_query(
-        &mut connection,
-        &format!("SELECT TO_JSON_STRING(ARRAY_AGG(t ORDER BY id)) FROM `{table}` AS t"),
-    );
+    let sql = format!("SELECT TO_JSON_STRING(ARRAY_AGG(t ORDER BY id)) FROM `{table}` AS t");
     assert_eq!(
-        read_single_string(&mut query),
+        query_string(&mut connection, &sql),
         r#"[{"id":1,"name":"ab","seen":null,"tags":[]},{"id":2,"name":null,"seen":null,"tags":[]}]"#
     );
 }
@@ -1316,8 +1284,7 @@ fn a_table_read_under_its_schema_ingests_into_the_same_declared_decimals() {
         ),
     );
     let schema = Arc::new(connection.get_table_schema(None, None, &source).unwrap());
-    let mut query = prepare_query(&mut connection, &format!("SELECT * FROM `{source}`"));
-    let rows = single_batch(&mut query);
+    let rows = query_batch(&mut connection, &format!("SELECT * FROM `{source}`"));
     let rows = RecordBatch::try_new(schema, rows.columns().to_vec()).unwrap();
 
     assert_eq!(ingest_batch(&mut connection, &copy, rows.clone()), Some(1));
@@ -1342,15 +1309,12 @@ fn a_table_read_under_its_schema_ingests_into_the_same_declared_decimals() {
         ingest(&mut connection, &source, IngestMode::Append, rows).unwrap(),
         Some(1)
     );
-    let mut query = prepare_query(
-        &mut connection,
-        &format!(
-            "SELECT TO_JSON_STRING(ARRAY_AGG(t)) FROM (SELECT * FROM `{source}` UNION ALL \
-             SELECT * FROM `{copy}`) AS t"
-        ),
+    let sql = format!(
+        "SELECT TO_JSON_STRING(ARRAY_AGG(t)) FROM (SELECT * FROM `{source}` UNION ALL \
+         SELECT * FROM `{copy}`) AS t"
     );
     assert_eq!(
-        read_single_string(&mut query),
+        query_string(&mut connection, &sql),
         r#"[{"amount":"12.34","big":"-5.5","widest":"0.25","parts":["1.5",-2]},{"amount":"12.34","big":"-5.5","widest":"0.25","parts":["1.5",-2]},{"amount":"12.34","big":"-5.5","widest":"0.25","parts":["1.5",-2]}]"#
     );
 }
@@ -1416,7 +1380,7 @@ fn appends_plain_strings_to_json_and_geography_columns() {
     .unwrap_err();
     assert_eq!(failure.status, Status::AlreadyExists, "{}", failure.message);
 
-    let mut query = prepare_query(
+    let batch = query_batch(
         &mut connection,
         &format!(
             "SELECT TO_JSON_STRING(STRUCT(JSON_TYPE(j) AS jt, ST_ASTEXT(g) AS g, \
@@ -1424,7 +1388,6 @@ fn appends_plain_strings_to_json_and_geography_columns() {
              TO_JSON_STRING(j), TO_JSON_STRING(aj), TO_JSON_STRING(st.j), s FROM `{table}`"
         ),
     );
-    let batch = single_batch(&mut query);
     assert_eq!(
         (0..5)
             .map(|column| str_at(&batch, column))
@@ -1526,6 +1489,7 @@ fn a_failed_replace_keeps_the_rows_it_would_have_replaced() {
         &mut connection,
         &format!("CREATE TABLE `{table}` AS SELECT id FROM UNNEST([1, 2]) AS id"),
     );
+    let ids = format!("SELECT TO_JSON_STRING(ARRAY_AGG(id ORDER BY id)) FROM `{table}`");
     for (cancel, status) in [(false, Status::InvalidData), (true, Status::Cancelled)] {
         let failure = failed_ingest(
             &mut connection,
@@ -1536,11 +1500,11 @@ fn a_failed_replace_keeps_the_rows_it_would_have_replaced() {
             false,
         );
         assert_eq!(failure.status, status, "{}", failure.message);
-        let mut query = prepare_query(
-            &mut connection,
-            &format!("SELECT TO_JSON_STRING(ARRAY_AGG(id ORDER BY id)) FROM `{table}`"),
+        assert_eq!(
+            query_string(&mut connection, &ids),
+            "[1,2]",
+            "cancel: {cancel}"
         );
-        assert_eq!(read_single_string(&mut query), "[1,2]", "cancel: {cancel}");
     }
 }
 
@@ -1578,12 +1542,9 @@ fn a_failed_create_retains_its_table_and_can_retry_as_append() {
                 Some(1)
             );
 
-            let mut query = prepare_query(
-                &mut connection,
-                &format!("SELECT TO_JSON_STRING(ARRAY_AGG(id ORDER BY id)) FROM `{table}`"),
-            );
+            let sql = format!("SELECT TO_JSON_STRING(ARRAY_AGG(id ORDER BY id)) FROM `{table}`");
             assert_eq!(
-                read_single_string(&mut query),
+                query_string(&mut connection, &sql),
                 if concurrent_append { "[2,99]" } else { "[2]" }
             );
         }

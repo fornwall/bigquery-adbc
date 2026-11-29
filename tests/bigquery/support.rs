@@ -1,8 +1,8 @@
 //! Connection builders, scratch-resource guards and result accessors shared by every module.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use adbc_core::error::{Error, Status};
 use adbc_core::options::{IngestMode, OptionDatabase, OptionStatement, OptionValue};
@@ -29,7 +29,7 @@ pub(crate) const COUNTRY_CODE_ROWS: i64 = 278;
 pub(crate) const SCRATCH_DATASET: &str = "sq_scratch";
 /// Cloud Storage bucket for dbt 2.0 object-write tests. Each test deletes its own objects.
 pub(crate) fn scratch_bucket() -> &'static str {
-    static BUCKET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static BUCKET: OnceLock<String> = OnceLock::new();
     BUCKET.get_or_init(|| format!("{}-adbc-scratch", project()))
 }
 
@@ -66,40 +66,36 @@ fn try_open_database(
 }
 
 #[track_caller]
+pub(crate) fn connect_with(
+    options: impl IntoIterator<Item = (OptionDatabase, OptionValue)>,
+) -> BigQueryConnection {
+    open_database(options).new_connection().unwrap()
+}
+
+#[track_caller]
 pub(crate) fn connect(project: &str) -> BigQueryConnection {
-    open_database([db_option(BigQueryDatabaseOption::ProjectId, project)])
-        .new_connection()
-        .unwrap()
+    connect_with([db_option(BigQueryDatabaseOption::ProjectId, project)])
 }
 
 #[track_caller]
 pub(crate) fn connect_with_dataset() -> BigQueryConnection {
-    open_database(project_and_dataset_options())
-        .new_connection()
-        .unwrap()
+    connect_with(project_and_dataset_options())
 }
 
 /// A scratch-dataset connection with a location, for tests that use `jobs.insert`: reconciling or
 /// cancelling a job after a lost response needs its region.
 #[track_caller]
 pub(crate) fn connect_with_dataset_at(location: &str) -> BigQueryConnection {
-    open_database(
-        project_and_dataset_options()
-            .into_iter()
-            .chain([db_option(BigQueryDatabaseOption::Location, location)]),
-    )
-    .new_connection()
-    .unwrap()
+    let location = db_option(BigQueryDatabaseOption::Location, location);
+    connect_with(project_and_dataset_options().into_iter().chain([location]))
 }
 
 #[track_caller]
 pub(crate) fn connect_at_location(project: &str, location: &str) -> BigQueryConnection {
-    open_database([
+    connect_with([
         db_option(BigQueryDatabaseOption::ProjectId, project),
         db_option(BigQueryDatabaseOption::Location, location),
     ])
-    .new_connection()
-    .unwrap()
 }
 
 #[track_caller]
@@ -141,11 +137,28 @@ pub(crate) fn named_parameter_query(
     statement
 }
 
+/// The single batch `sql` returns.
+#[track_caller]
+pub(crate) fn query_batch(connection: &mut BigQueryConnection, sql: &str) -> RecordBatch {
+    single_batch(&mut prepare_query(connection, sql))
+}
+
+/// The single `STRING` value `sql` returns.
+#[track_caller]
+pub(crate) fn query_string(connection: &mut BigQueryConnection, sql: &str) -> String {
+    read_single_string(&mut prepare_query(connection, sql))
+}
+
+/// The single `INT64` value `sql` returns.
+#[track_caller]
+pub(crate) fn query_i64(connection: &mut BigQueryConnection, sql: &str) -> i64 {
+    read_single_i64(&mut prepare_query(connection, sql))
+}
+
 /// The row count of `table`, a name or dotted path the query resolves.
 #[track_caller]
 pub(crate) fn count_rows(connection: &mut BigQueryConnection, table: &str) -> i64 {
-    let mut statement = prepare_query(connection, &format!("SELECT COUNT(*) FROM `{table}`"));
-    read_single_i64(&mut statement)
+    query_i64(connection, &format!("SELECT COUNT(*) FROM `{table}`"))
 }
 
 #[track_caller]
@@ -307,19 +320,19 @@ pub(crate) fn typed<T: 'static>(array: &dyn Array) -> &T {
 #[track_caller]
 pub(crate) fn str_value(array: &ArrayRef) -> &str {
     assert!(array.is_valid(0), "expected a non-null string");
-    typed::<StringArray>(array.as_ref()).value(0)
+    typed::<StringArray>(array).value(0)
 }
 
 #[track_caller]
 pub(crate) fn date_value(array: &ArrayRef) -> i32 {
     assert!(array.is_valid(0), "expected a non-null date");
-    typed::<Date32Array>(array.as_ref()).value(0)
+    typed::<Date32Array>(array).value(0)
 }
 
 #[track_caller]
 pub(crate) fn ts_value(array: &ArrayRef) -> i64 {
     assert!(array.is_valid(0), "expected a non-null timestamp");
-    typed::<TimestampMicrosecondArray>(array.as_ref()).value(0)
+    typed::<TimestampMicrosecondArray>(array).value(0)
 }
 
 #[track_caller]
@@ -328,7 +341,7 @@ pub(crate) fn i64_at(batch: &RecordBatch, column: usize) -> i64 {
         batch.column(column).is_valid(0),
         "expected a non-null integer"
     );
-    typed::<Int64Array>(batch.column(column).as_ref()).value(0)
+    typed::<Int64Array>(batch.column(column)).value(0)
 }
 
 #[track_caller]
@@ -342,7 +355,7 @@ pub(crate) fn bool_at(batch: &RecordBatch, column: usize) -> bool {
         batch.column(column).is_valid(0),
         "expected a non-null boolean"
     );
-    typed::<BooleanArray>(batch.column(column).as_ref()).value(0)
+    typed::<BooleanArray>(batch.column(column)).value(0)
 }
 
 #[track_caller]
@@ -361,42 +374,50 @@ pub(crate) fn interval_at(batch: &RecordBatch, column: usize) -> IntervalMonthDa
         batch.column(column).is_valid(0),
         "expected a non-null interval"
     );
-    typed::<IntervalMonthDayNanoArray>(batch.column(column).as_ref()).value(0)
+    typed::<IntervalMonthDayNanoArray>(batch.column(column)).value(0)
 }
 
 #[track_caller]
 pub(crate) fn struct_at(batch: &RecordBatch, column: usize) -> &StructArray {
-    typed::<StructArray>(batch.column(column).as_ref())
+    typed::<StructArray>(batch.column(column))
 }
 
 #[track_caller]
 pub(crate) fn list_at(batch: &RecordBatch, column: usize) -> &ListArray {
-    typed::<ListArray>(batch.column(column).as_ref())
+    typed::<ListArray>(batch.column(column))
 }
 
 /// The struct items of a list column's first row.
 #[track_caller]
 pub(crate) fn nested_struct(array: &ArrayRef) -> StructArray {
     assert!(array.is_valid(0), "expected a non-null list");
-    typed::<StructArray>(typed::<ListArray>(array.as_ref()).value(0).as_ref()).clone()
+    typed::<StructArray>(typed::<ListArray>(array).value(0).as_ref()).clone()
 }
 
 /// The struct items of a list column, flattened across every row.
 #[track_caller]
 pub(crate) fn all_struct_values(array: &ArrayRef) -> StructArray {
-    typed::<StructArray>(typed::<ListArray>(array.as_ref()).values().as_ref()).clone()
+    typed::<StructArray>(typed::<ListArray>(array).values().as_ref()).clone()
 }
 
-/// Executes `statement` and returns its single batch, asserting the reader is then exhausted.
+/// The single batch of `reader`, asserting it is then exhausted.
 #[track_caller]
-pub(crate) fn single_batch(statement: &mut impl Statement) -> RecordBatch {
-    let mut reader = statement.execute().unwrap();
+pub(crate) fn only_batch(
+    reader: impl IntoIterator<Item = Result<RecordBatch, ArrowError>>,
+) -> RecordBatch {
+    let mut reader = reader.into_iter();
     let batch = reader.next().expect("the result has no batch").unwrap();
     assert!(
         reader.next().is_none(),
         "the result has more than one batch"
     );
     batch
+}
+
+/// Executes `statement` and returns its single batch.
+#[track_caller]
+pub(crate) fn single_batch(statement: &mut impl Statement) -> RecordBatch {
+    only_batch(statement.execute().unwrap())
 }
 
 #[track_caller]
@@ -460,26 +481,17 @@ pub(crate) fn outcome<R>(result: Result<R, Error>) -> Result<(), Error>
 where
     R: Iterator<Item = Result<RecordBatch, ArrowError>>,
 {
-    for item in result? {
-        match item {
-            Ok(_) => {}
-            Err(ArrowError::ExternalError(source)) => {
-                return Err(match source.downcast::<Error>() {
-                    Ok(error) => *error,
-                    Err(source) => {
-                        Error::with_message_and_status(source.to_string(), Status::Unknown)
-                    }
-                });
-            }
-            Err(source) => {
-                return Err(Error::with_message_and_status(
-                    source.to_string(),
-                    Status::Unknown,
-                ));
-            }
-        }
-    }
-    Ok(())
+    let Some(error) = result?.find_map(Result::err) else {
+        return Ok(());
+    };
+    let message = match error {
+        ArrowError::ExternalError(source) => match source.downcast::<Error>() {
+            Ok(error) => return Err(*error),
+            Err(source) => source.to_string(),
+        },
+        other => other.to_string(),
+    };
+    Err(Error::with_message_and_status(message, Status::Unknown))
 }
 
 /// The ADBC status and message of a statement that must fail, at `execute` or on its stream.
@@ -495,7 +507,7 @@ pub(crate) fn int64_column(batches: &[RecordBatch]) -> Vec<i64> {
     batches
         .iter()
         .flat_map(|batch| {
-            let column = typed::<Int64Array>(batch.column(0).as_ref());
+            let column = typed::<Int64Array>(batch.column(0));
             assert_eq!(
                 column.null_count(),
                 0,
@@ -504,6 +516,12 @@ pub(crate) fn int64_column(batches: &[RecordBatch]) -> Vec<i64> {
             column.values().iter().copied()
         })
         .collect()
+}
+
+/// The values of a `STRING` column.
+#[track_caller]
+pub(crate) fn strings(array: &dyn Array) -> Vec<Option<&str>> {
+    typed::<StringArray>(array).iter().collect()
 }
 
 /// The total row count of `batches`.

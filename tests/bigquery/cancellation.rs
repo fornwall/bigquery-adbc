@@ -144,8 +144,7 @@ fn labelled_job(connection: &mut BigQueryConnection, label: &str) -> Option<(Str
            AND EXISTS (SELECT 1 FROM UNNEST(labels) AS l \
                        WHERE l.key = '{CANCEL_LABEL_KEY}' AND l.value = '{label}')"
     );
-    let mut statement = prepare_query(connection, &sql);
-    let (_, batches) = read_all(&mut statement);
+    let (_, batches) = read_all(&mut prepare_query(connection, &sql));
     let batch = batches.iter().find(|batch| batch.num_rows() > 0)?;
     Some((str_at(batch, 0).to_owned(), str_at(batch, 1).to_owned()))
 }
@@ -199,7 +198,7 @@ fn cancels_running_query_job() {
         set_option(
             &mut statement,
             BigQueryStatementOption::DisableQueryCache,
-            "true",
+            true,
         );
         // A failed check leaves the job uncancelled, and `assert_cancels` joins `execute` while
         // unwinding: without a deadline, that waits on a query that can run for hours.

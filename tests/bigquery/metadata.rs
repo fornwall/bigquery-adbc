@@ -3,7 +3,7 @@
 use adbc_core::error::Status;
 use adbc_core::options::{ObjectDepth, Statistics};
 use adbc_core::schemas;
-use adbc_core::{Connection, Optionable, Statement};
+use adbc_core::{Connection, Statement};
 use adbc_driver_bigquery::{BigQueryConnection, BigQueryConnectionOption, BigQueryStatement};
 use arrow_array::{
     Array, BooleanArray, Int16Array, Int64Array, ListArray, RecordBatch, RecordBatchReader,
@@ -13,8 +13,8 @@ use arrow_schema::{DataType, Metadata};
 
 use crate::support::{
     COUNTRY_CODE_ROWS, DropTable, SCRATCH_DATASET, all_struct_values, connect, connect_at_location,
-    connect_with_dataset, execute_sql, nested_struct, prepare_query, project,
-    report_failed_cleanup, scratch_bucket, scratch_table, str_at, str_value, typed,
+    connect_with_dataset, execute_sql, nested_struct, only_batch, prepare_query, project,
+    report_failed_cleanup, scratch_bucket, scratch_table, set_option, str_at, str_value, typed,
 };
 
 #[test]
@@ -79,12 +79,12 @@ fn public_country_code_fixtures_match_both_regions() {
 
     for (location, dataset) in [("US", "utility_us"), ("EU", "utility_eu")] {
         let mut connection = connect_at_location(project(), location);
-        let mut statement = connection.new_statement().unwrap();
-        statement
-            .set_sql_query(format!(
+        let mut statement = prepare_query(
+            &mut connection,
+            &format!(
                 "SELECT * FROM `bigquery-public-data.{dataset}.country_code_iso` ORDER BY country_name"
-            ))
-            .unwrap();
+            ),
+        );
         let reader = statement.execute().unwrap();
         assert_eq!(reader.schema().fields().len(), fields.len());
         for (actual, expected) in reader.schema().fields().iter().zip(fields) {
@@ -246,17 +246,18 @@ fn described(connection: &BigQueryConnection, name: &str, expected: &[(&str, &st
 fn lists_filtered_public_objects() {
     let mut connection = connect("bigquery-public-data");
 
-    let mut reader = connection
-        .get_objects(
-            ObjectDepth::All,
-            Some("bigquery-public-%"),
-            Some("utility_us"),
-            Some("country%"),
-            Some(vec!["TABLE"]),
-            Some("country_name"),
-        )
-        .unwrap();
-    let batch = reader.next().unwrap().unwrap();
+    let batch = only_batch(
+        connection
+            .get_objects(
+                ObjectDepth::All,
+                Some("bigquery-public-%"),
+                Some("utility_us"),
+                Some("country%"),
+                Some(vec!["TABLE"]),
+                Some("country_name"),
+            )
+            .unwrap(),
+    );
     assert_eq!(batch.num_rows(), 1);
     assert_eq!(str_at(&batch, 0), "bigquery-public-data");
 
@@ -266,7 +267,7 @@ fn lists_filtered_public_objects() {
 
     // Other public tables may match `country%`, so only country_code_iso's presence is asserted.
     let tables = nested_struct(db_schemas.column(1));
-    let names = typed::<StringArray>(tables.column(0).as_ref());
+    let names = typed::<StringArray>(tables.column(0));
     let country_code_iso = (0..tables.len())
         .find(|row| names.value(*row) == "country_code_iso")
         .expect("the `country%` filter did not match country_code_iso");
@@ -279,33 +280,32 @@ fn lists_filtered_public_objects() {
     }
 
     let columns = typed::<StructArray>(
-        typed::<ListArray>(tables.column(2).as_ref())
+        typed::<ListArray>(tables.column(2))
             .value(country_code_iso)
             .as_ref(),
     )
     .clone();
     assert_eq!(columns.len(), 1);
     assert_eq!(str_value(columns.column(0)), "country_name");
-    assert!(reader.next().is_none());
 
     // ADBC patterns have no escape syntax; literal mode keeps underscores in these names exact.
-    connection
-        .set_option(
-            BigQueryConnectionOption::GetObjectsDisableWildcards.into(),
-            "true".into(),
-        )
-        .unwrap();
-    let mut exact = connection
-        .get_objects(
-            ObjectDepth::Tables,
-            Some("bigquery-public-data"),
-            Some("utility_us"),
-            Some("country_code_iso"),
-            Some(vec!["TABLE"]),
-            None,
-        )
-        .unwrap();
-    let batch = exact.next().unwrap().unwrap();
+    set_option(
+        &mut connection,
+        BigQueryConnectionOption::GetObjectsDisableWildcards,
+        "true",
+    );
+    let batch = only_batch(
+        connection
+            .get_objects(
+                ObjectDepth::Tables,
+                Some("bigquery-public-data"),
+                Some("utility_us"),
+                Some("country_code_iso"),
+                Some(vec!["TABLE"]),
+                None,
+            )
+            .unwrap(),
+    );
     assert_eq!(str_at(&batch, 0), "bigquery-public-data");
     let schemas = all_struct_values(batch.column(1));
     assert_eq!(schemas.len(), 1);
@@ -315,8 +315,7 @@ fn lists_filtered_public_objects() {
     assert_eq!(str_value(tables.column(0)), "country_code_iso");
     assert_eq!(str_value(tables.column(1)), "TABLE");
     // `ObjectDepth::Tables` leaves the column list null; empty would claim there are no columns.
-    assert!(typed::<ListArray>(tables.column(2).as_ref()).is_null(0));
-    assert!(exact.next().is_none());
+    assert!(typed::<ListArray>(tables.column(2)).is_null(0));
 }
 
 /// `tables.get` answers a name that cannot be a table ID with 400 rather than 404, and resolves a
@@ -383,20 +382,18 @@ fn an_exact_filter_that_is_not_an_id_matches_nothing() {
 fn foreign_catalogs_are_enumerated_only_where_they_exist() {
     let connection = connect(project());
     let objects = |depth, catalog: &str, db_schema: Option<&str>, table: Option<&str>| {
-        let mut reader = connection
-            .get_objects(depth, Some(catalog), db_schema, table, None, None)
-            .unwrap();
-        let batch = reader.next().unwrap().unwrap();
-        assert!(reader.next().is_none());
-        batch
+        only_batch(
+            connection
+                .get_objects(depth, Some(catalog), db_schema, table, None, None)
+                .unwrap(),
+        )
     };
     let statistics = |catalog: &str, db_schema: Option<&str>, table: Option<&str>| {
-        let mut reader = connection
-            .get_statistics(Some(catalog), db_schema, table, true)
-            .unwrap();
-        let batch = reader.next().unwrap().unwrap();
-        assert!(reader.next().is_none());
-        batch
+        only_batch(
+            connection
+                .get_statistics(Some(catalog), db_schema, table, true)
+                .unwrap(),
+        )
     };
 
     for (db_schema, table) in [
@@ -488,7 +485,7 @@ fn row_count_statistic(batch: &RecordBatch) -> (String, i64, bool) {
 fn gets_public_table_statistics() {
     let connection = connect("bigquery-public-data");
 
-    let mut reader = connection
+    let reader = connection
         .get_statistics(
             Some("bigquery-public-data"),
             Some("utility_us"),
@@ -497,12 +494,11 @@ fn gets_public_table_statistics() {
         )
         .unwrap();
     assert_eq!(reader.schema(), schemas::GET_STATISTICS_SCHEMA.clone());
-    let (table, rows, _) = row_count_statistic(&reader.next().unwrap().unwrap());
+    let (table, rows, _) = row_count_statistic(&only_batch(reader));
     assert_eq!(
         (table.as_str(), rows),
         ("country_code_iso", COUNTRY_CODE_ROWS)
     );
-    assert!(reader.next().is_none());
 }
 
 /// Drops a dataset a test created, including during unwinding.
@@ -555,31 +551,31 @@ fn gets_hidden_dataset_objects_and_statistics() {
     let dataset = format!("_{}", scratch_table("statistics"));
     let _cleanup = dataset_with_events(&mut connection, &dataset, "");
 
-    let mut objects = connection
-        .get_objects(
-            ObjectDepth::Tables,
-            Some(project),
-            Some(&dataset),
-            None,
-            None,
-            None,
-        )
-        .unwrap();
-    let batch = objects.next().unwrap().unwrap();
+    let batch = only_batch(
+        connection
+            .get_objects(
+                ObjectDepth::Tables,
+                Some(project),
+                Some(&dataset),
+                None,
+                None,
+                None,
+            )
+            .unwrap(),
+    );
     let db_schemas = all_struct_values(batch.column(1));
     assert_eq!(db_schemas.len(), 1);
     assert_eq!(str_value(db_schemas.column(0)), dataset);
     let tables = all_struct_values(db_schemas.column(1));
     assert_eq!(tables.len(), 1);
     assert_eq!(str_value(tables.column(0)), "events");
-    assert!(objects.next().is_none());
 
     for approximate in [false, true] {
-        let mut reader = connection
+        let reader = connection
             .get_statistics(Some(project), Some(&dataset), Some("ev%"), approximate)
             .unwrap();
         assert_eq!(reader.schema(), schemas::GET_STATISTICS_SCHEMA.clone());
-        let batch = reader.next().unwrap().unwrap();
+        let batch = only_batch(reader);
         assert_eq!(
             str_value(all_struct_values(batch.column(1)).column(0)),
             dataset
@@ -589,7 +585,6 @@ fn gets_hidden_dataset_objects_and_statistics() {
             ("events".to_owned(), 1, false),
             "approximate: {approximate}"
         );
-        assert!(reader.next().is_none());
     }
 }
 
@@ -604,12 +599,11 @@ fn exact_filters_in_a_case_insensitive_dataset_report_the_resolved_names() {
     let mut connection = connect_at_location(project, "US");
     let dataset = scratch_table("case_insensitive");
     let _cleanup = dataset_with_events(&mut connection, &dataset, ", is_case_insensitive=TRUE");
-    connection
-        .set_option(
-            BigQueryConnectionOption::GetObjectsDisableWildcards.into(),
-            "true".into(),
-        )
-        .unwrap();
+    set_option(
+        &mut connection,
+        BigQueryConnectionOption::GetObjectsDisableWildcards,
+        "true",
+    );
 
     let filter = dataset.to_uppercase();
     for (depth, table) in [
@@ -618,11 +612,11 @@ fn exact_filters_in_a_case_insensitive_dataset_report_the_resolved_names() {
         (ObjectDepth::Tables, Some("EVENTS")),
         (ObjectDepth::All, Some("EVENTS")),
     ] {
-        let mut reader = connection
-            .get_objects(depth, Some(project), Some(&filter), table, None, None)
-            .unwrap();
-        let batch = reader.next().unwrap().unwrap();
-        assert!(reader.next().is_none());
+        let batch = only_batch(
+            connection
+                .get_objects(depth, Some(project), Some(&filter), table, None, None)
+                .unwrap(),
+        );
         let schemas = all_struct_values(batch.column(1));
         assert_eq!(schemas.len(), 1, "{depth:?} {table:?}");
         assert_eq!(str_value(schemas.column(0)), dataset, "{depth:?} {table:?}");

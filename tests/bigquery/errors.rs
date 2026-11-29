@@ -2,15 +2,15 @@
 
 use std::ffi::c_char;
 
+use adbc_core::Statement as _;
 use adbc_core::error::Status;
-use adbc_core::{Database, Statement as _};
 use adbc_driver_bigquery::{
     BigQueryAuthenticationType, BigQueryDatabaseOption, BigQueryQueryPriority,
     BigQueryStatementOption,
 };
 
 use crate::support::{
-    SCRATCH_DATASET, connect, connect_at_location, db_option, execute_failure, open_database,
+    SCRATCH_DATASET, connect, connect_at_location, connect_with, db_option, execute_failure,
     outcome, prepare_query, project, set_option,
 };
 
@@ -50,8 +50,7 @@ fn reports_the_adbc_status_of_a_failing_query() {
             "zero",
         ),
     ] {
-        let mut statement = prepare_query(&mut connection, sql);
-        let (status, message) = execute_failure(&mut statement);
+        let (status, message) = execute_failure(&mut prepare_query(&mut connection, sql));
         assert_eq!(status, expected, "{what}: {message}");
         assert!(message.contains(fragment), "{what}: {message}");
     }
@@ -87,8 +86,7 @@ fn a_refused_query_carries_its_sqlstate_and_structured_details() {
         ),
     ] {
         let mut connection = connect(billing_project);
-        let mut statement = prepare_query(&mut connection, sql);
-        let failure = outcome(statement.execute()).expect_err(sql);
+        let failure = outcome(prepare_query(&mut connection, sql).execute()).expect_err(sql);
         let details = failure.details.clone().unwrap_or_default();
         let detail = |key: &str| {
             details
@@ -153,8 +151,7 @@ fn a_query_request_over_the_size_cap_names_the_cap() {
     crate::backend::require_real_bigquery();
     let mut connection = connect(project());
     let sql = format!("SELECT LENGTH('{}')", "x".repeat(11_000_000));
-    let mut statement = prepare_query(&mut connection, &sql);
-    let (status, message) = execute_failure(&mut statement);
+    let (status, message) = execute_failure(&mut prepare_query(&mut connection, &sql));
     assert_eq!(status, Status::InvalidArguments, "{message}");
     assert!(
         message.starts_with(
@@ -172,8 +169,7 @@ fn a_query_request_over_the_size_cap_names_the_cap() {
 fn a_project_the_caller_cannot_run_jobs_in_reports_the_bigquery_status() {
     crate::backend::require_real_bigquery();
     let mut connection = connect("bigquery-public-data");
-    let mut statement = prepare_query(&mut connection, "SELECT 1");
-    let (status, message) = execute_failure(&mut statement);
+    let (status, message) = execute_failure(&mut prepare_query(&mut connection, "SELECT 1"));
     assert_eq!(status, Status::Unauthorized, "{message}");
     assert!(message.contains("bigquery-public-data"), "{message}");
 }
@@ -206,9 +202,8 @@ fn a_rejected_static_token_or_anonymous_request_says_what_to_change() {
                 token,
             ));
         }
-        let mut connection = open_database(options).new_connection().unwrap();
-        let mut statement = prepare_query(&mut connection, "SELECT 1");
-        let (status, message) = execute_failure(&mut statement);
+        let mut connection = connect_with(options);
+        let (status, message) = execute_failure(&mut prepare_query(&mut connection, "SELECT 1"));
         assert_eq!(status, Status::Unauthenticated, "{message}");
         assert!(message.contains(remedy), "{message}");
         assert!(!message.contains("not-a-real-token"), "{message}");
