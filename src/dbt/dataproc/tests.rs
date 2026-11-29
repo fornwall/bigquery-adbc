@@ -5,7 +5,7 @@ use adbc_core::error::Status;
 use adbc_core::{Connection as _, Statement as _};
 use serde_json::json;
 
-use crate::test_support::driver::test_connection_with;
+use crate::test_support::driver::{execute_option_only, test_connection_with};
 use crate::test_support::http::{
     capture_requests, capture_requests_gated, capture_requests_until_stopped, error_body, ok,
 };
@@ -84,6 +84,11 @@ fn running(name: &str) -> serde_json::Value {
     json!({"name": name, "metadata": {"@type": "type.googleapis.com/x"}, "done": false})
 }
 
+/// The batch operation, done with `response`.
+fn done(response: &serde_json::Value) -> (u16, serde_json::Value) {
+    ok(json!({"name": OPERATION, "done": true, "response": response}))
+}
+
 /// The end-to-end serverless contract: the five options dbt 2.0 sends, the placeholder query,
 /// one `batches.create`, and polling until the batch reports `SUCCEEDED`.
 #[test]
@@ -91,13 +96,9 @@ fn dbt_serverless_python_model_creates_one_batch_and_waits_for_it() {
     let (endpoint, captured) = capture_requests(vec![
         ok(running(OPERATION)),
         ok(running(OPERATION)),
-        ok(json!({
-            "name": OPERATION,
-            "done": true,
-            "response": {
-                "name": "projects/exec-project/locations/us-central1/batches/batch-42",
-                "state": "SUCCEEDED",
-            },
+        done(&json!({
+            "name": "projects/exec-project/locations/us-central1/batches/batch-42",
+            "state": "SUCCEEDED",
         })),
     ]);
     let mut connection = dataproc_connection(&endpoint);
@@ -108,20 +109,14 @@ fn dbt_serverless_python_model_creates_one_batch_and_waits_for_it() {
         "batch-42",
     );
 
-    let (mut reader, rows_affected) = statement.execute_with_rows_affected().unwrap();
     assert_eq!(
-        rows_affected, -1,
+        execute_option_only(&mut statement),
+        (
+            -1,
+            Some("projects/exec-project/locations/us-central1/batches/batch-42".to_owned())
+        ),
         "a Spark submission touches no rows, so its count is unknown rather than zero"
     );
-    assert_eq!(reader.schema().fields().len(), 0);
-    assert_eq!(
-        reader
-            .schema()
-            .metadata()
-            .get(crate::BIGQUERY_SCHEMA_METADATA_QUERY_ID),
-        Some(&"projects/exec-project/locations/us-central1/batches/batch-42".to_owned())
-    );
-    assert!(reader.next().is_none());
 
     let requests = captured.join().unwrap();
     assert_eq!(requests.len(), 3, "one create, then polls until it is done");
@@ -396,11 +391,7 @@ fn a_gateway_timeout_while_polling_is_retried_rather_than_failing_the_batch() {
     let (endpoint, captured) = capture_requests(vec![
         ok(running(OPERATION)),
         (504, json!({"error": {"message": "the gateway timed out"}})),
-        ok(json!({
-            "name": OPERATION,
-            "done": true,
-            "response": {"state": "SUCCEEDED"},
-        })),
+        done(&json!({"state": "SUCCEEDED"})),
     ]);
     let mut connection = dataproc_connection(&endpoint);
     let mut statement = submit(&mut connection, Submission::Batch, None);
@@ -529,8 +520,7 @@ fn a_transiently_failed_submission_is_resent_under_its_request_id() {
             503,
             error_body("backendError", "The service is unavailable."),
         ),
-        ok(json!({"name": OPERATION, "done": true,
-                "response": {"name": format!("{PARENT}/batches/b"), "state": "SUCCEEDED"}})),
+        done(&json!({"name": format!("{PARENT}/batches/b"), "state": "SUCCEEDED"})),
     ]);
     let mut connection = dataproc_connection(&endpoint);
 
@@ -587,10 +577,8 @@ fn a_deadline_during_failed_submissions_says_the_job_may_have_started() {
 fn an_unreadable_submission_answer_is_resent_under_its_request_id() {
     // Valid to the mock, which serializes it, but past the decoder's recursion limit.
     let unreadable = (0..200).fold(json!(0), |value, _| json!([value]));
-    let (endpoint, captured) = capture_requests(vec![
-        ok(unreadable),
-        ok(json!({"name": OPERATION, "done": true, "response": {"state": "SUCCEEDED"}})),
-    ]);
+    let (endpoint, captured) =
+        capture_requests(vec![ok(unreadable), done(&json!({"state": "SUCCEEDED"}))]);
     let mut connection = dataproc_connection(&endpoint);
 
     submit(&mut connection, Submission::Batch, None)
@@ -605,11 +593,7 @@ fn an_unreadable_submission_answer_is_resent_under_its_request_id() {
 /// panic.
 #[test]
 fn a_pooling_timeout_beyond_the_clock_waits_without_a_deadline() {
-    let (endpoint, captured) = capture_requests(vec![ok(json!({
-        "name": OPERATION,
-        "done": true,
-        "response": {"state": "SUCCEEDED"},
-    }))]);
+    let (endpoint, captured) = capture_requests(vec![done(&json!({"state": "SUCCEEDED"}))]);
     let mut connection = dataproc_connection(&endpoint);
     let mut statement = submit(
         &mut connection,
@@ -673,49 +657,35 @@ fn cancelling_a_submission_interrupts_the_poll_and_cancels_the_job() {
 /// missing, rather than falling through to the SQL path and reporting a missing query.
 #[test]
 fn a_half_configured_submission_names_the_option_it_is_missing() {
+    use BigQueryStatementOption as Key;
     for (configured, missing) in [
+        (&[Key::CreateBatchParent][..], Key::CreateBatchBatchYml),
+        (&[Key::CreateBatchBatchYml], Key::CreateBatchParent),
         (
-            BigQueryStatementOption::CreateBatchParent,
-            BigQueryStatementOption::CreateBatchBatchYml,
+            &[Key::DataprocSubmitJobClusterName],
+            Key::DataprocSubmitJobGcsPath,
         ),
         (
-            BigQueryStatementOption::CreateBatchBatchYml,
-            BigQueryStatementOption::CreateBatchParent,
+            &[Key::DataprocSubmitJobGcsPath],
+            Key::DataprocSubmitJobClusterName,
         ),
+        // Both halves, but not the region every Dataproc request is addressed by.
         (
-            BigQueryStatementOption::DataprocSubmitJobClusterName,
-            BigQueryStatementOption::DataprocSubmitJobGcsPath,
-        ),
-        (
-            BigQueryStatementOption::DataprocSubmitJobGcsPath,
-            BigQueryStatementOption::DataprocSubmitJobClusterName,
+            &[
+                Key::DataprocSubmitJobClusterName,
+                Key::DataprocSubmitJobGcsPath,
+            ],
+            Key::DataprocComputeRegion,
         ),
     ] {
         let mut connection = dataproc_connection("http://127.0.0.1:1");
         let mut statement = connection.new_statement().unwrap();
-        set_option(&mut statement, configured, "configured");
+        for &option in configured {
+            set_option(&mut statement, option, "configured");
+        }
         let error = statement.execute_update().unwrap_err();
         assert_failure(&error, Status::InvalidState, &[missing.as_str()]);
     }
-
-    // Both halves configured, but the region every Dataproc request is addressed by is not.
-    let mut connection = dataproc_connection("http://127.0.0.1:1");
-    let mut statement = connection.new_statement().unwrap();
-    set_option(
-        &mut statement,
-        BigQueryStatementOption::DataprocSubmitJobClusterName,
-        "dbt-cluster",
-    );
-    set_option(
-        &mut statement,
-        BigQueryStatementOption::DataprocSubmitJobGcsPath,
-        "gs://b/m.py",
-    );
-    let error = statement.execute_update().unwrap_err();
-    assert_message(
-        &error,
-        &[BigQueryStatementOption::DataprocComputeRegion.as_str()],
-    );
 }
 
 /// These options are interpolated into the request path, and the region into the regional

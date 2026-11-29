@@ -5,7 +5,7 @@ use adbc_core::Statement as _;
 use adbc_core::error::Status;
 use serde_json::json;
 
-use crate::test_support::driver::{test_statement, test_statement_at};
+use crate::test_support::driver::{execute_option_only, test_statement, test_statement_at};
 use crate::test_support::http::{
     capture_requests, capture_requests_gated, capture_requests_responding, error_body, ok,
 };
@@ -207,10 +207,7 @@ fn dbt_grant_access_to_appends_the_view_and_returns_the_dataset_etag() {
         .set_sql_query("/* bigquery-adbc: model.project.granted_view */\nnone")
         .unwrap();
 
-    let (mut reader, rows_affected) = statement.execute_with_rows_affected().unwrap();
-    assert_eq!(rows_affected, 0);
-    assert_eq!(reader.schema().fields().len(), 0);
-    assert!(reader.next().is_none());
+    assert_eq!(execute_option_only(&mut statement), (0, None));
 
     let requests = captured.join().unwrap();
     assert_eq!(requests.len(), 2, "one dataset get and one dataset patch");

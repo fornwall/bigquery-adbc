@@ -69,6 +69,19 @@ pub(crate) fn test_statement_at(endpoint: &str) -> BigQueryStatement {
     test_connection_at(endpoint).new_statement().unwrap()
 }
 
+/// Executes an option-only statement, checking that it streams an empty result, and answers its
+/// row count and `BIGQUERY:query_id`.
+pub(crate) fn execute_option_only(statement: &mut BigQueryStatement) -> (i64, Option<String>) {
+    let (mut reader, rows_affected) = statement.execute_with_rows_affected().unwrap();
+    let schema = reader.schema();
+    assert!(schema.fields().is_empty(), "{schema:?}");
+    assert!(reader.next().is_none());
+    let job = schema
+        .metadata()
+        .get(crate::BIGQUERY_SCHEMA_METADATA_QUERY_ID);
+    (rows_affected, job.cloned())
+}
+
 /// A [`test_statement_at`] with `sql` set.
 pub(crate) fn test_query_at(endpoint: &str, sql: &str) -> BigQueryStatement {
     let mut statement = test_statement_at(endpoint);

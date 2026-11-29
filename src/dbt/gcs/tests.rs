@@ -2,7 +2,7 @@ use adbc_core::error::Status;
 use adbc_core::{Connection as _, Statement as _};
 use serde_json::json;
 
-use crate::test_support::driver::{test_connection_with, test_statement};
+use crate::test_support::driver::{execute_option_only, test_connection_with, test_statement};
 use crate::test_support::errors::assert_failure;
 use crate::test_support::http::{capture_requests, ok};
 use crate::test_support::options::set_option;
@@ -49,13 +49,11 @@ fn dbt_write_gcs_uploads_the_model_source_in_one_multipart_insert() {
     let mut connection = connection_writing_objects_to(endpoint);
     let mut statement = write_statement(&mut connection, "analytics/my model.py", Some(CONTENT));
 
-    let (mut reader, rows_affected) = statement.execute_with_rows_affected().unwrap();
     assert_eq!(
-        rows_affected, -1,
+        execute_option_only(&mut statement),
+        (-1, None),
         "an object write affects no rows, which ADBC spells as unknown rather than zero"
     );
-    assert_eq!(reader.schema().fields().len(), 0);
-    assert!(reader.next().is_none());
 
     let requests = captured.join().unwrap();
     assert_eq!(requests.len(), 1, "one upload, and no BigQuery query");

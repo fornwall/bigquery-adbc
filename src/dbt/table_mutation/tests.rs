@@ -8,7 +8,7 @@ use serde_json::json;
 use crate::BigQueryStatement;
 use crate::BigQueryStatementOption as Key;
 use crate::rest::model::{TableFieldSchema, TableSchema};
-use crate::test_support::driver::{test_statement, test_statement_at};
+use crate::test_support::driver::{execute_option_only, test_statement, test_statement_at};
 use crate::test_support::errors::{assert_failure, assert_message_omits};
 use crate::test_support::http::{capture_requests, capture_requests_responding, error_body, ok};
 use crate::test_support::options::{
@@ -162,10 +162,7 @@ fn dbt_column_metadata_update_applies_dotted_paths_and_preserves_the_schema() {
         r#"{"id":["new-id-tag"],"my_array":["must-not-replace-record-tag"],"my_array.amount":["new-nested-tag"],"my_array.detail":["must-not-replace-nested-record-tag"],"my_array.detail.sku":["new-deep-tag"],"CUSTOMER.email":["new-case-tag"]}"#,
     );
 
-    let (mut reader, rows_affected) = statement.execute_with_rows_affected().unwrap();
-    assert_eq!(rows_affected, 0);
-    assert_eq!(reader.schema().fields().len(), 0);
-    assert!(reader.next().is_none());
+    assert_eq!(execute_option_only(&mut statement), (0, None));
 
     let requests = captured.served(2);
     assert_eq!(
@@ -315,10 +312,7 @@ fn dbt_table_description_update_patches_only_the_description_without_a_precondit
         .set_sql_query("/* bigquery-adbc: model.project.documented_model */\n")
         .unwrap();
 
-    let (mut reader, rows_affected) = statement.execute_with_rows_affected().unwrap();
-    assert_eq!(rows_affected, 0);
-    assert_eq!(reader.schema().fields().len(), 0);
-    assert!(reader.next().is_none());
+    assert_eq!(execute_option_only(&mut statement), (0, None));
 
     let requests = captured.join().unwrap();
     assert_eq!(

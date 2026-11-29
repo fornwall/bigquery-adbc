@@ -5,7 +5,7 @@ use serde_json::{Value as JsonValue, json};
 use super::TableCopyOptions;
 use crate::query::{QualifiedTableName, StatementQueryOptions};
 use crate::rest::jobs::JobReference;
-use crate::test_support::driver::{test_statement, test_statement_at};
+use crate::test_support::driver::{execute_option_only, test_statement, test_statement_at};
 use crate::test_support::errors::assert_failure;
 use crate::test_support::http::{capture_requests_responding, ok};
 use crate::test_support::options::{assert_string_option, option_string, set_option};
@@ -116,12 +116,13 @@ fn dbt_partition_copy_submits_one_job_and_reports_its_rows() {
     // the copy configured just before it.
     statement.set_sql_query("").unwrap();
 
-    let (mut reader, rows_affected) = statement.execute_with_rows_affected().unwrap();
-    assert_eq!(rows_affected, 5);
-    assert_eq!(reader.schema().fields().len(), 0);
-    assert!(reader.next().is_none());
-
+    let (rows, job) = execute_option_only(&mut statement);
+    assert_eq!(rows, 5);
     let request = &captured.served(1)[0];
+    assert_eq!(
+        job.as_deref(),
+        request.body["jobReference"]["jobId"].as_str()
+    );
     assert!(
         request
             .line

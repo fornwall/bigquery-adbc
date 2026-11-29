@@ -9,7 +9,7 @@ use serde_json::json;
 use super::job_outcome;
 use crate::BigQueryStatementOption as Key;
 use crate::test_support::credentials::service_account_json;
-use crate::test_support::driver::{test_connection_with, test_statement};
+use crate::test_support::driver::{execute_option_only, test_connection_with, test_statement};
 use crate::test_support::errors::{assert_failure, assert_message, assert_message_omits};
 use crate::test_support::http::{
     capture_requests, capture_requests_gated, capture_requests_responding,
@@ -121,22 +121,13 @@ fn dbt_bigframes_model_submits_one_notebook_execution_job() {
     let mut connection = connection_running_notebooks_at(endpoint);
     let mut statement = bigframes_statement(&mut connection, None, "3600");
 
-    let (mut reader, rows_affected) = statement.execute_with_rows_affected().unwrap();
     assert_eq!(
-        rows_affected, -1,
-        "a notebook run affects no rows, which ADBC spells as unknown rather than zero"
+        execute_option_only(&mut statement),
+        (-1, Some(JOB.to_owned())),
+        "a notebook run affects no rows, which ADBC spells as unknown rather than zero; the job \
+         is the only place the notebook's output can be found, and dbt 2.0 copies it into \
+         run_results.json"
     );
-    assert_eq!(reader.schema().fields().len(), 0);
-    assert_eq!(
-        reader
-            .schema()
-            .metadata()
-            .get(crate::BIGQUERY_SCHEMA_METADATA_QUERY_ID),
-        Some(&JOB.to_owned()),
-        "the job is the only place the notebook's output can be found, and dbt 2.0 copies \
-         this key into run_results.json"
-    );
-    assert!(reader.next().is_none());
 
     let requests = captured.join().unwrap();
     assert_eq!(requests.len(), 4, "list, create, and two job polls");
