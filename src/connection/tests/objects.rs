@@ -675,24 +675,15 @@ fn each_object_depth_truncates_below_itself_and_keeps_the_levels_above() {
 }
 
 /// adbc.h: ordinal_position is "The column's ordinal position in the table (starting from 1)",
-/// so a column filter must not renumber the columns it keeps.
+/// so a column filter must not renumber the columns it keeps. A view whose SQL no longer compiles
+/// is described without a schema; get_objects has no per-object failure, so it lists no columns.
 #[test]
 fn column_ordinals_number_the_table_rather_than_the_filtered_result() {
-    let metadata = || {
-        Table::decode(
-            br#"{"schema": {"fields": [
-                {"name": "id", "type": "INT64"},
-                {"name": "label", "type": "STRING"},
-                {"name": "labelled_at", "type": "TIMESTAMP"}
-            ]}}"#,
-        )
-        .unwrap()
-    };
-    let listed = |column_name| {
+    let listed = |metadata: &[u8], column_name| {
         let table = ScannedTable {
             name: "events".to_owned(),
             table_type: "TABLE",
-            metadata: Some(metadata()),
+            metadata: Some(Table::decode(metadata).unwrap()),
         };
         object_table(table, true, column_name)
             .unwrap()
@@ -702,8 +693,13 @@ fn column_ordinals_number_the_table_rather_than_the_filtered_result() {
             .map(|column| (column.field.name, column.ordinal_position))
             .collect::<Vec<_>>()
     };
+    let metadata = br#"{"schema": {"fields": [
+        {"name": "id", "type": "INT64"},
+        {"name": "label", "type": "STRING"},
+        {"name": "labelled_at", "type": "TIMESTAMP"}
+    ]}}"#;
     assert_eq!(
-        listed(None),
+        listed(metadata, None),
         [
             ("id".to_owned(), 1),
             ("label".to_owned(), 2),
@@ -711,23 +707,10 @@ fn column_ordinals_number_the_table_rather_than_the_filtered_result() {
         ]
     );
     assert_eq!(
-        listed(Some(SqlPattern::new("label%"))),
+        listed(metadata, Some(SqlPattern::new("label%"))),
         [("label".to_owned(), 2), ("labelled_at".to_owned(), 3)]
     );
-}
-
-#[test]
-fn object_table_lists_an_object_whose_metadata_has_no_schema() {
-    // A view whose SQL no longer compiles comes back without a schema; get_objects has no
-    // per-object failure, so the view is listed with no columns.
-    let view = ScannedTable {
-        name: "broken_view".to_owned(),
-        table_type: "VIEW",
-        metadata: Some(Table::default()),
-    };
-    let table = object_table(view, true, None).unwrap();
-    assert_eq!(table.table_type, "VIEW");
-    assert_eq!(table.columns.as_ref().map(Vec::len), Some(0));
+    assert_eq!(listed(b"{}", None), []);
 }
 
 /// Listing visible projects would need the Resource Manager API, so with no current project, or

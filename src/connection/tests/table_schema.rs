@@ -127,57 +127,30 @@ fn temporal_schemas_agree_across_table_description_and_execution() {
     assert!(requests[2].path().ends_with("/queries"));
 }
 
-/// The dbt 2.0 contract: a missing table is NOT_FOUND, never a generic error.
+/// The dbt 2.0 contract: a missing table is NOT_FOUND, never a generic error, and dbt 2.0 matches
+/// its `404 Not Found:` text. Only BigQuery's `invalid` reason says the name cannot be a table ID
+/// (see `table_metadata_errors_keep_the_not_found_spelling_dbt_matches`); any other 400 is a
+/// request the driver got wrong, which must not read as a missing table.
 #[test]
-fn get_table_schema_reports_not_found_for_a_missing_table() {
-    let (endpoint, request) = capture_requests(vec![(
-        404,
-        json!({
-            "error": {
-                "code": 404,
-                "message": "Not found: Table test-project:dataset.missing",
-                "status": "NOT_FOUND",
-                "errors": [
-                    {"message": "Not found", "domain": "global", "reason": "notFound"}
-                ]
-            }
-        }),
-    )]);
-    let connection = anonymous_connection_at(&endpoint);
-    let error = connection
-        .get_table_schema(None, Some("dataset"), "missing")
-        .unwrap_err();
-    assert_eq!(error.status, Status::NotFound);
-    let request_line = &request.join().unwrap()[0].line;
-    assert!(
-        request_line.contains("/datasets/dataset/tables/missing"),
-        "{request_line}"
-    );
-}
-
-/// Only BigQuery's `invalid` reason says the name cannot be a table ID. Any other 400 is a request
-/// the driver got wrong, which must not read as a missing table, least of all to dbt 2.0,
-/// which matches the `404 Not Found:` text.
-#[test]
-fn get_table_schema_keeps_other_bad_requests_as_errors() {
-    let (endpoint, requests) = capture_requests(vec![(
-        400,
-        json!({
-            "error": {
-                "code": 400,
-                "message": "Invalid field selection nonsense",
-                "errors": [{"message": "Invalid field selection nonsense", "domain": "global", "reason": "invalidParameter"}],
-                "status": "INVALID_ARGUMENT"
-            }
-        }),
-    )]);
-    let connection = anonymous_connection_at(&endpoint);
-    let error = connection
-        .get_table_schema(None, Some("dataset"), "events")
-        .unwrap_err();
-    assert_eq!(error.status, Status::InvalidArguments, "{}", error.message);
-    crate::test_support::errors::assert_message_omits(&error, &["404 Not Found"]);
-    requests.served(1);
+fn get_table_schema_reports_only_a_missing_table_as_not_found() {
+    for (code, reason, status) in [
+        (404, "notFound", Status::NotFound),
+        (400, "invalidParameter", Status::InvalidArguments),
+    ] {
+        let (endpoint, requests) = capture_requests(vec![(code, error_body(reason, "refused"))]);
+        let connection = anonymous_connection_at(&endpoint);
+        let error = connection
+            .get_table_schema(None, Some("dataset"), "events")
+            .unwrap_err();
+        assert_eq!(error.status, status, "{}", error.message);
+        assert_eq!(
+            error.message.contains("404 Not Found"),
+            code == 404,
+            "{error}"
+        );
+        let path = requests.served(1)[0].path().to_owned();
+        assert!(path.contains("/datasets/dataset/tables/events"), "{path}");
+    }
 }
 
 /// `tables.get` omits `schema` for a table created without columns, which has an empty schema. A
