@@ -213,23 +213,10 @@ def main() -> int:
                 raise ValueError("BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT must be set to a non-empty project ID")
             if any(c.isspace() or c in "`/?#" for c in project):
                 raise ValueError("unsafe BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT value")
-            executable = emulator_executable()
+            ports = ["--host", "127.0.0.1", "--port", "0", "--grpc-port", "0"]
+            projects = ["--project", project, "--project", "bigquery-public-data"]
             server = subprocess.Popen(
-                [
-                    executable,
-                    "serve",
-                    "--host",
-                    "127.0.0.1",
-                    "--port",
-                    "0",
-                    "--grpc-port",
-                    "0",
-                    "--project",
-                    project,
-                    "--project",
-                    "bigquery-public-data",
-                    "--log-requests",
-                ],
+                [emulator_executable(), "serve", *ports, *projects, "--log-requests"],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=log,
