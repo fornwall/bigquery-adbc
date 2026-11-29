@@ -79,9 +79,11 @@ pub(crate) enum DbtMode {
     PythonModel,
 }
 
-/// Operations a dbt statement runs without SQL, in execution precedence order.
+/// Operations a statement runs without SQL, in execution precedence order: an ADBC bulk ingest,
+/// then the dbt operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DbtOperation {
+pub(crate) enum OptionOnlyOperation {
+    Ingest,
     DatasetAuthorization,
     DatasetLocation,
     CsvSeed,
@@ -90,9 +92,10 @@ pub(crate) enum DbtOperation {
     PythonModel(PythonModelOperation),
 }
 
-impl DbtOperation {
+impl OptionOnlyOperation {
     pub(crate) fn subject(self) -> &'static str {
         match self {
+            Self::Ingest => "bulk ingest",
             Self::DatasetAuthorization => "authorized-view update",
             Self::DatasetLocation => "dataset location lookup",
             Self::CsvSeed => "CSV seed load",
@@ -105,6 +108,7 @@ impl DbtOperation {
     /// Options to clear when an operation conflicts with another setting.
     pub(crate) fn selecting_options(self) -> &'static str {
         match self {
+            Self::Ingest => "adbc.ingest.target_table",
             Self::DatasetAuthorization => "adbc.bigquery.dataset.authorize_view_to_datasets",
             Self::DatasetLocation => "bigquery.dataset.get_location",
             Self::CsvSeed => "adbc.bigquery.ingest.csv_filepath",
@@ -432,31 +436,36 @@ impl DbtStatementState {
     }
 
     /// The dbt operation this statement runs, if any. The one place their precedence is written.
-    pub(crate) fn active_operation(&self) -> Option<DbtOperation> {
+    pub(crate) fn active_operation(&self) -> Option<OptionOnlyOperation> {
         if self.dataset_authorization.is_some() {
-            Some(DbtOperation::DatasetAuthorization)
+            Some(OptionOnlyOperation::DatasetAuthorization)
         } else if self.dataset_location.is_some() {
-            Some(DbtOperation::DatasetLocation)
+            Some(OptionOnlyOperation::DatasetLocation)
         } else if self.csv_seed.filepath.is_some() {
-            Some(DbtOperation::CsvSeed)
+            Some(OptionOnlyOperation::CsvSeed)
         } else if self.table_mutation.is_active() {
-            Some(DbtOperation::TableMutation)
+            Some(OptionOnlyOperation::TableMutation)
         } else if self.table_copy.is_active() {
-            Some(DbtOperation::TableCopy)
+            Some(OptionOnlyOperation::TableCopy)
         } else {
-            self.python_model.operation().map(DbtOperation::PythonModel)
+            self.python_model.operation().map(OptionOnlyOperation::PythonModel)
         }
     }
 
     /// Runs `operation`, which [`Self::active_operation`] selected.
-    pub(crate) fn execute(&self, operation: DbtOperation, statement: &DbtExecution<'_>) -> Result<OptionOnlyOutcome> {
+    pub(crate) fn execute(
+        &self,
+        operation: OptionOnlyOperation,
+        statement: &DbtExecution<'_>,
+    ) -> Result<OptionOnlyOutcome> {
         match operation {
-            DbtOperation::DatasetAuthorization => self.execute_dataset_authorization(statement),
-            DbtOperation::TableMutation => self.execute_table_mutation(statement),
-            DbtOperation::DatasetLocation => self.execute_dataset_location(statement),
-            DbtOperation::CsvSeed => self.execute_csv_seed(statement),
-            DbtOperation::TableCopy => self.execute_table_copy(statement),
-            DbtOperation::PythonModel(selected) => self.execute_python_model(selected, statement),
+            OptionOnlyOperation::Ingest => unreachable!("the statement runs its bulk ingest itself"),
+            OptionOnlyOperation::DatasetAuthorization => self.execute_dataset_authorization(statement),
+            OptionOnlyOperation::TableMutation => self.execute_table_mutation(statement),
+            OptionOnlyOperation::DatasetLocation => self.execute_dataset_location(statement),
+            OptionOnlyOperation::CsvSeed => self.execute_csv_seed(statement),
+            OptionOnlyOperation::TableCopy => self.execute_table_copy(statement),
+            OptionOnlyOperation::PythonModel(selected) => self.execute_python_model(selected, statement),
         }
     }
 
@@ -475,7 +484,7 @@ impl DbtStatementState {
     fn execute_csv_seed(&self, statement: &DbtExecution<'_>) -> Result<OptionOnlyOutcome> {
         self.reject_pending_table_mutation("adbc.bigquery.ingest.csv_*")?;
         statement.transaction.require_autocommit("CSV seed ingest")?;
-        let destination = destination_table(statement, DbtOperation::CsvSeed)?;
+        let destination = destination_table(statement, OptionOnlyOperation::CsvSeed)?;
         let (csv, schema) = self.csv_seed.open_seed()?;
         // A dry run stops at the seed's schema, reading and sending nothing; nothing is loaded, so
         // the count is unknown rather than 0.
@@ -498,7 +507,7 @@ impl DbtStatementState {
     fn execute_dataset_authorization(&self, statement: &DbtExecution<'_>) -> Result<OptionOnlyOutcome> {
         self.reject_pending_table_mutation(BigQueryStatementOption::AuthorizeViewToDatasets.as_str())?;
         statement.transaction.require_autocommit("view authorization")?;
-        refuse_dry_run(statement, DbtOperation::DatasetAuthorization.subject())?;
+        refuse_dry_run(statement, OptionOnlyOperation::DatasetAuthorization.subject())?;
         let views = self.dataset_authorization.as_deref().unwrap_or_default();
         statement
             .cancellation
@@ -512,7 +521,7 @@ impl DbtStatementState {
         self.reject_pending_table_mutation(BigQueryStatementOption::GetDatasetLocation.as_str())?;
         let lookup = self.dataset_location.as_ref().ok_or_else(|| {
             missing_option(
-                DbtOperation::DatasetLocation.subject(),
+                OptionOnlyOperation::DatasetLocation.subject(),
                 BigQueryStatementOption::GetDatasetLocation,
             )
         })?;
@@ -547,8 +556,8 @@ impl DbtStatementState {
             )));
         }
         statement.transaction.require_autocommit("table metadata updates")?;
-        refuse_dry_run(statement, DbtOperation::TableMutation.subject())?;
-        let table = destination_table(statement, DbtOperation::TableMutation)?;
+        refuse_dry_run(statement, OptionOnlyOperation::TableMutation.subject())?;
+        let table = destination_table(statement, OptionOnlyOperation::TableMutation)?;
         statement
             .cancellation
             .run(|operation| self.table_mutation.execute(statement.context, table, operation))
@@ -558,7 +567,7 @@ impl DbtStatementState {
     fn execute_table_copy(&self, statement: &DbtExecution<'_>) -> Result<OptionOnlyOutcome> {
         statement.transaction.require_autocommit("table copy")?;
         // BigQuery answers `dryRun` on a copy job with `400 Dry run not supported for copy job`.
-        refuse_dry_run(statement, DbtOperation::TableCopy.subject())?;
+        refuse_dry_run(statement, OptionOnlyOperation::TableCopy.subject())?;
         statement.cancellation.run(|operation| {
             self.table_copy
                 .execute(statement.context, statement.query_options, operation)
@@ -620,7 +629,10 @@ fn refuse_dry_run(statement: &DbtExecution<'_>, subject: &str) -> Result<()> {
 }
 
 /// The `bigquery.query.destination_table` that `operation` writes.
-fn destination_table<'a>(statement: &DbtExecution<'a>, operation: DbtOperation) -> Result<&'a QualifiedTableName> {
+fn destination_table<'a>(
+    statement: &DbtExecution<'a>,
+    operation: OptionOnlyOperation,
+) -> Result<&'a QualifiedTableName> {
     statement
         .query_options
         .destination_table

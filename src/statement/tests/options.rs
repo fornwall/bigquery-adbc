@@ -2,7 +2,7 @@
 //! allowed to say about a rejected value.
 
 use super::*;
-use crate::dbt::statement::DbtOperation;
+use crate::dbt::statement::OptionOnlyOperation;
 
 #[test]
 fn reservation_has_no_legacy_alias() {
@@ -554,7 +554,7 @@ fn dbt_csv_seed_options_round_trip_and_switch_operations_cleanly() {
     set_option(&mut statement, BqOption::CsvFilepath, "seeds/example.csv");
     statement.set_sql_query("").unwrap();
 
-    assert_eq!(statement.dbt.active_operation(), Some(DbtOperation::CsvSeed));
+    assert_eq!(statement.dbt.active_operation(), Some(OptionOnlyOperation::CsvSeed));
     assert_eq!(statement.sql.as_deref(), Some(""));
     assert_eq!(statement.ingest.target_table, None);
     assert_string_option(

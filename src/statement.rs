@@ -18,7 +18,7 @@ use arrow_schema::Schema;
 
 use crate::cancellation::{Cancellation, Operation, OperationCancelHandle, operation_reader};
 use crate::connection::{CurrentNamespace, Namespace};
-use crate::dbt::statement::{DbtStatementState, SqlDisposition};
+use crate::dbt::statement::{DbtStatementState, OptionOnlyOperation, SqlDisposition};
 use crate::error::{invalid_state, not_implemented};
 use crate::ingest::{IngestContext, IngestOptions};
 use crate::parameters::{ParameterMode, QueryParameters, explain_untyped_null, parameters_for_schema};
@@ -35,7 +35,7 @@ use crate::{
 };
 
 pub(crate) use operations::OptionOnlyOutcome;
-use operations::{OptionOnlyOperation, StatementMode};
+use operations::StatementMode;
 use parameter_stream::{
     BoundStream, ParameterBinding, ParameterRows, ParameterizedRecordBatchReader, add_rows_affected,
     require_same_result_schema,

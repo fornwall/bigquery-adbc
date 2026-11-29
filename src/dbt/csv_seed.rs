@@ -4,7 +4,7 @@ use adbc_core::error::Result;
 use arrow_schema::Field;
 
 use super::missing_option;
-use super::statement::DbtOperation;
+use super::statement::OptionOnlyOperation;
 use crate::BigQueryStatementOption;
 use crate::arrow_ipc_bigquery::reader::decode_schema as decode_ipc_schema;
 use crate::error::{invalid_argument, not_implemented, unreadable_file};
@@ -105,7 +105,7 @@ impl CsvSeedOptions {
 
     /// Opens the seed (see [`CsvSeedFile::open`]) and answers it with the load job's schema.
     pub(crate) fn open_seed(&self) -> Result<(CsvSeedFile<'_>, &TableSchema)> {
-        let missing = |option| missing_option(DbtOperation::CsvSeed.subject(), option);
+        let missing = |option| missing_option(OptionOnlyOperation::CsvSeed.subject(), option);
         let filepath = self
             .filepath
             .as_deref()

@@ -7,7 +7,7 @@ use arrow_array::{RecordBatch, RecordBatchIterator, RecordBatchReader};
 use arrow_schema::{Fields, Metadata, Schema};
 
 use crate::BIGQUERY_SCHEMA_METADATA_QUERY_ID;
-use crate::dbt::statement::{DbtExecution, DbtMode, DbtOperation};
+use crate::dbt::statement::{DbtExecution, DbtMode, OptionOnlyOperation};
 use crate::error::invalid_state;
 use crate::ingest::{execute_ingest, validate_ingest};
 use crate::query::empty_reader;
@@ -23,38 +23,6 @@ pub(super) enum StatementMode {
     Dbt(DbtMode),
     /// A SQL query.
     SqlQuery,
-}
-
-/// Operations selected without SQL, in execution precedence order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum OptionOnlyOperation {
-    Ingest,
-    Dbt(DbtOperation),
-}
-
-impl OptionOnlyOperation {
-    pub(super) fn subject(self) -> &'static str {
-        match self {
-            Self::Ingest => "bulk ingest",
-            Self::Dbt(operation) => operation.subject(),
-        }
-    }
-
-    /// Options to clear when an operation conflicts with another setting.
-    pub(super) fn selecting_options(self) -> &'static str {
-        match self {
-            Self::Ingest => "adbc.ingest.target_table",
-            Self::Dbt(operation) => operation.selecting_options(),
-        }
-    }
-
-    /// The schema of the rows this operation returns; `None` when it returns none.
-    pub(super) fn result_schema(self) -> Option<Schema> {
-        match self {
-            Self::Ingest => None,
-            Self::Dbt(operation) => operation.result_schema(),
-        }
-    }
 }
 
 pub(crate) struct OptionOnlyOutcome {
@@ -126,7 +94,7 @@ impl BigQueryStatement {
         if self.ingest.target_table.is_some() {
             Some(OptionOnlyOperation::Ingest)
         } else {
-            self.dbt.active_operation().map(OptionOnlyOperation::Dbt)
+            self.dbt.active_operation()
         }
     }
 
@@ -134,22 +102,20 @@ impl BigQueryStatement {
         &mut self,
         operation: OptionOnlyOperation,
     ) -> Result<OptionOnlyOutcome> {
-        match operation {
-            OptionOnlyOperation::Ingest => {
-                let rows_affected = self.execute_ingest()?;
-                Ok(OptionOnlyOutcome::rows(Some(rows_affected)))
-            }
-            OptionOnlyOperation::Dbt(operation) => self.dbt.execute(
-                operation,
-                &DbtExecution {
-                    context: &self.context,
-                    query_options: &self.query_options,
-                    transaction: &self.transaction,
-                    cancellation: &self.cancellation,
-                    sql: self.sql.as_deref(),
-                },
-            ),
+        if operation == OptionOnlyOperation::Ingest {
+            let rows_affected = self.execute_ingest()?;
+            return Ok(OptionOnlyOutcome::rows(Some(rows_affected)));
         }
+        self.dbt.execute(
+            operation,
+            &DbtExecution {
+                context: &self.context,
+                query_options: &self.query_options,
+                transaction: &self.transaction,
+                cancellation: &self.cancellation,
+                sql: self.sql.as_deref(),
+            },
+        )
     }
 
     /// Enters `mode`, clearing the options of every other execution mode.
