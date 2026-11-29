@@ -280,6 +280,29 @@ class BenchmarkDriverSelectionTest(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "expected one foundry driver resolution"):
                         benchmark.resolved_driver("foundry", log_path, cache)
 
+    def test_a_sample_that_fails_before_its_run_creates_no_dataset(self) -> None:
+        client = mock.Mock()
+        with tempfile.TemporaryDirectory() as directory:
+            results = Path(directory) / "results"
+            results.write_text("a file where the log directory goes")
+            with mock.patch("benchmark.RESULTS_DIR", results), self.assertRaises(OSError):
+                benchmark.run_sample(
+                    client=client,
+                    mode="local",
+                    round_index=0,
+                    project="project",
+                    location="US",
+                    dataset="dataset",
+                    threads=1,
+                    model_count=1,
+                    row_count=1,
+                    run_id="run",
+                    keep_datasets=False,
+                    artifact=mock.Mock(),
+                    existing=False,
+                )
+        client.create_dataset.assert_not_called()
+
 
 class MacroCompletionTest(unittest.TestCase):
     COMPLETION = "adapter surface checks passed for "

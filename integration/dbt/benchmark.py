@@ -340,15 +340,16 @@ def run_sample(
     env = mode_environment(
         mode, project=project, location=location, dataset=dataset, threads=threads, run_id=f"{sample_run_id}-build"
     )
-    dataset_ref = bigquery.Dataset(f"{project}.{dataset}")
-    dataset_ref.location = location
-    client.create_dataset(dataset_ref)
-
     log_dir = RESULTS_DIR / run_id / f"round-{round_index}-{mode}"
     target_dir = log_dir / "target"
     log_dir.mkdir(parents=True, exist_ok=True)
     arguments = dbt_arguments("build", "--full-refresh", target_dir=target_dir, log_dir=log_dir)
     log(f"\n==> Round {round_index + 1}: {mode} driver ({dataset})")
+    dataset_ref = bigquery.Dataset(f"{project}.{dataset}")
+    dataset_ref.location = location
+    # Created right before the guarded run, so any failure that leaves it behind says so, and a
+    # failed creation claims no dataset.
+    client.create_dataset(dataset_ref)
     try:
         if existing:
             preparation_dir = log_dir / "prepare"
