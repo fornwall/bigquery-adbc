@@ -6,7 +6,7 @@ install stock dbt. It now runs the install script of bigquery-adbc's latest rele
 does not support Windows, so Windows still refuses. The command is no longer hidden.
 
 diff --git a/crates/dbt-features/src/cli.rs b/crates/dbt-features/src/cli.rs
-index c7efc48..6c1725d 100644
+index eb0a497..4d580ce 100644
 --- a/crates/dbt-features/src/cli.rs
 +++ b/crates/dbt-features/src/cli.rs
 @@ -110,8 +110,7 @@ impl CliFeatureBuilder {
@@ -41,7 +41,7 @@ index c7efc48..6c1725d 100644
                      SystemCommand::Uninstall => {
                          let e = fs_err!(
                              ErrorCode::NotSupported,
-@@ -656,6 +647,56 @@ impl CliExtensionHooks for DefaultCliExtensionHooks {
+@@ -655,6 +646,56 @@ impl CliExtensionHooks for DefaultCliExtensionHooks {
      }
  }
  

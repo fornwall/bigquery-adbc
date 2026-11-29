@@ -4,7 +4,7 @@ set -euo pipefail
 
 # dbt's main branch, with Cargo.lock beside this script because dbt only commits one on release
 # tags. Move them together.
-readonly DBT_COMMIT=790248bc276c57ce56159cee28ff8eb6e5b6ab8d
+readonly DBT_COMMIT=2aaa2a33164a318858a32dcf57aa3f67a45e7678
 readonly DBT_REPOSITORY=https://github.com/dbt-labs/dbt.git
 readonly RELEASES=https://github.com/fornwall/bigquery-adbc/releases/download
 

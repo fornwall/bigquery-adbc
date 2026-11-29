@@ -174,7 +174,7 @@ class BuiltDbtTest(unittest.TestCase):
                 self.assertEqual(match["driver"], driver)
 
     def test_stock_dbt_is_not_a_built_dbt(self) -> None:
-        self.assertIsNone(DBT_IDENTIFIER.fullmatch("dbt 2.0.11"))
+        self.assertIsNone(DBT_IDENTIFIER.fullmatch("dbt 2.0.13"))
 
     def test_archive_with_its_library_loads_that_library(self) -> None:
         install = self.install(library=True)
@@ -199,8 +199,8 @@ class BuiltDbtTest(unittest.TestCase):
 
     def test_dbt_driver_resolution_accepts_only_dbts_own_drivers(self) -> None:
         for line, accepted in (
-            ("BigQuery driver resolved: bigquery 0.21.0.dev+dbt0.21.23", True),
-            ("BigQuery driver resolved: bigquery_foundry 0.21.0.dev+dbt0.1.11", True),
+            ("BigQuery driver resolved: bigquery 0.21.0.dev+dbt0.21.29", True),
+            ("BigQuery driver resolved: bigquery_foundry 0.21.0.dev+dbt0.1.16", True),
             ("BigQuery driver resolved: bigquery_adbc 1.2.3", False),
             ("BigQuery driver resolved: installed /x/lib/bigquery-adbc/lib.so", False),
             ("BigQuery driver resolved: installed adbc_driver_bigquery", False),

@@ -9,10 +9,10 @@ BIGQUERY_ADBC_USE_DBT_DRIVER=1 resolves BigQuery exactly as stock dbt does, incl
 opt-in. The two drivers are cached under different names, so runs can switch back and forth.
 
 diff --git a/crates/dbt-adbc/src/driver.rs b/crates/dbt-adbc/src/driver.rs
-index da8f258..0ae4d6d 100644
+index 27d018d..f0eea74 100644
 --- a/crates/dbt-adbc/src/driver.rs
 +++ b/crates/dbt-adbc/src/driver.rs
-@@ -430,6 +430,20 @@ impl AdbcDriver {
+@@ -461,6 +461,20 @@ impl AdbcDriver {
      ) -> Result<ManagedAdbcDriver> {
          use Backend::*;
          use LoadStrategy::*;
@@ -33,7 +33,7 @@ index da8f258..0ae4d6d 100644
          let final_strategy = match (load_strategy, backend) {
              // Drivers installed with dbt take precedence.
              (CdnCache | SystemThenCdnCache, _)
-@@ -519,6 +533,7 @@ Second error:\n\
+@@ -550,6 +564,7 @@ Second error:\n\
              Bridge => Self::prepare_for_bridge_driver(backend, adbc_version),
              Bundled => {
                  let name = backend.adbc_library_name().unwrap();
@@ -41,7 +41,7 @@ index da8f258..0ae4d6d 100644
                  // don't search system paths, only the provided
                  // additional paths (e.g. sibling lib/dbt/ directory)
                  let load_flags = 0;
-@@ -527,6 +542,32 @@ Second error:\n\
+@@ -558,6 +573,32 @@ Second error:\n\
          }
      }
  
@@ -75,7 +75,7 @@ index da8f258..0ae4d6d 100644
      fn try_load_driver_from_name(
          backend: Backend,
 diff --git a/crates/dbt-adbc/src/install.rs b/crates/dbt-adbc/src/install.rs
-index 5c965f4..353e568 100644
+index fae74be..7ded400 100644
 --- a/crates/dbt-adbc/src/install.rs
 +++ b/crates/dbt-adbc/src/install.rs
 @@ -17,6 +17,16 @@ use sha2::digest::Output;
@@ -121,7 +121,7 @@ index 5c965f4..353e568 100644
          (name, version)
      } else {
          canonical_name_and_version(backend)
-@@ -462,6 +482,12 @@ pub fn find_expected_checksums(
+@@ -463,6 +483,12 @@ pub fn find_expected_checksums(
      backend_name: &str,
      triplet: DriverTriplet,
  ) -> Option<(&'static str, &'static str)> {
