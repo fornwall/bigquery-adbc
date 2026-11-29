@@ -630,28 +630,26 @@ fn read_string<'a>(
 }
 
 macro_rules! read_scalar {
-    ($name:ident, $type:ty, $size:expr) => {
+    ($($name:ident: $type:ty),*) => {$(
         fn $name(bytes: &[u8], position: usize) -> Result<$type, FormatError> {
-            let end = position
-                .checked_add($size)
-                .ok_or_else(|| FormatError::invalid("overflowing Arrow IPC scalar"))?;
-            let value = bytes
-                .get(position..end)
-                .ok_or_else(|| FormatError::invalid("truncated Arrow IPC FlatBuffer scalar"))?;
-            Ok(<$type>::from_le_bytes(
-                value.try_into().expect("fixed-size slice"),
-            ))
+            bytes
+                .get(position..)
+                .and_then(<[u8]>::first_chunk)
+                .map(|value| <$type>::from_le_bytes(*value))
+                .ok_or_else(|| FormatError::invalid("truncated Arrow IPC FlatBuffer scalar"))
         }
-    };
+    )*};
 }
 
-read_scalar!(read_i8, i8, 1);
-read_scalar!(read_u8, u8, 1);
-read_scalar!(read_u16, u16, 2);
-read_scalar!(read_i16, i16, 2);
-read_scalar!(read_u32, u32, 4);
-read_scalar!(read_i32, i32, 4);
-read_scalar!(read_i64, i64, 8);
+read_scalar!(
+    read_i8: i8,
+    read_u8: u8,
+    read_u16: u16,
+    read_i16: i16,
+    read_u32: u32,
+    read_i32: i32,
+    read_i64: i64
+);
 
 #[cfg(test)]
 mod tests;
