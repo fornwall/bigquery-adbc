@@ -1,16 +1,17 @@
 use std::sync::Arc;
 
 use adbc_core::error::Status;
-use arrow_array::types::{Float16Type, Int32Type};
+use arrow_array::types::{
+    Float16Type, Int8Type, Int16Type, Int32Type, UInt8Type, UInt16Type, UInt32Type,
+};
 use arrow_array::{
     Array, ArrayRef, BinaryArray, BinaryViewArray, Date32Array, Date64Array, Decimal128Array,
     Decimal256Array, DictionaryArray, FixedSizeBinaryArray, Float16Array, Float32Array,
     Float64Array, Int8Array, Int32Array, Int64Array, IntervalDayTimeArray,
     IntervalMonthDayNanoArray, IntervalYearMonthArray, LargeBinaryArray, LargeStringArray,
-    StringArray, StringViewArray, Time32MillisecondArray, Time32SecondArray,
+    PrimitiveArray, StringArray, StringViewArray, Time32MillisecondArray, Time32SecondArray,
     Time64MicrosecondArray, Time64NanosecondArray, TimestampMicrosecondArray,
-    TimestampMillisecondArray, TimestampNanosecondArray, TimestampSecondArray, UInt32Array,
-    UInt64Array,
+    TimestampMillisecondArray, TimestampNanosecondArray, TimestampSecondArray, UInt64Array,
 };
 use arrow_buffer::{IntervalDayTime, IntervalMonthDayNano, NullBuffer, i256};
 use arrow_schema::{DataType, TimeUnit};
@@ -83,17 +84,22 @@ fn rejected_cast_values_do_not_appear_in_errors() {
 
 #[test]
 fn integers_whose_complete_domain_fits_widen_to_int64() {
-    assert_casts(
-        Int8Array::from(vec![Some(i8::MIN), None, Some(i8::MAX)]),
-        &DataType::Int64,
-        &Int64Array::from(vec![Some(-128), None, Some(127)]),
-    );
-
-    assert_casts(
-        UInt32Array::from(vec![Some(0), None, Some(u32::MAX)]),
-        &DataType::Int64,
-        &Int64Array::from(vec![Some(0), None, Some(i64::from(u32::MAX))]),
-    );
+    fn widens<T: ArrowPrimitiveType>(min: T::Native, max: T::Native)
+    where
+        i64: From<T::Native>,
+    {
+        assert_casts(
+            PrimitiveArray::<T>::from_iter([Some(min), None, Some(max)]),
+            &DataType::Int64,
+            &Int64Array::from(vec![Some(i64::from(min)), None, Some(i64::from(max))]),
+        );
+    }
+    widens::<Int8Type>(i8::MIN, i8::MAX);
+    widens::<Int16Type>(i16::MIN, i16::MAX);
+    widens::<Int32Type>(i32::MIN, i32::MAX);
+    widens::<UInt8Type>(0, u8::MAX);
+    widens::<UInt16Type>(0, u16::MAX);
+    widens::<UInt32Type>(0, u32::MAX);
 
     let message = cast_error(UInt64Array::from(vec![0]), &DataType::Int64);
     assert_eq!(
