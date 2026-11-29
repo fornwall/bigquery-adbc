@@ -2,13 +2,17 @@
 //! outside autocommit, and what a failed lazy begin leaves behind.
 
 use std::sync::mpsc::sync_channel;
+use std::time::{Duration, Instant};
 
+use adbc_core::CancelHandle as _;
 use google_cloud_auth::credentials::Credentials;
 
 use super::*;
 use crate::BigQueryConnection;
+use crate::cancellation::OperationCancelHandle;
 use crate::clients::ClientState;
 use crate::error::DETAIL_JOB_VERDICT;
+use crate::rest::jobs::JobClient;
 use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::cancellation::CancelWhileAuthenticating;
 use crate::test_support::driver::unlocated_connection_at;
@@ -478,6 +482,64 @@ fn a_query_cancelled_before_it_was_sent_leaves_the_transaction_usable() {
             "{case}"
         );
     }
+}
+
+/// A cancel in the pause before rerunning a statement whose job failed atomically stops a
+/// statement that changed nothing, so the transaction stays usable. The error names that job,
+/// whose failure is confirmed.
+#[test]
+fn a_cancel_before_a_rerun_leaves_the_transaction_usable() {
+    let job = json!({"projectId": "fixture-project", "jobId": "failed-job", "location": "EU"});
+    let failed = json!({"reason": "jobInternalError", "message": "temporary"});
+    let (release, released) = sync_channel(0);
+    let (endpoint, requests) = capture_requests_responding(2, move |request| {
+        Some(if request.line.starts_with("GET") {
+            released.recv().unwrap();
+            ok(json!({"jobReference": job, "status": {"state": "DONE", "errorResult": failed}}))
+        } else {
+            ok(json!({
+                "jobComplete": true,
+                "jobReference": job,
+                "statementType": "INSERT",
+                "totalBytesProcessed": "100",
+                "errors": [failed],
+            }))
+        })
+    });
+    let mut statement = statement_in_session(UNREACHABLE_ENDPOINT, "mock-session");
+    // The pause outlasts the test, which cancels the statement in it.
+    let jobs = JobClient::for_test(&endpoint).with_reissue_pause(Duration::from_secs(3600));
+    statement.context.state = ClientState::for_test_with_jobs(jobs);
+    statement.set_sql_query(INSERT).unwrap();
+    // The job's bytes are published before its failure is confirmed and dropped right before the
+    // pause, with nothing in between that sees a cancel.
+    let progress = Arc::clone(&statement.progress);
+    let cancellation = Arc::clone(&statement.cancellation);
+    let canceller = std::thread::spawn(move || {
+        let wait_for = |value: f64| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while progress.current() != value {
+                assert!(Instant::now() < deadline, "the progress never reached {value}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        wait_for(100.0);
+        release.send(()).unwrap();
+        wait_for(0.0);
+        OperationCancelHandle(cancellation).try_cancel().unwrap();
+    });
+
+    let failure = statement.execute_update().unwrap_err();
+    canceller.join().unwrap();
+
+    assert_failure(&failure, Status::Cancelled, &["failed-job"]);
+    assert_detail(&failure, DETAIL_JOB_VERDICT, b"failed");
+    assert_message_omits(&failure, &["transaction state is unknown"]);
+    assert!(matches!(
+        statement.transaction.begin_query().unwrap(),
+        QueryTransaction::Active(_)
+    ));
+    requests.served(2);
 }
 
 #[test]

@@ -9,7 +9,6 @@
 //! * [`poll`]: waiting for a submitted job, and telling a failure from a warning.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use adbc_core::error::{Error, Result, Status};
 
@@ -156,7 +155,11 @@ fn complete_in_session(
     outcome.map_err(|failure| {
         // Scripts can commit before failing. A confirmed atomic failure, or a submission
         // refused or cancelled before it could create a job, leaves the transaction untouched.
-        let failed_atomically = matches!(&failure, AttemptFailure::Terminal(terminal) if terminal.reissuable_statement);
+        let failed_atomically = match &failure {
+            AttemptFailure::Terminal(terminal) => terminal.reissuable_statement,
+            AttemptFailure::CancelledReissue(_) => true,
+            AttemptFailure::Request(_) => false,
+        };
         let mut failure = explain_job_timeout(failure.into_error(what), job_timeout_ms);
         let not_created = failure
             .details
@@ -262,9 +265,12 @@ async fn complete_query_with_progress(
                 if let Some(progress) = progress {
                     progress.restart_job();
                 }
-                pause_before_reissue(operation, reissues)
+                cancellation::sleep(operation, client.reissue_pause(reissues))
                     .await
-                    .map_err(|failure| with_job_link(failure, terminal.job.as_ref()))?;
+                    .map_err(|cancelled| {
+                        let cancelled = with_job_link(cancelled, terminal.job.as_ref());
+                        AttemptFailure::CancelledReissue(with_job_verdict(cancelled, "failed"))
+                    })?;
                 plan.reissue();
                 reissues += 1;
             }
@@ -374,24 +380,18 @@ impl QueryResponseDecoder {
     }
 }
 
-async fn pause_before_reissue(operation: Option<&Operation>, reissues: usize) -> Result<()> {
-    let delay = if cfg!(test) {
-        Duration::ZERO
-    } else {
-        Duration::from_secs(1 << reissues)
-    };
-    cancellation::sleep(operation, delay).await
-}
-
 pub(super) enum AttemptFailure {
     Request(Error),
     Terminal(TerminalFailure),
+    /// A cancel in the pause before a reissue. The job it names failed atomically and nothing was
+    /// sent after it, so the statement changed nothing.
+    CancelledReissue(Error),
 }
 
 impl AttemptFailure {
     fn into_error(self, context: &str) -> Error {
         match self {
-            Self::Request(failure) => failure,
+            Self::Request(failure) | Self::CancelledReissue(failure) => failure,
             Self::Terminal(terminal) => job_error(context, terminal.job.as_ref(), &terminal.errors),
         }
     }
@@ -399,8 +399,9 @@ impl AttemptFailure {
     fn with_job_link(self, reference: Option<&JobReference>) -> Self {
         match self {
             Self::Request(failure) => Self::Request(with_job_link(failure, reference)),
-            // Terminal failures retain their reference until the reissue policy is resolved.
-            terminal @ Self::Terminal(_) => terminal,
+            // Terminal failures retain their reference until the reissue policy is resolved, and
+            // a stopped reissue already names its job.
+            failure @ (Self::Terminal(_) | Self::CancelledReissue(_)) => failure,
         }
     }
 }

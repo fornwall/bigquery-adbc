@@ -268,6 +268,14 @@ impl ClientState {
         state.cache.configuration.set(Arc::new(configuration)).unwrap();
         state
     }
+
+    /// [`Self::for_test`], whose queries submit jobs through `jobs`.
+    #[cfg(test)]
+    pub(crate) fn for_test_with_jobs(jobs: JobClient) -> Arc<Self> {
+        let state = Self::for_test();
+        assert!(state.cache.jobs.set(jobs).is_ok(), "a new state has no job client");
+        state
+    }
 }
 
 /// The cell's value, built if it has none. A failure is not cached, so the next caller tries again;

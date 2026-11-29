@@ -522,7 +522,7 @@ fn a_transient_failure_of_the_verification_fetch_does_not_fail_a_successful_quer
 
     let page = match outcome {
         Ok(page) => page,
-        Err(AttemptFailure::Request(failure)) => {
+        Err(AttemptFailure::Request(failure) | AttemptFailure::CancelledReissue(failure)) => {
             panic!("one 503 on the verification fetch failed a successful query: {failure:?}")
         }
         Err(AttemptFailure::Terminal(terminal)) => {

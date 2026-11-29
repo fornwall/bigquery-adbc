@@ -103,6 +103,14 @@ pub(crate) const JOB_WAIT_OUTAGE: Duration = if cfg!(test) {
     Duration::from_secs(600)
 };
 
+/// The pause before a query's first rerun after its job failed terminally, doubling for each later
+/// one. Tests rerun at once unless they set their own.
+const REISSUE_PAUSE: Duration = if cfg!(test) {
+    Duration::ZERO
+} else {
+    Duration::from_secs(1)
+};
+
 /// A BigQuery job identity chosen before submission.
 ///
 /// A caller-chosen ID lets a submission be retried after an ambiguous failure without duplicating
@@ -351,6 +359,8 @@ pub(crate) struct JobClient {
     poll_delays: RetryDelays,
     /// See [`JOB_WAIT_OUTAGE`].
     wait_outage: Duration,
+    /// See [`REISSUE_PAUSE`].
+    reissue_pause: Duration,
     /// Where to look for a job submitted without a location. See [`Self::insert`].
     dataset_locations: Option<DatasetLocations>,
 }
@@ -365,6 +375,7 @@ impl JobClient {
             prompt_delays: RetryDelays::PROMPT,
             poll_delays: RetryDelays::POLL,
             wait_outage: JOB_WAIT_OUTAGE,
+            reissue_pause: REISSUE_PAUSE,
             dataset_locations: None,
         }
     }
@@ -403,6 +414,18 @@ impl JobClient {
     pub(crate) fn with_wait_outage(mut self, limit: Duration) -> Self {
         self.wait_outage = limit;
         self
+    }
+
+    /// Sets the pause before a query's first rerun. See [`REISSUE_PAUSE`].
+    #[cfg(test)]
+    pub(crate) fn with_reissue_pause(mut self, pause: Duration) -> Self {
+        self.reissue_pause = pause;
+        self
+    }
+
+    /// The pause before a query's rerun after `reissues` earlier ones. See [`REISSUE_PAUSE`].
+    pub(crate) fn reissue_pause(&self, reissues: usize) -> Duration {
+        self.reissue_pause * (1_u32 << reissues)
     }
 
     /// The outage state of a new wait for a job to finish.

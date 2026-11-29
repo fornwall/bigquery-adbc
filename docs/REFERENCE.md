@@ -237,7 +237,7 @@ is configured).
 
 - An SQL commit or rollback, including one in a script, ends the transaction. The next query
   begins another. A confirmed atomic statement failure, a refused submission, or one cancelled
-  before it was sent keeps earlier work open.
+  before it was sent keeps earlier work open, as does a cancel before rerunning an atomic failure.
 - If a failed script or unverified query may have ended the transaction, further SQL returns
   `INVALID_STATE`. Call ADBC commit, rollback or enable autocommit to resolve the state. If the
   transaction already ended, the boundary returns `INVALID_STATE` and ends the session. Work
@@ -260,7 +260,7 @@ A failed job's message names the project, location and ID and includes a console
 | --- | --- |
 | `bigquery.error.reason`, `bigquery.error.location` | BigQuery's machine-readable reason and error location, when available. |
 | `bigquery.job_id` | Job ID. |
-| `bigquery.job.verdict` | `failed` for a confirmed failed job. `not_created` for a submission definitely refused or never sent. If absent, the outcome is unproven. |
+| `bigquery.job.verdict` | `failed` for a confirmed failed job, also on a cancel that stopped its rerun. `not_created` for a submission definitely refused or never sent. If absent, the outcome is unproven. |
 | `adbc.bigquery.job.error_reason` | Final `status.errorResult.reason` from a confirmed failed job, including a dbt seed or copy. |
 | `bigquery.error.http_status`, `bigquery.error.rpc_code` | REST or gRPC status. |
 | Protobuf type name, e.g. `google.rpc.ErrorInfo` | Typed status detail in UTF-8 ProtoJSON, including `@type`. |
