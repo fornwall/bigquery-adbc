@@ -19,7 +19,7 @@ from _build_support import (
     native_library_name,
     validate_native_library,
 )
-from _licenses import LICENSE_FILES, validate_bundle
+from _licenses import LICENSE_FILES, ensure_bundle
 from _native_wheel import NativeBinaryInfo
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -69,6 +69,30 @@ def library_from_wheel(wheel: Path, directory: Path) -> Path:
     return library
 
 
+def licenses_from_wheel(wheel: Path, directory: Path) -> dict[str, Path]:
+    """Extract the license files ``wheel`` ships, which cover the library inside it, into ``directory``."""
+
+    licenses = {}
+    with zipfile.ZipFile(wheel) as archive:
+        names = archive.namelist()
+        for document in LICENSE_FILES:
+            matches = [name for name in names if name.endswith(f".dist-info/licenses/{document}")]
+            if len(matches) != 1:
+                raise RuntimeError(f"{wheel} does not carry {document}")
+            path = directory / "licenses" / document
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(archive.read(matches[0]))
+            licenses[document] = path
+    return licenses
+
+
+def checkout_licenses(root: Path) -> dict[str, Path]:
+    """Return the license files for a library built from this checkout, generating its notices."""
+
+    ensure_bundle(root)
+    return {document: root / "python" / document for document in LICENSE_FILES}
+
+
 def release_suffix(root: Path, binary: NativeBinaryInfo) -> str:
     """Return the version and platform that end the name of each of a library's release assets."""
     platform = {"elf": "linux", "macho": "macos", "pe": "windows"}[binary.format]
@@ -107,14 +131,14 @@ def _release_member(member: tarfile.TarInfo, *, mode: int) -> tarfile.TarInfo:
     return member
 
 
-def package_library(root: Path, library: Path, output: Path) -> Path:
-    validate_bundle(root)
+def package_library(root: Path, library: Path, licenses: dict[str, Path], output: Path) -> Path:
+    if set(licenses) != set(LICENSE_FILES):
+        raise RuntimeError(f"native archives need exactly the license files {LICENSE_FILES}")
     binary = validate_native_library(library)
     version = cargo_version(root / "Cargo.toml")
     name = f"bigquery-adbc-{release_suffix(root, binary)}"
     filename = name + (".zip" if binary.format == "pe" else ".tar.gz")
-    files = {native_library_name(): library}
-    files.update((path, root / "python" / path) for path in (*LICENSE_FILES, "licenses/manifest.json"))
+    files = {native_library_name(): library, **licenses}
     output.mkdir(parents=True, exist_ok=True)
     # Keep the temporary archive on the destination filesystem for atomic replacement.
     with tempfile.TemporaryDirectory(prefix="bigquery-adbc-native-", dir=output) as directory:
@@ -147,17 +171,17 @@ def main() -> None:
         help="also write the asset that tools/dbt-build release builds download; needs Python 3.14",
     )
     arguments = parser.parse_args()
-    validate_bundle(ROOT)
     with tempfile.TemporaryDirectory(prefix="bigquery-adbc-wheel-") as directory:
         if arguments.wheel:
-            library = library_from_wheel(arguments.wheel.resolve(), Path(directory))
-        elif arguments.library:
-            library = arguments.library.resolve()
+            wheel = arguments.wheel.resolve()
+            library = library_from_wheel(wheel, Path(directory))
+            licenses = licenses_from_wheel(wheel, Path(directory))
         else:
-            library = build_or_find_library(ROOT)
+            licenses = checkout_licenses(ROOT)
+            library = arguments.library.resolve() if arguments.library else build_or_find_library(ROOT)
         if arguments.compressed_library:
             print(compress_library(ROOT, library, arguments.output_dir.resolve()))
-        print(package_library(ROOT, library, arguments.output_dir.resolve()))
+        print(package_library(ROOT, library, licenses, arguments.output_dir.resolve()))
 
 
 if __name__ == "__main__":

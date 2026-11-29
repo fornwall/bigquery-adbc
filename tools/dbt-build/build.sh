@@ -51,6 +51,24 @@ windows_tar() {
   "$(cygpath -S)/tar.exe" "$@"
 }
 
+# Copies members of the driver archive, named relative to its top directory, into a directory.
+copy_from_driver_archive() {
+  local destination=$1 extracted=$work/driver-archive top member
+  shift
+  rm -rf "$extracted"
+  mkdir -p "$extracted"
+  if [ -n "$exe" ]; then
+    top=$(basename "$driver_archive" .zip)
+    windows_tar -x -f "$(cygpath -m "$driver_archive")" -C "$(cygpath -m "$extracted")" "${@/#/$top/}"
+  else
+    top=$(basename "$driver_archive" .tar.gz)
+    tar -xzf "$driver_archive" -C "$extracted" "${@/#/$top/}"
+  fi
+  for member in "$@"; do
+    cp "$extracted/$top/$member" "$destination/"
+  done
+}
+
 mkdir -p "$work" "$output"
 work=$(cd "$work" && pwd)
 output=$(cd "$output" && pwd)
@@ -69,8 +87,6 @@ name=dbt-bigquery-adbc-$driver_version-$platform
 stage=$work/stage/$name
 rm -rf "$work/stage"
 mkdir -p "$stage/licenses/dbt/patches" "$stage/licenses/bigquery-adbc"
-cp "$root"/python/LICENSE "$root"/python/NOTICE "$root"/python/licenses/* \
-  "$stage/licenses/bigquery-adbc/"
 
 # The variables are compile-time switches, so a value inherited from the caller would change the
 # build. A release build downloads its library, so it hashes the published bytes; anything else
@@ -100,13 +116,17 @@ else
     )
   fi
   mkdir -p "$stage/lib/bigquery-adbc"
-  if [ -n "$exe" ]; then
-    windows_tar -x -f "$(cygpath -m "$driver_archive")" -C "$(cygpath -m "$stage/lib/bigquery-adbc")" \
-      --strip-components=1 "$(basename "$driver_archive" .zip)/$library"
-  else
-    tar -xzf "$driver_archive" -C "$stage/lib/bigquery-adbc" --strip-components=1 \
-      "$(basename "$driver_archive" .tar.gz)/$library"
-  fi
+  copy_from_driver_archive "$stage/lib/bigquery-adbc" "$library"
+fi
+
+# The driver's notices are those its archive carries. A release build without an archive downloads
+# the library the tag published, so this checkout generates the notices for the same lockfile.
+licenses=(LICENSE NOTICE licenses/THIRD_PARTY_LICENSES.txt licenses/RUST-STD.html)
+if [ -n "$driver_archive" ]; then
+  copy_from_driver_archive "$stage/licenses/bigquery-adbc" "${licenses[@]}"
+else
+  (cd "$root" && uv run --project python --locked python tools/generate_licenses.py > /dev/null)
+  cp "${licenses[@]/#/$root/python/}" "$stage/licenses/bigquery-adbc/"
 fi
 
 source_dir=$work/dbt

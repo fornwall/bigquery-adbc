@@ -1,7 +1,7 @@
 name: Wheels and releases
 
 # Cargo resolves every declared target's path, so benches/ and tools/ are inputs too; LICENSE
-# and NOTICE and python/licenses/ ship in the wheel.
+# and NOTICE ship in the wheel, beside the dependency notices each build generates.
 on:
   pull_request:
     paths: &wheel-inputs
@@ -73,8 +73,9 @@ jobs:
         with:
           version: "0.13.10"
 
-      # Take the library from the wheel so the archive ships the binary cibuildwheel just tested,
-      # with the wheel's portability: a build on this runner would need the runner's newer glibc.
+      # Take the library and its notices from the wheel so the archive ships the binary cibuildwheel
+      # just tested, with the wheel's portability: a build on this runner would need the runner's
+      # newer glibc.
       - name: Package the native library
         shell: bash
         run: >-

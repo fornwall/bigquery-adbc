@@ -20,7 +20,7 @@ from packaging.utils import parse_wheel_filename
 from setuptools import build_meta as _setuptools
 
 from _build_support import BUILD_BASE_ENV, LIBRARY_ENV, PACKAGE, cargo_version
-from _licenses import LICENSE_FILES, validate_bundle
+from _licenses import EDITABLE_ENV, LICENSE_FILES, ensure_bundle
 from _native_wheel import inspect_native_binary, validate_platform_tag
 
 HERE = Path(__file__).resolve().parent
@@ -29,12 +29,17 @@ SDIST_NAME = "bigquery_adbc"
 
 
 @contextmanager
-def _setuptools_context() -> Generator[None, None, None]:
-    """Run setuptools from this directory, with build outputs in a fresh temporary directory."""
+def _setuptools_context(*, editable: bool = False) -> Generator[None, None, None]:
+    """Run setuptools from this directory, with build outputs in a fresh temporary directory.
 
-    validate_bundle(REPOSITORY_ROOT)
+    Distributions that ship the native library also ship its dependency notices, which are
+    generated here when missing or stale. Editable installs ship neither.
+    """
+
+    if not editable:
+        ensure_bundle(REPOSITORY_ROOT)
     with tempfile.TemporaryDirectory(prefix="bigquery-adbc-python-build-") as directory:
-        environment = {BUILD_BASE_ENV: directory}
+        environment = {BUILD_BASE_ENV: directory, EDITABLE_ENV: "1" if editable else "0"}
         # Keep a relative library path relative to the frontend's working directory,
         # the source tree root, which is HERE's parent in an sdist.
         if library := os.environ.get(LIBRARY_ENV):
@@ -76,13 +81,13 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
 
 
 def get_requires_for_build_editable(config_settings=None):
-    with _setuptools_context():
+    with _setuptools_context(editable=True):
         return _setuptools.get_requires_for_build_editable(config_settings)
 
 
 def prepare_metadata_for_build_editable(metadata_directory, config_settings=None):
     metadata_directory = _absolute(metadata_directory)
-    with _setuptools_context():
+    with _setuptools_context(editable=True):
         return _setuptools.prepare_metadata_for_build_editable(metadata_directory, config_settings)
 
 
@@ -92,7 +97,7 @@ def build_editable(wheel_directory, config_settings=None, metadata_directory=Non
     wheel_directory = _absolute(wheel_directory)
     if metadata_directory is not None:
         metadata_directory = _absolute(metadata_directory)
-    with _setuptools_context():
+    with _setuptools_context(editable=True):
         return _setuptools.build_editable(wheel_directory, config_settings, metadata_directory)
 
 
@@ -102,6 +107,8 @@ def build_sdist(sdist_directory, config_settings=None):
     archive_name = f"{SDIST_NAME}-{version}.tar.gz"
     destination = Path(sdist_directory).resolve()
     destination.mkdir(parents=True, exist_ok=True)
+    # The sdist carries the notices, so building its wheel needs no Cargo metadata.
+    ensure_bundle(REPOSITORY_ROOT)
 
     with tempfile.TemporaryDirectory(prefix="bigquery-adbc-python-sdist-") as directory:
         root = Path(directory) / f"{SDIST_NAME}-{version}"
@@ -173,14 +180,14 @@ def _verify_wheel(wheel: Path) -> None:
             raise RuntimeError(f"wheel must contain exactly one native library, found {libraries}")
         if f"{PACKAGE}/py.typed" not in names:
             raise RuntimeError("wheel does not contain py.typed")
-        # Setuptools adds PEP 639 license files only if project.license-files matches
+        # Setuptools adds PEP 639 license files only if setup.py's license_files matches
         # files inside python/.
         for document in LICENSE_FILES:
             matches = [name for name in names if name.endswith(f".dist-info/licenses/{document}")]
             if len(matches) != 1:
                 raise RuntimeError(
                     f"wheel carries no PEP 639 {document} file; check that python/{document} "
-                    "exists and that project.license-files still names it"
+                    "exists and that setup.py still passes it in license_files"
                 )
             expected = (HERE / document).read_text(encoding="utf-8")
             if archive.read(matches[0]).decode("utf-8").replace("\r\n", "\n") != expected:

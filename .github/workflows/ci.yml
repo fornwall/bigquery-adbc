@@ -55,10 +55,6 @@ jobs:
       - name: Test
         run: cargo test --locked --all-features --no-fail-fast
 
-      - name: Verify dependency license bundle
-        if: runner.os == 'Linux'
-        run: python3 tools/generate_licenses.py --check
-
       - name: Documentation
         if: runner.os == 'Linux'
         run: cargo doc --locked --no-deps --all-features
@@ -179,7 +175,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      # uv builds the wheel from the sdist by default.
+      # uv builds the wheel from the sdist by default. The sdist build generates the dependency
+      # license notices, so a dependency without complete license text fails here.
       - name: Build the source distribution and wheel
         run: uv build --out-dir dist python
 

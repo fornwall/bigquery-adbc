@@ -13,9 +13,9 @@ description = "Arrow-native BigQuery access for Python: a Rust ADBC driver with 
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
-# PEP 639 requires files inside the project directory. Keep copies instead of
-# symlinks for Windows checkouts; test_build_backend.py checks them for drift.
-license-files = ["LICENSE", "NOTICE", "licenses/THIRD_PARTY_LICENSES.txt", "licenses/RUST-STD.html"]
+# setup.py lists the license files: builds that ship the native library generate its dependency
+# notices in licenses/. PEP 639 requires files inside the project directory, so LICENSE and NOTICE
+# are copies rather than symlinks for Windows checkouts; test_build_backend.py checks them for drift.
 authors = [
     { name = "Fredrik Fornwall" },
 ]
@@ -80,7 +80,7 @@ cache-keys = [
     { file = "_build_support.py" },
     { file = "_native_wheel.py" },
     { file = "_licenses.py" },
-    { file = "licenses/*" },
+    { file = "../tools/license-sources/*" },
     { file = "src/**/*.py" },
     { file = "src/**/py.typed" },
     { file = "README.md" },

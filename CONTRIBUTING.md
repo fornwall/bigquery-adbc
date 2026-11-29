@@ -192,18 +192,19 @@ Report vulnerabilities through the [security policy](SECURITY.md).
 ## Distribution packaging
 
 Native archives and wheels ship the library, license and attribution files. Native archives also
-include the driver manifest. After dependency or compiler changes, regenerate the license bundle
-from the locked dependencies and pinned toolchain.
+include the driver manifest. Wheel and sdist builds generate the dependency notices in the ignored
+`python/licenses/` from the locked dependencies and pinned toolchain, and regenerate them when
+either changes. Editable installs need no notices. An sdist carries its notices.
 
 ```sh
 python3 tools/generate_licenses.py
-python3 tools/generate_licenses.py --check
 uv run --project python --locked python tools/package_native.py
 ```
 
-The archive is written to `dist/`. Use `--library` or `--wheel` to package an artifact built
-from the same checkout. For dependencies missing license text, record the reviewed text and its
-upstream source in [tools/license-sources](tools/license-sources).
+The first command writes the notices for inspection. The archive is written to `dist/`. Use
+`--library` or `--wheel` to package an artifact built from the same checkout. An archive made from
+a wheel takes the notices that wheel ships. For dependencies missing license text, record the
+reviewed text and its upstream source in [tools/license-sources](tools/license-sources).
 
 ## Releasing
 

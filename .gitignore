@@ -18,6 +18,8 @@ __pycache__/
 /dist/
 /wheelhouse/
 /python/build/
+# Builds generate the dependency license notices; see python/_licenses.py.
+/python/licenses/
 /python/dist/
 /python/.venv/
 

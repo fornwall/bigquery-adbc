@@ -37,6 +37,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   wide-row REST decode benchmark took 70% longer. [Build and measurements](https://github.com/fornwall/bigquery-adbc/blob/main/docs/BINARY-SIZE.md#release-optimization-level).
 - macOS wheels, native libraries and patched dbt builds require macOS 12 or later, up from 10.12
   on Intel and 11 on Apple silicon.
+- Native and patched dbt archives no longer include `licenses/manifest.json`.
+  `licenses/THIRD_PARTY_LICENSES.txt` still lists each dependency with its license and source.
 - Patched dbt tracks dbt main at `2aaa2a3316` and preserves nested column descriptions and policy
   tags in `persist_docs`. An unknown BigQuery table type fails relation listing instead of
   panicking.
