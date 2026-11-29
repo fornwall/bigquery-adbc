@@ -34,7 +34,7 @@ macro_rules! string_enum {
                 $variant:ident => ($value:literal, [$($alias:literal),*], $kind:ident)
             ),+ $(,)?
         }
-        $(into $target:ty => |$input:ident| $conversion:expr;)?)
+        $(into $target:ident::$constructor:ident;)?)
     => {
         $crate::options::string_enum! {
             $(#[$enum_meta])*
@@ -44,7 +44,7 @@ macro_rules! string_enum {
                     $variant => ($value, [$($alias),*])
                 ),+
             }
-            $(into $target => |$input| $conversion;)?
+            $(into $target::$constructor;)?
         }
 
         impl $name {
@@ -63,7 +63,7 @@ macro_rules! string_enum {
                 $variant:ident => ($value:literal, [$($alias:literal),*])
             ),+ $(,)?
         }
-        $(into $target:ty => |$input:ident| $conversion:expr;)?)
+        $(into $target:ident::$constructor:ident;)?)
     => {
         $(#[$enum_meta])*
         $visibility enum $name {
@@ -136,8 +136,8 @@ macro_rules! string_enum {
 
         $(
             impl From<$name> for $target {
-                fn from($input: $name) -> Self {
-                    $conversion
+                fn from(value: $name) -> Self {
+                    Self::$constructor(value.as_str().to_owned())
                 }
             }
         )?

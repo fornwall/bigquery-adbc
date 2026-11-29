@@ -17,11 +17,7 @@ string_enum! {
     pub enum BigQueryDatabaseOption {
         /// How the driver authenticates: a `BigQueryAuthenticationType` value. Unset resolves
         /// Application Default Credentials.
-        AuthenticationType => (
-            "bigquery.auth_type",
-            ["adbc.bigquery.sql.auth_type"],
-            String
-        ),
+        AuthenticationType => ("bigquery.auth_type", ["adbc.bigquery.sql.auth_type"], String),
         /// The JSON credential file path or credential document selected by `bigquery.auth_type`.
         ///
         /// Write-only: the driver keeps it out of debug output and errors, file paths included.
@@ -139,20 +135,12 @@ string_enum! {
         ///
         /// A connection also *reads* this key, as another name for the standard current-catalog
         /// option; only a database sets it.
-        ProjectId => (
-            "bigquery.project_id",
-            ["adbc.bigquery.sql.project_id"],
-            String
-        ),
+        ProjectId => ("bigquery.project_id", ["adbc.bigquery.sql.project_id"], String),
         /// The initial dataset unqualified table names resolve in.
         ///
         /// A connection also *reads* this key, as another name for the standard current-schema
         /// option; only a database sets it.
-        DatasetId => (
-            "bigquery.dataset_id",
-            ["adbc.bigquery.sql.dataset_id"],
-            String
-        ),
+        DatasetId => ("bigquery.dataset_id", ["adbc.bigquery.sql.dataset_id"], String),
         /// The BigQuery REST endpoint, overriding `https://bigquery.googleapis.com`.
         ///
         /// A bare `host[:port]` is HTTPS; an emulator needs an explicit `http://`. Set as an option,
@@ -235,16 +223,12 @@ string_enum! {
             String
         ),
         /// The default location applied to every query and transaction path.
-        Location => (
-            "bigquery.location",
-            ["adbc.bigquery.sql.location"],
-            String
-        ),
+        Location => ("bigquery.location", ["adbc.bigquery.sql.location"], String),
         /// Text such as `my-app/1.0` appended to the `bigquery-adbc/<version>` user agent of REST
         /// and Storage Read requests, which Cloud Audit Logs record.
         UserAgent => ("bigquery.user_agent", [], String),
     }
-    into OptionDatabase => |value| OptionDatabase::Other(value.as_str().to_owned());
+    into OptionDatabase::Other;
 }
 
 string_enum! {
@@ -289,7 +273,7 @@ string_enum! {
             String
         ),
     }
-    into OptionConnection => |value| OptionConnection::Other(value.as_str().to_owned());
+    into OptionConnection::Other;
 }
 
 string_enum! {
@@ -301,11 +285,7 @@ string_enum! {
     pub enum BigQueryStatementOption {
         /// A JSON object mapping each view to the datasets it is granted read access to, which
         /// is how dbt spells the `grant_access_to` model config.
-        AuthorizeViewToDatasets => (
-            "adbc.bigquery.dataset.authorize_view_to_datasets",
-            [],
-            String
-        ),
+        AuthorizeViewToDatasets => ("adbc.bigquery.dataset.authorize_view_to_datasets", [], String),
         /// The bulk-ingest implementation: a `BigQueryBulkIngestMethod` value.
         BulkIngestMethod => ("bigquery.bulk_ingest.method", [], String),
         /// The destination of a copy-table job, as `[[project.]dataset.]table` or
@@ -319,11 +299,7 @@ string_enum! {
         CopyTableSource => ("adbc.bigquery.copy_table.source", [], String),
         /// How a copy-table job writes to an existing destination: a
         /// [`BigQueryWriteDisposition`](crate::BigQueryWriteDisposition) value.
-        CopyTableWriteDisposition => (
-            "adbc.bigquery.copy_table.write_disposition",
-            [],
-            String
-        ),
+        CopyTableWriteDisposition => ("adbc.bigquery.copy_table.write_disposition", [], String),
         /// The ID of the Dataproc Serverless batch to create; unset lets Dataproc name it.
         ///
         /// Shared with `adbc.bigquery.notebook_execute_job.*`, which sends it as the notebook
@@ -406,18 +382,10 @@ string_enum! {
         ///
         /// A dry run creates no job to partition, so `execute_partitions` is rejected with
         /// `INVALID_STATE`.
-        DryRun => (
-            "bigquery.query.dry_run",
-            ["adbc.bigquery.sql.query.dry_run"],
-            String
-        ),
+        DryRun => ("bigquery.query.dry_run", ["adbc.bigquery.sql.query.dry_run"], String),
         /// The job timeout in milliseconds; zero clears the override and a negative value is
         /// rejected.
-        JobTimeout => (
-            "bigquery.query.job_timeout",
-            ["adbc.bigquery.sql.query.job_timeout"],
-            Int
-        ),
+        JobTimeout => ("bigquery.query.job_timeout", ["adbc.bigquery.sql.query.job_timeout"], Int),
         /// Reservation resource name
         /// `projects/{project}/locations/{location}/reservations/{reservation}`. Empty clears the
         /// override; `none` requests on-demand billing when permitted by the
@@ -428,11 +396,7 @@ string_enum! {
         ///
         /// Anything else, including a `key=value` or comma-separated string, is rejected. Reading
         /// the option back returns canonical JSON sorted by key.
-        Labels => (
-            "bigquery.query.labels",
-            ["adbc.bigquery.sql.query.labels"],
-            String
-        ),
+        Labels => ("bigquery.query.labels", ["adbc.bigquery.sql.query.labels"], String),
         /// Boolean string accepted for compatibility with the dbt-labs fork of the Go driver, but a
         /// no-op: a failed job's error message ends with its console link either way.
         LinkFailedJob => (
@@ -511,18 +475,10 @@ string_enum! {
         /// A JSON object of descriptions to set on the columns of the table
         /// [`Self::DestinationTable`] names, keyed by dotted column path, which is how dbt spells
         /// `persist_docs`.
-        UpdateColumnsDescription => (
-            "adbc.bigquery.table.update_columns_description",
-            [],
-            String
-        ),
+        UpdateColumnsDescription => ("adbc.bigquery.table.update_columns_description", [], String),
         /// A JSON object of policy tags to set on the columns of the table
         /// [`Self::DestinationTable`] names, keyed by dotted column path.
-        UpdateColumnsPolicyTags => (
-            "adbc.bigquery.table.update_columns_policy_tags",
-            [],
-            String
-        ),
+        UpdateColumnsPolicyTags => ("adbc.bigquery.table.update_columns_policy_tags", [], String),
         /// The description to set on the relation [`Self::DestinationTable`] names. An empty
         /// string clears the option rather than the description.
         UpdateDescription => ("adbc.bigquery.table.update_description", [], String),
@@ -533,11 +489,7 @@ string_enum! {
             Int
         ),
         /// The query's scheduling priority: a `BigQueryQueryPriority` value.
-        Priority => (
-            "bigquery.query.priority",
-            ["adbc.bigquery.sql.query.priority"],
-            String
-        ),
+        Priority => ("bigquery.query.priority", ["adbc.bigquery.sql.query.priority"], String),
         /// Overrides the connection's `bigquery.query.unordered_read` for one statement.
         UnorderedRead => ("bigquery.query.unordered_read", [], String),
         /// Overrides the connection's `bigquery.query.use_storage_api_disabled_client` for one
@@ -561,7 +513,7 @@ string_enum! {
         /// The name of the Cloud Storage object the python-model upload writes.
         WriteGcsObjectName => ("adbc.bigquery.write_gcs.object_name", [], String),
     }
-    into OptionStatement => |value| OptionStatement::Other(value.as_str().to_owned());
+    into OptionStatement::Other;
 }
 
 /// The ADBC SQLite driver's `adbc.statement.bind_by_name`, accepted as a boolean alias for

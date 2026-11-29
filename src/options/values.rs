@@ -19,7 +19,7 @@ string_enum! {
         #[default]
         StorageWrite => ("storage_write", []),
     }
-    into OptionValue => |value| OptionValue::String(value.as_str().to_owned());
+    into OptionValue::String;
 }
 
 string_enum! {
@@ -32,7 +32,7 @@ string_enum! {
         /// Require the destination table to exist already, failing the job if it does not.
         CreateNever => ("CREATE_NEVER", []),
     }
-    into OptionValue => |value| OptionValue::String(value.as_str().to_owned());
+    into OptionValue::String;
 }
 
 string_enum! {
@@ -47,7 +47,7 @@ string_enum! {
         #[default]
         WriteEmpty => ("WRITE_EMPTY", []),
     }
-    into OptionValue => |value| OptionValue::String(value.as_str().to_owned());
+    into OptionValue::String;
 }
 
 string_enum! {
@@ -61,7 +61,7 @@ string_enum! {
         #[default]
         Interactive => ("INTERACTIVE", []),
     }
-    into OptionValue => |value| OptionValue::String(value.as_str().to_owned());
+    into OptionValue::String;
 }
 
 string_enum! {
@@ -79,10 +79,7 @@ string_enum! {
         /// Application Default Credentials, under the Go driver's `auth_bigquery` spelling. What
         /// an unconfigured database uses.
         #[default]
-        Default => (
-            "auth_bigquery",
-            ["adbc.bigquery.sql.auth_type.auth_bigquery"]
-        ),
+        Default => ("auth_bigquery", ["adbc.bigquery.sql.auth_type.auth_bigquery"]),
         /// Application Default Credentials, under the `app_default_credentials` spelling.
         ApplicationDefault => (
             "app_default_credentials",
@@ -105,10 +102,7 @@ string_enum! {
             ["adbc.bigquery.sql.auth_type.user_authentication"]
         ),
         /// Workload Identity Federation using an OAuth identity-provider token request.
-        ExternalAccount => (
-            "external_account",
-            ["adbc.bigquery.sql.auth_type.external_account"]
-        ),
+        ExternalAccount => ("external_account", ["adbc.bigquery.sql.auth_type.external_account"]),
         /// A caller-supplied short-lived OAuth access token, used as-is and never refreshed.
         /// Supports dbt 2.0 (Go driver) profiles.
         TemporaryAccessToken => (
@@ -117,12 +111,9 @@ string_enum! {
         ),
         /// No credentials: requests carry no token. For emulators and offline tests, and
         /// incompatible with a quota project and impersonation.
-        Anonymous => (
-            "anonymous",
-            ["adbc.bigquery.sql.auth_type.anonymous"]
-        ),
+        Anonymous => ("anonymous", ["adbc.bigquery.sql.auth_type.anonymous"]),
     }
-    into OptionValue => |value| OptionValue::String(value.as_str().to_owned());
+    into OptionValue::String;
 }
 
 string_enum! {
@@ -145,5 +136,5 @@ string_enum! {
         /// A Workload or Workforce Identity Federation configuration.
         ExternalAccount => ("external_account", []),
     }
-    into OptionValue => |value| OptionValue::String(value.as_str().to_owned());
+    into OptionValue::String;
 }
