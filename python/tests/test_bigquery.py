@@ -300,10 +300,7 @@ def test_arrow_fetching_and_parameter_binding(bigquery_dataset: tuple[str, str])
     with _connect(project, dataset) as connection:
         with connection.cursor() as cursor:
             cursor.execute("SELECT 7 AS value UNION ALL SELECT 8 ORDER BY value")
-            assert cursor.fetch_arrow_table().to_pylist() == [
-                {"value": 7},
-                {"value": 8},
-            ]
+            assert cursor.fetch_arrow_table().to_pylist() == [{"value": 7}, {"value": 8}]
 
             cursor.execute("SELECT 'batch' AS kind")
             reader = cursor.fetch_record_batch()
@@ -312,16 +309,10 @@ def test_arrow_fetching_and_parameter_binding(bigquery_dataset: tuple[str, str])
         positional = pa.record_batch([pa.array([7, 8])], names=[""])
         with connection.cursor() as cursor:
             cursor.execute("SELECT ? * 2 AS doubled", positional)
-            assert cursor.fetch_arrow_table().column("doubled").to_pylist() == [
-                14,
-                16,
-            ]
+            assert cursor.fetch_arrow_table().column("doubled").to_pylist() == [14, 16]
 
         with connection.cursor() as cursor:
-            cursor.execute(
-                "SELECT @number AS number, @text AS text",
-                {"number": 42, "text": "named"},
-            )
+            cursor.execute("SELECT @number AS number, @text AS text", {"number": 42, "text": "named"})
             # One bound row has run in full when execute returns, so its count is known.
             assert cursor.rowcount == 1
             assert cursor.fetchone() == (42, "named")
@@ -407,10 +398,7 @@ def test_dry_run_reports_schema_without_query_id(bigquery_dataset: tuple[str, st
         # PEP 249 fixes the shape of a description entry at seven items.
         assert all(len(description) == 7 for description in cursor.description)
 
-        cursor.execute(
-            "SELECT ? AS a, 'foobar' AS b",
-            pa.record_batch([pa.array([1, 2])], names=[""]),
-        )
+        cursor.execute("SELECT ? AS a, 'foobar' AS b", pa.record_batch([pa.array([1, 2])], names=[""]))
         assert [description[0] for description in cursor.description] == ["a", "b"]
 
         result = cursor.fetch_arrow_table()
@@ -480,23 +468,13 @@ def test_bulk_ingest_and_metadata(bigquery_dataset: tuple[str, str]) -> None:
     project, dataset = bigquery_dataset
     table_name = "ingested_values"
     data = pa.table(
-        {
-            "id": pa.array([1, 2, 3], type=pa.int64()),
-            "name": pa.array(["one", "two", None], type=pa.string()),
-        }
+        {"id": pa.array([1, 2, 3], type=pa.int64()), "name": pa.array(["one", "two", None], type=pa.string())}
     )
 
     with _connect(project, dataset) as connection:
         with connection.cursor() as cursor:
             assert (
-                cursor.adbc_ingest(
-                    table_name,
-                    data,
-                    mode="create",
-                    catalog_name=project,
-                    db_schema_name=dataset,
-                )
-                == 3
+                cursor.adbc_ingest(table_name, data, mode="create", catalog_name=project, db_schema_name=dataset) == 3
             )
             cursor.execute(f"SELECT id, name FROM {_identifier(table_name)} ORDER BY id")
             assert cursor.fetch_arrow_table().to_pylist() == data.to_pylist()
@@ -507,11 +485,7 @@ def test_bulk_ingest_and_metadata(bigquery_dataset: tuple[str, str]) -> None:
         assert info["vendor_name"] == "Google BigQuery"
 
         schema = _wait_for_metadata(
-            lambda: connection.adbc_get_table_schema(
-                table_name,
-                catalog_filter=project,
-                db_schema_filter=dataset,
-            ),
+            lambda: connection.adbc_get_table_schema(table_name, catalog_filter=project, db_schema_filter=dataset),
             lambda value: value.names == ["id", "name"],
         )
         assert schema.field("id").type == pa.int64()
@@ -667,9 +641,9 @@ def test_pandas_read_sql(bigquery_dataset: tuple[str, str]) -> None:
             """
                 SELECT
                     CAST(NULL AS INT64) AS value,
-                    CAST(NULL AS BYTES) AS binary_value,
                     CAST(NULL AS NUMERIC) AS decimal_value,
                     CAST(NULL AS BIGNUMERIC) AS big_decimal_value,
+                    CAST(NULL AS BYTES) AS binary_value,
                     CAST(NULL AS DATE) AS date_value,
                     CAST(NULL AS TIME) AS time_value,
                     CAST(NULL AS DATETIME) AS datetime_value,
@@ -696,36 +670,24 @@ def test_pandas_read_sql(bigquery_dataset: tuple[str, str]) -> None:
         "timestamp_value": datetime(2024, 2, 29, 23, 59, 58, 123456, UTC),
     }
     assert pandas.isna(frame.at[0, "optional_text"])
-    assert frame.dtypes["value"].pyarrow_dtype == pa.int64()
-    assert frame.dtypes["decimal_value"].pyarrow_dtype == pa.decimal128(38, 9)
-    assert frame.dtypes["big_decimal_value"].pyarrow_dtype == pa.decimal256(76, 38)
-    assert frame.dtypes["binary_value"].pyarrow_dtype == pa.binary()
-    assert frame.dtypes["date_value"].pyarrow_dtype == pa.date32()
-    assert frame.dtypes["time_value"].pyarrow_dtype == pa.time64("us")
-    assert frame.dtypes["datetime_value"].pyarrow_dtype == pa.timestamp("us")
-    assert frame.dtypes["timestamp_value"].pyarrow_dtype == pa.timestamp("us", "UTC")
-    assert frame.dtypes["optional_text"].pyarrow_dtype == pa.string()
+
+    def arrow_types(result: pandas.DataFrame) -> list[tuple[str, pa.DataType]]:
+        return [(name, dtype.pyarrow_dtype) for name, dtype in result.dtypes.items()]
+
+    assert arrow_types(frame) == [
+        ("value", pa.int64()),
+        ("decimal_value", pa.decimal128(38, 9)),
+        ("big_decimal_value", pa.decimal256(76, 38)),
+        ("binary_value", pa.binary()),
+        ("date_value", pa.date32()),
+        ("time_value", pa.time64("us")),
+        ("datetime_value", pa.timestamp("us")),
+        ("timestamp_value", pa.timestamp("us", "UTC")),
+        ("optional_text", pa.string()),
+    ]
+    # An empty result has the same columns and types, from its schema alone.
     assert empty_frame.empty
-    assert empty_frame.columns.tolist() == [
-        "value",
-        "binary_value",
-        "decimal_value",
-        "big_decimal_value",
-        "date_value",
-        "time_value",
-        "datetime_value",
-        "timestamp_value",
-    ]
-    assert [dtype.pyarrow_dtype for dtype in empty_frame.dtypes] == [
-        pa.int64(),
-        pa.binary(),
-        pa.decimal128(38, 9),
-        pa.decimal256(76, 38),
-        pa.date32(),
-        pa.time64("us"),
-        pa.timestamp("us"),
-        pa.timestamp("us", "UTC"),
-    ]
+    assert arrow_types(empty_frame) == arrow_types(frame)[:-1]
 
 
 def test_pandas_to_sql(bigquery_dataset: tuple[str, str]) -> None:
@@ -840,15 +802,10 @@ def test_polars_read_database(bigquery_dataset: tuple[str, str]) -> None:
         "datetime_value": polars.Datetime("us"),
         "timestamp_value": polars.Datetime("us", "UTC"),
     }
+    # An empty result has the same types, from its schema alone.
     assert empty_frame.is_empty()
     assert empty_frame.schema == {
-        "value": polars.Int64,
-        "binary_value": polars.Binary,
-        "decimal_value": polars.Decimal(38, 9),
-        "date_value": polars.Date,
-        "time_value": polars.Time,
-        "datetime_value": polars.Datetime("us"),
-        "timestamp_value": polars.Datetime("us", "UTC"),
+        name: type_ for name, type_ in frame.schema.items() if name not in {"tags", "metadata"}
     }
 
 
