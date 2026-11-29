@@ -67,6 +67,15 @@ fn request_body(plan: &QueryPlan) -> Value {
     }
 }
 
+/// Two job labels, whose request order is the sorted map's.
+fn labels() -> Option<Arc<std::collections::BTreeMap<String, String>>> {
+    let labels = [
+        ("dbt_invocation_id".to_owned(), "abc-123".to_owned()),
+        ("team".to_owned(), "analytics".to_owned()),
+    ];
+    Some(Arc::new(labels.into_iter().collect()))
+}
+
 fn parameter(name: Option<&str>, value: &str) -> QueryParameter {
     QueryParameter {
         name: name.unwrap_or_default().to_owned(),
@@ -101,20 +110,11 @@ fn default_query_is_the_exact_compact_jobs_query_body() {
 
 #[test]
 fn jobs_query_preserves_every_shared_option_and_required_job_mode() {
-    let billing = project("billing-project");
     let data = project("data-project");
-    let labels = Arc::new(
-        [
-            ("dbt_invocation_id".to_owned(), "abc-123".to_owned()),
-            ("team".to_owned(), "analytics".to_owned()),
-        ]
-        .into_iter()
-        .collect(),
-    );
     let options = StatementQueryOptions {
         maximum_bytes_billed: 123,
         job_timeout_ms: 456,
-        labels: Some(labels),
+        labels: labels(),
         create_session: true,
         disable_query_cache: true,
         // These explicit semantic defaults must remain absent and must not force jobs.insert.
@@ -128,23 +128,21 @@ fn jobs_query_preserves_every_shared_option_and_required_job_mode() {
         "\"\\\n\t中".repeat(1024)
     );
     let value = "parameter \"\\\n\t中".repeat(1024);
-    let plan = QueryPlan::new(
-        Some(&billing),
+    let mut plan = plan(
+        &options,
         QueryDefaults {
             catalog: Some(&data),
             db_schema: Some("data_dataset"),
         },
         Some("EU"),
         Some("session-123"),
-        sql.as_str().into(),
         Some(QueryParameters {
             mode: ParameterMode::Named,
             values: vec![parameter(Some("answer"), &value)],
         }),
-        &options,
         QueryJobCreation::Required,
-    )
-    .unwrap();
+    );
+    plan.sql = sql.as_str().into();
     assert!(!plan.inserts_job());
     assert_eq!(
         request_body(&plan),
@@ -258,14 +256,7 @@ fn jobs_insert_is_the_exact_compact_job_envelope() {
         write_disposition: BigQueryWriteDisposition::WriteAppend,
         maximum_bytes_billed: 123,
         job_timeout_ms: 456,
-        labels: Some(Arc::new(
-            [
-                ("dbt_invocation_id".to_owned(), "abc-123".to_owned()),
-                ("team".to_owned(), "analytics".to_owned()),
-            ]
-            .into_iter()
-            .collect(),
-        )),
+        labels: labels(),
         priority: BigQueryQueryPriority::Batch,
         create_session: true,
         disable_query_cache: true,
