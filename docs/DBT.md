@@ -67,7 +67,10 @@ dbt reruns a statement, seed or copy whose reason is transient, such as `backend
 `rateLimitExceeded`, up to `job_retries` times (default 1) within `job_retry_deadline_seconds`.
 The driver has already reissued an eligible single statement up to three times. dbt also reruns
 scripts and procedures, which the driver never reissues because earlier statements may have
-committed.
+committed. dbt's own scripts are safe to rerun: `insert_overwrite` and `microbatch` incrementals,
+`_dbt_max_partition` declarations, `sql_header` and materialized view refreshes. A
+multi-statement hook or `run-operation` reruns from its first statement, so set `job_retries: 0`
+if one is not idempotent.
 
 dbt also sends operations as statement options. Mutations require autocommit, ignore dbt's
 placeholder SQL and reject schema-only execution. Dry runs return `NOT_IMPLEMENTED` for
