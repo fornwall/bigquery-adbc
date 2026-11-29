@@ -3,9 +3,7 @@
 use adbc_core::error::{Error, Status};
 use adbc_core::options::{OptionConnection, OptionDatabase, OptionValue};
 use adbc_core::{Connection, Database, Driver, Optionable, Statement};
-use adbc_driver_bigquery::{
-    BigQueryConnection, BigQueryDatabase, BigQueryDatabaseOption, BigQueryDriver,
-};
+use adbc_driver_bigquery::{BigQueryDatabase, BigQueryDatabaseOption, BigQueryDriver};
 use arrow_array::{Array, StringArray};
 
 use crate::project_config::project;
@@ -73,7 +71,8 @@ impl<L: DatasetLifecycle> Drop for OwnedDatasets<L> {
 }
 
 /// Creates datasets labelled with their owner and run, and drops only datasets that still carry
-/// both labels. The driver runs in this process, so an interrupt cannot end a drop halfway.
+/// both labels. The driver runs in this process, so an interrupt cannot end a drop halfway. Each
+/// statement gets its own connection: a suite can leave one idle for an hour.
 pub(crate) struct LabelledDatasets {
     database: BigQueryDatabase,
     owner: &'static str,
@@ -101,13 +100,8 @@ impl LabelledDatasets {
         datasets
     }
 
-    /// Each statement gets its own connection: a suite can leave this one idle for an hour.
-    fn connection(&self) -> Result<BigQueryConnection, Error> {
-        self.database.new_connection()
-    }
-
     fn execute(&self, sql: &str) -> Result<(), Error> {
-        let mut connection = self.connection()?;
+        let mut connection = self.database.new_connection()?;
         let mut statement = connection.new_statement()?;
         statement.set_sql_query(sql)?;
         statement.execute_update().map(|_| ())
@@ -116,7 +110,7 @@ impl LabelledDatasets {
     /// Asks the dataset itself: `INFORMATION_SCHEMA` can lag a `CREATE` that landed late, for
     /// example after an interrupted run.
     fn exists(&self, dataset: &str) -> Result<bool, Error> {
-        let mut connection = self.connection()?;
+        let mut connection = self.database.new_connection()?;
         match connection.set_option(OptionConnection::CurrentSchema, dataset.into()) {
             Ok(()) => Ok(true),
             Err(error) if error.status == Status::NotFound => Ok(false),
@@ -127,7 +121,7 @@ impl LabelledDatasets {
     fn labels(&self, dataset: &str) -> Result<Option<String>, Error> {
         let project = project();
         let region = format!("region-{}", LOCATION.to_lowercase());
-        let mut connection = self.connection()?;
+        let mut connection = self.database.new_connection()?;
         let mut statement = connection.new_statement()?;
         statement.set_sql_query(format!(
             "SELECT option_value \
