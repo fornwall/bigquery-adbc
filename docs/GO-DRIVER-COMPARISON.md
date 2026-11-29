@@ -95,6 +95,13 @@ and a custom logger. Its default includes errors.
 | G82 | Bounds transient retries, retries table creation only after definite rejection and rereads the ACL after an ETag conflict. | The SDK retries selected failures until the context ends. |
 | G136 | Resolves a numeric view project before granting access. | Upstream Go has no authorized-view operation. The fork compares project spellings literally and may duplicate a grant. |
 
+## dbt operations
+
+| ID | Rust | Go |
+| --- | --- | --- |
+| G138 | One `pooling_timeout` deadline covers a Python model's submission and polling, and zero disables it. Statement cancellation or an expired deadline asks Dataproc or Vertex AI to cancel the abandoned work. A notebook operation must be nested under its execution job. | Upstream Go has no Python-model operations. In the fork a zero timeout fails at once, the notebook job wait restarts the budget after creation and sleeps through cancellation, and nothing cancels remote work. It polls whatever precedes `/operations/` as the job. |
+| G139 | Empty bytes clear `adbc.bigquery.ingest.csv_schema`, as an empty value clears the other dbt options. | The fork fails to decode empty bytes with `UNKNOWN` and keeps the previous schema. |
+
 ## Configuration and authentication
 
 | ID | Rust | Go |
@@ -120,10 +127,11 @@ and a custom logger. Its default includes errors.
 
 - **G14.** Rust exports `AdbcDriverBigqueryInit` and `AdbcDriverInit` for driver managers.
   Go also exports the direct C API and `AdbcDriverBigQueryInit`.
-- **G59.** Rust validates Arrow descriptors and callbacks before import and releases rejected
-  inputs. Null handles return `INVALID_ARGUMENT`. A panic poisons the affected handles. Go returns
-  `INVALID_STATE` for null handles and can discard the top-level validity bitmap. Both require
-  valid producer-owned memory.
+- **G59.** Rust validates Arrow descriptors and callbacks before import, checks a bound stream's
+  callbacks before each read and releases rejected inputs. Null handles return `INVALID_ARGUMENT`.
+  A panic poisons the affected handles. Go returns `INVALID_STATE` for null handles, can discard
+  the top-level validity bitmap and calls into a stream its producer released, crashing on a
+  cleared `get_next`. Both require valid producer-owned memory.
 - **G95.** For a stream with no pending error, Rust returns an empty error with status `OK` from
   `AdbcErrorFromArrayStream`. Go returns NULL.
 
