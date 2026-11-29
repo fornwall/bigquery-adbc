@@ -68,11 +68,9 @@ pub(crate) fn authorize_views(
     let client = context.state.metadata_client(&context.runtime)?;
     context.runtime.block_on(async {
         for (view, datasets) in views {
-            let project = canonical_view_project(&client, operation, view.id()).await?;
+            let project = canonical_view_project(&client, operation, view).await?;
             let view = TableId {
-                project_id: project
-                    .as_ref()
-                    .map_or_else(|| view.project_id().as_str(), |id| id.as_str()),
+                project_id: project.as_str(),
                 ..view.id()
             };
             for dataset in datasets {
@@ -87,15 +85,17 @@ pub(crate) fn authorize_views(
     })
 }
 
-/// Access lists store canonical project IDs. Only project numbers require another request, so a
-/// caller using canonical names need not have permission to list the view's dataset.
+/// The canonical project ID that access lists store for the view `name`. Only a project number
+/// requires a request, so a caller using canonical names need not have permission to list the
+/// view's dataset.
 async fn canonical_view_project(
     client: &MetadataClient,
     operation: &Operation,
-    view: TableId<'_>,
-) -> Result<Option<ProjectIdentifier>> {
+    name: &QualifiedTableName,
+) -> Result<ProjectIdentifier> {
+    let view = name.id();
     if !view.project_id.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Ok(None);
+        return Ok(name.project_id().clone());
     }
     let project = client
         .get_dataset_project(
@@ -121,12 +121,11 @@ async fn canonical_view_project(
     project
         .filter(|project| !project.bytes().all(|byte| byte.is_ascii_digit()))
         .and_then(ProjectIdentifier::try_new)
-        .map(Some)
         .ok_or_else(|| {
             error(
                 format!(
-                    "BigQuery returned no canonical project ID for authorized view {view}; \
-                 use the canonical project ID in the view name"
+                    "BigQuery returned no canonical project ID for authorized view {view}; use \
+                     the canonical project ID in the view name"
                 ),
                 Status::InvalidData,
             )
