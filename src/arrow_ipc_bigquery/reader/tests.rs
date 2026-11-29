@@ -4,7 +4,7 @@ use arrow_array::{
     new_null_array,
 };
 use arrow_buffer::IntervalDayTime;
-use arrow_schema::{UnionFields, UnionMode};
+use arrow_schema::{Fields, UnionFields, UnionMode};
 
 use super::*;
 use crate::arrow_ipc_bigquery::writer::{Writer, frame_message};

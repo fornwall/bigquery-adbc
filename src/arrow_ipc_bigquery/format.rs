@@ -10,7 +10,7 @@ mod encode;
 
 use std::fmt;
 
-use arrow_schema::{IntervalUnit, TimeUnit};
+use arrow_schema::DataType;
 
 #[cfg(test)]
 pub(super) use decode::decode_message;
@@ -67,6 +67,9 @@ pub(super) enum FormatError {
     /// Well-formed Arrow IPC that uses a feature BigQuery never puts on the wire. Callers report it
     /// as `NotYetImplemented`, so a Storage Read session schema needing one falls back to REST.
     Unsupported(String),
+    /// Type parameters no Arrow type has, such as a 7-bit integer. Callers report it as a
+    /// `SchemaError`.
+    Schema(String),
 }
 
 impl FormatError {
@@ -91,7 +94,7 @@ impl FormatError {
 
 impl fmt::Display for FormatError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (Self::Invalid(message) | Self::Unsupported(message)) = self;
+        let (Self::Invalid(message) | Self::Unsupported(message) | Self::Schema(message)) = self;
         f.write_str(message)
     }
 }
@@ -112,7 +115,7 @@ pub(super) struct SchemaMessage<'a> {
 pub(super) struct Field<'a> {
     pub name: &'a str,
     pub nullable: bool,
-    pub data_type: IpcType<'a>,
+    pub data_type: IpcType,
     pub children: Vec<Self>,
     pub metadata: Vec<KeyValue<'a>>,
 }
@@ -123,51 +126,13 @@ pub(super) struct KeyValue<'a> {
     pub value: Option<&'a str>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Precision {
-    Half,
-    Single,
-    Double,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum DateUnit {
-    Day,
-    Millisecond,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum IpcType<'a> {
-    Int {
-        bit_width: i32,
-        is_signed: bool,
-    },
-    FloatingPoint(Precision),
-    Binary,
-    Utf8,
-    Bool,
-    Decimal {
-        precision: i32,
-        scale: i32,
-        bit_width: i32,
-    },
-    Date(DateUnit),
-    Time {
-        unit: TimeUnit,
-        bit_width: i32,
-    },
-    Timestamp {
-        unit: TimeUnit,
-        timezone: Option<&'a str>,
-    },
-    Interval(IntervalUnit),
+/// A field's type: a complete Arrow leaf type, or a container the reader completes from the
+/// field's children.
+#[derive(Debug, PartialEq)]
+pub(super) enum IpcType {
+    Leaf(DataType),
     List,
     Struct,
-    FixedSizeBinary(i32),
-    LargeBinary,
-    LargeUtf8,
-    BinaryView,
-    Utf8View,
 }
 
 #[derive(Debug)]

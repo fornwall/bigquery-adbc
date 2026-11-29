@@ -4,11 +4,13 @@
 //! the vtable slots in the parent module: no `root_unchecked`, no generated `Follow`, and every
 //! offset and length checked before it is used.
 
+use arrow_schema::{DataType, IntervalUnit, TimeUnit};
+
 use crate::types::MAX_SCHEMA_NESTING_DEPTH;
 
 use super::{
-    DateUnit, Field, FormatError, I64Pairs, IntervalUnit, IpcType, KeyValue, MessageHeader,
-    Precision, RecordBatchMessage, SchemaMessage, TimeUnit, slot,
+    Field, FormatError, I64Pairs, IpcType, KeyValue, MessageHeader, RecordBatchMessage,
+    SchemaMessage, slot,
 };
 
 /// Decode and fully validate one Arrow IPC `Message` FlatBuffer.
@@ -159,7 +161,7 @@ fn parse_fields<'a>(
             _ => Vec::new(),
         };
         let metadata = parse_metadata(table, slot::FIELD_METADATA, budget)?;
-        validate_child_count(data_type, children.len())?;
+        validate_child_count(&data_type, children.len())?;
         fields.push(Field {
             name,
             nullable,
@@ -171,11 +173,11 @@ fn parse_fields<'a>(
     Ok(fields)
 }
 
-fn validate_child_count(data_type: IpcType<'_>, children: usize) -> Result<(), FormatError> {
+fn validate_child_count(data_type: &IpcType, children: usize) -> Result<(), FormatError> {
     let valid = match data_type {
         IpcType::List => children == 1,
         IpcType::Struct => true,
-        _ => children == 0,
+        IpcType::Leaf(_) => children == 0,
     };
     if valid {
         Ok(())
@@ -186,56 +188,74 @@ fn validate_child_count(data_type: IpcType<'_>, children: usize) -> Result<(), F
     }
 }
 
-fn parse_type<'a>(
+fn parse_type(
     tag: u8,
-    table: Table<'a>,
+    table: Table<'_>,
     budget: &mut ExpansionBudget,
-) -> Result<IpcType<'a>, FormatError> {
-    Ok(match tag {
-        2 => IpcType::Int {
-            bit_width: table.scalar_i32(slot::TYPE_VALUE_0, 0)?,
-            is_signed: table.scalar_bool(slot::TYPE_VALUE_1, false)?,
-        },
-        3 => IpcType::FloatingPoint(match table.scalar_i16(slot::TYPE_VALUE_0, 0)? {
-            0 => Precision::Half,
-            1 => Precision::Single,
-            2 => Precision::Double,
+) -> Result<IpcType, FormatError> {
+    Ok(IpcType::Leaf(match tag {
+        2 => {
+            let bit_width = table.scalar_i32(slot::TYPE_VALUE_0, 0)?;
+            match (bit_width, table.scalar_bool(slot::TYPE_VALUE_1, false)?) {
+                (8, true) => DataType::Int8,
+                (16, true) => DataType::Int16,
+                (32, true) => DataType::Int32,
+                (64, true) => DataType::Int64,
+                (8, false) => DataType::UInt8,
+                (16, false) => DataType::UInt16,
+                (32, false) => DataType::UInt32,
+                (64, false) => DataType::UInt64,
+                _ => {
+                    return Err(FormatError::Schema(format!(
+                        "unsupported Arrow IPC integer bit width {bit_width}"
+                    )));
+                }
+            }
+        }
+        3 => match table.scalar_i16(slot::TYPE_VALUE_0, 0)? {
+            0 => DataType::Float16,
+            1 => DataType::Float32,
+            2 => DataType::Float64,
             value => return Err(FormatError::unsupported("floating-point precision", value)),
-        }),
-        4 => IpcType::Binary,
-        5 => IpcType::Utf8,
-        6 => IpcType::Bool,
-        7 => IpcType::Decimal {
-            precision: table.scalar_i32(slot::TYPE_VALUE_0, 0)?,
-            scale: table.scalar_i32(slot::TYPE_VALUE_1, 0)?,
-            bit_width: table.scalar_i32(slot::TYPE_VALUE_2, 128)?,
         },
-        8 => IpcType::Date(match table.scalar_i16(slot::TYPE_VALUE_0, 1)? {
-            0 => DateUnit::Day,
-            1 => DateUnit::Millisecond,
+        4 => DataType::Binary,
+        5 => DataType::Utf8,
+        6 => DataType::Boolean,
+        7 => parse_decimal(table)?,
+        8 => match table.scalar_i16(slot::TYPE_VALUE_0, 1)? {
+            0 => DataType::Date32,
+            1 => DataType::Date64,
             value => return Err(FormatError::unsupported("date unit", value)),
-        }),
-        9 => IpcType::Time {
-            unit: parse_time_unit(table.scalar_i16(slot::TYPE_VALUE_0, 1)?)?,
-            bit_width: table.scalar_i32(slot::TYPE_VALUE_1, 32)?,
         },
-        10 => IpcType::Timestamp {
-            unit: parse_time_unit(table.scalar_i16(slot::TYPE_VALUE_0, 0)?)?,
-            timezone: table.string(slot::TYPE_VALUE_1, budget)?,
-        },
-        11 => IpcType::Interval(match table.scalar_i16(slot::TYPE_VALUE_0, 0)? {
+        9 => {
+            let unit = parse_time_unit(table.scalar_i16(slot::TYPE_VALUE_0, 1)?)?;
+            match (unit, table.scalar_i32(slot::TYPE_VALUE_1, 32)?) {
+                (TimeUnit::Second | TimeUnit::Millisecond, 32) => DataType::Time32(unit),
+                (TimeUnit::Microsecond | TimeUnit::Nanosecond, 64) => DataType::Time64(unit),
+                (_, bit_width) => {
+                    return Err(FormatError::Schema(format!(
+                        "invalid Arrow IPC time unit {unit:?} for bit width {bit_width}"
+                    )));
+                }
+            }
+        }
+        10 => DataType::Timestamp(
+            parse_time_unit(table.scalar_i16(slot::TYPE_VALUE_0, 0)?)?,
+            table.string(slot::TYPE_VALUE_1, budget)?.map(Into::into),
+        ),
+        11 => DataType::Interval(match table.scalar_i16(slot::TYPE_VALUE_0, 0)? {
             0 => IntervalUnit::YearMonth,
             1 => IntervalUnit::DayTime,
             2 => IntervalUnit::MonthDayNano,
             value => return Err(FormatError::unsupported("interval unit", value)),
         }),
-        12 => IpcType::List,
-        13 => IpcType::Struct,
-        15 => IpcType::FixedSizeBinary(table.scalar_i32(slot::TYPE_VALUE_0, 0)?),
-        19 => IpcType::LargeBinary,
-        20 => IpcType::LargeUtf8,
-        23 => IpcType::BinaryView,
-        24 => IpcType::Utf8View,
+        12 => return Ok(IpcType::List),
+        13 => return Ok(IpcType::Struct),
+        15 => DataType::FixedSizeBinary(table.scalar_i32(slot::TYPE_VALUE_0, 0)?),
+        19 => DataType::LargeBinary,
+        20 => DataType::LargeUtf8,
+        23 => DataType::BinaryView,
+        24 => DataType::Utf8View,
         // Neither documented Storage Read nor the CSV seed's scalar canonicalizer uses the rest:
         // Null has no BigQuery type, and unions and run-end encoding are outside BigQuery's type
         // system. Refusing those two also keeps the record-batch buffer traversal unambiguous.
@@ -254,6 +274,33 @@ fn parse_type<'a>(
                 _ => return Err(FormatError::unsupported("type tag", tag)),
             };
             return Err(FormatError::unsupported("type", name));
+        }
+    }))
+}
+
+fn parse_decimal(table: Table<'_>) -> Result<DataType, FormatError> {
+    let precision = table.scalar_i32(slot::TYPE_VALUE_0, 0)?;
+    let scale = table.scalar_i32(slot::TYPE_VALUE_1, 0)?;
+    let bit_width = table.scalar_i32(slot::TYPE_VALUE_2, 128)?;
+    let precision = u8::try_from(precision).map_err(|_| {
+        FormatError::Schema(format!(
+            "Arrow IPC decimal precision {precision} does not fit in u8"
+        ))
+    })?;
+    let scale = i8::try_from(scale).map_err(|_| {
+        FormatError::Schema(format!(
+            "Arrow IPC decimal scale {scale} does not fit in i8"
+        ))
+    })?;
+    Ok(match bit_width {
+        32 => DataType::Decimal32(precision, scale),
+        64 => DataType::Decimal64(precision, scale),
+        128 => DataType::Decimal128(precision, scale),
+        256 => DataType::Decimal256(precision, scale),
+        _ => {
+            return Err(FormatError::Schema(format!(
+                "unsupported Arrow IPC decimal bit width {bit_width}"
+            )));
         }
     })
 }

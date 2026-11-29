@@ -31,13 +31,7 @@ fn oracle_schema_metadata_decodes() {
     };
     assert_eq!(field.name, "id");
     assert!(!field.nullable);
-    assert_eq!(
-        field.data_type,
-        IpcType::Int {
-            bit_width: 64,
-            is_signed: true,
-        }
-    );
+    assert_eq!(field.data_type, IpcType::Leaf(DataType::Int64));
 }
 
 #[test]
@@ -156,6 +150,61 @@ fn schema_message(
     let message = builder.end_table(start);
     builder.finish_minimal(message);
     builder.finished_data().to_vec()
+}
+
+/// Type parameters no Arrow type has are a schema error: neither malformed bytes nor a feature
+/// BigQuery leaves out, so a Storage Read session declaring one fails rather than falls back.
+#[test]
+fn type_parameters_no_arrow_type_has_are_schema_errors() {
+    let schema = |tag: u8, parameters: fn(&mut FlatBufferBuilder<'static>)| {
+        let mut builder = FlatBufferBuilder::new();
+        let start = builder.start_table();
+        parameters(&mut builder);
+        let data_type = builder.end_table(start);
+        let start = builder.start_table();
+        builder.push_slot(slot::FIELD_TYPE_TYPE, tag, 0);
+        builder.push_slot_always(slot::FIELD_TYPE, data_type);
+        let field = builder.end_table(start);
+        let message = schema_message(&mut builder, &[field]);
+        crate::arrow_ipc_bigquery::writer::frame_message(&message, &[]).unwrap()
+    };
+    for (encoded, expected) in [
+        (
+            schema(2, |builder| {
+                builder.push_slot_always(slot::TYPE_VALUE_0, 7_i32);
+            }),
+            "unsupported Arrow IPC integer bit width 7",
+        ),
+        (
+            schema(9, |builder| {
+                builder.push_slot_always(slot::TYPE_VALUE_0, 2_i16);
+                builder.push_slot_always(slot::TYPE_VALUE_1, 32_i32);
+            }),
+            "invalid Arrow IPC time unit Microsecond for bit width 32",
+        ),
+        (
+            schema(7, |builder| {
+                builder.push_slot_always(slot::TYPE_VALUE_0, 256_i32);
+            }),
+            "Arrow IPC decimal precision 256 does not fit in u8",
+        ),
+        (
+            schema(7, |builder| {
+                builder.push_slot_always(slot::TYPE_VALUE_1, 128_i32);
+            }),
+            "Arrow IPC decimal scale 128 does not fit in i8",
+        ),
+        (
+            schema(7, |builder| {
+                builder.push_slot_always(slot::TYPE_VALUE_2, 96_i32);
+            }),
+            "unsupported Arrow IPC decimal bit width 96",
+        ),
+    ] {
+        let error = crate::arrow_ipc_bigquery::reader::decode_schema(&encoded).unwrap_err();
+        assert!(matches!(error, arrow_schema::ArrowError::SchemaError(_)));
+        assert_eq!(error.to_string(), format!("Schema error: {expected}"));
+    }
 }
 
 /// Each level's children vector lists the level below eight times, so 20 levels in about a

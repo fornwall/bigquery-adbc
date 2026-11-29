@@ -493,7 +493,7 @@ impl Drop for PlannedBatch<'_> {
 pub(crate) fn encode_schema(schema: &Schema) -> Result<Vec<u8>, ArrowError> {
     let ipc_message = format::encode_schema(schema).map_err(|source| match source {
         FormatError::Unsupported(message) => ArrowError::NotYetImplemented(message),
-        FormatError::Invalid(message) => {
+        FormatError::Invalid(message) | FormatError::Schema(message) => {
             ipc_error(format!("failed to encode Arrow IPC metadata: {message}"))
         }
     })?;

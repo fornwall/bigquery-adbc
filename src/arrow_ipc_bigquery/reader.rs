@@ -30,13 +30,11 @@ use arrow_array::{RecordBatch, RecordBatchOptions, make_array};
 use arrow_buffer::Buffer;
 use arrow_data::{ArrayData, ArrayDataBuilder};
 use arrow_schema::{
-    ArrowError, DataType, Field, FieldRef, Fields, IntervalUnit, Schema, SchemaRef, TimeUnit,
+    ArrowError, DataType, Field, FieldRef, IntervalUnit, Schema, SchemaRef, TimeUnit,
 };
 
 use super::compression::decompress_buffer;
-use super::format::{
-    self, DateUnit, FormatError, I64Pairs, IpcType, MessageHeader, Precision, RecordBatchMessage,
-};
+use super::format::{self, FormatError, I64Pairs, IpcType, MessageHeader, RecordBatchMessage};
 use super::ipc_error;
 
 #[derive(Debug)]
@@ -96,6 +94,7 @@ fn parse_frame(encoded: &[u8]) -> Result<Frame<'_>, ArrowError> {
             FormatError::Invalid(message) => {
                 ArrowError::ParseError(format!("invalid Arrow IPC metadata: {message}"))
             }
+            FormatError::Schema(message) => ArrowError::SchemaError(message),
         })?;
     let body_length = usize::try_from(body_length).map_err(|_| {
         ipc_error(format!(
@@ -132,7 +131,7 @@ pub(crate) fn decode_schema(encoded: &[u8]) -> Result<SchemaRef, ArrowError> {
                     "Arrow IPC schema message unexpectedly has a body",
                 ));
             }
-            Arc::new(decode_arrow_schema(schema)?)
+            Arc::new(decode_arrow_schema(schema))
         }
         MessageHeader::RecordBatch(_) => {
             return Err(ipc_error(
@@ -182,117 +181,30 @@ pub(crate) fn decode_record_batch_message(
     }
 }
 
-fn decode_arrow_schema(encoded: format::SchemaMessage<'_>) -> Result<Schema, ArrowError> {
+fn decode_arrow_schema(encoded: format::SchemaMessage<'_>) -> Schema {
     let fields = encoded
         .fields
         .into_iter()
         .map(decode_field)
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(Schema::new_with_metadata(
-        fields,
-        decode_metadata(encoded.metadata),
-    ))
+        .collect::<Vec<_>>();
+    Schema::new_with_metadata(fields, decode_metadata(encoded.metadata))
 }
 
-fn decode_field(encoded: format::Field<'_>) -> Result<Field, ArrowError> {
-    let children = encoded
-        .children
-        .into_iter()
-        .map(decode_field)
-        .collect::<Result<Vec<_>, _>>()?;
-    let data_type = decode_data_type(encoded.data_type, children)?;
-    Ok(Field::new(encoded.name, data_type, encoded.nullable)
-        .with_metadata(decode_metadata(encoded.metadata)))
-}
-
-/// Builds the Arrow type for one parsed IPC field from its already-decoded children, whose count
-/// the format parser has already validated for the type.
-fn decode_data_type(encoded: IpcType<'_>, children: Vec<Field>) -> Result<DataType, ArrowError> {
-    Ok(match encoded {
+/// Completes one parsed field's Arrow type from its children, whose count the format parser has
+/// already validated for the type.
+fn decode_field(encoded: format::Field<'_>) -> Field {
+    let mut children = encoded.children.into_iter().map(decode_field);
+    let data_type = match encoded.data_type {
+        IpcType::Leaf(data_type) => data_type,
         IpcType::List => {
-            let [child] = <[Field; 1]>::try_from(children).unwrap_or_else(|children| {
-                unreachable!(
-                    "format::validate_child_count admits a List only with exactly one child, got {}",
-                    children.len()
-                )
-            });
-            DataType::List(Arc::new(child))
+            DataType::List(Arc::new(children.next().expect(
+                "format::validate_child_count admits a List only with one child",
+            )))
         }
-        IpcType::Struct => DataType::Struct(Fields::from(children)),
-        IpcType::Bool => DataType::Boolean,
-        IpcType::Int {
-            bit_width,
-            is_signed,
-        } => match (bit_width, is_signed) {
-            (8, true) => DataType::Int8,
-            (16, true) => DataType::Int16,
-            (32, true) => DataType::Int32,
-            (64, true) => DataType::Int64,
-            (8, false) => DataType::UInt8,
-            (16, false) => DataType::UInt16,
-            (32, false) => DataType::UInt32,
-            (64, false) => DataType::UInt64,
-            _ => {
-                return Err(ArrowError::SchemaError(format!(
-                    "unsupported Arrow IPC integer bit width {bit_width}"
-                )));
-            }
-        },
-        IpcType::FloatingPoint(precision) => match precision {
-            Precision::Half => DataType::Float16,
-            Precision::Single => DataType::Float32,
-            Precision::Double => DataType::Float64,
-        },
-        IpcType::Binary => DataType::Binary,
-        IpcType::LargeBinary => DataType::LargeBinary,
-        IpcType::BinaryView => DataType::BinaryView,
-        IpcType::FixedSizeBinary(width) => DataType::FixedSizeBinary(width),
-        IpcType::Utf8 => DataType::Utf8,
-        IpcType::LargeUtf8 => DataType::LargeUtf8,
-        IpcType::Utf8View => DataType::Utf8View,
-        IpcType::Date(DateUnit::Day) => DataType::Date32,
-        IpcType::Date(DateUnit::Millisecond) => DataType::Date64,
-        IpcType::Time { unit, bit_width } => match (unit, bit_width) {
-            (TimeUnit::Second | TimeUnit::Millisecond, 32) => DataType::Time32(unit),
-            (TimeUnit::Microsecond | TimeUnit::Nanosecond, 64) => DataType::Time64(unit),
-            _ => {
-                return Err(ArrowError::SchemaError(format!(
-                    "invalid Arrow IPC time unit {unit:?} for bit width {bit_width}"
-                )));
-            }
-        },
-        IpcType::Timestamp { unit, timezone } => {
-            DataType::Timestamp(unit, timezone.map(Into::into))
-        }
-        IpcType::Decimal {
-            precision,
-            scale,
-            bit_width,
-        } => {
-            let precision = u8::try_from(precision).map_err(|_| {
-                ArrowError::SchemaError(format!(
-                    "Arrow IPC decimal precision {precision} does not fit in u8"
-                ))
-            })?;
-            let scale = i8::try_from(scale).map_err(|_| {
-                ArrowError::SchemaError(format!(
-                    "Arrow IPC decimal scale {scale} does not fit in i8"
-                ))
-            })?;
-            match bit_width {
-                32 => DataType::Decimal32(precision, scale),
-                64 => DataType::Decimal64(precision, scale),
-                128 => DataType::Decimal128(precision, scale),
-                256 => DataType::Decimal256(precision, scale),
-                _ => {
-                    return Err(ArrowError::SchemaError(format!(
-                        "unsupported Arrow IPC decimal bit width {bit_width}"
-                    )));
-                }
-            }
-        }
-        IpcType::Interval(unit) => DataType::Interval(unit),
-    })
+        IpcType::Struct => DataType::Struct(children.collect()),
+    };
+    Field::new(encoded.name, data_type, encoded.nullable)
+        .with_metadata(decode_metadata(encoded.metadata))
 }
 
 fn decode_metadata(encoded: Vec<format::KeyValue<'_>>) -> HashMap<String, String> {
