@@ -45,7 +45,7 @@ pub(super) fn allocated<H: Default + FfiHandle<State: Default>>() -> H {
 /// A database authenticating anonymously against an endpoint nothing listens on: initialized
 /// without credentials or network access.
 pub(super) fn initialized_database() -> AdbcDatabase {
-    database_at("http://127.0.0.1:1")
+    database_at(crate::test_support::UNREACHABLE_ENDPOINT)
 }
 
 /// An initialized database authenticating anonymously against `endpoint`, such as a mock.

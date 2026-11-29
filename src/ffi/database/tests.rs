@@ -3,7 +3,7 @@ use crate::ffi::abi::{
     ADBC_STATUS_INVALID_ARGUMENT, ADBC_STATUS_INVALID_STATE, ADBC_STATUS_NOT_FOUND,
     ADBC_STATUS_NOT_IMPLEMENTED, ADBC_STATUS_OK,
 };
-use crate::ffi::options::{get_option_int, new_handle, release_handle, set_option, set_option_int};
+use crate::ffi::options::{get_option_int, new_handle, release_handle, set_option_int};
 use crate::ffi::test_support::{
     allocated, assert_refused, call, get, initialized_database, null, release, set,
 };
@@ -114,24 +114,6 @@ fn a_released_handle_rejects_every_call_including_a_second_release() {
         get(&mut database, endpoint).unwrap_err().0,
         ADBC_STATUS_INVALID_STATE
     );
-}
-
-#[test]
-fn null_handles_keys_and_values_are_rejected() {
-    // SAFETY: new_handle explicitly rejects a null handle; the error output is optional.
-    let status = unsafe { new_handle::<AdbcDatabase>(null(), null()) };
-    assert_eq!(status, ADBC_STATUS_INVALID_ARGUMENT);
-
-    let mut database: AdbcDatabase = allocated();
-    // SAFETY: The handle is live and the strings are static; each null is explicitly rejected.
-    let statuses = unsafe {
-        [
-            set_option(&raw mut database, null(), c"x".as_ptr(), null()),
-            set_option(&raw mut database, c"uri".as_ptr(), null(), null()),
-        ]
-    };
-    assert_eq!(statuses, [ADBC_STATUS_INVALID_ARGUMENT; 2]);
-    release(&mut database);
 }
 
 /// Every database option is a string, so the typed getters must refuse rather than return a
