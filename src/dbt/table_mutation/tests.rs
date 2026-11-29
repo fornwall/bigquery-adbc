@@ -77,66 +77,29 @@ fn dbt_column_metadata_update_applies_dotted_paths_and_preserves_the_schema() {
     let (endpoint, captured) = capture_requests(vec![
         ok(json!({
             "etag": "must-not-be-sent-back",
-            "schema": {
-                "fields": [
-                    {
-                        "name": "id",
-                        "type": "INTEGER",
-                        "mode": "REQUIRED",
-                        "description": "old id",
-                        "policyTags": {"names": ["old-id-tag"]}
-                    },
-                    {
-                        "name": "my_array",
-                        "type": "RECORD",
-                        "mode": "REPEATED",
-                        "description": "old array",
-                        "policyTags": {"names": ["old-record-tag"]},
-                        "fields": [
-                            {
-                                "name": "amount",
-                                "type": "NUMERIC",
-                                "mode": "REQUIRED",
-                                "description": "nested amount",
-                                "precision": "20",
-                                "scale": "4"
-                            },
-                            {
-                                "name": "detail",
-                                "type": "RECORD",
-                                "mode": "NULLABLE",
-                                "description": "old detail",
-                                "policyTags": {"names": ["old-detail-tag"]},
-                                "fields": [
-                                    {
-                                        "name": "sku",
-                                        "type": "STRING",
-                                        "mode": "NULLABLE",
-                                        "description": "old sku"
-                                    },
-                                    {
-                                        "name": "note",
-                                        "type": "STRING",
-                                        "mode": "NULLABLE",
-                                        "description": "old note"
-                                    }
-                                ]
-                            }
-                        ]
-                    },
-                    {
-                        "name": "Customer",
-                        "type": "RECORD",
-                        "mode": "NULLABLE",
-                        "fields": [{
-                            "name": "Email",
-                            "type": "STRING",
-                            "mode": "NULLABLE",
-                            "description": "old email"
-                        }]
-                    }
-                ]
-            }
+            "schema": {"fields": [
+                {"name": "id", "type": "INTEGER", "mode": "REQUIRED", "description": "old id",
+                    "policyTags": {"names": ["old-id-tag"]}},
+                {"name": "my_array", "type": "RECORD", "mode": "REPEATED",
+                    "description": "old array", "policyTags": {"names": ["old-record-tag"]},
+                    "fields": [
+                        {"name": "amount", "type": "NUMERIC", "mode": "REQUIRED",
+                            "description": "nested amount", "precision": "20", "scale": "4"},
+                        {"name": "detail", "type": "RECORD", "mode": "NULLABLE",
+                            "description": "old detail",
+                            "policyTags": {"names": ["old-detail-tag"]},
+                            "fields": [
+                                {"name": "sku", "type": "STRING", "mode": "NULLABLE",
+                                    "description": "old sku"},
+                                {"name": "note", "type": "STRING", "mode": "NULLABLE",
+                                    "description": "old note"},
+                            ]},
+                    ]},
+                {"name": "Customer", "type": "RECORD", "mode": "NULLABLE", "fields": [
+                    {"name": "Email", "type": "STRING", "mode": "NULLABLE",
+                        "description": "old email"},
+                ]},
+            ]}
         })),
         ok(json!({})),
     ]);
