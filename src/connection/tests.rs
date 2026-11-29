@@ -56,6 +56,11 @@ fn anonymous_connection_at_with_defaults(
     database.new_connection().unwrap()
 }
 
+/// The path of every request in `requests`, in order.
+fn paths(requests: &[CapturedRequest]) -> Vec<&str> {
+    requests.iter().map(CapturedRequest::path).collect()
+}
+
 fn not_found_response() -> serde_json::Value {
     error_body("notFound", "Not found")
 }

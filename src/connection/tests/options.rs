@@ -412,10 +412,7 @@ fn a_catalog_supplied_with_a_schema_at_creation_qualifies_it_whatever_the_order(
     );
     let requests = requests.join().unwrap();
     assert_eq!(
-        requests
-            .iter()
-            .map(CapturedRequest::path)
-            .collect::<Vec<_>>(),
+        paths(&requests),
         [
             "/bigquery/v2/projects/other-project/datasets?maxResults=1&fields=datasets%28datasetReference%28datasetId%29%29%2CnextPageToken&all=true",
             "/bigquery/v2/projects/other-project/datasets/other_dataset?fields=datasetReference%28datasetId%29",
@@ -648,10 +645,7 @@ fn an_unchanged_schema_set_after_a_catalog_change_is_validated_in_the_new_catalo
 
     let requests = requests.join().unwrap();
     assert_eq!(
-        requests
-            .iter()
-            .map(CapturedRequest::path)
-            .collect::<Vec<_>>(),
+        paths(&requests),
         [
             "/bigquery/v2/projects/other-project/datasets?maxResults=1&fields=datasets%28datasetReference%28datasetId%29%29%2CnextPageToken&all=true",
             "/bigquery/v2/projects/other-project/datasets/existing_dataset?fields=datasetReference%28datasetId%29",

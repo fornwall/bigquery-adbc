@@ -47,9 +47,14 @@ fn connection_with_open_transaction_then(
     responses.extend(then);
     let (endpoint, requests) = capture_statements(responses);
     let mut connection = test_connection_at(&endpoint);
-    set_option(&mut connection, OptionConnection::AutoCommit, false);
-    execute(&mut connection, "INSERT dataset.table VALUES (42)").unwrap();
+    open_transaction(&mut connection);
     (connection, requests)
+}
+
+/// Disables autocommit and runs the [`PREAMBLE`]'s statement, which begins the transaction.
+fn open_transaction(connection: &mut crate::BigQueryConnection) {
+    set_option(connection, OptionConnection::AutoCommit, false);
+    execute(connection, PREAMBLE[1]).unwrap();
 }
 
 /// Runs `sql` in a statement of its own.
@@ -75,15 +80,16 @@ fn assert_sql_after_preamble(requests: CapturedServer, rest: &[&str]) {
 
 /// Asserts the SQL of every statement the mock captured, in order.
 fn assert_sql(requests: CapturedServer, expected: &[&str]) {
-    let requests = requests.join().unwrap();
-    assert_eq!(
-        requests
-            .iter()
-            .filter(|request| request.line.starts_with("POST"))
-            .map(CapturedRequest::sql)
-            .collect::<Vec<_>>(),
-        expected
-    );
+    assert_eq!(statements(&requests.join().unwrap()), expected);
+}
+
+/// The SQL of every statement in `requests`, in order.
+fn statements(requests: &[CapturedRequest]) -> Vec<&str> {
+    requests
+        .iter()
+        .filter(|request| request.line.starts_with("POST"))
+        .map(CapturedRequest::sql)
+        .collect()
 }
 
 /// A released connection ends its session rather than leaving its open transaction's locks to
@@ -113,8 +119,7 @@ fn releasing_a_connection_rolls_back_and_aborts_its_open_transaction() {
 fn releasing_a_connection_on_a_host_thread_waits_for_its_rollback() {
     let (endpoint, requests, held) = holding("ROLLBACK TRANSACTION", 4);
     let mut connection = test_connection_at(&endpoint);
-    set_option(&mut connection, OptionConnection::AutoCommit, false);
-    execute(&mut connection, "INSERT dataset.table VALUES (42)").unwrap();
+    open_transaction(&mut connection);
     let (released, release_returned) = std::sync::mpsc::channel();
     let releaser = thread::spawn(move || {
         drop(connection);
@@ -289,10 +294,7 @@ fn a_dry_run_in_an_expired_idle_session_describes_outside_it() {
     );
     assert_eq!(session(4), serde_json::Value::Null);
     assert_eq!(
-        requests
-            .iter()
-            .map(CapturedRequest::sql)
-            .collect::<Vec<_>>(),
+        statements(&requests),
         [
             "BEGIN TRANSACTION",
             "INSERT dataset.table VALUES (42)",
@@ -359,10 +361,7 @@ fn a_statement_refused_right_after_its_begin_runs_again_in_a_new_session() {
 
     let requests = requests.join().unwrap();
     assert_eq!(
-        requests
-            .iter()
-            .map(CapturedRequest::sql)
-            .collect::<Vec<_>>(),
+        statements(&requests),
         [
             "BEGIN TRANSACTION",
             "INSERT dataset.table VALUES (42)",
@@ -540,10 +539,7 @@ fn first_transaction_without_a_location(dataset: (u16, serde_json::Value)) -> Ve
         requests[0].path()
     );
     assert_eq!(
-        requests[1..]
-            .iter()
-            .map(CapturedRequest::sql)
-            .collect::<Vec<_>>(),
+        statements(&requests[1..]),
         [
             "BEGIN TRANSACTION",
             "INSERT events VALUES (42)",
@@ -614,8 +610,7 @@ fn holding(sql: &'static str, count: usize) -> (String, CapturedServer, Held) {
 fn a_cancel_during_commit_waits_for_its_outcome() {
     let (endpoint, requests, held) = holding("COMMIT TRANSACTION", 7);
     let mut connection = test_connection_at(&endpoint);
-    set_option(&mut connection, OptionConnection::AutoCommit, false);
-    execute(&mut connection, "INSERT dataset.table VALUES (42)").unwrap();
+    open_transaction(&mut connection);
     let canceller = held.cancel_with(connection.get_cancel_handle());
 
     connection.commit().unwrap();
@@ -680,8 +675,7 @@ fn a_refused_begin_keeps_the_session_for_the_next_statement() {
 fn a_cancel_during_begin_keeps_the_transaction_it_began() {
     let (endpoint, requests, held) = holding("BEGIN TRANSACTION", 7);
     let mut connection = test_connection_at(&endpoint);
-    set_option(&mut connection, OptionConnection::AutoCommit, false);
-    execute(&mut connection, "INSERT dataset.table VALUES (42)").unwrap();
+    open_transaction(&mut connection);
     connection.commit().unwrap();
     let mut statement = connection.new_statement().unwrap();
     statement
@@ -819,8 +813,7 @@ fn a_control_statement_whose_answer_is_lost_reports_what_it_did() {
     ] {
         let (endpoint, requests) = bigquery_losing_the_answer_to(lost, 6);
         let mut connection = test_connection_at(&endpoint);
-        set_option(&mut connection, OptionConnection::AutoCommit, false);
-        execute(&mut connection, "INSERT dataset.table VALUES (42)").unwrap();
+        open_transaction(&mut connection);
         if rollback {
             connection.rollback().unwrap();
         } else {
@@ -890,8 +883,7 @@ fn assert_a_commit_without_a_verdict_ends_the_session(
     requests: CapturedServer,
     commits: usize,
 ) {
-    set_option(&mut connection, OptionConnection::AutoCommit, false);
-    execute(&mut connection, "INSERT dataset.table VALUES (42)").unwrap();
+    open_transaction(&mut connection);
     let failure = connection.commit().unwrap_err();
     assert_failure(
         &failure,
@@ -961,8 +953,7 @@ fn a_begin_without_a_verdict_ends_the_session_rather_than_wedging_it() {
         a_lost_answer_and_an_invisible_job(),
     );
     let mut connection = test_connection_at(&endpoint);
-    set_option(&mut connection, OptionConnection::AutoCommit, false);
-    execute(&mut connection, "INSERT dataset.table VALUES (42)").unwrap();
+    open_transaction(&mut connection);
     connection.commit().unwrap();
 
     let sql = "INSERT dataset.table VALUES (43)";
@@ -1021,8 +1012,7 @@ fn a_commit_bigquery_refused_keeps_the_transaction() {
 fn a_statement_told_no_transaction_is_active_makes_the_next_one_begin_again() {
     let (endpoint, requests) = bigquery_losing_the_answer_to("COMMIT TRANSACTION", 8);
     let mut connection = test_connection_at(&endpoint);
-    set_option(&mut connection, OptionConnection::AutoCommit, false);
-    execute(&mut connection, "INSERT dataset.table VALUES (42)").unwrap();
+    open_transaction(&mut connection);
     let failure = execute(&mut connection, "COMMIT TRANSACTION").unwrap_err();
     assert_message(
         &failure,
@@ -1066,8 +1056,7 @@ fn a_session_end_that_gets_no_answer_does_not_hold_the_caller_or_read_as_done() 
         Some((200, complete()))
     });
     let mut connection = test_connection_at(&endpoint);
-    set_option(&mut connection, OptionConnection::AutoCommit, false);
-    execute(&mut connection, "INSERT dataset.table VALUES (42)").unwrap();
+    open_transaction(&mut connection);
 
     let failure = connection.commit().unwrap_err();
     release.send(()).unwrap();
@@ -1130,8 +1119,7 @@ fn a_lost_commit_is_found_in_the_default_datasets_location() {
             (BigQueryDatabaseOption::DatasetId.into(), "analytics".into()),
         ],
     );
-    set_option(&mut connection, OptionConnection::AutoCommit, false);
-    execute(&mut connection, "INSERT dataset.table VALUES (42)").unwrap();
+    open_transaction(&mut connection);
     connection.commit().unwrap();
     drop(connection);
 

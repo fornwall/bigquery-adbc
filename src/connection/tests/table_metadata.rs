@@ -217,12 +217,7 @@ fn the_dataset_and_table_walks_follow_every_page_token() {
 
         let prefix = format!("/bigquery/v2/projects/test-project/{path}maxResults=1000&");
         assert_eq!(
-            requests
-                .join()
-                .unwrap()
-                .iter()
-                .map(CapturedRequest::path)
-                .collect::<Vec<_>>(),
+            paths(&requests.join().unwrap()),
             [
                 format!("{prefix}{fields}"),
                 format!("{prefix}pageToken=page-2&{fields}"),

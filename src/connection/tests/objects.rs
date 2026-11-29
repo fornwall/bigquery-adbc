@@ -546,7 +546,7 @@ fn get_objects_preserves_non_table_fast_path_boundaries() {
         NullTables,
         NoTables,
     }
-    let paths = [
+    let lookups = [
         "/bigquery/v2/projects/test-project/datasets/dataset?fields=datasetReference%28datasetId%29",
         "/bigquery/v2/projects/test-project/datasets/dataset/tables?maxResults=1000&fields=nextPageToken%2Ctables%28tableReference%28datasetId%2CtableId%29%2Ctype%29",
         "/bigquery/v2/projects/test-project/datasets/dataset?fields=datasetReference%28datasetId%29",
@@ -557,7 +557,7 @@ fn get_objects_preserves_non_table_fast_path_boundaries() {
             "dataset",
             "events",
             None,
-            &paths[..1],
+            &lookups[..1],
             Expected::NullTables,
         ),
         (
@@ -565,7 +565,7 @@ fn get_objects_preserves_non_table_fast_path_boundaries() {
             "dataset",
             "events",
             Some(Vec::new()),
-            &paths[..1],
+            &lookups[..1],
             Expected::NoTables,
         ),
         (
@@ -581,7 +581,7 @@ fn get_objects_preserves_non_table_fast_path_boundaries() {
             "dataset",
             "",
             None,
-            &paths[..1],
+            &lookups[..1],
             Expected::NoTables,
         ),
         (
@@ -589,7 +589,7 @@ fn get_objects_preserves_non_table_fast_path_boundaries() {
             "dataset",
             "event%",
             None,
-            &paths[1..],
+            &lookups[1..],
             Expected::NoTables,
         ),
     ] {
@@ -618,16 +618,7 @@ fn get_objects_preserves_non_table_fast_path_boundaries() {
                 assert_eq!(child_structs(db_schemas.column(1)).len(), 0, "{case}");
             }
         }
-        assert_eq!(
-            captured
-                .join()
-                .unwrap()
-                .iter()
-                .map(CapturedRequest::path)
-                .collect::<Vec<_>>(),
-            requests,
-            "{case}"
-        );
+        assert_eq!(paths(&captured.join().unwrap()), requests, "{case}");
     }
 }
 
