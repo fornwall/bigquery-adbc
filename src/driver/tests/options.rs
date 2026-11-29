@@ -1,7 +1,6 @@
 //! Database option read-back, client invalidation and credential redaction.
 
 use super::*;
-use crate::BigQueryDatabaseOption as Key;
 use crate::test_support::errors::{assert_failure, assert_message_omits};
 use crate::test_support::http::ok;
 use crate::test_support::options::{

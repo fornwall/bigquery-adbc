@@ -48,7 +48,7 @@ fn anonymous_mock_configuration_builds_every_client_and_invalidates_atomically()
 
     set_option(
         &mut database,
-        BigQueryDatabaseOption::AuthenticationType,
+        Key::AuthenticationType,
         BigQueryAuthenticationType::ApplicationDefault,
     );
     assert!(!Arc::ptr_eq(&original, database.clients()));
@@ -67,17 +67,13 @@ fn warmed_job_clients_keep_their_configuration_after_database_changes() {
     let (first_endpoint, first_requests) = capture_requests(vec![ok(serde_json::json!({})); 2]);
     let (second_endpoint, second_requests) = capture_requests(vec![ok(serde_json::json!({}))]);
     let mut database = database_with(&[
-        (BigQueryDatabaseOption::AuthenticationType, "anonymous"),
-        (BigQueryDatabaseOption::Endpoint, &first_endpoint),
+        (Key::AuthenticationType, "anonymous"),
+        (Key::Endpoint, &first_endpoint),
     ]);
     let original = database.clients().clone();
     let first_client = original.rest_job_client(&database.runtime).unwrap();
 
-    set_option(
-        &mut database,
-        BigQueryDatabaseOption::Endpoint,
-        second_endpoint,
-    );
+    set_option(&mut database, Key::Endpoint, second_endpoint);
     let reference = JobReference::new("billing-project", Some("US"), "job".to_owned());
     for client in [
         first_client,
@@ -117,7 +113,7 @@ fn a_database_reuses_the_connections_a_closed_one_left_idle() {
         let mut database = driver.new_database().unwrap();
         set_option(
             &mut database,
-            BigQueryDatabaseOption::AuthenticationType,
+            Key::AuthenticationType,
             BigQueryAuthenticationType::Anonymous,
         );
         database
@@ -164,7 +160,7 @@ fn sequential_databases_measurement() {
         let mut database = driver.new_database().unwrap();
         set_option(
             &mut database,
-            BigQueryDatabaseOption::AuthenticationType,
+            Key::AuthenticationType,
             BigQueryAuthenticationType::Anonymous,
         );
         let connection = database.new_connection().unwrap();

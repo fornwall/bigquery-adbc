@@ -1,5 +1,4 @@
 use super::*;
-use crate::BigQueryDatabaseOption as Key;
 use crate::test_support::errors::{assert_failure, assert_message_omits};
 use crate::test_support::options::{option_string, set_option, set_option_error};
 
