@@ -233,30 +233,28 @@ fn a_table_metadata_update_cannot_be_combined_with_another_operation() {
             "adbc.bigquery.ingest.csv_*",
         ),
     ] {
-        for (update, update_first) in [
-            (BqOption::UpdateDescription, true),
-            (BqOption::UpdateDescription, false),
-            (BqOption::UpdateColumnsDescription, true),
-            (BqOption::UpdateColumnsDescription, false),
+        for (update, update_value) in [
+            (BqOption::UpdateDescription, "a combined table"),
+            (
+                BqOption::UpdateColumnsDescription,
+                r#"{"id":"Required identifier."}"#,
+            ),
         ] {
-            let update_value = if update == BqOption::UpdateDescription {
-                "a combined table"
-            } else {
-                r#"{"id":"Required identifier."}"#
-            };
-            let mut statement = test_statement();
-            let mut settings = [
-                (OptionStatement::from(update), update_value),
-                (option.clone(), value),
-            ];
-            if !update_first {
-                settings.swap(0, 1);
+            for update_first in [true, false] {
+                let mut statement = test_statement();
+                let mut settings = [
+                    (OptionStatement::from(update), update_value),
+                    (option.clone(), value),
+                ];
+                if !update_first {
+                    settings.reverse();
+                }
+                for (key, value) in settings {
+                    set_option(&mut statement, key, value.to_owned());
+                }
+                let error = statement.execute_update().unwrap_err();
+                assert_failure(&error, Status::InvalidState, &[family, update.as_str()]);
             }
-            for (key, value) in settings {
-                set_option(&mut statement, key, value.to_owned());
-            }
-            let error = statement.execute_update().unwrap_err();
-            assert_failure(&error, Status::InvalidState, &[family, update.as_str()]);
         }
     }
 }

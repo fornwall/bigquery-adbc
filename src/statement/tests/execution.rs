@@ -143,18 +143,12 @@ fn a_bind_past_the_nesting_limit_is_refused_and_keeps_the_previous_binding() {
         }
         Arc::new(Schema::new(vec![Field::new("parameter", data_type, true)]))
     };
-    let stream = |schema: Arc<Schema>| {
-        Box::new(RecordBatchIterator::new(
-            std::iter::empty::<Result<RecordBatch, ArrowError>>(),
-            schema,
-        ))
-    };
     let mut statement = test_statement();
     statement.bind(int64_column("value", vec![1])).unwrap();
     let previous = statement.parameters.schema();
 
     let failure = statement
-        .bind_stream(stream(nested(MAX_SCHEMA_NESTING_DEPTH + 1)))
+        .bind_stream(no_rows(nested(MAX_SCHEMA_NESTING_DEPTH + 1)))
         .unwrap_err();
     assert_failure(
         &failure,
@@ -167,7 +161,7 @@ fn a_bind_past_the_nesting_limit_is_refused_and_keeps_the_previous_binding() {
     assert_eq!(statement.parameters.schema(), previous);
 
     let at_limit = nested(MAX_SCHEMA_NESTING_DEPTH);
-    statement.bind_stream(stream(at_limit.clone())).unwrap();
+    statement.bind_stream(no_rows(at_limit.clone())).unwrap();
     assert_eq!(statement.parameters.schema(), Some(at_limit));
 }
 

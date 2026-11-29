@@ -177,8 +177,7 @@ fn a_type_refusal_names_the_untyped_null_field_it_came_from() {
     let refusal = "Value has type STRING which cannot be inserted into column a, which has type \
                    INT64 at [1:30]";
     let failure = |status| crate::error::error(refusal, status);
-    let schema = |fields: Vec<Field>| Schema::new(fields);
-    let untyped = schema(vec![
+    let untyped = Schema::new(vec![
         Field::new("0", DataType::Int64, true),
         Field::new("1", DataType::Null, true),
     ]);
@@ -193,7 +192,7 @@ fn a_type_refusal_names_the_untyped_null_field_it_came_from() {
     assert_eq!(linked.message, format!("{refusal}; {hint}{LINK}"));
     // BigQuery's message places the refused value only by its position in the SQL, so every
     // untyped field is named.
-    let several = schema(vec![
+    let several = Schema::new(vec![
         Field::new("s", DataType::Null, true),
         Field::new("i", DataType::Int64, true),
         Field::new("n", DataType::Null, true),
@@ -208,7 +207,7 @@ fn a_type_refusal_names_the_untyped_null_field_it_came_from() {
     );
     // An annotated Null field already says what it is, a refusal without a STRING is about
     // something else, and only a refused query is explained.
-    let annotated = schema(vec![bigquery_typed(
+    let annotated = Schema::new(vec![bigquery_typed(
         Field::new("a", DataType::Null, true),
         "INT64",
     )]);
@@ -221,7 +220,7 @@ fn a_type_refusal_names_the_untyped_null_field_it_came_from() {
         ),
         (&untyped, failure(Status::IO)),
         (
-            &schema(vec![Field::new("s", DataType::Utf8, true)]),
+            &Schema::new(vec![Field::new("s", DataType::Utf8, true)]),
             failure(Status::InvalidArguments),
         ),
     ] {

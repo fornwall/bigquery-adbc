@@ -35,18 +35,14 @@ fn int64_column(name: &str, values: Vec<i64>) -> RecordBatch {
     RecordBatch::try_from_iter([(name, Arc::new(Int64Array::from(values)) as ArrayRef)]).unwrap()
 }
 
+/// A bound stream of `schema` that holds no batch.
+fn no_rows(schema: Arc<Schema>) -> super::BoundStream {
+    Box::new(RecordBatchIterator::new(std::iter::empty(), schema))
+}
+
 fn bind_no_rows(statement: &mut BigQueryStatement) {
-    let schema = Arc::new(Schema::new(vec![Field::new(
-        "value",
-        DataType::Int64,
-        false,
-    )]));
-    statement
-        .bind_stream(Box::new(RecordBatchIterator::new(
-            std::iter::empty::<Result<RecordBatch, ArrowError>>(),
-            schema,
-        )))
-        .unwrap();
+    let schema = Schema::new(vec![Field::new("value", DataType::Int64, false)]);
+    statement.bind_stream(no_rows(Arc::new(schema))).unwrap();
 }
 
 fn integer_schema(name: &str) -> serde_json::Value {
