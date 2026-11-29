@@ -70,14 +70,14 @@ jobs:
 
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
-          version: "0.13.8"
+          version: "0.13.10"
 
       # Take the library from the wheel so the archive ships the binary cibuildwheel just tested,
       # with the wheel's portability: a build on this runner would need the runner's newer glibc.
       - name: Package the native library
         shell: bash
         run: >-
-          uv run --no-project --python 3.14 --with "setuptools>=84.2.1"
+          uv run --no-project --python 3.15 --with "setuptools>=84.2.1"
           python tools/package_native.py --wheel wheelhouse/*.whl --output-dir native
           --compressed-library
 
