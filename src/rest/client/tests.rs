@@ -8,8 +8,8 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::{
-    CONNECT_TIMEOUT, MEDIA_RESPONSE_LIMIT, REQUEST_RESPONSE_LIMIT, REQUEST_TIMEOUT, RestClient, TimeoutBudget,
-    Transport, UPLOAD_PROGRESS_TIMEOUT, USER_AGENT, build_http, rest_client, timeout_detail,
+    CONNECT_TIMEOUT, MEDIA_RESPONSE_BODY_TIMEOUT, MEDIA_RESPONSE_LIMIT, REQUEST_RESPONSE_LIMIT, REQUEST_TIMEOUT,
+    RestClient, TimeoutBudget, Transport, UPLOAD_PROGRESS_TIMEOUT, USER_AGENT, build_http, rest_client, timeout_detail,
 };
 use crate::rest::request::{Request, send};
 use crate::test_support::errors::assert_message;
@@ -467,6 +467,64 @@ fn query_response_headers_and_body_stalls_remain_bounded_and_cancellable() {
             assert!(start.started(), "an unanswered request may have run remotely");
         }
     });
+}
+
+/// A media upload's small reply has a fixed body deadline of its own, and a `Request` body only its
+/// whole-request deadline: a reply that stops one byte short fails when its budget's deadline passes.
+#[test]
+fn a_stalled_reply_body_fails_at_its_budgets_deadline() {
+    for (media, deadline, expected) in [
+        (
+            true,
+            MEDIA_RESPONSE_BODY_TIMEOUT,
+            "fixed 120 s HTTP response-body timeout",
+        ),
+        (false, REQUEST_TIMEOUT, "fixed 60 s HTTP request timeout"),
+    ] {
+        crate::test_support::block_on_paused_clock(async {
+            let (listener, endpoint) = listen().await;
+            let url = format!("{endpoint}/reply");
+            let (written, headers_written) = tokio::sync::oneshot::channel();
+            tokio::spawn(async move {
+                let (mut socket, _) = accept_head(&listener).await;
+                let head = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{";
+                socket.write_all(head).await.unwrap();
+                written.send(()).unwrap();
+                // Keeps the connection open without the missing byte until the runtime ends.
+                std::future::pending::<()>().await;
+            });
+            let client = http1_client();
+            let credentials = anonymous();
+            let request = if media {
+                Request::post_media(&url, "application/octet-stream", bytes::Bytes::new(), "upload it")
+            } else {
+                Request::get(&url, "describe it")
+            };
+            let started = tokio::time::Instant::now();
+            let mut sending = std::pin::pin!(send(None, &credentials, &client, request));
+            tokio::select! {
+                biased;
+                result = &mut sending => panic!("answered before the body stalled: {result:?}"),
+                written = headers_written => written.unwrap(),
+            }
+            let failure = loop {
+                tokio::select! {
+                    biased;
+                    result = &mut sending => break result.unwrap_err(),
+                    () = tokio::task::yield_now() => {}
+                }
+                let elapsed = started.elapsed();
+                assert!(
+                    elapsed <= deadline + Duration::from_secs(5),
+                    "no deadline ended the body"
+                );
+                tokio::time::advance(Duration::from_secs(1)).await;
+            };
+            assert!(started.elapsed() >= deadline, "{:?}", started.elapsed());
+            assert_eq!(failure.status, adbc_core::error::Status::Timeout, "{}", failure.message);
+            assert_message(&failure, &[expected]);
+        });
+    }
 }
 
 /// How the upload endpoint in [`upload_through`] treats the body it is sent.

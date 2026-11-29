@@ -218,7 +218,7 @@ pub(super) fn oversized_response_error(context: &str, declared: Option<u64>, bud
     )
 }
 
-/// The driver's fixed `timeout` for `what` ("response-body") elapsed.
+/// The driver's fixed `timeout` for `what` ("response-body", "query response-header", ...) elapsed.
 #[cold]
 #[inline(never)]
 pub(super) fn timeout_error(context: &str, timeout: Duration, what: &str) -> Error {
