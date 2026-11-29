@@ -35,7 +35,7 @@ fn live_handle() -> AdbcStatement {
 /// lock.
 fn handle_for(state: State) -> AdbcStatement {
     let cancel = state.get_cancel_handle();
-    let progress = state.progress_handle();
+    let progress = state.progress.clone();
     installed(Exported::new(state, Some(cancel), Some(progress)))
 }
 

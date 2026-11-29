@@ -77,7 +77,7 @@ pub(super) unsafe extern "C" fn statement_new(
         }?;
         // Cancellation and progress reads must work while execution holds the state lock.
         let cancel = state.get_cancel_handle();
-        let progress = state.progress_handle();
+        let progress = state.progress.clone();
         let exported = Exported::new(state, Some(cancel), Some(progress));
         // SAFETY: The slot is the live field of the caller's statement.
         unsafe { install(slot, KIND, exported) }

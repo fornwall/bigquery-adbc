@@ -74,7 +74,7 @@ pub struct BigQueryStatement {
     parameter_schema: RefCell<Option<CachedParameterSchema>>,
     /// Published through `adbc.statement.exec.progress` and `adbc.statement.exec.max_progress`.
     /// Shared with the export layer, which reads it without taking the statement's state lock.
-    progress: Arc<ExecutionProgress>,
+    pub(crate) progress: Arc<ExecutionProgress>,
     /// Stored and read back but inert: a failed job's error carries its console link regardless.
     /// It cannot be refused, because dbt 2.0 sets it on every BigQuery statement it executes;
     /// see `DBT.md`.
@@ -121,13 +121,6 @@ impl BigQueryStatement {
             progress: Arc::default(),
             link_failed_job: false,
         }
-    }
-
-    /// The cell this statement publishes its execution progress into, for the export layer to
-    /// read while an execute holds the statement itself.
-    #[cfg(feature = "ffi")]
-    pub(crate) fn progress_handle(&self) -> Arc<ExecutionProgress> {
-        Arc::clone(&self.progress)
     }
 
     /// Brings the context up to date with the connection's current catalog and schema. Every
