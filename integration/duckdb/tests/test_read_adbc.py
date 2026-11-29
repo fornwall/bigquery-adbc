@@ -174,14 +174,7 @@ def test_null_of_every_type(duck: duckdb.DuckDBPyConnection, profile: str) -> No
 def test_all_null_column(duck: duckdb.DuckDBPyConnection, profile: str) -> None:
     query = "SELECT CAST(NULL AS STRING) AS label, x FROM UNNEST(GENERATE_ARRAY(1, 500)) AS x"
     assert _types(_scan(duck, profile, query)) == ["VARCHAR", "BIGINT"]
-    assert _one_row(
-        _scan(
-            duck,
-            profile,
-            query,
-            columns=["count(*) AS rows", "count(label) AS labels"],
-        )
-    ) == (500, 0)
+    assert _one_row(_scan(duck, profile, query, columns=["count(*) AS rows", "count(label) AS labels"])) == (500, 0)
 
 
 def test_nested_values(duck: duckdb.DuckDBPyConnection, profile: str) -> None:
@@ -218,11 +211,7 @@ def test_unicode_and_long_strings(duck: duckdb.DuckDBPyConnection, profile: str)
 
     text = "héllo 🚀 'quoted' \"double\" \n tab\there"
     long_text = "ab" * 25_000
-    relation = _scan(
-        duck,
-        profile,
-        f"SELECT {sql.string_literal(text)} AS text, REPEAT('ab', 25000) AS long_text",
-    )
+    relation = _scan(duck, profile, f"SELECT {sql.string_literal(text)} AS text, REPEAT('ab', 25000) AS long_text")
     assert _types(relation) == ["VARCHAR", "VARCHAR"]
     assert _one_row(relation) == (text, long_text)
 
@@ -230,11 +219,7 @@ def test_unicode_and_long_strings(duck: duckdb.DuckDBPyConnection, profile: str)
 def test_wide_row(duck: duckdb.DuckDBPyConnection, profile: str) -> None:
     width = 200
     projection = ", ".join(f"x * {index} AS c{index}" for index in range(width))
-    relation = _scan(
-        duck,
-        profile,
-        f"SELECT {projection} FROM UNNEST(GENERATE_ARRAY(1, 50)) AS x",
-    )
+    relation = _scan(duck, profile, f"SELECT {projection} FROM UNNEST(GENERATE_ARRAY(1, 50)) AS x")
     assert relation.columns == [f"c{index}" for index in range(width)]
     assert _types(relation) == ["BIGINT"] * width
     rows = relation.fetchall()
@@ -243,11 +228,7 @@ def test_wide_row(duck: duckdb.DuckDBPyConnection, profile: str) -> None:
 
 
 def test_empty_result(duck: duckdb.DuckDBPyConnection, profile: str) -> None:
-    relation = _scan(
-        duck,
-        profile,
-        "SELECT x, CAST(x AS STRING) AS label FROM UNNEST(GENERATE_ARRAY(1, 0)) AS x",
-    )
+    relation = _scan(duck, profile, "SELECT x, CAST(x AS STRING) AS label FROM UNNEST(GENERATE_ARRAY(1, 0)) AS x")
     assert _types(relation) == ["BIGINT", "VARCHAR"]
     assert relation.fetchall() == []
 
@@ -260,11 +241,7 @@ def test_large_result_streams_every_row(duck: duckdb.DuckDBPyConnection, profile
             duck,
             profile,
             f"SELECT x, CAST(x AS FLOAT64) / 8 AS half FROM UNNEST(GENERATE_ARRAY(1, {LARGE_ROW_COUNT})) AS x",
-            columns=[
-                "count(*) AS total",
-                "sum(x) AS checksum",
-                "count(DISTINCT x % 97) AS distinct_remainders",
-            ],
+            columns=["count(*) AS total", "sum(x) AS checksum", "count(DISTINCT x % 97) AS distinct_remainders"],
         )
     )
     assert total == LARGE_ROW_COUNT
@@ -301,11 +278,7 @@ def test_scan_joined_with_local_table(duck: duckdb.DuckDBPyConnection, profile: 
 def test_table_by_qualified_and_relative_name(
     duck: duckdb.DuckDBPyConnection, profile: str, project: str, dataset: str, sample_table: str
 ) -> None:
-    qualified = _scan(
-        duck,
-        profile,
-        f"SELECT * FROM {sql.qualified(project, dataset, sample_table)} ORDER BY id",
-    )
+    qualified = _scan(duck, profile, f"SELECT * FROM {sql.qualified(project, dataset, sample_table)} ORDER BY id")
     relative = _scan(duck, profile, f"SELECT * FROM {sql.identifier(sample_table)} ORDER BY id")
     assert _types(qualified) == ["BIGINT", "VARCHAR", "STRUCT(weight BIGINT)[]"]
     assert _types(relative) == _types(qualified)
@@ -351,12 +324,7 @@ def test_information_schema_schemata(duck: duckdb.DuckDBPyConnection, profile: s
         'STRUCT(reason VARCHAR, "location" VARCHAR, message VARCHAR))',
     ]
     *identity, creation_time = _one_row(
-        _scan(
-            duck,
-            profile,
-            query,
-            columns=["catalog_name", "schema_name", "location", "creation_time"],
-        )
+        _scan(duck, profile, query, columns=["catalog_name", "schema_name", "location", "creation_time"])
     )
     assert identity == [project, dataset, "US"]
     # The runner creates the dataset at the start of the run.

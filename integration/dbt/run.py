@@ -1503,9 +1503,7 @@ def parse_args() -> argparse.Namespace:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--upstream-adbc", action="store_true", help="use dbt 2.0's canonical BigQuery ADBC driver")
     mode.add_argument(
-        "--compare",
-        action="store_true",
-        help="run the complete project with both drivers and compare their results",
+        "--compare", action="store_true", help="run the complete project with both drivers and compare their results"
     )
     parser.add_argument(
         "--dbt-archive",

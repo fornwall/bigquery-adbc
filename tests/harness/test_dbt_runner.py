@@ -237,12 +237,7 @@ class BenchmarkDriverSelectionTest(unittest.TestCase):
                     mock.patch.dict(os.environ, {"DBT_ADBC_BIGQUERY_USE_FOUNDRY": inherited}),
                 ):
                     env = benchmark.mode_environment(
-                        mode,
-                        project="project",
-                        location="US",
-                        dataset="dataset",
-                        threads=8,
-                        run_id="run",
+                        mode, project="project", location="US", dataset="dataset", threads=8, run_id="run"
                     )
                     if mode == "upstream":
                         self.assertNotIn("DBT_ADBC_BIGQUERY_USE_FOUNDRY", env)
@@ -442,11 +437,7 @@ class PhaseArtifactTest(unittest.TestCase):
 
             def check() -> int:
                 return checked_phase_command(
-                    *arguments,
-                    target_dir=target,
-                    log_dir=target,
-                    coverage="phase",
-                    expected_nodes=[node],
+                    *arguments, target_dir=target, log_dir=target, coverage="phase", expected_nodes=[node]
                 )
 
             with mock.patch("run.dbt_command", side_effect=command):

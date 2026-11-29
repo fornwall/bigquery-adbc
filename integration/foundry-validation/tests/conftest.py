@@ -198,9 +198,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 @pytest.fixture(scope="session")
-def driver(
-    request: pytest.FixtureRequest,
-) -> adbc_drivers_validation.model.DriverQuirks:
+def driver(request: pytest.FixtureRequest) -> adbc_drivers_validation.model.DriverQuirks:
     assert request.param == "bigquery:current"
     return bigquery.get_quirks()
 

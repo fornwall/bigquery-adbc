@@ -288,11 +288,7 @@ def test_a_profile_name_with_no_file_is_reported(
 
 @CALLS
 def test_a_profile_naming_a_driver_that_is_not_there_is_reported(
-    duck: duckdb.DuckDBPyConnection,
-    profile_directory: Path,
-    project: str,
-    call: Callable[[str, str], str],
-    error: type,
+    duck: duckdb.DuckDBPyConnection, profile_directory: Path, project: str, call: Callable[[str, str], str], error: type
 ) -> None:
     """The driver path, unlike Options, does not support environment interpolation."""
     missing = profile_directory / "not_a_driver.so"

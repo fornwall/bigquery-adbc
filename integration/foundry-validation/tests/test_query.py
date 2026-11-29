@@ -15,10 +15,7 @@ _BIND_QUERIES = {
 
 def pytest_generate_tests(metafunc) -> None:
     query_tests.generate_tests(
-        [bigquery.get_quirks()],
-        metafunc,
-        bind_dictionary_queries=_BIND_QUERIES,
-        bind_stream_queries=_BIND_QUERIES,
+        [bigquery.get_quirks()], metafunc, bind_dictionary_queries=_BIND_QUERIES, bind_stream_queries=_BIND_QUERIES
     )
 
 

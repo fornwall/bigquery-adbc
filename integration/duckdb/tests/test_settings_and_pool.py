@@ -200,7 +200,5 @@ def test_settings_do_not_leak_between_duckdb_connections() -> None:
             assert _setting(cursor, "adbc_connection_pool_size") == "50"
 
 
-def test_clearing_the_cache_with_nothing_attached_is_safe(
-    duck: duckdb.DuckDBPyConnection,
-) -> None:
+def test_clearing_the_cache_with_nothing_attached_is_safe(duck: duckdb.DuckDBPyConnection) -> None:
     assert duck.execute("CALL adbc_clear_cache()").fetchall() == [(True,)]

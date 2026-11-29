@@ -12,7 +12,6 @@ import extension
 if __name__ == "__main__":
     with extension.connect() as connection:
         [(build,)] = connection.execute(
-            "SELECT extension_version FROM duckdb_extensions() WHERE extension_name = ?",
-            [extension.EXTENSION_NAME],
+            "SELECT extension_version FROM duckdb_extensions() WHERE extension_name = ?", [extension.EXTENSION_NAME]
         ).fetchall()
     print(f">> using {extension.EXTENSION_NAME} extension build {build}", flush=True)

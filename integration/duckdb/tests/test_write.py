@@ -37,11 +37,7 @@ def test_insert_values_into_an_existing_table(
     inserted = attached.execute(f"INSERT INTO {table.attached} VALUES (1, 'one'), (2, 'two'), (3, NULL)").fetchall()
 
     assert inserted == [(3,)]
-    assert bigquery.query(f"SELECT i, s FROM {table.path} ORDER BY i") == [
-        (1, "one"),
-        (2, "two"),
-        (3, None),
-    ]
+    assert bigquery.query(f"SELECT i, s FROM {table.path} ORDER BY i") == [(1, "one"), (2, "two"), (3, None)]
 
 
 def test_insert_select_from_a_local_duckdb_table(
@@ -55,11 +51,7 @@ def test_insert_select_from_a_local_duckdb_table(
     inserted = attached.execute(f"INSERT INTO {table.attached} SELECT i, s FROM local_rows").fetchall()
 
     assert inserted == [(3,)]
-    assert bigquery.query(f"SELECT i, s FROM {table.path} ORDER BY i") == [
-        (1, "a"),
-        (2, "b"),
-        (3, None),
-    ]
+    assert bigquery.query(f"SELECT i, s FROM {table.path} ORDER BY i") == [(1, "a"), (2, "b"), (3, None)]
 
 
 def test_a_second_insert_appends_rather_than_replaces(
@@ -272,11 +264,7 @@ def test_ctas_creates_the_table_and_fills_it(
     created = attached.execute(f"CREATE TABLE {table.attached} AS SELECT i, s, d FROM local_rows").fetchall()
 
     assert created == [(2,)]
-    assert bigquery.columns(*table) == [
-        ("i", "INT64"),
-        ("s", "STRING"),
-        ("d", "DATE"),
-    ]
+    assert bigquery.columns(*table) == [("i", "INT64"), ("s", "STRING"), ("d", "DATE")]
     assert bigquery.query(f"SELECT i, s, d FROM {table.path} ORDER BY i") == [
         (1, "a", datetime.date(2024, 1, 1)),
         (2, "b", None),
@@ -295,10 +283,7 @@ def test_ctas_with_zero_rows_still_creates_the_table(
     ).fetchall()
 
     assert created == [(0,)]
-    assert bigquery.columns(*table) == [
-        ("i", "INT64"),
-        ("s", "STRING"),
-    ]
+    assert bigquery.columns(*table) == [("i", "INT64"), ("s", "STRING")]
     assert bigquery.scalar(f"SELECT COUNT(*) FROM {table.path}") == 0
 
 
@@ -312,10 +297,7 @@ def test_create_table_with_an_explicit_column_list(
     # Unlike CTAS, this reports no row count.
     assert attached.execute(f"CREATE TABLE {table.attached} (i BIGINT, s VARCHAR)").fetchall() == []
 
-    assert bigquery.columns(*table) == [
-        ("i", "INT64"),
-        ("s", "STRING"),
-    ]
+    assert bigquery.columns(*table) == [("i", "INT64"), ("s", "STRING")]
     # The attachment created the table, so it needs no cache clear.
     assert attached.execute(f"INSERT INTO {table.attached} VALUES (1, 'a')").fetchall() == [(1,)]
 
@@ -336,12 +318,7 @@ def test_copy_and_read_csv_both_reach_the_ingest_path(
 
     assert copied == [(2,)]
     assert scanned == [(2,)]
-    assert bigquery.query(f"SELECT i, s FROM {table.path} ORDER BY i, s") == [
-        (1, "a"),
-        (1, "a"),
-        (2, "b"),
-        (2, "b"),
-    ]
+    assert bigquery.query(f"SELECT i, s FROM {table.path} ORDER BY i, s") == [(1, "a"), (1, "a"), (2, "b"), (2, "b")]
 
 
 def test_write_into_a_dataset_other_than_the_profile_default(
@@ -391,10 +368,7 @@ def test_driver_rejects_a_column_name_bigquery_would_not_accept(
 
     table = new_table("hyphen")
 
-    with pytest.raises(
-        duckdb.IOException,
-        match=re.escape('BigQuery column name "a-b" contains "-"'),
-    ):
+    with pytest.raises(duckdb.IOException, match=re.escape('BigQuery column name "a-b" contains "-"')):
         attached.execute(f'CREATE TABLE {table.attached} AS SELECT 1::BIGINT AS "a-b"')
 
 
@@ -465,8 +439,7 @@ def test_write_statements_the_extension_does_not_implement(
     with pytest.raises(duckdb.BinderException, match="RETURNING clause not yet supported"):
         attached.execute(f"INSERT INTO {table.attached} VALUES (3) RETURNING i")
     with pytest.raises(
-        duckdb.BinderException,
-        match="CREATE TABLE commands not yet supported with IF NOT EXISTS or REPLACE",
+        duckdb.BinderException, match="CREATE TABLE commands not yet supported with IF NOT EXISTS or REPLACE"
     ):
         attached.execute(f"CREATE TABLE IF NOT EXISTS {new_table('never').attached} AS SELECT 1 AS i")
     with pytest.raises(duckdb.BinderException, match="Can only delete from base table"):
