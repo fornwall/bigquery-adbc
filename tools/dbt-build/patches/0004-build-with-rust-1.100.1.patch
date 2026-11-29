@@ -1,0 +1,17 @@
+Build with Rust 1.100.1
+
+dbt pins Rust 1.96, whose -C strip leaves the string table of macOS dylibs misaligned. macOS 27
+refuses to load such images, so every proc macro fails with "can't find crate"
+(rust-lang/rust#157750, fixed in Rust 1.98). bigquery-adbc builds with Rust 1.100.1.
+
+diff --git a/rust-toolchain.toml b/rust-toolchain.toml
+index e60d4b5..b5910d8 100644
+--- a/rust-toolchain.toml
++++ b/rust-toolchain.toml
+@@ -1,5 +1,5 @@
+ [toolchain]
+-channel = "1.96"
++channel = "1.100.1"
+ targets = [
+   "x86_64-unknown-linux-gnu",
+   "x86_64-apple-darwin",
