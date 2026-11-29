@@ -78,11 +78,14 @@ fn regional_recovery_survives_lost_submission_responses() {
     let proxy = Proxy::new(api.clone(), fixture.jobs.clone(), Loss::Cancel);
     let mut connection = proxy.connection();
     // Reading the tiny regional table makes BigQuery infer its region. The generated cross join
-    // leaves a window to cancel, without scanning a large billed table.
+    // leaves a window to cancel, without scanning a large billed table. BigQuery answers a bare
+    // COUNT(*) over a cross join from the input row counts in well under a second, so the
+    // predicate reads a column of every input to make the join run.
     let mut statement = prepare_query(
         &mut connection,
         &format!(
-            "SELECT COUNT(*) FROM `{table}` CROSS JOIN UNNEST(GENERATE_ARRAY(1, 300000)) a \
+            "SELECT COUNTIF(MOD(a * b + LENGTH(marker), 7) = 0) FROM `{table}` \
+             CROSS JOIN UNNEST(GENERATE_ARRAY(1, 300000)) a \
              CROSS JOIN UNNEST(GENERATE_ARRAY(1, 300000)) b"
         ),
     );
