@@ -2,15 +2,15 @@ use std::ffi::CStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use adbc_core::constants::{
+    ADBC_STATUS_INTERNAL, ADBC_STATUS_INVALID_ARGUMENT, ADBC_STATUS_INVALID_DATA, ADBC_STATUS_INVALID_STATE,
+    ADBC_STATUS_NOT_IMPLEMENTED, ADBC_STATUS_OK,
+};
 use arrow_array::ffi::to_ffi;
 use arrow_array::{Array, ArrayRef, Int64Array, RecordBatchIterator, StructArray};
 use arrow_schema::Schema;
 
 use super::*;
-use crate::ffi::abi::{
-    ADBC_STATUS_INTERNAL, ADBC_STATUS_INVALID_ARGUMENT, ADBC_STATUS_INVALID_DATA, ADBC_STATUS_INVALID_STATE,
-    ADBC_STATUS_NOT_IMPLEMENTED, ADBC_STATUS_OK,
-};
 use crate::ffi::options::{
     cancel_handle, get_option, get_option_bytes, get_option_int, release_handle, set_option, set_option_bytes,
     set_option_double, set_option_int,

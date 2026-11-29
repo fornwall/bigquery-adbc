@@ -3,10 +3,11 @@ use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use super::*;
-use crate::ffi::abi::{ADBC_STATUS_INTERNAL, ADBC_STATUS_INVALID_STATE, ADBC_STATUS_NOT_FOUND};
-use crate::ffi::test_support::{RecordingCancel, call, hold_the_dispatch_turn, null};
+use adbc_core::constants::{ADBC_STATUS_INTERNAL, ADBC_STATUS_INVALID_STATE, ADBC_STATUS_NOT_FOUND};
 use adbc_core::options::OptionDatabase;
+
+use super::*;
+use crate::ffi::test_support::{RecordingCancel, call, hold_the_dispatch_turn, null};
 
 /// A handle's `private_data` field holding a fresh object, boxed so that threads can share its
 /// address.

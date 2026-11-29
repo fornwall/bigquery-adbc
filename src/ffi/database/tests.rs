@@ -1,8 +1,9 @@
-use super::*;
-use crate::ffi::abi::{
+use adbc_core::constants::{
     ADBC_STATUS_INVALID_ARGUMENT, ADBC_STATUS_INVALID_STATE, ADBC_STATUS_NOT_FOUND, ADBC_STATUS_NOT_IMPLEMENTED,
     ADBC_STATUS_OK,
 };
+
+use super::*;
 use crate::ffi::options::{get_option_int, new_handle, release_handle, set_option_int};
 use crate::ffi::test_support::{allocated, assert_refused, call, get, initialized_database, null, release, set};
 

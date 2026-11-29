@@ -8,13 +8,6 @@
 use std::os::raw::{c_char, c_int, c_void};
 
 pub(crate) use adbc_core::constants::ADBC_STATUS_OK;
-#[cfg(test)]
-pub(crate) use adbc_core::constants::{
-    ADBC_STATUS_ALREADY_EXISTS, ADBC_STATUS_CANCELLED, ADBC_STATUS_INTEGRITY, ADBC_STATUS_INTERNAL,
-    ADBC_STATUS_INVALID_ARGUMENT, ADBC_STATUS_INVALID_DATA, ADBC_STATUS_INVALID_STATE, ADBC_STATUS_IO,
-    ADBC_STATUS_NOT_FOUND, ADBC_STATUS_NOT_IMPLEMENTED, ADBC_STATUS_TIMEOUT, ADBC_STATUS_UNAUTHENTICATED,
-    ADBC_STATUS_UNAUTHORIZED, ADBC_STATUS_UNKNOWN,
-};
 pub(crate) use adbc_core::error::AdbcStatusCode;
 use arrow_array::ffi::{FFI_ArrowArray, FFI_ArrowSchema};
 use arrow_array::ffi_stream::FFI_ArrowArrayStream;
@@ -269,6 +262,7 @@ const _: () = assert!(
 
 #[cfg(test)]
 mod tests {
+    use adbc_core::constants::*;
     use adbc_core::error::Status;
 
     use super::*;

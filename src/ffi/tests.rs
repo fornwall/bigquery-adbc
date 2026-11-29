@@ -1,3 +1,5 @@
+use adbc_core::constants::{ADBC_STATUS_INVALID_ARGUMENT, ADBC_STATUS_INVALID_STATE, ADBC_STATUS_NOT_IMPLEMENTED};
+
 use super::*;
 use crate::ffi::test_support::{call, null};
 
@@ -123,7 +125,7 @@ fn a_1_0_0_caller_can_init_and_release_a_prefix_sized_vtable() {
 #[test]
 fn rejects_an_unknown_version_as_not_implemented() {
     let (status, _, message) = init_zeroed(999);
-    assert_eq!(status, abi::ADBC_STATUS_NOT_IMPLEMENTED);
+    assert_eq!(status, ADBC_STATUS_NOT_IMPLEMENTED);
     let message = message.unwrap();
     assert!(message.contains("unsupported ADBC version 999"), "{message}");
 }
@@ -135,7 +137,7 @@ fn rejects_a_null_vtable() {
         unsafe { AdbcDriverBigqueryInit(ADBC_VERSION_1_1_0, null(), error) }
     });
     let expected = Some("driver must not be null".to_owned());
-    assert_eq!(refusal, (abi::ADBC_STATUS_INVALID_ARGUMENT, expected));
+    assert_eq!(refusal, (ADBC_STATUS_INVALID_ARGUMENT, expected));
 }
 
 #[test]
@@ -149,5 +151,5 @@ fn releasing_the_driver_twice_reports_invalid_state() {
     // the released state. The error destination is fresh.
     let refusal = call(|error| unsafe { release(&raw mut table, error) });
     let expected = Some("driver is already released".to_owned());
-    assert_eq!(refusal, (abi::ADBC_STATUS_INVALID_STATE, expected));
+    assert_eq!(refusal, (ADBC_STATUS_INVALID_STATE, expected));
 }

@@ -1,13 +1,13 @@
 use std::ffi::CString;
 use std::sync::mpsc::channel;
 
-use adbc_core::error::Status;
-use adbc_core::options::OptionValue;
-
-use super::super::abi::{
+use adbc_core::constants::{
     ADBC_STATUS_INVALID_ARGUMENT, ADBC_STATUS_INVALID_STATE, ADBC_STATUS_NOT_FOUND, ADBC_STATUS_NOT_IMPLEMENTED,
     ADBC_STATUS_OK,
 };
+use adbc_core::error::Status;
+use adbc_core::options::OptionValue;
+
 use super::super::handle::with_locked;
 use super::super::options::with_handle;
 use super::*;

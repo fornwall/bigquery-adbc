@@ -1,13 +1,13 @@
 use std::ffi::CStr;
 use std::sync::Arc;
 
+use adbc_core::constants::{ADBC_STATUS_CANCELLED, ADBC_STATUS_INVALID_DATA, ADBC_STATUS_IO};
 use adbc_core::error::Error;
 use arrow_array::ffi_stream::RecordBatchStreamReader;
 use arrow_array::{ArrayRef, Int64Array, RecordBatch, RecordBatchIterator};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 
 use super::*;
-use crate::ffi::abi::{ADBC_STATUS_CANCELLED, ADBC_STATUS_INVALID_DATA, ADBC_STATUS_IO};
 use crate::ffi::error::{error_get_detail, error_get_detail_count};
 use crate::ffi::test_support::{c_string, null};
 
