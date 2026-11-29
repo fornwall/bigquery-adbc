@@ -13,7 +13,7 @@ use arrow_data::ArrayData;
 use arrow_schema::{ArrowError, DataType, IntervalUnit, Schema, TimeUnit};
 use flatbuffers::FlatBufferBuilder;
 
-use super::format::{self, Buffer, FieldNode, FormatError};
+use super::format::{self, FormatError};
 use super::{CONTINUATION_MARKER, ipc_error};
 
 const ALIGNMENT: usize = 64;
@@ -31,8 +31,10 @@ const _: () = assert!(
 /// Reusable metadata scratch for encoding batches from one Storage Write stream.
 #[derive(Default)]
 pub(crate) struct Writer {
-    nodes: Vec<FieldNode>,
-    buffers: Vec<Buffer>,
+    /// `(length, null_count)` per array, in the order the metadata lists them.
+    nodes: Vec<(i64, i64)>,
+    /// `(offset, length)` per body buffer, each one's bytes coming from the matching source.
+    buffers: Vec<(i64, i64)>,
     sources: Vec<BodySource>,
     body_length: usize,
     metadata_builder: FlatBufferBuilder<'static>,
@@ -118,7 +120,7 @@ impl Writer {
             .map_err(|_| ipc_error("Arrow IPC array length exceeds i64::MAX"))?;
         let null_count = i64::try_from(data.null_count())
             .map_err(|_| ipc_error("Arrow IPC array null count exceeds i64::MAX"))?;
-        self.nodes.push(FieldNode { length, null_count });
+        self.nodes.push((length, null_count));
         self.plan_validity(data)?;
 
         match data.data_type() {
@@ -358,10 +360,7 @@ impl Writer {
             .body_length
             .checked_add(padded_length)
             .ok_or_else(|| ipc_error("Arrow IPC body length overflow"))?;
-        self.buffers.push(Buffer {
-            offset,
-            length: encoded_length,
-        });
+        self.buffers.push((offset, encoded_length));
         self.sources.push(source);
         Ok(())
     }
@@ -462,16 +461,15 @@ impl PlannedBatch<'_> {
         let mut framed = start_framed_message(ipc_message, self.framed_size)?;
 
         // `PlannedBatch` borrows the writer, so the plan cannot change between planning and here.
-        for (region, source) in self.writer.buffers.iter().zip(&self.writer.sources) {
+        for (&(_, length), source) in self.writer.buffers.iter().zip(&self.writer.sources) {
             let before = framed.len();
             source.write(&mut framed);
             // Guards `BodySource::len` and `write` disagreeing, which would shift every later
             // buffer away from the offset the metadata declares.
             let written = framed.len() - before;
-            if i64::try_from(written).ok() != Some(region.length) {
+            if i64::try_from(written).ok() != Some(length) {
                 return Err(ipc_error(format!(
-                    "Arrow IPC body source wrote {written} bytes into a {}-byte buffer region",
-                    region.length
+                    "Arrow IPC body source wrote {written} bytes into a {length}-byte buffer region"
                 )));
             }
             let padding = padding_for(written);

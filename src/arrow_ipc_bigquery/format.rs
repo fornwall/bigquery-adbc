@@ -17,8 +17,8 @@ pub(super) use decode::decode_message;
 pub(super) use decode::decode_message_and_body_length;
 #[cfg(test)]
 pub(super) use encode::{
-    encode_compressed_record_batch_fixture, encode_dictionary_batch_fixture, encode_record_batch,
-    encode_schema_fixture, encode_schema_with_body_fixture, encode_variadic_record_batch_fixture,
+    encode_dictionary_batch_fixture, encode_empty_record_batch_fixture, encode_record_batch,
+    encode_schema_fixture, encode_schema_with_body_fixture,
 };
 pub(super) use encode::{encode_record_batch_into, encode_schema, noncanonical_type};
 
@@ -170,18 +170,6 @@ pub(super) enum IpcType<'a> {
     Utf8View,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct FieldNode {
-    pub length: i64,
-    pub null_count: i64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Buffer {
-    pub offset: i64,
-    pub length: i64,
-}
-
 #[derive(Debug)]
 pub(super) struct RecordBatchMessage<'a> {
     pub length: i64,
@@ -192,7 +180,8 @@ pub(super) struct RecordBatchMessage<'a> {
     pub lz4_compressed: bool,
 }
 
-/// A FlatBuffer vector of two-i64 structs, `FieldNode` or `Buffer`, each as little-endian bytes.
+/// A FlatBuffer vector of two-i64 structs, each as little-endian bytes: `FieldNode`s as
+/// `(length, null_count)` or `Buffer`s as `(offset, length)`, the pairs the encoder also takes.
 ///
 /// Record-batch parsing validates every element's meaning before exposing this borrowed view.
 #[derive(Clone, Copy, Debug)]

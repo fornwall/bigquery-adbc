@@ -347,7 +347,7 @@ fn null_free_boolean_and_nested_slice_omit_validity_body_regions() {
             .writer
             .buffers
             .iter()
-            .map(|buffer| buffer.length)
+            .map(|&(_, length)| length)
             .collect::<Vec<_>>(),
         [0, 0, 1]
     );
@@ -540,7 +540,7 @@ fn empty_variable_width_children_with_empty_offsets_get_an_ipc_zero_offset() {
             .writer
             .buffers
             .iter()
-            .map(|buffer| buffer.length)
+            .map(|&(_, length)| length)
             .eq([
                 0, 8, 0, 4, 0, // ARRAY<STRING>
                 0, 8, 0, 4, 0, // ARRAY<BYTES>

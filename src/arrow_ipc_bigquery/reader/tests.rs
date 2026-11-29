@@ -7,7 +7,6 @@ use arrow_buffer::IntervalDayTime;
 use arrow_schema::{UnionFields, UnionMode};
 
 use super::*;
-use crate::arrow_ipc_bigquery::format::FieldNode;
 use crate::arrow_ipc_bigquery::writer::{Writer, frame_message};
 use crate::arrow_ipc_bigquery::{
     CONTINUATION_MARKER, END_OF_STREAM, canonical_schema, encode_schema_fixture, encode_stream,
@@ -147,8 +146,7 @@ fn record_batch_decodes_every_documented_interval_layout() {
         append_test_buffer(&mut body, &[0b1011]),
         append_test_buffer(&mut body, nested_values.buffers()[0].as_slice()),
     ];
-    let nodes = [(3, 1), (3, 1), (3, 1), (4, 1)]
-        .map(|(length, null_count)| FieldNode { length, null_count });
+    let nodes = [(3, 1), (3, 1), (3, 1), (4, 1)];
     let body_length = i64::try_from(body.len()).unwrap();
     let encoded_schema = frame_message(
         &format::encode_schema_fixture(expected.schema().as_ref()).unwrap(),
@@ -366,12 +364,7 @@ fn a_misdeclared_offset_buffer_length_is_an_error_rather_than_a_panic() {
 fn malformed_buffer_region_is_an_error() {
     // The metadata declares a one-byte body, which its values buffer occupies, but the body
     // handed over is empty: the metadata parser cannot see that, so the reader must.
-    let nodes = [FieldNode {
-        length: 1,
-        null_count: 0,
-    }];
-    let buffers = [(0, 0), (0, 1)].map(|(offset, length)| format::Buffer { offset, length });
-    let metadata = format::encode_record_batch(1, &nodes, &buffers, 1);
+    let metadata = format::encode_record_batch(1, &[(1, 0)], &[(0, 0), (0, 1)], 1);
     let MessageHeader::RecordBatch(batch) = format::decode_message(&metadata).unwrap() else {
         panic!("expected record batch");
     };
@@ -527,11 +520,7 @@ fn a_schema_type_no_batch_can_decode_is_refused_by_name() {
         let decoded = decode_schema(&encode_schema_fixture(&schema)).unwrap();
         assert_eq!(decoded.as_ref(), schema.as_ref());
 
-        let empty = format::Buffer {
-            offset: 0,
-            length: 0,
-        };
-        let error = decode_body(0, &[(0, 0)], &[empty], Vec::new(), decoded).unwrap_err();
+        let error = decode_body(0, &[(0, 0)], &[(0, 0)], Vec::new(), decoded).unwrap_err();
         assert!(matches!(error, ArrowError::NotYetImplemented(_)), "{error}");
         assert_eq!(
             error.to_string(),
@@ -566,8 +555,11 @@ fn variadic_buffer_counts_are_refused() {
         ),
         (&[], None),
     ] {
-        let encoded =
-            frame_message(&format::encode_variadic_record_batch_fixture(counts), &[]).unwrap();
+        let encoded = frame_message(
+            &format::encode_empty_record_batch_fixture(None, counts),
+            &[],
+        )
+        .unwrap();
         let decoded =
             decode_record_batch_message(&Buffer::from(encoded), Arc::new(Schema::empty()));
         match expected {
@@ -587,26 +579,22 @@ fn schema_and_batch(stream: &[u8]) -> (&[u8], &[u8]) {
 fn decode_body(
     row_count: i64,
     nodes: &[(i64, i64)],
-    buffers: &[format::Buffer],
+    buffers: &[(i64, i64)],
     body: Vec<u8>,
     schema: SchemaRef,
 ) -> Result<RecordBatch, ArrowError> {
-    let nodes = nodes
-        .iter()
-        .map(|&(length, null_count)| FieldNode { length, null_count })
-        .collect::<Vec<_>>();
     let body_length = i64::try_from(body.len()).unwrap();
-    let metadata = format::encode_record_batch(row_count, &nodes, buffers, body_length);
+    let metadata = format::encode_record_batch(row_count, nodes, buffers, body_length);
     let MessageHeader::RecordBatch(batch) = format::decode_message(&metadata).unwrap() else {
         panic!("expected record batch");
     };
     decode_record_batch(&Buffer::from(body), &batch, schema)
 }
 
-fn append_test_buffer(body: &mut Vec<u8>, bytes: &[u8]) -> format::Buffer {
+/// Appends `bytes` as the next 64-byte-aligned buffer, returning its `(offset, length)`.
+fn append_test_buffer(body: &mut Vec<u8>, bytes: &[u8]) -> (i64, i64) {
     let offset = i64::try_from(body.len()).unwrap();
-    let length = i64::try_from(bytes.len()).unwrap();
     body.extend_from_slice(bytes);
     body.resize(body.len().next_multiple_of(64), 0);
-    format::Buffer { offset, length }
+    (offset, i64::try_from(bytes.len()).unwrap())
 }

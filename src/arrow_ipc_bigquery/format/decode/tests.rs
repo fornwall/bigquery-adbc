@@ -1,7 +1,7 @@
 use flatbuffers::FlatBufferBuilder;
 
 use super::*;
-use crate::arrow_ipc_bigquery::format::encode_compressed_record_batch_fixture;
+use crate::arrow_ipc_bigquery::format::encode_empty_record_batch_fixture;
 
 // Captured from arrow-ipc 59.3.0. This independently pins the FlatBuffer slots and
 // discriminants needed to decode `Schema<id: Int64 not null>`.
@@ -61,7 +61,7 @@ fn oracle_record_batch_metadata_decodes() {
 /// every other codec is refused while parsing metadata.
 #[test]
 fn only_the_lz4_frame_compression_codec_is_accepted() {
-    let lz4 = encode_compressed_record_batch_fixture(0);
+    let lz4 = encode_empty_record_batch_fixture(Some(0), &[]);
     let MessageHeader::RecordBatch(decoded) = decode_message(&lz4).unwrap() else {
         panic!("expected record-batch message");
     };
@@ -69,7 +69,8 @@ fn only_the_lz4_frame_compression_codec_is_accepted() {
 
     // 1 is ZSTD; 2 and above are codecs no Arrow release has assigned.
     for codec in [1_i8, 2, 127, -2] {
-        let refused = decode_message(&encode_compressed_record_batch_fixture(codec)).unwrap_err();
+        let refused =
+            decode_message(&encode_empty_record_batch_fixture(Some(codec), &[])).unwrap_err();
         assert_eq!(
             refused.to_string(),
             format!("unsupported Arrow IPC compression codec {codec}")
@@ -340,18 +341,10 @@ fn message_custom_metadata_is_not_walked() {
 /// every buffer naming it. Empty buffers occupy nothing and may sit anywhere.
 #[test]
 fn buffers_out_of_body_order_are_refused() {
-    use crate::arrow_ipc_bigquery::format::{Buffer, FieldNode, encode_record_batch};
+    use crate::arrow_ipc_bigquery::format::encode_record_batch;
 
-    let nodes = [FieldNode {
-        length: 1,
-        null_count: 0,
-    }; 2];
     let batch = |buffers: &[(i64, i64)]| {
-        let buffers = buffers
-            .iter()
-            .map(|&(offset, length)| Buffer { offset, length })
-            .collect::<Vec<_>>();
-        decode_message(&encode_record_batch(1, &nodes, &buffers, 64)).map(|_| ())
+        decode_message(&encode_record_batch(1, &[(1, 0); 2], buffers, 64)).map(|_| ())
     };
     for disjoint in [
         [(0, 0), (0, 8), (0, 0), (8, 8)],

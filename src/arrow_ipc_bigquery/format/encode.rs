@@ -10,7 +10,7 @@ use flatbuffers::{FlatBufferBuilder, TableFinishedWIPOffset, WIPOffset};
 
 use crate::types::MAX_SCHEMA_NESTING_DEPTH;
 
-use super::{Buffer, FieldNode, FormatError, slot};
+use super::{FormatError, slot};
 
 /// Encode an Arrow schema as one V5 `Message` FlatBuffer (without stream framing).
 pub(crate) fn encode_schema(schema: &ArrowSchema) -> Result<Vec<u8>, FormatError> {
@@ -40,28 +40,20 @@ fn encode_schema_with(schema: &ArrowSchema, fixture: bool) -> Result<Vec<u8>, Fo
     Ok(builder.finished_data().to_vec())
 }
 
-/// Encode one V5 record-batch `Message` FlatBuffer (without stream framing or body bytes).
+/// Encode one V5 record-batch `Message` FlatBuffer (without stream framing or body bytes) from
+/// `(length, null_count)` field nodes and `(offset, length)` buffers.
 ///
 /// The descriptors come from `Writer::push_source`, which makes them valid by construction.
 pub(crate) fn encode_record_batch_into(
     builder: &mut FlatBufferBuilder<'static>,
     row_count: i64,
-    nodes: &[FieldNode],
-    buffers: &[Buffer],
+    nodes: &[(i64, i64)],
+    buffers: &[(i64, i64)],
     body_length: i64,
 ) {
     builder.reset();
-    // FieldNode and Buffer are both FlatBuffer structs containing two little-endian i64s and
-    // aligned to eight bytes. Building a vector of i64 pairs produces precisely that layout,
-    // without an unsafe handwritten `flatbuffers::Push` implementation.
-    let encoded_nodes = encode_i64_pairs(
-        builder,
-        nodes.iter().map(|node| (node.length, node.null_count)),
-    );
-    let encoded_buffers = encode_i64_pairs(
-        builder,
-        buffers.iter().map(|buffer| (buffer.offset, buffer.length)),
-    );
+    let encoded_nodes = encode_i64_pairs(builder, nodes);
+    let encoded_buffers = encode_i64_pairs(builder, buffers);
     let start = builder.start_table();
     builder.push_slot(slot::RECORD_LENGTH, row_count, 0_i64);
     builder.push_slot_always(slot::RECORD_NODES, encoded_nodes);
@@ -74,8 +66,8 @@ pub(crate) fn encode_record_batch_into(
 #[cfg(test)]
 pub(crate) fn encode_record_batch(
     row_count: i64,
-    nodes: &[FieldNode],
-    buffers: &[Buffer],
+    nodes: &[(i64, i64)],
+    buffers: &[(i64, i64)],
     body_length: i64,
 ) -> Vec<u8> {
     let mut builder = FlatBufferBuilder::new();
@@ -83,42 +75,30 @@ pub(crate) fn encode_record_batch(
     builder.finished_data().to_vec()
 }
 
-/// Builds an empty record-batch message declaring `codec` as its body compression.
+/// Builds an empty record-batch message declaring `codec` as its body compression and `counts`
+/// as its variadic buffer counts.
 ///
-/// The writer never compresses, so this is the only way to reach the decoder's codec check.
+/// The writer never compresses, and nothing it encodes is variadic (those types are outside the
+/// BigQuery mapping), so this is the only way to reach the decoder's checks of either.
 #[cfg(test)]
-pub(crate) fn encode_compressed_record_batch_fixture(codec: i8) -> Vec<u8> {
+pub(crate) fn encode_empty_record_batch_fixture(codec: Option<i8>, counts: &[i64]) -> Vec<u8> {
     let mut builder = FlatBufferBuilder::new();
-    let nodes = encode_i64_pairs(&mut builder, std::iter::empty());
-    let buffers = encode_i64_pairs(&mut builder, std::iter::empty());
-    let compression_start = builder.start_table();
-    builder.push_slot(slot::COMPRESSION_CODEC, codec, -1_i8);
-    let compression = builder.end_table(compression_start);
-    let start = builder.start_table();
-    builder.push_slot(slot::RECORD_LENGTH, 0_i64, -1_i64);
-    builder.push_slot_always(slot::RECORD_NODES, nodes);
-    builder.push_slot_always(slot::RECORD_BUFFERS, buffers);
-    builder.push_slot_always(slot::RECORD_COMPRESSION, compression);
-    let batch = builder.end_table(start);
-    finish_message(&mut builder, 3, batch, 0);
-    builder.finished_data().to_vec()
-}
-
-/// Builds an empty record-batch message declaring `counts` as its variadic buffer counts.
-///
-/// Nothing this driver encodes is variadic (those types are outside the BigQuery mapping), so
-/// this is the only way to reach the decoder's variadic checks.
-#[cfg(test)]
-pub(crate) fn encode_variadic_record_batch_fixture(counts: &[i64]) -> Vec<u8> {
-    let mut builder = FlatBufferBuilder::new();
-    let nodes = encode_i64_pairs(&mut builder, std::iter::empty());
-    let buffers = encode_i64_pairs(&mut builder, std::iter::empty());
+    let nodes = encode_i64_pairs(&mut builder, &[]);
+    let buffers = encode_i64_pairs(&mut builder, &[]);
     let variadic = builder.create_vector(counts);
+    let compression = codec.map(|codec| {
+        let start = builder.start_table();
+        builder.push_slot(slot::COMPRESSION_CODEC, codec, -1_i8);
+        builder.end_table(start)
+    });
     let start = builder.start_table();
     builder.push_slot(slot::RECORD_LENGTH, 0_i64, -1_i64);
     builder.push_slot_always(slot::RECORD_NODES, nodes);
     builder.push_slot_always(slot::RECORD_BUFFERS, buffers);
     builder.push_slot_always(slot::RECORD_VARIADIC_COUNTS, variadic);
+    if let Some(compression) = compression {
+        builder.push_slot_always(slot::RECORD_COMPRESSION, compression);
+    }
     let batch = builder.end_table(start);
     finish_message(&mut builder, 3, batch, 0);
     builder.finished_data().to_vec()
@@ -164,19 +144,21 @@ fn finish_message(
     builder.finish_minimal(message);
 }
 
+/// `FieldNode` and `Buffer` are both FlatBuffer structs of two little-endian i64s aligned to eight
+/// bytes. A vector of i64 pairs is precisely that layout, without an unsafe handwritten
+/// `flatbuffers::Push` implementation.
 fn encode_i64_pairs<'a>(
     builder: &mut FlatBufferBuilder<'a>,
-    pairs: impl ExactSizeIterator<Item = (i64, i64)> + DoubleEndedIterator,
+    pairs: &[(i64, i64)],
 ) -> WIPOffset<flatbuffers::Vector<'a, i64>> {
-    let pair_count = pairs.len();
-    builder.start_vector::<i64>(pair_count * 2);
-    for (first, second) in pairs.rev() {
+    builder.start_vector::<i64>(pairs.len() * 2);
+    for &(first, second) in pairs.iter().rev() {
         builder.push(second);
         builder.push(first);
     }
     // The wire vector's element is the 16-byte struct, even though the builder was told about
     // twice as many i64s to get the same byte width and alignment.
-    builder.end_vector(pair_count)
+    builder.end_vector(pairs.len())
 }
 
 fn encode_fields<'a>(
