@@ -493,12 +493,12 @@ impl JobClient {
                     // A cancel that raced job visibility may have received 404; confirming the
                     // identity now that the submission has stopped gives it one more try, and the
                     // operation suppresses a duplicate cancel.
-                    settle_submission(operation, &request.reference, may_exist);
+                    let _ = cancellation::register_job(operation, &request.reference, !may_exist);
                     return Err(failure);
                 }
                 answer => match classify_submission(answer, &error_context) {
                     Ok(body) => {
-                        confirm_submission(operation, &request.reference)?;
+                        cancellation::register_job(operation, &request.reference, false)?;
                         return Ok(body);
                     }
                     Err(rejected) => rejected,
@@ -506,12 +506,12 @@ impl JobClient {
             };
             if class == RetryClass::Final || attempt == MAX_ATTEMPTS {
                 if !may_exist {
-                    settle_submission(operation, &request.reference, false);
+                    let _ = cancellation::register_job(operation, &request.reference, true);
                     return Err(with_job_verdict(failure, "not_created"));
                 }
                 // A 409 says the job exists. Any other answer is about the last attempt alone,
                 // not an earlier one whose answer was lost, so the job is looked for either way.
-                confirm_submission(operation, &request.reference)?;
+                cancellation::register_job(operation, &request.reference, false)?;
                 return self
                     .reconcile_submission(operation, &request.reference, what, Some(failure))
                     .await
@@ -530,7 +530,7 @@ impl JobClient {
             if let Err(cancelled) = cancellation::sleep(operation, self.service_delays.delay(class, attempt)).await {
                 // A POST before this backoff may have been accepted, and a visibility-raced
                 // cancel then gets its one post-confirmation generation.
-                settle_submission(operation, &request.reference, may_exist);
+                let _ = cancellation::register_job(operation, &request.reference, !may_exist);
                 return Err(cancelled);
             }
         }
@@ -872,10 +872,6 @@ fn relead(failure: &mut adbc_core::error::Error, from: &str, to: &str) {
     }
 }
 
-fn confirm_submission(operation: Option<&Operation>, reference: &JobReference) -> Result<()> {
-    operation.map_or(Ok(()), |operation| operation.register_job(reference))
-}
-
 /// Whether the submission attempt answered by `response` may have created the job, or the table
 /// a `tables.insert` creates.
 ///
@@ -957,19 +953,6 @@ pub(crate) fn may_still_run(
     }
     append_remedy(&mut failure, &remedy);
     with_job_link(failure, Some(reference))
-}
-
-/// Ends a stopped submission's provisional identity: confirmed when the job may exist, and
-/// otherwise recorded as finished, so neither a cancel's retry nor the operation's end sends a
-/// `jobs.cancel` that could only answer 404.
-pub(crate) fn settle_submission(operation: Option<&Operation>, reference: &JobReference, may_exist: bool) {
-    if let Some(operation) = operation {
-        let _ = if may_exist {
-            operation.register_job(reference)
-        } else {
-            operation.register_completed_job(reference)
-        };
-    }
 }
 
 /// A real `jobs.insert` without a location, which BigQuery runs where the data it reads or writes
@@ -1108,7 +1091,7 @@ impl InferredSubmission {
                         break failure;
                     };
                     // Keep the known location cancellable even if fetching the job fails.
-                    let _ = confirm_submission(self.operation.as_ref(), &located);
+                    let _ = cancellation::register_job(self.operation.as_ref(), &located, false);
                     // The job exists there, so one that never appears there is still the
                     // original submission's failure.
                     return self
@@ -1318,7 +1301,7 @@ impl InferredSubmission {
                     *resolved = located;
                     // A subsequent jobs.get failure must not prevent cancelling the job whose
                     // identity we now know. Registration also handles an already-cancelled caller.
-                    let _ = confirm_submission(self.operation.as_ref(), resolved);
+                    let _ = cancellation::register_job(self.operation.as_ref(), resolved, false);
                     let body = self
                         .client
                         .reconcile_submission(None, resolved, &self.what, None)

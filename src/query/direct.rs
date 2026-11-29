@@ -300,7 +300,8 @@ pub(super) async fn complete_attached_query(
     operation: Option<&Operation>,
     context: &str,
 ) -> Result<CompletedQuery> {
-    register_query_job(operation, &reference, true).map_err(|failure| with_job_link(failure, Some(&reference)))?;
+    cancellation::register_job(operation, &reference, true)
+        .map_err(|failure| with_job_link(failure, Some(&reference)))?;
     let mut metadata = QueryMetadata {
         job_reference: Some(reference.clone()),
         ..QueryMetadata::default()
@@ -402,16 +403,6 @@ impl AttemptFailure {
             // Terminal failures retain their reference until the reissue policy is resolved.
             terminal @ Self::Terminal(_) => terminal,
         }
-    }
-}
-
-/// Registers the job a query response names for cancellation, as already finished when the
-/// response completed it.
-fn register_query_job(operation: Option<&Operation>, reference: &JobReference, complete: bool) -> Result<()> {
-    match operation {
-        Some(operation) if complete => operation.register_completed_job(reference),
-        Some(operation) => operation.register_job(reference),
-        None => Ok(()),
     }
 }
 

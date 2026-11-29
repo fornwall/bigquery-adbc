@@ -9,7 +9,7 @@ use std::sync::Arc;
 use adbc_core::error::{Result, Status};
 use bytes::Bytes;
 
-use crate::cancellation::Operation;
+use crate::cancellation::{self, Operation};
 use crate::diag::diag;
 use crate::error::{error, with_job_link};
 use crate::identifiers::ProjectIdentifier;
@@ -23,7 +23,7 @@ use crate::query::request::JobsQueryRequest;
 use crate::query::response::{JobResponse, QueryMetadata, QueryPage, QueryResponse};
 
 use super::poll::{confirmed_terminal_query_errors, fetch_job, poll_until_complete};
-use super::{Attempt, AttemptFailure, CompletedQuery, QueryResponseDecoder, TerminalFailure, register_query_job};
+use super::{Attempt, AttemptFailure, CompletedQuery, QueryResponseDecoder, TerminalFailure};
 
 pub(super) async fn execute_once(
     attempt: Attempt<'_>,
@@ -59,7 +59,7 @@ async fn execute_jobs_query(
     metadata.absorb_query(&mut response);
     // `submit_jobs_query` already confirmed this reference against the plan.
     if let Some(reference) = metadata.job_reference.as_ref() {
-        register_query_job(operation, reference, response.job_complete)
+        cancellation::register_job(operation, reference, response.job_complete)
             .map_err(|failure| with_job_link(failure, Some(reference)))?;
     } else {
         // A job-backed response observes cancellation through registration above; a jobless
@@ -163,7 +163,7 @@ async fn execute_jobs_insert(
         })
         .transpose()?;
     if let Some(reference) = canonical.as_ref() {
-        register_query_job(operation, reference, response.is_done())
+        cancellation::register_job(operation, reference, response.is_done())
             .map_err(|failure| with_job_link(failure, Some(reference)))?;
     }
     if let (Some(progress), Some(value)) = (progress, response.total_bytes_processed()) {
@@ -302,7 +302,7 @@ pub(super) async fn submit_jobs_query(
                     if let Ok(response) = request.await
                         && let Some(reference) = &response.job_reference
                     {
-                        let _ = register_query_job(
+                        let _ = cancellation::register_job(
                             Some(&operation),
                             reference,
                             response.job_complete,

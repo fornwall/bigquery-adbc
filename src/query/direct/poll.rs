@@ -18,7 +18,7 @@ use crate::rest::retry::retryable_failure;
 
 use crate::query::response::{JobResponse, QueryMetadata, QueryPage, QueryResponse};
 
-use super::{Attempt, AttemptFailure, TerminalFailure, register_query_job};
+use super::{Attempt, AttemptFailure, TerminalFailure};
 
 /// Minimum interval between completion polls.
 ///
@@ -112,7 +112,7 @@ pub(super) async fn poll_until_complete(
                 progress.publish_current(value);
             }
             if response.job_complete || canonical != reference {
-                register_query_job(operation, &canonical, response.job_complete)?;
+                cancellation::register_job(operation, &canonical, response.job_complete)?;
             }
             reference = canonical;
             if let Some(terminal) =
@@ -215,7 +215,7 @@ pub(in crate::query) async fn fetch_job(
     let body = client.poll(operation, reference, what).await?;
     let mut job: JobResponse = decode_json(&body, RESPONSE)?;
     let reference = reference.confirm(job.job_reference.as_ref(), RESPONSE)?;
-    register_query_job(operation, &reference, job.is_done())?;
+    cancellation::register_job(operation, &reference, job.is_done())?;
     job.job_reference = Some(reference);
     Ok(job)
 }

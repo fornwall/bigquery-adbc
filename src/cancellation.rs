@@ -282,6 +282,19 @@ pub(crate) async fn sleep(operation: Option<&Operation>, delay: Duration) -> Res
     gate(operation, tokio::time::sleep(delay)).await
 }
 
+/// Registers the job `reference` names on the caller's operation, if any: as running, or as
+/// finished when its response completed it or a stopped submission cannot have created it, so
+/// neither a cancel's retry nor the operation's end sends a `jobs.cancel` that could only answer
+/// 404.
+pub(crate) fn register_job(operation: Option<&Operation>, reference: &JobReference, finished: bool) -> Result<()> {
+    let state = if finished {
+        JobState::Finished
+    } else {
+        JobState::Running
+    };
+    operation.map_or(Ok(()), |operation| operation.publish_job(reference, state))
+}
+
 #[derive(Clone)]
 pub(crate) struct Operation {
     inner: Arc<OperationInner>,

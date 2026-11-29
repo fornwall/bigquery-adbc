@@ -14,7 +14,7 @@ use crate::error::{job_name, with_job_verdict};
 use crate::query::{ExecutionContext, QualifiedTableName, StatementQueryOptions};
 use crate::rest::client::RestClient;
 use crate::rest::jobs::{
-    JobClient, JobReference, JobRequest, duplicate, existing_job, may_have_created, may_still_run, settle_submission,
+    JobClient, JobReference, JobRequest, duplicate, existing_job, may_have_created, may_still_run,
 };
 use crate::rest::metadata::TableId;
 use crate::rest::model::TableSchema;
@@ -161,7 +161,7 @@ async fn submit_csv_load<'r>(
     };
     // Either the job cannot exist and no cancel should address it, or a cancel that raced its
     // visibility gets its post-confirm retry, during the recovery GET too.
-    settle_submission(Some(operation), requested, may_exist);
+    let _ = cancellation::register_job(Some(operation), requested, !may_exist);
     if failure.status == Status::Cancelled {
         return Err(failure);
     }
