@@ -147,29 +147,23 @@ impl BigQueryConnection {
     /// Resource Manager API. The current project is [`Self::name_catalog`], the one
     /// `adbc.connection.catalog` reads back.
     fn metadata_catalog(&self, catalog: Option<SqlPattern<'_>>) -> Option<MetadataCatalog> {
-        let current = self.name_catalog();
-        let confirmed = |project_id: &ProjectIdentifier| MetadataCatalog {
-            project_id: project_id.clone(),
-            confirmed: true,
-        };
-        let Some(pattern) = catalog else {
-            return current.map(confirmed);
-        };
-        // An empty filter matches no name, so it lists nothing rather than failing validation.
-        if let Some(literal) = pattern.exact().filter(|it| !it.is_empty()) {
-            if let Some(project_id) = current.filter(|project| project.as_str() == literal) {
-                return Some(confirmed(project_id));
-            }
-            // Structurally unsafe names cannot identify a catalog. BigQuery validates other
-            // spellings, including numeric and domain-scoped projects.
-            return ProjectIdentifier::try_new(literal).map(|project_id| MetadataCatalog {
-                project_id,
-                confirmed: false,
+        if let Some(project_id) = self
+            .name_catalog()
+            .filter(|project_id| catalog.is_none_or(|pattern| pattern.matches(project_id)))
+        {
+            return Some(MetadataCatalog {
+                project_id: project_id.clone(),
+                confirmed: true,
             });
         }
-        current
-            .filter(|project_id| pattern.matches(project_id))
-            .map(confirmed)
+        // An empty filter matches no name, so it lists nothing rather than failing validation.
+        // Structurally unsafe names cannot identify a catalog. BigQuery validates other
+        // spellings, including numeric and domain-scoped projects.
+        let literal = catalog?.exact().filter(|literal| !literal.is_empty())?;
+        ProjectIdentifier::try_new(literal).map(|project_id| MetadataCatalog {
+            project_id,
+            confirmed: false,
+        })
     }
 
     /// Whether a foreign catalog exists, from a one-item dataset listing: `false` when BigQuery
