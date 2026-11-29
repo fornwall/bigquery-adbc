@@ -2,6 +2,8 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use arrow_array::Int64Array;
+use arrow_array::cast::AsArray;
+use arrow_array::types::Int64Type;
 use arrow_schema::{DataType, Field, Schema};
 use serde_json::json;
 
@@ -71,11 +73,7 @@ fn delivers_resident_rows_while_the_next_page_is_waiting() {
                 let mut next = 0;
                 while next < row_count {
                     let batch = batches.next().await.unwrap();
-                    let values = batch
-                        .column(0)
-                        .as_any()
-                        .downcast_ref::<Int64Array>()
-                        .unwrap();
+                    let values = batch.column(0).as_primitive::<Int64Type>();
                     for &value in values.values() {
                         assert_eq!(value, i64::try_from(next).unwrap());
                         next += 1;
@@ -85,14 +83,7 @@ fn delivers_resident_rows_while_the_next_page_is_waiting() {
                 assert_eq!(next, row_count);
                 let last = batches.next().await.unwrap();
                 assert_eq!(last.num_rows(), 1);
-                assert_eq!(
-                    last.column(0)
-                        .as_any()
-                        .downcast_ref::<Int64Array>()
-                        .unwrap()
-                        .value(0),
-                    10_000
-                );
+                assert_eq!(last.column(0).as_primitive::<Int64Type>().value(0), 10_000);
                 assert!(batches.next().await.is_none());
                 producer.await.unwrap().unwrap();
             });
@@ -349,8 +340,7 @@ fn a_reader_pausing_past_the_request_timeout_does_not_repeat_a_page_request() {
         tokio::time::advance(Duration::from_secs(61)).await;
         let mut values = Vec::new();
         while let Some(batch) = batches.next().await {
-            let column = batch.column(0).as_any().downcast_ref::<Int64Array>();
-            values.extend(column.unwrap().values().iter().copied());
+            values.extend_from_slice(batch.column(0).as_primitive::<Int64Type>().values());
         }
         producer.await.unwrap().unwrap();
         resume.send(()).unwrap();

@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use adbc_core::CancelHandle;
-use arrow_array::{Int64Array, StringArray};
+use arrow_array::StringArray;
+use arrow_array::cast::AsArray;
+use arrow_array::types::Int64Type;
 use arrow_schema::{ArrowError, DataType, Field, Schema};
 use serde_json::json;
 
@@ -121,9 +123,7 @@ fn results_either_side_of_the_resident_limit_keep_every_row() {
                 batch
                     .unwrap()
                     .column(0)
-                    .as_any()
-                    .downcast_ref::<Int64Array>()
-                    .unwrap()
+                    .as_primitive::<Int64Type>()
                     .values()
                     .to_vec()
             })
@@ -147,15 +147,7 @@ fn a_wide_resident_row_without_a_page_token_remains_readable() {
     let mut reader = reader_from_rest_query(&execution, complete, None, None).unwrap();
     let batch = reader.next().unwrap().unwrap();
     assert_eq!(batch.num_rows(), 1);
-    assert_eq!(
-        batch
-            .column(0)
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .unwrap()
-            .value(0),
-        value
-    );
+    assert_eq!(batch.column(0).as_string::<i32>().value(0), value);
     assert!(reader.next().is_none());
 }
 
@@ -392,15 +384,7 @@ fn query_response_statistics_avoid_fetching_a_job_unless_the_statement_type_is_m
             "has_job={has_job}, omitted={omitted:?}"
         );
         let batch = reader.next().unwrap().unwrap();
-        assert_eq!(
-            batch
-                .column(0)
-                .as_any()
-                .downcast_ref::<Int64Array>()
-                .unwrap()
-                .value(0),
-            7
-        );
+        assert_eq!(batch.column(0).as_primitive::<Int64Type>().value(0), 7);
         assert!(reader.next().is_none());
         let requests = server.stop();
         assert_eq!(
@@ -667,11 +651,7 @@ fn a_paginated_result_uses_storage_read_before_emitting_any_rest_rows() {
         2,
         "the first REST row was emitted separately"
     );
-    let values = batch
-        .column(0)
-        .as_any()
-        .downcast_ref::<StringArray>()
-        .unwrap();
+    let values = batch.column(0).as_string::<i32>();
     assert_eq!(values.value(0), "first");
     assert_eq!(values.value(1), wide);
     assert!(reader.next().is_none());
@@ -737,20 +717,10 @@ fn read_through_storage_read(
     (rows, events, storage)
 }
 
-#[test]
-fn a_result_read_through_storage_read_reports_it() {
-    let (rows, events, _) = read_through_storage_read(&json!({}));
-    assert_eq!(rows, 3, "the rows came from the read session");
-    assert!(
-        events.iter().any(|event| event
-            == "DEBUG reading BigQuery job project:US.storage-diag through Storage Read"),
-        "{events:?}"
-    );
-}
-
 /// `jobs.getQueryResults` returns a destination table as its job left it, even after a later job
 /// appends to it or truncates it (verified live), so the read session reads the table as of the
-/// job's end. A job reporting no end reads the table as it is.
+/// job's end. A job reporting no end reads the table as it is. Either way the read path is
+/// reported as a `debug` event.
 #[test]
 fn a_storage_read_reads_the_result_table_as_of_the_jobs_end() {
     for (statistics, snapshot) in [
@@ -760,8 +730,13 @@ fn a_storage_read_reads_the_result_table_as_of_the_jobs_end() {
         ),
         (json!({}), None),
     ] {
-        let (rows, _, storage) = read_through_storage_read(&statistics);
-        assert_eq!(rows, 3);
+        let (rows, events, storage) = read_through_storage_read(&statistics);
+        assert_eq!(rows, 3, "the rows came from the read session");
         assert_eq!(storage.session_snapshot_times(), [snapshot]);
+        assert!(
+            events.iter().any(|event| event
+                == "DEBUG reading BigQuery job project:US.storage-diag through Storage Read"),
+            "{events:?}"
+        );
     }
 }
