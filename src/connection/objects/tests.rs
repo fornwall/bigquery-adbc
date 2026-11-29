@@ -144,77 +144,40 @@ fn an_unnamed_foreign_key_component_is_null_rather_than_empty() {
 
 /// A bare `NUMERIC` reports no precision or scale (its real scale is 9), so both are null.
 /// BigQuery reads `NUMERIC(10)` as `NUMERIC(10, 0)` and omits the zero scale from its JSON, so
-/// there the scale is a known 0.
+/// there the scale is a known 0. A declared length is a column size, never a decimal scale. A
+/// `BYTES(L)` length counts bytes, so it is the octet length too; a `STRING(L)` length counts
+/// characters, and an undeclared length is unknown.
 #[test]
-fn numeric_parameters_are_reported_only_where_bigquery_has_them() {
-    let column = |name: &str, r#type: &str, precision: i64, scale: i64| ObjectColumn {
-        field: decimal(field(name, r#type), precision, scale),
-        ordinal_position: 1,
-        type_name: r#type.to_owned(),
-    };
-    let batch = records_batch(
-        Some(vec![
-            column("bare", "NUMERIC", 0, 0),
-            column("parameterized", "NUMERIC", 38, 9),
-            column("integral", "BIGNUMERIC", 10, 0),
-            ObjectColumn {
-                field: TableFieldSchema {
-                    max_length: 64,
-                    ..field("bounded_string", "STRING")
-                },
-                ordinal_position: 4,
-                type_name: "STRING".to_owned(),
-            },
-        ]),
-        None,
-    );
-    let columns = child_structs(tables(&batch).column(2)).clone();
-    let column_sizes = typed::<Int32Array>(columns.column(5));
-    let decimal_digits = typed::<Int16Array>(columns.column(6));
-    let reported = |index: usize| {
-        (
-            (!column_sizes.is_null(index)).then(|| column_sizes.value(index)),
-            (!decimal_digits.is_null(index)).then(|| decimal_digits.value(index)),
-        )
-    };
-    assert_eq!(reported(0), (None, None), "a bare NUMERIC has neither");
-    assert_eq!(reported(1), (Some(38), Some(9)));
-    assert_eq!(
-        reported(2),
-        (Some(10), Some(0)),
-        "BIGNUMERIC(10) is scale 0"
-    );
-    assert_eq!(
-        reported(3),
-        (Some(64), None),
-        "a string length is a column size, never a decimal scale"
-    );
-}
-
-/// A `BYTES(L)` length is a byte count, so it is the column's octet length as well as its size;
-/// a `STRING(L)` length counts characters, and an undeclared length is unknown.
-#[test]
-fn only_a_declared_bytes_length_is_an_octet_length() {
-    let column = |name: &str, r#type: &str, max_length: i64| ObjectColumn {
+fn column_sizes_are_reported_only_where_bigquery_declares_them() {
+    let column = |r#type: &str, precision: i64, scale: i64, max_length: i64| ObjectColumn {
         field: TableFieldSchema {
             max_length,
-            ..field(name, r#type)
+            ..decimal(field("value", r#type), precision, scale)
         },
         ordinal_position: 1,
         type_name: r#type.to_owned(),
     };
-    let batch = records_batch(
-        Some(vec![
-            column("bounded_bytes", "BYTES", 16),
-            column("bytes", "BYTES", 0),
-            column("bounded_string", "STRING", 16),
-        ]),
-        None,
-    );
+    // Each column's size, decimal digits and octet length.
+    let (columns, expected): (Vec<_>, Vec<_>) = [
+        (column("NUMERIC", 0, 0, 0), (None, None, None)),
+        (column("NUMERIC", 38, 9, 0), (Some(38), Some(9), None)),
+        (column("BIGNUMERIC", 10, 0, 0), (Some(10), Some(0), None)),
+        (column("STRING", 0, 0, 16), (Some(16), None, None)),
+        (column("BYTES", 0, 0, 16), (Some(16), None, Some(16))),
+        (column("BYTES", 0, 0, 0), (None, None, None)),
+    ]
+    .into_iter()
+    .unzip();
+    let batch = records_batch(Some(columns), None);
     let columns = child_structs(tables(&batch).column(2)).clone();
-    let octet_lengths = typed::<Int32Array>(columns.column(12));
-    assert_eq!(
-        octet_lengths.iter().collect::<Vec<_>>(),
-        [Some(16), None, None]
-    );
+    let sizes = typed::<Int32Array>(columns.column(5));
+    let digits = typed::<Int16Array>(columns.column(6));
+    let octets = typed::<Int32Array>(columns.column(12));
+    let reported = sizes
+        .iter()
+        .zip(digits)
+        .zip(octets)
+        .map(|((size, digits), octets)| (size, digits, octets))
+        .collect::<Vec<_>>();
+    assert_eq!(reported, expected);
 }
