@@ -257,7 +257,9 @@ impl BigQueryConnection {
                     else {
                         break;
                     };
-                    let dataset = &datasets[index];
+                    let Some(dataset) = datasets.get(index) else {
+                        continue;
+                    };
                     if matches!(dataset.scan, DatasetScan::Tables { .. }) {
                         tasks.spawn(send(
                             metadata_client.clone(),
@@ -280,7 +282,9 @@ impl BigQueryConnection {
                         scan.item
                     ))
                 })?;
-                let dataset = &mut datasets[index];
+                let Some(dataset) = datasets.get_mut(index) else {
+                    continue;
+                };
                 let dataset_id = &dataset.id;
                 let DatasetScan::Tables {
                     tables,

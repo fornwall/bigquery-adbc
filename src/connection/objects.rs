@@ -75,11 +75,11 @@ pub(crate) struct ObjectColumnUsage {
 }
 
 pub(crate) fn objects_reader(
-    catalog: Option<ObjectCatalog>,
+    catalogs: &[ObjectCatalog],
 ) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
     let catalogs = nested_struct(
         schemas::GET_OBJECTS_SCHEMA.fields(),
-        catalog.as_slice(),
+        catalogs,
         |catalog| catalog.name.as_str(),
         |catalog| catalog.db_schemas.as_deref(),
         build_db_schemas,

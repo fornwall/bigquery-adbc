@@ -25,10 +25,10 @@ fn records_batch(
         name: "dataset".to_owned(),
         tables: Some(vec![table]),
     };
-    let mut reader = objects_reader(Some(ObjectCatalog {
+    let mut reader = objects_reader(&[ObjectCatalog {
         name: "project".to_owned(),
         db_schemas: Some(vec![db_schema]),
-    }))
+    }])
     .unwrap();
     let batch = reader.next().unwrap().unwrap();
     assert!(reader.next().is_none());

@@ -97,11 +97,11 @@ pub(crate) fn statistic_names_reader() -> Result<Box<dyn RecordBatchReader + Sen
 }
 
 pub(crate) fn statistics_reader(
-    catalog: Option<StatisticCatalog>,
+    catalogs: &[StatisticCatalog],
 ) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
     let catalogs = nested_struct(
         schemas::GET_STATISTICS_SCHEMA.fields(),
-        catalog.as_slice(),
+        catalogs,
         |catalog| catalog.name.as_str(),
         |catalog| Some(catalog.db_schemas.as_slice()),
         build_db_schemas,
@@ -289,7 +289,7 @@ mod tests {
 
     #[test]
     fn builds_complete_get_statistics_hierarchy() {
-        let mut reader = statistics_reader(Some(StatisticCatalog {
+        let mut reader = statistics_reader(&[StatisticCatalog {
             name: "project".to_owned(),
             db_schemas: vec![StatisticDbSchema {
                 name: "dataset".to_owned(),
@@ -308,7 +308,7 @@ mod tests {
                     },
                 ],
             }],
-        }))
+        }])
         .unwrap();
         assert_eq!(reader.schema(), schemas::GET_STATISTICS_SCHEMA.clone());
         let batch = reader.next().unwrap().unwrap();

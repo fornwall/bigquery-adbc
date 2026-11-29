@@ -340,21 +340,22 @@ impl Connection for BigQueryConnection {
         });
         self.metadata_reader(|operation| {
             let Some(catalog) = self.metadata_catalog(catalog.map(filter)) else {
-                return objects_reader(None);
+                return objects_reader(&[]);
             };
             let name = catalog.project_id.to_string();
             if depth == ObjectDepth::Catalogs {
-                let exists =
-                    catalog.confirmed || self.catalog_exists(operation, &catalog.project_id)?;
-                return objects_reader(exists.then_some(ObjectCatalog {
+                if !catalog.confirmed && !self.catalog_exists(operation, &catalog.project_id)? {
+                    return objects_reader(&[]);
+                }
+                return objects_reader(&[ObjectCatalog {
                     name,
                     db_schemas: None,
-                }));
+                }]);
             }
             let Some(scanned) =
                 self.scan_catalog(operation, &catalog, db_schema.map(filter), scan)?
             else {
-                return objects_reader(None);
+                return objects_reader(&[]);
             };
             let column_name = column_name.map(filter);
             let db_schemas = scanned
@@ -371,10 +372,10 @@ impl Connection for BigQueryConnection {
                     Ok(ObjectDbSchema { name, tables })
                 })
                 .collect::<Result<_>>()?;
-            objects_reader(Some(ObjectCatalog {
+            objects_reader(&[ObjectCatalog {
                 name,
                 db_schemas: Some(db_schemas),
-            }))
+            }])
         })
     }
 
@@ -460,12 +461,12 @@ impl Connection for BigQueryConnection {
         };
         self.metadata_reader(|operation| {
             let Some(catalog) = self.metadata_catalog(catalog.map(SqlPattern::new)) else {
-                return statistics_reader(None);
+                return statistics_reader(&[]);
             };
             let db_schema = db_schema.map(SqlPattern::new);
             let Some(scanned) = self.scan_catalog(operation, &catalog, db_schema, Some(scan))?
             else {
-                return statistics_reader(None);
+                return statistics_reader(&[]);
             };
             let db_schemas = scanned
                 .into_iter()
@@ -479,10 +480,10 @@ impl Connection for BigQueryConnection {
                     StatisticDbSchema { name, statistics }
                 })
                 .collect();
-            statistics_reader(Some(StatisticCatalog {
+            statistics_reader(&[StatisticCatalog {
                 name: catalog.project_id.to_string(),
                 db_schemas,
-            }))
+            }])
         })
     }
 
