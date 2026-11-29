@@ -19,8 +19,10 @@ use crate::transaction::TransactionState;
 
 use super::csv_load::execute_csv_load;
 use super::csv_seed::CsvSeedOptions;
-use super::dataset_authorization::{DatasetAuthorizationOptions, parse_view_authorizations};
-use super::dataset_location::{DatasetLocationOptions, location_schema};
+use super::dataset_authorization::{
+    ViewAuthorizations, authorize_views, parse_view_authorizations, view_authorizations_value,
+};
+use super::dataset_location::{DatasetLookup, location_schema};
 use super::missing_option;
 use super::table_copy::TableCopyOptions;
 use super::table_mutation::TableMutationOptions;
@@ -246,8 +248,8 @@ pub(crate) struct DbtExecution<'a> {
 #[derive(Debug, Default)]
 pub(crate) struct DbtStatementState {
     csv_seed: CsvSeedOptions,
-    dataset_authorization: DatasetAuthorizationOptions,
-    dataset_location: DatasetLocationOptions,
+    dataset_authorization: Option<ViewAuthorizations>,
+    dataset_location: Option<DatasetLookup>,
     table_mutation: TableMutationOptions,
     table_copy: TableCopyOptions,
     /// The python-model operations share one mode because their option families overlap.
@@ -267,16 +269,16 @@ impl DbtStatementState {
         Ok(match option {
             BigQueryStatementOption::AuthorizeViewToDatasets => {
                 let value = string_value(key, value)?;
-                self.dataset_authorization.views =
+                self.dataset_authorization =
                     parse_view_authorizations(&value, defaults.catalog, defaults.db_schema)?;
                 self.dataset_authorization
-                    .is_active()
+                    .is_some()
                     .then_some(DbtMode::DatasetAuthorization)
             }
             BigQueryStatementOption::GetDatasetLocation => {
-                self.dataset_location.set(string_value(key, value)?)?;
+                self.dataset_location = DatasetLookup::parse(string_value(key, value)?)?;
                 self.dataset_location
-                    .is_active()
+                    .is_some()
                     .then_some(DbtMode::DatasetLocation)
             }
             BigQueryStatementOption::CsvDelimiter => {
@@ -350,12 +352,15 @@ impl DbtStatementState {
         key: &str,
     ) -> Result<Option<String>> {
         Ok(match option {
-            BigQueryStatementOption::AuthorizeViewToDatasets => {
-                return self.dataset_authorization.option_value();
-            }
-            BigQueryStatementOption::GetDatasetLocation => {
-                self.dataset_location.option_value().map(str::to_owned)
-            }
+            BigQueryStatementOption::AuthorizeViewToDatasets => self
+                .dataset_authorization
+                .as_ref()
+                .map(view_authorizations_value)
+                .transpose()?,
+            BigQueryStatementOption::GetDatasetLocation => self
+                .dataset_location
+                .as_ref()
+                .map(|lookup| lookup.payload.clone()),
             BigQueryStatementOption::CsvDelimiter => Some(self.csv_seed.delimiter.to_string()),
             BigQueryStatementOption::CsvFilepath => self.csv_seed.filepath.clone(),
             BigQueryStatementOption::CopyTableSource => self
@@ -434,7 +439,7 @@ impl DbtStatementState {
 
     /// Classifies a query set while this state is configured.
     pub(crate) fn sql_disposition(&self, query: &str) -> SqlDisposition {
-        if (self.dataset_authorization.is_active() || self.dataset_location.is_active())
+        if (self.dataset_authorization.is_some() || self.dataset_location.is_some())
             && (has_no_statement(query) || matches_placeholder(query, &["none"]))
         {
             return SqlDisposition::Drop;
@@ -456,9 +461,9 @@ impl DbtStatementState {
 
     /// The dbt operation this statement runs, if any. The one place their precedence is written.
     pub(crate) fn active_operation(&self) -> Option<DbtOperation> {
-        if self.dataset_authorization.is_active() {
+        if self.dataset_authorization.is_some() {
             Some(DbtOperation::DatasetAuthorization)
-        } else if self.dataset_location.is_active() {
+        } else if self.dataset_location.is_some() {
             Some(DbtOperation::DatasetLocation)
         } else if self.csv_seed.filepath.is_some() {
             Some(DbtOperation::CsvSeed)
@@ -535,12 +540,10 @@ impl DbtStatementState {
             .transaction
             .require_autocommit("view authorization")?;
         refuse_dry_run(statement, DbtOperation::DatasetAuthorization.subject())?;
+        let views = self.dataset_authorization.as_deref().unwrap_or_default();
         statement
             .cancellation
-            .run(|operation| {
-                self.dataset_authorization
-                    .execute(statement.context, operation)
-            })
+            .run(|operation| authorize_views(views, statement.context, operation))
             .map(|()| OptionOnlyOutcome::rows(Some(0)))
     }
 
@@ -548,9 +551,15 @@ impl DbtStatementState {
     /// needs no autocommit: a read has nothing for a later commit or rollback to appear to cover.
     fn execute_dataset_location(&self, statement: &DbtExecution<'_>) -> Result<OptionOnlyOutcome> {
         self.reject_pending_table_mutation(BigQueryStatementOption::GetDatasetLocation.as_str())?;
+        let lookup = self.dataset_location.as_ref().ok_or_else(|| {
+            missing_option(
+                DbtOperation::DatasetLocation.subject(),
+                BigQueryStatementOption::GetDatasetLocation,
+            )
+        })?;
         let rows = statement
             .cancellation
-            .run(|operation| self.dataset_location.execute(statement.context, operation))?;
+            .run(|operation| lookup.execute(statement.context, operation))?;
         Ok(OptionOnlyOutcome {
             rows_affected: None,
             job: None,

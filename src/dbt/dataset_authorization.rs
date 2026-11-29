@@ -8,13 +8,12 @@ use std::collections::BTreeMap;
 use adbc_core::error::{Result, Status};
 use serde::ser::SerializeStruct as _;
 
-use super::{parse_json_option, required_string};
+use super::{dataset_reference, parse_json_object};
 use crate::BigQueryStatementOption;
 use crate::cancellation::Operation;
 use crate::diag::diag;
 use crate::error::{error, invalid_argument, option_value_json};
-use crate::identifiers::ProjectIdentifier;
-use crate::identifiers::validate_dataset_id;
+use crate::identifiers::{ProjectIdentifier, validate_dataset_id};
 use crate::query::{ExecutionContext, QualifiedTableName};
 use crate::rest::json::{encode_failure, encode_json};
 use crate::rest::metadata::{DatasetId, MetadataClient, TableId};
@@ -27,6 +26,8 @@ use crate::rest::retry::retryable_failure;
 /// repeated entry is sent once. Sorted vectors rather than B-trees: a payload holds a handful of
 /// entries, and the B-tree insert and drop code costs kilobytes of binary.
 pub(crate) type ViewAuthorizations = Vec<(QualifiedTableName, Vec<SourceDataset>)>;
+
+const OPTION: BigQueryStatementOption = BigQueryStatementOption::AuthorizeViewToDatasets;
 
 /// A dataset whose tables an authorized view is granted read access to.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -47,57 +48,43 @@ impl serde::Serialize for SourceDataset {
     }
 }
 
-/// Authorizations parsed and resolved against the statement defaults when set.
-#[derive(Debug, Default)]
-pub(crate) struct DatasetAuthorizationOptions {
-    pub(super) views: Option<ViewAuthorizations>,
+/// The option value of `views`: fully qualified names in sorted order.
+pub(crate) fn view_authorizations_value(views: &ViewAuthorizations) -> Result<String> {
+    // Sort by the rendered name, which can differ from component ordering (p-1 before p).
+    let object: BTreeMap<_, _> = views
+        .iter()
+        .map(|(view, datasets)| (view.as_option_value(), datasets))
+        .collect();
+    option_value_json(&object, "view authorizations")
 }
 
-impl DatasetAuthorizationOptions {
-    pub(crate) fn is_active(&self) -> bool {
-        self.views.is_some()
-    }
-
-    /// Serializes configured authorizations with fully qualified names in sorted order.
-    pub(crate) fn option_value(&self) -> Result<Option<String>> {
-        let Some(views) = self.views.as_deref() else {
-            return Ok(None);
-        };
-        // Sort by the rendered name, which can differ from component ordering (p-1 before p).
-        let mut object = BTreeMap::new();
+/// Adds each view to the access control list of every dataset it is configured for. Views
+/// already listed are skipped, so a re-run issues no patch.
+pub(crate) fn authorize_views(
+    views: &[(QualifiedTableName, Vec<SourceDataset>)],
+    context: &ExecutionContext,
+    operation: &Operation,
+) -> Result<()> {
+    let client = context.state.metadata_client(&context.runtime)?;
+    context.runtime.block_on(async {
         for (view, datasets) in views {
-            object.insert(view.as_option_value(), datasets);
-        }
-        option_value_json(&object, "view authorizations").map(Some)
-    }
-
-    /// Adds each view to the access control list of every dataset it is configured for. Views
-    /// already listed are skipped, so a re-run issues no patch.
-    pub(crate) fn execute(&self, context: &ExecutionContext, operation: &Operation) -> Result<()> {
-        let Some(views) = self.views.as_deref() else {
-            return Ok(());
-        };
-        let client = context.state.metadata_client(&context.runtime)?;
-        context.runtime.block_on(async {
-            for (view, datasets) in views {
-                let project = canonical_view_project(&client, operation, view.id()).await?;
-                let view = TableId {
-                    project_id: project
-                        .as_ref()
-                        .map_or_else(|| view.project_id().as_str(), |id| id.as_str()),
-                    ..view.id()
+            let project = canonical_view_project(&client, operation, view.id()).await?;
+            let view = TableId {
+                project_id: project
+                    .as_ref()
+                    .map_or_else(|| view.project_id().as_str(), |id| id.as_str()),
+                ..view.id()
+            };
+            for dataset in datasets {
+                let dataset = DatasetId {
+                    project_id: dataset.project_id.as_str(),
+                    dataset_id: &dataset.dataset_id,
                 };
-                for dataset in datasets {
-                    let dataset = DatasetId {
-                        project_id: dataset.project_id.as_str(),
-                        dataset_id: &dataset.dataset_id,
-                    };
-                    Box::pin(authorize(&client, operation, view, dataset)).await?;
-                }
+                Box::pin(authorize(&client, operation, view, dataset)).await?;
             }
-            Ok(())
-        })
-    }
+        }
+        Ok(())
+    })
 }
 
 /// Access lists store canonical project IDs. Only project numbers require another request, so a
@@ -131,20 +118,19 @@ async fn canonical_view_project(
             }
             failure
         })?;
-    let project = project.and_then(|project| {
-        (!project.bytes().all(|byte| byte.is_ascii_digit()))
-            .then(|| ProjectIdentifier::try_new(project))
-            .flatten()
-    });
-    project.map(Some).ok_or_else(|| {
-        error(
-            format!(
-                "BigQuery returned no canonical project ID for authorized view {view}; \
+    project
+        .filter(|project| !project.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(ProjectIdentifier::try_new)
+        .map(Some)
+        .ok_or_else(|| {
+            error(
+                format!(
+                    "BigQuery returned no canonical project ID for authorized view {view}; \
                  use the canonical project ID in the view name"
-            ),
-            Status::InvalidData,
-        )
-    })
+                ),
+                Status::InvalidData,
+            )
+        })
 }
 
 /// Read-modify-write rounds one grant may take. Each race lost is another writer's success, so
@@ -194,7 +180,7 @@ async fn authorize(
             &AccessList { access: &access },
             "the BigQuery dataset access list",
         )?;
-        let failure = match Box::pin(client.patch_dataset_access(
+        let Err(failure) = Box::pin(client.patch_dataset_access(
             operation,
             dataset,
             &metadata.etag,
@@ -203,9 +189,8 @@ async fn authorize(
             "the dataset access list kept changing concurrently; retry the authorization",
         ))
         .await
-        {
-            Ok(()) => return Ok(()),
-            Err(failure) => failure,
+        else {
+            return Ok(());
         };
         let reread = failure.vendor_code == 412 || retryable_failure(failure.status);
         if !reread || round == MAX_GRANT_ROUNDS {
@@ -262,15 +247,11 @@ pub(crate) fn parse_view_authorizations(
     if value.is_empty() {
         return Ok(None);
     }
-    let serde_json::Value::Object(object) =
-        parse_json_option(value, BigQueryStatementOption::AuthorizeViewToDatasets)?
-    else {
-        return Err(invalid_payload());
-    };
+    let object = parse_json_object(value, OPTION, invalid_payload)?;
     let mut views = ViewAuthorizations::new();
     for (view_name, datasets) in object {
         let view = QualifiedTableName::parse_option(
-            BigQueryStatementOption::AuthorizeViewToDatasets.as_str(),
+            OPTION.as_str(),
             &view_name,
             default_project_id,
             default_dataset_id,
@@ -309,31 +290,13 @@ fn parse_source_dataset(value: &serde_json::Value) -> Result<SourceDataset> {
     let serde_json::Value::Object(object) = value else {
         return Err(invalid_payload());
     };
-    let project_id = required_string(
-        object,
-        "project",
-        BigQueryStatementOption::AuthorizeViewToDatasets,
-    )?;
-    let dataset_id = required_string(
-        object,
-        "dataset",
-        BigQueryStatementOption::AuthorizeViewToDatasets,
-    )?;
+    let (project_id, dataset_id) = dataset_reference(object, OPTION)?;
     validate_dataset_id(
-        &format!(
-            "the dataset in BigQuery option {}",
-            BigQueryStatementOption::AuthorizeViewToDatasets.as_str()
-        ),
+        &format!("the dataset in BigQuery option {}", OPTION.as_str()),
         dataset_id,
     )?;
     Ok(SourceDataset {
-        project_id: ProjectIdentifier::try_new_from(
-            &format!(
-                "BigQuery option {}",
-                BigQueryStatementOption::AuthorizeViewToDatasets.as_str()
-            ),
-            project_id,
-        )?,
+        project_id,
         dataset_id: dataset_id.to_owned(),
     })
 }
@@ -342,7 +305,7 @@ fn invalid_payload() -> adbc_core::error::Error {
     invalid_argument(format!(
         "BigQuery option {} must be a JSON object mapping each view name to an array of \
          {{\"project\": ..., \"dataset\": ...}} objects",
-        BigQueryStatementOption::AuthorizeViewToDatasets.as_str()
+        OPTION.as_str()
     ))
 }
 

@@ -8,7 +8,7 @@ use adbc_core::error::Result;
 use arrow_array::{RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
 
-use super::{parse_json_option, required_string};
+use super::{dataset_reference, parse_json_object};
 use crate::BigQueryStatementOption;
 use crate::cancellation::Operation;
 use crate::error::invalid_argument;
@@ -18,39 +18,44 @@ use crate::rest::metadata::DatasetId;
 
 const OPTION: BigQueryStatementOption = BigQueryStatementOption::GetDatasetLocation;
 
-/// The dataset lookup configured on an ADBC statement.
-///
-/// The payload is parsed and validated when set, so a malformed one fails immediately. An empty
-/// string clears it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct DatasetLocationOptions {
-    lookup: Option<Lookup>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Lookup {
+/// The dataset lookup configured on an ADBC statement, validated when set so that a malformed
+/// payload fails immediately.
+#[derive(Debug)]
+pub(crate) struct DatasetLookup {
     /// The option value as set, which is what reads back.
-    payload: String,
+    pub(crate) payload: String,
     project_id: ProjectIdentifier,
     dataset_id: String,
 }
 
-impl DatasetLocationOptions {
-    pub(crate) fn is_active(&self) -> bool {
-        self.lookup.is_some()
-    }
-
-    pub(crate) fn set(&mut self, payload: String) -> Result<()> {
-        self.lookup = if payload.is_empty() {
-            None
-        } else {
-            Some(Lookup::parse(payload)?)
-        };
-        Ok(())
-    }
-
-    pub(crate) fn option_value(&self) -> Option<&str> {
-        self.lookup.as_ref().map(|lookup| lookup.payload.as_str())
+impl DatasetLookup {
+    /// Parses `{"project": ..., "dataset": ...}`; an empty payload clears the option.
+    ///
+    /// The dataset ID is not held to BigQuery's naming rules: `datasets.get` reports an ID it
+    /// could never hold as a missing dataset, which is this lookup's answer for it. `.` and `..`
+    /// are refused because URL parsing would resolve them, addressing a different resource.
+    pub(crate) fn parse(payload: String) -> Result<Option<Self>> {
+        if payload.is_empty() {
+            return Ok(None);
+        }
+        let object = parse_json_object(&payload, OPTION, || {
+            invalid_argument(format!(
+                "BigQuery option {} must be a JSON object {{\"project\": ..., \"dataset\": ...}}",
+                OPTION.as_str()
+            ))
+        })?;
+        let (project_id, dataset_id) = dataset_reference(&object, OPTION)?;
+        if is_dot_segment(dataset_id) {
+            return Err(invalid_argument(format!(
+                "the dataset in BigQuery option {} cannot be \".\" or \"..\"",
+                OPTION.as_str()
+            )));
+        }
+        Ok(Some(Self {
+            dataset_id: dataset_id.to_owned(),
+            payload,
+            project_id,
+        }))
     }
 
     /// One `location` row for an existing dataset, none for a missing one. Any other failure,
@@ -60,12 +65,9 @@ impl DatasetLocationOptions {
         context: &ExecutionContext,
         operation: &Operation,
     ) -> Result<RecordBatch> {
-        let Some(lookup) = self.lookup.as_ref() else {
-            return location_batch(None);
-        };
         let dataset = DatasetId {
-            project_id: lookup.project_id.as_str(),
-            dataset_id: &lookup.dataset_id,
+            project_id: self.project_id.as_str(),
+            dataset_id: &self.dataset_id,
         };
         let client = context.state.metadata_client(&context.runtime)?;
         // Not the connection's location cache, which outlives a dropped dataset: this answers
@@ -80,38 +82,6 @@ impl DatasetLocationOptions {
                 "failed to get the location of BigQuery dataset {dataset}"
             ))),
         }
-    }
-}
-
-impl Lookup {
-    /// Parses `{"project": ..., "dataset": ...}`.
-    ///
-    /// The dataset ID is not held to BigQuery's naming rules: `datasets.get` reports an ID it
-    /// could never hold as a missing dataset, which is this lookup's answer for it. `.` and `..`
-    /// are refused because URL parsing would resolve them, addressing a different resource.
-    fn parse(payload: String) -> Result<Self> {
-        let serde_json::Value::Object(object) = parse_json_option(&payload, OPTION)? else {
-            return Err(invalid_argument(format!(
-                "BigQuery option {} must be a JSON object {{\"project\": ..., \"dataset\": ...}}",
-                OPTION.as_str()
-            )));
-        };
-        let project_id = ProjectIdentifier::try_new_from(
-            &format!("BigQuery option {}", OPTION.as_str()),
-            required_string(&object, "project", OPTION)?,
-        )?;
-        let dataset_id = required_string(&object, "dataset", OPTION)?;
-        if is_dot_segment(dataset_id) {
-            return Err(invalid_argument(format!(
-                "the dataset in BigQuery option {} cannot be \".\" or \"..\"",
-                OPTION.as_str()
-            )));
-        }
-        Ok(Self {
-            dataset_id: dataset_id.to_owned(),
-            payload,
-            project_id,
-        })
     }
 }
 
