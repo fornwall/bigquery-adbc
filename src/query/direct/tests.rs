@@ -14,7 +14,6 @@ use http::HeaderMap;
 use serde_json::json;
 
 use super::attempt::{canonicalize_query_response_reference, submit_jobs_query};
-use super::poll::MINIMUM_POLL_INTERVAL;
 use super::*;
 use crate::BigQueryQueryPriority;
 use crate::cancellation::{Cancellation, OperationCancelHandle};
@@ -32,7 +31,6 @@ use crate::test_support::http::{capture_requests, capture_requests_gated, error_
 mod attempt;
 mod cancellation;
 mod error_details;
-mod poll;
 mod progress;
 mod reference;
 mod reissue;
@@ -43,7 +41,7 @@ mod unnamed;
     clippy::needless_pass_by_value,
     reason = "test call sites construct distinct option fixtures inline"
 )]
-fn plan_at(options: StatementQueryOptions, location: Option<&str>) -> QueryPlan {
+pub(super) fn plan_at(options: StatementQueryOptions, location: Option<&str>) -> QueryPlan {
     QueryPlan::new(
         Some(&ProjectIdentifier::try_new_from("test", "project").unwrap()),
         QueryDefaults::default(),
@@ -57,7 +55,7 @@ fn plan_at(options: StatementQueryOptions, location: Option<&str>) -> QueryPlan 
     .unwrap()
 }
 
-fn plan(options: StatementQueryOptions) -> QueryPlan {
+pub(super) fn plan(options: StatementQueryOptions) -> QueryPlan {
     plan_at(options, Some("EU"))
 }
 
@@ -68,7 +66,7 @@ fn client_with_one_result_worker(endpoint: &str) -> (SharedRuntime, JobClient) {
     )
 }
 
-fn complete(
+pub(super) fn complete(
     runtime: &SharedRuntime,
     client: &JobClient,
     mut plan: QueryPlan,
@@ -88,7 +86,7 @@ fn complete(
         .map_err(|failure| failure.into_error(context))
 }
 
-fn run(endpoint: &str, plan: QueryPlan) -> Result<CompletedQuery> {
+pub(super) fn run(endpoint: &str, plan: QueryPlan) -> Result<CompletedQuery> {
     let (runtime, client) = job_client(endpoint);
     complete(&runtime, &client, plan, QueryResultMode::Rows, "test")
 }
