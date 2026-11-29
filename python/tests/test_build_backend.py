@@ -31,6 +31,9 @@ from _native_wheel import NativeBinaryInfo
 
 PYTHON_ROOT = Path(__file__).resolve().parent.parent
 REPOSITORY_ROOT = PYTHON_ROOT.parent
+PYPROJECT = tomllib.loads((PYTHON_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+TOOLCHAIN = tomllib.loads((REPOSITORY_ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]
+VERSION = cargo_version(REPOSITORY_ROOT / "Cargo.toml")
 
 
 @pytest.fixture(scope="module")
@@ -39,8 +42,9 @@ def sdist_archive(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return directory / build_backend.build_sdist(directory)
 
 
-def test_wheel_uses_cargo_artifact_in_configured_target_directory(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize("reported", [True, False])
+def test_wheel_uses_only_the_driver_artifact_cargo_reports(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reported: bool
 ) -> None:
     monkeypatch.delenv(_build_support.LIBRARY_ENV, raising=False)
     filename = _build_support.native_library_name()
@@ -61,7 +65,7 @@ def test_wheel_uses_cargo_artifact_in_configured_target_directory(
         {
             "reason": "compiler-artifact",
             "target": {"name": "adbc_driver_bigquery", "kind": ["cdylib"], "crate_types": ["cdylib"]},
-            "filenames": [str(library)],
+            "filenames": [str(library)] if reported else [],
         },
         {"reason": "build-finished", "success": True},
     ]
@@ -78,23 +82,12 @@ def test_wheel_uses_cargo_artifact_in_configured_target_directory(
     monkeypatch.setattr(_build_support.subprocess, "run", build)
     monkeypatch.setattr(_build_support, "validate_native_library", validated.append)
 
-    assert _build_support.build_or_find_library(tmp_path) == library
-    assert validated == [library]
-
-
-def test_wheel_rejects_cargo_build_without_driver_artifact(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.delenv(_build_support.LIBRARY_ENV, raising=False)
-    stale = tmp_path / "target" / "release" / _build_support.native_library_name()
-    stale.parent.mkdir(parents=True)
-    stale.touch()
-    monkeypatch.setattr(
-        _build_support.subprocess,
-        "run",
-        lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 0, ""),
-    )
-
-    with pytest.raises(RuntimeError, match="exactly one BigQuery driver library"):
-        _build_support.build_or_find_library(tmp_path)
+    if reported:
+        assert _build_support.build_or_find_library(tmp_path) == library
+        assert validated == [library]
+    else:
+        with pytest.raises(RuntimeError, match="exactly one BigQuery driver library"):
+            _build_support.build_or_find_library(tmp_path)
 
 
 def test_build_context_preserves_relative_library_override_on_failure(
@@ -141,24 +134,19 @@ def _extra_requirement(requirement: str, extra: str) -> str:
 
 
 def test_sdist_uses_canonical_pyproject_metadata(sdist_archive: Path) -> None:
-    with (PYTHON_ROOT / "pyproject.toml").open("rb") as source:
-        canonical = tomllib.load(source)
     with tarfile.open(sdist_archive) as archive:
         pkg_info = _archive_file(archive, "PKG-INFO")
         staged_pyproject = tomllib.loads(_archive_file(archive, "pyproject.toml").decode("utf-8"))
         copied_pyproject = _archive_file(archive, "python/pyproject.toml")
 
     assert copied_pyproject == (PYTHON_ROOT / "pyproject.toml").read_bytes()
-    assert set(staged_pyproject) == {"build-system"}
-    assert staged_pyproject["build-system"]["requires"] == canonical["build-system"]["requires"]
-    assert staged_pyproject["build-system"]["build-backend"] == canonical["build-system"]["build-backend"]
-    assert staged_pyproject["build-system"]["backend-path"] == ["python"]
+    assert staged_pyproject == {"build-system": {**PYPROJECT["build-system"], "backend-path": ["python"]}}
 
     metadata = BytesParser(policy=policy.default).parsebytes(pkg_info)
-    project = canonical["project"]
+    project = PYPROJECT["project"]
     assert not metadata.defects
     assert metadata["Name"] == project["name"]
-    assert metadata["Version"] == cargo_version(REPOSITORY_ROOT / "Cargo.toml")
+    assert metadata["Version"] == VERSION
     assert metadata["Summary"] == project["description"]
     assert metadata["License-Expression"] == project["license"]
     assert metadata["Requires-Python"] == project["requires-python"]
@@ -196,14 +184,13 @@ def test_sdist_uses_canonical_pyproject_metadata(sdist_archive: Path) -> None:
 
 def test_license_copies_match_the_repository_files() -> None:
     # Copies keep license files inside the Python project and work on Windows.
-    declared = tomllib.loads((PYTHON_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert declared["project"]["license-files"] == list(LICENSE_FILES)
+    assert PYPROJECT["project"]["license-files"] == list(LICENSE_FILES)
     for document in ("LICENSE", "NOTICE"):
         assert (PYTHON_ROOT / document).read_bytes() == (REPOSITORY_ROOT / document).read_bytes()
 
 
 def test_aarch64_wheels_drop_only_the_flag_gnu_ld_refuses() -> None:
-    config = tomllib.loads((PYTHON_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["cibuildwheel"]
+    config = PYPROJECT["tool"]["cibuildwheel"]
     (override,) = config["overrides"]
     assert override["select"] == "*-manylinux_aarch64"
     # Without this, the override replaces the Linux environment instead of extending it.
@@ -236,22 +223,16 @@ def test_sdist_carries_the_license_files_setuptools_will_look_for(sdist_archive:
 def test_sdist_rust_toolchain_is_trimmed_to_a_build(sdist_archive: Path) -> None:
     with tarfile.open(sdist_archive) as archive:
         staged = tomllib.loads(_archive_file(archive, "rust-toolchain.toml").decode("utf-8"))
-    with (REPOSITORY_ROOT / "rust-toolchain.toml").open("rb") as source:
-        repository = tomllib.load(source)
 
     # Use the repository compiler without downloading development-only components.
-    assert staged["toolchain"]["channel"] == repository["toolchain"]["channel"]
-    assert staged["toolchain"]["profile"] == "minimal"
-    assert "components" not in staged["toolchain"]
+    assert staged == {"toolchain": {"channel": TOOLCHAIN["channel"], "profile": "minimal"}}
 
 
 def test_cibuildwheel_pins_the_repository_toolchain() -> None:
     # Each cibuildwheel pin overrides rust-toolchain.toml rather than reading it, so a
     # toolchain bump that misses one would build release wheels with the old compiler.
-    with (REPOSITORY_ROOT / "rust-toolchain.toml").open("rb") as source:
-        channel = tomllib.load(source)["toolchain"]["channel"]
-    with (PYTHON_ROOT / "pyproject.toml").open("rb") as source:
-        cibuildwheel = tomllib.load(source)["tool"]["cibuildwheel"]
+    channel = TOOLCHAIN["channel"]
+    cibuildwheel = PYPROJECT["tool"]["cibuildwheel"]
 
     assert cibuildwheel["environment"]["RUSTUP_TOOLCHAIN"] == channel
     assert cibuildwheel["linux"]["environment"]["RUSTUP_TOOLCHAIN"] == channel
@@ -316,29 +297,16 @@ def test_sdist_carries_every_rust_target_the_manifest_declares(sdist_archive: Pa
         names = set(archive.getnames())
         manifest = tomllib.loads(_archive_file(archive, "Cargo.toml").decode("utf-8"))
 
-    declared = 0
-    conventional_directory = {
-        "bin": "src/bin",
-        "bench": "benches",
-        "example": "examples",
-        "test": "tests",
-    }
-    for kind, directory in conventional_directory.items():
-        for target in manifest.get(kind, []):
-            declared += 1
-            candidates = (
-                [target["path"]]
-                if "path" in target
-                else [
-                    f"{directory}/{target['name']}.rs",
-                    f"{directory}/{target['name']}/main.rs",
-                ]
-            )
-            assert any(f"{root}/{candidate}" in names for candidate in candidates), (
-                f"[[{kind}]] {target['name']} wants one of {candidates}, none staged"
-            )
-    # Zero would mean the loop read no targets, not that every target was staged.
-    assert declared > 0
+    conventional_directory = {"bin": "src/bin", "bench": "benches", "example": "examples", "test": "tests"}
+    targets = [(kind, target) for kind in conventional_directory for target in manifest.get(kind, [])]
+    # No targets would mean the manifest was misread, not that every target was staged.
+    assert targets
+    for kind, target in targets:
+        name, directory = target["name"], conventional_directory[kind]
+        candidates = [target["path"]] if "path" in target else [f"{directory}/{name}.rs", f"{directory}/{name}/main.rs"]
+        assert any(f"{root}/{candidate}" in names for candidate in candidates), (
+            f"[[{kind}]] {name} wants one of {candidates}, none staged"
+        )
 
 
 @pytest.fixture
@@ -379,12 +347,11 @@ def test_license_bundle_rejects_changed_inputs(
 
 
 def test_license_bundle_ignores_the_crate_version(license_checkout: Path) -> None:
-    version = cargo_version(REPOSITORY_ROOT / "Cargo.toml")
     for document in ("Cargo.lock", "Cargo.toml"):
         path = license_checkout / document
         text = path.read_text(encoding="utf-8")
         crate = 'name = "bigquery-adbc"\nversion = '
-        bumped = text.replace(f'{crate}"{version}"', f'{crate}"99.0.0"')
+        bumped = text.replace(f'{crate}"{VERSION}"', f'{crate}"99.0.0"')
         assert bumped != text
         path.write_text(bumped, encoding="utf-8")
     validate_bundle(license_checkout)
@@ -487,7 +454,9 @@ def test_native_archives_carry_manifest_library_and_complete_licenses(
     library.write_bytes(b"native fixture")
     library.chmod(0o600)
     monkeypatch.setattr(_build_support.platform, "system", lambda: system)
-    monkeypatch.setattr(package_native, "validate_native_library", lambda path: NativeBinaryInfo(binary_format, "x86_64"))
+    monkeypatch.setattr(
+        package_native, "validate_native_library", lambda path: NativeBinaryInfo(binary_format, "x86_64")
+    )
     result = package_native.package_library(REPOSITORY_ROOT, library, tmp_path / "output")
     if binary_format == "pe":
         with zipfile.ZipFile(result) as archive:
@@ -508,7 +477,7 @@ def test_native_archives_carry_manifest_library_and_complete_licenses(
     for document in (*LICENSE_FILES, "licenses/manifest.json"):
         assert contents[document] == (PYTHON_ROOT / document).read_bytes()
     manifest = tomllib.loads(contents[package_native.MANIFEST_NAME].decode())
-    assert manifest["version"] == cargo_version(REPOSITORY_ROOT / "Cargo.toml")
+    assert manifest["version"] == VERSION
     assert manifest["Driver"]["entrypoint"] in _build_support._REQUIRED_SYMBOLS
     shared = manifest["Driver"]["shared"]
     assert set(shared) == {"linux_amd64", "linux_arm64", "macos_amd64", "macos_arm64", "windows_amd64"}
@@ -522,8 +491,7 @@ def test_compressed_library_uses_the_name_dbt_builds_download(monkeypatch: pytes
     monkeypatch.setattr(_build_support.platform, "system", lambda: "Linux")
     monkeypatch.setattr(package_native, "validate_native_library", lambda path: NativeBinaryInfo("elf", "x86_64"))
     result = package_native.compress_library(REPOSITORY_ROOT, library, tmp_path / "output")
-    version = cargo_version(REPOSITORY_ROOT / "Cargo.toml")
-    assert result.name == f"libadbc_driver_bigquery-{version}-linux-x86_64.so.zst"
+    assert result.name == f"libadbc_driver_bigquery-{VERSION}-linux-x86_64.so.zst"
     assert zstd.decompress(result.read_bytes()) == b"native fixture"
 
 
