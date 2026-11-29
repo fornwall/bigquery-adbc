@@ -15,17 +15,19 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use super::{Delivery, PollBackoff};
+use crate::cancellation::{Cancellation, Operation};
+use crate::clients::ClientState;
 use crate::rest::client::rest_client;
 use crate::rest::request::Request;
 use crate::rest::retry::{MAX_ATTEMPTS, RetryDelays};
+use crate::runtime::SharedRuntime;
+use crate::test_support::cancellation::operation;
 use crate::test_support::errors::assert_failure;
 use crate::test_support::http::{capture_requests, capture_requests_until_stopped, ok};
 
 #[test]
 fn an_expired_request_budget_sends_nothing() {
-    let runtime = crate::runtime::new_runtime().unwrap();
-    let (_cancellation, operation) = poller_operation(&runtime);
-    let credentials = anonymous::Builder::new().build();
+    let (runtime, _cancellation, operation, credentials) = fixture();
     let mut poller = test_poller(&operation, &credentials, "http://unused".to_owned());
     poller.backoff.deadline = Some(Instant::now());
     let attempts = std::cell::Cell::new(0);
@@ -47,9 +49,7 @@ fn request_retries_stop_when_the_deadline_expires_during_backoff() {
     use std::future::Future as _;
     use std::task::{Context, Waker};
 
-    let driver_runtime = crate::runtime::new_runtime().unwrap();
-    let (_cancellation, operation) = poller_operation(&driver_runtime);
-    let credentials = anonymous::Builder::new().build();
+    let (_driver_runtime, _cancellation, operation, credentials) = fixture();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)
@@ -91,9 +91,7 @@ fn request_retries_stop_when_the_deadline_expires_during_backoff() {
 /// A malformed `done` fails without a poll; an absent, null or false one polls until true.
 #[test]
 fn completion_flags_poll_until_done_and_malformed_ones_fail() {
-    let runtime = crate::runtime::new_runtime().unwrap();
-    let (_cancellation, operation) = poller_operation(&runtime);
-    let credentials = anonymous::Builder::new().build();
+    let (runtime, _cancellation, operation, credentials) = fixture();
     let (endpoint, captured) = capture_requests(vec![
         ok(json!({"done": null})),
         ok(json!({"done": false})),
@@ -143,8 +141,7 @@ fn response_resource_names_cannot_change_the_request_path() {
 
 #[test]
 fn the_poll_backoff_doubles_caps_and_stops_exactly_at_the_deadline() {
-    let driver_runtime = crate::runtime::new_runtime().unwrap();
-    let (_cancellation, operation) = poller_operation(&driver_runtime);
+    let (_driver_runtime, _cancellation, operation, _) = fixture();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)
@@ -181,69 +178,39 @@ fn the_poll_backoff_doubles_caps_and_stops_exactly_at_the_deadline() {
     });
 }
 
-/// Four consecutive transient failures are retried and the fifth is reported; both sides of the
-/// boundary are pinned.
+/// Transient poll failures end the wait only once they exhaust the attempt budget and outlast the
+/// outage limit: the work goes on, and a failed wait would leave it running with nothing watching
+/// it. Both sides of the budget are pinned.
 #[test]
-fn a_poll_absorbs_every_transient_failure_but_the_last_of_its_budget() {
-    let runtime = crate::runtime::new_runtime().unwrap();
-    let absorbed = usize::try_from(MAX_ATTEMPTS).unwrap() - 1;
-    let unavailable = || {
-        (
+fn a_poll_outlasts_transient_failures_within_its_budget_and_outage_limit() {
+    let attempts = usize::try_from(MAX_ATTEMPTS).unwrap();
+    for (failures, outage, answered) in [
+        (attempts - 1, Duration::ZERO, true),
+        // The budget is a count of attempts, not of retries after the first.
+        (attempts, Duration::ZERO, false),
+        (attempts + 2, Duration::from_secs(60), true),
+    ] {
+        let (runtime, _cancellation, operation, credentials) = fixture();
+        let unavailable = (
             500,
             json!({"error": {"message": "the service is unavailable"}}),
-        )
-    };
+        );
+        let mut responses = vec![unavailable; failures];
+        responses.push(ok(json!({"done": true})));
+        let (endpoint, server) = capture_requests_until_stopped(responses);
+        let mut poller = test_poller(&operation, &credentials, endpoint.clone());
+        poller.outage = outage;
 
-    // One short of the budget, followed by the answer the wait was after.
-    let mut responses: Vec<_> = std::iter::repeat_with(unavailable).take(absorbed).collect();
-    responses.push(ok(json!({"done": true})));
-    let (endpoint, captured) = capture_requests(responses);
-    let (cancellation, operation) = poller_operation(&runtime);
-    let credentials = anonymous::Builder::new().build();
-    let mut poller = test_poller(&operation, &credentials, endpoint.clone());
-    let polled = runtime
-        .block_on(poller.poll(&format!("{endpoint}/v1/operations/1"), "poll it"))
-        .unwrap();
-    assert_eq!(polled, json!({"done": true}));
-    assert_eq!(captured.join().unwrap().len(), absorbed + 1);
-    drop(cancellation);
-
-    // One more, and the last failure is the answer rather than another retry.
-    let responses: Vec<_> = std::iter::repeat_with(unavailable)
-        .take(absorbed + 1)
-        .collect();
-    let (endpoint, captured) = capture_requests(responses);
-    let (_cancellation, operation) = poller_operation(&runtime);
-    let mut poller = test_poller(&operation, &credentials, endpoint.clone());
-    let failure = runtime
-        .block_on(poller.poll(&format!("{endpoint}/v1/operations/1"), "poll it"))
-        .unwrap_err();
-    assert_failure(&failure, Status::IO, &["the service is unavailable"]);
-    assert_eq!(
-        captured.join().unwrap().len(),
-        usize::try_from(MAX_ATTEMPTS).unwrap(),
-        "the budget is a count of attempts, not of retries after the first"
-    );
-}
-
-/// An outage shorter than the limit does not end the wait, however many polls it fails: the work
-/// goes on, and a failed wait would leave it running with nothing watching it.
-#[test]
-fn a_poll_outlasts_an_outage_within_its_limit() {
-    let runtime = crate::runtime::new_runtime().unwrap();
-    let outage = usize::try_from(MAX_ATTEMPTS).unwrap() + 2;
-    let mut responses = vec![(500, json!({"error": {"message": "down"}})); outage];
-    responses.push(ok(json!({"done": true})));
-    let (endpoint, captured) = capture_requests(responses);
-    let (_cancellation, operation) = poller_operation(&runtime);
-    let credentials = anonymous::Builder::new().build();
-    let mut poller = test_poller(&operation, &credentials, endpoint.clone());
-    poller.outage = Duration::from_secs(60);
-
-    runtime
-        .block_on(poller.poll(&format!("{endpoint}/v1/operations/1"), "poll it"))
-        .unwrap();
-    assert_eq!(captured.join().unwrap().len(), outage + 1);
+        let polled =
+            runtime.block_on(poller.poll(&format!("{endpoint}/v1/operations/1"), "poll it"));
+        if answered {
+            assert_eq!(polled.unwrap(), json!({"done": true}));
+        } else {
+            let failure = polled.unwrap_err();
+            assert_failure(&failure, Status::IO, &["the service is unavailable"]);
+        }
+        assert_eq!(server.stop().len(), failures + usize::from(answered));
+    }
 }
 
 /// A rate-limited poll uses the shared quota backoff, bounded by `pooling_timeout`.
@@ -253,9 +220,7 @@ fn a_poll_outlasts_an_outage_within_its_limit() {
 /// assert that a 429 was received and the deadline ended the wait, without fixing the poll count.
 #[test]
 fn a_rate_limited_poll_waits_the_quota_window_without_outliving_the_deadline() {
-    let runtime = crate::runtime::new_runtime().unwrap();
-    let (_cancellation, operation) = poller_operation(&runtime);
-    let credentials = anonymous::Builder::new().build();
+    let (runtime, _cancellation, operation, credentials) = fixture();
     let (endpoint, server) = capture_requests_until_stopped(
         (0..MAX_ATTEMPTS)
             .map(|_| (429, json!({"error": {"message": "slow down"}})))
@@ -317,8 +282,7 @@ impl CredentialsProvider for HeldToken {
 #[test]
 fn a_cancel_during_the_token_mint_sends_nothing() {
     for delivery in [Delivery::Idempotent, Delivery::Deduplicated, Delivery::Once] {
-        let runtime = crate::runtime::new_runtime().unwrap();
-        let (_cancellation, operation) = poller_operation(&runtime);
+        let (runtime, _cancellation, operation, _) = fixture();
         let token = Arc::new(Notify::new());
         let credentials = Credentials::from(HeldToken(token.clone()));
         let (endpoint, server) =
@@ -349,9 +313,7 @@ fn a_cancel_during_the_token_mint_sends_nothing() {
 #[test]
 fn a_cancel_during_a_connection_that_then_fails_reports_the_cancellation() {
     for delivery in [Delivery::Once, Delivery::Deduplicated] {
-        let runtime = crate::runtime::new_runtime().unwrap();
-        let (cancellation, operation) = poller_operation(&runtime);
-        let credentials = anonymous::Builder::new().build();
+        let (runtime, cancellation, operation, credentials) = fixture();
         let (endpoint, connecting, release) = crate::test_support::http::stalled_tls_handshake();
         let poller = test_poller(&operation, &credentials, endpoint.clone());
         let url = format!("{endpoint}/v1/submit");
@@ -385,9 +347,7 @@ fn a_cancel_during_a_connection_that_then_fails_reports_the_cancellation() {
 fn an_unconnected_submission_started_nothing_and_is_resent() {
     let endpoint = crate::test_support::UNREACHABLE_ENDPOINT;
     for delivery in [Delivery::Once, Delivery::Deduplicated] {
-        let runtime = crate::runtime::new_runtime().unwrap();
-        let (_cancellation, operation) = poller_operation(&runtime);
-        let credentials = anonymous::Builder::new().build();
+        let (runtime, _cancellation, operation, credentials) = fixture();
         let mut poller = test_poller(&operation, &credentials, endpoint.to_owned());
         poller.resend_delays = RetryDelays::flat(Duration::from_millis(1));
         let url = format!("{endpoint}/v1/submit");
@@ -411,25 +371,22 @@ fn an_unconnected_submission_started_nothing_and_is_resent() {
     }
 }
 
-/// An operation for a poller under test, cancelled when the returned handle is dropped.
-fn poller_operation(
-    runtime: &crate::runtime::SharedRuntime,
-) -> (
-    Arc<crate::cancellation::Cancellation>,
-    crate::cancellation::Operation,
-) {
-    let cancellation = crate::cancellation::Cancellation::new(
-        runtime.clone(),
-        crate::clients::ClientState::for_test(),
-        "statement",
-    );
-    let operation = cancellation.begin();
-    (cancellation, operation)
+/// A runtime, an operation begun on it that is cancelled when the returned scope drops, and
+/// anonymous credentials.
+fn fixture() -> (SharedRuntime, Arc<Cancellation>, Operation, Credentials) {
+    let runtime = crate::runtime::new_runtime().unwrap();
+    let (cancellation, operation) = operation(&runtime, ClientState::for_test());
+    (
+        runtime,
+        cancellation,
+        operation,
+        anonymous::Builder::new().build(),
+    )
 }
 
 /// A poller whose backoff is short enough that a whole budget of failures costs milliseconds.
 fn test_poller<'a>(
-    operation: &'a crate::cancellation::Operation,
+    operation: &'a Operation,
     credentials: &'a Credentials,
     endpoint: String,
 ) -> super::LroPoller<'a> {
