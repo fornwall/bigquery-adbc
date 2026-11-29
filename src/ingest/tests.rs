@@ -16,9 +16,7 @@ use google_cloud_bigquery::model::{RowError, StorageError};
 use serde_json::{Value as JsonValue, json};
 use tokio::sync::Notify;
 
-use super::schema::normalize_schema;
 use super::write::NORMALIZED_ROWS;
-use super::{FirstBatch, write_batches};
 use crate::cancellation::{Cancellation, Operation, OperationCancelHandle};
 use crate::clients::ClientState;
 use crate::config::{DatabaseConfig, ServiceEndpointKind};
@@ -1172,17 +1170,16 @@ fn ingest_batches(schema: &SchemaRef) -> Vec<RecordBatch> {
         .collect()
 }
 
-/// Runs one whole ingest transport of [`ingest_batches`], from stream creation to commit, against
-/// a mock following `plan`.
+/// Runs a `create` ingest of [`ingest_batches`] against a Storage Write mock following `plan`.
 fn ingest(plan: MockPlan) -> (adbc_core::error::Result<i64>, StorageMock) {
-    let runtime = new_runtime().unwrap();
-    let mock = StorageMock::start(&runtime, plan);
     let schema = ingest_schema();
     let batches = ingest_batches(&schema);
-    let reader = RecordBatchIterator::new(batches.into_iter().map(Ok), schema.clone());
-    (
-        ingest_from(&runtime, &mock, &schema, Box::new(reader)),
-        mock,
+    ingest_from(
+        plan,
+        Box::new(RecordBatchIterator::new(
+            batches.into_iter().map(Ok),
+            schema,
+        )),
     )
 }
 
@@ -1194,33 +1191,17 @@ fn sends_at(mock: &StorageMock, offset: i64) -> usize {
 
 /// Like [`ingest`], with the batches `reader` yields.
 fn ingest_from(
-    runtime: &SharedRuntime,
-    mock: &StorageMock,
-    schema: &SchemaRef,
-    mut reader: Box<dyn RecordBatchReader + Send>,
-) -> adbc_core::error::Result<i64> {
-    let clients = ClientState::for_test_at(ServiceEndpointKind::Storage, mock.endpoint());
-    let (_cancellation, operation) = operation(runtime, clients.clone());
-    let client = clients.write_client(runtime, None).unwrap();
-    let normalized_schema = Arc::new(normalize_schema(schema).unwrap());
-    // The first batch is checked whole, as the real path checks it before the target table is
-    // created or replaced.
-    let first = reader.next().unwrap().unwrap();
-    let first = FirstBatch::new(normalized_schema, first, true, &operation).unwrap();
-    let result = runtime.block_on(async {
-        let stream =
-            write_batches(&client, TABLE, schema.clone(), first, reader, &operation).await?;
-        stream.commit(TABLE).await.map_err(|failure| failure.error)
-    });
-    operation.finish();
-    result
+    plan: MockPlan,
+    reader: Box<dyn RecordBatchReader + Send>,
+) -> (adbc_core::error::Result<i64>, StorageMock) {
+    let (outcome, _, mock) =
+        ingest_against_mocks(vec![ok(json!({}))], plan, IngestMode::Create, reader);
+    (outcome, mock)
 }
 
 #[test]
 fn the_first_ingest_batch_is_released_before_reading_more_input() {
-    let runtime = new_runtime().unwrap();
     let schema = ingest_schema();
-    let mock = StorageMock::start(&runtime, MockPlan::default());
     let array = Arc::new(Int64Array::from(vec![1; 1024 * 1024]).slice(0, 2));
     assert_eq!(array.get_buffer_memory_size(), 8 * 1024 * 1024);
     let first = RecordBatch::try_new(
@@ -1245,10 +1226,11 @@ fn the_first_ingest_batch_is_released_before_reading_more_input() {
                 .map(|batch| batch.column(0).to_data().buffers()[0].clone());
             next.map(Ok)
         }),
-        schema.clone(),
+        schema,
     );
 
-    let rows = ingest_from(&runtime, &mock, &schema, Box::new(reader)).unwrap();
+    let (rows, mock) = ingest_from(MockPlan::default(), Box::new(reader));
+    let rows = rows.unwrap();
     assert_eq!(rows, TOTAL + ROWS_PER_BATCH);
     assert_eq!(mock.finalized(), (Some(rows), true));
 }
@@ -1355,13 +1337,10 @@ fn a_reader_failure_does_not_wait_for_a_stalled_append() {
     let runtime = new_runtime().unwrap();
     let schema = ingest_schema();
     let gate = Arc::new((Notify::new(), Notify::new()));
-    let mock = StorageMock::start(
-        &runtime,
-        MockPlan {
-            append_gate: Some((ROWS_PER_BATCH, gate.clone())),
-            ..MockPlan::default()
-        },
-    );
+    let plan = MockPlan {
+        append_gate: Some((ROWS_PER_BATCH, gate.clone())),
+        ..MockPlan::default()
+    };
     let batches = ingest_batches(&schema);
     let (fail, failure_allowed) = std::sync::mpsc::channel();
     let reader = RecordBatchIterator::new(
@@ -1375,14 +1354,11 @@ fn a_reader_failure_does_not_wait_for_a_stalled_append() {
                     .unwrap();
                 Err(ArrowError::ComputeError("the source broke".to_owned()))
             })),
-        schema.clone(),
+        schema,
     );
     let (sent, received) = std::sync::mpsc::channel();
     std::thread::scope(|scope| {
-        scope.spawn(|| {
-            sent.send(ingest_from(&runtime, &mock, &schema, Box::new(reader)))
-                .unwrap();
-        });
+        scope.spawn(|| sent.send(ingest_from(plan, Box::new(reader))).unwrap());
         runtime.block_on(async {
             tokio::time::timeout(Duration::from_secs(5), gate.0.notified())
                 .await
@@ -1392,10 +1368,12 @@ fn a_reader_failure_does_not_wait_for_a_stalled_append() {
         let result = received.recv_timeout(Duration::from_secs(5));
         // Release the server even on failure, so the regression cannot hang the test.
         gate.1.notify_one();
-        let failure = result
-            .expect("input failure waited for an append")
-            .unwrap_err();
-        assert_failure(&failure, Status::InvalidData, &["the source broke"]);
+        let (outcome, mock) = result.expect("input failure waited for an append");
+        assert_failure(
+            &outcome.unwrap_err(),
+            Status::InvalidData,
+            &["the source broke"],
+        );
         assert!(mock.finalized().0.is_some());
         assert!(!mock.finalized().1);
     });
@@ -1429,12 +1407,10 @@ fn failed_finalize_attempts_cleanup_and_preserves_the_original_error() {
 fn the_first_append_is_small_and_later_ones_fill_their_requests() {
     const ROWS: i64 = 300_000;
 
-    let runtime = new_runtime().unwrap();
     let schema = ingest_schema();
-    let mock = StorageMock::start(&runtime, MockPlan::default());
     // About 22 bytes a row, so 6.6 MB in all.
     let batch = RecordBatch::try_new(
-        schema.clone(),
+        schema,
         vec![
             Arc::new(Int64Array::from_iter_values(0..ROWS)),
             Arc::new(StringArray::from_iter_values(
@@ -1443,10 +1419,8 @@ fn the_first_append_is_small_and_later_ones_fill_their_requests() {
         ],
     )
     .unwrap();
-    assert_eq!(
-        ingest_from(&runtime, &mock, &schema, reading(batch)).unwrap(),
-        ROWS
-    );
+    let (rows, mock) = ingest_from(MockPlan::default(), reading(batch));
+    assert_eq!(rows.unwrap(), ROWS);
     let offsets = mock.append_offsets();
     assert_eq!(offsets.len(), 2, "{offsets:?}");
     assert!(
@@ -1481,7 +1455,6 @@ fn rejected_rows_keep_the_input_offset_and_are_never_replayed() {
 /// BigQuery's own row errors are, not by its row in that batch.
 #[test]
 fn a_row_refused_in_a_later_batch_is_named_by_its_stream_row() {
-    let runtime = new_runtime().unwrap();
     let day = Arc::new(Date32Array::from(vec![0, 3_000_000])) as ArrayRef;
     let label = Arc::new(StringArray::from(vec![
         "x".to_owned(),
@@ -1491,15 +1464,14 @@ fn a_row_refused_in_a_later_batch_is_named_by_its_stream_row() {
         (day, "out-of-range value at row 4"),
         (label as ArrayRef, "input row 4 serializes"),
     ] {
-        let mock = StorageMock::start(&runtime, MockPlan::default());
         let later = RecordBatch::try_from_iter([("value", column)]).unwrap();
         let schema = later.schema();
         let earlier =
             RecordBatch::try_new(schema.clone(), vec![later.column(0).slice(0, 1)]).unwrap();
         let batches = [earlier.clone(), earlier.clone(), earlier, later];
-        let reader = RecordBatchIterator::new(batches.map(Ok), schema.clone());
-        let failure = ingest_from(&runtime, &mock, &schema, Box::new(reader)).unwrap_err();
-        assert_message(&failure, &[cause]);
+        let reader = RecordBatchIterator::new(batches.map(Ok), schema);
+        let (outcome, mock) = ingest_from(MockPlan::default(), Box::new(reader));
+        assert_message(&outcome.unwrap_err(), &[cause]);
         assert!(!mock.finalized().1);
     }
 }
