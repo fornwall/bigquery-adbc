@@ -270,52 +270,42 @@ fn intervals_and_durations_render_in_googlesql_interval_form() {
 
 #[test]
 fn converts_scalar_parameter_rows() {
-    let fields = vec![
-        Field::new("text", DataType::Utf8, true),
-        Field::new("integer", DataType::Int64, true),
-        Field::new("float", DataType::Float64, true),
-        Field::new("boolean", DataType::Boolean, true),
-        Field::new("bytes", DataType::Binary, true),
-        Field::new("numeric", DataType::Decimal128(10, 2), true),
-    ];
-    let columns: Vec<ArrayRef> = vec![
-        Arc::new(StringArray::from(vec![Some("hello"), None])),
-        Arc::new(Int64Array::from(vec![Some(42), None])),
-        Arc::new(Float64Array::from(vec![Some(f64::INFINITY), None])),
-        Arc::new(BooleanArray::from(vec![Some(true), None])),
-        Arc::new(BinaryArray::from(vec![Some(&[1, 2, 3][..]), None])),
-        Arc::new(
-            Decimal128Array::from(vec![Some(12_345), None])
-                .with_precision_and_scale(10, 2)
-                .unwrap(),
+    let numeric = Decimal128Array::from(vec![Some(12_345), None])
+        .with_precision_and_scale(10, 2)
+        .unwrap();
+    let batch = RecordBatch::try_from_iter([
+        ("text", col(StringArray::from(vec![Some("hello"), None]))),
+        ("integer", col(Int64Array::from(vec![Some(42), None]))),
+        (
+            "float",
+            col(Float64Array::from(vec![Some(f64::INFINITY), None])),
         ),
-    ];
-    let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap();
+        ("boolean", col(BooleanArray::from(vec![Some(true), None]))),
+        (
+            "bytes",
+            col(BinaryArray::from(vec![Some(&[1, 2, 3][..]), None])),
+        ),
+        ("numeric", col(numeric)),
+    ])
+    .unwrap();
 
     let parameters = parameters_for_row(&batch, 0, ParameterMode::Named).unwrap();
+    let rendered: Vec<_> = parameters
+        .iter()
+        .map(|parameter| {
+            let name = parameter.name.as_str();
+            (name, ptype(parameter).r#type.as_str(), value_of(parameter))
+        })
+        .collect();
     assert_eq!(
-        parameters
-            .iter()
-            .map(|parameter| parameter.name.as_str())
-            .collect::<Vec<_>>(),
-        ["text", "integer", "float", "boolean", "bytes", "numeric"]
-    );
-    assert_eq!(
-        parameters
-            .iter()
-            .map(|parameter| ptype(parameter).r#type.as_str())
-            .collect::<Vec<_>>(),
-        ["STRING", "INT64", "FLOAT64", "BOOL", "BYTES", "NUMERIC"]
-    );
-    assert_eq!(
-        values(&parameters),
+        rendered,
         [
-            Some("hello"),
-            Some("42"),
-            Some("Infinity"),
-            Some("true"),
-            Some("AQID"),
-            Some("123.45"),
+            ("text", "STRING", Some("hello")),
+            ("integer", "INT64", Some("42")),
+            ("float", "FLOAT64", Some("Infinity")),
+            ("boolean", "BOOL", Some("true")),
+            ("bytes", "BYTES", Some("AQID")),
+            ("numeric", "NUMERIC", Some("123.45")),
         ]
     );
 
