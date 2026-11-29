@@ -3,12 +3,12 @@
 
 use std::sync::Arc;
 
-use adbc_core::error::{Error, Result, Status};
+use adbc_core::error::{Error, Result};
 use arrow_array::{RecordBatch, RecordBatchOptions, RecordBatchReader};
 use arrow_schema::{ArrowError, Schema, SchemaRef};
 
 use crate::cancellation::Operation;
-use crate::error::{error, invalid_state};
+use crate::error::{invalid_data, invalid_state};
 use crate::parameters::{ParameterMode, ParameterPlan, QueryParameters, explain_untyped_null};
 use crate::query::{ExecutionContext, StatementQueryContext, StatementQueryOptions, execute_query};
 use crate::rest::model::QueryParameter;
@@ -181,22 +181,18 @@ impl Batches {
                     self.row = 0;
                 }
                 Some(Ok(batch)) => {
-                    return Err(error(
-                        format!(
-                            "a bound BigQuery parameter stream returned a batch whose schema \
-                             differs from the one it declared: expected {}, got {}; every batch \
-                             of bound parameters must match the stream schema",
-                            describe_schema(&self.schema),
-                            describe_schema(batch.schema_ref())
-                        ),
-                        Status::InvalidData,
-                    ));
+                    return Err(invalid_data(format!(
+                        "a bound BigQuery parameter stream returned a batch whose schema \
+                         differs from the one it declared: expected {}, got {}; every batch \
+                         of bound parameters must match the stream schema",
+                        describe_schema(&self.schema),
+                        describe_schema(batch.schema_ref())
+                    )));
                 }
                 Some(Err(source)) => {
-                    return Err(error(
-                        format!("failed to read the bound BigQuery parameter stream: {source}"),
-                        Status::InvalidData,
-                    ));
+                    return Err(invalid_data(format!(
+                        "failed to read the bound BigQuery parameter stream: {source}"
+                    )));
                 }
                 None => return Ok(None),
             }
@@ -318,15 +314,12 @@ pub(super) fn require_same_result_schema(expected: &Schema, found: &Schema) -> R
     if expected.fields() == found.fields() {
         return Ok(());
     }
-    Err(error(
-        format!(
-            "its result schema differs from that of parameter row 0: expected {}, got {}; every \
-             parameter row bound to one execute must yield the same result schema",
-            describe_schema(expected),
-            describe_schema(found)
-        ),
-        Status::InvalidData,
-    ))
+    Err(invalid_data(format!(
+        "its result schema differs from that of parameter row 0: expected {}, got {}; every \
+         parameter row bound to one execute must yield the same result schema",
+        describe_schema(expected),
+        describe_schema(found)
+    )))
 }
 
 /// A result schema as a diagnostic names it: its fields, in order, as `name: type`. Only the

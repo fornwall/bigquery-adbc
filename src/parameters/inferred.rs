@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use adbc_core::error::{Result, Status};
+use adbc_core::error::Result;
 use arrow_schema::{DataType, Field, Metadata, Schema};
 
-use crate::error::{error, not_implemented};
+use crate::error::{invalid_data, not_implemented};
 use crate::rest::model::{QueryParameter, QueryParameterType};
 use crate::types::{BIGQUERY_TYPE_METADATA_KEY, BigQueryType, RangeElement, insert_extension_metadata};
 
@@ -42,20 +42,16 @@ fn parameter_field(name: &str, parameter_type: Option<&QueryParameterType>) -> R
         ),
         "RANGE" => {
             let element_type = parameter_type.range_element_type.as_deref().ok_or_else(|| {
-                error(
-                    format!("BigQuery inferred RANGE parameter {name:?} has no element type"),
-                    Status::InvalidData,
-                )
+                invalid_data(format!(
+                    "BigQuery inferred RANGE parameter {name:?} has no element type"
+                ))
             })?;
             let Some(element) = RangeElement::from_rest(&element_type.r#type) else {
-                return Err(error(
-                    format!(
-                        "BigQuery inferred RANGE parameter {name:?} has unsupported element type \
-                         {}; use DATE, DATETIME, or TIMESTAMP",
-                        element_type.r#type
-                    ),
-                    Status::InvalidData,
-                ));
+                return Err(invalid_data(format!(
+                    "BigQuery inferred RANGE parameter {name:?} has unsupported element type \
+                     {}; use DATE, DATETIME, or TIMESTAMP",
+                    element_type.r#type
+                )));
             };
             // The bounds go through the same recursion as any other scalar, so a RANGE<TIMESTAMP>
             // whose element declares sub-microsecond precision is refused the same way a bare

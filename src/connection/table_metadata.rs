@@ -12,7 +12,7 @@ use crate::cancellation::Operation;
 use crate::connection::info::{TABLE, TABLE_TYPES};
 use crate::connection::sql_pattern::SqlPattern;
 use crate::diag::diag;
-use crate::error::{driver_defect, error};
+use crate::error::{driver_defect, invalid_data};
 use crate::identifiers::ProjectIdentifier;
 use crate::rest::metadata::{
     DatasetId, ListedTable, METADATA_PAGE_SIZE, MetadataClient, MetadataError, Page, Table, TableId, TableView,
@@ -31,10 +31,9 @@ fn accept_page_token(seen: &mut HashSet<String>, token: &str, subject: std::fmt:
     if seen.insert(token.to_owned()) {
         return Ok(());
     }
-    Err(error(
-        format!("BigQuery repeated a page token while listing {subject}"),
-        Status::InvalidData,
-    ))
+    Err(invalid_data(format!(
+        "BigQuery repeated a page token while listing {subject}"
+    )))
 }
 
 /// Which of a dataset's tables a scan keeps, and what it asks BigQuery about each.
@@ -152,10 +151,9 @@ impl BigQueryConnection {
                     })?;
                 for dataset_id in page.items {
                     if dataset_id.is_empty() {
-                        return Err(error(
-                            format!("BigQuery returned a dataset without an ID while listing project {project_id}"),
-                            Status::InvalidData,
-                        ));
+                        return Err(invalid_data(format!(
+                            "BigQuery returned a dataset without an ID while listing project {project_id}"
+                        )));
                     }
                     if db_schema.is_none_or(|pattern| pattern.matches(&dataset_id)) {
                         datasets.push(dataset_id);
@@ -455,10 +453,9 @@ fn listed_table_reference(
     dataset_id: &str,
 ) -> Result<TableReference> {
     let invalid = |problem: &str| {
-        error(
-            format!("BigQuery returned a table without {problem} while listing {project_id}.{dataset_id}"),
-            Status::InvalidData,
-        )
+        invalid_data(format!(
+            "BigQuery returned a table without {problem} while listing {project_id}.{dataset_id}"
+        ))
     };
     match reference {
         None => Err(invalid("a reference")),

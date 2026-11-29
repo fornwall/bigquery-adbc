@@ -7,10 +7,10 @@
 
 use std::sync::Arc;
 
-use adbc_core::error::{Result, Status};
+use adbc_core::error::Result;
 use arrow_schema::{DataType, Field, Fields, Schema};
 
-use crate::error::{error, invalid_argument};
+use crate::error::{invalid_argument, invalid_data};
 use crate::rest::model::{TableFieldSchema, TableSchema};
 use crate::types::decimal::{BigQueryDecimalType, bigquery_decimal_data_type};
 use crate::types::schema::convert_field;
@@ -134,14 +134,11 @@ fn with_column_decimal(values: &Field, column: &TableFieldSchema) -> Result<Fiel
         _ => return Ok(values.clone()),
     };
     let data_type = bigquery_decimal_data_type(family, column.precision, column.scale).map_err(|reason| {
-        error(
-            format!(
-                "BigQuery {} column {:?} has an invalid decimal shape: {reason}",
-                family.name(),
-                column.name
-            ),
-            Status::InvalidData,
-        )
+        invalid_data(format!(
+            "BigQuery {} column {:?} has an invalid decimal shape: {reason}",
+            family.name(),
+            column.name
+        ))
     })?;
     let mut values = values.clone().with_data_type(data_type);
     let metadata = values.metadata_mut();

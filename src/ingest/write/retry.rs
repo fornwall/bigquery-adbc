@@ -20,7 +20,7 @@ use google_cloud_gax::error::rpc::Code;
 use crate::cancellation::{self, Operation, gate};
 use crate::diag::diag;
 use crate::error::{
-    driver_defect, error, google_error, google_error_code, google_error_is_transient, summarize_errors,
+    driver_defect, error, google_error, google_error_code, google_error_is_transient, invalid_data, summarize_errors,
 };
 
 use super::AppendTarget;
@@ -192,10 +192,9 @@ fn append_failure(table_path: &str, source: AppendError, offset: i64) -> adbc_co
     match source {
         AppendError::Rpc { source, .. } => google_error(&context, source),
         // Avoid upstream's uncapped Debug dump of rejected rows and internal fields.
-        AppendError::RowErrors { row_errors, .. } => error(
-            format!("{context}: {}", row_failure_message(&row_errors, offset)),
-            Status::InvalidData,
-        ),
+        AppendError::RowErrors { row_errors, .. } => {
+            invalid_data(format!("{context}: {}", row_failure_message(&row_errors, offset)))
+        }
         source => {
             let status = if matches!(source, AppendError::UnexpectedEndOfStream) {
                 Status::IO

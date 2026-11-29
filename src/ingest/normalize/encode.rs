@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use adbc_core::error::{Result, Status};
+use adbc_core::error::Result;
 use arrow_array::builder::{IntervalMonthDayNanoBuilder, TimestampMicrosecondBuilder};
 use arrow_array::types::{
     ArrowPrimitiveType, DurationMicrosecondType, DurationMillisecondType, DurationNanosecondType, DurationSecondType,
@@ -19,7 +19,7 @@ use arrow_schema::TimeUnit;
 use super::downcast_array;
 use super::site::ValueSite;
 use super::validate::interval_out_of_range;
-use crate::error::error;
+use crate::error::invalid_data;
 use crate::types::temporal::{
     MICROSECONDS_PER_DAY, check_interval_micros, check_interval_months_days, civil_from_days,
     truncate_to_microsecond_precision,
@@ -47,13 +47,10 @@ where
         };
         let Some(nanoseconds) = duration_interval_nanoseconds(i128::from(value) * scale) else {
             let (name, row) = (site.name(), site.row(index));
-            return Err(error(
-                format!(
-                    "Arrow duration ingest field {name:?} contains an out-of-range value \
-                     at row {row}; the maximum is {MAX_DURATION_HOURS} hours"
-                ),
-                Status::InvalidData,
-            ));
+            return Err(invalid_data(format!(
+                "Arrow duration ingest field {name:?} contains an out-of-range value \
+                 at row {row}; the maximum is {MAX_DURATION_HOURS} hours"
+            )));
         };
         builder.append_value(arrow_buffer::IntervalMonthDayNano::new(0, 0, nanoseconds));
     }
@@ -138,13 +135,10 @@ fn pack_civil_datetime_micros(value: i64, site: &ValueSite<'_>, index: usize) ->
     let (year, month, day) = civil_from_days(days);
     if !(1..=9_999).contains(&year) {
         let (name, row) = (site.name(), site.row(index));
-        return Err(error(
-            format!(
-                "BigQuery RANGE<DATETIME> ingest field {name:?} contains an out-of-range value \
-                 at row {row}; BigQuery supports years 1 to 9999"
-            ),
-            Status::InvalidData,
-        ));
+        return Err(invalid_data(format!(
+            "BigQuery RANGE<DATETIME> ingest field {name:?} contains an out-of-range value \
+             at row {row}; BigQuery supports years 1 to 9999"
+        )));
     }
     let hours = time / MICROS_PER_HOUR;
     let time = time % MICROS_PER_HOUR;
@@ -159,6 +153,7 @@ fn pack_civil_datetime_micros(value: i64, site: &ValueSite<'_>, index: usize) ->
 
 #[cfg(test)]
 mod tests {
+    use adbc_core::error::Status;
     use arrow_array::cast::AsArray;
     use arrow_array::types::IntervalMonthDayNanoType;
     use arrow_array::{DurationNanosecondArray, DurationSecondArray};

@@ -1,6 +1,6 @@
 //! One bound row's values, rendered the way BigQuery spells its query parameter literals.
 
-use adbc_core::error::{Error, Result, Status};
+use adbc_core::error::{Error, Result};
 use arrow_array::downcast_dictionary_array;
 use arrow_array::types::{
     ArrowDictionaryKeyType, ArrowPrimitiveType, DecimalType, DurationMicrosecondType, DurationMillisecondType,
@@ -21,7 +21,7 @@ use arrow_schema::{DataType, IntervalUnit, TimeUnit};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
-use crate::error::{driver_defect, error, not_implemented};
+use crate::error::{driver_defect, invalid_data, not_implemented};
 use crate::rest::model::{QueryParameterType, QueryParameterValue, RangeValue};
 use crate::types::decimal::spans_full_physical_domain;
 use crate::types::temporal::{
@@ -362,7 +362,7 @@ fn planned<'a>(parameter_type: Option<&'a QueryParameterType>, array: &dyn Array
 /// element, it is `INVALID_DATA`: the value is at fault rather than how the statement was set up,
 /// which DB-API reports as `DataError`, the error PEP 249 names for a value out of range.
 fn invalid_value(message: String) -> Error {
-    error(message, Status::InvalidData)
+    invalid_data(message)
 }
 
 /// An Arrow array whose layout is not the one its own `DataType` or its planned parameter type

@@ -7,7 +7,7 @@ use std::time::Duration;
 use adbc_core::error::{Error, Result, Status};
 use reqwest::header::{HeaderValue, USER_AGENT as USER_AGENT_HEADER};
 
-use crate::error::{driver_defect, error, failed_to, request_error};
+use crate::error::{driver_defect, error, failed_to, invalid_data, request_error};
 use crate::runtime::process_id;
 
 #[cfg(test)]
@@ -206,16 +206,13 @@ pub(super) fn oversized_response_error(context: &str, declared: Option<u64>, bud
         Some(declared) => format!("the service announced a {declared}-byte response body"),
         None => "the response body kept arriving".to_owned(),
     };
-    error(
-        failed_to(
-            context,
-            format_args!(
-                "{detail}, over the driver's fixed {}-byte limit on a buffered response body",
-                budget.response_limit()
-            ),
+    invalid_data(failed_to(
+        context,
+        format_args!(
+            "{detail}, over the driver's fixed {}-byte limit on a buffered response body",
+            budget.response_limit()
         ),
-        Status::InvalidData,
-    )
+    ))
 }
 
 /// The driver's fixed `timeout` for `what` ("response-body", "query response-header", ...) elapsed.

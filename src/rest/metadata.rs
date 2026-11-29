@@ -22,7 +22,7 @@ use super::model::{
 };
 use crate::cancellation::{self, Operation};
 use crate::diag::diag;
-use crate::error::{error, named};
+use crate::error::{invalid_data, named};
 use crate::rest::client::RestClient;
 use crate::rest::jobs::may_have_created;
 use crate::rest::json::{JsonInt, JsonIntValue, decode_json, encode_json};
@@ -344,10 +344,9 @@ impl MetadataClient {
         changed: &str,
     ) -> Result<()> {
         if etag.is_empty() {
-            return Err(error(
-                format!("cannot {action}: BigQuery returned no ETag for the metadata precondition"),
-                Status::InvalidData,
-            ));
+            return Err(invalid_data(format!(
+                "cannot {action}: BigQuery returned no ETag for the metadata precondition"
+            )));
         }
         let url = response_fields(self.dataset_url(dataset), ETAG_FIELDS);
         let body = bytes::Bytes::from(body);
@@ -604,11 +603,7 @@ impl MetadataClient {
         let body = self.send_with_retry(operation, &url, Call::Get).await?;
         let location = Document::decode(&body, "BigQuery dataset metadata")?.value_or_default::<String>("location")?;
         if location.is_empty() {
-            return Err(error(
-                "BigQuery returned dataset metadata without a location",
-                Status::InvalidData,
-            )
-            .into());
+            return Err(invalid_data("BigQuery returned dataset metadata without a location").into());
         }
         Ok(location)
     }
@@ -775,12 +770,8 @@ impl<T> Page<T> {
         let mut document = Document::decode(body, what)?;
         let entries: Vec<&RawValue> = match document.field(key) {
             None => Vec::new(),
-            Some(raw) => serde_json::from_slice(raw.get().as_bytes()).map_err(|_| {
-                error(
-                    format!("BigQuery returned {what} whose {key} is not an array"),
-                    Status::InvalidData,
-                )
-            })?,
+            Some(raw) => serde_json::from_slice(raw.get().as_bytes())
+                .map_err(|_| invalid_data(format!("BigQuery returned {what} whose {key} is not an array")))?,
         };
         Ok(Self {
             items: entries
@@ -848,10 +839,9 @@ impl<'a> Document<'a> {
     fn object(document: &'a RawValue, what: &'static str) -> Result<Self> {
         // The value is already parsed, so the only way it fails to read as a map is not being one.
         let Ok(fields) = serde_json::from_slice(document.get().as_bytes()) else {
-            return Err(error(
-                format!("BigQuery returned {what} that is not a JSON object"),
-                Status::InvalidData,
-            ));
+            return Err(invalid_data(format!(
+                "BigQuery returned {what} that is not a JSON object"
+            )));
         };
         Ok(Self { fields, what })
     }
@@ -883,12 +873,7 @@ impl<'a> Document<'a> {
             .map(|raw| {
                 serde_json::from_slice::<JsonInt<T>>(raw.get().as_bytes())
                     .map(|value| value.0)
-                    .map_err(|_| {
-                        error(
-                            format!("BigQuery returned {} with a non-integer {key}", self.what),
-                            Status::InvalidData,
-                        )
-                    })
+                    .map_err(|_| invalid_data(format!("BigQuery returned {} with a non-integer {key}", self.what)))
             })
             .transpose()
     }

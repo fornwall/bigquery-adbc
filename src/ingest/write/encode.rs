@@ -12,7 +12,7 @@ use arrow_schema::SchemaRef;
 use google_cloud_bigquery::model::{ArrowRecordBatch, ArrowSchema};
 
 use crate::arrow_ipc_bigquery::writer::{PlannedBatch, Writer, encode_schema};
-use crate::error::{driver_defect, error, invalid_argument};
+use crate::error::{driver_defect, error, invalid_argument, invalid_data};
 use crate::ingest::normalize::normalize_rows;
 
 use super::window::{scaled, window_rows};
@@ -33,20 +33,12 @@ pub(in crate::ingest) fn read_batch(
     batch: std::result::Result<RecordBatch, arrow_schema::ArrowError>,
     input_schema: &SchemaRef,
 ) -> Result<RecordBatch> {
-    let batch = batch.map_err(|source| {
-        error(
-            format!("failed to read BigQuery ingest input: {source}"),
-            Status::InvalidData,
-        )
-    })?;
+    let batch = batch.map_err(|source| invalid_data(format!("failed to read BigQuery ingest input: {source}")))?;
     if batch.schema_ref() != input_schema {
-        return Err(error(
-            format!(
-                "BigQuery ingest input changed schema mid-stream: expected {input_schema}, got {}",
-                batch.schema_ref()
-            ),
-            Status::InvalidData,
-        ));
+        return Err(invalid_data(format!(
+            "BigQuery ingest input changed schema mid-stream: expected {input_schema}, got {}",
+            batch.schema_ref()
+        )));
     }
     Ok(batch)
 }
@@ -119,12 +111,8 @@ pub(super) struct ChunkEncoder {
 impl ChunkEncoder {
     /// Serializes the schema and computes the remaining request budget.
     pub(super) fn new(schema: SchemaRef) -> Result<(Self, ArrowSchema)> {
-        let schema_bytes = encode_schema(&schema).map_err(|source| {
-            error(
-                format!("failed to serialize BigQuery ingest Arrow schema: {source}"),
-                Status::InvalidData,
-            )
-        })?;
+        let schema_bytes = encode_schema(&schema)
+            .map_err(|source| invalid_data(format!("failed to serialize BigQuery ingest Arrow schema: {source}")))?;
         let (target_batch_bytes, max_batch_bytes) = append_batch_size_limits(schema_bytes.len())?;
         Ok((
             Self {
@@ -196,12 +184,10 @@ impl ChunkEncoder {
         let mut row_count = window.num_rows();
         loop {
             let candidate = window.slice(0, row_count);
-            let planned_batch = self.writer.plan_batch(&candidate).map_err(|source| {
-                error(
-                    format!("failed to serialize BigQuery ingest batch: {source}"),
-                    Status::InvalidData,
-                )
-            })?;
+            let planned_batch = self
+                .writer
+                .plan_batch(&candidate)
+                .map_err(|source| invalid_data(format!("failed to serialize BigQuery ingest batch: {source}")))?;
             let serialized_size = planned_batch.framed_size();
             if serialized_size <= self.target_batch_bytes || (row_count == 1 && serialized_size <= self.max_batch_bytes)
             {

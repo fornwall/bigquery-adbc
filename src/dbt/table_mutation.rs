@@ -7,11 +7,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use adbc_core::error::{Result, Status};
+use adbc_core::error::Result;
 
 use crate::BigQueryStatementOption;
 use crate::cancellation::Operation;
-use crate::error::error;
+use crate::error::invalid_data;
 use crate::query::{ExecutionContext, QualifiedTableName};
 use crate::rest::metadata::TableView;
 use crate::rest::model::{PolicyTagList, TableFieldSchema, TableSchema};
@@ -69,10 +69,7 @@ impl TableMutationOptions {
                         ))
                     })?;
                 let mut schema = metadata.schema.ok_or_else(|| {
-                    error(
-                        format!("BigQuery returned table metadata without a schema for {table}"),
-                        Status::InvalidData,
-                    )
+                    invalid_data(format!("BigQuery returned table metadata without a schema for {table}"))
                 })?;
                 apply_column_metadata(&mut schema, self.descriptions.as_deref(), self.policy_tags.as_deref());
                 // Preserve the complete schema, including REPEATED modes. Like dbt Core, write

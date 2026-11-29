@@ -15,7 +15,7 @@ use google_cloud_bigquery::write::format::Arrow;
 use google_cloud_gax::error::Error as GoogleError;
 
 use crate::cancellation::Operation;
-use crate::error::{append_remedy, error, google_error, google_error_is_transient, summarize_errors};
+use crate::error::{append_remedy, error, google_error, google_error_is_transient, invalid_data, summarize_errors};
 
 mod encode;
 mod retry;
@@ -247,15 +247,12 @@ impl StreamWriter<'_> {
         let stream = writer.write_stream();
         let finalized = close_stream_call(|| writer.finalize(), "finalize", stream, table_path).await?;
         if finalized.row_count != stream_rows(*total_rows) {
-            return Err(error(
-                format!(
-                    "BigQuery finalized ingest stream {stream} for {table_path} with {} rows, \
-                     but {total_rows} were appended; no rows were committed, so the ingest \
-                     can be retried",
-                    finalized.row_count
-                ),
-                Status::InvalidData,
-            ));
+            return Err(invalid_data(format!(
+                "BigQuery finalized ingest stream {stream} for {table_path} with {} rows, \
+                 but {total_rows} were appended; no rows were committed, so the ingest \
+                 can be retried",
+                finalized.row_count
+            )));
         }
         Ok(())
     }

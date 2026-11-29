@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use adbc_core::error::{Error, Result, Status};
+use adbc_core::error::{Error, Result};
 use arrow_array::types::{Decimal32Type, Decimal64Type, Decimal128Type, Decimal256Type, DecimalType};
 use arrow_array::{Array, ArrayRef, PrimitiveArray};
 use arrow_buffer::i256;
@@ -11,7 +11,7 @@ use arrow_schema::{DataType, Field};
 
 use super::downcast_array;
 use super::site::ValueSite;
-use crate::error::error;
+use crate::error::invalid_data;
 use crate::types::decimal::{BigQueryDecimalType, DecimalMapping, spans_full_physical_domain};
 use crate::{BIGQUERY_FIELD_METADATA_PRECISION, BIGQUERY_FIELD_METADATA_SCALE};
 
@@ -208,13 +208,10 @@ fn decimal_array<T: DecimalType>(
         .with_precision_and_scale(precision, scale)
         .map(|values| Arc::new(values) as ArrayRef)
         .map_err(|source| {
-            error(
-                format!(
-                    "failed to normalize BigQuery ingest decimal field {:?}: {source}",
-                    site.name()
-                ),
-                Status::InvalidData,
-            )
+            invalid_data(format!(
+                "failed to normalize BigQuery ingest decimal field {:?}: {source}",
+                site.name()
+            ))
         })
 }
 
@@ -249,10 +246,9 @@ fn misfit_error(misfit: Misfit, target: Target, site: &ValueSite<'_>, index: usi
         ),
         Misfit::IntegerDigits => format!("more integer digits than its column's {target} holds"),
     };
-    error(
-        format!("Arrow decimal ingest field {name:?} holds a value at row {row} with {reason}"),
-        Status::InvalidData,
-    )
+    invalid_data(format!(
+        "Arrow decimal ingest field {name:?} holds a value at row {row} with {reason}"
+    ))
 }
 
 #[cfg(test)]

@@ -120,7 +120,7 @@ fn with_link(failure: adbc_core::error::Error) -> adbc_core::error::Error {
 /// without parameters, a `?` draws the same refusal, which only binding answers.
 #[test]
 fn a_refused_placeholder_style_names_the_parameter_mode_to_set() {
-    let refused = |message: &str| crate::error::error(message, Status::InvalidArguments);
+    let refused = |message: &str| crate::error::invalid_argument(message);
     let named = "invalidQuery: Named parameters are not supported at [1:8] (HTTP 400)";
     let positional = "invalidQuery: Positional parameters are not supported at [1:8] (HTTP 400)";
     for (sent, message, hint) in [
@@ -204,7 +204,7 @@ fn a_type_refusal_names_the_untyped_null_field_it_came_from() {
     let other_refusal = "Query parameter 'x' not found at [1:8]";
     for (schema, failure) in [
         (&annotated, failure(Status::InvalidArguments)),
-        (&untyped, crate::error::error(other_refusal, Status::InvalidArguments)),
+        (&untyped, crate::error::invalid_argument(other_refusal)),
         (&untyped, failure(Status::IO)),
         (
             &Schema::new(vec![Field::new("s", DataType::Utf8, true)]),

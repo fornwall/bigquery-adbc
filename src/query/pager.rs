@@ -2,12 +2,11 @@
 
 use std::collections::VecDeque;
 
-use adbc_core::error::Status;
 use arrow_schema::ArrowError;
 
 use crate::cancellation::Operation;
 use crate::diag::diag;
-use crate::error::{error, job_name, with_job_link};
+use crate::error::{invalid_data, job_name, with_job_link};
 use crate::pipeline::{BATCH_SIZE, ResultSink};
 use crate::rest::jobs::{JobClient, JobReference, QueryResultsRead};
 use crate::rows::RestRow;
@@ -71,9 +70,8 @@ impl QueryPager {
                 return Ok(Some(Vec::new()));
             };
             let Some(reference) = self.reference.as_ref() else {
-                return Err(external(error(
+                return Err(external(invalid_data(
                     "BigQuery returned a result page token without a durable job reference",
-                    Status::InvalidData,
                 )));
             };
             let external = |source| external(with_job_link(source, Some(reference)));
@@ -108,9 +106,8 @@ impl QueryPager {
                     .await
                     .map_err(external)?;
             if !response.job_complete {
-                return Err(external(error(
+                return Err(external(invalid_data(
                     "a BigQuery result pagination response unexpectedly reports an incomplete job",
-                    Status::InvalidData,
                 )));
             }
             // A later page's `errors` are ignored: the job has completed, and the field also
@@ -126,10 +123,7 @@ impl QueryPager {
                 .as_ref()
                 .is_some_and(|token| self.seen_tokens.contains(token))
             {
-                return Err(external(error(
-                    "BigQuery repeated a query result page token",
-                    Status::InvalidData,
-                )));
+                return Err(external(invalid_data("BigQuery repeated a query result page token")));
             }
             if &canonical != reference {
                 if let Some(operation) = self.operation.as_ref() {

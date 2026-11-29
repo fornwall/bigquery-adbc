@@ -11,7 +11,7 @@ use tokio::time::Instant;
 use crate::BigQueryStatementOption;
 use crate::cancellation::Operation;
 use crate::diag::diag;
-use crate::error::{error, record_json_status_details, record_rpc_code, rpc_code_status};
+use crate::error::{error, invalid_data, record_json_status_details, record_rpc_code, rpc_code_status};
 use crate::rest::client::RestClient;
 use crate::rest::jobs::JOB_WAIT_OUTAGE;
 use crate::rest::json::decode_json;
@@ -246,10 +246,7 @@ impl<'a> LroPoller<'a> {
         } else {
             Err((
                 RetryClass::Final,
-                error(
-                    format!("the response to {context} is not a JSON object"),
-                    Status::InvalidData,
-                ),
+                invalid_data(format!("the response to {context} is not a JSON object")),
             ))
         }
     }
@@ -293,10 +290,9 @@ impl<'a> LroPoller<'a> {
                     Err(failure) => break failure,
                 },
                 Some(_) => {
-                    return Err(self.left_running(error(
-                        format!("the response to {context} has a non-boolean done field"),
-                        Status::InvalidData,
-                    )));
+                    return Err(self.left_running(invalid_data(format!(
+                        "the response to {context} has a non-boolean done field"
+                    ))));
                 }
             }
         };
@@ -385,17 +381,11 @@ pub(super) fn resource_name(response: &JsonValue, what: &str) -> Result<String> 
         .get("name")
         .and_then(JsonValue::as_str)
         .filter(|name| !name.is_empty())
-        .ok_or_else(|| {
-            error(
-                format!("the BigQuery {what} response carries no resource name"),
-                Status::InvalidData,
-            )
-        })?;
+        .ok_or_else(|| invalid_data(format!("the BigQuery {what} response carries no resource name")))?;
     if name.split('/').any(|segment| matches!(segment, "" | "." | "..")) {
-        return Err(error(
-            format!("the BigQuery {what} response carries an invalid resource name"),
-            Status::InvalidData,
-        ));
+        return Err(invalid_data(format!(
+            "the BigQuery {what} response carries an invalid resource name"
+        )));
     }
     Ok(name.to_owned())
 }

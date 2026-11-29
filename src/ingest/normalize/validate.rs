@@ -6,7 +6,7 @@
 //! request is built, so the rejection names the column and the rule rather than arriving as a
 //! service error against an opaque row.
 
-use adbc_core::error::{Error, Result, Status};
+use adbc_core::error::{Error, Result};
 use arrow_array::types::ByteArrayType;
 use arrow_array::types::{
     ArrowPrimitiveType, Date32Type, Date64Type, Decimal32Type, Decimal64Type, Decimal128Type, Decimal256Type,
@@ -20,7 +20,7 @@ use arrow_schema::{DataType, Field, IntervalUnit, TimeUnit};
 use super::site::ValueSite;
 use super::{downcast_array, normalized_array_type_error};
 use crate::BIGQUERY_FIELD_METADATA_MAX_LENGTH;
-use crate::error::error;
+use crate::error::invalid_data;
 use crate::types::decimal::spans_full_physical_domain;
 use crate::types::temporal::{
     IntervalOutOfRange, MICROSECONDS_PER_DAY, MILLISECONDS_PER_DAY, NANOSECONDS_PER_DAY, SECONDS_PER_DAY,
@@ -53,13 +53,10 @@ fn validate_range_order<T: ArrowPrimitiveType>(start: &ArrayRef, end: &ArrayRef,
         .position(|(start, end)| matches!((start, end), (Some(start), Some(end)) if start >= end));
     if let Some(index) = invalid {
         let (name, row) = (site.name(), site.row(index));
-        return Err(error(
-            format!(
-                "BigQuery RANGE ingest field {name:?} has a lower bound greater than or equal \
-                 to its upper bound at row {row}"
-            ),
-            Status::InvalidData,
-        ));
+        return Err(invalid_data(format!(
+            "BigQuery RANGE ingest field {name:?} has a lower bound greater than or equal \
+             to its upper bound at row {row}"
+        )));
     }
     Ok(())
 }
@@ -108,13 +105,10 @@ pub(super) fn validate_scalar_values(column: &ArrayRef, site: &ValueSite<'_>) ->
 
 fn out_of_calendar_range(kind: &str, site: &ValueSite<'_>, index: usize) -> Error {
     let (name, row) = (site.name(), site.row(index));
-    error(
-        format!(
-            "Arrow {kind} ingest field {name:?} contains an out-of-range value at row {row}; \
-             BigQuery supports years 1 to 9999"
-        ),
-        Status::InvalidData,
-    )
+    invalid_data(format!(
+        "Arrow {kind} ingest field {name:?} contains an out-of-range value at row {row}; \
+         BigQuery supports years 1 to 9999"
+    ))
 }
 
 /// Validates one primitive array with a fast whole-buffer scan followed by an exact diagnostic.
@@ -186,13 +180,10 @@ fn validate_date64_values(column: &ArrayRef, site: &ValueSite<'_>) -> Result<()>
             Misfit::OutOfRange => out_of_calendar_range("date", site, index),
             Misfit::PartialDay => {
                 let (name, row) = (site.name(), site.row(index));
-                error(
-                    format!(
-                        "Arrow Date64 ingest field {name:?} holds a value at row {row} that is \
-                         not a whole day, which a BigQuery DATE cannot store"
-                    ),
-                    Status::InvalidData,
-                )
+                invalid_data(format!(
+                    "Arrow Date64 ingest field {name:?} holds a value at row {row} that is \
+                     not a whole day, which a BigQuery DATE cannot store"
+                ))
             }
         },
     )
@@ -232,13 +223,10 @@ where
         |&value| (!T::is_valid_decimal_precision(value, precision)).then_some(()),
         |index, ()| {
             let (name, row) = (site.name(), site.row(index));
-            error(
-                format!(
-                    "Arrow decimal ingest field {name:?} contains a value outside its declared \
-                     precision {precision} at row {row}"
-                ),
-                Status::InvalidData,
-            )
+            invalid_data(format!(
+                "Arrow decimal ingest field {name:?} contains a value outside its declared \
+                 precision {precision} at row {row}"
+            ))
         },
     )
 }
@@ -264,13 +252,10 @@ fn validate_interval_day_time_values(column: &ArrayRef, site: &ValueSite<'_>) ->
 /// Reports the INTERVAL component a validating scan found outside BigQuery's range.
 pub(super) fn interval_out_of_range(component: IntervalOutOfRange, site: &ValueSite<'_>, index: usize) -> Error {
     let (name, row) = (site.name(), site.row(index));
-    error(
-        format!(
-            "Arrow interval ingest field {name:?} has a {component} at row {row}, outside \
-             BigQuery's supported range"
-        ),
-        Status::InvalidData,
-    )
+    invalid_data(format!(
+        "Arrow interval ingest field {name:?} has a {component} at row {row}, outside \
+         BigQuery's supported range"
+    ))
 }
 
 fn validate_time_values<T>(column: &ArrayRef, site: &ValueSite<'_>, upper_bound: T::Native) -> Result<()>
@@ -284,13 +269,10 @@ where
         |value| (!(T::Native::default()..upper_bound).contains(value)).then_some(()),
         |index, ()| {
             let (name, row) = (site.name(), site.row(index));
-            error(
-                format!(
-                    "Arrow time ingest field {name:?} contains an out-of-range value at row \
-                     {row}; a time must be within one day"
-                ),
-                Status::InvalidData,
-            )
+            invalid_data(format!(
+                "Arrow time ingest field {name:?} contains an out-of-range value at row \
+                 {row}; a time must be within one day"
+            ))
         },
     )
 }
@@ -329,13 +311,10 @@ pub(super) fn validate_max_length(column: &ArrayRef, field: &Field, site: &Value
         return Ok(());
     };
     let (name, row) = (site.name(), site.row(index));
-    Err(error(
-        format!(
-            "BigQuery ingest field {name:?} holds a value of {length} {unit} at row {row}, longer \
-             than its declared maximum length of {limit}"
-        ),
-        Status::InvalidData,
-    ))
+    Err(invalid_data(format!(
+        "BigQuery ingest field {name:?} holds a value of {length} {unit} at row {row}, longer \
+         than its declared maximum length of {limit}"
+    )))
 }
 
 /// The first live value of `array` whose `length` exceeds `limit`, with that length.

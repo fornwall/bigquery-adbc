@@ -6,7 +6,7 @@ use arrow_array::RecordBatchReader;
 
 use crate::cancellation::Operation;
 use crate::diag::diag;
-use crate::error::{error, job_name, with_job_link};
+use crate::error::{error, invalid_argument, job_name, with_job_link};
 use crate::pipeline::spawn_result_reader;
 use crate::rest::jobs::{JobClient, JobReference};
 use crate::storage_read::{Opened, ResultTable};
@@ -159,14 +159,11 @@ fn rows_exceed_rest_error(storage_read_failure: Option<adbc_core::error::Error>)
             reason.message = format!("{CONTEXT}, and Storage Read could not read it: {}", reason.message);
             reason
         }
-        None => error(
-            format!(
-                "{CONTEXT}; it can only be read through the Storage Read API: set {} to false and \
-                 grant bigquery.readsessions.create",
-                crate::BigQueryStatementOption::UseStorageApiDisabledClient.as_str()
-            ),
-            Status::InvalidArguments,
-        ),
+        None => invalid_argument(format!(
+            "{CONTEXT}; it can only be read through the Storage Read API: set {} to false and \
+             grant bigquery.readsessions.create",
+            crate::BigQueryStatementOption::UseStorageApiDisabledClient.as_str()
+        )),
     }
 }
 

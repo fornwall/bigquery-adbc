@@ -1,3 +1,5 @@
+use adbc_core::error::Status;
+
 use super::*;
 use crate::rest::json::decode_json;
 use crate::test_support::errors::assert_message_omits;

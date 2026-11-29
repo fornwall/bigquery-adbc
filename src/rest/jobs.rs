@@ -19,7 +19,9 @@ use crate::BigQueryDatabaseOption;
 use crate::cancellation::{self, Operation};
 use crate::clients::{DatasetKey, DatasetLocations};
 use crate::diag::diag;
-use crate::error::{append_remedy, error, failure_reason, invalid_argument, job_name, with_job_link, with_job_verdict};
+use crate::error::{
+    append_remedy, error, failure_reason, invalid_argument, invalid_data, job_name, with_job_link, with_job_verdict,
+};
 use crate::identifiers::ProjectIdentifier;
 use crate::rest::client::RestClient;
 use crate::rest::json::{decode_json, encode_json};
@@ -184,10 +186,6 @@ fn matches_project(requested: &str, returned: &str) -> bool {
     let is_number = |value: &str| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit());
     requested == returned
         || (is_number(requested) && !is_number(returned) && ProjectIdentifier::try_new(returned).is_some())
-}
-
-fn invalid_data(message: String) -> adbc_core::error::Error {
-    error(message, Status::InvalidData)
 }
 
 static ID_COUNTER: AtomicU64 = AtomicU64::new(0);

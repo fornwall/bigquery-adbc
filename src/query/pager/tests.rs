@@ -1,5 +1,7 @@
 use serde_json::json;
 
+use adbc_core::error::Status;
+
 use super::*;
 use crate::rows::RestValue;
 use crate::test_support::cancellation::job_client;

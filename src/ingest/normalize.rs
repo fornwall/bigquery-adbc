@@ -7,7 +7,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use adbc_core::error::{Result, Status};
+use adbc_core::error::Result;
 use arrow_array::{
     Array, ArrayRef, FixedSizeListArray, LargeListArray, LargeListViewArray, ListArray, ListViewArray, RecordBatch,
     StructArray, new_null_array,
@@ -15,7 +15,7 @@ use arrow_array::{
 use arrow_buffer::{ArrowNativeType, NullBuffer};
 use arrow_schema::{DataType, Field, IntervalUnit, SchemaRef};
 
-use crate::error::{driver_defect, error};
+use crate::error::{driver_defect, invalid_data};
 use crate::types::cast::cast_column;
 use crate::types::range_metadata;
 
@@ -75,12 +75,8 @@ pub(crate) fn normalize_rows(batch: RecordBatch, schema: SchemaRef, first_row: u
         return Ok(batch);
     }
     // Keep every source column so a narrower schema cannot silently discard input data.
-    RecordBatch::try_new(schema, columns.into_owned()).map_err(|source| {
-        error(
-            format!("failed to normalize BigQuery ingest batch: {source}"),
-            Status::InvalidData,
-        )
-    })
+    RecordBatch::try_new(schema, columns.into_owned())
+        .map_err(|source| invalid_data(format!("failed to normalize BigQuery ingest batch: {source}")))
 }
 
 fn requires_same_type_value_normalization(column: &ArrayRef, field: &Field) -> bool {
@@ -137,10 +133,9 @@ fn mask_struct_child(column: &ArrayRef, field: &Field, parent_nulls: &NullBuffer
         .nulls(NullBuffer::union(column.nulls(), Some(parent_nulls)))
         .build()
         .map_err(|source| {
-            error(
-                format!("BigQuery ingest struct child field {name:?} is invalid: {source}"),
-                Status::InvalidData,
-            )
+            invalid_data(format!(
+                "BigQuery ingest struct child field {name:?} is invalid: {source}"
+            ))
         })?;
     Ok(arrow_array::make_array(data))
 }
@@ -189,14 +184,11 @@ fn normalize_column(column: &ArrayRef, field: &Field, site: &ValueSite<'_>) -> R
             StructArray::try_new(fields.clone(), columns.into_owned(), array.nulls().cloned())
                 .map(|array| Arc::new(array) as ArrayRef)
                 .map_err(|source| {
-                    error(
-                        format!(
-                            "BigQuery ingest struct field {:?} is invalid: {source}; the bound \
-                             column needs one child array per struct field",
-                            site.name()
-                        ),
-                        Status::InvalidData,
-                    )
+                    invalid_data(format!(
+                        "BigQuery ingest struct field {:?} is invalid: {source}; the bound \
+                         column needs one child array per struct field",
+                        site.name()
+                    ))
                 })
         }
         (DataType::List(_), DataType::List(item)) => {

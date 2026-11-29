@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use adbc_core::error::{Result, Status};
+use adbc_core::error::Result;
 use serde::{Deserialize, Serialize};
 
 use super::csv_load::LoadConfiguration;
@@ -11,7 +11,7 @@ use super::lro::PollBackoff;
 use super::table_copy::CopyConfiguration;
 use crate::BigQueryDatabaseOption;
 use crate::cancellation::Operation;
-use crate::error::{append_remedy, error, job_error, job_name, with_job_link};
+use crate::error::{append_remedy, invalid_data, job_error, job_name, with_job_link};
 use crate::query::{ExecutionContext, QualifiedTableName, StatementQueryOptions};
 use crate::rest::jobs::{JobClient, JobReference, may_still_run, next_identity};
 use crate::rest::json::decode_json;
@@ -238,10 +238,10 @@ fn decode_polled_job(body: &[u8], reference: &JobReference, what: &str) -> Resul
         }
         _ => "contained no state".to_owned(),
     };
-    Err(error(
-        format!("BigQuery {what} job {} poll {problem}", job_name(reference)),
-        Status::InvalidData,
-    ))
+    Err(invalid_data(format!(
+        "BigQuery {what} job {} poll {problem}",
+        job_name(reference)
+    )))
 }
 
 #[cfg(test)]

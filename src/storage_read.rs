@@ -27,7 +27,7 @@ use google_cloud_gax::streaming::ResponseStream;
 use crate::arrow_ipc_bigquery::reader::{decode_record_batch_message, decode_schema};
 use crate::cancellation::{Operation, gate};
 use crate::clients::ClientState;
-use crate::error::{error, google_error, google_error_code, google_error_is_transient};
+use crate::error::{google_error, google_error_code, google_error_is_transient, invalid_data, not_implemented};
 use crate::pipeline::{ProducerTask, QueryResultOptions, ResultSink, spawn_result_reader, task_failure};
 use crate::rest::jobs::JobReference;
 use crate::rest::metadata::TableId;
@@ -114,9 +114,8 @@ pub(crate) fn reader(
     // `CreateReadSession` refuses table decorators, which a destination naming one partition
     // (`table$20240101`) carries; no table name may contain `$`.
     if destination.table.table_id.contains('$') {
-        return Ok(Opened::Fallback(error(
+        return Ok(Opened::Fallback(not_implemented(
             "the destination table names a partition, which Storage Read cannot read",
-            Status::NotImplemented,
         )));
     }
     let max_streams = if options.unordered_read {
@@ -141,15 +140,13 @@ pub(crate) fn reader(
         };
         if session.streams.is_empty() {
             // An empty session has nothing to read; REST reports the same emptiness for less work.
-            return Ok(Opened::Fallback(error(
+            return Ok(Opened::Fallback(invalid_data(
                 "the read session has no streams to read",
-                Status::InvalidData,
             )));
         }
         let Some(arrow_schema) = session.arrow_schema() else {
-            return Ok(Opened::Fallback(error(
+            return Ok(Opened::Fallback(invalid_data(
                 "the read session declared no Arrow schema",
-                Status::InvalidData,
             )));
         };
         // Check the session's Arrow schema (a lone IPC schema message) before any reader reaches
@@ -159,11 +156,11 @@ pub(crate) fn reader(
             Ok(schema) => schema,
             Err(ArrowError::NotYetImplemented(reason)) => {
                 let reason = format!("the Storage Read schema uses an unsupported Arrow encoding ({reason})");
-                return Ok(Opened::Fallback(error(reason, Status::NotImplemented)));
+                return Ok(Opened::Fallback(not_implemented(reason)));
             }
             Err(source) => {
                 let message = format!("failed to decode the BigQuery Storage Read session schema: {source}");
-                return Err(error(message, Status::InvalidData));
+                return Err(invalid_data(message));
             }
         };
         let plan = match reshape_plans(&session_schema, &schema) {
@@ -173,7 +170,7 @@ pub(crate) fn reader(
                     "the Storage Read schema cannot be reconciled with the driver's Arrow schema \
                      ({reason})"
                 );
-                return Ok(Opened::Fallback(error(reason, Status::NotImplemented)));
+                return Ok(Opened::Fallback(not_implemented(reason)));
             }
         };
         let streams = session.streams.into_iter().map(|stream| stream.name).collect();
@@ -520,13 +517,10 @@ async fn open_read_rows(
 
 /// An inconsistent response cannot be resumed safely: its row count determines the next offset.
 fn dropped_rows_failure(stream: &str, first_row: i64, rows: i64, what: &str) -> ArrowError {
-    ArrowError::ExternalError(Box::new(error(
-        format!(
-            "BigQuery Storage Read stream {stream} reported {rows} rows at offset {first_row} in \
-             a response that {what}"
-        ),
-        Status::InvalidData,
-    )))
+    ArrowError::ExternalError(Box::new(invalid_data(format!(
+        "BigQuery Storage Read stream {stream} reported {rows} rows at offset {first_row} in \
+         a response that {what}"
+    ))))
 }
 
 fn read_rows_failure(source: GoogleError) -> ArrowError {
@@ -576,13 +570,10 @@ async fn decode_batches(
         let decoded = crate::runtime::run_bounded_result_work(permit, move || {
             let batch = decode_record_batch_message(&serialized, source)?;
             if i64::try_from(batch.num_rows()) != Ok(row_count) {
-                return Err(ArrowError::ExternalError(Box::new(error(
-                    format!(
-                        "BigQuery Storage Read reported {row_count} rows but its Arrow batch contains {}",
-                        batch.num_rows()
-                    ),
-                    Status::InvalidData,
-                ))));
+                return Err(ArrowError::ExternalError(Box::new(invalid_data(format!(
+                    "BigQuery Storage Read reported {row_count} rows but its Arrow batch contains {}",
+                    batch.num_rows()
+                )))));
             }
             reshape(batch, &target, &plan)
         })

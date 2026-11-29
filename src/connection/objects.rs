@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use adbc_core::error::{Result, Status};
+use adbc_core::error::Result;
 use adbc_core::schemas;
 use arrow_array::{ArrayRef, Int16Array, RecordBatch, RecordBatchReader, StringArray, StructArray};
 
@@ -13,7 +13,7 @@ use super::arrow::{
 };
 use super::sql_pattern::SqlPattern;
 use super::table_metadata::ScannedTable;
-use crate::error::error;
+use crate::error::invalid_data;
 use crate::rest::model::{TableConstraints, TableFieldSchema, TableSchema};
 use crate::types::BigQueryType;
 use crate::types::schema::googlesql_type_literal;
@@ -306,13 +306,10 @@ fn object_constraints(constraints: TableConstraints) -> Result<Vec<ObjectConstra
     }
     for foreign_key in constraints.foreign_keys {
         let referenced_table = foreign_key.referenced_table.ok_or_else(|| {
-            error(
-                format!(
-                    "BigQuery returned foreign key {:?} without a referenced table",
-                    foreign_key.name
-                ),
-                Status::InvalidData,
-            )
+            invalid_data(format!(
+                "BigQuery returned foreign key {:?} without a referenced table",
+                foreign_key.name
+            ))
         })?;
         let mut column_names = Vec::with_capacity(foreign_key.column_references.len());
         let mut column_usage = Vec::with_capacity(foreign_key.column_references.len());

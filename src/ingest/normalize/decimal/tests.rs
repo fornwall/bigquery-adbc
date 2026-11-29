@@ -6,6 +6,8 @@ use arrow_array::types::Decimal128Type;
 use arrow_array::{Decimal32Array, Decimal128Array, Decimal256Array};
 use arrow_schema::Field;
 
+use adbc_core::error::Status;
+
 use super::*;
 use crate::test_support::arrow::decimal_array;
 

@@ -3,6 +3,8 @@ use std::sync::Weak;
 use arrow_array::{Array, ArrayRef, Int64Array, RecordBatchIterator, StringArray, UInt64Array};
 use arrow_schema::{DataType, Field, Metadata, TimeUnit};
 
+use adbc_core::error::Status;
+
 use super::*;
 use crate::BIGQUERY_SCHEMA_METADATA_QUERY_ID;
 use crate::cancellation::operation_reader;

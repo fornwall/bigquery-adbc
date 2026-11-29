@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use adbc_core::error::{Result, Status};
+use adbc_core::error::Result;
 use arrow_array::{
     Array, ArrayRef, GenericListArray, GenericListViewArray, ListArray, OffsetSizeTrait, new_empty_array,
 };
@@ -21,7 +21,7 @@ use arrow_schema::{DataType, Field};
 
 use super::site::ValueSite;
 use super::{downcast_array, normalize_column};
-use crate::error::{driver_defect, error};
+use crate::error::{driver_defect, invalid_data};
 
 pub(super) fn normalize_list_column(
     column: &ArrayRef,
@@ -49,10 +49,9 @@ pub(super) fn normalize_list_column(
         let offsets = array.offsets().clone().subtract(array.offsets().first());
         Arc::new(
             ListArray::try_new(item.clone(), offsets, values, None).map_err(|source| {
-                error(
-                    format!("BigQuery ingest list field {field_name:?} is invalid: {source}"),
-                    Status::InvalidData,
-                )
+                invalid_data(format!(
+                    "BigQuery ingest list field {field_name:?} is invalid: {source}"
+                ))
             })?,
         )
     };
@@ -87,13 +86,10 @@ fn reject_null_list_elements(column: &ArrayRef, site: &ValueSite<'_>) -> Result<
         return Ok(());
     };
     let row = site.list_elements(list.value_offsets(), 0).row(element);
-    Err(error(
-        format!(
-            "BigQuery ingest list field {field_name:?} contains a NULL array element at row \
-             {row}; a BigQuery array cannot contain NULL"
-        ),
-        Status::InvalidData,
-    ))
+    Err(invalid_data(format!(
+        "BigQuery ingest list field {field_name:?} contains a NULL array element at row \
+         {row}; a BigQuery array cannot contain NULL"
+    )))
 }
 
 /// The compacted i32 offsets of a normalized list plus the retained child value ranges.
@@ -186,10 +182,9 @@ pub(super) fn normalize_noncanonical_list_column(
     let normalized = ListArray::try_new(item.clone(), OffsetBuffer::new(normalized_offsets.into()), values, None)
         .map(|array| Arc::new(array) as ArrayRef)
         .map_err(|source| {
-            error(
-                format!("failed to build normalized BigQuery ingest list field {field_name:?}: {source}"),
-                Status::InvalidData,
-            )
+            invalid_data(format!(
+                "failed to build normalized BigQuery ingest list field {field_name:?}: {source}"
+            ))
         })?;
     reject_null_list_elements(&normalized, site)?;
     Ok(normalized)
@@ -215,10 +210,9 @@ pub(super) fn normalize_list_view_column<O: OffsetSizeTrait>(
 
 fn checked_list_length_add(current: i32, additional: usize, field_name: &str) -> Result<i32> {
     let overflow = || {
-        error(
-            format!("BigQuery ingest list field {field_name:?} exceeds Arrow i32 offsets"),
-            Status::InvalidData,
-        )
+        invalid_data(format!(
+            "BigQuery ingest list field {field_name:?} exceeds Arrow i32 offsets"
+        ))
     };
     let additional = i32::try_from(additional).map_err(|_| overflow())?;
     current.checked_add(additional).ok_or_else(overflow)

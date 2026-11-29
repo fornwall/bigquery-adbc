@@ -2,10 +2,10 @@
 //!
 //! Errors name the document rather than quoting it. [`JsonInt`] handles REST 64-bit integers.
 
-use adbc_core::error::{Error, Result, Status};
+use adbc_core::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::error::{driver_defect, error};
+use crate::error::{driver_defect, invalid_data};
 
 /// Encodes one request body. `what` names the document in the error, as a noun phrase: "the
 /// BigQuery table description".
@@ -36,14 +36,11 @@ pub(crate) fn decode_failure(what: &str, source: &serde_json::Error) -> Error {
         serde_json::error::Category::Data => "unexpected JSON structure",
         serde_json::error::Category::Eof => "incomplete JSON",
     };
-    error(
-        format!(
-            "failed to decode {what}: {detail} at line {} column {}",
-            source.line(),
-            source.column(),
-        ),
-        Status::InvalidData,
-    )
+    invalid_data(format!(
+        "failed to decode {what}: {detail} at line {} column {}",
+        source.line(),
+        source.column(),
+    ))
 }
 
 /// One BigQuery REST 64-bit integer, on the wire and back.

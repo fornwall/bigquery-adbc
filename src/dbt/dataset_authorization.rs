@@ -12,7 +12,7 @@ use super::{dataset_reference, parse_json_object};
 use crate::BigQueryStatementOption;
 use crate::cancellation::Operation;
 use crate::diag::diag;
-use crate::error::{error, invalid_argument, option_value_json};
+use crate::error::{invalid_argument, invalid_data, option_value_json};
 use crate::identifiers::{ProjectIdentifier, validate_dataset_id};
 use crate::query::{ExecutionContext, QualifiedTableName};
 use crate::rest::json::{encode_failure, encode_json};
@@ -119,13 +119,10 @@ async fn canonical_view_project(
         .filter(|project| !project.bytes().all(|byte| byte.is_ascii_digit()))
         .and_then(ProjectIdentifier::try_new)
         .ok_or_else(|| {
-            error(
-                format!(
-                    "BigQuery returned no canonical project ID for authorized view {view}; use \
-                     the canonical project ID in the view name"
-                ),
-                Status::InvalidData,
-            )
+            invalid_data(format!(
+                "BigQuery returned no canonical project ID for authorized view {view}; use \
+                 the canonical project ID in the view name"
+            ))
         })
 }
 

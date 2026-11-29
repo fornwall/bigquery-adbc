@@ -35,7 +35,7 @@ use crate::connection::sql_pattern::SqlPattern;
 use crate::connection::statistics::{
     StatisticCatalog, StatisticDbSchema, statistic_names_reader, statistics_reader, table_statistics,
 };
-use crate::error::error;
+use crate::error::invalid_data;
 use crate::identifiers::ProjectIdentifier;
 use crate::pipeline::QueryResultOptions;
 use crate::query::{ExecutionContext, read_query_partition};
@@ -385,13 +385,10 @@ impl Connection for BigQueryConnection {
                 Some(table_schema) => table_schema,
                 None if ![VIEW, MATERIALIZED_VIEW].contains(&table.table_type.as_str()) => &no_columns,
                 None => {
-                    return Err(error(
-                        format!(
-                            "BigQuery returned view metadata without a schema for \
-                             {project_id}.{dataset_id}.{table_name}; its SQL may no longer compile"
-                        ),
-                        Status::InvalidData,
-                    ));
+                    return Err(invalid_data(format!(
+                        "BigQuery returned view metadata without a schema for \
+                         {project_id}.{dataset_id}.{table_name}; its SQL may no longer compile"
+                    )));
                 }
             };
             let schema = convert_schema(table_schema)?;

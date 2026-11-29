@@ -11,7 +11,7 @@ use bytes::Bytes;
 
 use crate::cancellation::{self, Operation};
 use crate::diag::diag;
-use crate::error::{error, with_job_link, with_job_verdict};
+use crate::error::{invalid_data, with_job_link, with_job_verdict};
 use crate::identifiers::ProjectIdentifier;
 use crate::rest::jobs::{JobClient, JobReference, QueryAnswer};
 use crate::rest::json::decode_json;
@@ -66,9 +66,8 @@ async fn execute_jobs_query(
         // one checks it explicitly before accepting the result.
         operation.map_or(Ok(()), Operation::check)?;
         if plan.job_creation == QueryJobCreation::Required {
-            return Err(AttemptFailure::Request(error(
+            return Err(AttemptFailure::Request(invalid_data(
                 "BigQuery query requiring a durable job returned without a job reference",
-                Status::InvalidData,
             )));
         }
     }
@@ -92,12 +91,10 @@ async fn execute_jobs_query(
         }
         return Ok(completed(attempt, metadata, response.page(), None));
     }
-    let reference = metadata.job_reference.clone().ok_or_else(|| {
-        error(
-            "an incomplete BigQuery jobs.query response has no job reference to poll",
-            Status::InvalidData,
-        )
-    })?;
+    let reference = metadata
+        .job_reference
+        .clone()
+        .ok_or_else(|| invalid_data("an incomplete BigQuery jobs.query response has no job reference to poll"))?;
     let page = poll_until_complete(attempt, &reference, &mut metadata).await?;
     let job = describe_unnamed_statement(attempt, &mut metadata).await?;
     Ok(completed(attempt, metadata, page, job))
@@ -195,9 +192,8 @@ async fn execute_jobs_insert(
     metadata.job_reference.clone_from(&canonical);
     if plan.options.dry_run {
         if !response.is_done() {
-            return Err(AttemptFailure::Request(error(
+            return Err(AttemptFailure::Request(invalid_data(
                 "a BigQuery dry-run jobs.insert response is missing a completed status",
-                Status::InvalidData,
             )));
         }
         return Ok(completed(attempt, metadata, QueryPage::default(), Some(response)));

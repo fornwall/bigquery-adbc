@@ -24,7 +24,7 @@ use super::statement::PythonModelOptions;
 use super::{region_segment, resource_path, resource_segment};
 use crate::BigQueryStatementOption;
 use crate::cancellation::Operation;
-use crate::error::{error, invalid_state, not_found};
+use crate::error::{error, invalid_data, invalid_state, not_found};
 use crate::query::ExecutionContext;
 use crate::rest::json::encode_json;
 use crate::rest::request::Request;
@@ -124,13 +124,10 @@ async fn run(poller: &mut LroPoller<'_>, request: &NotebookExecutionJob<'_>) -> 
         .map(|(job, _)| job)
         .filter(|job| job.rsplit('/').nth(1) == Some("notebookExecutionJobs"))
         .ok_or_else(|| {
-            error(
-                format!(
-                    "the BigQuery Vertex AI notebook execution operation {operation_name} does \
-                     not name a job; the BigQuery {OPERATION} may still be running"
-                ),
-                Status::InvalidData,
-            )
+            invalid_data(format!(
+                "the BigQuery Vertex AI notebook execution operation {operation_name} does not \
+                 name a job; the BigQuery {OPERATION} may still be running"
+            ))
         })?
         .to_owned();
     poller.name = Some(job_name.clone());
@@ -209,10 +206,9 @@ async fn runtime_template(poller: &LroPoller<'_>, request: &NotebookExecutionJob
             None | Some(JsonValue::Null) => None,
             Some(JsonValue::Array(templates)) => templates.first(),
             Some(_) => {
-                return Err(error(
-                    format!("the response to {context} has a non-array notebookRuntimeTemplates field"),
-                    Status::InvalidData,
-                ));
+                return Err(invalid_data(format!(
+                    "the response to {context} has a non-array notebookRuntimeTemplates field"
+                )));
             }
         };
         if let Some(template) = templates {
@@ -224,19 +220,15 @@ async fn runtime_template(poller: &LroPoller<'_>, request: &NotebookExecutionJob
             Some(JsonValue::String(token)) if token.is_empty() => break,
             Some(JsonValue::String(token)) => {
                 if !page_tokens.insert(token.to_owned()) {
-                    return Err(error(
-                        format!("the response to {context} repeated a page token"),
-                        Status::InvalidData,
-                    ));
+                    return Err(invalid_data(format!("the response to {context} repeated a page token")));
                 }
                 url.truncate(first_page_url_len);
                 let _ = write!(url, "&pageToken={}", escape_url_component(token));
             }
             Some(_) => {
-                return Err(error(
-                    format!("the response to {context} has a non-string nextPageToken field"),
-                    Status::InvalidData,
-                ));
+                return Err(invalid_data(format!(
+                    "the response to {context} has a non-string nextPageToken field"
+                )));
             }
         }
     }
@@ -306,15 +298,12 @@ fn job_outcome(state: &str, job: &JsonValue, job_name: &str) -> Option<Result<()
             NO_FAILURE_DETAIL,
         ))),
         state if NON_TERMINAL_JOB_STATES.contains(&state) => None,
-        state => Some(Err(error(
-            format!(
-                "{} reported the unrecognized state {state:?}; the driver knows no outcome for \
-                 it and waits only on {}",
-                context(),
-                NON_TERMINAL_JOB_STATES.join(", "),
-            ),
-            Status::InvalidData,
-        ))),
+        state => Some(Err(invalid_data(format!(
+            "{} reported the unrecognized state {state:?}; the driver knows no outcome for \
+             it and waits only on {}",
+            context(),
+            NON_TERMINAL_JOB_STATES.join(", "),
+        )))),
     }
 }
 

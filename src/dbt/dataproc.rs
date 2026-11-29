@@ -23,7 +23,7 @@ use super::statement::PythonModelOptions;
 use super::{region_segment, resource_path, resource_segment};
 use crate::BigQueryStatementOption;
 use crate::cancellation::Operation;
-use crate::error::{error, invalid_argument};
+use crate::error::{error, invalid_argument, invalid_data};
 use crate::query::ExecutionContext;
 use crate::rest::jobs::next_identity;
 use crate::rest::json::encode_json;
@@ -285,10 +285,9 @@ fn finished(submission: Submission, completed: &JsonValue, name: &str) -> Result
     // A `done` operation with neither an error nor a readable state reports no outcome, which is
     // an error rather than an assumption of success.
     let Some(state) = text(state) else {
-        return Err(error(
-            format!("the BigQuery {what} {name} completed without reporting a terminal state"),
-            Status::InvalidData,
-        ));
+        return Err(invalid_data(format!(
+            "the BigQuery {what} {name} completed without reporting a terminal state"
+        )));
     };
     if state == succeeded {
         return Ok(());

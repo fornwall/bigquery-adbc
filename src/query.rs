@@ -7,13 +7,13 @@
 
 use std::sync::Arc;
 
-use adbc_core::error::{Result, Status};
+use adbc_core::error::Result;
 use arrow_array::RecordBatchReader;
 use arrow_schema::Schema;
 
 use crate::cancellation::Operation;
 use crate::clients::ClientState;
-use crate::error::error;
+use crate::error::invalid_data;
 use crate::identifiers::ProjectIdentifier;
 use crate::parameters::{ParameterMode, QueryParameters, parameter_schema};
 use crate::runtime::SharedRuntime;
@@ -274,12 +274,10 @@ pub(crate) fn execute_parameter_schema(
         }),
         "BigQuery parameter schema dry run failed",
     )?;
-    let parameters = metadata.undeclared_query_parameters.as_deref().ok_or_else(|| {
-        error(
-            "BigQuery parameter schema dry run completed without query statistics",
-            Status::InvalidData,
-        )
-    })?;
+    let parameters = metadata
+        .undeclared_query_parameters
+        .as_deref()
+        .ok_or_else(|| invalid_data("BigQuery parameter schema dry run completed without query statistics"))?;
     parameter_schema(parameters)
 }
 
@@ -313,10 +311,7 @@ fn describe_query(
 fn dry_run_schema(metadata: &response::QueryMetadata) -> Result<arrow_schema::SchemaRef> {
     const CONTEXT: &str = "BigQuery dry run";
     if metadata.schema.is_none() && metadata.statement_type.is_empty() {
-        return Err(error(
-            format!("{CONTEXT} completed without a result schema"),
-            Status::InvalidData,
-        ));
+        return Err(invalid_data(format!("{CONTEXT} completed without a result schema")));
     }
     result_schema(metadata.schema.as_ref(), &metadata.statement_type, CONTEXT)
         .map(|schema| schema_with_rest_metadata(schema, metadata))
@@ -354,12 +349,12 @@ pub(crate) fn begin_in_new_session(
         &options,
         "beginning a BigQuery transaction in a new session failed",
     )?;
-    complete.metadata.session_id.as_deref().map(Arc::from).ok_or_else(|| {
-        error(
-            "BigQuery began a transaction in a new session without returning the session's ID",
-            Status::InvalidData,
-        )
-    })
+    complete
+        .metadata
+        .session_id
+        .as_deref()
+        .map(Arc::from)
+        .ok_or_else(|| invalid_data("BigQuery began a transaction in a new session without returning the session's ID"))
 }
 
 #[cfg(test)]

@@ -14,7 +14,7 @@ use arrow_schema::Schema;
 
 use crate::cancellation::Operation;
 use crate::clients::ClientState;
-use crate::error::{append_remedy, error, invalid_state};
+use crate::error::{append_remedy, error, invalid_state, not_found};
 use crate::identifiers::{ProjectIdentifier, write_quoted_identifier};
 use crate::query::{QueryContext, QueryDefaults, execute_driver_statement};
 use crate::rest::metadata::{MetadataClient, MetadataError, Table, TableId, TableView};
@@ -568,10 +568,7 @@ fn without_verdict(status: Status) -> bool {
 }
 
 fn missing_target(table: TableId<'_>) -> adbc_core::error::Error {
-    error(
-        format!("BigQuery ingest target {table} does not exist"),
-        Status::NotFound,
-    )
+    not_found(format!("BigQuery ingest target {table} does not exist"))
 }
 
 fn already_exists(table: TableId<'_>) -> String {

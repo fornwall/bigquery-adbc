@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use adbc_core::error::{Result, Status};
+use adbc_core::error::Result;
 use arrow_schema::SchemaRef;
 
-use crate::error::error;
+use crate::error::invalid_data;
 use crate::rest::model::TableSchema;
 use crate::schema_metadata::legacy;
 use crate::types::schema::convert_schema;
@@ -75,16 +75,15 @@ pub(super) fn schema_with_rest_metadata(mut schema: SchemaRef, metadata: &QueryM
 pub(super) fn result_schema(schema: Option<&TableSchema>, statement_type: &str, context: &str) -> Result<SchemaRef> {
     match schema {
         Some(schema) => convert_schema(schema),
-        None if statement_type == "SELECT" => Err(error(
-            format!("{context} completed without a result schema"),
-            Status::InvalidData,
-        )),
+        None if statement_type == "SELECT" => Err(invalid_data(format!("{context} completed without a result schema"))),
         None => convert_schema(&TableSchema::default()),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use adbc_core::error::Status;
+
     use super::*;
 
     #[test]
