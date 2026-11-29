@@ -351,17 +351,6 @@ fn view_and_external_table_metadata_use_the_go_driver_keys() {
     assert_eq!(table_schema_metadata(sparse), Metadata::from([("Type", "EXTERNAL")]));
 }
 
-#[test]
-fn epoch_milliseconds_format_as_rfc3339() {
-    for (epoch_ms, expected) in [
-        (0_i64, "1970-01-01T00:00:00Z"),
-        (1_767_225_600_000, "2026-01-01T00:00:00Z"),
-        (951_827_696_789, "2000-02-29T12:34:56.789Z"),
-    ] {
-        assert_eq!(format_rfc3339_millis(epoch_ms), expected, "{epoch_ms}");
-    }
-}
-
 /// `get_table_schema`'s three components each come from the argument when it is given and from
 /// the connection or database default when it is not.
 #[test]

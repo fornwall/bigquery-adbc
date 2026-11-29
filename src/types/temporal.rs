@@ -105,6 +105,22 @@ pub(crate) fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (year, month, day)
 }
 
+/// Unix epoch milliseconds as RFC 3339 UTC, such as `2000-02-29T12:34:56.789Z`. A whole second
+/// omits its `.000` unless `always_millis`.
+pub(crate) fn format_epoch_millis(epoch_ms: i64, always_millis: bool) -> String {
+    let seconds = epoch_ms.div_euclid(1_000);
+    let millis = epoch_ms.rem_euclid(1_000);
+    let (year, month, day) = civil_from_days(seconds.div_euclid(SECONDS_PER_DAY));
+    let second_of_day = seconds.rem_euclid(SECONDS_PER_DAY);
+    let (hour, minute, second) = (second_of_day / 3_600, second_of_day % 3_600 / 60, second_of_day % 60);
+    let date_time = format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}");
+    if always_millis || millis != 0 {
+        format!("{date_time}.{millis:03}Z")
+    } else {
+        format!("{date_time}Z")
+    }
+}
+
 /// A civil (proleptic Gregorian) date bound far wider than any calendar, past which
 /// [`days_from_civil`] clamps rather than overflowing.
 const CIVIL_COMPONENT_BOUND: i64 = 1 << 40;

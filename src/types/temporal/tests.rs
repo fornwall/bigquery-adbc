@@ -1,4 +1,18 @@
-use super::{civil_from_days, days_from_civil, nanoseconds_to_microseconds, truncate_to_microsecond_precision};
+use super::{
+    civil_from_days, days_from_civil, format_epoch_millis, nanoseconds_to_microseconds,
+    truncate_to_microsecond_precision,
+};
+
+#[test]
+fn epoch_milliseconds_format_as_rfc3339() {
+    for (epoch_ms, expected) in [
+        (0_i64, "1970-01-01T00:00:00Z"),
+        (1_767_225_600_000, "2026-01-01T00:00:00Z"),
+        (951_827_696_789, "2000-02-29T12:34:56.789Z"),
+    ] {
+        assert_eq!(format_epoch_millis(epoch_ms, false), expected, "{epoch_ms}");
+    }
+}
 
 #[test]
 fn truncates_towards_zero() {

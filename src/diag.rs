@@ -20,7 +20,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::types::temporal::{SECONDS_PER_DAY, civil_from_days};
+use crate::types::temporal::format_epoch_millis;
 
 /// The environment variable selecting the most verbose level written.
 const LOG_LEVEL: &str = "ADBC_DRIVER_BIGQUERY_LOG_LEVEL";
@@ -133,16 +133,7 @@ fn format_line(timestamp: SystemTime, line: Arguments<'_>) -> String {
         Ok(elapsed) => i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX),
         Err(before) => -i64::try_from(before.duration().as_nanos().div_ceil(1_000_000)).unwrap_or(i64::MAX),
     };
-    let seconds = millis.div_euclid(1_000);
-    let (year, month, day) = civil_from_days(seconds.div_euclid(SECONDS_PER_DAY));
-    let second_of_day = seconds.rem_euclid(SECONDS_PER_DAY);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z [bigquery-adbc] {line}\n",
-        second_of_day / 3_600,
-        second_of_day % 3_600 / 60,
-        second_of_day % 60,
-        millis.rem_euclid(1_000),
-    )
+    format!("{} [bigquery-adbc] {line}\n", format_epoch_millis(millis, true))
 }
 
 /// Writes a diagnostic event: `diag!(Warn, "format {}", args)`.

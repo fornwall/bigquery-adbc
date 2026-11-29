@@ -8,7 +8,7 @@ use super::table_metadata::bigquery_table_type;
 use crate::error::{invalid_argument, invalid_state};
 use crate::identifiers::{ProjectIdentifier, is_dot_segment};
 use crate::rest::metadata::Table;
-use crate::types::temporal::civil_from_days;
+use crate::types::temporal::format_epoch_millis;
 
 /// Schema-level metadata mirroring the dbt-labs Go driver's `GetTableSchema` contract.
 ///
@@ -56,7 +56,8 @@ pub(super) fn table_schema_metadata(table: Table) -> Metadata {
     // Governs time and range partitioning alike.
     insert_option(&mut metadata, "RequirePartitionFilter", table.require_partition_filter);
     if let Some(epoch_ms) = table.expiration_time.filter(|&ms| ms > 0) {
-        metadata.insert("ExpirationTime", format_rfc3339_millis(epoch_ms));
+        // dbt 2.0 parses this with an RFC 3339 parser, so the rendering must be exact.
+        metadata.insert("ExpirationTime", format_epoch_millis(epoch_ms, false));
     }
     if let Some(external) = table.external_data_configuration {
         for (key, value) in [
@@ -170,27 +171,6 @@ fn insert_duration(metadata: &mut Metadata, key: &str, millis: Option<u64>) {
 /// driver does.
 fn to_json(value: &impl serde::Serialize) -> String {
     serde_json::to_string(value).expect("strings serialize to JSON")
-}
-
-/// Formats Unix epoch milliseconds as RFC 3339 UTC, e.g. `2026-01-01T00:00:00Z`.
-///
-/// dbt 2.0 parses `ExpirationTime` with an RFC 3339 parser, so the rendering must be exact.
-pub(super) fn format_rfc3339_millis(epoch_ms: i64) -> String {
-    let seconds = epoch_ms.div_euclid(1_000);
-    let millis = epoch_ms.rem_euclid(1_000);
-    let (year, month, day) = civil_from_days(seconds.div_euclid(86_400));
-    let second_of_day = seconds.rem_euclid(86_400);
-    let fraction = if millis == 0 {
-        String::new()
-    } else {
-        format!(".{millis:03}")
-    };
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}{fraction}Z",
-        second_of_day / 3_600,
-        second_of_day % 3_600 / 60,
-        second_of_day % 60,
-    )
 }
 
 pub(super) fn resolve_table_reference<'a>(
