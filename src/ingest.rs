@@ -14,7 +14,7 @@ use arrow_schema::Schema;
 
 use crate::cancellation::Operation;
 use crate::clients::ClientState;
-use crate::error::error;
+use crate::error::{append_remedy, error};
 use crate::identifiers::{ProjectIdentifier, write_quoted_identifier};
 use crate::query::{QueryContext, QueryDefaults, execute_driver_statement};
 use crate::rest::metadata::{MetadataClient, MetadataError, Table, TableId, TableView};
@@ -206,39 +206,31 @@ pub(crate) fn execute_ingest(
         // leaves intact), so a replace that fails while uploading keeps the old rows. From here
         // the ingest runs to its commit uncancellable: a cancel interrupting a TRUNCATE that had
         // landed would leave the table empty with the new rows uncommitted.
-        truncate_table(&context, table, None).map_err(|mut failure| {
-            failure.message = format!(
-                "{}; none of this ingest's rows were committed",
-                failure.message
-            );
-            failure
-        })?;
+        truncate_table(&context, table, None)
+            .map_err(|failure| noted(failure, "none of this ingest's rows were committed"))?;
     }
     context
         .runtime
         .block_on(stream.commit(&table_path))
-        .map_err(|failure| {
-            let CommitFailure {
-                error: mut failure,
-                outcome_unknown,
-            } = failure;
-            match plan {
-                TablePlan::Truncate => {
-                    failure.message = format!(
-                        "{}; this replace had already emptied {table}",
-                        failure.message
-                    );
-                    failure
-                }
-                TablePlan::Recreate => recreated(failure, table),
-                // The commit says whether its rows can be retried, but not that a `create`
-                // retry would only meet the table this one created.
-                TablePlan::Create if options.mode == IngestMode::Create => {
-                    kept_created_table(failure, table, "kept", outcome_unknown)
-                }
-                TablePlan::Reuse | TablePlan::Create => failure,
+        .map_err(|failure: CommitFailure| match plan {
+            TablePlan::Truncate => noted(
+                failure.error,
+                &format!("this replace had already emptied {table}"),
+            ),
+            TablePlan::Recreate => recreated(failure.error, table),
+            // The commit says whether its rows can be retried, but not that a `create` retry
+            // would only meet the table this one created.
+            TablePlan::Create if options.mode == IngestMode::Create => {
+                kept_created_table(failure.error, table, "kept", failure.outcome_unknown)
             }
+            TablePlan::Reuse | TablePlan::Create => failure.error,
         })
+}
+
+/// `failure` with `note` appended to its message, ahead of any job link (see [`append_remedy`]).
+fn noted(mut failure: adbc_core::error::Error, note: &str) -> adbc_core::error::Error {
+    append_remedy(&mut failure, note);
+    failure
 }
 
 /// Tells the caller of a failed `create` that the table it created remains, so a retry in that
@@ -248,7 +240,7 @@ pub(crate) fn execute_ingest(
 /// ended without BigQuery's verdict, every row may already be in the table, and appending them
 /// again would write each twice.
 fn kept_created_table(
-    mut failure: adbc_core::error::Error,
+    failure: adbc_core::error::Error,
     table: TableId<'_>,
     outcome: &str,
     rows_may_be_committed: bool,
@@ -262,22 +254,22 @@ fn kept_created_table(
              table and retry"
         )
     };
-    failure.message = format!(
-        "{}; the ingest {outcome} the table it created, {table}; {remedy}",
-        failure.message
-    );
-    failure
+    noted(
+        failure,
+        &format!("the ingest {outcome} the table it created, {table}; {remedy}"),
+    )
 }
 
 /// Tells the caller of a `replace` that failed after recreating its target that the old table's
 /// rows are gone, since nothing else in the failure would.
-fn recreated(mut failure: adbc_core::error::Error, table: TableId<'_>) -> adbc_core::error::Error {
-    failure.message = format!(
-        "{}; this replace had already recreated {table} with the bound schema, so its previous \
-         rows are gone",
-        failure.message
-    );
-    failure
+fn recreated(failure: adbc_core::error::Error, table: TableId<'_>) -> adbc_core::error::Error {
+    noted(
+        failure,
+        &format!(
+            "this replace had already recreated {table} with the bound schema, so its previous \
+             rows are gone"
+        ),
+    )
 }
 
 /// How long BigQuery may take over ingest DDL nothing can cancel, counted from the job's creation.
@@ -551,15 +543,16 @@ fn run_ingest_ddl(
         },
     )
     .map_err(|source| {
-        let mut failure = labelled(source);
-        if without_verdict(failure.status) {
-            failure.message = format!(
-                "{}; BigQuery may still have {done} {table}, in which case its previous rows are \
-                 gone",
-                failure.message
-            );
+        let failure = labelled(source);
+        if !without_verdict(failure.status) {
+            return failure;
         }
-        failure
+        noted(
+            failure,
+            &format!(
+                "BigQuery may still have {done} {table}, in which case its previous rows are gone"
+            ),
+        )
     })
 }
 
@@ -601,16 +594,18 @@ fn create_table(
             // before it was sent, or unable to connect), or that BigQuery refused on every
             // attempt, created nothing and says nothing more.
             if start.started() && without_verdict(failure.status) {
-                failure.message = format!(
-                    "{}; BigQuery may still have created {table}",
-                    failure.message
+                append_remedy(
+                    &mut failure,
+                    &format!("BigQuery may still have created {table}"),
                 );
                 if mode == IngestMode::Create {
-                    failure.message = format!(
-                        "{}; retry with \
-                         {ADBC_INGEST_OPTION_MODE}={ADBC_INGEST_OPTION_MODE_CREATE_APPEND:?}, \
-                         which writes into it if it exists, or check for it before retrying",
-                        failure.message
+                    append_remedy(
+                        &mut failure,
+                        &format!(
+                            "retry with \
+                             {ADBC_INGEST_OPTION_MODE}={ADBC_INGEST_OPTION_MODE_CREATE_APPEND:?}, \
+                             which writes into it if it exists, or check for it before retrying"
+                        ),
                     );
                 }
             }

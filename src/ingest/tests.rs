@@ -609,31 +609,59 @@ fn a_truncate_without_an_answer_warns_that_the_old_rows_may_be_gone() {
 /// The `TRUNCATE` before a `replace`'s commit runs outside cancellation, so only BigQuery can
 /// end it: queued behind a busy reservation it would otherwise hold the statement forever. It
 /// carries a job timeout of the driver's own, which no option named in the failure can change,
-/// and the failure says the new rows went uncommitted.
+/// and the failure says the new rows went uncommitted, ahead of the job's console link once the
+/// job is known.
 #[test]
 fn a_truncate_bigquery_stops_leaves_the_replace_uncommitted() {
     let matching = table(&json!([{"name": "id", "type": "INTEGER", "mode": "REQUIRED"}]));
-    let stopped = "Job execution was cancelled: Job timed out after 600 sec";
-    let (outcome, requests, storage) = ingest_against_mocks(
-        vec![ok(matching), (499, error_body("stopped", stopped))],
-        MockPlan::default(),
-        IngestMode::Replace,
-        reading(one_id_batch()),
-    );
-    let failure = outcome.unwrap_err();
-    assert_failure(
-        &failure,
-        Status::Timeout,
-        &[
-            "failed to empty BigQuery ingest target project.dataset.events",
-            "BigQuery may still have emptied project.dataset.events",
-            "none of this ingest's rows were committed",
-        ],
-    );
-    assert_message_omits(&failure, &["bigquery.query.job_timeout"]);
-    assert_eq!(requests[1].sql(), "TRUNCATE TABLE `project.dataset.events`");
-    assert_eq!(requests[1].body["jobTimeoutMs"], json!("600000"));
-    assert_eq!(storage.finalized(), (Some(1), false));
+    let stopped = json!({
+        "reason": "stopped",
+        "message": "Job execution was cancelled: Job timed out after 600 sec"
+    });
+    let job = json!({"projectId": "billing-project", "jobId": "job-1", "location": "EU"});
+    let link = " (Query: https://console.cloud.google.com/bigquery?project=billing-project\
+                &j=bq:EU:job-1&page=queryresults)";
+    for (answers, ending) in [
+        (vec![(499, json!({"error": {"errors": [stopped]}}))], ""),
+        (
+            vec![
+                ok(json!({"jobComplete": false, "jobReference": job})),
+                ok(json!({"jobComplete": true, "jobReference": job, "errors": [stopped]})),
+                ok(
+                    json!({"jobReference": job, "status": {"state": "DONE", "errorResult": stopped}}),
+                ),
+            ],
+            link,
+        ),
+    ] {
+        let (outcome, requests, storage) = ingest_against_mocks(
+            [vec![ok(matching.clone())], answers].concat(),
+            MockPlan::default(),
+            IngestMode::Replace,
+            reading(one_id_batch()),
+        );
+        let failure = outcome.unwrap_err();
+        assert_failure(
+            &failure,
+            Status::Timeout,
+            &[
+                "failed to empty BigQuery ingest target project.dataset.events",
+                "BigQuery may still have emptied project.dataset.events",
+                "none of this ingest's rows were committed",
+            ],
+        );
+        assert!(
+            failure.message.ends_with(&format!(
+                "none of this ingest's rows were committed{ending}"
+            )),
+            "{}",
+            failure.message
+        );
+        assert_message_omits(&failure, &["bigquery.query.job_timeout"]);
+        assert_eq!(requests[1].sql(), "TRUNCATE TABLE `project.dataset.events`");
+        assert_eq!(requests[1].body["jobTimeoutMs"], json!("600000"));
+        assert_eq!(storage.finalized(), (Some(1), false));
+    }
 }
 
 /// A bound schema with no columns is refused before any request in every mode. `tables.insert`
