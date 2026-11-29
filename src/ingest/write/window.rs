@@ -96,16 +96,10 @@ fn addressed_bytes(
     let width = |bytes: usize| bytes.saturating_mul(rows);
     match column.data_type() {
         DataType::Null => null_bytes(target, rows),
-        DataType::Utf8 => offset_span(column.as_string::<i32>().value_offsets(), offset, rows)
-            .saturating_add(width(4)),
-        DataType::LargeUtf8 => offset_span(column.as_string::<i64>().value_offsets(), offset, rows)
-            .saturating_add(width(4)),
-        DataType::Binary => offset_span(column.as_binary::<i32>().value_offsets(), offset, rows)
-            .saturating_add(width(4)),
-        DataType::LargeBinary => {
-            offset_span(column.as_binary::<i64>().value_offsets(), offset, rows)
-                .saturating_add(width(4))
-        }
+        DataType::Utf8 => byte_span(column.as_string::<i32>().value_offsets(), offset, rows),
+        DataType::LargeUtf8 => byte_span(column.as_string::<i64>().value_offsets(), offset, rows),
+        DataType::Binary => byte_span(column.as_binary::<i32>().value_offsets(), offset, rows),
+        DataType::LargeBinary => byte_span(column.as_binary::<i64>().value_offsets(), offset, rows),
         DataType::FixedSizeBinary(size) => {
             width(usize::try_from(*size).unwrap_or_default().saturating_add(4))
         }
@@ -174,25 +168,25 @@ fn dictionary_bytes<K: ArrowDictionaryKeyType>(
         DataType::Utf8 => {
             let offsets = values.as_string::<i32>().value_offsets();
             keyed_bytes(array, target, offset, rows, limit, |key| {
-                offset_span(offsets, key, 1).saturating_add(4)
+                byte_span(offsets, key, 1)
             })
         }
         DataType::LargeUtf8 => {
             let offsets = values.as_string::<i64>().value_offsets();
             keyed_bytes(array, target, offset, rows, limit, |key| {
-                offset_span(offsets, key, 1).saturating_add(4)
+                byte_span(offsets, key, 1)
             })
         }
         DataType::Binary => {
             let offsets = values.as_binary::<i32>().value_offsets();
             keyed_bytes(array, target, offset, rows, limit, |key| {
-                offset_span(offsets, key, 1).saturating_add(4)
+                byte_span(offsets, key, 1)
             })
         }
         DataType::LargeBinary => {
             let offsets = values.as_binary::<i64>().value_offsets();
             keyed_bytes(array, target, offset, rows, limit, |key| {
-                offset_span(offsets, key, 1).saturating_add(4)
+                byte_span(offsets, key, 1)
             })
         }
         _ => keyed_bytes(array, target, offset, rows, limit, |key| {
@@ -277,12 +271,14 @@ fn list_view_bytes<O: OffsetSizeTrait>(
     bytes
 }
 
-/// The values a byte or list array's offsets address for rows `offset..offset + rows`.
-fn offset_span<O: OffsetSizeTrait>(offsets: &[O], offset: usize, rows: usize) -> usize {
-    match (offsets.get(offset), offsets.get(offset + rows)) {
+/// The bytes rows `offset..offset + rows` of a byte array with `offsets` take once normalized:
+/// the values the offsets address, and one 4-byte offset a row.
+fn byte_span<O: OffsetSizeTrait>(offsets: &[O], offset: usize, rows: usize) -> usize {
+    let values = match (offsets.get(offset), offsets.get(offset + rows)) {
         (Some(start), Some(end)) => end.as_usize().saturating_sub(start.as_usize()),
         _ => 0,
-    }
+    };
+    values.saturating_add(rows.saturating_mul(4))
 }
 
 fn view_bytes<T: ByteViewType + ?Sized>(
