@@ -4,57 +4,55 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 ## [Unreleased]
 
-- A bound Arrow C stream whose producer releases it or clears its `get_next` callback while
-  the driver reads it fails that read instead of panicking and invalidating the statement. One
-  released by a failing `get_schema` or `get_next` is not asked for its last error.
-- A bulk ingest failure that names a BigQuery job keeps the job's console link at the end of
-  its message, after what the ingest says about the target's rows.
-- A failed manual-transaction `BEGIN`, `COMMIT` or `ROLLBACK` that names a BigQuery job keeps
-  the job's console link at the end of its message, after what the driver says about the
-  transaction and its session.
-- A rejected `bigquery.auth.external_account.impersonation_url` names the key it was set
-  under, including its `adbc.bigquery.sql.*` alias, as every other option rejection does.
-- Authorized-view grants recognize the same view by numeric or canonical project ID. Numeric
-  view IDs require `bigquery.tables.list` on the view's dataset.
-- Each Storage Read result gets its own connection, so a paused reader cannot block another.
-  REST result downloads can exceed 60 seconds while data continues arriving.
-- If a script or unverified query may have ended a manual transaction, further SQL requires
-  an explicit commit, rollback or change to autocommit.
-- A query cancelled before anything that could create its job was sent, such as while its token
-  is minted or during a retry backoff after a refusal, carries `bigquery.job.verdict=not_created`
-  and leaves a manual transaction usable instead of marking its state unknown. So does a cancel
-  in the pause before rerunning a statement whose job failed atomically; that error names the
-  job with `bigquery.job.verdict=failed`. A dbt CSV seed cancelled before its upload was sent
-  carries `not_created` too.
+- If a script or unverified query may have ended a manual transaction, further SQL requires an
+  explicit commit, rollback or change to autocommit. Cancelling a query before it sent anything
+  that could create its job, or before rerunning a failed statement, keeps the transaction usable.
+- A query or dbt CSV seed cancelled before anything that could create its job was sent, such as
+  while its token is minted or in the backoff after a refusal, carries `not_created` as its
+  `bigquery.job.verdict`. A cancel before a rerun reports the failed job's verdict, `failed`.
 - Confirmed failed jobs expose `adbc.bigquery.job.error_reason` for dbt retries. An unverified
   result leaves the job verdict unset.
+- Failed bulk ingests and manual-transaction `BEGIN`, `COMMIT` or `ROLLBACK` statements that name
+  a BigQuery job end with its console link, after what the driver says about the target's rows or
+  the transaction and its session.
 - When a job submitted without a location is found by listing jobs but cannot be fetched, the
   error names the job with its location, as the console link already did.
-- A dbt bigframes notebook job whose state Vertex AI reports as `null` keeps being polled, as one
-  with no state is, instead of failing as an unrecognized state.
-- A dbt bigframes notebook whose create operation is not nested under a notebook execution job
-  fails with `INVALID_DATA` instead of polling the operation's parent as the job, which could
-  wait forever without a `pooling_timeout`.
-- A dbt bigframes notebook whose create operation finishes failed after `pooling_timeout`
-  passed reports that failure without asking Vertex AI to cancel the finished operation, as a
-  Dataproc submission does, instead of appending a failed cancellation to its message.
+- A rejected `bigquery.auth.external_account.impersonation_url` names the key it was set under,
+  including its `adbc.bigquery.sql.*` alias, as every other option rejection does.
+- Each Storage Read result gets its own connection, so a paused reader cannot block another.
+  REST result downloads can exceed 60 seconds while data continues arriving.
+- A bound Arrow C stream whose producer releases it or clears its `get_next` callback while the
+  driver reads it fails that read instead of panicking and invalidating the statement. One
+  released by a failing `get_schema` or `get_next` is not asked for its last error.
+- Authorized-view grants recognize the same view by numeric or canonical project ID, and reading
+  the option back uses fewer allocations. Numeric view IDs require `bigquery.tables.list` on the
+  view's dataset.
 - Empty bytes clear `adbc.bigquery.ingest.csv_schema`, as an empty value clears every other dbt
   option, instead of failing to decode as Arrow IPC.
+- A dbt bigframes notebook job whose Vertex AI `jobState` is `null` keeps being polled, as one
+  without a state is, instead of failing as an unrecognized state.
+- A dbt bigframes notebook whose create operation is not nested under a notebook execution job
+  fails with `INVALID_DATA` instead of polling the operation's parent, which could wait forever
+  without a `pooling_timeout`.
+- A dbt bigframes notebook whose create operation finishes failed after `pooling_timeout` reports
+  that failure, as a Dataproc submission does, instead of asking Vertex AI to cancel the finished
+  operation and appending the failed cancellation.
 - Release builds optimize for size. On x86-64 Linux the library shrank 21.5% and the local
   wide-row REST decode benchmark took 70% longer. [Build and measurements](https://github.com/fornwall/bigquery-adbc/blob/main/docs/BINARY-SIZE.md#release-optimization-level).
-- Patched dbt preserves nested column descriptions and policy tags in `persist_docs`.
-  Reading authorized-view options uses fewer allocations.
 - macOS wheels, native libraries and patched dbt builds require macOS 12 or later, up from 10.12
   on Intel and 11 on Apple silicon.
-- Patched dbt tracks dbt main at `2aaa2a3316`. It reruns a statement, seed or copy whose job
-  failed with a transient `adbc.bigquery.job.error_reason`, up to `job_retries` times, and an
-  unknown BigQuery table type fails relation listing instead of panicking.
+- Patched dbt tracks dbt main at `2aaa2a3316` and preserves nested column descriptions and policy
+  tags in `persist_docs`. An unknown BigQuery table type fails relation listing instead of
+  panicking.
+- Patched dbt reruns a statement, seed or copy whose job failed with a transient
+  `adbc.bigquery.job.error_reason`, up to `job_retries` times.
 - The Storage Read LZ4 decoder uses `lz4_flex` 0.14.2, which no longer computes an
   out-of-bounds pointer when a match ends exactly at the end of the output.
-- Building from source requires Rust 1.100.1. The driver uses the published ADBC 0.25.0,
-  Arrow 60.2.0, Google Cloud BigQuery 0.20.0, auth 1.19.0 and GAX 1.15.0 crates. Rust
-  dependents use `adbc_core` 0.25.0 and no longer need Arrow `[patch.crates-io]` entries.
-  Development and validation use ADBC release 25, with Python driver manager 1.13.0.
+- The driver uses the published ADBC 0.25.0, Arrow 60.2.0, Google Cloud BigQuery 0.20.0, auth
+  1.19.0 and GAX 1.15.0 crates. Rust dependents use `adbc_core` 0.25.0 and no longer need Arrow
+  `[patch.crates-io]` entries.
+- Building from source requires Rust 1.100.1. Development and validation use ADBC release 25 and
+  Python driver manager 1.13.0.
 
 ## [0.7.0] - 2026-11-11
 
