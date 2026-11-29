@@ -18,6 +18,22 @@ fn assert_no_request(listener: TcpListener) {
     retire(listener);
 }
 
+/// Submits an empty `jobs.query` through `client` under `operation`, which must end cancelled.
+fn submit_empty_query(runtime: &SharedRuntime, client: JobClient, operation: &Operation) -> Error {
+    let decoder = QueryResponseDecoder::new(runtime, QueryResultMode::Rows);
+    let body = Bytes::from_static(b"{}");
+    runtime
+        .block_on(submit_jobs_query(
+            client,
+            &decoder,
+            project("project"),
+            None,
+            body,
+            Some(operation),
+        ))
+        .unwrap_err()
+}
+
 #[derive(Debug)]
 struct CancelDuringCredentials(Arc<Cancellation>);
 
@@ -52,18 +68,8 @@ fn cancellation_before_the_query_future_is_polled_sends_no_request() {
     let cancellation = cancellation_at(&runtime, &endpoint);
     let operation = cancellation.begin();
     OperationCancelHandle(cancellation).try_cancel().unwrap();
-    let decoder = QueryResponseDecoder::new(&runtime, QueryResultMode::Rows);
 
-    let failure = runtime
-        .block_on(submit_jobs_query(
-            client,
-            &decoder,
-            project("project"),
-            None,
-            Bytes::from_static(b"{}"),
-            Some(&operation),
-        ))
-        .unwrap_err();
+    let failure = submit_empty_query(&runtime, client, &operation);
     operation.finish();
 
     assert_eq!(failure.status, Status::Cancelled);
@@ -79,23 +85,13 @@ fn cancellation_during_a_connection_that_then_fails_reports_the_cancellation() {
     let (runtime, client) = job_client(&endpoint);
     let cancellation = cancellation_at(&runtime, &endpoint);
     let operation = cancellation.begin();
-    let decoder = QueryResponseDecoder::new(&runtime, QueryResultMode::Rows);
     let canceller = thread::spawn(move || {
         connecting.recv().unwrap();
         OperationCancelHandle(cancellation).try_cancel().unwrap();
         release.send(()).unwrap();
     });
 
-    let failure = runtime
-        .block_on(submit_jobs_query(
-            client,
-            &decoder,
-            project("project"),
-            None,
-            Bytes::from_static(b"{}"),
-            Some(&operation),
-        ))
-        .unwrap_err();
+    let failure = submit_empty_query(&runtime, client, &operation);
     canceller.join().unwrap();
     operation.finish();
 
@@ -108,23 +104,13 @@ fn cancellation_during_credentials_sends_no_request() {
     let runtime = new_runtime().unwrap();
     let cancellation = cancellation_at(&runtime, &endpoint);
     let operation = cancellation.begin();
-    let decoder = QueryResponseDecoder::new(&runtime, QueryResultMode::Rows);
     let client = JobClient::new(
         Credentials::from(CancelDuringCredentials(cancellation)),
         Some(&endpoint),
         rest_client("direct query test").unwrap(),
     );
 
-    let failure = runtime
-        .block_on(submit_jobs_query(
-            client,
-            &decoder,
-            project("project"),
-            None,
-            Bytes::from_static(b"{}"),
-            Some(&operation),
-        ))
-        .unwrap_err();
+    let failure = submit_empty_query(&runtime, client, &operation);
     operation.finish();
 
     assert_eq!(failure.status, Status::Cancelled);
