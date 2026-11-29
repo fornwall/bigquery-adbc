@@ -1,15 +1,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use arrow_array::{ArrayRef, Int64Array, RecordBatch, StructArray, UInt8Array};
+use arrow_array::{ArrayRef, Int64Array, RecordBatch, RecordBatchReader, StructArray, UInt8Array};
 use arrow_buffer::{BooleanBuffer, Buffer, NullBuffer, ScalarBuffer};
 use arrow_schema::ArrowError;
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::Semaphore;
 
-use super::{
-    BufferedBigQueryRecordBatchReader, QUERY_RESULT_BUFFER_BYTES, ResultPipelineCancellation,
-    ResultSink, buffer_batch, buffered_batch_size,
-};
+use super::{QUERY_RESULT_BUFFER_BYTES, ResultSink, buffer_batch, buffered_batch_size};
 
 fn value_batch() -> RecordBatch {
     RecordBatch::try_from_iter([("value", Arc::new(Int64Array::from(vec![42])) as ArrayRef)])
@@ -24,17 +21,12 @@ enum TestProducerOutcome {
 
 fn test_buffered_reader(
     outcome: TestProducerOutcome,
-) -> (RecordBatch, BufferedBigQueryRecordBatchReader) {
+) -> (RecordBatch, Box<dyn RecordBatchReader + Send>) {
     let batch = value_batch();
+    let produced = batch.clone();
     let runtime = crate::runtime::new_runtime().unwrap();
-    let (sender, receiver) = mpsc::channel(1);
-    let produced_batch = batch.clone();
-    let buffer_budget = Arc::new(Semaphore::new(QUERY_RESULT_BUFFER_BYTES));
-    let producer = runtime.spawn(async move {
-        sender
-            .send(buffer_batch(produced_batch, buffer_budget).await.unwrap())
-            .await
-            .unwrap();
+    let reader = super::spawn_result_reader(runtime, batch.schema(), None, |sink| async move {
+        assert!(sink.deliver(produced).await);
         match outcome {
             TestProducerOutcome::Success => Ok(()),
             TestProducerOutcome::Error => {
@@ -43,13 +35,6 @@ fn test_buffered_reader(
             TestProducerOutcome::Panic => panic!("query producer panicked"),
         }
     });
-    let reader = BufferedBigQueryRecordBatchReader {
-        receiver,
-        schema: batch.schema(),
-        producer: Some(producer),
-        runtime,
-        cancellation: ResultPipelineCancellation::new(None),
-    };
     (batch, reader)
 }
 
