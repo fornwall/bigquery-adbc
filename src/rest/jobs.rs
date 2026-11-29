@@ -981,7 +981,7 @@ pub(crate) fn may_still_run(
 /// Ends a submission stopped by `failure`: its provisional identity settles as in
 /// [`cancellation::register_job`], and a failure proves that no job was created unless an attempt
 /// `may_exist`.
-fn stop_submission(
+pub(crate) fn stop_submission(
     operation: Option<&Operation>,
     reference: &JobReference,
     may_exist: bool,

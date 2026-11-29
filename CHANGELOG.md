@@ -24,7 +24,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   is minted or during a retry backoff after a refusal, carries `bigquery.job.verdict=not_created`
   and leaves a manual transaction usable instead of marking its state unknown. So does a cancel
   in the pause before rerunning a statement whose job failed atomically; that error names the
-  job with `bigquery.job.verdict=failed`.
+  job with `bigquery.job.verdict=failed`. A dbt CSV seed cancelled before its upload was sent
+  carries `not_created` too.
 - Confirmed failed jobs expose `adbc.bigquery.job.error_reason` for dbt retries. An unverified
   result leaves the job verdict unset.
 - When a job submitted without a location is found by listing jobs but cannot be fetched, the

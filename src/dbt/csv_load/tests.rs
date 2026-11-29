@@ -17,7 +17,7 @@ use crate::rest::model::{TableFieldSchema, TableSchema};
 use crate::rest::request::{Request, RequestBody, multipart_related, multipart_related_file};
 use crate::rest::retry::{MAX_ATTEMPTS, RetryDelays};
 use crate::runtime::{SharedRuntime, new_runtime};
-use crate::test_support::cancellation::operation_at;
+use crate::test_support::cancellation::{CancelWhileAuthenticating, operation_at};
 use crate::test_support::errors::{assert_detail, assert_failure, assert_message, assert_message_omits};
 use crate::test_support::http::{
     capture_requests, capture_requests_gated, capture_requests_until_stopped, error_body, job_reference, ok,
@@ -340,6 +340,40 @@ fn a_refused_upload_leaves_no_job_to_cancel() {
         OperationCancelHandle(cancellation).try_cancel().unwrap();
 
         assert_eq!(server.stop().len(), uploads, "only the uploads reached the mock");
+    }
+}
+
+/// A cancel that finds no upload sent proves that no job was created: one before the submission,
+/// while the upload's token is minted, or in the backoff after its token service failed.
+#[test]
+fn a_cancel_before_any_upload_is_sent_proves_no_job_was_created() {
+    let unreachable = crate::test_support::UNREACHABLE_ENDPOINT;
+    let url = format!("{unreachable}/upload");
+    for fail in [None, Some(false), Some(true)] {
+        let (runtime, cancellation, operation) = cancellable_at(unreachable);
+        let credentials = match fail {
+            None => {
+                OperationCancelHandle(cancellation).try_cancel().unwrap();
+                google_cloud_auth::credentials::anonymous::Builder::new().build()
+            }
+            Some(fail) => CancelWhileAuthenticating::new(cancellation, fail).into(),
+        };
+        let failure = runtime
+            .block_on(submit_csv_load(
+                &operation,
+                &credentials,
+                &rest_client("CSV load test").unwrap(),
+                &JobClient::for_test(unreachable),
+                &mut || Ok(upload(&url, bytes::Bytes::from_static(b"media").into())),
+                &reference(),
+                "CSV load job",
+                RetryDelays::flat(Duration::from_millis(1)),
+            ))
+            .unwrap_err();
+        operation.finish();
+
+        assert_eq!(failure.status, Status::Cancelled, "{fail:?}: {}", failure.message);
+        assert_detail(&failure, DETAIL_JOB_VERDICT, b"not_created");
     }
 }
 
