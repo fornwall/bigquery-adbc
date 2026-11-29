@@ -367,7 +367,6 @@ pub(crate) struct JobClient {
 }
 
 impl JobClient {
-    /// Builds a lightweight wrapper around the database's shared credentials and HTTP pool.
     pub(crate) fn new(
         credentials: Credentials,
         configured_endpoint: Option<&str>,
@@ -455,6 +454,10 @@ impl JobClient {
         if let Some(destination) = &request.destination {
             write!(job, " into {destination}").expect("writing to a String cannot fail");
         }
+        // `send` words transport failures from `send_context`; a rejection is the service's
+        // verdict on the job.
+        let send_context = format!("submit the BigQuery {job}");
+        let error_context = format!("BigQuery rejected the {job}");
         if !request.dry_run && request.reference.location.is_none() {
             let submission = InferredSubmission {
                 client: self.clone(),
@@ -463,17 +466,14 @@ impl JobClient {
                 body: request.body.clone(),
                 datasets: request.datasets.clone(),
                 what: what.to_owned(),
-                job,
+                send_context,
+                error_context,
                 start: RequestStart::default(),
                 submitted_at: SystemTime::now(),
             };
             return submission.insert().await;
         }
         let url = self.jobs_url(&request.reference);
-        // `send` words transport failures from `send_context`; a rejection is the service's
-        // verdict on the job.
-        let send_context = format!("submit the BigQuery {job}");
-        let error_context = format!("BigQuery rejected the {job}");
         if request.dry_run {
             let plan = Retry::new(self.service_delays, &error_context);
             return self
@@ -631,17 +631,12 @@ impl JobClient {
             if !may_exist {
                 start.clear();
             }
-            if class == RetryClass::Final {
+            if class == RetryClass::Final || attempt == MAX_ATTEMPTS {
                 // A stopped query (at its job timeout, for example) was accepted, not rejected.
+                // `stopped` is always final.
                 if failure_reason(&failure) == Some("stopped") {
                     relead(&mut failure, error_context, "BigQuery stopped the query");
                 } else if attempt > 1 && may_exist {
-                    warn_it_may_have_run(&mut failure);
-                }
-                return Err(failure);
-            }
-            if attempt == MAX_ATTEMPTS {
-                if may_exist {
                     warn_it_may_have_run(&mut failure);
                 }
                 return Err(failure);
@@ -916,10 +911,7 @@ fn relead(failure: &mut adbc_core::error::Error, from: &str, to: &str) {
 }
 
 fn confirm_submission(operation: Option<&Operation>, reference: &JobReference) -> Result<()> {
-    if let Some(operation) = operation {
-        operation.register_job(reference)?;
-    }
-    Ok(())
+    operation.map_or(Ok(()), |operation| operation.register_job(reference))
 }
 
 /// Whether the submission attempt answered by `response` may have created the job, or the table
@@ -972,7 +964,7 @@ fn classify_submission(
 /// BigQuery reads it, so the rejection has no message of its own. Other requests are capped
 /// differently, or cannot come near it, and keep the plain rejection.
 fn explain_oversized(mut failure: adbc_core::error::Error) -> adbc_core::error::Error {
-    if failure.vendor_code == i32::from(reqwest::StatusCode::PAYLOAD_TOO_LARGE.as_u16()) {
+    if failure.vendor_code == 413 {
         append_remedy(
             &mut failure,
             "BigQuery accepts at most 10 MB per query request, SQL and parameter values \
@@ -1001,12 +993,8 @@ pub(crate) fn may_still_run(
         job_name(reference)
     );
     if set_location {
-        write!(
-            remedy,
-            ", or set {}",
-            BigQueryDatabaseOption::Location.as_str()
-        )
-        .expect("writing to a String cannot fail");
+        remedy.push_str(", or set ");
+        remedy.push_str(BigQueryDatabaseOption::Location.as_str());
     }
     append_remedy(&mut failure, &remedy);
     with_job_link(failure, Some(reference))
@@ -1057,8 +1045,9 @@ struct InferredSubmission {
     body: bytes::Bytes,
     datasets: Vec<DatasetKey>,
     what: String,
-    /// The job as [`JobClient::insert`] names it.
-    job: String,
+    /// How [`JobClient::insert`] names a failure to send an attempt, and BigQuery refusing one.
+    send_context: String,
+    error_context: String,
     /// Set while an attempt is being sent, and from the first that may have created the job.
     start: RequestStart,
     /// Bounds the jobs.list search even if submission retries take a long time.
@@ -1147,13 +1136,11 @@ impl InferredSubmission {
 
     async fn run(self) -> Located {
         let url = self.client.jobs_url(&self.reference);
-        let send_context = self.send_context();
-        let error_context = self.error_context();
         let mut attempt = 0;
         let mut may_exist = false;
         let failure = loop {
             attempt += 1;
-            let request = Request::post_json(&url, self.body.clone(), &send_context)
+            let request = Request::post_json(&url, self.body.clone(), &self.send_context)
                 .with_start_signal(&self.start);
             let response = send(None, &self.client.credentials, &self.client.http, request).await;
             may_exist |= may_have_created(&self.start, &response);
@@ -1164,7 +1151,7 @@ impl InferredSubmission {
             }
             let (class, failure) = match response {
                 Ok((reqwest::StatusCode::CONFLICT, body)) => {
-                    let failure = existing_job(&send_context, &body);
+                    let failure = existing_job(&self.send_context, &body);
                     let Some(located) = duplicate(&body, &self.reference) else {
                         break failure;
                     };
@@ -1179,9 +1166,10 @@ impl InferredSubmission {
                         .and_then(|body| found(&located, body))
                         .map_err(|failure| self.unrecovered(failure, &located));
                 }
-                answer => match classify_submission(answer, &error_context) {
+                answer => match classify_submission(answer, &self.error_context) {
                     Ok(body) => {
-                        return match located_by(&self.reference, &body, ACCEPTED) {
+                        let response = "the BigQuery jobs.insert response";
+                        return match located_by(&self.reference, &body, response) {
                             Ok(located) => Ok((located, body)),
                             // Accepted, but the answer does not say where.
                             Err(failure) => self.locate(failure).await,
@@ -1241,23 +1229,13 @@ impl InferredSubmission {
         // The last attempt's rejection is no verdict on the earlier ones.
         relead(
             &mut failure,
-            &self.error_context(),
-            &format!("failed to {}", self.send_context()),
+            &self.error_context,
+            &format!("failed to {}", self.send_context),
         );
         Unlocated {
             failure: may_still_run(failure, reference, true),
             job_may_exist: true,
         }
-    }
-
-    /// How a submission attempt is named in its transport failures. See [`JobClient::insert`].
-    fn send_context(&self) -> String {
-        format!("submit the BigQuery {}", self.job)
-    }
-
-    /// How BigQuery refusing a submission attempt is named.
-    fn error_context(&self) -> String {
-        format!("BigQuery rejected the {}", self.job)
     }
 
     /// Steps 2–4: the job with its location and resource, `None` if no step found it, or the
@@ -1434,9 +1412,6 @@ struct NamedJob {
     #[serde(default)]
     job_reference: Option<JobReference>,
 }
-
-/// How an accepted submission's answer is named in errors.
-const ACCEPTED: &str = "the BigQuery jobs.insert response";
 
 /// `candidate`, which a fetched job resource `body` describes, with the location it names.
 fn found(candidate: &JobReference, body: bytes::Bytes) -> Result<Found> {

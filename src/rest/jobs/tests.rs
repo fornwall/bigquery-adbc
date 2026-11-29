@@ -637,7 +637,8 @@ fn unlocated_submission(client: JobClient) -> super::InferredSubmission {
         body: request.body,
         datasets: request.datasets,
         what: "query".to_owned(),
-        job: "query job".to_owned(),
+        send_context: "submit the BigQuery query job".to_owned(),
+        error_context: "BigQuery rejected the query job".to_owned(),
         start: Default::default(),
         submitted_at: std::time::SystemTime::now(),
     }
