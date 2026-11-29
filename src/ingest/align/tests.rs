@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use adbc_core::error::Status;
+use arrow_array::cast::AsArray as _;
 use arrow_array::{Array, ArrayRef, ListArray, NullArray, RecordBatch, StringArray, StructArray};
 use arrow_schema::{DataType, Field, Fields, Schema, TimeUnit};
 
@@ -85,11 +86,7 @@ fn a_null_field_takes_the_type_of_the_column_it_fills() {
     .unwrap();
     let normalized = normalize_batch(batch, Arc::new(aligned)).unwrap();
     assert_eq!(normalized.column(0).null_count(), 2);
-    let tags = normalized
-        .column(1)
-        .as_any()
-        .downcast_ref::<ListArray>()
-        .unwrap();
+    let tags = normalized.column(1).as_list::<i32>();
     assert_eq!(tags.null_count(), 0);
     assert!((0..2).all(|row| tags.value(row).is_empty()));
     assert_eq!(normalized.column(2).null_count(), 2);

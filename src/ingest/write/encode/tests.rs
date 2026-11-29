@@ -2,10 +2,10 @@ use std::sync::Arc;
 
 use adbc_core::error::Status;
 use arrow_array::cast::AsArray as _;
-use arrow_array::types::{Int8Type, Int64Type};
+use arrow_array::types::{Float64Type, Int8Type, Int64Type, IntervalMonthDayNanoType};
 use arrow_array::{
     Array as _, ArrayRef, BinaryArray, BinaryViewArray, Date32Array, Decimal32Array,
-    DictionaryArray, Float32Array, Float64Array, Int8Array, Int64Array, IntervalMonthDayNanoArray,
+    DictionaryArray, Float32Array, Int8Array, Int64Array, IntervalMonthDayNanoArray,
     LargeBinaryArray, LargeListViewArray, LargeStringArray, ListArray, ListViewArray, NullArray,
     StringArray, StringViewArray, StructArray,
 };
@@ -66,15 +66,8 @@ fn encoded_chunks_release_their_normalized_window() {
         .unwrap();
         assert_eq!(decoded.num_rows(), input.num_rows());
         assert_eq!(chunk.row_count, input.num_rows());
-        assert!(
-            decoded
-                .column(0)
-                .as_any()
-                .downcast_ref::<Float64Array>()
-                .unwrap()
-                .iter()
-                .all(|value| value == Some(1.25))
-        );
+        let values = decoded.column(0).as_primitive::<Float64Type>();
+        assert!(values.iter().all(|value| value == Some(1.25)));
     }
 }
 
@@ -211,24 +204,10 @@ fn splits_ingest_batches_by_serialized_size_without_losing_rows() {
             Arc::clone(&decoded_schema),
         )
         .unwrap();
-        round_trip_values.extend(
-            batch
-                .column(0)
-                .as_any()
-                .downcast_ref::<StringArray>()
-                .unwrap()
-                .iter()
-                .map(|value| value.unwrap().to_owned()),
-        );
-        round_trip_intervals.extend(
-            batch
-                .column(1)
-                .as_any()
-                .downcast_ref::<IntervalMonthDayNanoArray>()
-                .unwrap()
-                .iter()
-                .map(|value| value.unwrap()),
-        );
+        let values = batch.column(0).as_string::<i32>();
+        round_trip_values.extend(values.iter().map(|value| value.unwrap().to_owned()));
+        let intervals = batch.column(1).as_primitive::<IntervalMonthDayNanoType>();
+        round_trip_intervals.extend(intervals.iter().map(Option::unwrap));
     }
     assert_eq!(round_trip_values, values);
     assert_eq!(round_trip_intervals, intervals);
@@ -367,11 +346,7 @@ fn a_large_batch_is_normalized_one_request_sized_window_at_a_time() {
             Ok(window) => window,
             Err(failure) => break failure,
         };
-        let labels = window
-            .column(0)
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .unwrap();
+        let labels = window.column(0).as_string::<i32>();
         assert!(
             labels.value_data().len() <= 2 * target,
             "a window addressed {} bytes of labels",
