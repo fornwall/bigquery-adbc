@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use adbc_core::constants::ADBC_OPTION_VALUE_DISABLED;
 use adbc_core::error::Status;
 use adbc_core::options::OptionConnection;
 use adbc_core::{Connection, Statement};
@@ -81,7 +80,7 @@ fn configures_query_destinations_dispositions_and_dry_runs() {
     assert_eq!(count_rows(&mut connection, &table), 2);
 
     let mut dry_run = prepare_query(&mut connection, "SELECT 42 AS answer");
-    set_option(&mut dry_run, BigQueryStatementOption::DryRun, "true");
+    set_option(&mut dry_run, BigQueryStatementOption::DryRun, true);
     let mut reader = dry_run.execute().unwrap();
     assert_eq!(reader.schema().field(0).name(), "answer");
     assert_eq!(reader.schema().field(0).data_type(), &DataType::Int64);
@@ -181,7 +180,7 @@ fn dry_runs_accept_missing_optional_schema_and_parameter_fields() {
         ))
         .unwrap();
     assert!(statement.execute_schema().unwrap().fields().is_empty());
-    set_option(&mut statement, BigQueryStatementOption::DryRun, "true");
+    set_option(&mut statement, BigQueryStatementOption::DryRun, true);
     let mut reader = statement.execute().unwrap();
     assert!(reader.schema().fields().is_empty());
     assert!(reader.next().is_none());
@@ -295,7 +294,7 @@ fn query_limits_change_what_bigquery_does() {
     set_option(
         &mut statement,
         BigQueryStatementOption::DisableQueryCache,
-        "true",
+        true,
     );
     let (status, message) = execute_failure(&mut statement);
     assert!(
@@ -311,7 +310,7 @@ fn query_limits_change_what_bigquery_does() {
     set_option(
         &mut timed_out,
         BigQueryStatementOption::DisableQueryCache,
-        "true",
+        true,
     );
     let (status, message) = execute_failure(&mut timed_out);
     assert!(
@@ -572,7 +571,7 @@ fn query_result_type_metadata_is_valid_googlesql() {
               STRUCT(1.25 AS x, [42] AS ys) AS struct_value
             "#,
     );
-    set_option(&mut statement, BigQueryStatementOption::DryRun, "true");
+    set_option(&mut statement, BigQueryStatementOption::DryRun, true);
 
     let schema = statement.execute_schema().unwrap();
     let rich_types = schema
@@ -618,7 +617,7 @@ fn query_result_type_metadata_is_valid_googlesql() {
             &mut connection,
             &format!("SELECT CAST(NULL AS {rich_type})"),
         );
-        set_option(&mut probe, BigQueryStatementOption::DryRun, "true");
+        set_option(&mut probe, BigQueryStatementOption::DryRun, true);
         if let Err(failure) = probe.execute_schema() {
             panic!("BigQuery rejected type metadata {rich_type:?}: {failure}");
         }
@@ -655,11 +654,7 @@ fn executes_a_multi_statement_script() {
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
 fn a_script_that_commits_ends_the_drivers_transaction() {
     let mut connection = connect(project());
-    set_option(
-        &mut connection,
-        OptionConnection::AutoCommit,
-        ADBC_OPTION_VALUE_DISABLED,
-    );
+    set_option(&mut connection, OptionConnection::AutoCommit, false);
     let mut statement = prepare_query(
         &mut connection,
         "CREATE TEMP TABLE script_commit_values (value INT64)",
@@ -733,7 +728,7 @@ fn reads_a_rest_result_across_row_capped_pages() {
     set_option(
         &mut statement,
         BigQueryStatementOption::UseStorageApiDisabledClient,
-        "true",
+        true,
     );
     let (_, batches) = read_all(&mut statement);
 

@@ -292,7 +292,7 @@ fn lists_filtered_public_objects() {
     set_option(
         &mut connection,
         BigQueryConnectionOption::GetObjectsDisableWildcards,
-        "true",
+        true,
     );
     let batch = only_batch(
         connection
@@ -602,7 +602,7 @@ fn exact_filters_in_a_case_insensitive_dataset_report_the_resolved_names() {
     set_option(
         &mut connection,
         BigQueryConnectionOption::GetObjectsDisableWildcards,
-        "true",
+        true,
     );
 
     let filter = dataset.to_uppercase();

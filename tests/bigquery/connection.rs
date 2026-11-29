@@ -288,11 +288,7 @@ fn manages_transactions_in_a_bigquery_session() {
         option_string(&connection, OptionConnection::AutoCommit),
         ADBC_OPTION_VALUE_ENABLED
     );
-    set_option(
-        &mut connection,
-        OptionConnection::AutoCommit,
-        ADBC_OPTION_VALUE_DISABLED,
-    );
+    set_option(&mut connection, OptionConnection::AutoCommit, false);
     assert_eq!(
         option_string(&connection, OptionConnection::AutoCommit),
         ADBC_OPTION_VALUE_DISABLED
@@ -385,11 +381,7 @@ fn manages_transactions_in_a_bigquery_session() {
         .unwrap();
     assert_eq!(read_single_string(&mut statement), first_session);
 
-    set_option(
-        &mut connection,
-        OptionConnection::AutoCommit,
-        ADBC_OPTION_VALUE_ENABLED,
-    );
+    set_option(&mut connection, OptionConnection::AutoCommit, true);
     assert_eq!(
         option_string(&connection, OptionConnection::AutoCommit),
         ADBC_OPTION_VALUE_ENABLED
@@ -418,11 +410,7 @@ fn releasing_a_connection_rolls_back_its_open_transaction() {
         &format!("CREATE TABLE `{table}` AS SELECT 1 AS value"),
     );
     let update = |connection: &mut BigQueryConnection, value: i64| {
-        set_option(
-            connection,
-            OptionConnection::AutoCommit,
-            ADBC_OPTION_VALUE_DISABLED,
-        );
+        set_option(connection, OptionConnection::AutoCommit, false);
         prepare_query(
             connection,
             &format!("UPDATE `{table}` SET value = {value} WHERE true"),
@@ -466,11 +454,7 @@ fn begins_the_next_transaction_in_a_new_session_once_the_last_one_ended() {
         );
     };
     let mut connection = connect(project());
-    set_option(
-        &mut connection,
-        OptionConnection::AutoCommit,
-        ADBC_OPTION_VALUE_DISABLED,
-    );
+    set_option(&mut connection, OptionConnection::AutoCommit, false);
     let mut statement = prepare_query(
         &mut connection,
         "CREATE TEMP TABLE adbc_ended_session_marker AS SELECT 1 AS value",
@@ -527,11 +511,7 @@ fn creates_the_transaction_session_where_the_default_dataset_is() {
         OptionConnection::CurrentSchema,
         "utility_eu",
     );
-    set_option(
-        &mut connection,
-        OptionConnection::AutoCommit,
-        ADBC_OPTION_VALUE_DISABLED,
-    );
+    set_option(&mut connection, OptionConnection::AutoCommit, false);
     let count = "SELECT COUNT(*) FROM country_code_iso";
     assert_eq!(query_i64(&mut connection, count), COUNTRY_CODE_ROWS);
     connection.commit().unwrap();
@@ -642,11 +622,7 @@ fn ingest_target_follows_the_statement_default_dataset() {
         scratch_table("statement_default_ingest"),
     );
     // A dry run inspects the target and writes nothing, so no table is left behind.
-    set_option(
-        &mut ingest,
-        BigQueryStatementOption::DryRun,
-        ADBC_OPTION_VALUE_ENABLED,
-    );
+    set_option(&mut ingest, BigQueryStatementOption::DryRun, true);
     ingest.bind(int64_batch("id", vec![1])).unwrap();
     assert_eq!(ingest.execute_update().unwrap(), Some(0));
 }

@@ -2,7 +2,6 @@
 
 use std::time::{Duration, Instant};
 
-use adbc_core::constants::ADBC_OPTION_VALUE_ENABLED;
 use adbc_core::{Database as _, Driver as _};
 use adbc_driver_bigquery::{BigQueryDatabaseOption, BigQueryDriver, BigQueryStatementOption};
 use arrow_array::Array as _;
@@ -25,7 +24,7 @@ fn reads_a_row_whose_escaped_json_is_six_times_its_size() {
     set_option(
         &mut statement,
         BigQueryStatementOption::UseStorageApiDisabledClient,
-        ADBC_OPTION_VALUE_ENABLED,
+        true,
     );
     let (schema, batches) = read_all(&mut statement);
     let columns = concatenated(&schema, &batches);

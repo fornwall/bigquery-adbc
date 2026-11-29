@@ -351,11 +351,7 @@ fn unordered_storage_read_returns_the_same_rows() {
     let sql = storage_read_row_sequence("");
     let mut connection = connect(project());
     let mut statement = prepare_query(&mut connection, &sql);
-    set_option(
-        &mut statement,
-        BigQueryStatementOption::UnorderedRead,
-        "true",
-    );
+    set_option(&mut statement, BigQueryStatementOption::UnorderedRead, true);
 
     let (_, batches) = read_all(&mut statement);
     let mut values = int64_column(&batches);

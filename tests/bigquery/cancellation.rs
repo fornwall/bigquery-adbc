@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
-use adbc_core::constants::{ADBC_OPTION_VALUE_DISABLED, ADBC_OPTION_VALUE_ENABLED};
 use adbc_core::error::{Error, Status};
 use adbc_core::options::{ObjectDepth, OptionStatement};
 use adbc_core::{CancelHandle, Connection, Statement};
@@ -341,7 +340,7 @@ fn stream_error(item: Option<Result<RecordBatch, ArrowError>>, what: &str) -> Er
 fn cancels_a_result_stream_mid_read() {
     let sql = storage_read_row_sequence("");
     let mut connection = connect(project());
-    for disabled in [ADBC_OPTION_VALUE_ENABLED, ADBC_OPTION_VALUE_DISABLED] {
+    for disabled in [true, false] {
         let what = format!("use_storage_api_disabled_client={disabled}");
         let mut statement = prepare_query(&mut connection, &sql);
         set_option(

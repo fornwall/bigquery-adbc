@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use adbc_core::error::Status;
 use adbc_core::Statement as _;
+use adbc_core::error::Status;
 use adbc_driver_bigquery::{
     BigQueryConnection, BigQueryDatabaseOption, BigQueryQueryPriority, BigQueryStatementOption,
 };

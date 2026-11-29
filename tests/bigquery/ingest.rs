@@ -3,14 +3,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use adbc_core::constants::{ADBC_OPTION_VALUE_DISABLED, ADBC_OPTION_VALUE_ENABLED};
 use adbc_core::error::Status;
 use adbc_core::options::{IngestMode, OptionStatement};
 use adbc_core::{CancelHandle, Connection, Statement};
 use adbc_driver_bigquery::{
     BIGQUERY_FIELD_METADATA_MAX_LENGTH, BIGQUERY_FIELD_METADATA_PRECISION,
     BIGQUERY_FIELD_METADATA_SCALE, BigQueryBulkIngestMethod, BigQueryConnection,
-    BigQueryConnectionOption, BigQueryStatement, BigQueryStatementOption,
+    BigQueryConnectionOption, BigQueryStatementOption,
 };
 use arrow_array::types::Int8Type;
 use arrow_array::{
@@ -393,20 +392,9 @@ fn dry_runs_a_bulk_ingest_without_touching_the_target() {
 
     let mut ingest = connection.new_statement().unwrap();
     set_option(&mut ingest, OptionStatement::TargetTable, table.clone());
-    let dry_run = |ingest: &mut BigQueryStatement, enabled: bool| {
-        set_option(
-            ingest,
-            BigQueryStatementOption::DryRun,
-            if enabled {
-                ADBC_OPTION_VALUE_ENABLED
-            } else {
-                ADBC_OPTION_VALUE_DISABLED
-            },
-        );
-    };
 
     // A dry-run create reports zero rows and creates nothing.
-    dry_run(&mut ingest, true);
+    set_option(&mut ingest, BigQueryStatementOption::DryRun, true);
     ingest.bind(batch(vec![1, 2])).unwrap();
     assert_eq!(ingest.execute_update().unwrap(), Some(0));
     assert_eq!(
@@ -418,12 +406,12 @@ fn dry_runs_a_bulk_ingest_without_touching_the_target() {
     );
 
     // A dry run keeps the binding, so the real run ingests the validated data without rebinding.
-    dry_run(&mut ingest, false);
+    set_option(&mut ingest, BigQueryStatementOption::DryRun, false);
     assert_eq!(ingest.execute_update().unwrap(), Some(2));
     assert_eq!(count_rows(&mut connection, &table), 2);
 
     // Now that the target exists, a dry-run create reports the same conflict a real one would.
-    dry_run(&mut ingest, true);
+    set_option(&mut ingest, BigQueryStatementOption::DryRun, true);
     ingest.bind(batch(vec![3])).unwrap();
     assert_eq!(
         ingest.execute_update().unwrap_err().status,
