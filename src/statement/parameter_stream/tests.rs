@@ -47,24 +47,14 @@ fn released_before_next_read(batch: RecordBatch, array: Weak<Int64Array>) -> Par
     parameter_rows(batches, schema)
 }
 
-/// The reader `execute` hands out, partway through `rows` and reading `current`.
+/// The reader `execute` hands out under `operation`, partway through `rows` and reading `current`.
 fn lazy_reader(
-    rows: ParameterRows,
-    current: Box<dyn RecordBatchReader + Send>,
-    schema: SchemaRef,
-) -> Box<dyn RecordBatchReader + Send> {
-    let statement = test_statement();
-    let operation = statement.cancellation.begin();
-    lazy_reader_under(statement, operation, rows, current, schema)
-}
-
-fn lazy_reader_under(
-    statement: crate::BigQueryStatement,
     operation: Operation,
     rows: ParameterRows,
     current: Box<dyn RecordBatchReader + Send>,
     schema: SchemaRef,
 ) -> Box<dyn RecordBatchReader + Send> {
+    let statement = test_statement();
     let reader = ParameterizedRecordBatchReader {
         context: statement.context,
         query_options: statement.query_options,
@@ -142,8 +132,7 @@ fn cancellation_stops_a_bound_stream_between_empty_batches() {
 
 #[test]
 fn cancellation_after_reading_parameters_is_not_reported_as_successful_eof() {
-    let statement = test_statement();
-    let operation = statement.cancellation.begin();
+    let operation = operation();
     let cancel = operation.clone();
     let batches = std::iter::from_fn(move || {
         cancel.finish();
@@ -152,7 +141,7 @@ fn cancellation_after_reading_parameters_is_not_reported_as_successful_eof() {
     let schema = Arc::new(Schema::empty());
     let rows = parameter_rows(batches, schema.clone());
     let current = empty_reader(schema.clone());
-    let mut reader = lazy_reader_under(statement, operation, rows, current, schema);
+    let mut reader = lazy_reader(operation, rows, current, schema);
 
     let ArrowError::ExternalError(failure) = reader.next().unwrap().unwrap_err() else {
         panic!("expected the cancellation error");
@@ -202,7 +191,7 @@ fn result_stream_failures_identify_prior_parameter_executions_and_keep_details()
             [Err(ArrowError::ExternalError(Box::new(failure)))],
             schema.clone(),
         );
-        let mut reader = lazy_reader(rows, Box::new(current), schema);
+        let mut reader = lazy_reader(operation(), rows, Box::new(current), schema);
 
         let ArrowError::ExternalError(source) = reader.next().unwrap().unwrap_err() else {
             panic!("expected the original ADBC error");
@@ -238,7 +227,7 @@ fn replacing_per_job_metadata_preserves_zero_column_rows() {
     .unwrap();
     let rows = parameter_rows(std::iter::empty(), Arc::new(Schema::empty()));
     let current = RecordBatchIterator::new(std::iter::once(Ok(batch)), later);
-    let mut reader = lazy_reader(rows, Box::new(current), first.clone());
+    let mut reader = lazy_reader(operation(), rows, Box::new(current), first.clone());
 
     let batch = reader.next().unwrap().unwrap();
     assert_eq!(batch.schema(), first);

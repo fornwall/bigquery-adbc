@@ -332,45 +332,19 @@ fn execute_reports_a_results_total_rows_or_its_dml_count() {
     requests.join().unwrap();
 }
 
+/// A destination-table query returns no rows, so it requests none and every bound row runs
+/// before execute returns: callers need not drain an empty stream. `totalRows` counts the whole
+/// destination table (observed, not documented), so the rows the query wrote are unknown.
 #[test]
-fn explicit_destination_execute_query_requests_metadata_without_rows() {
+fn an_explicit_destination_requests_no_rows_and_runs_every_bound_row_up_front() {
     let (endpoint, requests) = capture_destination_jobs(
-        2,
+        8,
         json!({
             "schema": integer_schema("value"),
             "rows": [{"f": [{"v": "7"}]}],
             "pageToken": "must-not-be-fetched",
-            // The destination table's size, not the rows this query wrote.
             "totalRows": "6"
         }),
-    );
-    let mut statement = test_statement_at(&endpoint);
-    set_option(
-        &mut statement,
-        BqOption::DestinationTable,
-        "fixture-project.data.result",
-    );
-    statement.set_sql_query("SELECT 7 AS value").unwrap();
-
-    let (mut reader, affected) = statement.execute_with_rows_affected().unwrap();
-    assert!(reader.next().is_none());
-    // `totalRows` counts the whole destination table (observed, not documented), so the number
-    // of rows this query wrote is unknown.
-    assert_eq!(affected, -1);
-
-    let requests = requests.served(2);
-    assert_eq!(
-        requests[0].body["configuration"]["query"]["destinationTable"]["tableId"],
-        "result"
-    );
-    assert!(requests[1].path().contains("maxResults=0"));
-}
-
-#[test]
-fn an_explicit_destination_runs_every_bound_row_before_execute_returns() {
-    let (endpoint, requests) = capture_destination_jobs(
-        6,
-        json!({"schema": integer_schema("value"), "totalRows": "100"}),
     );
     let mut statement = test_statement_at(&endpoint);
     set_option(
@@ -383,26 +357,29 @@ fn an_explicit_destination_runs_every_bound_row_before_execute_returns() {
         BqOption::WriteDisposition,
         BigQueryWriteDisposition::WriteAppend,
     );
+    statement.set_sql_query("SELECT 7 AS value").unwrap();
+    let (mut reader, affected) = statement.execute_with_rows_affected().unwrap();
+    assert!(reader.next().is_none());
+    assert_eq!(affected, -1);
+
     statement.set_sql_query("SELECT ? AS value").unwrap();
     statement
         .bind(int64_column("value", vec![1, 2, 3]))
         .unwrap();
-
     let (reader, affected) = statement.execute_with_rows_affected().unwrap();
     assert_eq!(affected, -1);
-    // Destination writes return no result rows, so callers need not drain their stream: the mock
-    // has served every request while the reader is still undrained.
+    // The mock has served every request while the reader is still undrained.
     let requests = requests.join().unwrap();
     drop(reader);
 
-    assert_eq!(requests.len(), 6);
-    for ([submitted, results], value) in requests.as_chunks::<2>().0.iter().zip(["1", "2", "3"]) {
+    assert_eq!(requests.len(), 8);
+    let values = [None, Some("1"), Some("2"), Some("3")];
+    for ([submitted, results], value) in requests.as_chunks::<2>().0.iter().zip(values) {
         let query = &submitted.body["configuration"]["query"];
-        assert_eq!(
-            query["queryParameters"][0]["parameterValue"]["value"],
-            value
-        );
+        assert_eq!(query["destinationTable"]["tableId"], "result");
         assert_eq!(query["writeDisposition"], "WRITE_APPEND");
+        let parameter = &query["queryParameters"][0]["parameterValue"]["value"];
+        assert_eq!(parameter.as_str(), value);
         assert!(results.path().contains("maxResults=0"));
     }
 }
