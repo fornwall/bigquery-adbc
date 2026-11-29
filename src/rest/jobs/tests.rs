@@ -75,11 +75,7 @@ fn assert_may_still_run(failure: &Error, job: &str) {
         )],
     );
     assert!(!has_job_verdict(failure), "{}", failure.message);
-    let named = (DETAIL_JOB_ID.to_owned(), job.as_bytes().to_vec());
-    assert!(
-        failure.details.as_ref().is_some_and(|details| details.contains(&named)),
-        "{failure:?}"
-    );
+    assert_detail(failure, DETAIL_JOB_ID, job.as_bytes());
 }
 
 /// Stages `responses` and submits one `jobs.query` for `project`, returning its answer and the

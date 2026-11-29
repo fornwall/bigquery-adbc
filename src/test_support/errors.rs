@@ -35,6 +35,15 @@ pub(crate) fn assert_detail(error: &Error, key: &str, value: &[u8]) {
     );
 }
 
+/// The value of `error`'s detail `key`, which must not repeat.
+#[track_caller]
+pub(crate) fn unique_detail<'a>(error: &'a Error, key: &str) -> Option<&'a [u8]> {
+    let mut matching = error.details.iter().flatten().filter(|(name, _)| name == key);
+    let value = matching.next().map(|(_, value)| value.as_slice());
+    assert!(matching.next().is_none(), "duplicate {key}: {error:?}");
+    value
+}
+
 /// Asserts that `error`'s message contains none of `fragments` (secrets or caller payloads it must
 /// not echo), naming the one that leaked.
 #[track_caller]

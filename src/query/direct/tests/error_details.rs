@@ -2,13 +2,7 @@
 
 use super::*;
 use crate::error::{DETAIL_JOB_ERROR_REASON, DETAIL_JOB_VERDICT};
-
-fn detail<'a>(failure: &'a Error, key: &str) -> Option<&'a [u8]> {
-    let mut matching = failure.details.iter().flatten().filter(|(name, _)| name == key);
-    let value = matching.next().map(|(_, value)| value.as_slice());
-    assert!(matching.next().is_none(), "duplicate {key}: {failure:?}");
-    value
-}
+use crate::test_support::errors::unique_detail;
 
 #[test]
 fn a_failed_insert_carries_the_authoritative_job_error_reason() {
@@ -28,10 +22,10 @@ fn a_failed_insert_carries_the_authoritative_job_error_reason() {
     let failure = run(&endpoint, plan).unwrap_err();
 
     assert_eq!(
-        detail(&failure, DETAIL_JOB_ERROR_REASON),
+        unique_detail(&failure, DETAIL_JOB_ERROR_REASON),
         Some(b"backendError".as_slice())
     );
-    assert_eq!(detail(&failure, DETAIL_JOB_VERDICT), Some(b"failed".as_slice()));
+    assert_eq!(unique_detail(&failure, DETAIL_JOB_VERDICT), Some(b"failed".as_slice()));
     assert_failure(
         &failure,
         Status::IO,
@@ -57,7 +51,7 @@ fn request_errors_never_carry_a_job_error_reason() {
             )
             .unwrap_err();
 
-            assert_eq!(detail(&failure, DETAIL_JOB_ERROR_REASON), None, "{failure:?}");
+            assert_eq!(unique_detail(&failure, DETAIL_JOB_ERROR_REASON), None, "{failure:?}");
             captured.served(attempts);
         }
     }
@@ -89,12 +83,12 @@ fn query_results_need_a_done_and_failed_job_to_carry_a_job_error_reason() {
         let failure = run(&endpoint, plan(StatementQueryOptions::default())).unwrap_err();
 
         assert_eq!(
-            detail(&failure, DETAIL_JOB_ERROR_REASON),
+            unique_detail(&failure, DETAIL_JOB_ERROR_REASON),
             expected,
             "{state}: {failure:?}"
         );
         assert_eq!(
-            detail(&failure, DETAIL_JOB_VERDICT),
+            unique_detail(&failure, DETAIL_JOB_VERDICT),
             expected.map(|_| b"failed".as_slice()),
             "{state}: {failure:?}"
         );
@@ -119,8 +113,8 @@ fn an_insert_error_result_before_done_is_polled_without_a_job_failure_tag() {
         let failure = run(&endpoint, plan).unwrap_err();
 
         assert_eq!(failure.status, Status::Unauthorized);
-        assert_eq!(detail(&failure, DETAIL_JOB_ERROR_REASON), None);
-        assert_eq!(detail(&failure, DETAIL_JOB_VERDICT), None);
+        assert_eq!(unique_detail(&failure, DETAIL_JOB_ERROR_REASON), None);
+        assert_eq!(unique_detail(&failure, DETAIL_JOB_VERDICT), None);
         captured.served(2);
     }
 }
@@ -140,6 +134,6 @@ fn a_failed_dry_run_does_not_claim_a_durable_job_failed() {
     .unwrap_err();
 
     assert_eq!(failure.status, Status::InvalidArguments);
-    assert_eq!(detail(&failure, DETAIL_JOB_ERROR_REASON), None);
+    assert_eq!(unique_detail(&failure, DETAIL_JOB_ERROR_REASON), None);
     captured.served(1);
 }

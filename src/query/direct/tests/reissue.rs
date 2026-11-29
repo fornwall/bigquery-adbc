@@ -1,6 +1,7 @@
 //! The reissue loop: which failures earn another attempt, and what a fresh attempt changes.
 
 use super::*;
+use crate::test_support::errors::unique_detail;
 
 /// One failed attempt: the `jobs.query` response carrying the errors, then the `jobs.get` whose
 /// `status.errorResult` confirms them. `statement_type` feeds `reissuable_statement`.
@@ -45,15 +46,8 @@ fn terminal_transient_failures_reissue_three_times_with_fresh_request_ids() {
     .unwrap_err();
     assert_eq!(failure.status, Status::IO);
     assert_eq!(
-        failure
-            .details
-            .as_ref()
-            .unwrap()
-            .iter()
-            .filter(|(key, _)| key == crate::error::DETAIL_JOB_ERROR_REASON)
-            .map(|(_, value)| value.as_slice())
-            .collect::<Vec<_>>(),
-        vec![b"tableUnavailable".as_slice()],
+        unique_detail(&failure, crate::error::DETAIL_JOB_ERROR_REASON),
+        Some(b"tableUnavailable".as_slice()),
         "only the final attempt's reason is exported"
     );
     assert!(failure.message.ends_with(

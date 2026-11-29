@@ -17,6 +17,7 @@ use crate::query::{ExecutionProgress, QueryResultMode};
 use crate::rest::retry::MAX_ATTEMPTS;
 use crate::runtime::SharedRuntime;
 use crate::test_support::cancellation::{job_client, operation_at};
+use crate::test_support::errors::unique_detail;
 use crate::test_support::http::{CapturedRequest, capture_requests, capture_requests_until_stopped, error_body, ok};
 
 /// The job every fixture below polls.
@@ -559,13 +560,7 @@ fn an_undecodable_verification_body_reports_the_unverified_errors() {
     assert!(failure.message.contains("backendError: unverified"), "{failure:?}");
     assert_eq!(requests.len(), 2, "the results read and one job fetch");
     assert!(!crate::error::has_job_verdict(&failure));
-    assert!(
-        failure
-            .details
-            .unwrap()
-            .iter()
-            .all(|(key, _)| key != crate::error::DETAIL_JOB_ERROR_REASON)
-    );
+    assert_eq!(unique_detail(&failure, crate::error::DETAIL_JOB_ERROR_REASON), None);
 }
 
 #[test]

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use super::{Dataset, DatasetId, MetadataClient, Page, Table, TableId, TableView, listing_query};
 use crate::rest::request::RequestStart;
-use crate::test_support::errors::assert_message_omits;
+use crate::test_support::errors::{assert_detail, assert_message_omits};
 use crate::test_support::http::{capture_requests, capture_requests_responding, error_body, ok};
 
 const DATASET: DatasetId<'_> = DatasetId {
@@ -55,9 +55,8 @@ fn interrupted_metadata_retries_keep_diagnostics_and_the_interruption_status() {
             "get objects: retry interrupted; last metadata request failed: backendError: backend unavailable (field: table) (HTTP 503)"
         );
         assert_message_omits(&failure, &["do not expose"]);
-        let details = failure.details.unwrap();
-        assert!(details.contains(&(crate::error::DETAIL_LOCATION.to_owned(), b"table".to_vec())));
-        assert!(details.contains(&(crate::error::DETAIL_HTTP_STATUS.to_owned(), b"503".to_vec())));
+        assert_detail(&failure, crate::error::DETAIL_LOCATION, b"table");
+        assert_detail(&failure, crate::error::DETAIL_HTTP_STATUS, b"503");
     }
 }
 

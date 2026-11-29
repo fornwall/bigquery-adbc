@@ -4,7 +4,7 @@ use adbc_core::error::Status;
 
 use super::{precondition_error, service_error};
 use crate::error::{DETAIL_HTTP_STATUS, DETAIL_LOCATION, DETAIL_REASON};
-use crate::test_support::errors::assert_message_omits;
+use crate::test_support::errors::{assert_detail, assert_message_omits};
 
 /// A rate limit and a permission failure are both 403; the `reason` tells them apart.
 #[test]
@@ -176,13 +176,7 @@ fn every_rejection_reports_its_http_status_as_a_number_a_consumer_can_branch_on(
         let code = reqwest::StatusCode::from_u16(status).unwrap();
         let failure = service_error("failed to describe it", code, body);
         assert_eq!(failure.vendor_code, i32::from(status), "HTTP {status}");
-        assert!(
-            failure
-                .details
-                .unwrap_or_default()
-                .contains(&(DETAIL_HTTP_STATUS.to_owned(), status.to_string().into_bytes())),
-            "HTTP {status}"
-        );
+        assert_detail(&failure, DETAIL_HTTP_STATUS, status.to_string().as_bytes());
     }
 }
 
