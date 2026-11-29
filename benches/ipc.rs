@@ -19,31 +19,23 @@ fn main() {
     for rows in [1, 1024] {
         for (name, depth) in [("scalar", 0), ("nested", 1), ("deep", 3)] {
             let fixture = IpcFixture::new(rows, depth);
-            fixture.validate();
-            run_case(
-                &format!("{name}/decode"),
-                rows,
-                || (),
-                |()| fixture.decode().expect("the benchmark IPC must decode"),
-            );
             // A zero-copy slice of a protobuf frame is rarely 8-byte aligned, and every body
             // buffer inherits its offset.
             let misaligned = fixture.misaligned(1);
-            misaligned.validate();
-            run_case(
-                &format!("{name}/decode-misaligned"),
-                rows,
-                || (),
-                |()| misaligned.decode().expect("the benchmark IPC must decode"),
-            );
             let lz4 = fixture.with_message(bigquery_lz4(fixture.message()));
-            lz4.validate();
-            run_case(
-                &format!("{name}/decode-lz4"),
-                rows,
-                || (),
-                |()| lz4.decode().expect("the benchmark IPC must decode"),
-            );
+            for (case, input) in [
+                ("decode", &fixture),
+                ("decode-misaligned", &misaligned),
+                ("decode-lz4", &lz4),
+            ] {
+                input.validate();
+                run_case(
+                    &format!("{name}/{case}"),
+                    rows,
+                    || (),
+                    |()| input.decode().expect("the benchmark IPC must decode"),
+                );
+            }
             let encode = fixture.encoder();
             run_case(
                 &format!("{name}/encode"),
@@ -53,29 +45,25 @@ fn main() {
             );
         }
     }
-    for rows in [1024, 65_536] {
-        for (name, depth) in [("scalar", 0), ("nested", 1), ("deep", 3)] {
-            let fixture = IpcFixture::new(rows + 1, depth).sliced(1, rows);
-            fixture.validate();
-            let encode = fixture.encoder();
-            run_case(
-                &format!("{name}/encode-sliced"),
-                rows,
-                || (),
-                |()| encode().expect("the sliced benchmark batch must encode"),
-            );
-        }
-    }
-    for rows in [1024, 65_536, 1_048_576] {
-        let fixture = IpcFixture::booleans(rows + 1).sliced(1, rows);
+    // Encodes `rows` rows sliced from `fixture` at offset 1.
+    let encode_sliced = |name: &str, rows: usize, fixture: IpcFixture| {
+        let fixture = fixture.sliced(1, rows);
         fixture.validate();
         let encode = fixture.encoder();
         run_case(
-            "boolean/encode-sliced",
+            &format!("{name}/encode-sliced"),
             rows,
             || (),
-            |()| encode().expect("the sliced boolean batch must encode"),
+            |()| encode().expect("the sliced benchmark batch must encode"),
         );
+    };
+    for rows in [1024, 65_536] {
+        for (name, depth) in [("scalar", 0), ("nested", 1), ("deep", 3)] {
+            encode_sliced(name, rows, IpcFixture::new(rows + 1, depth));
+        }
+    }
+    for rows in [1024, 65_536, 1_048_576] {
+        encode_sliced("boolean", rows, IpcFixture::booleans(rows + 1));
     }
 }
 
