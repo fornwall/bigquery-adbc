@@ -20,20 +20,14 @@ pub(crate) fn cancellation_at(runtime: &SharedRuntime, endpoint: &str) -> Arc<Ca
 }
 
 /// A statement's cancellation scope over `state`, with an operation begun in it.
-pub(crate) fn operation(
-    runtime: &SharedRuntime,
-    state: Arc<ClientState>,
-) -> (Arc<Cancellation>, Operation) {
+pub(crate) fn operation(runtime: &SharedRuntime, state: Arc<ClientState>) -> (Arc<Cancellation>, Operation) {
     let cancellation = Cancellation::new(runtime.clone(), state, "statement");
     let operation = cancellation.begin();
     (cancellation, operation)
 }
 
 /// [`cancellation_at`], with an operation begun in it.
-pub(crate) fn operation_at(
-    runtime: &SharedRuntime,
-    endpoint: &str,
-) -> (Arc<Cancellation>, Operation) {
+pub(crate) fn operation_at(runtime: &SharedRuntime, endpoint: &str) -> (Arc<Cancellation>, Operation) {
     let cancellation = cancellation_at(runtime, endpoint);
     let operation = cancellation.begin();
     (cancellation, operation)

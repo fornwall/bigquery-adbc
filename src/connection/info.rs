@@ -7,9 +7,7 @@ use adbc_core::constants;
 use adbc_core::error::Result;
 use adbc_core::options::InfoCode;
 use adbc_core::schemas;
-use arrow_array::{
-    BooleanArray, Int64Array, RecordBatch, RecordBatchReader, StringArray, UInt32Array,
-};
+use arrow_array::{BooleanArray, Int64Array, RecordBatch, RecordBatchReader, StringArray, UInt32Array};
 
 use super::arrow::{dense_union, single_batch_reader, union_offset};
 
@@ -55,10 +53,7 @@ const INFO: [(InfoCode, InfoValue); 26] = [
     (InfoCode::VendorSubstraitMinVersion, InfoValue::Null),
     (InfoCode::VendorSubstraitMaxVersion, InfoValue::Null),
     (InfoCode::DriverName, InfoValue::String("bigquery-adbc")),
-    (
-        InfoCode::DriverVersion,
-        InfoValue::String(env!("CARGO_PKG_VERSION")),
-    ),
+    (InfoCode::DriverVersion, InfoValue::String(env!("CARGO_PKG_VERSION"))),
     (InfoCode::DriverArrowVersion, InfoValue::DriverArrowVersion),
     (
         InfoCode::DriverAdbcVersion,
@@ -126,10 +121,7 @@ pub(crate) fn info_reader(
         names.push(u32::from(code));
         let (type_id, offset) = match value {
             InfoValue::String(value) => (0, union_offset(&mut strings, Some(*value))),
-            InfoValue::DriverArrowVersion => (
-                0,
-                union_offset(&mut strings, Some(driver_arrow_version.as_str())),
-            ),
+            InfoValue::DriverArrowVersion => (0, union_offset(&mut strings, Some(driver_arrow_version.as_str()))),
             // A null value rides in the string member: the union's children are nullable, and
             // every spec code with an "or null" reading is typed utf8.
             InfoValue::Null => (0, union_offset(&mut strings, None)),

@@ -29,9 +29,7 @@ fn missing_dataset() -> Value {
 fn lookup_at(endpoint: &str) -> BigQueryStatement {
     let mut statement = test_statement_at(endpoint);
     set_option(&mut statement, OPTION, PAYLOAD);
-    statement
-        .set_sql_query("/* {\"app\": \"dbt\"} */\n")
-        .unwrap();
+    statement.set_sql_query("/* {\"app\": \"dbt\"} */\n").unwrap();
     statement
 }
 
@@ -40,11 +38,7 @@ fn locations(reader: impl RecordBatchReader) -> Vec<String> {
     let mut locations = Vec::new();
     for batch in reader {
         let batch = batch.unwrap();
-        let column = batch
-            .column(0)
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .unwrap();
+        let column = batch.column(0).as_any().downcast_ref::<StringArray>().unwrap();
         assert_eq!(column.null_count(), 0);
         locations.extend(column.iter().flatten().map(str::to_owned));
     }
@@ -63,10 +57,7 @@ fn a_lookup_returns_one_row_for_an_existing_dataset_and_none_for_a_missing_one()
     let mut statement = lookup_at(&endpoint);
 
     let (reader, rows_affected) = statement.execute_with_rows_affected().unwrap();
-    assert_eq!(
-        (rows_affected, locations(reader)),
-        (1, vec!["us-west1".to_owned()])
-    );
+    assert_eq!((rows_affected, locations(reader)), (1, vec!["us-west1".to_owned()]));
     let (reader, rows_affected) = statement.execute_with_rows_affected().unwrap();
     assert_eq!((rows_affected, locations(reader)), (0, Vec::new()));
     assert_eq!(statement.execute_update().unwrap(), None);
@@ -91,15 +82,9 @@ fn other_rejections_are_errors() {
             Status::NotFound,
         ),
         // A 404 that names neither, as a malformed path draws.
-        (
-            404,
-            "notFound",
-            "Request couldn't be served.",
-            Status::NotFound,
-        ),
+        (404, "notFound", "Request couldn't be served.", Status::NotFound),
     ] {
-        let (endpoint, captured) =
-            capture_requests(vec![(code, google_error(code, reason, message))]);
+        let (endpoint, captured) = capture_requests(vec![(code, google_error(code, reason, message))]);
         let mut statement = lookup_at(&endpoint);
 
         let error = statement.execute_with_rows_affected().err().unwrap();
@@ -124,11 +109,7 @@ fn malformed_payloads_are_rejected_when_set_without_echoing_them() {
     for (name, value, expected) in [
         ("not JSON", format!("{{{SECRET}"), "must be valid JSON"),
         ("null", "null".to_owned(), "must be a JSON object"),
-        (
-            "not an object",
-            json!([SECRET]).to_string(),
-            "must be a JSON object",
-        ),
+        ("not an object", json!([SECRET]).to_string(), "must be a JSON object"),
         ("empty object", "{}".to_owned(), "non-empty project"),
         (
             "missing project",
@@ -235,10 +216,7 @@ fn only_the_lookup_has_a_result_schema_and_it_cannot_be_partitioned() {
             BigQueryStatementOption::AuthorizeViewToDatasets,
             r#"{"data-project.analytics.model":[{"project":"data-project","dataset":"raw"}]}"#,
         ),
-        (
-            BigQueryStatementOption::CopyTableSource,
-            "data-project.analytics.model",
-        ),
+        (BigQueryStatementOption::CopyTableSource, "data-project.analytics.model"),
     ] {
         let mut statement = test_statement();
         set_option(&mut statement, option, value);

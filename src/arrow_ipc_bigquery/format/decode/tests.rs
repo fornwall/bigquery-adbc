@@ -6,18 +6,16 @@ use crate::arrow_ipc_bigquery::format::encode_empty_record_batch_fixture;
 // Captured from arrow-ipc 59.3.0. This independently pins the FlatBuffer slots and
 // discriminants needed to decode `Schema<id: Int64 not null>`.
 const ORACLE_INT64_SCHEMA: &[u8] = &[
-    16, 0, 0, 0, 0, 0, 10, 0, 12, 0, 10, 0, 9, 0, 4, 0, 10, 0, 0, 0, 16, 0, 0, 0, 0, 1, 4, 0, 8, 0,
-    8, 0, 0, 0, 4, 0, 8, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 20, 0, 0, 0, 16, 0, 20, 0, 16, 0, 0, 0,
-    15, 0, 4, 0, 0, 0, 8, 0, 16, 0, 0, 0, 24, 0, 0, 0, 32, 0, 0, 0, 0, 0, 0, 2, 28, 0, 0, 0, 8, 0,
-    12, 0, 4, 0, 11, 0, 8, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, 0, 0, 0, 105, 100, 0,
-    0,
+    16, 0, 0, 0, 0, 0, 10, 0, 12, 0, 10, 0, 9, 0, 4, 0, 10, 0, 0, 0, 16, 0, 0, 0, 0, 1, 4, 0, 8, 0, 8, 0, 0, 0, 4, 0,
+    8, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 20, 0, 0, 0, 16, 0, 20, 0, 16, 0, 0, 0, 15, 0, 4, 0, 0, 0, 8, 0, 16, 0, 0, 0,
+    24, 0, 0, 0, 32, 0, 0, 0, 0, 0, 0, 2, 28, 0, 0, 0, 8, 0, 12, 0, 4, 0, 11, 0, 8, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 1,
+    0, 0, 0, 0, 2, 0, 0, 0, 105, 100, 0, 0,
 ];
 const ORACLE_INT64_BATCH: &[u8] = &[
-    16, 0, 0, 0, 12, 0, 26, 0, 24, 0, 23, 0, 4, 0, 8, 0, 12, 0, 0, 0, 32, 0, 0, 0, 128, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 10, 0, 24, 0, 12, 0, 8, 0, 4, 0, 10, 0, 0, 0, 44, 0, 0,
-    0, 16, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 64,
-    0, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0,
+    16, 0, 0, 0, 12, 0, 26, 0, 24, 0, 23, 0, 4, 0, 8, 0, 12, 0, 0, 0, 32, 0, 0, 0, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 3, 4, 0, 10, 0, 24, 0, 12, 0, 8, 0, 4, 0, 10, 0, 0, 0, 44, 0, 0, 0, 16, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0,
 ];
 
 #[test]
@@ -43,10 +41,7 @@ fn oracle_record_batch_metadata_decodes() {
     };
     assert_eq!(decoded.length, 2);
     assert_eq!(decoded.nodes.iter().collect::<Vec<_>>(), [(2, 0)]);
-    assert_eq!(
-        decoded.buffers.iter().collect::<Vec<_>>(),
-        [(0, 1), (64, 16)]
-    );
+    assert_eq!(decoded.buffers.iter().collect::<Vec<_>>(), [(0, 1), (64, 16)]);
     // No `compression` table at all means raw buffers.
     assert!(!decoded.lz4_compressed);
 }
@@ -63,8 +58,7 @@ fn only_the_lz4_frame_compression_codec_is_accepted() {
 
     // 1 is ZSTD; 2 and above are codecs no Arrow release has assigned.
     for codec in [1_i8, 2, 127, -2] {
-        let refused =
-            decode_message(&encode_empty_record_batch_fixture(Some(codec), &[])).unwrap_err();
+        let refused = decode_message(&encode_empty_record_batch_fixture(Some(codec), &[])).unwrap_err();
         assert_eq!(
             refused.to_string(),
             format!("unsupported Arrow IPC compression codec {codec}")
@@ -82,17 +76,12 @@ fn a_schema_nested_past_the_driver_limit_is_refused_rather_than_recursed_into() 
     use crate::arrow_ipc_bigquery::format::{encode_schema, encode_schema_fixture};
 
     let deepest = encode_schema(&nested_schema(MAX_SCHEMA_NESTING_DEPTH)).unwrap();
-    assert!(matches!(
-        decode_message(&deepest).unwrap(),
-        MessageHeader::Schema(_)
-    ));
+    assert!(matches!(decode_message(&deepest).unwrap(), MessageHeader::Schema(_)));
 
     let too_deep = nested_schema(MAX_SCHEMA_NESTING_DEPTH + 1);
     assert_eq!(
         encode_schema(&too_deep).unwrap_err().to_string(),
-        format!(
-            "Arrow schema nesting exceeds the driver limit of {MAX_SCHEMA_NESTING_DEPTH} levels"
-        )
+        format!("Arrow schema nesting exceeds the driver limit of {MAX_SCHEMA_NESTING_DEPTH} levels")
     );
     // The fixture encoder widens the accepted types, not the depth bound.
     assert!(encode_schema_fixture(&too_deep).is_err());
@@ -129,8 +118,7 @@ fn arrow_ipc_schema_metadata(schema: &arrow_schema::Schema) -> Vec<u8> {
         .unwrap()
         .into_inner()
         .unwrap();
-    let metadata_length =
-        usize::try_from(u32::from_le_bytes(stream[4..8].try_into().unwrap())).unwrap();
+    let metadata_length = usize::try_from(u32::from_le_bytes(stream[4..8].try_into().unwrap())).unwrap();
     stream[8..8 + metadata_length].to_vec()
 }
 
@@ -228,10 +216,7 @@ fn aliased_field_offsets_cannot_expand_a_small_schema_exponentially() {
     let message = schema_message(&mut builder, &[field.unwrap()]);
 
     let error = decode_message(&message).unwrap_err();
-    assert!(
-        error.to_string().contains("aliased FlatBuffer offsets"),
-        "{error}"
-    );
+    assert!(error.to_string().contains("aliased FlatBuffer offsets"), "{error}");
 }
 
 /// A schema whose fields vector lists one field table `copies` times, the field built by
@@ -304,10 +289,7 @@ fn aliased_strings_cannot_expand_a_schema_quadratically() {
         let Err(error) = decode_message(schema) else {
             panic!("a schema of aliased long strings decoded");
         };
-        assert!(
-            error.to_string().contains("aliased FlatBuffer offsets"),
-            "{error}"
-        );
+        assert!(error.to_string().contains("aliased FlatBuffer offsets"), "{error}");
     }
 
     // Listed once, a field naming one shared long string as its name, zone and metadata key,
@@ -315,10 +297,7 @@ fn aliased_strings_cannot_expand_a_schema_quadratically() {
     let honest = aliased_schema(1, length, |builder, long| {
         field_table(builder, 10, Some(long), Some(long), Some(long))
     });
-    assert!(matches!(
-        decode_message(&honest).unwrap(),
-        MessageHeader::Schema(_)
-    ));
+    assert!(matches!(decode_message(&honest).unwrap(), MessageHeader::Schema(_)));
 }
 
 /// A writer that shares repeated strings, as `create_shared_string` does, stores each once
@@ -392,13 +371,8 @@ fn message_custom_metadata_is_not_walked() {
 fn buffers_out_of_body_order_are_refused() {
     use crate::arrow_ipc_bigquery::format::encode_record_batch;
 
-    let batch = |buffers: &[(i64, i64)]| {
-        decode_message(&encode_record_batch(1, &[(1, 0); 2], buffers, 64)).map(|_| ())
-    };
-    for disjoint in [
-        [(0, 0), (0, 8), (0, 0), (8, 8)],
-        [(0, 8), (4, 0), (16, 8), (64, 0)],
-    ] {
+    let batch = |buffers: &[(i64, i64)]| decode_message(&encode_record_batch(1, &[(1, 0); 2], buffers, 64)).map(|_| ());
+    for disjoint in [[(0, 0), (0, 8), (0, 0), (8, 8)], [(0, 8), (4, 0), (16, 8), (64, 0)]] {
         assert_eq!(batch(&disjoint), Ok(()), "{disjoint:?}");
     }
     for (overlapping, index, offset, end) in [

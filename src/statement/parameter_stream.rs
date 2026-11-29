@@ -167,11 +167,7 @@ impl Batches {
     fn peek(&mut self, operation: &Operation) -> Result<Option<(&RecordBatch, usize)>> {
         loop {
             operation.check()?;
-            if self
-                .current
-                .as_ref()
-                .is_some_and(|batch| self.row < batch.num_rows())
-            {
+            if self.current.as_ref().is_some_and(|batch| self.row < batch.num_rows()) {
                 break;
             }
             // Empty batches can still own large sliced buffers; drop them before the next
@@ -249,12 +245,10 @@ impl ParameterizedRecordBatchReader {
         loop {
             if let Some(batch) = self.current.next() {
                 let batch = batch.map_err(|source| match source {
-                    ArrowError::ExternalError(source) => {
-                        ArrowError::ExternalError(match source.downcast::<Error>() {
-                            Ok(failure) => Box::new(self.rows.failed_row(*failure)),
-                            Err(source) => source,
-                        })
-                    }
+                    ArrowError::ExternalError(source) => ArrowError::ExternalError(match source.downcast::<Error>() {
+                        Ok(failure) => Box::new(self.rows.failed_row(*failure)),
+                        Err(source) => source,
+                    }),
                     source => source,
                 })?;
                 if batch.schema_ref() == &self.schema {
@@ -278,38 +272,31 @@ impl ParameterizedRecordBatchReader {
             else {
                 return Ok(None);
             };
-            self.current = TransactionContext::new(
-                &self.context,
-                self.context.statement_defaults(&self.query_options),
-            )
-            .execution_session(
-                &self.transaction,
-                &self.operation,
-                self.query_options.dry_run,
-            )
-            .and_then(|session_id| {
-                execute_query(
-                    StatementQueryContext {
-                        execution: &self.context,
-                        session_id: session_id.as_deref(),
-                        operation: &self.operation,
-                        options: &self.query_options,
-                        transaction: &self.transaction,
-                        // Keep progress tied to the initial execute call.
-                        progress: None,
-                    },
-                    &self.sql,
-                    Some(QueryParameters {
-                        mode: self.parameter_mode,
-                        values: parameters,
-                    }),
-                )
-            })
-            .and_then(|(reader, _)| {
-                require_same_result_schema(&self.schema, &reader.schema())?;
-                Ok(reader)
-            })
-            .map_err(|source| ArrowError::ExternalError(Box::new(self.rows.failed_row(source))))?;
+            self.current = TransactionContext::new(&self.context, self.context.statement_defaults(&self.query_options))
+                .execution_session(&self.transaction, &self.operation, self.query_options.dry_run)
+                .and_then(|session_id| {
+                    execute_query(
+                        StatementQueryContext {
+                            execution: &self.context,
+                            session_id: session_id.as_deref(),
+                            operation: &self.operation,
+                            options: &self.query_options,
+                            transaction: &self.transaction,
+                            // Keep progress tied to the initial execute call.
+                            progress: None,
+                        },
+                        &self.sql,
+                        Some(QueryParameters {
+                            mode: self.parameter_mode,
+                            values: parameters,
+                        }),
+                    )
+                })
+                .and_then(|(reader, _)| {
+                    require_same_result_schema(&self.schema, &reader.schema())?;
+                    Ok(reader)
+                })
+                .map_err(|source| ArrowError::ExternalError(Box::new(self.rows.failed_row(source))))?;
         }
     }
 }

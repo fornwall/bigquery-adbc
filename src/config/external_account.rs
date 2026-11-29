@@ -52,14 +52,8 @@ impl ExternalAccountConfig {
     pub(super) fn values(&self) -> [(Option<&str>, BigQueryDatabaseOption); 6] {
         use BigQueryDatabaseOption as O;
         [
-            (
-                self.audience.as_deref(),
-                O::AuthenticationExternalAccountAudience,
-            ),
-            (
-                self.request_url.as_deref(),
-                O::AuthenticationExternalAccountRequestUrl,
-            ),
+            (self.audience.as_deref(), O::AuthenticationExternalAccountAudience),
+            (self.request_url.as_deref(), O::AuthenticationExternalAccountRequestUrl),
             (
                 self.request_data.as_deref(),
                 O::AuthenticationExternalAccountRequestData,
@@ -72,10 +66,7 @@ impl ExternalAccountConfig {
                 self.subject_token_type.as_deref(),
                 O::AuthenticationExternalAccountSubjectTokenType,
             ),
-            (
-                self.token_url.as_deref(),
-                O::AuthenticationExternalAccountTokenUrl,
-            ),
+            (self.token_url.as_deref(), O::AuthenticationExternalAccountTokenUrl),
         ]
     }
 }
@@ -85,10 +76,7 @@ impl ExternalAccountConfig {
 /// carries it. Matched as upstream's `is_valid_workforce_pool_audience` matches it, by the
 /// `workforcePools` segment.
 pub(crate) fn reject_workforce_pool_audience(key: &str, audience: &str) -> Result<()> {
-    if !audience
-        .split('/')
-        .any(|segment| segment == "workforcePools")
-    {
+    if !audience.split('/').any(|segment| segment == "workforcePools") {
         return Ok(());
     }
     Err(invalid_argument(format!(
@@ -114,9 +102,7 @@ pub(crate) fn reject_malformed_request_url(key: &str, value: &str) -> Result<()>
     )))
 }
 
-pub(super) fn build_external_account_credentials(
-    settings: &DatabaseConfig,
-) -> Result<(Credentials, Option<Arc<str>>)> {
+pub(super) fn build_external_account_credentials(settings: &DatabaseConfig) -> Result<(Credentials, Option<Arc<str>>)> {
     let (builder, principal) = external_account_builder(settings)?;
     let credentials = builder.build().map_err(|_| {
         use BigQueryDatabaseOption as O;
@@ -132,19 +118,13 @@ pub(super) fn build_external_account_credentials(
 }
 
 /// The configured builder, and the principal its impersonation URL names.
-fn external_account_builder<'a>(
-    settings: &'a DatabaseConfig,
-) -> Result<(ProgrammaticBuilder, Option<Arc<str>>)> {
+fn external_account_builder<'a>(settings: &'a DatabaseConfig) -> Result<(ProgrammaticBuilder, Option<Arc<str>>)> {
     use BigQueryDatabaseOption as O;
 
     let config = &settings.external_account;
-    let require = |value: Option<&'a str>, option| {
-        required_option(value, option, BigQueryAuthenticationType::ExternalAccount)
-    };
-    let audience = require(
-        config.audience.as_deref(),
-        O::AuthenticationExternalAccountAudience,
-    )?;
+    let require =
+        |value: Option<&'a str>, option| required_option(value, option, BigQueryAuthenticationType::ExternalAccount);
+    let audience = require(config.audience.as_deref(), O::AuthenticationExternalAccountAudience)?;
     let request_url = require(
         config.request_url.as_deref(),
         O::AuthenticationExternalAccountRequestUrl,
@@ -173,12 +153,7 @@ fn external_account_builder<'a>(
     };
     let mut builder = ProgrammaticBuilder::new(Arc::new(provider))
         .with_audience(audience)
-        .with_subject_token_type(
-            config
-                .subject_token_type
-                .as_deref()
-                .unwrap_or(SUBJECT_TOKEN_TYPES[0]),
-        )
+        .with_subject_token_type(config.subject_token_type.as_deref().unwrap_or(SUBJECT_TOKEN_TYPES[0]))
         // The SDK filters permanent credential errors before applying this policy. Its default
         // makes only one attempt; allow transient IdP/STS failures to recover on the first query.
         .with_retry_policy(
@@ -205,9 +180,8 @@ fn external_account_builder<'a>(
     }
     let mut principal = None;
     if let Some(url) = config.impersonation_url.as_deref() {
-        let (encoded, decoded) = impersonation_principal(url).ok_or_else(|| {
-            invalid_impersonation_url(O::AuthenticationExternalAccountImpersonationUrl.as_str())
-        })?;
+        let (encoded, decoded) = impersonation_principal(url)
+            .ok_or_else(|| invalid_impersonation_url(O::AuthenticationExternalAccountImpersonationUrl.as_str()))?;
         builder = builder.with_target_principal(encoded);
         principal = Some(Arc::from(decoded.as_ref()));
     }
@@ -236,9 +210,7 @@ pub(crate) fn impersonation_principal(value: &str) -> Option<(&str, Cow<'_, str>
         return None;
     }
     let principal = value.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?;
-    let decoded = percent_encoding::percent_decode_str(principal)
-        .decode_utf8()
-        .ok()?;
+    let decoded = percent_encoding::percent_decode_str(principal).decode_utf8().ok()?;
     super::valid_service_account_principal(&decoded).then_some((principal, decoded))
 }
 
@@ -258,8 +230,7 @@ struct IdentityProvider {
 
 impl fmt::Debug for IdentityProvider {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .write_str("IdentityProvider { request_url: <redacted>, request_data: <redacted> }")
+        formatter.write_str("IdentityProvider { request_url: <redacted>, request_data: <redacted> }")
     }
 }
 
@@ -327,10 +298,7 @@ impl SubjectTokenProvider for IdentityProvider {
             .client
             .post(self.request_url.clone())
             .header(reqwest::header::ACCEPT, "application/json")
-            .header(
-                reqwest::header::CONTENT_TYPE,
-                "application/x-www-form-urlencoded",
-            )
+            .header(reqwest::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(self.request_data.clone())
             .send()
             .await
@@ -347,11 +315,7 @@ impl SubjectTokenProvider for IdentityProvider {
         }
         // Tokens are small; bound even chunked responses instead of trusting Content-Length.
         let mut body = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| IdentityProviderError::TRANSPORT)?
-        {
+        while let Some(chunk) = response.chunk().await.map_err(|_| IdentityProviderError::TRANSPORT)? {
             if chunk.len() > MAX_RESPONSE_BYTES - body.len() {
                 return Err(IdentityProviderError::response(
                     "external-account identity-provider token response exceeds 1 MiB",
@@ -360,7 +324,9 @@ impl SubjectTokenProvider for IdentityProvider {
             body.extend_from_slice(&chunk);
         }
         let token: TokenResponse = serde_json::from_slice(&body).map_err(|_| {
-            IdentityProviderError::response("external-account identity-provider response must contain a JSON access_token string")
+            IdentityProviderError::response(
+                "external-account identity-provider response must contain a JSON access_token string",
+            )
         })?;
         if token.access_token.trim().is_empty() {
             return Err(IdentityProviderError::response(

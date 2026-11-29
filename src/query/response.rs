@@ -80,8 +80,7 @@ impl QueryResponse {
                 Status::InvalidData,
             )
         })?;
-        let mut response: Self =
-            serde_json::from_str(body).map_err(|source| decode_failure(what, &source))?;
+        let mut response: Self = serde_json::from_str(body).map_err(|source| decode_failure(what, &source))?;
         response.encoded_len = body.len();
         Ok(response)
     }
@@ -95,11 +94,7 @@ impl QueryResponse {
     ) -> Result<Self> {
         crate::runtime::run_bounded_result_work(permit, move || Self::decode(&body, what))
             .await
-            .map_err(|source| {
-                driver_defect(format_args!(
-                    "the driver's task decoding {what} failed: {source}"
-                ))
-            })?
+            .map_err(|source| driver_defect(format_args!("the driver's task decoding {what} failed: {source}")))?
     }
 
     /// An incomplete response naming only `job`, for a job whose own response was lost.
@@ -120,19 +115,13 @@ impl QueryResponse {
 
     /// Validates a `getQueryResults` response against the job being polled and returns the most
     /// specific canonical reference without ever discarding a previously known location.
-    pub(super) fn canonical_polled_reference(
-        &self,
-        expected: &JobReference,
-    ) -> Result<JobReference> {
+    pub(super) fn canonical_polled_reference(&self, expected: &JobReference) -> Result<JobReference> {
         const RESPONSE: &str = "the BigQuery jobs.getQueryResults response";
         let canonical = match self.job_reference.as_ref() {
             Some(returned) => expected.confirm(Some(returned), RESPONSE)?,
             None => expected.clone(),
         };
-        canonical.with_location(
-            (!self.location.is_empty()).then_some(self.location.as_str()),
-            RESPONSE,
-        )
+        canonical.with_location((!self.location.is_empty()).then_some(self.location.as_str()), RESPONSE)
     }
 }
 
@@ -283,16 +272,10 @@ impl QueryMetadata {
         }
         absorb(&mut self.schema, response.schema.take());
         absorb(&mut self.total_rows, response.total_rows);
-        absorb(
-            &mut self.total_bytes_processed,
-            response.total_bytes_processed,
-        );
+        absorb(&mut self.total_bytes_processed, response.total_bytes_processed);
         absorb(&mut self.total_bytes_billed, response.total_bytes_billed);
         absorb(&mut self.total_slot_ms, response.total_slot_ms);
-        absorb(
-            &mut self.num_dml_affected_rows,
-            response.num_dml_affected_rows,
-        );
+        absorb(&mut self.num_dml_affected_rows, response.num_dml_affected_rows);
         if !response.statement_type.is_empty() {
             self.statement_type = std::mem::take(&mut response.statement_type);
         }
@@ -317,10 +300,7 @@ impl QueryMetadata {
         let Some(statistics) = response.statistics.as_mut() else {
             return false;
         };
-        absorb(
-            &mut self.total_bytes_processed,
-            statistics.total_bytes_processed,
-        );
+        absorb(&mut self.total_bytes_processed, statistics.total_bytes_processed);
         absorb(&mut self.total_slot_ms, statistics.total_slot_ms);
         let Some(query) = statistics.query.as_mut() else {
             return false;

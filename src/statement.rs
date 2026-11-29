@@ -21,27 +21,24 @@ use crate::connection::{CurrentNamespace, Namespace};
 use crate::dbt::statement::{DbtStatementState, SqlDisposition};
 use crate::error::{invalid_state, not_implemented};
 use crate::ingest::{IngestContext, IngestOptions};
-use crate::parameters::{
-    ParameterMode, QueryParameters, explain_untyped_null, parameters_for_schema,
-};
+use crate::parameters::{ParameterMode, QueryParameters, explain_untyped_null, parameters_for_schema};
 use crate::query::{
-    ExecutionContext, ExecutionProgress, QueryDefaults, StatementQueryContext,
-    StatementQueryOptions, empty_reader, execute_parameter_schema, execute_query,
-    execute_query_partition_with_parameters, execute_schema, execute_update_with_parameters,
+    ExecutionContext, ExecutionProgress, QueryDefaults, StatementQueryContext, StatementQueryOptions, empty_reader,
+    execute_parameter_schema, execute_query, execute_query_partition_with_parameters, execute_schema,
+    execute_update_with_parameters,
 };
 use crate::rest::model::QueryParameter;
 use crate::transaction::{TransactionContext, TransactionState};
 use crate::types::validate_schema_nesting;
 use crate::{
-    BIGQUERY_SCHEMA_METADATA_NUM_DML_AFFECTED_ROWS, BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE,
-    BigQueryStatementOption,
+    BIGQUERY_SCHEMA_METADATA_NUM_DML_AFFECTED_ROWS, BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE, BigQueryStatementOption,
 };
 
 pub(crate) use operations::OptionOnlyOutcome;
 use operations::{OptionOnlyOperation, StatementMode};
 use parameter_stream::{
-    BoundStream, ParameterBinding, ParameterRows, ParameterizedRecordBatchReader,
-    add_rows_affected, require_same_result_schema,
+    BoundStream, ParameterBinding, ParameterRows, ParameterizedRecordBatchReader, add_rows_affected,
+    require_same_result_schema,
 };
 use sql_text::{normalize_sql, require_sql};
 
@@ -103,8 +100,7 @@ impl BigQueryStatement {
         namespace: Arc<CurrentNamespace>,
         transaction: Arc<TransactionState>,
     ) -> Self {
-        let cancellation =
-            Cancellation::new(context.runtime.clone(), context.state.clone(), "statement");
+        let cancellation = Cancellation::new(context.runtime.clone(), context.state.clone(), "statement");
         Self {
             context,
             namespace,
@@ -151,9 +147,7 @@ impl BigQueryStatement {
         let sql = require_sql(self.sql.as_ref(), "execute")?.clone();
         self.parameters.require_available()?;
         self.refuse_session_creation()?;
-        let stream = (!self.query_options.dry_run)
-            .then(|| self.parameters.take())
-            .flatten();
+        let stream = (!self.query_options.dry_run).then(|| self.parameters.take()).flatten();
         Ok((sql, stream))
     }
 
@@ -178,11 +172,7 @@ impl BigQueryStatement {
         self.context.statement_defaults(&self.query_options)
     }
 
-    fn query_context<'a>(
-        &'a self,
-        session_id: Option<&'a str>,
-        operation: &'a Operation,
-    ) -> StatementQueryContext<'a> {
+    fn query_context<'a>(&'a self, session_id: Option<&'a str>, operation: &'a Operation) -> StatementQueryContext<'a> {
         StatementQueryContext {
             execution: &self.context,
             session_id,
@@ -216,9 +206,7 @@ impl BigQueryStatement {
     /// An option-only statement (bulk ingest, table copy, python model) returns an empty-schema
     /// stream rather than a refusal: adbc.h asks such a caller to pass `NULL` for `out`, but the
     /// Rust `ManagedStatement::execute` never does.
-    pub(crate) fn execute_with_rows_affected(
-        &mut self,
-    ) -> Result<(Box<dyn RecordBatchReader + Send + 'static>, i64)> {
+    pub(crate) fn execute_with_rows_affected(&mut self) -> Result<(Box<dyn RecordBatchReader + Send + 'static>, i64)> {
         const UNKNOWN_ROWS_AFFECTED: i64 = -1;
         if let Some(operation) = self.start_execution() {
             return self
@@ -231,8 +219,7 @@ impl BigQueryStatement {
             let operation = self.cancellation.begin();
             // The query completes before this returns, and the completing response carries
             // `totalRows` for a result and `numDmlAffectedRows` for DML.
-            let (reader, rows_affected) =
-                self.run_query(&operation, &sql, parameters, execute_query)?;
+            let (reader, rows_affected) = self.run_query(&operation, &sql, parameters, execute_query)?;
             // Draining still issues requests (`jobs.getQueryResults` pages, Storage Read
             // `ReadRows`), so the reader takes prompt cancellation: a cancelled drain must
             // report itself, not end cleanly over a partial result.
@@ -268,8 +255,7 @@ impl BigQueryStatement {
         if self.query_options.destination_table.is_some() || !returns_rows(&schema) {
             let mut total = rows_affected;
             rows.for_each(&operation, |parameters| {
-                let (reader, affected) =
-                    self.run_query(&operation, &sql, Some(parameters), execute_query)?;
+                let (reader, affected) = self.run_query(&operation, &sql, Some(parameters), execute_query)?;
                 require_same_result_schema(&schema, &reader.schema())?;
                 total = add_rows_affected(total, affected);
                 Ok(())
@@ -304,8 +290,11 @@ impl BigQueryStatement {
         parameters: Option<Vec<QueryParameter>>,
         query: impl FnOnce(StatementQueryContext<'_>, &Arc<str>, Option<QueryParameters>) -> Result<T>,
     ) -> Result<T> {
-        let session_id = TransactionContext::new(&self.context, self.query_defaults())
-            .execution_session(&self.transaction, operation, self.query_options.dry_run)?;
+        let session_id = TransactionContext::new(&self.context, self.query_defaults()).execution_session(
+            &self.transaction,
+            operation,
+            self.query_options.dry_run,
+        )?;
         let mode = parameters.is_some().then_some(self.parameter_mode);
         query(
             self.query_context(session_id.as_deref(), operation),
@@ -328,12 +317,7 @@ impl BigQueryStatement {
     }
 
     /// The result schema a dry run reports for `parameters`.
-    fn describe(
-        &self,
-        operation: &Operation,
-        sql: &Arc<str>,
-        parameters: Vec<QueryParameter>,
-    ) -> Result<Schema> {
+    fn describe(&self, operation: &Operation, sql: &Arc<str>, parameters: Vec<QueryParameter>) -> Result<Schema> {
         let session_id = self.transaction.session_id()?;
         execute_schema(
             self.query_context(session_id.as_deref(), operation),
@@ -343,22 +327,12 @@ impl BigQueryStatement {
                 values: parameters,
             }),
         )
-        .map_err(|failure| {
-            self.explain_typed_nulls(ParameterMode::explain_refusal(
-                Some(self.parameter_mode),
-                failure,
-            ))
-        })
+        .map_err(|failure| self.explain_typed_nulls(ParameterMode::explain_refusal(Some(self.parameter_mode), failure)))
     }
 
     /// The result schema of a statement whose bound parameter stream holds no rows: nothing
     /// executes, so a dry run with parameters typed from the stream's schema describes it.
-    fn empty_binding_schema(
-        &self,
-        rows: &ParameterRows,
-        operation: &Operation,
-        sql: &Arc<str>,
-    ) -> Result<Schema> {
+    fn empty_binding_schema(&self, rows: &ParameterRows, operation: &Operation, sql: &Arc<str>) -> Result<Schema> {
         let parameters = parameters_for_schema(rows.schema().as_ref(), self.parameter_mode)?;
         self.describe(operation, sql, parameters)
             .map_err(|failure| explain_untyped_null(rows.schema(), failure))
@@ -378,10 +352,7 @@ impl BigQueryStatement {
 impl Statement for BigQueryStatement {
     fn bind(&mut self, batch: RecordBatch) -> Result<()> {
         let schema = batch.schema();
-        self.bind_stream(Box::new(RecordBatchIterator::new(
-            std::iter::once(Ok(batch)),
-            schema,
-        )))
+        self.bind_stream(Box::new(RecordBatchIterator::new(std::iter::once(Ok(batch)), schema)))
     }
 
     fn bind_stream(&mut self, reader: BoundStream) -> Result<()> {
@@ -412,12 +383,7 @@ impl Statement for BigQueryStatement {
             // An empty binding runs nothing, so it affects no row and opens no transaction.
             let mut total = Some(0_i64);
             ParameterRows::new(stream, self.parameter_mode)?.for_each(operation, |parameters| {
-                let affected = self.run_query(
-                    operation,
-                    &sql,
-                    Some(parameters),
-                    execute_update_with_parameters,
-                )?;
+                let affected = self.run_query(operation, &sql, Some(parameters), execute_update_with_parameters)?;
                 total = add_rows_affected(total, affected);
                 Ok(())
             })?;
@@ -477,12 +443,7 @@ impl Statement for BigQueryStatement {
         let (sql, stream) = self.take_query()?;
         self.cancellation.run(|operation| {
             let Some(stream) = stream else {
-                let partition = self.run_query(
-                    operation,
-                    &sql,
-                    None,
-                    execute_query_partition_with_parameters,
-                )?;
+                let partition = self.run_query(operation, &sql, None, execute_query_partition_with_parameters)?;
                 return Ok(PartitionedResult {
                     partitions: vec![partition.descriptor],
                     schema: partition.schema,

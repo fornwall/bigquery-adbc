@@ -16,11 +16,7 @@ fn a_throttled_request_is_retryable_rather_than_a_permissions_failure() {
             "errors": [{"reason": "rateLimitExceeded", "message": "Quota exceeded"}]
         }
     }"#;
-    let failure = service_error(
-        "failed to describe it",
-        reqwest::StatusCode::FORBIDDEN,
-        body,
-    );
+    let failure = service_error("failed to describe it", reqwest::StatusCode::FORBIDDEN, body);
     assert_eq!(failure.status, Status::IO);
     assert_eq!(
         failure.message,
@@ -39,11 +35,7 @@ fn a_throttled_request_is_retryable_rather_than_a_permissions_failure() {
     // the `Unknown` an unknown reason maps to.
     for reason in ["accessDenied", "someFutureReason"] {
         let body = format!(r#"{{"error": {{"code": 403, "errors": [{{"reason": "{reason}"}}]}}}}"#);
-        let failure = service_error(
-            "failed to describe it",
-            reqwest::StatusCode::FORBIDDEN,
-            body.as_bytes(),
-        );
+        let failure = service_error("failed to describe it", reqwest::StatusCode::FORBIDDEN, body.as_bytes());
         assert_eq!(failure.status, Status::Unauthorized, "{reason}");
     }
 }
@@ -95,16 +87,9 @@ fn an_unrecognized_reason_still_reports_the_http_status() {
     let body = br#"{
         "error": {"code": 503, "errors": [{"reason": "someFutureReason", "message": "later"}]}
     }"#;
-    let failure = service_error(
-        "failed to poll it",
-        reqwest::StatusCode::SERVICE_UNAVAILABLE,
-        body,
-    );
+    let failure = service_error("failed to poll it", reqwest::StatusCode::SERVICE_UNAVAILABLE, body);
     assert_eq!(failure.status, Status::IO);
-    assert_eq!(
-        failure.message,
-        "failed to poll it: someFutureReason: later (HTTP 503)"
-    );
+    assert_eq!(failure.message, "failed to poll it: someFutureReason: later (HTTP 503)");
 }
 
 /// An API not enabled in the project is a precondition, not a missing grant. Dataproc reports it
@@ -126,15 +111,10 @@ fn a_disabled_api_is_a_precondition_rather_than_a_denial() {
         (&dataproc[..], "SERVICE_DISABLED"),
         (&bigquery[..], "accessNotConfigured"),
     ] {
-        let (failure, reason) =
-            super::service_failure("failed to submit it", reqwest::StatusCode::FORBIDDEN, body);
+        let (failure, reason) = super::service_failure("failed to submit it", reqwest::StatusCode::FORBIDDEN, body);
         assert_eq!(failure.status, Status::InvalidState, "{}", failure.message);
         assert_eq!(reason.as_deref(), Some(expected_reason));
-        assert!(
-            failure.message.contains("has not been used"),
-            "{}",
-            failure.message
-        );
+        assert!(failure.message.contains("has not been used"), "{}", failure.message);
     }
 }
 
@@ -145,8 +125,7 @@ fn only_error_info_details_classify_a_rejection() {
         r#"{"reason":"SERVICE_DISABLED"}"#,
     ] {
         let body = format!(r#"{{"error":{{"message":"Forbidden","details":[{detail}]}}}}"#);
-        let (failure, reason) =
-            super::service_failure("", reqwest::StatusCode::FORBIDDEN, body.as_bytes());
+        let (failure, reason) = super::service_failure("", reqwest::StatusCode::FORBIDDEN, body.as_bytes());
         assert_eq!(failure.status, Status::Unauthorized);
         assert!(reason.is_none());
     }
@@ -156,20 +135,14 @@ fn only_error_info_details_classify_a_rejection() {
 fn rejections_without_structured_errors_fall_back_to_the_message_then_the_status() {
     let body = br#"{"error": {"code": 403, "message": "Access Denied"}, "s": "do-not-echo"}"#;
     let failure = service_error("failed to write it", reqwest::StatusCode::FORBIDDEN, body);
-    assert_eq!(
-        failure.message,
-        "failed to write it: Access Denied (HTTP 403)"
-    );
+    assert_eq!(failure.message, "failed to write it: Access Denied (HTTP 403)");
     assert_eq!(failure.status, Status::Unauthorized);
     assert_message_omits(&failure, &["do-not-echo"]);
 
     // A malformed `errors` falls back to the flat message the same way.
     let body = br#"{"error": {"code": 403, "message": "Access Denied", "errors": {}}}"#;
     let failure = service_error("failed to write it", reqwest::StatusCode::FORBIDDEN, body);
-    assert_eq!(
-        failure.message,
-        "failed to write it: Access Denied (HTTP 403)"
-    );
+    assert_eq!(failure.message, "failed to write it: Access Denied (HTTP 403)");
 
     // An unparseable body leaves the status, named as well as numbered.
     let failure = service_error(
@@ -204,10 +177,10 @@ fn every_rejection_reports_its_http_status_as_a_number_a_consumer_can_branch_on(
         let failure = service_error("failed to describe it", code, body);
         assert_eq!(failure.vendor_code, i32::from(status), "HTTP {status}");
         assert!(
-            failure.details.unwrap_or_default().contains(&(
-                DETAIL_HTTP_STATUS.to_owned(),
-                status.to_string().into_bytes()
-            )),
+            failure
+                .details
+                .unwrap_or_default()
+                .contains(&(DETAIL_HTTP_STATUS.to_owned(), status.to_string().into_bytes())),
             "HTTP {status}"
         );
     }
@@ -256,11 +229,7 @@ fn a_precondition_failure_reports_the_concurrent_change() {
 fn an_entry_without_a_message_reads_the_envelope_message() {
     let body = br#"{"error": {"code": 404, "message": "Not found: Table p:d.t",
         "errors": [{"reason": "notFound"}]}}"#;
-    let failure = service_error(
-        "failed to describe it",
-        reqwest::StatusCode::NOT_FOUND,
-        body,
-    );
+    let failure = service_error("failed to describe it", reqwest::StatusCode::NOT_FOUND, body);
     assert_eq!(failure.status, Status::NotFound);
     assert_eq!(
         failure.message,

@@ -6,17 +6,9 @@ use super::*;
 #[test]
 fn normalizes_day_time_intervals_to_month_day_nano() {
     let schema = Arc::new(Schema::new(vec![
-        Field::new(
-            "year_month",
-            DataType::Interval(IntervalUnit::YearMonth),
-            false,
-        ),
+        Field::new("year_month", DataType::Interval(IntervalUnit::YearMonth), false),
         Field::new("day_time", DataType::Interval(IntervalUnit::DayTime), false),
-        Field::new(
-            "month_day_nano",
-            DataType::Interval(IntervalUnit::MonthDayNano),
-            false,
-        ),
+        Field::new("month_day_nano", DataType::Interval(IntervalUnit::MonthDayNano), false),
         Field::new(
             "submicrosecond_month_day_nano",
             DataType::Interval(IntervalUnit::MonthDayNano),
@@ -24,16 +16,15 @@ fn normalizes_day_time_intervals_to_month_day_nano() {
         ),
     ]));
     let year_month = Arc::new(IntervalYearMonthArray::from(vec![-25])) as ArrayRef;
-    let day_time = Arc::new(IntervalDayTimeArray::from(vec![IntervalDayTime::new(
-        -3,
-        -14_706_008,
+    let day_time = Arc::new(IntervalDayTimeArray::from(vec![IntervalDayTime::new(-3, -14_706_008)])) as ArrayRef;
+    let month_day_nano = Arc::new(IntervalMonthDayNanoArray::from(vec![IntervalMonthDayNano::new(
+        14,
+        3,
+        14_706_007_008_000,
     )])) as ArrayRef;
-    let month_day_nano = Arc::new(IntervalMonthDayNanoArray::from(vec![
-        IntervalMonthDayNano::new(14, 3, 14_706_007_008_000),
-    ])) as ArrayRef;
-    let submicrosecond_month_day_nano = Arc::new(IntervalMonthDayNanoArray::from(vec![
-        IntervalMonthDayNano::new(-14, -3, -1_999),
-    ])) as ArrayRef;
+    let submicrosecond_month_day_nano = Arc::new(IntervalMonthDayNanoArray::from(vec![IntervalMonthDayNano::new(
+        -14, -3, -1_999,
+    )])) as ArrayRef;
     let batch = RecordBatch::try_new(
         schema,
         vec![
@@ -60,102 +51,53 @@ fn normalizes_day_time_intervals_to_month_day_nano() {
 
 #[test]
 fn normalizes_duration_values_to_month_day_nano() {
-    let repeated = ListArray::from_iter_primitive::<DurationSecondType, _, _>(vec![
-        Some(vec![Some(1), Some(2)]),
-        None,
-    ]);
+    let repeated = ListArray::from_iter_primitive::<DurationSecondType, _, _>(vec![Some(vec![Some(1), Some(2)]), None]);
     let schema = Arc::new(Schema::new(vec![
         Field::new("seconds", DataType::Duration(TimeUnit::Second), true),
-        Field::new(
-            "milliseconds",
-            DataType::Duration(TimeUnit::Millisecond),
-            true,
-        ),
-        Field::new(
-            "microseconds",
-            DataType::Duration(TimeUnit::Microsecond),
-            true,
-        ),
-        Field::new(
-            "nanoseconds",
-            DataType::Duration(TimeUnit::Nanosecond),
-            true,
-        ),
+        Field::new("milliseconds", DataType::Duration(TimeUnit::Millisecond), true),
+        Field::new("microseconds", DataType::Duration(TimeUnit::Microsecond), true),
+        Field::new("nanoseconds", DataType::Duration(TimeUnit::Nanosecond), true),
         Field::new("repeated", repeated.data_type().clone(), true),
     ]));
     let batch = RecordBatch::try_new(
         schema,
         vec![
             Arc::new(DurationSecondArray::from(vec![Some(259_200), None])),
-            Arc::new(DurationMillisecondArray::from(vec![
-                Some(-273_906_008),
-                None,
-            ])),
-            Arc::new(DurationMicrosecondArray::from(vec![
-                Some(273_906_007_008),
-                None,
-            ])),
-            Arc::new(DurationNanosecondArray::from(vec![
-                Some(-273_906_007_008_999),
-                None,
-            ])),
+            Arc::new(DurationMillisecondArray::from(vec![Some(-273_906_008), None])),
+            Arc::new(DurationMicrosecondArray::from(vec![Some(273_906_007_008), None])),
+            Arc::new(DurationNanosecondArray::from(vec![Some(-273_906_007_008_999), None])),
             Arc::new(repeated),
         ],
     )
     .unwrap();
     let normalized = normalize_own(batch).unwrap();
-    let value =
-        |column: usize| column_as::<IntervalMonthDayNanoArray>(&normalized, column).value(0);
+    let value = |column: usize| column_as::<IntervalMonthDayNanoArray>(&normalized, column).value(0);
     // A duration is an exact elapsed time, so its whole span is the interval's time component:
     // three days are 72 hours, as the parameter path binds it.
-    assert_eq!(
-        value(0),
-        IntervalMonthDayNano::new(0, 0, 259_200_000_000_000)
-    );
-    assert_eq!(
-        value(1),
-        IntervalMonthDayNano::new(0, 0, -273_906_008_000_000)
-    );
-    assert_eq!(
-        value(2),
-        IntervalMonthDayNano::new(0, 0, 273_906_007_008_000)
-    );
-    assert_eq!(
-        value(3),
-        IntervalMonthDayNano::new(0, 0, -273_906_007_008_000)
-    );
+    assert_eq!(value(0), IntervalMonthDayNano::new(0, 0, 259_200_000_000_000));
+    assert_eq!(value(1), IntervalMonthDayNano::new(0, 0, -273_906_008_000_000));
+    assert_eq!(value(2), IntervalMonthDayNano::new(0, 0, 273_906_007_008_000));
+    assert_eq!(value(3), IntervalMonthDayNano::new(0, 0, -273_906_007_008_000));
     for column in 0..4 {
         assert!(normalized.column(column).is_null(1));
     }
     let repeated = column_as::<ListArray>(&normalized, 4);
     let values = array_as::<IntervalMonthDayNanoArray>(repeated.values());
-    assert_eq!(
-        values.value(0),
-        IntervalMonthDayNano::new(0, 0, 1_000_000_000)
-    );
-    assert_eq!(
-        values.value(1),
-        IntervalMonthDayNano::new(0, 0, 2_000_000_000)
-    );
+    assert_eq!(values.value(0), IntervalMonthDayNano::new(0, 0, 1_000_000_000));
+    assert_eq!(values.value(1), IntervalMonthDayNano::new(0, 0, 2_000_000_000));
     assert!(!repeated.is_null(1));
     assert_eq!(repeated.value_length(1), 0);
 }
 
 #[test]
 fn narrows_nanosecond_temporals_to_microseconds() {
-    let time = Arc::new(Time64NanosecondArray::from(vec![
-        Some(3_723_456_789_999),
+    let time = Arc::new(Time64NanosecondArray::from(vec![Some(3_723_456_789_999), None])) as ArrayRef;
+    let timestamp = Arc::new(TimestampNanosecondArray::from(vec![Some(-1_999), None]).with_timezone("Europe/Stockholm"))
+        as ArrayRef;
+    let repeated = Arc::new(ListArray::from_iter_primitive::<Time64NanosecondType, _, _>(vec![
+        Some(vec![Some(42_999), Some(1_999)]),
         None,
     ])) as ArrayRef;
-    let timestamp = Arc::new(
-        TimestampNanosecondArray::from(vec![Some(-1_999), None]).with_timezone("Europe/Stockholm"),
-    ) as ArrayRef;
-    let repeated = Arc::new(
-        ListArray::from_iter_primitive::<Time64NanosecondType, _, _>(vec![
-            Some(vec![Some(42_999), Some(1_999)]),
-            None,
-        ]),
-    ) as ArrayRef;
     let schema = Arc::new(Schema::new(vec![
         Field::new("time_value", time.data_type().clone(), true),
         Field::new("timestamp_value", timestamp.data_type().clone(), true),
@@ -189,18 +131,10 @@ fn narrows_nanosecond_temporals_to_microseconds() {
 
 #[test]
 fn only_packs_datetime_values_inside_ranges() {
-    let datetime = Field::new(
-        "datetime",
-        DataType::Timestamp(TimeUnit::Microsecond, None),
-        false,
-    );
+    let datetime = Field::new("datetime", DataType::Timestamp(TimeUnit::Microsecond, None), false);
     let range_fields = range_bounds(DataType::Timestamp(TimeUnit::Microsecond, None));
     let range = bigquery_typed(
-        Field::new(
-            "datetime_range",
-            DataType::Struct(range_fields.clone()),
-            false,
-        ),
+        Field::new("datetime_range", DataType::Struct(range_fields.clone()), false),
         "RANGE<DATETIME>",
     );
     let batch = RecordBatch::try_new(
@@ -241,11 +175,7 @@ fn packs_datetime_bounds_inside_repeated_ranges() {
     let range_fields = range_bounds(DataType::Timestamp(TimeUnit::Microsecond, None));
     let item = Field::new("item", DataType::Struct(range_fields.clone()), true);
     let ranges = bigquery_typed(
-        Field::new(
-            "datetime_ranges",
-            DataType::List(Arc::new(item.clone())),
-            true,
-        ),
+        Field::new("datetime_ranges", DataType::List(Arc::new(item.clone())), true),
         "ARRAY<RANGE<DATETIME>>",
     );
     let bounds = StructArray::new(

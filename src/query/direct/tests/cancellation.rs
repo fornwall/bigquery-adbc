@@ -41,8 +41,7 @@ impl CredentialsProvider for CancelDuringCredentials {
     async fn headers(
         &self,
         _extensions: http::Extensions,
-    ) -> std::result::Result<CacheableResource<HeaderMap>, google_cloud_gax::error::CredentialsError>
-    {
+    ) -> std::result::Result<CacheableResource<HeaderMap>, google_cloud_gax::error::CredentialsError> {
         OperationCancelHandle(self.0.clone())
             .try_cancel()
             .expect("the test operation is active");
@@ -139,10 +138,7 @@ fn cancellation_after_the_post_keeps_the_late_response_and_cancels_its_job() {
     // Cancellation wins after the POST while its response's row-capable decode is still unable to
     // start. The detached continuation must retain both the body and job-registration duty until
     // this permit is released, otherwise the remote job escapes cancellation.
-    let decode_permit = runtime
-        .result_conversion_permits()
-        .try_acquire_owned()
-        .unwrap();
+    let decode_permit = runtime.result_conversion_permits().try_acquire_owned().unwrap();
     let cancellation = cancellation_at(&runtime, &endpoint);
     let operation = cancellation.begin();
     let handle = OperationCancelHandle(cancellation);
@@ -187,10 +183,7 @@ fn cancellation_after_the_post_keeps_the_late_response_and_cancels_its_job() {
 #[test]
 fn a_partition_reader_never_cancels_the_job_it_reads() {
     let (endpoint, server) = capture_requests_until_stopped(vec![
-        (
-            403,
-            error_body("accessDenied", "no access to the job's results"),
-        ),
+        (403, error_body("accessDenied", "no access to the job's results")),
         ok(json!({})),
     ]);
     let (runtime, client) = job_client(&endpoint);
@@ -211,10 +204,7 @@ fn a_partition_reader_never_cancels_the_job_it_reads() {
     operation.finish();
 
     let requests = server.stop();
-    let paths = requests
-        .iter()
-        .map(CapturedRequest::path)
-        .collect::<Vec<_>>();
+    let paths = requests.iter().map(CapturedRequest::path).collect::<Vec<_>>();
     assert_eq!(paths.len(), 1, "only the results read: {paths:?}");
     assert!(paths[0].contains("/queries/partition-job"), "{paths:?}");
 }

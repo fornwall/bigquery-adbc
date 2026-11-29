@@ -7,17 +7,14 @@ use adbc_core::error::{Result, Status};
 use serde::Serialize;
 
 use super::csv_seed::CsvSeedFile;
-use super::jobs::{
-    JobConfiguration, JobOperation, LoadOrCopyJob, in_job_location, wait_for_submitted,
-};
+use super::jobs::{JobConfiguration, JobOperation, LoadOrCopyJob, in_job_location, wait_for_submitted};
 use crate::cancellation::{self, Operation};
 use crate::diag::diag;
 use crate::error::{job_name, with_job_verdict};
 use crate::query::{ExecutionContext, QualifiedTableName, StatementQueryOptions};
 use crate::rest::client::RestClient;
 use crate::rest::jobs::{
-    JobClient, JobReference, JobRequest, duplicate, existing_job, may_have_created, may_still_run,
-    settle_submission,
+    JobClient, JobReference, JobRequest, duplicate, existing_job, may_have_created, may_still_run, settle_submission,
 };
 use crate::rest::metadata::TableId;
 use crate::rest::model::TableSchema;
@@ -38,64 +35,51 @@ pub(crate) fn execute_csv_load(
     schema: &TableSchema,
     delimiter: char,
 ) -> Result<OptionOnlyOutcome> {
-    in_job_location(
-        execution,
-        operation,
-        destination,
-        "csv",
-        WHAT,
-        |reference| {
-            let request = build_load_request(options, destination, schema, delimiter, reference)?;
-            let configuration = execution.state.configuration(&execution.runtime)?;
-            let endpoint = configuration.endpoints.bigquery();
-            let url = format!(
-                "{endpoint}/upload/bigquery/v2/projects/{}/jobs?uploadType=multipart",
-                escape_url_component(&request.reference().project_id)
-            );
-            let boundary = format!("adbc_csv_boundary_{}", request.reference().job_id);
-            let content_type = format!("multipart/related; boundary={boundary}");
-            let job = format!(
-                "CSV load job {} into {}",
-                job_name(request.reference()),
-                destination.id()
-            );
-            let context = format!("submit the BigQuery {job}");
-            let path = csv.path;
-            let mut opened = Some(csv);
-            let mut upload_request = || {
-                let csv = match opened.take() {
-                    Some(csv) => csv,
-                    None => CsvSeedFile::open(path)?,
-                };
-                let body = multipart_related_file(
-                    &boundary,
-                    request.body(),
-                    csv.file,
-                    csv.length,
-                    "text/csv",
-                )?;
-                Ok(Request::post_media(&url, &content_type, body, &context))
+    in_job_location(execution, operation, destination, "csv", WHAT, |reference| {
+        let request = build_load_request(options, destination, schema, delimiter, reference)?;
+        let configuration = execution.state.configuration(&execution.runtime)?;
+        let endpoint = configuration.endpoints.bigquery();
+        let url = format!(
+            "{endpoint}/upload/bigquery/v2/projects/{}/jobs?uploadType=multipart",
+            escape_url_component(&request.reference().project_id)
+        );
+        let boundary = format!("adbc_csv_boundary_{}", request.reference().job_id);
+        let content_type = format!("multipart/related; boundary={boundary}");
+        let job = format!(
+            "CSV load job {} into {}",
+            job_name(request.reference()),
+            destination.id()
+        );
+        let context = format!("submit the BigQuery {job}");
+        let path = csv.path;
+        let mut opened = Some(csv);
+        let mut upload_request = || {
+            let csv = match opened.take() {
+                Some(csv) => csv,
+                None => CsvSeedFile::open(path)?,
             };
+            let body = multipart_related_file(&boundary, request.body(), csv.file, csv.length, "text/csv")?;
+            Ok(Request::post_media(&url, &content_type, body, &context))
+        };
 
-            let upload = execution.state.rest_client()?;
-            let jobs = execution.state.rest_job_client(&execution.runtime)?;
-            let loaded = execution.runtime.block_on(submit_csv_load(
-                operation,
-                &configuration.credentials,
-                &upload,
-                &jobs,
-                &mut upload_request,
-                request.reference(),
-                &job,
-                RetryDelays::SERVICE,
-            ))?;
-            Ok(OptionOnlyOutcome {
-                rows_affected: loaded.output_rows(),
-                job: Some(request.reference().job_id.clone()),
-                rows: None,
-            })
-        },
-    )
+        let upload = execution.state.rest_client()?;
+        let jobs = execution.state.rest_job_client(&execution.runtime)?;
+        let loaded = execution.runtime.block_on(submit_csv_load(
+            operation,
+            &configuration.credentials,
+            &upload,
+            &jobs,
+            &mut upload_request,
+            request.reference(),
+            &job,
+            RetryDelays::SERVICE,
+        ))?;
+        Ok(OptionOnlyOutcome {
+            rows_affected: loaded.output_rows(),
+            job: Some(request.reference().job_id.clone()),
+            rows: None,
+        })
+    })
 }
 
 /// Sends the media `jobs.insert` and waits for the load it submitted.
@@ -135,13 +119,7 @@ async fn submit_csv_load<'r>(
         };
         let context = request.context;
         let start = RequestStart::default();
-        let answer = send(
-            Some(operation),
-            credentials,
-            upload,
-            request.with_start_signal(&start),
-        )
-        .await;
+        let answer = send(Some(operation), credentials, upload, request.with_start_signal(&start)).await;
         // A 409 naming this job says an earlier attempt created it. Any other creates no job:
         // BigQuery refuses a `WRITE_EMPTY` load into a table with rows with `duplicate: Already
         // Exists: Table` before creating one.
@@ -166,10 +144,8 @@ async fn submit_csv_load<'r>(
                 Err(rejected) => rejected,
             },
         };
-        let resend = !may_exist
-            && class != RetryClass::Final
-            && failure.status != Status::Cancelled
-            && attempt < MAX_ATTEMPTS;
+        let resend =
+            !may_exist && class != RetryClass::Final && failure.status != Status::Cancelled && attempt < MAX_ATTEMPTS;
         if !resend {
             break (failure, may_exist);
         }
@@ -179,9 +155,7 @@ async fn submit_csv_load<'r>(
              ({:?})",
             failure.status
         );
-        if let Err(cancelled) =
-            cancellation::sleep(Some(operation), delays.delay(class, attempt)).await
-        {
+        if let Err(cancelled) = cancellation::sleep(Some(operation), delays.delay(class, attempt)).await {
             break (cancelled, false);
         }
     };
@@ -222,12 +196,7 @@ fn build_load_request(
             autodetect: false,
         }),
     );
-    JobRequest::new(
-        reference,
-        false,
-        &configuration,
-        "the BigQuery CSV load job",
-    )
+    JobRequest::new(reference, false, &configuration, "the BigQuery CSV load job")
 }
 
 #[derive(Serialize)]

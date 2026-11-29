@@ -70,10 +70,7 @@ fn iterations_for<I, O>(prepare: &impl Fn() -> I, operation: &impl Fn(I) -> O) -
         .clamp(1, MAX_ITERATIONS)
 }
 
-fn allocation_evidence<I, O>(
-    prepare: &impl Fn() -> I,
-    operation: &impl Fn(I) -> O,
-) -> (usize, usize) {
+fn allocation_evidence<I, O>(prepare: &impl Fn() -> I, operation: &impl Fn(I) -> O) -> (usize, usize) {
     // Keep the operation observable so optimization cannot hide its allocations.
     let input = black_box(prepare());
     ALLOCATION_CALLS.store(0, Ordering::Relaxed);
@@ -101,12 +98,7 @@ const COUNTED_ITERATIONS: usize = 1_000;
 /// With `BENCH_COUNT=<case>/<rows>` set, such as `wide/convert/1024`, only that case runs,
 /// [`COUNTED_ITERATIONS`] times, without printing timing results. `perf stat -e instructions:u`
 /// counts the whole process, including fixture setup, input preparation and timing calls.
-pub(crate) fn run_case<I, O>(
-    name: &str,
-    rows: usize,
-    prepare: impl Fn() -> I,
-    operation: impl Fn(I) -> O,
-) {
+pub(crate) fn run_case<I, O>(name: &str, rows: usize, prepare: impl Fn() -> I, operation: impl Fn(I) -> O) {
     if let Some(selected) = std::env::var_os("BENCH_COUNT") {
         if selected.to_str() == Some(format!("{name}/{rows}").as_str()) {
             for _ in 0..COUNTED_ITERATIONS {

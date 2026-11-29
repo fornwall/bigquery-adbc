@@ -4,10 +4,9 @@ use std::sync::Arc;
 
 use arrow_array::types::{Int16Type, Int32Type, Int64Type};
 use arrow_array::{
-    Array, ArrayRef, BooleanArray, Date32Array, Decimal128Array, Decimal256Array, DictionaryArray,
-    Int16Array, Int32Array, Int64Array, IntervalMonthDayNanoArray, LargeBinaryArray,
-    LargeStringArray, ListArray, RecordBatch, StringArray, StructArray, Time64MicrosecondArray,
-    TimestampMicrosecondArray,
+    Array, ArrayRef, BooleanArray, Date32Array, Decimal128Array, Decimal256Array, DictionaryArray, Int16Array,
+    Int32Array, Int64Array, IntervalMonthDayNanoArray, LargeBinaryArray, LargeStringArray, ListArray, RecordBatch,
+    StringArray, StructArray, Time64MicrosecondArray, TimestampMicrosecondArray,
 };
 use arrow_buffer::{IntervalMonthDayNano, NullBuffer, OffsetBuffer, i256};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
@@ -78,9 +77,7 @@ impl NormalizeFixture {
                 NormalizeKind::ListWindow => list_window_normalize_column(index, row_count),
                 NormalizeKind::DictionaryRuns
                 | NormalizeKind::DictionaryScattered
-                | NormalizeKind::DictionaryAlternating => {
-                    dictionary_normalize_column(index, row_count, kind)
-                }
+                | NormalizeKind::DictionaryAlternating => dictionary_normalize_column(index, row_count, kind),
                 NormalizeKind::DictionaryLabels => dictionary_labels_column(index, row_count),
                 NormalizeKind::DecimalPrecision | NormalizeKind::DecimalScale => {
                     decimal_normalize_column(index, row_count, kind)
@@ -92,17 +89,11 @@ impl NormalizeFixture {
             columns
                 .iter()
                 .zip(schema.fields())
-                .map(|(column, field)| {
-                    Field::new(
-                        field.name(),
-                        column.data_type().clone(),
-                        field.is_nullable(),
-                    )
-                })
+                .map(|(column, field)| Field::new(field.name(), column.data_type().clone(), field.is_nullable()))
                 .collect::<Vec<_>>(),
         ));
-        let batch = RecordBatch::try_new(input_schema, columns)
-            .expect("the static normalization benchmark batch is valid");
+        let batch =
+            RecordBatch::try_new(input_schema, columns).expect("the static normalization benchmark batch is valid");
         Self { batch, schema }
     }
 
@@ -123,11 +114,7 @@ impl NormalizeFixture {
     }
 }
 
-fn decimal_normalize_column(
-    index: usize,
-    row_count: usize,
-    kind: NormalizeKind,
-) -> (ArrayRef, Field) {
+fn decimal_normalize_column(index: usize, row_count: usize, kind: NormalizeKind) -> (ArrayRef, Field) {
     let scale = if index.is_multiple_of(2) { 9 } else { 38 };
     let declared_scale = if matches!(kind, NormalizeKind::DecimalScale) {
         2
@@ -136,12 +123,10 @@ fn decimal_normalize_column(
     };
     let column: ArrayRef = if index.is_multiple_of(2) {
         Arc::new(
-            Decimal128Array::from_iter(
-                (0..row_count + 2).map(|row| (row % 16 != 1).then_some(1_230_000_000_i128)),
-            )
-            .with_precision_and_scale(38, scale)
-            .expect("the benchmark NUMERIC shape is valid")
-            .slice(1, row_count),
+            Decimal128Array::from_iter((0..row_count + 2).map(|row| (row % 16 != 1).then_some(1_230_000_000_i128)))
+                .with_precision_and_scale(38, scale)
+                .expect("the benchmark NUMERIC shape is valid")
+                .slice(1, row_count),
         )
     } else {
         let value = i256::from_i128(123)
@@ -149,16 +134,14 @@ fn decimal_normalize_column(
                 .checked_pow(36)
                 .expect("the benchmark value fits BIGNUMERIC");
         Arc::new(
-            Decimal256Array::from_iter(
-                (0..row_count + 2).map(|row| (row % 16 != 1).then_some(value)),
-            )
-            .with_precision_and_scale(76, scale)
-            .expect("the benchmark BIGNUMERIC shape is valid")
-            .slice(1, row_count),
+            Decimal256Array::from_iter((0..row_count + 2).map(|row| (row % 16 != 1).then_some(value)))
+                .with_precision_and_scale(76, scale)
+                .expect("the benchmark BIGNUMERIC shape is valid")
+                .slice(1, row_count),
         )
     };
-    let field = Field::new(format!("column_{index}"), column.data_type().clone(), true)
-        .with_metadata(std::collections::HashMap::from([
+    let field = Field::new(format!("column_{index}"), column.data_type().clone(), true).with_metadata(
+        std::collections::HashMap::from([
             (
                 crate::BIGQUERY_FIELD_METADATA_PRECISION.to_owned(),
                 (declared_scale + 3).to_string(),
@@ -167,15 +150,12 @@ fn decimal_normalize_column(
                 crate::BIGQUERY_FIELD_METADATA_SCALE.to_owned(),
                 declared_scale.to_string(),
             ),
-        ]));
+        ]),
+    );
     (column, field)
 }
 
-fn dictionary_normalize_column(
-    index: usize,
-    row_count: usize,
-    kind: NormalizeKind,
-) -> (ArrayRef, Field) {
+fn dictionary_normalize_column(index: usize, row_count: usize, kind: NormalizeKind) -> (ArrayRef, Field) {
     let values: ArrayRef = if index.is_multiple_of(2) {
         Arc::new(Int64Array::from_iter_values(0..256))
     } else {
@@ -203,11 +183,10 @@ fn dictionary_normalize_column(
 
 fn dictionary_labels_column(index: usize, row_count: usize) -> (ArrayRef, Field) {
     let column: ArrayRef = if index == 0 {
-        let labels =
-            StringArray::from_iter_values((0..1_000).map(|label| format!("{label:0>200}")));
-        let keys = Int16Array::from_iter_values((0..row_count).map(|row| {
-            i16::try_from(row * 7 % 1_000).expect("the benchmark keys index 1,000 labels")
-        }));
+        let labels = StringArray::from_iter_values((0..1_000).map(|label| format!("{label:0>200}")));
+        let keys = Int16Array::from_iter_values(
+            (0..row_count).map(|row| i16::try_from(row * 7 % 1_000).expect("the benchmark keys index 1,000 labels")),
+        );
         Arc::new(DictionaryArray::<Int16Type>::new(keys, Arc::new(labels)))
     } else {
         Arc::new(BooleanArray::from_iter(
@@ -218,10 +197,7 @@ fn dictionary_labels_column(index: usize, row_count: usize) -> (ArrayRef, Field)
         DataType::Dictionary(_, values) => values.as_ref().clone(),
         data_type => data_type.clone(),
     };
-    (
-        column,
-        Field::new(format!("column_{index}"), data_type, true),
-    )
+    (column, Field::new(format!("column_{index}"), data_type, true))
 }
 
 fn nested_normalize_column(index: usize, row_count: usize) -> (ArrayRef, Field) {
@@ -237,9 +213,9 @@ fn nested_normalize_column(index: usize, row_count: usize) -> (ArrayRef, Field) 
 fn list_gather_normalize_column(index: usize, row_count: usize) -> (ArrayRef, Field) {
     let length = row_count + 2;
     let values: ArrayRef = if index.is_multiple_of(2) {
-        Arc::new(Int64Array::from_iter_values((0..length * 2).map(|value| {
-            i64::try_from(value).expect("benchmark values fit i64")
-        })))
+        Arc::new(Int64Array::from_iter_values(
+            (0..length * 2).map(|value| i64::try_from(value).expect("benchmark values fit i64")),
+        ))
     } else {
         Arc::new(StringArray::from_iter_values(
             (0..length * 2).map(|_| "gather benchmark"),
@@ -263,12 +239,9 @@ fn calendar_normalize_column(index: usize, row_count: usize) -> (ArrayRef, Field
             10_000 + i32::try_from(row % 10_000).expect("benchmark day offsets fit i32")
         })))
     } else {
-        Arc::new(TimestampMicrosecondArray::from_iter_values(
-            (0..row_count).map(|row| {
-                946_684_800_000_000
-                    + i64::try_from(row).expect("benchmark row counts fit i64") * 1_000_001
-            }),
-        ))
+        Arc::new(TimestampMicrosecondArray::from_iter_values((0..row_count).map(|row| {
+            946_684_800_000_000 + i64::try_from(row).expect("benchmark row counts fit i64") * 1_000_001
+        })))
     };
     let field = Field::new(format!("column_{index}"), column.data_type().clone(), false);
     (column, field)
@@ -297,16 +270,14 @@ fn canonical_normalize_column(index: usize, row_count: usize) -> (ArrayRef, Fiel
                 .expect("the static decimal shape is valid"),
         ),
         2 => Arc::new(IntervalMonthDayNanoArray::from(vec![
-            IntervalMonthDayNano::new(1, 2, 3_000);
+            IntervalMonthDayNano::new(
+                1, 2, 3_000
+            );
             row_count
         ])),
-        _ => Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(
-            (0..row_count).map(|row| {
-                Some(vec![Some(
-                    i64::try_from(row).expect("benchmark row counts fit i64"),
-                )])
-            }),
-        )),
+        _ => Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>((0..row_count).map(
+            |row| Some(vec![Some(i64::try_from(row).expect("benchmark row counts fit i64"))]),
+        ))),
     };
     let field = Field::new(format!("column_{index}"), column.data_type().clone(), false);
     (column, field)
@@ -314,22 +285,15 @@ fn canonical_normalize_column(index: usize, row_count: usize) -> (ArrayRef, Fiel
 
 fn coercing_normalize_column(index: usize, row_count: usize) -> (ArrayRef, Field) {
     if index.is_multiple_of(2) {
-        let column =
-            Arc::new(Int32Array::from_iter_values((0..row_count).map(|row| {
-                i32::try_from(row).expect("benchmark row counts fit i32")
-            }))) as ArrayRef;
-        (
-            column,
-            Field::new(format!("column_{index}"), DataType::Int64, false),
-        )
+        let column = Arc::new(Int32Array::from_iter_values(
+            (0..row_count).map(|row| i32::try_from(row).expect("benchmark row counts fit i32")),
+        )) as ArrayRef;
+        (column, Field::new(format!("column_{index}"), DataType::Int64, false))
     } else {
         let column = Arc::new(LargeStringArray::from_iter_values(
             (0..row_count).map(|_| "normalize benchmark"),
         )) as ArrayRef;
-        (
-            column,
-            Field::new(format!("column_{index}"), DataType::Utf8, false),
-        )
+        (column, Field::new(format!("column_{index}"), DataType::Utf8, false))
     }
 }
 
@@ -342,24 +306,17 @@ fn large_offset_normalize_column(index: usize, row_count: usize) -> (ArrayRef, F
     };
     let (column, data_type): (ArrayRef, _) = if index.is_multiple_of(2) {
         (
-            Arc::new(
-                LargeStringArray::from_iter((0..row_count + 2).map(value)).slice(1, row_count),
-            ),
+            Arc::new(LargeStringArray::from_iter((0..row_count + 2).map(value)).slice(1, row_count)),
             DataType::Utf8,
         )
     } else {
         (
             Arc::new(
-                LargeBinaryArray::from_iter(
-                    (0..row_count + 2).map(|row| value(row).map(str::as_bytes)),
-                )
-                .slice(1, row_count),
+                LargeBinaryArray::from_iter((0..row_count + 2).map(|row| value(row).map(str::as_bytes)))
+                    .slice(1, row_count),
             ),
             DataType::Binary,
         )
     };
-    (
-        column,
-        Field::new(format!("column_{index}"), data_type, true),
-    )
+    (column, Field::new(format!("column_{index}"), data_type, true))
 }

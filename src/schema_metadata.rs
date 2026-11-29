@@ -46,15 +46,13 @@ pub const BIGQUERY_SCHEMA_METADATA_QUERY_ID: &str = "BIGQUERY:query_id";
 /// A job resource supplies it when the query response omits it. The value is never inferred from
 /// SQL or job creation: BigQuery can classify `SET @@dataset_id = '...'; SELECT 1` as `SELECT`
 /// when jobless and `SCRIPT` when a job is required.
-pub const BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE: &str =
-    "BIGQUERY:statistics:query:statement_type";
+pub const BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE: &str = "BIGQUERY:statistics:query:statement_type";
 
 /// Arrow schema metadata key carrying the bytes BigQuery billed for the query, as a decimal
 /// integer.
 ///
 /// Only on-demand pricing bills for bytes; under flat-rate pricing the value is informational.
-pub const BIGQUERY_SCHEMA_METADATA_TOTAL_BYTES_BILLED: &str =
-    "BIGQUERY:statistics:query:total_bytes_billed";
+pub const BIGQUERY_SCHEMA_METADATA_TOTAL_BYTES_BILLED: &str = "BIGQUERY:statistics:query:total_bytes_billed";
 
 /// Arrow schema metadata key carrying the bytes the query processed, as a decimal integer.
 pub const BIGQUERY_SCHEMA_METADATA_QUERY_TOTAL_BYTES_PROCESSED: &str =
@@ -65,8 +63,7 @@ pub const BIGQUERY_SCHEMA_METADATA_QUERY_TOTAL_BYTES_PROCESSED: &str =
 /// A query job processes exactly what its query processes, so this repeats
 /// [`BIGQUERY_SCHEMA_METADATA_QUERY_TOTAL_BYTES_PROCESSED`]. dbt 2.0 reads the query-level
 /// PascalCase alias first and falls back to this key's alias.
-pub const BIGQUERY_SCHEMA_METADATA_JOB_TOTAL_BYTES_PROCESSED: &str =
-    "BIGQUERY:statistics:total_bytes_processed";
+pub const BIGQUERY_SCHEMA_METADATA_JOB_TOTAL_BYTES_PROCESSED: &str = "BIGQUERY:statistics:total_bytes_processed";
 
 /// Arrow schema metadata key carrying the slot milliseconds the query was billed for, as a decimal
 /// integer.
@@ -76,15 +73,13 @@ pub const BIGQUERY_SCHEMA_METADATA_SLOT_MILLIS: &str = "BIGQUERY:statistics:quer
 /// integer.
 ///
 /// BigQuery reports it only for DML, so the key is absent from every other result.
-pub const BIGQUERY_SCHEMA_METADATA_NUM_DML_AFFECTED_ROWS: &str =
-    "BIGQUERY:statistics:query:num_dml_affected_rows";
+pub const BIGQUERY_SCHEMA_METADATA_NUM_DML_AFFECTED_ROWS: &str = "BIGQUERY:statistics:query:num_dml_affected_rows";
 
 /// Go driver aliases consumed by dbt 2.0.
 pub(crate) mod legacy {
     pub(crate) const STATEMENT_TYPE: &str = "BIGQUERY:Statistics:Query:StatementType";
     pub(crate) const TOTAL_BYTES_BILLED: &str = "BIGQUERY:Statistics:Query:TotalBytesBilled";
-    pub(crate) const QUERY_TOTAL_BYTES_PROCESSED: &str =
-        "BIGQUERY:Statistics:Query:TotalBytesProcessed";
+    pub(crate) const QUERY_TOTAL_BYTES_PROCESSED: &str = "BIGQUERY:Statistics:Query:TotalBytesProcessed";
     pub(crate) const JOB_TOTAL_BYTES_PROCESSED: &str = "BIGQUERY:Statistics:TotalBytesProcessed";
     pub(crate) const SLOT_MILLIS: &str = "BIGQUERY:Statistics:Query:SlotMillis";
     pub(crate) const NUM_DML_AFFECTED_ROWS: &str = "BIGQUERY:Statistics:Query:NumDMLAffectedRows";

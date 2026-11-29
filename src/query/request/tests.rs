@@ -50,9 +50,7 @@ fn simple_plan(options: &StatementQueryOptions) -> QueryPlan {
 
 /// The destination table option set to `value`.
 fn destination(value: &str) -> Option<QualifiedTableName> {
-    QueryDefaults::default()
-        .table_option("destination", value)
-        .unwrap()
+    QueryDefaults::default().table_option("destination", value).unwrap()
 }
 
 fn request_body(plan: &QueryPlan) -> Value {
@@ -61,9 +59,7 @@ fn request_body(plan: &QueryPlan) -> Value {
             let request = JobsQueryRequest::new(plan, id, QueryResultMode::Rows);
             serde_json::from_slice(&request.encode().unwrap()).unwrap()
         }
-        QueryIdentity::Job(id) => {
-            serde_json::from_slice(plan.job_request(id).unwrap().body()).unwrap()
-        }
+        QueryIdentity::Job(id) => serde_json::from_slice(plan.job_request(id).unwrap().body()).unwrap(),
     }
 }
 
@@ -123,10 +119,7 @@ fn jobs_query_preserves_every_shared_option_and_required_job_mode() {
         priority: BigQueryQueryPriority::Interactive,
         ..StatementQueryOptions::default()
     };
-    let sql = format!(
-        "SELECT '{}' AS value, @answer AS answer",
-        "\"\\\n\t中".repeat(1024)
-    );
+    let sql = format!("SELECT '{}' AS value, @answer AS answer", "\"\\\n\t中".repeat(1024));
     let value = "parameter \"\\\n\t中".repeat(1024);
     let mut plan = plan(
         &options,
@@ -186,9 +179,7 @@ fn each_job_only_option_selects_jobs_insert() {
             ..StatementQueryOptions::default()
         },
         StatementQueryOptions {
-            destination_table: destination(
-                "destination-project.destination_dataset.destination_table",
-            ),
+            destination_table: destination("destination-project.destination_dataset.destination_table"),
             ..StatementQueryOptions::default()
         },
         StatementQueryOptions {

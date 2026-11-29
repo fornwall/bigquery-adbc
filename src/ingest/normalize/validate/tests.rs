@@ -1,9 +1,7 @@
 use std::sync::Arc;
 
 use adbc_core::error::Status;
-use arrow_array::types::{
-    ArrowPrimitiveType, TimestampMicrosecondType, TimestampMillisecondType, TimestampSecondType,
-};
+use arrow_array::types::{ArrowPrimitiveType, TimestampMicrosecondType, TimestampMillisecondType, TimestampSecondType};
 use arrow_array::{ArrayRef, Date32Array, PrimitiveArray};
 use arrow_buffer::{NullBuffer, ScalarBuffer};
 
@@ -53,11 +51,7 @@ fn date_calendar_boundaries_and_extreme_null_values() {
     for value in [i32::MIN, -719_163, 2_932_897, i32::MAX] {
         let column: ArrayRef = Arc::new(Date32Array::from(vec![value]));
         let error = validate_scalar_values(&column, &site).unwrap_err();
-        assert_failure(
-            &error,
-            Status::InvalidData,
-            &["\"day\"", "row 0", "years 1 to 9999"],
-        );
+        assert_failure(&error, Status::InvalidData, &["\"day\"", "row 0", "years 1 to 9999"]);
         assert_message_omits(&error, &[&value.to_string()]);
     }
 }

@@ -5,9 +5,7 @@ use std::time::Duration;
 
 use adbc_core::CancelHandle as _;
 use adbc_core::error::Status;
-use google_cloud_auth::credentials::{
-    CacheableResource, Credentials, CredentialsProvider, EntityTag, anonymous,
-};
+use google_cloud_auth::credentials::{CacheableResource, Credentials, CredentialsProvider, EntityTag, anonymous};
 use google_cloud_gax::error::CredentialsError;
 use http::{Extensions, HeaderMap};
 use serde_json::json;
@@ -99,9 +97,7 @@ fn completion_flags_poll_until_done_and_malformed_ones_fail() {
     ]);
     let mut poller = test_poller(&operation, &credentials, endpoint.clone());
     let url = format!("{endpoint}/v1/operations/1");
-    let mut wait = |latest| {
-        runtime.block_on(poller.wait_until_done(&url, "poll the operation", latest, "unused"))
-    };
+    let mut wait = |latest| runtime.block_on(poller.wait_until_done(&url, "poll the operation", latest, "unused"));
 
     for done in [json!("true"), json!(0), json!([]), json!({})] {
         let failure = wait(json!({"done": done})).unwrap_err();
@@ -127,15 +123,8 @@ fn response_resource_names_cannot_change_the_request_path() {
         let failure = super::resource_name(&json!({"name": name}), "operation").unwrap_err();
         assert_eq!(failure.status, Status::InvalidData, "{name:?}");
     }
-    for name in [
-        "operations/1",
-        "projects/p/locations/r/operations/1",
-        "operations/a.b",
-    ] {
-        assert_eq!(
-            super::resource_name(&json!({"name": name}), "operation").unwrap(),
-            name,
-        );
+    for name in ["operations/1", "projects/p/locations/r/operations/1", "operations/a.b"] {
+        assert_eq!(super::resource_name(&json!({"name": name}), "operation").unwrap(), name,);
     }
 }
 
@@ -165,12 +154,7 @@ fn the_poll_backoff_doubles_caps_and_stops_exactly_at_the_deadline() {
             ..PollBackoff::new(Duration::from_secs(10), Duration::from_secs(10), 0)
         };
         let before = Instant::now();
-        assert!(
-            !backoff
-                .pause(&operation, Duration::from_secs(10))
-                .await
-                .unwrap()
-        );
+        assert!(!backoff.pause(&operation, Duration::from_secs(10)).await.unwrap());
         assert_eq!(before.elapsed(), budget);
         assert!(backoff.expired());
         assert!(!backoff.pause(&operation, Duration::ZERO).await.unwrap());
@@ -191,18 +175,14 @@ fn a_poll_outlasts_transient_failures_within_its_budget_and_outage_limit() {
         (attempts + 2, Duration::from_secs(60), true),
     ] {
         let (runtime, _cancellation, operation, credentials) = fixture();
-        let unavailable = (
-            500,
-            json!({"error": {"message": "the service is unavailable"}}),
-        );
+        let unavailable = (500, json!({"error": {"message": "the service is unavailable"}}));
         let mut responses = vec![unavailable; failures];
         responses.push(ok(json!({"done": true})));
         let (endpoint, server) = capture_requests_until_stopped(responses);
         let mut poller = test_poller(&operation, &credentials, endpoint.clone());
         poller.outage = outage;
 
-        let polled =
-            runtime.block_on(poller.poll(&format!("{endpoint}/v1/operations/1"), "poll it"));
+        let polled = runtime.block_on(poller.poll(&format!("{endpoint}/v1/operations/1"), "poll it"));
         if answered {
             assert_eq!(polled.unwrap(), json!({"done": true}));
         } else {
@@ -260,10 +240,7 @@ fn a_rate_limited_poll_waits_the_quota_window_without_outliving_the_deadline() {
 struct HeldToken(Arc<Notify>);
 
 impl CredentialsProvider for HeldToken {
-    async fn headers(
-        &self,
-        _extensions: Extensions,
-    ) -> Result<CacheableResource<HeaderMap>, CredentialsError> {
+    async fn headers(&self, _extensions: Extensions) -> Result<CacheableResource<HeaderMap>, CredentialsError> {
         self.0.notified().await;
         Ok(CacheableResource::New {
             entity_tag: EntityTag::default(),
@@ -285,8 +262,7 @@ fn a_cancel_during_the_token_mint_sends_nothing() {
         let (runtime, _cancellation, operation, _) = fixture();
         let token = Arc::new(Notify::new());
         let credentials = Credentials::from(HeldToken(token.clone()));
-        let (endpoint, server) =
-            capture_requests_until_stopped(vec![ok(json!({"name": "operations/1"}))]);
+        let (endpoint, server) = capture_requests_until_stopped(vec![ok(json!({"name": "operations/1"}))]);
         let poller = test_poller(&operation, &credentials, endpoint.clone());
         let url = format!("{endpoint}/v1/submit");
         let factory = || Request::post_json(&url, &b"{}"[..], "submit the work");
@@ -326,17 +302,11 @@ fn a_cancel_during_a_connection_that_then_fails_reports_the_cancellation() {
             release.send(()).unwrap();
         });
 
-        let failure = runtime
-            .block_on(poller.request(delivery, &factory))
-            .unwrap_err();
+        let failure = runtime.block_on(poller.request(delivery, &factory)).unwrap_err();
         canceller.join().unwrap();
 
         assert_eq!(failure.status, Status::Cancelled, "{}", failure.message);
-        assert!(
-            !failure.message.contains("may have started"),
-            "{}",
-            failure.message
-        );
+        assert!(!failure.message.contains("may have started"), "{}", failure.message);
     }
 }
 
@@ -357,16 +327,10 @@ fn an_unconnected_submission_started_nothing_and_is_resent() {
             Request::post_json(&url, &b"{}"[..], "submit the work")
         };
 
-        let failure = runtime
-            .block_on(poller.request(delivery, &factory))
-            .unwrap_err();
+        let failure = runtime.block_on(poller.request(delivery, &factory)).unwrap_err();
 
         assert_eq!(failure.status, Status::IO, "{}", failure.message);
-        assert!(
-            !failure.message.contains("may have started"),
-            "{}",
-            failure.message
-        );
+        assert!(!failure.message.contains("may have started"), "{}", failure.message);
         assert_eq!(attempts.get(), MAX_ATTEMPTS, "{}", failure.message);
     }
 }
@@ -376,20 +340,11 @@ fn an_unconnected_submission_started_nothing_and_is_resent() {
 fn fixture() -> (SharedRuntime, Arc<Cancellation>, Operation, Credentials) {
     let runtime = crate::runtime::new_runtime().unwrap();
     let (cancellation, operation) = operation(&runtime, ClientState::for_test());
-    (
-        runtime,
-        cancellation,
-        operation,
-        anonymous::Builder::new().build(),
-    )
+    (runtime, cancellation, operation, anonymous::Builder::new().build())
 }
 
 /// A poller whose backoff is short enough that a whole budget of failures costs milliseconds.
-fn test_poller<'a>(
-    operation: &'a Operation,
-    credentials: &'a Credentials,
-    endpoint: String,
-) -> super::LroPoller<'a> {
+fn test_poller<'a>(operation: &'a Operation, credentials: &'a Credentials, endpoint: String) -> super::LroPoller<'a> {
     super::LroPoller::new(
         operation,
         credentials,
@@ -423,8 +378,7 @@ fn a_failed_operation_forwards_its_status_details() {
             "details": [error_info, {"reason": "untyped, so skipped"}],
         },
     });
-    let failure = super::operation_failure(&completed, "the Dataproc batch failed", "no message")
-        .unwrap_err();
+    let failure = super::operation_failure(&completed, "the Dataproc batch failed", "no message").unwrap_err();
     assert_eq!(failure.status, Status::IO);
     let details = failure.details.expect("the code and the typed detail");
     assert_eq!(details.len(), 2, "{details:?}");

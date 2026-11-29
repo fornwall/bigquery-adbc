@@ -4,11 +4,7 @@ use super::*;
 use crate::error::{DETAIL_JOB_ERROR_REASON, DETAIL_JOB_VERDICT};
 
 fn detail<'a>(failure: &'a Error, key: &str) -> Option<&'a [u8]> {
-    let mut matching = failure
-        .details
-        .iter()
-        .flatten()
-        .filter(|(name, _)| name == key);
+    let mut matching = failure.details.iter().flatten().filter(|(name, _)| name == key);
     let value = matching.next().map(|(_, value)| value.as_slice());
     assert!(matching.next().is_none(), "duplicate {key}: {failure:?}");
     value
@@ -35,41 +31,23 @@ fn a_failed_insert_carries_the_authoritative_job_error_reason() {
         detail(&failure, DETAIL_JOB_ERROR_REASON),
         Some(b"backendError".as_slice())
     );
-    assert_eq!(
-        detail(&failure, DETAIL_JOB_VERDICT),
-        Some(b"failed".as_slice())
-    );
+    assert_eq!(detail(&failure, DETAIL_JOB_VERDICT), Some(b"failed".as_slice()));
     assert_failure(
         &failure,
         Status::IO,
-        &[
-            "primary",
-            "secondary",
-            "(Query: https://console.cloud.google.com/",
-        ],
+        &["primary", "secondary", "(Query: https://console.cloud.google.com/"],
     );
     captured.served(1);
 }
 
 #[test]
 fn request_errors_never_carry_a_job_error_reason() {
-    for priority in [
-        BigQueryQueryPriority::Interactive,
-        BigQueryQueryPriority::Batch,
-    ] {
+    for priority in [BigQueryQueryPriority::Interactive, BigQueryQueryPriority::Batch] {
         for (status, reason, attempts) in [
             (403, "accessDenied", 1),
-            (
-                503,
-                "backendError",
-                crate::rest::retry::MAX_ATTEMPTS as usize,
-            ),
+            (503, "backendError", crate::rest::retry::MAX_ATTEMPTS as usize),
         ] {
-            let (endpoint, captured) =
-                capture_requests(vec![
-                    (status, error_body(reason, "request failed"));
-                    attempts
-                ]);
+            let (endpoint, captured) = capture_requests(vec![(status, error_body(reason, "request failed")); attempts]);
             let failure = run(
                 &endpoint,
                 plan(StatementQueryOptions {
@@ -79,11 +57,7 @@ fn request_errors_never_carry_a_job_error_reason() {
             )
             .unwrap_err();
 
-            assert_eq!(
-                detail(&failure, DETAIL_JOB_ERROR_REASON),
-                None,
-                "{failure:?}"
-            );
+            assert_eq!(detail(&failure, DETAIL_JOB_ERROR_REASON), None, "{failure:?}");
             captured.served(attempts);
         }
     }

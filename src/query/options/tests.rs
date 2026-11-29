@@ -67,11 +67,7 @@ fn parses_and_completes_destination_tables() {
         (".dataset.table", None, None),
         ("project.dataset.", None, None),
         ("project.catalog.namespace.nested.table", None, None),
-        (
-            "example.com:project.catalog.namespace.nested.table",
-            None,
-            None,
-        ),
+        ("example.com:project.catalog.namespace.nested.table", None, None),
         ("project.catalog..table", None, None),
         ("project..namespace.table", None, None),
         (".catalog.namespace.table", None, None),
@@ -80,9 +76,7 @@ fn parses_and_completes_destination_tables() {
     ] {
         let default_project = default_project_id.map(project);
         assert_eq!(
-            parse(value, default_project.as_ref(), dataset)
-                .unwrap_err()
-                .status,
+            parse(value, default_project.as_ref(), dataset).unwrap_err().status,
             Status::InvalidArguments
         );
     }
@@ -96,10 +90,7 @@ fn destination_projects_keep_their_spelling_for_server_validation() {
         "example.com:project",
         "analytics.example.com:project",
     ] {
-        for (path, dataset) in [
-            ("dataset", "dataset"),
-            ("catalog.namespace", "catalog.namespace"),
-        ] {
+        for (path, dataset) in [("dataset", "dataset"), ("catalog.namespace", "catalog.namespace")] {
             let table = parse(&format!("{value}.{path}.table"), None, None).unwrap();
             assert_eq!(table.project_id().as_str(), value);
             assert_eq!(table.dataset_id(), dataset);
@@ -114,11 +105,7 @@ fn destination_projects_keep_their_spelling_for_server_validation() {
 #[test]
 fn a_four_part_reference_names_a_catalog_namespace_dataset() {
     for (value, project_id, dataset_id) in [
-        (
-            "project.catalog.namespace.table",
-            "project",
-            "catalog.namespace",
-        ),
+        ("project.catalog.namespace.table", "project", "catalog.namespace"),
         (
             "my-project.my-catalog.my-namespace.table",
             "my-project",
@@ -183,11 +170,7 @@ fn a_missing_default_names_the_options_that_supply_it() {
             statement_option.as_str(),
             database_option.as_str(),
         ] {
-            assert!(
-                error.message.contains(expected),
-                "{expected}: {}",
-                error.message
-            );
+            assert!(error.message.contains(expected), "{expected}: {}", error.message);
         }
     }
 }
@@ -241,9 +224,7 @@ fn an_invalid_component_names_the_option_the_half_and_the_rule() {
         ),
         (
             "project.cat/alog.namespace.table".to_owned(),
-            format!(
-                "the catalog in BigQuery option {key} cannot contain slashes or control characters"
-            ),
+            format!("the catalog in BigQuery option {key} cannot contain slashes or control characters"),
         ),
         (
             "project.catalog.name\nspace.table".to_owned(),

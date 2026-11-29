@@ -70,8 +70,7 @@ fn null_reads_as_the_default_of_every_field() {
     assert_eq!(schema.fields, vec![TableFieldSchema::default()]);
     assert_eq!(serde_json::to_string(&schema.fields[0]).unwrap(), "{}");
 
-    let status: JobStatus =
-        serde_json::from_str(r#"{"errorResult":null,"errors":null,"state":null}"#).unwrap();
+    let status: JobStatus = serde_json::from_str(r#"{"errorResult":null,"errors":null,"state":null}"#).unwrap();
     assert!(status.error_result.is_none() && status.errors.is_empty() && status.state.is_empty());
 }
 

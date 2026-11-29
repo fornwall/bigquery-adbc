@@ -19,9 +19,7 @@ use std::time::Duration;
 use adbc_core::error::{Result, Status};
 use serde_json::Value as JsonValue;
 
-use super::lro::{
-    Delivery, LroPoller, PollBackoff, operation_failure, resource_name, rpc_status_error,
-};
+use super::lro::{Delivery, LroPoller, PollBackoff, operation_failure, resource_name, rpc_status_error};
 use super::statement::PythonModelOptions;
 use super::{region_segment, resource_path, resource_segment};
 use crate::BigQueryStatementOption;
@@ -49,11 +47,7 @@ impl PythonModelOptions {
     /// Returns the job resource name for `BIGQUERY:query_id` and the Colab Enterprise console.
     /// `pooling_timeout` covers template resolution, creation and job polling. Requests already
     /// in flight may overrun it; no further submission or poll starts after expiry.
-    pub(crate) fn execute_notebook(
-        &self,
-        context: &ExecutionContext,
-        operation: &Operation,
-    ) -> Result<String> {
+    pub(crate) fn execute_notebook(&self, context: &ExecutionContext, operation: &Operation) -> Result<String> {
         use BigQueryStatementOption as Key;
         let required = |key| self.required(OPERATION, key);
         let parent = required(Key::NotebookExecuteJobParent)?;
@@ -99,19 +93,11 @@ impl PythonModelOptions {
             operation,
             &configuration.credentials,
             context.state.rest_client()?,
-            configuration
-                .endpoints
-                .vertex(region, Key::NotebookExecuteJobRegion)?,
+            configuration.endpoints.vertex(region, Key::NotebookExecuteJobRegion)?,
             OPERATION,
-            PollBackoff::new(
-                INITIAL_POLL_DELAY,
-                MAX_POLL_DELAY,
-                self.pooling_timeout_seconds,
-            ),
+            PollBackoff::new(INITIAL_POLL_DELAY, MAX_POLL_DELAY, self.pooling_timeout_seconds),
         );
-        context
-            .runtime
-            .block_on(Box::pin(run(&mut poller, &request)))
+        context.runtime.block_on(Box::pin(run(&mut poller, &request)))
     }
 }
 
@@ -159,18 +145,16 @@ async fn run(poller: &mut LroPoller<'_>, request: &NotebookExecutionJob<'_>) -> 
     )?;
     // A done operation cannot be cancelled, and Vertex AI has no method that cancels a notebook
     // execution job, so nothing can be asked to stop it.
-    Box::pin(wait_for_job(poller, &job_name))
-        .await
-        .map_err(|mut failure| {
-            if poller.abandoned(&failure) {
-                let _ = write!(
-                    failure.message,
-                    "; the BigQuery {} may still be running",
-                    poller.running()
-                );
-            }
-            failure
-        })?;
+    Box::pin(wait_for_job(poller, &job_name)).await.map_err(|mut failure| {
+        if poller.abandoned(&failure) {
+            let _ = write!(
+                failure.message,
+                "; the BigQuery {} may still be running",
+                poller.running()
+            );
+        }
+        failure
+    })?;
     Ok(job_name)
 }
 
@@ -195,16 +179,10 @@ async fn wait_for_job(poller: &mut LroPoller<'_>, job_name: &str) -> Result<()> 
 ///
 /// Where the fork silently creates a durable `default-one-click-notebook` template on the
 /// project's default VPC (with no timeout and no cleanup), this reports the missing template.
-async fn runtime_template(
-    poller: &LroPoller<'_>,
-    request: &NotebookExecutionJob<'_>,
-) -> Result<String> {
+async fn runtime_template(poller: &LroPoller<'_>, request: &NotebookExecutionJob<'_>) -> Result<String> {
     if let Some(template_id) = request.template_id {
         // Interpolated into a resource name, so a `/` would name a different resource.
-        let template_id = resource_segment(
-            template_id,
-            BigQueryStatementOption::NotebookExecuteJobTemplateId,
-        )?;
+        let template_id = resource_segment(template_id, BigQueryStatementOption::NotebookExecuteJobTemplateId)?;
         return Ok(format!(
             "projects/{}/locations/{}/notebookRuntimeTemplates/{template_id}",
             request.project, request.region
@@ -221,17 +199,13 @@ async fn runtime_template(
         request.parent
     );
     loop {
-        let listed =
-            Box::pin(poller.request(Delivery::Idempotent, &|| Request::get(&url, &context)))
-                .await?;
+        let listed = Box::pin(poller.request(Delivery::Idempotent, &|| Request::get(&url, &context))).await?;
         let templates = match listed.get("notebookRuntimeTemplates") {
             None | Some(JsonValue::Null) => None,
             Some(JsonValue::Array(templates)) => templates.first(),
             Some(_) => {
                 return Err(error(
-                    format!(
-                        "the response to {context} has a non-array notebookRuntimeTemplates field"
-                    ),
+                    format!("the response to {context} has a non-array notebookRuntimeTemplates field"),
                     Status::InvalidData,
                 ));
             }
@@ -269,11 +243,7 @@ async fn runtime_template(
     )))
 }
 
-async fn create(
-    poller: &LroPoller<'_>,
-    request: &NotebookExecutionJob<'_>,
-    template: &str,
-) -> Result<JsonValue> {
+async fn create(poller: &LroPoller<'_>, request: &NotebookExecutionJob<'_>, template: &str) -> Result<JsonValue> {
     // The fork's own request shape and `gs://{bucket}/{model_file_name}/logs` output URI. No
     // `executionTimeout` is set: `pooling_timeout` is a client-side deadline.
     let mut body = serde_json::json!({
@@ -297,10 +267,7 @@ async fn create(
         request.display_name, request.parent
     );
     let body = bytes::Bytes::from(body);
-    Box::pin(poller.request(Delivery::Once, &|| {
-        Request::post_json(&url, body.clone(), &context)
-    }))
-    .await
+    Box::pin(poller.request(Delivery::Once, &|| Request::post_json(&url, body.clone(), &context))).await
 }
 
 /// The `JobState` values while the job may still progress. Any other state, known or not, ends
@@ -323,10 +290,7 @@ fn job_outcome(state: &str, job: &JsonValue, job_name: &str) -> Option<Result<()
     let context = || format!("the BigQuery {OPERATION} {job_name}");
     match state {
         "JOB_STATE_SUCCEEDED" => Some(Ok(())),
-        "JOB_STATE_CANCELLED" => Some(Err(error(
-            format!("{} was cancelled", context()),
-            Status::Cancelled,
-        ))),
+        "JOB_STATE_CANCELLED" => Some(Err(error(format!("{} was cancelled", context()), Status::Cancelled))),
         "JOB_STATE_EXPIRED" => Some(Err(error(
             format!("{} expired before it finished", context()),
             Status::Timeout,

@@ -12,10 +12,7 @@ fn partition_job_ids_cannot_change_the_request_path() {
             panic!("a URL dot segment was accepted as a partition job ID");
         };
         assert_eq!(failure.status, Status::InvalidArguments);
-        assert_message(
-            &failure,
-            &["invalid BigQuery partition descriptor", "job ID"],
-        );
+        assert_message(&failure, &["invalid BigQuery partition descriptor", "job ID"]);
     }
     assert!(requests.join().unwrap().is_empty());
 }
@@ -65,9 +62,7 @@ fn cancelling_a_connection_ends_every_partition_reader() {
 fn parallel_failing_partition_reads_do_not_deadlock() {
     const THREADS: usize = 4;
     const ROUNDS: usize = 20_000;
-    let connection = std::sync::Arc::new(anonymous_connection_at(
-        crate::test_support::UNREACHABLE_ENDPOINT,
-    ));
+    let connection = std::sync::Arc::new(anonymous_connection_at(crate::test_support::UNREACHABLE_ENDPOINT));
     let (done, finished) = std::sync::mpsc::channel();
     for _ in 0..THREADS {
         let connection = connection.clone();

@@ -8,8 +8,8 @@ use crate::rest::model::{QueryParameterStructType, QueryParameterType};
 use crate::types::decimal::{BigQueryDecimalType, decimal_mapping};
 use crate::types::{
     BIGQUERY_TYPE_METADATA_KEY, BigQueryType, PARAMETER_FIELD, array_item_field, case_duplicate,
-    decimal_metadata_type_hint, folded_name, is_composite_literal, metadata_type,
-    nested_array_error, range_field_element, scalar_arrow_field_type,
+    decimal_metadata_type_hint, folded_name, is_composite_literal, metadata_type, nested_array_error,
+    range_field_element, scalar_arrow_field_type,
 };
 
 pub(super) fn parameter_type(field: &Field) -> Result<QueryParameterType> {
@@ -29,11 +29,7 @@ fn named(name: &str) -> QueryParameterType {
 ///
 /// A `Null` array holds only NULLs, which every scalar type has, so its metadata may name any
 /// scalar type: a typed NULL needs no typed array. Unannotated, it binds as a `STRING` NULL.
-fn implied_scalar_type(
-    field: &Field,
-    data_type: &DataType,
-    implied: BigQueryType,
-) -> Result<BigQueryType> {
+fn implied_scalar_type(field: &Field, data_type: &DataType, implied: BigQueryType) -> Result<BigQueryType> {
     let Some(name) = field.metadata().get(BIGQUERY_TYPE_METADATA_KEY) else {
         return Ok(implied);
     };
@@ -74,12 +70,7 @@ fn parameter_type_for(
         | DataType::Decimal64(_, _)
         | DataType::Decimal128(_, _)
         | DataType::Decimal256(_, _) => {
-            let requested = decimal_metadata_type_hint(
-                data_type,
-                field,
-                inherited_decimal_type,
-                PARAMETER_FIELD,
-            )?;
+            let requested = decimal_metadata_type_hint(data_type, field, inherited_decimal_type, PARAMETER_FIELD)?;
             let mapping = decimal_mapping(data_type, requested).map_err(|reason| {
                 invalid_argument(format!(
                     "Arrow decimal parameter field {:?} is invalid: {reason}",

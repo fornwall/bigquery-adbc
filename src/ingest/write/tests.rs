@@ -20,9 +20,7 @@ fn cancelled_operation() -> (crate::cancellation::Operation, std::sync::Arc<Canc
     let clients = crate::clients::ClientState::new(&crate::config::DatabaseConfig::default());
     let cancellation = Cancellation::new(runtime, clients, "statement");
     let operation = cancellation.begin();
-    OperationCancelHandle(cancellation.clone())
-        .try_cancel()
-        .unwrap();
+    OperationCancelHandle(cancellation.clone()).try_cancel().unwrap();
     (operation, cancellation)
 }
 
@@ -43,10 +41,7 @@ fn refusal(code: Code) -> GoogleError {
 fn a_cancel_does_not_discard_a_commit_that_already_succeeded() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let (operation, _cancellation) = cancelled_operation();
-    assert!(
-        operation.check().is_err(),
-        "the operation under test is not cancelled"
-    );
+    assert!(operation.check().is_err(), "the operation under test is not cancelled");
 
     let committed = runtime.block_on(close_stream_call(
         || std::future::ready(Ok::<_, GoogleError>(7_i64)),

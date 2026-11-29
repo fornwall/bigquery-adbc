@@ -12,9 +12,9 @@ use adbc_core::options::{OptionConnection, OptionDatabase, OptionStatement};
 use crate::options::keys::OPTION_BIND_BY_NAME;
 use crate::parameters::ParameterMode;
 use crate::{
-    BigQueryAuthenticationType, BigQueryBulkIngestMethod, BigQueryConnectionOption,
-    BigQueryCreateDisposition, BigQueryCredentialsType, BigQueryDatabaseOption,
-    BigQueryQueryPriority, BigQueryStatementOption, BigQueryWriteDisposition,
+    BigQueryAuthenticationType, BigQueryBulkIngestMethod, BigQueryConnectionOption, BigQueryCreateDisposition,
+    BigQueryCredentialsType, BigQueryDatabaseOption, BigQueryQueryPriority, BigQueryStatementOption,
+    BigQueryWriteDisposition,
 };
 
 const GENERATED_PATH: &str = "python/src/bigquery_adbc/_options.py";
@@ -69,8 +69,7 @@ fn options<K: AsRef<str>>(
     let exposed = declared
         .iter()
         .filter(|(_, value, _)| {
-            !value.starts_with("adbc.bigquery.")
-                && *value != BigQueryStatementOption::GetDatasetLocation.as_str()
+            !value.starts_with("adbc.bigquery.") && *value != BigQueryStatementOption::GetDatasetLocation.as_str()
         })
         .map(|(variant, value, doc)| {
             let prefix = if value.starts_with("bigquery.query.") {
@@ -88,12 +87,7 @@ fn options<K: AsRef<str>>(
 }
 
 /// An enum of option values, each named without the `redundant` prefix its enum's name implies.
-fn values(
-    name: &'static str,
-    doc: &'static str,
-    declared: &[Declared],
-    redundant: &str,
-) -> PythonEnum {
+fn values(name: &'static str, doc: &'static str, declared: &[Declared], redundant: &str) -> PythonEnum {
     let members = declared
         .iter()
         .map(|(variant, value, doc)| {
@@ -271,9 +265,7 @@ fn python_literal(value: &str) -> String {
         !value.is_empty()
             && value
                 .chars()
-                .all(|character| character.is_ascii_alphanumeric()
-                    || character == '.'
-                    || character == '_'),
+                .all(|character| character.is_ascii_alphanumeric() || character == '.' || character == '_'),
         "{value:?} cannot be rendered as a Python string literal with Rust's Debug escaping"
     );
     format!("{value:?}")
@@ -338,8 +330,7 @@ import enum
             for line in doc_comment_lines(doc, "    ") {
                 writeln!(output, "{line}").expect("writing to a String is infallible");
             }
-            writeln!(output, "    {name} = {}", python_literal(value))
-                .expect("writing to a String is infallible");
+            writeln!(output, "    {name} = {}", python_literal(value)).expect("writing to a String is infallible");
         }
         output.push('\n');
     }
@@ -353,8 +344,7 @@ import enum
     exported.sort_unstable();
     output.push_str("\n__all__ = [\n");
     for name in exported {
-        writeln!(output, "    {},", python_literal(name))
-            .expect("writing to a String is infallible");
+        writeln!(output, "    {},", python_literal(name)).expect("writing to a String is infallible");
     }
     output.push_str("]\n");
     output

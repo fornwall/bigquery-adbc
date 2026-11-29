@@ -94,9 +94,7 @@ pub(crate) fn validate_table_id(subject: &str, table_id: &str) -> Result<()> {
         )));
     }
     if is_dot_segment(table_id) {
-        return Err(invalid_argument(format!(
-            "{subject} cannot be \".\" or \"..\""
-        )));
+        return Err(invalid_argument(format!("{subject} cannot be \".\" or \"..\"")));
     }
     Ok(())
 }

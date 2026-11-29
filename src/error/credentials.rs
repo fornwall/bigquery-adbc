@@ -65,20 +65,15 @@ impl CredentialFailure {
     /// Record whether `redacted`, the failure this replaces, is Google's demand that the user
     /// re-authenticate (`invalid_rapt`). That appears only in the response body the wrapper drops,
     /// and needs its own remedy since no credential setting fixes it.
-    pub(crate) fn noting_reauthentication(
-        mut self,
-        redacted: &(dyn std::error::Error + 'static),
-    ) -> Self {
-        self.reauthentication =
-            chain(redacted).any(|error| error.to_string().contains("invalid_rapt"));
+    pub(crate) fn noting_reauthentication(mut self, redacted: &(dyn std::error::Error + 'static)) -> Self {
+        self.reauthentication = chain(redacted).any(|error| error.to_string().contains("invalid_rapt"));
         self
     }
 }
 
 impl std::fmt::Display for CredentialFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .write_str("the configured Google Cloud credentials could not mint an access token")
+        formatter.write_str("the configured Google Cloud credentials could not mint an access token")
     }
 }
 
@@ -137,10 +132,7 @@ pub(super) fn credentials_failure(context: &str, source: &GoogleError) -> Option
         Some(failure) if failure.reauthentication => REAUTHENTICATION_REMEDY.to_owned(),
         failure => credential_remedy(failure.map(|failure| failure.layer)),
     };
-    Some(error(
-        format!("{context}: {remedy}{detail}"),
-        Status::Unauthenticated,
-    ))
+    Some(error(format!("{context}: {remedy}{detail}"), Status::Unauthenticated))
 }
 
 /// Google Workspace session control expired the user's sign-in; the Go driver's guidance, reworded.
@@ -164,8 +156,7 @@ fn credential_remedy(layer: Option<CredentialLayer>) -> String {
             BigQueryDatabaseOption::ImpersonationLifetime.as_str(),
         ),
         Some(CredentialLayer::Authentication(
-            BigQueryAuthenticationType::JsonCredentialFile
-            | BigQueryAuthenticationType::JsonCredentialString,
+            BigQueryAuthenticationType::JsonCredentialFile | BigQueryAuthenticationType::JsonCredentialString,
         )) => format!(
             "the JSON credentials in {} could not mint an access token; check that the \
              identity still exists, that its key or refresh token is not disabled or revoked, \
@@ -229,10 +220,7 @@ pub(crate) fn chain<'a>(
 /// The auth retry loop wraps the authentication error in a retry-exhausted error with no kind or
 /// status, so the chain is walked; `is_authentication` covers the outermost error.
 fn is_credentials_failure(source: &GoogleError) -> bool {
-    source.is_authentication()
-        || chain(source)
-            .skip(1)
-            .any(|error| error.is::<CredentialsError>())
+    source.is_authentication() || chain(source).skip(1).any(|error| error.is::<CredentialsError>())
 }
 
 #[cfg(test)]

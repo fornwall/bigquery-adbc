@@ -14,8 +14,7 @@ use serde_json::Value;
 use crate::datasets::{DatasetLifecycle, OwnedDatasets};
 use crate::project_config::project;
 use crate::support::{
-    REPOSITORY_ROOT, build_driver_library, defer_interrupts, interrupted, progress, run_checked,
-    run_client, run_id,
+    REPOSITORY_ROOT, build_driver_library, defer_interrupts, interrupted, progress, run_checked, run_client, run_id,
 };
 
 const SUITE_DIRECTORY: &str = "integration/adbc-validation";
@@ -26,10 +25,7 @@ const CROSS_DATASET_CASE: &str = "BigQueryConnectionTest.MetadataGetTableSchemaD
 /// Skipped by a test-method override in the adapter, so the baseline's hooks cannot record it.
 const ADAPTER_SKIPPED_CASE: &str = "BigQueryStatementTest.SqlIngestUInt64";
 /// Hooks that weaken an assertion when overridden, each of which must name a recorded case.
-const WEAKENING_HOOKS: [&str; 2] = [
-    "IngestTemporalValueMultiplier",
-    "ingest_null_lists_as_empty",
-];
+const WEAKENING_HOOKS: [&str; 2] = ["IngestTemporalValueMultiplier", "ingest_null_lists_as_empty"];
 /// Hooks that skip cases by reporting a capability as unavailable.
 const SELF_SKIPPING_HOOKS: [&str; 3] = [
     "supports_bulk_ingest_temporary",
@@ -105,10 +101,7 @@ fn hook_overrides<'a>(adapter: &'a str, hook: &str) -> impl Iterator<Item = &'a 
 
 /// The value returned by a function body that is a single `return` statement.
 fn returned_value(body: &str) -> Option<&str> {
-    let statement = body
-        .strip_prefix('{')?
-        .trim_start()
-        .strip_prefix("return ")?;
+    let statement = body.strip_prefix('{')?.trim_start().strip_prefix("return ")?;
     let (value, rest) = statement.split_once(';')?;
     rest.trim_start().starts_with('}').then_some(value.trim())
 }
@@ -162,9 +155,7 @@ fn adapter_drift(records: &[Record<'_>], adapter: &str) -> Vec<String> {
             .any(|record| record.status == status && record.mechanism == hook)
     };
     for hook in WEAKENING_HOOKS {
-        if hook_overrides(adapter, hook).next().is_some()
-            && !records_hook(RecordStatus::Relaxed, hook)
-        {
+        if hook_overrides(adapter, hook).next().is_some() && !records_hook(RecordStatus::Relaxed, hook) {
             errors.push(format!(
                 "bigquery_validation.cc overrides {hook} but coverage_baseline.txt records no \
                  case relaxed by it"
@@ -242,17 +233,12 @@ fn build_harness() -> Harness {
             .arg("-DCMAKE_POLICY_VERSION_MINIMUM=3.5")
             .arg(format!("-DBIGQUERY_VALIDATION_SANITIZE={sanitize}")),
     );
-    run_checked(
-        Command::new("cmake")
-            .arg("--build")
-            .arg(&build_directory)
-            .args([
-                "--target",
-                "bigquery_validation",
-                "query_example",
-                "--parallel",
-            ]),
-    );
+    run_checked(Command::new("cmake").arg("--build").arg(&build_directory).args([
+        "--target",
+        "bigquery_validation",
+        "query_example",
+        "--parallel",
+    ]));
 
     let binary = build_directory.join("bigquery_validation");
     let listing = Command::new(&binary)
@@ -267,18 +253,13 @@ fn build_harness() -> Harness {
         EXPECTED_CASES,
         "expected {EXPECTED_CASES} canonical validation cases"
     );
-    progress(format!(
-        "test count OK: {} canonical validation cases",
-        cases.len()
-    ));
+    progress(format!("test count OK: {} canonical validation cases", cases.len()));
 
     let baseline = suite_file("coverage_baseline.txt");
     let (records, mut errors) = baseline_drift(&baseline, &suite_file("bigquery_validation.cc"));
     for Record { case, .. } in &records {
         if !cases.iter().any(|listed| listed == case) {
-            errors.push(format!(
-                "{case} is recorded but no longer exists in the suite"
-            ));
+            errors.push(format!("{case} is recorded but no longer exists in the suite"));
         }
     }
     assert_no_drift(&errors);
@@ -395,12 +376,8 @@ fn case_outcome(report: &str, case: &str) -> Result<CaseOutcome, String> {
 fn check_outcome(outcome: &CaseOutcome, expected_skip: bool) -> Result<(), String> {
     match (outcome, expected_skip) {
         (CaseOutcome::Passed, false) | (CaseOutcome::Skipped, true) => Ok(()),
-        (CaseOutcome::Skipped, false) => {
-            Err("skipped, but coverage_baseline.txt records no skip for it".to_owned())
-        }
-        (CaseOutcome::Passed, true) => {
-            Err("passed, but coverage_baseline.txt records it as self-skipped".to_owned())
-        }
+        (CaseOutcome::Skipped, false) => Err("skipped, but coverage_baseline.txt records no skip for it".to_owned()),
+        (CaseOutcome::Passed, true) => Err("passed, but coverage_baseline.txt records it as self-skipped".to_owned()),
     }
 }
 
@@ -485,9 +462,7 @@ fn suite_passes_against_bigquery() {
     }
     let total = harness.cases.len();
     let passed = total - skipped - failures.len();
-    progress(format!(
-        "{passed} passed, {skipped} skipped of {total} cases"
-    ));
+    progress(format!("{passed} passed, {skipped} skipped of {total} cases"));
     assert!(
         failures.is_empty(),
         "{} case(s) failed:\n   {}",
@@ -533,10 +508,7 @@ mod false_success {
         let capability_added = ADAPTER.replace("return std::nullopt", "return \"DDL\"");
         assert!(drift(BASELINE, &capability_added)[0].contains("no longer reports"));
 
-        let transactions_enabled = ADAPTER.replace(
-            "return true; }\n        std",
-            "return false; }\n        std",
-        );
+        let transactions_enabled = ADAPTER.replace("return true; }\n        std", "return false; }\n        std");
         assert!(drift(BASELINE, &transactions_enabled)[0].contains("ddl_implicit_commit_txn"));
     }
 
@@ -575,14 +547,8 @@ mod false_success {
     fn only_a_report_of_the_selected_case_counts() {
         let passed = r#"{"name":"One","status":"RUN","result":"COMPLETED"}"#;
         let skipped = r#"{"name":"One","status":"RUN","result":"SKIPPED"}"#;
-        assert_eq!(
-            case_outcome(&report(passed), "A.One"),
-            Ok(CaseOutcome::Passed)
-        );
-        assert_eq!(
-            case_outcome(&report(skipped), "A.One"),
-            Ok(CaseOutcome::Skipped)
-        );
+        assert_eq!(case_outcome(&report(passed), "A.One"), Ok(CaseOutcome::Passed));
+        assert_eq!(case_outcome(&report(skipped), "A.One"), Ok(CaseOutcome::Skipped));
 
         let unselected = r#"{"name":"One","status":"NOTRUN","result":"SUPPRESSED"}"#;
         let failed = r#"{"name":"One","status":"RUN","result":"COMPLETED","failures":[{}]}"#;

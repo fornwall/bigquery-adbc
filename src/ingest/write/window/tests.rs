@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use arrow_array::types::{Int8Type, Int16Type};
 use arrow_array::{
-    ArrayRef, BinaryArray, DictionaryArray, Int8Array, Int16Array, Int64Array, LargeBinaryArray,
-    LargeStringArray, ListArray, ListViewArray, StringArray, StringViewArray, StructArray,
+    ArrayRef, BinaryArray, DictionaryArray, Int8Array, Int16Array, Int64Array, LargeBinaryArray, LargeStringArray,
+    ListArray, ListViewArray, StringArray, StringViewArray, StructArray,
 };
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::Field;
@@ -32,9 +32,7 @@ fn window_bytes(batch: &RecordBatch, offset: usize, rows: usize) -> usize {
 fn a_window_is_capped_by_the_bytes_its_rows_address() {
     let long = "x".repeat(10_000);
     let skewed = batch(Arc::new(LargeStringArray::from_iter_values(
-        (0..3_000)
-            .map(|_| "")
-            .chain((0..200).map(|_| long.as_str())),
+        (0..3_000).map(|_| "").chain((0..200).map(|_| long.as_str())),
     )));
     let target = 100_000;
 
@@ -43,10 +41,7 @@ fn a_window_is_capped_by_the_bytes_its_rows_address() {
     assert!(rows < 210, "the window took {rows} rows");
     assert!(window_bytes(&skewed, 2_990, rows) <= 2 * target);
     // Empty strings still need offsets, but this many fit.
-    assert_eq!(
-        window_rows(&skewed, &skewed.schema(), 0, Some(1_000), target),
-        1_000
-    );
+    assert_eq!(window_rows(&skewed, &skewed.schema(), 0, Some(1_000), target), 1_000);
     // A single row is a window, however long.
     assert_eq!(window_rows(&skewed, &skewed.schema(), 3_000, Some(1), 1), 1);
 }
@@ -56,10 +51,7 @@ fn a_window_is_capped_by_the_bytes_its_rows_address() {
 #[test]
 fn a_window_without_a_density_aims_for_the_target() {
     let input = batch(Arc::new(Int64Array::from_iter_values(0..1_000)));
-    assert_eq!(
-        window_rows(&input, &input.schema(), 0, Some(1_000), 5_000),
-        1_000
-    );
+    assert_eq!(window_rows(&input, &input.schema(), 0, Some(1_000), 5_000), 1_000);
     assert_eq!(window_rows(&input, &input.schema(), 0, None, 5_000), 625);
     assert_eq!(window_rows(&input, &input.schema(), 900, None, 5_000), 100);
 }
@@ -78,10 +70,7 @@ fn a_window_without_a_density_settles_in_logarithmically_many_passes() {
     let keys = Int16Array::from_iter_values(
         (0..ROWS).map(|row| i16::try_from(label_of(row)).expect("the keys index 1,000 labels")),
     );
-    let labelled = batch(Arc::new(DictionaryArray::<Int16Type>::new(
-        keys,
-        labels.clone(),
-    )));
+    let labelled = batch(Arc::new(DictionaryArray::<Int16Type>::new(keys, labels.clone())));
     let viewed = batch(Arc::new(ListViewArray::new(
         Arc::new(Field::new("item", DataType::Utf8, false)),
         (0..ROWS).map(label_of).collect::<Vec<_>>().into(),
@@ -115,10 +104,7 @@ fn a_slice_counts_only_its_own_rows() {
     let whole = batch(Arc::new(Int64Array::from_iter_values(0..1_000_000)));
     let slice = whole.slice(500_000, 10_000);
     assert_eq!(window_bytes(&slice, 0, 10_000), 80_000);
-    assert_eq!(
-        window_rows(&slice, &slice.schema(), 0, Some(10_000), 100_000),
-        10_000
-    );
+    assert_eq!(window_rows(&slice, &slice.schema(), 0, Some(10_000), 100_000), 10_000);
 }
 
 /// Views, lists and structs count the values their rows reach.
@@ -161,11 +147,7 @@ fn dictionary_windows_count_selected_values_including_repeated_keys() {
     let values = Arc::new(StringArray::from_iter_values(
         std::iter::once(long.as_str()).chain(std::iter::repeat_n("", 99)),
     ));
-    let keys = Int8Array::from_iter(
-        [None, Some(99)]
-            .into_iter()
-            .chain(std::iter::repeat_n(Some(0), 1_000)),
-    );
+    let keys = Int8Array::from_iter([None, Some(99)].into_iter().chain(std::iter::repeat_n(Some(0), 1_000)));
     let input = batch(Arc::new(DictionaryArray::<Int8Type>::new(keys, values)));
     assert_eq!(window_bytes(&input, 0, 2), 8);
     assert_eq!(window_bytes(&input, 2, 1_000), 1_004_000);
@@ -186,10 +168,7 @@ fn byte_dictionaries_count_each_rows_value() {
         Arc::new(BinaryArray::from_iter_values(texts)),
         Arc::new(LargeBinaryArray::from_iter_values(texts)),
     ] {
-        let input = batch(Arc::new(DictionaryArray::<Int8Type>::new(
-            keys.clone(),
-            values,
-        )));
+        let input = batch(Arc::new(DictionaryArray::<Int8Type>::new(keys.clone(), values)));
         assert_eq!(window_bytes(&input, 0, 5), 14 + 4 + 4 + 14 + 5);
         assert_eq!(window_bytes(&input, 1, 3), 4 + 4 + 14);
     }
@@ -252,10 +231,7 @@ fn null_dictionary_rows_count_offsets_including_struct_children() {
 
 #[test]
 fn zero_width_fixed_layouts_still_count_offsets_and_struct_validity() {
-    let binary = batch(arrow_array::new_null_array(
-        &DataType::FixedSizeBinary(0),
-        1_000,
-    ));
+    let binary = batch(arrow_array::new_null_array(&DataType::FixedSizeBinary(0), 1_000));
     assert_eq!(window_bytes(&binary, 0, 1_000), 4_000);
     let structures = batch(Arc::new(StructArray::new_empty_fields(1_000, None)));
     assert_eq!(window_bytes(&structures, 0, 1_000), 125);

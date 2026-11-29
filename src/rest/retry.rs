@@ -34,15 +34,10 @@ pub(crate) enum RetryClass {
 }
 
 /// Capacity limits; `jobRateLimitExceeded` can accompany HTTP 400.
-const RATE_LIMIT_REASONS: [&str; 3] =
-    ["rateLimitExceeded", "jobRateLimitExceeded", "quotaExceeded"];
+const RATE_LIMIT_REASONS: [&str; 3] = ["rateLimitExceeded", "jobRateLimitExceeded", "quotaExceeded"];
 
 /// HTTP status and reason are absent for transport failures.
-pub(crate) fn retry_class(
-    http: Option<reqwest::StatusCode>,
-    reason: Option<&str>,
-    status: Status,
-) -> RetryClass {
+pub(crate) fn retry_class(http: Option<reqwest::StatusCode>, reason: Option<&str>, status: Status) -> RetryClass {
     // Retrying a job that ran out of time would hit the same deadline.
     if !retryable_failure(status) || matches!(reason, Some("stopped" | "timeout")) {
         return RetryClass::Final;
@@ -53,9 +48,7 @@ pub(crate) fn retry_class(
     let rate_limited = reason.is_some_and(|reason| RATE_LIMIT_REASONS.contains(&reason));
     match http {
         reqwest::StatusCode::TOO_MANY_REQUESTS => RetryClass::RateLimited,
-        reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::BAD_REQUEST if rate_limited => {
-            RetryClass::RateLimited
-        }
+        reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::BAD_REQUEST if rate_limited => RetryClass::RateLimited,
         reqwest::StatusCode::FORBIDDEN => RetryClass::Final,
         _ => RetryClass::Transient,
     }
@@ -66,16 +59,12 @@ pub(crate) fn classify(
     answer: Result<(reqwest::StatusCode, Bytes)>,
     context: &str,
 ) -> std::result::Result<Bytes, (RetryClass, Error)> {
-    let (status, body) =
-        answer.map_err(|failure| (retry_class(None, None, failure.status), failure))?;
+    let (status, body) = answer.map_err(|failure| (retry_class(None, None, failure.status), failure))?;
     if status.is_success() {
         return Ok(body);
     }
     let (failure, reason) = service_failure(context, status, &body);
-    Err((
-        retry_class(Some(status), reason.as_deref(), failure.status),
-        failure,
-    ))
+    Err((retry_class(Some(status), reason.as_deref(), failure.status), failure))
 }
 
 /// Exponential backoff with full jitter to spread concurrent retries.

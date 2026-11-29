@@ -43,9 +43,7 @@ pub(super) unsafe fn take<T>(
         return Err(missing_argument(name));
     };
     if release(borrowed).is_none() {
-        return Err(invalid_argument(format!(
-            "{name} has already been released"
-        )));
+        return Err(invalid_argument(format!("{name} has already been released")));
     }
     // SAFETY: the caller grants exclusive ownership of this live struct. The shared borrow above
     // has ended; from_raw moves ownership and marks the source released.
@@ -63,31 +61,19 @@ impl BoundStreamReader {
         let missing = |name| invalid_argument(format!("stream is missing its {name} callback"));
         let get_schema = stream.get_schema().ok_or_else(|| missing("get_schema"))?;
         stream.get_next().ok_or_else(|| missing("get_next"))?;
-        stream
-            .get_last_error()
-            .ok_or_else(|| missing("get_last_error"))?;
+        stream.get_last_error().ok_or_else(|| missing("get_last_error"))?;
         let mut schema = FFI_ArrowSchema::empty();
         // SAFETY: `stream` is a live Arrow C stream, and the callback came from its own table.
         let code = unsafe { get_schema(&raw mut stream, &raw mut schema) };
         if code != 0 {
-            return Err(invalid_argument(stream_error(
-                &mut stream,
-                "get_schema",
-                code,
-            )));
+            return Err(invalid_argument(stream_error(&mut stream, "get_schema", code)));
         }
         if schema.release().is_none() {
-            return Err(invalid_argument(
-                "bound stream get_schema returned a released schema",
-            ));
+            return Err(invalid_argument("bound stream get_schema returned a released schema"));
         }
         let schema = check_schema(&schema)
             .and_then(|()| Schema::try_from(&schema).map_err(|failure| failure.to_string()))
-            .map_err(|failure| {
-                invalid_argument(format!(
-                    "bound stream returned an invalid schema: {failure}"
-                ))
-            })?;
+            .map_err(|failure| invalid_argument(format!("bound stream returned an invalid schema: {failure}")))?;
         Ok(Self {
             stream,
             schema: Arc::new(schema),
@@ -108,8 +94,7 @@ impl Iterator for BoundStreamReader {
         let (Some(get_next), Some(_)) = (self.stream.get_next(), self.stream.release()) else {
             self.finished = true;
             return Some(Err(ArrowError::CDataInterface(
-                "bound Arrow C stream was released or lost its get_next callback while being read"
-                    .to_owned(),
+                "bound Arrow C stream was released or lost its get_next callback while being read".to_owned(),
             )));
         };
         let mut array = FFI_ArrowArray::empty();
@@ -504,12 +489,8 @@ unsafe fn check_buffers(node: &RawArray, data_type: &DataType) -> std::result::R
         return Err(format!("{data_type} declares a negative size"));
     }
     let (expected, variadic) = buffer_count(data_type);
-    let n_buffers = usize::try_from(node.n_buffers).map_err(|_| {
-        format!(
-            "the {data_type} array has an invalid buffer count: {}",
-            node.n_buffers
-        )
-    })?;
+    let n_buffers = usize::try_from(node.n_buffers)
+        .map_err(|_| format!("the {data_type} array has an invalid buffer count: {}", node.n_buffers))?;
     if n_buffers != expected && !(variadic && n_buffers > expected) {
         return Err(format!(
             "the {data_type} array has {} buffers, but the Arrow C data interface specifies {}{expected}",
@@ -539,24 +520,18 @@ unsafe fn check_buffers(node: &RawArray, data_type: &DataType) -> std::result::R
     // Arrow dereferences offsets and view buffer lengths before validating the imported array.
     // Reject absent or misaligned pointers before that can abort the host process.
     let dereferenced = match data_type {
-        DataType::Binary | DataType::Utf8 if node.length != 0 || node.offset != 0 => {
-            Some((1, align_of::<i32>()))
-        }
+        DataType::Binary | DataType::Utf8 if node.length != 0 || node.offset != 0 => Some((1, align_of::<i32>())),
         DataType::LargeBinary | DataType::LargeUtf8 if node.length != 0 || node.offset != 0 => {
             Some((1, align_of::<i64>()))
         }
-        DataType::BinaryView | DataType::Utf8View if n_buffers > expected => {
-            Some((n_buffers - 1, align_of::<i64>()))
-        }
+        DataType::BinaryView | DataType::Utf8View if n_buffers > expected => Some((n_buffers - 1, align_of::<i64>())),
         _ => None,
     };
     if let Some((index, alignment)) = dereferenced {
         // SAFETY: index is within the checked n_buffers; the producer supplies the pointer array.
         let buffer = unsafe { node.buffers.add(index).read_unaligned() };
         if buffer.is_null() {
-            return Err(format!(
-                "the {data_type} array's buffer {index} is a null pointer"
-            ));
+            return Err(format!("the {data_type} array's buffer {index} is a null pointer"));
         }
         if !buffer.addr().is_multiple_of(alignment) {
             return Err(format!(
@@ -598,9 +573,7 @@ unsafe fn check_buffers(node: &RawArray, data_type: &DataType) -> std::result::R
                 unsafe { buffer.cast::<i64>().add(end).read() }
             };
             if last < 0 {
-                return Err(format!(
-                    "the {data_type} array's final offset is negative: {last}"
-                ));
+                return Err(format!("the {data_type} array's final offset is negative: {last}"));
             }
         }
     }
@@ -638,10 +611,7 @@ fn element_bits(data_type: &DataType) -> usize {
         | DataType::ListView(_)
         | DataType::Map(..)
         | DataType::Union(_, UnionMode::Dense) => 32,
-        DataType::LargeUtf8
-        | DataType::LargeBinary
-        | DataType::LargeList(_)
-        | DataType::LargeListView(_) => 64,
+        DataType::LargeUtf8 | DataType::LargeBinary | DataType::LargeList(_) | DataType::LargeListView(_) => 64,
         DataType::Utf8View | DataType::BinaryView => 128,
         DataType::Dictionary(key, _) => element_bits(key),
         _ => data_type.primitive_width().map_or(0, |width| width * 8),
@@ -652,9 +622,7 @@ fn stream_error(stream: &mut FFI_ArrowArrayStream, callback: &str, code: c_int) 
     // SAFETY: stream owns the live producer callback; exclusive access serializes calls.
     let message = stream
         .get_last_error()
-        .map_or(std::ptr::null(), |get_last_error| unsafe {
-            get_last_error(stream)
-        });
+        .map_or(std::ptr::null(), |get_last_error| unsafe { get_last_error(stream) });
     let detail = if message.is_null() {
         "producer supplied no error description".into()
     } else {

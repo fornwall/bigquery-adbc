@@ -20,10 +20,7 @@ const PARTITION_MAGIC: &[u8; 8] = b"SQBQJOB\x02";
 const USE_STORAGE_READ: u8 = 1;
 const UNORDERED_READ: u8 = 2;
 
-pub(super) fn encode_partition(
-    reference: &JobReference,
-    options: QueryResultOptions,
-) -> Result<Vec<u8>> {
+pub(super) fn encode_partition(reference: &JobReference, options: QueryResultOptions) -> Result<Vec<u8>> {
     let fields = [
         reference.project_id.as_str(),
         reference.job_id.as_str(),

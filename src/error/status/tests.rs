@@ -104,10 +104,7 @@ fn exhausted_retries_keep_the_last_attempts_status_and_details() {
         Status::Timeout
     );
     // Retry exhaustion with no Google error beneath it reports the exhaustion itself.
-    let failure = google_error(
-        "read BigQuery rows",
-        GoogleError::exhausted("no last attempt"),
-    );
+    let failure = google_error("read BigQuery rows", GoogleError::exhausted("no last attempt"));
     assert_failure(&failure, Status::Unknown, &["no last attempt"]);
     let message = &failure.message;
     assert!(message.starts_with("read BigQuery rows: "), "{message}");
@@ -117,11 +114,7 @@ fn exhausted_retries_keep_the_last_attempts_status_and_details() {
 /// proxy's 503 page stays retryable rather than becoming `Unknown`.
 #[test]
 fn a_bare_http_rejection_is_classified_by_its_status() {
-    for (code, expected) in [
-        (503, Status::IO),
-        (404, Status::NotFound),
-        (403, Status::Unauthorized),
-    ] {
+    for (code, expected) in [(503, Status::IO), (404, Status::NotFound), (403, Status::Unauthorized)] {
         let failure = google_error("BigQuery request failed", bare_http(code));
         assert_eq!(failure.status, expected, "{code}");
         assert_eq!(failure.vendor_code, i32::from(code));
@@ -252,10 +245,7 @@ fn a_rejection_reports_what_its_reason_and_code_together_earn() {
 fn bigquerys_nonstandard_cancelled_response_maps_narrowly() {
     let cancelled = reqwest::StatusCode::from_u16(499).unwrap();
     assert_eq!(http_status(cancelled), Status::Cancelled);
-    assert_eq!(
-        service_status(cancelled, Some("stopped")),
-        Status::Cancelled
-    );
+    assert_eq!(service_status(cancelled, Some("stopped")), Status::Cancelled);
 
     // The reason cannot turn an unrelated rejection into a cancellation; BigQuery's
     // job-timeout response is identified by its HTTP 499.
@@ -284,10 +274,7 @@ fn a_service_failure_reports_the_number_its_status_was_decided_from() {
     );
     assert_eq!(grpc.status, Status::Unauthorized);
     assert_eq!(grpc.vendor_code, 7);
-    assert_eq!(
-        grpc.details,
-        Some(vec![(DETAIL_RPC_CODE.to_owned(), b"7".to_vec())])
-    );
+    assert_eq!(grpc.details, Some(vec![(DETAIL_RPC_CODE.to_owned(), b"7".to_vec())]));
 
     let http = google_error("failed to describe it", bare_http(404));
     assert_eq!(http.vendor_code, 404);
@@ -459,8 +446,7 @@ fn a_service_failure_forwards_every_status_detail_under_its_type_name() {
         ]
     );
     for ((_, value), sent) in details[1..].iter().zip(&sent) {
-        let forwarded: serde_json::Value =
-            serde_json::from_slice(value).expect("a detail value is UTF-8 ProtoJSON");
+        let forwarded: serde_json::Value = serde_json::from_slice(value).expect("a detail value is UTF-8 ProtoJSON");
         assert_eq!(&forwarded, sent);
     }
     // ProtoJSON, not a Rust rendering: a Duration is the protobuf string form.
@@ -491,10 +477,7 @@ fn an_unrecognized_detail_type_is_forwarded_and_an_untyped_one_skipped() {
     let details = failure.details.expect("the code and the typed detail");
     assert_eq!(details.len(), 2, "{details:?}");
     assert_eq!(details[0], (DETAIL_RPC_CODE.to_owned(), b"5".to_vec()));
-    assert_eq!(
-        details[1].0,
-        "google.cloud.bigquery.storage.v1.StorageError"
-    );
+    assert_eq!(details[1].0, "google.cloud.bigquery.storage.v1.StorageError");
     let forwarded: serde_json::Value = serde_json::from_slice(&details[1].1).unwrap();
     assert_eq!(forwarded, storage_error);
 }
@@ -503,10 +486,7 @@ fn an_unrecognized_detail_type_is_forwarded_and_an_untyped_one_skipped() {
 #[test]
 fn a_failure_without_status_details_gains_no_details() {
     let bare = google_error("failed to append rows", service(Code::Unavailable));
-    assert_eq!(
-        bare.details,
-        Some(vec![(DETAIL_RPC_CODE.to_owned(), b"14".to_vec())])
-    );
+    assert_eq!(bare.details, Some(vec![(DETAIL_RPC_CODE.to_owned(), b"14".to_vec())]));
 
     let timeout = google_error(
         "failed to append rows",

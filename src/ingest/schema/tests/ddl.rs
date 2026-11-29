@@ -30,11 +30,7 @@ fn an_atomic_replace_renders_every_property_the_ingest_schema_carries() {
         ),
         TableFieldSchema {
             mode: "REPEATED".to_owned(),
-            ..record(
-                "visits",
-                "RECORD",
-                [field_mode("at", "TIMESTAMP", "REQUIRED")],
-            )
+            ..record("visits", "RECORD", [field_mode("at", "TIMESTAMP", "REQUIRED")])
         },
         TableFieldSchema {
             mode: "REPEATED".to_owned(),
@@ -71,9 +67,7 @@ fn an_atomic_replace_refuses_a_schema_with_no_columns() {
         "the bound data has no fields; a BigQuery table or STRUCT needs at least one"
     );
 
-    let error =
-        create_or_replace_table_ddl("`p.d.t`", &table_schema([record("customer", "RECORD", [])]))
-            .unwrap_err();
+    let error = create_or_replace_table_ddl("`p.d.t`", &table_schema([record("customer", "RECORD", [])])).unwrap_err();
     assert_eq!(error.status, Status::InvalidArguments);
     assert_eq!(
         error.message,

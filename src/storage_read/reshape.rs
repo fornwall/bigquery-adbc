@@ -31,11 +31,7 @@ pub(super) struct ReshapePlan {
 }
 
 /// Rebuilds a decoded batch as the canonical schema the REST path would have produced.
-pub(super) fn reshape(
-    batch: RecordBatch,
-    schema: &SchemaRef,
-    plan: &ReshapePlan,
-) -> Result<RecordBatch, ArrowError> {
+pub(super) fn reshape(batch: RecordBatch, schema: &SchemaRef, plan: &ReshapePlan) -> Result<RecordBatch, ArrowError> {
     // The decoder and plan both use the session schema.
     debug_assert_eq!(
         batch.num_columns(),
@@ -57,11 +53,7 @@ pub(super) fn reshape(
 
 /// `name` is the result column the value belongs to; nested reshapes keep reporting the
 /// top-level column so a failure names something the caller can find in the schema.
-fn reshape_column(
-    column: &ArrayRef,
-    plan: &ColumnPlan,
-    name: &str,
-) -> Result<ArrayRef, ArrowError> {
+fn reshape_column(column: &ArrayRef, plan: &ColumnPlan, name: &str) -> Result<ArrayRef, ArrowError> {
     match plan {
         ColumnPlan::Identity => Ok(column.clone()),
         ColumnPlan::List(item_plan, item) => {
@@ -99,10 +91,7 @@ fn reshape_column(
 }
 
 /// Plan the batch conversion, or report why the read must fall back to REST.
-pub(super) fn reshape_plans(
-    session_schema: &SchemaRef,
-    schema: &SchemaRef,
-) -> Result<ReshapePlan, String> {
+pub(super) fn reshape_plans(session_schema: &SchemaRef, schema: &SchemaRef) -> Result<ReshapePlan, String> {
     if session_schema.fields().len() != schema.fields().len() {
         return Err(format!(
             "the session has {} columns and the result has {}",
@@ -136,10 +125,7 @@ pub(super) fn reshape_plans(
         })
         .collect::<Result<Box<[_]>, _>>()?;
     // `with_schema` reuses the columns vector but requires a schema superset, including metadata.
-    let identity = columns
-        .iter()
-        .all(|plan| matches!(plan, ColumnPlan::Identity))
-        && schema.contains(session_schema);
+    let identity = columns.iter().all(|plan| matches!(plan, ColumnPlan::Identity)) && schema.contains(session_schema);
     Ok(ReshapePlan { columns, identity })
 }
 
@@ -168,8 +154,7 @@ fn column_plan(source: &DataType, target: &DataType) -> Option<ColumnPlan> {
         // report canonical decimal types; this also accepts a stored column's parameters.
         (
             DataType::Decimal128(source_precision, source_scale),
-            DataType::Decimal128(target_precision, target_scale)
-            | DataType::Decimal256(target_precision, target_scale),
+            DataType::Decimal128(target_precision, target_scale) | DataType::Decimal256(target_precision, target_scale),
         )
         | (
             DataType::Decimal256(source_precision, source_scale),
@@ -177,17 +162,14 @@ fn column_plan(source: &DataType, target: &DataType) -> Option<ColumnPlan> {
         ) => {
             let added_scale = i16::from(*target_scale) - i16::from(*source_scale);
             let widened = i16::from(*source_precision) + added_scale;
-            (added_scale >= 0 && widened <= i16::from(*target_precision))
-                .then(|| ColumnPlan::Cast(target.clone()))
+            (added_scale >= 0 && widened <= i16::from(*target_precision)).then(|| ColumnPlan::Cast(target.clone()))
         }
         // Zone labels may differ, including the two unzoned spellings (None and ""). A zoned
         // and an unzoned timestamp are TIMESTAMP and DATETIME, which must never be reconciled.
         (
             DataType::Timestamp(TimeUnit::Microsecond, source_zone),
             DataType::Timestamp(TimeUnit::Microsecond, target_zone),
-        ) if timestamp_is_zoned(source_zone.as_deref())
-            == timestamp_is_zoned(target_zone.as_deref()) =>
-        {
+        ) if timestamp_is_zoned(source_zone.as_deref()) == timestamp_is_zoned(target_zone.as_deref()) => {
             Some(ColumnPlan::Cast(target.clone()))
         }
         (

@@ -50,21 +50,13 @@ pub(super) async fn poll_until_complete(
         loop {
             let started = Instant::now();
             let body = match client
-                .get_query_results(
-                    operation,
-                    &reference,
-                    None,
-                    max_results,
-                    QueryResultsRead::Completion,
-                )
+                .get_query_results(operation, &reference, None, max_results, QueryResultsRead::Completion)
                 .await
             {
                 Ok(body) => body,
                 // BigQuery refuses any page holding a row over 20 MiB, so wait for completion
                 // without rows and leave them to Storage Read.
-                Err(failure)
-                    if max_results > 0 && failure_reason(&failure) == Some("responseTooLarge") =>
-                {
+                Err(failure) if max_results > 0 && failure_reason(&failure) == Some("responseTooLarge") => {
                     max_results = 0;
                     metadata.rows_exceed_rest = true;
                     continue;
@@ -111,11 +103,7 @@ pub(super) async fn poll_until_complete(
             outage.end();
             let mut response = attempt
                 .decoder
-                .decode(
-                    body,
-                    "the BigQuery jobs.getQueryResults response",
-                    operation,
-                )
+                .decode(body, "the BigQuery jobs.getQueryResults response", operation)
                 .await?;
             let canonical = metadata.absorb_polled_query(&mut response, &reference)?;
             if let Some(progress) = progress
@@ -127,13 +115,9 @@ pub(super) async fn poll_until_complete(
                 register_query_job(operation, &canonical, response.job_complete)?;
             }
             reference = canonical;
-            if let Some(terminal) = confirmed_terminal_query_errors(
-                attempt,
-                &mut response,
-                Some(&reference),
-                &metadata.statement_type,
-            )
-            .await?
+            if let Some(terminal) =
+                confirmed_terminal_query_errors(attempt, &mut response, Some(&reference), &metadata.statement_type)
+                    .await?
             {
                 return Err(AttemptFailure::Terminal(terminal));
             }
@@ -240,11 +224,7 @@ pub(in crate::query) async fn fetch_job(
 /// reason onto the read, and a 200 body's `errors` may be warnings), and rerunning DML on either
 /// could duplicate writes. Uses a retried poll so one 503 cannot decide the verdict. Only
 /// cancellation fails, replacing the failure being verified.
-async fn verify_job(
-    attempt: Attempt<'_>,
-    reference: &JobReference,
-    statement_type: &str,
-) -> Result<JobVerdict> {
+async fn verify_job(attempt: Attempt<'_>, reference: &JobReference, statement_type: &str) -> Result<JobVerdict> {
     let fetched = fetch_job(attempt.client, attempt.operation, reference, "failed query").await;
     let mut job = match fetched {
         Ok(job) if job.is_done() => job,

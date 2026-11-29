@@ -74,20 +74,14 @@ impl TableMutationOptions {
                         Status::InvalidData,
                     )
                 })?;
-                apply_column_metadata(
-                    &mut schema,
-                    self.descriptions.as_deref(),
-                    self.policy_tags.as_deref(),
-                );
+                apply_column_metadata(&mut schema, self.descriptions.as_deref(), self.policy_tags.as_deref());
                 // Preserve the complete schema, including REPEATED modes. Like dbt Core, write
                 // it without an ETag precondition.
                 client
                     .patch_table_schema(Some(operation), table, &schema)
                     .await
                     .map_err(|source| {
-                        source.into_error(&format!(
-                            "failed to update BigQuery column metadata for {table}"
-                        ))
+                        source.into_error(&format!("failed to update BigQuery column metadata for {table}"))
                     })?;
             }
             if let Some(description) = self.description.as_deref() {
@@ -97,9 +91,7 @@ impl TableMutationOptions {
                     .patch_table_description(Some(operation), table, description)
                     .await
                     .map_err(|source| {
-                        source.into_error(&format!(
-                            "failed to update the description of BigQuery table {table}"
-                        ))
+                        source.into_error(&format!("failed to update the description of BigQuery table {table}"))
                     })?;
             }
             Ok(())
@@ -165,9 +157,7 @@ fn apply_field_metadata(fields: &mut [TableFieldSchema], path: &mut String, inde
         if !is_record(field)
             && let Some(names) = policy_tags
         {
-            field.policy_tags = Some(PolicyTagList {
-                names: names.to_vec(),
-            });
+            field.policy_tags = Some(PolicyTagList { names: names.to_vec() });
         }
         apply_field_metadata(&mut field.fields, path, index);
         path.truncate(parent);
@@ -180,12 +170,8 @@ fn apply_field_metadata(fields: &mut [TableFieldSchema], path: &mut String, inde
 /// because the REST API accepts and echoes the GoogleSQL one (see `BigQueryType::from_rest`).
 fn is_record(field: &TableFieldSchema) -> bool {
     !field.fields.is_empty()
-        || field
-            .r#type
-            .eq_ignore_ascii_case(BigQueryType::Struct.rest())
-        || field
-            .r#type
-            .eq_ignore_ascii_case(BigQueryType::Struct.sql())
+        || field.r#type.eq_ignore_ascii_case(BigQueryType::Struct.rest())
+        || field.r#type.eq_ignore_ascii_case(BigQueryType::Struct.sql())
 }
 
 #[cfg(test)]

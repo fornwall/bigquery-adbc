@@ -22,10 +22,7 @@ fn main() {
             ("decimal-scale", NormalizeKind::DecimalScale),
             ("dictionary-runs", NormalizeKind::DictionaryRuns),
             ("dictionary-scattered", NormalizeKind::DictionaryScattered),
-            (
-                "dictionary-alternating",
-                NormalizeKind::DictionaryAlternating,
-            ),
+            ("dictionary-alternating", NormalizeKind::DictionaryAlternating),
             ("dictionary-labels", NormalizeKind::DictionaryLabels),
         ] {
             if rows > 1024
@@ -43,30 +40,19 @@ fn main() {
             {
                 continue;
             }
-            for (width_name, width) in [
-                ("narrow", NormalizeWidth::Narrow),
-                ("wide", NormalizeWidth::Wide),
-            ] {
+            for (width_name, width) in [("narrow", NormalizeWidth::Narrow), ("wide", NormalizeWidth::Wide)] {
                 let fixture = NormalizeFixture::new(rows, kind, width);
                 run_case(
                     &format!("{kind_name}/{width_name}"),
                     rows,
                     || fixture.prepare_input(),
-                    |input| {
-                        fixture
-                            .normalize(input)
-                            .expect("the benchmark fixture must normalize")
-                    },
+                    |input| fixture.normalize(input).expect("the benchmark fixture must normalize"),
                 );
                 run_case(
                     &format!("{kind_name}/{width_name}/encode"),
                     rows,
                     || fixture.prepare_input(),
-                    |input| {
-                        fixture
-                            .encode(&input)
-                            .expect("the benchmark fixture must encode")
-                    },
+                    |input| fixture.encode(&input).expect("the benchmark fixture must encode"),
                 );
             }
         }

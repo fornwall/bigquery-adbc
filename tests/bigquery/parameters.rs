@@ -5,26 +5,24 @@ use std::sync::Arc;
 use adbc_core::error::Status;
 use adbc_core::{Connection, Statement};
 use adbc_driver_bigquery::{
-    BIGQUERY_SCHEMA_METADATA_QUERY_ID, BigQueryQueryPriority, BigQueryStatementOption,
-    BigQueryWriteDisposition,
+    BIGQUERY_SCHEMA_METADATA_QUERY_ID, BigQueryQueryPriority, BigQueryStatementOption, BigQueryWriteDisposition,
 };
 use arrow_array::types::{Int8Type, Int64Type};
 use arrow_array::{
     Array, ArrayRef, BinaryArray, BooleanArray, Date32Array, Decimal128Array, DictionaryArray,
     DurationMicrosecondArray, DurationSecondArray, Float64Array, Int64Array, IntervalDayTimeArray,
-    IntervalMonthDayNanoArray, ListArray, NullArray, RecordBatch, RecordBatchIterator,
-    RecordBatchReader, StringArray, StructArray, TimestampMicrosecondArray,
+    IntervalMonthDayNanoArray, ListArray, NullArray, RecordBatch, RecordBatchIterator, RecordBatchReader, StringArray,
+    StructArray, TimestampMicrosecondArray,
 };
 use arrow_buffer::{IntervalDayTime, IntervalMonthDayNano, NullBuffer};
 use arrow_schema::{DataType, Field, IntervalUnit, Metadata, Schema};
 
 use crate::support::{
     DropTable, assert_bignumeric_extremes, assert_decimal_domain_result, bignumeric_extremes_batch,
-    bignumeric_extremes_select, bool_at, concatenated, connect, connect_at_location,
-    connect_with_dataset_at, count_rows, date_value, decimal_domain_batch, decimal_domain_select,
-    execute_sql, i64_at, int64_batch, interval_at, list_at, named_parameter_query, prepare_query,
-    project, query_batch, read_all, schema_without_job_metadata, scratch_table, scratch_tables,
-    set_option, single_batch, str_at, strings, struct_at, ts_value, typed,
+    bignumeric_extremes_select, bool_at, concatenated, connect, connect_at_location, connect_with_dataset_at,
+    count_rows, date_value, decimal_domain_batch, decimal_domain_select, execute_sql, i64_at, int64_batch, interval_at,
+    list_at, named_parameter_query, prepare_query, project, query_batch, read_all, schema_without_job_metadata,
+    scratch_table, scratch_tables, set_option, single_batch, str_at, strings, struct_at, ts_value, typed,
 };
 
 #[test]
@@ -44,21 +42,14 @@ fn executes_and_reads_parameterized_query_partitions() {
     for partition in &result.partitions {
         let mut reader = connection.read_partition(partition).unwrap();
         // Each partition reader's schema additionally carries its job's metadata.
-        assert_eq!(
-            schema_without_job_metadata(reader.schema().as_ref()),
-            result.schema
-        );
+        assert_eq!(schema_without_job_metadata(reader.schema().as_ref()), result.schema);
         let batch = reader.next().unwrap().unwrap();
         assert!(reader.next().is_none());
         values.push(i64_at(&batch, 0));
     }
     assert_eq!(values, [7, 8]);
     assert_eq!(
-        connection
-            .read_partition(b"not a partition")
-            .err()
-            .unwrap()
-            .status,
+        connection.read_partition(b"not a partition").err().unwrap().status,
         Status::InvalidArguments
     );
 }
@@ -70,16 +61,9 @@ fn executes_and_reads_parameterized_query_partitions() {
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
 fn executes_every_bound_row_before_execute_returns() {
     let mut connection = connect_with_dataset_at("US");
-    let ([target, destination], _drop_tables) =
-        scratch_tables(["multi_row_dml", "bound_destination"]);
-    execute_sql(
-        &mut connection,
-        &format!("CREATE TABLE `{target}` (a INT64)"),
-    );
-    let insert = prepare_query(
-        &mut connection,
-        &format!("INSERT INTO `{target}` (a) VALUES (?)"),
-    );
+    let ([target, destination], _drop_tables) = scratch_tables(["multi_row_dml", "bound_destination"]);
+    execute_sql(&mut connection, &format!("CREATE TABLE `{target}` (a INT64)"));
+    let insert = prepare_query(&mut connection, &format!("INSERT INTO `{target}` (a) VALUES (?)"));
     let mut select = prepare_query(&mut connection, "SELECT ? AS value");
     set_option(
         &mut select,
@@ -120,14 +104,10 @@ fn executes_named_parameters_for_each_bound_row() {
         ),
         (
             "timestamp_value",
-            Arc::new(
-                TimestampMicrosecondArray::from(vec![1_000_001, 2_000_002]).with_timezone_utc(),
-            ),
+            Arc::new(TimestampMicrosecondArray::from(vec![1_000_001, 2_000_002]).with_timezone_utc()),
         ),
     ];
-    statement
-        .bind(RecordBatch::try_from_iter(columns).unwrap())
-        .unwrap();
+    statement.bind(RecordBatch::try_from_iter(columns).unwrap()).unwrap();
 
     let schema = statement.execute_schema().unwrap();
     assert_eq!(schema.field(0).data_type(), &DataType::Int64);
@@ -213,10 +193,7 @@ fn executes_decimal_parameters_by_value_domain() {
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
 fn executes_bignumeric_parameters_across_the_whole_domain() {
     let mut connection = connect(project());
-    let mut statement = named_parameter_query(
-        &mut connection,
-        &bignumeric_extremes_select("@largest", "@smallest"),
-    );
+    let mut statement = named_parameter_query(&mut connection, &bignumeric_extremes_select("@largest", "@smallest"));
     statement.bind(bignumeric_extremes_batch()).unwrap();
     assert_bignumeric_extremes(&single_batch(&mut statement));
 }
@@ -234,8 +211,7 @@ fn executes_negative_sub_hour_interval_parameters() {
         @minutes = INTERVAL -90 SECOND, \
         @mixed = MAKE_INTERVAL(1, 2, -3, 0, -4, -5)",
     );
-    let month_day_nano =
-        |interval| Arc::new(IntervalMonthDayNanoArray::from(vec![interval])) as ArrayRef;
+    let month_day_nano = |interval| Arc::new(IntervalMonthDayNanoArray::from(vec![interval])) as ArrayRef;
     let batch = RecordBatch::try_from_iter_with_nullable([
         (
             "microsecond",
@@ -244,9 +220,7 @@ fn executes_negative_sub_hour_interval_parameters() {
         ),
         (
             "minutes",
-            Arc::new(IntervalDayTimeArray::from(vec![IntervalDayTime::new(
-                0, -90_000,
-            )])),
+            Arc::new(IntervalDayTimeArray::from(vec![IntervalDayTime::new(0, -90_000)])),
             false,
         ),
         (
@@ -293,10 +267,7 @@ fn gets_server_inferred_parameter_schemas() {
         ("date", DataType::Date32),
         ("duration", DataType::Interval(IntervalUnit::MonthDayNano)),
     ] {
-        assert_eq!(
-            schema.field_with_name(name).unwrap().data_type(),
-            &data_type
-        );
+        assert_eq!(schema.field_with_name(name).unwrap().data_type(), &data_type);
     }
     for (name, rich_type) in [
         ("date_range", "RANGE<DATE>"),
@@ -307,10 +278,7 @@ fn gets_server_inferred_parameter_schemas() {
         assert_eq!(metadata["BIGQUERY:type"], rich_type, "{name}");
     }
 
-    let mut positional = prepare_query(
-        &mut connection,
-        "SELECT ? = 1, ? = '', ? = DATE '1970-01-01'",
-    );
+    let mut positional = prepare_query(&mut connection, "SELECT ? = 1, ? = '', ? = DATE '1970-01-01'");
     positional.prepare().unwrap();
 
     let schema = positional.get_parameter_schema().unwrap();
@@ -348,11 +316,7 @@ fn executes_nested_parameters() {
         @record.label AS label, @record.count AS count",
     );
 
-    let integers = ListArray::from_iter_primitive::<Int64Type, _, _>(vec![Some(vec![
-        Some(1),
-        Some(2),
-        Some(3),
-    ])]);
+    let integers = ListArray::from_iter_primitive::<Int64Type, _, _>(vec![Some(vec![Some(1), Some(2), Some(3)])]);
     let record = StructArray::new(
         vec![
             Arc::new(Field::new("label", DataType::Utf8, false)),
@@ -379,8 +343,7 @@ fn executes_nested_parameters() {
     assert_eq!(
         schema.field(0).data_type(),
         &DataType::List(Arc::new(
-            Field::new("item", DataType::Int64, true)
-                .with_metadata(Metadata::new().with("BIGQUERY:type", "INT64"))
+            Field::new("item", DataType::Int64, true).with_metadata(Metadata::new().with("BIGQUERY:type", "INT64"))
         ))
     );
     assert_eq!(
@@ -421,24 +384,18 @@ fn distinguishes_empty_and_null_composite_parameters_across_query_paths() {
             set_option(&mut statement, BigQueryStatementOption::Priority, priority);
         }
 
-        let empty_array = Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(vec![
-            Some(Vec::<Option<i64>>::new()),
-        ]));
-        let null_array =
-            ListArray::from_iter_primitive::<Int64Type, _, _>(vec![None::<Vec<Option<i64>>>]);
+        let empty_array = Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(vec![Some(Vec::<
+            Option<i64>,
+        >::new(
+        ))]));
+        let null_array = ListArray::from_iter_primitive::<Int64Type, _, _>(vec![None::<Vec<Option<i64>>>]);
         let nested = StructArray::new(
-            vec![Arc::new(Field::new(
-                "values",
-                empty_array.data_type().clone(),
-                false,
-            ))]
-            .into(),
+            vec![Arc::new(Field::new("values", empty_array.data_type().clone(), false))].into(),
             vec![empty_array.clone()],
             None,
         );
         let empty_record = StructArray::new_empty_fields(1, None);
-        let null_empty_record =
-            StructArray::new_empty_fields(1, Some(NullBuffer::from(vec![false])));
+        let null_empty_record = StructArray::new_empty_fields(1, Some(NullBuffer::from(vec![false])));
         statement
             .bind(
                 RecordBatch::try_from_iter([
@@ -474,10 +431,7 @@ fn distinguishes_empty_and_null_composite_parameters_across_query_paths() {
             let query_id = &metadata[BIGQUERY_SCHEMA_METADATA_QUERY_ID];
             let hex = query_id.strip_prefix("job_").unwrap_or_default();
             assert!(
-                hex.len() == 32
-                    && hex
-                        .bytes()
-                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
+                hex.len() == 32 && hex.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
                 "the batch-priority query ran as {query_id}, not under a jobs.insert job ID"
             );
         }
@@ -542,15 +496,9 @@ fn executes_rich_logical_parameters() {
     let schema = Arc::new(Schema::new(vec![
         Field::new("period", DataType::Struct(range_fields), false)
             .with_metadata(Metadata::new().with("BIGQUERY:type", "RANGE<DATE>")),
-        Field::new(
-            "duration",
-            DataType::Interval(IntervalUnit::MonthDayNano),
-            false,
-        ),
-        Field::new("document", DataType::Utf8, false)
-            .with_metadata(Metadata::new().with("BIGQUERY:type", "JSON")),
-        Field::new("location", DataType::Utf8, false)
-            .with_metadata(Metadata::new().with("BIGQUERY:type", "GEOGRAPHY")),
+        Field::new("duration", DataType::Interval(IntervalUnit::MonthDayNano), false),
+        Field::new("document", DataType::Utf8, false).with_metadata(Metadata::new().with("BIGQUERY:type", "JSON")),
+        Field::new("location", DataType::Utf8, false).with_metadata(Metadata::new().with("BIGQUERY:type", "GEOGRAPHY")),
         range_field("instants", &instants, "TIMESTAMP"),
         range_field("civil", &civils, "DATETIME"),
     ]));
@@ -560,9 +508,11 @@ fn executes_rich_logical_parameters() {
                 schema,
                 vec![
                     Arc::new(range),
-                    Arc::new(IntervalMonthDayNanoArray::from(vec![
-                        IntervalMonthDayNano::new(-25, -3, -14_706_007_008_999),
-                    ])),
+                    Arc::new(IntervalMonthDayNanoArray::from(vec![IntervalMonthDayNano::new(
+                        -25,
+                        -3,
+                        -14_706_007_008_999,
+                    )])),
                     Arc::new(StringArray::from(vec![r#"{"id":7}"#])),
                     Arc::new(StringArray::from(vec!["POINT(1 2)"])),
                     Arc::new(instants),
@@ -639,10 +589,7 @@ fn binds_typed_null_parameters() {
             "instant",
             Arc::new(TimestampMicrosecondArray::from(vec![None]).with_timezone_utc()),
         ),
-        (
-            "civil",
-            Arc::new(TimestampMicrosecondArray::from(vec![None])),
-        ),
+        ("civil", Arc::new(TimestampMicrosecondArray::from(vec![None]))),
         (
             "numeric",
             Arc::new(
@@ -661,8 +608,8 @@ fn binds_typed_null_parameters() {
         .into_iter()
         .map(|(name, column)| (Field::new(name, column.data_type().clone(), true), column))
         .chain(untyped.map(|(name, rich_type)| {
-            let field = Field::new(name, DataType::Null, true)
-                .with_metadata(Metadata::new().with("BIGQUERY:type", rich_type));
+            let field =
+                Field::new(name, DataType::Null, true).with_metadata(Metadata::new().with("BIGQUERY:type", rich_type));
             (field, Arc::new(NullArray::new(1)) as ArrayRef)
         }))
         .unzip();
@@ -790,24 +737,14 @@ fn binds_durations_as_interval_time_up_to_bigquerys_bound() {
         CAST(@most_negative AS STRING), @two_days = INTERVAL 48 HOUR",
     );
     let columns: Vec<(&str, ArrayRef)> = vec![
-        (
-            "two_days",
-            Arc::new(DurationSecondArray::from(vec![172_800])),
-        ),
-        (
-            "longest",
-            Arc::new(DurationSecondArray::from(vec![316_224_000_000])),
-        ),
+        ("two_days", Arc::new(DurationSecondArray::from(vec![172_800]))),
+        ("longest", Arc::new(DurationSecondArray::from(vec![316_224_000_000]))),
         (
             "most_negative",
-            Arc::new(DurationMicrosecondArray::from(vec![
-                -316_224_000_000_000_000,
-            ])),
+            Arc::new(DurationMicrosecondArray::from(vec![-316_224_000_000_000_000])),
         ),
     ];
-    statement
-        .bind(RecordBatch::try_from_iter(columns).unwrap())
-        .unwrap();
+    statement.bind(RecordBatch::try_from_iter(columns).unwrap()).unwrap();
     let batch = single_batch(&mut statement);
     assert_eq!(str_at(&batch, 0), "0-0 0 48:0:0");
     assert_eq!(str_at(&batch, 1), "0-0 0 87840000:0:0");
@@ -848,12 +785,7 @@ fn unreferenced_parameters_are_ignored_and_unbound_placeholders_refused() {
     ] {
         statement.bind(two_columns()).unwrap();
         let failure = statement.execute().err().unwrap();
-        assert_eq!(
-            failure.status,
-            Status::InvalidArguments,
-            "{}",
-            failure.message
-        );
+        assert_eq!(failure.status, Status::InvalidArguments, "{}", failure.message);
         assert!(failure.message.contains(refusal), "{}", failure.message);
     }
 }
@@ -901,18 +833,13 @@ fn inferred_parameter_schemas_bind_back_as_typed_nulls() {
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
 fn named_parameters_match_ignoring_ascii_case_only() {
     let mut connection = connect(project());
-    let mut statement = named_parameter_query(
-        &mut connection,
-        "SELECT @A, @`\u{e9}`, @`\u{c9}`, @`\u{df}`, @SS",
-    );
+    let mut statement = named_parameter_query(&mut connection, "SELECT @A, @`\u{e9}`, @`\u{c9}`, @`\u{df}`, @SS");
     let columns: Vec<(&str, ArrayRef)> = ["a", "\u{e9}", "\u{c9}", "\u{df}", "SS"]
         .into_iter()
         .zip(1..)
         .map(|(name, value)| (name, Arc::new(Int64Array::from(vec![value])) as ArrayRef))
         .collect();
-    statement
-        .bind(RecordBatch::try_from_iter(columns).unwrap())
-        .unwrap();
+    statement.bind(RecordBatch::try_from_iter(columns).unwrap()).unwrap();
     let batch = single_batch(&mut statement);
     let values = (0..batch.num_columns())
         .map(|column| i64_at(&batch, column))
@@ -930,34 +857,23 @@ fn an_untyped_null_refused_as_a_string_names_its_field() {
     let mut connection = connect_with_dataset_at("US");
     let table = scratch_table("untyped_null");
     let _drop_table = DropTable::table(&table);
-    execute_sql(
-        &mut connection,
-        &format!("CREATE TABLE `{table}` (s STRING, n INT64)"),
-    );
+    execute_sql(&mut connection, &format!("CREATE TABLE `{table}` (s STRING, n INT64)"));
     let nulls = || {
         let null = || Arc::new(NullArray::new(1)) as ArrayRef;
-        RecordBatch::try_from_iter_with_nullable([("0", null(), true), ("1", null(), true)])
-            .unwrap()
+        RecordBatch::try_from_iter_with_nullable([("0", null(), true), ("1", null(), true)]).unwrap()
     };
     let hint = "; bound parameters 0 \"0\", 1 \"1\" are Arrow Null fields, which bind as STRING \
                 NULLs";
     // A batch query is a job, so its failure carries the job's console link.
-    for priority in [
-        BigQueryQueryPriority::Interactive,
-        BigQueryQueryPriority::Batch,
-    ] {
-        let mut insert = prepare_query(
-            &mut connection,
-            &format!("INSERT INTO `{table}` (s, n) VALUES (?, ?)"),
-        );
+    for priority in [BigQueryQueryPriority::Interactive, BigQueryQueryPriority::Batch] {
+        let mut insert = prepare_query(&mut connection, &format!("INSERT INTO `{table}` (s, n) VALUES (?, ?)"));
         set_option(&mut insert, BigQueryStatementOption::Priority, priority);
         insert.bind(nulls()).unwrap();
         let failure = insert.execute_update().unwrap_err();
         assert_eq!(failure.status, Status::InvalidArguments);
         let message = &failure.message;
         assert!(
-            message.contains("Value has type STRING which cannot be inserted into column n")
-                && message.contains(hint),
+            message.contains("Value has type STRING which cannot be inserted into column n") && message.contains(hint),
             "{priority:?}: {message}"
         );
         if priority == BigQueryQueryPriority::Batch {

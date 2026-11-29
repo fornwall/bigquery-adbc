@@ -2,20 +2,17 @@
 
 use adbc_core::Optionable;
 use adbc_core::constants::{
-    ADBC_OPTION_ISOLATION_LEVEL_DEFAULT, ADBC_OPTION_ISOLATION_LEVEL_SNAPSHOT,
-    ADBC_OPTION_VALUE_DISABLED,
+    ADBC_OPTION_ISOLATION_LEVEL_DEFAULT, ADBC_OPTION_ISOLATION_LEVEL_SNAPSHOT, ADBC_OPTION_VALUE_DISABLED,
 };
 use adbc_core::error::Result;
 use adbc_core::options::{OptionConnection, OptionValue};
 
 use super::BigQueryConnection;
 use crate::error::{
-    not_implemented, option_get_refusal, option_not_set, option_set_refusal, unknown_or_wrong_type,
-    wrong_option_type,
+    not_implemented, option_get_refusal, option_not_set, option_set_refusal, unknown_or_wrong_type, wrong_option_type,
 };
 use crate::options::{
-    OptionKind, boolean_option, boolean_value, integer_value, refuse_enabling, string_value,
-    validate_ingest_method,
+    OptionKind, boolean_option, boolean_value, integer_value, refuse_enabling, string_value, validate_ingest_method,
 };
 use crate::transaction::FinishAction;
 use crate::{BigQueryBulkIngestMethod, BigQueryConnectionOption, BigQueryDatabaseOption};
@@ -39,18 +36,15 @@ impl Optionable for BigQueryConnection {
                     validate_ingest_method(key.as_ref(), value)?;
                 }
                 BigQueryConnectionOption::PrefetchConcurrency => {
-                    self.context.result_options.set_prefetch_concurrency(
-                        key.as_ref(),
-                        integer_value(key.as_ref(), value)?,
-                    )?;
+                    self.context
+                        .result_options
+                        .set_prefetch_concurrency(key.as_ref(), integer_value(key.as_ref(), value)?)?;
                 }
                 BigQueryConnectionOption::UnorderedRead => {
-                    self.context.result_options.unordered_read =
-                        boolean_value(key.as_ref(), value)?;
+                    self.context.result_options.unordered_read = boolean_value(key.as_ref(), value)?;
                 }
                 BigQueryConnectionOption::UseStorageApiDisabledClient => {
-                    self.context.result_options.use_storage_read =
-                        !boolean_value(key.as_ref(), value)?;
+                    self.context.result_options.use_storage_read = !boolean_value(key.as_ref(), value)?;
                     // Re-enabling on a connection retries Storage Read after a permission change.
                     // Statement overrides must not reset this shared per-project refusal.
                     if self.context.result_options.use_storage_read
@@ -71,12 +65,8 @@ impl Optionable for BigQueryConnection {
                     self.transaction.disable_autocommit()
                 }
             }
-            OptionConnection::CurrentCatalog => {
-                self.set_current_catalog(operation, string_value(key.as_ref(), value)?)
-            }
-            OptionConnection::CurrentSchema => {
-                self.set_current_schema(operation, string_value(key.as_ref(), value)?)
-            }
+            OptionConnection::CurrentCatalog => self.set_current_catalog(operation, string_value(key.as_ref(), value)?),
+            OptionConnection::CurrentSchema => self.set_current_schema(operation, string_value(key.as_ref(), value)?),
             OptionConnection::ReadOnly => refuse_enabling(
                 key.as_ref(),
                 value,
@@ -117,9 +107,9 @@ impl Optionable for BigQueryConnection {
                 BigQueryConnectionOption::UnorderedRead => {
                     Ok(boolean_option(self.context.result_options.unordered_read))
                 }
-                BigQueryConnectionOption::UseStorageApiDisabledClient => Ok(boolean_option(
-                    !self.context.result_options.use_storage_read,
-                )),
+                BigQueryConnectionOption::UseStorageApiDisabledClient => {
+                    Ok(boolean_option(!self.context.result_options.use_storage_read))
+                }
             };
         }
         match key {
@@ -148,10 +138,9 @@ impl Optionable for BigQueryConnection {
 
     fn get_option_int(&self, key: Self::Option) -> Result<i64> {
         match connection_option_key(&key) {
-            Some(BigQueryConnectionOption::PrefetchConcurrency) => Ok(self
-                .context
-                .result_options
-                .prefetch_concurrency_option_value()),
+            Some(BigQueryConnectionOption::PrefetchConcurrency) => {
+                Ok(self.context.result_options.prefetch_concurrency_option_value())
+            }
             _ => Err(wrong_accessor(&key, "an integer")),
         }
     }
@@ -164,12 +153,7 @@ impl Optionable for BigQueryConnection {
 /// A getter's refusal of a key it does not serve: a known option of another type reports both
 /// types, anything else is an unknown option.
 fn wrong_accessor(key: &OptionConnection, requested: &str) -> adbc_core::error::Error {
-    unknown_or_wrong_type(
-        "connection",
-        key.as_ref(),
-        connection_option_kind(key),
-        requested,
-    )
+    unknown_or_wrong_type("connection", key.as_ref(), connection_option_kind(key), requested)
 }
 
 /// Classifies known options so FFI calls can reject unknown keys before `Init`.
@@ -229,8 +213,7 @@ mod tests {
     fn connection_options_have_statement_overrides_except_for_metadata() {
         for &option in BigQueryConnectionOption::ALL {
             assert_eq!(
-                BigQueryStatementOption::from_name(option.as_str())
-                    .map(BigQueryStatementOption::as_str),
+                BigQueryStatementOption::from_name(option.as_str()).map(BigQueryStatementOption::as_str),
                 (!matches!(
                     option,
                     BigQueryConnectionOption::GetObjectsSkipTableMetadata

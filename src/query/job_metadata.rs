@@ -14,10 +14,7 @@ use super::response::QueryMetadata;
 
 /// Attaches the query's identity and the statistics BigQuery reported to a result schema that
 /// [`result_schema`] converted; an unreported statistic gets no key.
-pub(super) fn schema_with_rest_metadata(
-    mut schema: SchemaRef,
-    metadata: &QueryMetadata,
-) -> SchemaRef {
+pub(super) fn schema_with_rest_metadata(mut schema: SchemaRef, metadata: &QueryMetadata) -> SchemaRef {
     let query_id = metadata
         .job_reference
         .as_ref()
@@ -49,9 +46,7 @@ pub(super) fn schema_with_rest_metadata(
         Some(legacy::TOTAL_BYTES_BILLED),
         metadata.total_bytes_billed.map(|value| value.to_string()),
     );
-    let processed = metadata
-        .total_bytes_processed
-        .map(|value| value.to_string());
+    let processed = metadata.total_bytes_processed.map(|value| value.to_string());
     fill(
         crate::BIGQUERY_SCHEMA_METADATA_QUERY_TOTAL_BYTES_PROCESSED,
         Some(legacy::QUERY_TOTAL_BYTES_PROCESSED),
@@ -70,20 +65,14 @@ pub(super) fn schema_with_rest_metadata(
     fill(
         crate::BIGQUERY_SCHEMA_METADATA_NUM_DML_AFFECTED_ROWS,
         Some(legacy::NUM_DML_AFFECTED_ROWS),
-        metadata
-            .num_dml_affected_rows
-            .map(|value| value.to_string()),
+        metadata.num_dml_affected_rows.map(|value| value.to_string()),
     );
     schema
 }
 
 /// Converts a completed query's result schema, or reports a `SELECT` that came back without one.
 /// Every other statement type legitimately has no result columns.
-pub(super) fn result_schema(
-    schema: Option<&TableSchema>,
-    statement_type: &str,
-    context: &str,
-) -> Result<SchemaRef> {
+pub(super) fn result_schema(schema: Option<&TableSchema>, statement_type: &str, context: &str) -> Result<SchemaRef> {
     match schema {
         Some(schema) => convert_schema(schema),
         None if statement_type == "SELECT" => Err(error(
@@ -127,10 +116,7 @@ mod tests {
         ] {
             assert_eq!(schema.metadata()[key], expected, "{key}");
         }
-        assert_eq!(
-            schema.metadata().len(),
-            crate::BIGQUERY_SCHEMA_METADATA_JOB_KEYS.len()
-        );
+        assert_eq!(schema.metadata().len(), crate::BIGQUERY_SCHEMA_METADATA_JOB_KEYS.len());
         for key in crate::BIGQUERY_SCHEMA_METADATA_JOB_KEYS {
             assert!(schema.metadata().contains_key(key), "missing {key}");
         }
@@ -168,11 +154,6 @@ mod tests {
             result_schema(None, "SELECT", "query").unwrap_err().status,
             Status::InvalidData
         );
-        assert!(
-            result_schema(None, "UPDATE", "query")
-                .unwrap()
-                .fields()
-                .is_empty()
-        );
+        assert!(result_schema(None, "UPDATE", "query").unwrap().fields().is_empty());
     }
 }

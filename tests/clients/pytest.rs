@@ -8,9 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::datasets::{LabelledDatasets, OwnedDatasets};
-use crate::support::{
-    REPOSITORY_ROOT, defer_interrupts, interrupted, progress, run_checked, run_client,
-};
+use crate::support::{REPOSITORY_ROOT, defer_interrupts, interrupted, progress, run_checked, run_client};
 
 #[derive(Debug)]
 pub(crate) struct PytestSuite {
@@ -23,17 +21,12 @@ pub(crate) struct PytestSuite {
 
 impl PytestSuite {
     pub(crate) fn root(&self) -> PathBuf {
-        Path::new(REPOSITORY_ROOT)
-            .join("integration")
-            .join(self.directory)
+        Path::new(REPOSITORY_ROOT).join("integration").join(self.directory)
     }
 
     /// Synchronizes the suite's locked environment and returns its interpreter.
     pub(crate) fn sync_environment(&self) -> PathBuf {
-        progress(format!(
-            "synchronizing the locked {} environment",
-            self.directory
-        ));
+        progress(format!("synchronizing the locked {} environment", self.directory));
         let root = self.root();
         // A caller's UV_PROJECT_ENVIRONMENT would move the environment away from the returned
         // path, and share one environment between suites.
@@ -49,9 +42,7 @@ impl PytestSuite {
     /// `-I` keeps the checkout and `PYTHON*` variables from changing what the suite imports.
     pub(crate) fn pytest(&self, python: &Path) -> Command {
         let mut command = Command::new(python);
-        command
-            .args(["-I", "-m", "pytest"])
-            .current_dir(self.root());
+        command.args(["-I", "-m", "pytest"]).current_dir(self.root());
         command
     }
 

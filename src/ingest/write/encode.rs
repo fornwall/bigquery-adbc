@@ -101,10 +101,7 @@ fn append_batch_size_limits(schema_size: usize) -> Result<(usize, usize)> {
                  fewer columns, or shorten column names and field metadata"
             ))
         })?;
-    Ok((
-        APPEND_ROWS_TARGET_BATCH_BYTES.min(max_batch_size),
-        max_batch_size,
-    ))
+    Ok((APPEND_ROWS_TARGET_BATCH_BYTES.min(max_batch_size), max_batch_size))
 }
 
 /// Normalizes and encodes an ingest's batches chunk by chunk, reusing IPC metadata scratch and
@@ -152,9 +149,7 @@ impl ChunkEncoder {
         stream_row: usize,
         target_size: usize,
     ) -> Result<RecordBatch> {
-        let suggested = self
-            .last_chunk
-            .map(|(rows, size)| scaled(rows, target_size, size));
+        let suggested = self.last_chunk.map(|(rows, size)| scaled(rows, target_size, size));
         let rows = window_rows(input, &self.schema, offset, suggested, target_size);
         #[cfg(test)]
         NORMALIZED_ROWS.with(|count| count.set(count.get() + rows));
@@ -170,24 +165,16 @@ impl ChunkEncoder {
     /// the window's first row in the bound stream. A single row may use the hard request limit.
     /// Consumes the window so its normalization buffers are released before append can wait.
     /// Oversized candidates are never materialized.
-    pub(super) fn encode(
-        &mut self,
-        window: RecordBatch,
-        first_row: usize,
-    ) -> Result<EncodedBatchChunk> {
-        let result = self.admit(
-            &window,
-            first_row,
-            |planned_batch, row_count, serialized_size| {
-                #[cfg(test)]
-                RECORD_BATCH_SERIALIZATIONS.with(|count| count.set(count.get() + 1));
-                let batch_bytes = admitted_batch_bytes(planned_batch.write(), serialized_size)?;
-                Ok(EncodedBatchChunk {
-                    rows: ArrowRecordBatch::new().set_serialized_record_batch(batch_bytes),
-                    row_count,
-                })
-            },
-        );
+    pub(super) fn encode(&mut self, window: RecordBatch, first_row: usize) -> Result<EncodedBatchChunk> {
+        let result = self.admit(&window, first_row, |planned_batch, row_count, serialized_size| {
+            #[cfg(test)]
+            RECORD_BATCH_SERIALIZATIONS.with(|count| count.set(count.get() + 1));
+            let batch_bytes = admitted_batch_bytes(planned_batch.write(), serialized_size)?;
+            Ok(EncodedBatchChunk {
+                rows: ArrowRecordBatch::new().set_serialized_record_batch(batch_bytes),
+                row_count,
+            })
+        });
         drop(window);
         result
     }
@@ -216,8 +203,7 @@ impl ChunkEncoder {
                 )
             })?;
             let serialized_size = planned_batch.framed_size();
-            if serialized_size <= self.target_batch_bytes
-                || (row_count == 1 && serialized_size <= self.max_batch_bytes)
+            if serialized_size <= self.target_batch_bytes || (row_count == 1 && serialized_size <= self.max_batch_bytes)
             {
                 self.last_chunk = Some((row_count, serialized_size));
                 return admitted(planned_batch, row_count, serialized_size);

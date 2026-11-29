@@ -14,9 +14,8 @@ use std::num::{IntErrorKind, ParseIntError};
 use std::sync::Arc;
 
 use adbc_core::constants::{
-    ADBC_INGEST_OPTION_MODE_APPEND, ADBC_INGEST_OPTION_MODE_CREATE,
-    ADBC_INGEST_OPTION_MODE_CREATE_APPEND, ADBC_INGEST_OPTION_MODE_REPLACE,
-    ADBC_OPTION_VALUE_DISABLED, ADBC_OPTION_VALUE_ENABLED,
+    ADBC_INGEST_OPTION_MODE_APPEND, ADBC_INGEST_OPTION_MODE_CREATE, ADBC_INGEST_OPTION_MODE_CREATE_APPEND,
+    ADBC_INGEST_OPTION_MODE_REPLACE, ADBC_OPTION_VALUE_DISABLED, ADBC_OPTION_VALUE_ENABLED,
 };
 use adbc_core::error::Result;
 use adbc_core::options::{IngestMode, OptionValue};
@@ -164,9 +163,7 @@ pub(crate) use doc_text;
 // enums without inlining a separate case-insensitive matcher into each option entry point.
 #[inline(never)]
 pub(crate) fn enum_name_index(value: &str, names: &[&str]) -> Option<usize> {
-    names
-        .iter()
-        .position(|name| name.eq_ignore_ascii_case(value))
+    names.iter().position(|name| name.eq_ignore_ascii_case(value))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,10 +225,7 @@ pub(crate) fn or_list<T: AsRef<str>>(values: &[T]) -> String {
 
 /// Return `InvalidState` when a dataset is set without a project. The dataset ID itself is valid;
 /// `project_options` lists the options that can supply the missing project in this scope.
-pub(crate) fn dataset_needs_a_project(
-    dataset_option: &str,
-    project_options: &[&str],
-) -> adbc_core::error::Error {
+pub(crate) fn dataset_needs_a_project(dataset_option: &str, project_options: &[&str]) -> adbc_core::error::Error {
     invalid_state(format!(
         "a BigQuery project must be available before setting {dataset_option}; set {}",
         or_list(project_options)
@@ -262,9 +256,7 @@ pub(crate) fn integer_value(key: &str, value: OptionValue) -> Result<i64> {
         OptionValue::Int(value) => Ok(value),
         OptionValue::String(value) => value.trim().parse().map_err(|source: ParseIntError| {
             let requirement = match source.kind() {
-                IntErrorKind::PosOverflow | IntErrorKind::NegOverflow => {
-                    "must fit in a signed 64-bit integer"
-                }
+                IntErrorKind::PosOverflow | IntErrorKind::NegOverflow => "must fit in a signed 64-bit integer",
                 _ => "must be a base-10 integer",
             };
             invalid_argument(format!("BigQuery option {key} {requirement}"))
@@ -296,9 +288,7 @@ pub(crate) fn json_object_value<V: DeserializeOwned>(
                 source.column()
             ),
         };
-        invalid_argument(format!(
-            "BigQuery option {key} must be {requirement}; {problem}"
-        ))
+        invalid_argument(format!("BigQuery option {key} must be {requirement}; {problem}"))
     })?;
     Ok((!map.is_empty()).then(|| Arc::new(map)))
 }
@@ -371,11 +361,7 @@ pub(crate) fn ingest_mode_value(key: &str, value: OptionValue) -> Result<IngestM
     })
 }
 
-pub(crate) fn expected_type(
-    key: &str,
-    expected: &str,
-    value: &OptionValue,
-) -> adbc_core::error::Error {
+pub(crate) fn expected_type(key: &str, expected: &str, value: &OptionValue) -> adbc_core::error::Error {
     let article = match expected.as_bytes() {
         [b'a' | b'e' | b'i' | b'o' | b'u', ..] => "an",
         _ => "a",

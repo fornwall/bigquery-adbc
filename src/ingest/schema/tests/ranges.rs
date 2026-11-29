@@ -22,16 +22,10 @@ fn converts_range_ingest_schema() {
         DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
     );
     let repeated_date = bigquery_typed(
-        Field::new(
-            "date_ranges",
-            DataType::new_list(date.data_type().clone(), true),
-            true,
-        ),
+        Field::new("date_ranges", DataType::new_list(date.data_type().clone(), true), true),
         "ARRAY<RANGE<DATE>>",
     );
-    let bigquery =
-        arrow_schema_to_bigquery(&Schema::new(vec![date, datetime, timestamp, repeated_date]))
-            .unwrap();
+    let bigquery = arrow_schema_to_bigquery(&Schema::new(vec![date, datetime, timestamp, repeated_date])).unwrap();
 
     for (field, element_type, mode) in [
         (&bigquery.fields[0], "DATE", "NULLABLE"),
@@ -43,10 +37,7 @@ fn converts_range_ingest_schema() {
         assert_eq!(field.mode, mode);
         assert!(field.fields.is_empty());
         assert_eq!(
-            field
-                .range_element_type
-                .as_ref()
-                .map(|element| element.r#type.as_str()),
+            field.range_element_type.as_ref().map(|element| element.r#type.as_str()),
             Some(element_type)
         );
     }
@@ -54,12 +45,8 @@ fn converts_range_ingest_schema() {
 
 #[test]
 fn validates_range_ingest_schema() {
-    let range_field = |metadata: &str, fields: Fields| {
-        bigquery_typed(
-            Field::new("period", DataType::Struct(fields), true),
-            metadata,
-        )
-    };
+    let range_field =
+        |metadata: &str, fields: Fields| bigquery_typed(Field::new("period", DataType::Struct(fields), true), metadata);
     for field in [
         range_field("RANGE<STRING>", range_bounds(DataType::Date32)),
         range_field("RANGE<DATE", range_bounds(DataType::Date32)),
@@ -77,20 +64,13 @@ fn validates_range_ingest_schema() {
         ),
     ] {
         assert_eq!(
-            arrow_schema_to_bigquery(&Schema::new(vec![field]))
-                .unwrap_err()
-                .status,
+            arrow_schema_to_bigquery(&Schema::new(vec![field])).unwrap_err().status,
             Status::InvalidArguments
         );
     }
 }
 
-fn range_batch(
-    kind: &str,
-    start: ArrayRef,
-    end: ArrayRef,
-    nulls: Option<NullBuffer>,
-) -> RecordBatch {
+fn range_batch(kind: &str, start: ArrayRef, end: ArrayRef, nulls: Option<NullBuffer>) -> RecordBatch {
     let bounds = range_bounds(start.data_type().clone());
     let field = bigquery_typed(
         Field::new("period", DataType::Struct(bounds.clone()), true),
@@ -120,9 +100,7 @@ fn rejects_empty_and_reversed_ranges_after_normalization() {
             (
                 "TIMESTAMP",
                 Arc::new(TimestampMicrosecondArray::from(vec![0]).with_timezone("UTC")),
-                Arc::new(
-                    TimestampMicrosecondArray::from(vec![i64::from(end)]).with_timezone("UTC"),
-                ),
+                Arc::new(TimestampMicrosecondArray::from(vec![i64::from(end)]).with_timezone("UTC")),
             ),
         ] {
             let batch = range_batch(kind, start, end, None);
@@ -153,20 +131,8 @@ fn rejects_empty_and_reversed_ranges_after_normalization() {
 fn ranges_allow_unbounded_ends_and_ignore_bounds_of_null_ranges() {
     let batch = range_batch(
         "DATE",
-        Arc::new(Date32Array::from(vec![
-            Some(0),
-            None,
-            Some(0),
-            None,
-            Some(9),
-        ])),
-        Arc::new(Date32Array::from(vec![
-            Some(1),
-            Some(0),
-            None,
-            None,
-            Some(-9),
-        ])),
+        Arc::new(Date32Array::from(vec![Some(0), None, Some(0), None, Some(9)])),
+        Arc::new(Date32Array::from(vec![Some(1), Some(0), None, None, Some(-9)])),
         Some(NullBuffer::from(vec![true, true, true, true, false])),
     );
     let schema = batch.schema();
@@ -213,12 +179,6 @@ fn invalid_repeated_ranges_report_the_sliced_input_row() {
     let schema = Arc::new(Schema::new(vec![field]));
     let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(list)]).unwrap();
     let normalized_schema = Arc::new(normalize_schema(&schema).unwrap());
-    let failure =
-        crate::ingest::normalize::normalize_rows(batch.slice(1, 2), normalized_schema, 20)
-            .unwrap_err();
-    assert_failure(
-        &failure,
-        Status::InvalidData,
-        &["periods", "row 21", "lower bound"],
-    );
+    let failure = crate::ingest::normalize::normalize_rows(batch.slice(1, 2), normalized_schema, 20).unwrap_err();
+    assert_failure(&failure, Status::InvalidData, &["periods", "row 21", "lower bound"]);
 }

@@ -29,14 +29,11 @@ use crate::cancellation::{
     Cancellation, Operation, OperationCancelHandle, buffered_operation_reader, operation_reader,
 };
 use crate::clients::ClientState;
-use crate::connection::info::{
-    MATERIALIZED_VIEW, SNAPSHOT, TABLE, VIEW, info_reader, table_types_reader,
-};
+use crate::connection::info::{MATERIALIZED_VIEW, SNAPSHOT, TABLE, VIEW, info_reader, table_types_reader};
 use crate::connection::objects::{ObjectCatalog, ObjectDbSchema, object_table, objects_reader};
 use crate::connection::sql_pattern::SqlPattern;
 use crate::connection::statistics::{
-    StatisticCatalog, StatisticDbSchema, statistic_names_reader, statistics_reader,
-    table_statistics,
+    StatisticCatalog, StatisticDbSchema, statistic_names_reader, statistics_reader, table_statistics,
 };
 use crate::error::error;
 use crate::identifiers::ProjectIdentifier;
@@ -128,11 +125,7 @@ impl BigQueryConnection {
     }
 
     /// Proves `project_id` exists and is readable with a one-dataset listing.
-    fn probe_project(
-        &self,
-        operation: &Operation,
-        project_id: &str,
-    ) -> std::result::Result<(), MetadataError> {
+    fn probe_project(&self, operation: &Operation, project_id: &str) -> std::result::Result<(), MetadataError> {
         let client = self.metadata_client().map_err(MetadataError::Failed)?;
         self.context
             .runtime
@@ -169,17 +162,13 @@ impl BigQueryConnection {
     /// Whether a foreign catalog exists, from a one-item dataset listing: `false` when BigQuery
     /// answers that the project is missing or not a project ID, so that an absent catalog yields
     /// no row rather than an empty one.
-    fn catalog_exists(
-        &self,
-        operation: &Operation,
-        project_id: &ProjectIdentifier,
-    ) -> Result<bool> {
+    fn catalog_exists(&self, operation: &Operation, project_id: &ProjectIdentifier) -> Result<bool> {
         match self.probe_project(operation, project_id) {
             Ok(()) => Ok(true),
             Err(source) if source.is_not_found() || source.is_invalid_project() => Ok(false),
-            Err(source) => Err(source.into_error(&format!(
-                "failed to validate the BigQuery catalog filter {project_id}"
-            ))),
+            Err(source) => {
+                Err(source.into_error(&format!("failed to validate the BigQuery catalog filter {project_id}")))
+            }
         }
     }
 
@@ -204,17 +193,12 @@ impl BigQueryConnection {
         let one_dataset = db_schema.and_then(SqlPattern::exact).is_some();
         match scanned {
             Ok(schemas) if !one_dataset || !schemas.is_empty() => Ok(Some(schemas)),
-            Ok(_) => Ok(self
-                .catalog_exists(operation, &catalog.project_id)?
-                .then(Vec::new)),
+            Ok(_) => Ok(self.catalog_exists(operation, &catalog.project_id)?.then(Vec::new)),
             // Only an answer that the project is absent replaces the walk's failure; a probe
             // that fails too leaves the walk's own error to report.
             Err(failure)
                 if matches!(failure.status, Status::NotFound | Status::InvalidArguments)
-                    && matches!(
-                        self.catalog_exists(operation, &catalog.project_id),
-                        Ok(false)
-                    ) =>
+                    && matches!(self.catalog_exists(operation, &catalog.project_id), Ok(false)) =>
             {
                 Ok(None)
             }
@@ -252,14 +236,13 @@ impl BigQueryConnection {
                 }) => Ok(vec![(dataset_id, Some(tables))]),
                 // The dataset has no table to name it, or only the named table is missing or
                 // unreadable; the dataset may still exist.
-                Some(DatasetScan::Tables {
-                    dataset_id: None, ..
-                })
-                | Some(DatasetScan::ExactTableUnavailable) => Ok(self
-                    .list_datasets(operation, project_id, db_schema)?
-                    .into_iter()
-                    .map(|name| (name, Some(Vec::new())))
-                    .collect()),
+                Some(DatasetScan::Tables { dataset_id: None, .. }) | Some(DatasetScan::ExactTableUnavailable) => {
+                    Ok(self
+                        .list_datasets(operation, project_id, db_schema)?
+                        .into_iter()
+                        .map(|name| (name, Some(Vec::new())))
+                        .collect())
+                }
                 Some(DatasetScan::Missing) => Ok(Vec::new()),
                 // Left out, as a listing would; its `datasets.get` still runs so that a refusal
                 // naming it is reported.
@@ -304,10 +287,7 @@ impl Connection for BigQueryConnection {
         Box::new(OperationCancelHandle(self.cancellation.clone()))
     }
 
-    fn get_info(
-        &self,
-        codes: Option<HashSet<InfoCode>>,
-    ) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
+    fn get_info(&self, codes: Option<HashSet<InfoCode>>) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
         self.metadata_reader(|_| info_reader(codes.as_ref()))
     }
 
@@ -347,14 +327,9 @@ impl Connection for BigQueryConnection {
                 if !catalog.confirmed && !self.catalog_exists(operation, &catalog.project_id)? {
                     return objects_reader(&[]);
                 }
-                return objects_reader(&[ObjectCatalog {
-                    name,
-                    db_schemas: None,
-                }]);
+                return objects_reader(&[ObjectCatalog { name, db_schemas: None }]);
             }
-            let Some(scanned) =
-                self.scan_catalog(operation, &catalog, db_schema.map(filter), scan)?
-            else {
+            let Some(scanned) = self.scan_catalog(operation, &catalog, db_schema.map(filter), scan)? else {
                 return objects_reader(&[]);
             };
             let column_name = column_name.map(filter);
@@ -379,12 +354,7 @@ impl Connection for BigQueryConnection {
         })
     }
 
-    fn get_table_schema(
-        &self,
-        catalog: Option<&str>,
-        db_schema: Option<&str>,
-        table_name: &str,
-    ) -> Result<Schema> {
+    fn get_table_schema(&self, catalog: Option<&str>, db_schema: Option<&str>, table_name: &str) -> Result<Schema> {
         self.cancellation.run(|operation| {
             let (project_id, dataset_id, table_name) = resolve_table_reference(
                 self.name_catalog(),
@@ -407,17 +377,13 @@ impl Connection for BigQueryConnection {
                     },
                     TableView::Configuration,
                 ))
-                .map_err(|source| {
-                    table_metadata_error(project_id.as_str(), dataset_id, table_name, source)
-                })?;
+                .map_err(|source| table_metadata_error(project_id.as_str(), dataset_id, table_name, source))?;
             // A table created without columns has no `schema`; a view has none only when its SQL
             // no longer compiles, which an empty schema would hide.
             let no_columns = TableSchema::default();
             let table_schema = match &table.schema {
                 Some(table_schema) => table_schema,
-                None if ![VIEW, MATERIALIZED_VIEW].contains(&table.table_type.as_str()) => {
-                    &no_columns
-                }
+                None if ![VIEW, MATERIALIZED_VIEW].contains(&table.table_type.as_str()) => &no_columns,
                 None => {
                     return Err(error(
                         format!(
@@ -464,8 +430,7 @@ impl Connection for BigQueryConnection {
                 return statistics_reader(&[]);
             };
             let db_schema = db_schema.map(SqlPattern::new);
-            let Some(scanned) = self.scan_catalog(operation, &catalog, db_schema, Some(scan))?
-            else {
+            let Some(scanned) = self.scan_catalog(operation, &catalog, db_schema, Some(scan))? else {
                 return statistics_reader(&[]);
             };
             let db_schemas = scanned
@@ -490,8 +455,7 @@ impl Connection for BigQueryConnection {
     // A cancel finds an operation to accept, but neither call is cancellable; see
     // `TransactionContext::run_to_verdict`.
     fn commit(&mut self) -> Result<()> {
-        self.cancellation
-            .run(|_| self.finish_transaction(FinishAction::Commit))
+        self.cancellation.run(|_| self.finish_transaction(FinishAction::Commit))
     }
 
     fn rollback(&mut self) -> Result<()> {
@@ -499,10 +463,7 @@ impl Connection for BigQueryConnection {
             .run(|_| self.finish_transaction(FinishAction::Rollback))
     }
 
-    fn read_partition(
-        &self,
-        partition: impl AsRef<[u8]>,
-    ) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
+    fn read_partition(&self, partition: impl AsRef<[u8]>) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
         // A partition stream is meant to be read alongside the connection's other partition
         // streams, so it is not superseded by whatever the connection is asked to do next.
         let operation = self.cancellation.begin_concurrent();

@@ -89,9 +89,7 @@ pub(super) fn credential_file_path(value: &str) -> Result<&str> {
 /// re-derived here: the named file is unreadable, or it is not a usable document, or the variable
 /// is unset and the file `gcloud` writes is broken. The variable's value is never quoted, for the
 /// reason [`unreadable_credential_file`] gives.
-pub(super) fn application_default_credentials_failure(
-    named: Option<&std::ffi::OsStr>,
-) -> adbc_core::error::Error {
+pub(super) fn application_default_credentials_failure(named: Option<&std::ffi::OsStr>) -> adbc_core::error::Error {
     const VARIABLE: &str = "GOOGLE_APPLICATION_CREDENTIALS";
     let alternatives = format!(
         "or set {} to {}",
@@ -180,11 +178,7 @@ pub(super) fn untrusted_uri_endpoint(
 
 /// How a rejection says that a credential would also cross the network unencrypted.
 fn cleartext(scheme: &str) -> &'static str {
-    if scheme == "https" {
-        ""
-    } else {
-        " in cleartext"
-    }
+    if scheme == "https" { "" } else { " in cleartext" }
 }
 
 /// The hosts a credential exchange may reach, as a refusal names them.
@@ -306,10 +300,7 @@ pub(super) fn reject_unused_credential(
     required: &[BigQueryAuthenticationType],
 ) -> adbc_core::error::Error {
     let auth_type = BigQueryDatabaseOption::AuthenticationType.as_str();
-    let required: Vec<String> = required
-        .iter()
-        .map(|value| format!("{:?}", value.as_str()))
-        .collect();
+    let required: Vec<String> = required.iter().map(|value| format!("{:?}", value.as_str())).collect();
     invalid_argument(format!(
         "BigQuery option {} is set but {auth_type} is {:?}; it requires {auth_type} {}",
         option.as_str(),

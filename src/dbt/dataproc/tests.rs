@@ -46,11 +46,7 @@ fn dataproc_connection(endpoint: &str) -> crate::connection::BigQueryConnection 
 /// Exactly what dbt 2.0 sets for `submission_method: serverless` (a batch) or `cluster`, with
 /// `pooling_timeout` sent only when the caller bounds the wait, and the `SELECT 1` placeholder dbt
 /// 2.0 finalizes every python-model statement with, which must not discard the submission.
-fn submit(
-    endpoint: &str,
-    submission: Submission,
-    pooling_timeout: Option<&str>,
-) -> BigQueryStatement {
+fn submit(endpoint: &str, submission: Submission, pooling_timeout: Option<&str>) -> BigQueryStatement {
     use BigQueryStatementOption as Key;
     let mut statement = dataproc_connection(endpoint).new_statement().unwrap();
     let options: &[(Key, &str)] = match submission {
@@ -61,10 +57,7 @@ fn submit(
         Submission::ClusterJob => &[
             (Key::DataprocProject, "exec-project"),
             (Key::DataprocSubmitJobClusterName, "dbt-cluster"),
-            (
-                Key::DataprocSubmitJobGcsPath,
-                "gs://dbt-python/analytics/model.py",
-            ),
+            (Key::DataprocSubmitJobGcsPath, "gs://dbt-python/analytics/model.py"),
         ],
     };
     set_option(&mut statement, Key::DataprocComputeRegion, "us-central1");
@@ -102,11 +95,7 @@ fn dbt_serverless_python_model_creates_one_batch_and_waits_for_it() {
         })),
     ]);
     let mut statement = submit(&endpoint, Submission::Batch, Some("86400"));
-    set_option(
-        &mut statement,
-        BigQueryStatementOption::CreateBatchBatchId,
-        "batch-42",
-    );
+    set_option(&mut statement, BigQueryStatementOption::CreateBatchBatchId, "batch-42");
 
     assert_eq!(
         execute_option_only(&mut statement),
@@ -192,10 +181,7 @@ fn dbt_cluster_python_model_submits_one_pyspark_job_and_waits_for_it() {
         "nothing but the cluster and the main python file reaches the job, and the project and \
          region stay in the path they are bound to"
     );
-    assert_eq!(
-        requests[1].line,
-        format!("GET /v1/{JOB_OPERATION} HTTP/1.1")
-    );
+    assert_eq!(requests[1].line, format!("GET /v1/{JOB_OPERATION} HTTP/1.1"));
 }
 
 /// The YAML document is Dataproc's `Batch` resource, so both protojson spellings of a field
@@ -230,10 +216,7 @@ fn batch_yml_is_converted_to_the_json_document_dataproc_takes() {
                   labels:\n  attempts: 3\n";
     let batch = batch_resource(merged).unwrap();
     assert_eq!(batch["runtime_config"]["version"], json!("2.2"));
-    assert_eq!(
-        batch["environment_config"]["execution_config"]["ttl"],
-        json!("3600s")
-    );
+    assert_eq!(batch["environment_config"]["execution_config"]["ttl"], json!("3600s"));
     assert_eq!(batch["pyspark_batch"]["jar_file_uris"], json!([]));
     assert_eq!(
         batch["labels"]["attempts"],
@@ -247,20 +230,14 @@ fn malformed_batch_yml_is_rejected_without_echoing_the_document() {
     const SECRET: &str = "create-batch-secret-sentinel";
     for (name, document) in [
         ("unterminated flow mapping", format!("{{{SECRET}")),
-        (
-            "a tab where YAML forbids one",
-            format!("a:\n\t- {SECRET}\n"),
-        ),
+        ("a tab where YAML forbids one", format!("a:\n\t- {SECRET}\n")),
         ("two documents", format!("a: {SECRET}\n---\nb: 1\n")),
         ("a bare scalar", SECRET.to_owned()),
         ("a sequence", format!("- {SECRET}\n")),
     ] {
         let error = batch_resource(&document).unwrap_err();
         assert_eq!(error.status, Status::InvalidArguments, "{name}");
-        assert_message(
-            &error,
-            &[BigQueryStatementOption::CreateBatchBatchYml.as_str()],
-        );
+        assert_message(&error, &[BigQueryStatementOption::CreateBatchBatchYml.as_str()]);
         assert_message_omits(&error, &[SECRET]);
     }
 }
@@ -330,11 +307,7 @@ fn a_finished_operation_reports_the_state_its_resource_reached() {
         OPERATION,
     )
     .unwrap_err();
-    assert_failure(
-        &denied,
-        Status::Unauthorized,
-        &["dataproc.batches.create", OPERATION],
-    );
+    assert_failure(&denied, Status::Unauthorized, &["dataproc.batches.create", OPERATION]);
 }
 
 /// `pooling_timeout` expiry stops the wait, reports a timeout distinct from a failed model, and
@@ -358,8 +331,7 @@ fn an_expired_pooling_timeout_cancels_the_batch_without_another_poll() {
         (unavailable, 2, "was asked to stop"),
     ] {
         // The last response answers a cancel that must not be sent, unless it is resent.
-        let (endpoint, server) =
-            capture_requests_until_stopped(vec![ok(running(OPERATION)), cancel, ok(json!({}))]);
+        let (endpoint, server) = capture_requests_until_stopped(vec![ok(running(OPERATION)), cancel, ok(json!({}))]);
         let mut statement = submit(&endpoint, Submission::Batch, Some("1"));
 
         let error = statement.execute_update().unwrap_err();
@@ -399,16 +371,10 @@ fn a_gateway_timeout_while_polling_is_retried_rather_than_failing_the_batch() {
     );
 
     let requests = captured.join().unwrap();
-    assert_eq!(
-        requests.len(),
-        3,
-        "the create, the 504, and the retried poll"
-    );
+    assert_eq!(requests.len(), 3, "the create, the 504, and the retried poll");
     assert_eq!(requests[2].line, format!("GET /v1/{OPERATION} HTTP/1.1"));
     assert!(
-        !requests
-            .iter()
-            .any(|request| request.line.contains(":cancel")),
+        !requests.iter().any(|request| request.line.contains(":cancel")),
         "a transient poll failure must not stop a batch that is still running"
     );
 }
@@ -432,19 +398,11 @@ fn a_fatal_poll_answer_says_the_submission_may_still_be_running() {
             (403, denied),
             Status::Unauthorized,
         ),
-        (
-            Submission::Batch,
-            OPERATION,
-            ok(json!([])),
-            Status::InvalidData,
-        ),
+        (Submission::Batch, OPERATION, ok(json!([])), Status::InvalidData),
     ] {
         // The last response answers a repeated poll or a cancel, which must never be sent.
-        let (endpoint, server) =
-            capture_requests_until_stopped(vec![ok(running(operation)), poll, ok(json!({}))]);
-        let error = submit(&endpoint, submission, None)
-            .execute_update()
-            .unwrap_err();
+        let (endpoint, server) = capture_requests_until_stopped(vec![ok(running(operation)), poll, ok(json!({}))]);
+        let error = submit(&endpoint, submission, None).execute_update().unwrap_err();
         assert_eq!(error.status, status, "{}", error.message);
         assert!(
             error.message.ends_with(&format!(
@@ -471,18 +429,12 @@ fn a_refused_submission_names_where_it_was_sent() {
     assert_failure(
         &job,
         Status::Unauthorized,
-        &[
-            "failed to submit the BigQuery Dataproc job to cluster dbt-cluster in \
-             projects/exec-project/regions/us-central1: Cloud Dataproc API has not been used",
-        ],
+        &["failed to submit the BigQuery Dataproc job to cluster dbt-cluster in \
+             projects/exec-project/regions/us-central1: Cloud Dataproc API has not been used"],
     );
 
     let mut batch = submit(&endpoint, Submission::Batch, None);
-    set_option(
-        &mut batch,
-        BigQueryStatementOption::CreateBatchBatchId,
-        "batch-1",
-    );
+    set_option(&mut batch, BigQueryStatementOption::CreateBatchBatchId, "batch-1");
     let batch = batch.execute_update().unwrap_err();
     assert_message(
         &batch,
@@ -490,11 +442,7 @@ fn a_refused_submission_names_where_it_was_sent() {
             "failed to submit the BigQuery Dataproc batch batch-1 in {PARENT}: Cloud Dataproc API"
         )],
     );
-    assert_eq!(
-        captured.join().unwrap().len(),
-        2,
-        "a refused submission is not resent"
-    );
+    assert_eq!(captured.join().unwrap().len(), 2, "a refused submission is not resent");
 }
 
 /// A submission that failed transiently is resent under the same request ID, which Dataproc
@@ -502,50 +450,28 @@ fn a_refused_submission_names_where_it_was_sent() {
 #[test]
 fn a_transiently_failed_submission_is_resent_under_its_request_id() {
     let (endpoint, captured) = capture_requests(vec![
-        (
-            503,
-            error_body("backendError", "The service is unavailable."),
-        ),
+        (503, error_body("backendError", "The service is unavailable.")),
         ok(
             json!({"name": JOB_OPERATION, "metadata": {"jobId": "job-7"}, "done": true,
                 "response": {"status": {"state": "DONE"}}}),
         ),
-        (
-            503,
-            error_body("backendError", "The service is unavailable."),
-        ),
+        (503, error_body("backendError", "The service is unavailable.")),
         done(&json!({"name": format!("{PARENT}/batches/b"), "state": "SUCCEEDED"})),
     ]);
 
     submit(&endpoint, Submission::ClusterJob, None)
         .execute_update()
         .unwrap();
-    submit(&endpoint, Submission::Batch, None)
-        .execute_update()
-        .unwrap();
+    submit(&endpoint, Submission::Batch, None).execute_update().unwrap();
 
     let requests = captured.join().unwrap();
     let (job, batch) = requests.split_at(2);
     assert_eq!(job[0].line, job[1].line);
-    assert_eq!(
-        job[0].body, job[1].body,
-        "the resend carries the same request ID"
-    );
-    assert_eq!(
-        batch[0].line, batch[1].line,
-        "the batch request ID is in its URL"
-    );
+    assert_eq!(job[0].body, job[1].body, "the resend carries the same request ID");
+    assert_eq!(batch[0].line, batch[1].line, "the batch request ID is in its URL");
     assert_ne!(
         job[0].body["requestId"],
-        json!(
-            batch[0]
-                .line
-                .split("requestId=")
-                .nth(1)
-                .unwrap()
-                .split(' ')
-                .next()
-        ),
+        json!(batch[0].line.split("requestId=").nth(1).unwrap().split(' ').next()),
         "each submission has its own request ID"
     );
 }
@@ -569,12 +495,9 @@ fn a_deadline_during_failed_submissions_says_the_job_may_have_started() {
 fn an_unreadable_submission_answer_is_resent_under_its_request_id() {
     // Valid to the mock, which serializes it, but past the decoder's recursion limit.
     let unreadable = (0..200).fold(json!(0), |value, _| json!([value]));
-    let (endpoint, captured) =
-        capture_requests(vec![ok(unreadable), done(&json!({"state": "SUCCEEDED"}))]);
+    let (endpoint, captured) = capture_requests(vec![ok(unreadable), done(&json!({"state": "SUCCEEDED"}))]);
 
-    submit(&endpoint, Submission::Batch, None)
-        .execute_update()
-        .unwrap();
+    submit(&endpoint, Submission::Batch, None).execute_update().unwrap();
 
     let requests = captured.join().unwrap();
     assert_eq!(requests[0].line, requests[1].line);
@@ -632,8 +555,7 @@ fn cancelling_a_submission_interrupts_the_poll_and_cancels_the_job() {
 
     let requests = captured.served(2);
     assert_eq!(
-        requests[1].line,
-        "POST /v1/projects/exec-project/regions/us-central1/jobs/job-7:cancel HTTP/1.1",
+        requests[1].line, "POST /v1/projects/exec-project/regions/us-central1/jobs/job-7:cancel HTTP/1.1",
         "a job is cancelled by ID, the one call that stops it"
     );
 }
@@ -646,20 +568,11 @@ fn a_half_configured_submission_names_the_option_it_is_missing() {
     for (configured, missing) in [
         (&[Key::CreateBatchParent][..], Key::CreateBatchBatchYml),
         (&[Key::CreateBatchBatchYml], Key::CreateBatchParent),
-        (
-            &[Key::DataprocSubmitJobClusterName],
-            Key::DataprocSubmitJobGcsPath,
-        ),
-        (
-            &[Key::DataprocSubmitJobGcsPath],
-            Key::DataprocSubmitJobClusterName,
-        ),
+        (&[Key::DataprocSubmitJobClusterName], Key::DataprocSubmitJobGcsPath),
+        (&[Key::DataprocSubmitJobGcsPath], Key::DataprocSubmitJobClusterName),
         // Both halves, but not the region every Dataproc request is addressed by.
         (
-            &[
-                Key::DataprocSubmitJobClusterName,
-                Key::DataprocSubmitJobGcsPath,
-            ],
+            &[Key::DataprocSubmitJobClusterName, Key::DataprocSubmitJobGcsPath],
             Key::DataprocComputeRegion,
         ),
     ] {
@@ -707,10 +620,7 @@ fn resource_options_that_would_redirect_the_request_are_refused() {
     }
 
     let key = BigQueryStatementOption::DataprocProject;
-    assert_eq!(
-        resource_segment("exec-project", key).unwrap(),
-        "exec-project"
-    );
+    assert_eq!(resource_segment("exec-project", key).unwrap(), "exec-project");
     for value in ["exec/project", "evil.example\\"] {
         refused(resource_segment(value, key), key, value);
     }

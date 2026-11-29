@@ -13,14 +13,7 @@ use adbc_core::options::OptionDatabase;
 fn installed<S: Send>(state: S, cancel: Option<Box<dyn CancelHandle>>) -> Box<*mut c_void> {
     let mut slot = Box::new(std::ptr::null_mut());
     // SAFETY: The boxed field is live and empty.
-    unsafe {
-        install(
-            &raw mut *slot,
-            "statement",
-            Exported::new(state, cancel, None),
-        )
-    }
-    .unwrap();
+    unsafe { install(&raw mut *slot, "statement", Exported::new(state, cancel, None)) }.unwrap();
     slot
 }
 
@@ -66,10 +59,7 @@ fn a_panicking_call_poisons_only_that_object() {
     let cancelled = Arc::new(AtomicBool::new(false));
     let mut first = installed(0_u32, Some(Box::new(RecordingCancel(cancelled.clone()))));
     let mut second = installed(0_u32, None);
-    assert_eq!(
-        run(&mut first, |_| panic!("inside the driver")),
-        ADBC_STATUS_INTERNAL
-    );
+    assert_eq!(run(&mut first, |_| panic!("inside the driver")), ADBC_STATUS_INTERNAL);
     let set = |state: &mut u32| {
         *state = 1;
         Ok(())
@@ -117,11 +107,7 @@ struct BlockingCancel {
 impl CancelHandle for BlockingCancel {
     fn try_cancel(&self) -> Result<()> {
         self.entered.send(()).expect("test channel");
-        self.resume
-            .lock()
-            .expect("test mutex")
-            .recv()
-            .expect("test channel");
+        self.resume.lock().expect("test mutex").recv().expect("test channel");
         Ok(())
     }
 }
@@ -180,10 +166,7 @@ fn a_release_during_a_call_leaves_the_object_to_the_call() {
         dispatch::<DropFlag, _>(at(address), "statement", null(), |state| {
             entered_sender.send(()).expect("test channel");
             resume_receiver.recv().expect("test channel");
-            assert!(
-                !state.0.load(Ordering::SeqCst),
-                "the state was dropped under the call"
-            );
+            assert!(!state.0.load(Ordering::SeqCst), "the state was dropped under the call");
             Ok(())
         })
     });
@@ -200,10 +183,7 @@ fn a_release_during_a_call_leaves_the_object_to_the_call() {
 
     resume_sender.send(()).expect("test channel");
     assert_eq!(caller.join().expect("calling thread"), ADBC_STATUS_OK);
-    assert!(
-        dropped.load(Ordering::SeqCst),
-        "the last reference frees the object"
-    );
+    assert!(dropped.load(Ordering::SeqCst), "the last reference frees the object");
 }
 
 /// Threads reading the slot while another empties it are ordered with that write, whichever
@@ -319,8 +299,7 @@ fn cancel_without_an_installed_handle_is_an_invalid_state() {
     let cancelled = Arc::new(AtomicBool::new(false));
     let handle: Box<dyn CancelHandle> = Box::new(RecordingCancel(cancelled.clone()));
     // SAFETY: As in `run`.
-    let status =
-        unsafe { dispatch_init::<u32>(&raw const *slot, "connection", null(), |_| Ok(handle)) };
+    let status = unsafe { dispatch_init::<u32>(&raw const *slot, "connection", null(), |_| Ok(handle)) };
     assert_eq!(status, ADBC_STATUS_OK);
     assert_eq!(cancel_slot(&mut slot), ADBC_STATUS_OK);
     assert!(cancelled.load(Ordering::SeqCst));
@@ -359,10 +338,7 @@ fn an_object_inherited_across_fork_is_refused_and_released_without_dropping_it()
             cancel::<DropFlag>(&raw const *slot, "statement", null()),
             ADBC_STATUS_INVALID_STATE
         );
-        assert_eq!(
-            release::<DropFlag>(&raw mut *slot, "statement", null()),
-            ADBC_STATUS_OK
-        );
+        assert_eq!(release::<DropFlag>(&raw mut *slot, "statement", null()), ADBC_STATUS_OK);
     }
     assert!(!cancelled.load(Ordering::SeqCst));
     assert!(slot.is_null(), "Release empties the slot");
@@ -413,11 +389,7 @@ fn a_fork_child_never_inherits_the_slot_lock() {
         let stop = Arc::clone(&stop);
         std::thread::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
-                let held = if exclusive {
-                    SLOTS.write()
-                } else {
-                    SLOTS.read()
-                };
+                let held = if exclusive { SLOTS.write() } else { SLOTS.read() };
                 for _ in 0..1_000 {
                     std::hint::spin_loop();
                 }

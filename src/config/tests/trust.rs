@@ -18,10 +18,9 @@ fn a_custom_rest_endpoint_does_not_authorize_other_services_to_receive_credentia
         }
         let settings = settings(|config| {
             config.authentication_type = BigQueryAuthenticationType::ApplicationDefault;
-            config.endpoints.set(
-                ServiceEndpointKind::BigQuery,
-                Some("https://private.example"),
-            );
+            config
+                .endpoints
+                .set(ServiceEndpointKind::BigQuery, Some("https://private.example"));
             config.endpoints.set(kind, Some("https://evil.example.com"));
         });
         let error = ClientConfiguration::build(&settings).unwrap_err();
@@ -63,10 +62,9 @@ fn look_alike_hosts_and_plaintext_schemes_do_not_pass_as_google_api_endpoints() 
     ] {
         let settings = settings(|config| {
             config.authentication_type = BigQueryAuthenticationType::ApplicationDefault;
-            config.endpoints.set(
-                ServiceEndpointKind::Storage,
-                Some(format!("{scheme}://{host}")),
-            );
+            config
+                .endpoints
+                .set(ServiceEndpointKind::Storage, Some(format!("{scheme}://{host}")));
         });
         let outcome = settings.validate_endpoints();
         if accepted {
@@ -107,10 +105,9 @@ fn an_oauth_token_endpoint_outside_googleapis_com_is_refused() {
         "not-a-url",
     ] {
         let mut settings = user_authentication_via(endpoint, false);
-        settings.endpoints.set(
-            ServiceEndpointKind::BigQuery,
-            Some("https://private.example"),
-        );
+        settings
+            .endpoints
+            .set(ServiceEndpointKind::BigQuery, Some("https://private.example"));
         let error = settings.validate_endpoints().unwrap_err();
         assert_eq!(error.status, Status::InvalidArguments, "{endpoint}");
         assert!(
@@ -199,10 +196,9 @@ fn the_legacy_google_oauth_token_endpoint_is_trusted_for_the_token_exchange_alon
     // the subject token there is not widened, and its refusal does not advertise the host.
     let sts = settings(|config| {
         config.authentication_type = BigQueryAuthenticationType::ExternalAccount;
-        config.endpoints.set(
-            ServiceEndpointKind::BigQuery,
-            Some("https://private.example"),
-        );
+        config
+            .endpoints
+            .set(ServiceEndpointKind::BigQuery, Some("https://private.example"));
         config.external_account.token_url = Some(Arc::from("https://accounts.google.com/v1/token"));
     });
     let error = sts.validate_endpoints().unwrap_err();
@@ -253,9 +249,7 @@ fn trusted_or_opted_in_endpoints_are_accepted() {
     // The configured REST endpoint itself opts in, including HTTP proxies.
     for endpoint in ["https://private.example", "http://127.0.0.1:9050"] {
         accepted(endpoint, &|config| {
-            config
-                .endpoints
-                .set(ServiceEndpointKind::BigQuery, Some(endpoint));
+            config.endpoints.set(ServiceEndpointKind::BigQuery, Some(endpoint));
         });
     }
     // The explicit opt-in accepts any endpoint.
@@ -277,24 +271,16 @@ fn an_endpoint_from_a_uri_must_be_https_on_a_google_api_host() {
     let endpoint_from = |endpoint: &str, endpoint_from_uri: bool| {
         settings(|config| {
             config.authentication_type = BigQueryAuthenticationType::ApplicationDefault;
-            config
-                .endpoints
-                .set(ServiceEndpointKind::BigQuery, Some(endpoint));
+            config.endpoints.set(ServiceEndpointKind::BigQuery, Some(endpoint));
             config.endpoint_from_uri = endpoint_from_uri;
         })
     };
     for (endpoint, host, scheme) in [
-        (
-            "http://bigquery.googleapis.com",
-            "bigquery.googleapis.com",
-            "http",
-        ),
+        ("http://bigquery.googleapis.com", "bigquery.googleapis.com", "http"),
         ("http://127.0.0.1:9050", "127.0.0.1", "http"),
         ("https://private.example:443", "private.example", "https"),
     ] {
-        let error = endpoint_from(endpoint, true)
-            .validate_endpoints()
-            .unwrap_err();
+        let error = endpoint_from(endpoint, true).validate_endpoints().unwrap_err();
         assert_eq!(error.status, Status::InvalidArguments, "{endpoint}");
         assert!(
             error.message.starts_with(&format!(
@@ -321,8 +307,7 @@ fn an_endpoint_from_a_uri_must_be_https_on_a_google_api_host() {
 
 #[test]
 fn custom_rest_endpoint_options_send_credentials_without_an_extra_opt_in() {
-    let service_account =
-        service_account_json("endpoint-test@data-project.iam.gserviceaccount.com").to_string();
+    let service_account = service_account_json("endpoint-test@data-project.iam.gserviceaccount.com").to_string();
     for endpoint_option in [
         "bigquery.endpoint",
         "adbc.bigquery.sql.endpoint",
@@ -357,11 +342,7 @@ fn custom_rest_endpoint_options_send_credentials_without_an_extra_opt_in() {
                 assert_eq!(authorization, "Bearer synthetic-endpoint-token");
             } else {
                 assert_eq!(
-                    authorization
-                        .strip_prefix("Bearer ")
-                        .unwrap()
-                        .split('.')
-                        .count(),
+                    authorization.strip_prefix("Bearer ").unwrap().split('.').count(),
                     3,
                     "expected a signed service-account JWT"
                 );
@@ -387,9 +368,11 @@ fn a_custom_rest_endpoint_does_not_allow_plaintext_identity_provider_requests() 
     let _guard = runtime.enter();
     let error = ClientConfiguration::build(&settings).unwrap_err();
     assert_eq!(error.status, Status::InvalidArguments);
-    assert!(error.message.starts_with(
-        "BigQuery option bigquery.auth.external_account.request_url must be an absolute HTTPS URL"
-    ));
+    assert!(
+        error
+            .message
+            .starts_with("BigQuery option bigquery.auth.external_account.request_url must be an absolute HTTPS URL")
+    );
 }
 
 #[test]
@@ -444,10 +427,7 @@ fn documents_sending_a_credential_to(url: &str) -> Vec<(String, serde_json::Valu
         (IMPERSONATION, external_account_document()),
         ("token_uri", service_account_document()),
         ("token_uri", authorized_user_document()),
-        (
-            IMPERSONATION,
-            impersonated_document(authorized_user_document()),
-        ),
+        (IMPERSONATION, impersonated_document(authorized_user_document())),
     ];
     let nested = [
         ("token_uri", authorized_user_document()),
@@ -533,8 +513,7 @@ fn the_untrusted_endpoint_option_permits_every_document_destination() {
         let (_file, modes) = in_both_credential_modes("document-opted-in", &document);
         for mut settings in modes {
             settings.allow_untrusted_endpoint = true;
-            ClientConfiguration::build(&settings)
-                .unwrap_or_else(|error| panic!("{field}: {error}"));
+            ClientConfiguration::build(&settings).unwrap_or_else(|error| panic!("{field}: {error}"));
         }
     }
 }
@@ -637,11 +616,7 @@ fn a_credential_source_url_must_have_an_ascii_host() {
 /// Trusting a REST endpoint trusts that endpoint alone, and a document is not an option.
 #[test]
 fn a_custom_rest_endpoint_does_not_trust_a_documents_destinations() {
-    let mut settings = json_credentials(with_field(
-        authorized_user_document(),
-        "token_uri",
-        ATTACKER_URL,
-    ));
+    let mut settings = json_credentials(with_field(authorized_user_document(), "token_uri", ATTACKER_URL));
     settings
         .endpoints
         .set(ServiceEndpointKind::BigQuery, Some("http://127.0.0.1:9050"));
@@ -655,22 +630,14 @@ fn document_destinations_follow_the_credential_url_rule() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
     for (url, host, scheme) in [
-        (
-            "http://oauth2.googleapis.com/token",
-            "oauth2.googleapis.com",
-            "http",
-        ),
+        ("http://oauth2.googleapis.com/token", "oauth2.googleapis.com", "http"),
         ("http://127.0.0.1:9050/token", "127.0.0.1", "http"),
         (
             "https://oauth2.googleapis.com.attacker.example/token",
             "oauth2.googleapis.com.attacker.example",
             "https",
         ),
-        (
-            "https://notgoogleapis.com/token",
-            "notgoogleapis.com",
-            "https",
-        ),
+        ("https://notgoogleapis.com/token", "notgoogleapis.com", "https"),
         // The host the request reaches: a backslash ends the authority here as in `reqwest`.
         (
             "https://attacker.example\\.googleapis.com/token",
@@ -682,9 +649,7 @@ fn document_destinations_follow_the_credential_url_rule() {
             let error = ClientConfiguration::build(&json_credentials(&document)).unwrap_err();
             assert_message(
                 &error,
-                &[&format!(
-                    "its {field} field resolves to host {host:?} over {scheme};"
-                )],
+                &[&format!("its {field} field resolves to host {host:?} over {scheme};")],
             );
             assert_eq!(
                 error.message.contains("in cleartext"),
@@ -733,8 +698,7 @@ fn a_malformed_document_destination_is_refused_without_echoing_it() {
                 )],
             );
             assert!(
-                !error.message.contains("document-secret")
-                    && !error.message.contains("document secret"),
+                !error.message.contains("document-secret") && !error.message.contains("document secret"),
                 "{value}: {}",
                 error.message
             );
@@ -777,8 +741,7 @@ fn google_issued_credential_documents_are_accepted() {
         impersonated_document(external_account_document()),
         impersonated_document(external_account_authorized_user_document()),
     ] {
-        ClientConfiguration::build(&json_credentials(&document))
-            .unwrap_or_else(|error| panic!("{document}: {error}"));
+        ClientConfiguration::build(&json_credentials(&document)).unwrap_or_else(|error| panic!("{document}: {error}"));
     }
 }
 
@@ -823,9 +786,7 @@ fn a_document_destination_of_the_wrong_type_is_left_to_the_builder() {
     )))
     .unwrap_err();
     assert!(
-        error
-            .message
-            .starts_with("the Google auth library could not use"),
+        error.message.starts_with("the Google auth library could not use"),
         "{}",
         error.message
     );
@@ -840,35 +801,23 @@ fn a_documents_universe_cannot_redirect_impersonation() {
     let _guard = runtime.enter();
     let impersonating = |document: &serde_json::Value| {
         let mut settings = json_credentials(document);
-        settings.impersonation.target_principal =
-            Some(Arc::from("target@data-project.iam.gserviceaccount.com"));
+        settings.impersonation.target_principal = Some(Arc::from("target@data-project.iam.gserviceaccount.com"));
         settings
     };
-    let universe =
-        |universe: &str| with_field(service_account_document(), "universe_domain", universe);
+    let universe = |universe: &str| with_field(service_account_document(), "universe_domain", universe);
 
     for (field, document) in [
         ("universe_domain", universe("attacker.example")),
         (
             "universe_domain",
-            with_field(
-                external_account_document(),
-                "universe_domain",
-                "attacker.example",
-            ),
+            with_field(external_account_document(), "universe_domain", "attacker.example"),
         ),
         (
             "source_credentials.universe_domain",
             impersonated_document(universe("attacker.example")),
         ),
-        (
-            "universe_domain",
-            universe("attacker.example/.googleapis.com"),
-        ),
-        (
-            "universe_domain",
-            universe("attacker.example\\.googleapis.com"),
-        ),
+        ("universe_domain", universe("attacker.example/.googleapis.com")),
+        ("universe_domain", universe("attacker.example\\.googleapis.com")),
     ] {
         let error = ClientConfiguration::build(&impersonating(&document)).unwrap_err();
         assert_failure(
@@ -882,9 +831,10 @@ fn a_documents_universe_cannot_redirect_impersonation() {
     for value in ["user@attacker.example", "attacker.example#.googleapis.com"] {
         let error = ClientConfiguration::build(&impersonating(&universe(value))).unwrap_err();
         assert!(
-            error.message.contains(
-                "has a universe_domain field that does not resolve to a host (value not echoed)"
-            ) && !error.message.contains("attacker.example"),
+            error
+                .message
+                .contains("has a universe_domain field that does not resolve to a host (value not echoed)")
+                && !error.message.contains("attacker.example"),
             "{value}: {}",
             error.message
         );
@@ -903,11 +853,7 @@ fn a_documents_universe_cannot_redirect_impersonation() {
 fn a_documents_universe_is_unchecked_without_impersonation() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
-    let document = with_field(
-        service_account_document(),
-        "universe_domain",
-        "other-universe.example",
-    );
+    let document = with_field(service_account_document(), "universe_domain", "other-universe.example");
     let mut settings = json_credentials(&document);
     ClientConfiguration::build(&settings).unwrap();
     settings.impersonation.scopes = vec![Arc::from("scope-one")];

@@ -12,9 +12,9 @@ pub(crate) fn project() -> &'static str {
 }
 
 fn validate_project(value: Option<&str>) -> Result<&str, &'static str> {
-    let value = value.filter(|value| !value.is_empty()).ok_or(
-        "BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT must be set to a non-empty project ID",
-    )?;
+    let value = value
+        .filter(|value| !value.is_empty())
+        .ok_or("BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT must be set to a non-empty project ID")?;
     if value.contains(char::is_whitespace) || value.contains(['`', '/', '?', '#']) {
         return Err("unsafe BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT value");
     }
@@ -23,13 +23,7 @@ fn validate_project(value: Option<&str>) -> Result<&str, &'static str> {
 
 #[test]
 fn integration_project_requires_an_explicit_nonempty_value() {
-    for value in [
-        None,
-        Some(""),
-        Some(" "),
-        Some("project/dataset"),
-        Some("`project"),
-    ] {
+    for value in [None, Some(""), Some(" "), Some("project/dataset"), Some("`project")] {
         assert!(validate_project(value).is_err());
     }
     for value in ["my-integration-project", "123456789", "example.com:project"] {

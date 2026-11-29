@@ -65,10 +65,7 @@ fn a_400_is_retried_for_exactly_the_four_job_reasons_the_error_table_documents()
     // A 400 with no structured reason at all stays the malformed request its code claims.
     let status = crate::error::service_status(bad_request, None);
     assert_eq!(status, Status::InvalidArguments);
-    assert_eq!(
-        retry_class(Some(bad_request), None, status),
-        RetryClass::Final
-    );
+    assert_eq!(retry_class(Some(bad_request), None, status), RetryClass::Final);
 }
 
 /// A job stopped by `bigquery.query.job_timeout` answers HTTP 499 `stopped`. It reads TIMEOUT,
@@ -92,8 +89,7 @@ fn a_job_timeout_is_a_final_timeout_and_a_remote_cancel_stays_cancelled() {
         ),
     ] {
         let (class, failure) =
-            super::classify(Ok((stopped, body(message))), "BigQuery rejected the query")
-                .unwrap_err();
+            super::classify(Ok((stopped, body(message))), "BigQuery rejected the query").unwrap_err();
         assert_eq!(failure.status, expected, "{message}");
         assert_eq!(class, RetryClass::Final, "{message}");
     }
@@ -103,13 +99,9 @@ fn a_job_timeout_is_a_final_timeout_and_a_remote_cancel_stays_cancelled() {
 /// classifying as final, with the failure as raised.
 #[test]
 fn a_cancelled_attempt_is_final_and_keeps_its_failure() {
-    assert_eq!(
-        retry_class(None, None, Status::Cancelled),
-        RetryClass::Final
-    );
+    assert_eq!(retry_class(None, None, Status::Cancelled), RetryClass::Final);
     let cancelled = crate::error::error("the statement was cancelled", Status::Cancelled);
-    let (class, failure) =
-        super::classify(Err(cancelled), "BigQuery rejected the job").unwrap_err();
+    let (class, failure) = super::classify(Err(cancelled), "BigQuery rejected the job").unwrap_err();
     assert_eq!(class, RetryClass::Final);
     assert_eq!(failure.status, Status::Cancelled);
     assert_eq!(failure.message, "the statement was cancelled");
@@ -166,10 +158,7 @@ fn a_rejection_without_an_error_document_is_retried_by_its_status_alone() {
             "Forbidden",
         ),
     ] {
-        let answer = Ok((
-            reqwest::StatusCode::from_u16(status).unwrap(),
-            bytes::Bytes::from(body),
-        ));
+        let answer = Ok((reqwest::StatusCode::from_u16(status).unwrap(), bytes::Bytes::from(body)));
         let (actual, failure) = super::classify(answer, "failed to read it").unwrap_err();
         assert_eq!(actual, class, "{body}");
         assert_eq!(
@@ -189,24 +178,15 @@ fn every_retry_schedule_binds_its_ceiling_and_bounds_its_whole_window() {
 
     for (name, schedule, window) in [
         ("service transient", RetryDelays::SERVICE.transient, 5.25),
-        (
-            "service rate limited",
-            RetryDelays::SERVICE.rate_limited,
-            21.0,
-        ),
+        ("service rate limited", RetryDelays::SERVICE.rate_limited, 21.0),
         ("prompt transient", RetryDelays::PROMPT.transient, 1.05),
-        (
-            "prompt rate limited",
-            RetryDelays::PROMPT.rate_limited,
-            1.05,
-        ),
+        ("prompt rate limited", RetryDelays::PROMPT.rate_limited, 1.05),
         ("poll transient", RetryDelays::POLL.transient, 1.5),
         ("poll rate limited", RetryDelays::POLL.rate_limited, 21.0),
     ] {
         let maximum = schedule.maximum.as_secs_f64();
         let nominal = |retry: u32| {
-            (schedule.initial.as_secs_f64() * schedule.scaling.powi(i32::try_from(retry).unwrap()))
-                .min(maximum)
+            (schedule.initial.as_secs_f64() * schedule.scaling.powi(i32::try_from(retry).unwrap())).min(maximum)
         };
         let last = retries - 1;
         assert!(

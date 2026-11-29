@@ -89,15 +89,14 @@ pub(super) unsafe extern "C" fn statement_get_option_double(
 ) -> AdbcStatusCode {
     // Parsing the key cannot panic, so only the progress read is contained.
     // SAFETY: The caller keeps the NUL-terminated key readable for this call, or null is rejected.
-    let read: fn(&ExecutionProgress) -> f64 =
-        match unsafe { required_str(key, "key") }.map(OptionStatement::from) {
-            Ok(OptionStatement::Progress) => ExecutionProgress::current,
-            Ok(OptionStatement::MaxProgress) => ExecutionProgress::maximum,
-            // SAFETY: The caller supplies a live handle/key and disjoint writable outputs.
-            Ok(_) => return unsafe { get_option_double(statement, key, value, error) },
-            // SAFETY: the caller provides initialized, exclusively writable error storage or null.
-            Err(failure) => return unsafe { finish(Err(failure), error) },
-        };
+    let read: fn(&ExecutionProgress) -> f64 = match unsafe { required_str(key, "key") }.map(OptionStatement::from) {
+        Ok(OptionStatement::Progress) => ExecutionProgress::current,
+        Ok(OptionStatement::MaxProgress) => ExecutionProgress::maximum,
+        // SAFETY: The caller supplies a live handle/key and disjoint writable outputs.
+        Ok(_) => return unsafe { get_option_double(statement, key, value, error) },
+        // SAFETY: the caller provides initialized, exclusively writable error storage or null.
+        Err(failure) => return unsafe { finish(Err(failure), error) },
+    };
     let answered = catch(|| {
         // SAFETY: The caller keeps the statement struct live for the call.
         let found = unsafe { published_progress::<State>(slot_of(statement), KIND, read) }?;
@@ -162,18 +161,8 @@ pub(super) unsafe extern "C" fn statement_bind(
     // SAFETY: The caller transfers both inputs exclusively, with their producers' contracts.
     let (values, schema) = unsafe {
         (
-            take(
-                values,
-                "values",
-                FFI_ArrowArray::release,
-                FFI_ArrowArray::from_raw,
-            ),
-            take(
-                schema,
-                "schema",
-                FFI_ArrowSchema::release,
-                FFI_ArrowSchema::from_raw,
-            ),
+            take(values, "values", FFI_ArrowArray::release, FFI_ArrowArray::from_raw),
+            take(schema, "schema", FFI_ArrowSchema::release, FFI_ArrowSchema::from_raw),
         )
     };
     // SAFETY: The caller grants statement/error access; the moved arrays retain producer-owned
@@ -183,18 +172,13 @@ pub(super) unsafe extern "C" fn statement_bind(
             let (values, schema) = (values?, schema?);
             let data_type = check_schema(&schema)
                 .and_then(|()| DataType::try_from(&schema).map_err(|failure| failure.to_string()))
-                .map_err(|failure| {
-                    invalid_argument(format!(
-                        "bind schema is not a valid Arrow schema: {failure}"
-                    ))
-                })?;
+                .map_err(|failure| invalid_argument(format!("bind schema is not a valid Arrow schema: {failure}")))?;
             let DataType::Struct(fields) = data_type else {
                 return Err(invalid_argument(format!(
                     "bind values must be a struct array, not {data_type}"
                 )));
             };
-            let columns =
-                import_struct(values, &fields, "bind values").map_err(invalid_argument)?;
+            let columns = import_struct(values, &fields, "bind values").map_err(invalid_argument)?;
             state.bind(RecordBatch::from(columns))
         })
     }
@@ -325,10 +309,7 @@ unsafe fn write_rows_affected(dst: *mut i64, value: i64) {
 /// Retaining the vectors preserves their capacities for deallocation.
 struct PartitionsOwner {
     /// Backs `pointers`; never read.
-    #[allow(
-        dead_code,
-        reason = "held only to keep the pointed-at payload bytes alive"
-    )]
+    #[allow(dead_code, reason = "held only to keep the pointed-at payload bytes alive")]
     payloads: Vec<Vec<u8>>,
     pointers: Vec<*const u8>,
     lengths: Vec<usize>,

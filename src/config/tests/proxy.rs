@@ -29,14 +29,11 @@ fn capture_connection(listener: std::net::TcpListener) -> std::thread::JoinHandl
                 Ok((mut stream, _)) => {
                     // On Windows the stream inherits the listener's non-blocking mode.
                     stream.set_nonblocking(false).unwrap();
-                    stream
-                        .set_read_timeout(Some(PROXY_CONNECT_TIMEOUT))
-                        .unwrap();
+                    stream.set_read_timeout(Some(PROXY_CONNECT_TIMEOUT)).unwrap();
                     let mut bytes = vec![0; 4_096];
                     let count = stream.read(&mut bytes).unwrap_or(0);
                     bytes.truncate(count);
-                    let _ =
-                        stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+                    let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
                     return Some(bytes);
                 }
                 Err(source) if source.kind() == std::io::ErrorKind::WouldBlock => {

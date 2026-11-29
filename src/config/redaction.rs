@@ -28,10 +28,7 @@ const TOKEN_TIMEOUT: Duration = Duration::from_secs(120);
 ///
 /// The wrapper also records `layer`, which `crate::error` uses to choose a remedy, so a failed
 /// service-account key is not answered with ADC advice.
-pub(crate) fn redacted_credentials(
-    credentials: Credentials,
-    layer: CredentialLayer,
-) -> Credentials {
+pub(crate) fn redacted_credentials(credentials: Credentials, layer: CredentialLayer) -> Credentials {
     Credentials::from(RedactedTokenExchangeCredentials {
         credentials,
         layer,
@@ -58,10 +55,7 @@ impl fmt::Debug for RedactedTokenExchangeCredentials {
 }
 
 impl CredentialsProvider for RedactedTokenExchangeCredentials {
-    async fn headers(
-        &self,
-        extensions: Extensions,
-    ) -> Result<CacheableResource<HeaderMap>, CredentialsError> {
+    async fn headers(&self, extensions: Extensions) -> Result<CacheableResource<HeaderMap>, CredentialsError> {
         let limit = if self.stalled.load(Ordering::Relaxed) {
             Duration::ZERO
         } else {
@@ -160,9 +154,7 @@ fn answered_status(source: &CredentialsError) -> Option<u16> {
 /// A refusal body carries no token (only a successful response does) and is the only place the
 /// cause is named: a missing `serviceAccountTokenCreator` grant and an IAM Credentials API
 /// disabled in the quota project (`SERVICE_DISABLED`) need different fixes.
-fn iam_refusal(
-    source: &CredentialsError,
-) -> Option<Box<dyn std::error::Error + Send + Sync + 'static>> {
+fn iam_refusal(source: &CredentialsError) -> Option<Box<dyn std::error::Error + Send + Sync + 'static>> {
     let (code, payload) = crate::error::chain(source).find_map(|candidate| {
         let error = candidate.downcast_ref::<google_cloud_gax::error::Error>()?;
         Some((error.http_status_code()?, error.http_payload()?))
@@ -228,30 +220,15 @@ mod tests {
         use adbc_core::error::Status;
 
         for (layer, expected) in [
-            (
-                CredentialLayer::Authentication(A::Default),
-                Status::Unauthenticated,
-            ),
+            (CredentialLayer::Authentication(A::Default), Status::Unauthenticated),
             (
                 CredentialLayer::Authentication(A::ApplicationDefault),
                 Status::Unauthenticated,
             ),
-            (
-                CredentialLayer::Authentication(A::UserAuthentication),
-                Status::IO,
-            ),
-            (
-                CredentialLayer::Authentication(A::JsonCredentialFile),
-                Status::IO,
-            ),
-            (
-                CredentialLayer::Authentication(A::JsonCredentialString),
-                Status::IO,
-            ),
-            (
-                CredentialLayer::Authentication(A::ExternalAccount),
-                Status::IO,
-            ),
+            (CredentialLayer::Authentication(A::UserAuthentication), Status::IO),
+            (CredentialLayer::Authentication(A::JsonCredentialFile), Status::IO),
+            (CredentialLayer::Authentication(A::JsonCredentialString), Status::IO),
+            (CredentialLayer::Authentication(A::ExternalAccount), Status::IO),
             (CredentialLayer::Impersonation, Status::IO),
         ] {
             let source = CredentialsError::from_source(true, std::io::Error::other("secret-url"));
@@ -262,13 +239,10 @@ mod tests {
             for cause in crate::error::chain(&redacted) {
                 assert!(!format!("{cause:?} {cause}").contains("secret-url"));
             }
-            let failure =
-                crate::error::google_error("query failed", GoogleError::authentication(redacted));
+            let failure = crate::error::google_error("query failed", GoogleError::authentication(redacted));
             assert_eq!(failure.status, expected, "{layer:?}: {}", failure.message);
             assert_eq!(
-                failure
-                    .message
-                    .contains("could not complete a token exchange"),
+                failure.message.contains("could not complete a token exchange"),
                 expected == Status::IO
             );
             assert_eq!(
@@ -290,10 +264,7 @@ mod tests {
         struct Stalled(Arc<AtomicBool>);
 
         impl CredentialsProvider for Stalled {
-            async fn headers(
-                &self,
-                _: Extensions,
-            ) -> Result<CacheableResource<HeaderMap>, CredentialsError> {
+            async fn headers(&self, _: Extensions) -> Result<CacheableResource<HeaderMap>, CredentialsError> {
                 if self.0.load(Ordering::Relaxed) {
                     return Ok(CacheableResource::NotModified);
                 }
@@ -321,8 +292,7 @@ mod tests {
             let timed_out = start.elapsed();
             assert!(timed_out >= TOKEN_TIMEOUT, "{timed_out:?}");
             assert!(source.is_transient());
-            let failure =
-                crate::error::google_error("query failed", GoogleError::authentication(source));
+            let failure = crate::error::google_error("query failed", GoogleError::authentication(source));
             assert_eq!(failure.status, adbc_core::error::Status::IO);
             assert!(failure.message.contains("timed out"), "{}", failure.message);
 
@@ -358,13 +328,8 @@ mod tests {
             source,
             CredentialLayer::Authentication(BigQueryAuthenticationType::UserAuthentication),
         );
-        let message =
-            crate::error::google_error("query failed", GoogleError::authentication(redacted))
-                .message;
-        assert!(
-            message.contains("sign in again (invalid_rapt)"),
-            "{message}"
-        );
+        let message = crate::error::google_error("query failed", GoogleError::authentication(redacted)).message;
+        assert!(message.contains("sign in again (invalid_rapt)"), "{message}");
         assert!(!message.contains("sentinel"), "{message}");
     }
 
@@ -384,16 +349,12 @@ mod tests {
             GoogleError::http(403, HeaderMap::new(), payload),
         );
         let redacted = redact(source, CredentialLayer::Impersonation);
-        let failure =
-            crate::error::google_error("query failed", GoogleError::authentication(redacted));
+        let failure = crate::error::google_error("query failed", GoogleError::authentication(redacted));
         // The refusal's `google.rpc.Status` sits on the scrubbed chain, not on the failure the
         // client reported, so none of its details are forwarded; the message is its one channel.
         assert_eq!(failure.details, None);
         let message = failure.message;
-        assert!(
-            message.contains("roles/iam.serviceAccountTokenCreator"),
-            "{message}"
-        );
+        assert!(message.contains("roles/iam.serviceAccountTokenCreator"), "{message}");
         assert!(
             message.contains(
                 "(underlying failure: IAM refused generateAccessToken with HTTP 403 \
@@ -418,8 +379,7 @@ mod tests {
             iam_refusal(&source).map(|refusal| refusal.to_string())
         };
         assert_eq!(
-            verdict(br#"{"error": {"message": "denied", "errors": [{"reason": "forbidden"}]}}"#)
-                .as_deref(),
+            verdict(br#"{"error": {"message": "denied", "errors": [{"reason": "forbidden"}]}}"#).as_deref(),
             Some("IAM refused generateAccessToken with HTTP 403 (forbidden): denied")
         );
         assert_eq!(

@@ -66,10 +66,7 @@ fn warmed_job_clients_keep_their_configuration_after_database_changes() {
 
     let (first_endpoint, first_requests) = capture_requests(vec![ok(serde_json::json!({})); 2]);
     let (second_endpoint, second_requests) = capture_requests(vec![ok(serde_json::json!({}))]);
-    let mut database = database_with(&[
-        (Key::AuthenticationType, "anonymous"),
-        (Key::Endpoint, &first_endpoint),
-    ]);
+    let mut database = database_with(&[(Key::AuthenticationType, "anonymous"), (Key::Endpoint, &first_endpoint)]);
     let original = database.clients().clone();
     let first_client = original.rest_job_client(&database.runtime).unwrap();
 
@@ -78,10 +75,7 @@ fn warmed_job_clients_keep_their_configuration_after_database_changes() {
     for client in [
         first_client,
         original.rest_job_client(&database.runtime).unwrap(),
-        database
-            .clients()
-            .rest_job_client(&database.runtime)
-            .unwrap(),
+        database.clients().rest_job_client(&database.runtime).unwrap(),
     ] {
         database
             .runtime
@@ -139,10 +133,7 @@ fn a_database_reuses_the_connections_a_closed_one_left_idle() {
     get(&third);
     drop((second, third));
 
-    let connections: Vec<_> = finish()
-        .into_iter()
-        .map(|(connection, _)| connection)
-        .collect();
+    let connections: Vec<_> = finish().into_iter().map(|(connection, _)| connection).collect();
     assert_eq!(connections, [0, 0, 1]);
 }
 

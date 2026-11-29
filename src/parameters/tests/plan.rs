@@ -108,8 +108,7 @@ fn rejects_deeply_nested_parameter_schemas() {
 }
 
 /// The console link a failed job's error ends with, as `with_link` appends it.
-const LINK: &str =
-    " (Query: https://console.cloud.google.com/bigquery?project=p&j=bq:EU:j&page=queryresults)";
+const LINK: &str = " (Query: https://console.cloud.google.com/bigquery?project=p&j=bq:EU:j&page=queryresults)";
 
 fn with_link(failure: adbc_core::error::Error) -> adbc_core::error::Error {
     let reference = crate::rest::jobs::JobReference::new("p", Some("EU"), "j".to_owned());
@@ -158,15 +157,9 @@ fn a_refused_placeholder_style_names_the_parameter_mode_to_set() {
             Some(ParameterMode::Positional),
             "invalidQuery: Query parameter 'x' not found at [1:8] (HTTP 400)",
         ),
-        (
-            None,
-            "invalidQuery: Query parameter 'x' not found at [1:8] (HTTP 400)",
-        ),
+        (None, "invalidQuery: Query parameter 'x' not found at [1:8] (HTTP 400)"),
     ] {
-        assert_eq!(
-            ParameterMode::explain_refusal(sent, refused(message)).message,
-            message
-        );
+        assert_eq!(ParameterMode::explain_refusal(sent, refused(message)).message, message);
     }
 }
 
@@ -207,17 +200,11 @@ fn a_type_refusal_names_the_untyped_null_field_it_came_from() {
     );
     // An annotated Null field already says what it is, a refusal without a STRING is about
     // something else, and only a refused query is explained.
-    let annotated = Schema::new(vec![bigquery_typed(
-        Field::new("a", DataType::Null, true),
-        "INT64",
-    )]);
+    let annotated = Schema::new(vec![bigquery_typed(Field::new("a", DataType::Null, true), "INT64")]);
     let other_refusal = "Query parameter 'x' not found at [1:8]";
     for (schema, failure) in [
         (&annotated, failure(Status::InvalidArguments)),
-        (
-            &untyped,
-            crate::error::error(other_refusal, Status::InvalidArguments),
-        ),
+        (&untyped, crate::error::error(other_refusal, Status::InvalidArguments)),
         (&untyped, failure(Status::IO)),
         (
             &Schema::new(vec![Field::new("s", DataType::Utf8, true)]),

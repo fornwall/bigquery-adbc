@@ -17,8 +17,8 @@ pub(super) use decode::decode_message;
 pub(super) use decode::decode_message_and_body_length;
 #[cfg(test)]
 pub(super) use encode::{
-    encode_dictionary_batch_fixture, encode_empty_record_batch_fixture, encode_record_batch,
-    encode_schema_fixture, encode_schema_with_body_fixture,
+    encode_dictionary_batch_fixture, encode_empty_record_batch_fixture, encode_record_batch, encode_schema_fixture,
+    encode_schema_with_body_fixture,
 };
 pub(super) use encode::{encode_record_batch_into, encode_schema, noncanonical_type};
 

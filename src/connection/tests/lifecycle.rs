@@ -58,10 +58,7 @@ fn open_transaction(connection: &mut crate::BigQueryConnection) {
 }
 
 /// Runs `sql` in a statement of its own.
-fn execute(
-    connection: &mut crate::BigQueryConnection,
-    sql: &str,
-) -> adbc_core::error::Result<Option<i64>> {
+fn execute(connection: &mut crate::BigQueryConnection, sql: &str) -> adbc_core::error::Result<Option<i64>> {
     let mut statement = connection.new_statement().unwrap();
     statement.set_sql_query(sql).unwrap();
     statement.execute_update()
@@ -280,20 +277,14 @@ fn a_dry_run_in_an_expired_idle_session_describes_outside_it() {
     });
     let (mut connection, requests) = connection_with_open_transaction_then(
         [
-            vec![
-                (200, complete()),
-                (400, session_expired()),
-                (200, described),
-            ],
+            vec![(200, complete()), (400, session_expired()), (200, described)],
             a_fresh_session(),
         ]
         .concat(),
     );
     connection.commit().unwrap();
     let mut statement = connection.new_statement().unwrap();
-    statement
-        .set_sql_query("INSERT dataset.table VALUES (43)")
-        .unwrap();
+    statement.set_sql_query("INSERT dataset.table VALUES (43)").unwrap();
     assert!(statement.execute_schema().unwrap().fields().is_empty());
     statement.execute_update().unwrap();
     drop(statement);
@@ -302,10 +293,7 @@ fn a_dry_run_in_an_expired_idle_session_describes_outside_it() {
     let requests = requests.join().unwrap();
     // A dry run is a `jobs.insert`, which nests the session in its configuration.
     let session = |index: usize| requests[index].connection_properties().clone();
-    assert_eq!(
-        session(3),
-        json!([{"key": "session_id", "value": "mock-session"}])
-    );
+    assert_eq!(session(3), json!([{"key": "session_id", "value": "mock-session"}]));
     assert_eq!(session(4), serde_json::Value::Null);
     assert_eq!(
         statements(&requests),
@@ -329,11 +317,7 @@ fn a_dry_run_in_an_expired_idle_session_describes_outside_it() {
 #[test]
 fn a_transaction_begins_in_a_new_session_when_the_previous_one_expired() {
     let (mut connection, requests) = connection_with_open_transaction_then(
-        [
-            vec![(200, complete()), (400, session_expired())],
-            a_fresh_session(),
-        ]
-        .concat(),
+        [vec![(200, complete()), (400, session_expired())], a_fresh_session()].concat(),
     );
     connection.commit().unwrap();
 
@@ -360,11 +344,7 @@ fn a_transaction_begins_in_a_new_session_when_the_previous_one_expired() {
 fn a_statement_refused_right_after_its_begin_runs_again_in_a_new_session() {
     let (mut connection, requests) = connection_with_open_transaction_then(
         [
-            vec![
-                (200, complete()),
-                (200, complete()),
-                (400, session_expired()),
-            ],
+            vec![(200, complete()), (200, complete()), (400, session_expired())],
             a_fresh_session(),
         ]
         .concat(),
@@ -399,11 +379,8 @@ fn a_statement_refused_right_after_its_begin_runs_again_in_a_new_session() {
 /// session, so its refusal reports the lost transaction instead of running again.
 #[test]
 fn a_later_statement_refused_in_an_ended_session_is_not_run_again() {
-    let (mut connection, requests) = connection_with_open_transaction_then(vec![
-        (400, session_expired()),
-        (200, complete()),
-        (200, complete()),
-    ]);
+    let (mut connection, requests) =
+        connection_with_open_transaction_then(vec![(400, session_expired()), (200, complete()), (200, complete())]);
     let failure = execute(&mut connection, "INSERT dataset.table VALUES (43)").unwrap_err();
     assert_message(&failure, &["has expired and is no longer available"]);
     drop(connection);
@@ -472,10 +449,7 @@ fn work_refused_after_earlier_work_in_an_ended_session_is_not_run_again() {
         let expected = [
             &["BEGIN TRANSACTION"][..],
             ran,
-            &[
-                "ROLLBACK TRANSACTION",
-                "CALL BQ.ABORT_SESSION('mock-session')",
-            ],
+            &["ROLLBACK TRANSACTION", "CALL BQ.ABORT_SESSION('mock-session')"],
         ]
         .concat();
         assert_eq!(requests[3..], expected, "{sql}");
@@ -490,11 +464,7 @@ fn enabling_autocommit_over_a_lost_transaction_reports_it_and_enables_autocommit
         connection_with_open_transaction_then(vec![(400, transaction_lost()), (200, complete())]);
 
     let failure = set_option_error(&mut connection, OptionConnection::AutoCommit, "true");
-    assert_failure(
-        &failure,
-        Status::InvalidState,
-        &["autocommit is now enabled"],
-    );
+    assert_failure(&failure, Status::InvalidState, &["autocommit is now enabled"]);
     assert_eq!(
         option_string(&connection, OptionConnection::AutoCommit),
         ADBC_OPTION_VALUE_ENABLED
@@ -513,9 +483,7 @@ fn a_statement_outliving_a_manual_commit_connection_refuses_to_run() {
     let mut statement = connection.new_statement().unwrap();
     drop(connection);
 
-    statement
-        .set_sql_query("INSERT dataset.table VALUES (42)")
-        .unwrap();
+    statement.set_sql_query("INSERT dataset.table VALUES (42)").unwrap();
     let failure = statement.execute_update().unwrap_err();
     assert_failure(
         &failure,
@@ -651,20 +619,14 @@ fn a_cancel_during_commit_waits_for_its_outcome() {
 fn a_refused_begin_keeps_the_session_for_the_next_statement() {
     let (mut connection, requests) = connection_with_open_transaction_then(
         [
-            vec![
-                (200, complete()),
-                (400, error_body("invalidQuery", "mock refusal")),
-            ],
+            vec![(200, complete()), (400, error_body("invalidQuery", "mock refusal"))],
             vec![(200, complete()); 4],
         ]
         .concat(),
     );
     connection.commit().unwrap();
     let sql = "INSERT dataset.table VALUES (43)";
-    assert_message(
-        &execute(&mut connection, sql).unwrap_err(),
-        &["mock refusal"],
-    );
+    assert_message(&execute(&mut connection, sql).unwrap_err(), &["mock refusal"]);
     execute(&mut connection, sql).unwrap();
     drop(connection);
 
@@ -692,9 +654,7 @@ fn a_cancel_during_begin_keeps_the_transaction_it_began() {
     open_transaction(&mut connection);
     connection.commit().unwrap();
     let mut statement = connection.new_statement().unwrap();
-    statement
-        .set_sql_query("INSERT dataset.table VALUES (43)")
-        .unwrap();
+    statement.set_sql_query("INSERT dataset.table VALUES (43)").unwrap();
     let canceller = held.cancel_with(statement.get_cancel_handle());
 
     let failure = statement.execute_update().unwrap_err();
@@ -806,10 +766,7 @@ fn bigquery_losing_the_answer_to(lost: &'static str, count: usize) -> (String, C
         Some(match request.body["jobReference"]["jobId"].as_str() {
             Some(job) => (
                 409,
-                error_body(
-                    "duplicate",
-                    &format!("Already Exists: Job fixture-project:EU.{job}"),
-                ),
+                error_body("duplicate", &format!("Already Exists: Job fixture-project:EU.{job}")),
             ),
             None => (400, transaction_lost()),
         })
@@ -926,12 +883,8 @@ fn assert_a_commit_without_a_verdict_ends_the_session(
 /// The 409 proves the job exists, so a job `jobs.get` cannot see yet says nothing about the commit.
 #[test]
 fn a_commit_whose_job_stays_invisible_has_no_verdict() {
-    let (endpoint, requests) = bigquery_giving_no_verdict_on(
-        "COMMIT TRANSACTION",
-        0,
-        12,
-        a_lost_answer_and_an_invisible_job(),
-    );
+    let (endpoint, requests) =
+        bigquery_giving_no_verdict_on("COMMIT TRANSACTION", 0, 12, a_lost_answer_and_an_invisible_job());
     assert_a_commit_without_a_verdict_ends_the_session(test_connection_at(&endpoint), requests, 2);
 }
 
@@ -939,16 +892,15 @@ fn a_commit_whose_job_stays_invisible_has_no_verdict() {
 /// refused the search. That refusal is about the listing, not the commit.
 #[test]
 fn a_refused_search_for_a_commit_is_no_verdict() {
-    let (endpoint, requests) =
-        bigquery_giving_no_verdict_on("COMMIT TRANSACTION", 0, 16, |request| {
-            Some(if !request.line.starts_with("GET") {
-                (503, error_body("backendError", "Service unavailable"))
-            } else if request.path().contains("/jobs/") {
-                (404, not_found_response())
-            } else {
-                (403, error_body("accessDenied", "needs bigquery.jobs.list"))
-            })
-        });
+    let (endpoint, requests) = bigquery_giving_no_verdict_on("COMMIT TRANSACTION", 0, 16, |request| {
+        Some(if !request.line.starts_with("GET") {
+            (503, error_body("backendError", "Service unavailable"))
+        } else if request.path().contains("/jobs/") {
+            (404, not_found_response())
+        } else {
+            (403, error_body("accessDenied", "needs bigquery.jobs.list"))
+        })
+    });
     assert_a_commit_without_a_verdict_ends_the_session(
         unlocated_connection_at(&endpoint),
         requests,
@@ -960,23 +912,15 @@ fn a_refused_search_for_a_commit_is_no_verdict() {
 /// of, and every later `BEGIN` there would be refused with "Only one transaction at a time".
 #[test]
 fn a_begin_without_a_verdict_ends_the_session_rather_than_wedging_it() {
-    let (endpoint, requests) = bigquery_giving_no_verdict_on(
-        "BEGIN TRANSACTION",
-        0,
-        13,
-        a_lost_answer_and_an_invisible_job(),
-    );
+    let (endpoint, requests) =
+        bigquery_giving_no_verdict_on("BEGIN TRANSACTION", 0, 13, a_lost_answer_and_an_invisible_job());
     let mut connection = test_connection_at(&endpoint);
     open_transaction(&mut connection);
     connection.commit().unwrap();
 
     let sql = "INSERT dataset.table VALUES (43)";
     let failure = execute(&mut connection, sql).unwrap_err();
-    assert_failure(
-        &failure,
-        Status::IO,
-        &["whether the transaction began is unknown"],
-    );
+    assert_failure(&failure, Status::IO, &["whether the transaction began is unknown"]);
     assert_job_link_last(&failure);
     execute(&mut connection, sql).unwrap();
     drop(connection);
@@ -1077,15 +1021,9 @@ fn a_session_end_that_gets_no_answer_does_not_hold_the_caller_or_read_as_done() 
     release.send(()).unwrap();
     assert_message(
         &failure,
-        &[
-            "could not confirm that the session ended",
-            "keeps its locks",
-        ],
+        &["could not confirm that the session ended", "keeps its locks"],
     );
-    assert_message_omits(
-        &failure,
-        &["session was ended", "could not end the session"],
-    );
+    assert_message_omits(&failure, &["session was ended", "could not end the session"]);
     assert_transaction_cleanup(requests, "COMMIT TRANSACTION");
 }
 
@@ -1106,27 +1044,26 @@ fn a_refused_session_end_says_the_session_lives_on() {
 /// to look for a commit whose answers were all lost, without needing `bigquery.jobs.list`.
 #[test]
 fn a_lost_commit_is_found_in_the_default_datasets_location() {
-    let (endpoint, requests) =
-        bigquery_giving_no_verdict_on("COMMIT TRANSACTION", 0, 13, |request| {
-            let path = request.path();
-            Some(if !request.line.starts_with("GET") {
-                (503, error_body("backendError", "Service unavailable"))
-            } else if path.contains("/datasets/analytics") {
-                ok(json!({"location": "asia-northeast1"}))
-            } else if path.contains("location=asia-northeast1") {
-                let job = path.rsplit('/').next().unwrap().split('?').next().unwrap();
-                ok(json!({
-                    "jobReference": {
-                        "projectId": "fixture-project",
-                        "jobId": job,
-                        "location": "asia-northeast1"
-                    },
-                    "status": {"state": "DONE"}
-                }))
-            } else {
-                (404, not_found_response())
-            })
-        });
+    let (endpoint, requests) = bigquery_giving_no_verdict_on("COMMIT TRANSACTION", 0, 13, |request| {
+        let path = request.path();
+        Some(if !request.line.starts_with("GET") {
+            (503, error_body("backendError", "Service unavailable"))
+        } else if path.contains("/datasets/analytics") {
+            ok(json!({"location": "asia-northeast1"}))
+        } else if path.contains("location=asia-northeast1") {
+            let job = path.rsplit('/').next().unwrap().split('?').next().unwrap();
+            ok(json!({
+                "jobReference": {
+                    "projectId": "fixture-project",
+                    "jobId": job,
+                    "location": "asia-northeast1"
+                },
+                "status": {"state": "DONE"}
+            }))
+        } else {
+            (404, not_found_response())
+        })
+    });
     let mut connection = crate::test_support::driver::test_connection_with(
         &endpoint,
         [
@@ -1139,10 +1076,7 @@ fn a_lost_commit_is_found_in_the_default_datasets_location() {
     drop(connection);
 
     let mut expected = PREAMBLE.to_vec();
-    expected.extend(vec![
-        "COMMIT TRANSACTION";
-        crate::rest::retry::MAX_ATTEMPTS as usize
-    ]);
+    expected.extend(vec!["COMMIT TRANSACTION"; crate::rest::retry::MAX_ATTEMPTS as usize]);
     expected.push("CALL BQ.ABORT_SESSION('mock-session')");
     assert_sql(requests, &expected);
 }
@@ -1195,15 +1129,8 @@ fn an_uninspectable_script_blocks_sql_until_an_explicit_boundary() {
     ]);
     execute(&mut connection, script).unwrap();
     let failure = execute(&mut connection, "INSERT dataset.table VALUES (43)").unwrap_err();
-    assert_failure(
-        &failure,
-        Status::InvalidState,
-        &["transaction state is unknown"],
-    );
-    assert_eq!(
-        connection.rollback().unwrap_err().status,
-        Status::InvalidState
-    );
+    assert_failure(&failure, Status::InvalidState, &["transaction state is unknown"]);
+    assert_eq!(connection.rollback().unwrap_err().status, Status::InvalidState);
     execute(&mut connection, "INSERT dataset.table VALUES (44)").unwrap();
     drop(connection);
     assert_sql_after_preamble(

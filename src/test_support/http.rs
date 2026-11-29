@@ -51,10 +51,7 @@ pub(crate) struct CapturedRequest {
 impl CapturedRequest {
     /// The request target from the request line, e.g. `/bigquery/v2/projects/p/jobs?...`.
     pub(crate) fn path(&self) -> &str {
-        self.line
-            .split_ascii_whitespace()
-            .nth(1)
-            .unwrap_or_default()
+        self.line.split_ascii_whitespace().nth(1).unwrap_or_default()
     }
 
     /// The SQL a `jobs.query` or `jobs.insert` request carries.
@@ -124,13 +121,11 @@ pub(crate) fn read_captured_request(stream: &mut TcpStream) -> Option<CapturedRe
     let raw_body = bytes[header_end..header_end + content_length].to_vec();
     let mut line = headers.lines().next().unwrap_or_default().to_owned();
     // The parameter's trailing space ends the target, and stays.
-    let compact = ["?prettyPrint=false ", "&prettyPrint=false "]
-        .iter()
-        .any(|parameter| {
-            line.find(parameter)
-                .map(|at| line.replace_range(at..at + parameter.len() - 1, ""))
-                .is_some()
-        });
+    let compact = ["?prettyPrint=false ", "&prettyPrint=false "].iter().any(|parameter| {
+        line.find(parameter)
+            .map(|at| line.replace_range(at..at + parameter.len() - 1, ""))
+            .is_some()
+    });
     Some(CapturedRequest {
         line,
         compact,
@@ -148,10 +143,7 @@ const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(60);
 ///
 /// The stream is blocking whatever the listener is: on Windows it inherits the listener's
 /// non-blocking mode, and [`read_captured_request`] needs its reads to wait.
-pub(crate) fn accept(
-    listener: &TcpListener,
-    stop: Option<&mpsc::Receiver<()>>,
-) -> Option<TcpStream> {
+pub(crate) fn accept(listener: &TcpListener, stop: Option<&mpsc::Receiver<()>>) -> Option<TcpStream> {
     let deadline = Instant::now() + ACCEPT_TIMEOUT;
     loop {
         match listener.accept() {
@@ -277,11 +269,7 @@ pub(crate) fn capture_statements_responding(
 /// dry run and any other request keep the staged answer.
 fn job_answer(request: &CapturedRequest, status: u16, answer: JsonValue) -> (u16, JsonValue) {
     let mut reference = request.body["jobReference"].clone();
-    if reference.is_null()
-        || request.body["configuration"]["dryRun"] == true
-        || status == 409
-        || status >= 500
-    {
+    if reference.is_null() || request.body["configuration"]["dryRun"] == true || status == 409 || status >= 500 {
         return (status, answer);
     }
     if reference["location"].is_null() {
@@ -338,9 +326,7 @@ impl StoppableServer {
 
 /// Like [`capture_requests`], but serves *up to* the staged responses and stops when the test
 /// says so. See [`StoppableServer`].
-pub(crate) fn capture_requests_until_stopped(
-    responses: Vec<(u16, JsonValue)>,
-) -> (String, StoppableServer) {
+pub(crate) fn capture_requests_until_stopped(responses: Vec<(u16, JsonValue)>) -> (String, StoppableServer) {
     let (stop, stopped) = mpsc::channel();
     let mut responses = responses.into_iter();
     let (endpoint, handle) = serve(responses.len(), Some(stopped), false, move |_| {
@@ -359,12 +345,7 @@ pub(crate) fn done_job(job_id: &str, mut fields: JsonValue) -> (u16, JsonValue) 
 
 /// A staged Google API rejection with HTTP status `code`, for a test whose document needs more
 /// than [`error_body`]. An empty `status` or `reason` leaves that part out, as some APIs do.
-pub(crate) fn google_rejection(
-    code: u16,
-    status: &str,
-    reason: &str,
-    message: &str,
-) -> (u16, JsonValue) {
+pub(crate) fn google_rejection(code: u16, status: &str, reason: &str, message: &str) -> (u16, JsonValue) {
     let mut error = json!({"code": code, "message": message});
     if !status.is_empty() {
         error["status"] = json!(status);
@@ -377,10 +358,7 @@ pub(crate) fn google_rejection(
 
 /// Answers one request with an HTTP `status` redirect to `location`, which [`write_response`]
 /// cannot send, yielding the request it answered.
-pub(crate) fn redirect_once(
-    status: u16,
-    location: String,
-) -> (String, thread::JoinHandle<CapturedRequest>) {
+pub(crate) fn redirect_once(status: u16, location: String) -> (String, thread::JoinHandle<CapturedRequest>) {
     let (listener, endpoint) = mock_listener();
     let handle = thread::spawn(move || {
         // Unused connections from reqwest's pool carry no request.
@@ -468,9 +446,7 @@ fn serve(
     count: usize,
     stop: Option<mpsc::Receiver<()>>,
     jobs: bool,
-    mut respond: impl FnMut(&CapturedRequest) -> ControlFlow<(), Option<(u16, JsonValue)>>
-    + Send
-    + 'static,
+    mut respond: impl FnMut(&CapturedRequest) -> ControlFlow<(), Option<(u16, JsonValue)>> + Send + 'static,
 ) -> (String, CapturedServer) {
     let (listener, endpoint) = mock_listener();
     let handle = thread::spawn(move || {
@@ -604,13 +580,10 @@ impl SerialRuntime {
 
 #[test]
 fn a_panicking_mock_still_retires_its_port() {
-    let (endpoint, server) =
-        capture_requests_responding(1, |_| panic!("a staged assertion failed"));
+    let (endpoint, server) = capture_requests_responding(1, |_| panic!("a staged assertion failed"));
     let address = endpoint.trim_start_matches("http://");
     let mut client = TcpStream::connect(address).unwrap();
-    client
-        .write_all(b"GET /panic HTTP/1.1\r\nHost: mock\r\n\r\n")
-        .unwrap();
+    client.write_all(b"GET /panic HTTP/1.1\r\nHost: mock\r\n\r\n").unwrap();
     assert!(server.join().is_err());
     assert_eq!(
         TcpListener::bind(address).unwrap_err().kind(),

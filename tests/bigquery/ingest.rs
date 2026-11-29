@@ -7,39 +7,32 @@ use adbc_core::error::Status;
 use adbc_core::options::{IngestMode, OptionStatement};
 use adbc_core::{CancelHandle, Connection, Statement};
 use adbc_driver_bigquery::{
-    BIGQUERY_FIELD_METADATA_MAX_LENGTH, BIGQUERY_FIELD_METADATA_PRECISION,
-    BIGQUERY_FIELD_METADATA_SCALE, BigQueryBulkIngestMethod, BigQueryConnection,
-    BigQueryConnectionOption, BigQueryStatementOption,
+    BIGQUERY_FIELD_METADATA_MAX_LENGTH, BIGQUERY_FIELD_METADATA_PRECISION, BIGQUERY_FIELD_METADATA_SCALE,
+    BigQueryBulkIngestMethod, BigQueryConnection, BigQueryConnectionOption, BigQueryStatementOption,
 };
 use arrow_array::types::Int8Type;
 use arrow_array::{
-    Array, ArrayRef, Date32Array, Decimal32Array, Decimal128Array, Decimal256Array,
-    DictionaryArray, DurationMicrosecondArray, DurationMillisecondArray, DurationNanosecondArray,
-    DurationSecondArray, FixedSizeBinaryArray, Int8Array, Int32Array, Int64Array,
-    IntervalDayTimeArray, IntervalMonthDayNanoArray, IntervalYearMonthArray, ListArray,
-    RecordBatch, RecordBatchIterator, RecordBatchReader, StringArray, StructArray,
-    TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
-    TimestampSecondArray,
+    Array, ArrayRef, Date32Array, Decimal32Array, Decimal128Array, Decimal256Array, DictionaryArray,
+    DurationMicrosecondArray, DurationMillisecondArray, DurationNanosecondArray, DurationSecondArray,
+    FixedSizeBinaryArray, Int8Array, Int32Array, Int64Array, IntervalDayTimeArray, IntervalMonthDayNanoArray,
+    IntervalYearMonthArray, ListArray, RecordBatch, RecordBatchIterator, RecordBatchReader, StringArray, StructArray,
+    TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray, TimestampSecondArray,
 };
 use arrow_buffer::{IntervalDayTime, IntervalMonthDayNano, NullBuffer, OffsetBuffer, i256};
 use arrow_schema::{ArrowError, DataType, Field, Fields, Schema, TimeUnit};
 
 use crate::support::{
-    DropTable, SCRATCH_DATASET, assert_bignumeric_extremes, assert_decimal_domain_result,
-    bignumeric_extremes_batch, bignumeric_extremes_select, concatenated, connect,
-    connect_with_dataset, count_rows, date_at, decimal_domain_batch, decimal_domain_select,
-    execute_sql, i64_at, ingest, ingest_batch, int64_batch, interval_at, option_string,
-    prepare_query, project, query_batch, query_i64, query_string, read_all, scratch_fixture,
-    scratch_table, scratch_tables, set_option, str_at, strings, struct_at, ts_at, typed,
+    DropTable, SCRATCH_DATASET, assert_bignumeric_extremes, assert_decimal_domain_result, bignumeric_extremes_batch,
+    bignumeric_extremes_select, concatenated, connect, connect_with_dataset, count_rows, date_at, decimal_domain_batch,
+    decimal_domain_select, execute_sql, i64_at, ingest, ingest_batch, int64_batch, interval_at, option_string,
+    prepare_query, project, query_batch, query_i64, query_string, read_all, scratch_fixture, scratch_table,
+    scratch_tables, set_option, str_at, strings, struct_at, ts_at, typed,
 };
 
 /// The precision and scale metadata a decimal column declares.
 fn declared_decimal(field: &Field) -> [Option<&str>; 2] {
-    [
-        BIGQUERY_FIELD_METADATA_PRECISION,
-        BIGQUERY_FIELD_METADATA_SCALE,
-    ]
-    .map(|key| field.metadata().get(key).map(String::as_str))
+    [BIGQUERY_FIELD_METADATA_PRECISION, BIGQUERY_FIELD_METADATA_SCALE]
+        .map(|key| field.metadata().get(key).map(String::as_str))
 }
 
 #[test]
@@ -70,14 +63,9 @@ fn bulk_ingests_arrow_with_standard_lifecycle_modes() {
         ),
         Field::new("amount", DataType::Decimal128(10, 2), true),
     ]));
-    let batch = |ids: Vec<i32>,
-                 names: Vec<Option<&str>>,
-                 categories: Vec<Option<&str>>,
-                 amounts: Vec<Option<i128>>| {
+    let batch = |ids: Vec<i32>, names: Vec<Option<&str>>, categories: Vec<Option<&str>>, amounts: Vec<Option<i128>>| {
         let categories: DictionaryArray<Int8Type> = categories.into_iter().collect();
-        let amounts = Decimal128Array::from(amounts)
-            .with_precision_and_scale(10, 2)
-            .unwrap();
+        let amounts = Decimal128Array::from(amounts).with_precision_and_scale(10, 2).unwrap();
         RecordBatch::try_new(
             schema.clone(),
             vec![
@@ -160,45 +148,24 @@ fn bulk_ingests_arrow_with_standard_lifecycle_modes() {
     assert_eq!(ingest.execute_update().unwrap(), Some(1));
 
     ingest.bind(int64_batch("different", vec![4])).unwrap();
-    assert_eq!(
-        ingest.execute_update().unwrap_err().status,
-        Status::AlreadyExists
-    );
+    assert_eq!(ingest.execute_update().unwrap_err().status, Status::AlreadyExists);
 
-    set_option(
-        &mut ingest,
-        OptionStatement::IngestMode,
-        IngestMode::Replace,
-    );
+    set_option(&mut ingest, OptionStatement::IngestMode, IngestMode::Replace);
     ingest
-        .bind(batch(
-            vec![7],
-            vec![Some("seven")],
-            vec![Some("odd")],
-            vec![Some(700)],
-        ))
+        .bind(batch(vec![7], vec![Some("seven")], vec![Some("odd")], vec![Some(700)]))
         .unwrap();
     assert_eq!(ingest.execute_update().unwrap(), Some(1));
 
-    let mut query = prepare_query(
-        &mut connection,
-        &format!("SELECT id, category, amount FROM `{table}`"),
-    );
+    let mut query = prepare_query(&mut connection, &format!("SELECT id, category, amount FROM `{table}`"));
     let mut reader = query.execute().unwrap();
-    assert_eq!(
-        reader.schema().field(2).data_type(),
-        &DataType::Decimal128(38, 9)
-    );
+    assert_eq!(reader.schema().field(2).data_type(), &DataType::Decimal128(38, 9));
     let batch = reader.next().unwrap().unwrap();
     // One row: `Replace` truncated the table.
     assert_eq!(batch.num_rows(), 1);
     assert!(reader.next().is_none());
     assert_eq!(i64_at(&batch, 0), 7);
     assert_eq!(str_at(&batch, 1), "odd");
-    assert_eq!(
-        typed::<Decimal128Array>(batch.column(2)).value(0),
-        7_000_000_000
-    );
+    assert_eq!(typed::<Decimal128Array>(batch.column(2)).value(0), 7_000_000_000);
 }
 
 /// Recreates one table name 16 times, one temporal schema per generation, with no pause between
@@ -220,12 +187,7 @@ fn bulk_ingests_after_rapid_table_recreation() {
         };
         // Keep nanosecond inputs whole microseconds (UP-27) so rounding cannot mask a recreation
         // failure.
-        let magnitude = (42 + generation)
-            * if unit == TimeUnit::Nanosecond {
-                1_000
-            } else {
-                1
-            };
+        let magnitude = (42 + generation) * if unit == TimeUnit::Nanosecond { 1_000 } else { 1 };
         let values = [None, Some(-magnitude), Some(0), Some(magnitude)];
         let microseconds = values.map(|value| {
             value.map(|value| match unit {
@@ -249,29 +211,24 @@ fn bulk_ingests_after_rapid_table_recreation() {
             }
         } else {
             match unit {
-                TimeUnit::Second => Arc::new(
-                    TimestampSecondArray::from(values.to_vec()).with_timezone_opt(timezone),
-                ),
-                TimeUnit::Millisecond => Arc::new(
-                    TimestampMillisecondArray::from(values.to_vec()).with_timezone_opt(timezone),
-                ),
-                TimeUnit::Microsecond => Arc::new(
-                    TimestampMicrosecondArray::from(values.to_vec()).with_timezone_opt(timezone),
-                ),
-                TimeUnit::Nanosecond => Arc::new(
-                    TimestampNanosecondArray::from(values.to_vec()).with_timezone_opt(timezone),
-                ),
+                TimeUnit::Second => Arc::new(TimestampSecondArray::from(values.to_vec()).with_timezone_opt(timezone)),
+                TimeUnit::Millisecond => {
+                    Arc::new(TimestampMillisecondArray::from(values.to_vec()).with_timezone_opt(timezone))
+                }
+                TimeUnit::Microsecond => {
+                    Arc::new(TimestampMicrosecondArray::from(values.to_vec()).with_timezone_opt(timezone))
+                }
+                TimeUnit::Nanosecond => {
+                    Arc::new(TimestampNanosecondArray::from(values.to_vec()).with_timezone_opt(timezone))
+                }
             }
         };
         let expected: ArrayRef = if generation < 4 {
-            Arc::new(IntervalMonthDayNanoArray::from_iter(microseconds.map(
-                |value| value.map(|value| IntervalMonthDayNano::new(0, 0, value * 1_000)),
-            )))
+            Arc::new(IntervalMonthDayNanoArray::from_iter(microseconds.map(|value| {
+                value.map(|value| IntervalMonthDayNano::new(0, 0, value * 1_000))
+            })))
         } else {
-            Arc::new(
-                TimestampMicrosecondArray::from(microseconds.to_vec())
-                    .with_timezone_opt(timezone.map(|_| "UTC")),
-            )
+            Arc::new(TimestampMicrosecondArray::from(microseconds.to_vec()).with_timezone_opt(timezone.map(|_| "UTC")))
         };
         let input_type = column.data_type().clone();
         let schema = Arc::new(Schema::new(vec![
@@ -304,10 +261,7 @@ fn bulk_ingests_after_rapid_table_recreation() {
                 started.elapsed()
             )
         });
-        eprintln!(
-            "generation {generation} ingested in {:?}",
-            started.elapsed()
-        );
+        eprintln!("generation {generation} ingested in {:?}", started.elapsed());
         assert_eq!(rows, Some(4), "generation {generation}");
 
         let mut query = prepare_query(
@@ -348,10 +302,7 @@ fn bulk_ingests_null_structs_with_hidden_invalid_children() {
     // The second row checks that masking also preserves visible siblings.
     let payload = StructArray::new(
         fields.into(),
-        vec![
-            Arc::new(Date32Array::from(vec![i32::MAX, 1])),
-            Arc::new(instant),
-        ],
+        vec![Arc::new(Date32Array::from(vec![i32::MAX, 1])), Arc::new(instant)],
         Some(NullBuffer::from(vec![false, true])),
     );
     let batch = RecordBatch::try_new(
@@ -394,10 +345,7 @@ fn dry_runs_a_bulk_ingest_without_touching_the_target() {
     ingest.bind(batch(vec![1, 2])).unwrap();
     assert_eq!(ingest.execute_update().unwrap(), Some(0));
     assert_eq!(
-        connection
-            .get_table_schema(None, None, &table)
-            .unwrap_err()
-            .status,
+        connection.get_table_schema(None, None, &table).unwrap_err().status,
         Status::NotFound
     );
 
@@ -409,10 +357,7 @@ fn dry_runs_a_bulk_ingest_without_touching_the_target() {
     // Now that the target exists, a dry-run create reports the same conflict a real one would.
     set_option(&mut ingest, BigQueryStatementOption::DryRun, true);
     ingest.bind(batch(vec![3])).unwrap();
-    assert_eq!(
-        ingest.execute_update().unwrap_err().status,
-        Status::AlreadyExists
-    );
+    assert_eq!(ingest.execute_update().unwrap_err().status, Status::AlreadyExists);
 
     // A dry-run append over a compatible schema succeeds and appends nothing.
     set_option(&mut ingest, OptionStatement::IngestMode, IngestMode::Append);
@@ -421,20 +366,14 @@ fn dry_runs_a_bulk_ingest_without_touching_the_target() {
 
     // A schema the existing table cannot accept is refused before anything is written.
     ingest.bind(int64_batch("different", vec![4])).unwrap();
-    assert_eq!(
-        ingest.execute_update().unwrap_err().status,
-        Status::AlreadyExists
-    );
+    assert_eq!(ingest.execute_update().unwrap_err().status, Status::AlreadyExists);
     assert_eq!(count_rows(&mut connection, &table), 2);
 
     // A dry-run append over a table that does not exist reports the same NOT_FOUND.
     let missing = scratch_table("dry_run_missing");
     set_option(&mut ingest, OptionStatement::TargetTable, missing);
     ingest.bind(batch(vec![5])).unwrap();
-    assert_eq!(
-        ingest.execute_update().unwrap_err().status,
-        Status::NotFound
-    );
+    assert_eq!(ingest.execute_update().unwrap_err().status, Status::NotFound);
 }
 
 /// BigQuery's AppendRows limit of 10,000,000 bytes covers the whole request: payload plus the
@@ -471,10 +410,7 @@ fn bulk_ingests_batches_larger_than_the_append_rows_request_limit() {
 fn bulk_ingests_decimals_by_value_domain() {
     let (table, _drop_table, mut connection) = scratch_fixture("decimal_ingest");
 
-    assert_eq!(
-        ingest_batch(&mut connection, &table, decimal_domain_batch()),
-        Some(1)
-    );
+    assert_eq!(ingest_batch(&mut connection, &table, decimal_domain_batch()), Some(1));
 
     // Each column reads back as its family's full type; the declared shape is metadata.
     let table_schema = connection.get_table_schema(None, None, &table).unwrap();
@@ -524,10 +460,7 @@ fn bulk_ingests_bignumeric_across_the_whole_domain() {
     );
 
     let extremes = bignumeric_extremes_select("largest", "smallest");
-    assert_bignumeric_extremes(&query_batch(
-        &mut connection,
-        &format!("{extremes} FROM `{table}`"),
-    ));
+    assert_bignumeric_extremes(&query_batch(&mut connection, &format!("{extremes} FROM `{table}`")));
 }
 
 #[test]
@@ -541,9 +474,8 @@ fn bignumeric_ingest_distinguishes_parameterized_targets() {
              smallest BIGNUMERIC(76, 38) NOT NULL); INSERT INTO `{table}` VALUES (0, 0)"
         ),
     );
-    let extremes = |connection: &mut BigQueryConnection, mode| {
-        ingest(connection, &table, mode, bignumeric_extremes_batch())
-    };
+    let extremes =
+        |connection: &mut BigQueryConnection, mode| ingest(connection, &table, mode, bignumeric_extremes_batch());
 
     // An append takes the column's BIGNUMERIC(76, 38), which lacks plain BIGNUMERIC's partial
     // 77th digit, so the extremes are refused by row before anything is written.
@@ -561,19 +493,10 @@ fn bignumeric_ingest_distinguishes_parameterized_targets() {
     assert_eq!(count_rows(&mut connection, &table), 1);
 
     // Replace must recreate the schema; truncating the bounded table would still reject the rows.
-    assert_eq!(
-        extremes(&mut connection, IngestMode::Replace).unwrap(),
-        Some(1)
-    );
+    assert_eq!(extremes(&mut connection, IngestMode::Replace).unwrap(), Some(1));
     let select = bignumeric_extremes_select("largest", "smallest");
-    assert_bignumeric_extremes(&query_batch(
-        &mut connection,
-        &format!("{select} FROM `{table}`"),
-    ));
-    assert_eq!(
-        extremes(&mut connection, IngestMode::Append).unwrap(),
-        Some(1)
-    );
+    assert_bignumeric_extremes(&query_batch(&mut connection, &format!("{select} FROM `{table}`")));
+    assert_eq!(extremes(&mut connection, IngestMode::Append).unwrap(), Some(1));
     assert_eq!(count_rows(&mut connection, &table), 2);
 }
 
@@ -606,17 +529,10 @@ fn bulk_ingests_decimal_arrays_at_their_declared_scale() {
             .unwrap(),
     ));
     let nested_values = one_row_list(Arc::new(
-        Decimal32Array::from(vec![1])
-            .with_precision_and_scale(9, 2)
-            .unwrap(),
+        Decimal32Array::from(vec![1]).with_precision_and_scale(9, 2).unwrap(),
     ));
     let nested = StructArray::new(
-        vec![Arc::new(Field::new(
-            "xs",
-            nested_values.data_type().clone(),
-            true,
-        ))]
-        .into(),
+        vec![Arc::new(Field::new("xs", nested_values.data_type().clone(), true))].into(),
         vec![nested_values],
         None,
     );
@@ -638,14 +554,8 @@ fn bulk_ingests_decimal_arrays_at_their_declared_scale() {
         };
         (item.data_type().clone(), declared_decimal(field))
     };
-    assert_eq!(
-        element(0),
-        (DataType::Decimal128(38, 9), [Some("10"), Some("2")])
-    );
-    assert_eq!(
-        element(1),
-        (DataType::Decimal256(76, 38), [Some("48"), Some("10")])
-    );
+    assert_eq!(element(0), (DataType::Decimal128(38, 9), [Some("10"), Some("2")]));
+    assert_eq!(element(1), (DataType::Decimal256(76, 38), [Some("48"), Some("10")]));
 
     let batch = query_batch(
         &mut connection,
@@ -669,14 +579,14 @@ fn bulk_ingests_range_values() {
             Field::new("start", start.data_type().clone(), true),
             Field::new("end", end.data_type().clone(), true),
         ]);
-        let field = Field::new(name, DataType::Struct(fields.clone()), true).with_metadata(
-            HashMap::from([("BIGQUERY:type".to_owned(), format!("RANGE<{element_type}>"))]),
-        );
+        let field = Field::new(name, DataType::Struct(fields.clone()), true).with_metadata(HashMap::from([(
+            "BIGQUERY:type".to_owned(),
+            format!("RANGE<{element_type}>"),
+        )]));
         let values = StructArray::new(fields, vec![start, end], None);
         (field, Arc::new(values) as ArrayRef)
     };
-    let timestamp =
-        |value: Option<i64>| -> ArrayRef { Arc::new(TimestampMicrosecondArray::from(vec![value])) };
+    let timestamp = |value: Option<i64>| -> ArrayRef { Arc::new(TimestampMicrosecondArray::from(vec![value])) };
     let (fields, columns): (Vec<_>, Vec<_>) = [
         range(
             "date_range",
@@ -724,8 +634,7 @@ fn bulk_ingests_range_values() {
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
 fn refuses_array_timestamp_ingest_and_its_staging_workaround_works() {
-    let ([table, staging], _drop_tables) =
-        scratch_tables(["array_timestamp", "array_timestamp_staging"]);
+    let ([table, staging], _drop_tables) = scratch_tables(["array_timestamp", "array_timestamp_staging"]);
     let mut connection = connect_with_dataset();
 
     let row = |values: ArrayRef| {
@@ -742,10 +651,7 @@ fn refuses_array_timestamp_ingest_and_its_staging_workaround_works() {
         .unwrap()
     };
     let timestamps = || -> ArrayRef {
-        Arc::new(
-            TimestampMicrosecondArray::from(vec![3_000_000, 1_000_000, 2_000_000])
-                .with_timezone_utc(),
-        )
+        Arc::new(TimestampMicrosecondArray::from(vec![3_000_000, 1_000_000, 2_000_000]).with_timezone_utc())
     };
     let refused = |connection: &mut BigQueryConnection, mode: IngestMode| {
         let started = std::time::Instant::now();
@@ -761,10 +667,7 @@ fn refuses_array_timestamp_ingest_and_its_staging_workaround_works() {
 
     refused(&mut connection, IngestMode::Create);
     assert_eq!(
-        connection
-            .get_table_schema(None, None, &table)
-            .unwrap_err()
-            .status,
+        connection.get_table_schema(None, None, &table).unwrap_err().status,
         Status::NotFound
     );
 
@@ -781,10 +684,7 @@ fn refuses_array_timestamp_ingest_and_its_staging_workaround_works() {
         vec![values],
         None,
     );
-    assert_eq!(
-        ingest_batch(&mut connection, &staging, row(Arc::new(items))),
-        Some(1)
-    );
+    assert_eq!(ingest_batch(&mut connection, &staging, row(Arc::new(items))), Some(1));
     execute_sql(
         &mut connection,
         &format!(
@@ -793,10 +693,7 @@ fn refuses_array_timestamp_ingest_and_its_staging_workaround_works() {
         ),
     );
     assert_eq!(
-        query_string(
-            &mut connection,
-            &format!("SELECT TO_JSON_STRING(ts) FROM `{table}`")
-        ),
+        query_string(&mut connection, &format!("SELECT TO_JSON_STRING(ts) FROM `{table}`")),
         r#"["1970-01-01T00:00:03Z","1970-01-01T00:00:01Z","1970-01-01T00:00:02Z"]"#
     );
 }
@@ -815,21 +712,17 @@ fn bulk_ingests_interval_and_duration_values() {
         ),
         (
             "day_time",
-            Arc::new(IntervalDayTimeArray::from(vec![IntervalDayTime::new(
-                -3,
-                -14_706_008,
-            )])),
+            Arc::new(IntervalDayTimeArray::from(vec![IntervalDayTime::new(-3, -14_706_008)])),
         ),
         (
             "month_day_nano",
-            Arc::new(IntervalMonthDayNanoArray::from(vec![
-                IntervalMonthDayNano::new(14, 3, 14_706_007_008_999),
-            ])),
+            Arc::new(IntervalMonthDayNanoArray::from(vec![IntervalMonthDayNano::new(
+                14,
+                3,
+                14_706_007_008_999,
+            )])),
         ),
-        (
-            "seconds",
-            Arc::new(DurationSecondArray::from(vec![-14_706])),
-        ),
+        ("seconds", Arc::new(DurationSecondArray::from(vec![-14_706]))),
         (
             "milliseconds",
             Arc::new(DurationMillisecondArray::from(vec![-14_706_008])),
@@ -842,10 +735,7 @@ fn bulk_ingests_interval_and_duration_values() {
             "nanoseconds",
             Arc::new(DurationNanosecondArray::from(vec![-14_706_007_008_999])),
         ),
-        (
-            "two_days",
-            Arc::new(DurationSecondArray::from(vec![172_800])),
-        ),
+        ("two_days", Arc::new(DurationSecondArray::from(vec![172_800]))),
     ])
     .unwrap();
     assert_eq!(ingest_batch(&mut connection, &table, batch), Some(1));
@@ -889,10 +779,7 @@ fn bulk_ingests_an_empty_stream() {
     let mut ingest = connection.new_statement().unwrap();
     set_option(&mut ingest, OptionStatement::TargetTable, table.clone());
     ingest
-        .bind_stream(Box::new(RecordBatchIterator::new(
-            std::iter::empty(),
-            schema.clone(),
-        )))
+        .bind_stream(Box::new(RecordBatchIterator::new(std::iter::empty(), schema.clone())))
         .unwrap();
     assert_eq!(ingest.execute_update().unwrap(), Some(0));
     let created = connection.get_table_schema(None, None, &table).unwrap();
@@ -919,10 +806,7 @@ fn bulk_ingests_an_empty_stream() {
 fn bulk_ingests_extension_columns_whose_storage_type_changes() {
     let (table, _drop_table, mut connection) = scratch_fixture("extension_ingest");
     let extension = |field: Field, name: &str| {
-        field.with_metadata(HashMap::from([(
-            "ARROW:extension:name".to_owned(),
-            name.to_owned(),
-        )]))
+        field.with_metadata(HashMap::from([("ARROW:extension:name".to_owned(), name.to_owned())]))
     };
     let mut document = extension(Field::new("document", DataType::Utf8, false), "arrow.json");
     document
@@ -930,10 +814,7 @@ fn bulk_ingests_extension_columns_whose_storage_type_changes() {
         .insert("BIGQUERY:type".to_owned(), "STRING".to_owned());
     let batch = RecordBatch::try_new(
         Arc::new(Schema::new(vec![
-            extension(
-                Field::new("id", DataType::FixedSizeBinary(16), false),
-                "arrow.uuid",
-            ),
+            extension(Field::new("id", DataType::FixedSizeBinary(16), false), "arrow.uuid"),
             extension(Field::new("flag", DataType::Int8, false), "arrow.bool8"),
             document,
         ])),
@@ -973,10 +854,7 @@ fn bulk_ingests_into_an_explicit_namespace_with_create_append() {
     let mut connection = connect(project);
     let batch = RecordBatch::try_from_iter([
         ("id", Arc::new(Int64Array::from(vec![1, 2, 3])) as ArrayRef),
-        (
-            "label",
-            Arc::new(StringArray::from(LABELS.to_vec())) as ArrayRef,
-        ),
+        ("label", Arc::new(StringArray::from(LABELS.to_vec())) as ArrayRef),
     ])
     .unwrap();
     let qualified = format!("{project}.{SCRATCH_DATASET}.{table}");
@@ -984,37 +862,19 @@ fn bulk_ingests_into_an_explicit_namespace_with_create_append() {
     for (run, expected_rows) in [(1, 3), (2, 6)] {
         let mut ingest = connection.new_statement().unwrap();
         set_option(&mut ingest, OptionStatement::TargetCatalog, project);
-        set_option(
-            &mut ingest,
-            OptionStatement::TargetDbSchema,
-            SCRATCH_DATASET,
-        );
+        set_option(&mut ingest, OptionStatement::TargetDbSchema, SCRATCH_DATASET);
         set_option(&mut ingest, OptionStatement::TargetTable, table.clone());
-        set_option(
-            &mut ingest,
-            OptionStatement::IngestMode,
-            IngestMode::CreateAppend,
-        );
+        set_option(&mut ingest, OptionStatement::IngestMode, IngestMode::CreateAppend);
         ingest.bind(batch.clone()).unwrap();
         assert_eq!(ingest.execute_update().unwrap(), Some(3), "run {run}");
-        assert_eq!(
-            count_rows(&mut connection, &qualified),
-            expected_rows,
-            "run {run}"
-        );
+        assert_eq!(count_rows(&mut connection, &qualified), expected_rows, "run {run}");
     }
 
     // Both runs' rows, each id twice.
-    let result = query_batch(
-        &mut connection,
-        &format!("SELECT label FROM `{qualified}` ORDER BY id"),
-    );
+    let result = query_batch(&mut connection, &format!("SELECT label FROM `{qualified}` ORDER BY id"));
     assert_eq!(
         strings(result.column(0)),
-        LABELS
-            .iter()
-            .flat_map(|label| [*label; 2])
-            .collect::<Vec<_>>()
+        LABELS.iter().flat_map(|label| [*label; 2]).collect::<Vec<_>>()
     );
 }
 
@@ -1192,10 +1052,7 @@ fn appends_take_null_column_types_and_string_lengths_from_the_table() {
         let batch = RecordBatch::try_from_iter([
             ("id", Arc::new(Int64Array::from(ids)) as ArrayRef),
             ("name", Arc::new(StringArray::from(names)) as ArrayRef),
-            (
-                "seen",
-                Arc::new(arrow_array::NullArray::new(rows)) as ArrayRef,
-            ),
+            ("seen", Arc::new(arrow_array::NullArray::new(rows)) as ArrayRef),
             (
                 "tags",
                 Arc::new(ListArray::new_null(
@@ -1208,10 +1065,7 @@ fn appends_take_null_column_types_and_string_lengths_from_the_table() {
         ingest(connection, &table, IngestMode::Append, batch)
     };
 
-    assert_eq!(
-        append(&mut connection, vec![Some("ab"), None]).unwrap(),
-        Some(2)
-    );
+    assert_eq!(append(&mut connection, vec![Some("ab"), None]).unwrap(), Some(2));
     let failure = append(&mut connection, vec![Some("ok"), Some("toolong")]).unwrap_err();
     assert_eq!(failure.status, Status::InvalidData, "{}", failure.message);
     assert!(
@@ -1331,11 +1185,7 @@ fn appends_plain_strings_to_json_and_geography_columns() {
         ],
     );
     assert_eq!(appended.unwrap(), Some(1));
-    let failure = append(
-        &mut connection,
-        vec![(extension("arrow.json"), strings(vec!["{}"]))],
-    )
-    .unwrap_err();
+    let failure = append(&mut connection, vec![(extension("arrow.json"), strings(vec!["{}"]))]).unwrap_err();
     assert_eq!(failure.status, Status::AlreadyExists, "{}", failure.message);
 
     let batch = query_batch(
@@ -1347,9 +1197,7 @@ fn appends_plain_strings_to_json_and_geography_columns() {
         ),
     );
     assert_eq!(
-        (0..5)
-            .map(|column| str_at(&batch, column))
-            .collect::<Vec<_>>(),
+        (0..5).map(|column| str_at(&batch, column)).collect::<Vec<_>>(),
         [
             r#"{"jt":"object","g":"POINT(1 2)","stg":"POINT(3 4)","ajt":["object","array"]}"#,
             r#"{"a":[1,2.5],"b":1}"#,
@@ -1449,20 +1297,9 @@ fn a_failed_replace_keeps_the_rows_it_would_have_replaced() {
     );
     let ids = format!("SELECT TO_JSON_STRING(ARRAY_AGG(id ORDER BY id)) FROM `{table}`");
     for (cancel, status) in [(false, Status::InvalidData), (true, Status::Cancelled)] {
-        let failure = failed_ingest(
-            &mut connection,
-            &table,
-            IngestMode::Replace,
-            3,
-            cancel,
-            false,
-        );
+        let failure = failed_ingest(&mut connection, &table, IngestMode::Replace, 3, cancel, false);
         assert_eq!(failure.status, status, "{}", failure.message);
-        assert_eq!(
-            query_string(&mut connection, &ids),
-            "[1,2]",
-            "cancel: {cancel}"
-        );
+        assert_eq!(query_string(&mut connection, &ids), "[1,2]", "cancel: {cancel}");
     }
 }
 
@@ -1485,14 +1322,8 @@ fn a_failed_create_retains_its_table_and_can_retry_as_append() {
             );
             assert_eq!(failure.status, status, "{}", failure.message);
             assert!(failure.message.contains("committed no rows"), "{failure}");
-            assert!(
-                failure.message.contains("adbc.ingest.mode.append"),
-                "{failure}"
-            );
-            assert_eq!(
-                count_rows(&mut connection, &table),
-                i64::from(concurrent_append)
-            );
+            assert!(failure.message.contains("adbc.ingest.mode.append"), "{failure}");
+            assert_eq!(count_rows(&mut connection, &table), i64::from(concurrent_append));
 
             let retry = nullable_id(2);
             assert_eq!(

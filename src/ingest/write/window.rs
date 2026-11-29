@@ -8,8 +8,8 @@
 use arrow_array::cast::AsArray as _;
 use arrow_array::types::{ArrowDictionaryKeyType, BinaryViewType, ByteViewType, StringViewType};
 use arrow_array::{
-    Array, DictionaryArray, GenericByteViewArray, GenericListViewArray, OffsetSizeTrait,
-    RecordBatch, downcast_dictionary_array,
+    Array, DictionaryArray, GenericByteViewArray, GenericListViewArray, OffsetSizeTrait, RecordBatch,
+    downcast_dictionary_array,
 };
 use arrow_schema::{DataType, Schema};
 
@@ -43,9 +43,7 @@ pub(super) fn window_rows(
             .columns()
             .iter()
             .zip(schema.fields())
-            .map(|(column, field)| {
-                addressed_bytes(column.as_ref(), field.data_type(), offset, rows, cap)
-            })
+            .map(|(column, field)| addressed_bytes(column.as_ref(), field.data_type(), offset, rows, cap))
             .fold(0, usize::saturating_add);
         if rows == 1 || bytes <= accepted {
             return rows;
@@ -86,13 +84,7 @@ pub(super) fn scaled(rows: usize, target: usize, actual: usize) -> usize {
 /// Dictionaries and list views count repeated references separately because normalization
 /// materializes each one. Their traversal stops above `limit`, so nested overlapping views
 /// cannot make sizing as expensive as materializing the whole expansion.
-fn addressed_bytes(
-    column: &dyn Array,
-    target: &DataType,
-    offset: usize,
-    rows: usize,
-    limit: usize,
-) -> usize {
+fn addressed_bytes(column: &dyn Array, target: &DataType, offset: usize, rows: usize, limit: usize) -> usize {
     let width = |bytes: usize| bytes.saturating_mul(rows);
     match column.data_type() {
         DataType::Null => null_bytes(target, rows),
@@ -100,19 +92,13 @@ fn addressed_bytes(
         DataType::LargeUtf8 => byte_span(column.as_string::<i64>().value_offsets(), offset, rows),
         DataType::Binary => byte_span(column.as_binary::<i32>().value_offsets(), offset, rows),
         DataType::LargeBinary => byte_span(column.as_binary::<i64>().value_offsets(), offset, rows),
-        DataType::FixedSizeBinary(size) => {
-            width(usize::try_from(*size).unwrap_or_default().saturating_add(4))
-        }
+        DataType::FixedSizeBinary(size) => width(usize::try_from(*size).unwrap_or_default().saturating_add(4)),
         DataType::Utf8View => view_bytes::<StringViewType>(column.as_string_view(), offset, rows),
         DataType::BinaryView => view_bytes::<BinaryViewType>(column.as_binary_view(), offset, rows),
         DataType::List(_) => list_bytes(column.as_list::<i32>(), target, offset, rows, limit),
         DataType::LargeList(_) => list_bytes(column.as_list::<i64>(), target, offset, rows, limit),
-        DataType::ListView(_) => {
-            list_view_bytes(column.as_list_view::<i32>(), target, offset, rows, limit)
-        }
-        DataType::LargeListView(_) => {
-            list_view_bytes(column.as_list_view::<i64>(), target, offset, rows, limit)
-        }
+        DataType::ListView(_) => list_view_bytes(column.as_list_view::<i32>(), target, offset, rows, limit),
+        DataType::LargeListView(_) => list_view_bytes(column.as_list_view::<i64>(), target, offset, rows, limit),
         DataType::FixedSizeList(_, size) => {
             let size = usize::try_from(*size).unwrap_or_default();
             addressed_bytes(
@@ -132,9 +118,7 @@ fn addressed_bytes(
                 DataType::Struct(fields) => fields,
                 _ => fields,
             })
-            .map(|(child, field)| {
-                addressed_bytes(child.as_ref(), field.data_type(), offset, rows, limit)
-            })
+            .map(|(child, field)| addressed_bytes(child.as_ref(), field.data_type(), offset, rows, limit))
             .fold(rows.div_ceil(8), usize::saturating_add),
         DataType::Dictionary(_, _) => {
             if let Some(bytes) = target.primitive_width() {
@@ -167,27 +151,19 @@ fn dictionary_bytes<K: ArrowDictionaryKeyType>(
     match values.data_type() {
         DataType::Utf8 => {
             let offsets = values.as_string::<i32>().value_offsets();
-            keyed_bytes(array, target, offset, rows, limit, |key| {
-                byte_span(offsets, key, 1)
-            })
+            keyed_bytes(array, target, offset, rows, limit, |key| byte_span(offsets, key, 1))
         }
         DataType::LargeUtf8 => {
             let offsets = values.as_string::<i64>().value_offsets();
-            keyed_bytes(array, target, offset, rows, limit, |key| {
-                byte_span(offsets, key, 1)
-            })
+            keyed_bytes(array, target, offset, rows, limit, |key| byte_span(offsets, key, 1))
         }
         DataType::Binary => {
             let offsets = values.as_binary::<i32>().value_offsets();
-            keyed_bytes(array, target, offset, rows, limit, |key| {
-                byte_span(offsets, key, 1)
-            })
+            keyed_bytes(array, target, offset, rows, limit, |key| byte_span(offsets, key, 1))
         }
         DataType::LargeBinary => {
             let offsets = values.as_binary::<i64>().value_offsets();
-            keyed_bytes(array, target, offset, rows, limit, |key| {
-                byte_span(offsets, key, 1)
-            })
+            keyed_bytes(array, target, offset, rows, limit, |key| byte_span(offsets, key, 1))
         }
         _ => keyed_bytes(array, target, offset, rows, limit, |key| {
             addressed_bytes(values, target, key, 1, limit)
@@ -235,8 +211,7 @@ fn null_bytes(data_type: &DataType, rows: usize) -> usize {
             .fold(rows.div_ceil(8), usize::saturating_add),
         DataType::FixedSizeList(item, size) => {
             let size = usize::try_from(*size).unwrap_or_default();
-            null_bytes(item.data_type(), rows.saturating_mul(size))
-                .saturating_add(rows.saturating_mul(4))
+            null_bytes(item.data_type(), rows.saturating_mul(size)).saturating_add(rows.saturating_mul(4))
         }
         DataType::FixedSizeBinary(size) => {
             rows.saturating_mul(usize::try_from(*size).unwrap_or_default().saturating_add(4))
@@ -281,11 +256,7 @@ fn byte_span<O: OffsetSizeTrait>(offsets: &[O], offset: usize, rows: usize) -> u
     values.saturating_add(rows.saturating_mul(4))
 }
 
-fn view_bytes<T: ByteViewType + ?Sized>(
-    array: &GenericByteViewArray<T>,
-    offset: usize,
-    rows: usize,
-) -> usize {
+fn view_bytes<T: ByteViewType + ?Sized>(array: &GenericByteViewArray<T>, offset: usize, rows: usize) -> usize {
     #[expect(
         clippy::cast_possible_truncation,
         reason = "the low 32 bits of an Arrow view are the value's length by definition"

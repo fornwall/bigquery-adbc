@@ -6,17 +6,16 @@ use adbc_core::constants::ADBC_OPTION_VALUE_DISABLED;
 use adbc_core::error::{Error, Status};
 use adbc_core::{Connection, Statement};
 use adbc_driver_bigquery::{
-    BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE, BigQueryConnection, BigQueryConnectionOption,
-    BigQueryDatabaseOption, BigQueryStatement, BigQueryStatementOption, BigQueryWriteDisposition,
+    BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE, BigQueryConnection, BigQueryConnectionOption, BigQueryDatabaseOption,
+    BigQueryStatement, BigQueryStatementOption, BigQueryWriteDisposition,
 };
 use arrow_array::{Array, RecordBatch, RecordBatchReader};
 use arrow_schema::{ArrowError, DataType, Schema};
 
 use crate::support::{
-    DropTable, assert_harvested_job_statistics, concatenated, connect, connect_with,
-    connect_with_dataset_at, db_option, execute_failure, execute_sql, int64_column, option_string,
-    prepare_query, project, query_string, read_all, row_count, schema_without_job_metadata,
-    scratch_fixture, scratch_table, set_option, typed,
+    DropTable, assert_harvested_job_statistics, concatenated, connect, connect_with, connect_with_dataset_at,
+    db_option, execute_failure, execute_sql, int64_column, option_string, prepare_query, project, query_string,
+    read_all, row_count, schema_without_job_metadata, scratch_fixture, scratch_table, set_option, typed,
 };
 
 /// Fixture row count. With [`PADDING`], the first `jobs.query` response (about 10 MB of JSON)
@@ -142,9 +141,7 @@ fn storage_read_type_matrix() -> String {
 
 /// A `STORAGE_READ_ROWS`-row query of `n` and [`PADDING`], for tests that only need the rows.
 pub(crate) fn storage_read_row_sequence(order_by: &str) -> String {
-    format!(
-        "SELECT n, {PADDING} FROM UNNEST(GENERATE_ARRAY(1, {STORAGE_READ_ROWS})) AS n{order_by}"
-    )
+    format!("SELECT n, {PADDING} FROM UNNEST(GENERATE_ARRAY(1, {STORAGE_READ_ROWS})) AS n{order_by}")
 }
 
 /// `1..=STORAGE_READ_ROWS`, the values of [`storage_read_row_sequence`] in ascending order.
@@ -153,10 +150,7 @@ fn ascending() -> Vec<i64> {
 }
 
 /// The batches of the single partition `statement` executes to.
-fn read_only_partition(
-    connection: &BigQueryConnection,
-    statement: &mut BigQueryStatement,
-) -> Vec<RecordBatch> {
+fn read_only_partition(connection: &BigQueryConnection, statement: &mut BigQueryStatement) -> Vec<RecordBatch> {
     let result = statement.execute_partitions().unwrap();
     assert_eq!(result.partitions.len(), 1);
     connection
@@ -167,11 +161,7 @@ fn read_only_partition(
 }
 
 /// A statement for `sql` with Storage Read explicitly permitted or disabled.
-fn storage_path_statement(
-    connection: &mut BigQueryConnection,
-    sql: &str,
-    storage_read: bool,
-) -> BigQueryStatement {
+fn storage_path_statement(connection: &mut BigQueryConnection, sql: &str, storage_read: bool) -> BigQueryStatement {
     let mut statement = prepare_query(connection, sql);
     set_option(
         &mut statement,
@@ -193,12 +183,7 @@ fn read_storage_path(
 /// Detects a fallback from Storage Read to REST by batch boundaries: REST assembles fixed-size
 /// batches, while Storage Read keeps BigQuery's. Fixtures must produce different layouts.
 fn assert_storage_read_layout(storage: &[RecordBatch], rest: &[RecordBatch], what: &str) {
-    let layout = |batches: &[RecordBatch]| {
-        batches
-            .iter()
-            .map(RecordBatch::num_rows)
-            .collect::<Vec<_>>()
-    };
+    let layout = |batches: &[RecordBatch]| batches.iter().map(RecordBatch::num_rows).collect::<Vec<_>>();
     assert_eq!(
         row_count(storage),
         row_count(rest),
@@ -224,19 +209,14 @@ fn assert_read_through_storage_read(
 }
 
 /// Checks distinct batch layouts, equal schemas, and equal values across both read paths.
-fn assert_paths_match(
-    storage: &(Arc<Schema>, Vec<RecordBatch>),
-    rest: &(Arc<Schema>, Vec<RecordBatch>),
-) {
+fn assert_paths_match(storage: &(Arc<Schema>, Vec<RecordBatch>), rest: &(Arc<Schema>, Vec<RecordBatch>)) {
     let (storage_schema, storage_batches) = storage;
     let (rest_schema, rest_batches) = rest;
     assert_storage_read_layout(storage_batches, rest_batches, "the Storage Read side");
     assert_eq!(row_count(storage_batches), STORAGE_READ_ROWS);
     for (path, schema) in [("Storage Read", storage_schema), ("REST", rest_schema)] {
         assert_eq!(
-            schema
-                .metadata()
-                .get(BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE),
+            schema.metadata().get(BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE),
             Some(&"SELECT".to_owned()),
             "{path} lost the statement type"
         );
@@ -249,10 +229,7 @@ fn assert_paths_match(
 
     let storage_columns = concatenated(storage_schema, storage_batches);
     let rest_columns = concatenated(rest_schema, rest_batches);
-    for ((storage_column, rest_column), field) in storage_columns
-        .iter()
-        .zip(&rest_columns)
-        .zip(storage_schema.fields())
+    for ((storage_column, rest_column), field) in storage_columns.iter().zip(&rest_columns).zip(storage_schema.fields())
     {
         assert_eq!(
             storage_column,
@@ -319,17 +296,12 @@ fn storage_read_permission_denied_falls_back_to_rest() {
         "BigQuery must execute as the impersonated service account"
     );
     let opt_out = BigQueryConnectionOption::UseStorageApiDisabledClient;
-    assert_eq!(
-        option_string(&connection, opt_out),
-        ADBC_OPTION_VALUE_DISABLED
-    );
+    assert_eq!(option_string(&connection, opt_out), ADBC_OPTION_VALUE_DISABLED);
 
     let mut statement = prepare_query(&mut connection, &storage_read_row_sequence(" ORDER BY n"));
     let (schema, batches) = read_all(&mut statement);
     assert_eq!(
-        schema
-            .metadata()
-            .get(BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE),
+        schema.metadata().get(BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE),
         Some(&"SELECT".to_owned())
     );
     assert_eq!(int64_column(&batches), ascending());
@@ -394,11 +366,7 @@ fn reads_a_storage_read_sized_query_partition() {
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
 fn a_partition_keeps_the_result_options_of_its_statement() {
     let mut connection = connect(project());
-    let mut statement = storage_path_statement(
-        &mut connection,
-        &storage_read_row_sequence(" ORDER BY n"),
-        false,
-    );
+    let mut statement = storage_path_statement(&mut connection, &storage_read_row_sequence(" ORDER BY n"), false);
     let batches = read_only_partition(&connection, &mut statement);
     assert_eq!(row_count(&batches), STORAGE_READ_ROWS);
     assert!(
@@ -414,17 +382,12 @@ fn a_partition_keeps_the_result_options_of_its_statement() {
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
 fn reads_partitions_written_where_storage_read_refuses_a_session() {
     let mut connection = connect_with_dataset_at("US");
-    for (options, decorator) in [
-        ("", "$20240101"),
-        (" OPTIONS(require_partition_filter = true)", ""),
-    ] {
+    for (options, decorator) in [("", "$20240101"), (" OPTIONS(require_partition_filter = true)", "")] {
         let table = scratch_table("storage_read_partition");
         let _drop_table = DropTable::table(&table);
         execute_sql(
             &mut connection,
-            &format!(
-                "CREATE TABLE `{table}` (n INT64, d DATE, padding STRING) PARTITION BY d{options}"
-            ),
+            &format!("CREATE TABLE `{table}` (n INT64, d DATE, padding STRING) PARTITION BY d{options}"),
         );
         let mut statement = prepare_query(
             &mut connection,
@@ -444,11 +407,7 @@ fn reads_partitions_written_where_storage_read_refuses_a_session() {
             BigQueryWriteDisposition::WriteTruncate,
         );
         let batches = read_only_partition(&connection, &mut statement);
-        assert_eq!(
-            row_count(&batches),
-            STORAGE_READ_ROWS,
-            "{options}{decorator}"
-        );
+        assert_eq!(row_count(&batches), STORAGE_READ_ROWS, "{options}{decorator}");
     }
 }
 
@@ -547,11 +506,7 @@ fn reads_a_partition_of_required_fields_and_flexible_names_through_storage_read(
         &first_child(schema.field(1)),
         &first_child(schema.field(2)),
     ] {
-        assert!(
-            !field.is_nullable(),
-            "{} lost its REQUIRED mode",
-            field.name()
-        );
+        assert!(!field.is_nullable(), "{} lost its REQUIRED mode", field.name());
     }
     assert_eq!(schema.field(3).name(), "flexible name-é");
     assert!(
@@ -584,11 +539,7 @@ fn partitions_read_their_destination_table_as_their_job_left_it() {
             BigQueryStatementOption::DestinationTable,
             table.as_str(),
         );
-        set_option(
-            &mut statement,
-            BigQueryStatementOption::WriteDisposition,
-            disposition,
-        );
+        set_option(&mut statement, BigQueryStatementOption::WriteDisposition, disposition);
         if !storage_read {
             set_option(
                 &mut statement,
@@ -601,12 +552,7 @@ fn partitions_read_their_destination_table_as_their_job_left_it() {
         result.partitions.pop().unwrap()
     };
     let storage_read = write(1, rows, BigQueryWriteDisposition::WriteAppend, true);
-    let rest_pages = write(
-        rows + 1,
-        2 * rows,
-        BigQueryWriteDisposition::WriteAppend,
-        false,
-    );
+    let rest_pages = write(rows + 1, 2 * rows, BigQueryWriteDisposition::WriteAppend, false);
     let complete_page = write(-1, -1, BigQueryWriteDisposition::WriteTruncate, true);
     write(-2, -2, BigQueryWriteDisposition::WriteAppend, true);
 
@@ -671,11 +617,7 @@ fn reads_a_row_too_large_for_rest_through_storage_read() {
     let big = typed::<arrow_array::StringArray>(&columns[1]);
     assert!((0..2).all(|row| big.value(row).len() == 21_000_000));
 
-    let (_, failure) = execute_failure(&mut storage_path_statement(
-        &mut connection,
-        LARGE_ROWS,
-        false,
-    ));
+    let (_, failure) = execute_failure(&mut storage_path_statement(&mut connection, LARGE_ROWS, false));
     assert!(
         failure.contains("20 MiB") && failure.contains("use_storage_api_disabled_client"),
         "{failure}"
@@ -718,8 +660,7 @@ fn reads_a_later_row_too_large_for_rest_through_storage_read() {
 #[test]
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
 fn reads_an_empty_result_through_both_read_settings() {
-    const EMPTY: &str =
-        "SELECT n, CAST(n AS STRING) AS s FROM UNNEST(GENERATE_ARRAY(1, 10)) AS n WHERE n < 0";
+    const EMPTY: &str = "SELECT n, CAST(n AS STRING) AS s FROM UNNEST(GENERATE_ARRAY(1, 10)) AS n WHERE n < 0";
 
     let mut connection = connect(project());
     for storage_read in [true, false] {
@@ -768,8 +709,7 @@ fn an_interval_past_arrows_time_part_is_invalid_data_on_both_paths() {
                 let failure = source.downcast::<Error>().unwrap();
                 assert_eq!(failure.status, Status::InvalidData, "{}", failure.message);
                 assert!(
-                    failure.message.contains("Storage Read rows")
-                        && failure.message.contains("OUT_OF_RANGE"),
+                    failure.message.contains("Storage Read rows") && failure.message.contains("OUT_OF_RANGE"),
                     "{}",
                     failure.message
                 );

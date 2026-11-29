@@ -41,19 +41,14 @@ fn shared_driver() -> Result<&'static BigQueryDriver> {
 
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
-pub(super) unsafe extern "C" fn database_init(
-    database: *mut AdbcDatabase,
-    error: *mut AdbcError,
-) -> AdbcStatusCode {
+pub(super) unsafe extern "C" fn database_init(database: *mut AdbcDatabase, error: *mut AdbcError) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
         with_state(database, error, |state| {
             let options = state.pending(KIND)?;
             // `new_database_with_opts` owns the ordering rules (URI first, explicit options
             // override it). It takes `&mut self`, so it runs on a clone of the shared driver.
-            let database = shared_driver()?
-                .clone()
-                .new_database_with_opts(options.clone())?;
+            let database = shared_driver()?.clone().new_database_with_opts(options.clone())?;
             *state = State::Ready(database);
             Ok(())
         })

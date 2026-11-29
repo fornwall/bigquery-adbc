@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use adbc_core::error::Result;
 use arrow_array::{
-    Array, ArrayRef, BooleanArray, Int16Array, Int32Array, ListArray, RecordBatch,
-    RecordBatchIterator, RecordBatchReader, StringArray, StructArray, UnionArray, new_empty_array,
+    Array, ArrayRef, BooleanArray, Int16Array, Int32Array, ListArray, RecordBatch, RecordBatchIterator,
+    RecordBatchReader, StringArray, StructArray, UnionArray, new_empty_array,
 };
 use arrow_buffer::{NullBufferBuilder, OffsetBufferBuilder, ScalarBuffer};
 use arrow_schema::{DataType, Field, Fields, UnionMode};
@@ -34,10 +34,7 @@ pub(super) fn dense_union(
             members
                 .iter()
                 .find(|(member, _)| *member == type_id)
-                .map_or_else(
-                    || new_empty_array(field.data_type()),
-                    |(_, array)| array.clone(),
-                )
+                .map_or_else(|| new_empty_array(field.data_type()), |(_, array)| array.clone())
         })
         .collect();
     Ok(UnionArray::try_new(
@@ -103,9 +100,7 @@ pub(super) fn string_column(values: &mut dyn Iterator<Item = &str>) -> StringArr
 }
 
 #[inline(never)]
-pub(super) fn optional_string_column(
-    values: &mut dyn Iterator<Item = Option<&str>>,
-) -> StringArray {
+pub(super) fn optional_string_column(values: &mut dyn Iterator<Item = Option<&str>>) -> StringArray {
     values.collect()
 }
 
@@ -143,9 +138,7 @@ pub(super) fn struct_fields(data_type: &DataType) -> Fields {
 }
 
 /// A reader over exactly `batch`.
-pub(super) fn single_batch_reader(
-    batch: RecordBatch,
-) -> Box<dyn RecordBatchReader + Send + 'static> {
+pub(super) fn single_batch_reader(batch: RecordBatch) -> Box<dyn RecordBatchReader + Send + 'static> {
     let schema = batch.schema();
     Box::new(RecordBatchIterator::new(std::iter::once(Ok(batch)), schema))
 }

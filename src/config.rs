@@ -140,27 +140,11 @@ impl DatabaseConfig {
         let authentication_type = self.authentication_type;
         let user = &self.user_authentication;
         let configured = [
-            (
-                self.credentials.is_some(),
-                O::AuthenticationCredentials,
-                JSON,
-            ),
-            (
-                self.credentials_type.is_some(),
-                O::AuthenticationCredentialsType,
-                JSON,
-            ),
+            (self.credentials.is_some(), O::AuthenticationCredentials, JSON),
+            (self.credentials_type.is_some(), O::AuthenticationCredentialsType, JSON),
             (user.client_id.is_some(), O::AuthenticationClientId, USER),
-            (
-                user.client_secret.is_some(),
-                O::AuthenticationClientSecret,
-                USER,
-            ),
-            (
-                user.refresh_token.is_some(),
-                O::AuthenticationRefreshToken,
-                USER,
-            ),
+            (user.client_secret.is_some(), O::AuthenticationClientSecret, USER),
+            (user.refresh_token.is_some(), O::AuthenticationRefreshToken, USER),
             (
                 user.access_token_endpoint.is_some(),
                 O::AuthenticationAccessTokenEndpoint,
@@ -173,24 +157,14 @@ impl DatabaseConfig {
                 .values()
                 .map(|(value, option)| (value.is_some(), option, EXTERNAL)),
         )
-        .chain([(
-            self.access_token.is_some(),
-            O::AuthenticationAccessToken,
-            TOKEN,
-        )]);
+        .chain([(self.access_token.is_some(), O::AuthenticationAccessToken, TOKEN)]);
         for (set, option, readers) in configured {
             if set && !readers.contains(&authentication_type) {
-                return Err(reject_unused_credential(
-                    option,
-                    authentication_type,
-                    readers,
-                ));
+                return Err(reject_unused_credential(option, authentication_type, readers));
             }
         }
         // These types mint no token, so a scope list would be silently dropped.
-        if !self.scopes.is_empty()
-            && matches!(authentication_type, A::TemporaryAccessToken | A::Anonymous)
-        {
+        if !self.scopes.is_empty() && matches!(authentication_type, A::TemporaryAccessToken | A::Anonymous) {
             return Err(invalid_argument(format!(
                 "BigQuery option {} cannot be used with bigquery.auth_type {:?}, which mints no \
                  token; unset it and supply a token that carries the scopes, or use an \
@@ -250,9 +224,7 @@ impl DatabaseConfig {
     /// other service require HTTPS to a Google API host or `bigquery.allow_untrusted_endpoint`.
     fn validate_endpoints(&self) -> Result<()> {
         // An anonymous credential mints no token, so there is nothing an endpoint can capture.
-        if self.authentication_type != BigQueryAuthenticationType::Anonymous
-            && !self.allow_untrusted_endpoint
-        {
+        if self.authentication_type != BigQueryAuthenticationType::Anonymous && !self.allow_untrusted_endpoint {
             self.validate_service_endpoints()?;
         }
         self.validate_credential_urls()
@@ -272,8 +244,7 @@ impl DatabaseConfig {
                     option.as_str()
                 ))
             })?;
-            let explicit_rest_endpoint =
-                kind == ServiceEndpointKind::BigQuery && !self.endpoint_from_uri;
+            let explicit_rest_endpoint = kind == ServiceEndpointKind::BigQuery && !self.endpoint_from_uri;
             if explicit_rest_endpoint || (scheme == "https" && is_google_api_host(host)) {
                 continue;
             }

@@ -24,27 +24,15 @@ fn credential_options_without_their_authentication_type_are_rejected() {
                 config.credentials_type = Some(BigQueryCredentialsType::ServiceAccount);
             },
         ),
-        (
-            "bigquery.auth.client_id",
-            "\"user_authentication\"",
-            |config| {
-                config.user_authentication.client_id = Some(Arc::from("id"));
-            },
-        ),
-        (
-            "bigquery.auth.client_secret",
-            "\"user_authentication\"",
-            |config| {
-                config.user_authentication.client_secret = Some(Secret::from("secret"));
-            },
-        ),
-        (
-            "bigquery.auth.refresh_token",
-            "\"user_authentication\"",
-            |config| {
-                config.user_authentication.refresh_token = Some(Secret::from("token"));
-            },
-        ),
+        ("bigquery.auth.client_id", "\"user_authentication\"", |config| {
+            config.user_authentication.client_id = Some(Arc::from("id"));
+        }),
+        ("bigquery.auth.client_secret", "\"user_authentication\"", |config| {
+            config.user_authentication.client_secret = Some(Secret::from("secret"));
+        }),
+        ("bigquery.auth.refresh_token", "\"user_authentication\"", |config| {
+            config.user_authentication.refresh_token = Some(Secret::from("token"));
+        }),
     ] {
         let settings = settings(apply);
         let error = ClientConfiguration::build(&settings).unwrap_err();
@@ -52,9 +40,7 @@ fn credential_options_without_their_authentication_type_are_rejected() {
         assert!(
             error.message.contains(&format!("{option} is set"))
                 && error.message.contains(required)
-                && error
-                    .message
-                    .contains(settings.authentication_type.as_str()),
+                && error.message.contains(settings.authentication_type.as_str()),
             "{option}: {}",
             error.message
         );
@@ -82,12 +68,9 @@ fn anonymous_authentication_still_rejects_quota_project_and_impersonation() {
                 config.impersonation.lifetime = Some(Duration::from_secs(60));
             }) as &dyn Fn(&mut DatabaseConfig),
         ),
-        (
-            "bigquery.impersonate.delegates",
-            &|config: &mut DatabaseConfig| {
-                config.impersonation.delegates = vec![Arc::from("first@example.com")];
-            },
-        ),
+        ("bigquery.impersonate.delegates", &|config: &mut DatabaseConfig| {
+            config.impersonation.delegates = vec![Arc::from("first@example.com")];
+        }),
         (
             "bigquery.impersonate.target_principal",
             &|config: &mut DatabaseConfig| {
@@ -97,21 +80,15 @@ fn anonymous_authentication_still_rejects_quota_project_and_impersonation() {
         // Scopes do not turn impersonation on (dbt 2.0 sets them on every connection), but
         // under `anonymous` they can shape nothing, so they are refused rather than dropped, like
         // `bigquery.auth.scopes`.
-        (
-            "bigquery.impersonate.scopes",
-            &|config: &mut DatabaseConfig| {
-                config.impersonation.scopes =
-                    vec![Arc::from("https://www.googleapis.com/auth/bigquery")];
-            },
-        ),
+        ("bigquery.impersonate.scopes", &|config: &mut DatabaseConfig| {
+            config.impersonation.scopes = vec![Arc::from("https://www.googleapis.com/auth/bigquery")];
+        }),
     ] {
         let impersonation = settings(|config| {
             config.authentication_type = BigQueryAuthenticationType::Anonymous;
             configure(config);
         });
-        let message = ClientConfiguration::build(&impersonation)
-            .unwrap_err()
-            .message;
+        let message = ClientConfiguration::build(&impersonation).unwrap_err().message;
         assert!(
             message.starts_with(&format!(
                 "BigQuery option {option} cannot be used with bigquery.auth_type \"anonymous\""
@@ -127,13 +104,9 @@ fn anonymous_authentication_still_rejects_quota_project_and_impersonation() {
 fn a_missing_impersonation_target_is_refused_before_the_source_is_read() {
     let mut missing_target = json_credential_file("/nonexistent/bigquery-adbc-key.json");
     missing_target.impersonation.lifetime = Some(Duration::from_secs(60));
-    let message = ClientConfiguration::build(&missing_target)
-        .unwrap_err()
-        .message;
+    let message = ClientConfiguration::build(&missing_target).unwrap_err().message;
     assert!(
-        message.starts_with(
-            "BigQuery option bigquery.impersonate.target_principal is required once any of"
-        ),
+        message.starts_with("BigQuery option bigquery.impersonate.target_principal is required once any of"),
         "{message}"
     );
 }
@@ -186,10 +159,9 @@ fn credential_scopes_are_refused_by_the_types_that_mint_no_token() {
 fn configuration_rejections_name_the_option_the_way_every_other_one_does() {
     let unparseable = settings(|config| {
         config.authentication_type = BigQueryAuthenticationType::ApplicationDefault;
-        config.endpoints.set(
-            ServiceEndpointKind::BigQuery,
-            Some("bigquery.googleapis.com"),
-        );
+        config
+            .endpoints
+            .set(ServiceEndpointKind::BigQuery, Some("bigquery.googleapis.com"));
     });
     assert_eq!(
         unparseable.validate_endpoints().unwrap_err().message,
@@ -225,9 +197,6 @@ fn configuration_rejections_name_the_option_the_way_every_other_one_does() {
              for \"json_credential_file\", or to the document itself for \"json_credential_string\"",
         ),
     ] {
-        assert_eq!(
-            ClientConfiguration::build(&settings).unwrap_err().message,
-            expected
-        );
+        assert_eq!(ClientConfiguration::build(&settings).unwrap_err().message, expected);
     }
 }

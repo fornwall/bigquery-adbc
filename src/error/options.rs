@@ -41,12 +41,8 @@ fn recognized_key_guidance(kind: &str, key: &str, getter: bool) -> Option<String
     // the same value is its effective default.
     if getter && kind == "statement" {
         let default = match BigQueryDatabaseOption::from_name(key) {
-            Some(BigQueryDatabaseOption::ProjectId) => {
-                Some((BigQueryStatementOption::DefaultProjectId, "project"))
-            }
-            Some(BigQueryDatabaseOption::DatasetId) => {
-                Some((BigQueryStatementOption::DefaultDatasetId, "dataset"))
-            }
+            Some(BigQueryDatabaseOption::ProjectId) => Some((BigQueryStatementOption::DefaultProjectId, "project")),
+            Some(BigQueryDatabaseOption::DatasetId) => Some((BigQueryStatementOption::DefaultDatasetId, "dataset")),
             _ => None,
         };
         if let Some((default, what)) = default {
@@ -63,9 +59,7 @@ fn recognized_key_guidance(kind: &str, key: &str, getter: bool) -> Option<String
     // driver takes both per connection) with where they go.
     let scopes = other_option_scopes(kind, key);
     if let [scope] = scopes[..] {
-        return Some(format!(
-            "; that is a BigQuery {scope} option, so {access} the {scope}"
-        ));
+        return Some(format!("; that is a BigQuery {scope} option, so {access} the {scope}"));
     }
     if !scopes.is_empty() {
         return Some(format!(
@@ -79,9 +73,7 @@ fn recognized_key_guidance(kind: &str, key: &str, getter: bool) -> Option<String
             let &(_, scope) = ADBC_OPTION_SCOPES
                 .iter()
                 .find(|&&(standard, scope)| standard == key && scope != kind)?;
-            Some(format!(
-                "; that is an ADBC {scope} option, so {access} the {scope}"
-            ))
+            Some(format!("; that is an ADBC {scope} option, so {access} the {scope}"))
         })
 }
 
@@ -112,10 +104,9 @@ const ADBC_OPTION_SCOPES: [(&str, &str); 13] = {
     use adbc_core::constants::{
         ADBC_CONNECTION_OPTION_AUTOCOMMIT, ADBC_CONNECTION_OPTION_CURRENT_CATALOG,
         ADBC_CONNECTION_OPTION_CURRENT_DB_SCHEMA, ADBC_CONNECTION_OPTION_ISOLATION_LEVEL,
-        ADBC_CONNECTION_OPTION_READ_ONLY, ADBC_INGEST_OPTION_MODE,
-        ADBC_INGEST_OPTION_TARGET_CATALOG, ADBC_INGEST_OPTION_TARGET_DB_SCHEMA,
-        ADBC_INGEST_OPTION_TARGET_TABLE, ADBC_INGEST_OPTION_TEMPORARY, ADBC_OPTION_URI,
-        ADBC_STATEMENT_OPTION_INCREMENTAL,
+        ADBC_CONNECTION_OPTION_READ_ONLY, ADBC_INGEST_OPTION_MODE, ADBC_INGEST_OPTION_TARGET_CATALOG,
+        ADBC_INGEST_OPTION_TARGET_DB_SCHEMA, ADBC_INGEST_OPTION_TARGET_TABLE, ADBC_INGEST_OPTION_TEMPORARY,
+        ADBC_OPTION_URI, ADBC_STATEMENT_OPTION_INCREMENTAL,
     };
     [
         (ADBC_OPTION_URI, "database"),
@@ -153,8 +144,7 @@ fn refused_standard_option(key: &str) -> Option<String> {
             BigQueryDatabaseOption::AuthenticationType.as_str(),
             BigQueryDatabaseOption::AuthenticationCredentials.as_str(),
         )),
-        constants::ADBC_STATEMENT_OPTION_PROGRESS
-        | constants::ADBC_STATEMENT_OPTION_MAX_PROGRESS => Some(format!(
+        constants::ADBC_STATEMENT_OPTION_PROGRESS | constants::ADBC_STATEMENT_OPTION_MAX_PROGRESS => Some(format!(
             "; {} and {} are read-only; read them with AdbcStatementGetOptionDouble while an \
              execute runs",
             constants::ADBC_STATEMENT_OPTION_PROGRESS,
@@ -204,14 +194,8 @@ fn refused_go_option(key: &str) -> Option<&'static str> {
 fn other_option_scopes(kind: &str, key: &str) -> Vec<&'static str> {
     [
         ("database", BigQueryDatabaseOption::from_name(key).is_some()),
-        (
-            "connection",
-            BigQueryConnectionOption::from_name(key).is_some(),
-        ),
-        (
-            "statement",
-            BigQueryStatementOption::from_name(key).is_some(),
-        ),
+        ("connection", BigQueryConnectionOption::from_name(key).is_some()),
+        ("statement", BigQueryStatementOption::from_name(key).is_some()),
     ]
     .into_iter()
     .filter(|&(scope, known)| known && scope != kind)
@@ -299,12 +283,7 @@ pub(crate) fn wrong_option_type(key: &str, actual: OptionKind, requested: &str) 
 /// reports its actual type and the type it was requested as, anything else is an unknown option.
 #[cold]
 #[inline(never)]
-pub(crate) fn unknown_or_wrong_type(
-    scope: &str,
-    key: &str,
-    kind: Option<OptionKind>,
-    requested: &str,
-) -> Error {
+pub(crate) fn unknown_or_wrong_type(scope: &str, key: &str, kind: Option<OptionKind>, requested: &str) -> Error {
     match kind {
         Some(actual) => wrong_option_type(key, actual, requested),
         None => option_get_refusal(scope, key),

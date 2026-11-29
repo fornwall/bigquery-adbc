@@ -35,9 +35,7 @@ fn invalid_ingest_values_do_not_appear_in_errors() {
             "within one day",
         ),
         (
-            Arc::new(TimestampMicrosecondArray::from(vec![
-                876_543_210_987_654_321,
-            ])),
+            Arc::new(TimestampMicrosecondArray::from(vec![876_543_210_987_654_321])),
             "876543210987654321",
             "years 1 to 9999",
         ),
@@ -58,9 +56,7 @@ fn invalid_ingest_values_do_not_appear_in_errors() {
             "month component",
         ),
         (
-            Arc::new(IntervalDayTimeArray::from(vec![IntervalDayTime::new(
-                4_567_890, 0,
-            )])),
+            Arc::new(IntervalDayTimeArray::from(vec![IntervalDayTime::new(4_567_890, 0)])),
             "4567890",
             "day component",
         ),
@@ -143,9 +139,10 @@ fn normalizes_null_and_noncanonical_lists() {
         ),
         (
             "null lists nested in structs",
-            in_struct(Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(
-                vec![None, Some(vec![Some(1)])],
-            ))),
+            in_struct(Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(vec![
+                None,
+                Some(vec![Some(1)]),
+            ]))),
             &[0, 0, 1],
             &[1],
         ),
@@ -248,11 +245,7 @@ fn preserves_canonical_list_values_without_copying() {
 #[test]
 fn canonical_decimal_lists_retain_inherited_item_metadata_without_copying_values() {
     let numeric = decimal_array(Decimal128Array::from(vec![1, 2]), 38, 9);
-    let bignumeric = decimal_array(
-        Decimal256Array::from(vec![i256::ONE, i256::MINUS_ONE]),
-        76,
-        38,
-    );
+    let bignumeric = decimal_array(Decimal256Array::from(vec![i256::ONE, i256::MINUS_ONE]), 76, 38);
 
     for (element_type, values) in [("NUMERIC", numeric), ("BIGNUMERIC", bignumeric)] {
         let list = Arc::new(ListArray::new(
@@ -322,10 +315,7 @@ fn rejects_values_longer_than_their_declared_maximum_length() {
         let schema = Arc::new(Schema::new(vec![field]));
         let normalized_schema = Arc::new(normalize_schema(&schema).unwrap());
         arrow_schema_to_bigquery(&normalized_schema).unwrap();
-        normalize_batch(
-            RecordBatch::try_new(schema, vec![column]).unwrap(),
-            normalized_schema,
-        )
+        normalize_batch(RecordBatch::try_new(schema, vec![column]).unwrap(), normalized_schema)
     };
 
     // Three characters fit a limit of three however many bytes they take.
@@ -346,16 +336,12 @@ fn rejects_values_longer_than_their_declared_maximum_length() {
 
     let failure = normalize(
         limited("hash", DataType::Binary, "2"),
-        Arc::new(arrow_array::BinaryArray::from(vec![
-            &b"ab"[..],
-            &b"abc"[..],
-        ])),
+        Arc::new(arrow_array::BinaryArray::from(vec![&b"ab"[..], &b"abc"[..]])),
     )
     .unwrap_err();
     assert_message(&failure, &["3 bytes at row 1"]);
 
-    let mut builder =
-        arrow_array::builder::ListBuilder::new(arrow_array::builder::StringBuilder::new());
+    let mut builder = arrow_array::builder::ListBuilder::new(arrow_array::builder::StringBuilder::new());
     builder.append_value([Some("a")]);
     builder.append_value([Some("b"), Some("toolong")]);
     let tags = Arc::new(builder.finish()) as ArrayRef;

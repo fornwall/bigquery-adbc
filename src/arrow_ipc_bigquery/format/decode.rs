@@ -8,10 +8,7 @@ use arrow_schema::{DataType, IntervalUnit, TimeUnit};
 
 use crate::types::MAX_SCHEMA_NESTING_DEPTH;
 
-use super::{
-    Field, FormatError, I64Pairs, IpcType, KeyValue, MessageHeader, RecordBatchMessage,
-    SchemaMessage, slot,
-};
+use super::{Field, FormatError, I64Pairs, IpcType, KeyValue, MessageHeader, RecordBatchMessage, SchemaMessage, slot};
 
 /// Decode and fully validate one Arrow IPC `Message` FlatBuffer.
 #[cfg(test)]
@@ -21,9 +18,7 @@ pub(crate) fn decode_message(bytes: &[u8]) -> Result<MessageHeader<'_>, FormatEr
 
 /// Decode and fully validate one Arrow IPC `Message` FlatBuffer, returning its header and the
 /// body length its envelope declares.
-pub(crate) fn decode_message_and_body_length(
-    bytes: &[u8],
-) -> Result<(MessageHeader<'_>, i64), FormatError> {
+pub(crate) fn decode_message_and_body_length(bytes: &[u8]) -> Result<(MessageHeader<'_>, i64), FormatError> {
     let message = Table::root(bytes)?;
     match message.scalar_i16(slot::MESSAGE_VERSION, 0)? {
         3 | 4 => {}
@@ -31,9 +26,7 @@ pub(crate) fn decode_message_and_body_length(
     }
     let body_length = message.scalar_i64(slot::MESSAGE_BODY_LENGTH, 0)?;
     if body_length < 0 {
-        return Err(FormatError::invalid(
-            "negative Arrow IPC message body length",
-        ));
+        return Err(FormatError::invalid("negative Arrow IPC message body length"));
     }
     // Bounds-checked but not walked: no caller reads a message's own metadata, and following
     // aliased entries would cost every record batch.
@@ -96,10 +89,7 @@ impl ExpansionBudget {
     }
 }
 
-fn parse_schema<'a>(
-    table: Table<'a>,
-    budget: &mut ExpansionBudget,
-) -> Result<SchemaMessage<'a>, FormatError> {
+fn parse_schema<'a>(table: Table<'a>, budget: &mut ExpansionBudget) -> Result<SchemaMessage<'a>, FormatError> {
     if table.scalar_i16(slot::SCHEMA_ENDIANNESS, 0)? != 0 {
         return Err(FormatError::Unsupported(
             "big-endian Arrow IPC schemas are not supported".to_owned(),
@@ -142,9 +132,7 @@ fn parse_fields<'a>(
             .table(slot::FIELD_TYPE)?
             .ok_or_else(|| FormatError::missing("field type union value"))?;
         let data_type = parse_type(type_tag, type_table, budget).map_err(|error| match error {
-            FormatError::Unsupported(message) => {
-                FormatError::Unsupported(format!("field {name:?} has an {message}"))
-            }
+            FormatError::Unsupported(message) => FormatError::Unsupported(format!("field {name:?} has an {message}")),
             invalid => invalid,
         })?;
         // Presence alone decides: documented BigQuery mappings never carry dictionaries.
@@ -188,11 +176,7 @@ fn validate_child_count(data_type: &IpcType, children: usize) -> Result<(), Form
     }
 }
 
-fn parse_type(
-    tag: u8,
-    table: Table<'_>,
-    budget: &mut ExpansionBudget,
-) -> Result<IpcType, FormatError> {
+fn parse_type(tag: u8, table: Table<'_>, budget: &mut ExpansionBudget) -> Result<IpcType, FormatError> {
     Ok(IpcType::Leaf(match tag {
         2 => {
             let bit_width = table.scalar_i32(slot::TYPE_VALUE_0, 0)?;
@@ -282,16 +266,10 @@ fn parse_decimal(table: Table<'_>) -> Result<DataType, FormatError> {
     let precision = table.scalar_i32(slot::TYPE_VALUE_0, 0)?;
     let scale = table.scalar_i32(slot::TYPE_VALUE_1, 0)?;
     let bit_width = table.scalar_i32(slot::TYPE_VALUE_2, 128)?;
-    let precision = u8::try_from(precision).map_err(|_| {
-        FormatError::Schema(format!(
-            "Arrow IPC decimal precision {precision} does not fit in u8"
-        ))
-    })?;
-    let scale = i8::try_from(scale).map_err(|_| {
-        FormatError::Schema(format!(
-            "Arrow IPC decimal scale {scale} does not fit in i8"
-        ))
-    })?;
+    let precision = u8::try_from(precision)
+        .map_err(|_| FormatError::Schema(format!("Arrow IPC decimal precision {precision} does not fit in u8")))?;
+    let scale = i8::try_from(scale)
+        .map_err(|_| FormatError::Schema(format!("Arrow IPC decimal scale {scale} does not fit in i8")))?;
     Ok(match bit_width {
         32 => DataType::Decimal32(precision, scale),
         64 => DataType::Decimal64(precision, scale),
@@ -337,15 +315,10 @@ fn parse_metadata<'a>(
     Ok(metadata)
 }
 
-fn parse_record_batch(
-    table: Table<'_>,
-    body_length: i64,
-) -> Result<RecordBatchMessage<'_>, FormatError> {
+fn parse_record_batch(table: Table<'_>, body_length: i64) -> Result<RecordBatchMessage<'_>, FormatError> {
     let length = table.scalar_i64(slot::RECORD_LENGTH, 0)?;
     if length < 0 {
-        return Err(FormatError::invalid(
-            "negative Arrow IPC record-batch length",
-        ));
+        return Err(FormatError::invalid("negative Arrow IPC record-batch length"));
     }
     let nodes = table
         .pair_vector(slot::RECORD_NODES)?
@@ -367,9 +340,7 @@ fn parse_record_batch(
             .checked_add(length)
             .filter(|&end| offset >= 0 && length >= 0 && end <= body_length)
         else {
-            return Err(FormatError::invalid(
-                "Arrow IPC buffer lies outside the message body",
-            ));
+            return Err(FormatError::invalid("Arrow IPC buffer lies outside the message body"));
         };
         if length == 0 {
             continue;
@@ -403,14 +374,11 @@ fn parse_record_batch(
         .scalar_vector::<8>(slot::RECORD_VARIADIC_COUNTS)?
         .unwrap_or_default();
     if counts.iter().any(|count| i64::from_le_bytes(*count) < 0) {
-        return Err(FormatError::invalid(
-            "negative Arrow IPC variadic buffer count",
-        ));
+        return Err(FormatError::invalid("negative Arrow IPC variadic buffer count"));
     }
     if !counts.is_empty() {
         return Err(FormatError::Unsupported(
-            "variadic Arrow IPC buffers are outside the BigQuery Storage Read type mapping"
-                .to_owned(),
+            "variadic Arrow IPC buffers are outside the BigQuery Storage Read type mapping".to_owned(),
         ));
     }
     Ok(RecordBatchMessage {
@@ -455,9 +423,7 @@ impl<'a> Table<'a> {
                 .ok_or_else(|| FormatError::invalid("overflowing Arrow IPC vtable"))?,
         )? as usize;
         if vtable_len < 4 || !vtable_len.is_multiple_of(2) || object_len < 4 {
-            return Err(FormatError::invalid(
-                "invalid Arrow IPC FlatBuffer table header",
-            ));
+            return Err(FormatError::invalid("invalid Arrow IPC FlatBuffer table header"));
         }
         checked_range(bytes, vtable, vtable_len)?;
         checked_range(bytes, position, object_len)?;
@@ -485,9 +451,7 @@ impl<'a> Table<'a> {
             return Ok(None);
         }
         if offset >= self.object_len {
-            return Err(FormatError::invalid(
-                "Arrow IPC FlatBuffer field is outside its table",
-            ));
+            return Err(FormatError::invalid("Arrow IPC FlatBuffer field is outside its table"));
         }
         Ok(Some(offset))
     }
@@ -497,13 +461,8 @@ impl<'a> Table<'a> {
         let Some(offset) = self.field(slot)? else {
             return Ok(None);
         };
-        if offset
-            .checked_add(size)
-            .is_none_or(|end| end > self.object_len)
-        {
-            return Err(FormatError::invalid(
-                "Arrow IPC scalar field extends beyond its table",
-            ));
+        if offset.checked_add(size).is_none_or(|end| end > self.object_len) {
+            return Err(FormatError::invalid("Arrow IPC scalar field extends beyond its table"));
         }
         self.position
             .checked_add(offset)
@@ -558,16 +517,10 @@ impl<'a> Table<'a> {
     }
 
     fn table(&self, slot: u16) -> Result<Option<Self>, FormatError> {
-        self.target(slot)?
-            .map(|at| Table::new(self.bytes, at))
-            .transpose()
+        self.target(slot)?.map(|at| Table::new(self.bytes, at)).transpose()
     }
 
-    fn string(
-        &self,
-        slot: u16,
-        budget: &mut ExpansionBudget,
-    ) -> Result<Option<&'a str>, FormatError> {
+    fn string(&self, slot: u16, budget: &mut ExpansionBudget) -> Result<Option<&'a str>, FormatError> {
         self.target(slot)?
             .map(|at| read_string(self.bytes, at, budget))
             .transpose()
@@ -589,13 +542,8 @@ impl<'a> Table<'a> {
     }
 
     /// The vector of `N`-byte scalars or structs at `slot`, as little-endian element bytes.
-    fn scalar_vector<const N: usize>(
-        &self,
-        slot: u16,
-    ) -> Result<Option<&'a [[u8; N]]>, FormatError> {
-        self.target(slot)?
-            .map(|at| read_vector(self.bytes, at))
-            .transpose()
+    fn scalar_vector<const N: usize>(&self, slot: u16) -> Result<Option<&'a [[u8; N]]>, FormatError> {
+        self.target(slot)?.map(|at| read_vector(self.bytes, at)).transpose()
     }
 
     /// The vector of `FieldNode` or `Buffer` structs at `slot`, each split into its two i64s.
@@ -640,9 +588,9 @@ impl<'a> TableVector<'a> {
                 0 => Err(FormatError::invalid("zero Arrow IPC table-vector offset")),
                 offset => Table::new(
                     self.bytes,
-                    element.checked_add(offset).ok_or_else(|| {
-                        FormatError::invalid("overflowing Arrow IPC table-vector offset")
-                    })?,
+                    element
+                        .checked_add(offset)
+                        .ok_or_else(|| FormatError::invalid("overflowing Arrow IPC table-vector offset"))?,
                 ),
             }
         })
@@ -658,11 +606,7 @@ fn checked_range(bytes: &[u8], start: usize, len: usize) -> Result<(), FormatErr
 }
 
 /// Reads the string at `position`, charging its length to `budget` before its bytes are checked.
-fn read_string<'a>(
-    bytes: &'a [u8],
-    position: usize,
-    budget: &mut ExpansionBudget,
-) -> Result<&'a str, FormatError> {
+fn read_string<'a>(bytes: &'a [u8], position: usize, budget: &mut ExpansionBudget) -> Result<&'a str, FormatError> {
     let len = read_u32(bytes, position)? as usize;
     // The contents, then the NUL terminator FlatBuffers writes after every string.
     let terminated = position

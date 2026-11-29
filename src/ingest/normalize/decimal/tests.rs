@@ -16,10 +16,7 @@ fn decimal128(values: Vec<Option<i128>>, precision: u8, scale: i8) -> ArrayRef {
 /// A field of `data_type` declaring `(precision, scale)` in its metadata.
 fn declaring(data_type: DataType, precision: u8, scale: i8) -> Field {
     Field::new("amount", data_type, true).with_metadata(HashMap::from([
-        (
-            BIGQUERY_FIELD_METADATA_PRECISION.to_owned(),
-            precision.to_string(),
-        ),
+        (BIGQUERY_FIELD_METADATA_PRECISION.to_owned(), precision.to_string()),
         (BIGQUERY_FIELD_METADATA_SCALE.to_owned(), scale.to_string()),
     ]))
 }
@@ -30,16 +27,8 @@ fn rescale(column: &ArrayRef, field: &Field) -> Result<ArrayRef> {
 
 #[test]
 fn a_wider_decimal_narrows_exactly_into_its_columns_shape() {
-    let column = decimal128(
-        vec![Some(1_230_000_000), None, Some(-99_999_999_990_000_000)],
-        38,
-        9,
-    );
-    let narrowed = rescale(
-        &column,
-        &Field::new("amount", DataType::Decimal128(10, 2), true),
-    )
-    .unwrap();
+    let column = decimal128(vec![Some(1_230_000_000), None, Some(-99_999_999_990_000_000)], 38, 9);
+    let narrowed = rescale(&column, &Field::new("amount", DataType::Decimal128(10, 2), true)).unwrap();
     let narrowed = narrowed.as_primitive::<Decimal128Type>();
     assert_eq!(narrowed.data_type(), &DataType::Decimal128(10, 2));
     assert_eq!(
@@ -77,20 +66,13 @@ fn an_element_keeps_its_declared_shape_on_its_full_scale_wire_type() {
     let wire = declaring(DataType::Decimal128(38, 9), 10, 2);
     let column = decimal128(vec![Some(123)], 10, 2);
     let widened = rescale(&column, &wire).unwrap();
-    assert_eq!(
-        widened.as_primitive::<Decimal128Type>().value(0),
-        1_230_000_000
-    );
+    assert_eq!(widened.as_primitive::<Decimal128Type>().value(0), 1_230_000_000);
 }
 
 #[test]
 fn decimals_cross_widths_both_ways() {
     let narrow = decimal_array(Decimal32Array::from(vec![Some(-12_345)]), 7, 3);
-    let widened = rescale(
-        &narrow,
-        &Field::new("amount", DataType::Decimal256(76, 38), true),
-    )
-    .unwrap();
+    let widened = rescale(&narrow, &Field::new("amount", DataType::Decimal256(76, 38), true)).unwrap();
     assert_eq!(
         widened.as_primitive::<Decimal256Type>().value(0),
         i256::from_i128(-12_345) * i256::from_i128(10).pow_wrapping(35)
@@ -101,9 +83,7 @@ fn decimals_cross_widths_both_ways() {
     let numeric = Field::new("amount", DataType::Decimal128(38, 9), true);
     assert!(rescale(&wide, &numeric).is_err());
     let small = decimal_array(
-        Decimal256Array::from(vec![Some(
-            i256::from_i128(5) * i256::from_i128(10).pow_wrapping(37),
-        )]),
+        Decimal256Array::from(vec![Some(i256::from_i128(5) * i256::from_i128(10).pow_wrapping(37))]),
         76,
         38,
     );
@@ -175,14 +155,11 @@ fn unchanged_decimal_scales_share_values_and_preserve_sliced_nulls() {
 
 #[test]
 fn narrower_decimal_metadata_retains_the_wire_array_after_validation() {
-    let values =
-        arrow_buffer::ScalarBuffer::from(vec![0, 1_230_000_000, i128::MAX, -4_560_000_000]);
+    let values = arrow_buffer::ScalarBuffer::from(vec![0, 1_230_000_000, i128::MAX, -4_560_000_000]);
     let column = decimal_array(
         Decimal128Array::new(
             values,
-            Some(arrow_buffer::NullBuffer::from(vec![
-                true, true, false, true,
-            ])),
+            Some(arrow_buffer::NullBuffer::from(vec![true, true, false, true])),
         ),
         38,
         9,

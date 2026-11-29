@@ -8,8 +8,7 @@ use crate::test_support::identifiers::project;
 #[test]
 fn failed_jobs_link_to_their_server_returned_location() {
     for polled in [false, true] {
-        let reference =
-            json!({"projectId":"project","jobId":"failed-job","location":"us-central1"});
+        let reference = json!({"projectId":"project","jobId":"failed-job","location":"us-central1"});
         let mut responses = Vec::new();
         if polled {
             responses.push(ok(json!({"jobComplete":false,"jobReference":reference})));
@@ -33,13 +32,7 @@ fn failed_jobs_link_to_their_server_returned_location() {
         );
         assert!(failure.message.ends_with(" (Query: https://console.cloud.google.com/bigquery?project=project&j=bq:us-central1:failed-job&page=queryresults)"));
         assert_eq!(failure.sqlstate, [0x34, 0x32, 0x30, 0x30, 0x30]);
-        assert_eq!(
-            failure
-                .message
-                .matches("https://console.cloud.google.com/")
-                .count(),
-            1
-        );
+        assert_eq!(failure.message.matches("https://console.cloud.google.com/").count(), 1);
         captured.served(if polled { 3 } else { 2 });
     }
 }
@@ -74,10 +67,7 @@ fn polling_failures_link_to_the_known_job_but_submission_rejections_do_not() {
 /// the configured one (`us`).
 #[test]
 fn both_routes_keep_the_services_canonical_location_casing() {
-    for priority in [
-        BigQueryQueryPriority::Interactive,
-        BigQueryQueryPriority::Batch,
-    ] {
+    for priority in [BigQueryQueryPriority::Interactive, BigQueryQueryPriority::Batch] {
         let plan = plan_at(
             StatementQueryOptions {
                 priority,
@@ -139,10 +129,7 @@ fn both_routes_keep_the_services_canonical_location_casing() {
 /// it to the project ID. Once resolved, later polls must address and verify that canonical ID.
 #[test]
 fn both_query_routes_follow_a_numeric_projects_canonical_identity() {
-    for priority in [
-        BigQueryQueryPriority::Interactive,
-        BigQueryQueryPriority::Batch,
-    ] {
+    for priority in [BigQueryQueryPriority::Interactive, BigQueryQueryPriority::Batch] {
         let mut plan = plan(StatementQueryOptions {
             priority,
             ..StatementQueryOptions::default()

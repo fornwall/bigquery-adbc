@@ -35,8 +35,8 @@ use poll::poll_until_complete;
 
 use super::plan::{QueryJobCreation, QueryPlan};
 use super::response::{
-    INLINE_RESULT_BYTES, JobResponse, QueryMetadata, QueryPage, QueryResponse,
-    reissuable_statement, retryable_job_errors,
+    INLINE_RESULT_BYTES, JobResponse, QueryMetadata, QueryPage, QueryResponse, reissuable_statement,
+    retryable_job_errors,
 };
 use super::transaction_end::ended_transaction;
 use super::{QueryContext, QueryResultMode, StatementQueryContext, StatementQueryOptions};
@@ -107,13 +107,9 @@ pub(super) fn complete_statement_query(
         if failure_reason(&failure) != Some("resourcesExceeded") {
             return Err(failure);
         }
-        let transaction = TransactionContext::new(
-            context.execution,
-            context.execution.statement_defaults(context.options),
-        );
-        let Some(session_id) =
-            transaction.begin_again(context.transaction, context.operation, ended)?
-        else {
+        let transaction =
+            TransactionContext::new(context.execution, context.execution.statement_defaults(context.options));
+        let Some(session_id) = transaction.begin_again(context.transaction, context.operation, ended)? else {
             return Err(failure);
         };
         if let Some(progress) = context.progress {
@@ -163,13 +159,13 @@ fn complete_in_session(
     outcome.map_err(|failure| {
         // Scripts can commit before failing. A confirmed atomic failure or a submission
         // refused before creating a job leaves the transaction untouched.
-        let failed_atomically =
-            matches!(&failure, AttemptFailure::Terminal(terminal) if terminal.reissuable_statement);
+        let failed_atomically = matches!(&failure, AttemptFailure::Terminal(terminal) if terminal.reissuable_statement);
         let mut failure = explain_job_timeout(failure.into_error(what), job_timeout_ms);
-        let not_created =
-            failure.details.iter().flatten().any(|(key, value)| {
-                key == crate::error::DETAIL_JOB_VERDICT && value == b"not_created"
-            });
+        let not_created = failure
+            .details
+            .iter()
+            .flatten()
+            .any(|(key, value)| key == crate::error::DETAIL_JOB_VERDICT && value == b"not_created");
         if let Some(session_id) = plan.session_id.as_deref()
             && !context.options.dry_run
             && !failed_atomically
@@ -189,11 +185,7 @@ fn complete_in_session(
 }
 
 /// The client for `plan`, which can look for a job without a location where its datasets are.
-fn client_for(
-    runtime: &SharedRuntime,
-    state: &Arc<ClientState>,
-    plan: &QueryPlan,
-) -> Result<JobClient> {
+fn client_for(runtime: &SharedRuntime, state: &Arc<ClientState>, plan: &QueryPlan) -> Result<JobClient> {
     let client = state.rest_job_client(runtime)?;
     Ok(if plan.infers_job_location() {
         client.with_dataset_locations(state.dataset_locations(runtime)?)
@@ -267,9 +259,7 @@ async fn complete_query_with_progress(
     loop {
         match Box::pin(execute_once(attempt, plan)).await {
             Ok(completed) => return Ok(completed),
-            Err(AttemptFailure::Terminal(terminal))
-                if reissues < MAX_JOB_REISSUES && terminal.may_reissue() =>
-            {
+            Err(AttemptFailure::Terminal(terminal)) if reissues < MAX_JOB_REISSUES && terminal.may_reissue() => {
                 if let Some(progress) = progress {
                     progress.restart_job();
                 }
@@ -287,10 +277,7 @@ async fn complete_query_with_progress(
 /// Adds the option name to BigQuery's "Job timed out" error for a caller's statement stopped at
 /// its `jobTimeoutMs`. A driver statement's timeout is the driver's own, which no option changes.
 fn explain_job_timeout(mut failure: Error, job_timeout_ms: i64) -> Error {
-    if job_timeout_ms > 0
-        && failure.status == Status::Timeout
-        && failure_reason(&failure) == Some("stopped")
-    {
+    if job_timeout_ms > 0 && failure.status == Status::Timeout && failure_reason(&failure) == Some("stopped") {
         append_remedy(
             &mut failure,
             &format!(
@@ -313,8 +300,7 @@ pub(super) async fn complete_attached_query(
     operation: Option<&Operation>,
     context: &str,
 ) -> Result<CompletedQuery> {
-    register_query_job(operation, &reference, true)
-        .map_err(|failure| with_job_link(failure, Some(&reference)))?;
+    register_query_job(operation, &reference, true).map_err(|failure| with_job_link(failure, Some(&reference)))?;
     let mut metadata = QueryMetadata {
         job_reference: Some(reference.clone()),
         ..QueryMetadata::default()
@@ -421,11 +407,7 @@ impl AttemptFailure {
 
 /// Registers the job a query response names for cancellation, as already finished when the
 /// response completed it.
-fn register_query_job(
-    operation: Option<&Operation>,
-    reference: &JobReference,
-    complete: bool,
-) -> Result<()> {
+fn register_query_job(operation: Option<&Operation>, reference: &JobReference, complete: bool) -> Result<()> {
     match operation {
         Some(operation) if complete => operation.register_completed_job(reference),
         Some(operation) => operation.register_job(reference),
@@ -444,20 +426,11 @@ pub(super) struct TerminalFailure {
 impl TerminalFailure {
     /// `reported` is the verified job resource's statement type; `fallback`, accumulated from the
     /// query responses, applies when a sparse job resource names none.
-    pub(super) fn new(
-        errors: Vec<ErrorProto>,
-        job: Option<JobReference>,
-        reported: &str,
-        fallback: &str,
-    ) -> Self {
+    pub(super) fn new(errors: Vec<ErrorProto>, job: Option<JobReference>, reported: &str, fallback: &str) -> Self {
         Self {
             errors,
             job,
-            reissuable_statement: reissuable_statement(if reported.is_empty() {
-                fallback
-            } else {
-                reported
-            }),
+            reissuable_statement: reissuable_statement(if reported.is_empty() { fallback } else { reported }),
         }
     }
 

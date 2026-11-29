@@ -133,14 +133,9 @@ pub(super) unsafe extern "C" fn connection_get_objects(
             let table_type = optional_str_list(table_type, "table_type")?;
             let column_name = optional_str(column_name, "column_name")?;
 
-            state.ready(KIND)?.get_objects(
-                depth,
-                catalog,
-                db_schema,
-                table_name,
-                table_type,
-                column_name,
-            )
+            state
+                .ready(KIND)?
+                .get_objects(depth, catalog, db_schema, table_name, table_type, column_name)
         })
     }
 }
@@ -164,9 +159,7 @@ pub(super) unsafe extern "C" fn connection_get_table_schema(
             // Unlike in GetObjects, the table name is a lookup key, not a filter: it is required.
             let table_name = required_str(table_name, "table_name")?;
 
-            let found = state
-                .ready(KIND)?
-                .get_table_schema(catalog, db_schema, table_name)?;
+            let found = state.ready(KIND)?.get_table_schema(catalog, db_schema, table_name)?;
             write_schema(schema, &found)
         })
     }
@@ -180,11 +173,7 @@ pub(super) unsafe extern "C" fn connection_get_table_types(
     error: *mut AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
-    unsafe {
-        with_stream(connection, out, error, |state| {
-            state.ready(KIND)?.get_table_types()
-        })
-    }
+    unsafe { with_stream(connection, out, error, |state| state.ready(KIND)?.get_table_types()) }
 }
 
 /// # Safety
@@ -224,11 +213,7 @@ pub(super) unsafe extern "C" fn connection_get_statistic_names(
     error: *mut AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
-    unsafe {
-        with_stream(connection, out, error, |state| {
-            state.ready(KIND)?.get_statistic_names()
-        })
-    }
+    unsafe { with_stream(connection, out, error, |state| state.ready(KIND)?.get_statistic_names()) }
 }
 
 /// # Safety
@@ -243,11 +228,7 @@ pub(super) unsafe extern "C" fn connection_read_partition(
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
         with_stream(connection, out, error, |state| {
-            let partition = byte_slice(
-                serialized_partition,
-                serialized_length,
-                "serialized_partition",
-            )?;
+            let partition = byte_slice(serialized_partition, serialized_length, "serialized_partition")?;
             state.ready(KIND)?.read_partition(partition)
         })
     }

@@ -6,15 +6,11 @@ use crate::test_support::arrow::{child_structs, string_at, typed};
 use crate::test_support::schema::{decimal, field, field_mode};
 
 use super::{
-    ObjectCatalog, ObjectColumn, ObjectColumnUsage, ObjectConstraint, ObjectDbSchema, ObjectTable,
-    objects_reader,
+    ObjectCatalog, ObjectColumn, ObjectColumnUsage, ObjectConstraint, ObjectDbSchema, ObjectTable, objects_reader,
 };
 
 /// The one `get_objects` batch for a `records` table with `columns` and `constraints`.
-fn records_batch(
-    columns: Option<Vec<ObjectColumn>>,
-    constraints: Option<Vec<ObjectConstraint>>,
-) -> RecordBatch {
+fn records_batch(columns: Option<Vec<ObjectColumn>>, constraints: Option<Vec<ObjectConstraint>>) -> RecordBatch {
     let table = ObjectTable {
         name: "records".to_owned(),
         table_type: "TABLE",
@@ -101,10 +97,7 @@ fn column_nullability_distinguishes_repeated_from_nullable() {
     let nullable = typed::<Int16Array>(columns.column(8));
     for (row, expected) in [true, true, false, false].into_iter().enumerate() {
         assert_eq!(nullable.value(row), i16::from(expected));
-        assert_eq!(
-            string_at(columns.column(13), row),
-            if expected { "YES" } else { "NO" }
-        );
+        assert_eq!(string_at(columns.column(13), row), if expected { "YES" } else { "NO" });
     }
 }
 
@@ -124,10 +117,7 @@ fn an_unnamed_foreign_key_component_is_null_rather_than_empty() {
             name: None,
             constraint_type: "FOREIGN KEY",
             column_names: vec!["label".to_owned(), "label".to_owned()],
-            column_usage: Some(vec![
-                usage(Some("project"), Some("dataset")),
-                usage(None, None),
-            ]),
+            column_usage: Some(vec![usage(Some("project"), Some("dataset")), usage(None, None)]),
         }]),
     );
     let constraints = child_structs(tables(&batch).column(3)).clone();

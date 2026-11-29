@@ -37,20 +37,13 @@ fn a_short_page_reuses_its_row_allocation() {
 
 #[test]
 fn splits_resident_pages_without_skipping_or_repeating_rows() {
-    for row_count in [
-        BATCH_SIZE - 1,
-        BATCH_SIZE,
-        BATCH_SIZE + 1,
-        2 * BATCH_SIZE + 1,
-    ] {
+    for row_count in [BATCH_SIZE - 1, BATCH_SIZE, BATCH_SIZE + 1, 2 * BATCH_SIZE + 1] {
         let (runtime, client) = job_client(crate::test_support::UNREACHABLE_ENDPOINT);
         let mut pager = QueryPager::new(
             client,
             None,
             None,
-            (0..row_count)
-                .map(|index| row(&index.to_string()))
-                .collect(),
+            (0..row_count).map(|index| row(&index.to_string())).collect(),
             None,
         );
         let sink = ResultSink::for_test();
@@ -109,14 +102,8 @@ fn consumes_initial_rows_and_opaque_pages_once_in_order() {
 
     let captured = captured.served(3);
     let expected_prefix = "/bigquery/v2/projects/project/queries/job?maxResults=100000&timeoutMs=45000&formatOptions.useInt64Timestamp=true&location=EU&pageToken=";
-    assert_eq!(
-        captured[0].path(),
-        format!("{expected_prefix}first%2Ftoken%20%3F")
-    );
-    assert_eq!(
-        captured[1].path(),
-        format!("{expected_prefix}next%20%2B%2Ftoken")
-    );
+    assert_eq!(captured[0].path(), format!("{expected_prefix}first%2Ftoken%20%3F"));
+    assert_eq!(captured[1].path(), format!("{expected_prefix}next%20%2B%2Ftoken"));
     assert_eq!(captured[2].path(), format!("{expected_prefix}last%2Ftoken"));
 }
 
@@ -139,17 +126,15 @@ fn repeated_token_is_rejected_even_when_the_page_has_rows() {
     let rows = runtime.block_on(pager.next_batch(&sink)).unwrap().unwrap();
     assert_eq!(values(rows), ["first"]);
     let failure = runtime.block_on(pager.next_batch(&sink)).unwrap_err();
-    assert!(
-        failure
-            .to_string()
-            .contains("repeated a query result page token")
-    );
+    assert!(failure.to_string().contains("repeated a query result page token"));
     let ArrowError::ExternalError(source) = failure else {
         panic!("expected the original ADBC error");
     };
     let failure = source.downcast_ref::<adbc_core::error::Error>().unwrap();
     assert_eq!(failure.status, Status::InvalidData);
-    assert!(failure.message.ends_with(" (Query: https://console.cloud.google.com/bigquery?project=project&j=bq:EU:job&page=queryresults)"));
+    assert!(failure.message.ends_with(
+        " (Query: https://console.cloud.google.com/bigquery?project=project&j=bq:EU:job&page=queryresults)"
+    ));
     captured.served(1);
 }
 

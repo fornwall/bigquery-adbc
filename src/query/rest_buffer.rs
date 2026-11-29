@@ -151,12 +151,7 @@ pub(super) async fn buffer_rest_query_results(
             conversions.push(
                 tokio::task::spawn_blocking(move || {
                     let _conversion_permit = conversion_permit;
-                    rest_rows_to_record_batch(
-                        batch_rows,
-                        batch_first_row,
-                        schema,
-                        &conversion_cancellation,
-                    )
+                    rest_rows_to_record_batch(batch_rows, batch_first_row, schema, &conversion_cancellation)
                 }),
                 bytes,
             );
@@ -189,10 +184,10 @@ type ConversionResult = Result<Option<RecordBatch>, ArrowError>;
 /// The allocations a conversion owns. Page-average wire bytes undercount decoded cells and
 /// batches containing disproportionately wide rows; neither describes the retained input.
 fn conversion_input_bytes(rows: &Vec<RestRow>) -> usize {
-    rows.iter().fold(
-        rows.capacity().saturating_mul(size_of::<RestRow>()),
-        |bytes, row| bytes.saturating_add(row.allocated_bytes()),
-    )
+    rows.iter()
+        .fold(rows.capacity().saturating_mul(size_of::<RestRow>()), |bytes, row| {
+            bytes.saturating_add(row.allocated_bytes())
+        })
 }
 
 /// Pending conversions in delivery order, charged by retained input allocations.
@@ -219,8 +214,7 @@ impl ConversionTasks {
 
     /// Whether another conversion fits the reader's prefetch width and the byte window.
     fn may_start(&self, prefetch_concurrency: usize) -> bool {
-        self.is_empty()
-            || (self.handles.len() < prefetch_concurrency && self.bytes < CONVERSION_WINDOW_BYTES)
+        self.is_empty() || (self.handles.len() < prefetch_concurrency && self.bytes < CONVERSION_WINDOW_BYTES)
     }
 
     fn push(&mut self, handle: JoinHandle<ConversionResult>, bytes: usize) {

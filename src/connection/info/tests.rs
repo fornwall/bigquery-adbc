@@ -35,24 +35,15 @@ fn info_returns_all_known_codes_with_standard_schema() {
     let bool_at = |code: u32| booleans.value(values.value_offset(row(code)));
     let integer_at = |code: u32| integers.value(values.value_offset(row(code)));
 
-    assert_eq!(
-        string_at(constants::ADBC_INFO_VENDOR_NAME),
-        "Google BigQuery"
-    );
-    assert_eq!(
-        string_at(constants::ADBC_INFO_VENDOR_VERSION),
-        VENDOR_VERSION
-    );
+    assert_eq!(string_at(constants::ADBC_INFO_VENDOR_NAME), "Google BigQuery");
+    assert_eq!(string_at(constants::ADBC_INFO_VENDOR_VERSION), VENDOR_VERSION);
     // A recognized code with no value is a null row; adbc.h omits only unrecognized codes.
     for code in [
         constants::ADBC_INFO_VENDOR_ARROW_VERSION,
         constants::ADBC_INFO_VENDOR_SUBSTRAIT_MIN_VERSION,
         constants::ADBC_INFO_VENDOR_SUBSTRAIT_MAX_VERSION,
     ] {
-        assert!(
-            strings.is_null(values.value_offset(row(code))),
-            "code {code}"
-        );
+        assert!(strings.is_null(values.value_offset(row(code))), "code {code}");
     }
     assert!(bool_at(constants::ADBC_INFO_VENDOR_SQL));
     assert!(!bool_at(constants::ADBC_INFO_VENDOR_SUBSTRAIT));
@@ -128,19 +119,11 @@ fn info_filters_and_ignores_unknown_codes() {
         InfoCode::Other(537),
         InfoCode::Other(554),
     ]);
-    let batch = info_reader(Some(&requested))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap();
+    let batch = info_reader(Some(&requested)).unwrap().next().unwrap().unwrap();
     let names = typed::<UInt32Array>(batch.column(0));
     assert_eq!(
         names.values(),
-        &[
-            constants::ADBC_INFO_VENDOR_SQL,
-            constants::ADBC_INFO_DRIVER_NAME,
-            504
-        ]
+        &[constants::ADBC_INFO_VENDOR_SQL, constants::ADBC_INFO_DRIVER_NAME, 504]
     );
 }
 

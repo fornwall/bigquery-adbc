@@ -52,11 +52,7 @@ fn converts_inferred_parameter_schema() {
             true,
         ),
         bigquery_typed(
-            Field::new(
-                "date_range",
-                DataType::Struct(range_bounds(DataType::Date32)),
-                true,
-            ),
+            Field::new("date_range", DataType::Struct(range_bounds(DataType::Date32)), true),
             "RANGE<DATE>",
         ),
         json_field("document"),
@@ -69,18 +65,10 @@ fn converts_inferred_parameter_schema() {
             ),
         ])),
         bigquery_typed(
-            Field::new(
-                "documents",
-                DataType::List(Arc::new(json_field("item"))),
-                true,
-            ),
+            Field::new("documents", DataType::List(Arc::new(json_field("item"))), true),
             "ARRAY<JSON>",
         ),
-        Field::new(
-            "duration",
-            DataType::Interval(IntervalUnit::MonthDayNano),
-            true,
-        ),
+        Field::new("duration", DataType::Interval(IntervalUnit::MonthDayNano), true),
     ]);
     assert_eq!(schema, expected);
 }

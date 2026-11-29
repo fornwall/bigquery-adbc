@@ -30,10 +30,7 @@ impl CurrentNamespace {
     // The lock guards a value written only in whole assignments, so a poisoned guard is
     // recovered rather than reported.
     pub(crate) fn get(&self) -> Namespace {
-        self.0
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.0.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     pub(super) fn publish(&self, context: &ExecutionContext) {
@@ -54,25 +51,17 @@ impl Namespace {
 impl BigQueryConnection {
     /// Sets the current catalog after proving the project exists and is readable (see
     /// `probe_project`). The empty string clears it.
-    pub(super) fn set_current_catalog(
-        &mut self,
-        operation: &Operation,
-        project_id: String,
-    ) -> Result<()> {
+    pub(super) fn set_current_catalog(&mut self, operation: &Operation, project_id: String) -> Result<()> {
         if self.context.current_catalog.as_deref().unwrap_or_default() == project_id {
             return Ok(());
         }
         let catalog = if project_id.is_empty() {
             None
         } else {
-            let project_id =
-                ProjectIdentifier::try_new_from("the adbc.connection.catalog option", project_id)?;
-            self.probe_project(operation, &project_id)
-                .map_err(|source| {
-                    source.into_error(&format!(
-                        "failed to validate the current BigQuery catalog {project_id}"
-                    ))
-                })?;
+            let project_id = ProjectIdentifier::try_new_from("the adbc.connection.catalog option", project_id)?;
+            self.probe_project(operation, &project_id).map_err(|source| {
+                source.into_error(&format!("failed to validate the current BigQuery catalog {project_id}"))
+            })?;
             Some(project_id)
         };
         self.context.current_catalog = catalog;
@@ -83,11 +72,7 @@ impl BigQueryConnection {
 
     /// Sets the current schema after proving the dataset exists in [`Self::name_catalog`]. The
     /// empty string clears it.
-    pub(super) fn set_current_schema(
-        &mut self,
-        operation: &Operation,
-        dataset_id: String,
-    ) -> Result<()> {
+    pub(super) fn set_current_schema(&mut self, operation: &Operation, dataset_id: String) -> Result<()> {
         validate_dataset_id("BigQuery option adbc.connection.db_schema", &dataset_id)?;
         if self.context.current_schema.as_deref().unwrap_or_default() == dataset_id
             && (dataset_id.is_empty() || !self.schema_predates_catalog)

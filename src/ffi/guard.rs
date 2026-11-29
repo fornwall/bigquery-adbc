@@ -82,10 +82,7 @@ pub(crate) unsafe fn optional_str<'a>(ptr: *const c_char, name: &str) -> Result<
 /// `ptr` must be null or point to an aligned, NULL-terminated pointer array in one allocation,
 /// readable and unmodified for this call. Each non-null entry must satisfy [`required_str`]'s
 /// allocation and borrowing contract for `'a`.
-pub(crate) unsafe fn optional_str_list<'a>(
-    ptr: *const *const c_char,
-    name: &str,
-) -> Result<Option<Vec<&'a str>>> {
+pub(crate) unsafe fn optional_str_list<'a>(ptr: *const *const c_char, name: &str) -> Result<Option<Vec<&'a str>>> {
     if ptr.is_null() {
         return Ok(None);
     }

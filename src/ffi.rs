@@ -63,8 +63,8 @@ mod tests;
 use std::ffi::{c_int, c_void};
 
 use abi::{
-    ADBC_DRIVER_1_0_0_SIZE, ADBC_STATUS_OK, ADBC_VERSION_1_0_0, ADBC_VERSION_1_1_0, AdbcDriver,
-    AdbcError, AdbcStatusCode,
+    ADBC_DRIVER_1_0_0_SIZE, ADBC_STATUS_OK, ADBC_VERSION_1_0_0, ADBC_VERSION_1_1_0, AdbcDriver, AdbcError,
+    AdbcStatusCode,
 };
 use handle::finish;
 
@@ -150,10 +150,7 @@ fn vtable() -> AdbcDriver {
 /// `driver` must be null or point to an `AdbcDriver` this driver initialized, at either revision.
 // Guard-exempt: touches only the caller's own struct with non-panicking pointer operations; the
 // error path is contained inside `finish`.
-unsafe extern "C" fn release_driver(
-    driver: *mut AdbcDriver,
-    error: *mut AdbcError,
-) -> AdbcStatusCode {
+unsafe extern "C" fn release_driver(driver: *mut AdbcDriver, error: *mut AdbcError) -> AdbcStatusCode {
     if driver.is_null() {
         return ADBC_STATUS_OK;
     }

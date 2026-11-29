@@ -56,10 +56,7 @@ impl Driver for BigQueryDriver {
             self.runtime = new_runtime()?;
             self.idle_pools = IdlePools::new();
         }
-        Ok(BigQueryDatabase::new(
-            self.runtime.clone(),
-            self.idle_pools.clone(),
-        ))
+        Ok(BigQueryDatabase::new(self.runtime.clone(), self.idle_pools.clone()))
     }
 
     fn new_database_with_opts(
@@ -69,9 +66,7 @@ impl Driver for BigQueryDriver {
         let mut database = self.new_database()?;
         // The URI goes first so explicit options override it whatever their order; of several
         // URIs only the last is applied.
-        let (uris, explicit): (Vec<_>, Vec<_>) = opts
-            .into_iter()
-            .partition(|(key, _)| *key == OptionDatabase::Uri);
+        let (uris, explicit): (Vec<_>, Vec<_>) = opts.into_iter().partition(|(key, _)| *key == OptionDatabase::Uri);
         for (key, value) in uris.into_iter().last().into_iter().chain(explicit) {
             database.set_option(key, value)?;
         }

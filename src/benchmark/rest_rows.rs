@@ -61,22 +61,15 @@ impl RestRowsFixture {
     pub fn decode(&self) -> RestRowsInput {
         RestRowsInput(
             // As `QueryResponse::decode` does: validate the page once, then decode a `&str`.
-            serde_json::from_str::<RestRows>(
-                std::str::from_utf8(&self.page).expect("the benchmark page is UTF-8"),
-            )
-            .expect("the static REST benchmark page is valid BigQuery result JSON")
-            .into_vec(),
+            serde_json::from_str::<RestRows>(std::str::from_utf8(&self.page).expect("the benchmark page is UTF-8"))
+                .expect("the static REST benchmark page is valid BigQuery result JSON")
+                .into_vec(),
         )
     }
 
     /// Converts one decoded page into an Arrow record batch, as the conversion tasks do.
     pub fn convert(&self, input: RestRowsInput) -> Result<Option<RecordBatch>, ArrowError> {
-        crate::rows::rest_rows_to_record_batch(
-            input.0,
-            0,
-            self.schema.clone(),
-            &ResultPipelineCancellation::new(None),
-        )
+        crate::rows::rest_rows_to_record_batch(input.0, 0, self.schema.clone(), &ResultPipelineCancellation::new(None))
     }
 }
 
@@ -95,9 +88,9 @@ impl Cell {
     fn render(&self, out: &mut String) {
         out.push_str(r#"{"v":"#);
         match self {
-            Self::Scalar(text) => out.push_str(
-                &serde_json::to_string(text).expect("a static benchmark string renders as JSON"),
-            ),
+            Self::Scalar(text) => {
+                out.push_str(&serde_json::to_string(text).expect("a static benchmark string renders as JSON"));
+            }
             Self::Record(cells) => {
                 out.push_str(r#"{"f":"#);
                 render_cells(cells, out);
@@ -152,11 +145,7 @@ fn required(name: &str, kind: &str) -> TableFieldSchema {
 fn integer_and_string_columns(column_count: usize) -> (Vec<TableFieldSchema>, Vec<Cell>) {
     let fields = (0..column_count)
         .map(|index| {
-            let kind = if index.is_multiple_of(2) {
-                "INTEGER"
-            } else {
-                "STRING"
-            };
+            let kind = if index.is_multiple_of(2) { "INTEGER" } else { "STRING" };
             required(&format!("column_{index}"), kind)
         })
         .collect();

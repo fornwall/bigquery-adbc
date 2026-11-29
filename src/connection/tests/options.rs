@@ -2,9 +2,7 @@
 //! level, and the scope a connection option is allowed to reach.
 
 use super::*;
-use crate::test_support::options::{
-    assert_string_option, option_string, set_option, set_option_error,
-};
+use crate::test_support::options::{assert_string_option, option_string, set_option, set_option_error};
 
 #[test]
 fn metadata_options_are_connection_only_and_reject_invalid_values_without_changing_state() {
@@ -12,14 +10,8 @@ fn metadata_options_are_connection_only_and_reject_invalid_values_without_changi
     use adbc_core::options::{OptionStatement, OptionValue};
 
     for (key, default) in [
-        (
-            BigQueryConnectionOption::GetObjectsSkipTableMetadata,
-            "true",
-        ),
-        (
-            BigQueryConnectionOption::GetObjectsDisableWildcards,
-            "false",
-        ),
+        (BigQueryConnectionOption::GetObjectsSkipTableMetadata, "true"),
+        (BigQueryConnectionOption::GetObjectsDisableWildcards, "false"),
     ] {
         let mut connection = crate::test_support::driver::test_connection();
         assert_eq!(option_string(&connection, key), default);
@@ -50,12 +42,7 @@ fn metadata_options_are_connection_only_and_reject_invalid_values_without_changi
         }
         let mut statement = connection.new_statement().unwrap();
         assert_eq!(
-            set_option_error(
-                &mut statement,
-                OptionStatement::Other(key.as_str().to_owned()),
-                "true"
-            )
-            .status,
+            set_option_error(&mut statement, OptionStatement::Other(key.as_str().to_owned()), "true").status,
             Status::NotImplemented
         );
     }
@@ -77,19 +64,14 @@ fn a_refused_current_namespace_keeps_its_status_and_names_the_object() {
             "failed to validate the current BigQuery schema test-project.absent_dataset",
         ),
     ] {
-        for (code, expected) in [
-            (404, Status::NotFound),
-            (403, Status::Unauthorized),
-            (500, Status::IO),
-        ] {
+        for (code, expected) in [(404, Status::NotFound), (403, Status::Unauthorized), (500, Status::IO)] {
             // A metadata read retries a 5xx up to the shared attempt budget.
             let attempts = if code == 500 {
                 usize::try_from(crate::rest::retry::MAX_ATTEMPTS).unwrap()
             } else {
                 1
             };
-            let (endpoint, requests) =
-                capture_requests(vec![(code, not_found_response()); attempts]);
+            let (endpoint, requests) = capture_requests(vec![(code, not_found_response()); attempts]);
             let mut connection = anonymous_connection_at(&endpoint);
 
             let error = set_option_error(&mut connection, option.clone(), value);
@@ -113,12 +95,7 @@ fn setting_a_current_namespace_to_its_existing_value_issues_nothing() {
             None,
             "test-project",
         ),
-        (
-            OptionConnection::CurrentSchema,
-            Some("test-project"),
-            None,
-            "",
-        ),
+        (OptionConnection::CurrentSchema, Some("test-project"), None, ""),
         (
             OptionConnection::CurrentSchema,
             Some("test-project"),
@@ -156,11 +133,8 @@ fn a_changed_current_namespace_is_validated_once() {
         ),
     ] {
         let (endpoint, requests) = capture_requests(vec![(200, json!({}))]);
-        let mut connection = anonymous_connection_at_with_defaults(
-            &endpoint,
-            Some("test-project"),
-            Some("existing_dataset"),
-        );
+        let mut connection =
+            anonymous_connection_at_with_defaults(&endpoint, Some("test-project"), Some("existing_dataset"));
 
         set_option(&mut connection, option.clone(), value);
 
@@ -199,11 +173,7 @@ fn the_bigquery_namespace_aliases_read_the_current_namespace() {
         ] {
             assert_string_option(&connection, standard, expected);
             for alias in aliases {
-                assert_string_option(
-                    &connection,
-                    OptionConnection::Other(alias.to_owned()),
-                    expected,
-                );
+                assert_string_option(&connection, OptionConnection::Other(alias.to_owned()), expected);
             }
         }
         assert!(requests.join().unwrap().is_empty());
@@ -216,27 +186,15 @@ fn the_bigquery_namespace_aliases_read_the_current_namespace() {
 #[test]
 fn the_bigquery_namespace_aliases_follow_the_standard_keys() {
     let (endpoint, requests) = capture_requests(vec![(200, json!({})), (200, json!({}))]);
-    let mut connection = anonymous_connection_at_with_defaults(
-        &endpoint,
-        Some("test-project"),
-        Some("existing_dataset"),
-    );
+    let mut connection =
+        anonymous_connection_at_with_defaults(&endpoint, Some("test-project"), Some("existing_dataset"));
     let alias = |name: &str| OptionConnection::Other(name.to_owned());
-    let read =
-        |connection: &crate::BigQueryConnection, name: &str| option_string(connection, alias(name));
+    let read = |connection: &crate::BigQueryConnection, name: &str| option_string(connection, alias(name));
 
-    set_option(
-        &mut connection,
-        OptionConnection::CurrentCatalog,
-        "other-project",
-    );
+    set_option(&mut connection, OptionConnection::CurrentCatalog, "other-project");
     assert_eq!(read(&connection, "bigquery.project_id"), "other-project");
 
-    set_option(
-        &mut connection,
-        OptionConnection::CurrentSchema,
-        "updated_dataset",
-    );
+    set_option(&mut connection, OptionConnection::CurrentSchema, "updated_dataset");
     assert_eq!(read(&connection, "bigquery.dataset_id"), "updated_dataset");
 
     set_option(&mut connection, OptionConnection::CurrentSchema, "");
@@ -270,16 +228,11 @@ fn a_namespace_change_reaches_existing_statements() {
             }),
         ),
     ]);
-    let mut connection =
-        anonymous_connection_at_with_defaults(&endpoint, Some("test-project"), Some("old_dataset"));
+    let mut connection = anonymous_connection_at_with_defaults(&endpoint, Some("test-project"), Some("old_dataset"));
     let mut statement = connection.new_statement().unwrap();
     statement.set_sql_query("SELECT 1").unwrap();
     statement.get_parameter_schema().unwrap();
-    set_option(
-        &mut connection,
-        OptionConnection::CurrentSchema,
-        "new_dataset",
-    );
+    set_option(&mut connection, OptionConnection::CurrentSchema, "new_dataset");
     assert_eq!(
         option_string(&statement, crate::BigQueryStatementOption::DefaultDatasetId),
         "new_dataset"
@@ -291,11 +244,7 @@ fn a_namespace_change_reaches_existing_statements() {
     let requests = requests.served(4);
     let default_dataset = |request: &CapturedRequest| {
         let query = &request.body["configuration"]["query"];
-        let body = if query.is_null() {
-            &request.body
-        } else {
-            query
-        };
+        let body = if query.is_null() { &request.body } else { query };
         body["defaultDataset"]["datasetId"].clone()
     };
     assert_eq!(default_dataset(&requests[0]), "old_dataset");
@@ -308,23 +257,12 @@ fn a_namespace_change_reaches_existing_statements() {
 #[test]
 fn the_bigquery_namespace_aliases_are_read_only() {
     for (name, standard, kept) in [
-        (
-            "bigquery.project_id",
-            "adbc.connection.catalog",
-            "test-project",
-        ),
-        (
-            "bigquery.dataset_id",
-            "adbc.connection.db_schema",
-            "existing_dataset",
-        ),
+        ("bigquery.project_id", "adbc.connection.catalog", "test-project"),
+        ("bigquery.dataset_id", "adbc.connection.db_schema", "existing_dataset"),
     ] {
         let (endpoint, requests) = capture_requests(Vec::new());
-        let mut connection = anonymous_connection_at_with_defaults(
-            &endpoint,
-            Some("test-project"),
-            Some("existing_dataset"),
-        );
+        let mut connection =
+            anonymous_connection_at_with_defaults(&endpoint, Some("test-project"), Some("existing_dataset"));
         let key = OptionConnection::Other(name.to_owned());
 
         let error = set_option_error(&mut connection, key.clone(), "changed");
@@ -334,14 +272,8 @@ fn the_bigquery_namespace_aliases_are_read_only() {
 
         // NOT_FOUND as in Go, with this driver's usual wrong-type message.
         for (failure, requested) in [
-            (
-                connection.get_option_int(key.clone()).unwrap_err(),
-                "an integer",
-            ),
-            (
-                connection.get_option_bytes(key.clone()).unwrap_err(),
-                "bytes",
-            ),
+            (connection.get_option_int(key.clone()).unwrap_err(), "an integer"),
+            (connection.get_option_bytes(key.clone()).unwrap_err(), "bytes"),
             (connection.get_option_double(key).unwrap_err(), "a double"),
         ] {
             assert_eq!(failure.status, Status::NotFound, "{name}");
@@ -363,11 +295,7 @@ fn the_bigquery_namespace_aliases_are_read_only() {
 fn naming_a_schema_without_a_project_reports_the_options_that_supply_one() {
     let (endpoint, requests) = capture_requests(Vec::new());
     let mut connection = anonymous_connection_at_with_defaults(&endpoint, None, None);
-    let error = set_option_error(
-        &mut connection,
-        OptionConnection::CurrentSchema,
-        "some_dataset",
-    );
+    let error = set_option_error(&mut connection, OptionConnection::CurrentSchema, "some_dataset");
     assert_eq!(error.status, Status::InvalidState);
     assert_eq!(
         error.message,
@@ -460,10 +388,7 @@ fn a_statement_scoped_storage_read_option_does_not_reach_a_sibling_connection() 
     let mut driver = BigQueryDriver::try_new().unwrap();
     let database = driver
         .new_database_with_opts([
-            (
-                BigQueryDatabaseOption::ProjectId.into(),
-                "fixture-project".into(),
-            ),
+            (BigQueryDatabaseOption::ProjectId.into(), "fixture-project".into()),
             (
                 BigQueryDatabaseOption::AuthenticationType.into(),
                 BigQueryAuthenticationType::Anonymous.into(),
@@ -479,53 +404,26 @@ fn a_statement_scoped_storage_read_option_does_not_reach_a_sibling_connection() 
     let key = crate::BigQueryConnectionOption::UseStorageApiDisabledClient;
     let statement_key = crate::BigQueryStatementOption::UseStorageApiDisabledClient;
 
-    connection
-        .context
-        .state
-        .disable_storage_read("fixture-project");
+    connection.context.state.disable_storage_read("fixture-project");
     assert_eq!(option_string(&sibling, key), ADBC_OPTION_VALUE_DISABLED);
 
     let mut statement = connection.new_statement().unwrap();
     for value in ["true", "false"] {
         set_option(&mut statement, statement_key, value.to_owned());
         assert_eq!(option_string(&sibling, key), ADBC_OPTION_VALUE_DISABLED);
-        assert!(
-            sibling
-                .context
-                .state
-                .storage_read_disabled("fixture-project")
-        );
+        assert!(sibling.context.state.storage_read_disabled("fixture-project"));
     }
 
     set_option(&mut connection, key, ADBC_OPTION_VALUE_ENABLED.to_owned());
     let inherited = connection.new_statement().unwrap();
-    assert_eq!(
-        option_string(&inherited, statement_key),
-        ADBC_OPTION_VALUE_ENABLED
-    );
-    assert_eq!(
-        option_string(&statement, statement_key),
-        ADBC_OPTION_VALUE_DISABLED
-    );
-    assert!(
-        sibling
-            .context
-            .state
-            .storage_read_disabled("fixture-project")
-    );
+    assert_eq!(option_string(&inherited, statement_key), ADBC_OPTION_VALUE_ENABLED);
+    assert_eq!(option_string(&statement, statement_key), ADBC_OPTION_VALUE_DISABLED);
+    assert!(sibling.context.state.storage_read_disabled("fixture-project"));
 
     set_option(&mut connection, key, ADBC_OPTION_VALUE_DISABLED.to_owned());
-    assert!(
-        !sibling
-            .context
-            .state
-            .storage_read_disabled("fixture-project")
-    );
+    assert!(!sibling.context.state.storage_read_disabled("fixture-project"));
     assert_eq!(option_string(&sibling, key), ADBC_OPTION_VALUE_DISABLED);
-    assert_eq!(
-        option_string(&inherited, statement_key),
-        ADBC_OPTION_VALUE_ENABLED
-    );
+    assert_eq!(option_string(&inherited, statement_key), ADBC_OPTION_VALUE_ENABLED);
 }
 
 /// With the current catalog cleared, an unqualified name resolves in `bigquery.project_id`, as a
@@ -540,16 +438,10 @@ fn a_cleared_current_catalog_resolves_names_in_the_billing_project() {
     let mut connection = anonymous_connection_at(&endpoint);
     set_option(&mut connection, OptionConnection::CurrentCatalog, "");
 
-    connection
-        .get_table_schema(None, Some("dataset"), "events")
-        .unwrap();
+    connection.get_table_schema(None, Some("dataset"), "events").unwrap();
     set_option(&mut connection, OptionConnection::CurrentSchema, "dataset");
     // The current catalog reads back as the project names now resolve in.
-    assert_string_option(
-        &connection,
-        OptionConnection::CurrentCatalog,
-        Some("test-project"),
-    );
+    assert_string_option(&connection, OptionConnection::CurrentCatalog, Some("test-project"));
 
     let requests = requests.served(2);
     assert!(
@@ -577,23 +469,12 @@ fn metadata_listings_follow_a_cleared_catalog_to_the_billing_project() {
     set_option(&mut connection, OptionConnection::CurrentCatalog, "");
 
     for catalog in [None, Some("test-%"), Some("test-project")] {
-        let batch = only_batch(connection.get_objects(
-            ObjectDepth::Catalogs,
-            catalog,
-            None,
-            None,
-            None,
-            None,
-        ));
+        let batch = only_batch(connection.get_objects(ObjectDepth::Catalogs, catalog, None, None, None, None));
         assert_eq!(batch.num_rows(), 1, "{catalog:?}");
         assert_eq!(string_at(batch.column(0), 0), "test-project", "{catalog:?}");
     }
-    let batch =
-        only_batch(connection.get_objects(ObjectDepth::Schemas, None, None, None, None, None));
-    assert_eq!(
-        string_at(child_structs(batch.column(1)).column(0), 0),
-        "dataset"
-    );
+    let batch = only_batch(connection.get_objects(ObjectDepth::Schemas, None, None, None, None, None));
+    assert_eq!(string_at(child_structs(batch.column(1)).column(0), 0), "dataset");
 
     let requests = requests.join().unwrap();
     assert!(
@@ -609,39 +490,16 @@ fn metadata_listings_follow_a_cleared_catalog_to_the_billing_project() {
 /// a catalog change proves it exists in the new catalog rather than being skipped as unchanged.
 #[test]
 fn an_unchanged_schema_set_after_a_catalog_change_is_validated_in_the_new_catalog() {
-    let (endpoint, requests) = capture_requests(vec![
-        (200, json!({})),
-        (404, not_found_response()),
-        (200, json!({})),
-    ]);
-    let mut connection = anonymous_connection_at_with_defaults(
-        &endpoint,
-        Some("test-project"),
-        Some("existing_dataset"),
-    );
-    set_option(
-        &mut connection,
-        OptionConnection::CurrentCatalog,
-        "other-project",
-    );
+    let (endpoint, requests) = capture_requests(vec![(200, json!({})), (404, not_found_response()), (200, json!({}))]);
+    let mut connection =
+        anonymous_connection_at_with_defaults(&endpoint, Some("test-project"), Some("existing_dataset"));
+    set_option(&mut connection, OptionConnection::CurrentCatalog, "other-project");
 
-    let error = set_option_error(
-        &mut connection,
-        OptionConnection::CurrentSchema,
-        "existing_dataset",
-    );
+    let error = set_option_error(&mut connection, OptionConnection::CurrentSchema, "existing_dataset");
     assert_eq!(error.status, Status::NotFound, "{}", error.message);
     // Once validated in the current catalog, setting it again is a no-op.
-    set_option(
-        &mut connection,
-        OptionConnection::CurrentSchema,
-        "existing_dataset",
-    );
-    set_option(
-        &mut connection,
-        OptionConnection::CurrentSchema,
-        "existing_dataset",
-    );
+    set_option(&mut connection, OptionConnection::CurrentSchema, "existing_dataset");
+    set_option(&mut connection, OptionConnection::CurrentSchema, "existing_dataset");
 
     let requests = requests.join().unwrap();
     assert_eq!(

@@ -13,8 +13,8 @@ use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef};
 
 use crate::storage_read::storage_read_row_sequence;
 use crate::support::{
-    connect, count_rows, outcome, prepare_query, project, read_all, read_single_i64,
-    scratch_fixture, scratch_table, set_option, str_at,
+    connect, count_rows, outcome, prepare_query, project, read_all, read_single_i64, scratch_fixture, scratch_table,
+    set_option, str_at,
 };
 
 /// Runs `execute` on a scoped thread, cancels it in flight, and checks for `Status::Cancelled`.
@@ -47,10 +47,7 @@ fn assert_cancels(
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             if !started.load(Ordering::Acquire) {
-                assert!(
-                    Instant::now() < deadline,
-                    "the BigQuery {what} never started"
-                );
+                assert!(Instant::now() < deadline, "the BigQuery {what} never started");
                 std::thread::yield_now();
                 continue;
             }
@@ -82,14 +79,12 @@ fn assert_cancels(
                 Err(error) => panic!("failed to cancel BigQuery {what}: {error}"),
             }
         }
-        let error = execution.join().unwrap().err().unwrap_or_else(|| {
-            panic!("the BigQuery {what} accepted the cancellation, yet ran to completion")
-        });
-        assert_eq!(
-            error.status,
-            Status::Cancelled,
-            "the BigQuery {what}: {error}"
-        );
+        let error = execution
+            .join()
+            .unwrap()
+            .err()
+            .unwrap_or_else(|| panic!("the BigQuery {what} accepted the cancellation, yet ran to completion"));
+        assert_eq!(error.status, Status::Cancelled, "the BigQuery {what}: {error}");
         true
     })
 }
@@ -194,18 +189,10 @@ fn cancels_running_query_job() {
             format!(r#"{{"{CANCEL_LABEL_KEY}":"{label}"}}"#),
         );
         // A cached result is DONE immediately, and a lost race would cache one for the next try.
-        set_option(
-            &mut statement,
-            BigQueryStatementOption::DisableQueryCache,
-            true,
-        );
+        set_option(&mut statement, BigQueryStatementOption::DisableQueryCache, true);
         // A failed check leaves the job uncancelled, and `assert_cancels` joins `execute` while
         // unwinding: without a deadline, that waits on a query that can run for hours.
-        set_option(
-            &mut statement,
-            BigQueryStatementOption::JobTimeout,
-            300_000_i64,
-        );
+        set_option(&mut statement, BigQueryStatementOption::JobTimeout, 300_000_i64);
         let cancellation = statement.get_cancel_handle();
 
         let cancelled = assert_cancels(
@@ -226,8 +213,7 @@ fn cancels_running_query_job() {
             continue;
         }
 
-        let (_, reason) =
-            await_labelled_job(&mut connection, &label, "finished", |state| state == "DONE");
+        let (_, reason) = await_labelled_job(&mut connection, &label, "finished", |state| state == "DONE");
         assert_eq!(
             reason, "stopped",
             "BigQuery finished the cancelled job with error reason {reason:?}: the job outlived \
@@ -289,11 +275,7 @@ fn cancels_a_running_bulk_ingest() {
     let read = Arc::new(AtomicI64::new(0));
     ingest
         .bind_stream(Box::new(PacedBatches {
-            schema: Arc::new(Schema::new(vec![Field::new(
-                "value",
-                DataType::Int64,
-                false,
-            )])),
+            schema: Arc::new(Schema::new(vec![Field::new("value", DataType::Int64, false)])),
             produced: 0,
             read: read.clone(),
         }))
@@ -411,9 +393,7 @@ fn connection_cancel_stops_a_partition_stream() {
         .execute_partitions()
         .unwrap();
     let cancellation = connection.get_cancel_handle();
-    let mut reader = connection
-        .read_partition(&partitions.partitions[0])
-        .unwrap();
+    let mut reader = connection.read_partition(&partitions.partitions[0]).unwrap();
     assert!(reader.next().unwrap().unwrap().num_rows() > 0);
 
     cancellation.try_cancel().unwrap();

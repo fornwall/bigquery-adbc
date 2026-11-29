@@ -7,9 +7,7 @@ use std::time::Duration;
 use adbc_core::CancelHandle as _;
 use adbc_core::error::Status;
 use bytes::Bytes;
-use google_cloud_auth::credentials::{
-    CacheableResource, Credentials, CredentialsProvider, EntityTag,
-};
+use google_cloud_auth::credentials::{CacheableResource, Credentials, CredentialsProvider, EntityTag};
 use http::HeaderMap;
 use serde_json::json;
 
@@ -26,9 +24,7 @@ use crate::rest::client::rest_client;
 use crate::runtime::{SharedRuntime, new_runtime, new_runtime_with_result_conversion_concurrency};
 use crate::test_support::cancellation::job_client;
 use crate::test_support::errors::assert_failure;
-use crate::test_support::http::{
-    CapturedRequest, capture_requests, capture_requests_gated, error_body, ok,
-};
+use crate::test_support::http::{CapturedRequest, capture_requests, capture_requests_gated, error_body, ok};
 
 mod attempt;
 mod cancellation;

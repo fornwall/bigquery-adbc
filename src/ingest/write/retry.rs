@@ -20,8 +20,7 @@ use google_cloud_gax::error::rpc::Code;
 use crate::cancellation::{self, Operation, gate};
 use crate::diag::diag;
 use crate::error::{
-    driver_defect, error, google_error, google_error_code, google_error_is_transient,
-    summarize_errors,
+    driver_defect, error, google_error, google_error_code, google_error_is_transient, summarize_errors,
 };
 
 use super::AppendTarget;
@@ -76,10 +75,7 @@ where
         .await
         .unwrap_or_else(|_| {
             Err(error(
-                format!(
-                    "{context}: no answer within {} s",
-                    CONTROL_PLANE_TIMEOUT.as_secs()
-                ),
+                format!("{context}: no answer within {} s", CONTROL_PLANE_TIMEOUT.as_secs()),
                 Status::Timeout,
             ))
         })
@@ -121,9 +117,7 @@ fn replay_landed(replayed: bool, source: &AppendError) -> bool {
 /// Log the code, never the service message, which can quote row values.
 fn append_error_cause(source: &AppendError) -> &'static str {
     match source {
-        AppendError::Rpc { source, .. } => {
-            google_error_code(source).map_or("a transport failure", |code| code.name())
-        }
+        AppendError::Rpc { source, .. } => google_error_code(source).map_or("a transport failure", |code| code.name()),
         AppendError::UnexpectedEndOfStream => "the end of its AppendRows call",
         _ => "a failure",
     }
@@ -157,9 +151,7 @@ pub(super) async fn append_with_retry(
         }
         match target
             .operation
-            .wait(append_answer(
-                writer.append(rows.clone()).set_offset(offset).send(),
-            ))
+            .wait(append_answer(writer.append(rows.clone()).set_offset(offset).send()))
             .await?
         {
             Ok(response) => {
@@ -184,11 +176,7 @@ pub(super) async fn append_with_retry(
 }
 
 /// The acknowledged offset is the append's first row, not the post-append cursor.
-fn check_acknowledged_offset(
-    acknowledged: Option<i64>,
-    offset: i64,
-    table_path: &str,
-) -> Result<()> {
+fn check_acknowledged_offset(acknowledged: Option<i64>, offset: i64, table_path: &str) -> Result<()> {
     match acknowledged {
         Some(acknowledged) if acknowledged != offset => Err(driver_defect(format_args!(
             "BigQuery acknowledged an ingest append to {table_path} at stream offset \
@@ -255,10 +243,7 @@ pub(super) fn format_storage_error(source: &StorageError) -> String {
     if source.entity.is_empty() {
         format!("{}: {}", source.code, source.error_message)
     } else {
-        format!(
-            "{} on {}: {}",
-            source.code, source.entity, source.error_message
-        )
+        format!("{} on {}: {}", source.code, source.entity, source.error_message)
     }
 }
 
@@ -272,9 +257,7 @@ pub(super) fn storage_error_status(code: &StorageErrorCode) -> Status {
         | StorageErrorCode::InvalidStreamState
         | StorageErrorCode::OffsetAlreadyExists
         | StorageErrorCode::OffsetOutOfRange => Status::InvalidState,
-        StorageErrorCode::CmekNotProvided | StorageErrorCode::InvalidCmekProvided => {
-            Status::InvalidArguments
-        }
+        StorageErrorCode::CmekNotProvided | StorageErrorCode::InvalidCmekProvided => Status::InvalidArguments,
         StorageErrorCode::KmsPermissionDenied => Status::Unauthorized,
         // The service documents its own KMS failures as retryable.
         StorageErrorCode::CmekEncryptionError | StorageErrorCode::KmsServiceError => Status::IO,
@@ -332,22 +315,14 @@ impl AppendPipeline {
     }
 
     /// Await acknowledgement of every queued append.
-    pub(super) async fn finish(
-        &mut self,
-        target: &AppendTarget<'_>,
-        writer: &mut PendingWriter<Arrow>,
-    ) -> Result<()> {
+    pub(super) async fn finish(&mut self, target: &AppendTarget<'_>, writer: &mut PendingWriter<Arrow>) -> Result<()> {
         while !self.in_flight.is_empty() {
             self.complete_oldest(target, writer).await?;
         }
         Ok(())
     }
 
-    async fn complete_oldest(
-        &mut self,
-        target: &AppendTarget<'_>,
-        writer: &mut PendingWriter<Arrow>,
-    ) -> Result<()> {
+    async fn complete_oldest(&mut self, target: &AppendTarget<'_>, writer: &mut PendingWriter<Arrow>) -> Result<()> {
         let Some(InFlightAppend {
             offset,
             rows,

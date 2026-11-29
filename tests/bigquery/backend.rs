@@ -29,21 +29,15 @@ fn invalid(message: impl Into<String>) -> Error {
     Error::with_message_and_status(message, Status::InvalidArguments)
 }
 
-fn emulator_options(
-    rest: Option<&str>,
-    storage: Option<&str>,
-) -> Result<Vec<(OptionDatabase, OptionValue)>, Error> {
+fn emulator_options(rest: Option<&str>, storage: Option<&str>) -> Result<Vec<(OptionDatabase, OptionValue)>, Error> {
     let (rest, storage) = match (rest, storage) {
         (None, None) => return Ok(Vec::new()),
         (Some(rest), Some(storage)) => (rest, storage),
         _ => return Err(invalid(format!("set both {REST_ENV} and {STORAGE_ENV}"))),
     };
     for (name, endpoint) in [(REST_ENV, rest), (STORAGE_ENV, storage)] {
-        let url = reqwest::Url::parse(endpoint).map_err(|_| {
-            invalid(format!(
-                "{name} must be an absolute http:// or https:// URL"
-            ))
-        })?;
+        let url = reqwest::Url::parse(endpoint)
+            .map_err(|_| invalid(format!("{name} must be an absolute http:// or https:// URL")))?;
         if !matches!(url.scheme(), "http" | "https")
             || endpoint.chars().any(char::is_whitespace)
             || url.host_str().is_none()
@@ -64,10 +58,7 @@ fn emulator_options(
             BigQueryAuthenticationType::Anonymous.into(),
         ),
         (BigQueryDatabaseOption::Endpoint.into(), rest.into()),
-        (
-            BigQueryDatabaseOption::StorageEndpoint.into(),
-            storage.into(),
-        ),
+        (BigQueryDatabaseOption::StorageEndpoint.into(), storage.into()),
         // Unsupported auxiliary services must also stay on the emulator endpoint.
         (BigQueryDatabaseOption::GcsEndpoint.into(), rest.into()),
         (BigQueryDatabaseOption::DataprocEndpoint.into(), rest.into()),

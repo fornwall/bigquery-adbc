@@ -14,9 +14,7 @@ use arrow_array::RecordBatchReader;
 use arrow_array::ffi_stream::FFI_ArrowArrayStream;
 
 use super::abi::{AdbcError, AdbcStatusCode};
-use super::guard::{
-    byte_slice, required_output, required_str, write_bytes, write_out, write_string,
-};
+use super::guard::{byte_slice, required_output, required_str, write_bytes, write_out, write_string};
 use super::handle::{Exported, Staged, dispatch, finish, install, with_locked};
 use super::stream::export_reader;
 use crate::connection::{connection_option_kind, connection_set_refusal};
@@ -219,10 +217,7 @@ where
 /// The [shared FFI safety contracts](super) apply.
 // Guard-exempt: nothing here can unwind. The default state allocates nothing, `Exported`
 // allocation failure aborts, and the rest is pointer writes.
-pub(super) unsafe extern "C" fn new_handle<H>(
-    handle: *mut H,
-    error: *mut AdbcError,
-) -> AdbcStatusCode
+pub(super) unsafe extern "C" fn new_handle<H>(handle: *mut H, error: *mut AdbcError) -> AdbcStatusCode
 where
     H: FfiHandle<State: Default>,
 {
@@ -235,10 +230,7 @@ where
 ///
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
-pub(super) unsafe extern "C" fn release_handle<H: FfiHandle>(
-    handle: *mut H,
-    error: *mut AdbcError,
-) -> AdbcStatusCode {
+pub(super) unsafe extern "C" fn release_handle<H: FfiHandle>(handle: *mut H, error: *mut AdbcError) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe { super::handle::release::<H::State>(slot_of(handle), H::KIND, error) }
 }
@@ -249,10 +241,7 @@ pub(super) unsafe extern "C" fn release_handle<H: FfiHandle>(
 ///
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
-pub(super) unsafe extern "C" fn cancel_handle<H: FfiHandle>(
-    handle: *mut H,
-    error: *mut AdbcError,
-) -> AdbcStatusCode {
+pub(super) unsafe extern "C" fn cancel_handle<H: FfiHandle>(handle: *mut H, error: *mut AdbcError) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe { super::handle::cancel::<H::State>(slot_of(handle), H::KIND, error) }
 }
@@ -295,11 +284,7 @@ unsafe fn apply_option<H: FfiHandle>(
         Err(failure) => return unsafe { finish(Err(failure), error) },
     };
     // SAFETY: The caller upholds the shared contracts for every argument.
-    unsafe {
-        with_state(handle, error, |state| {
-            state.set(parse_key::<H>(key)?, value)
-        })
-    }
+    unsafe { with_state(handle, error, |state| state.set(parse_key::<H>(key)?, value)) }
 }
 
 /// `Adbc*SetOption`.

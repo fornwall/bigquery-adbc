@@ -18,8 +18,8 @@ use crate::test_support::cancellation::{job_client, operation_at};
 use crate::test_support::driver::{test_connection_at, unlocated_connection_at};
 use crate::test_support::errors::{assert_detail, assert_failure};
 use crate::test_support::http::{
-    CapturedRequest, CapturedServer, capture_requests, capture_requests_responding,
-    capture_requests_until_stopped, error_body, ok,
+    CapturedRequest, CapturedServer, capture_requests, capture_requests_responding, capture_requests_until_stopped,
+    error_body, ok,
 };
 use crate::test_support::options::set_option;
 use crate::{BigQueryConnection, BigQueryStatement, BigQueryStatementOption};
@@ -72,10 +72,7 @@ fn a_job_response_must_identify_the_job_that_was_requested() {
     ] {
         let failure = decode_resolved_job(body.as_bytes(), &requested(), WHAT).unwrap_err();
         assert_eq!(failure.status, Status::InvalidData);
-        assert_eq!(
-            failure.message,
-            format!("the BigQuery {WHAT} job response {expected}")
-        );
+        assert_eq!(failure.message, format!("the BigQuery {WHAT} job response {expected}"));
     }
 
     let location = |body: &str, requested: &JobReference| {
@@ -88,17 +85,15 @@ fn a_job_response_must_identify_the_job_that_was_requested() {
     let unlocated = JobReference::new("billing-project", None, "job-1".to_owned());
     assert_eq!(location(inferred, &unlocated), None);
     assert_eq!(location(inferred, &requested()).as_deref(), Some("EU"));
-    let recased =
-        r#"{"jobReference":{"projectId":"billing-project","jobId":"job-1","location":"eu"}}"#;
+    let recased = r#"{"jobReference":{"projectId":"billing-project","jobId":"job-1","location":"eu"}}"#;
     assert_eq!(location(recased, &requested()).as_deref(), Some("eu"));
 }
 
 #[test]
 fn a_polled_job_reports_a_state_it_cannot_act_on() {
     let polled = |status: &str| {
-        let body = format!(
-            r#"{{"jobReference":{{"projectId":"billing-project","jobId":"job-1","location":"EU"}}{status}}}"#
-        );
+        let body =
+            format!(r#"{{"jobReference":{{"projectId":"billing-project","jobId":"job-1","location":"EU"}}{status}}}"#);
         decode_polled_job(body.as_bytes(), &requested(), WHAT)
     };
     for state in ["PENDING", "RUNNING", "DONE"] {
@@ -127,9 +122,7 @@ fn a_wait_outlasts_failed_polls_and_leaves_the_job_alone() {
         json!({"error": {"code": 503, "message": "unavailable", "status": "UNAVAILABLE"}}),
     );
     let mut responses = vec![unavailable; 2 * MAX_ATTEMPTS as usize + 1];
-    responses.push(ok(
-        json!({"jobReference": requested(), "status": {"state": "DONE"}}),
-    ));
+    responses.push(ok(json!({"jobReference": requested(), "status": {"state": "DONE"}})));
     let staged = responses.len();
     let (endpoint, server) = capture_requests_until_stopped(responses);
     let (runtime, client) = job_client(&endpoint);
@@ -146,11 +139,7 @@ fn a_wait_outlasts_failed_polls_and_leaves_the_job_alone() {
     // Delivers synchronously any cancellation still claimable, so none can be missed below.
     OperationCancelHandle(cancellation).try_cancel().unwrap();
     operation.finish();
-    assert_eq!(
-        server.stop().len(),
-        staged,
-        "the finished job was cancelled"
-    );
+    assert_eq!(server.stop().len(), staged, "the finished job was cancelled");
 }
 
 #[test]
@@ -193,11 +182,7 @@ fn a_failed_wait_links_its_job() {
         operation.finish();
         let requests = server.stop();
         assert_eq!(requests.len(), polled + 1, "the job was not cancelled");
-        assert!(
-            requests[polled]
-                .path()
-                .ends_with("/jobs/job-1/cancel?location=EU")
-        );
+        assert!(requests[polled].path().ends_with("/jobs/job-1/cancel?location=EU"));
     }
 }
 
@@ -246,14 +231,9 @@ fn a_completed_job_reports_its_row_count_when_bigquery_gives_one() {
             Some(0),
         ),
         (r#"{"load":{},"copy":{}}"#, None, None),
-        (
-            r#"{"load":{"outputRows":"-5"},"copy":{"copiedRows":"-1"}}"#,
-            None,
-            None,
-        ),
+        (r#"{"load":{"outputRows":"-5"},"copy":{"copiedRows":"-1"}}"#, None, None),
     ] {
-        let job: LoadOrCopyJob =
-            serde_json::from_str(&format!(r#"{{"statistics":{statistics}}}"#)).unwrap();
+        let job: LoadOrCopyJob = serde_json::from_str(&format!(r#"{{"statistics":{statistics}}}"#)).unwrap();
         assert_eq!((job.output_rows(), job.copied_rows()), (loaded, copied));
     }
 }
@@ -277,11 +257,7 @@ fn submitted_reference(request: &CapturedRequest) -> JsonValue {
 /// Serves `count` requests the way BigQuery answers seeds and copies: each `datasets.get` with
 /// the next of `datasets`, each job submission with that job still running, and each poll with
 /// it finished in the next of `outcomes`.
-fn bigquery(
-    count: usize,
-    datasets: Vec<(u16, JsonValue)>,
-    outcomes: Vec<JsonValue>,
-) -> (String, CapturedServer) {
+fn bigquery(count: usize, datasets: Vec<(u16, JsonValue)>, outcomes: Vec<JsonValue>) -> (String, CapturedServer) {
     let mut datasets = datasets.into_iter();
     let mut outcomes = outcomes.into_iter();
     let mut submitted = JsonValue::Null;
@@ -291,9 +267,7 @@ fn bigquery(
         }
         if request.line.starts_with("POST ") {
             submitted = submitted_reference(request);
-            return Some(ok(
-                json!({"jobReference": submitted, "status": {"state": "RUNNING"}}),
-            ));
+            return Some(ok(json!({"jobReference": submitted, "status": {"state": "RUNNING"}})));
         }
         Some(ok(json!({
             "jobReference": submitted,
@@ -312,8 +286,7 @@ fn located(location: &str) -> (u16, JsonValue) {
 }
 
 fn csv_file(name: &str) -> PathBuf {
-    let path =
-        std::env::temp_dir().join(format!("bigquery-adbc-{name}-{}.csv", std::process::id()));
+    let path = std::env::temp_dir().join(format!("bigquery-adbc-{name}-{}.csv", std::process::id()));
     std::fs::write(&path, b"id\n1\n").unwrap();
     path
 }
@@ -349,10 +322,7 @@ fn seed(
             BigQueryStatementOption::CsvSchema,
             OptionValue::Bytes(crate::arrow_ipc_bigquery::encode_schema_fixture(&schema)),
         ),
-        (
-            BigQueryStatementOption::DestinationTable,
-            destination.into(),
-        ),
+        (BigQueryStatementOption::DestinationTable, destination.into()),
         (BigQueryStatementOption::DryRun, dry_run.to_string().into()),
     ] {
         set_option(&mut statement, option, value);
@@ -371,10 +341,7 @@ fn copy(
     for (option, value) in [
         (BigQueryStatementOption::CopyTableSource, source),
         (BigQueryStatementOption::CopyTableDestination, destination),
-        (
-            BigQueryStatementOption::DryRun,
-            if dry_run { "true" } else { "false" },
-        ),
+        (BigQueryStatementOption::DryRun, if dry_run { "true" } else { "false" }),
     ] {
         set_option(&mut statement, option, value);
     }
@@ -476,9 +443,7 @@ fn a_rate_limited_seed_is_resent_from_the_start_of_its_file() {
             return Some((429, error_body("rateLimitExceeded", "slow down")));
         }
         submitted = submitted_reference(request);
-        Some(ok(
-            json!({"jobReference": submitted, "status": {"state": "RUNNING"}}),
-        ))
+        Some(ok(json!({"jobReference": submitted, "status": {"state": "RUNNING"}})))
     });
     let mut connection = test_connection_at(&endpoint);
     let csv = csv_file("rate-limited-seed");
@@ -492,10 +457,7 @@ fn a_rate_limited_seed_is_resent_from_the_start_of_its_file() {
         let body = String::from_utf8_lossy(&upload.raw_body);
         assert!(body.contains("\r\n\r\nid\n1\n\r\n--"), "{body}");
     }
-    assert_eq!(
-        submitted_reference(&captured[0]),
-        submitted_reference(&captured[1])
-    );
+    assert_eq!(submitted_reference(&captured[0]), submitted_reference(&captured[1]));
     assert_job_in(&captured[1], &captured[2], "EU");
 }
 
@@ -524,16 +486,9 @@ fn a_configured_location_is_used_without_a_dataset_lookup() {
         ((&captured[2], &captured[3]), copy_id),
     ] {
         assert_job_in(submission, poll, "EU");
-        assert_eq!(
-            reported.as_deref(),
-            submitted_reference(submission)["jobId"].as_str()
-        );
+        assert_eq!(reported.as_deref(), submitted_reference(submission)["jobId"].as_str());
     }
-    assert!(
-        captured[0].line.contains("/upload/"),
-        "{}",
-        captured[0].line
-    );
+    assert!(captured[0].line.contains("/upload/"), "{}", captured[0].line);
     assert_eq!(
         captured[2].body["configuration"]["copy"]["writeDisposition"], "WRITE_EMPTY",
         "an unset copy disposition is the non-destructive one"
@@ -577,9 +532,7 @@ fn a_query_job_without_a_location_runs_where_bigquery_infers() {
         if submitted.is_null() {
             submitted = submitted_reference(request);
             submitted["location"] = json!(DATASET_LOCATION);
-            return Some(ok(
-                json!({"jobReference": submitted, "status": {"state": "RUNNING"}}),
-            ));
+            return Some(ok(json!({"jobReference": submitted, "status": {"state": "RUNNING"}})));
         }
         Some(ok(
             json!({"jobComplete": true, "jobReference": submitted, "schema": {"fields": []}}),
@@ -603,9 +556,7 @@ fn a_query_job_without_a_location_runs_where_bigquery_infers() {
         requests[1].path().starts_with(&format!(
             "/bigquery/v2/projects/fixture-project/queries/{}?",
             reference["jobId"].as_str().unwrap()
-        )) && requests[1]
-            .path()
-            .ends_with(&format!("&location={DATASET_LOCATION}")),
+        )) && requests[1].path().ends_with(&format!("&location={DATASET_LOCATION}")),
         "{}",
         requests[1].path()
     );
@@ -616,10 +567,7 @@ fn a_query_job_without_a_location_runs_where_bigquery_infers() {
 fn a_failed_location_lookup_names_the_dataset_and_submits_no_job() {
     let (endpoint, server) = bigquery(
         1,
-        vec![(
-            404,
-            error_body("notFound", "Not found: Dataset data-project:missing"),
-        )],
+        vec![(404, error_body("notFound", "Not found: Dataset data-project:missing"))],
         Vec::new(),
     );
     let mut connection = unlocated_connection_at(&endpoint);

@@ -10,9 +10,7 @@ use adbc_core::error::Error;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use crate::error::{
-    bigquery_errors, error, http_status, named, record_http_status, service_status,
-};
+use crate::error::{bigquery_errors, error, http_status, named, record_http_status, service_status};
 use crate::rest::model::ErrorProto;
 
 #[cfg(test)]
@@ -30,11 +28,7 @@ pub(crate) fn service_error(context: &str, status: reqwest::StatusCode, body: &[
 /// [`service_error`], also returning the first entry's BigQuery `reason`, or the fallback
 /// `google.rpc.ErrorInfo` reason, for retry and metadata-discovery classification.
 /// See `crate::rest::retry::retry_class`.
-pub(crate) fn service_failure(
-    context: &str,
-    status: reqwest::StatusCode,
-    body: &[u8],
-) -> (Error, Option<String>) {
+pub(crate) fn service_failure(context: &str, status: reqwest::StatusCode, body: &[u8]) -> (Error, Option<String>) {
     let Rejection {
         errors,
         message,
@@ -59,8 +53,7 @@ pub(crate) fn service_failure(
         }
     };
     // Every rendered rejection ends with the numeric status and shows it nowhere else.
-    write!(failure.message, " (HTTP {})", status.as_u16())
-        .expect("writing to a String cannot fail");
+    write!(failure.message, " (HTTP {})", status.as_u16()).expect("writing to a String cannot fail");
     // A bare 404 would otherwise read exactly like a missing table.
     if errors.is_empty() && message.is_none() && status == reqwest::StatusCode::NOT_FOUND {
         write!(
@@ -94,12 +87,7 @@ pub(crate) fn service_message(body: &[u8]) -> Option<String> {
 /// A 412 means the resource changed between the read and the write, so it reports `changed`
 /// (what moved and what to do) instead of the service's message. Any other status is an ordinary
 /// rejection.
-pub(super) fn precondition_error(
-    context: &str,
-    status: reqwest::StatusCode,
-    body: &[u8],
-    changed: &str,
-) -> Error {
+pub(super) fn precondition_error(context: &str, status: reqwest::StatusCode, body: &[u8], changed: &str) -> Error {
     if status == reqwest::StatusCode::PRECONDITION_FAILED {
         let mut failure = error(format!("{context}: {changed}"), http_status(status));
         record_http_status(&mut failure, status);
@@ -162,9 +150,7 @@ impl Rejection {
         // A malformed `errors` drops only the entries.
         let mut errors = envelope
             .errors
-            .and_then(|entries| {
-                serde_json::from_slice::<Vec<ErrorProto>>(entries.get().as_bytes()).ok()
-            })
+            .and_then(|entries| serde_json::from_slice::<Vec<ErrorProto>>(entries.get().as_bytes()).ok())
             .unwrap_or_default();
         // An entry with only a reason would otherwise render the generic "BigQuery gave no
         // message".
@@ -175,15 +161,11 @@ impl Rejection {
         }
         let error_info_reason = envelope
             .details
-            .and_then(|details| {
-                serde_json::from_slice::<Vec<DetailReason>>(details.get().as_bytes()).ok()
-            })
+            .and_then(|details| serde_json::from_slice::<Vec<DetailReason>>(details.get().as_bytes()).ok())
             .and_then(|details| {
                 details
                     .into_iter()
-                    .filter(|detail| {
-                        detail.type_url.rsplit('/').next() == Some("google.rpc.ErrorInfo")
-                    })
+                    .filter(|detail| detail.type_url.rsplit('/').next() == Some("google.rpc.ErrorInfo"))
                     .find_map(|detail| detail.reason)
             });
         Self {

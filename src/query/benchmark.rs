@@ -7,9 +7,7 @@ use std::sync::Arc;
 use super::direct::{CompletedQuery, QueryResponseDecoder};
 use super::plan::{QueryIdentity, QueryJobCreation, QueryPlan};
 use super::response::{QueryMetadata, QueryResponse};
-use super::{
-    ExecutionContext, QueryDefaults, QueryResultMode, StatementQueryOptions, reader_from_rest_query,
-};
+use super::{ExecutionContext, QueryDefaults, QueryResultMode, StatementQueryOptions, reader_from_rest_query};
 use crate::cancellation::{Cancellation, Operation, operation_reader};
 use crate::clients::ClientState;
 use crate::config::DatabaseConfig;
@@ -27,17 +25,13 @@ impl QueryRequestFixture {
 
     /// Prepares a SELECT and its plan outside the measured serialization work.
     pub fn new(sql_bytes: usize) -> Self {
-        let mut sql =
-            "SELECT 0 AS failures, false AS should_warn, false AS should_error".to_owned();
+        let mut sql = "SELECT 0 AS failures, false AS should_warn, false AS should_error".to_owned();
         if sql_bytes > sql.len() + 6 {
             sql.push_str(" /* ");
             sql.extend(std::iter::repeat_n('x', sql_bytes - sql.len() - 2));
             sql.push_str("*/");
         }
-        let labels = [(
-            "dbt_invocation_id".to_owned(),
-            "benchmark-invocation".to_owned(),
-        )];
+        let labels = [("dbt_invocation_id".to_owned(), "benchmark-invocation".to_owned())];
         let options = StatementQueryOptions {
             labels: Some(Arc::new(labels.into_iter().collect())),
             ..Default::default()
@@ -58,11 +52,7 @@ impl QueryRequestFixture {
 }
 
 /// Plans `sql` as a dbt connection with a default dataset and a location does.
-fn dbt_plan(
-    project: &ProjectIdentifier,
-    sql: Arc<str>,
-    options: &StatementQueryOptions,
-) -> QueryPlan {
+fn dbt_plan(project: &ProjectIdentifier, sql: Arc<str>, options: &StatementQueryOptions) -> QueryPlan {
     QueryPlan::new(
         Some(project),
         QueryDefaults {
@@ -176,9 +166,8 @@ impl QueryResultFixture {
             page: response.page(),
             completed_job: None,
         };
-        let reader =
-            reader_from_rest_query(&self.execution, complete, Some(operation.clone()), None)
-                .expect("the benchmark reader opens");
+        let reader = reader_from_rest_query(&self.execution, complete, Some(operation.clone()), None)
+            .expect("the benchmark reader opens");
         operation_reader(reader, operation)
             .collect::<Result<_, _>>()
             .expect("the benchmark rows convert")

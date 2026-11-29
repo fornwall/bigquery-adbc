@@ -17,10 +17,7 @@ fn applies_endpoint_defaults_and_supports_port_only_authorities() {
         ("bigquery:///project", "https://bigquery.googleapis.com:443"),
         ("BIGQUERY:///project", "https://bigquery.googleapis.com:443"),
         ("bigquery://example.com/project", "https://example.com:443"),
-        (
-            "bigquery://:9050/project",
-            "https://bigquery.googleapis.com:9050",
-        ),
+        ("bigquery://:9050/project", "https://bigquery.googleapis.com:9050"),
         ("bigquery://[::1]/project", "https://[::1]:443"),
     ] {
         let parsed = parse_bigquery_uri(uri).unwrap();
@@ -115,14 +112,9 @@ fn an_empty_query_parameter_value_means_unset() {
     }
 
     // An empty parameter the selected type does not take is absent, not a conflict.
-    let parsed = parse_bigquery_uri(
-        "bigquery:///my-project?OAuthType=1&AuthCredentials=/key.json&AuthClientId=",
-    )
-    .unwrap();
-    assert_eq!(
-        value(&parsed, O::AuthenticationType),
-        Some("json_credential_file")
-    );
+    let parsed =
+        parse_bigquery_uri("bigquery:///my-project?OAuthType=1&AuthCredentials=/key.json&AuthClientId=").unwrap();
+    assert_eq!(value(&parsed, O::AuthenticationType), Some("json_credential_file"));
 
     // A parameter that carries something still has to agree with the type that was named.
     for (uri, expected) in [
@@ -139,11 +131,7 @@ fn an_empty_query_parameter_value_means_unset() {
             "BigQuery URI user OAuth parameters require OAuthType=3",
         ),
     ] {
-        assert_eq!(
-            parse_bigquery_uri(uri).unwrap_err().message,
-            expected,
-            "{uri}"
-        );
+        assert_eq!(parse_bigquery_uri(uri).unwrap_err().message, expected, "{uri}");
     }
 }
 
@@ -164,11 +152,7 @@ fn the_uri_endpoint_authority_uses_the_option_grammar() {
              dots, hyphens, and underscores, or a bracketed IPv6 address",
         ),
     ] {
-        assert_eq!(
-            parse_bigquery_uri(uri).unwrap_err().message,
-            expected,
-            "{uri}"
-        );
+        assert_eq!(parse_bigquery_uri(uri).unwrap_err().message, expected, "{uri}");
     }
 
     // What the URI does accept, the option accepts unchanged: there is one grammar, not two.
@@ -192,10 +176,9 @@ fn the_uri_endpoint_authority_uses_the_option_grammar() {
 /// must be accepted too, or the two option paths diverge.
 #[test]
 fn accepts_impersonation_scopes_without_a_target_principal() {
-    let parsed = parse_bigquery_uri(
-        "bigquery:///project?ImpersonateScopes=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fbigquery",
-    )
-    .unwrap();
+    let parsed =
+        parse_bigquery_uri("bigquery:///project?ImpersonateScopes=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fbigquery")
+            .unwrap();
     assert_eq!(
         value(&parsed, O::ImpersonationScopes),
         Some("https://www.googleapis.com/auth/bigquery")
@@ -265,11 +248,7 @@ fn rejections_name_the_parameter_or_the_form_that_would_have_worked() {
              offset 2",
         ),
     ] {
-        assert_eq!(
-            parse_bigquery_uri(uri).unwrap_err().message,
-            expected,
-            "{uri}"
-        );
+        assert_eq!(parse_bigquery_uri(uri).unwrap_err().message, expected, "{uri}");
     }
 }
 
@@ -313,18 +292,11 @@ fn a_percent_encoded_nul_is_rejected() {
             "bigquery:///my-project?OAuthType=3&AuthClientId=a%00b&AuthClientSecret=s&AuthRefreshToken=t",
             "query parameter AuthClientId's value",
         ),
-        (
-            "bigquery:///my-project?Location%00=EU",
-            "query component 1's name",
-        ),
+        ("bigquery:///my-project?Location%00=EU", "query component 1's name"),
         ("bigquery:///my%00project", "project path"),
     ] {
         let error = parse_bigquery_uri(uri).unwrap_err();
-        assert_eq!(
-            error.status,
-            adbc_core::error::Status::InvalidArguments,
-            "{uri}"
-        );
+        assert_eq!(error.status, adbc_core::error::Status::InvalidArguments, "{uri}");
         assert_eq!(
             error.message,
             format!("BigQuery URI {part} must not contain a percent-encoded NUL character"),
@@ -364,10 +336,7 @@ fn a_password_in_the_authority_is_never_echoed() {
 fn an_empty_port_is_the_default_port() {
     for (uri, endpoint) in [
         ("bigquery://example.com:/project", "https://example.com:443"),
-        (
-            "bigquery://:/project",
-            "https://bigquery.googleapis.com:443",
-        ),
+        ("bigquery://:/project", "https://bigquery.googleapis.com:443"),
         ("bigquery://[::1]:/project", "https://[::1]:443"),
     ] {
         let parsed = parse_bigquery_uri(uri).unwrap_or_else(|error| panic!("{uri}: {error}"));
@@ -387,10 +356,9 @@ fn an_empty_port_is_the_default_port() {
 /// not echoed.
 #[test]
 fn the_tail_of_a_credential_split_at_an_ampersand_is_not_echoed() {
-    let error = parse_bigquery_uri(
-        "bigquery:///my-project?OAuthType=2&AuthCredentials={\"private_key\":\"secret&tail=x\"}",
-    )
-    .unwrap_err();
+    let error =
+        parse_bigquery_uri("bigquery:///my-project?OAuthType=2&AuthCredentials={\"private_key\":\"secret&tail=x\"}")
+            .unwrap_err();
     assert_eq!(
         error.message,
         "BigQuery URI query component 3 is not a parameter (its name is not echoed, as it may be \
@@ -411,14 +379,8 @@ fn the_tail_of_a_credential_split_at_an_ampersand_is_not_echoed() {
 #[test]
 fn project_uri_paths_preserve_identifiers_for_service_validation() {
     for (uri, expected) in [
-        (
-            "bigquery:///example.com:my-project",
-            "example.com:my-project",
-        ),
-        (
-            "bigquery:///example.com%3Amy-project",
-            "example.com:my-project",
-        ),
+        ("bigquery:///example.com:my-project", "example.com:my-project"),
+        ("bigquery:///example.com%3Amy-project", "example.com:my-project"),
         ("bigquery:///123456789012", "123456789012"),
         ("bigquery:///abcde", "abcde"),
         ("bigquery:///INVALID", "INVALID"),
@@ -473,10 +435,7 @@ fn the_uri_option_cannot_read_back_a_secret_its_own_option_refuses() {
         let database = database_with(&[(OptionDatabase::Uri, uri)]);
         let read_back = option_string(&database, OptionDatabase::Uri);
         for secret in secrets {
-            assert!(
-                !read_back.contains(secret),
-                "{secret} leaked into {read_back}"
-            );
+            assert!(!read_back.contains(secret), "{secret} leaked into {read_back}");
             // The option the value was applied to still refuses it, which is the rule the URI
             // getter must not undercut.
             for option in write_only {
@@ -492,10 +451,7 @@ fn the_uri_option_cannot_read_back_a_secret_its_own_option_refuses() {
         }
         // Everything that is not a credential survives, which is why the answer is worth giving.
         for expected in ["bigquery:", "uri-project", "OAuthType=", "<redacted>"] {
-            assert!(
-                read_back.contains(expected),
-                "{expected} missing from {read_back}"
-            );
+            assert!(read_back.contains(expected), "{expected} missing from {read_back}");
         }
         // The `Debug` output holds the redacted copy too.
         for secret in secrets {
@@ -505,10 +461,7 @@ fn the_uri_option_cannot_read_back_a_secret_its_own_option_refuses() {
 
     // A URI without a query is returned unchanged, and one whose only parameters are harmless
     // keeps every value.
-    assert_eq!(
-        super::redact_uri("bigquery:///uri-project"),
-        "bigquery:///uri-project"
-    );
+    assert_eq!(super::redact_uri("bigquery:///uri-project"), "bigquery:///uri-project");
     assert_eq!(
         super::redact_uri("bigquery:///p?DatasetId=d&Location=EU"),
         "bigquery:///p?DatasetId=d&Location=EU"
@@ -554,9 +507,9 @@ fn an_impersonation_principal_must_be_a_service_account_email_address() {
          &ImpersonateDelegates=first%40example.com%2Csecond%2Fpath",
     );
     assert!(
-        error.message.starts_with(
-            "BigQuery option bigquery.impersonate.delegates entry 2 must be a service"
-        ),
+        error
+            .message
+            .starts_with("BigQuery option bigquery.impersonate.delegates entry 2 must be a service"),
         "{}",
         error.message
     );

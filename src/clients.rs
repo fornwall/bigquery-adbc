@@ -76,8 +76,7 @@ impl DatasetLocations {
             dataset_id: &dataset.1,
         };
         let location = Arc::<str>::from(self.metadata.get_dataset_location(operation, id).await?);
-        self.state
-            .remember_dataset_location(dataset.clone(), location.clone());
+        self.state.remember_dataset_location(dataset.clone(), location.clone());
         Ok(location)
     }
 }
@@ -99,10 +98,7 @@ impl ClientState {
     }
 
     /// The state of a database whose REST transport reuses one of the driver's `idle_pools`.
-    pub(crate) fn for_database(
-        config: &DatabaseConfig,
-        idle_pools: Option<Arc<IdlePools>>,
-    ) -> Arc<Self> {
+    pub(crate) fn for_database(config: &DatabaseConfig, idle_pools: Option<Arc<IdlePools>>) -> Arc<Self> {
         Arc::new(Self {
             settings: config.clone(),
             cache: ClientCache::default(),
@@ -112,10 +108,7 @@ impl ClientState {
         })
     }
 
-    pub(crate) fn configuration(
-        &self,
-        runtime: &SharedRuntime,
-    ) -> Result<Arc<ClientConfiguration>> {
+    pub(crate) fn configuration(&self, runtime: &SharedRuntime) -> Result<Arc<ClientConfiguration>> {
         // Credential construction may read a JSON file or discover Application Default
         // Credentials. Build outside the OnceLock so a concurrent cancellation can initialize its
         // job transport without waiting on this builder.
@@ -140,12 +133,10 @@ impl ClientState {
     /// deadlines in `rest::request` let media uploads use the same pool.
     pub(crate) fn rest_client(&self) -> Result<RestClient> {
         cached(&self.cache.rest, || {
-            Ok(pooled_rest_client(
-                "direct REST transport",
-                &self.user_agent(),
-                self.idle_pools.as_ref(),
-            )?
-            .with_unauthenticated_remedy(unauthenticated_remedy(&self.settings)))
+            Ok(
+                pooled_rest_client("direct REST transport", &self.user_agent(), self.idle_pools.as_ref())?
+                    .with_unauthenticated_remedy(unauthenticated_remedy(&self.settings)),
+            )
         })
     }
 
@@ -168,11 +159,7 @@ impl ClientState {
 
     /// `operation` gates the build: a metadata-server credential looks up its universe here, and
     /// that request can stall.
-    pub(crate) fn write_client(
-        &self,
-        runtime: &SharedRuntime,
-        operation: Option<&Operation>,
-    ) -> Result<Arc<Write>> {
+    pub(crate) fn write_client(&self, runtime: &SharedRuntime, operation: Option<&Operation>) -> Result<Arc<Write>> {
         cached(&self.cache.write, || {
             let configuration = self.configuration(runtime)?;
             let mut builder = Write::builder().with_credentials(configuration.credentials.clone());
@@ -190,11 +177,7 @@ impl ClientState {
     /// Sharing one HTTP/2 connection would let paused results exhaust its receive window and
     /// prevent unrelated results or new sessions from progressing. Credentials remain shared.
     /// `operation` gates the async build, as in [`Self::write_client`].
-    pub(crate) async fn read_client(
-        &self,
-        runtime: &SharedRuntime,
-        operation: Option<&Operation>,
-    ) -> Result<Read> {
+    pub(crate) async fn read_client(&self, runtime: &SharedRuntime, operation: Option<&Operation>) -> Result<Read> {
         let configuration = self.configuration(runtime)?;
         let mut builder = Read::builder().with_credentials(configuration.credentials.clone());
         if let Some(endpoint) = configuration.endpoints.get(ServiceEndpointKind::Storage) {
@@ -241,10 +224,7 @@ impl ClientState {
         lock(&self.dataset_locations).retain(|(key, _)| key != dataset);
     }
 
-    pub(crate) fn dataset_locations(
-        self: &Arc<Self>,
-        runtime: &SharedRuntime,
-    ) -> Result<DatasetLocations> {
+    pub(crate) fn dataset_locations(self: &Arc<Self>, runtime: &SharedRuntime) -> Result<DatasetLocations> {
         Ok(DatasetLocations {
             metadata: self.metadata_client(runtime)?,
             state: self.clone(),
@@ -314,10 +294,9 @@ fn test_config() -> DatabaseConfig {
         ..DatabaseConfig::default()
     };
     for kind in ServiceEndpointKind::ALL {
-        config.endpoints.set(
-            kind,
-            Some(Arc::from(crate::test_support::UNREACHABLE_ENDPOINT)),
-        );
+        config
+            .endpoints
+            .set(kind, Some(Arc::from(crate::test_support::UNREACHABLE_ENDPOINT)));
     }
     config
 }
@@ -334,14 +313,8 @@ impl std::fmt::Debug for ClientState {
 
 /// Builder failures concern credentials, endpoints or transport setup and are not retryable.
 /// Include the source chain: upstream's `Display` reports only the error kind.
-fn storage_client_error(
-    client: &str,
-    source: &(dyn std::error::Error + 'static),
-) -> adbc_core::error::Error {
-    let detail = chain(source)
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(": ");
+fn storage_client_error(client: &str, source: &(dyn std::error::Error + 'static)) -> adbc_core::error::Error {
+    let detail = chain(source).map(ToString::to_string).collect::<Vec<_>>().join(": ");
     invalid_argument(format!(
         "failed to initialize the configured Google Cloud BigQuery {client} client: {detail}; \
          check the configured credentials and BigQuery option {}",
@@ -392,11 +365,7 @@ mod tests {
             execution_principal: None,
             endpoints: ServiceEndpoints::default(),
         };
-        state
-            .cache
-            .configuration
-            .set(Arc::new(configuration))
-            .unwrap();
+        state.cache.configuration.set(Arc::new(configuration)).unwrap();
         let (_cancellation, operation) = operation(&runtime, state.clone());
         operation.finish();
 
@@ -423,10 +392,7 @@ mod tests {
 
     #[test]
     fn location_recovery_outlives_cancellation_and_shares_the_resolved_location() {
-        let (endpoint, requests) = capture_requests(vec![(
-            200,
-            serde_json::json!({"location": "asia-northeast1"}),
-        )]);
+        let (endpoint, requests) = capture_requests(vec![(200, serde_json::json!({"location": "asia-northeast1"}))]);
         let runtime = new_runtime().unwrap();
         let state = ClientState::for_test_at(ServiceEndpointKind::BigQuery, &endpoint);
         let locations = state.dataset_locations(&runtime).unwrap();
@@ -468,17 +434,9 @@ mod tests {
         let state = ClientState::for_test();
         let evicted_location = Arc::<str>::from("asia-northeast1");
         let evicted_owner = Arc::downgrade(&evicted_location);
-        state.remember_dataset_location(
-            (project("data-project"), Arc::from("evicted")),
-            evicted_location,
-        );
+        state.remember_dataset_location((project("data-project"), Arc::from("evicted")), evicted_location);
         let datasets = (0..=DATASET_LOCATION_CACHE_ENTRIES)
-            .map(|index| {
-                (
-                    project("data-project"),
-                    Arc::<str>::from(format!("scratch_{index}")),
-                )
-            })
+            .map(|index| (project("data-project"), Arc::<str>::from(format!("scratch_{index}"))))
             .collect::<Vec<_>>();
         for dataset in &datasets[..DATASET_LOCATION_CACHE_ENTRIES] {
             state.remember_dataset_location(dataset.clone(), Arc::from("US"));
@@ -491,14 +449,8 @@ mod tests {
         state.forget_dataset_location(&datasets[0]);
         assert!(state.dataset_location(&datasets[0]).is_none());
         state.remember_dataset_location(datasets[0].clone(), Arc::from("asia-northeast1"));
-        state.remember_dataset_location(
-            datasets[DATASET_LOCATION_CACHE_ENTRIES].clone(),
-            Arc::from("US"),
-        );
-        assert_eq!(
-            state.dataset_location(&datasets[0]).as_deref(),
-            Some("asia-northeast1")
-        );
+        state.remember_dataset_location(datasets[DATASET_LOCATION_CACHE_ENTRIES].clone(), Arc::from("US"));
+        assert_eq!(state.dataset_location(&datasets[0]).as_deref(), Some("asia-northeast1"));
         assert!(state.dataset_location(&datasets[1]).is_none());
         let cache = state.dataset_locations.lock().unwrap();
         assert_eq!(cache.len(), DATASET_LOCATION_CACHE_ENTRIES);

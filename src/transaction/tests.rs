@@ -5,8 +5,8 @@ use adbc_core::error::Status;
 use serde_json::json;
 
 use super::{
-    Finish, FinishAction, FinishTransaction, QueryStart, QueryTransaction, TransactionContext,
-    TransactionState, googlesql_string_literal, outcome_unknown,
+    Finish, FinishAction, FinishTransaction, QueryStart, QueryTransaction, TransactionContext, TransactionState,
+    googlesql_string_literal, outcome_unknown,
 };
 use crate::clients::ClientState;
 use crate::config::ServiceEndpointKind;
@@ -84,10 +84,7 @@ fn manual_transactions_move_between_idle_and_active() {
     let (previous, start) = start_query(&state);
     assert!(previous.is_none());
     start.started(Arc::from("shared-session")).unwrap();
-    assert_eq!(
-        state.session_id().unwrap().as_deref(),
-        Some("shared-session")
-    );
+    assert_eq!(state.session_id().unwrap().as_deref(), Some("shared-session"));
 
     let (_, refused) = finishing(&state, FinishAction::Commit);
     refused.failed().unwrap();
@@ -99,10 +96,7 @@ fn manual_transactions_move_between_idle_and_active() {
     let (session_id, finish) = finishing(&state, FinishAction::Commit);
     finish.succeeded(session_id).unwrap();
     assert!(!state.is_autocommit().unwrap());
-    assert_eq!(
-        state.session_id().unwrap().as_deref(),
-        Some("shared-session")
-    );
+    assert_eq!(state.session_id().unwrap().as_deref(), Some("shared-session"));
     assert!(matches!(
         state.begin_finish(FinishAction::Rollback).unwrap(),
         FinishTransaction::Idle(None)
@@ -119,10 +113,7 @@ fn uncertain_transactions_require_an_explicit_boundary() {
     state.mark_uncertain("shared-session");
     state.disable_autocommit().unwrap();
     assert!(!state.is_autocommit().unwrap());
-    assert_eq!(
-        state.begin_query().unwrap_err().status,
-        Status::InvalidState
-    );
+    assert_eq!(state.begin_query().unwrap_err().status, Status::InvalidState);
     assert_eq!(state.session_id().unwrap_err().status, Status::InvalidState);
 
     let (_, finish) = finishing(&state, FinishAction::Commit);
@@ -193,9 +184,7 @@ fn transaction_transitions_reject_competing_operations() {
             state.begin_query().unwrap_err(),
             state.begin_finish(FinishAction::Commit).unwrap_err(),
             state.begin_finish(FinishAction::Rollback).unwrap_err(),
-            state
-                .begin_finish(FinishAction::EnableAutocommit)
-                .unwrap_err(),
+            state.begin_finish(FinishAction::EnableAutocommit).unwrap_err(),
             state.disable_autocommit().unwrap_err(),
         ] {
             assert_eq!(error.status, Status::InvalidState);
@@ -258,18 +247,12 @@ fn releasing_reports_the_session_to_end_and_refuses_later_work() {
     assert!(!release.open_transaction, "the transaction was committed");
 
     let autocommit = TransactionState::default();
-    assert!(
-        autocommit.release().is_none(),
-        "autocommit opened no session"
-    );
+    assert!(autocommit.release().is_none(), "autocommit opened no session");
     // Autocommit work does not depend on the connection, so it outlives the release.
     assert!(autocommit.is_autocommit().unwrap());
     let manual = TransactionState::default();
     manual.disable_autocommit().unwrap();
-    assert!(
-        manual.release().is_none(),
-        "manual mode alone opens no session"
-    );
+    assert!(manual.release().is_none(), "manual mode alone opens no session");
     assert!(manual.begin_query().is_err());
 }
 
@@ -290,10 +273,7 @@ fn releasing_during_a_transition_leaves_the_session_alone() {
 fn only_the_named_idle_session_is_forgotten() {
     let state = active_state();
     assert!(!state.forget_ended_session("shared-session"));
-    assert_eq!(
-        state.session_id().unwrap().as_deref(),
-        Some("shared-session")
-    );
+    assert_eq!(state.session_id().unwrap().as_deref(), Some("shared-session"));
 
     let (session_id, finish) = finishing(&state, FinishAction::Commit);
     finish.succeeded(session_id).unwrap();
@@ -320,10 +300,7 @@ fn only_a_transaction_no_other_statement_joined_is_begun_again() {
     assert!(state.session_id().unwrap().is_none(), "nothing reuses it");
 
     let joined = active_state();
-    assert!(matches!(
-        joined.begin_query().unwrap(),
-        QueryTransaction::Active(_)
-    ));
+    assert!(matches!(joined.begin_query().unwrap(), QueryTransaction::Active(_)));
     assert!(joined.begin_replacing("shared-session").is_none());
 
     let restored = active_state();
@@ -338,17 +315,12 @@ fn only_a_transaction_no_other_statement_joined_is_begun_again() {
 fn a_session_creating_begin_past_its_deadline_times_out_and_ends_the_session() {
     let (release, released) = std::sync::mpsc::channel::<()>();
     let (endpoint, requests) = capture_statements_responding(2, move |request| {
-        Some(
-            if request.body["configuration"]["query"]["createSession"] == true {
-                released.recv().unwrap();
-                completed_job(
-                    "session-job",
-                    json!({"sessionInfo": {"sessionId": "mock-session"}}),
-                )
-            } else {
-                completed_job("job", json!({}))
-            },
-        )
+        Some(if request.body["configuration"]["query"]["createSession"] == true {
+            released.recv().unwrap();
+            completed_job("session-job", json!({"sessionInfo": {"sessionId": "mock-session"}}))
+        } else {
+            completed_job("job", json!({}))
+        })
     });
     let context = ExecutionContext {
         runtime: new_runtime().unwrap(),
@@ -364,19 +336,12 @@ fn a_session_creating_begin_past_its_deadline_times_out_and_ends_the_session() {
     let failure = TransactionContext::new(&context, context.defaults())
         .begin_in_new_session(&operation, Duration::from_millis(200))
         .unwrap_err();
-    assert_failure(
-        &failure,
-        Status::Timeout,
-        &["did not finish BEGIN TRANSACTION"],
-    );
+    assert_failure(&failure, Status::Timeout, &["did not finish BEGIN TRANSACTION"]);
     release.send(()).unwrap();
 
     let requests = requests.served(2);
     assert_eq!(
-        requests
-            .iter()
-            .map(CapturedRequest::sql)
-            .collect::<Vec<_>>(),
+        requests.iter().map(CapturedRequest::sql).collect::<Vec<_>>(),
         ["BEGIN TRANSACTION", "CALL BQ.ABORT_SESSION('mock-session')"]
     );
     assert_eq!(

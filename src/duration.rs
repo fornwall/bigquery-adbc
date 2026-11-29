@@ -115,12 +115,7 @@ pub(crate) fn format_go_duration(duration: std::time::Duration) -> String {
     }
     let seconds = duration.as_secs();
     let mut formatted = if seconds >= 3_600 {
-        format!(
-            "{}h{}m{}",
-            seconds / 3_600,
-            seconds % 3_600 / 60,
-            seconds % 60
-        )
+        format!("{}h{}m{}", seconds / 3_600, seconds % 3_600 / 60, seconds % 60)
     } else if seconds >= 60 {
         format!("{}m{}", seconds / 60, seconds % 60)
     } else {

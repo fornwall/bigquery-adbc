@@ -29,9 +29,7 @@ use std::sync::Arc;
 use arrow_array::{RecordBatch, RecordBatchOptions, make_array};
 use arrow_buffer::Buffer;
 use arrow_data::{ArrayData, ArrayDataBuilder};
-use arrow_schema::{
-    ArrowError, DataType, Field, FieldRef, Fields, IntervalUnit, Schema, SchemaRef, TimeUnit,
-};
+use arrow_schema::{ArrowError, DataType, Field, FieldRef, Fields, IntervalUnit, Schema, SchemaRef, TimeUnit};
 
 use super::compression::decompress_buffer;
 use super::format::{self, FormatError, I64Pairs, IpcType, MessageHeader, RecordBatchMessage};
@@ -70,9 +68,7 @@ fn parse_frame(encoded: &[u8]) -> Result<Frame<'_>, ArrowError> {
         (4_usize, first)
     };
     if metadata_length == 0 {
-        return Ok(Frame::End {
-            length: prefix_length,
-        });
+        return Ok(Frame::End { length: prefix_length });
     }
 
     let metadata_length = usize::try_from(metadata_length).map_err(|_| {
@@ -88,19 +84,13 @@ fn parse_frame(encoded: &[u8]) -> Result<Frame<'_>, ArrowError> {
             "truncated Arrow IPC metadata: expected {metadata_length} bytes"
         ))
     })?;
-    let (header, body_length) =
-        format::decode_message_and_body_length(metadata).map_err(|source| match source {
-            FormatError::Unsupported(message) => ArrowError::NotYetImplemented(message),
-            FormatError::Invalid(message) => {
-                ArrowError::ParseError(format!("invalid Arrow IPC metadata: {message}"))
-            }
-            FormatError::Schema(message) => ArrowError::SchemaError(message),
-        })?;
-    let body_length = usize::try_from(body_length).map_err(|_| {
-        ipc_error(format!(
-            "invalid Arrow IPC message body length {body_length}"
-        ))
+    let (header, body_length) = format::decode_message_and_body_length(metadata).map_err(|source| match source {
+        FormatError::Unsupported(message) => ArrowError::NotYetImplemented(message),
+        FormatError::Invalid(message) => ArrowError::ParseError(format!("invalid Arrow IPC metadata: {message}")),
+        FormatError::Schema(message) => ArrowError::SchemaError(message),
     })?;
+    let body_length = usize::try_from(body_length)
+        .map_err(|_| ipc_error(format!("invalid Arrow IPC message body length {body_length}")))?;
     let length = metadata_end
         .checked_add(body_length)
         .ok_or_else(|| ipc_error("Arrow IPC message length overflow"))?;
@@ -125,24 +115,16 @@ pub(crate) fn decode_schema(encoded: &[u8]) -> Result<SchemaRef, ArrowError> {
         ));
     };
     let MessageHeader::Schema(schema) = frame.header else {
-        return Err(ipc_error(
-            "BigQuery read-session schema contained a record batch",
-        ));
+        return Err(ipc_error("BigQuery read-session schema contained a record batch"));
     };
     if frame.body_length != 0 {
-        return Err(ipc_error(
-            "Arrow IPC schema message unexpectedly has a body",
-        ));
+        return Err(ipc_error("Arrow IPC schema message unexpectedly has a body"));
     }
     let trailing = encoded
         .get(frame.length..)
         .ok_or_else(|| ipc_error("invalid Arrow IPC schema message length"))?;
-    if !trailing.is_empty()
-        && !matches!(parse_frame(trailing)?, Frame::End { length } if length == trailing.len())
-    {
-        return Err(ipc_error(
-            "BigQuery read-session schema contains trailing bytes",
-        ));
+    if !trailing.is_empty() && !matches!(parse_frame(trailing)?, Frame::End { length } if length == trailing.len()) {
+        return Err(ipc_error("BigQuery read-session schema contains trailing bytes"));
     }
     let fields = schema.fields.into_iter().map(decode_field);
     Ok(Arc::new(Schema::new_with_metadata(
@@ -152,10 +134,7 @@ pub(crate) fn decode_schema(encoded: &[u8]) -> Result<SchemaRef, ArrowError> {
 }
 
 /// Decodes the one complete record-batch message carried by a BigQuery `ReadRowsResponse`.
-pub(crate) fn decode_record_batch_message(
-    encoded: &Buffer,
-    schema: SchemaRef,
-) -> Result<RecordBatch, ArrowError> {
+pub(crate) fn decode_record_batch_message(encoded: &Buffer, schema: SchemaRef) -> Result<RecordBatch, ArrowError> {
     let Frame::Message(frame) = parse_frame(encoded)? else {
         return Err(ipc_error(
             "BigQuery Storage Read record batch contained an Arrow IPC end marker",
@@ -182,25 +161,20 @@ fn decode_field(encoded: format::Field<'_>) -> Field {
     let mut children = encoded.children.into_iter().map(decode_field);
     let data_type = match encoded.data_type {
         IpcType::Leaf(data_type) => data_type,
-        IpcType::List => {
-            DataType::List(Arc::new(children.next().expect(
-                "format::validate_child_count admits a List only with one child",
-            )))
-        }
+        IpcType::List => DataType::List(Arc::new(
+            children
+                .next()
+                .expect("format::validate_child_count admits a List only with one child"),
+        )),
         IpcType::Struct => DataType::Struct(children.collect()),
     };
-    Field::new(encoded.name, data_type, encoded.nullable)
-        .with_metadata(decode_metadata(encoded.metadata))
+    Field::new(encoded.name, data_type, encoded.nullable).with_metadata(decode_metadata(encoded.metadata))
 }
 
 fn decode_metadata(encoded: Vec<format::KeyValue<'_>>) -> HashMap<String, String> {
     encoded
         .into_iter()
-        .filter_map(|entry| {
-            entry
-                .value
-                .map(|value| (entry.key.to_owned(), value.to_owned()))
-        })
+        .filter_map(|entry| entry.value.map(|value| (entry.key.to_owned(), value.to_owned())))
         .collect()
 }
 
@@ -209,12 +183,8 @@ fn decode_record_batch(
     encoded: &RecordBatchMessage<'_>,
     schema: SchemaRef,
 ) -> Result<RecordBatch, ArrowError> {
-    let row_count = usize::try_from(encoded.length).map_err(|_| {
-        ipc_error(format!(
-            "invalid Arrow IPC record batch length {}",
-            encoded.length
-        ))
-    })?;
+    let row_count = usize::try_from(encoded.length)
+        .map_err(|_| ipc_error(format!("invalid Arrow IPC record batch length {}", encoded.length)))?;
     let mut decoder = BatchDecoder {
         body,
         nodes: encoded.nodes,
@@ -308,12 +278,10 @@ impl BatchDecoder<'_> {
     /// buffer already; the checks here and in [`Self::next_buffer`] keep this decoder sound
     /// without relying on that.
     fn next_node(&mut self, field: &Field) -> Result<(usize, usize), ArrowError> {
-        let (length, null_count) = self.nodes.get(self.node_index).ok_or_else(|| {
-            ipc_error(format!(
-                "field {:?} has no Arrow IPC field node",
-                field.name()
-            ))
-        })?;
+        let (length, null_count) = self
+            .nodes
+            .get(self.node_index)
+            .ok_or_else(|| ipc_error(format!("field {:?} has no Arrow IPC field node", field.name())))?;
         self.node_index += 1;
         usize::try_from(length)
             .ok()
@@ -340,11 +308,7 @@ impl BatchDecoder<'_> {
         let Some((start, length)) = usize::try_from(offset)
             .ok()
             .zip(usize::try_from(length).ok())
-            .filter(|&(start, length)| {
-                start
-                    .checked_add(length)
-                    .is_some_and(|end| end <= self.body.len())
-            })
+            .filter(|&(start, length)| start.checked_add(length).is_some_and(|end| end <= self.body.len()))
         else {
             return Err(ipc_error(format!(
                 "field {:?} has an Arrow IPC buffer of {length} bytes at {offset}, beyond the \
@@ -358,9 +322,7 @@ impl BatchDecoder<'_> {
             return Ok(buffer);
         }
         decompress_buffer(buffer).map_err(|error| match error {
-            ArrowError::IpcError(message) => {
-                ipc_error(format!("field {:?}: {message}", field.name()))
-            }
+            ArrowError::IpcError(message) => ipc_error(format!("field {:?}: {message}", field.name())),
             other => other,
         })
     }
@@ -394,12 +356,7 @@ fn build_nullable(
         .null_count(null_count)
         .align_buffers(true)
         .build()
-        .map_err(|source| {
-            ipc_error(format!(
-                "field {:?} holds invalid Arrow data: {source}",
-                field.name()
-            ))
-        })
+        .map_err(|source| ipc_error(format!("field {:?} holds invalid Arrow data: {source}", field.name())))
 }
 
 #[cfg(test)]

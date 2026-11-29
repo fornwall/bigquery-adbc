@@ -85,10 +85,7 @@ impl RecoveringCredentials {
             }
             Ok(Ok(Err(message))) => message,
             Ok(Err(_)) => "the rebuild panicked".to_owned(),
-            Err(_) => format!(
-                "the rebuild did not finish within {} s",
-                REBUILD_TIMEOUT.as_secs()
-            ),
+            Err(_) => format!("the rebuild did not finish within {} s", REBUILD_TIMEOUT.as_secs()),
         };
         diag!(
             Warn,
@@ -142,18 +139,13 @@ mod tests {
     }
 
     impl CredentialsProvider for Refusing {
-        async fn headers(
-            &self,
-            _: Extensions,
-        ) -> std::result::Result<CacheableResource<HeaderMap>, CredentialsError> {
+        async fn headers(&self, _: Extensions) -> std::result::Result<CacheableResource<HeaderMap>, CredentialsError> {
             self.requests.fetch_add(1, Ordering::Relaxed);
             // As an exchange would, so requests made together all see the same answer.
             tokio::task::yield_now().await;
             let refused = self
                 .refusals
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
-                    left.checked_sub(1)
-                })
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(1))
                 .is_ok();
             if refused {
                 return Err(CredentialsError::from_msg(self.transient, "refused"));
@@ -173,11 +165,7 @@ mod tests {
 
     /// A wrapper whose first stack refuses `first` requests and whose rebuilds refuse `later`, all
     /// permanently unless `transient`, and the number of rebuilds and of requests made.
-    fn recovering(
-        first: usize,
-        later: usize,
-        transient: bool,
-    ) -> (Credentials, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    fn recovering(first: usize, later: usize, transient: bool) -> (Credentials, Arc<AtomicUsize>, Arc<AtomicUsize>) {
         let requests = Arc::new(AtomicUsize::new(0));
         let rebuilds = Arc::new(AtomicUsize::new(0));
         let stack = {
@@ -220,10 +208,7 @@ mod tests {
         block_on(async {
             let headers = credentials.headers(Extensions::new()).await.unwrap();
             assert_eq!(authorization(headers), "rebuilt");
-            assert_eq!(
-                credentials.universe_domain().await.as_deref(),
-                Some("rebuilt")
-            );
+            assert_eq!(credentials.universe_domain().await.as_deref(), Some("rebuilt"));
             credentials.headers(Extensions::new()).await.unwrap();
         });
         assert_eq!(rebuilds.load(Ordering::Relaxed), 1);
@@ -247,13 +232,7 @@ mod tests {
     fn a_transient_failure_keeps_the_stack() {
         let (credentials, rebuilds, _) = recovering(1, 0, true);
         block_on(async {
-            assert!(
-                credentials
-                    .headers(Extensions::new())
-                    .await
-                    .unwrap_err()
-                    .is_transient()
-            );
+            assert!(credentials.headers(Extensions::new()).await.unwrap_err().is_transient());
             let headers = credentials.headers(Extensions::new()).await.unwrap();
             assert_eq!(authorization(headers), "first");
         });
@@ -274,9 +253,7 @@ mod tests {
         assert_eq!(rebuilds.load(Ordering::Relaxed), 1);
     }
 
-    fn failing_rebuild(
-        rebuild: impl Fn(usize) + Send + 'static,
-    ) -> (Credentials, Arc<AtomicUsize>) {
+    fn failing_rebuild(rebuild: impl Fn(usize) + Send + 'static) -> (Credentials, Arc<AtomicUsize>) {
         let attempts = Arc::new(AtomicUsize::new(0));
         let counted = attempts.clone();
         let first = Credentials::from(Refusing {
@@ -295,8 +272,7 @@ mod tests {
     #[test]
     fn a_failed_or_panicking_rebuild_returns_the_original_failure_and_allows_a_retry() {
         for panics in [false, true] {
-            let (credentials, attempts) =
-                failing_rebuild(move |_| assert!(!panics, "rebuild panicked"));
+            let (credentials, attempts) = failing_rebuild(move |_| assert!(!panics, "rebuild panicked"));
             block_on(async {
                 for _ in 0..2 {
                     let failure = credentials.headers(Extensions::new()).await.unwrap_err();

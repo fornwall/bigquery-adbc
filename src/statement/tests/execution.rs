@@ -66,9 +66,7 @@ fn reservation_reaches_both_submission_paths_and_clearing_omits_it() {
             assert!(request.path().ends_with(path));
             assert!(configuration["query"].get("reservation").is_none());
             assert_eq!(
-                configuration
-                    .get("reservation")
-                    .and_then(serde_json::Value::as_str),
+                configuration.get("reservation").and_then(serde_json::Value::as_str),
                 expected
             );
         }
@@ -197,21 +195,14 @@ fn a_dry_run_leaves_bound_parameters_for_the_next_execute() {
         let typed = &requests[0].body["configuration"]["query"]["queryParameters"][0];
         assert_eq!(requests[0].body["configuration"]["dryRun"], true);
         assert_eq!(typed["parameterType"]["type"], "INT64");
-        assert_eq!(
-            requests[1].body["queryParameters"][0]["parameterValue"]["value"],
-            "7"
-        );
+        assert_eq!(requests[1].body["queryParameters"][0]["parameterValue"]["value"], "7");
     }
 }
 
 #[test]
 fn dry_runs_accept_statements_without_result_columns() {
     for statement_type in ["DROP_TABLE", "DELETE", "SCRIPT"] {
-        let (endpoint, requests) =
-            capture_requests(vec![
-                dry_run_answer(json!({"statementType": statement_type}));
-                2
-            ]);
+        let (endpoint, requests) = capture_requests(vec![dry_run_answer(json!({"statementType": statement_type})); 2]);
         let mut statement = test_query_at(&endpoint, "DROP TABLE IF EXISTS dataset.table");
         assert!(statement.execute_schema().unwrap().fields().is_empty());
 
@@ -239,8 +230,7 @@ fn dry_runs_reject_missing_select_schemas_or_query_statistics() {
 
 #[test]
 fn parameterless_queries_have_an_empty_parameter_schema() {
-    let (endpoint, requests) =
-        capture_requests(vec![dry_run_answer(json!({"statementType": "SELECT"}))]);
+    let (endpoint, requests) = capture_requests(vec![dry_run_answer(json!({"statementType": "SELECT"}))]);
     let mut statement = test_query_at(&endpoint, "SELECT 1");
     statement.prepare().unwrap();
     for _ in 0..2 {
@@ -280,11 +270,7 @@ fn an_unknown_dml_count_keeps_the_combined_count_unknown() {
         }
         let requests = requests.served(2);
         let max_results = if update { 0 } else { 100_000 };
-        assert!(
-            requests
-                .iter()
-                .all(|request| request.body["maxResults"] == max_results)
-        );
+        assert!(requests.iter().all(|request| request.body["maxResults"] == max_results));
     }
 }
 
@@ -316,8 +302,7 @@ fn execute_reports_a_results_total_rows_or_its_dml_count() {
         (dml_answer("UPDATE", Some("0")), 0),
         (dml_answer("CREATE_TABLE", None), -1),
     ];
-    let (endpoint, requests) =
-        capture_requests(cases.iter().map(|(answer, _)| answer.clone()).collect());
+    let (endpoint, requests) = capture_requests(cases.iter().map(|(answer, _)| answer.clone()).collect());
     let mut statement = test_query_at(&endpoint, "SELECT 42 AS answer");
     for ((_, answer), expected) in cases {
         let (_, rows_affected) = statement.execute_with_rows_affected().unwrap();
@@ -357,9 +342,7 @@ fn an_explicit_destination_requests_no_rows_and_runs_every_bound_row_up_front() 
     assert_eq!(affected, -1);
 
     statement.set_sql_query("SELECT ? AS value").unwrap();
-    statement
-        .bind(int64_column("value", vec![1, 2, 3]))
-        .unwrap();
+    statement.bind(int64_column("value", vec![1, 2, 3])).unwrap();
     let (reader, affected) = statement.execute_with_rows_affected().unwrap();
     assert_eq!(affected, -1);
     // The mock has served every request while the reader is still undrained.
@@ -411,10 +394,7 @@ fn a_batch_query_without_a_location_reads_its_rows_where_bigquery_ran_it() {
 
     let requests = requests.served(2);
     let submitted = &requests[0].body;
-    assert!(
-        submitted["jobReference"].get("location").is_none(),
-        "{submitted}"
-    );
+    assert!(submitted["jobReference"].get("location").is_none(), "{submitted}");
     assert_eq!(submitted["configuration"]["query"]["priority"], "BATCH");
     assert!(
         requests[1].path().ends_with("&location=europe-west2"),
@@ -455,16 +435,8 @@ fn an_empty_parameter_stream_is_described_by_a_dry_run_typed_from_its_schema() {
 fn lazy_parameter_rows_keep_their_sql_and_statement_defaults() {
     let (endpoint, requests) = capture_requests(vec![select_answer(&[]); 2]);
     let mut statement = test_statement_at(&endpoint);
-    set_option(
-        &mut statement,
-        BqOption::DefaultProjectId,
-        "statement-project",
-    );
-    set_option(
-        &mut statement,
-        BqOption::DefaultDatasetId,
-        "statement_dataset",
-    );
+    set_option(&mut statement, BqOption::DefaultProjectId, "statement-project");
+    set_option(&mut statement, BqOption::DefaultDatasetId, "statement_dataset");
     let sql = "SELECT ? AS answer";
     statement.set_sql_query(sql).unwrap();
     let retained_sql = Arc::downgrade(statement.sql.as_ref().unwrap());
@@ -599,11 +571,7 @@ fn an_unbound_positional_placeholder_is_refused_as_missing_its_parameters() {
         );
     }
     for request in requests.served(3) {
-        assert!(
-            request.body.get("parameterMode").is_none(),
-            "{:?}",
-            request.body
-        );
+        assert!(request.body.get("parameterMode").is_none(), "{:?}", request.body);
     }
 }
 
@@ -650,8 +618,7 @@ fn bound_procedure_calls_return_each_result_in_parameter_order() {
 /// batches of a bound stream add no row.
 #[test]
 fn a_one_row_binding_reports_its_row_count() {
-    let (endpoint, requests) =
-        capture_requests(vec![dml_answer("UPDATE", Some("3")), select_answer(&[])]);
+    let (endpoint, requests) = capture_requests(vec![dml_answer("UPDATE", Some("3")), select_answer(&[])]);
     let mut statement = test_query_at(&endpoint, "UPDATE dataset.table SET value = 1 WHERE id = ?");
     statement.bind(int64_column("id", vec![7])).unwrap();
     let (_, affected) = statement.execute_with_rows_affected().unwrap();
@@ -705,10 +672,7 @@ fn a_multi_row_binding_of_dml_runs_every_row_before_execute_returns() {
         .iter()
         .map(|request| request.body["queryParameters"][0]["parameterValue"]["value"].clone())
         .collect::<Vec<_>>();
-    assert_eq!(
-        values,
-        [json!("1"), json!("2"), json!("3"), json!("1"), json!("2")]
-    );
+    assert_eq!(values, [json!("1"), json!("2"), json!("3"), json!("1"), json!("2")]);
 }
 
 /// A DML job that outlasts the `jobs.query` wait finishes through `jobs.getQueryResults`, which
@@ -721,8 +685,7 @@ fn dml_without_a_statement_type_still_runs_every_row() {
         json!({"schema": integer_schema("a"), "numDmlAffectedRows": "1"}),
     );
     let denied = (403, error_body("accessDenied", "Access Denied"));
-    let (endpoint, server) =
-        capture_requests_until_stopped([dml, denied].iter().cycle().take(6).cloned().collect());
+    let (endpoint, server) = capture_requests_until_stopped([dml, denied].iter().cycle().take(6).cloned().collect());
     let mut statement = test_query_at(&endpoint, "INSERT INTO dataset.table (a) VALUES (?)");
     statement.bind(int64_column("a", vec![1, 2, 3])).unwrap();
     let (_, affected) = statement.execute_with_rows_affected().unwrap();
@@ -808,10 +771,7 @@ fn partition_row_counts_preserve_unknown_totals_and_reported_zero() {
 fn prepare_supersedes_a_running_operation_unless_it_is_refused() {
     let mut statement = test_statement();
     let earlier = statement.cancellation.begin();
-    assert_eq!(
-        statement.prepare().unwrap_err().status,
-        Status::InvalidState
-    );
+    assert_eq!(statement.prepare().unwrap_err().status, Status::InvalidState);
     earlier.check().unwrap();
 
     statement.set_sql_query("SELECT 1").unwrap();
@@ -831,18 +791,12 @@ fn option_only_execute_schema_cancels_unread_parameter_rows() {
         BqOption::GetDatasetLocation,
         r#"{"project":"data-project","dataset":"analytics"}"#,
     );
-    assert_eq!(
-        statement.execute_schema().unwrap().field(0).name(),
-        "location"
-    );
+    assert_eq!(statement.execute_schema().unwrap().field(0).name(), "location");
 
     let ArrowError::ExternalError(source) = reader.next().unwrap().unwrap_err() else {
         panic!("the invalidated reader must report cancellation");
     };
-    assert_eq!(
-        source.downcast_ref::<Error>().unwrap().status,
-        Status::Cancelled
-    );
+    assert_eq!(source.downcast_ref::<Error>().unwrap().status, Status::Cancelled);
     assert!(reader.next().is_none());
     requests.served(1);
 }
@@ -852,10 +806,7 @@ fn option_only_execute_schema_refusal_keeps_the_previous_operation() {
     let mut statement = test_statement();
     set_option(&mut statement, OptionStatement::TargetTable, "events");
     let earlier = statement.cancellation.begin();
-    assert_eq!(
-        statement.execute_schema().unwrap_err().status,
-        Status::InvalidState
-    );
+    assert_eq!(statement.execute_schema().unwrap_err().status, Status::InvalidState);
     earlier.check().unwrap();
 }
 
@@ -863,13 +814,12 @@ fn option_only_execute_schema_refusal_keeps_the_previous_operation() {
 /// that asks before every execute would otherwise double the latency of every query.
 #[test]
 fn the_parameter_schema_is_derived_once_and_dropped_when_the_query_changes() {
-    let (endpoint, requests) =
-        capture_requests(vec![
-            dry_run_answer(json!({"undeclaredQueryParameters": [
-                {"name": "answer", "parameterType": {"type": "INT64"}}
-            ]}));
-            3
-        ]);
+    let (endpoint, requests) = capture_requests(vec![
+        dry_run_answer(json!({"undeclaredQueryParameters": [
+            {"name": "answer", "parameterType": {"type": "INT64"}}
+        ]}));
+        3
+    ]);
     let mut statement = test_query_at(&endpoint, "SELECT @answer AS answer");
 
     let schema = statement.get_parameter_schema().unwrap();
@@ -881,11 +831,7 @@ fn the_parameter_schema_is_derived_once_and_dropped_when_the_query_changes() {
     // A new query, and any option that could reach the dry run, drop the memo.
     statement.set_sql_query("SELECT @other AS answer").unwrap();
     statement.get_parameter_schema().unwrap();
-    set_option(
-        &mut statement,
-        BqOption::ParameterMode,
-        ParameterMode::Named.as_str(),
-    );
+    set_option(&mut statement, BqOption::ParameterMode, ParameterMode::Named.as_str());
     statement.get_parameter_schema().unwrap();
 
     requests.served(3);
@@ -898,15 +844,8 @@ fn parameter_schema_cache_tracks_the_session_and_rejects_a_released_connection()
             {"name": "value", "parameterType": {"type": data_type}}
         ]}))
     };
-    let (endpoint, requests) = capture_requests(vec![
-        inferred("INT64"),
-        inferred("STRING"),
-        inferred("INT64"),
-    ]);
-    let statement = test_query_at(
-        &endpoint,
-        "SELECT value FROM temporary_table WHERE value = @value",
-    );
+    let (endpoint, requests) = capture_requests(vec![inferred("INT64"), inferred("STRING"), inferred("INT64")]);
+    let statement = test_query_at(&endpoint, "SELECT value FROM temporary_table WHERE value = @value");
     let outside = statement.get_parameter_schema().unwrap();
 
     statement.transaction.disable_autocommit().unwrap();
@@ -967,11 +906,7 @@ fn re_executing_consumed_parameters_is_refused_by_every_execute_entrypoint() {
         statement.bind(parameters()).unwrap();
         execute(&mut statement).unwrap();
         let failure = execute(&mut statement).unwrap_err();
-        assert_failure(
-            &failure,
-            Status::InvalidState,
-            &["consumed by the previous execute"],
-        );
+        assert_failure(&failure, Status::InvalidState, &["consumed by the previous execute"]);
 
         statement.bind(parameters()).unwrap();
         execute(&mut statement).unwrap();
@@ -984,12 +919,7 @@ fn re_executing_consumed_parameters_is_refused_by_every_execute_entrypoint() {
     let requests = requests.served(12);
     for attempts in requests.chunks(4) {
         let sql = attempts.iter().map(CapturedRequest::sql);
-        assert!(sql.eq([
-            "SELECT ? AS answer",
-            "SELECT ? AS answer",
-            "SELECT 1",
-            "SELECT 1"
-        ]));
+        assert!(sql.eq(["SELECT ? AS answer", "SELECT ? AS answer", "SELECT 1", "SELECT 1"]));
     }
 }
 
@@ -1030,11 +960,7 @@ fn cancelling_a_multi_page_drain_reports_the_cancellation() {
         None
     });
     let mut statement = test_query_at(&endpoint, "SELECT value FROM dataset.table");
-    set_option(
-        &mut statement,
-        BqOption::UseStorageApiDisabledClient,
-        "true",
-    );
+    set_option(&mut statement, BqOption::UseStorageApiDisabledClient, "true");
     let mut reader = statement.execute().unwrap();
     assert_eq!(reader.next().unwrap().unwrap().num_rows(), 1);
 
@@ -1107,33 +1033,18 @@ fn describing_an_unbound_statement_leaves_its_placeholders_undeclared() {
     let described = dry_run_answer(json!({
         "statementType": "SELECT", "schema": integer_schema("answer")
     }));
-    let (endpoint, requests) = capture_requests(vec![
-        described.clone(),
-        completed_job("job", json!({})),
-        described,
-    ]);
+    let (endpoint, requests) = capture_requests(vec![described.clone(), completed_job("job", json!({})), described]);
     let mut statement = test_query_at(&endpoint, "SELECT ? AS answer");
-    assert_eq!(
-        statement.execute_schema().unwrap().field(0).name(),
-        "answer"
-    );
+    assert_eq!(statement.execute_schema().unwrap().field(0).name(), "answer");
     statement.bind(int64_column("value", vec![7])).unwrap();
     statement.execute_update().unwrap();
-    assert_eq!(
-        statement.execute_schema().unwrap().field(0).name(),
-        "answer"
-    );
+    assert_eq!(statement.execute_schema().unwrap().field(0).name(), "answer");
 
     let requests = requests.served(3);
     for request in [&requests[0], &requests[2]] {
         let query = &request.body["configuration"]["query"];
         assert_eq!(request.body["configuration"]["dryRun"], true);
         assert_eq!(query["parameterMode"], json!("POSITIONAL"));
-        assert!(
-            query["queryParameters"]
-                .as_array()
-                .is_none_or(Vec::is_empty),
-            "{query}"
-        );
+        assert!(query["queryParameters"].as_array().is_none_or(Vec::is_empty), "{query}");
     }
 }

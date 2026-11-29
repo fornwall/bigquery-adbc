@@ -15,8 +15,7 @@ use crate::diag::diag;
 use crate::error::{driver_defect, error};
 use crate::identifiers::ProjectIdentifier;
 use crate::rest::metadata::{
-    DatasetId, ListedTable, METADATA_PAGE_SIZE, MetadataClient, MetadataError, Page, Table,
-    TableId, TableView,
+    DatasetId, ListedTable, METADATA_PAGE_SIZE, MetadataClient, MetadataError, Page, Table, TableId, TableView,
 };
 use crate::rest::model::TableReference;
 use crate::rest::rejection::{service_error, service_failure};
@@ -28,11 +27,7 @@ const TABLE_METADATA_CONCURRENCY: usize = 16;
 
 /// Guards a paginated listing against a repeated page token, which would otherwise loop forever
 /// while the result grows without bound.
-fn accept_page_token(
-    seen: &mut HashSet<String>,
-    token: &str,
-    subject: std::fmt::Arguments<'_>,
-) -> Result<()> {
+fn accept_page_token(seen: &mut HashSet<String>, token: &str, subject: std::fmt::Arguments<'_>) -> Result<()> {
     if seen.insert(token.to_owned()) {
         return Ok(());
     }
@@ -130,22 +125,16 @@ impl BigQueryConnection {
             if dataset_id.is_empty() {
                 return Ok(Vec::new());
             }
-            let result = self
-                .context
-                .runtime
-                .block_on(self.metadata_client()?.get_dataset(
-                    Some(operation),
-                    DatasetId {
-                        project_id,
-                        dataset_id,
-                    },
-                ));
+            let result = self.context.runtime.block_on(
+                self.metadata_client()?
+                    .get_dataset(Some(operation), DatasetId { project_id, dataset_id }),
+            );
             return match result {
                 Ok(resolved) => Ok(vec![resolved_name(resolved, dataset_id)]),
                 Err(source) if source.is_not_found() => Ok(Vec::new()),
-                Err(source) => Err(source.into_error(&format!(
-                    "failed to get BigQuery dataset {project_id}.{dataset_id}"
-                ))),
+                Err(source) => {
+                    Err(source.into_error(&format!("failed to get BigQuery dataset {project_id}.{dataset_id}")))
+                }
             };
         }
 
@@ -156,24 +145,15 @@ impl BigQueryConnection {
             let mut seen_tokens = HashSet::new();
             loop {
                 let page = metadata_client
-                    .list_datasets(
-                        Some(operation),
-                        project_id,
-                        Some(METADATA_PAGE_SIZE),
-                        &page_token,
-                    )
+                    .list_datasets(Some(operation), project_id, Some(METADATA_PAGE_SIZE), &page_token)
                     .await
                     .map_err(|source| {
-                        source.into_error(&format!(
-                            "failed to list BigQuery datasets in project {project_id}"
-                        ))
+                        source.into_error(&format!("failed to list BigQuery datasets in project {project_id}"))
                     })?;
                 for dataset_id in page.items {
                     if dataset_id.is_empty() {
                         return Err(error(
-                            format!(
-                                "BigQuery returned a dataset without an ID while listing project {project_id}"
-                            ),
+                            format!("BigQuery returned a dataset without an ID while listing project {project_id}"),
                             Status::InvalidData,
                         ));
                     }
@@ -253,8 +233,7 @@ impl BigQueryConnection {
                 // Let each in-flight request report cancellation with its retry diagnostics.
                 // An outer operation.wait would discard those errors when it drops the tasks.
                 while tasks.len() < TABLE_METADATA_CONCURRENCY && !operation.is_cancelled() {
-                    let Some((index, request)) = gets.pop_front().or_else(|| lists.pop_front())
-                    else {
+                    let Some((index, request)) = gets.pop_front().or_else(|| lists.pop_front()) else {
                         break;
                     };
                     let Some(dataset) = datasets.get(index) else {
@@ -298,9 +277,7 @@ impl BigQueryConnection {
                         // `tables.list` answers a name that cannot be a dataset ID with 400
                         // `invalid` rather than 404; only an exact filter can supply one. Pages
                         // are requested one after another, so no token yet means the first page.
-                        if source.is_not_found()
-                            || (dataset.page_tokens.is_empty() && rejected_as_invalid(&source))
-                        {
+                        if source.is_not_found() || (dataset.page_tokens.is_empty() && rejected_as_invalid(&source)) {
                             dataset.scan = DatasetScan::Missing;
                             continue;
                         }
@@ -312,16 +289,12 @@ impl BigQueryConnection {
                     }
                     Response::List(Ok(page)) => {
                         for table in page.items {
-                            let reference =
-                                listed_table_reference(table.reference, project_id, dataset_id)?;
-                            resolved_dataset_id
-                                .get_or_insert_with(|| resolved_name(reference.dataset_id, dataset_id));
+                            let reference = listed_table_reference(table.reference, project_id, dataset_id)?;
+                            resolved_dataset_id.get_or_insert_with(|| resolved_name(reference.dataset_id, dataset_id));
                             let table_id = reference.table_id;
                             let table_type = bigquery_table_type(&table.table_type);
                             if scan.table_name.is_some_and(|pattern| !pattern.matches(&table_id))
-                                || scan
-                                    .table_types
-                                    .is_some_and(|types| !types.contains(&table_type))
+                                || scan.table_types.is_some_and(|types| !types.contains(&table_type))
                             {
                                 continue;
                             }
@@ -382,8 +355,7 @@ impl BigQueryConnection {
                             }
                         };
                         let reference = metadata.table_reference.take().unwrap_or_default();
-                        resolved_dataset_id
-                            .get_or_insert_with(|| resolved_name(reference.dataset_id, dataset_id));
+                        resolved_dataset_id.get_or_insert_with(|| resolved_name(reference.dataset_id, dataset_id));
                         // A table may have been replaced since it was listed. Keep its type
                         // consistent with the schema and statistics from this description.
                         let table_type = if metadata.table_type.is_empty() {
@@ -391,10 +363,7 @@ impl BigQueryConnection {
                         } else {
                             bigquery_table_type(&metadata.table_type)
                         };
-                        if scan
-                            .table_types
-                            .is_some_and(|types| !types.contains(&table_type))
-                        {
+                        if scan.table_types.is_some_and(|types| !types.contains(&table_type)) {
                             continue;
                         }
                         tables.push(ScannedTable {
@@ -454,15 +423,10 @@ async fn send(
         dataset_id: &dataset_id,
     };
     let response = match request {
-        Request::List { page_token } => Response::List(
-            client
-                .list_tables(Some(&operation), dataset, &page_token)
-                .await,
-        ),
-        Request::Get {
-            table_id,
-            listed_type,
-        } => {
+        Request::List { page_token } => {
+            Response::List(client.list_tables(Some(&operation), dataset, &page_token).await)
+        }
+        Request::Get { table_id, listed_type } => {
             let result = client
                 .get_table(
                     Some(&operation),
@@ -492,9 +456,7 @@ fn listed_table_reference(
 ) -> Result<TableReference> {
     let invalid = |problem: &str| {
         error(
-            format!(
-                "BigQuery returned a table without {problem} while listing {project_id}.{dataset_id}"
-            ),
+            format!("BigQuery returned a table without {problem} while listing {project_id}.{dataset_id}"),
             Status::InvalidData,
         )
     };
@@ -535,10 +497,7 @@ fn skip_unreadable(source: MetadataError, context: &str) -> Result<()> {
         source if source.is_not_found() => Ok(()),
         MetadataError::Rejected(status, body) if status == reqwest::StatusCode::FORBIDDEN => {
             let (failure, reason) = service_failure(context, status, &body);
-            if reason
-                .as_deref()
-                .is_none_or(|reason| reason == "accessDenied")
-            {
+            if reason.as_deref().is_none_or(|reason| reason == "accessDenied") {
                 Ok(())
             } else {
                 Err(failure)
@@ -560,8 +519,7 @@ pub(super) fn table_metadata_error(
     table_name: &str,
     source: MetadataError,
 ) -> adbc_core::error::Error {
-    let context =
-        format!("failed to get BigQuery table metadata for {project_id}.{dataset_id}.{table_name}");
+    let context = format!("failed to get BigQuery table metadata for {project_id}.{dataset_id}.{table_name}");
     let invalid_name = rejected_as_invalid(&source);
     match source {
         MetadataError::Rejected(status, body) if status == reqwest::StatusCode::NOT_FOUND => {

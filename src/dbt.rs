@@ -72,10 +72,7 @@ fn dataset_reference(
                 ))
             })
     };
-    let project = ProjectIdentifier::try_new_from(
-        &format!("BigQuery option {}", key.as_str()),
-        field("project")?,
-    )?;
+    let project = ProjectIdentifier::try_new_from(&format!("BigQuery option {}", key.as_str()), field("project")?)?;
     Ok((project, field("dataset")?))
 }
 
@@ -89,9 +86,7 @@ fn dataset_reference(
 fn resource_path(value: &str, key: BigQueryStatementOption) -> Result<&str> {
     let reshapes = value.contains(['?', '#', '%', '\\'])
         || value.chars().any(char::is_whitespace)
-        || value
-            .split('/')
-            .any(|segment| matches!(segment, "" | "." | ".."));
+        || value.split('/').any(|segment| matches!(segment, "" | "." | ".."));
     if reshapes {
         return Err(invalid_argument(format!(
             "BigQuery option {} must be a Google Cloud resource path without `?`, `#`, `%`, \
@@ -119,10 +114,7 @@ fn resource_segment(value: &str, key: BigQueryStatementOption) -> Result<&str> {
 /// not a list of characters a WHATWG host forbids); `ServiceEndpoints::dataproc` and `vertex`
 /// then check the resulting host.
 fn region_segment(value: &str, key: BigQueryStatementOption) -> Result<&str> {
-    let named = !value.is_empty()
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+    let named = !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
     if !named {
         return Err(invalid_argument(format!(
             "BigQuery option {} must be a Google Cloud region name of ASCII letters, digits \

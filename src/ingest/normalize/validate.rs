@@ -9,10 +9,10 @@
 use adbc_core::error::{Error, Result, Status};
 use arrow_array::types::ByteArrayType;
 use arrow_array::types::{
-    ArrowPrimitiveType, Date32Type, Date64Type, Decimal32Type, Decimal64Type, Decimal128Type,
-    Decimal256Type, DecimalType, IntervalDayTimeType, IntervalYearMonthType, Time32MillisecondType,
-    Time32SecondType, Time64MicrosecondType, Time64NanosecondType, TimestampMicrosecondType,
-    TimestampMillisecondType, TimestampSecondType,
+    ArrowPrimitiveType, Date32Type, Date64Type, Decimal32Type, Decimal64Type, Decimal128Type, Decimal256Type,
+    DecimalType, IntervalDayTimeType, IntervalYearMonthType, Time32MillisecondType, Time32SecondType,
+    Time64MicrosecondType, Time64NanosecondType, TimestampMicrosecondType, TimestampMillisecondType,
+    TimestampSecondType,
 };
 use arrow_array::{Array, ArrayRef, BinaryArray, GenericByteArray, PrimitiveArray, StringArray};
 use arrow_schema::{DataType, Field, IntervalUnit, TimeUnit};
@@ -23,8 +23,8 @@ use crate::BIGQUERY_FIELD_METADATA_MAX_LENGTH;
 use crate::error::error;
 use crate::types::decimal::spans_full_physical_domain;
 use crate::types::temporal::{
-    IntervalOutOfRange, MICROSECONDS_PER_DAY, MILLISECONDS_PER_DAY, NANOSECONDS_PER_DAY,
-    SECONDS_PER_DAY, check_interval_months_days,
+    IntervalOutOfRange, MICROSECONDS_PER_DAY, MILLISECONDS_PER_DAY, NANOSECONDS_PER_DAY, SECONDS_PER_DAY,
+    check_interval_months_days,
 };
 
 /// Checks normalized RANGE bounds. Null bounds are unbounded; null parent structs have already
@@ -44,11 +44,7 @@ pub(super) fn validate_range_values(columns: &[ArrayRef], site: &ValueSite<'_>) 
     }
 }
 
-fn validate_range_order<T: ArrowPrimitiveType>(
-    start: &ArrayRef,
-    end: &ArrayRef,
-    site: &ValueSite<'_>,
-) -> Result<()> {
+fn validate_range_order<T: ArrowPrimitiveType>(start: &ArrayRef, end: &ArrayRef, site: &ValueSite<'_>) -> Result<()> {
     let start = downcast_array::<PrimitiveArray<T>>(start, site.name())?;
     let end = downcast_array::<PrimitiveArray<T>>(end, site.name())?;
     let invalid = start
@@ -90,9 +86,7 @@ pub(super) fn validate_scalar_values(column: &ArrayRef, site: &ValueSite<'_>) ->
         DataType::Timestamp(TimeUnit::Nanosecond, _) => Ok(()),
         // A `Time32` column counts the same day in the same unit, in a width the shared `i64`
         // constants do not have.
-        DataType::Time32(TimeUnit::Second) => {
-            validate_time_values::<Time32SecondType>(column, site, 86_400)
-        }
+        DataType::Time32(TimeUnit::Second) => validate_time_values::<Time32SecondType>(column, site, 86_400),
         DataType::Time32(TimeUnit::Millisecond) => {
             validate_time_values::<Time32MillisecondType>(column, site, 86_400_000)
         }
@@ -106,12 +100,8 @@ pub(super) fn validate_scalar_values(column: &ArrayRef, site: &ValueSite<'_>) ->
         DataType::Decimal64(_, _) => validate_decimal_values::<Decimal64Type>(column, site),
         DataType::Decimal128(_, _) => validate_decimal_values::<Decimal128Type>(column, site),
         DataType::Decimal256(_, _) => validate_decimal_values::<Decimal256Type>(column, site),
-        DataType::Interval(IntervalUnit::YearMonth) => {
-            validate_interval_year_month_values(column, site)
-        }
-        DataType::Interval(IntervalUnit::DayTime) => {
-            validate_interval_day_time_values(column, site)
-        }
+        DataType::Interval(IntervalUnit::YearMonth) => validate_interval_year_month_values(column, site),
+        DataType::Interval(IntervalUnit::DayTime) => validate_interval_day_time_values(column, site),
         _ => Ok(()),
     }
 }
@@ -272,11 +262,7 @@ fn validate_interval_day_time_values(column: &ArrayRef, site: &ValueSite<'_>) ->
 }
 
 /// Reports the INTERVAL component a validating scan found outside BigQuery's range.
-pub(super) fn interval_out_of_range(
-    component: IntervalOutOfRange,
-    site: &ValueSite<'_>,
-    index: usize,
-) -> Error {
+pub(super) fn interval_out_of_range(component: IntervalOutOfRange, site: &ValueSite<'_>, index: usize) -> Error {
     let (name, row) = (site.name(), site.row(index));
     error(
         format!(
@@ -287,11 +273,7 @@ pub(super) fn interval_out_of_range(
     )
 }
 
-fn validate_time_values<T>(
-    column: &ArrayRef,
-    site: &ValueSite<'_>,
-    upper_bound: T::Native,
-) -> Result<()>
+fn validate_time_values<T>(column: &ArrayRef, site: &ValueSite<'_>, upper_bound: T::Native) -> Result<()>
 where
     T: ArrowPrimitiveType,
     T::Native: Default,
@@ -316,11 +298,7 @@ where
 /// The `BIGQUERY:max_length` a normalized field declares. Schema conversion has already refused
 /// one that is not a positive integer, before any batch is normalized.
 pub(super) fn declared_max_length(field: &Field) -> Option<usize> {
-    field
-        .metadata()
-        .get(BIGQUERY_FIELD_METADATA_MAX_LENGTH)?
-        .parse()
-        .ok()
+    field.metadata().get(BIGQUERY_FIELD_METADATA_MAX_LENGTH)?.parse().ok()
 }
 
 /// Checks each value of a normalized `Utf8` or `Binary` column against the maximum length its
@@ -330,11 +308,7 @@ pub(super) fn declared_max_length(field: &Field) -> Option<usize> {
 /// documented), so a declared length constrains nothing unless it is checked here. A value's byte
 /// length bounds its character count from above, so characters are counted only for a value whose
 /// bytes already exceed the limit.
-pub(super) fn validate_max_length(
-    column: &ArrayRef,
-    field: &Field,
-    site: &ValueSite<'_>,
-) -> Result<()> {
+pub(super) fn validate_max_length(column: &ArrayRef, field: &Field, site: &ValueSite<'_>) -> Result<()> {
     let Some(limit) = declared_max_length(field) else {
         return Ok(());
     };

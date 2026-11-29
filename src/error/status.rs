@@ -79,13 +79,7 @@ pub(crate) fn google_error_is_transient(source: &GoogleError) -> bool {
     matches!(source.http_status_code(), Some(429 | 500 | 502 | 503 | 504))
         || matches!(
             google_error_code(source),
-            Some(
-                Code::Aborted
-                    | Code::DeadlineExceeded
-                    | Code::Internal
-                    | Code::ResourceExhausted
-                    | Code::Unavailable
-            )
+            Some(Code::Aborted | Code::DeadlineExceeded | Code::Internal | Code::ResourceExhausted | Code::Unavailable)
         )
 }
 
@@ -99,10 +93,7 @@ pub(crate) fn request_error(context: &str, source: &reqwest::Error) -> Error {
         Status::IO
     };
     error(
-        failed_to(
-            context,
-            format_args!("{source}{}", transport_causes(source)),
-        ),
+        failed_to(context, format_args!("{source}{}", transport_causes(source))),
         status,
     )
 }
@@ -254,9 +245,10 @@ pub(super) fn bigquery_reason_status(reason: &str) -> Status {
 /// Whether a gRPC refusal's `google.rpc.ErrorInfo` says the API is not enabled in the project.
 fn names_disabled_service(source: &GoogleError) -> bool {
     source.status().is_some_and(|status| {
-        status.details.iter().any(|detail| {
-            matches!(detail, StatusDetails::ErrorInfo(info) if info.reason == "SERVICE_DISABLED")
-        })
+        status
+            .details
+            .iter()
+            .any(|detail| matches!(detail, StatusDetails::ErrorInfo(info) if info.reason == "SERVICE_DISABLED"))
     })
 }
 

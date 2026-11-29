@@ -8,13 +8,9 @@ use std::sync::Arc;
 use adbc_core::error::Result;
 use google_cloud_auth::credentials::external_account::Builder as ExternalAccountCredentialsBuilder;
 use google_cloud_auth::credentials::impersonated::Builder as ImpersonatedCredentialsBuilder;
-use google_cloud_auth::credentials::service_account::{
-    AccessSpecifier, Builder as ServiceAccountCredentialsBuilder,
-};
+use google_cloud_auth::credentials::service_account::{AccessSpecifier, Builder as ServiceAccountCredentialsBuilder};
 use google_cloud_auth::credentials::user_account::Builder as UserAccountCredentialsBuilder;
-use google_cloud_auth::credentials::{
-    CacheableResource, Credentials, CredentialsProvider, EntityTag,
-};
+use google_cloud_auth::credentials::{CacheableResource, Credentials, CredentialsProvider, EntityTag};
 use http::Extensions;
 use http::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use serde_json::Value;
@@ -26,10 +22,9 @@ use crate::{BigQueryAuthenticationType, BigQueryCredentialsType, BigQueryDatabas
 use super::DatabaseConfig;
 use super::endpoints::{is_trusted_credential_url, parse_credential_url, unsafe_url_authority};
 use super::rejections::{
-    executable_source_from_uri, irregular_credential_file_from_uri,
-    malformed_credential_source_url, malformed_document_destination, oversized_credential_file,
-    required_option, unreadable_credential_file, unsuitable_subject_token_file_from_uri,
-    untrusted_document_destination,
+    executable_source_from_uri, irregular_credential_file_from_uri, malformed_credential_source_url,
+    malformed_document_destination, oversized_credential_file, required_option, unreadable_credential_file,
+    unsuitable_subject_token_file_from_uri, untrusted_document_destination,
 };
 
 /// Applies the quota project and effective base scopes to a credential builder.
@@ -72,8 +67,7 @@ impl CredentialsProvider for StaticAccessTokenCredentials {
     async fn headers(
         &self,
         extensions: Extensions,
-    ) -> std::result::Result<CacheableResource<HeaderMap>, google_cloud_gax::error::CredentialsError>
-    {
+    ) -> std::result::Result<CacheableResource<HeaderMap>, google_cloud_gax::error::CredentialsError> {
         if extensions.get::<EntityTag>() == Some(&self.entity_tag) {
             return Ok(CacheableResource::NotModified);
         }
@@ -95,10 +89,7 @@ const QUOTA_PROJECT_HEADER: &str = "x-goog-user-project";
 
 /// ADC's builder prefers `GOOGLE_CLOUD_QUOTA_PROJECT` over its explicit option. Override only
 /// the resulting header so the driver's explicit option wins without replacing ADC discovery.
-pub(super) fn override_quota_project(
-    credentials: Credentials,
-    project: &str,
-) -> Result<Credentials> {
+pub(super) fn override_quota_project(credentials: Credentials, project: &str) -> Result<Credentials> {
     Ok(Credentials::from(QuotaProjectCredentials {
         credentials,
         project: quota_project_header(project)?,
@@ -124,8 +115,7 @@ impl CredentialsProvider for QuotaProjectCredentials {
     async fn headers(
         &self,
         extensions: Extensions,
-    ) -> std::result::Result<CacheableResource<HeaderMap>, google_cloud_gax::error::CredentialsError>
-    {
+    ) -> std::result::Result<CacheableResource<HeaderMap>, google_cloud_gax::error::CredentialsError> {
         let mut headers = self.credentials.headers(extensions).await?;
         if let CacheableResource::New { data, .. } = &mut headers {
             data.insert(QUOTA_PROJECT_HEADER, self.project.clone());
@@ -140,17 +130,11 @@ impl CredentialsProvider for QuotaProjectCredentials {
 }
 
 fn quota_project_header(project: &str) -> Result<HeaderValue> {
-    HeaderValue::from_str(project).map_err(|_| {
-        invalid_argument(
-            "BigQuery option bigquery.auth.quota_project cannot appear in an HTTP header",
-        )
-    })
+    HeaderValue::from_str(project)
+        .map_err(|_| invalid_argument("BigQuery option bigquery.auth.quota_project cannot appear in an HTTP header"))
 }
 
-pub(super) fn build_static_access_token_credentials(
-    token: &str,
-    quota_project: Option<&str>,
-) -> Result<Credentials> {
+pub(super) fn build_static_access_token_credentials(token: &str, quota_project: Option<&str>) -> Result<Credentials> {
     // The failing token is never echoed: it is the secret itself.
     let mut value = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
         invalid_argument(format!(
@@ -173,24 +157,14 @@ pub(super) fn build_static_access_token_credentials(
     }))
 }
 
-pub(super) fn build_user_authentication_credentials(
-    settings: &DatabaseConfig,
-) -> Result<Credentials> {
+pub(super) fn build_user_authentication_credentials(settings: &DatabaseConfig) -> Result<Credentials> {
     use BigQueryDatabaseOption as O;
 
     const USER: BigQueryAuthenticationType = BigQueryAuthenticationType::UserAuthentication;
     let user = &settings.user_authentication;
     let client_id = required_option(user.client_id.as_deref(), O::AuthenticationClientId, USER)?;
-    let client_secret = required_option(
-        user.client_secret.as_deref(),
-        O::AuthenticationClientSecret,
-        USER,
-    )?;
-    let refresh_token = required_option(
-        user.refresh_token.as_deref(),
-        O::AuthenticationRefreshToken,
-        USER,
-    )?;
+    let client_secret = required_option(user.client_secret.as_deref(), O::AuthenticationClientSecret, USER)?;
+    let refresh_token = required_option(user.refresh_token.as_deref(), O::AuthenticationRefreshToken, USER)?;
     let authorized_user = serde_json::json!({
         "type": "authorized_user",
         "client_id": client_id,
@@ -278,10 +252,7 @@ pub(super) fn open_credential_file(path: &str, from_uri: bool) -> Result<std::fs
     options.read(true);
     #[cfg(unix)]
     if from_uri {
-        std::os::unix::fs::OpenOptionsExt::custom_flags(
-            &mut options,
-            libc::O_NONBLOCK | libc::O_NOCTTY,
-        );
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK | libc::O_NOCTTY);
     }
     let file = options
         .open(path)
@@ -335,8 +306,7 @@ const DOCUMENT_DESTINATIONS: [(&str, &str, bool); 3] = [
 fn validate_document_destinations(settings: &DatabaseConfig, document: &Value) -> Result<()> {
     let check = |prefix: &str, field: &str, value: &str, google: &str, legacy_oauth_host: bool| {
         let field = format!("{prefix}{field}");
-        let url = parse_credential_url(value)
-            .ok_or_else(|| malformed_document_destination(&field, google))?;
+        let url = parse_credential_url(value).ok_or_else(|| malformed_document_destination(&field, google))?;
         if settings.allow_untrusted_endpoint || is_trusted_credential_url(&url, legacy_oauth_host) {
             return Ok(());
         }
@@ -359,13 +329,7 @@ fn validate_document_destinations(settings: &DatabaseConfig, document: &Value) -
             && let Some(universe) = document.get("universe_domain").and_then(Value::as_str)
         {
             let destination = format!("https://iamcredentials.{universe}");
-            check(
-                &prefix,
-                "universe_domain",
-                &destination,
-                "googleapis.com",
-                false,
-            )?;
+            check(&prefix, "universe_domain", &destination, "googleapis.com", false)?;
         }
     }
     Ok(())
@@ -414,18 +378,14 @@ fn check_credential_sources(settings: &DatabaseConfig, document: &Value) -> Resu
         };
         let field = |name: &str| format!("{prefix}credential_source.{name}");
         if settings.credentials_from_uri {
-            if source
-                .get("executable")
-                .is_some_and(|executable| !executable.is_null())
-            {
+            if source.get("executable").is_some_and(|executable| !executable.is_null()) {
                 return Err(executable_source_from_uri(&field("executable")));
             }
             if let Some(path) = source.get("file").and_then(Value::as_str) {
                 // `metadata` follows symbolic links, as a projected token file is one, and does
                 // not open the file, so a FIFO cannot block here.
-                let small_regular_file = std::fs::metadata(path).is_ok_and(|metadata| {
-                    metadata.is_file() && metadata.len() <= SUBJECT_TOKEN_FILE_LIMIT
-                });
+                let small_regular_file = std::fs::metadata(path)
+                    .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= SUBJECT_TOKEN_FILE_LIMIT);
                 if !small_regular_file {
                     return Err(unsuitable_subject_token_file_from_uri(&field("file")));
                 }
@@ -445,10 +405,7 @@ fn check_credential_sources(settings: &DatabaseConfig, document: &Value) -> Resu
 }
 
 /// Builds the credentials the JSON describes, and the service-account principal they name.
-pub(super) fn build_json_credentials(
-    settings: &DatabaseConfig,
-    json: &str,
-) -> Result<(Credentials, Option<Arc<str>>)> {
+pub(super) fn build_json_credentials(settings: &DatabaseConfig, json: &str) -> Result<(Credentials, Option<Arc<str>>)> {
     /// Builds `$builder` from the parsed JSON, configured like every other credential builder.
     macro_rules! json_credentials {
         ($builder:ty, $value:expr, $scopes:ident($argument:expr)) => {
@@ -459,8 +416,7 @@ pub(super) fn build_json_credentials(
     let value: Value = serde_json::from_slice(json.as_bytes()).map_err(|source| {
         // An inline value that does not even open an object is most likely a file path, the
         // converse of the mistake `credential_file_path` answers.
-        let remedy = if settings.authentication_type
-            == BigQueryAuthenticationType::JsonCredentialString
+        let remedy = if settings.authentication_type == BigQueryAuthenticationType::JsonCredentialString
             && !json.trim_start().starts_with('{')
         {
             format!(
@@ -493,10 +449,7 @@ pub(super) fn build_json_credentials(
                 valid_enum_values::<BigQueryCredentialsType>()
             ))
         })?;
-    if let Some(configured) = settings
-        .credentials_type
-        .filter(|configured| *configured != detected)
-    {
+    if let Some(configured) = settings.credentials_type.filter(|configured| *configured != detected) {
         // Both are type names, not secrets, so the message can quote them.
         return Err(invalid_argument(format!(
             "BigQuery option {} is {:?} but the configured JSON credentials are {:?}; set it to \
@@ -519,8 +472,7 @@ pub(super) fn build_json_credentials(
             .and_then(Value::as_str)
             .filter(|email| !email.is_empty())
             .map(Arc::from),
-        BigQueryCredentialsType::ImpersonatedServiceAccount
-        | BigQueryCredentialsType::ExternalAccount => value
+        BigQueryCredentialsType::ImpersonatedServiceAccount | BigQueryCredentialsType::ExternalAccount => value
             .get("service_account_impersonation_url")
             .and_then(Value::as_str)
             .and_then(super::external_account::impersonation_principal)
@@ -553,16 +505,12 @@ pub(super) fn build_json_credentials(
     // In place of the dropped builder error, the fields the library requires of each type.
     let credentials = credentials.map_err(|_| {
         let required = match detected {
-            BigQueryCredentialsType::ServiceAccount => {
-                "client_email, private_key_id, private_key and project_id"
-            }
+            BigQueryCredentialsType::ServiceAccount => "client_email, private_key_id, private_key and project_id",
             BigQueryCredentialsType::AuthorizedUser => "client_id, client_secret and refresh_token",
             BigQueryCredentialsType::ImpersonatedServiceAccount => {
                 "service_account_impersonation_url and source_credentials"
             }
-            BigQueryCredentialsType::ExternalAccount => {
-                "audience, subject_token_type, token_url and credential_source"
-            }
+            BigQueryCredentialsType::ExternalAccount => "audience, subject_token_type, token_url and credential_source",
         };
         invalid_argument(format!(
             "the Google auth library could not use the {:?} credentials in BigQuery option \

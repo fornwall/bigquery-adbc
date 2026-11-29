@@ -5,17 +5,16 @@ use adbc_core::error::Status;
 use adbc_core::options::OptionValue;
 use adbc_core::{Connection, Statement};
 use adbc_driver_bigquery::{
-    BIGQUERY_SCHEMA_METADATA_QUERY_ID, BigQueryConnection, BigQueryDatabaseOption,
-    BigQueryStatement, BigQueryStatementOption, BigQueryWriteDisposition,
+    BIGQUERY_SCHEMA_METADATA_QUERY_ID, BigQueryConnection, BigQueryDatabaseOption, BigQueryStatement,
+    BigQueryStatementOption, BigQueryWriteDisposition,
 };
 use arrow_array::{Int64Array, StringArray};
 use base64::Engine;
 
 use crate::support::{
-    DropTable, SCRATCH_DATASET, TempFile, connect_with, connect_with_dataset,
-    connect_with_dataset_at, count_rows, db_option, execute_sql, project, query_batch,
-    query_string, read_single_string, report_failed_cleanup, scratch_bucket, scratch_table,
-    scratch_tables, set_option, strings, typed,
+    DropTable, SCRATCH_DATASET, TempFile, connect_with, connect_with_dataset, connect_with_dataset_at, count_rows,
+    db_option, execute_sql, project, query_batch, query_string, read_single_string, report_failed_cleanup,
+    scratch_bucket, scratch_table, scratch_tables, set_option, strings, typed,
 };
 
 /// An Arrow IPC stream with the CSV seed schema: `id`, `amount`, `civil`, `payload`, and `label`,
@@ -42,37 +41,17 @@ const CSV_SEED_SCHEMA_IPC_BASE64: &str = concat!(
 fn connect_to_storage() -> BigQueryConnection {
     connect_with([
         db_option(BigQueryDatabaseOption::ProjectId, project()),
-        db_option(
-            BigQueryDatabaseOption::AuthenticationQuotaProject,
-            project(),
-        ),
+        db_option(BigQueryDatabaseOption::AuthenticationQuotaProject, project()),
     ])
 }
 
 /// A statement uploading `content` to `bucket` as `object`, the way dbt 2.0 writes a python
 /// model source.
-fn gcs_upload(
-    connection: &mut BigQueryConnection,
-    bucket: &str,
-    object: &str,
-    content: &str,
-) -> BigQueryStatement {
+fn gcs_upload(connection: &mut BigQueryConnection, bucket: &str, object: &str, content: &str) -> BigQueryStatement {
     let mut statement = connection.new_statement().unwrap();
-    set_option(
-        &mut statement,
-        BigQueryStatementOption::WriteGcsBucket,
-        bucket,
-    );
-    set_option(
-        &mut statement,
-        BigQueryStatementOption::WriteGcsObjectName,
-        object,
-    );
-    set_option(
-        &mut statement,
-        BigQueryStatementOption::WriteGcsContent,
-        content,
-    );
+    set_option(&mut statement, BigQueryStatementOption::WriteGcsBucket, bucket);
+    set_option(&mut statement, BigQueryStatementOption::WriteGcsObjectName, object);
+    set_option(&mut statement, BigQueryStatementOption::WriteGcsContent, content);
     statement
 }
 
@@ -95,19 +74,14 @@ fn authenticated_request(
 ) -> Result<(reqwest::StatusCode, Vec<u8>), Box<dyn std::error::Error>> {
     // The driver installs this at runtime creation; a test may reach Cloud Storage first.
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     runtime.block_on(async {
         let credentials = google_cloud_auth::credentials::Builder::default()
             .with_quota_project_id(project())
             .build()?;
         let headers = credentials.headers(http::Extensions::new()).await?;
-        let google_cloud_auth::credentials::CacheableResource::New { data: headers, .. } = headers
-        else {
-            return Err(
-                "Application Default Credentials returned no headers for a fresh request".into(),
-            );
+        let google_cloud_auth::credentials::CacheableResource::New { data: headers, .. } = headers else {
+            return Err("Application Default Credentials returned no headers for a fresh request".into());
         };
         let response = reqwest::Client::builder()
             .build()?
@@ -135,18 +109,14 @@ struct DeleteObject(String);
 impl Drop for DeleteObject {
     fn drop(&mut self) {
         let scratch_bucket = scratch_bucket();
-        let deleted = match authenticated_request(reqwest::Method::DELETE, object_url(&self.0, ""))
-        {
+        let deleted = match authenticated_request(reqwest::Method::DELETE, object_url(&self.0, "")) {
             Ok((status, _)) if status.is_success() || status == reqwest::StatusCode::NOT_FOUND => {
                 return;
             }
             Ok((status, _)) => format!("HTTP {status}"),
             Err(error) => error.to_string(),
         };
-        report_failed_cleanup(
-            &format!("delete gs://{scratch_bucket}/{}", self.0),
-            &deleted,
-        );
+        report_failed_cleanup(&format!("delete gs://{scratch_bucket}/{}", self.0), &deleted);
     }
 }
 
@@ -224,8 +194,7 @@ fn loads_dbt_csv_seeds_atomically_with_bigquery_csv_semantics() {
     let refused = seed.execute_update().unwrap_err();
     assert_eq!(refused.status, Status::AlreadyExists, "{}", refused.message);
     assert!(
-        refused.message.contains("duplicate: Already Exists: Table")
-            && !refused.message.contains("may still run"),
+        refused.message.contains("duplicate: Already Exists: Table") && !refused.message.contains("may still run"),
         "{}",
         refused.message
     );
@@ -250,10 +219,7 @@ fn loads_dbt_csv_seeds_atomically_with_bigquery_csv_semantics() {
     );
     assert_eq!(seed.execute_update().unwrap(), Some(3));
 
-    let batch = query_batch(
-        &mut connection,
-        &format!("SELECT id, label FROM `{table}` ORDER BY id"),
-    );
+    let batch = query_batch(&mut connection, &format!("SELECT id, label FROM `{table}` ORDER BY id"));
     assert_eq!(typed::<Int64Array>(batch.column(0)).values(), &[1, 2, 3]);
     assert_eq!(
         strings(batch.column(1)),
@@ -326,10 +292,7 @@ fn seed_column_types_are_declared_exactly() {
             .iter()
             .map(|(name, column_type)| {
                 arrow_schema::Field::new(*name, arrow_schema::DataType::Utf8, true).with_metadata(
-                    std::collections::HashMap::from([(
-                        "BIGQUERY:type".to_owned(),
-                        (*column_type).to_owned(),
-                    )]),
+                    std::collections::HashMap::from([("BIGQUERY:type".to_owned(), (*column_type).to_owned())]),
                 )
             })
             .collect::<Vec<_>>(),
@@ -339,10 +302,7 @@ fn seed_column_types_are_declared_exactly() {
         .unwrap()
         .finish()
         .unwrap();
-    let csv = TempFile::new(
-        &format!("{table}.csv"),
-        b"a,b,c,d,e\n1.5,1.2345,1.5,1.5,short\n",
-    );
+    let csv = TempFile::new(&format!("{table}.csv"), b"a,b,c,d,e\n1.5,1.2345,1.5,1.5,short\n");
 
     let mut seed = seed_statement(&mut connection, &table, &csv, Some(encoded_schema));
     assert_eq!(seed.execute_update().unwrap(), Some(1));
@@ -366,11 +326,7 @@ fn copy_table(
     write_disposition: BigQueryWriteDisposition,
 ) -> Result<Option<i64>, adbc_core::error::Error> {
     let mut statement = connection.new_statement().unwrap();
-    set_option(
-        &mut statement,
-        BigQueryStatementOption::CopyTableSource,
-        source,
-    );
+    set_option(&mut statement, BigQueryStatementOption::CopyTableSource, source);
     set_option(
         &mut statement,
         BigQueryStatementOption::CopyTableDestination,
@@ -395,8 +351,7 @@ fn copy_table(
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
 fn copies_partitions_and_tables_without_running_a_query() {
     let project = project();
-    let ([source, target, created], _drop_tables) =
-        scratch_tables(["copy_source", "copy_target", "copy_created"]);
+    let ([source, target, created], _drop_tables) = scratch_tables(["copy_source", "copy_target", "copy_created"]);
     let mut connection = connect_with_dataset_at("US");
 
     execute_sql(
@@ -453,13 +408,7 @@ fn copies_partitions_and_tables_without_running_a_query() {
     assert_eq!(query_string(&mut connection, &layout), "day,id");
 
     // WRITE_EMPTY is the default, so an unconfigured disposition refuses to overwrite data.
-    let error = copy_table(
-        &mut connection,
-        &source,
-        &created,
-        BigQueryWriteDisposition::WriteEmpty,
-    )
-    .unwrap_err();
+    let error = copy_table(&mut connection, &source, &created, BigQueryWriteDisposition::WriteEmpty).unwrap_err();
     assert_eq!(error.status, Status::AlreadyExists);
 
     // BigQuery rejects a missing source at submission, so the error carries the HTTP status
@@ -490,10 +439,7 @@ fn updates_a_materialized_view_description_during_its_initial_refresh() {
     let _drop_materialized_view = DropTable::new("MATERIALIZED VIEW", &materialized_view);
     let mut connection = connect_with_dataset_at("US");
 
-    execute_sql(
-        &mut connection,
-        &format!("CREATE TABLE `{base}` AS SELECT 1 AS id"),
-    );
+    execute_sql(&mut connection, &format!("CREATE TABLE `{base}` AS SELECT 1 AS id"));
     // A materialized view's base table must be dataset-qualified even with a default dataset.
     execute_sql(
         &mut connection,
@@ -511,11 +457,7 @@ fn updates_a_materialized_view_description_during_its_initial_refresh() {
         BigQueryStatementOption::DestinationTable,
         format!("{project}.{SCRATCH_DATASET}.{materialized_view}"),
     );
-    set_option(
-        &mut statement,
-        BigQueryStatementOption::UpdateDescription,
-        DESCRIPTION,
-    );
+    set_option(&mut statement, BigQueryStatementOption::UpdateDescription, DESCRIPTION);
     statement.set_sql_query("").unwrap();
     assert_eq!(statement.execute_update().unwrap(), Some(0));
 
@@ -526,10 +468,7 @@ fn updates_a_materialized_view_description_during_its_initial_refresh() {
         .unwrap()
         .metadata()
         .clone();
-    assert_eq!(
-        metadata.get("Description").map(String::as_str),
-        Some(DESCRIPTION)
-    );
+    assert_eq!(metadata.get("Description").map(String::as_str), Some(DESCRIPTION));
 }
 
 /// A dbt profile may omit `location`. A seed and a copy then run where the scratch dataset is,
@@ -576,20 +515,13 @@ fn looks_up_dataset_locations_without_running_a_job() {
                 .map(|batch| batch.unwrap())
                 .flat_map(|batch| {
                     let locations = typed::<StringArray>(batch.column(0));
-                    locations
-                        .iter()
-                        .flatten()
-                        .map(str::to_owned)
-                        .collect::<Vec<_>>()
+                    locations.iter().flatten().map(str::to_owned).collect::<Vec<_>>()
                 })
                 .collect::<Vec<_>>()
         })
     };
 
-    assert_eq!(
-        lookup("bigquery-public-data", "utility_us").unwrap(),
-        ["US"]
-    );
+    assert_eq!(lookup("bigquery-public-data", "utility_us").unwrap(), ["US"]);
     let scratch = lookup(project(), SCRATCH_DATASET).unwrap();
     assert_eq!(scratch.len(), 1);
     assert!(!scratch[0].is_empty());
@@ -641,10 +573,7 @@ fn numeric_authorized_view_grants_are_idempotent() {
         &mut connection,
         &format!("CREATE SCHEMA `{source_name}` OPTIONS(location='{location}')"),
     );
-    execute_sql(
-        &mut connection,
-        &format!("CREATE VIEW `{view}` AS SELECT 42 AS answer"),
-    );
+    execute_sql(&mut connection, &format!("CREATE VIEW `{view}` AS SELECT 42 AS answer"));
 
     let mut first_etag = None;
     for spelling in [project_number.as_str(), project, project_number.as_str()] {
@@ -685,10 +614,7 @@ fn numeric_authorized_view_grants_are_idempotent() {
         );
         let etag = metadata["etag"].as_str().unwrap();
         let first = first_etag.get_or_insert_with(|| etag.to_owned());
-        assert_eq!(
-            etag, first,
-            "an existing grant must issue no dataset update"
-        );
+        assert_eq!(etag, first, "an existing grant must issue no dataset update");
     }
 }
 
@@ -697,13 +623,9 @@ fn numeric_authorized_view_grants_are_idempotent() {
 fn integration_project_number() -> String {
     let mut page_token = String::new();
     loop {
-        let mut url =
-            reqwest::Url::parse("https://bigquery.googleapis.com/bigquery/v2/projects").unwrap();
+        let mut url = reqwest::Url::parse("https://bigquery.googleapis.com/bigquery/v2/projects").unwrap();
         url.query_pairs_mut()
-            .append_pair(
-                "fields",
-                "nextPageToken,projects(numericId,projectReference)",
-            )
+            .append_pair("fields", "nextPageToken,projects(numericId,projectReference)")
             .append_pair("pageToken", &page_token);
         let (status, body) = authenticated_request(reqwest::Method::GET, url.to_string()).unwrap();
         assert!(status.is_success(), "project number lookup: HTTP {status}");
@@ -718,10 +640,7 @@ fn integration_project_number() -> String {
             return number.to_owned();
         }
         let next = page["nextPageToken"].as_str().unwrap_or_default();
-        assert!(
-            !next.is_empty(),
-            "the integration project is absent from projects.list"
-        );
+        assert!(!next.is_empty(), "the integration project is absent from projects.list");
         assert_ne!(next, page_token, "projects.list repeated its page token");
         page_token = next.to_owned();
     }
@@ -750,12 +669,7 @@ fn writes_a_dbt_python_model_source_to_cloud_storage() {
     assert!(object_name.contains('/'), "{object_name}");
     let _delete_object = DeleteObject(object_name.clone());
 
-    let mut statement = gcs_upload(
-        &mut connect_to_storage(),
-        scratch_bucket(),
-        &object_name,
-        CONTENT,
-    );
+    let mut statement = gcs_upload(&mut connect_to_storage(), scratch_bucket(), &object_name, CONTENT);
     // dbt 2.0 finalizes the statement with a real, executable query, which must not run.
     statement.set_sql_query("SELECT 1").unwrap();
 
@@ -766,8 +680,7 @@ fn writes_a_dbt_python_model_source_to_cloud_storage() {
         "an object write affects an unknown number of rows, not zero"
     );
 
-    let (status, metadata) =
-        authenticated_request(reqwest::Method::GET, object_url(&object_name, "")).unwrap();
+    let (status, metadata) = authenticated_request(reqwest::Method::GET, object_url(&object_name, "")).unwrap();
     assert!(status.is_success(), "HTTP {status}");
     let metadata: serde_json::Value = serde_json::from_slice(&metadata).unwrap();
     assert_eq!(
@@ -782,9 +695,7 @@ fn writes_a_dbt_python_model_source_to_cloud_storage() {
         "Cloud Storage stored a different number of bytes than were uploaded"
     );
 
-    let (status, stored) =
-        authenticated_request(reqwest::Method::GET, object_url(&object_name, "?alt=media"))
-            .unwrap();
+    let (status, stored) = authenticated_request(reqwest::Method::GET, object_url(&object_name, "?alt=media")).unwrap();
     assert!(status.is_success(), "HTTP {status}");
     assert_eq!(
         std::str::from_utf8(&stored),
@@ -815,9 +726,5 @@ fn a_bucket_the_caller_cannot_write_to_reports_the_cloud_storage_status() {
         error.status,
         error.message
     );
-    assert!(
-        error.message.contains(&format!("gs://{bucket}/")),
-        "{}",
-        error.message
-    );
+    assert!(error.message.contains(&format!("gs://{bucket}/")), "{}", error.message);
 }

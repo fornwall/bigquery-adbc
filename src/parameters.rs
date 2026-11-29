@@ -72,10 +72,7 @@ impl ParameterMode {
     pub(crate) fn explain_refusal(sent: Option<Self>, mut failure: Error) -> Error {
         let (refusal, remedy) = match sent {
             Some(Self::Positional) => ("Named parameters are not supported", Some(Self::Named)),
-            Some(Self::Named) => (
-                "Positional parameters are not supported",
-                Some(Self::Positional),
-            ),
+            Some(Self::Named) => ("Positional parameters are not supported", Some(Self::Positional)),
             None => ("Positional parameters are not supported", None),
         };
         if failure.message.contains(refusal) {
@@ -115,8 +112,7 @@ impl ParameterPlan {
             // the only handle a positional binding has.
             .map(|(index, field)| {
                 parameter_type(field).map_err(|mut failure| {
-                    failure.message =
-                        format!("bound BigQuery parameter {index}: {}", failure.message);
+                    failure.message = format!("bound BigQuery parameter {index}: {}", failure.message);
                     failure
                 })
             })
@@ -127,12 +123,7 @@ impl ParameterPlan {
     /// The parameters of `batch`'s row `row`, which must exist, with `batch` carrying the schema
     /// the plan was built from. `stream_row` is the row's position in the whole bound stream,
     /// which is what an error names.
-    pub(crate) fn row(
-        &self,
-        batch: &RecordBatch,
-        row: usize,
-        stream_row: usize,
-    ) -> Result<Vec<QueryParameter>> {
+    pub(crate) fn row(&self, batch: &RecordBatch, row: usize, stream_row: usize) -> Result<Vec<QueryParameter>> {
         batch
             .schema_ref()
             .fields()
@@ -162,10 +153,7 @@ impl ParameterPlan {
 }
 
 /// Typed null parameters for a dry run, which reads no bound row.
-pub(crate) fn parameters_for_schema(
-    schema: &Schema,
-    mode: ParameterMode,
-) -> Result<Vec<QueryParameter>> {
+pub(crate) fn parameters_for_schema(schema: &Schema, mode: ParameterMode) -> Result<Vec<QueryParameter>> {
     let ParameterPlan { mode, types } = ParameterPlan::try_new(schema, mode)?;
     Ok(schema
         .fields()
@@ -193,8 +181,7 @@ pub(crate) fn explain_untyped_null(schema: &Schema, mut failure: Error) -> Error
         .iter()
         .enumerate()
         .filter(|(_, field)| {
-            field.data_type() == &DataType::Null
-                && !field.metadata().contains_key(BIGQUERY_TYPE_METADATA_KEY)
+            field.data_type() == &DataType::Null && !field.metadata().contains_key(BIGQUERY_TYPE_METADATA_KEY)
         })
         .map(|(index, field)| format!("{index} {:?}", field.name()))
         .collect();
@@ -249,9 +236,7 @@ fn validate_parameter_fields(fields: &Fields, mode: ParameterMode) -> Result<()>
             )));
         }
     }
-    if let Some(((first, first_name), (duplicate, duplicate_name))) =
-        case_duplicate(fields, str::to_ascii_uppercase)
-    {
+    if let Some(((first, first_name), (duplicate, duplicate_name))) = case_duplicate(fields, str::to_ascii_uppercase) {
         return Err(invalid_argument(format!(
             "named BigQuery parameter field {duplicate_name:?} at parameter {duplicate} \
              duplicates {first_name:?} at parameter {first}; BigQuery compares parameter names \

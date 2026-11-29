@@ -41,20 +41,14 @@ impl ExecutionContext {
     ///
     /// The billing project is the final catalog fallback: BigQuery requires a project alongside
     /// a default dataset, even when no catalog was selected.
-    pub(crate) fn statement_defaults<'a>(
-        &'a self,
-        options: &'a StatementQueryOptions,
-    ) -> QueryDefaults<'a> {
+    pub(crate) fn statement_defaults<'a>(&'a self, options: &'a StatementQueryOptions) -> QueryDefaults<'a> {
         QueryDefaults {
             catalog: options
                 .default_project_id
                 .as_ref()
                 .or(self.current_catalog.as_ref())
                 .or(self.billing_project_id.as_ref()),
-            db_schema: options
-                .default_dataset_id
-                .as_deref()
-                .or(self.current_schema.as_deref()),
+            db_schema: options.default_dataset_id.as_deref().or(self.current_schema.as_deref()),
         }
     }
 }

@@ -53,9 +53,7 @@ fn temporal_schemas_agree_across_table_description_and_execution() {
         ),
     ]);
     let mut connection = anonymous_connection_at(&endpoint);
-    let table_schema = connection
-        .get_table_schema(None, Some("dataset"), "events")
-        .unwrap();
+    let table_schema = connection.get_table_schema(None, Some("dataset"), "events").unwrap();
     let mut statement = connection.new_statement().unwrap();
     statement
         .set_sql_query("SELECT ts, dt, rec, recs FROM dataset.events")
@@ -75,10 +73,7 @@ fn temporal_schemas_agree_across_table_description_and_execution() {
             fields[0].data_type(),
             &DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()))
         );
-        assert_eq!(
-            fields[1].data_type(),
-            &DataType::Timestamp(TimeUnit::Microsecond, None)
-        );
+        assert_eq!(fields[1].data_type(), &DataType::Timestamp(TimeUnit::Microsecond, None));
     };
     assert_eq!(table_schema.fields().len(), 4);
     assert_temporal_fields(&table_schema.fields()[..2]);
@@ -94,11 +89,7 @@ fn temporal_schemas_agree_across_table_description_and_execution() {
     };
     assert_temporal_fields(fields);
     // Schema-level relation and job metadata legitimately differ across these APIs.
-    for schema in [
-        &described_schema,
-        result_schema.as_ref(),
-        batch.schema_ref(),
-    ] {
+    for schema in [&described_schema, result_schema.as_ref(), batch.schema_ref()] {
         assert_eq!(schema.fields(), table_schema.fields());
     }
 
@@ -109,19 +100,12 @@ fn temporal_schemas_agree_across_table_description_and_execution() {
     assert_eq!(records.len(), 1);
     for columns in [&batch.columns()[..2], record.columns(), records.columns()] {
         for column in columns {
-            assert_eq!(
-                typed::<TimestampMicrosecondArray>(column.as_ref()).value(0),
-                1_123_456
-            );
+            assert_eq!(typed::<TimestampMicrosecondArray>(column.as_ref()).value(0), 1_123_456);
         }
     }
 
     let requests = requests.served(3);
-    assert!(
-        requests[0]
-            .path()
-            .contains("/datasets/dataset/tables/events")
-    );
+    assert!(requests[0].path().contains("/datasets/dataset/tables/events"));
     assert!(requests[1].path().ends_with("/jobs"));
     assert_eq!(requests[1].body["configuration"]["dryRun"], true);
     assert!(requests[2].path().ends_with("/queries"));
@@ -143,11 +127,7 @@ fn get_table_schema_reports_only_a_missing_table_as_not_found() {
             .get_table_schema(None, Some("dataset"), "events")
             .unwrap_err();
         assert_eq!(error.status, status, "{}", error.message);
-        assert_eq!(
-            error.message.contains("404 Not Found"),
-            code == 404,
-            "{error}"
-        );
+        assert_eq!(error.message.contains("404 Not Found"), code == 404, "{error}");
         let path = requests.served(1)[0].path().to_owned();
         assert!(path.contains("/datasets/dataset/tables/events"), "{path}");
     }
@@ -157,19 +137,11 @@ fn get_table_schema_reports_only_a_missing_table_as_not_found() {
 /// view omits it when its SQL no longer compiles, which is reported rather than hidden.
 #[test]
 fn a_table_without_columns_has_an_empty_schema_and_a_broken_view_is_an_error() {
-    let (endpoint, requests) = capture_requests(vec![
-        (200, json!({"type": "TABLE"})),
-        (200, json!({"type": "VIEW"})),
-    ]);
+    let (endpoint, requests) = capture_requests(vec![(200, json!({"type": "TABLE"})), (200, json!({"type": "VIEW"}))]);
     let connection = anonymous_connection_at(&endpoint);
-    let schema = connection
-        .get_table_schema(None, Some("dataset"), "empty")
-        .unwrap();
+    let schema = connection.get_table_schema(None, Some("dataset"), "empty").unwrap();
     assert!(schema.fields().is_empty());
-    assert_eq!(
-        schema.metadata().get("Type").map(String::as_str),
-        Some("TABLE")
-    );
+    assert_eq!(schema.metadata().get("Type").map(String::as_str), Some("TABLE"));
     let error = connection
         .get_table_schema(None, Some("dataset"), "broken_view")
         .unwrap_err();
@@ -216,9 +188,7 @@ fn get_table_schema_populates_go_driver_metadata() {
         }),
     )]);
     let connection = anonymous_connection_at(&endpoint);
-    let schema = connection
-        .get_table_schema(None, Some("dataset"), "events")
-        .unwrap();
+    let schema = connection.get_table_schema(None, Some("dataset"), "events").unwrap();
 
     assert_eq!(
         schema.metadata(),
@@ -237,10 +207,7 @@ fn get_table_schema_populates_go_driver_metadata() {
                 "EncryptionConfig.KMSKeyName",
                 "projects/p/locations/l/keyRings/r/cryptoKeys/k",
             ),
-            (
-                "MaterializedView.Query",
-                "SELECT event_date, id FROM dataset.events",
-            ),
+            ("MaterializedView.Query", "SELECT event_date, id FROM dataset.events",),
             ("MaterializedView.EnableRefresh", "true"),
             ("MaterializedView.AllowNonIncrementalDefinition", "false"),
             ("MaterializedView.RefreshInterval", "30m0s"),
@@ -277,9 +244,7 @@ fn table_schema_and_statistics_request_the_metadata_each_consumes() {
         (200, json!({"type": "TABLE", "numRows": "42"})),
     ]);
     let connection = anonymous_connection_at(&endpoint);
-    let schema = connection
-        .get_table_schema(None, Some("dataset"), "events")
-        .unwrap();
+    let schema = connection.get_table_schema(None, Some("dataset"), "events").unwrap();
     assert_eq!(schema.field(0).name(), "bucket");
     assert_eq!(
         schema.metadata(),
@@ -304,10 +269,7 @@ fn table_schema_and_statistics_request_the_metadata_each_consumes() {
     );
     let values = typed::<UnionArray>(statistics.column(3));
     assert_eq!(values.type_id(0), 0);
-    assert_eq!(
-        typed::<Int64Array>(values.child(0)).value(values.value_offset(0)),
-        42
-    );
+    assert_eq!(typed::<Int64Array>(values.child(0)).value(values.value_offset(0)), 42);
     assert!(!typed::<BooleanArray>(statistics.column(4)).value(0));
 
     let requests = requests.served(2);
@@ -319,10 +281,8 @@ fn table_schema_and_statistics_request_the_metadata_each_consumes() {
 
 #[test]
 fn view_and_external_table_metadata_use_the_go_driver_keys() {
-    let view = Table::decode(
-        br#"{"type": "VIEW", "view": {"query": "SELECT 1 AS x", "useLegacySql": false}}"#,
-    )
-    .unwrap();
+    let view =
+        Table::decode(br#"{"type": "VIEW", "view": {"query": "SELECT 1 AS x", "useLegacySql": false}}"#).unwrap();
     assert_eq!(
         table_schema_metadata(view),
         Metadata::from([
@@ -377,14 +337,8 @@ fn view_and_external_table_metadata_use_the_go_driver_keys() {
                 "ExternalDataConfig.HivePartitioningOptions.RequirePartitionFilter",
                 "true",
             ),
-            (
-                "ExternalDataConfig.DecimalTargetTypes",
-                r#"["NUMERIC","STRING"]"#,
-            ),
-            (
-                "ExternalDataConfig.ConnectionID",
-                "project.region.connection",
-            ),
+            ("ExternalDataConfig.DecimalTargetTypes", r#"["NUMERIC","STRING"]"#,),
+            ("ExternalDataConfig.ConnectionID", "project.region.connection",),
             (
                 "ExternalDataConfig.ReferenceFileSchemaURI",
                 "gs://bucket/schema.parquet",
@@ -393,12 +347,8 @@ fn view_and_external_table_metadata_use_the_go_driver_keys() {
         ])
     );
 
-    let sparse =
-        Table::decode(br#"{"type": "EXTERNAL", "externalDataConfiguration": {}}"#).unwrap();
-    assert_eq!(
-        table_schema_metadata(sparse),
-        Metadata::from([("Type", "EXTERNAL")])
-    );
+    let sparse = Table::decode(br#"{"type": "EXTERNAL", "externalDataConfiguration": {}}"#).unwrap();
+    assert_eq!(table_schema_metadata(sparse), Metadata::from([("Type", "EXTERNAL")]));
 }
 
 #[test]
@@ -418,11 +368,7 @@ fn epoch_milliseconds_format_as_rfc3339() {
 fn table_reference_uses_explicit_or_configured_components() {
     let configured = project("configured");
     for (catalog, db_schema, expected) in [
-        (
-            Some("explicit"),
-            Some("dataset"),
-            ("explicit", "dataset", "table"),
-        ),
+        (Some("explicit"), Some("dataset"), ("explicit", "dataset", "table")),
         (None, Some("dataset"), ("configured", "dataset", "table")),
         (None, None, ("configured", "configured_dataset", "table")),
     ] {
@@ -443,9 +389,7 @@ fn table_reference_uses_explicit_or_configured_components() {
 
     // An empty catalog or db_schema names no project or dataset rather than the configured one,
     // and the refusal says how to ask for that one instead of claiming none is configured.
-    for (catalog, db_schema, argument) in
-        [(None, Some(""), "db_schema"), (Some(""), None, "catalog")]
-    {
+    for (catalog, db_schema, argument) in [(None, Some(""), "db_schema"), (Some(""), None, "catalog")] {
         let empty = resolve_table_reference(
             Some(&configured),
             Some("configured_dataset"),
@@ -457,10 +401,7 @@ fn table_reference_uses_explicit_or_configured_components() {
         assert_eq!(empty.status, Status::InvalidArguments);
         assert_message(
             &empty,
-            &[
-                &format!("{argument} argument must not be empty"),
-                "pass NULL",
-            ],
+            &[&format!("{argument} argument must not be empty"), "pass NULL"],
         );
     }
 }
@@ -485,13 +426,7 @@ fn table_reference_refusals_name_the_options_that_would_supply_the_component() {
             "table",
             &["adbc.connection.db_schema", "bigquery.dataset_id"][..],
         ),
-        (
-            Some(&configured),
-            Some(""),
-            Some("dataset"),
-            "table",
-            &[][..],
-        ),
+        (Some(&configured), Some(""), Some("dataset"), "table", &[][..]),
         (
             Some(&configured),
             Some("path/segment"),
@@ -501,9 +436,7 @@ fn table_reference_refusals_name_the_options_that_would_supply_the_component() {
         ),
         (Some(&configured), None, Some("dataset"), "", &[][..]),
     ] {
-        let error =
-            resolve_table_reference(configured_project, None, catalog, db_schema, table_name)
-                .unwrap_err();
+        let error = resolve_table_reference(configured_project, None, catalog, db_schema, table_name).unwrap_err();
         let status = if expected.is_empty() {
             Status::InvalidArguments
         } else {

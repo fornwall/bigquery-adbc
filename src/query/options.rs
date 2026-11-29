@@ -6,9 +6,7 @@ use adbc_core::error::Result;
 
 use crate::clients::DatasetKey;
 use crate::error::invalid_argument;
-use crate::identifiers::{
-    ProjectIdentifier, validate_catalog_component, validate_dataset_id, validate_table_id,
-};
+use crate::identifiers::{ProjectIdentifier, validate_catalog_component, validate_dataset_id, validate_table_id};
 use crate::rest::metadata::TableId;
 use crate::{BigQueryCreateDisposition, BigQueryQueryPriority, BigQueryWriteDisposition};
 use crate::{BigQueryDatabaseOption, BigQueryStatementOption};
@@ -104,9 +102,7 @@ impl QualifiedTableName {
         }
 
         let project_id = match project_id {
-            Some(project_id) => {
-                ProjectIdentifier::try_new_from(&format!("the {key} option"), project_id)?
-            }
+            Some(project_id) => ProjectIdentifier::try_new_from(&format!("the {key} option"), project_id)?,
             None => default_project_id
                 .cloned()
                 .ok_or_else(|| missing_table_default(key, MissingDefault::Project))?,
@@ -114,25 +110,15 @@ impl QualifiedTableName {
         let dataset_id = match dataset_id {
             Some(dataset_id) => {
                 match catalog_namespace {
-                    None => validate_dataset_id(
-                        &format!("the dataset ID in BigQuery option {key}"),
-                        dataset_id,
-                    )?,
+                    None => validate_dataset_id(&format!("the dataset ID in BigQuery option {key}"), dataset_id)?,
                     Some((catalog, namespace)) => {
-                        validate_catalog_component(
-                            &format!("the catalog in BigQuery option {key}"),
-                            catalog,
-                        )?;
-                        validate_catalog_component(
-                            &format!("the namespace in BigQuery option {key}"),
-                            namespace,
-                        )?;
+                        validate_catalog_component(&format!("the catalog in BigQuery option {key}"), catalog)?;
+                        validate_catalog_component(&format!("the namespace in BigQuery option {key}"), namespace)?;
                     }
                 }
                 dataset_id
             }
-            None => default_dataset_id
-                .ok_or_else(|| missing_table_default(key, MissingDefault::Dataset))?,
+            None => default_dataset_id.ok_or_else(|| missing_table_default(key, MissingDefault::Dataset))?,
         };
         validate_table_id(&format!("the table ID in BigQuery option {key}"), table_id)?;
         Ok(Self {
@@ -174,10 +160,7 @@ impl QualifiedTableName {
 /// ends at the first dot after the colon. BigQuery refuses every other dotted project ID, so any
 /// other project ends at the first dot.
 fn split_project(path: &str) -> Option<(&str, &str)> {
-    let start = path
-        .find(':')
-        .filter(|&colon| path[colon..].contains('.'))
-        .unwrap_or(0);
+    let start = path.find(':').filter(|&colon| path[colon..].contains('.')).unwrap_or(0);
     let dot = start + path[start..].find('.')?;
     Some((&path[..dot], &path[dot + 1..]))
 }

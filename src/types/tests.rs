@@ -22,16 +22,11 @@ fn metadata_contract_strings_are_pinned() {
         Some("geoarrow.wkt")
     );
     assert_eq!(
-        geography
-            .get("ARROW:extension:metadata")
-            .map(String::as_str),
+        geography.get("ARROW:extension:metadata").map(String::as_str),
         Some(r#"{"crs":"EPSG:4326","crs_type":"authority_code","edges":"spherical"}"#)
     );
     let json = extension(BigQueryType::Json);
-    assert_eq!(
-        json.get("ARROW:extension:name").map(String::as_str),
-        Some("arrow.json")
-    );
+    assert_eq!(json.get("ARROW:extension:name").map(String::as_str), Some("arrow.json"));
     assert_eq!(json.len(), 1);
     assert!(extension(BigQueryType::Int64).is_empty());
 }
@@ -51,25 +46,16 @@ fn extension_names_imply_their_bigquery_types() {
         (Some("other.extension"), None),
         (None, None),
     ] {
-        assert_eq!(
-            extension_type(&string_field(extension)),
-            kind,
-            "{extension:?}"
-        );
+        assert_eq!(extension_type(&string_field(extension)), kind, "{extension:?}");
     }
 }
 
 #[test]
 fn range_metadata_names_its_element_type() {
     let field = Field::new("period", DataType::Struct(Fields::empty()), true);
-    let element = |metadata| {
-        range_element_from_metadata(&bigquery_typed(field.clone(), metadata), "test field")
-    };
+    let element = |metadata| range_element_from_metadata(&bigquery_typed(field.clone(), metadata), "test field");
 
-    assert_eq!(
-        range_element_from_metadata(&field, "test field").unwrap(),
-        None
-    );
+    assert_eq!(range_element_from_metadata(&field, "test field").unwrap(), None);
     for (metadata, expected) in [
         ("RANGE<DATE>", Some(RangeElement::Date)),
         ("RANGE<DATETIME>", Some(RangeElement::DateTime)),
@@ -96,10 +82,7 @@ fn range_fields_need_start_and_end_bounds_of_the_element_type() {
     use crate::test_support::arrow::range_bounds;
 
     let range = |rich_type: &str, fields: Fields| {
-        let field = bigquery_typed(
-            Field::new("period", DataType::Struct(fields.clone()), true),
-            rich_type,
-        );
+        let field = bigquery_typed(Field::new("period", DataType::Struct(fields.clone()), true), rich_type);
         range_field_element(&field, &fields, INGEST_FIELD)
     };
     for (rich_type, bound, element) in [
@@ -115,10 +98,7 @@ fn range_fields_need_start_and_end_bounds_of_the_element_type() {
             RangeElement::Timestamp,
         ),
     ] {
-        assert_eq!(
-            range(rich_type, range_bounds(bound)).unwrap(),
-            Some(element)
-        );
+        assert_eq!(range(rich_type, range_bounds(bound)).unwrap(), Some(element));
     }
     assert_eq!(range("STRUCT<a INT64>", Fields::empty()).unwrap(), None);
     // A struct field's metadata names a STRUCT or a RANGE, nothing else.
@@ -172,11 +152,7 @@ fn rest_only_spellings_are_not_googlesql_and_name_their_replacement() {
         ("DECIMAL", "NUMERIC"),
         ("BIGDECIMAL", "BIGNUMERIC"),
     ] {
-        assert_eq!(
-            BigQueryType::from_sql(rest),
-            None,
-            "{rest} is not GoogleSQL"
-        );
+        assert_eq!(BigQueryType::from_sql(rest), None, "{rest} is not GoogleSQL");
         assert_eq!(googlesql_spelling_of(rest), Some(googlesql));
     }
     assert_eq!(BigQueryType::from_sql("float64"), None);
@@ -205,13 +181,7 @@ fn composite_metadata_on_a_scalar_field_is_a_mismatch_not_a_missing_type() {
         scalar_arrow_field_type(&DataType::Int64, &field, PARAMETER_FIELD).unwrap_err()
     };
 
-    for rich_type in [
-        "STRUCT",
-        "RANGE",
-        "ARRAY<INT64>",
-        "STRUCT<`a` INT64>",
-        "RANGE<DATE>",
-    ] {
+    for rich_type in ["STRUCT", "RANGE", "ARRAY<INT64>", "STRUCT<`a` INT64>", "RANGE<DATE>"] {
         let failure = resolve(rich_type);
         assert_eq!(failure.status, Status::InvalidArguments);
         assert_eq!(
@@ -223,11 +193,7 @@ fn composite_metadata_on_a_scalar_field_is_a_mismatch_not_a_missing_type() {
         );
     }
 
-    assert_failure(
-        &resolve("NOT_A_TYPE"),
-        Status::NotImplemented,
-        &["is not implemented"],
-    );
+    assert_failure(&resolve("NOT_A_TYPE"), Status::NotImplemented, &["is not implemented"]);
 }
 
 /// Ingest normalization and query result decoding must reach the same Arrow layout for a type.
@@ -262,11 +228,7 @@ fn the_canonical_scalar_table_answers_for_every_physical_scalar_type() {
         ),
         (DataType::Boolean, DataType::Boolean),
     ] {
-        assert_eq!(
-            canonical_scalar_data_type(&data_type),
-            Some(expected),
-            "{data_type}"
-        );
+        assert_eq!(canonical_scalar_data_type(&data_type), Some(expected), "{data_type}");
     }
 
     // Types whose mapping needs more than the physical type are `None`, left for ingest to
@@ -288,16 +250,12 @@ fn the_canonical_scalar_table_answers_for_every_physical_scalar_type() {
 /// they name.
 #[test]
 fn decimal_metadata_rejections_name_their_input_surface() {
-    let field = bigquery_typed(
-        Field::new("amount", DataType::Decimal128(38, 9), true),
-        "STRING",
-    );
+    let field = bigquery_typed(Field::new("amount", DataType::Decimal128(38, 9), true), "STRING");
     for (subject, expected) in [
         (INGEST_FIELD, "Arrow bulk ingest field \"amount\""),
         (PARAMETER_FIELD, "Arrow query parameter field \"amount\""),
     ] {
-        let failure =
-            decimal_metadata_type_hint(field.data_type(), &field, None, subject).unwrap_err();
+        let failure = decimal_metadata_type_hint(field.data_type(), &field, None, subject).unwrap_err();
         assert_eq!(failure.status, Status::InvalidArguments);
         assert!(
             failure
@@ -318,17 +276,9 @@ fn decimal_metadata_rejections_name_their_input_surface() {
 #[test]
 fn canonical_arrow_types_cover_every_scalar_type_and_range_element() {
     for kind in BigQueryType::ALL {
-        assert_eq!(
-            kind.canonical_data_type().is_some(),
-            kind.is_scalar(),
-            "{kind:?}"
-        );
+        assert_eq!(kind.canonical_data_type().is_some(), kind.is_scalar(), "{kind:?}");
     }
-    for element in [
-        RangeElement::Date,
-        RangeElement::DateTime,
-        RangeElement::Timestamp,
-    ] {
+    for element in [RangeElement::Date, RangeElement::DateTime, RangeElement::Timestamp] {
         // `canonical_arrow_type`'s `expect` holds: every range element is a scalar type.
         assert!(element.bigquery_type().is_scalar(), "{element:?}");
         assert_eq!(RangeElement::from_rest(element.rest()), Some(element));
@@ -353,10 +303,7 @@ fn an_empty_arrow_timezone_is_unzoned() {
 #[test]
 fn a_value_location_renders_its_root_and_every_step_below_it() {
     let root = ValueAt::Root(&"bound BigQuery parameter 0 \"orders\" at row 7");
-    assert_eq!(
-        root.to_string(),
-        "bound BigQuery parameter 0 \"orders\" at row 7"
-    );
+    assert_eq!(root.to_string(), "bound BigQuery parameter 0 \"orders\" at row 7");
     let element = root.element(3);
     let member = element.member("shipment");
     let leaf = member.member("delivered_on");

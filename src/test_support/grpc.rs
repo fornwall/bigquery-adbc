@@ -280,13 +280,7 @@ async fn serve_call(
     plan: Arc<MockPlan>,
     state: Arc<Mutex<MockState>>,
 ) {
-    let method = request
-        .uri()
-        .path()
-        .rsplit('/')
-        .next()
-        .unwrap_or_default()
-        .to_owned();
+    let method = request.uri().path().rsplit('/').next().unwrap_or_default().to_owned();
     if matches!(method.as_str(), "CreateReadSession" | "ReadRows") {
         let user_agent = request
             .headers()
@@ -379,10 +373,7 @@ async fn serve_call(
                 let mut state = lock(&state);
                 state.created_streams += 1;
                 // The stream name a pending writer is handed, and the one it reattaches by.
-                let name = format!(
-                    "{}/streams/mock",
-                    pb::field_string(&request, 1).unwrap_or_default()
-                );
+                let name = format!("{}/streams/mock", pb::field_string(&request, 1).unwrap_or_default());
                 state.write_stream = Some(name.clone());
                 Ok(write_stream(&name))
             })
@@ -431,8 +422,7 @@ async fn serve_call(
                 if let Some(errors) = &plan.commit_errors {
                     let mut response = Vec::new();
                     for error in errors {
-                        let mut entry =
-                            pb::int64_message(1, i64::from(error.code.value().unwrap()));
+                        let mut entry = pb::int64_message(1, i64::from(error.code.value().unwrap()));
                         pb::string_field(&mut entry, 2, &error.entity);
                         pb::string_field(&mut entry, 3, &error.error_message);
                         response.extend(pb::message(2, &entry));
@@ -501,12 +491,7 @@ fn granted_read_streams(plan: &MockPlan) -> usize {
 ///
 /// The offset is resolved against the plan's own row counts, so a driver that resumed at the
 /// wrong row gets `OUT_OF_RANGE` rather than a plausible-looking stream.
-async fn read_rows(
-    request: &[u8],
-    sender: &mut h2::SendStream<Bytes>,
-    plan: &MockPlan,
-    call: usize,
-) -> u32 {
+async fn read_rows(request: &[u8], sender: &mut h2::SendStream<Bytes>, plan: &MockPlan, call: usize) -> u32 {
     // Only a stream the session handed out is served, so a resume that lost or rewrote the name
     // is refused rather than answered from the same script as the original call.
     let name = pb::field_string(request, 1).unwrap_or_default();
@@ -517,11 +502,7 @@ async fn read_rows(
         return OUT_OF_RANGE;
     };
 
-    let (limit, status) = plan
-        .read_breaks
-        .get(call)
-        .copied()
-        .unwrap_or((usize::MAX, OK));
+    let (limit, status) = plan.read_breaks.get(call).copied().unwrap_or((usize::MAX, OK));
     let mut reported_blocked = false;
     for (rows, batch) in plan.read_responses.iter().skip(start).take(limit) {
         let mut response = Vec::new();
@@ -530,16 +511,7 @@ async fn read_rows(
             pb::bytes_field(&mut response, 4, &pb::message(1, batch));
         }
         let sent = match &plan.read_events {
-            Some(events) => {
-                send_read_frame(
-                    sender,
-                    frame(&response),
-                    events,
-                    call,
-                    &mut reported_blocked,
-                )
-                .await
-            }
+            Some(events) => send_read_frame(sender, frame(&response), events, call, &mut reported_blocked).await,
             None => sender.send_data(frame(&response), false),
         };
         if sent.is_err() {
@@ -653,9 +625,8 @@ async fn append_rows(
         // `AppendRowsRequest.offset` is a `google.protobuf.Int64Value`, so offset zero arrives as
         // a present but empty wrapper; reading the missing inner field as an absent offset would
         // misplace every stream's first append.
-        let offset = pb::field_bytes(&request, 2).map_or(-1, |wrapper| {
-            pb::field_varint(wrapper, 1).map_or(0, u64::cast_signed)
-        });
+        let offset =
+            pb::field_bytes(&request, 2).map_or(-1, |wrapper| pb::field_varint(wrapper, 1).map_or(0, u64::cast_signed));
         // The writer schema follows the same rule as `write_stream`: required on the call's first
         // request, then omitted by a client that has nothing new to declare.
         let Some(rows) = appended_row_count(&request, &mut call_schema) else {
@@ -671,9 +642,7 @@ async fn append_rows(
         if let Some((_, code)) = plan.repeat_append_refusal.filter(|&(at, _)| at == offset) {
             return code;
         }
-        let refusal = plan
-            .reject_at
-            .filter(|&(at, _)| at == offset && !state.rejected);
+        let refusal = plan.reject_at.filter(|&(at, _)| at == offset && !state.rejected);
         let response = if let Some((_, code)) = refusal {
             state.rejected = true;
             let mut response = append_status(code);
@@ -891,10 +860,7 @@ mod pb {
     }
 
     /// Calls `visit` with every field's number and payload until one of them answers.
-    fn find<'a, T>(
-        message: &'a [u8],
-        mut visit: impl FnMut(u32, WireValue<'a>) -> Option<T>,
-    ) -> Option<T> {
+    fn find<'a, T>(message: &'a [u8], mut visit: impl FnMut(u32, WireValue<'a>) -> Option<T>) -> Option<T> {
         let mut cursor = 0;
         while cursor < message.len() {
             let key = read_varint(message, &mut cursor)?;

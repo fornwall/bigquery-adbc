@@ -10,9 +10,9 @@ use std::sync::Arc;
 
 use arrow_array::builder::{Int64Builder, ListBuilder};
 use arrow_array::{
-    Array, ArrayRef, BinaryArray, BooleanArray, Date32Array, Decimal128Array, Decimal256Array,
-    Float64Array, Int64Array, IntervalMonthDayNanoArray, IntervalYearMonthArray, ListArray,
-    RecordBatch, StringArray, StructArray, Time64MicrosecondArray, TimestampMicrosecondArray,
+    Array, ArrayRef, BinaryArray, BooleanArray, Date32Array, Decimal128Array, Decimal256Array, Float64Array,
+    Int64Array, IntervalMonthDayNanoArray, IntervalYearMonthArray, ListArray, RecordBatch, StringArray, StructArray,
+    Time64MicrosecondArray, TimestampMicrosecondArray,
 };
 use arrow_buffer::{Buffer, IntervalMonthDayNano, NullBuffer, OffsetBuffer, i256};
 use arrow_ipc::CompressionType;
@@ -44,20 +44,11 @@ fn canonical_batch() -> RecordBatch {
             None,
             Some(b"".as_slice()),
         ])),
-        Arc::new(StringArray::from(vec![
-            Some(r#"{"a":1}"#),
-            None,
-            Some("\u{1f600}"),
-        ])),
+        Arc::new(StringArray::from(vec![Some(r#"{"a":1}"#), None, Some("\u{1f600}")])),
         Arc::new(Date32Array::from(vec![Some(-1), None, Some(19_000)])),
-        Arc::new(Time64MicrosecondArray::from(vec![
-            Some(0),
-            None,
-            Some(86_399_999_999),
-        ])),
+        Arc::new(Time64MicrosecondArray::from(vec![Some(0), None, Some(86_399_999_999)])),
         Arc::new(
-            TimestampMicrosecondArray::from(vec![Some(-1), None, Some(1_700_000_000_000_000)])
-                .with_timezone("UTC"),
+            TimestampMicrosecondArray::from(vec![Some(-1), None, Some(1_700_000_000_000_000)]).with_timezone("UTC"),
         ),
         Arc::new(
             Decimal128Array::from(vec![Some(-1_i128), None, Some(i128::MAX)])
@@ -121,12 +112,7 @@ fn nested_batch() -> RecordBatch {
         members.clone(),
         vec![
             Arc::new(Int64Array::from(vec![Some(1), None, Some(3), Some(4)])),
-            Arc::new(StringArray::from(vec![
-                None,
-                Some("b"),
-                Some(""),
-                Some("d"),
-            ])),
+            Arc::new(StringArray::from(vec![None, Some("b"), Some(""), Some("d")])),
         ],
         Some(NullBuffer::from(vec![true, true, false, true])),
     );
@@ -145,11 +131,7 @@ fn nested_batch() -> RecordBatch {
         Some(NullBuffer::from(vec![true, true, false])),
     );
     let struct_of_list = StructArray::new(
-        Fields::from(vec![Field::new(
-            "items",
-            DataType::List(item_field()),
-            true,
-        )]),
+        Fields::from(vec![Field::new("items", DataType::List(item_field()), true)]),
         vec![Arc::new(inner) as ArrayRef],
         Some(NullBuffer::from(vec![false, true, true])),
     );
@@ -162,11 +144,7 @@ fn nested_batch() -> RecordBatch {
 }
 
 /// The complete stream `arrow-ipc` produces for `batches` under `schema`.
-fn encode_with_arrow_ipc(
-    schema: &SchemaRef,
-    batches: &[RecordBatch],
-    options: IpcWriteOptions,
-) -> Vec<u8> {
+fn encode_with_arrow_ipc(schema: &SchemaRef, batches: &[RecordBatch], options: IpcWriteOptions) -> Vec<u8> {
     let mut writer = StreamWriter::try_new_with_options(Vec::new(), schema, options)
         .expect("arrow-ipc accepts the canonical schema");
     for batch in batches {
@@ -184,19 +162,12 @@ fn decode_in_tree(stream: &[u8]) -> (SchemaRef, Vec<RecordBatch>) {
     while cursor < stream.len() {
         // A zero metadata length is the end-of-stream marker rather than another message.
         if u32::from_le_bytes(stream[cursor + 4..cursor + 8].try_into().unwrap()) == 0 {
-            assert_eq!(
-                cursor + 8,
-                stream.len(),
-                "trailing bytes after the end marker"
-            );
+            assert_eq!(cursor + 8, stream.len(), "trailing bytes after the end marker");
             break;
         }
         let length = message_length(&stream[cursor..]);
         let message = Buffer::from(stream[cursor..cursor + length].to_vec());
-        batches.push(
-            decode_record_batch_message(&message, Arc::clone(&schema))
-                .expect("the record batch decodes"),
-        );
+        batches.push(decode_record_batch_message(&message, Arc::clone(&schema)).expect("the record batch decodes"));
         cursor += length;
     }
     (schema, batches)
@@ -236,12 +207,7 @@ fn assert_both_directions_agree(schema: &SchemaRef, batches: &[RecordBatch]) {
 #[test]
 fn every_canonical_layout_agrees_with_arrow_ipc_in_both_directions() {
     let batch = canonical_batch();
-    let canonical = [
-        batch.clone(),
-        batch.slice(1, 2),
-        batch.slice(0, 0),
-        batch.slice(2, 1),
-    ];
+    let canonical = [batch.clone(), batch.slice(1, 2), batch.slice(0, 0), batch.slice(2, 1)];
     for batches in [&canonical[..], &[nested_batch()], &[ingest_only_batch()]] {
         assert_both_directions_agree(&batches[0].schema(), batches);
     }
@@ -254,9 +220,8 @@ fn each_canonical_column_on_its_own_agrees_with_arrow_ipc() {
     let batch = canonical_batch();
     for (index, field) in batch.schema().fields().iter().enumerate() {
         let schema: SchemaRef = Arc::new(Schema::new(vec![field.as_ref().clone()]));
-        let column =
-            RecordBatch::try_new(Arc::clone(&schema), vec![Arc::clone(batch.column(index))])
-                .expect("one canonical column is a batch");
+        let column = RecordBatch::try_new(Arc::clone(&schema), vec![Arc::clone(batch.column(index))])
+            .expect("one canonical column is a batch");
         assert_both_directions_agree(&schema, std::slice::from_ref(&column));
     }
 }
@@ -284,14 +249,13 @@ fn ingest_only_batch() -> RecordBatch {
 fn an_lz4_compressed_arrow_ipc_stream_decodes_in_tree() {
     for batch in [canonical_batch(), nested_batch()] {
         let schema = batch.schema();
-        let repeated = concat_batches(&schema, std::iter::repeat_n(&batch, 1000))
-            .expect("repeating a batch keeps its schema");
+        let repeated =
+            concat_batches(&schema, std::iter::repeat_n(&batch, 1000)).expect("repeating a batch keeps its schema");
         let batches = [batch, repeated];
         let options = IpcWriteOptions::default()
             .try_with_compression(Some(CompressionType::LZ4_FRAME))
             .expect("arrow-ipc is built with LZ4");
-        let (decoded_schema, decoded) =
-            decode_in_tree(&encode_with_arrow_ipc(&schema, &batches, options));
+        let (decoded_schema, decoded) = decode_in_tree(&encode_with_arrow_ipc(&schema, &batches, options));
         assert_eq!(decoded_schema.as_ref(), schema.as_ref());
         assert_eq!(decoded, batches);
     }

@@ -9,8 +9,7 @@ use tokio::sync::Semaphore;
 use super::{QUERY_RESULT_BUFFER_BYTES, ResultSink, buffer_batch, buffered_batch_size};
 
 fn value_batch() -> RecordBatch {
-    RecordBatch::try_from_iter([("value", Arc::new(Int64Array::from(vec![42])) as ArrayRef)])
-        .unwrap()
+    RecordBatch::try_from_iter([("value", Arc::new(Int64Array::from(vec![42])) as ArrayRef)]).unwrap()
 }
 
 enum TestProducerOutcome {
@@ -19,9 +18,7 @@ enum TestProducerOutcome {
     Panic,
 }
 
-fn test_buffered_reader(
-    outcome: TestProducerOutcome,
-) -> (RecordBatch, Box<dyn RecordBatchReader + Send>) {
+fn test_buffered_reader(outcome: TestProducerOutcome) -> (RecordBatch, Box<dyn RecordBatchReader + Send>) {
     let batch = value_batch();
     let produced = batch.clone();
     let runtime = crate::runtime::new_runtime().unwrap();
@@ -29,9 +26,7 @@ fn test_buffered_reader(
         assert!(sink.deliver(produced).await);
         match outcome {
             TestProducerOutcome::Success => Ok(()),
-            TestProducerOutcome::Error => {
-                Err(ArrowError::ComputeError("query producer failed".to_owned()))
-            }
+            TestProducerOutcome::Error => Err(ArrowError::ComputeError("query producer failed".to_owned())),
             TestProducerOutcome::Panic => panic!("query producer panicked"),
         }
     });
@@ -44,8 +39,7 @@ fn test_buffered_reader(
 fn cloned_sinks_share_the_channel_budget_and_cancellation() {
     let batch = value_batch();
     let runtime = crate::runtime::new_runtime().unwrap();
-    let (sink, mut receiver) =
-        ResultSink::with_limits(batch.schema(), 4, QUERY_RESULT_BUFFER_BYTES, 1);
+    let (sink, mut receiver) = ResultSink::with_limits(batch.schema(), 4, QUERY_RESULT_BUFFER_BYTES, 1);
     let clone = sink.clone();
 
     assert!(runtime.block_on(sink.deliver(batch.clone())));
@@ -56,12 +50,7 @@ fn cloned_sinks_share_the_channel_budget_and_cancellation() {
     // Cancelling through one clone stops every producer feeding the pipeline.
     sink.cancellation.cancel_local();
     assert!(!runtime.block_on(clone.deliver(batch)));
-    assert!(
-        runtime
-            .block_on(clone.conversion_permit())
-            .unwrap()
-            .is_none()
-    );
+    assert!(runtime.block_on(clone.conversion_permit()).unwrap().is_none());
     assert!(runtime.block_on(clone.delivery_slot()).unwrap().is_none());
 }
 
@@ -82,12 +71,7 @@ fn the_delivery_slot_bounds_the_batches_outside_the_byte_budget() {
     let runtime = crate::runtime::new_runtime().unwrap();
     // Room for exactly one batch, so no delivery after the first can be charged until the reader
     // has taken one.
-    let (sink, mut receiver) = ResultSink::with_limits(
-        batch.schema(),
-        slots + 1,
-        buffered_batch_size(&batch),
-        slots,
-    );
+    let (sink, mut receiver) = ResultSink::with_limits(batch.schema(), slots + 1, buffered_batch_size(&batch), slots);
     let waiting = sink.clone();
 
     runtime.block_on(async move {
@@ -141,9 +125,7 @@ fn the_delivery_slot_bounds_the_batches_outside_the_byte_budget() {
 fn a_batch_larger_than_the_budget_is_charged_the_whole_budget() {
     let mut values = Vec::with_capacity(QUERY_RESULT_BUFFER_BYTES / size_of::<i64>() + 1);
     values.push(42_i64);
-    let batch =
-        RecordBatch::try_from_iter([("value", Arc::new(Int64Array::from(values)) as ArrayRef)])
-            .unwrap();
+    let batch = RecordBatch::try_from_iter([("value", Arc::new(Int64Array::from(values)) as ArrayRef)]).unwrap();
     assert!(
         buffered_batch_size(&batch) > QUERY_RESULT_BUFFER_BYTES,
         "the fixture no longer exceeds the budget it is meant to overflow"
@@ -152,9 +134,7 @@ fn a_batch_larger_than_the_budget_is_charged_the_whole_budget() {
     let budget = Arc::new(Semaphore::new(QUERY_RESULT_BUFFER_BYTES));
     let runtime = crate::runtime::new_runtime().unwrap();
     let buffered = runtime
-        .block_on(async {
-            tokio::time::timeout(Duration::from_secs(5), buffer_batch(batch, budget.clone())).await
-        })
+        .block_on(async { tokio::time::timeout(Duration::from_secs(5), buffer_batch(batch, budget.clone())).await })
         .expect("an oversize batch asked for more bytes than the budget can ever hold")
         .unwrap();
 
@@ -204,20 +184,15 @@ fn dropping_a_reader_mid_stream_stops_its_producer() {
         let runtime = crate::runtime::new_runtime().unwrap();
         let batch = value_batch();
         let (stopped, producer_stopped) = std::sync::mpsc::channel();
-        let mut reader = super::spawn_result_reader(
-            runtime.clone(),
-            batch.schema(),
-            None,
-            move |sink| async move {
-                let _stopped = Stopped(stopped);
-                while sink.deliver(batch.clone()).await {
-                    if parked {
-                        std::future::pending::<()>().await;
-                    }
+        let mut reader = super::spawn_result_reader(runtime.clone(), batch.schema(), None, move |sink| async move {
+            let _stopped = Stopped(stopped);
+            while sink.deliver(batch.clone()).await {
+                if parked {
+                    std::future::pending::<()>().await;
                 }
-                Ok(())
-            },
-        );
+            }
+            Ok(())
+        });
         reader.next().unwrap().unwrap();
         drop(reader);
         producer_stopped
@@ -287,10 +262,7 @@ fn a_sliced_batch_is_charged_its_backing_allocation_once() {
     }))
     .unwrap();
 
-    assert_eq!(
-        buffered_batch_size(&batch),
-        allocation.values().inner().capacity()
-    );
+    assert_eq!(buffered_batch_size(&batch), allocation.values().inner().capacity());
     assert!(
         batch.get_array_memory_size() > QUERY_RESULT_BUFFER_BYTES,
         "the fixture no longer shows the difference the slice accounting makes"
@@ -306,14 +278,8 @@ fn retained_buffer_accounting_includes_nested_values_and_shared_validity() {
         allocation.values().slice(0, nulls.len()),
         Some(nulls.clone()),
     )) as ArrayRef;
-    let structure = StructArray::from(
-        RecordBatch::try_from_iter([("a", column.clone()), ("b", column)]).unwrap(),
-    );
-    let structure = StructArray::new(
-        structure.fields().clone(),
-        structure.columns().to_vec(),
-        Some(nulls),
-    );
+    let structure = StructArray::from(RecordBatch::try_from_iter([("a", column.clone()), ("b", column)]).unwrap());
+    let structure = StructArray::new(structure.fields().clone(), structure.columns().to_vec(), Some(nulls));
     let batch = RecordBatch::try_from_iter([("nested", Arc::new(structure) as ArrayRef)]).unwrap();
 
     assert_eq!(buffered_batch_size(&batch), retained);
@@ -322,10 +288,7 @@ fn retained_buffer_accounting_includes_nested_values_and_shared_validity() {
 #[test]
 fn retained_buffer_accounting_includes_an_external_response_allocation() {
     let response = Buffer::from(bytes::Bytes::from(vec![7_u8; 8 * 1024 * 1024]));
-    let column = UInt8Array::new(
-        ScalarBuffer::new(response.slice_with_length(32, 1), 0, 1),
-        None,
-    );
+    let column = UInt8Array::new(ScalarBuffer::new(response.slice_with_length(32, 1), 0, 1), None);
     let batch = RecordBatch::try_from_iter([("value", Arc::new(column) as ArrayRef)]).unwrap();
 
     assert_eq!(buffered_batch_size(&batch), response.capacity());
@@ -338,8 +301,7 @@ fn spare_buffer_capacity_applies_backpressure_until_a_batch_is_released() {
     let make_batch = || {
         let mut values = Vec::with_capacity(RETAINED_BYTES / size_of::<i64>());
         values.push(42_i64);
-        RecordBatch::try_from_iter([("value", Arc::new(Int64Array::from(values)) as ArrayRef)])
-            .unwrap()
+        RecordBatch::try_from_iter([("value", Arc::new(Int64Array::from(values)) as ArrayRef)]).unwrap()
     };
     let runtime = crate::runtime::new_runtime().unwrap();
     let budget = Arc::new(Semaphore::new(RETAINED_BYTES));

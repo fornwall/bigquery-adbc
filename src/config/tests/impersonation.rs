@@ -46,10 +46,8 @@ fn impersonation_uses_the_configured_source_and_preserves_its_failure() {
             .expect("the source credential exchange did not finish")
             .unwrap_err()
         });
-        let failure = crate::error::google_error(
-            "authenticate",
-            google_cloud_gax::error::Error::authentication(failure),
-        );
+        let failure =
+            crate::error::google_error("authenticate", google_cloud_gax::error::Error::authentication(failure));
         assert_failure(&failure, Status::Unauthenticated, &[remedy]);
         assert_message_omits(
             &failure,
@@ -105,9 +103,7 @@ fn an_impersonation_refused_when_the_connection_opened_succeeds_once_granted() {
             "Permission 'iam.serviceAccounts.getAccessToken' denied",
         ),
         token_grant("source-token"),
-        ok(
-            serde_json::json!({"accessToken": "target-token", "expireTime": "2099-01-01T00:00:00Z"}),
-        ),
+        ok(serde_json::json!({"accessToken": "target-token", "expireTime": "2099-01-01T00:00:00Z"})),
     ]);
     let mut settings = json_credentials(impersonated_document(&endpoint));
     settings.allow_untrusted_endpoint = true;
@@ -138,29 +134,20 @@ fn an_impersonation_refused_when_the_connection_opened_succeeds_once_granted() {
 fn impersonation_delegates_are_sent_as_iam_resource_names() {
     let (endpoint, server) = crate::test_support::http::capture_requests(vec![
         token_grant("source-token"),
-        ok(
-            serde_json::json!({"accessToken": "target-token", "expireTime": "2099-01-01T00:00:00Z"}),
-        ),
+        ok(serde_json::json!({"accessToken": "target-token", "expireTime": "2099-01-01T00:00:00Z"})),
     ]);
     let settings = settings(|config| {
-        config.impersonation.delegates = vec![
-            Arc::from("first@example.com"),
-            Arc::from("second@example.com"),
-        ];
+        config.impersonation.delegates = vec![Arc::from("first@example.com"), Arc::from("second@example.com")];
     });
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
     let credentials = crate::config::client::configure_impersonation(
-        google_cloud_auth::credentials::impersonated::Builder::new(impersonated_document(
-            &endpoint,
-        )),
+        google_cloud_auth::credentials::impersonated::Builder::new(impersonated_document(&endpoint)),
         &settings,
     )
     .build()
     .unwrap();
-    runtime
-        .block_on(credentials.headers(http::Extensions::new()))
-        .unwrap();
+    runtime.block_on(credentials.headers(http::Extensions::new())).unwrap();
 
     let requests = server.join().unwrap();
     assert_eq!(
@@ -182,39 +169,35 @@ fn impersonation_refreshes_with_default_and_explicit_lifetimes() {
 
     for lifetime in [None, Some(3_600), Some(7_200)] {
         let mut index = 0;
-        let (endpoint, server) =
-            crate::test_support::http::capture_requests_responding(3, move |_request| {
-                let response = match index {
-                    0 => token_grant("source-token"),
-                    _ => {
-                        let expiry = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap()
-                            .as_secs()
-                            + 60;
-                        let expiry = arrow_array::temporal_conversions::timestamp_s_to_datetime(
-                            i64::try_from(expiry).unwrap(),
-                        )
+        let (endpoint, server) = crate::test_support::http::capture_requests_responding(3, move |_request| {
+            let response = match index {
+                0 => token_grant("source-token"),
+                _ => {
+                    let expiry = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
                         .unwrap()
-                        .and_utc()
-                        .to_rfc3339();
-                        ok(json!({
-                            "accessToken": format!("target-token-{index}"), "expireTime": expiry
-                        }))
-                    }
-                };
-                index += 1;
-                Some(response)
-            });
+                        .as_secs()
+                        + 60;
+                    let expiry =
+                        arrow_array::temporal_conversions::timestamp_s_to_datetime(i64::try_from(expiry).unwrap())
+                            .unwrap()
+                            .and_utc()
+                            .to_rfc3339();
+                    ok(json!({
+                        "accessToken": format!("target-token-{index}"), "expireTime": expiry
+                    }))
+                }
+            };
+            index += 1;
+            Some(response)
+        });
         let settings = settings(|config| {
             config.impersonation.target_principal = Some(Arc::from("target@example.com"));
             config.impersonation.lifetime = lifetime.map(Duration::from_secs);
         });
         crate::test_support::block_on_paused_clock(async {
             let credentials = crate::config::client::configure_impersonation(
-                google_cloud_auth::credentials::impersonated::Builder::new(impersonated_document(
-                    &endpoint,
-                )),
+                google_cloud_auth::credentials::impersonated::Builder::new(impersonated_document(&endpoint)),
                 &settings,
             )
             .build()
@@ -228,9 +211,7 @@ fn impersonation_refreshes_with_default_and_explicit_lifetimes() {
             tokio::time::advance(Duration::from_secs(61)).await;
             let mut extensions = http::Extensions::new();
             extensions.insert(entity_tag);
-            let CacheableResource::New { data, .. } =
-                credentials.headers(extensions).await.unwrap()
-            else {
+            let CacheableResource::New { data, .. } = credentials.headers(extensions).await.unwrap() else {
                 panic!("expected refreshed headers for lifetime {lifetime:?}")
             };
             assert_eq!(data[http::header::AUTHORIZATION], "Bearer target-token-2");
@@ -238,10 +219,7 @@ fn impersonation_refreshes_with_default_and_explicit_lifetimes() {
         let requests = server.join().unwrap();
         for request in &requests[1..] {
             assert_eq!(request.header("authorization"), Some("Bearer source-token"));
-            assert_eq!(
-                request.body["lifetime"],
-                format!("{}s", lifetime.unwrap_or(3_600))
-            );
+            assert_eq!(request.body["lifetime"], format!("{}s", lifetime.unwrap_or(3_600)));
             assert_eq!(
                 request.path(),
                 "/v1/projects/-/serviceAccounts/target@example.com:generateAccessToken"

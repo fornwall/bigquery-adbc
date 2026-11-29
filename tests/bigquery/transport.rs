@@ -7,8 +7,7 @@ use adbc_driver_bigquery::{BigQueryDatabaseOption, BigQueryDriver, BigQueryState
 use arrow_array::Array as _;
 
 use crate::support::{
-    concatenated, connect, db_option, prepare_query, project, read_all, row_count, set_option,
-    typed,
+    concatenated, connect, db_option, prepare_query, project, read_all, row_count, set_option, typed,
 };
 
 /// BigQuery's 20 MiB row limit counts a string's own bytes, but its JSON spells a control

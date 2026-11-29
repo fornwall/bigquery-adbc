@@ -4,10 +4,9 @@ use adbc_core::error::Status;
 use arrow_array::cast::AsArray as _;
 use arrow_array::types::{Float64Type, Int8Type, Int64Type, IntervalMonthDayNanoType};
 use arrow_array::{
-    Array as _, ArrayRef, BinaryArray, BinaryViewArray, Date32Array, Decimal32Array,
-    DictionaryArray, Float32Array, Int8Array, Int64Array, IntervalMonthDayNanoArray,
-    LargeBinaryArray, LargeListViewArray, LargeStringArray, ListArray, ListViewArray, NullArray,
-    StringArray, StringViewArray, StructArray,
+    Array as _, ArrayRef, BinaryArray, BinaryViewArray, Date32Array, Decimal32Array, DictionaryArray, Float32Array,
+    Int8Array, Int64Array, IntervalMonthDayNanoArray, LargeBinaryArray, LargeListViewArray, LargeStringArray,
+    ListArray, ListViewArray, NullArray, StringArray, StringViewArray, StructArray,
 };
 use arrow_buffer::{Buffer, IntervalMonthDayNano};
 use arrow_schema::{DataType, Field, IntervalUnit, Schema};
@@ -38,9 +37,7 @@ fn encoded_chunks_release_their_normalized_window() {
     let normalized = Arc::new(crate::ingest::schema::normalize_schema(&input.schema()).unwrap());
     for reject in [false, true] {
         let (mut encoder, _) = ChunkEncoder::new(normalized.clone()).unwrap();
-        let window = encoder
-            .window(&input, 0, 0, encoder.target_batch_bytes)
-            .unwrap();
+        let window = encoder.window(&input, 0, 0, encoder.target_batch_bytes).unwrap();
         let observer = window.column(0).to_data().buffers()[0].clone();
         assert_eq!(observer.capacity(), 8 * 1024 * 1024);
         assert!(observer.strong_count() > 1);
@@ -60,11 +57,8 @@ fn encoded_chunks_release_their_normalized_window() {
             continue;
         }
         let chunk = chunk.unwrap();
-        let decoded = decode_record_batch_message(
-            &Buffer::from(chunk.rows.serialized_record_batch),
-            normalized.clone(),
-        )
-        .unwrap();
+        let decoded =
+            decode_record_batch_message(&Buffer::from(chunk.rows.serialized_record_batch), normalized.clone()).unwrap();
         assert_eq!(decoded.num_rows(), input.num_rows());
         assert_eq!(chunk.row_count, input.num_rows());
         let values = decoded.column(0).as_primitive::<Float64Type>();
@@ -115,21 +109,11 @@ fn splits_ingest_batches_by_serialized_size_without_losing_rows() {
     // A month-day-nano interval column proves the standalone IPC messages carry non-trivial Arrow
     // layouts through the split, not just variable-length strings.
     let intervals = (0..8)
-        .map(|index| {
-            IntervalMonthDayNano::new(
-                2 - index,
-                3 - index,
-                14_706_000 - i64::from(index) * 4_000_000,
-            )
-        })
+        .map(|index| IntervalMonthDayNano::new(2 - index, 3 - index, 14_706_000 - i64::from(index) * 4_000_000))
         .collect::<Vec<_>>();
     let schema = Arc::new(Schema::new(vec![
         Field::new("value", DataType::Utf8, false),
-        Field::new(
-            "interval",
-            DataType::Interval(IntervalUnit::MonthDayNano),
-            false,
-        ),
+        Field::new("interval", DataType::Interval(IntervalUnit::MonthDayNano), false),
     ]));
     let batch = RecordBatch::try_new(
         schema.clone(),
@@ -153,15 +137,7 @@ fn splits_ingest_batches_by_serialized_size_without_losing_rows() {
     let schema_bytes = arrow_schema.serialized_schema.to_vec();
     let mut chunks = Vec::new();
     let mut offset = 0;
-    assert!(
-        window_rows(
-            &batch,
-            &batch.schema(),
-            0,
-            Some(batch.num_rows()),
-            target_size
-        ) < batch.num_rows()
-    );
+    assert!(window_rows(&batch, &batch.schema(), 0, Some(batch.num_rows()), target_size) < batch.num_rows());
     // Start with the whole skewed candidate: the encoder must shrink it without
     // materializing the oversized framed payload it discards.
     let mut window = batch.clone();
@@ -218,14 +194,8 @@ fn splits_ingest_batches_by_serialized_size_without_losing_rows() {
 fn predicts_exact_framed_size_for_varied_batches() {
     let strings = [0, 1, 7, 63, 64, 65, 127, 128].map(|length| "x".repeat(length));
     let scalar = RecordBatch::try_from_iter([
-        (
-            "number",
-            Arc::new(Int64Array::from_iter_values(0_i64..8)) as ArrayRef,
-        ),
-        (
-            "text",
-            Arc::new(StringArray::from_iter_values(strings)) as ArrayRef,
-        ),
+        ("number", Arc::new(Int64Array::from_iter_values(0_i64..8)) as ArrayRef),
+        ("text", Arc::new(StringArray::from_iter_values(strings)) as ArrayRef),
     ])
     .unwrap();
     let lists = ListArray::from_iter_primitive::<Int64Type, _, _>([
@@ -246,19 +216,14 @@ fn predicts_exact_framed_size_for_varied_batches() {
 
 #[test]
 fn permits_one_row_above_the_target_but_rejects_one_above_the_request_budget() {
-    let schema = Arc::new(Schema::new(vec![Field::new(
-        "value",
-        DataType::Utf8,
-        false,
-    )]));
+    let schema = Arc::new(Schema::new(vec![Field::new("value", DataType::Utf8, false)]));
     let batch = RecordBatch::try_new(
         schema.clone(),
         vec![Arc::new(StringArray::from(vec!["x".repeat(4096)]))],
     )
     .unwrap();
-    let encode = |target_size, max_size| {
-        limited_encoder(schema.clone(), target_size, max_size).encode(batch.clone(), 0)
-    };
+    let encode =
+        |target_size, max_size| limited_encoder(schema.clone(), target_size, max_size).encode(batch.clone(), 0);
     let serialized_size = encode(usize::MAX, usize::MAX)
         .unwrap()
         .rows
@@ -268,8 +233,7 @@ fn permits_one_row_above_the_target_but_rejects_one_above_the_request_budget() {
     assert_eq!(chunk.row_count, 1);
     assert_eq!(chunk.rows.serialized_record_batch.len(), serialized_size);
 
-    let mut rejected_encoder =
-        limited_encoder(schema.clone(), serialized_size - 1, serialized_size - 1);
+    let mut rejected_encoder = limited_encoder(schema.clone(), serialized_size - 1, serialized_size - 1);
     let error = rejected_encoder.encode(batch, 0).unwrap_err();
     assert_eq!(rejected_encoder.writer.body_materializations(), 0);
     assert_eq!(error.status, Status::InvalidArguments);
@@ -293,10 +257,7 @@ fn reserves_request_and_schema_overhead_when_sizing_append_batches() {
     );
     let remaining = APPEND_ROWS_TARGET_BATCH_BYTES / 2;
     let schema_size = payload_room - remaining;
-    assert_eq!(
-        append_batch_size_limits(schema_size).unwrap(),
-        (remaining, remaining)
-    );
+    assert_eq!(append_batch_size_limits(schema_size).unwrap(), (remaining, remaining));
     let refused = append_batch_size_limits(payload_room).unwrap_err();
     assert_eq!(refused.status, Status::InvalidArguments);
     assert_eq!(
@@ -321,9 +282,7 @@ fn a_large_batch_is_normalized_one_request_sized_window_at_a_time() {
     let input = RecordBatch::try_from_iter([
         (
             "label",
-            Arc::new(LargeStringArray::from_iter_values(
-                (0..ROWS).map(|_| &label),
-            )) as ArrayRef,
+            Arc::new(LargeStringArray::from_iter_values((0..ROWS).map(|_| &label))) as ArrayRef,
         ),
         (
             "day",
@@ -356,10 +315,7 @@ fn a_large_batch_is_normalized_one_request_sized_window_at_a_time() {
         offset += encoder.encode(window, offset).unwrap().row_count;
         windows += 1;
     };
-    assert!(
-        windows > 10,
-        "only {windows} windows preceded the rejection"
-    );
+    assert!(windows > 10, "only {windows} windows preceded the rejection");
     assert!(offset <= BAD_ROW);
     assert_eq!(failure.status, Status::InvalidData);
     assert_eq!(
@@ -396,10 +352,7 @@ fn repeated_dictionary_values_and_list_views_normalize_in_bounded_windows() {
     ));
     let item = Arc::new(Field::new("item", DataType::Utf8, false));
     let inputs: Vec<ArrayRef> = vec![
-        Arc::new(DictionaryArray::new(
-            Int64Array::from(vec![0; 1_000]),
-            values.clone(),
-        )),
+        Arc::new(DictionaryArray::new(Int64Array::from(vec![0; 1_000]), values.clone())),
         Arc::new(ListViewArray::new(
             item.clone(),
             vec![0; 1_000].into(),
@@ -452,10 +405,7 @@ fn repeated_empty_list_values_bound_their_normalized_offsets() {
         each_window(column, target, |window| {
             let values = window.column(0).as_list::<i32>().values();
             let bytes: usize = values.to_data().buffers().iter().map(Buffer::len).sum();
-            assert!(
-                bytes <= 2 * target + 4,
-                "normalized {bytes} bytes of offsets"
-            );
+            assert!(bytes <= 2 * target + 4, "normalized {bytes} bytes of offsets");
             assert_eq!(values.len(), 1_000 * window.num_rows());
         });
     }
@@ -490,11 +440,7 @@ fn resolved_null_columns_normalize_in_bounded_windows() {
         let schema = Arc::new(Schema::new(vec![Field::new("value", target_type, true)]));
         let encoder = limited_encoder(schema, 100, 200);
         let window = encoder.window(&input, 0, 0, 100).unwrap();
-        assert!(
-            window.num_rows() <= 50,
-            "normalized {} rows",
-            window.num_rows()
-        );
+        assert!(window.num_rows() <= 50, "normalized {} rows", window.num_rows());
         assert_eq!(window.schema(), encoder.schema);
     }
 }
@@ -511,10 +457,6 @@ fn widened_columns_are_sized_at_their_normalized_width() {
         let schema = Arc::new(crate::ingest::schema::normalize_schema(&input.schema()).unwrap());
         let encoder = limited_encoder(schema, 100, 200);
         let window = encoder.window(&input, 0, 0, 100).unwrap();
-        assert!(
-            window.num_rows() <= 12,
-            "normalized {} rows",
-            window.num_rows()
-        );
+        assert!(window.num_rows() <= 12, "normalized {} rows", window.num_rows());
     }
 }

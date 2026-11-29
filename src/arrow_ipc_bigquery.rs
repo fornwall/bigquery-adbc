@@ -34,8 +34,7 @@ const END_OF_STREAM: [u8; 8] = [0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0];
 /// guard because CSV seed schemas accept a wider set of physical Arrow types.
 #[cfg(test)]
 pub(crate) fn encode_schema_fixture(schema: &arrow_schema::Schema) -> Vec<u8> {
-    let mut stream =
-        writer::frame_message(&format::encode_schema_fixture(schema).unwrap(), &[]).unwrap();
+    let mut stream = writer::frame_message(&format::encode_schema_fixture(schema).unwrap(), &[]).unwrap();
     stream.extend_from_slice(&END_OF_STREAM);
     stream
 }
@@ -59,10 +58,8 @@ fn encode_stream(schema: &arrow_schema::Schema, batches: &[arrow_array::RecordBa
 #[cfg(test)]
 fn message_length(stream: &[u8]) -> usize {
     assert_eq!(stream.get(..4), Some(CONTINUATION_MARKER.as_slice()));
-    let metadata_length =
-        usize::try_from(u32::from_le_bytes(stream[4..8].try_into().unwrap())).unwrap();
-    let (_, body_length) =
-        format::decode_message_and_body_length(&stream[8..8 + metadata_length]).unwrap();
+    let metadata_length = usize::try_from(u32::from_le_bytes(stream[4..8].try_into().unwrap())).unwrap();
+    let (_, body_length) = format::decode_message_and_body_length(&stream[8..8 + metadata_length]).unwrap();
     8 + metadata_length + usize::try_from(body_length).unwrap()
 }
 
@@ -98,11 +95,7 @@ pub(crate) fn canonical_schema() -> arrow_schema::SchemaRef {
         ),
         Field::new("numeric", DataType::Decimal128(38, 9), true),
         Field::new("bignumeric", DataType::Decimal256(76, 38), true),
-        Field::new(
-            "interval",
-            DataType::Interval(IntervalUnit::MonthDayNano),
-            true,
-        ),
+        Field::new("interval", DataType::Interval(IntervalUnit::MonthDayNano), true),
         Field::new("array", DataType::List(item), true),
         Field::new("struct", DataType::Struct(nested), true),
     ];

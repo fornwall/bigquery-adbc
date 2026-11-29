@@ -7,8 +7,8 @@ use super::BigQueryConnection;
 use crate::error::append_remedy;
 use crate::query::ExecutionContext;
 use crate::transaction::{
-    FinishAction, FinishTransaction, SessionEnd, SessionRelease, TransactionContext,
-    no_active_transaction, outcome_unknown, session_expired,
+    FinishAction, FinishTransaction, SessionEnd, SessionRelease, TransactionContext, no_active_transaction,
+    outcome_unknown, session_expired,
 };
 
 impl BigQueryConnection {
@@ -83,11 +83,9 @@ impl Drop for BigQueryConnection {
         };
         if tokio::runtime::Handle::try_current().is_ok() {
             let context = self.context.clone();
-            self.context
-                .runtime
-                .spawn_detached_blocking(Box::new(move || {
-                    Self::release_session(&context, &release);
-                }));
+            self.context.runtime.spawn_detached_blocking(Box::new(move || {
+                Self::release_session(&context, &release);
+            }));
         } else {
             Self::release_session(&self.context, &release);
         }
@@ -121,9 +119,6 @@ fn ended_session_error(
     } else {
         "ending the session discards the transaction's changes"
     };
-    append_remedy(
-        &mut failure,
-        &format!("{what}. {} and {next}", ended.describe()),
-    );
+    append_remedy(&mut failure, &format!("{what}. {} and {next}", ended.describe()));
     failure
 }

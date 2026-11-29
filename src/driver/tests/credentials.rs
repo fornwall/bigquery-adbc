@@ -101,14 +101,8 @@ fn user_authentication_builds_shared_clients_and_redacts_secrets() {
         assert!(!Arc::ptr_eq(&previous_clients, database.clients()));
     }
 
-    assert_eq!(
-        option_string(&database, Key::AuthenticationClientId),
-        "oauth-client-id"
-    );
-    for option in [
-        Key::AuthenticationClientSecret,
-        Key::AuthenticationRefreshToken,
-    ] {
+    assert_eq!(option_string(&database, Key::AuthenticationClientId), "oauth-client-id");
+    for option in [Key::AuthenticationClientSecret, Key::AuthenticationRefreshToken] {
         let error = database.get_option_string(option.into()).unwrap_err();
         assert_eq!(error.status, Status::NotFound);
         assert_message_omits(&error, &["oauth-client-secret", "oauth-refresh-token"]);
@@ -157,10 +151,7 @@ fn impersonation_requires_a_target_and_valid_duration() {
         Key::ImpersonationDelegates,
         "delegate@example.iam.gserviceaccount.com",
     );
-    assert_eq!(
-        database.new_connection().unwrap_err().status,
-        Status::InvalidArguments
-    );
+    assert_eq!(database.new_connection().unwrap_err().status, Status::InvalidArguments);
 
     for invalid in ["", "0s", "-1s", "12h0m0.000000001s", "one hour"] {
         let result = database.set_option(Key::ImpersonationLifetime.into(), invalid.into());
@@ -177,10 +168,7 @@ fn impersonation_requires_a_target_and_valid_duration() {
         ("12h", "12h0m0s"),
     ] {
         set_option(&mut database, Key::ImpersonationLifetime, value);
-        assert_eq!(
-            option_string(&database, Key::ImpersonationLifetime),
-            expected
-        );
+        assert_eq!(option_string(&database, Key::ImpersonationLifetime), expected);
     }
 }
 
@@ -209,11 +197,7 @@ fn temporary_access_token_is_write_only_and_opens_connections() {
     // Without the token the same type reports the missing option instead.
     set_option(&mut database, Key::AuthenticationAccessToken, "");
     let missing = database.new_connection().unwrap_err();
-    assert_failure(
-        &missing,
-        Status::InvalidArguments,
-        &["bigquery.auth.access_token"],
-    );
+    assert_failure(&missing, Status::InvalidArguments, &["bigquery.auth.access_token"]);
 }
 
 /// The access token and its endpoint are refused when the authentication type would silently
@@ -229,18 +213,12 @@ fn access_token_options_reject_mismatched_authentication_types() {
         &["bigquery.auth.access_token", "temporary_access_token"],
     );
 
-    let error = database_with(&[(
-        Key::AuthenticationAccessTokenEndpoint,
-        "https://oauth2.example/token",
-    )])
-    .new_connection()
-    .unwrap_err();
+    let error = database_with(&[(Key::AuthenticationAccessTokenEndpoint, "https://oauth2.example/token")])
+        .new_connection()
+        .unwrap_err();
     assert_eq!(error.status, Status::InvalidArguments);
     assert!(
-        error
-            .message
-            .contains("bigquery.auth.access_token_endpoint")
-            && error.message.contains("user_authentication"),
+        error.message.contains("bigquery.auth.access_token_endpoint") && error.message.contains("user_authentication"),
         "{}",
         error.message
     );
@@ -281,18 +259,10 @@ fn external_account_accepts_dbt_profile_options_and_preserves_execution_principa
         set_option(&mut database, option, value);
         assert!(!Arc::ptr_eq(&previous, database.clients()));
     }
-    assert_eq!(
-        option_string(&database, Key::AuthenticationType),
-        "external_account"
-    );
+    assert_eq!(option_string(&database, Key::AuthenticationType), "external_account");
     assert_eq!(
         option_string(&database, Key::AuthenticationExternalAccountAudience),
-        database
-            .config
-            .external_account
-            .audience
-            .as_deref()
-            .unwrap()
+        database.config.external_account.audience.as_deref().unwrap()
     );
     for option in [
         Key::AuthenticationExternalAccountRequestUrl,
@@ -310,18 +280,10 @@ fn external_account_accepts_dbt_profile_options_and_preserves_execution_principa
         configuration.execution_principal.as_deref(),
         Some("test@project.iam.gserviceaccount.com")
     );
-    set_option(
-        &mut database,
-        Key::AuthenticationExternalAccountImpersonationUrl,
-        "",
-    );
+    set_option(&mut database, Key::AuthenticationExternalAccountImpersonationUrl, "");
     let configuration = crate::config::ClientConfiguration::build(&database.config).unwrap();
     assert_eq!(configuration.execution_principal, None);
-    set_option(
-        &mut database,
-        Key::AuthenticationExternalAccountRequestData,
-        "",
-    );
+    set_option(&mut database, Key::AuthenticationExternalAccountRequestData, "");
     let error = crate::config::ClientConfiguration::build(&database.config)
         .err()
         .unwrap();
@@ -357,10 +319,7 @@ fn external_account_option_values_are_rejected_where_they_are_set() {
         for key in [option.as_str(), option.legacy_aliases()[0]] {
             let error = set_option_error(&mut database, key, value);
             assert_eq!(error.status, Status::InvalidArguments, "{key}");
-            assert_eq!(
-                error.message,
-                format!("BigQuery option {key} {requirement}")
-            );
+            assert_eq!(error.message, format!("BigQuery option {key} {requirement}"));
             assert_message_omits(&error, &["url-secret"]);
         }
     }
@@ -392,8 +351,7 @@ fn a_workforce_pool_audience_is_refused_with_the_configuration_that_supports_it(
     set_option(
         &mut database,
         Key::AuthenticationExternalAccountAudience,
-        "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/pool/providers/provider"
-            .to_owned(),
+        "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/pool/providers/provider".to_owned(),
     );
 }
 
@@ -444,10 +402,7 @@ fn assert_not_echoed<K: Clone + Into<OptionDatabase>>(options: &[(K, &str)], cre
         .expect_err("a value that names no file cannot connect");
     assert_message_omits(&failure, &[credential, &credential[..16]]);
     assert!(!format!("{failure:?}").contains(&credential[..16]));
-    assert_message(
-        &failure,
-        &["value not echoed", "os error", "could not be read"],
-    );
+    assert_message(&failure, &["value not echoed", "os error", "could not be read"]);
 }
 
 #[test]
@@ -469,10 +424,7 @@ fn a_misplaced_credential_in_the_file_path_option_is_not_echoed() {
 #[test]
 fn a_misplaced_credential_in_a_uri_is_not_echoed() {
     for credential in misplaced_credentials() {
-        let encoded = credential
-            .replace('+', "%2B")
-            .replace('/', "%2F")
-            .replace('=', "%3D");
+        let encoded = credential.replace('+', "%2B").replace('/', "%2F").replace('=', "%3D");
         let uri = format!("bigquery:///fixture-project?OAuthType=1&AuthCredentials={encoded}");
         assert_not_echoed(&[(OptionDatabase::Uri, &uri)], &credential);
     }
@@ -503,9 +455,6 @@ fn a_misplaced_credential_in_the_adc_environment_variable_is_not_echoed() {
             .unwrap();
         let stdout = String::from_utf8_lossy(&child.stdout);
         // A filter that matches nothing also exits successfully.
-        assert!(
-            child.status.success() && stdout.contains("1 passed"),
-            "{stdout}"
-        );
+        assert!(child.status.success() && stdout.contains("1 passed"), "{stdout}");
     }
 }

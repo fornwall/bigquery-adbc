@@ -51,8 +51,7 @@ fn error_v100() -> AdbcError {
 /// Release a 1.0.0 error through the callback the driver stored for that layout.
 fn release_v100(error: &mut AdbcError) {
     // SAFETY: The driver stored a callback taking the repr(C) 1.0 prefix, which shares the C ABI.
-    let release: unsafe extern "C" fn(*mut AdbcErrorV100) =
-        unsafe { std::mem::transmute(error.release.unwrap()) };
+    let release: unsafe extern "C" fn(*mut AdbcErrorV100) = unsafe { std::mem::transmute(error.release.unwrap()) };
     // SAFETY: The pointer addresses the initialized 1.0 prefix this callback owns.
     unsafe { release(std::ptr::from_mut(error).cast()) };
 }
@@ -135,10 +134,7 @@ fn a_1_0_0_caller_is_not_relabelled_by_a_sentinel_valued_vendor_code() {
 fn a_1_1_0_caller_keeps_the_layout_sentinel_and_its_details_rather_than_a_vendor_code() {
     let mut error = Error::with_message_and_status("rejected", Status::NotFound);
     error.vendor_code = 404;
-    error.details = Some(vec![(
-        crate::error::DETAIL_HTTP_STATUS.to_string(),
-        b"404".to_vec(),
-    )]);
+    error.details = Some(vec![(crate::error::DETAIL_HTTP_STATUS.to_string(), b"404".to_vec())]);
     let mut out = ADBC_ERROR_INIT;
     export(&mut out, error);
 
@@ -161,10 +157,7 @@ fn round_trips_error_details() {
     export(&mut out, error);
     assert_eq!(
         details_of(&out),
-        [
-            ("k1".to_owned(), b"v1".to_vec()),
-            ("k2".to_owned(), Vec::new())
-        ]
+        [("k1".to_owned(), b"v1".to_vec()), ("k2".to_owned(), Vec::new())]
     );
 
     // Out-of-range indices, in both directions, must yield the documented empty detail.
@@ -175,10 +168,7 @@ fn round_trips_error_details() {
     }
 
     release_error(&mut out);
-    assert!(
-        details_of(&out).is_empty(),
-        "a released error has no details"
-    );
+    assert!(details_of(&out).is_empty(), "a released error has no details");
 }
 
 /// The detail getters honour the sentinel like the export does: without it, `private_data` is
@@ -248,11 +238,7 @@ fn a_service_failures_status_details_reach_the_detail_getters() {
     .unwrap();
     let error = crate::error::google_error(
         "failed to read rows",
-        GoogleError::service(
-            GoogleStatus::default()
-                .set_code(Code::Unavailable)
-                .set_details([retry]),
-        ),
+        GoogleError::service(GoogleStatus::default().set_code(Code::Unavailable).set_details([retry])),
     );
     let mut out = ADBC_ERROR_INIT;
     export(&mut out, error);

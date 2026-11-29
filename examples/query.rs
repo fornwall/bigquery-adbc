@@ -30,11 +30,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     for batch in statement.execute()? {
         let batch = batch?;
-        println!(
-            "{} rows x {} columns",
-            batch.num_rows(),
-            batch.num_columns()
-        );
+        println!("{} rows x {} columns", batch.num_rows(), batch.num_columns());
     }
     Ok(())
 }

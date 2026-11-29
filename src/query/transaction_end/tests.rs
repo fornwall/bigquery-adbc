@@ -31,11 +31,7 @@ fn child(statement_type: &str, in_transaction: bool) -> Value {
 fn decide(metadata: &QueryMetadata, responses: Vec<(u16, Value)>) -> (Result<Option<bool>>, usize) {
     let (endpoint, captured) = capture_requests(responses);
     let runtime = new_runtime().unwrap();
-    let decision = runtime.block_on(ended_transaction(
-        &JobClient::for_test(&endpoint),
-        None,
-        metadata,
-    ));
+    let decision = runtime.block_on(ended_transaction(&JobClient::for_test(&endpoint), None, metadata));
     (decision, captured.join().unwrap().len())
 }
 
@@ -73,8 +69,7 @@ fn a_scripts_newest_child_decides() {
         (child("CREATE_TABLE_AS_SELECT", true), false),
     ] {
         for statement_type in ["SCRIPT", "CALL"] {
-            let (decision, requests) =
-                decide(&metadata(statement_type, true), vec![(200, newest.clone())]);
+            let (decision, requests) = decide(&metadata(statement_type, true), vec![(200, newest.clone())]);
             assert_eq!(decision.unwrap(), Some(ended), "{statement_type} {newest}");
             assert_eq!(requests, 1);
         }

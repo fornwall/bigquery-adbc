@@ -4,8 +4,8 @@ use adbc_core::error::Status;
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Date32Type, Int8Type};
 use arrow_array::{
-    Array, ArrayRef, Date32Array, Date64Array, DictionaryArray, Int8Array, ListArray, RecordBatch,
-    StringArray, StructArray, TimestampMicrosecondArray, TimestampSecondArray,
+    Array, ArrayRef, Date32Array, Date64Array, DictionaryArray, Int8Array, ListArray, RecordBatch, StringArray,
+    StructArray, TimestampMicrosecondArray, TimestampSecondArray,
 };
 use arrow_buffer::{Buffer, NullBuffer};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
@@ -15,12 +15,7 @@ use crate::arrow_ipc_bigquery::{reader::decode_record_batch_message, writer::Wri
 
 fn nullable_record(column: ArrayRef) -> StructArray {
     StructArray::new(
-        vec![Arc::new(Field::new(
-            "value",
-            column.data_type().clone(),
-            false,
-        ))]
-        .into(),
+        vec![Arc::new(Field::new("value", column.data_type().clone(), false))].into(),
         vec![column],
         Some(NullBuffer::from(vec![false, true, false, true])),
     )
@@ -69,11 +64,7 @@ fn null_structs_mask_invalid_child_values_before_validation_and_casts() {
         ),
         (
             Arc::new(TimestampSecondArray::from(vec![i64::MAX, 0, i64::MIN, 1])),
-            Arc::new(TimestampMicrosecondArray::from(vec![
-                Some(0),
-                None,
-                Some(1_000_000),
-            ])),
+            Arc::new(TimestampMicrosecondArray::from(vec![Some(0), None, Some(1_000_000)])),
         ),
         (
             Arc::new(DictionaryArray::<Int8Type>::new(
@@ -106,12 +97,7 @@ fn null_structs_mask_nested_structs_and_list_elements() {
         Some(vec![Some(1)]),
     ])) as ArrayRef;
     let nested = Arc::new(StructArray::new(
-        vec![Arc::new(Field::new(
-            "days",
-            list.data_type().clone(),
-            false,
-        ))]
-        .into(),
+        vec![Arc::new(Field::new("days", list.data_type().clone(), false))].into(),
         vec![list],
         None,
     )) as ArrayRef;
@@ -153,10 +139,7 @@ fn struct_mask_preserves_child_nulls_and_reuses_an_existing_combined_mask() {
         let (batch, schema) = record_batch(record);
         let normalized = normalize_batch(batch, schema).unwrap();
         let record = normalized.column(0).as_struct();
-        assert_eq!(
-            record.column(0).as_ref(),
-            &Date32Array::from(vec![None, None, Some(0)])
-        );
+        assert_eq!(record.column(0).as_ref(), &Date32Array::from(vec![None, None, Some(0)]));
         if first.is_none() {
             assert!(Arc::ptr_eq(record.column(0), &child));
         }
@@ -174,26 +157,13 @@ fn unchanged_nested_structs_preserve_array_identity_after_validation() {
             Field::new("day", DataType::Date32, true),
             Field::new("label", DataType::Utf8, false),
         ];
-        let mut column: ArrayRef = Arc::new(StructArray::new(
-            fields.into(),
-            vec![day, label],
-            nulls.clone(),
-        ));
+        let mut column: ArrayRef = Arc::new(StructArray::new(fields.into(), vec![day, label], nulls.clone()));
         column = Arc::new(StructArray::new(
-            vec![Arc::new(Field::new(
-                "inner",
-                column.data_type().clone(),
-                true,
-            ))]
-            .into(),
+            vec![Arc::new(Field::new("inner", column.data_type().clone(), true))].into(),
             vec![column],
             nulls,
         ));
-        let schema = Arc::new(Schema::new(vec![Field::new(
-            "outer",
-            column.data_type().clone(),
-            true,
-        )]));
+        let schema = Arc::new(Schema::new(vec![Field::new("outer", column.data_type().clone(), true)]));
         let batch = RecordBatch::try_new(schema.clone(), vec![column.clone()]).unwrap();
         let normalized = normalize_batch(batch, schema).unwrap();
         assert!(Arc::ptr_eq(normalized.column(0), &column));
@@ -227,12 +197,6 @@ fn changed_struct_field_metadata_rebuilds_the_struct_and_reuses_values() {
     let normalized = normalize_batch(batch, target.clone()).unwrap();
     assert!(!Arc::ptr_eq(normalized.column(0), &column));
     assert_eq!(normalized.schema_ref(), &target);
-    assert_eq!(
-        normalized.column(0).data_type(),
-        target.field(0).data_type()
-    );
-    assert!(Arc::ptr_eq(
-        normalized.column(0).as_struct().column(0),
-        &child
-    ));
+    assert_eq!(normalized.column(0).data_type(), target.field(0).data_type());
+    assert!(Arc::ptr_eq(normalized.column(0).as_struct().column(0), &child));
 }

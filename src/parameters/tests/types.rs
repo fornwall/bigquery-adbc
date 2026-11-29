@@ -41,11 +41,7 @@ fn array_parameters_require_a_struct_between_nested_arrays() {
                 let schema = Schema::new(vec![Field::new("matrix", outer, true)]);
                 for mode in [ParameterMode::Named, ParameterMode::Positional] {
                     let failure = parameters_for_schema(&schema, mode).unwrap_err();
-                    assert_failure(
-                        &failure,
-                        Status::NotImplemented,
-                        &["parameter 0", "matrix", "STRUCT"],
-                    );
+                    assert_failure(&failure, Status::NotImplemented, &["parameter 0", "matrix", "STRUCT"]);
                 }
             }
 
@@ -55,10 +51,7 @@ fn array_parameters_require_a_struct_between_nested_arrays() {
                 let parameters = parameters_for_schema(&schema, ParameterMode::Named).unwrap();
                 let record = element(ptype(&parameters[0]));
                 assert_eq!(record.r#type, "STRUCT");
-                assert_eq!(
-                    record.struct_types[0].r#type.as_ref().unwrap().r#type,
-                    "ARRAY"
-                );
+                assert_eq!(record.struct_types[0].r#type.as_ref().unwrap().r#type, "ARRAY");
             }
         }
     }
@@ -76,12 +69,8 @@ fn converts_and_validates_decimal_parameters() {
         RecordBatch::try_new(Arc::new(Schema::new(vec![field])), vec![array]).unwrap()
     };
 
-    let decimal32 = col(Decimal32Array::from(vec![123])
-        .with_precision_and_scale(3, 2)
-        .unwrap());
-    let decimal64 = col(Decimal64Array::from(vec![-12])
-        .with_precision_and_scale(2, -3)
-        .unwrap());
+    let decimal32 = col(Decimal32Array::from(vec![123]).with_precision_and_scale(3, 2).unwrap());
+    let decimal64 = col(Decimal64Array::from(vec![-12]).with_precision_and_scale(2, -3).unwrap());
     // (column, BIGQUERY:type metadata, expected type, expected value)
     let successes = [
         // Every width within NUMERIC's bounds is NUMERIC, a negative scale included.
@@ -90,18 +79,8 @@ fn converts_and_validates_decimal_parameters() {
         (decimal256(123, 38, 9), None, "NUMERIC", "0.000000123"),
         (decimal256(12_345, 5, 2), None, "NUMERIC", "123.45"),
         // A scale beyond NUMERIC's needs BIGNUMERIC, and explicit BIGNUMERIC metadata is kept.
-        (
-            decimal128(123, 38, 20),
-            None,
-            "BIGNUMERIC",
-            "0.00000000000000000123",
-        ),
-        (
-            decimal256(123, 38, 9),
-            Some("BIGNUMERIC"),
-            "BIGNUMERIC",
-            "0.000000123",
-        ),
+        (decimal128(123, 38, 20), None, "BIGNUMERIC", "0.00000000000000000123"),
+        (decimal256(123, 38, 9), Some("BIGNUMERIC"), "BIGNUMERIC", "0.000000123"),
     ];
     for (array, rich_type, expected_type, expected_value) in successes {
         let label = format!("{} {rich_type:?}", array.data_type());
@@ -125,10 +104,8 @@ fn converts_and_validates_decimal_parameters() {
         (decimal128(12_345_678, 5, 2), "Decimal128"),
         (decimal256(12_345_678, 5, 2), "Decimal256"),
     ] {
-        let error =
-            parameters_for_row(&batch(array, None), 0, ParameterMode::Positional).unwrap_err();
-        let refusal =
-            format!("\"value\" at row 0 is an Arrow {prefix} outside its declared precision 5");
+        let error = parameters_for_row(&batch(array, None), 0, ParameterMode::Positional).unwrap_err();
+        let refusal = format!("\"value\" at row 0 is an Arrow {prefix} outside its declared precision 5");
         assert_failure(&error, Status::InvalidData, &[&refusal]);
         crate::test_support::errors::assert_message_omits(&error, &["123456.78", "12345678"]);
     }
@@ -137,11 +114,7 @@ fn converts_and_validates_decimal_parameters() {
     let repeated = bigquery_typed(
         Field::new(
             "values",
-            DataType::List(Arc::new(Field::new(
-                "item",
-                DataType::Decimal256(38, 9),
-                true,
-            ))),
+            DataType::List(Arc::new(Field::new("item", DataType::Decimal256(38, 9), true))),
             false,
         ),
         "ARRAY<BIGNUMERIC>",
@@ -167,9 +140,7 @@ fn duration_and_null_parameters_resolve_their_type_metadata() {
         assert_eq!(parameter_type(&field).unwrap().r#type, expected);
         // An annotation agreeing with it, as a query result carries, is honored.
         assert_eq!(
-            parameter_type(&annotated(data_type, expected))
-                .unwrap()
-                .r#type,
+            parameter_type(&annotated(data_type, expected)).unwrap().r#type,
             expected
         );
     }
@@ -200,9 +171,7 @@ fn duration_and_null_parameters_resolve_their_type_metadata() {
             &failure,
             Status::NotImplemented,
             &[
-                &format!(
-                    "has type Null, which binds only a scalar BigQuery type, not {rich_type:?}"
-                ),
+                &format!("has type Null, which binds only a scalar BigQuery type, not {rich_type:?}"),
                 "bind a null List or Struct field",
             ],
         );
@@ -233,9 +202,7 @@ fn parameter_metadata_must_use_the_googlesql_names_the_driver_emits() {
         (DataType::Interval(IntervalUnit::MonthDayNano), "INTERVAL"),
     ] {
         assert_eq!(
-            parameter_type(&annotated(data_type, rich_type))
-                .unwrap()
-                .r#type,
+            parameter_type(&annotated(data_type, rich_type)).unwrap().r#type,
             rich_type
         );
     }
@@ -327,8 +294,7 @@ fn ingest_and_parameter_binding_read_one_array_annotation_the_same_way() {
     );
     let (item, range) = date_range_item();
     let periods = list_of(item, range);
-    let members: arrow_schema::Fields =
-        vec![Arc::new(Field::new("a", DataType::Int64, true))].into();
+    let members: arrow_schema::Fields = vec![Arc::new(Field::new("a", DataType::Int64, true))].into();
     let records = list_of(
         Field::new("item", DataType::Struct(members.clone()), true),
         Arc::new(StructArray::new(
@@ -419,10 +385,7 @@ fn ingest_and_parameter_binding_read_one_array_annotation_the_same_way() {
                    type Int64";
     let failure = parameters_for_row(&batch, 0, ParameterMode::Positional).unwrap_err();
     assert_eq!(failure.status, Status::InvalidArguments);
-    assert_eq!(
-        failure.message,
-        format!("bound BigQuery parameter 0: {refusal}")
-    );
+    assert_eq!(failure.message, format!("bound BigQuery parameter 0: {refusal}"));
     let ingest_failure = arrow_schema_to_bigquery(&batch.schema()).unwrap_err();
     assert_eq!(ingest_failure.status, Status::InvalidArguments);
     assert_eq!(ingest_failure.message, refusal);
@@ -440,8 +403,7 @@ fn rejects_duplicate_struct_fields() {
         let field = Field::new("record", DataType::Struct(members.into()), false);
         Schema::new(vec![field])
     };
-    let failure =
-        parameters_for_schema(&record("same", "same"), ParameterMode::Positional).unwrap_err();
+    let failure = parameters_for_schema(&record("same", "same"), ParameterMode::Positional).unwrap_err();
     assert_eq!(failure.status, Status::InvalidArguments);
     assert_eq!(
         failure.message,
@@ -449,8 +411,7 @@ fn rejects_duplicate_struct_fields() {
          child named \"same\"; BigQuery struct field names are case-insensitive and must be \
          unique"
     );
-    let failure =
-        parameters_for_schema(&record("Same", "sAME"), ParameterMode::Positional).unwrap_err();
+    let failure = parameters_for_schema(&record("Same", "sAME"), ParameterMode::Positional).unwrap_err();
     assert_failure(
         &failure,
         Status::InvalidArguments,
@@ -459,8 +420,7 @@ fn rejects_duplicate_struct_fields() {
     // Unlike parameter names, struct fields fold beyond ASCII: BigQuery refuses `é` and `É` as
     // "Duplicate field name", and fails `ß` and `SS` with an internal error (observed).
     for (first, second) in [("\u{e9}", "\u{c9}"), ("\u{df}", "SS")] {
-        let failure =
-            parameters_for_schema(&record(first, second), ParameterMode::Named).unwrap_err();
+        let failure = parameters_for_schema(&record(first, second), ParameterMode::Named).unwrap_err();
         assert_failure(
             &failure,
             Status::InvalidArguments,
@@ -478,10 +438,7 @@ fn an_unsupported_nested_type_names_its_field() {
         DataType::Struct(
             vec![Arc::new(Field::new(
                 "tags",
-                DataType::Union(
-                    arrow_schema::UnionFields::empty(),
-                    arrow_schema::UnionMode::Dense,
-                ),
+                DataType::Union(arrow_schema::UnionFields::empty(), arrow_schema::UnionMode::Dense),
                 true,
             ))]
             .into(),

@@ -1,17 +1,14 @@
 use std::sync::Arc;
 
 use adbc_core::error::Status;
-use arrow_array::types::{
-    Float16Type, Int8Type, Int16Type, Int32Type, UInt8Type, UInt16Type, UInt32Type,
-};
+use arrow_array::types::{Float16Type, Int8Type, Int16Type, Int32Type, UInt8Type, UInt16Type, UInt32Type};
 use arrow_array::{
-    Array, ArrayRef, BinaryArray, BinaryViewArray, Date32Array, Date64Array, Decimal128Array,
-    Decimal256Array, DictionaryArray, FixedSizeBinaryArray, Float16Array, Float32Array,
-    Float64Array, Int8Array, Int32Array, Int64Array, IntervalDayTimeArray,
-    IntervalMonthDayNanoArray, IntervalYearMonthArray, LargeBinaryArray, LargeStringArray,
-    PrimitiveArray, StringArray, StringViewArray, Time32MillisecondArray, Time32SecondArray,
-    Time64MicrosecondArray, Time64NanosecondArray, TimestampMicrosecondArray,
-    TimestampMillisecondArray, TimestampNanosecondArray, TimestampSecondArray, UInt64Array,
+    Array, ArrayRef, BinaryArray, BinaryViewArray, Date32Array, Date64Array, Decimal128Array, Decimal256Array,
+    DictionaryArray, FixedSizeBinaryArray, Float16Array, Float32Array, Float64Array, Int8Array, Int32Array, Int64Array,
+    IntervalDayTimeArray, IntervalMonthDayNanoArray, IntervalYearMonthArray, LargeBinaryArray, LargeStringArray,
+    PrimitiveArray, StringArray, StringViewArray, Time32MillisecondArray, Time32SecondArray, Time64MicrosecondArray,
+    Time64NanosecondArray, TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
+    TimestampSecondArray, UInt64Array,
 };
 use arrow_buffer::{IntervalDayTime, IntervalMonthDayNano, NullBuffer, i256};
 use arrow_schema::{DataType, TimeUnit};
@@ -49,18 +46,8 @@ fn rejected_cast_values_do_not_appear_in_errors() {
         ) as ArrayRef
     };
     let cases = [
-        (
-            decimal(),
-            DataType::Decimal128(3, 0),
-            "654321",
-            "precision 3",
-        ),
-        (
-            decimal(),
-            DataType::Decimal256(3, 0),
-            "654321",
-            "precision 3",
-        ),
+        (decimal(), DataType::Decimal128(3, 0), "654321", "precision 3"),
+        (decimal(), DataType::Decimal256(3, 0), "654321", "precision 3"),
         (
             Arc::new(Date64Array::from(vec![86_411_223])) as ArrayRef,
             DataType::Date32,
@@ -143,9 +130,10 @@ fn large_byte_offset_narrowing_preserves_slices_at_vector_boundaries() {
             assert_eq!(narrowed.nulls(), source.nulls());
             assert_eq!(
                 narrowed.values().as_ptr(),
-                source.values().as_ptr().wrapping_add(
-                    usize::try_from(*source.value_offsets().first().unwrap()).unwrap()
-                )
+                source
+                    .values()
+                    .as_ptr()
+                    .wrapping_add(usize::try_from(*source.value_offsets().first().unwrap()).unwrap())
             );
 
             let source = binaries.slice(start, length);
@@ -155,9 +143,10 @@ fn large_byte_offset_narrowing_preserves_slices_at_vector_boundaries() {
             assert_eq!(narrowed.nulls(), source.nulls());
             assert_eq!(
                 narrowed.values().as_ptr(),
-                source.values().as_ptr().wrapping_add(
-                    usize::try_from(*source.value_offsets().first().unwrap()).unwrap()
-                )
+                source
+                    .values()
+                    .as_ptr()
+                    .wrapping_add(usize::try_from(*source.value_offsets().first().unwrap()).unwrap())
             );
         }
     }
@@ -165,19 +154,11 @@ fn large_byte_offset_narrowing_preserves_slices_at_vector_boundaries() {
 
 #[test]
 fn views_and_fixed_size_binaries_materialize() {
-    let view = StringViewArray::from(vec![
-        Some("short"),
-        None,
-        Some("a string too long for an inline view"),
-    ]);
+    let view = StringViewArray::from(vec![Some("short"), None, Some("a string too long for an inline view")]);
     assert_casts(
         view,
         &DataType::Utf8,
-        &StringArray::from(vec![
-            Some("short"),
-            None,
-            Some("a string too long for an inline view"),
-        ]),
+        &StringArray::from(vec![Some("short"), None, Some("a string too long for an inline view")]),
     );
 
     let view = BinaryViewArray::from(vec![Some(b"ab".as_slice()), None]);
@@ -438,10 +419,7 @@ fn narrower_intervals_become_month_day_nano_intervals() {
     assert_casts(
         IntervalDayTimeArray::from(vec![Some(IntervalDayTime::new(2, -3)), None]),
         &DataType::Interval(arrow_schema::IntervalUnit::MonthDayNano),
-        &IntervalMonthDayNanoArray::from(vec![
-            Some(IntervalMonthDayNano::new(0, 2, -3_000_000)),
-            None,
-        ]),
+        &IntervalMonthDayNanoArray::from(vec![Some(IntervalMonthDayNano::new(0, 2, -3_000_000)), None]),
     );
 }
 
@@ -453,11 +431,7 @@ fn dictionary_values_are_cast_after_expansion() {
         Int32Array::from(vec![Some(0), None]),
         Arc::new(Int8Array::from(vec![7])),
     );
-    assert_casts(
-        dictionary,
-        &DataType::Int64,
-        &Int64Array::from(vec![Some(7), None]),
-    );
+    assert_casts(dictionary, &DataType::Int64, &Int64Array::from(vec![Some(7), None]));
 }
 
 #[test]
@@ -471,9 +445,7 @@ fn dictionary_expansion_matches_arrow_select_take() {
     // timestamps, lists.
     let value_arrays: Vec<ArrayRef> = vec![
         Arc::new(StringArray::from(vec![Some("a"), None, Some("bcd")])),
-        Arc::new(
-            StringArray::from(vec![Some("skipped"), Some("a"), None, Some("bcd")]).slice(1, 3),
-        ),
+        Arc::new(StringArray::from(vec![Some("skipped"), Some("a"), None, Some("bcd")]).slice(1, 3)),
         Arc::new(LargeStringArray::from(vec![Some("a"), None, Some("bcd")])),
         Arc::new(LargeBinaryArray::from_opt_vec(vec![
             Some(b"ab".as_slice()),
@@ -492,10 +464,7 @@ fn dictionary_expansion_matches_arrow_select_take() {
                 .with_precision_and_scale(38, 9)
                 .unwrap(),
         ),
-        Arc::new(
-            TimestampMicrosecondArray::from(vec![Some(1), None, Some(-1)])
-                .with_timezone("UTC".to_string()),
-        ),
+        Arc::new(TimestampMicrosecondArray::from(vec![Some(1), None, Some(-1)]).with_timezone("UTC".to_string())),
         Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(vec![
             Some(vec![Some(1), Some(2)]),
             None,
@@ -517,23 +486,13 @@ fn dictionary_expansion_matches_arrow_select_take() {
         let dictionary = DictionaryArray::new(keys.clone(), values.clone());
         let expanded = cast(dictionary.clone(), values.data_type());
         let expected = take(values.as_ref(), &keys, None).unwrap();
-        assert_eq!(
-            expanded.as_ref(),
-            expected.as_ref(),
-            "{}",
-            values.data_type()
-        );
+        assert_eq!(expanded.as_ref(), expected.as_ref(), "{}", values.data_type());
 
         // A sliced dictionary gathers through its logical key window.
         let sliced = dictionary.slice(1, 3);
         let expanded = cast(sliced, values.data_type());
         let expected = take(values.as_ref(), &keys.slice(1, 3), None).unwrap();
-        assert_eq!(
-            expanded.as_ref(),
-            expected.as_ref(),
-            "sliced {}",
-            values.data_type()
-        );
+        assert_eq!(expanded.as_ref(), expected.as_ref(), "sliced {}", values.data_type());
     }
 
     // The other key widths the driver accepts, including the widest unsigned one.
@@ -560,8 +519,7 @@ fn contiguous_dictionary_keys_reuse_the_values_buffers() {
         Some("last"),
         Some("outside"),
     ]));
-    let dictionary =
-        DictionaryArray::<Int32Type>::new(Int32Array::from(vec![4, 1, 2, 3, 0]), values.clone());
+    let dictionary = DictionaryArray::<Int32Type>::new(Int32Array::from(vec![4, 1, 2, 3, 0]), values.clone());
     let expanded = cast(dictionary.slice(1, 3), &DataType::Utf8);
     let expected = values.slice(1, 3);
     assert_eq!(expanded.as_ref(), expected.as_ref());
@@ -599,9 +557,9 @@ fn nullable_dictionary_runs_match_arrow_take_across_slices() {
         ))
     };
     let numbers = |count: usize| -> ArrayRef {
-        Arc::new(Int64Array::from_iter((0..count).map(|index| {
-            (index % 7 != 1).then(|| i64::try_from(index).unwrap())
-        })))
+        Arc::new(Int64Array::from_iter(
+            (0..count).map(|index| (index % 7 != 1).then(|| i64::try_from(index).unwrap())),
+        ))
     };
     for values in [text(5), numbers(5), text(64), numbers(64)] {
         for valid in [

@@ -5,13 +5,12 @@ use std::ffi::c_char;
 use adbc_core::Statement as _;
 use adbc_core::error::Status;
 use adbc_driver_bigquery::{
-    BigQueryAuthenticationType, BigQueryDatabaseOption, BigQueryQueryPriority,
-    BigQueryStatementOption,
+    BigQueryAuthenticationType, BigQueryDatabaseOption, BigQueryQueryPriority, BigQueryStatementOption,
 };
 
 use crate::support::{
-    SCRATCH_DATASET, connect, connect_at_location, connect_with, db_option, execute_failure,
-    outcome, prepare_query, project, set_option,
+    SCRATCH_DATASET, connect, connect_at_location, connect_with, db_option, execute_failure, outcome, prepare_query,
+    project, set_option,
 };
 
 /// The `src/error.rs` status classification, which dbt 2.0 branches on, for real refusals:
@@ -21,8 +20,7 @@ use crate::support::{
 fn reports_the_adbc_status_of_a_failing_query() {
     let project = project();
     let mut connection = connect(project);
-    let missing_table =
-        format!("SELECT * FROM `{project}.{SCRATCH_DATASET}.__bigquery_adbc_missing_table__`");
+    let missing_table = format!("SELECT * FROM `{project}.{SCRATCH_DATASET}.__bigquery_adbc_missing_table__`");
     for (what, sql, expected, fragment) in [
         (
             "a syntax error",
@@ -43,12 +41,7 @@ fn reports_the_adbc_status_of_a_failing_query() {
             Status::InvalidArguments,
             "boom",
         ),
-        (
-            "a division by zero",
-            "SELECT 1 / 0",
-            Status::InvalidArguments,
-            "zero",
-        ),
+        ("a division by zero", "SELECT 1 / 0", Status::InvalidArguments, "zero"),
     ] {
         let (status, message) = execute_failure(&mut prepare_query(&mut connection, sql));
         assert_eq!(status, expected, "{what}: {message}");
@@ -63,8 +56,7 @@ fn reports_the_adbc_status_of_a_failing_query() {
 fn a_refused_query_carries_its_sqlstate_and_structured_details() {
     crate::backend::require_real_bigquery();
     let project = project();
-    let missing_table =
-        format!("SELECT * FROM `{project}.{SCRATCH_DATASET}.__bigquery_adbc_missing_table__`");
+    let missing_table = format!("SELECT * FROM `{project}.{SCRATCH_DATASET}.__bigquery_adbc_missing_table__`");
     // `42000` as ASCII code points, which fit `c_char` whatever its signedness.
     let syntax_error_or_access_rule_violation: [c_char; 5] = [0x34, 0x32, 0x30, 0x30, 0x30];
     for (billing_project, sql, reason, http_status, sqlstate) in [
@@ -111,10 +103,7 @@ fn a_refused_query_carries_its_sqlstate_and_structured_details() {
             "a request refusal must not signal a failed job: {failure:?}"
         );
         assert_eq!(failure.sqlstate, sqlstate, "{sql}: {failure:?}");
-        assert!(
-            failure.message.contains(&format!("{reason}: ")),
-            "{sql}: {failure:?}"
-        );
+        assert!(failure.message.contains(&format!("{reason}: ")), "{sql}: {failure:?}");
     }
 }
 
@@ -197,10 +186,7 @@ fn a_rejected_static_token_or_anonymous_request_says_what_to_change() {
             db_option(BigQueryDatabaseOption::AuthenticationType, authentication),
         ];
         if let Some(token) = token {
-            options.push(db_option(
-                BigQueryDatabaseOption::AuthenticationAccessToken,
-                token,
-            ));
+            options.push(db_option(BigQueryDatabaseOption::AuthenticationAccessToken, token));
         }
         let mut connection = connect_with(options);
         let (status, message) = execute_failure(&mut prepare_query(&mut connection, "SELECT 1"));

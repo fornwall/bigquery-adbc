@@ -157,13 +157,9 @@ pub(crate) unsafe extern "C" fn error_get_detail_count(error: *const AdbcError) 
 /// only be read while the error remains unreleased and unmodified.
 // Guard-exempt: pure reads of driver-owned allocations through checked lookups; nothing here can
 // panic.
-pub(crate) unsafe extern "C" fn error_get_detail(
-    error: *const AdbcError,
-    index: c_int,
-) -> AdbcErrorDetail {
+pub(crate) unsafe extern "C" fn error_get_detail(error: *const AdbcError, index: c_int) -> AdbcErrorDetail {
     // SAFETY: the caller supplies our initialized/released error and keeps its storage live.
-    let detail =
-        unsafe { details(error) }.and_then(|details| details.get(usize::try_from(index).ok()?));
+    let detail = unsafe { details(error) }.and_then(|details| details.get(usize::try_from(index).ok()?));
     match detail {
         Some((key, value)) => AdbcErrorDetail {
             key: key.as_ptr(),

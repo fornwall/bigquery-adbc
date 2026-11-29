@@ -25,17 +25,12 @@ const AUTHORIZED_USER_JSON: &str = r#"{
 }"#;
 
 pub(super) fn new_database() -> BigQueryDatabase {
-    BigQueryDatabase::new(
-        new_runtime().unwrap(),
-        crate::rest::client::IdlePools::new(),
-    )
+    BigQueryDatabase::new(new_runtime().unwrap(), crate::rest::client::IdlePools::new())
 }
 
 /// A [`new_database`] with each option set in order.
 #[track_caller]
-pub(super) fn database_with<K: Clone + Into<OptionDatabase>>(
-    options: &[(K, &str)],
-) -> BigQueryDatabase {
+pub(super) fn database_with<K: Clone + Into<OptionDatabase>>(options: &[(K, &str)]) -> BigQueryDatabase {
     let mut database = new_database();
     for (key, value) in options {
         crate::test_support::options::set_option(&mut database, key.clone(), *value);

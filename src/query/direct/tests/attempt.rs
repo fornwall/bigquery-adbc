@@ -4,9 +4,7 @@ use super::*;
 
 /// The destination table option set to `value`.
 fn destination(value: &str) -> Option<crate::query::QualifiedTableName> {
-    QueryDefaults::default()
-        .table_option("destination", value)
-        .unwrap()
+    QueryDefaults::default().table_option("destination", value).unwrap()
 }
 
 /// A transport failure can lose the response to a `jobs.query` BigQuery accepted; its replay then
@@ -15,10 +13,7 @@ fn destination(value: &str) -> Option<crate::query::QualifiedTableName> {
 fn a_replayed_jobs_query_reads_the_job_its_first_attempt_created() {
     let (endpoint, captured) = capture_requests(vec![
         (503, error_body("backendError", "lost")),
-        (
-            409,
-            error_body("duplicate", "Already Exists: Job project:EU.job_first"),
-        ),
+        (409, error_body("duplicate", "Already Exists: Job project:EU.job_first")),
         ok(json!({
             "jobComplete": true,
             "jobReference": {"projectId":"project","jobId":"job_first","location":"EU"},
@@ -39,11 +34,7 @@ fn a_replayed_jobs_query_reads_the_job_its_first_attempt_created() {
     assert!(completed.completed_job.is_some());
     assert_eq!(
         completed.metadata.job_reference,
-        Some(JobReference::new(
-            "project",
-            Some("EU"),
-            "job_first".to_owned()
-        ))
+        Some(JobReference::new("project", Some("EU"), "job_first".to_owned()))
     );
     assert_eq!(completed.page.rows.len(), 1);
     let captured = captured.join().unwrap();
@@ -95,10 +86,7 @@ fn jobs_query_metadata_only_requests_no_rows_and_drops_an_unexpected_page() {
         "statementType": "SELECT"
     }))]);
     let (runtime, client) = client_with_one_result_worker(&endpoint);
-    let permit = runtime
-        .result_conversion_permits()
-        .try_acquire_owned()
-        .unwrap();
+    let permit = runtime.result_conversion_permits().try_acquire_owned().unwrap();
     let execute_runtime = runtime;
     let (finished, completion) = mpsc::sync_channel(0);
     let execute = thread::spawn(move || {
@@ -140,20 +128,14 @@ fn required_job_creation_rejects_responses_without_a_job_reference() {
         plan.job_creation = QueryJobCreation::Required;
         let failure = run(&endpoint, plan).unwrap_err();
 
-        assert_failure(
-            &failure,
-            Status::InvalidData,
-            &["returned without a job reference"],
-        );
+        assert_failure(&failure, Status::InvalidData, &["returned without a job reference"]);
         captured.served(1);
     }
 }
 
 #[test]
 fn optional_job_creation_rejects_an_incomplete_response_without_a_job_reference() {
-    let (endpoint, captured) = capture_requests(vec![ok(
-        json!({"jobComplete": false, "queryId": "jobless-query"}),
-    )]);
+    let (endpoint, captured) = capture_requests(vec![ok(json!({"jobComplete": false, "queryId": "jobless-query"}))]);
     let failure = run(&endpoint, plan(StatementQueryOptions::default())).unwrap_err();
 
     assert_failure(
@@ -175,17 +157,10 @@ fn dry_insert_without_location_is_synchronous_and_does_not_invent_a_job() {
     let completed = run_in(&endpoint, dry_run_plan(), QueryResultMode::MetadataOnly).unwrap();
     assert!(completed.metadata.job_reference.is_none());
     assert!(completed.metadata.schema.is_some());
-    assert_eq!(
-        completed.metadata.undeclared_query_parameters,
-        Some(Vec::new())
-    );
+    assert_eq!(completed.metadata.undeclared_query_parameters, Some(Vec::new()));
 
     let captured = captured.served(1);
-    assert!(
-        captured[0]
-            .path()
-            .starts_with("/bigquery/v2/projects/project/jobs")
-    );
+    assert!(captured[0].path().starts_with("/bigquery/v2/projects/project/jobs"));
     assert!(captured[0].body["jobReference"].get("location").is_none());
     assert_eq!(captured[0].body["configuration"]["dryRun"], true);
 }
@@ -220,21 +195,13 @@ fn non_dry_insert_without_location_polls_where_bigquery_ran_the_job() {
 
     assert_eq!(completed.page.rows.len(), 1);
     assert_eq!(
-        completed
-            .metadata
-            .job_reference
-            .unwrap()
-            .location
-            .as_deref(),
+        completed.metadata.job_reference.unwrap().location.as_deref(),
         Some("asia-northeast1")
     );
     assert!(completed.metadata.completed_by_poll);
     let captured = captured.served(2);
     assert!(captured[0].body["jobReference"].get("location").is_none());
-    assert_eq!(
-        captured[0].body["configuration"]["query"]["priority"],
-        "BATCH"
-    );
+    assert_eq!(captured[0].body["configuration"]["query"]["priority"], "BATCH");
     assert!(
         captured[1]
             .path()
@@ -263,9 +230,7 @@ fn a_lost_destination_insert_without_location_is_found_in_the_destination_datase
     // Each of the three reconciliation attempts without a location finds nothing.
     responses.extend(vec![(404, error_body("notFound", "Not found: Job")); 3]);
     responses.push(ok(json!({"location":"asia-northeast1"})));
-    responses.push(ok(
-        json!({"jobReference":located,"status":{"state":"DONE"}}),
-    ));
+    responses.push(ok(json!({"jobReference":located,"status":{"state":"DONE"}})));
     responses.push(ok(
         json!({"jobComplete":true,"jobReference":located,"schema":{"fields":[]}}),
     ));
@@ -273,14 +238,7 @@ fn a_lost_destination_insert_without_location_is_found_in_the_destination_datase
     let (runtime, client) = job_client(&endpoint);
     let state = ClientState::for_test_at(ServiceEndpointKind::BigQuery, &endpoint);
     let client = client.with_dataset_locations(state.dataset_locations(&runtime).unwrap());
-    complete(
-        &runtime,
-        &client,
-        plan,
-        QueryResultMode::MetadataOnly,
-        "test",
-    )
-    .unwrap();
+    complete(&runtime, &client, plan, QueryResultMode::MetadataOnly, "test").unwrap();
 
     let captured = captured.served(attempts + 6);
     assert!(
@@ -294,20 +252,14 @@ fn a_lost_destination_insert_without_location_is_found_in_the_destination_datase
         captured[attempts + 4].path(),
         format!("/bigquery/v2/projects/project/jobs/{job_id}?location=asia-northeast1")
     );
-    assert!(
-        captured[attempts + 5]
-            .path()
-            .ends_with("&location=asia-northeast1")
-    );
+    assert!(captured[attempts + 5].path().ends_with("&location=asia-northeast1"));
 }
 
 #[test]
 fn non_dry_insert_requires_and_uses_the_exact_caller_job_id() {
     let plan = plan(StatementQueryOptions {
         priority: BigQueryQueryPriority::Batch,
-        reservation: Some(Arc::from(
-            "projects/project/locations/EU/reservations/analytics",
-        )),
+        reservation: Some(Arc::from("projects/project/locations/EU/reservations/analytics")),
         ..StatementQueryOptions::default()
     });
     let job_id = plan.job_id().unwrap().to_owned();
@@ -340,11 +292,7 @@ fn non_dry_insert_requires_and_uses_the_exact_caller_job_id() {
         captured[0].body["configuration"]["reservation"],
         "projects/project/locations/EU/reservations/analytics"
     );
-    assert!(
-        captured[0]
-            .path()
-            .starts_with("/bigquery/v2/projects/project/jobs")
-    );
+    assert!(captured[0].path().starts_with("/bigquery/v2/projects/project/jobs"));
     assert!(
         captured[1]
             .path()
@@ -379,11 +327,7 @@ fn destination_insert_requests_no_rows_and_drops_an_unexpected_page() {
     assert!(completed.page.rows.is_empty());
     assert!(completed.page.page_token.is_none());
     let captured = captured.served(2);
-    assert!(
-        captured[1]
-            .path()
-            .contains(&format!("/queries/{job_id}?maxResults=0&"))
-    );
+    assert!(captured[1].path().contains(&format!("/queries/{job_id}?maxResults=0&")));
 }
 
 #[test]
@@ -413,10 +357,7 @@ fn running_insert_preserves_the_session_its_result_poll_cannot_return() {
     ]);
     let completed = run(&endpoint, plan).unwrap();
 
-    assert_eq!(
-        completed.metadata.session_id.as_deref(),
-        Some("created-session")
-    );
+    assert_eq!(completed.metadata.session_id.as_deref(), Some("created-session"));
     assert_eq!(
         completed.metadata.total_bytes_processed,
         Some(2),
@@ -462,9 +403,7 @@ fn a_job_the_job_timeout_stopped_is_a_timeout_naming_the_option() {
         assert_eq!(captured.join().unwrap().len(), 1, "{message}");
         assert_eq!(failure.status, expected, "{message}");
         assert!(
-            failure
-                .message
-                .starts_with("BigQuery stopped the query: stopped: "),
+            failure.message.starts_with("BigQuery stopped the query: stopped: "),
             "{}",
             failure.message
         );

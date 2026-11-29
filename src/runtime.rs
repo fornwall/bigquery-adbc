@@ -168,9 +168,7 @@ fn worker_threads() -> usize {
 }
 
 pub(crate) fn new_runtime() -> Result<SharedRuntime> {
-    new_runtime_with_result_conversion_concurrency(
-        std::thread::available_parallelism().map_or(1, usize::from),
-    )
+    new_runtime_with_result_conversion_concurrency(std::thread::available_parallelism().map_or(1, usize::from))
 }
 
 /// Install rustls's `ring` crypto provider as the process default.
@@ -228,8 +226,8 @@ mod tests {
     use tokio::runtime::Builder;
 
     use super::{
-        MAX_WORKER_THREADS, MIN_WORKER_THREADS, new_runtime,
-        new_runtime_with_result_conversion_concurrency, orphaned_runtime, worker_threads,
+        MAX_WORKER_THREADS, MIN_WORKER_THREADS, new_runtime, new_runtime_with_result_conversion_concurrency,
+        orphaned_runtime, worker_threads,
     };
 
     /// The worker count stays inside the clamp on any machine, including a single-core one.
@@ -249,10 +247,7 @@ mod tests {
         let runtime = new_runtime_with_result_conversion_concurrency(2).unwrap();
         let permits = runtime.result_conversion_permits();
         let first = permits.try_acquire_owned().unwrap();
-        let second = runtime
-            .result_conversion_permits()
-            .try_acquire_owned()
-            .unwrap();
+        let second = runtime.result_conversion_permits().try_acquire_owned().unwrap();
         assert!(runtime.result_conversion_permits().try_acquire().is_err());
 
         drop(first);
@@ -264,14 +259,9 @@ mod tests {
     fn bounded_result_work_runs_off_the_calling_executor_thread() {
         let runtime = new_runtime_with_result_conversion_concurrency(1).unwrap();
         let caller = std::thread::current().id();
-        let permit = runtime
-            .result_conversion_permits()
-            .try_acquire_owned()
-            .unwrap();
+        let permit = runtime.result_conversion_permits().try_acquire_owned().unwrap();
         let worker = runtime
-            .block_on(super::run_bounded_result_work(permit, || {
-                std::thread::current().id()
-            }))
+            .block_on(super::run_bounded_result_work(permit, || std::thread::current().id()))
             .unwrap();
 
         assert_ne!(worker, caller);
@@ -310,10 +300,7 @@ mod tests {
     #[test]
     fn block_on_works_inside_a_multi_threaded_host_runtime() {
         let runtime = new_runtime().unwrap();
-        let host = Builder::new_multi_thread()
-            .worker_threads(1)
-            .build()
-            .unwrap();
+        let host = Builder::new_multi_thread().worker_threads(1).build().unwrap();
 
         let direct = host.block_on(async { runtime.block_on(async { 1 }) });
         let spawned = host

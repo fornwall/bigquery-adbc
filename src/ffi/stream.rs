@@ -27,10 +27,7 @@ use crate::runtime::process_id;
 ///
 /// # Safety
 /// `out` must be null or point to writable storage for an `FFI_ArrowSchema`.
-pub(super) unsafe fn write_schema(
-    out: *mut FFI_ArrowSchema,
-    schema: &Schema,
-) -> adbc_core::error::Result<()> {
+pub(super) unsafe fn write_schema(out: *mut FFI_ArrowSchema, schema: &Schema) -> adbc_core::error::Result<()> {
     let exported = FFI_ArrowSchema::try_from(schema).map_err(|failure| {
         driver_defect(format_args!(
             "failed to export the schema over the C data interface: {failure}"
@@ -107,10 +104,7 @@ pub(super) fn export_reader(reader: Box<dyn RecordBatchReader + Send>) -> FFI_Ar
 /// # Safety
 /// `stream` must satisfy [`private_data`]'s contract for this call. `out` must be null or
 /// exclusively writable schema storage, disjoint from the stream and its owned data.
-unsafe extern "C" fn get_schema(
-    stream: *mut FFI_ArrowArrayStream,
-    out: *mut FFI_ArrowSchema,
-) -> c_int {
+unsafe extern "C" fn get_schema(stream: *mut FFI_ArrowArrayStream, out: *mut FFI_ArrowSchema) -> c_int {
     // SAFETY: The caller grants exclusive access to our live stream and writable Arrow output; null
     // output is rejected.
     unsafe {
@@ -132,10 +126,7 @@ unsafe extern "C" fn get_schema(
 /// # Safety
 /// `stream` must satisfy [`private_data`]'s contract for this call. `out` must be null or
 /// exclusively writable array storage, disjoint from the stream and its owned data.
-unsafe extern "C" fn get_next(
-    stream: *mut FFI_ArrowArrayStream,
-    out: *mut FFI_ArrowArray,
-) -> c_int {
+unsafe extern "C" fn get_next(stream: *mut FFI_ArrowArrayStream, out: *mut FFI_ArrowArray) -> c_int {
     // SAFETY: The caller grants exclusive access to our live stream and writable Arrow output; null
     // output is rejected.
     unsafe {
@@ -281,10 +272,7 @@ unsafe extern "C" fn release(stream: *mut FFI_ArrowArrayStream) {
 /// # Safety
 /// `stream` must satisfy [`private_data`]'s contract for this call. `callback` must not access
 /// the stream's private data through another pointer while it holds the mutable borrow.
-unsafe fn catch_callback(
-    stream: *mut FFI_ArrowArrayStream,
-    callback: impl FnOnce(&mut PrivateData) -> c_int,
-) -> c_int {
+unsafe fn catch_callback(stream: *mut FFI_ArrowArrayStream, callback: impl FnOnce(&mut PrivateData) -> c_int) -> c_int {
     // SAFETY: This callback is installed only on our streams; the caller keeps them live with
     // exclusive access.
     let Some(private) = (unsafe { private_data(stream) }) else {

@@ -12,8 +12,8 @@ use crate::test_support::credentials::service_account_json;
 use crate::test_support::driver::{execute_option_only, test_connection_with, test_statement};
 use crate::test_support::errors::{assert_failure, assert_message, assert_message_omits};
 use crate::test_support::http::{
-    capture_requests, capture_requests_gated, capture_requests_responding,
-    capture_requests_until_stopped, error_body, ok,
+    capture_requests, capture_requests_gated, capture_requests_responding, capture_requests_until_stopped, error_body,
+    ok,
 };
 use crate::test_support::options::{assert_string_option, set_option};
 use crate::{BigQueryConnection, BigQueryDatabaseOption, BigQueryStatement};
@@ -29,10 +29,7 @@ const LRO: &str = "projects/data-project/locations/us-central1/notebookExecution
 fn connection_running_notebooks_at(endpoint: String) -> BigQueryConnection {
     test_connection_with(
         "http://127.0.0.1:1",
-        [(
-            BigQueryDatabaseOption::VertexEndpoint.into(),
-            endpoint.into(),
-        )],
+        [(BigQueryDatabaseOption::VertexEndpoint.into(), endpoint.into())],
     )
 }
 
@@ -44,10 +41,7 @@ fn connection_running_notebooks_as_a_service_account(endpoint: String) -> BigQue
     test_connection_with(
         "http://127.0.0.1:1",
         [
-            (
-                BigQueryDatabaseOption::VertexEndpoint.into(),
-                endpoint.into(),
-            ),
+            (BigQueryDatabaseOption::VertexEndpoint.into(), endpoint.into()),
             (
                 BigQueryDatabaseOption::AuthenticationType.into(),
                 crate::BigQueryAuthenticationType::JsonCredentialString.into(),
@@ -56,20 +50,13 @@ fn connection_running_notebooks_as_a_service_account(endpoint: String) -> BigQue
                 BigQueryDatabaseOption::AuthenticationCredentials.into(),
                 service_account_json(SERVICE_ACCOUNT).to_string().into(),
             ),
-            (
-                BigQueryDatabaseOption::AllowUntrustedEndpoint.into(),
-                "true".into(),
-            ),
+            (BigQueryDatabaseOption::AllowUntrustedEndpoint.into(), "true".into()),
         ],
     )
 }
 
 /// [`bigframes_statement`] on a [`connection_running_notebooks_at`] `endpoint`.
-fn bigframes_at(
-    endpoint: &str,
-    template_id: Option<&str>,
-    pooling_timeout: &str,
-) -> BigQueryStatement {
+fn bigframes_at(endpoint: &str, template_id: Option<&str>, pooling_timeout: &str) -> BigQueryStatement {
     let mut connection = connection_running_notebooks_at(endpoint.to_owned());
     bigframes_statement(&mut connection, template_id, pooling_timeout)
 }
@@ -82,14 +69,8 @@ fn bigframes_statement(
 ) -> BigQueryStatement {
     let mut statement = connection.new_statement().unwrap();
     for (option, value) in [
-        (
-            Key::NotebookExecuteJobGscPath,
-            "gs://dbt-python/analytics/my_model.py",
-        ),
-        (
-            Key::NotebookExecuteJobModelFileName,
-            "analytics/my_model.py",
-        ),
+        (Key::NotebookExecuteJobGscPath, "gs://dbt-python/analytics/my_model.py"),
+        (Key::NotebookExecuteJobModelFileName, "analytics/my_model.py"),
         (Key::NotebookExecuteJobModelName, "my_model"),
         (Key::NotebookExecuteJobGscBucket, "dbt-python"),
         (Key::NotebookExecuteJobParent, PARENT),
@@ -101,11 +82,7 @@ fn bigframes_statement(
         set_option(&mut statement, option, value);
     }
     if let Some(template_id) = template_id {
-        set_option(
-            &mut statement,
-            Key::NotebookExecuteJobTemplateId,
-            template_id,
-        );
+        set_option(&mut statement, Key::NotebookExecuteJobTemplateId, template_id);
     }
     // dbt 2.0 finalizes the statement with a real, executable query, which must not run.
     statement.set_sql_query("SELECT 1").unwrap();
@@ -147,9 +124,9 @@ fn dbt_bigframes_model_submits_one_notebook_execution_job() {
         "the ONE_CLICK filter reaches Vertex AI percent-encoded"
     );
     assert!(
-        requests[1].line.starts_with(
-            "POST /v1/projects/data-project/locations/us-central1/notebookExecutionJobs "
-        ),
+        requests[1]
+            .line
+            .starts_with("POST /v1/projects/data-project/locations/us-central1/notebookExecutionJobs "),
         "{}",
         requests[1].line
     );
@@ -165,26 +142,20 @@ fn dbt_bigframes_model_submits_one_notebook_execution_job() {
          output URI from the misspelled gsc_bucket plus model_file_name"
     );
     assert!(
-        requests[1].body.get("serviceAccount").is_none()
-            && requests[1].body.get("executionUser").is_none(),
+        requests[1].body.get("serviceAccount").is_none() && requests[1].body.get("executionUser").is_none(),
         "credentials that name no principal send no execution identity at all, rather than an \
          empty half of the oneof: {}",
         requests[1].body
     );
     for poll in &requests[2..] {
-        assert!(
-            poll.line.starts_with(&format!("GET /v1/{JOB} ")),
-            "{}",
-            poll.line
-        );
+        assert!(poll.line.starts_with(&format!("GET /v1/{JOB} ")), "{}", poll.line);
     }
 }
 
 /// dbt 2.0 sends the template ID only when `notebook_template_id` parses as an integer.
 #[test]
 fn a_configured_template_id_names_the_template_without_listing() {
-    let (endpoint, captured) =
-        capture_requests(vec![ok(lro(true)), ok(job_in_state("JOB_STATE_SUCCEEDED"))]);
+    let (endpoint, captured) = capture_requests(vec![ok(lro(true)), ok(job_in_state("JOB_STATE_SUCCEEDED"))]);
     let mut statement = bigframes_at(&endpoint, Some("4242"), "3600");
 
     assert_eq!(statement.execute_update().unwrap(), None);
@@ -226,9 +197,7 @@ fn a_refused_request_names_the_resource_it_addressed() {
         ),
     ];
     for (template_id, expected) in cases {
-        let error = bigframes_at(&endpoint, template_id, "0")
-            .execute_update()
-            .unwrap_err();
+        let error = bigframes_at(&endpoint, template_id, "0").execute_update().unwrap_err();
         assert_failure(
             &error,
             Status::Unauthorized,
@@ -244,26 +213,17 @@ fn a_refused_request_names_the_resource_it_addressed() {
 #[test]
 fn the_listing_is_resent_after_a_transient_failure_and_the_create_after_a_rate_limit() {
     let (endpoint, captured) = capture_requests(vec![
-        (
-            503,
-            error_body("backendError", "The service is unavailable."),
-        ),
+        (503, error_body("backendError", "The service is unavailable.")),
         ok(json!({"notebookRuntimeTemplates": [{"name": TEMPLATE}]})),
         (429, json!({"error": {"code": 429, "message": "Slow down"}})),
         ok(lro(true)),
         ok(job_in_state("JOB_STATE_SUCCEEDED")),
     ]);
-    bigframes_at(&endpoint, None, "3600")
-        .execute_update()
-        .unwrap();
+    bigframes_at(&endpoint, None, "3600").execute_update().unwrap();
 
     let requests = captured.served(5);
     assert_eq!(requests[0].line, requests[1].line);
-    assert!(
-        requests[2].line.starts_with("POST "),
-        "{}",
-        requests[2].line
-    );
+    assert!(requests[2].line.starts_with("POST "), "{}", requests[2].line);
     assert_eq!(requests[2].line, requests[3].line);
     assert_eq!(requests[2].body, requests[3].body);
 }
@@ -277,11 +237,7 @@ fn a_create_without_a_verdict_says_the_job_may_have_started() {
         served += 1;
         (served == 2).then(|| (403, json!({"error": {"code": 403, "message": "Denied"}})))
     });
-    let run = || {
-        bigframes_at(&endpoint, Some("4242"), "0")
-            .execute_update()
-            .unwrap_err()
-    };
+    let run = || bigframes_at(&endpoint, Some("4242"), "0").execute_update().unwrap_err();
 
     let lost = run();
     assert_failure(
@@ -302,21 +258,13 @@ fn template_lookup_continues_past_empty_pages() {
         ok(lro(true)),
         ok(job_in_state("JOB_STATE_SUCCEEDED")),
     ]);
-    bigframes_at(&endpoint, None, "3600")
-        .execute_update()
-        .unwrap();
+    bigframes_at(&endpoint, None, "3600").execute_update().unwrap();
 
     let requests = captured.served(5);
     let first = requests[0].path();
-    assert_eq!(
-        requests[1].path(),
-        format!("{first}&pageToken=first%2B%2F%3D%26")
-    );
+    assert_eq!(requests[1].path(), format!("{first}&pageToken=first%2B%2F%3D%26"));
     assert_eq!(requests[2].path(), format!("{first}&pageToken=second"));
-    assert_eq!(
-        requests[3].body["notebookRuntimeTemplateResourceName"],
-        TEMPLATE
-    );
+    assert_eq!(requests[3].body["notebookRuntimeTemplateResourceName"], TEMPLATE);
 }
 
 /// Where the fork answers an empty listing by creating a durable `default-one-click-notebook`
@@ -326,16 +274,9 @@ fn template_lookup_continues_past_empty_pages() {
 fn a_template_listing_that_names_no_template_fails_without_creating_one() {
     let missing = &[PARENT, "adbc.bigquery.notebook_execute_job.template_id"][..];
     for (pages, status, expected) in [
+        (vec![json!({"notebookRuntimeTemplates": []})], Status::NotFound, missing),
         (
-            vec![json!({"notebookRuntimeTemplates": []})],
-            Status::NotFound,
-            missing,
-        ),
-        (
-            vec![
-                json!({"nextPageToken": "next"}),
-                json!({"nextPageToken": ""}),
-            ],
+            vec![json!({"nextPageToken": "next"}), json!({"nextPageToken": ""})],
             Status::NotFound,
             missing,
         ),
@@ -368,17 +309,11 @@ fn a_template_listing_that_names_no_template_fails_without_creating_one() {
             Status::InvalidData,
             &["no resource name"],
         ),
-        (
-            vec![json!({"nextPageToken": 1})],
-            Status::InvalidData,
-            &["non-string"],
-        ),
+        (vec![json!({"nextPageToken": 1})], Status::InvalidData, &["non-string"]),
     ] {
         let count = pages.len();
         let (endpoint, captured) = capture_requests(pages.into_iter().map(ok).collect());
-        let error = bigframes_at(&endpoint, None, "0")
-            .execute_update()
-            .unwrap_err();
+        let error = bigframes_at(&endpoint, None, "0").execute_update().unwrap_err();
         assert_failure(&error, status, expected);
         captured.served(count);
     }
@@ -451,27 +386,18 @@ fn one_deadline_covers_both_waits_and_expiry_stops_the_job() {
     assert_failure(
         &error,
         Status::Timeout,
-        &[
-            "adbc.bigquery.dataproc.pooling_timeout",
-            JOB,
-            "1 s",
-            "asked to stop",
-        ],
+        &["adbc.bigquery.dataproc.pooling_timeout", JOB, "1 s", "asked to stop"],
     );
 
     let requests = captured.join().unwrap();
     assert_eq!(requests.len(), 2, "the create, then the cancel");
     assert!(
-        requests[1]
-            .line
-            .starts_with(&format!("POST /v1/{LRO}:cancel ")),
+        requests[1].line.starts_with(&format!("POST /v1/{LRO}:cancel ")),
         "an expired wait stops the notebook instead of leaving it running and billing: {}",
         requests[1].line
     );
     assert!(
-        requests
-            .iter()
-            .all(|request| request.path() != format!("/v1/{JOB}")),
+        requests.iter().all(|request| request.path() != format!("/v1/{JOB}")),
         "the job poll never got a budget of its own"
     );
 }
@@ -488,11 +414,7 @@ fn a_deadline_that_expires_while_the_job_runs_says_it_may_still_be_running() {
     let mut statement = bigframes_at(&endpoint, Some("4242"), "1");
 
     let error = statement.execute_update().unwrap_err();
-    assert_failure(
-        &error,
-        Status::Timeout,
-        &[Key::DataprocPoolingTimeout.as_str(), "1 s"],
-    );
+    assert_failure(&error, Status::Timeout, &[Key::DataprocPoolingTimeout.as_str(), "1 s"]);
     assert!(
         error.message.ends_with(&format!(
             "; the BigQuery Vertex AI notebook execution job {JOB} may still be running"
@@ -512,11 +434,10 @@ fn a_deadline_that_expires_while_the_job_runs_says_it_may_still_be_running() {
 fn cancelling_during_the_create_stops_the_job_it_started() {
     let request_seen = Arc::new(Barrier::new(2));
     let server_seen = request_seen.clone();
-    let (endpoint, captured) =
-        capture_requests_gated(vec![ok(lro(false)), ok(json!({}))], move || {
-            server_seen.wait();
-            true
-        });
+    let (endpoint, captured) = capture_requests_gated(vec![ok(lro(false)), ok(json!({}))], move || {
+        server_seen.wait();
+        true
+    });
     let mut statement = bigframes_at(&endpoint, Some("4242"), "3600");
     let handle = statement.get_cancel_handle();
     let canceller = thread::spawn(move || {
@@ -585,27 +506,19 @@ fn terminal_job_states_are_classified_and_running_ones_keep_polling() {
             "{running} is not terminal, so the poll loop must keep waiting"
         );
     }
-    assert!(
-        job_outcome("JOB_STATE_SUCCEEDED", &json!({}), JOB)
-            .unwrap()
-            .is_ok()
-    );
+    assert!(job_outcome("JOB_STATE_SUCCEEDED", &json!({}), JOB).unwrap().is_ok());
 
     let cancelled = job_outcome("JOB_STATE_CANCELLED", &json!({}), JOB)
         .unwrap()
         .unwrap_err();
     assert_eq!(cancelled.status, Status::Cancelled);
-    let expired = job_outcome("JOB_STATE_EXPIRED", &json!({}), JOB)
-        .unwrap()
-        .unwrap_err();
+    let expired = job_outcome("JOB_STATE_EXPIRED", &json!({}), JOB).unwrap().unwrap_err();
     assert_eq!(expired.status, Status::Timeout);
 
     // With no `pooling_timeout`, an unclassifiable state must end the wait or it could poll
     // forever.
     for unrecognized in ["JOB_STATE_SOMETHING_NEW", ""] {
-        let failure = job_outcome(unrecognized, &json!({}), JOB)
-            .unwrap()
-            .unwrap_err();
+        let failure = job_outcome(unrecognized, &json!({}), JOB).unwrap().unwrap_err();
         assert_failure(
             &failure,
             Status::InvalidData,
@@ -649,18 +562,14 @@ fn notebook_identity_can_be_derived_overridden_and_cleared() {
             connection_running_notebooks_at as fn(String) -> BigQueryConnection,
             None,
         ),
-        (
-            connection_running_notebooks_as_a_service_account,
-            Some(SERVICE_ACCOUNT),
-        ),
+        (connection_running_notebooks_as_a_service_account, Some(SERVICE_ACCOUNT)),
     ] {
         for (overrides, expected) in [
             (&[][..], derived),
             (&[EXPLICIT][..], Some(EXPLICIT)),
             (&[EXPLICIT, ""][..], derived),
         ] {
-            let (endpoint, captured) =
-                capture_requests(vec![ok(lro(true)), ok(job_in_state("JOB_STATE_SUCCEEDED"))]);
+            let (endpoint, captured) = capture_requests(vec![ok(lro(true)), ok(job_in_state("JOB_STATE_SUCCEEDED"))]);
             let mut connection = connect(endpoint);
             let mut statement = bigframes_statement(&mut connection, Some("4242"), "3600");
             for &value in overrides {

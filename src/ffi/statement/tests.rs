@@ -8,16 +8,16 @@ use arrow_schema::Schema;
 
 use super::*;
 use crate::ffi::abi::{
-    ADBC_STATUS_INTERNAL, ADBC_STATUS_INVALID_ARGUMENT, ADBC_STATUS_INVALID_DATA,
-    ADBC_STATUS_INVALID_STATE, ADBC_STATUS_NOT_IMPLEMENTED, ADBC_STATUS_OK,
+    ADBC_STATUS_INTERNAL, ADBC_STATUS_INVALID_ARGUMENT, ADBC_STATUS_INVALID_DATA, ADBC_STATUS_INVALID_STATE,
+    ADBC_STATUS_NOT_IMPLEMENTED, ADBC_STATUS_OK,
 };
 use crate::ffi::options::{
-    cancel_handle, get_option, get_option_bytes, get_option_int, release_handle, set_option,
-    set_option_bytes, set_option_double, set_option_int,
+    cancel_handle, get_option, get_option_bytes, get_option_int, release_handle, set_option, set_option_bytes,
+    set_option_double, set_option_int,
 };
 use crate::ffi::test_support::{
-    RecordingCancel, assert_refused, bound_reader, call, edit_stream, get, hold_the_dispatch_turn,
-    nested_schema, nested_struct_array, null, release, set,
+    RecordingCancel, assert_refused, bound_reader, call, edit_stream, get, hold_the_dispatch_turn, nested_schema,
+    nested_struct_array, null, release, set,
 };
 use crate::test_support::driver::{publish_progress, test_statement};
 use crate::types::{MAX_SCHEMA_NESTING_DEPTH, validate_schema_nesting};
@@ -64,8 +64,7 @@ fn installed(exported: Exported<State>) -> AdbcStatement {
 fn progress_through_the_abi(handle: &mut AdbcStatement, key: &CStr) -> f64 {
     let mut value = -1.0_f64;
     // SAFETY: The handle is exclusively borrowed, and the key and scalar output are live.
-    let status =
-        unsafe { statement_get_option_double(handle, key.as_ptr(), &raw mut value, null()) };
+    let status = unsafe { statement_get_option_double(handle, key.as_ptr(), &raw mut value, null()) };
     assert_eq!(status, ADBC_STATUS_OK, "{key:?}");
     value
 }
@@ -104,10 +103,7 @@ fn bind(
 /// `AdbcStatementBindStream`, which must consume the stream whatever it returns
 /// (adbc.h:2114-2116).
 #[track_caller]
-fn bind_stream(
-    handle: &mut AdbcStatement,
-    stream: &mut FFI_ArrowArrayStream,
-) -> (AdbcStatusCode, Option<String>) {
+fn bind_stream(handle: &mut AdbcStatement, stream: &mut FFI_ArrowArrayStream) -> (AdbcStatusCode, Option<String>) {
     let outcome = call(|error| {
         // SAFETY: The handle is exclusively borrowed and the stream is live, with callbacks that
         // match its private data or that the driver rejects before calling them.
@@ -151,10 +147,7 @@ fn fresh_bind_arguments() -> (FFI_ArrowArray, FFI_ArrowSchema) {
 fn bindable_stream() -> FFI_ArrowArrayStream {
     let batch = fresh_bind_batch();
     let schema = batch.schema();
-    FFI_ArrowArrayStream::new(Box::new(RecordBatchIterator::new(
-        std::iter::once(Ok(batch)),
-        schema,
-    )))
+    FFI_ArrowArrayStream::new(Box::new(RecordBatchIterator::new(std::iter::once(Ok(batch)), schema)))
 }
 
 #[test]
@@ -182,11 +175,7 @@ fn a_second_new_on_a_populated_handle_is_refused() {
         // initialization reaches it.
         unsafe { statement_new(null(), &raw mut handle, error) }
     });
-    assert_refused(
-        refusal,
-        ADBC_STATUS_INVALID_STATE,
-        "already holds a driver object",
-    );
+    assert_refused(refusal, ADBC_STATUS_INVALID_STATE, "already holds a driver object");
     assert_eq!(handle.private_data, first);
     release(&mut handle);
 }
@@ -327,16 +316,10 @@ fn the_getter_reads_the_cell_the_statement_publishes_into() {
 #[test]
 fn binds_a_struct_array_and_rejects_anything_else() {
     let mut handle = live_handle();
-    let batch = RecordBatch::try_from_iter([(
-        "value",
-        Arc::new(Int64Array::from(vec![1_i64, 2])) as ArrayRef,
-    )])
-    .unwrap();
+    let batch =
+        RecordBatch::try_from_iter([("value", Arc::new(Int64Array::from(vec![1_i64, 2])) as ArrayRef)]).unwrap();
     let (mut values, mut schema) = to_ffi(&StructArray::from(batch).to_data()).unwrap();
-    assert_eq!(
-        bind(&mut handle, &mut values, &mut schema).0,
-        ADBC_STATUS_OK
-    );
+    assert_eq!(bind(&mut handle, &mut values, &mut schema).0, ADBC_STATUS_OK);
 
     // A bare array is not a set of parameter rows; it is refused, not wrapped in a struct.
     let (mut values, mut schema) = to_ffi(&Int64Array::from(vec![7_i64]).to_data()).unwrap();
@@ -355,13 +338,9 @@ fn binds_a_struct_array_and_rejects_anything_else() {
 #[test]
 fn a_bind_missing_an_input_is_refused_and_consumes_the_other() {
     let mut handle = live_handle();
-    for (absent, reason) in [
-        (true, "must not be null"),
-        (false, "has already been released"),
-    ] {
+    for (absent, reason) in [(true, "must not be null"), (false, "has already been released")] {
         let (mut values, mut schema) = fresh_bind_arguments();
-        let (mut released_values, mut released_schema) =
-            (FFI_ArrowArray::empty(), FFI_ArrowSchema::empty());
+        let (mut released_values, mut released_schema) = (FFI_ArrowArray::empty(), FFI_ArrowSchema::empty());
         let (no_values, no_schema) = if absent {
             (null(), null())
         } else {
@@ -370,13 +349,9 @@ fn a_bind_missing_an_input_is_refused_and_consumes_the_other() {
         let refusals = [
             // SAFETY: The handle and live export are valid; bind refuses the null or released
             // schema before reading it.
-            call(|error| unsafe {
-                statement_bind(&raw mut handle, &raw mut values, no_schema, error)
-            }),
+            call(|error| unsafe { statement_bind(&raw mut handle, &raw mut values, no_schema, error) }),
             // SAFETY: As above, for the array and a live schema.
-            call(|error| unsafe {
-                statement_bind(&raw mut handle, no_values, &raw mut schema, error)
-            }),
+            call(|error| unsafe { statement_bind(&raw mut handle, no_values, &raw mut schema, error) }),
         ];
         for ((status, message), missing) in refusals.into_iter().zip(["schema", "values"]) {
             assert_eq!(status, ADBC_STATUS_INVALID_ARGUMENT);
@@ -403,11 +378,9 @@ fn binding_to_a_released_handle_still_releases_what_it_was_handed() {
 #[test]
 fn null_parameter_rows_do_not_poison_the_statement() {
     let mut handle = live_handle();
-    let batch = RecordBatch::try_from_iter([(
-        "value",
-        Arc::new(Int64Array::from(vec![Some(1_i64), None])) as ArrayRef,
-    )])
-    .unwrap();
+    let batch =
+        RecordBatch::try_from_iter([("value", Arc::new(Int64Array::from(vec![Some(1_i64), None])) as ArrayRef)])
+            .unwrap();
     let (fields, columns, _) = StructArray::from(batch).into_parts();
     let rows = Some(arrow_buffer::NullBuffer::from(vec![true, false]));
     let array = StructArray::new(fields.clone(), columns.clone(), rows);
@@ -422,10 +395,7 @@ fn null_parameter_rows_do_not_poison_the_statement() {
     // Null columns are valid; only a null whole parameter row is unrepresentable.
     let array = StructArray::new(fields, columns, None);
     let (mut values, mut schema) = to_ffi(&array.to_data()).unwrap();
-    assert_eq!(
-        bind(&mut handle, &mut values, &mut schema).0,
-        ADBC_STATUS_OK
-    );
+    assert_eq!(bind(&mut handle, &mut values, &mut schema).0, ADBC_STATUS_OK);
     release(&mut handle);
 }
 
@@ -485,8 +455,7 @@ fn a_bound_stream_error_without_a_description_does_not_poison_the_statement() {
     let mut affected = -1;
     // SAFETY: The live handle and writable row count remain valid; a null stream requests
     // execution without a returned reader.
-    let status =
-        unsafe { statement_execute_query(&raw mut handle, null(), &raw mut affected, null()) };
+    let status = unsafe { statement_execute_query(&raw mut handle, null(), &raw mut affected, null()) };
     assert_eq!(status, ADBC_STATUS_OK);
     assert_eq!(affected, 0);
     release(&mut handle);
@@ -520,10 +489,7 @@ fn imported_arrays_are_validated_and_name_the_column_that_fails() {
 
     /// # Safety
     /// `out` must point to exclusively writable, aligned storage for an Arrow array.
-    unsafe extern "C" fn non_utf8_view(
-        _: *mut FFI_ArrowArrayStream,
-        out: *mut FFI_ArrowArray,
-    ) -> std::ffi::c_int {
+    unsafe extern "C" fn non_utf8_view(_: *mut FFI_ArrowArrayStream, out: *mut FFI_ArrowArray) -> std::ffi::c_int {
         let (array, _) = to_ffi(&out_of_line_non_utf8_struct()).unwrap();
         // SAFETY: The reader provides writable, empty output storage; the binary array transfers
         // valid buffers, while the reader separately validates their declared UTF-8 type.
@@ -544,10 +510,7 @@ fn imported_arrays_are_validated_and_name_the_column_that_fails() {
     unsafe { edit_stream(&mut stream, |parts| parts.get_next = Some(non_utf8_view)) };
     let mut reader = bound_reader(&mut stream).unwrap();
     let failure = reader.next().unwrap().unwrap_err().to_string();
-    assert!(
-        failure.contains(r#"column "payload" is invalid"#),
-        "{failure}"
-    );
+    assert!(failure.contains(r#"column "payload" is invalid"#), "{failure}");
     assert!(failure.contains("non-UTF-8"), "{failure}");
     assert!(reader.next().is_none());
 
@@ -558,11 +521,7 @@ fn imported_arrays_are_validated_and_name_the_column_that_fails() {
     let (mut values, _) = to_ffi(&out_of_line_non_utf8_struct()).unwrap();
     let mut schema = FFI_ArrowSchema::try_from(&DataType::Struct(declared.into())).unwrap();
     let refusal = bind(&mut handle, &mut values, &mut schema);
-    assert_refused(
-        refusal,
-        ADBC_STATUS_INVALID_ARGUMENT,
-        r#"column "payload" is invalid"#,
-    );
+    assert_refused(refusal, ADBC_STATUS_INVALID_ARGUMENT, r#"column "payload" is invalid"#);
     // A refused bind is a caller mistake and does not poison the statement.
     finish_usable(handle);
 }
@@ -641,12 +600,8 @@ fn exported_partitions_expose_their_payloads_and_release_idempotently() {
         for (index, expected) in payloads.iter().enumerate() {
             // SAFETY: The export owns pointer and length arrays of num_partitions elements, and
             // index is in that range.
-            let (pointer, length) = unsafe {
-                (
-                    *exported.partitions.add(index),
-                    *exported.partition_lengths.add(index),
-                )
-            };
+            let (pointer, length) =
+                unsafe { (*exported.partitions.add(index), *exported.partition_lengths.add(index)) };
             assert_eq!(length, expected.len(), "partition {index}");
             // An empty payload's pointer may dangle; its zero length is enough.
             if !expected.is_empty() {
@@ -689,11 +644,7 @@ fn a_panic_in_driver_code_reaches_the_caller_as_an_internal_error() {
 
     let panicked = call(|error| {
         // SAFETY: The handle is a live local; the error output is fresh.
-        unsafe {
-            with_state(&raw mut handle, error, |_| {
-                panic!("the option setter exploded")
-            })
-        }
+        unsafe { with_state(&raw mut handle, error, |_| panic!("the option setter exploded")) }
     });
     assert_refused(
         panicked,
@@ -805,10 +756,7 @@ fn childless_column_schema(format: &str) -> FFI_ArrowSchema {
 fn a_bind_or_bind_stream_with_a_malformed_schema_is_refused_without_poisoning() {
     /// # Safety
     /// `out` must point to exclusively writable, aligned storage for an Arrow schema.
-    unsafe extern "C" fn childless_list(
-        _: *mut FFI_ArrowArrayStream,
-        out: *mut FFI_ArrowSchema,
-    ) -> std::ffi::c_int {
+    unsafe extern "C" fn childless_list(_: *mut FFI_ArrowArrayStream, out: *mut FFI_ArrowSchema) -> std::ffi::c_int {
         // SAFETY: The driver passes writable, empty schema storage it takes ownership of.
         unsafe { std::ptr::write(out, childless_column_schema("+l")) };
         0
@@ -818,8 +766,7 @@ fn a_bind_or_bind_stream_with_a_malformed_schema_is_refused_without_poisoning() 
     for (format, required) in [("+l", 1), ("+w:2", 1), ("+r", 2)] {
         let (mut values, _) = fresh_bind_arguments();
         let mut schema = childless_column_schema(format);
-        let expected =
-            format!("the {format:?} schema has 0 children, but its format requires {required}");
+        let expected = format!("the {format:?} schema has 0 children, but its format requires {required}");
         let refusal = bind(&mut handle, &mut values, &mut schema);
         assert_refused(refusal, ADBC_STATUS_INVALID_ARGUMENT, &expected);
     }
@@ -870,10 +817,8 @@ fn a_bind_or_bind_stream_is_accepted_at_the_nesting_limit_and_refused_one_past_i
 
         let batch = RecordBatch::from(columns);
         let schema = batch.schema();
-        let mut stream = FFI_ArrowArrayStream::new(Box::new(RecordBatchIterator::new(
-            std::iter::once(Ok(batch)),
-            schema,
-        )));
+        let mut stream =
+            FFI_ArrowArrayStream::new(Box::new(RecordBatchIterator::new(std::iter::once(Ok(batch)), schema)));
         let (actual, message) = bind_stream(&mut handle, &mut stream);
         assert_outcome(actual, message);
     }
@@ -891,10 +836,7 @@ fn a_bind_or_bind_stream_nested_deep_enough_to_overflow_the_stack_is_refused_and
 
     /// # Safety
     /// `out` must point to exclusively writable, aligned storage for an Arrow schema.
-    unsafe extern "C" fn deep_schema(
-        _: *mut FFI_ArrowArrayStream,
-        out: *mut FFI_ArrowSchema,
-    ) -> std::ffi::c_int {
+    unsafe extern "C" fn deep_schema(_: *mut FFI_ArrowArrayStream, out: *mut FFI_ArrowSchema) -> std::ffi::c_int {
         // SAFETY: The driver passes writable, empty schema storage it takes ownership of.
         unsafe { std::ptr::write(out, nested_schema(STACK_OVERFLOWING_DEPTH, &RELEASED)) };
         0

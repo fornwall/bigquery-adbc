@@ -1,12 +1,10 @@
 use super::*;
 use crate::ffi::abi::{
-    ADBC_STATUS_INVALID_ARGUMENT, ADBC_STATUS_INVALID_STATE, ADBC_STATUS_NOT_FOUND,
-    ADBC_STATUS_NOT_IMPLEMENTED, ADBC_STATUS_OK,
+    ADBC_STATUS_INVALID_ARGUMENT, ADBC_STATUS_INVALID_STATE, ADBC_STATUS_NOT_FOUND, ADBC_STATUS_NOT_IMPLEMENTED,
+    ADBC_STATUS_OK,
 };
 use crate::ffi::options::{get_option_int, new_handle, release_handle, set_option_int};
-use crate::ffi::test_support::{
-    allocated, assert_refused, call, get, initialized_database, null, release, set,
-};
+use crate::ffi::test_support::{allocated, assert_refused, call, get, initialized_database, null, release, set};
 
 fn init(database: &mut AdbcDatabase) -> AdbcStatusCode {
     // SAFETY: The handle is exclusively borrowed; the error output is optional.
@@ -38,11 +36,7 @@ fn a_second_new_on_a_populated_handle_is_refused() {
         // SAFETY: The handle is a writable local; new_handle checks the already-populated slot.
         unsafe { new_handle(&raw mut database, error) }
     });
-    assert_refused(
-        refusal,
-        ADBC_STATUS_INVALID_STATE,
-        "already holds a driver object",
-    );
+    assert_refused(refusal, ADBC_STATUS_INVALID_STATE, "already holds a driver object");
     assert_eq!(database.private_data, first);
     release(&mut database);
 }
@@ -54,10 +48,7 @@ fn pre_init_aliases_share_the_last_value_and_can_correct_a_failed_init() {
         ("adbc.bigquery.sql.auth_type", "bigquery.auth_type"),
     ] {
         let mut database: AdbcDatabase = allocated();
-        assert_eq!(
-            set(&mut database, "uri", "bigquery:///a-project").0,
-            ADBC_STATUS_OK
-        );
+        assert_eq!(set(&mut database, "uri", "bigquery:///a-project").0, ADBC_STATUS_OK);
         assert_eq!(set(&mut database, first, "no-such-auth").0, ADBC_STATUS_OK);
         assert_eq!(init(&mut database), ADBC_STATUS_INVALID_ARGUMENT);
         assert_eq!(set(&mut database, second, "anonymous").0, ADBC_STATUS_OK);
@@ -68,10 +59,7 @@ fn pre_init_aliases_share_the_last_value_and_can_correct_a_failed_init() {
         );
         assert_eq!(get(&mut database, first).unwrap(), "anonymous");
         // The failed Init kept the other buffered options for the retry.
-        assert_eq!(
-            get(&mut database, "adbc.bigquery.sql.project_id").unwrap(),
-            "a-project"
-        );
+        assert_eq!(get(&mut database, "adbc.bigquery.sql.project_id").unwrap(), "a-project");
         release(&mut database);
 
         let mut database: AdbcDatabase = allocated();
@@ -110,10 +98,7 @@ fn a_released_handle_rejects_every_call_including_a_second_release() {
         set(&mut database, endpoint, "http://127.0.0.1:2").0,
         ADBC_STATUS_INVALID_STATE
     );
-    assert_eq!(
-        get(&mut database, endpoint).unwrap_err().0,
-        ADBC_STATUS_INVALID_STATE
-    );
+    assert_eq!(get(&mut database, endpoint).unwrap_err().0, ADBC_STATUS_INVALID_STATE);
 }
 
 /// Every database option is a string, so the typed getters must refuse rather than return a

@@ -60,11 +60,7 @@ impl DatasetLookup {
 
     /// One `location` row for an existing dataset, none for a missing one. Any other failure,
     /// including a missing project, is an error: it says nothing about the dataset.
-    pub(crate) fn execute(
-        &self,
-        context: &ExecutionContext,
-        operation: &Operation,
-    ) -> Result<RecordBatch> {
+    pub(crate) fn execute(&self, context: &ExecutionContext, operation: &Operation) -> Result<RecordBatch> {
         let dataset = DatasetId {
             project_id: self.project_id.as_str(),
             dataset_id: &self.dataset_id,
@@ -72,15 +68,13 @@ impl DatasetLookup {
         let client = context.state.metadata_client(&context.runtime)?;
         // Not the connection's location cache, which outlives a dropped dataset: this answers
         // whether the dataset exists now.
-        let location = context.runtime.block_on(Box::pin(
-            client.get_dataset_location(Some(operation), dataset),
-        ));
+        let location = context
+            .runtime
+            .block_on(Box::pin(client.get_dataset_location(Some(operation), dataset)));
         match location {
             Ok(location) => location_batch(Some(&location)),
             Err(source) if source.is_missing_dataset() => location_batch(None),
-            Err(source) => Err(source.into_error(&format!(
-                "failed to get the location of BigQuery dataset {dataset}"
-            ))),
+            Err(source) => Err(source.into_error(&format!("failed to get the location of BigQuery dataset {dataset}"))),
         }
     }
 }

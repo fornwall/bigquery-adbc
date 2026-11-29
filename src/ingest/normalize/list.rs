@@ -13,8 +13,7 @@ use std::sync::Arc;
 
 use adbc_core::error::{Result, Status};
 use arrow_array::{
-    Array, ArrayRef, GenericListArray, GenericListViewArray, ListArray, OffsetSizeTrait,
-    new_empty_array,
+    Array, ArrayRef, GenericListArray, GenericListViewArray, ListArray, OffsetSizeTrait, new_empty_array,
 };
 use arrow_buffer::{ArrowNativeType, OffsetBuffer};
 use arrow_data::transform::MutableArrayData;
@@ -34,38 +33,29 @@ pub(super) fn normalize_list_column(
     // Gather before validation so NULL entries can hide invalid values. Use the original child
     // coordinates: compaction already builds fresh offsets and needs no intermediate window.
     if array.offsets().has_non_empty_nulls(array.nulls()) {
-        return normalize_noncanonical_list_column(
-            array.values(),
-            array.len(),
-            item,
-            site,
-            |index| offset_value_range(array, index),
-        );
+        return normalize_noncanonical_list_column(array.values(), array.len(), item, site, |index| {
+            offset_value_range(array, index)
+        });
     }
     let (start, child) = list_value_window(array);
     // The child holds every entry's values end to end, so a rejection below this point is
     // located by the offsets that address them rather than by an index into the child.
-    let values = normalize_column(
-        &child,
-        item,
-        &site.list_elements(array.value_offsets(), start),
-    )?;
+    let values = normalize_column(&child, item, &site.list_elements(array.value_offsets(), start))?;
     // NULL lists become empty arrays. Reuse unchanged lists, but compare the item field too:
     // normalization may attach decimal metadata without changing its physical values.
-    let normalized =
-        if array.null_count() == 0 && Arc::ptr_eq(&child, &values) && array.value_field() == item {
-            column.clone()
-        } else {
-            let offsets = array.offsets().clone().subtract(array.offsets().first());
-            Arc::new(
-                ListArray::try_new(item.clone(), offsets, values, None).map_err(|source| {
-                    error(
-                        format!("BigQuery ingest list field {field_name:?} is invalid: {source}"),
-                        Status::InvalidData,
-                    )
-                })?,
-            )
-        };
+    let normalized = if array.null_count() == 0 && Arc::ptr_eq(&child, &values) && array.value_field() == item {
+        column.clone()
+    } else {
+        let offsets = array.offsets().clone().subtract(array.offsets().first());
+        Arc::new(
+            ListArray::try_new(item.clone(), offsets, values, None).map_err(|source| {
+                error(
+                    format!("BigQuery ingest list field {field_name:?} is invalid: {source}"),
+                    Status::InvalidData,
+                )
+            })?,
+        )
+    };
     reject_null_list_elements(&normalized, site)?;
     Ok(normalized)
 }
@@ -126,8 +116,7 @@ fn compact_list_ranges(
     normalized_offsets.push(normalized_length);
     for index in 0..length {
         if let Some((start, end)) = value_range(index) {
-            normalized_length =
-                checked_list_length_add(normalized_length, end - start, field_name)?;
+            normalized_length = checked_list_length_add(normalized_length, end - start, field_name)?;
             if start != end {
                 if let Some((_, retained_end)) = retained_ranges.last_mut()
                     && *retained_end == start
@@ -183,8 +172,7 @@ pub(super) fn normalize_noncanonical_list_column(
     value_range: impl FnMut(usize) -> Option<(usize, usize)>,
 ) -> Result<ArrayRef> {
     let field_name = site.name();
-    let (normalized_offsets, retained_ranges) =
-        compact_list_ranges(length, field_name, value_range)?;
+    let (normalized_offsets, retained_ranges) = compact_list_ranges(length, field_name, value_range)?;
     let values = gather_retained_values(values, &retained_ranges, item.data_type(), field_name)?;
     let values = if retained_ranges.is_empty() {
         // An empty gather already carries the normalized item type.
@@ -195,21 +183,14 @@ pub(super) fn normalize_noncanonical_list_column(
         normalize_column(&values, item, &site.list_elements(&normalized_offsets, 0))?
     };
 
-    let normalized = ListArray::try_new(
-        item.clone(),
-        OffsetBuffer::new(normalized_offsets.into()),
-        values,
-        None,
-    )
-    .map(|array| Arc::new(array) as ArrayRef)
-    .map_err(|source| {
-        error(
-            format!(
-                "failed to build normalized BigQuery ingest list field {field_name:?}: {source}"
-            ),
-            Status::InvalidData,
-        )
-    })?;
+    let normalized = ListArray::try_new(item.clone(), OffsetBuffer::new(normalized_offsets.into()), values, None)
+        .map(|array| Arc::new(array) as ArrayRef)
+        .map_err(|source| {
+            error(
+                format!("failed to build normalized BigQuery ingest list field {field_name:?}: {source}"),
+                Status::InvalidData,
+            )
+        })?;
     reject_null_list_elements(&normalized, site)?;
     Ok(normalized)
 }

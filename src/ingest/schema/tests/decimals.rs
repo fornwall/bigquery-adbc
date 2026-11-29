@@ -15,13 +15,7 @@ fn normalizes_every_arrow_decimal_width_by_value_domain() {
         columns
             .iter()
             .enumerate()
-            .map(|(index, column)| {
-                Field::new(
-                    format!("decimal_{index}"),
-                    column.data_type().clone(),
-                    false,
-                )
-            })
+            .map(|(index, column)| Field::new(format!("decimal_{index}"), column.data_type().clone(), false))
             .collect::<Vec<_>>(),
     ));
     let normalized_schema = Arc::new(normalize_schema(&schema).unwrap());
@@ -54,16 +48,9 @@ fn normalizes_every_arrow_decimal_width_by_value_domain() {
         ]
     );
 
-    let normalized = normalize_batch(
-        RecordBatch::try_new(schema, columns).unwrap(),
-        normalized_schema,
-    )
-    .unwrap();
+    let normalized = normalize_batch(RecordBatch::try_new(schema, columns).unwrap(), normalized_schema).unwrap();
     assert_eq!(column_as::<Decimal128Array>(&normalized, 0).value(0), 123);
-    assert_eq!(
-        column_as::<Decimal128Array>(&normalized, 1).value(0),
-        -12_000
-    );
+    assert_eq!(column_as::<Decimal128Array>(&normalized, 1).value(0), -12_000);
     assert_eq!(
         column_as::<Decimal256Array>(&normalized, 2).value(0),
         i256::from_i128(123)
@@ -73,32 +60,20 @@ fn normalizes_every_arrow_decimal_width_by_value_domain() {
 
 #[test]
 fn preserves_explicit_decimal_ingest_types() {
-    let scalar = bigquery_typed(
-        Field::new("scalar", DataType::Decimal256(38, 9), false),
-        "BIGNUMERIC",
-    );
+    let scalar = bigquery_typed(Field::new("scalar", DataType::Decimal256(38, 9), false), "BIGNUMERIC");
     let repeated = bigquery_typed(
-        Field::new(
-            "repeated",
-            DataType::new_list(DataType::Decimal256(38, 9), true),
-            false,
-        ),
+        Field::new("repeated", DataType::new_list(DataType::Decimal256(38, 9), true), false),
         "ARRAY<BIGNUMERIC>",
     );
     let normalized = normalize_schema(&Schema::new(vec![scalar, repeated])).unwrap();
 
-    assert_eq!(
-        normalized.field(0).data_type(),
-        &DataType::Decimal256(38, 9)
-    );
+    assert_eq!(normalized.field(0).data_type(), &DataType::Decimal256(38, 9));
     let DataType::List(item) = normalized.field(1).data_type() else {
         panic!("expected a normalized decimal list")
     };
     assert_eq!(item.data_type(), &DataType::Decimal256(38, 9));
     assert_eq!(
-        item.metadata()
-            .get(BIGQUERY_TYPE_METADATA_KEY)
-            .map(String::as_str),
+        item.metadata().get(BIGQUERY_TYPE_METADATA_KEY).map(String::as_str),
         Some("BIGNUMERIC")
     );
 
@@ -142,11 +117,7 @@ fn the_widest_bignumeric_ingests_back_as_a_parameter_free_column() {
             .iter()
             .map(|field| (field.r#type.as_str(), field.precision, field.scale))
             .collect::<Vec<_>>(),
-        [
-            ("BIGNUMERIC", 0, 0),
-            ("BIGNUMERIC", 0, 0),
-            ("BIGNUMERIC", 75, 38),
-        ]
+        [("BIGNUMERIC", 0, 0), ("BIGNUMERIC", 0, 0), ("BIGNUMERIC", 75, 38),]
     );
     assert_eq!(
         create_or_replace_table_ddl("`p.d.t`", &bigquery).unwrap(),
@@ -182,11 +153,7 @@ fn array_element_decimals_are_written_at_their_type_s_full_scale() {
             None,
         ))
     };
-    let numeric = list_of(decimal_array(
-        Decimal128Array::from(vec![1, -9_999_999_999]),
-        10,
-        2,
-    ));
+    let numeric = list_of(decimal_array(Decimal128Array::from(vec![1, -9_999_999_999]), 10, 2));
     let bignumeric = list_of(decimal_array(
         Decimal256Array::from(vec![i256::ONE, i256::MINUS_ONE]),
         48,
@@ -198,10 +165,7 @@ fn array_element_decimals_are_written_at_their_type_s_full_scale() {
             Field::new("xs", nested_values.data_type().clone(), true),
             Field::new("x", DataType::Decimal128(10, 2), true),
         ]),
-        vec![
-            nested_values,
-            decimal_array(Decimal128Array::from(vec![1]), 10, 2),
-        ],
+        vec![nested_values, decimal_array(Decimal128Array::from(vec![1]), 10, 2)],
         None,
     )) as ArrayRef;
     let scalar = decimal_array(Decimal128Array::from(vec![1]), 10, 2);
@@ -257,10 +221,7 @@ fn declaring(field: Field, precision: &str, scale: &str) -> Field {
         crate::BIGQUERY_FIELD_METADATA_PRECISION.to_owned(),
         precision.to_owned(),
     );
-    metadata.insert(
-        crate::BIGQUERY_FIELD_METADATA_SCALE.to_owned(),
-        scale.to_owned(),
-    );
+    metadata.insert(crate::BIGQUERY_FIELD_METADATA_SCALE.to_owned(), scale.to_owned());
     field.with_metadata(metadata)
 }
 
@@ -270,30 +231,20 @@ fn declaring(field: Field, precision: &str, scale: &str) -> Field {
 #[test]
 fn a_declared_decimal_shape_survives_a_read_and_an_ingest_back() {
     let numeric = declaring(
-        bigquery_typed(
-            Field::new("amount", DataType::Decimal128(38, 9), true),
-            "NUMERIC",
-        ),
+        bigquery_typed(Field::new("amount", DataType::Decimal128(38, 9), true), "NUMERIC"),
         "10",
         "2",
     );
     // A BIGNUMERIC whose shape NUMERIC could hold keeps its family.
     let bignumeric = declaring(
-        bigquery_typed(
-            Field::new("big", DataType::Decimal256(76, 38), true),
-            "BIGNUMERIC",
-        ),
+        bigquery_typed(Field::new("big", DataType::Decimal256(76, 38), true), "BIGNUMERIC"),
         "10",
         "2",
     );
     // An array declares its elements' shape on the array column.
     let amounts = declaring(
         bigquery_typed(
-            Field::new_list(
-                "amounts",
-                Field::new("item", DataType::Decimal128(38, 9), true),
-                true,
-            ),
+            Field::new_list("amounts", Field::new("item", DataType::Decimal128(38, 9), true), true),
             "ARRAY<NUMERIC>",
         ),
         "10",
@@ -301,14 +252,8 @@ fn a_declared_decimal_shape_survives_a_read_and_an_ingest_back() {
     );
     let schema = Arc::new(Schema::new(vec![numeric, bignumeric, amounts]));
     let normalized = normalize_schema(&schema).unwrap();
-    assert_eq!(
-        normalized.field(0).data_type(),
-        &DataType::Decimal128(10, 2)
-    );
-    assert_eq!(
-        normalized.field(1).data_type(),
-        &DataType::Decimal256(10, 2)
-    );
+    assert_eq!(normalized.field(0).data_type(), &DataType::Decimal128(10, 2));
+    assert_eq!(normalized.field(1).data_type(), &DataType::Decimal256(10, 2));
     let table = arrow_schema_to_bigquery(&normalized).unwrap();
     assert_eq!(
         table_schema_shapes(&table),
@@ -324,9 +269,7 @@ fn a_declared_decimal_shape_survives_a_read_and_an_ingest_back() {
         vec![
             decimal_array(Decimal128Array::from(vec![Some(1_230_000_000)]), 38, 9),
             decimal_array(
-                Decimal256Array::from(vec![Some(
-                    i256::from_i128(45) * i256::from_i128(10_i128.pow(36)),
-                )]),
+                Decimal256Array::from(vec![Some(i256::from_i128(45) * i256::from_i128(10_i128.pow(36)))]),
                 76,
                 38,
             ),
@@ -343,16 +286,10 @@ fn a_declared_decimal_shape_survives_a_read_and_an_ingest_back() {
     let wire = Arc::new(storage_write_schema(&normalized));
     let written = normalize_batch(batch, wire).unwrap();
     assert_eq!(column_as::<Decimal128Array>(&written, 0).value(0), 123);
-    assert_eq!(
-        column_as::<Decimal256Array>(&written, 1).value(0),
-        i256::from_i128(45)
-    );
+    assert_eq!(column_as::<Decimal256Array>(&written, 1).value(0), i256::from_i128(45));
     // An element travels at NUMERIC's full scale, where Storage Write reads it.
     let elements = column_as::<ListArray>(&written, 2).value(0);
-    assert_eq!(
-        array_as::<Decimal128Array>(&elements).value(0),
-        12_340_000_000
-    );
+    assert_eq!(array_as::<Decimal128Array>(&elements).value(0), 12_340_000_000);
 }
 
 /// A declared shape the column type cannot have is refused by its field.
@@ -418,8 +355,7 @@ fn declared_decimal_shapes_do_not_bypass_source_precision() {
             "2",
             "0",
         )]));
-        let failure =
-            normalize_own(RecordBatch::try_new(schema, vec![column]).unwrap()).unwrap_err();
+        let failure = normalize_own(RecordBatch::try_new(schema, vec![column]).unwrap()).unwrap_err();
         assert_eq!(failure.status, Status::InvalidData);
         assert_eq!(
             failure.message,
@@ -433,13 +369,6 @@ fn table_schema_shapes(table: &TableSchema) -> Vec<(&str, &str, i64, i64)> {
     table
         .fields
         .iter()
-        .map(|field| {
-            (
-                field.r#type.as_str(),
-                field.mode.as_str(),
-                field.precision,
-                field.scale,
-            )
-        })
+        .map(|field| (field.r#type.as_str(), field.mode.as_str(), field.precision, field.scale))
         .collect()
 }

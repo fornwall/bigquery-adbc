@@ -1,7 +1,4 @@
-use super::{
-    civil_from_days, days_from_civil, nanoseconds_to_microseconds,
-    truncate_to_microsecond_precision,
-};
+use super::{civil_from_days, days_from_civil, nanoseconds_to_microseconds, truncate_to_microsecond_precision};
 
 #[test]
 fn truncates_towards_zero() {
@@ -15,10 +12,7 @@ fn truncates_towards_zero() {
         (-1_999, -1, -1_000),
     ] {
         assert_eq!(nanoseconds_to_microseconds(nanoseconds), microseconds);
-        assert_eq!(
-            truncate_to_microsecond_precision(nanoseconds),
-            aligned_nanoseconds
-        );
+        assert_eq!(truncate_to_microsecond_precision(nanoseconds), aligned_nanoseconds);
     }
 }
 
@@ -28,14 +22,8 @@ fn interval_bounds_are_inclusive() {
 
     assert_eq!(check_interval_months_days(120_000, 3_660_000), Ok(()));
     assert_eq!(check_interval_months_days(-120_000, -3_660_000), Ok(()));
-    assert_eq!(
-        check_interval_months_days(120_001, 0),
-        Err(IntervalOutOfRange::Months)
-    );
-    assert_eq!(
-        check_interval_months_days(0, -3_660_001),
-        Err(IntervalOutOfRange::Days)
-    );
+    assert_eq!(check_interval_months_days(120_001, 0), Err(IntervalOutOfRange::Months));
+    assert_eq!(check_interval_months_days(0, -3_660_001), Err(IntervalOutOfRange::Days));
     assert_eq!(IntervalOutOfRange::Months.to_string(), "month component");
     assert_eq!(IntervalOutOfRange::Days.to_string(), "day component");
 }

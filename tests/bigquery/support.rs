@@ -10,13 +10,13 @@ use adbc_core::{Connection, Database, Driver, Optionable, Statement};
 use adbc_driver_bigquery::{
     BIGQUERY_SCHEMA_METADATA_JOB_KEYS, BIGQUERY_SCHEMA_METADATA_QUERY_ID,
     BIGQUERY_SCHEMA_METADATA_QUERY_TOTAL_BYTES_PROCESSED, BIGQUERY_SCHEMA_METADATA_SLOT_MILLIS,
-    BIGQUERY_SCHEMA_METADATA_TOTAL_BYTES_BILLED, BigQueryConnection, BigQueryDatabase,
-    BigQueryDatabaseOption, BigQueryDriver, BigQueryStatement, BigQueryStatementOption,
+    BIGQUERY_SCHEMA_METADATA_TOTAL_BYTES_BILLED, BigQueryConnection, BigQueryDatabase, BigQueryDatabaseOption,
+    BigQueryDriver, BigQueryStatement, BigQueryStatementOption,
 };
 use arrow_array::{
-    Array, ArrayRef, BooleanArray, Date32Array, Decimal32Array, Decimal64Array, Decimal128Array,
-    Decimal256Array, Int64Array, IntervalMonthDayNanoArray, ListArray, RecordBatch,
-    RecordBatchReader, StringArray, StructArray, TimestampMicrosecondArray,
+    Array, ArrayRef, BooleanArray, Date32Array, Decimal32Array, Decimal64Array, Decimal128Array, Decimal256Array,
+    Int64Array, IntervalMonthDayNanoArray, ListArray, RecordBatch, RecordBatchReader, StringArray, StructArray,
+    TimestampMicrosecondArray,
 };
 use arrow_buffer::{IntervalMonthDayNano, i256};
 use arrow_schema::{ArrowError, DataType, Field, Schema};
@@ -33,10 +33,7 @@ pub(crate) fn scratch_bucket() -> &'static str {
     BUCKET.get_or_init(|| format!("{}-adbc-scratch", project()))
 }
 
-pub(crate) fn db_option(
-    key: BigQueryDatabaseOption,
-    value: impl Into<OptionValue>,
-) -> (OptionDatabase, OptionValue) {
+pub(crate) fn db_option(key: BigQueryDatabaseOption, value: impl Into<OptionValue>) -> (OptionDatabase, OptionValue) {
     (key.into(), value.into())
 }
 
@@ -48,9 +45,7 @@ pub(crate) fn project_and_dataset_options() -> [(OptionDatabase, OptionValue); 2
 }
 
 #[track_caller]
-pub(crate) fn open_database(
-    options: impl IntoIterator<Item = (OptionDatabase, OptionValue)>,
-) -> BigQueryDatabase {
+pub(crate) fn open_database(options: impl IntoIterator<Item = (OptionDatabase, OptionValue)>) -> BigQueryDatabase {
     try_open_database(options).unwrap()
 }
 
@@ -58,17 +53,11 @@ fn try_open_database(
     options: impl IntoIterator<Item = (OptionDatabase, OptionValue)>,
 ) -> Result<BigQueryDatabase, Error> {
     project();
-    BigQueryDriver::try_new()?.new_database_with_opts(
-        options
-            .into_iter()
-            .chain(crate::backend::database_options()?),
-    )
+    BigQueryDriver::try_new()?.new_database_with_opts(options.into_iter().chain(crate::backend::database_options()?))
 }
 
 #[track_caller]
-pub(crate) fn connect_with(
-    options: impl IntoIterator<Item = (OptionDatabase, OptionValue)>,
-) -> BigQueryConnection {
+pub(crate) fn connect_with(options: impl IntoIterator<Item = (OptionDatabase, OptionValue)>) -> BigQueryConnection {
     open_database(options).new_connection().unwrap()
 }
 
@@ -107,11 +96,7 @@ pub(crate) fn prepare_query(connection: &mut BigQueryConnection, sql: &str) -> B
 
 /// Sets one option, panicking on failure.
 #[track_caller]
-pub(crate) fn set_option<T: Optionable>(
-    object: &mut T,
-    key: impl Into<T::Option>,
-    value: impl Into<OptionValue>,
-) {
+pub(crate) fn set_option<T: Optionable>(object: &mut T, key: impl Into<T::Option>, value: impl Into<OptionValue>) {
     object.set_option(key.into(), value.into()).unwrap();
 }
 
@@ -123,16 +108,9 @@ pub(crate) fn option_string<T: Optionable>(object: &T, key: impl Into<T::Option>
 
 /// A statement in named-parameter mode carrying `sql`.
 #[track_caller]
-pub(crate) fn named_parameter_query(
-    connection: &mut BigQueryConnection,
-    sql: &str,
-) -> BigQueryStatement {
+pub(crate) fn named_parameter_query(connection: &mut BigQueryConnection, sql: &str) -> BigQueryStatement {
     let mut statement = connection.new_statement().unwrap();
-    set_option(
-        &mut statement,
-        BigQueryStatementOption::ParameterMode,
-        "named",
-    );
+    set_option(&mut statement, BigQueryStatementOption::ParameterMode, "named");
     statement.set_sql_query(sql).unwrap();
     statement
 }
@@ -212,8 +190,7 @@ impl Drop for DropTable {
     fn drop(&mut self) {
         let project = project();
         let dropped = || -> Result<(), Error> {
-            let mut connection =
-                try_open_database(project_and_dataset_options())?.new_connection()?;
+            let mut connection = try_open_database(project_and_dataset_options())?.new_connection()?;
             let mut statement = connection.new_statement()?;
             statement.set_sql_query(format!("DROP {} IF EXISTS `{}`", self.object, self.name))?;
             statement.execute_update()?;
@@ -221,10 +198,7 @@ impl Drop for DropTable {
         };
         if let Err(error) = dropped() {
             report_failed_cleanup(
-                &format!(
-                    "drop {} `{project}.{SCRATCH_DATASET}.{}`",
-                    self.object, self.name
-                ),
+                &format!("drop {} `{project}.{SCRATCH_DATASET}.{}`", self.object, self.name),
                 &error,
             );
         }
@@ -300,11 +274,7 @@ pub(crate) fn ingest(
 
 /// Ingests `batch` into a new `table`.
 #[track_caller]
-pub(crate) fn ingest_batch(
-    connection: &mut BigQueryConnection,
-    table: &str,
-    batch: RecordBatch,
-) -> Option<i64> {
+pub(crate) fn ingest_batch(connection: &mut BigQueryConnection, table: &str, batch: RecordBatch) -> Option<i64> {
     ingest(connection, table, IngestMode::Create, batch).unwrap()
 }
 
@@ -315,13 +285,10 @@ pub(crate) fn int64_batch(name: &str, values: Vec<i64>) -> RecordBatch {
 
 #[track_caller]
 pub(crate) fn typed<T: 'static>(array: &dyn Array) -> &T {
-    array.as_any().downcast_ref::<T>().unwrap_or_else(|| {
-        panic!(
-            "expected a {}, found {}",
-            std::any::type_name::<T>(),
-            array.data_type()
-        )
-    })
+    array
+        .as_any()
+        .downcast_ref::<T>()
+        .unwrap_or_else(|| panic!("expected a {}, found {}", std::any::type_name::<T>(), array.data_type()))
 }
 
 #[track_caller]
@@ -344,10 +311,7 @@ pub(crate) fn ts_value(array: &ArrayRef) -> i64 {
 
 #[track_caller]
 pub(crate) fn i64_at(batch: &RecordBatch, column: usize) -> i64 {
-    assert!(
-        batch.column(column).is_valid(0),
-        "expected a non-null integer"
-    );
+    assert!(batch.column(column).is_valid(0), "expected a non-null integer");
     typed::<Int64Array>(batch.column(column)).value(0)
 }
 
@@ -358,10 +322,7 @@ pub(crate) fn str_at(batch: &RecordBatch, column: usize) -> &str {
 
 #[track_caller]
 pub(crate) fn bool_at(batch: &RecordBatch, column: usize) -> bool {
-    assert!(
-        batch.column(column).is_valid(0),
-        "expected a non-null boolean"
-    );
+    assert!(batch.column(column).is_valid(0), "expected a non-null boolean");
     typed::<BooleanArray>(batch.column(column)).value(0)
 }
 
@@ -377,10 +338,7 @@ pub(crate) fn ts_at(batch: &RecordBatch, column: usize) -> i64 {
 
 #[track_caller]
 pub(crate) fn interval_at(batch: &RecordBatch, column: usize) -> IntervalMonthDayNano {
-    assert!(
-        batch.column(column).is_valid(0),
-        "expected a non-null interval"
-    );
+    assert!(batch.column(column).is_valid(0), "expected a non-null interval");
     typed::<IntervalMonthDayNanoArray>(batch.column(column)).value(0)
 }
 
@@ -409,15 +367,10 @@ pub(crate) fn all_struct_values(array: &ArrayRef) -> StructArray {
 
 /// The single batch of `reader`, asserting it is then exhausted.
 #[track_caller]
-pub(crate) fn only_batch(
-    reader: impl IntoIterator<Item = Result<RecordBatch, ArrowError>>,
-) -> RecordBatch {
+pub(crate) fn only_batch(reader: impl IntoIterator<Item = Result<RecordBatch, ArrowError>>) -> RecordBatch {
     let mut reader = reader.into_iter();
     let batch = reader.next().expect("the result has no batch").unwrap();
-    assert!(
-        reader.next().is_none(),
-        "the result has more than one batch"
-    );
+    assert!(reader.next().is_none(), "the result has more than one batch");
     batch
 }
 
@@ -473,10 +426,7 @@ pub(crate) fn assert_harvested_job_statistics(metadata: &arrow_schema::Metadata,
         let value: i64 = value
             .parse()
             .unwrap_or_else(|_| panic!("{what}: {key} is {value:?}, not a decimal integer"));
-        assert!(
-            value > 0,
-            "{what}: {key} is {value}, but the query read a table"
-        );
+        assert!(value > 0, "{what}: {key} is {value}, but the query read a table");
     }
 }
 
@@ -515,11 +465,7 @@ pub(crate) fn int64_column(batches: &[RecordBatch]) -> Vec<i64> {
         .iter()
         .flat_map(|batch| {
             let column = typed::<Int64Array>(batch.column(0));
-            assert_eq!(
-                column.null_count(),
-                0,
-                "unexpected NULL in the first column"
-            );
+            assert_eq!(column.null_count(), 0, "unexpected NULL in the first column");
             column.values().iter().copied()
         })
         .collect()
@@ -542,23 +488,14 @@ pub(crate) fn decimal_domain_batch() -> RecordBatch {
         Field::new("negative_scale", DataType::Decimal64(2, -3), false),
         Field::new("decimal128", DataType::Decimal128(38, 20), false),
         Field::new("decimal256", DataType::Decimal256(38, 9), false),
-        Field::new("explicit_bignumeric", DataType::Decimal256(38, 9), false).with_metadata(
-            HashMap::from([("BIGQUERY:type".to_owned(), "BIGNUMERIC".to_owned())]),
-        ),
+        Field::new("explicit_bignumeric", DataType::Decimal256(38, 9), false)
+            .with_metadata(HashMap::from([("BIGQUERY:type".to_owned(), "BIGNUMERIC".to_owned())])),
     ]));
     RecordBatch::try_new(
         schema,
         vec![
-            Arc::new(
-                Decimal32Array::from(vec![123])
-                    .with_precision_and_scale(3, 2)
-                    .unwrap(),
-            ),
-            Arc::new(
-                Decimal64Array::from(vec![-12])
-                    .with_precision_and_scale(2, -3)
-                    .unwrap(),
-            ),
+            Arc::new(Decimal32Array::from(vec![123]).with_precision_and_scale(3, 2).unwrap()),
+            Arc::new(Decimal64Array::from(vec![-12]).with_precision_and_scale(2, -3).unwrap()),
             Arc::new(
                 Decimal128Array::from(vec![123])
                     .with_precision_and_scale(38, 20)
@@ -583,16 +520,10 @@ pub(crate) fn decimal_domain_batch() -> RecordBatch {
 /// spelled with `prefix`: `@` for parameters, empty for a table's columns.
 pub(crate) fn decimal_domain_select(prefix: &str) -> String {
     let schema = decimal_domain_batch().schema();
-    let names = schema
-        .fields()
-        .iter()
-        .map(|field| format!("{prefix}{}", field.name()));
+    let names = schema.fields().iter().map(|field| format!("{prefix}{}", field.name()));
     let casts = names.clone().map(|name| format!("CAST({name} AS STRING)"));
     let types = names.map(|name| format!("TYPEOF({name})"));
-    format!(
-        "SELECT {}",
-        casts.chain(types).collect::<Vec<_>>().join(", ")
-    )
+    format!("SELECT {}", casts.chain(types).collect::<Vec<_>>().join(", "))
 }
 
 #[track_caller]
@@ -619,11 +550,9 @@ pub(crate) fn assert_decimal_domain_result(batch: &RecordBatch) {
 
 /// BIGNUMERIC's largest and smallest values: `i256::MAX` and `i256::MIN` at scale 38, one
 /// significant digit more than `Decimal256(76, 38)` can declare.
-const BIGNUMERIC_MAX: &str =
-    "578960446186580977117854925043439539266.34992332820282019728792003956564819967";
+const BIGNUMERIC_MAX: &str = "578960446186580977117854925043439539266.34992332820282019728792003956564819967";
 /// See [`BIGNUMERIC_MAX`].
-const BIGNUMERIC_MIN: &str =
-    "-578960446186580977117854925043439539266.34992332820282019728792003956564819968";
+const BIGNUMERIC_MIN: &str = "-578960446186580977117854925043439539266.34992332820282019728792003956564819968";
 
 /// One row holding BIGNUMERIC's extremes, as columns `largest` and `smallest`.
 pub(crate) fn bignumeric_extremes_batch() -> RecordBatch {

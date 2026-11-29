@@ -19,9 +19,7 @@ const TABLE: TableId<'_> = TableId {
 
 /// Decodes a dataset listing without reading its entries.
 fn dataset_page(body: &[u8]) -> adbc_core::error::Result<Page<String>> {
-    Page::decode(body, "BigQuery dataset listing", "datasets", |_| {
-        Ok(String::new())
-    })
+    Page::decode(body, "BigQuery dataset listing", "datasets", |_| Ok(String::new()))
 }
 
 fn client() -> MetadataClient {
@@ -219,9 +217,7 @@ fn malformed_documents_are_rejected() {
         let failure = dataset_page(body.as_bytes()).err().unwrap();
         assert_eq!(failure.status, Status::InvalidData, "{token}");
     }
-    let failure = dataset_page(br#"{"datasets": {"first": {}}}"#)
-        .err()
-        .unwrap();
+    let failure = dataset_page(br#"{"datasets": {"first": {}}}"#).err().unwrap();
     assert_eq!(failure.status, Status::InvalidData);
     assert!(failure.message.contains("is not an array"), "{failure:?}");
 }
@@ -281,10 +277,7 @@ fn a_dataset_access_entry_round_trips_the_fields_the_driver_does_not_know() {
 
     let patched = serde_json::to_string(&serde_json::json!({"access": dataset.access})).unwrap();
     assert!(patched.contains(r#""role":"READER""#), "{patched}");
-    assert!(
-        patched.contains(r#""userByEmail":"a@example.com""#),
-        "{patched}"
-    );
+    assert!(patched.contains(r#""userByEmail":"a@example.com""#), "{patched}");
     assert!(
         patched.contains(r#""futureGrant":{"x":1}"#),
         "a blind rewrite of the access list must not drop an entry's unknown fields: {patched}"
@@ -316,10 +309,7 @@ fn a_listing_page_decodes_its_entries_and_its_continuation() {
     assert_eq!(page.items, ["first".to_owned(), String::new()]);
     assert_eq!(page.next_page_token, "page-2");
 
-    let page = runtime
-        .block_on(client.list_tables(None, DATASET, ""))
-        .ok()
-        .unwrap();
+    let page = runtime.block_on(client.list_tables(None, DATASET, "")).ok().unwrap();
     let reference = page.items[0].reference.as_ref().unwrap();
     assert_eq!(
         (reference.dataset_id.as_str(), reference.table_id.as_str()),
@@ -348,10 +338,7 @@ fn a_dataset_lookup_decodes_the_name_bigquery_resolved() {
             project_id: "p",
             dataset_id: "D",
         };
-        let resolved = runtime
-            .block_on(client.get_dataset(None, dataset))
-            .ok()
-            .unwrap();
+        let resolved = runtime.block_on(client.get_dataset(None, dataset)).ok().unwrap();
         assert_eq!(resolved, expected);
         assert_eq!(
             captured.join().unwrap()[0].path(),
@@ -438,11 +425,7 @@ fn metadata_urls_project_every_consumed_response_field() {
     // Every view carries the BigQuery view it asks for.
     for (view, fields, view_parameter) in [
         // The views a metadata listing describes with carry the resolved names.
-        (
-            TableView::Type,
-            "tableReference(datasetId,tableId),type",
-            "BASIC",
-        ),
+        (TableView::Type, "tableReference(datasetId,tableId),type", "BASIC"),
         (TableView::Schema, "schema", "BASIC"),
         (
             TableView::Constraints,
@@ -483,10 +466,7 @@ fn metadata_urls_project_every_consumed_response_field() {
         "/bigquery/v2/projects/test-project/datasets",
         &[
             ("all", "true"),
-            (
-                "fields",
-                "datasets(datasetReference(datasetId)),nextPageToken",
-            ),
+            ("fields", "datasets(datasetReference(datasetId)),nextPageToken"),
             ("maxResults", "1"),
             ("pageToken", "next/page"),
         ],
@@ -495,10 +475,7 @@ fn metadata_urls_project_every_consumed_response_field() {
         &client.table_list_url(dataset, "next/page"),
         "/bigquery/v2/projects/test-project/datasets/dataset/tables",
         &[
-            (
-                "fields",
-                "nextPageToken,tables(tableReference(datasetId,tableId),type)",
-            ),
+            ("fields", "nextPageToken,tables(tableReference(datasetId,tableId),type)"),
             ("maxResults", "1000"),
             ("pageToken", "next/page"),
         ],
@@ -535,14 +512,8 @@ fn a_metadata_read_retries_transient_failures_but_not_a_verdict() {
             None,
         ),
         (vec![rejection(404, "notFound")], Some(Status::NotFound)),
-        (
-            vec![rejection(403, "accessDenied")],
-            Some(Status::Unauthorized),
-        ),
-        (
-            vec![rejection(503, "backendError"); budget],
-            Some(Status::IO),
-        ),
+        (vec![rejection(403, "accessDenied")], Some(Status::Unauthorized)),
+        (vec![rejection(503, "backendError"); budget], Some(Status::IO)),
     ] {
         let runtime = crate::runtime::new_runtime().unwrap();
         let requests = responses.len();
@@ -563,20 +534,13 @@ fn a_metadata_read_retries_transient_failures_but_not_a_verdict() {
 fn a_failed_read_keeps_its_classification_under_the_callers_context() {
     let mut failure = crate::error::error("refused", Status::IO);
     crate::error::record_http_status(&mut failure, reqwest::StatusCode::SERVICE_UNAVAILABLE);
-    let converted =
-        super::MetadataError::Failed(failure).into_error("failed to check ingest target p.d.t");
-    assert_eq!(
-        converted.message,
-        "failed to check ingest target p.d.t: refused"
-    );
+    let converted = super::MetadataError::Failed(failure).into_error("failed to check ingest target p.d.t");
+    assert_eq!(converted.message, "failed to check ingest target p.d.t: refused");
     assert_eq!(converted.status, Status::IO);
     assert_eq!(converted.vendor_code, 503);
     assert_eq!(
         converted.details,
-        Some(vec![(
-            crate::error::DETAIL_HTTP_STATUS.to_owned(),
-            b"503".to_vec()
-        )])
+        Some(vec![(crate::error::DETAIL_HTTP_STATUS.to_owned(), b"503".to_vec())])
     );
 }
 
@@ -591,31 +555,21 @@ fn cancelling_a_blind_patch_during_its_backoff_returns_cancelled() {
 
     use crate::cancellation::OperationCancelHandle;
 
-    let (endpoint, captured) =
-        capture_requests(vec![(503, error_body("backendError", "Backend error."))]);
+    let (endpoint, captured) = capture_requests(vec![(503, error_body("backendError", "Backend error."))]);
     let runtime = crate::runtime::new_runtime().unwrap();
     let client = MetadataClient {
         delays: crate::rest::retry::RetryDelays::flat(Duration::from_secs(3600)),
         ..client_at(&endpoint)
     };
-    let (cancellation, operation) = crate::test_support::cancellation::operation(
-        &runtime,
-        crate::clients::ClientState::for_test(),
-    );
+    let (cancellation, operation) =
+        crate::test_support::cancellation::operation(&runtime, crate::clients::ClientState::for_test());
     let (finished, result) = mpsc::channel();
     let patch_operation = operation.clone();
     let patch = std::thread::spawn(move || {
-        let outcome = runtime.block_on(client.patch_table_description(
-            Some(&patch_operation),
-            TABLE,
-            "A documented relation.",
-        ));
+        let outcome =
+            runtime.block_on(client.patch_table_description(Some(&patch_operation), TABLE, "A documented relation."));
         finished
-            .send(
-                outcome
-                    .err()
-                    .map(|failure| failure.into_error("update p.d.t")),
-            )
+            .send(outcome.err().map(|failure| failure.into_error("update p.d.t")))
             .unwrap();
     });
 
@@ -701,10 +655,7 @@ fn a_table_insert_is_resent_only_after_a_rate_limit() {
         assert_eq!(captured.len(), requests, "{expected:?}");
         for request in &captured {
             assert_eq!(request.raw_body, captured[0].raw_body);
-            assert_eq!(
-                request.path(),
-                "/bigquery/v2/projects/p/datasets/d/tables?fields=etag"
-            );
+            assert_eq!(request.path(), "/bigquery/v2/projects/p/datasets/d/tables?fields=etag");
         }
     }
 }

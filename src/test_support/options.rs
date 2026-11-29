@@ -5,11 +5,7 @@ use adbc_core::error::{Error, Status};
 use adbc_core::options::OptionValue;
 
 #[track_caller]
-pub(crate) fn set_option<T: Optionable>(
-    object: &mut T,
-    key: impl Into<T::Option>,
-    value: impl Into<OptionValue>,
-) {
+pub(crate) fn set_option<T: Optionable>(object: &mut T, key: impl Into<T::Option>, value: impl Into<OptionValue>) {
     object.set_option(key.into(), value.into()).unwrap();
 }
 
@@ -34,11 +30,7 @@ pub(crate) fn option_int<T: Optionable>(object: &T, key: impl Into<T::Option>) -
 
 /// Asserts a string option reads back as `expected`, `None` meaning unset (NOT_FOUND).
 #[track_caller]
-pub(crate) fn assert_string_option<T: Optionable>(
-    object: &T,
-    key: impl Into<T::Option>,
-    expected: Option<&str>,
-) {
+pub(crate) fn assert_string_option<T: Optionable>(object: &T, key: impl Into<T::Option>, expected: Option<&str>) {
     let key = key.into();
     let name = key.as_ref().to_owned();
     match (object.get_option_string(key), expected) {

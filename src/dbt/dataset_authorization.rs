@@ -37,10 +37,7 @@ pub(crate) struct SourceDataset {
 }
 
 impl serde::Serialize for SourceDataset {
-    fn serialize<S: serde::Serializer>(
-        &self,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
         let mut dataset = serializer.serialize_struct("SourceDataset", 2)?;
         dataset.serialize_field("dataset", &self.dataset_id)?;
         dataset.serialize_field("project", self.project_id.as_str())?;
@@ -175,10 +172,7 @@ async fn authorize(
             serde_json::value::to_raw_value(&AccessEntry { view })
                 .map_err(|source| encode_failure("the BigQuery dataset access entry", &source))?,
         );
-        let body = encode_json(
-            &AccessList { access: &access },
-            "the BigQuery dataset access list",
-        )?;
+        let body = encode_json(&AccessList { access: &access }, "the BigQuery dataset access list")?;
         let Err(failure) = Box::pin(client.patch_dataset_access(
             operation,
             dataset,
@@ -228,9 +222,7 @@ fn authorized_view(entry: &serde_json::value::RawValue) -> Option<TableReference
         view: Option<TableReference>,
     }
 
-    serde_json::from_slice::<Entry>(entry.get().as_bytes())
-        .ok()?
-        .view
+    serde_json::from_slice::<Entry>(entry.get().as_bytes()).ok()?.view
 }
 
 /// Parses `{"[[project.]dataset.]view": [{"project": ..., "dataset": ...}, ...]}`, where a view
@@ -249,12 +241,8 @@ pub(crate) fn parse_view_authorizations(
     let object = parse_json_object(value, OPTION, invalid_payload)?;
     let mut views = ViewAuthorizations::new();
     for (view_name, datasets) in object {
-        let view = QualifiedTableName::parse_option(
-            OPTION.as_str(),
-            &view_name,
-            default_project_id,
-            default_dataset_id,
-        )?;
+        let view =
+            QualifiedTableName::parse_option(OPTION.as_str(), &view_name, default_project_id, default_dataset_id)?;
         let serde_json::Value::Array(datasets) = datasets else {
             return Err(invalid_payload());
         };
@@ -272,9 +260,7 @@ pub(crate) fn parse_view_authorizations(
                 index
             }
         };
-        let (_, sources) = views
-            .get_mut(index)
-            .expect("the view was found or inserted");
+        let (_, sources) = views.get_mut(index).expect("the view was found or inserted");
         for dataset in datasets {
             let dataset = parse_source_dataset(&dataset)?;
             if let Err(index) = sources.binary_search(&dataset) {

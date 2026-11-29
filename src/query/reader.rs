@@ -30,24 +30,15 @@ pub(super) fn reader_from_rest_query(
     let result_options = execution.result_options;
     let rest_reference = metadata.job_reference.clone();
     let link = |failure| with_job_link(failure, rest_reference.as_ref());
-    let preliminary_schema = result_schema(
-        metadata.schema.as_ref(),
-        &metadata.statement_type,
-        "BigQuery query",
-    )
-    .map_err(link)?;
+    let preliminary_schema =
+        result_schema(metadata.schema.as_ref(), &metadata.statement_type, "BigQuery query").map_err(link)?;
     let rows_exceed_rest = metadata.rows_exceed_rest;
     // Later rows can exceed REST's row limit even when the first page is narrow. Choose the
     // reader before emitting any rows: switching midway would require matching row order across
     // the two APIs to avoid omissions or duplicates.
     let storage_read = (rows_exceed_rest || page.page_token.is_some())
         && rest_reference.as_ref().is_some_and(|reference| {
-            crate::storage_read::eligible(
-                &execution.state,
-                result_options,
-                reference,
-                &preliminary_schema,
-            )
+            crate::storage_read::eligible(&execution.state, result_options, reference, &preliminary_schema)
         });
 
     // A best-effort jobs.get is needed only for a Storage Read destination table, a response that
@@ -68,8 +59,7 @@ pub(super) fn reader_from_rest_query(
     let mut job_enriched_schema = false;
     if let Some(client) = client.as_ref()
         && let Some(reference) = rest_reference.as_ref()
-        && let Some(mut fetched) =
-            describe_query_job(execution, client, operation.as_ref(), reference)?
+        && let Some(mut fetched) = describe_query_job(execution, client, operation.as_ref(), reference)?
     {
         job_enriched_schema = metadata.absorb_job(&mut fetched);
         if fetched.is_done()
@@ -82,12 +72,7 @@ pub(super) fn reader_from_rest_query(
     // A job can identify a SELECT after the preliminary conversion accepted an absent schema.
     // Recheck that case, but reuse a present schema unless the job supplied a replacement.
     let schema = if job_enriched_schema || metadata.schema.is_none() {
-        result_schema(
-            metadata.schema.as_ref(),
-            &metadata.statement_type,
-            "BigQuery query",
-        )
-        .map_err(link)?
+        result_schema(metadata.schema.as_ref(), &metadata.statement_type, "BigQuery query").map_err(link)?
     } else {
         preliminary_schema
     };
@@ -129,11 +114,7 @@ pub(super) fn reader_from_rest_query(
                 Opened::Fallback(reason) if rows_exceed_rest => {
                     return Err(link(rows_exceed_rest_error(Some(reason))));
                 }
-                Opened::Fallback(reason) => diag!(
-                    Warn,
-                    "reading BigQuery results over REST: {}",
-                    reason.message
-                ),
+                Opened::Fallback(reason) => diag!(Warn, "reading BigQuery results over REST: {}", reason.message),
             }
         }
         // Describing the job, which names its result table, failed; that was reported already.
@@ -153,24 +134,13 @@ pub(super) fn reader_from_rest_query(
         && page.rows.len() <= response::INLINE_RESULT_ROWS
         && page.encoded_len <= response::INLINE_RESULT_BYTES
     {
-        return Ok(resident_reader(
-            execution.runtime.clone(),
-            schema,
-            operation,
-            page.rows,
-        ));
+        return Ok(resident_reader(execution.runtime.clone(), schema, operation, page.rows));
     }
 
     let client = client
         .map_or_else(|| execution.state.rest_job_client(&execution.runtime), Ok)
         .map_err(link)?;
-    let pager = QueryPager::new(
-        client,
-        rest_reference,
-        operation.clone(),
-        page.rows,
-        page.page_token,
-    );
+    let pager = QueryPager::new(client, rest_reference, operation.clone(), page.rows, page.page_token);
     Ok(spawn_result_reader(
         execution.runtime.clone(),
         schema,
@@ -182,17 +152,11 @@ pub(super) fn reader_from_rest_query(
 /// Reports a result only Storage Read can return, when it did not. With the reason a read session
 /// failed, the error keeps that reason's status, so a transient refusal stays retryable; without
 /// one, Storage Read was disabled.
-fn rows_exceed_rest_error(
-    storage_read_failure: Option<adbc_core::error::Error>,
-) -> adbc_core::error::Error {
-    const CONTEXT: &str =
-        "BigQuery cannot return this result over REST because a row exceeds its 20 MiB limit";
+fn rows_exceed_rest_error(storage_read_failure: Option<adbc_core::error::Error>) -> adbc_core::error::Error {
+    const CONTEXT: &str = "BigQuery cannot return this result over REST because a row exceeds its 20 MiB limit";
     match storage_read_failure {
         Some(mut reason) => {
-            reason.message = format!(
-                "{CONTEXT}, and Storage Read could not read it: {}",
-                reason.message
-            );
+            reason.message = format!("{CONTEXT}, and Storage Read could not read it: {}", reason.message);
             reason
         }
         None => error(
@@ -218,16 +182,12 @@ fn describe_query_job(
     operation: Option<&Operation>,
     reference: &JobReference,
 ) -> Result<Option<response::JobResponse>> {
-    match execution.runtime.block_on(direct::fetch_job(
-        client,
-        operation,
-        reference,
-        "query metadata",
-    )) {
+    match execution
+        .runtime
+        .block_on(direct::fetch_job(client, operation, reference, "query metadata"))
+    {
         Ok(job) => Ok(Some(job)),
-        Err(source) if source.status == Status::Cancelled => {
-            Err(with_job_link(source, Some(reference)))
-        }
+        Err(source) if source.status == Status::Cancelled => Err(with_job_link(source, Some(reference))),
         Err(source) => {
             // This request names the destination table a read session opens, so a denial
             // reflects the caller's grants and would recur on every query. Disable Storage Read

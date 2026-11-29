@@ -18,9 +18,7 @@ use std::time::Duration;
 use adbc_core::error::{Result, Status};
 use serde_json::Value as JsonValue;
 
-use super::lro::{
-    Delivery, LroPoller, PollBackoff, operation_failure, resource_name, resource_url,
-};
+use super::lro::{Delivery, LroPoller, PollBackoff, operation_failure, resource_name, resource_url};
 use super::statement::PythonModelOptions;
 use super::{region_segment, resource_path, resource_segment};
 use crate::BigQueryStatementOption;
@@ -52,11 +50,7 @@ impl PythonModelOptions {
 
     /// Creates a Dataproc batch from the configured `batch_yml` and waits for it, answering the
     /// batch's resource name. `batch_id` is optional: Dataproc names the batch when it is unset.
-    pub(crate) fn execute_batch(
-        &self,
-        context: &ExecutionContext,
-        operation: &Operation,
-    ) -> Result<String> {
+    pub(crate) fn execute_batch(&self, context: &ExecutionContext, operation: &Operation) -> Result<String> {
         let what = Submission::Batch.what();
         let parent = self.required(what, BigQueryStatementOption::CreateBatchParent)?;
         let batch_yml = self.required(what, BigQueryStatementOption::CreateBatchBatchYml)?;
@@ -87,14 +81,9 @@ impl PythonModelOptions {
     /// Submits a PySpark job to an existing Dataproc cluster and waits for it, answering the job
     /// ID. Only the cluster and the main python file are configured, as in the fork: dbt 2.0
     /// sends no jars, arguments, properties or labels.
-    pub(crate) fn execute_cluster_job(
-        &self,
-        context: &ExecutionContext,
-        operation: &Operation,
-    ) -> Result<String> {
+    pub(crate) fn execute_cluster_job(&self, context: &ExecutionContext, operation: &Operation) -> Result<String> {
         let what = Submission::ClusterJob.what();
-        let cluster_name =
-            self.required(what, BigQueryStatementOption::DataprocSubmitJobClusterName)?;
+        let cluster_name = self.required(what, BigQueryStatementOption::DataprocSubmitJobClusterName)?;
         let gcs_path = self.required(what, BigQueryStatementOption::DataprocSubmitJobGcsPath)?;
         let region = self.region(what)?;
         let project = self.required(what, BigQueryStatementOption::DataprocProject)?;
@@ -152,11 +141,7 @@ impl PythonModelOptions {
             endpoint,
             what,
             // The timeout starts here and covers submission and polling.
-            PollBackoff::new(
-                INITIAL_POLL_DELAY,
-                MAX_POLL_DELAY,
-                self.pooling_timeout_seconds,
-            ),
+            PollBackoff::new(INITIAL_POLL_DELAY, MAX_POLL_DELAY, self.pooling_timeout_seconds),
         );
 
         context.runtime.block_on(Box::pin(async move {
@@ -268,9 +253,7 @@ fn batch_resource(batch_yml: &str) -> Result<JsonValue> {
         let location = source.location().map_or_else(String::new, |location| {
             format!(" at line {}, column {}", location.line(), location.column())
         });
-        invalid_argument(format!(
-            "BigQuery option {key} is not a valid YAML document{location}"
-        ))
+        invalid_argument(format!("BigQuery option {key} is not a valid YAML document{location}"))
     })?;
     if !batch.is_object() {
         return Err(invalid_argument(format!(

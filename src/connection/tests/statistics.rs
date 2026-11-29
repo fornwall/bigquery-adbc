@@ -30,13 +30,7 @@ fn inaccessible_tables_leave_the_rest_of_the_dataset_discoverable() {
             let (endpoint, requests) = capture_requests(responses);
             let connection = anonymous_connection_at(&endpoint);
 
-            let batch = only_batch(discover_metadata(
-                &connection,
-                depth,
-                None,
-                Some("_hidden"),
-                None,
-            ));
+            let batch = only_batch(discover_metadata(&connection, depth, None, Some("_hidden"), None));
             let schemas = child_structs(batch.column(1));
             assert_eq!(schemas.len(), 1);
             assert_eq!(string_at(schemas.column(0), 0), "_hidden");
@@ -60,11 +54,8 @@ fn an_unavailable_exact_table_falls_back_to_checking_its_dataset() {
             (404, not_found_response()),
             (400, error_body("invalid", "Invalid table ID \"a*b\".")),
         ] {
-            for (status, response, expected_schemas) in
-                [(200, json!({}), 1), (404, not_found_response(), 0)]
-            {
-                let (endpoint, requests) =
-                    capture_requests(vec![table.clone(), (status, response)]);
+            for (status, response, expected_schemas) in [(200, json!({}), 1), (404, not_found_response(), 0)] {
+                let (endpoint, requests) = capture_requests(vec![table.clone(), (status, response)]);
                 let connection = anonymous_connection_at(&endpoint);
                 let batch = only_batch(discover_metadata(
                     &connection,
@@ -108,14 +99,9 @@ fn discovery_propagates_403_reasons_other_than_access_denied() {
                 ("blocked", None, Status::Unauthorized),
                 ("responseTooLarge", None, Status::InvalidArguments),
                 ("someFutureReason", None, Status::Unauthorized),
-                (
-                    "BigQuery API is disabled",
-                    Some(&disabled),
-                    Status::InvalidState,
-                ),
+                ("BigQuery API is disabled", Some(&disabled), Status::InvalidState),
             ] {
-                let refusal =
-                    refusal.map_or_else(|| forbidden_response(Some(reason)), Clone::clone);
+                let refusal = refusal.map_or_else(|| forbidden_response(Some(reason)), Clone::clone);
                 let mut responses = Vec::new();
                 if table_name.is_none() {
                     responses.push((200, json!({"tables": [listed_table("secret")]})));
@@ -129,10 +115,9 @@ fn discovery_propagates_403_reasons_other_than_access_denied() {
                 ));
                 let (endpoint, server) = capture_requests_until_stopped(responses);
                 let connection = anonymous_connection_at(&endpoint);
-                let failure =
-                    discover_metadata(&connection, depth, None, Some("dataset"), table_name)
-                        .err()
-                        .expect("a service restriction must fail discovery");
+                let failure = discover_metadata(&connection, depth, None, Some("dataset"), table_name)
+                    .err()
+                    .expect("a service restriction must fail discovery");
                 assert_eq!(failure.status, status, "{reason}");
                 assert_message(&failure, &[reason, "test-project.dataset.secret"]);
                 let requests = server.stop();
@@ -155,10 +140,7 @@ fn discovery_does_not_hide_dataset_denials_or_direct_schema_errors() {
     for depth in [Some(ObjectDepth::Columns), None] {
         for (db_schema, expected_requests) in [("dataset", 2), ("%", 1)] {
             let (endpoint, requests) =
-                capture_requests(vec![
-                    (403, forbidden_response(Some("accessDenied")));
-                    expected_requests
-                ]);
+                capture_requests(vec![(403, forbidden_response(Some("accessDenied"))); expected_requests]);
             let connection = anonymous_connection_at(&endpoint);
             let failure = discover_metadata(&connection, depth, None, Some(db_schema), None)
                 .err()
@@ -169,8 +151,7 @@ fn discovery_does_not_hide_dataset_denials_or_direct_schema_errors() {
         }
     }
 
-    let (endpoint, requests) =
-        capture_requests(vec![(403, forbidden_response(Some("accessDenied")))]);
+    let (endpoint, requests) = capture_requests(vec![(403, forbidden_response(Some("accessDenied")))]);
     let connection = anonymous_connection_at(&endpoint);
     let failure = connection
         .get_table_schema(None, Some("dataset"), "secret")
@@ -187,14 +168,9 @@ fn a_dataset_whose_tables_cannot_be_listed_drops_out_of_the_enumeration() {
     for depth in [Some(ObjectDepth::Tables), Some(ObjectDepth::Columns), None] {
         for reason in [Some("accessDenied"), None] {
             // The two datasets' listings run concurrently, so each request is answered by path.
-            let expected_requests = if depth == Some(ObjectDepth::Tables) {
-                3
-            } else {
-                4
-            };
-            let (endpoint, requests) = crate::test_support::http::capture_requests_responding(
-                expected_requests,
-                move |request| {
+            let expected_requests = if depth == Some(ObjectDepth::Tables) { 3 } else { 4 };
+            let (endpoint, requests) =
+                crate::test_support::http::capture_requests_responding(expected_requests, move |request| {
                     let path = request.path();
                     Some(if path.contains("/datasets/denied/") {
                         (403, forbidden_response(reason))
@@ -211,8 +187,7 @@ fn a_dataset_whose_tables_cannot_be_listed_drops_out_of_the_enumeration() {
                             ]}),
                         )
                     })
-                },
-            );
+                });
             let connection = anonymous_connection_at(&endpoint);
 
             let batch = only_batch(discover_metadata(&connection, depth, None, Some("%"), None));
@@ -247,16 +222,9 @@ fn an_exact_dataset_is_checked_only_when_its_tables_cannot_be_listed() {
             ((403, forbidden_response(Some("accessDenied"))), 2),
             ((404, not_found_response()), 1),
         ] {
-            let (endpoint, server) =
-                capture_requests_until_stopped(vec![listing, (200, json!({}))]);
+            let (endpoint, server) = capture_requests_until_stopped(vec![listing, (200, json!({}))]);
             let connection = anonymous_connection_at(&endpoint);
-            let batch = only_batch(discover_metadata(
-                &connection,
-                depth,
-                None,
-                Some("dataset"),
-                None,
-            ));
+            let batch = only_batch(discover_metadata(&connection, depth, None, Some("dataset"), None));
             assert_eq!(child_structs(batch.column(1)).len(), 0, "{depth:?}");
             let requests = server.stop();
             assert_eq!(requests.len(), expected_requests, "{depth:?}");
@@ -294,12 +262,7 @@ fn hidden_dataset_statistics_use_table_metadata() {
             let (endpoint, requests) = capture_requests(responses);
             let connection = anonymous_connection_at(&endpoint);
 
-            let batch = only_batch(connection.get_statistics(
-                None,
-                Some("_hidden"),
-                Some(table_name),
-                approximate,
-            ));
+            let batch = only_batch(connection.get_statistics(None, Some("_hidden"), Some(table_name), approximate));
             let schemas = child_structs(batch.column(1));
             assert_eq!(schemas.len(), 1);
             assert_eq!(string_at(schemas.column(0), 0), "_hidden");
@@ -312,11 +275,7 @@ fn hidden_dataset_statistics_use_table_metadata() {
             let metadata = requests.last().unwrap();
             assert!(metadata.path().contains("/datasets/_hidden/tables/events?"));
             assert!(metadata.path().contains("view=STORAGE_STATS"));
-            assert!(
-                requests
-                    .iter()
-                    .all(|request| request.line.starts_with("GET "))
-            );
+            assert!(requests.iter().all(|request| request.line.starts_with("GET ")));
         }
     }
 }
@@ -331,10 +290,7 @@ fn views_and_external_tables_report_no_statistics() {
         {"tableReference": {"tableId": "stored"}, "type": "TABLE"},
         {"tableReference": {"tableId": "view"}, "type": "VIEW"}
     ]});
-    let (endpoint, requests) = capture_requests(vec![
-        (200, listing),
-        (200, json!({"type": "TABLE", "numRows": "42"})),
-    ]);
+    let (endpoint, requests) = capture_requests(vec![(200, listing), (200, json!({"type": "TABLE", "numRows": "42"}))]);
     let connection = anonymous_connection_at(&endpoint);
     let batch = only_batch(connection.get_statistics(None, Some("dataset"), None, false));
     let statistics = child_structs(child_structs(batch.column(1)).column(1));
@@ -348,8 +304,7 @@ fn views_and_external_tables_report_no_statistics() {
             json!({"type": table_type, "numRows": "0", "numTotalLogicalBytes": "0"}),
         )]);
         let connection = anonymous_connection_at(&endpoint);
-        let batch =
-            only_batch(connection.get_statistics(None, Some("dataset"), Some("events"), false));
+        let batch = only_batch(connection.get_statistics(None, Some("dataset"), Some("events"), false));
         let schemas = child_structs(batch.column(1));
         assert_eq!(schemas.len(), 1, "{table_type}");
         assert_eq!(child_structs(schemas.column(1)).len(), 0, "{table_type}");

@@ -34,18 +34,11 @@ pub(super) fn table_schema_metadata(table: Table) -> Metadata {
     if let Some(partitioning) = table.time_partitioning {
         for (key, value) in [
             ("TimePartitioning.Type", partitioning.r#type),
-            (
-                "TimePartitioning.Field",
-                partitioning.field.unwrap_or_default(),
-            ),
+            ("TimePartitioning.Field", partitioning.field.unwrap_or_default()),
         ] {
             insert_text(&mut metadata, key, value);
         }
-        insert_duration(
-            &mut metadata,
-            "TimePartitioning.Expiration",
-            partitioning.expiration_ms,
-        );
+        insert_duration(&mut metadata, "TimePartitioning.Expiration", partitioning.expiration_ms);
     }
     if let Some(partitioning) = table.range_partitioning {
         insert_text(&mut metadata, "RangePartitioning.Field", partitioning.field);
@@ -61,11 +54,7 @@ pub(super) fn table_schema_metadata(table: Table) -> Metadata {
         }
     }
     // Governs time and range partitioning alike.
-    insert_option(
-        &mut metadata,
-        "RequirePartitionFilter",
-        table.require_partition_filter,
-    );
+    insert_option(&mut metadata, "RequirePartitionFilter", table.require_partition_filter);
     if let Some(epoch_ms) = table.expiration_time.filter(|&ms| ms > 0) {
         metadata.insert("ExpirationTime", format_rfc3339_millis(epoch_ms));
     }
@@ -78,28 +67,19 @@ pub(super) fn table_schema_metadata(table: Table) -> Metadata {
                 "ExternalDataConfig.ReferenceFileSchemaURI",
                 external.reference_file_schema_uri,
             ),
-            (
-                "ExternalDataConfig.MetadataCacheMode",
-                external.metadata_cache_mode,
-            ),
+            ("ExternalDataConfig.MetadataCacheMode", external.metadata_cache_mode),
         ] {
             insert_text(&mut metadata, key, value);
         }
         for (key, values) in [
             ("ExternalDataConfig.SourceURIs", &external.source_uris),
-            (
-                "ExternalDataConfig.DecimalTargetTypes",
-                &external.decimal_target_types,
-            ),
+            ("ExternalDataConfig.DecimalTargetTypes", &external.decimal_target_types),
         ] {
             insert_list(&mut metadata, key, values);
         }
         for (key, value) in [
             ("ExternalDataConfig.AutoDetect", external.auto_detect),
-            (
-                "ExternalDataConfig.IgnoreUnknownValues",
-                external.ignore_unknown_values,
-            ),
+            ("ExternalDataConfig.IgnoreUnknownValues", external.ignore_unknown_values),
         ] {
             insert_option(&mut metadata, key, value);
         }

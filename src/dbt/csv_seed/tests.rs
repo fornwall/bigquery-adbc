@@ -59,11 +59,7 @@ fn declared_column_types_become_the_load_schema_exactly() {
             column("whole", "NUMERIC", &[("precision", "8")]),
             column("plain", "NUMERIC", &[]),
             column("aliased", "NUMERIC", &[("precision", "20"), ("scale", "4")]),
-            column(
-                "widest",
-                "BIGNUMERIC",
-                &[("precision", "76"), ("scale", "38")]
-            ),
+            column("widest", "BIGNUMERIC", &[("precision", "76"), ("scale", "38")]),
             column("huge", "BIGNUMERIC", &[]),
             column("happened_at", "TIMESTAMP", &[]),
             column("day", "DATE", &[]),
@@ -100,9 +96,7 @@ fn a_missing_seed_file_is_rejected_without_reading_the_seed() {
     assert_eq!(error.status, Status::InvalidArguments, "{}", error.message);
     assert!(
         // The message quotes the path, which doubles a Windows path's backslashes.
-        error
-            .message
-            .contains(&format!("{:?}", path.to_string_lossy())),
+        error.message.contains(&format!("{:?}", path.to_string_lossy())),
         "the seed path is what the operator has to fix: {}",
         error.message
     );
@@ -131,8 +125,7 @@ fn a_missing_seed_file_is_rejected_without_reading_the_seed() {
         );
         let (send, receive) = mpsc::channel();
         let worker = std::thread::spawn(move || {
-            send.send(options.open_seed().map(|_| ()).unwrap_err())
-                .unwrap();
+            send.send(options.open_seed().map(|_| ()).unwrap_err()).unwrap();
         });
         let result = receive.recv_timeout(Duration::from_secs(1));
         // Release a blocking reader before asserting, so a regression cannot hang the suite.
@@ -142,9 +135,7 @@ fn a_missing_seed_file_is_rejected_without_reading_the_seed() {
             .open(&path);
         std::fs::remove_file(&path).unwrap();
         assert_eq!(
-            result
-                .expect("opening a FIFO must not wait for a writer")
-                .status,
+            result.expect("opening a FIFO must not wait for a writer").status,
             Status::InvalidArguments
         );
         worker.join().unwrap();

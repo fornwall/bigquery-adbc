@@ -46,9 +46,7 @@ fn one_job_creates_the_session_and_begins_its_transaction() {
         let captured = captured.served(2);
         let insert = &captured[0];
         assert!(
-            insert
-                .line
-                .starts_with("POST /bigquery/v2/projects/project/jobs"),
+            insert.line.starts_with("POST /bigquery/v2/projects/project/jobs"),
             "{}",
             insert.line
         );
@@ -119,10 +117,6 @@ fn a_session_creating_begin_that_names_no_session_is_invalid_data() {
         })))
     });
     let failure = begin_in_new_session_at(&endpoint, Some("EU")).unwrap_err();
-    assert_failure(
-        &failure,
-        Status::InvalidData,
-        &["without returning the session's ID"],
-    );
+    assert_failure(&failure, Status::InvalidData, &["without returning the session's ID"]);
     captured.served(2);
 }

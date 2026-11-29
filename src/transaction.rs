@@ -12,9 +12,7 @@ use crate::cancellation::Operation;
 use crate::clients::DatasetKey;
 use crate::diag::diag;
 use crate::error::{append_remedy, driver_defect, error, has_job_verdict, invalid_state};
-use crate::query::{
-    ExecutionContext, QueryContext, QueryDefaults, begin_in_new_session, execute_driver_statement,
-};
+use crate::query::{ExecutionContext, QueryContext, QueryDefaults, begin_in_new_session, execute_driver_statement};
 use crate::rest::retry::retryable_failure;
 
 #[derive(Debug, Default)]
@@ -189,9 +187,7 @@ impl TransactionState {
 
     pub(crate) fn session_id(&self) -> Result<Option<Arc<str>>> {
         match &*self.state() {
-            State::ManualActive {
-                uncertain: true, ..
-            } => Err(uncertain_transaction()),
+            State::ManualActive { uncertain: true, .. } => Err(uncertain_transaction()),
             State::Autocommit | State::ManualIdle(None) => Ok(None),
             State::ManualIdle(Some(session_id)) | State::ManualActive { session_id, .. } => {
                 Ok(Some(session_id.clone()))
@@ -218,12 +214,8 @@ impl TransactionState {
         let mut state = self.state();
         match &mut *state {
             State::Autocommit => Ok(QueryTransaction::Autocommit),
-            State::ManualActive {
-                uncertain: true, ..
-            } => Err(uncertain_transaction()),
-            State::ManualActive {
-                session_id, joined, ..
-            } => {
+            State::ManualActive { uncertain: true, .. } => Err(uncertain_transaction()),
+            State::ManualActive { session_id, joined, .. } => {
                 *joined = true;
                 Ok(QueryTransaction::Active(session_id.clone()))
             }
@@ -254,9 +246,7 @@ impl TransactionState {
     /// transaction in it.
     pub(crate) fn ended_by_statement(&self, session_id: &str) {
         let mut state = self.state();
-        if let State::ManualActive {
-            session_id: active, ..
-        } = &*state
+        if let State::ManualActive { session_id: active, .. } = &*state
             && **active == *session_id
         {
             *state = State::ManualIdle(Some(active.clone()));
@@ -324,9 +314,7 @@ impl TransactionState {
                 Ok(FinishTransaction::Idle(session_id))
             }
             State::ManualIdle(_) => Ok(FinishTransaction::Idle(None)),
-            State::ManualActive {
-                session_id, joined, ..
-            } => {
+            State::ManualActive { session_id, joined, .. } => {
                 let session_id = session_id.clone();
                 *joined = true;
                 let previous = std::mem::replace(&mut *state, State::ManualFinishing);
@@ -476,10 +464,7 @@ pub(crate) fn outcome_unknown(failure: &adbc_core::error::Error) -> bool {
 /// The failure of a caller that stopped waiting for control statement `sql` after `timeout`.
 fn control_timeout(sql: &str, timeout: Duration) -> adbc_core::error::Error {
     error(
-        format!(
-            "BigQuery did not finish {sql} within {} s",
-            timeout.as_secs()
-        ),
+        format!("BigQuery did not finish {sql} within {} s", timeout.as_secs()),
         Status::Timeout,
     )
 }
@@ -494,9 +479,7 @@ pub(crate) fn no_active_transaction(failure: &adbc_core::error::Error) -> bool {
 /// refuses a query in an ended session with the generic `resourcesExceeded`, and stops a script
 /// running when its session ends with `invalidQuery`.
 pub(crate) fn session_expired(failure: &adbc_core::error::Error) -> bool {
-    failure
-        .message
-        .contains("has expired and is no longer available")
+    failure.message.contains("has expired and is no longer available")
 }
 
 fn connection_released() -> adbc_core::error::Error {
@@ -575,12 +558,7 @@ impl<'a> TransactionContext<'a> {
     }
 
     /// Completes `start` with a transaction begun by [`Self::start`].
-    fn begin(
-        &self,
-        start: QueryStart<'_>,
-        operation: &Operation,
-        previous: Option<Arc<str>>,
-    ) -> Result<Arc<str>> {
+    fn begin(&self, start: QueryStart<'_>, operation: &Operation, previous: Option<Arc<str>>) -> Result<Arc<str>> {
         match self.start(operation, previous) {
             Ok(session_id) => {
                 if let Err(source) = start.started(session_id.clone()) {
@@ -668,23 +646,21 @@ impl<'a> TransactionContext<'a> {
             .zip(self.defaults.db_schema)
             .map(|(project_id, dataset_id)| (project_id.clone(), Arc::from(dataset_id)));
         let (created, mut receiver) = oneshot::channel();
-        self.context
-            .runtime
-            .spawn_detached_blocking(Box::new(move || {
-                let location = context
-                    .location
-                    .clone()
-                    .or_else(|| dataset_location(&context, &default_dataset?));
-                let session = begin_in_new_session(
-                    &context.runtime,
-                    &context.state,
-                    context.billing_project_id.as_ref(),
-                    location.as_deref(),
-                );
-                if let Err(Ok(session_id)) = created.send(session) {
-                    TransactionContext::new(&context, context.defaults()).abort(&session_id);
-                }
-            }));
+        self.context.runtime.spawn_detached_blocking(Box::new(move || {
+            let location = context
+                .location
+                .clone()
+                .or_else(|| dataset_location(&context, &default_dataset?));
+            let session = begin_in_new_session(
+                &context.runtime,
+                &context.state,
+                context.billing_project_id.as_ref(),
+                location.as_deref(),
+            );
+            if let Err(Ok(session_id)) = created.send(session) {
+                TransactionContext::new(&context, context.defaults()).abort(&session_id);
+            }
+        }));
         // The timer is created inside the runtime, which it needs.
         let waited = self
             .context
@@ -726,25 +702,23 @@ impl<'a> TransactionContext<'a> {
         let session_id = session_id.clone();
         let statement = sql.to_owned();
         let (finished, receiver) = oneshot::channel();
-        self.context
-            .runtime
-            .spawn_detached_blocking(Box::new(move || {
-                let outcome = execute_driver_statement(
-                    &context.runtime,
-                    &context.state,
-                    context.billing_project_id.as_ref(),
-                    QueryContext {
-                        defaults: context.defaults(),
-                        location: context.location.as_deref(),
-                        session_id: Some(&session_id),
-                        operation: None,
-                    },
-                    &statement,
-                    0,
-                );
-                // The caller stopped waiting at the deadline and reports the outcome as unknown.
-                let _ = finished.send(outcome);
-            }));
+        self.context.runtime.spawn_detached_blocking(Box::new(move || {
+            let outcome = execute_driver_statement(
+                &context.runtime,
+                &context.state,
+                context.billing_project_id.as_ref(),
+                QueryContext {
+                    defaults: context.defaults(),
+                    location: context.location.as_deref(),
+                    session_id: Some(&session_id),
+                    operation: None,
+                },
+                &statement,
+                0,
+            );
+            // The caller stopped waiting at the deadline and reports the outcome as unknown.
+            let _ = finished.send(outcome);
+        }));
         // The timer is created inside the runtime, which it needs.
         match self
             .context
@@ -758,9 +732,7 @@ impl<'a> TransactionContext<'a> {
                 }
                 failure
             }),
-            Ok(Err(_)) => Err(driver_defect(format_args!(
-                "BigQuery {sql} ended without a result"
-            ))),
+            Ok(Err(_)) => Err(driver_defect(format_args!("BigQuery {sql} ended without a result"))),
             Err(_) => Err(control_timeout(sql, timeout)),
         }
     }
@@ -768,10 +740,7 @@ impl<'a> TransactionContext<'a> {
     /// Ends the session, waiting at most [`ABORT_WAIT`], and says what became of it. Best-effort:
     /// a failure is only written as a diagnostic, and a caller that reports on the session says so.
     pub(crate) fn abort(&self, session_id: &Arc<str>) -> SessionEnd {
-        let sql = format!(
-            "CALL BQ.ABORT_SESSION({})",
-            googlesql_string_literal(session_id)
-        );
+        let sql = format!("CALL BQ.ABORT_SESSION({})", googlesql_string_literal(session_id));
         let failure = match self.run_within(ABORT_WAIT, session_id, &sql) {
             Err(failure) if !session_expired(&failure) => failure,
             _ => return SessionEnd::Ended,

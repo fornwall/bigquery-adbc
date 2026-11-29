@@ -6,8 +6,8 @@ use adbc_core::options::OptionDatabase;
 use adbc_core::{Connection as _, Database as _, Driver as _, Optionable as _};
 
 use super::{
-    BigQueryAuthenticationType, BigQueryCredentialsType, ClientConfiguration, DatabaseConfig,
-    Secret, ServiceEndpointKind,
+    BigQueryAuthenticationType, BigQueryCredentialsType, ClientConfiguration, DatabaseConfig, Secret,
+    ServiceEndpointKind,
 };
 use crate::identifiers::ProjectIdentifier;
 use crate::test_support::credentials::service_account_json;
@@ -30,18 +30,14 @@ struct TemporaryFile(std::path::PathBuf);
 
 impl TemporaryFile {
     fn new(label: &str, contents: impl AsRef<[u8]>) -> Self {
-        let path =
-            std::env::temp_dir().join(format!("bigquery-adbc-{label}-{}.json", std::process::id()));
-        std::fs::write(&path, contents).unwrap_or_else(|source| {
-            panic!("failed to write the test credential file {path:?}: {source}")
-        });
+        let path = std::env::temp_dir().join(format!("bigquery-adbc-{label}-{}.json", std::process::id()));
+        std::fs::write(&path, contents)
+            .unwrap_or_else(|source| panic!("failed to write the test credential file {path:?}: {source}"));
         Self(path)
     }
 
     fn path(&self) -> &str {
-        self.0
-            .to_str()
-            .expect("the temporary directory path is valid UTF-8")
+        self.0.to_str().expect("the temporary directory path is valid UTF-8")
     }
 }
 
@@ -50,10 +46,7 @@ impl Drop for TemporaryFile {
         // A cleanup failure must report itself rather than panic: dropping while a failed
         // assertion unwinds would abort the whole test binary and hide that assertion.
         if let Err(source) = std::fs::remove_file(&self.0) {
-            eprintln!(
-                "failed to remove the test credential file {:?}: {source}",
-                self.0
-            );
+            eprintln!("failed to remove the test credential file {:?}: {source}", self.0);
         }
     }
 }
@@ -81,11 +74,7 @@ fn impersonated_document(source: serde_json::Value) -> serde_json::Value {
     with_field(document, "source_credentials", source)
 }
 
-fn with_field(
-    mut document: serde_json::Value,
-    field: &str,
-    value: impl Into<serde_json::Value>,
-) -> serde_json::Value {
+fn with_field(mut document: serde_json::Value, field: &str, value: impl Into<serde_json::Value>) -> serde_json::Value {
     document[field] = value.into();
     document
 }
@@ -107,10 +96,7 @@ fn json_credential_file(path: &str) -> DatabaseConfig {
 
 /// Settings reading `document` as a string, and as a file while the returned guard lives. Lib
 /// tests share one process, so `label` must be unique to the calling test.
-fn in_both_credential_modes(
-    label: &str,
-    document: &serde_json::Value,
-) -> (TemporaryFile, [DatabaseConfig; 2]) {
+fn in_both_credential_modes(label: &str, document: &serde_json::Value) -> (TemporaryFile, [DatabaseConfig; 2]) {
     let file = TemporaryFile::new(label, document.to_string());
     let from_file = json_credential_file(file.path());
     (file, [json_credentials(document), from_file])

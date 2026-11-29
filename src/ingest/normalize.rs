@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use adbc_core::error::{Result, Status};
 use arrow_array::{
-    Array, ArrayRef, FixedSizeListArray, LargeListArray, LargeListViewArray, ListArray,
-    ListViewArray, RecordBatch, StructArray, new_null_array,
+    Array, ArrayRef, FixedSizeListArray, LargeListArray, LargeListViewArray, ListArray, ListViewArray, RecordBatch,
+    StructArray, new_null_array,
 };
 use arrow_buffer::{ArrowNativeType, NullBuffer};
 use arrow_schema::{DataType, Field, IntervalUnit, SchemaRef};
@@ -26,14 +26,9 @@ mod site;
 mod validate;
 
 use encode::{encode_duration_column, encode_range_datetime_column, truncate_interval_precision};
-use list::{
-    normalize_list_column, normalize_list_view_column, normalize_noncanonical_list_column,
-    offset_value_range,
-};
+use list::{normalize_list_column, normalize_list_view_column, normalize_noncanonical_list_column, offset_value_range};
 use site::ValueSite;
-use validate::{
-    declared_max_length, validate_max_length, validate_range_values, validate_scalar_values,
-};
+use validate::{declared_max_length, validate_max_length, validate_range_values, validate_scalar_values};
 
 /// Views a normalized column as the concrete Arrow array its field type promises.
 ///
@@ -54,11 +49,7 @@ pub(crate) fn normalize_batch(batch: RecordBatch, schema: SchemaRef) -> Result<R
 
 /// [`normalize_batch`] for a window of the bound stream whose first row is stream row
 /// `first_row`, which a rejection counts from.
-pub(crate) fn normalize_rows(
-    batch: RecordBatch,
-    schema: SchemaRef,
-    first_row: usize,
-) -> Result<RecordBatch> {
+pub(crate) fn normalize_rows(batch: RecordBatch, schema: SchemaRef, first_row: usize) -> Result<RecordBatch> {
     let schema_matches = batch.schema_ref() == &schema;
     if schema_matches
         && !batch
@@ -72,8 +63,7 @@ pub(crate) fn normalize_rows(
 
     let mut columns = Cow::Borrowed(batch.columns());
     for (index, (column, field)) in batch.columns().iter().zip(schema.fields()).enumerate() {
-        let normalized =
-            normalize_column(column, field, &ValueSite::column(field.name(), first_row))?;
+        let normalized = normalize_column(column, field, &ValueSite::column(field.name(), first_row))?;
         if !Arc::ptr_eq(column, &normalized) {
             *columns
                 .to_mut()
@@ -107,47 +97,35 @@ fn requires_same_type_value_normalization(column: &ArrayRef, field: &Field) -> b
         DataType::Utf8 | DataType::Binary => declared_max_length(field).is_some(),
         DataType::Struct(fields) => {
             range_metadata(field).is_some_and(|value| value == "RANGE<DATETIME>")
-                || column
-                    .as_any()
-                    .downcast_ref::<StructArray>()
-                    .is_none_or(|array| {
-                        array.columns().iter().zip(fields).any(|(column, field)| {
-                            requires_same_type_value_normalization(column, field)
-                        })
-                    })
+                || column.as_any().downcast_ref::<StructArray>().is_none_or(|array| {
+                    array
+                        .columns()
+                        .iter()
+                        .zip(fields)
+                        .any(|(column, field)| requires_same_type_value_normalization(column, field))
+                })
         }
         // A canonical list is rewritten when it has NULL entries, which become empty arrays; when
         // its child has NULLs, which BigQuery arrays cannot hold and have to be found; and when
         // its elements need value checks of their own. Its offsets are trusted: a `ListArray` is
         // only built with valid ones by safe code, and the C data interface validates every
         // imported batch in full (`src/ffi/import.rs`).
-        DataType::List(item) => column
-            .as_any()
-            .downcast_ref::<ListArray>()
-            .is_none_or(|list| {
-                list.null_count() != 0
-                    || list.values().null_count() != 0
-                    || requires_same_type_value_normalization(list.values(), item)
-            }),
+        DataType::List(item) => column.as_any().downcast_ref::<ListArray>().is_none_or(|list| {
+            list.null_count() != 0
+                || list.values().null_count() != 0
+                || requires_same_type_value_normalization(list.values(), item)
+        }),
         _ => false,
     }
 }
 
-fn mask_struct_child(
-    column: &ArrayRef,
-    field: &Field,
-    parent_nulls: &NullBuffer,
-    name: &str,
-) -> Result<ArrayRef> {
+fn mask_struct_child(column: &ArrayRef, field: &Field, parent_nulls: &NullBuffer, name: &str) -> Result<ArrayRef> {
     // A `Null` array hides no values and cannot carry a validity buffer. A child that normalizes
     // to itself unchecked has nothing to hide, and rebuilding it would revalidate every value,
     // such as all of a string's UTF-8.
     if column.data_type() == &DataType::Null
-        || (column.data_type() == field.data_type()
-            && !requires_same_type_value_normalization(column, field))
-        || column
-            .nulls()
-            .is_some_and(|nulls| nulls.contains(parent_nulls))
+        || (column.data_type() == field.data_type() && !requires_same_type_value_normalization(column, field))
+        || column.nulls().is_some_and(|nulls| nulls.contains(parent_nulls))
     {
         return Ok(column.clone());
     }
@@ -179,8 +157,7 @@ fn normalize_column(column: &ArrayRef, field: &Field, site: &ValueSite<'_>) -> R
             normalize_column(&values, field, site)
         }
         (DataType::Struct(_), DataType::Struct(fields)) => {
-            let encode_datetime_range =
-                range_metadata(field).is_some_and(|value| value == "RANGE<DATETIME>");
+            let encode_datetime_range = range_metadata(field).is_some_and(|value| value == "RANGE<DATETIME>");
             let array = downcast_array::<StructArray>(column, site.name())?;
             // Most canonical structs need validation only. Clone child references only when a
             // child changes or the target schema requires rebuilding the struct.
@@ -191,8 +168,7 @@ fn normalize_column(column: &ArrayRef, field: &Field, site: &ValueSite<'_>) -> R
                     .nulls()
                     .map(|nulls| mask_struct_child(column, field, nulls, site.name()))
                     .transpose()?;
-                let mut normalized =
-                    normalize_column(masked.as_ref().unwrap_or(column), field, &site)?;
+                let mut normalized = normalize_column(masked.as_ref().unwrap_or(column), field, &site)?;
                 if encode_datetime_range {
                     normalized = encode_range_datetime_column(&normalized, &site)?;
                 }
@@ -245,18 +221,15 @@ fn normalize_column(column: &ArrayRef, field: &Field, site: &ValueSite<'_>) -> R
             let array = downcast_array::<FixedSizeListArray>(column, site.name())?;
             let size = size.as_usize();
             normalize_noncanonical_list_column(array.values(), array.len(), item, site, |index| {
-                array
-                    .is_valid(index)
-                    .then(|| (index * size, (index + 1) * size))
+                array.is_valid(index).then(|| (index * size, (index + 1) * size))
             })
         }
         (DataType::Duration(unit), DataType::Interval(IntervalUnit::MonthDayNano)) => {
             encode_duration_column(column, *unit, site)
         }
-        (
-            DataType::Interval(IntervalUnit::MonthDayNano),
-            DataType::Interval(IntervalUnit::MonthDayNano),
-        ) => truncate_interval_precision(column, site),
+        (DataType::Interval(IntervalUnit::MonthDayNano), DataType::Interval(IntervalUnit::MonthDayNano)) => {
+            truncate_interval_precision(column, site)
+        }
         (source, _) if let Some(target) = decimal::Target::for_rescale(source, field) => {
             validate_scalar_values(column, site)?;
             target.rescale(column, site)

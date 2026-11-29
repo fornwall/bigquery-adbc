@@ -43,8 +43,7 @@ fn driver_library(cargo_messages: &str) -> PathBuf {
         .filter(|line| line.starts_with('{'))
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .filter(|message| {
-            message["reason"] == "compiler-artifact"
-                && message["target"]["name"] == "adbc_driver_bigquery"
+            message["reason"] == "compiler-artifact" && message["target"]["name"] == "adbc_driver_bigquery"
         })
         .flat_map(|message| message["filenames"].as_array().cloned().unwrap_or_default())
         .filter_map(|filename| filename.as_str().map(str::to_owned))

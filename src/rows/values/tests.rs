@@ -1,8 +1,8 @@
 use arrow_array::Array;
 use arrow_array::cast::AsArray;
 use arrow_array::types::{
-    Date32Type, Decimal256Type, Float64Type, Int64Type, IntervalMonthDayNanoType,
-    Time64MicrosecondType, TimestampMicrosecondType,
+    Date32Type, Decimal256Type, Float64Type, Int64Type, IntervalMonthDayNanoType, Time64MicrosecondType,
+    TimestampMicrosecondType,
 };
 use arrow_buffer::{IntervalMonthDayNano, i256};
 
@@ -43,12 +43,7 @@ fn decoded_rows_to_record_batch(
     schema: SchemaRef,
     cancellation: &ResultPipelineCancellation,
 ) -> Result<Option<RecordBatch>, ArrowError> {
-    rest_rows_to_record_batch(
-        rows.into_iter().map(RestRow::new).collect(),
-        0,
-        schema,
-        cancellation,
-    )
+    rest_rows_to_record_batch(rows.into_iter().map(RestRow::new).collect(), 0, schema, cancellation)
 }
 
 #[test]
@@ -75,10 +70,7 @@ fn converts_small_and_full_decoded_batches() {
 
         assert_eq!(batch.num_rows(), row_count);
         let numbers = batch.column(0).as_primitive::<Int64Type>();
-        assert_eq!(
-            numbers.value(row_count - 1),
-            i64::try_from(row_count - 1).unwrap()
-        );
+        assert_eq!(numbers.value(row_count - 1), i64::try_from(row_count - 1).unwrap());
         let text = batch.column(1).as_string::<i32>();
         assert_eq!(text.value(row_count - 1), format!("row {}", row_count - 1));
     }
@@ -106,10 +98,7 @@ fn decodes_text_columns_of_any_length_and_encoding() {
             serde_json::from_str(&serde_json::to_string(text).unwrap()).unwrap()
         })
     };
-    let rows = texts
-        .iter()
-        .map(|text| (0..3).map(|_| cell(*text)).collect())
-        .collect();
+    let rows = texts.iter().map(|text| (0..3).map(|_| cell(*text)).collect()).collect();
     let batch = decoded_rows_to_record_batch(rows, schema, &uncancelled())
         .unwrap()
         .unwrap();
@@ -128,15 +117,10 @@ fn decodes_extreme_integers_and_non_finite_floats() {
     ]);
     let schema = convert_schema(&table).unwrap();
     let cancellation = uncancelled();
-    let rows = [
-        (i64::MIN, "Infinity"),
-        (i64::MAX, "-Infinity"),
-        (0, "NaN"),
-        (1, "-0"),
-    ]
-    .into_iter()
-    .map(|(number, value)| vec![RestValue::String(number.to_string()), text(value)])
-    .collect();
+    let rows = [(i64::MIN, "Infinity"), (i64::MAX, "-Infinity"), (0, "NaN"), (1, "-0")]
+        .into_iter()
+        .map(|(number, value)| vec![RestValue::String(number.to_string()), text(value)])
+        .collect();
 
     let batch = decoded_rows_to_record_batch(rows, schema, &cancellation)
         .unwrap()
@@ -164,23 +148,13 @@ fn decodes_exactly_the_two_bool_spellings() {
         .unwrap()
         .unwrap();
     let flags = batch.column(0).as_boolean();
-    assert_eq!(
-        flags.iter().collect::<Vec<_>>(),
-        [Some(true), Some(false), Some(true)]
-    );
+    assert_eq!(flags.iter().collect::<Vec<_>>(), [Some(true), Some(false), Some(true)]);
 
     for spelling in ["TRUE", "True", "1", "", " true"] {
-        let message = decoded_rows_to_record_batch(
-            vec![vec![text(spelling)]],
-            schema.clone(),
-            &uncancelled(),
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(
-            message.contains("is not a valid BOOL"),
-            "{spelling:?}: {message}"
-        );
+        let message = decoded_rows_to_record_batch(vec![vec![text(spelling)]], schema.clone(), &uncancelled())
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("is not a valid BOOL"), "{spelling:?}: {message}");
     }
 }
 
@@ -195,19 +169,17 @@ fn reports_non_integral_numbers_as_invalid_int64_values() {
         RestValue::Unsigned(u64::try_from(i64::MAX).unwrap() + 1),
         text("1.5"),
     ] {
-        let message =
-            decoded_rows_to_record_batch(vec![vec![cell]], schema.clone(), &uncancelled())
-                .unwrap_err()
-                .to_string();
+        let message = decoded_rows_to_record_batch(vec![vec![cell]], schema.clone(), &uncancelled())
+            .unwrap_err()
+            .to_string();
         assert!(message.contains("\"number\""), "{message}");
         assert!(message.contains("is not a valid INT64"), "{message}");
     }
 
     // A shape the column genuinely cannot be decoded from still reports the shape.
-    let message =
-        decoded_rows_to_record_batch(vec![vec![RestValue::Boolean(true)]], schema, &uncancelled())
-            .unwrap_err()
-            .to_string();
+    let message = decoded_rows_to_record_batch(vec![vec![RestValue::Boolean(true)]], schema, &uncancelled())
+        .unwrap_err()
+        .to_string();
     assert!(message.contains("is a boolean"), "{message}");
 }
 
@@ -242,10 +214,7 @@ fn builds_nested_and_repeated_arrays() {
     assert!(!records.is_null(2));
     let values = records.values();
     let structs = values.as_struct();
-    assert_eq!(
-        structs.column(0).as_primitive::<Int64Type>().values(),
-        &[1, 2]
-    );
+    assert_eq!(structs.column(0).as_primitive::<Int64Type>().values(), &[1, 2]);
     let tags = structs.column(1).as_list::<i32>();
     assert_eq!(tags.value_offsets(), &[0, 2, 2]);
     assert_eq!(
@@ -279,34 +248,22 @@ fn decodes_temporal_interval_and_range_columns() {
         range_field("timestamps", "TIMESTAMP"),
     ]))
     .unwrap();
-    let rows = vec![
-        cells.map(text).into(),
-        cells.map(|_| RestValue::Null).into(),
-    ];
+    let rows = vec![cells.map(text).into(), cells.map(|_| RestValue::Null).into()];
     let batch = decoded_rows_to_record_batch(rows, schema, &uncancelled())
         .unwrap()
         .unwrap();
     assert!(batch.columns().iter().all(|column| column.is_null(1)));
 
     let micros = |array: &ArrayRef| array.as_primitive::<TimestampMicrosecondType>().value(0);
+    assert_eq!(batch.column(0).as_primitive::<Date32Type>().value(0), 18_445);
     assert_eq!(
-        batch.column(0).as_primitive::<Date32Type>().value(0),
-        18_445
-    );
-    assert_eq!(
-        batch
-            .column(1)
-            .as_primitive::<Time64MicrosecondType>()
-            .value(0),
+        batch.column(1).as_primitive::<Time64MicrosecondType>().value(0),
         45_296_789_012
     );
     assert_eq!(micros(batch.column(2)), 1_593_693_296_789_012);
     assert_eq!(micros(batch.column(3)), 1_593_676_800_123_456);
     assert_eq!(
-        batch
-            .column(4)
-            .as_primitive::<IntervalMonthDayNanoType>()
-            .value(0),
+        batch.column(4).as_primitive::<IntervalMonthDayNanoType>().value(0),
         IntervalMonthDayNano::new(14, 3, 14_706_007_008_009)
     );
 
@@ -350,12 +307,7 @@ fn decodes_unbounded_and_malformed_range_literals() {
     assert!(start.is_null(3) && end.is_null(3));
 
     let mut builder = ColumnBuilder::new(schema.field(0), 1).unwrap();
-    for malformed in [
-        "",
-        "1970-01-01, 1970-01-03",
-        "[1970-01-01, 1970-01-03]",
-        "[1970-01-01)",
-    ] {
+    for malformed in ["", "1970-01-01, 1970-01-03", "[1970-01-01, 1970-01-03]", "[1970-01-01)"] {
         let error = append(&mut builder, text(malformed)).unwrap_err();
         let message = error.to_string();
         assert!(message.contains("is not a valid RANGE"), "{message}");
@@ -419,10 +371,7 @@ fn preserves_struct_fields_by_position() {
         let array = builder.finish().unwrap();
         let structs = array.as_struct();
         for (index, expected) in [7, 9].into_iter().enumerate() {
-            assert_eq!(
-                structs.column(index).as_primitive::<Int64Type>().value(0),
-                expected
-            );
+            assert_eq!(structs.column(index).as_primitive::<Int64Type>().value(0), expected);
         }
         assert!(structs.is_null(1));
     }
@@ -437,16 +386,12 @@ fn refuses_columns_that_would_overflow_32_bit_arrow_offsets() {
     check_offset_room(limit - 1, 1, "STRING").unwrap();
     check_offset_room(limit, 0, "STRING").unwrap();
     let error = check_offset_room(limit, 1, "STRING").unwrap_err();
-    assert!(
-        error.to_string().contains("32-bit Arrow offsets"),
-        "{error}"
-    );
+    assert!(error.to_string().contains("32-bit Arrow offsets"), "{error}");
     // The running total itself must not wrap before it is compared.
     check_offset_room(usize::MAX, 1, "STRING").unwrap_err();
 
     // A list's offsets are checked once, when the column is assembled.
-    let schema =
-        convert_schema(&table_schema([field_mode("numbers", "INT64", "REPEATED")])).unwrap();
+    let schema = convert_schema(&table_schema([field_mode("numbers", "INT64", "REPEATED")])).unwrap();
     let mut builder = ColumnBuilder::new(schema.field(0), 1).unwrap();
     let ColumnBuilder::List { offsets, .. } = &mut builder else {
         panic!("a REPEATED column builds a list");
@@ -485,10 +430,7 @@ fn reports_wrong_value_shapes_by_kind_without_echoing_them() {
     assert!(message.contains("\"tags\""), "{message}");
     assert!(message.contains("is a string"), "{message}");
     assert!(message.contains("JSON array"), "{message}");
-    assert!(
-        !message.contains(&secret),
-        "the value was echoed: {message}"
-    );
+    assert!(!message.contains(&secret), "the value was echoed: {message}");
 
     // A RECORD whose cell arrives as a string.
     let message = convert(vec![
@@ -498,10 +440,7 @@ fn reports_wrong_value_shapes_by_kind_without_echoing_them() {
     assert!(message.contains("\"record\""), "{message}");
     assert!(message.contains("is a string"), "{message}");
     assert!(message.contains("JSON object"), "{message}");
-    assert!(
-        !message.contains(&secret),
-        "the value was echoed: {message}"
-    );
+    assert!(!message.contains(&secret), "the value was echoed: {message}");
 
     // A large ARRAY under a scalar column is the unbounded case the cap exists for.
     let long_array = RestValue::Repeated(
@@ -510,10 +449,7 @@ fn reports_wrong_value_shapes_by_kind_without_echoing_them() {
             .collect::<Vec<_>>(),
     );
     let message = convert(vec![RestValue::Repeated(vec![text("a")]), long_array]);
-    assert!(
-        !message.contains(&secret),
-        "the value was echoed: {message}"
-    );
+    assert!(!message.contains(&secret), "the value was echoed: {message}");
     assert!(message.len() < 200, "{} bytes: {message}", message.len());
 }
 
@@ -552,10 +488,7 @@ fn rejects_range_bounds_outside_the_calendar() {
         let mut builder = ColumnBuilder::new(field, 1).unwrap();
         let error = append(&mut builder, text(literal)).unwrap_err();
         let message = error.to_string();
-        assert!(
-            message.contains(&format!("is not a valid {kind}")),
-            "{message}"
-        );
+        assert!(message.contains(&format!("is not a valid {kind}")), "{message}");
     }
 }
 
@@ -578,8 +511,7 @@ fn decodes_bignumeric_to_its_physical_extremes_and_refuses_past_them() {
     assert_eq!(values.value(1), i256::MIN);
 
     // Scaled by BIGNUMERIC's 38 fractional digits, `1e39` needs 78 significant digits.
-    let error =
-        decoded_rows_to_record_batch(vec![vec![text("1e39")]], schema, &uncancelled()).unwrap_err();
+    let error = decoded_rows_to_record_batch(vec![vec![text("1e39")]], schema, &uncancelled()).unwrap_err();
     assert!(
         error.to_string().contains(
             "BigQuery BIGNUMERIC result value needs more than the 77 significant digits a \
@@ -608,11 +540,7 @@ fn decodes_rest_wire_scalars_and_composites_into_arrow() {
         scalar("geography", "GEOGRAPHY"),
         scalar("json", "JSON"),
         range_field("dates", "DATE"),
-        record(
-            "anonymous",
-            "RECORD",
-            [scalar("", "INT64"), scalar("", "STRING")],
-        ),
+        record("anonymous", "RECORD", [scalar("", "INT64"), scalar("", "STRING")]),
         field_mode("numbers", "INT64", "REPEATED"),
     ]);
     let schema = convert_schema(&table).unwrap();
@@ -645,21 +573,10 @@ fn decodes_rest_wire_scalars_and_composites_into_arrow() {
     assert_eq!(batch.column(0).as_string::<i32>().value(0), "text");
     assert_eq!(batch.column(1).as_binary::<i32>().value(0), &[1, 2, 3]);
     assert_eq!(batch.column(2).as_primitive::<Int64Type>().value(0), -7);
-    assert!(
-        batch
-            .column(3)
-            .as_primitive::<Float64Type>()
-            .value(0)
-            .is_infinite()
-    );
+    assert!(batch.column(3).as_primitive::<Float64Type>().value(0).is_infinite());
     assert!(batch.column(4).as_boolean().value(0));
     assert_eq!(
-        batch
-            .column(15)
-            .as_struct()
-            .column(1)
-            .as_string::<i32>()
-            .value(0),
+        batch.column(15).as_struct().column(1).as_string::<i32>().value(0),
         "second"
     );
     let numbers = batch.column(16).as_list::<i32>();
@@ -692,13 +609,9 @@ fn rejects_top_level_rows_with_missing_or_extra_cells() {
         (vec![RestValue::Integer(1), text("b"), text("extra")], 3),
     ] {
         let error =
-            rest_rows_to_record_batch(vec![RestRow::new(cells)], 0, schema.clone(), &uncancelled())
-                .unwrap_err();
+            rest_rows_to_record_batch(vec![RestRow::new(cells)], 0, schema.clone(), &uncancelled()).unwrap_err();
         let message = error.to_string();
-        assert!(
-            message.contains(&format!("has {actual} cells")),
-            "{message}"
-        );
+        assert!(message.contains(&format!("has {actual} cells")), "{message}");
         assert!(message.contains("schema has 2 fields"), "{message}");
     }
 }
@@ -737,8 +650,7 @@ fn refuses_columns_schema_conversion_cannot_produce() {
 /// An array is the one unbounded part of a row, so a cancellation has to land inside it.
 #[test]
 fn a_long_array_is_polled_for_cancellation() {
-    let schema =
-        convert_schema(&table_schema([field_mode("numbers", "INT64", "REPEATED")])).unwrap();
+    let schema = convert_schema(&table_schema([field_mode("numbers", "INT64", "REPEATED")])).unwrap();
     let mut builder = ColumnBuilder::new(schema.field(0), 1).unwrap();
     let cancellation = uncancelled();
     cancellation.cancel_local();
@@ -762,19 +674,11 @@ fn a_nested_decode_failure_names_the_column_the_row_and_the_field_path() {
         ..record(
             "orders",
             "RECORD",
-            [record(
-                "shipment",
-                "RECORD",
-                [field("delivered_on", "DATE")],
-            )],
+            [record("shipment", "RECORD", [field("delivered_on", "DATE")])],
         )
     }]);
     let schema = convert_schema(&table).unwrap();
-    let order = |date: &str| {
-        RestValue::Repeated(vec![RestValue::Record(vec![RestValue::Record(vec![
-            text(date),
-        ])])])
-    };
+    let order = |date: &str| RestValue::Repeated(vec![RestValue::Record(vec![RestValue::Record(vec![text(date)])])]);
     let rows = vec![vec![order("2026-09-17")], vec![order("not a date")]];
     let error = decoded_rows_to_record_batch(rows, schema, &uncancelled()).unwrap_err();
     assert_eq!(
@@ -806,9 +710,6 @@ fn a_decode_failure_names_the_row_within_the_result() {
          result value is not a valid TIMESTAMP"
     );
 
-    let message = convert(vec![
-        RestRow::new(vec![RestValue::Null]),
-        RestRow::new(Vec::new()),
-    ]);
+    let message = convert(vec![RestRow::new(vec![RestValue::Null]), RestRow::new(Vec::new())]);
     assert!(message.contains("result row 2049 has 0 cells"), "{message}");
 }

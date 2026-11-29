@@ -7,23 +7,23 @@ use adbc_core::options::OptionConnection;
 use adbc_core::{Connection, Statement};
 use adbc_driver_bigquery::{
     BIGQUERY_SCHEMA_METADATA_NUM_DML_AFFECTED_ROWS, BIGQUERY_SCHEMA_METADATA_QUERY_ID,
-    BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE, BigQueryConnection, BigQueryCreateDisposition,
-    BigQueryQueryPriority, BigQueryStatementOption, BigQueryWriteDisposition,
+    BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE, BigQueryConnection, BigQueryCreateDisposition, BigQueryQueryPriority,
+    BigQueryStatementOption, BigQueryWriteDisposition,
 };
 use arrow_array::{
-    Array, BinaryArray, BooleanArray, Decimal128Array, Decimal256Array, Float64Array, Int64Array,
-    ListArray, RecordBatchReader, StructArray, Time64MicrosecondArray,
+    Array, BinaryArray, BooleanArray, Decimal128Array, Decimal256Array, Float64Array, Int64Array, ListArray,
+    RecordBatchReader, StructArray, Time64MicrosecondArray,
 };
 use arrow_buffer::{IntervalMonthDayNano, i256};
 use arrow_schema::{DataType, IntervalUnit, TimeUnit};
 
 use crate::cancellation::CANCELLABLE_QUERY;
 use crate::support::{
-    DropTable, SCRATCH_DATASET, assert_harvested_job_statistics, assert_matches_dry_run, bool_at,
-    connect, connect_at_location, connect_with_dataset, connect_with_dataset_at, count_rows,
-    date_at, date_value, execute_failure, execute_sql, i64_at, int64_column, interval_at, list_at,
-    prepare_query, project, query_batch, query_i64, read_all, read_single_i64, scratch_fixture,
-    scratch_table, set_option, str_at, str_value, struct_at, ts_at, ts_value, typed,
+    DropTable, SCRATCH_DATASET, assert_harvested_job_statistics, assert_matches_dry_run, bool_at, connect,
+    connect_at_location, connect_with_dataset, connect_with_dataset_at, count_rows, date_at, date_value,
+    execute_failure, execute_sql, i64_at, int64_column, interval_at, list_at, prepare_query, project, query_batch,
+    query_i64, read_all, read_single_i64, scratch_fixture, scratch_table, set_option, str_at, str_value, struct_at,
+    ts_at, ts_value, typed,
 };
 
 #[test]
@@ -34,11 +34,7 @@ fn configures_query_destinations_dispositions_and_dry_runs() {
     let mut connection = connect_with_dataset_at("US");
 
     let mut destination = prepare_query(&mut connection, "SELECT 7 AS value");
-    set_option(
-        &mut destination,
-        BigQueryStatementOption::DefaultProjectId,
-        project(),
-    );
+    set_option(&mut destination, BigQueryStatementOption::DefaultProjectId, project());
     set_option(
         &mut destination,
         BigQueryStatementOption::DefaultDatasetId,
@@ -122,11 +118,7 @@ fn a_batch_query_without_a_location_returns_its_rows() {
 fn a_destination_query_without_a_location_writes_its_table() {
     let (table, _drop_table, mut connection) = scratch_fixture("unlocated_destination");
     let mut statement = prepare_query(&mut connection, "SELECT 7 AS value");
-    set_option(
-        &mut statement,
-        BigQueryStatementOption::DestinationTable,
-        table.clone(),
-    );
+    set_option(&mut statement, BigQueryStatementOption::DestinationTable, table.clone());
     assert!(statement.execute().unwrap().next().is_none());
 
     let value = format!("SELECT value FROM `{table}`");
@@ -235,15 +227,9 @@ fn executes_scalar_query_and_dry_run_schema() {
     assert_eq!(typed::<BinaryArray>(batch.column(4)).value(0), &[1, 2, 3]);
     assert_eq!(ts_at(&batch, 5), 1_123_456);
     assert_eq!(date_at(&batch, 6), 1);
-    assert_eq!(
-        typed::<Time64MicrosecondArray>(batch.column(7)).value(0),
-        1_123_456
-    );
+    assert_eq!(typed::<Time64MicrosecondArray>(batch.column(7)).value(0), 1_123_456);
     assert_eq!(ts_at(&batch, 8), 1_123_456);
-    assert_eq!(
-        typed::<Decimal128Array>(batch.column(9)).value(0),
-        123_456_000_000
-    );
+    assert_eq!(typed::<Decimal128Array>(batch.column(9)).value(0), 123_456_000_000);
     assert_eq!(
         typed::<Decimal256Array>(batch.column(10)).value(0),
         i256::from_string("125000000000000000000000000000000000000").unwrap()
@@ -279,23 +265,16 @@ fn executes_scalar_query_and_dry_run_schema() {
 #[test]
 #[ignore = "requires Google Cloud ADC and access to bigquery-public-data"]
 fn query_limits_change_what_bigquery_does() {
-    const REFUSED_SCAN: &str = "SELECT COUNT(country_name) FROM `bigquery-public-data.utility_us.country_code_iso` WHERE country_name != ''";
+    const REFUSED_SCAN: &str =
+        "SELECT COUNT(country_name) FROM `bigquery-public-data.utility_us.country_code_iso` WHERE country_name != ''";
 
     let mut connection = connect(project());
     let mut statement = prepare_query(&mut connection, REFUSED_SCAN);
 
     // MaximumBytesBilled: no table scan fits in one byte. A constant query or a cache hit bills
     // nothing, so this scans a table with the cache off.
-    set_option(
-        &mut statement,
-        BigQueryStatementOption::MaximumBytesBilled,
-        1_i64,
-    );
-    set_option(
-        &mut statement,
-        BigQueryStatementOption::DisableQueryCache,
-        true,
-    );
+    set_option(&mut statement, BigQueryStatementOption::MaximumBytesBilled, 1_i64);
+    set_option(&mut statement, BigQueryStatementOption::DisableQueryCache, true);
     let (status, message) = execute_failure(&mut statement);
     assert!(
         message.contains("bytes billed"),
@@ -307,11 +286,7 @@ fn query_limits_change_what_bigquery_does() {
     // test runs this same text and may let it finish.
     let mut timed_out = prepare_query(&mut connection, CANCELLABLE_QUERY);
     set_option(&mut timed_out, BigQueryStatementOption::JobTimeout, 100_i64);
-    set_option(
-        &mut timed_out,
-        BigQueryStatementOption::DisableQueryCache,
-        true,
-    );
+    set_option(&mut timed_out, BigQueryStatementOption::DisableQueryCache, true);
     let (status, message) = execute_failure(&mut timed_out);
     assert!(
         message.contains("timed out"),
@@ -420,10 +395,7 @@ fn result_schemas_report_the_job_statistics() {
         ]
     );
     assert_eq!(update[BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE], "UPDATE");
-    assert_eq!(
-        integer(&update, BIGQUERY_SCHEMA_METADATA_NUM_DML_AFFECTED_ROWS),
-        3
-    );
+    assert_eq!(integer(&update, BIGQUERY_SCHEMA_METADATA_NUM_DML_AFFECTED_ROWS), 3);
 
     for (sql, statement_type, affected_rows) in [
         (
@@ -435,11 +407,7 @@ fn result_schemas_report_the_job_statistics() {
             "MERGE",
             Some("1"),
         ),
-        (
-            format!("DELETE FROM `{table}` WHERE value < 9"),
-            "DELETE",
-            Some("3"),
-        ),
+        (format!("DELETE FROM `{table}` WHERE value < 9"), "DELETE", Some("3")),
         // BigQuery reports a schema for a CREATE VIEW, so "no rows" is not "no columns". DDL
         // affects no rows, and an unreported statistic stays unreported.
         (
@@ -478,11 +446,7 @@ fn polled_results_report_the_statistics_their_response_omits() {
         &mut connection,
         "SELECT country_name FROM `bigquery-public-data.utility_us.country_code_iso` LIMIT 100",
     );
-    set_option(
-        &mut statement,
-        BigQueryStatementOption::DestinationTable,
-        table,
-    );
+    set_option(&mut statement, BigQueryStatementOption::DestinationTable, table);
     set_option(
         &mut statement,
         BigQueryStatementOption::CreateDisposition,
@@ -534,10 +498,7 @@ fn executes_nested_and_repeated_query() {
 
     let records = list_at(&batch, 2).value(0);
     let record_values = typed::<StructArray>(&records);
-    assert_eq!(
-        typed::<Int64Array>(record_values.column(0)).values(),
-        &[10, 20]
-    );
+    assert_eq!(typed::<Int64Array>(record_values.column(0)).values(), &[10, 20]);
 
     let null_record = struct_at(&batch, 3);
     assert!(null_record.is_null(0));
@@ -613,10 +574,7 @@ fn query_result_type_metadata_is_valid_googlesql() {
     // Every emitted literal must be usable as a GoogleSQL type, so that a caller can cast to it,
     // rebind it, or repeat it in DDL. BigQuery's REST spellings FLOAT and RECORD are not.
     for rich_type in rich_types {
-        let mut probe = prepare_query(
-            &mut connection,
-            &format!("SELECT CAST(NULL AS {rich_type})"),
-        );
+        let mut probe = prepare_query(&mut connection, &format!("SELECT CAST(NULL AS {rich_type})"));
         set_option(&mut probe, BigQueryStatementOption::DryRun, true);
         if let Err(failure) = probe.execute_schema() {
             panic!("BigQuery rejected type metadata {rich_type:?}: {failure}");
@@ -638,10 +596,7 @@ fn executes_a_multi_statement_script() {
     );
 
     let (schema, batches) = read_all(&mut statement);
-    assert_eq!(
-        schema.metadata()[BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE],
-        "SCRIPT"
-    );
+    assert_eq!(schema.metadata()[BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE], "SCRIPT");
     assert_eq!(schema.field(0).name(), "total");
     // A script returns the one result its last statement did.
     assert_eq!(int64_column(&batches), [55]);
@@ -655,10 +610,7 @@ fn executes_a_multi_statement_script() {
 fn a_script_that_commits_ends_the_drivers_transaction() {
     let mut connection = connect(project());
     set_option(&mut connection, OptionConnection::AutoCommit, false);
-    let mut statement = prepare_query(
-        &mut connection,
-        "CREATE TEMP TABLE script_commit_values (value INT64)",
-    );
+    let mut statement = prepare_query(&mut connection, "CREATE TEMP TABLE script_commit_values (value INT64)");
     statement.execute_update().unwrap();
     for sql in [
         "INSERT script_commit_values VALUES (1); SELECT COUNT(*) FROM script_commit_values",
@@ -682,10 +634,7 @@ fn a_script_that_commits_then_fails_blocks_further_sql() {
     let table = scratch_table("uncertain_transaction");
     let _drop = DropTable::table(&table);
     let mut observer = connect_with_dataset_at("US");
-    execute_sql(
-        &mut observer,
-        &format!("CREATE TABLE `{table}` (value INT64)"),
-    );
+    execute_sql(&mut observer, &format!("CREATE TABLE `{table}` (value INT64)"));
     let mut connection = connect_with_dataset_at("US");
     set_option(&mut connection, OptionConnection::AutoCommit, false);
     let mut statement = prepare_query(
@@ -697,17 +646,9 @@ fn a_script_that_commits_then_fails_blocks_further_sql() {
     assert!(failure.message.contains("after commit"), "{failure}");
     assert_eq!(count_rows(&mut observer, &table), 1);
 
-    statement
-        .set_sql_query(format!("INSERT `{table}` VALUES (2)"))
-        .unwrap();
-    assert_eq!(
-        statement.execute_update().unwrap_err().status,
-        Status::InvalidState
-    );
-    assert_eq!(
-        connection.rollback().unwrap_err().status,
-        Status::InvalidState
-    );
+    statement.set_sql_query(format!("INSERT `{table}` VALUES (2)")).unwrap();
+    assert_eq!(statement.execute_update().unwrap_err().status, Status::InvalidState);
+    assert_eq!(connection.rollback().unwrap_err().status, Status::InvalidState);
     statement.execute_update().unwrap();
     connection.rollback().unwrap();
     assert_eq!(count_rows(&mut observer, &table), 1);

@@ -27,8 +27,7 @@ pub(crate) mod schema;
 pub(crate) mod temporal;
 
 use decimal::{
-    BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE, BigQueryDecimalType, NUMERIC_PRECISION, NUMERIC_SCALE,
-    decimal_type_hint,
+    BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE, BigQueryDecimalType, NUMERIC_PRECISION, NUMERIC_SCALE, decimal_type_hint,
 };
 
 /// The deepest schema the recursive converters accept. BigQuery caps STRUCT nesting at 15
@@ -53,10 +52,7 @@ pub(crate) fn folded_name(name: &str) -> String {
 /// The first field, in field order, whose name equals an earlier field's under `fold`, either
 /// [`folded_name`] or ASCII uppercasing, paired with the earliest such field: what a left-to-right
 /// scan would report.
-pub(crate) fn case_duplicate(
-    fields: &Fields,
-    fold: fn(&str) -> String,
-) -> Option<(NamedField<'_>, NamedField<'_>)> {
+pub(crate) fn case_duplicate(fields: &Fields, fold: fn(&str) -> String) -> Option<(NamedField<'_>, NamedField<'_>)> {
     let mut seen = HashMap::with_capacity(fields.len());
     fields
         .iter()
@@ -168,8 +164,7 @@ pub(crate) const ARROW_EXTENSION_METADATA_KEY: &str = "ARROW:extension:metadata"
 
 const JSON_EXTENSION_NAME: &str = "arrow.json";
 const GEOGRAPHY_EXTENSION_NAME: &str = "geoarrow.wkt";
-const GEOGRAPHY_EXTENSION_METADATA: &str =
-    r#"{"crs":"EPSG:4326","crs_type":"authority_code","edges":"spherical"}"#;
+const GEOGRAPHY_EXTENSION_METADATA: &str = r#"{"crs":"EPSG:4326","crs_type":"authority_code","edges":"spherical"}"#;
 
 /// Inserts the Arrow extension-type annotations a BigQuery GEOGRAPHY or JSON column carries;
 /// no other type has any.
@@ -311,16 +306,16 @@ impl BigQueryType {
     /// Parses a type name from a BigQuery REST response, which may use either namespace: the API
     /// reports the legacy names but accepts and echoes the GoogleSQL ones.
     pub(crate) fn from_rest(name: &str) -> Option<Self> {
-        Self::ALL.iter().copied().find(|kind| {
-            kind.rest() == name || kind.sql() == name || kind.rest_aliases().contains(&name)
-        })
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|kind| kind.rest() == name || kind.sql() == name || kind.rest_aliases().contains(&name))
     }
 
     /// Whether metadata naming this type may annotate an Arrow field the driver inferred as
     /// `inferred`. A BigQuery `JSON` or `GEOGRAPHY` column is an Arrow string.
     pub(crate) fn annotates(self, inferred: Self) -> bool {
-        self == inferred
-            || (matches!(self, Self::Json | Self::Geography) && inferred == Self::String)
+        self == inferred || (matches!(self, Self::Json | Self::Geography) && inferred == Self::String)
     }
 }
 
@@ -442,9 +437,9 @@ impl RangeElement {
 
     /// The canonical Arrow type of a range bound.
     pub(crate) fn canonical_arrow_type(self) -> DataType {
-        self.bigquery_type().canonical_data_type().expect(
-            "DATE, DATETIME and TIMESTAMP are scalar types, which all have a canonical Arrow type",
-        )
+        self.bigquery_type()
+            .canonical_data_type()
+            .expect("DATE, DATETIME and TIMESTAMP are scalar types, which all have a canonical Arrow type")
     }
 }
 
@@ -464,21 +459,14 @@ pub(crate) fn range_metadata(field: &Field) -> Option<&str> {
 /// error for other metadata, or for a RANGE whose struct is not exactly `start` and `end` bounds
 /// whose Arrow types both map to the element type. Converting the bound values to that element
 /// type is left to the caller.
-pub(crate) fn range_field_element(
-    field: &Field,
-    fields: &Fields,
-    subject: &str,
-) -> Result<Option<RangeElement>> {
+pub(crate) fn range_field_element(field: &Field, fields: &Fields, subject: &str) -> Result<Option<RangeElement>> {
     let Some(element) = range_element_from_metadata(field, subject)? else {
         return match field.metadata().get(BIGQUERY_TYPE_METADATA_KEY) {
-            Some(rich_type) if !rich_type.starts_with("STRUCT<") => {
-                Err(incompatible_metadata_error(field, rich_type))
-            }
+            Some(rich_type) if !rich_type.starts_with("STRUCT<") => Err(incompatible_metadata_error(field, rich_type)),
             _ => Ok(None),
         };
     };
-    let holds_element =
-        |bound: &Field| inferred_scalar_type(bound.data_type()) == Some(element.bigquery_type());
+    let holds_element = |bound: &Field| inferred_scalar_type(bound.data_type()) == Some(element.bigquery_type());
     let fields_valid = matches!(
         &fields[..],
         [start, end]
@@ -525,15 +513,13 @@ fn range_element_from_metadata(field: &Field, subject: &str) -> Result<Option<Ra
         })?;
     // The metadata is GoogleSQL, and DATE, DATETIME and TIMESTAMP spell themselves identically
     // in both namespaces, so the REST parser accepts exactly the GoogleSQL element names here.
-    RangeElement::from_rest(element_type)
-        .map(Some)
-        .ok_or_else(|| {
-            invalid_argument(format!(
-                "BigQuery RANGE element type {element_type:?} is invalid for {subject} {:?}; use \
+    RangeElement::from_rest(element_type).map(Some).ok_or_else(|| {
+        invalid_argument(format!(
+            "BigQuery RANGE element type {element_type:?} is invalid for {subject} {:?}; use \
                  DATE, DATETIME, or TIMESTAMP",
-                field.name()
-            ))
-        })
+            field.name()
+        ))
+    })
 }
 
 /// Resolves a non-decimal scalar Arrow type to its BigQuery type, honouring compatible
@@ -580,10 +566,9 @@ pub(crate) fn scalar_arrow_field_type(
 fn inferred_scalar_type(data_type: &DataType) -> Option<BigQueryType> {
     Some(match data_type {
         DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => BigQueryType::String,
-        DataType::Binary
-        | DataType::LargeBinary
-        | DataType::BinaryView
-        | DataType::FixedSizeBinary(_) => BigQueryType::Bytes,
+        DataType::Binary | DataType::LargeBinary | DataType::BinaryView | DataType::FixedSizeBinary(_) => {
+            BigQueryType::Bytes
+        }
         DataType::Boolean => BigQueryType::Bool,
         DataType::Int8
         | DataType::Int16
@@ -636,10 +621,7 @@ pub(crate) fn decimal_metadata_type_hint(
 ) -> Result<Option<BigQueryDecimalType>> {
     decimal_type_hint(
         data_type,
-        field
-            .metadata()
-            .get(BIGQUERY_TYPE_METADATA_KEY)
-            .map(String::as_str),
+        field.metadata().get(BIGQUERY_TYPE_METADATA_KEY).map(String::as_str),
         inherited,
     )
     .map_err(|reason| {

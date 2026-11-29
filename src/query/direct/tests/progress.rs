@@ -22,21 +22,14 @@ fn initial_and_polled_row_pages_wait_for_the_decode_permit() {
             }
             arrived.send(()).unwrap();
             released.recv().unwrap();
-            let rows: Vec<_> = (0..row_count)
-                .map(|i| json!({"f":[{"v": i.to_string()}]}))
-                .collect();
+            let rows: Vec<_> = (0..row_count).map(|i| json!({"f":[{"v": i.to_string()}]})).collect();
             Some(ok(json!({
                 "jobComplete": true, "jobReference": job,
                 "schema": {"fields": [{"name":"value","type":"INTEGER"}]}, "rows": rows
             })))
         });
         let (runtime, client) = client_with_one_result_worker(&endpoint);
-        let acquire = || {
-            runtime
-                .result_conversion_permits()
-                .try_acquire_owned()
-                .unwrap()
-        };
+        let acquire = || runtime.result_conversion_permits().try_acquire_owned().unwrap();
         // Polling must release the first response's permit before requesting the next page.
         let permit = (!poll).then(acquire);
         let worker = runtime.clone();
@@ -54,10 +47,7 @@ fn initial_and_polled_row_pages_wait_for_the_decode_permit() {
         release.send(()).unwrap();
         server.served(count);
         thread::sleep(Duration::from_millis(100));
-        assert!(
-            !execute.is_finished(),
-            "decoded a page without a permit (poll={poll})"
-        );
+        assert!(!execute.is_finished(), "decoded a page without a permit (poll={poll})");
         drop(permit);
         assert_eq!(execute.join().unwrap().unwrap().page.rows.len(), row_count);
     }
@@ -72,7 +62,8 @@ fn natural_query_responses_publish_progress_without_an_extra_request() {
         json!({"jobComplete": false, "jobReference": job, "statementType": "SELECT", "totalBytesProcessed": "17"}),
         json!({"jobComplete": false, "jobReference": job, "totalBytesProcessed": "23"}),
         json!({"jobComplete": true, "jobReference": job, "schema": {"fields": []}, "totalBytesProcessed": "29"}),
-    ].into_iter();
+    ]
+    .into_iter();
     let (endpoint, server) = capture_requests_responding(responses.len(), move |request| {
         if request.line.starts_with("GET") {
             poll_seen.send(()).unwrap();
@@ -112,8 +103,10 @@ fn natural_query_responses_publish_progress_without_an_extra_request() {
     let requests = server.served(3);
     assert_eq!(requests[0].path(), "/bigquery/v2/projects/project/queries");
     for request in &requests[1..] {
-        assert!(request.path().starts_with(
-            "/bigquery/v2/projects/project/queries/progress-job?maxResults=100000&timeoutMs=45000"
-        ));
+        assert!(
+            request
+                .path()
+                .starts_with("/bigquery/v2/projects/project/queries/progress-job?maxResults=100000&timeoutMs=45000")
+        );
     }
 }

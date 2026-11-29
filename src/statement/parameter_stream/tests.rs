@@ -14,11 +14,7 @@ fn operation() -> Operation {
 }
 
 fn int64_schema() -> SchemaRef {
-    Arc::new(Schema::new(vec![Field::new(
-        "value",
-        DataType::Int64,
-        false,
-    )]))
+    Arc::new(Schema::new(vec![Field::new("value", DataType::Int64, false)]))
 }
 
 fn int64_batch(values: Vec<i64>) -> RecordBatch {
@@ -80,11 +76,7 @@ fn bound_parameter_batches_release_their_buffers_after_the_last_row() {
     // A short slice can retain a large imported allocation while its remote query runs.
     let array = Arc::new(Int64Array::from(vec![7; 1024 * 1024]).slice(0, 2));
     let retained = Arc::downgrade(&array);
-    let retained_bytes = || {
-        retained
-            .upgrade()
-            .map_or(0, |array| array.get_buffer_memory_size())
-    };
+    let retained_bytes = || retained.upgrade().map_or(0, |array| array.get_buffer_memory_size());
     let batch = RecordBatch::try_from_iter([("value", array as ArrayRef)]).unwrap();
     let mut rows = released_before_next_read(batch, retained.clone());
 
@@ -124,10 +116,7 @@ fn cancellation_stops_a_bound_stream_between_empty_batches() {
 
     let failure = rows.next(&operation).unwrap_err();
     assert_eq!(failure.status, Status::Cancelled);
-    assert_eq!(
-        failure.message,
-        "BigQuery statement operation was cancelled"
-    );
+    assert_eq!(failure.message, "BigQuery statement operation was cancelled");
 }
 
 #[test]
@@ -146,10 +135,7 @@ fn cancellation_after_reading_parameters_is_not_reported_as_successful_eof() {
     let ArrowError::ExternalError(failure) = reader.next().unwrap().unwrap_err() else {
         panic!("expected the cancellation error");
     };
-    assert_eq!(
-        failure.downcast_ref::<Error>().unwrap().status,
-        Status::Cancelled
-    );
+    assert_eq!(failure.downcast_ref::<Error>().unwrap().status, Status::Cancelled);
     assert!(reader.next().is_none());
 }
 
@@ -187,10 +173,7 @@ fn result_stream_failures_identify_prior_parameter_executions_and_keep_details()
         failure.vendor_code = 504;
         failure.sqlstate = (*b"HYT00").map(|byte| byte.try_into().unwrap());
         failure.details = Some(vec![("job_id".to_owned(), b"later-job".to_vec())]);
-        let current = RecordBatchIterator::new(
-            [Err(ArrowError::ExternalError(Box::new(failure)))],
-            schema.clone(),
-        );
+        let current = RecordBatchIterator::new([Err(ArrowError::ExternalError(Box::new(failure)))], schema.clone());
         let mut reader = lazy_reader(operation(), rows, Box::new(current), schema);
 
         let ArrowError::ExternalError(source) = reader.next().unwrap().unwrap_err() else {
@@ -212,10 +195,7 @@ fn result_stream_failures_identify_prior_parameter_executions_and_keep_details()
 #[test]
 fn replacing_per_job_metadata_preserves_zero_column_rows() {
     let schema = |job: &str| {
-        Arc::new(Schema::empty().with_metadata(Metadata::from_iter([(
-            BIGQUERY_SCHEMA_METADATA_QUERY_ID,
-            job,
-        )])))
+        Arc::new(Schema::empty().with_metadata(Metadata::from_iter([(BIGQUERY_SCHEMA_METADATA_QUERY_ID, job)])))
     };
     let first = schema("first");
     let later = schema("later");
@@ -313,14 +293,9 @@ fn bound_stream_rows_become_parameter_sets() {
 /// caller can find and the rows before it, which already ran; the first row's failure is its own.
 #[test]
 fn parameter_row_failures_are_numbered_across_the_whole_stream() {
-    let schema = Arc::new(Schema::new(vec![Field::new(
-        "value",
-        DataType::UInt64,
-        false,
-    )]));
-    let batch = |values: Vec<u64>| {
-        RecordBatch::try_new(schema.clone(), vec![Arc::new(UInt64Array::from(values))]).unwrap()
-    };
+    let schema = Arc::new(Schema::new(vec![Field::new("value", DataType::UInt64, false)]));
+    let batch =
+        |values: Vec<u64>| RecordBatch::try_new(schema.clone(), vec![Arc::new(UInt64Array::from(values))]).unwrap();
     let batches = [batch(vec![1, 2]), batch(vec![u64::MAX])].map(Ok);
     let operation = operation();
     let mut rows = parameter_rows(batches.into_iter(), schema.clone());
@@ -356,11 +331,8 @@ fn parameter_row_failures_are_numbered_across_the_whole_stream() {
 /// it is rejected as it arrives.
 #[test]
 fn a_bound_batch_that_diverges_from_the_stream_schema_names_both_schemas() {
-    let divergent = RecordBatch::try_from_iter([(
-        "value",
-        Arc::new(StringArray::from(vec!["text"])) as ArrayRef,
-    )])
-    .unwrap();
+    let divergent =
+        RecordBatch::try_from_iter([("value", Arc::new(StringArray::from(vec!["text"])) as ArrayRef)]).unwrap();
     let mut rows = parameter_rows(std::iter::once(Ok(divergent)), int64_schema());
 
     let failure = rows.next(&operation()).unwrap_err();
@@ -377,10 +349,7 @@ fn a_bound_batch_that_diverges_from_the_stream_schema_names_both_schemas() {
 /// rows that already ran.
 #[test]
 fn a_divergent_parameter_result_schema_is_described_in_full() {
-    let mut rows = parameter_rows(
-        std::iter::once(Ok(int64_batch(vec![1, 2, 3]))),
-        int64_schema(),
-    );
+    let mut rows = parameter_rows(std::iter::once(Ok(int64_batch(vec![1, 2, 3]))), int64_schema());
     let expected = Schema::new(vec![Field::new("answer", DataType::Int64, true)]);
     let found = Schema::new(vec![Field::new("answer", DataType::Utf8, true)]);
     let mut executed = 0;

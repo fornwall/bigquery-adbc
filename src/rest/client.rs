@@ -120,8 +120,7 @@ impl IdlePools {
     /// The pools, unless a `fork` child inherited them. A poisoned lock is recovered: it is held
     /// only to move one entry.
     fn pools(&self) -> Option<MutexGuard<'_, Vec<reqwest::Client>>> {
-        (self.process == process_id())
-            .then(|| self.pools.lock().unwrap_or_else(PoisonError::into_inner))
+        (self.process == process_id()).then(|| self.pools.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
@@ -148,12 +147,7 @@ impl RestClient {
     }
 
     /// Applies the request's deadline and disables Google APIs' default JSON indentation.
-    pub(super) fn request(
-        &self,
-        method: reqwest::Method,
-        url: &str,
-        budget: TimeoutBudget,
-    ) -> reqwest::RequestBuilder {
+    pub(super) fn request(&self, method: reqwest::Method, url: &str, budget: TimeoutBudget) -> reqwest::RequestBuilder {
         let separator = if url.contains('?') { '&' } else { '?' };
         let request = self
             .transport
@@ -183,9 +177,7 @@ fn timeout_detail(budget: TimeoutBudget, connecting: bool) -> String {
             "the driver's fixed {} s HTTP request timeout elapsed",
             REQUEST_TIMEOUT.as_secs()
         ),
-        TimeoutBudget::QueryResult => {
-            "the HTTP transport timed out while receiving a query response".to_owned()
-        }
+        TimeoutBudget::QueryResult => "the HTTP transport timed out while receiving a query response".to_owned(),
         TimeoutBudget::MediaUpload => upload_progress_detail(UPLOAD_PROGRESS_TIMEOUT),
     }
 }
@@ -203,20 +195,13 @@ fn upload_progress_detail(timeout: Duration) -> String {
 #[cold]
 #[inline(never)]
 pub(super) fn upload_stalled_error(context: &str, timeout: Duration) -> Error {
-    error(
-        failed_to(context, upload_progress_detail(timeout)),
-        Status::Timeout,
-    )
+    error(failed_to(context, upload_progress_detail(timeout)), Status::Timeout)
 }
 
 /// `declared` is an oversized `Content-Length`, or `None` if the body exceeded the limit while read.
 #[cold]
 #[inline(never)]
-pub(super) fn oversized_response_error(
-    context: &str,
-    declared: Option<u64>,
-    budget: TimeoutBudget,
-) -> Error {
+pub(super) fn oversized_response_error(context: &str, declared: Option<u64>, budget: TimeoutBudget) -> Error {
     let detail = match declared {
         Some(declared) => format!("the service announced a {declared}-byte response body"),
         None => "the response body kept arriving".to_owned(),
@@ -240,10 +225,7 @@ pub(super) fn timeout_error(context: &str, timeout: Duration, what: &str) -> Err
     error(
         failed_to(
             context,
-            format_args!(
-                "the driver's fixed {} s HTTP {what} timeout elapsed",
-                timeout.as_secs()
-            ),
+            format_args!("the driver's fixed {} s HTTP {what} timeout elapsed", timeout.as_secs()),
         ),
         Status::Timeout,
     )
@@ -252,11 +234,7 @@ pub(super) fn timeout_error(context: &str, timeout: Duration, what: &str) -> Err
 /// Classifies a transport failure and names any elapsed timeout.
 #[cold]
 #[inline(never)]
-pub(super) fn transport_error(
-    context: &str,
-    source: &reqwest::Error,
-    budget: TimeoutBudget,
-) -> Error {
+pub(super) fn transport_error(context: &str, source: &reqwest::Error, budget: TimeoutBudget) -> Error {
     if !source.is_timeout() {
         return request_error(context, source);
     }
@@ -274,11 +252,7 @@ pub(crate) fn rest_client(what: &str) -> Result<RestClient> {
 
 /// A client sending `user_agent`. With `idle`, it takes one of those pools, or builds one that
 /// joins them once the client and its clones are dropped.
-pub(crate) fn pooled_rest_client(
-    what: &str,
-    user_agent: &str,
-    idle: Option<&Arc<IdlePools>>,
-) -> Result<RestClient> {
+pub(crate) fn pooled_rest_client(what: &str, user_agent: &str, idle: Option<&Arc<IdlePools>>) -> Result<RestClient> {
     let user_agent = HeaderValue::from_str(user_agent).map_err(|_| {
         driver_defect(format_args!(
             "the BigQuery {what} user agent is not an HTTP header value"

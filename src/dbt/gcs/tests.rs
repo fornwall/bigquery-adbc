@@ -12,11 +12,7 @@ use crate::{BigQueryDatabaseOption, BigQueryStatementOption};
 /// the source when it is non-empty. dbt finalizes the statement with a real, executable query,
 /// which must not run. Cloud Storage calls go to `endpoint`; BigQuery points at a closed port, so
 /// a stray BigQuery request fails rather than reaching the mock.
-fn write_statement(
-    endpoint: &str,
-    object_name: &str,
-    content: Option<&str>,
-) -> crate::BigQueryStatement {
+fn write_statement(endpoint: &str, object_name: &str, content: Option<&str>) -> crate::BigQueryStatement {
     let mut statement = test_connection_with(
         "http://127.0.0.1:1",
         [(BigQueryDatabaseOption::GcsEndpoint.into(), endpoint.into())],
@@ -55,9 +51,7 @@ fn dbt_write_gcs_uploads_the_model_source_in_one_multipart_insert() {
     assert_eq!(requests.len(), 1, "one upload, and no BigQuery query");
     let request = &requests[0];
     assert!(
-        request
-            .line
-            .starts_with("POST /upload/storage/v1/b/dbt-python/o?"),
+        request.line.starts_with("POST /upload/storage/v1/b/dbt-python/o?"),
         "{}",
         request.line
     );
@@ -80,9 +74,7 @@ fn dbt_write_gcs_uploads_the_model_source_in_one_multipart_insert() {
     else {
         panic!("body is not one multipart/related document: {body}")
     };
-    let parts = inner
-        .split(&format!("\r\n--{boundary}\r\n"))
-        .collect::<Vec<_>>();
+    let parts = inner.split(&format!("\r\n--{boundary}\r\n")).collect::<Vec<_>>();
     assert_eq!(parts.len(), 2, "{body}");
 
     let (headers, metadata) = parts[0].split_once("\r\n\r\n").unwrap();
@@ -103,29 +95,13 @@ fn dbt_write_gcs_uploads_the_model_source_in_one_multipart_insert() {
 #[test]
 fn a_half_configured_write_names_the_option_it_is_missing() {
     let mut statement = test_statement();
-    set_option(
-        &mut statement,
-        BigQueryStatementOption::WriteGcsContent,
-        "print(1)",
-    );
+    set_option(&mut statement, BigQueryStatementOption::WriteGcsContent, "print(1)");
     let error = statement.execute_update().unwrap_err();
-    assert_failure(
-        &error,
-        Status::InvalidState,
-        &["adbc.bigquery.write_gcs.bucket"],
-    );
+    assert_failure(&error, Status::InvalidState, &["adbc.bigquery.write_gcs.bucket"]);
 
-    set_option(
-        &mut statement,
-        BigQueryStatementOption::WriteGcsBucket,
-        "dbt-python",
-    );
+    set_option(&mut statement, BigQueryStatementOption::WriteGcsBucket, "dbt-python");
     let error = statement.execute_update().unwrap_err();
-    assert_failure(
-        &error,
-        Status::InvalidState,
-        &["adbc.bigquery.write_gcs.object_name"],
-    );
+    assert_failure(&error, Status::InvalidState, &["adbc.bigquery.write_gcs.object_name"]);
 }
 
 /// The bucket is a URL path segment, where `.` or `..` would be resolved away and the upload
@@ -136,11 +112,7 @@ fn a_bucket_that_would_reshape_the_upload_url_is_refused() {
     let (endpoint, captured) = capture_requests(vec![ok(json!({"kind": "storage#object"}))]);
     for bucket in [".", "..", "dbt/python"] {
         let mut statement = write_statement(&endpoint, "a/b.py", None);
-        set_option(
-            &mut statement,
-            BigQueryStatementOption::WriteGcsBucket,
-            bucket,
-        );
+        set_option(&mut statement, BigQueryStatementOption::WriteGcsBucket, bucket);
         let error = statement.execute_update().unwrap_err();
         assert_failure(
             &error,
@@ -176,11 +148,7 @@ fn a_failed_upload_reports_the_service_status_over_the_wire() {
     )]);
     let mut statement = write_statement(&endpoint, "a/b.py", None);
     let error = statement.execute_update().unwrap_err();
-    assert_failure(
-        &error,
-        Status::Unauthorized,
-        &["storage.objects.create denied"],
-    );
+    assert_failure(&error, Status::Unauthorized, &["storage.objects.create denied"]);
     assert_eq!(captured.join().unwrap().len(), 1);
 }
 

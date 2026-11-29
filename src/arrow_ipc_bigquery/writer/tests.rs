@@ -2,9 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow_array::types::Int64Type;
-use arrow_array::{
-    Array, ArrayRef, BinaryArray, BooleanArray, ListArray, RecordBatch, make_array, new_null_array,
-};
+use arrow_array::{Array, ArrayRef, BinaryArray, BooleanArray, ListArray, RecordBatch, make_array, new_null_array};
 use arrow_buffer::Buffer as ArrowBuffer;
 use arrow_data::ArrayData;
 use arrow_schema::{DataType, Field, Fields, IntervalUnit, Schema, TimeUnit};
@@ -34,16 +32,10 @@ fn canonical_ingest_types() -> Vec<DataType> {
     for leaf in leaves {
         let item = Arc::new(Field::new("item", leaf.clone(), true));
         types.push(DataType::List(Arc::clone(&item)));
-        types.push(DataType::Struct(Fields::from(vec![Field::new(
-            "member", leaf, true,
-        )])));
+        types.push(DataType::Struct(Fields::from(vec![Field::new("member", leaf, true)])));
         types.push(DataType::List(Arc::new(Field::new(
             "item",
-            DataType::Struct(Fields::from(vec![Field::new(
-                "member",
-                item.data_type().clone(),
-                true,
-            )])),
+            DataType::Struct(Fields::from(vec![Field::new("member", item.data_type().clone(), true)])),
             true,
         ))));
     }
@@ -73,11 +65,7 @@ fn noncanonical_ingest_types() -> Vec<DataType> {
         DataType::FixedSizeBinary(16),
         DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8)),
         DataType::List(Arc::new(Field::new("item", DataType::Utf8View, true))),
-        DataType::Struct(Fields::from(vec![Field::new(
-            "member",
-            DataType::Int32,
-            true,
-        )])),
+        DataType::Struct(Fields::from(vec![Field::new("member", DataType::Int32, true)])),
     ]
 }
 
@@ -91,11 +79,8 @@ fn schema_encoder_and_batch_planner_accept_the_same_types() {
             "the schema encoder refused canonical type {data_type}"
         );
         for length in [0, 3] {
-            let batch = RecordBatch::try_new(
-                Arc::new(schema.clone()),
-                vec![new_null_array(&data_type, length)],
-            )
-            .unwrap();
+            let batch =
+                RecordBatch::try_new(Arc::new(schema.clone()), vec![new_null_array(&data_type, length)]).unwrap();
             assert!(
                 Writer::new().encode_batch(&batch).is_ok(),
                 "the batch planner refused canonical type {data_type} with {length} rows"
@@ -113,8 +98,7 @@ fn schema_encoder_and_batch_planner_accept_the_same_types() {
                 innermost_refused(&data_type)
             )
         );
-        let batch =
-            RecordBatch::try_new(Arc::new(schema), vec![new_null_array(&data_type, 3)]).unwrap();
+        let batch = RecordBatch::try_new(Arc::new(schema), vec![new_null_array(&data_type, 3)]).unwrap();
         assert_eq!(
             Writer::new().encode_batch(&batch).unwrap_err().to_string(),
             refused.to_string(),
@@ -138,11 +122,7 @@ fn framed_body(message: &[u8]) -> &[u8] {
     &message[super::MESSAGE_PREFIX_BYTES + metadata_length..]
 }
 
-fn assert_golden_body(
-    batch: &RecordBatch,
-    expected_length: usize,
-    nonzero_regions: &[(usize, &[u8])],
-) {
+fn assert_golden_body(batch: &RecordBatch, expected_length: usize, nonzero_regions: &[(usize, &[u8])]) {
     let mut writer = Writer::new();
     let schema_message = encode_schema(batch.schema().as_ref()).unwrap();
     assert!(schema_message.len().is_multiple_of(super::ALIGNMENT));
@@ -157,11 +137,7 @@ fn assert_golden_body(
     for (index, actual) in actual_body.iter().copied().enumerate() {
         let expected = nonzero_regions
             .iter()
-            .find_map(|(start, bytes)| {
-                index
-                    .checked_sub(*start)
-                    .and_then(|relative| bytes.get(relative))
-            })
+            .find_map(|(start, bytes)| index.checked_sub(*start).and_then(|relative| bytes.get(relative)))
             .copied()
             .unwrap_or(0);
         assert_eq!(actual, expected, "body byte {index}");
@@ -180,10 +156,8 @@ fn schema_round_trips_every_canonical_bigquery_type_and_metadata() {
         ("source".to_owned(), "writer-test".to_owned()),
         ("empty".to_owned(), String::new()),
     ]);
-    let item = Field::new("element", DataType::Int64, true).with_metadata(HashMap::from([(
-        "item-key".to_owned(),
-        "item-value".to_owned(),
-    )]));
+    let item = Field::new("element", DataType::Int64, true)
+        .with_metadata(HashMap::from([("item-key".to_owned(), "item-value".to_owned())]));
     let mut fields = canonical_fields();
     fields[1] = fields[1].clone().with_nullable(false);
     fields.push(Field::new("array", DataType::List(Arc::new(item)), false));
@@ -199,10 +173,7 @@ fn schema_round_trips_every_canonical_bigquery_type_and_metadata() {
             ),
             true,
         )
-        .with_metadata(HashMap::from([(
-            "field-key".to_owned(),
-            "field-value".to_owned(),
-        )])),
+        .with_metadata(HashMap::from([("field-key".to_owned(), "field-value".to_owned())])),
     );
     let schema = Schema::new_with_metadata(fields, metadata);
     let mut stream = encode_schema(&schema).unwrap();
@@ -231,8 +202,7 @@ fn exact_plans_round_trip_every_canonical_batch_layout_and_reuse_writer() {
         let framed = planned.write().unwrap();
         assert_eq!(framed.len(), predicted);
         assert_eq!(
-            &decode_record_batch_message(&ArrowBuffer::from(framed), Arc::clone(&decoded_schema))
-                .unwrap(),
+            &decode_record_batch_message(&ArrowBuffer::from(framed), Arc::clone(&decoded_schema)).unwrap(),
             expected
         );
     }
@@ -279,8 +249,7 @@ fn non_byte_aligned_boolean_and_validity_slices_match_oracle_golden() {
         Some(true),
         Some(true),
     ]);
-    let batch =
-        RecordBatch::try_from_iter([("flag", Arc::new(values.slice(1, 7)) as ArrayRef)]).unwrap();
+    let batch = RecordBatch::try_from_iter([("flag", Arc::new(values.slice(1, 7)) as ArrayRef)]).unwrap();
     // Captured from the Arrow Rust 59.3.0 encoder: validity=0b01101101 and
     // values=0b00101001, each padded to the requested 64-byte alignment.
     assert_golden_body(&batch, 128, &[(0, &[109]), (64, &[41])]);
@@ -389,9 +358,7 @@ fn sliced_binary_and_list_offsets_match_oracle_golden() {
             (256, &[0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 3, 0, 0, 0]),
             (
                 320,
-                &[
-                    1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0,
-                ],
+                &[1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0],
             ),
         ],
     );
@@ -423,11 +390,10 @@ fn large_sliced_variable_width_batches_match_arrow_ipc() {
             let mut stream = encode_schema(expected.schema_ref()).unwrap();
             stream.extend_from_slice(&writer.encode_batch(&expected).unwrap());
             stream.extend_from_slice(&super::super::END_OF_STREAM);
-            let actual =
-                arrow_ipc::reader::StreamReader::try_new(std::io::Cursor::new(stream), None)
-                    .unwrap()
-                    .collect::<Result<Vec<_>, _>>()
-                    .unwrap();
+            let actual = arrow_ipc::reader::StreamReader::try_new(std::io::Cursor::new(stream), None)
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
             assert_eq!(actual, [expected], "slice {first}..{}", first + length);
         }
     }
@@ -483,11 +449,7 @@ fn empty_variable_width(data_type: DataType) -> ArrayData {
 }
 
 fn list_data(child: ArrayData, length: usize, offsets: &[i32]) -> ArrayData {
-    let data_type = DataType::List(Arc::new(Field::new(
-        "element",
-        child.data_type().clone(),
-        true,
-    )));
+    let data_type = DataType::List(Arc::new(Field::new("element", child.data_type().clone(), true)));
     ArrayData::builder(data_type)
         .len(length)
         .add_buffer(ArrowBuffer::from_slice_ref(offsets))
@@ -505,12 +467,7 @@ fn empty_variable_width_children_with_empty_offsets_get_an_ipc_zero_offset() {
     // repeated field. That makes an empty List child reachable in its canonical Arrow schema.
     let nested_strings = list_data(empty_variable_width(DataType::Utf8), 0, &[]);
     let record = ArrayData::builder(DataType::Struct(
-        vec![Field::new(
-            "strings",
-            nested_strings.data_type().clone(),
-            true,
-        )]
-        .into(),
+        vec![Field::new("strings", nested_strings.data_type().clone(), true)].into(),
     ))
     .len(0)
     .add_child_data(nested_strings)
@@ -535,18 +492,11 @@ fn empty_variable_width_children_with_empty_offsets_get_an_ipc_zero_offset() {
     // descriptors remain present but need no body region because every logical value is valid.
     let mut writer = Writer::new();
     let planned = writer.plan_batch(&expected).unwrap();
-    assert!(
-        planned
-            .writer
-            .buffers
-            .iter()
-            .map(|&(_, length)| length)
-            .eq([
-                0, 8, 0, 4, 0, // ARRAY<STRING>
-                0, 8, 0, 4, 0, // ARRAY<BYTES>
-                0, 8, 0, 0, 4, 0, 4, 0, // ARRAY<STRUCT<ARRAY<STRING>>>
-            ])
-    );
+    assert!(planned.writer.buffers.iter().map(|&(_, length)| length).eq([
+        0, 8, 0, 4, 0, // ARRAY<STRING>
+        0, 8, 0, 4, 0, // ARRAY<BYTES>
+        0, 8, 0, 0, 4, 0, 4, 0, // ARRAY<STRUCT<ARRAY<STRING>>>
+    ]));
     assert_eq!(planned.writer.body_length, 448);
     let framed_batch = planned.write().unwrap();
     assert_eq!(framed_body(&framed_batch), vec![0; 448]);

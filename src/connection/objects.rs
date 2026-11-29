@@ -8,9 +8,8 @@ use adbc_core::schemas;
 use arrow_array::{ArrayRef, Int16Array, RecordBatch, RecordBatchReader, StringArray, StructArray};
 
 use super::arrow::{
-    boolean_column, int16_column, int32_column, nested_list_array, nested_struct,
-    optional_int16_column, optional_int32_column, optional_string_column, single_batch_reader,
-    string_column, struct_fields,
+    boolean_column, int16_column, int32_column, nested_list_array, nested_struct, optional_int16_column,
+    optional_int32_column, optional_string_column, single_batch_reader, string_column, struct_fields,
 };
 use super::sql_pattern::SqlPattern;
 use super::table_metadata::ScannedTable;
@@ -74,9 +73,7 @@ pub(crate) struct ObjectColumnUsage {
     pub(crate) column: String,
 }
 
-pub(crate) fn objects_reader(
-    catalogs: &[ObjectCatalog],
-) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
+pub(crate) fn objects_reader(catalogs: &[ObjectCatalog]) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
     let catalogs = nested_struct(
         schemas::GET_OBJECTS_SCHEMA.fields(),
         catalogs,
@@ -102,11 +99,7 @@ fn build_tables(tables: &[&ObjectTable]) -> Result<StructArray> {
     let types = string_column(&mut tables.iter().map(|table| table.table_type));
 
     let table_columns = nested_list_array(tables, |table| table.columns.as_deref(), build_columns)?;
-    let table_constraints = nested_list_array(
-        tables,
-        |table| table.constraints.as_deref(),
-        build_constraints,
-    )?;
+    let table_constraints = nested_list_array(tables, |table| table.constraints.as_deref(), build_constraints)?;
 
     Ok(StructArray::try_new(
         struct_fields(&schemas::TABLE_SCHEMA),
@@ -123,15 +116,10 @@ fn build_tables(tables: &[&ObjectTable]) -> Result<StructArray> {
 fn build_columns(columns: &[&ObjectColumn]) -> Result<StructArray> {
     let names = string_column(&mut columns.iter().map(|column| column.field.name.as_str()));
     let ordinal_positions = int32_column(&mut columns.iter().map(|column| column.ordinal_position));
-    let remarks = optional_string_column(
-        &mut columns
-            .iter()
-            .map(|column| column.field.description.as_deref()),
-    );
+    let remarks = optional_string_column(&mut columns.iter().map(|column| column.field.description.as_deref()));
     // The GoogleSQL type literal `get_table_schema` publishes as `BIGQUERY:type`, not the REST
     // spelling the Go driver reports (G77).
-    let xdbc_type_names =
-        string_column(&mut columns.iter().map(|column| column.type_name.as_str()));
+    let xdbc_type_names = string_column(&mut columns.iter().map(|column| column.type_name.as_str()));
     // A declared STRING/BYTES length, or a decimal precision; a type carrying neither has no
     // column size to report.
     let column_sizes = optional_int32_column(&mut columns.iter().map(|column| {
@@ -146,9 +134,7 @@ fn build_columns(columns: &[&ObjectColumn]) -> Result<StructArray> {
         // A parameter-free NUMERIC has no known scale, so null. With a precision, BigQuery omits
         // a zero scale from its JSON (NUMERIC(P) is NUMERIC(P, 0)), so 0 is known.
         match BigQueryType::from_rest(&column.field.r#type) {
-            Some(BigQueryType::Numeric | BigQueryType::BigNumeric)
-                if column.field.precision != 0 =>
-            {
+            Some(BigQueryType::Numeric | BigQueryType::BigNumeric) if column.field.precision != 0 => {
                 i16::try_from(column.field.scale).ok()
             }
             _ => None,
@@ -159,10 +145,7 @@ fn build_columns(columns: &[&ObjectColumn]) -> Result<StructArray> {
     let char_octet_lengths = optional_int32_column(&mut columns.iter().map(|column| {
         i32::try_from(column.field.max_length)
             .ok()
-            .filter(|length| {
-                *length != 0
-                    && BigQueryType::from_rest(&column.field.r#type) == Some(BigQueryType::Bytes)
-            })
+            .filter(|length| *length != 0 && BigQueryType::from_rest(&column.field.r#type) == Some(BigQueryType::Bytes))
     }));
     let nullable = int16_column(&mut columns.iter().map(|column| i16::from(column.is_nullable())));
     let defaults = optional_string_column(
@@ -177,11 +160,7 @@ fn build_columns(columns: &[&ObjectColumn]) -> Result<StructArray> {
     );
     // Known false rather than null: GoogleSQL has no identity or autoincrement columns.
     let is_autoincrement = boolean_column(&mut std::iter::repeat_n(false, columns.len()));
-    let is_generated = boolean_column(
-        &mut columns
-            .iter()
-            .map(|column| column.field.generated_column.is_some()),
-    );
+    let is_generated = boolean_column(&mut columns.iter().map(|column| column.field.generated_column.is_some()));
 
     let count = columns.len();
     let null_i16: ArrayRef = Arc::new(Int16Array::new_null(count));
@@ -214,16 +193,8 @@ fn build_columns(columns: &[&ObjectColumn]) -> Result<StructArray> {
 }
 
 fn build_constraints(constraints: &[&ObjectConstraint]) -> Result<StructArray> {
-    let names = optional_string_column(
-        &mut constraints
-            .iter()
-            .map(|constraint| constraint.name.as_deref()),
-    );
-    let types = string_column(
-        &mut constraints
-            .iter()
-            .map(|constraint| constraint.constraint_type),
-    );
+    let names = optional_string_column(&mut constraints.iter().map(|constraint| constraint.name.as_deref()));
+    let types = string_column(&mut constraints.iter().map(|constraint| constraint.constraint_type));
 
     let column_names = nested_list_array(
         constraints,
@@ -258,12 +229,8 @@ fn build_column_usage(usages: &[&ObjectColumnUsage]) -> Result<StructArray> {
             Arc::new(optional_string_column(
                 &mut usages.iter().map(|usage| usage.db_schema.as_deref()),
             )),
-            Arc::new(string_column(
-                &mut usages.iter().map(|usage| usage.table.as_str()),
-            )),
-            Arc::new(string_column(
-                &mut usages.iter().map(|usage| usage.column.as_str()),
-            )),
+            Arc::new(string_column(&mut usages.iter().map(|usage| usage.table.as_str()))),
+            Arc::new(string_column(&mut usages.iter().map(|usage| usage.column.as_str()))),
         ],
         None,
     )?)
@@ -284,9 +251,7 @@ pub(super) fn object_table(
         None => (None, None),
         Some(metadata) => (
             include_columns.then(|| object_columns(metadata.schema, column_name)),
-            Some(object_constraints(
-                metadata.table_constraints.unwrap_or_default(),
-            )?),
+            Some(object_constraints(metadata.table_constraints.unwrap_or_default())?),
         ),
     };
     Ok(ObjectTable {
@@ -299,10 +264,7 @@ pub(super) fn object_table(
 
 /// The columns `column_name` keeps of a described table, numbered by their place in the whole
 /// table.
-fn object_columns(
-    schema: Option<TableSchema>,
-    column_name: Option<SqlPattern<'_>>,
-) -> Vec<ObjectColumn> {
+fn object_columns(schema: Option<TableSchema>, column_name: Option<SqlPattern<'_>>) -> Vec<ObjectColumn> {
     // adbc.h gives get_objects no per-object failure, so an object described without a schema
     // (such as a view whose SQL no longer compiles) is listed with no columns. get_table_schema
     // reports the missing schema as an error.
@@ -332,9 +294,8 @@ fn absent_as_null(component: &str) -> Option<String> {
 }
 
 fn object_constraints(constraints: TableConstraints) -> Result<Vec<ObjectConstraint>> {
-    let mut objects = Vec::with_capacity(
-        usize::from(constraints.primary_key.is_some()) + constraints.foreign_keys.len(),
-    );
+    let mut objects =
+        Vec::with_capacity(usize::from(constraints.primary_key.is_some()) + constraints.foreign_keys.len());
     if let Some(primary_key) = constraints.primary_key {
         objects.push(ObjectConstraint {
             name: None,

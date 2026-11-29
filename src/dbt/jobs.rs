@@ -183,11 +183,7 @@ pub(super) async fn wait_for_submitted(
     let mut job = Box::pin(wait_for_job(client, operation, &reference, job, what))
         .await
         .map_err(|failure| with_job_link(failure, Some(&reference)))?;
-    if let Some(errors) = job
-        .status
-        .as_mut()
-        .and_then(JobStatus::take_terminal_errors)
-    {
+    if let Some(errors) = job.status.as_mut().and_then(JobStatus::take_terminal_errors) {
         return Err(job_error(
             &format!("BigQuery {what} job failed"),
             job.job_reference.as_ref(),
@@ -197,11 +193,7 @@ pub(super) async fn wait_for_submitted(
     Ok(job)
 }
 
-fn decode_resolved_job(
-    body: &[u8],
-    requested: &JobReference,
-    what: &str,
-) -> Result<(LoadOrCopyJob, JobReference)> {
+fn decode_resolved_job(body: &[u8], requested: &JobReference, what: &str) -> Result<(LoadOrCopyJob, JobReference)> {
     let context = format!("the BigQuery {what} job response");
     let job: LoadOrCopyJob = decode_json(body, &context)?;
     let reference = requested.confirm(job.job_reference.as_ref(), &context)?;

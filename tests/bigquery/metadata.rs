@@ -6,15 +6,15 @@ use adbc_core::schemas;
 use adbc_core::{Connection, Statement};
 use adbc_driver_bigquery::{BigQueryConnection, BigQueryConnectionOption, BigQueryStatement};
 use arrow_array::{
-    Array, BooleanArray, Int16Array, Int64Array, ListArray, RecordBatch, RecordBatchReader,
-    StringArray, StructArray, UnionArray,
+    Array, BooleanArray, Int16Array, Int64Array, ListArray, RecordBatch, RecordBatchReader, StringArray, StructArray,
+    UnionArray,
 };
 use arrow_schema::{DataType, Metadata};
 
 use crate::support::{
     COUNTRY_CODE_ROWS, DropTable, SCRATCH_DATASET, all_struct_values, connect, connect_at_location,
-    connect_with_dataset, execute_sql, nested_struct, only_batch, prepare_query, project,
-    report_failed_cleanup, scratch_bucket, scratch_table, set_option, str_at, str_value, typed,
+    connect_with_dataset, execute_sql, nested_struct, only_batch, prepare_query, project, report_failed_cleanup,
+    scratch_bucket, scratch_table, set_option, str_at, str_value, typed,
 };
 
 #[test]
@@ -23,11 +23,7 @@ fn gets_public_table_schema() {
     let connection = connect(project());
 
     let schema = connection
-        .get_table_schema(
-            Some("bigquery-public-data"),
-            Some("utility_us"),
-            "country_code_iso",
-        )
+        .get_table_schema(Some("bigquery-public-data"), Some("utility_us"), "country_code_iso")
         .unwrap();
 
     assert_eq!(schema.fields().len(), 10);
@@ -38,10 +34,7 @@ fn gets_public_table_schema() {
     assert_eq!(schema.field(1).data_type(), &DataType::Utf8);
     assert!(schema.field(1).is_nullable());
     // dbt 2.0's get_relation requires the relation type in the schema metadata.
-    assert_eq!(
-        schema.metadata().get("Type").map(String::as_str),
-        Some("TABLE")
-    );
+    assert_eq!(schema.metadata().get("Type").map(String::as_str), Some("TABLE"));
 
     let missing = connection
         .get_table_schema(
@@ -68,22 +61,16 @@ fn gets_public_table_schema() {
 #[test]
 #[ignore = "requires Google Cloud ADC and access to bigquery-public-data"]
 fn public_country_code_fixtures_match_both_regions() {
-    let fixture: serde_json::Value =
-        serde_json::from_str(include_str!("../fixtures/country_code_iso.json")).unwrap();
+    let fixture: serde_json::Value = serde_json::from_str(include_str!("../fixtures/country_code_iso.json")).unwrap();
     let fields = fixture["schema"]["fields"].as_array().unwrap();
     let expected_rows = fixture["rows"].as_array().unwrap();
-    assert_eq!(
-        expected_rows.len(),
-        usize::try_from(COUNTRY_CODE_ROWS).unwrap()
-    );
+    assert_eq!(expected_rows.len(), usize::try_from(COUNTRY_CODE_ROWS).unwrap());
 
     for (location, dataset) in [("US", "utility_us"), ("EU", "utility_eu")] {
         let mut connection = connect_at_location(project(), location);
         let mut statement = prepare_query(
             &mut connection,
-            &format!(
-                "SELECT * FROM `bigquery-public-data.{dataset}.country_code_iso` ORDER BY country_name"
-            ),
+            &format!("SELECT * FROM `bigquery-public-data.{dataset}.country_code_iso` ORDER BY country_name"),
         );
         let reader = statement.execute().unwrap();
         assert_eq!(reader.schema().fields().len(), fields.len());
@@ -158,10 +145,7 @@ fn table_metadata_describes_what_defines_each_relation() {
     assert_eq!(metadata.get("ExpirationTime"), None);
     assert_eq!(metadata.get("ViewQuery"), None);
 
-    execute_sql(
-        &mut connection,
-        &format!("CREATE VIEW `{view}` AS SELECT 1 AS x"),
-    );
+    execute_sql(&mut connection, &format!("CREATE VIEW `{view}` AS SELECT 1 AS x"));
     // This driver runs GoogleSQL only, and reports which dialect defines a view it describes.
     let metadata = described(
         &connection,
@@ -232,11 +216,7 @@ fn described(connection: &BigQueryConnection, name: &str, expected: &[(&str, &st
         .metadata()
         .clone();
     for (key, value) in expected {
-        assert_eq!(
-            metadata.get(key).map(String::as_str),
-            Some(*value),
-            "{name}: {key}"
-        );
+        assert_eq!(metadata.get(key).map(String::as_str), Some(*value), "{name}: {key}");
     }
     metadata
 }
@@ -279,12 +259,7 @@ fn lists_filtered_public_objects() {
         );
     }
 
-    let columns = typed::<StructArray>(
-        typed::<ListArray>(tables.column(2))
-            .value(country_code_iso)
-            .as_ref(),
-    )
-    .clone();
+    let columns = typed::<StructArray>(typed::<ListArray>(tables.column(2)).value(country_code_iso).as_ref()).clone();
     assert_eq!(columns.len(), 1);
     assert_eq!(str_value(columns.column(0)), "country_name");
 
@@ -328,16 +303,9 @@ fn an_exact_filter_that_is_not_an_id_matches_nothing() {
     let table = scratch_table("exactfilter").replace('_', "");
     let _cleanup = DropTable::table(&table);
     let mut connection = connect_with_dataset();
-    execute_sql(
-        &mut connection,
-        &format!("CREATE TABLE `{table}` AS SELECT 1 AS id"),
-    );
+    execute_sql(&mut connection, &format!("CREATE TABLE `{table}` AS SELECT 1 AS id"));
 
-    for name in [
-        "a*b".to_owned(),
-        format!("{table}@0"),
-        format!("{table}@-3600000"),
-    ] {
+    for name in ["a*b".to_owned(), format!("{table}@0"), format!("{table}@-3600000")] {
         let mut objects = connection
             .get_objects(
                 ObjectDepth::Tables,
@@ -362,14 +330,9 @@ fn an_exact_filter_that_is_not_an_id_matches_nothing() {
     let mut objects = connection
         .get_objects(ObjectDepth::Tables, None, Some("a b"), None, None, None)
         .unwrap();
-    let mut statistics = connection
-        .get_statistics(None, Some("a b"), None, true)
-        .unwrap();
+    let mut statistics = connection.get_statistics(None, Some("a b"), None, true).unwrap();
     for batch in [objects.next(), statistics.next()] {
-        assert_eq!(
-            all_struct_values(batch.unwrap().unwrap().column(1)).len(),
-            0
-        );
+        assert_eq!(all_struct_values(batch.unwrap().unwrap().column(1)).len(), 0);
     }
 }
 
@@ -401,12 +364,7 @@ fn foreign_catalogs_are_enumerated_only_where_they_exist() {
         (Some("utility_us"), None),
     ] {
         for batch in [
-            objects(
-                ObjectDepth::Tables,
-                "bigquery-public-data",
-                db_schema,
-                table,
-            ),
+            objects(ObjectDepth::Tables, "bigquery-public-data", db_schema, table),
             statistics("bigquery-public-data", db_schema, table),
         ] {
             assert_eq!(str_at(&batch, 0), "bigquery-public-data");
@@ -444,11 +402,7 @@ fn foreign_catalogs_are_enumerated_only_where_they_exist() {
         ] {
             for depth in [ObjectDepth::Catalogs, ObjectDepth::All] {
                 let batch = objects(depth, catalog, db_schema, table);
-                assert_eq!(
-                    batch.num_rows(),
-                    0,
-                    "{catalog} {depth:?} {db_schema:?} {table:?}"
-                );
+                assert_eq!(batch.num_rows(), 0, "{catalog} {depth:?} {db_schema:?} {table:?}");
             }
             let batch = statistics(catalog, db_schema, table);
             assert_eq!(batch.num_rows(), 0, "{catalog} {db_schema:?} {table:?}");
@@ -472,9 +426,7 @@ fn row_count_statistic(batch: &RecordBatch) -> (String, i64, bool) {
     let values = typed::<UnionArray>(statistics.column(3));
     assert_eq!(values.type_id(row), 0);
     (
-        typed::<StringArray>(statistics.column(0))
-            .value(row)
-            .to_owned(),
+        typed::<StringArray>(statistics.column(0)).value(row).to_owned(),
         typed::<Int64Array>(values.child(0)).value(values.value_offset(row)),
         typed::<BooleanArray>(statistics.column(4)).value(row),
     )
@@ -495,10 +447,7 @@ fn gets_public_table_statistics() {
         .unwrap();
     assert_eq!(reader.schema(), schemas::GET_STATISTICS_SCHEMA.clone());
     let (table, rows, _) = row_count_statistic(&only_batch(reader));
-    assert_eq!(
-        (table.as_str(), rows),
-        ("country_code_iso", COUNTRY_CODE_ROWS)
-    );
+    assert_eq!((table.as_str(), rows), ("country_code_iso", COUNTRY_CODE_ROWS));
 }
 
 /// Drops a dataset a test created, including during unwinding.
@@ -516,17 +465,10 @@ impl Drop for DropSchema {
 /// `events`. The returned guard is armed first: a create whose response was lost still made the
 /// dataset.
 #[track_caller]
-fn dataset_with_events(
-    connection: &mut BigQueryConnection,
-    dataset: &str,
-    options: &str,
-) -> DropSchema {
+fn dataset_with_events(connection: &mut BigQueryConnection, dataset: &str, options: &str) -> DropSchema {
     let qualified = format!("{}.{dataset}", project());
     let guard = DropSchema(
-        prepare_query(
-            connection,
-            &format!("DROP SCHEMA IF EXISTS `{qualified}` CASCADE"),
-        ),
+        prepare_query(connection, &format!("DROP SCHEMA IF EXISTS `{qualified}` CASCADE")),
         qualified.clone(),
     );
     execute_sql(
@@ -553,14 +495,7 @@ fn gets_hidden_dataset_objects_and_statistics() {
 
     let batch = only_batch(
         connection
-            .get_objects(
-                ObjectDepth::Tables,
-                Some(project),
-                Some(&dataset),
-                None,
-                None,
-                None,
-            )
+            .get_objects(ObjectDepth::Tables, Some(project), Some(&dataset), None, None, None)
             .unwrap(),
     );
     let db_schemas = all_struct_values(batch.column(1));
@@ -576,10 +511,7 @@ fn gets_hidden_dataset_objects_and_statistics() {
             .unwrap();
         assert_eq!(reader.schema(), schemas::GET_STATISTICS_SCHEMA.clone());
         let batch = only_batch(reader);
-        assert_eq!(
-            str_value(all_struct_values(batch.column(1)).column(0)),
-            dataset
-        );
+        assert_eq!(str_value(all_struct_values(batch.column(1)).column(0)), dataset);
         assert_eq!(
             row_count_statistic(&batch),
             ("events".to_owned(), 1, false),

@@ -152,10 +152,7 @@ pub(crate) fn execute_query_partition_with_parameters(
 /// `maxResults=0` and a script's final `SELECT`, and omits it for DML, DDL and other scripts. For a
 /// query with a destination table it counts the whole table (observed, not documented), so that
 /// count is unknown.
-fn reported_rows(
-    metadata: &response::QueryMetadata,
-    options: &StatementQueryOptions,
-) -> Option<i64> {
+fn reported_rows(metadata: &response::QueryMetadata, options: &StatementQueryOptions) -> Option<i64> {
     if let Some(affected) = metadata.num_dml_affected_rows {
         return known_count(affected);
     }
@@ -277,15 +274,12 @@ pub(crate) fn execute_parameter_schema(
         }),
         "BigQuery parameter schema dry run failed",
     )?;
-    let parameters = metadata
-        .undeclared_query_parameters
-        .as_deref()
-        .ok_or_else(|| {
-            error(
-                "BigQuery parameter schema dry run completed without query statistics",
-                Status::InvalidData,
-            )
-        })?;
+    let parameters = metadata.undeclared_query_parameters.as_deref().ok_or_else(|| {
+        error(
+            "BigQuery parameter schema dry run completed without query statistics",
+            Status::InvalidData,
+        )
+    })?;
     parameter_schema(parameters)
 }
 
@@ -360,17 +354,12 @@ pub(crate) fn begin_in_new_session(
         &options,
         "beginning a BigQuery transaction in a new session failed",
     )?;
-    complete
-        .metadata
-        .session_id
-        .as_deref()
-        .map(Arc::from)
-        .ok_or_else(|| {
-            error(
-                "BigQuery began a transaction in a new session without returning the session's ID",
-                Status::InvalidData,
-            )
-        })
+    complete.metadata.session_id.as_deref().map(Arc::from).ok_or_else(|| {
+        error(
+            "BigQuery began a transaction in a new session without returning the session's ID",
+            Status::InvalidData,
+        )
+    })
 }
 
 #[cfg(test)]

@@ -187,8 +187,7 @@ fn plain_strings_take_the_columns_maximum_length() {
         vec![Arc::new(StringArray::from(vec!["short", "longer"])) as ArrayRef],
     )
     .unwrap();
-    let failure =
-        normalize_batch(batch, Arc::new(Schema::new(vec![aligned.field(0).clone()]))).unwrap_err();
+    let failure = normalize_batch(batch, Arc::new(Schema::new(vec![aligned.field(0).clone()]))).unwrap_err();
     assert_eq!(failure.status, Status::InvalidData);
     assert_eq!(
         failure.message,
@@ -207,11 +206,7 @@ fn unknown_extensions_do_not_hide_column_length_limits() {
                 value = Field::new_list("value", value, true);
             }
             let table = table_schema([with_max_length(
-                field_mode(
-                    "value",
-                    kind,
-                    if repeated { "REPEATED" } else { "NULLABLE" },
-                ),
+                field_mode("value", kind, if repeated { "REPEATED" } else { "NULLABLE" }),
                 5,
             )]);
             let bound = normalize_schema(&Schema::new(vec![value])).unwrap();
@@ -243,11 +238,7 @@ fn a_decimal_takes_the_shape_of_the_column_it_fills() {
     let bound = Schema::new(vec![
         Field::new("amount", DataType::Decimal128(38, 9), true),
         Field::new("big", DataType::Decimal128(38, 9), true),
-        Field::new_list(
-            "amounts",
-            Field::new("item", DataType::Decimal128(38, 9), true),
-            true,
-        ),
+        Field::new_list("amounts", Field::new("item", DataType::Decimal128(38, 9), true), true),
     ]);
     let aligned = align_with_table(&bound, &table).unwrap();
     let shape = |field: &Field| {
@@ -315,9 +306,6 @@ fn an_append_into_a_bignumeric_76_38_column_keeps_its_shape() {
     let aligned = align_with_table(&bound, &table).unwrap();
     assert_eq!(aligned.field(0).data_type(), &DataType::Decimal256(76, 38));
     let checked = arrow_schema_to_bigquery(&aligned).unwrap();
-    assert_eq!(
-        (checked.fields[0].precision, checked.fields[0].scale),
-        (76, 38)
-    );
+    assert_eq!((checked.fields[0].precision, checked.fields[0].scale), (76, 38));
     validate_existing_schema(TARGET, Some(&table), &checked).unwrap();
 }

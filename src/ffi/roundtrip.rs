@@ -8,8 +8,7 @@ use std::ffi::{c_int, c_void};
 
 use adbc_core::error::Status;
 use adbc_core::options::{
-    AdbcVersion, InfoCode, ObjectDepth, OptionConnection, OptionDatabase, OptionStatement,
-    OptionValue,
+    AdbcVersion, InfoCode, ObjectDepth, OptionConnection, OptionDatabase, OptionStatement, OptionValue,
 };
 use adbc_core::{Connection, Database, Driver, Optionable, Statement};
 use adbc_driver_manager::ManagedDriver;
@@ -61,8 +60,7 @@ fn anonymous_database_at(endpoint: &str) -> impl Database {
 /// The dbt retry signal must survive the real manager's ADBC 1.1 error-detail callbacks.
 #[test]
 fn exported_query_error_keeps_the_confirmed_job_error_reason() {
-    let reference =
-        json!({"projectId": "fixture-project", "jobId": "failed-job", "location": "EU"});
+    let reference = json!({"projectId": "fixture-project", "jobId": "failed-job", "location": "EU"});
     let (endpoint, requests) = capture_requests(vec![
         (
             200,
@@ -96,10 +94,7 @@ fn exported_query_error_keeps_the_confirmed_job_error_reason() {
             .into_iter()
             .filter(|(key, _)| key == "adbc.bigquery.job.error_reason")
             .collect::<Vec<_>>(),
-        vec![(
-            "adbc.bigquery.job.error_reason".to_owned(),
-            b"invalidQuery".to_vec()
-        )]
+        vec![("adbc.bigquery.job.error_reason".to_owned(), b"invalidQuery".to_vec())]
     );
     requests.served(2);
 }
@@ -108,10 +103,7 @@ fn exported_query_error_keeps_the_confirmed_job_error_reason() {
 /// local to that connection, and switch back to pattern matching when disabled after Init.
 #[test]
 fn exported_get_objects_accepts_disable_wildcards_before_and_after_init() {
-    let (endpoint, requests) = capture_requests(vec![(
-        400,
-        error_body("invalid", "Invalid project ID supplied"),
-    )]);
+    let (endpoint, requests) = capture_requests(vec![(400, error_body("invalid", "Invalid project ID supplied"))]);
     let database = anonymous_database_at(&endpoint);
     let key = crate::BigQueryConnectionOption::GetObjectsDisableWildcards;
     let mut connection = database
@@ -157,9 +149,7 @@ fn exported_empty_rest_result_preserves_schema_through_eof() {
     )]);
     let database = anonymous_database_at(&endpoint);
     let mut statement = database.new_connection().unwrap().new_statement().unwrap();
-    statement
-        .set_sql_query("SELECT 42 AS answer WHERE FALSE")
-        .unwrap();
+    statement.set_sql_query("SELECT 42 AS answer WHERE FALSE").unwrap();
     let mut reader = statement.execute().unwrap();
     let schema = reader.schema();
     assert_eq!(schema.fields().len(), 1);
@@ -167,10 +157,7 @@ fn exported_empty_rest_result_preserves_schema_through_eof() {
     assert_eq!(schema.field(0).data_type(), &DataType::Int64);
     assert_eq!(schema.field(0).metadata()["BIGQUERY:type"], "INT64");
     assert_eq!(schema.metadata()["BIGQUERY:query_id"], "empty-query");
-    assert_eq!(
-        schema.metadata()["BIGQUERY:statistics:query:statement_type"],
-        "SELECT"
-    );
+    assert_eq!(schema.metadata()["BIGQUERY:statistics:query:statement_type"], "SELECT");
     assert!(reader.next().is_none());
     assert!(reader.next().is_none());
     assert_eq!(reader.schema(), schema);
@@ -182,10 +169,7 @@ fn exported_empty_rest_result_preserves_schema_through_eof() {
 #[test]
 fn exported_rest_schema_failure_is_reported_and_statement_recovers() {
     let (endpoint, requests) = capture_requests(vec![
-        completed_job(
-            "schema-failure",
-            json!({"statementType": "SELECT", "totalRows": "0"}),
-        ),
+        completed_job("schema-failure", json!({"statementType": "SELECT", "totalRows": "0"})),
         completed_job(
             "schema-recovered",
             json!({
@@ -203,20 +187,12 @@ fn exported_rest_schema_failure_is_reported_and_statement_recovers() {
         panic!("a SELECT without a schema published a reader");
     };
     assert_eq!(failure.status, Status::InvalidData);
-    assert!(
-        failure.message.contains("without a result schema"),
-        "{failure}"
-    );
+    assert!(failure.message.contains("without a result schema"), "{failure}");
 
     let mut reader = statement.execute().unwrap();
     let batch = reader.next().unwrap().unwrap();
     assert_eq!(
-        batch
-            .column(0)
-            .as_any()
-            .downcast_ref::<Int64Array>()
-            .unwrap()
-            .values(),
+        batch.column(0).as_any().downcast_ref::<Int64Array>().unwrap().values(),
         &[42]
     );
     assert!(reader.next().is_none());
@@ -278,10 +254,7 @@ fn exported_driver_option_getters_report_type_mismatches_as_not_found() {
 
     let string_key: OptionStatement = crate::BigQueryStatementOption::Priority.into();
     statement
-        .set_option(
-            string_key.clone(),
-            crate::BigQueryQueryPriority::Batch.into(),
-        )
+        .set_option(string_key.clone(), crate::BigQueryQueryPriority::Batch.into())
         .unwrap();
     assert_eq!(
         statement.get_option_string(string_key.clone()).unwrap(),
@@ -292,10 +265,7 @@ fn exported_driver_option_getters_report_type_mismatches_as_not_found() {
     statement
         .set_option(integer_key.clone(), OptionValue::Int(1_000_000))
         .unwrap();
-    assert_eq!(
-        statement.get_option_int(integer_key.clone()).unwrap(),
-        1_000_000
-    );
+    assert_eq!(statement.get_option_int(integer_key.clone()).unwrap(), 1_000_000);
 
     // Every getter whose type does not match the stored value reports NotFound: the string option
     // through the bytes, integer and double getters, then the integer option through the string,
@@ -327,19 +297,13 @@ fn exported_driver_cancels_connection_stream() {
         .unwrap();
     let connection = database.new_connection().unwrap();
     let cancellation = connection.get_cancel_handle();
-    assert_eq!(
-        cancellation.try_cancel().unwrap_err().status,
-        Status::InvalidState
-    );
+    assert_eq!(cancellation.try_cancel().unwrap_err().status, Status::InvalidState);
 
     let mut info = connection.get_info(None).unwrap();
     cancellation.try_cancel().unwrap();
     assert!(info.next().unwrap().is_ok());
     assert!(info.next().is_none());
-    assert_eq!(
-        cancellation.try_cancel().unwrap_err().status,
-        Status::InvalidState
-    );
+    assert_eq!(cancellation.try_cancel().unwrap_err().status, Status::InvalidState);
 }
 
 #[test]
@@ -353,10 +317,7 @@ fn exported_driver_streams_metadata_and_query() {
     let mut connection = database.new_connection().unwrap();
 
     let mut info = connection
-        .get_info(Some(HashSet::from([
-            InfoCode::VendorName,
-            InfoCode::DriverName,
-        ])))
+        .get_info(Some(HashSet::from([InfoCode::VendorName, InfoCode::DriverName])))
         .unwrap();
     assert_eq!(info.next().unwrap().unwrap().num_rows(), 2);
     assert!(info.next().is_none());
@@ -390,20 +351,13 @@ fn exported_driver_streams_metadata_and_query() {
     assert!(unmatched.next().is_none());
 
     let table_schema = connection
-        .get_table_schema(
-            Some("bigquery-public-data"),
-            Some("utility_us"),
-            "country_code_iso",
-        )
+        .get_table_schema(Some("bigquery-public-data"), Some("utility_us"), "country_code_iso")
         .unwrap();
     assert_eq!(table_schema.field(0).name(), "country_name");
     assert_eq!(table_schema.field(0).data_type(), &DataType::Utf8);
 
     connection
-        .set_option(
-            OptionConnection::CurrentCatalog,
-            "bigquery-public-data".into(),
-        )
+        .set_option(OptionConnection::CurrentCatalog, "bigquery-public-data".into())
         .unwrap();
     connection
         .set_option(OptionConnection::CurrentSchema, "utility_us".into())
@@ -415,24 +369,14 @@ fn exported_driver_streams_metadata_and_query() {
         .unwrap();
     let mut reader = statement.execute().unwrap();
     let batch = reader.next().unwrap().unwrap();
-    assert!(
-        batch
-            .column(0)
-            .as_any()
-            .downcast_ref::<Int64Array>()
-            .unwrap()
-            .value(0)
-            > 0
-    );
+    assert!(batch.column(0).as_any().downcast_ref::<Int64Array>().unwrap().value(0) > 0);
     assert!(reader.next().is_none());
 
     let partitioned = statement.execute_partitions().unwrap();
     assert_eq!(partitioned.partitions.len(), 1);
     // The one-row `COUNT(*)` result's size.
     assert_eq!(partitioned.rows_affected, 1);
-    let mut reader = connection
-        .read_partition(&partitioned.partitions[0])
-        .unwrap();
+    let mut reader = connection.read_partition(&partitioned.partitions[0]).unwrap();
     // The partition reader's schema also carries metadata (query ID, statistics) from the job
     // that read the partition, which `execute_partitions` cannot know. Only the fields agree.
     let read_schema = reader.schema();

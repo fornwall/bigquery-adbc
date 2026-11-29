@@ -15,10 +15,7 @@ use crate::rest::model::{TableFieldSchema, TableSchema};
 use crate::types::decimal::{BigQueryDecimalType, bigquery_decimal_data_type};
 use crate::types::schema::convert_field;
 use crate::types::{BIGQUERY_TYPE_METADATA_KEY, BigQueryType, has_bigquery_extension};
-use crate::{
-    BIGQUERY_FIELD_METADATA_MAX_LENGTH, BIGQUERY_FIELD_METADATA_PRECISION,
-    BIGQUERY_FIELD_METADATA_SCALE,
-};
+use crate::{BIGQUERY_FIELD_METADATA_MAX_LENGTH, BIGQUERY_FIELD_METADATA_PRECISION, BIGQUERY_FIELD_METADATA_SCALE};
 
 use super::schema::{canonical_mode, resolve_column};
 
@@ -87,14 +84,12 @@ fn null_stand_in(field: &Field) -> Field {
 fn align_field(field: &Field, column: &TableFieldSchema) -> Result<Field> {
     let repeated = canonical_mode(&column.mode) == "REPEATED";
     match field.data_type() {
-        DataType::Null if canonical_mode(&column.mode) == "REQUIRED" => {
-            Err(invalid_argument(format!(
-                "bound column {:?} has Arrow type Null, so every value is NULL, but column {:?} \
+        DataType::Null if canonical_mode(&column.mode) == "REQUIRED" => Err(invalid_argument(format!(
+            "bound column {:?} has Arrow type Null, so every value is NULL, but column {:?} \
                  of the table is REQUIRED",
-                field.name(),
-                column.name
-            )))
-        }
+            field.name(),
+            column.name
+        ))),
         DataType::Null => align_field(&convert_field(column)?.with_name(field.name()), column),
         DataType::List(item) if repeated => match item.data_type() {
             DataType::Null => align_field(&convert_field(column)?.with_name(field.name()), column),
@@ -107,9 +102,7 @@ fn align_field(field: &Field, column: &TableFieldSchema) -> Result<Field> {
             }
             _ => Ok(field
                 .clone()
-                .with_data_type(DataType::List(Arc::new(settle_values(
-                    item, field, column,
-                )?)))),
+                .with_data_type(DataType::List(Arc::new(settle_values(item, field, column)?)))),
         },
         DataType::Struct(children) if !repeated && is_record(column) => Ok(field
             .clone()
@@ -127,9 +120,7 @@ fn is_record(column: &TableFieldSchema) -> bool {
 /// `field` carries the enclosing column's metadata when `values` is a list item.
 fn settle_values(values: &Field, field: &Field, column: &TableFieldSchema) -> Result<Field> {
     match values.data_type() {
-        DataType::Decimal128(_, _) | DataType::Decimal256(_, _) => {
-            with_column_decimal(values, column)
-        }
+        DataType::Decimal128(_, _) | DataType::Decimal256(_, _) => with_column_decimal(values, column),
         _ => Ok(with_column_length(values, field, column)),
     }
 }
@@ -142,23 +133,19 @@ fn with_column_decimal(values: &Field, column: &TableFieldSchema) -> Result<Fiel
         Some(BigQueryType::BigNumeric) => BigQueryDecimalType::BigNumeric,
         _ => return Ok(values.clone()),
     };
-    let data_type =
-        bigquery_decimal_data_type(family, column.precision, column.scale).map_err(|reason| {
-            error(
-                format!(
-                    "BigQuery {} column {:?} has an invalid decimal shape: {reason}",
-                    family.name(),
-                    column.name
-                ),
-                Status::InvalidData,
-            )
-        })?;
+    let data_type = bigquery_decimal_data_type(family, column.precision, column.scale).map_err(|reason| {
+        error(
+            format!(
+                "BigQuery {} column {:?} has an invalid decimal shape: {reason}",
+                family.name(),
+                column.name
+            ),
+            Status::InvalidData,
+        )
+    })?;
     let mut values = values.clone().with_data_type(data_type);
     let metadata = values.metadata_mut();
-    metadata.insert(
-        BIGQUERY_TYPE_METADATA_KEY.to_owned(),
-        family.name().to_owned(),
-    );
+    metadata.insert(BIGQUERY_TYPE_METADATA_KEY.to_owned(), family.name().to_owned());
     for (key, value) in [
         (BIGQUERY_FIELD_METADATA_PRECISION, column.precision),
         (BIGQUERY_FIELD_METADATA_SCALE, column.scale),
@@ -180,18 +167,11 @@ fn with_column_length(values: &Field, field: &Field, column: &TableFieldSchema) 
             || field
                 .metadata()
                 .get(BIGQUERY_TYPE_METADATA_KEY)
-                .is_some_and(|name| {
-                    !matches!(
-                        name.as_str(),
-                        "STRING" | "BYTES" | "ARRAY<STRING>" | "ARRAY<BYTES>"
-                    )
-                })
+                .is_some_and(|name| !matches!(name.as_str(), "STRING" | "BYTES" | "ARRAY<STRING>" | "ARRAY<BYTES>"))
     };
     if column.max_length == 0
         || !matches!(values.data_type(), DataType::Utf8 | DataType::Binary)
-        || values
-            .metadata()
-            .contains_key(BIGQUERY_FIELD_METADATA_MAX_LENGTH)
+        || values.metadata().contains_key(BIGQUERY_FIELD_METADATA_MAX_LENGTH)
         || typed(field)
         || typed(values)
     {

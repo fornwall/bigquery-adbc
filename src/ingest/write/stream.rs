@@ -29,11 +29,8 @@ use super::retry::{append_with_retry, control_plane_retry};
 const TABLE_VISIBILITY_ATTEMPTS: u32 = 20;
 const TABLE_VISIBILITY_RETRY_DELAY: Duration = Duration::from_millis(100);
 const TABLE_VISIBILITY_MAX_RETRY_DELAY: Duration = Duration::from_secs(15);
-const TABLE_VISIBILITY_BACKOFF: Schedule = Schedule::new(
-    TABLE_VISIBILITY_RETRY_DELAY,
-    TABLE_VISIBILITY_MAX_RETRY_DELAY,
-    2.0,
-);
+const TABLE_VISIBILITY_BACKOFF: Schedule =
+    Schedule::new(TABLE_VISIBILITY_RETRY_DELAY, TABLE_VISIBILITY_MAX_RETRY_DELAY, 2.0);
 
 // Bounds the best-effort finalize of a stream abandoned by a failed ingest, so cleanup cannot
 // stall reporting the error that caused it.
@@ -99,13 +96,12 @@ pub(super) async fn pending_writer(
         // `CreateWriteStream` is not idempotent: a retry after a lost response leaves an extra
         // pending stream. That is harmless: an empty pending stream bills nothing and expires,
         // and only the stream whose creation was answered is committed.
-        let created =
-            control_plane_retry(&context, Some(operation), attach_error_is_transient, || {
-                client
-                    .create_stream::<PendingStream>(*table_path)
-                    .build_arrow(schema.clone())
-            })
-            .await?;
+        let created = control_plane_retry(&context, Some(operation), attach_error_is_transient, || {
+            client
+                .create_stream::<PendingStream>(*table_path)
+                .build_arrow(schema.clone())
+        })
+        .await?;
         match created {
             Ok(writer) => break writer,
             Err(source) if budget.has_attempt_left() && attach_error_is_not_found(&source) => {
@@ -146,10 +142,7 @@ pub(super) async fn pending_writer(
 /// UNAVAILABLE can), so the failure goes through the Google-error path, which keeps the
 /// `bigquery.error.rpc_code` detail and the sign-in remedy for an expired credential. Any other
 /// builder error, such as a PENDING stream coming back as another type, is `INTERNAL`.
-pub(super) fn reconnect_failure(
-    stream_name: &str,
-    source: WriterBuilderError,
-) -> adbc_core::error::Error {
+pub(super) fn reconnect_failure(stream_name: &str, source: WriterBuilderError) -> adbc_core::error::Error {
     writer_builder_failure(&reconnect_context(stream_name), source)
 }
 

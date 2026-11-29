@@ -9,16 +9,15 @@ use adbc_core::options::{OptionDatabase, OptionValue};
 use super::BigQueryDatabase;
 use crate::config::endpoints::normalize_endpoint;
 use crate::config::external_account::{
-    SUBJECT_TOKEN_TYPES, impersonation_principal, invalid_impersonation_url,
-    reject_malformed_request_url, reject_workforce_pool_audience,
+    SUBJECT_TOKEN_TYPES, impersonation_principal, invalid_impersonation_url, reject_malformed_request_url,
+    reject_workforce_pool_audience,
 };
 use crate::config::secret::Secret;
 use crate::config::{DatabaseConfig, ServiceEndpointKind, valid_service_account_principal};
 use crate::driver::uri::{parse_bigquery_uri, redact_uri};
 use crate::duration::{format_go_duration, parse_impersonation_lifetime};
 use crate::error::{
-    invalid_argument, not_found, option_get_refusal, option_not_set, option_set_refusal,
-    unknown_or_wrong_type,
+    invalid_argument, not_found, option_get_refusal, option_not_set, option_set_refusal, unknown_or_wrong_type,
 };
 use crate::identifiers::{ProjectIdentifier, validate_dataset_id};
 use crate::options::{OptionKind, boolean_option, parse_boolean, parse_enum, string_value};
@@ -32,9 +31,7 @@ impl BigQueryDatabase {
             apply_option(&mut staged, option, option.as_str(), value)
                 // The rejection names the option, which a caller who only set a URI never set.
                 .map_err(|mut error| {
-                    error
-                        .message
-                        .push_str("; the value came from the connection URI");
+                    error.message.push_str("; the value came from the connection URI");
                     error
                 })?;
         }
@@ -52,19 +49,10 @@ impl BigQueryDatabase {
 /// previous configuration are now stale.
 ///
 /// An option set to the empty string clears its value, so `config` never holds an empty string.
-fn apply_option(
-    config: &mut DatabaseConfig,
-    option: BigQueryDatabaseOption,
-    key: &str,
-    value: String,
-) -> Result<bool> {
+fn apply_option(config: &mut DatabaseConfig, option: BigQueryDatabaseOption, key: &str, value: String) -> Result<bool> {
     use BigQueryDatabaseOption as O;
     match option {
-        O::Endpoint
-        | O::StorageEndpoint
-        | O::GcsEndpoint
-        | O::DataprocEndpoint
-        | O::VertexEndpoint => {
+        O::Endpoint | O::StorageEndpoint | O::GcsEndpoint | O::DataprocEndpoint | O::VertexEndpoint => {
             let kind = service_endpoint(option);
             config.endpoints.set(kind, normalize_endpoint(value, key)?);
             if kind == ServiceEndpointKind::BigQuery {
@@ -82,11 +70,7 @@ fn apply_option(
             return Ok(false);
         }
         O::Location => {
-            reject_whitespace(
-                key,
-                &value,
-                "a location name such as US, EU, or us-central1",
-            )?;
+            reject_whitespace(key, &value, "a location name such as US, EU, or us-central1")?;
             config.location = nonempty(value);
             return Ok(false);
         }
@@ -97,9 +81,7 @@ fn apply_option(
             config.credentials_from_uri = false;
         }
         O::AuthenticationCredentialsType => {
-            config.credentials_type = (!value.is_empty())
-                .then(|| parse_enum(key, &value))
-                .transpose()?;
+            config.credentials_type = (!value.is_empty()).then(|| parse_enum(key, &value)).transpose()?;
         }
         O::AuthenticationClientId => config.user_authentication.client_id = nonempty(value),
         O::AuthenticationClientSecret => config.user_authentication.client_secret = nonempty(value),
@@ -179,10 +161,7 @@ fn apply_option(
         O::UserAgent => {
             // What an HTTP header value admits, short of tabs and non-ASCII bytes that some
             // proxies mangle.
-            if !value
-                .bytes()
-                .all(|byte| byte == b' ' || byte.is_ascii_graphic())
-            {
+            if !value.bytes().all(|byte| byte == b' ' || byte.is_ascii_graphic()) {
                 return Err(invalid_argument(format!(
                     "BigQuery option {key} must be printable ASCII text, such as my-app/1.0"
                 )));
@@ -201,11 +180,9 @@ fn read_option(config: &DatabaseConfig, option: BigQueryDatabaseOption) -> Resul
     let external = &config.external_account;
     let impersonation = &config.impersonation;
     let value = match option {
-        O::Endpoint
-        | O::StorageEndpoint
-        | O::GcsEndpoint
-        | O::DataprocEndpoint
-        | O::VertexEndpoint => config.endpoints.get(service_endpoint(option)),
+        O::Endpoint | O::StorageEndpoint | O::GcsEndpoint | O::DataprocEndpoint | O::VertexEndpoint => {
+            config.endpoints.get(service_endpoint(option))
+        }
         O::AuthenticationCredentials
         | O::AuthenticationClientSecret
         | O::AuthenticationRefreshToken
@@ -241,9 +218,7 @@ fn read_option(config: &DatabaseConfig, option: BigQueryDatabaseOption) -> Resul
             None => impersonation.is_configured().then_some("1h0m0s"),
         },
     };
-    value
-        .map(str::to_owned)
-        .ok_or_else(|| option_not_set(option.as_str()))
+    value.map(str::to_owned).ok_or_else(|| option_not_set(option.as_str()))
 }
 
 impl Optionable for BigQueryDatabase {
@@ -294,12 +269,7 @@ impl Optionable for BigQueryDatabase {
 
 /// Every readable database option is a string, so a typed read fails as unknown or mistyped.
 fn not_a_string(key: &OptionDatabase, requested: &str) -> adbc_core::error::Error {
-    unknown_or_wrong_type(
-        "database",
-        key.as_ref(),
-        database_option_kind(key),
-        requested,
-    )
+    unknown_or_wrong_type("database", key.as_ref(), database_option_kind(key), requested)
 }
 
 fn database_option_key(key: &OptionDatabase) -> Option<BigQueryDatabaseOption> {
@@ -336,10 +306,7 @@ fn configured_list(option: BigQueryDatabaseOption, values: &[Arc<str>]) -> Resul
 
 /// Rejects a value that cannot be a service-account principal, naming the option and, for the
 /// delegate list, the entry's position, without echoing the value.
-fn invalid_service_account_principal(
-    key: &str,
-    position: Option<usize>,
-) -> adbc_core::error::Error {
+fn invalid_service_account_principal(key: &str, position: Option<usize>) -> adbc_core::error::Error {
     let entry = match position {
         Some(position) => format!(" entry {position}"),
         None => String::new(),

@@ -16,16 +16,13 @@ mod credentials;
 mod options;
 mod status;
 
-pub(crate) use credentials::{
-    CredentialFailure, CredentialLayer, TokenServiceFailure, chain, credential_sources,
-};
+pub(crate) use credentials::{CredentialFailure, CredentialLayer, TokenServiceFailure, chain, credential_sources};
 pub(crate) use options::{
-    option_get_refusal, option_not_set, option_set_refusal, unknown_or_wrong_type,
-    wrong_option_type,
+    option_get_refusal, option_not_set, option_set_refusal, unknown_or_wrong_type, wrong_option_type,
 };
 pub(crate) use status::{
-    google_error, google_error_code, google_error_is_not_found, google_error_is_transient,
-    http_status, request_error, rpc_code_status, service_status,
+    google_error, google_error_code, google_error_is_not_found, google_error_is_transient, http_status, request_error,
+    rpc_code_status, service_status,
 };
 
 use status::bigquery_reason_status;
@@ -123,11 +120,8 @@ pub(crate) fn option_value_json<T: serde::Serialize + ?Sized>(
     payload: &T,
     what: &str,
 ) -> adbc_core::error::Result<String> {
-    serde_json::to_string(payload).map_err(|source| {
-        driver_defect(format_args!(
-            "BigQuery {what} could not be serialized: {source}"
-        ))
-    })
+    serde_json::to_string(payload)
+        .map_err(|source| driver_defect(format_args!("BigQuery {what} could not be serialized: {source}")))
 }
 
 /// Convert BigQuery's structured error entries into one ADBC error with `status`, keeping the
@@ -138,33 +132,22 @@ pub(crate) fn option_value_json<T: serde::Serialize + ?Sized>(
 /// refining an ambiguous 403.
 pub(crate) fn bigquery_errors(context: &str, errors: &[ErrorProto], status: Status) -> Error {
     let Some(first) = errors.first() else {
-        return error(
-            named(context, "the job failed without error details"),
-            status,
-        );
+        return error(named(context, "the job failed without error details"), status);
     };
     // BigQuery reports a `jobTimeoutMs` expiry as the same `stopped` cancellation a caller's
     // cancel produces, differing only in the message. adbc.h reserves CANCELLED for requested
     // cancels, so a deadline is TIMEOUT.
-    let timed_out = status == Status::Cancelled
-        && first.reason == "stopped"
-        && first.message.contains("timed out");
+    let timed_out = status == Status::Cancelled && first.reason == "stopped" && first.message.contains("timed out");
     let mut failure = error(
-        named(
-            context,
-            summarize_errors(errors.iter().map(format_error_proto)),
-        ),
+        named(context, summarize_errors(errors.iter().map(format_error_proto))),
         if timed_out { Status::Timeout } else { status },
     );
     extend_details(
         &mut failure,
-        [
-            (DETAIL_REASON, &first.reason),
-            (DETAIL_LOCATION, &first.location),
-        ]
-        .into_iter()
-        .filter(|(_, value)| !value.is_empty())
-        .map(|(key, value)| (key.to_owned(), value.clone().into_bytes())),
+        [(DETAIL_REASON, &first.reason), (DETAIL_LOCATION, &first.location)]
+            .into_iter()
+            .filter(|(_, value)| !value.is_empty())
+            .map(|(key, value)| (key.to_owned(), value.clone().into_bytes())),
     );
     failure.sqlstate = sqlstate(&first.reason);
     failure
@@ -174,11 +157,7 @@ pub(crate) fn bigquery_errors(context: &str, errors: &[ErrorProto], status: Stat
 /// console and `bq show -j` spell it. A reference without a location omits it.
 #[inline(never)]
 pub(crate) fn job_name(reference: &JobReference) -> String {
-    match reference
-        .location
-        .as_deref()
-        .filter(|location| !location.is_empty())
-    {
+    match reference.location.as_deref().filter(|location| !location.is_empty()) {
         Some(location) => format!("{}:{location}.{}", reference.project_id, reference.job_id),
         None => format!("{}:{}", reference.project_id, reference.job_id),
     }
@@ -186,40 +165,28 @@ pub(crate) fn job_name(reference: &JobReference) -> String {
 
 /// Convert a confirmed terminal failure. Any `errors` must start with the `errorResult` of a
 /// `DONE` job. A dry run has no durable `reference`, so it carries no [`DETAIL_JOB_ERROR_REASON`].
-pub(crate) fn job_error(
-    context: &str,
-    reference: Option<&JobReference>,
-    errors: &[ErrorProto],
-) -> Error {
+pub(crate) fn job_error(context: &str, reference: Option<&JobReference>, errors: &[ErrorProto]) -> Error {
     let mut failure = query_error(context, reference, errors);
     if reference.is_some()
         && let Some(primary) = errors.first()
     {
-        failure.details.get_or_insert_default().push((
-            DETAIL_JOB_ERROR_REASON.to_owned(),
-            primary.reason.as_bytes().to_vec(),
-        ));
+        failure
+            .details
+            .get_or_insert_default()
+            .push((DETAIL_JOB_ERROR_REASON.to_owned(), primary.reason.as_bytes().to_vec()));
     }
     with_job_verdict(failure, "failed")
 }
 
 /// Report query errors and their job identity without claiming that the job failed. A results
 /// response's `errors` can be warnings, even when it reports completion.
-pub(crate) fn query_error(
-    context: &str,
-    reference: Option<&JobReference>,
-    errors: &[ErrorProto],
-) -> Error {
+pub(crate) fn query_error(context: &str, reference: Option<&JobReference>, errors: &[ErrorProto]) -> Error {
     // A failure with no error entries maps like an unrecognized reason.
-    let status = errors.first().map_or(Status::Unknown, |error| {
-        bigquery_reason_status(&error.reason)
-    });
+    let status = errors
+        .first()
+        .map_or(Status::Unknown, |error| bigquery_reason_status(&error.reason));
     let failure = match reference {
-        Some(reference) => bigquery_errors(
-            &format!("{context} (job {})", job_name(reference)),
-            errors,
-            status,
-        ),
+        Some(reference) => bigquery_errors(&format!("{context} (job {})", job_name(reference)), errors, status),
         None => bigquery_errors(context, errors, status),
     };
     with_job_link(failure, reference)
@@ -229,8 +196,8 @@ pub(crate) fn query_error(
 /// when its location is. Idempotent, since nested completion and polling boundaries may see the
 /// same failure.
 pub(crate) fn with_job_link(mut failure: Error, reference: Option<&JobReference>) -> Error {
-    let Some(reference) = reference
-        .filter(|reference| !reference.project_id.is_empty() && !reference.job_id.is_empty())
+    let Some(reference) =
+        reference.filter(|reference| !reference.project_id.is_empty() && !reference.job_id.is_empty())
     else {
         return failure;
     };
@@ -238,11 +205,7 @@ pub(crate) fn with_job_link(mut failure: Error, reference: Option<&JobReference>
     if !details.iter().any(|(key, _)| key == DETAIL_JOB_ID) {
         details.push((DETAIL_JOB_ID.to_owned(), job_name(reference).into_bytes()));
     }
-    let Some(location) = reference
-        .location
-        .as_deref()
-        .filter(|value| !value.is_empty())
-    else {
+    let Some(location) = reference.location.as_deref().filter(|value| !value.is_empty()) else {
         return failure;
     };
     let suffix = format!(
@@ -263,10 +226,7 @@ const JOB_LINK_PREFIX: &str = " (Query: https://console.cloud.google.com/bigquer
 /// Appends `; {remedy}` to a failure's message, ahead of the console link when it has one, so the
 /// link stays last.
 pub(crate) fn append_remedy(failure: &mut Error, remedy: &str) {
-    let at = failure
-        .message
-        .rfind(JOB_LINK_PREFIX)
-        .unwrap_or(failure.message.len());
+    let at = failure.message.rfind(JOB_LINK_PREFIX).unwrap_or(failure.message.len());
     failure.message.insert_str(at, &format!("; {remedy}"));
 }
 
@@ -400,12 +360,9 @@ fn extend_details(failure: &mut Error, entries: impl Iterator<Item = (String, Ve
 ///
 /// The name comes from the serialized `@type`, not a table over the `#[non_exhaustive]` variants,
 /// so new and `Other` types need no change here.
-fn status_detail(
-    detail: &google_cloud_gax::error::rpc::StatusDetails,
-) -> Option<(String, Vec<u8>)> {
+fn status_detail(detail: &google_cloud_gax::error::rpc::StatusDetails) -> Option<(String, Vec<u8>)> {
     let value = serde_json::to_vec(detail).ok()?;
-    let name =
-        status_detail_name(&serde_json::from_slice::<DetailType<'_>>(&value).ok()?.url)?.to_owned();
+    let name = status_detail_name(&serde_json::from_slice::<DetailType<'_>>(&value).ok()?.url)?.to_owned();
     Some((name, value))
 }
 

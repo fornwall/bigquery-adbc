@@ -92,11 +92,7 @@ fn a_failed_token_mint_is_answered_with_the_remedy_for_the_credential_that_faile
     ] {
         let failure = converted(attributed(layer));
         assert_eq!(failure.status, Status::Unauthenticated, "{layer:?}");
-        assert_eq!(
-            failure.message,
-            format!("{CONTEXT}: {expected}"),
-            "{layer:?}"
-        );
+        assert_eq!(failure.message, format!("{CONTEXT}: {expected}"), "{layer:?}");
     }
 }
 
@@ -108,8 +104,7 @@ fn a_source_credential_failure_outranks_the_impersonation_layer_wrapped_around_i
     let source = attributed(CredentialLayer::Authentication(
         BigQueryAuthenticationType::UserAuthentication,
     ));
-    let nested =
-        CredentialFailure::new(CredentialLayer::Impersonation, Some(Box::new(source)), None);
+    let nested = CredentialFailure::new(CredentialLayer::Impersonation, Some(Box::new(source)), None);
     assert_message(
         &converted(nested),
         &["the refresh token in bigquery.auth.refresh_token"],
@@ -131,17 +126,10 @@ fn a_reauthentication_demand_is_answered_with_its_own_remedy() {
 
     let failure = converted(attributed(layer).noting_reauthentication(&redacted));
     assert_eq!(failure.status, Status::Unauthenticated);
-    assert_eq!(
-        failure.message,
-        format!("{CONTEXT}: {REAUTHENTICATION_REMEDY}")
-    );
+    assert_eq!(failure.message, format!("{CONTEXT}: {REAUTHENTICATION_REMEDY}"));
 
     let unrelated = std::io::Error::other("invalid_grant");
-    assert!(
-        !attributed(layer)
-            .noting_reauthentication(&unrelated)
-            .reauthentication
-    );
+    assert!(!attributed(layer).noting_reauthentication(&unrelated).reauthentication);
 }
 
 /// The remedy replaces upstream's rendering, which doubles its own retryability clause onto

@@ -50,8 +50,7 @@ impl PollBackoff {
     }
 
     fn expired(&self) -> bool {
-        self.deadline
-            .is_some_and(|deadline| Instant::now() >= deadline)
+        self.deadline.is_some_and(|deadline| Instant::now() >= deadline)
     }
 
     /// Sleeps and doubles the backoff, clamped to the deadline. Returns whether time remains
@@ -175,11 +174,7 @@ impl<'a> LroPoller<'a> {
     /// submission that ends without a verdict says the work may have started, since nothing names
     /// it yet, unless no attempt that failed transiently left the client. Errors must not expose
     /// raw response bodies. The factory is a `dyn` so that one retry loop serves every caller.
-    pub(super) async fn request<'r>(
-        &self,
-        delivery: Delivery,
-        request: &dyn Fn() -> Request<'r>,
-    ) -> Result<JsonValue> {
+    pub(super) async fn request<'r>(&self, delivery: Delivery, request: &dyn Fn() -> Request<'r>) -> Result<JsonValue> {
         let mut failures = 0;
         let mut unsettled = false;
         let answer: Result<JsonValue> = async {
@@ -214,21 +209,14 @@ impl<'a> LroPoller<'a> {
                 );
                 let delay = self.resend_delays.delay(class, failures);
                 let wake = Instant::now() + delay;
-                let wake = self
-                    .backoff
-                    .deadline
-                    .map_or(wake, |deadline| wake.min(deadline));
+                let wake = self.backoff.deadline.map_or(wake, |deadline| wake.min(deadline));
                 self.operation.wait(tokio::time::sleep_until(wake)).await?;
             }
         }
         .await;
         answer.map_err(|mut failure| {
             if unsettled && delivery != Delivery::Idempotent {
-                let _ = write!(
-                    failure.message,
-                    "; the BigQuery {} may have started",
-                    self.running()
-                );
+                let _ = write!(failure.message, "; the BigQuery {} may have started", self.running());
             }
             failure
         })
@@ -245,9 +233,7 @@ impl<'a> LroPoller<'a> {
     ) -> std::result::Result<JsonValue, (RetryClass, Error)> {
         let context = request.context;
         let answer = match delivery {
-            Delivery::Idempotent => {
-                send(Some(self.operation), self.credentials, &self.http, request).await
-            }
+            Delivery::Idempotent => send(Some(self.operation), self.credentials, &self.http, request).await,
             Delivery::Deduplicated | Delivery::Once => self.submit(request, start).await,
         };
         let body = classify(answer, &format!("failed to {context}"))?;
@@ -270,11 +256,7 @@ impl<'a> LroPoller<'a> {
     /// that, and only its answer names the work afterwards. A connection that could not be
     /// established clears `start`, since it sent nothing, so that failure after a cancel reports
     /// the cancellation.
-    async fn submit(
-        &self,
-        request: Request<'_>,
-        start: &RequestStart,
-    ) -> Result<(reqwest::StatusCode, bytes::Bytes)> {
+    async fn submit(&self, request: Request<'_>, start: &RequestStart) -> Result<(reqwest::StatusCode, bytes::Bytes)> {
         let request = request.with_start_signal(start);
         let mut sending = Box::pin(send(None, self.credentials, &self.http, request));
         tokio::select! {
@@ -304,12 +286,10 @@ impl<'a> LroPoller<'a> {
         let failure = loop {
             match latest.get("done") {
                 Some(JsonValue::Bool(true)) => return Ok(latest),
-                None | Some(JsonValue::Null | JsonValue::Bool(false)) => {
-                    match self.poll(url, context).await {
-                        Ok(polled) => latest = polled,
-                        Err(failure) => break failure,
-                    }
-                }
+                None | Some(JsonValue::Null | JsonValue::Bool(false)) => match self.poll(url, context).await {
+                    Ok(polled) => latest = polled,
+                    Err(failure) => break failure,
+                },
                 Some(_) => {
                     return Err(self.left_running(error(
                         format!("the response to {context} has a non-boolean done field"),
@@ -344,9 +324,7 @@ impl<'a> LroPoller<'a> {
                 return Err(self.left_running(failure));
             }
             quota = match class {
-                RetryClass::RateLimited => {
-                    RetryDelays::POLL.delay(RetryClass::RateLimited, transient)
-                }
+                RetryClass::RateLimited => RetryDelays::POLL.delay(RetryClass::RateLimited, transient),
                 _ => Duration::ZERO,
             };
             diag!(
@@ -411,10 +389,7 @@ pub(super) fn resource_name(response: &JsonValue, what: &str) -> Result<String> 
                 Status::InvalidData,
             )
         })?;
-    if name
-        .split('/')
-        .any(|segment| matches!(segment, "" | "." | ".."))
-    {
+    if name.split('/').any(|segment| matches!(segment, "" | "." | "..")) {
         return Err(error(
             format!("the BigQuery {what} response carries an invalid resource name"),
             Status::InvalidData,
@@ -433,9 +408,7 @@ pub(super) fn rpc_status_error(context: &str, status: Option<&JsonValue>, fallba
         .and_then(JsonValue::as_str)
         .filter(|message| !message.is_empty())
         .unwrap_or(fallback);
-    let code = status
-        .and_then(|status| status.get("code"))
-        .and_then(JsonValue::as_i64);
+    let code = status.and_then(|status| status.get("code")).and_then(JsonValue::as_i64);
     let mut failure = error(
         format!("{context}: {detail}"),
         code.map_or(Status::Unknown, rpc_code_status),
@@ -450,15 +423,9 @@ pub(super) fn rpc_status_error(context: &str, status: Option<&JsonValue>, fallba
 }
 
 /// Fails with a completed operation's error, which takes precedence over the resource's state.
-pub(super) fn operation_failure(
-    completed: &JsonValue,
-    context: &str,
-    fallback: &str,
-) -> Result<()> {
+pub(super) fn operation_failure(completed: &JsonValue, context: &str, fallback: &str) -> Result<()> {
     match completed.get("error") {
-        Some(failure) if !failure.is_null() => {
-            Err(rpc_status_error(context, Some(failure), fallback))
-        }
+        Some(failure) if !failure.is_null() => Err(rpc_status_error(context, Some(failure), fallback)),
         _ => Ok(()),
     }
 }

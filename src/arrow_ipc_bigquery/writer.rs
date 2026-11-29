@@ -75,10 +75,7 @@ impl Writer {
     }
 
     /// Validates and exactly sizes a normalized record batch without materializing its body.
-    pub(crate) fn plan_batch(
-        &mut self,
-        batch: &RecordBatch,
-    ) -> Result<PlannedBatch<'_>, ArrowError> {
+    pub(crate) fn plan_batch(&mut self, batch: &RecordBatch) -> Result<PlannedBatch<'_>, ArrowError> {
         self.nodes.clear();
         self.buffers.clear();
         self.sources.clear();
@@ -98,10 +95,7 @@ impl Writer {
             &self.buffers,
             body_length,
         );
-        let framed_size = framed_size(
-            self.metadata_builder.finished_data().len(),
-            self.body_length,
-        )?;
+        let framed_size = framed_size(self.metadata_builder.finished_data().len(), self.body_length)?;
 
         Ok(PlannedBatch {
             writer: self,
@@ -116,10 +110,9 @@ impl Writer {
     }
 
     fn plan_array_data(&mut self, data: &ArrayData) -> Result<(), ArrowError> {
-        let length = i64::try_from(data.len())
-            .map_err(|_| ipc_error("Arrow IPC array length exceeds i64::MAX"))?;
-        let null_count = i64::try_from(data.null_count())
-            .map_err(|_| ipc_error("Arrow IPC array null count exceeds i64::MAX"))?;
+        let length = i64::try_from(data.len()).map_err(|_| ipc_error("Arrow IPC array length exceeds i64::MAX"))?;
+        let null_count =
+            i64::try_from(data.null_count()).map_err(|_| ipc_error("Arrow IPC array null count exceeds i64::MAX"))?;
         self.nodes.push((length, null_count));
         self.plan_validity(data)?;
 
@@ -170,9 +163,7 @@ impl Writer {
                 }
             }
             data_type => {
-                return Err(ArrowError::NotYetImplemented(format::noncanonical_type(
-                    data_type,
-                )));
+                return Err(ArrowError::NotYetImplemented(format::noncanonical_type(data_type)));
             }
         }
         Ok(())
@@ -214,9 +205,7 @@ impl Writer {
                 ),
             )
         })?;
-        self.push_source(BodySource::Slice(
-            values.slice_with_length(byte_offset, byte_length),
-        ))
+        self.push_source(BodySource::Slice(values.slice_with_length(byte_offset, byte_length)))
     }
 
     fn plan_bytes(&mut self, data: &ArrayData) -> Result<(), ArrowError> {
@@ -242,9 +231,7 @@ impl Writer {
                 ),
             )
         })?;
-        self.push_source(BodySource::Slice(
-            values.slice_with_length(range.start, range.len()),
-        ))
+        self.push_source(BodySource::Slice(values.slice_with_length(range.start, range.len())))
     }
 
     fn plan_list(&mut self, data: &ArrayData) -> Result<(), ArrowError> {
@@ -252,10 +239,7 @@ impl Writer {
         let [child] = data.child_data() else {
             return Err(invalid_layout(
                 data,
-                format!(
-                    "expected one child array, found {}",
-                    data.child_data().len()
-                ),
+                format!("expected one child array, found {}", data.child_data().len()),
             ));
         };
         let (range, selected) = offset_range(data, offsets)?;
@@ -292,8 +276,7 @@ impl Writer {
             return self.push_source(BodySource::Slice(selected));
         }
 
-        let first = i32::try_from(first)
-            .map_err(|_| invalid_layout(data, "first offset exceeds i32::MAX"))?;
+        let first = i32::try_from(first).map_err(|_| invalid_layout(data, "first offset exceeds i32::MAX"))?;
         let (selected_offsets, remainder) = selected.as_slice().as_chunks::<{ size_of::<i32>() }>();
         if !remainder.is_empty() {
             return Err(invalid_layout(data, "incomplete i32 offset"));
@@ -317,12 +300,7 @@ impl Writer {
         })
     }
 
-    fn plan_bitmap(
-        &mut self,
-        buffer: &ArrowBuffer,
-        bit_offset: usize,
-        bit_length: usize,
-    ) -> Result<(), ArrowError> {
+    fn plan_bitmap(&mut self, buffer: &ArrowBuffer, bit_offset: usize, bit_length: usize) -> Result<(), ArrowError> {
         let end = bit_offset
             .checked_add(bit_length)
             .ok_or_else(|| ipc_error("Arrow IPC bitmap range overflow"))?;
@@ -349,10 +327,10 @@ impl Writer {
 
     fn push_source(&mut self, source: BodySource) -> Result<(), ArrowError> {
         let length = source.len();
-        let offset = i64::try_from(self.body_length)
-            .map_err(|_| ipc_error("Arrow IPC body offset exceeds i64::MAX"))?;
-        let encoded_length = i64::try_from(length)
-            .map_err(|_| ipc_error("Arrow IPC buffer length exceeds i64::MAX"))?;
+        let offset =
+            i64::try_from(self.body_length).map_err(|_| ipc_error("Arrow IPC body offset exceeds i64::MAX"))?;
+        let encoded_length =
+            i64::try_from(length).map_err(|_| ipc_error("Arrow IPC buffer length exceeds i64::MAX"))?;
         let padded_length = length
             .checked_next_multiple_of(ALIGNMENT)
             .ok_or_else(|| ipc_error("Arrow IPC buffer padded length overflow"))?;
@@ -375,10 +353,7 @@ impl BodySource {
     fn len(&self) -> usize {
         match self {
             Self::Empty => 0,
-            Self::Slice(buffer)
-            | Self::RebasedOffsets {
-                offsets: buffer, ..
-            } => buffer.len(),
+            Self::Slice(buffer) | Self::RebasedOffsets { offsets: buffer, .. } => buffer.len(),
             Self::Bitmap { bit_length, .. } => bit_length.div_ceil(8),
             Self::ZeroOffset => size_of::<i32>(),
         }
@@ -429,14 +404,9 @@ impl BodySource {
                 // offset. The validated subtraction cannot wrap.
                 let start = output.len();
                 output.extend_from_slice(offsets.as_slice());
-                let (offsets, _) = output
-                    .split_at_mut(start)
-                    .1
-                    .as_chunks_mut::<{ size_of::<i32>() }>();
+                let (offsets, _) = output.split_at_mut(start).1.as_chunks_mut::<{ size_of::<i32>() }>();
                 for bytes in offsets {
-                    *bytes = i32::from_ne_bytes(*bytes)
-                        .wrapping_sub(*first)
-                        .to_ne_bytes();
+                    *bytes = i32::from_ne_bytes(*bytes).wrapping_sub(*first).to_ne_bytes();
                 }
             }
             Self::ZeroOffset => output.extend_from_slice(&0_i32.to_ne_bytes()),
@@ -504,12 +474,9 @@ pub(crate) fn encode_schema(schema: &Schema) -> Result<Vec<u8>, ArrowError> {
 #[cfg(test)]
 pub(crate) fn frame_message(ipc_message: &[u8], body: &[u8]) -> Result<Vec<u8>, ArrowError> {
     if !body.len().is_multiple_of(ALIGNMENT) {
-        return Err(ipc_error(
-            "Arrow IPC message body is not aligned to 64 bytes",
-        ));
+        return Err(ipc_error("Arrow IPC message body is not aligned to 64 bytes"));
     }
-    let mut framed =
-        start_framed_message(ipc_message, framed_size(ipc_message.len(), body.len())?)?;
+    let mut framed = start_framed_message(ipc_message, framed_size(ipc_message.len(), body.len())?)?;
     framed.extend_from_slice(body);
     Ok(framed)
 }
@@ -521,9 +488,9 @@ fn start_framed_message(ipc_message: &[u8], framed_size: usize) -> Result<Vec<u8
     let prefix_length = i32::try_from(body_start - MESSAGE_PREFIX_BYTES)
         .map_err(|_| ipc_error("Arrow IPC metadata exceeds i32::MAX bytes"))?;
     let mut framed = Vec::new();
-    framed.try_reserve_exact(framed_size).map_err(|source| {
-        ArrowError::MemoryError(format!("failed to allocate Arrow IPC message: {source}"))
-    })?;
+    framed
+        .try_reserve_exact(framed_size)
+        .map_err(|source| ArrowError::MemoryError(format!("failed to allocate Arrow IPC message: {source}")))?;
     framed.extend_from_slice(&CONTINUATION_MARKER);
     framed.extend_from_slice(&prefix_length.to_le_bytes());
     framed.extend_from_slice(ipc_message);
@@ -581,18 +548,15 @@ fn offset_range(
     let byte_end = byte_offset
         .checked_add(byte_length)
         .ok_or_else(|| ipc_error("Arrow IPC offset-buffer range overflow"))?;
-    let selected = offsets
-        .as_slice()
-        .get(byte_offset..byte_end)
-        .ok_or_else(|| {
-            invalid_layout(
-                data,
-                format!(
-                    "offset buffer has {} bytes but slice needs bytes {byte_offset}..{byte_end}",
-                    offsets.len()
-                ),
-            )
-        })?;
+    let selected = offsets.as_slice().get(byte_offset..byte_end).ok_or_else(|| {
+        invalid_layout(
+            data,
+            format!(
+                "offset buffer has {} bytes but slice needs bytes {byte_offset}..{byte_end}",
+                offsets.len()
+            ),
+        )
+    })?;
     let first = selected
         .first_chunk::<{ size_of::<i32>() }>()
         .map(|bytes| i32::from_ne_bytes(*bytes))
@@ -601,20 +565,16 @@ fn offset_range(
         .last_chunk::<{ size_of::<i32>() }>()
         .map(|bytes| i32::from_ne_bytes(*bytes))
         .ok_or_else(|| invalid_layout(data, "offset buffer has no last offset"))?;
-    let start = usize::try_from(first)
-        .map_err(|_| invalid_layout(data, format!("first offset is negative ({first})")))?;
-    let end = usize::try_from(last)
-        .map_err(|_| invalid_layout(data, format!("last offset is negative ({last})")))?;
+    let start =
+        usize::try_from(first).map_err(|_| invalid_layout(data, format!("first offset is negative ({first})")))?;
+    let end = usize::try_from(last).map_err(|_| invalid_layout(data, format!("last offset is negative ({last})")))?;
     if end < start {
         return Err(invalid_layout(
             data,
             format!("last offset {last} precedes first offset {first}"),
         ));
     }
-    Ok((
-        start..end,
-        Some(offsets.slice_with_length(byte_offset, byte_length)),
-    ))
+    Ok((start..end, Some(offsets.slice_with_length(byte_offset, byte_length))))
 }
 
 #[cold]

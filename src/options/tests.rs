@@ -1,9 +1,9 @@
 use super::*;
 use crate::test_support::errors::assert_message_omits;
 use crate::{
-    BigQueryAuthenticationType, BigQueryBulkIngestMethod, BigQueryConnectionOption,
-    BigQueryCreateDisposition, BigQueryCredentialsType, BigQueryDatabaseOption,
-    BigQueryQueryPriority, BigQueryStatementOption, BigQueryWriteDisposition,
+    BigQueryAuthenticationType, BigQueryBulkIngestMethod, BigQueryConnectionOption, BigQueryCreateDisposition,
+    BigQueryCredentialsType, BigQueryDatabaseOption, BigQueryQueryPriority, BigQueryStatementOption,
+    BigQueryWriteDisposition,
 };
 
 const SECRET: &str = "option-payload-secret-sentinel";
@@ -26,21 +26,9 @@ fn enum_alternatives_keep_declaration_order_and_quote_each_spelling() {
 fn type_errors_name_the_expected_and_received_types_without_the_payload() {
     let key = "test.option";
     for (error, expected, received) in [
-        (
-            integer_value(key, 1.5.into()).unwrap_err(),
-            "an integer",
-            "double",
-        ),
-        (
-            bytes_value(key, 42.into()).unwrap_err(),
-            "a bytes",
-            "integer",
-        ),
-        (
-            bytes_value(key, SECRET.into()).unwrap_err(),
-            "a bytes",
-            "string",
-        ),
+        (integer_value(key, 1.5.into()).unwrap_err(), "an integer", "double"),
+        (bytes_value(key, 42.into()).unwrap_err(), "a bytes", "integer"),
+        (bytes_value(key, SECRET.into()).unwrap_err(), "a bytes", "string"),
         (
             string_value(key, SECRET.as_bytes().to_vec().into()).unwrap_err(),
             "a string",
@@ -56,10 +44,7 @@ fn type_errors_name_the_expected_and_received_types_without_the_payload() {
 
 #[test]
 fn integers_accept_both_spellings_without_echoing_a_rejected_value() {
-    assert_eq!(
-        integer_value("test.integer", OptionValue::Int(-7)).unwrap(),
-        -7
-    );
+    assert_eq!(integer_value("test.integer", OptionValue::Int(-7)).unwrap(), -7);
     assert_eq!(
         integer_value("test.integer", OptionValue::String(" 42 ".to_owned())).unwrap(),
         42
@@ -76,9 +61,7 @@ fn integers_accept_both_spellings_without_echoing_a_rejected_value() {
     }
     for value in ["9223372036854775808", "-9223372036854775809"] {
         assert_eq!(
-            integer_value("test.integer", value.into())
-                .unwrap_err()
-                .message,
+            integer_value("test.integer", value.into()).unwrap_err().message,
             "BigQuery option test.integer must fit in a signed 64-bit integer",
             "{value}"
         );
@@ -87,12 +70,7 @@ fn integers_accept_both_spellings_without_echoing_a_rejected_value() {
 
 #[test]
 fn booleans_accept_only_the_spec_spellings_in_any_case() {
-    for (value, expected) in [
-        ("true", true),
-        ("TrUe", true),
-        ("false", false),
-        ("FALSE", false),
-    ] {
+    for (value, expected) in [("true", true), ("TrUe", true), ("false", false), ("FALSE", false)] {
         assert_eq!(
             boolean_value("test.boolean", value.into()).unwrap(),
             expected,
@@ -151,10 +129,7 @@ fn every_enum_spells_its_values_distinctly_ignoring_case() {
         BigQueryWriteDisposition,
         crate::parameters::ParameterMode,
     );
-    assert_eq!(
-        BigQueryAuthenticationType::from_name("Service_Account"),
-        None
-    );
+    assert_eq!(BigQueryAuthenticationType::from_name("Service_Account"), None);
 }
 
 /// Assert a literal list of Go names under its legacy and canonical prefixes.
@@ -162,11 +137,7 @@ fn assert_remappings<T: StringEnum>(legacy: &str, canonical: &str, names: &[&str
     for name in names {
         let alias = format!("{legacy}{name}");
         let expected = format!("{canonical}{name}");
-        assert_eq!(
-            T::from_name(&alias).map(T::as_str),
-            Some(expected.as_str()),
-            "{alias}"
-        );
+        assert_eq!(T::from_name(&alias).map(T::as_str), Some(expected.as_str()), "{alias}");
     }
     names.len()
 }
@@ -263,10 +234,7 @@ fn every_go_option_remapping_key_resolves() {
 fn aliases_outside_the_go_remapping_are_accounted_for() {
     for (alias, option) in [
         ("api_endpoint", BigQueryDatabaseOption::Endpoint),
-        (
-            "storage_read_api_endpoint",
-            BigQueryDatabaseOption::StorageEndpoint,
-        ),
+        ("storage_read_api_endpoint", BigQueryDatabaseOption::StorageEndpoint),
     ] {
         assert_eq!(
             BigQueryDatabaseOption::from_name(&format!("adbc.bigquery.sql.{alias}")),

@@ -18,9 +18,7 @@ use crate::rest::metadata::{MetadataError, Table};
 use crate::test_support::arrow::{child_structs, list, string_at, strings, typed};
 use crate::test_support::driver::test_connection_at;
 use crate::test_support::errors::{assert_failure, assert_message};
-use crate::test_support::http::{
-    CapturedRequest, CapturedServer, capture_requests, error_body, ok,
-};
+use crate::test_support::http::{CapturedRequest, CapturedServer, capture_requests, error_body, ok};
 use crate::test_support::identifiers::project;
 use crate::{BigQueryAuthenticationType, BigQueryDatabaseOption, BigQueryDriver};
 

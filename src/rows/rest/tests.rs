@@ -27,10 +27,7 @@ fn decodes_scalars_nulls_and_empty_composites() {
         (r#"{"f":[]}"#, Vec::new()),
         (
             r#"{"f":[{"v":[]},{"v":{"f":[]}}]}"#,
-            vec![
-                RestValue::Repeated(Vec::new()),
-                RestValue::Record(Vec::new()),
-            ],
+            vec![RestValue::Repeated(Vec::new()), RestValue::Record(Vec::new())],
         ),
         (
             r#"{"before":{"large":[1,2]},"f":[{"ignored":"x","v":"ok"}],"after":7}"#,
@@ -59,11 +56,7 @@ fn decodes_nested_repeated_and_positional_records() {
     assert_eq!(
         row,
         RestRow::new(vec![
-            RestValue::Repeated(vec![
-                RestValue::string("a"),
-                RestValue::Null,
-                RestValue::string("b"),
-            ]),
+            RestValue::Repeated(vec![RestValue::string("a"), RestValue::Null, RestValue::string("b"),]),
             RestValue::Record(vec![
                 RestValue::string("first anonymous"),
                 RestValue::Record(vec![RestValue::string("nested")]),
@@ -101,12 +94,7 @@ fn a_page_decodes_rows_of_every_width_after_any_other_width() {
         .collect::<Vec<_>>();
     assert_eq!(
         widths,
-        vec![
-            vec!["a", "b", "c"],
-            vec!["d"],
-            Vec::<&str>::new(),
-            vec!["e", "f"],
-        ]
+        vec![vec!["a", "b", "c"], vec!["d"], Vec::<&str>::new(), vec!["e", "f"],]
     );
 }
 
@@ -139,10 +127,7 @@ fn decoder_errors_never_echo_cell_contents() {
         .unwrap_err()
         .to_string();
     assert!(!message.contains(secret), "value was echoed: {message}");
-    assert!(
-        message.contains("`rows` field is not a JSON array"),
-        "{message}"
-    );
+    assert!(message.contains("`rows` field is not a JSON array"), "{message}");
 }
 
 #[test]

@@ -31,10 +31,7 @@ fn parses_every_unit_spelling_shape_and_combination() {
             Duration::from_secs(3_600),
         ),
         ("12h", Duration::from_secs(43_200)),
-        (
-            "11h59m59.999999999s",
-            Duration::from_nanos(43_199_999_999_999),
-        ),
+        ("11h59m59.999999999s", Duration::from_nanos(43_199_999_999_999)),
     ] {
         assert_eq!(parse(value), expected, "{value}");
     }

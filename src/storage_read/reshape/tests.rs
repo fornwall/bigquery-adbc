@@ -13,10 +13,9 @@ fn field_of(data_type: DataType) -> Field {
 fn timestamp_zone_labels_preserve_the_logical_type() {
     for source_zone in [None, Some(""), Some("UTC"), Some("America/New_York")] {
         for target_zone in [None, Some(""), Some("UTC"), Some("America/New_York")] {
-            let source = TimestampMicrosecondArray::from(vec![Some(-1), None, Some(1)])
-                .with_timezone_opt(source_zone);
-            let expected = TimestampMicrosecondArray::from(vec![Some(-1), None, Some(1)])
-                .with_timezone_opt(target_zone);
+            let source = TimestampMicrosecondArray::from(vec![Some(-1), None, Some(1)]).with_timezone_opt(source_zone);
+            let expected =
+                TimestampMicrosecondArray::from(vec![Some(-1), None, Some(1)]).with_timezone_opt(target_zone);
             let session = Arc::new(Schema::new(vec![field_of(source.data_type().clone())]));
             let canonical = Arc::new(Schema::new(vec![field_of(expected.data_type().clone())]));
             let plan = reshape_plans(&session, &canonical);
@@ -36,8 +35,7 @@ fn timestamp_zone_labels_preserve_the_logical_type() {
 #[test]
 fn an_identity_batch_adopts_the_canonical_schema_without_reallocating_columns() {
     let session = Arc::new(Schema::new(vec![field_of(DataType::Int64)]));
-    let canonical =
-        Arc::new(Schema::new(vec![field_of(DataType::Int64)]).with_metadata([("query-id", "job")]));
+    let canonical = Arc::new(Schema::new(vec![field_of(DataType::Int64)]).with_metadata([("query-id", "job")]));
     let plan = reshape_plans(&session, &canonical).unwrap();
     assert!(plan.identity);
 
@@ -56,18 +54,12 @@ fn an_identity_batch_adopts_the_canonical_schema_without_reallocating_columns() 
 
 #[test]
 fn source_only_metadata_preserves_the_checked_rebuild_path() {
-    let session = Arc::new(
-        Schema::new(vec![field_of(DataType::Int64)]).with_metadata([("source-only", "value")]),
-    );
+    let session = Arc::new(Schema::new(vec![field_of(DataType::Int64)]).with_metadata([("source-only", "value")]));
     let canonical = Arc::new(Schema::new(vec![field_of(DataType::Int64)]));
     let plan = reshape_plans(&session, &canonical).unwrap();
     assert!(!plan.identity);
 
-    let batch = RecordBatch::try_new(
-        session,
-        vec![Arc::new(Int64Array::from(vec![1])) as ArrayRef],
-    )
-    .unwrap();
+    let batch = RecordBatch::try_new(session, vec![Arc::new(Int64Array::from(vec![1])) as ArrayRef]).unwrap();
     let reshaped = reshape(batch, &canonical, &plan).unwrap();
 
     assert!(Arc::ptr_eq(reshaped.schema_ref(), &canonical));
@@ -169,10 +161,7 @@ fn reshape_failures_name_the_column() {
     );
 
     // A failure nested in a struct still names the top-level result column.
-    let nested: ArrayRef = Arc::new(StructArray::from(vec![(
-        Arc::new(field_of(DataType::Boolean)),
-        column,
-    )]));
+    let nested: ArrayRef = Arc::new(StructArray::from(vec![(Arc::new(field_of(DataType::Boolean)), column)]));
     let plan = ColumnPlan::Struct(
         vec![ColumnPlan::Cast(DataType::Date32)],
         Fields::from(vec![field_of(DataType::Date32)]),
@@ -196,10 +185,7 @@ fn irreconcilable_names_the_column_and_the_shapes() {
     assert!(reason.contains("Utf8"), "{reason}");
     assert!(reason.contains("Boolean"), "{reason}");
 
-    let target = Arc::new(Schema::new(vec![
-        field_of(DataType::Utf8),
-        field_of(DataType::Utf8),
-    ]));
+    let target = Arc::new(Schema::new(vec![field_of(DataType::Utf8), field_of(DataType::Utf8)]));
     let reason = reshape_plans(&session, &target).expect_err("the column counts differ");
     assert!(reason.contains("1 columns"), "{reason}");
 }
@@ -257,9 +243,7 @@ fn unreconcilable_shapes_are_rejected() {
 #[test]
 fn a_list_item_field_is_checked_before_it_is_adopted() {
     // Item types that differ, so the pair is planned by the list arm rather than by identity.
-    let list = |name: &str, nullable: bool, item: DataType| {
-        DataType::List(Arc::new(Field::new(name, item, nullable)))
-    };
+    let list = |name: &str, nullable: bool, item: DataType| DataType::List(Arc::new(Field::new(name, item, nullable)));
     let narrow = || DataType::Decimal128(10, 2);
     let canonical = || DataType::Decimal128(38, 9);
 
@@ -267,12 +251,7 @@ fn a_list_item_field_is_checked_before_it_is_adopted() {
         (("item", true), ("item", true), true, "the same item"),
         // Non-nullable values are a subset of what a nullable canonical item accepts.
         (("item", false), ("item", true), true, "a loosened item"),
-        (
-            ("element", true),
-            ("item", true),
-            false,
-            "a relabelled item",
-        ),
+        (("element", true), ("item", true), false, "a relabelled item"),
         (("item", true), ("item", false), false, "a tightened item"),
     ] {
         let plan = column_plan(
@@ -291,9 +270,7 @@ fn nullability_cannot_be_tightened_at_any_nesting_level() {
             0 => field,
             1 => field_of(DataType::Struct(vec![field].into())),
             2 => field_of(DataType::List(Arc::new(field))),
-            _ => field_of(DataType::List(Arc::new(field_of(DataType::Struct(
-                vec![field].into(),
-            ))))),
+            _ => field_of(DataType::List(Arc::new(field_of(DataType::Struct(vec![field].into()))))),
         };
         Arc::new(Schema::new(vec![field]))
     };

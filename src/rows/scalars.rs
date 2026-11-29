@@ -7,9 +7,7 @@
 use arrow_buffer::{IntervalMonthDayNano, i256};
 use arrow_schema::ArrowError;
 
-use crate::types::decimal::{
-    BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE, NUMERIC_PRECISION, NUMERIC_SCALE,
-};
+use crate::types::decimal::{BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE, NUMERIC_PRECISION, NUMERIC_SCALE};
 use crate::types::temporal::{civil_from_days, days_from_civil};
 
 /// The longest decimal response accepted: a sign, the 77 digits of the widest BIGNUMERIC, a
@@ -64,10 +62,7 @@ fn split_sign(bytes: &[u8]) -> (bool, &[u8]) {
 /// Parses a nonempty run of ASCII digits as a nonnegative `i64`. Unlike [`parse_signed`] it
 /// rejects a sign, which in BigQuery's temporal spellings belongs to the whole part it precedes.
 fn parse_digits(digits: &[u8]) -> Option<i64> {
-    digits
-        .first()?
-        .is_ascii_digit()
-        .then(|| parse_signed(digits))?
+    digits.first()?.is_ascii_digit().then(|| parse_signed(digits))?
 }
 
 /// Parses an optionally signed run of ASCII digits as an `i64`, the spelling of a REST INT64 and
@@ -214,11 +209,8 @@ pub(super) fn parse_interval(value: &[u8]) -> Result<IntervalMonthDayNano, Arrow
     let invalid = || invalid_scalar("INTERVAL");
     // Drop the empty parts `[u8]::split` yields for repeated, leading or trailing separators, as
     // `str::split_ascii_whitespace` does.
-    let mut parts = value
-        .split(u8::is_ascii_whitespace)
-        .filter(|part| !part.is_empty());
-    let (Some(year_month), Some(day), Some(time), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
+    let mut parts = value.split(u8::is_ascii_whitespace).filter(|part| !part.is_empty());
+    let (Some(year_month), Some(day), Some(time), None) = (parts.next(), parts.next(), parts.next(), parts.next())
     else {
         return Err(invalid());
     };
@@ -232,9 +224,7 @@ pub(super) fn parse_interval(value: &[u8]) -> Result<IntervalMonthDayNano, Arrow
         .and_then(|years| years.checked_add(months))
         .map(|months| if year_month_negative { -months } else { months })
         .and_then(|months| i32::try_from(months).ok())
-        .ok_or_else(|| {
-            ArrowError::ParseError("BigQuery INTERVAL months overflow i32".to_owned())
-        })?;
+        .ok_or_else(|| ArrowError::ParseError("BigQuery INTERVAL months overflow i32".to_owned()))?;
 
     let (day_negative, day) = split_interval_sign(day);
     let days = parse_digits(day).ok_or_else(invalid)?;
@@ -356,8 +346,7 @@ pub(super) fn parse_scaled_decimal<T: DecimalDigits>(value: &[u8]) -> Result<T, 
         )));
     }
     let (negative, unsigned) = split_sign(value);
-    let (coefficient, exponent) = match split_at_byte(unsigned, |byte| matches!(byte, b'e' | b'E'))
-    {
+    let (coefficient, exponent) = match split_at_byte(unsigned, |byte| matches!(byte, b'e' | b'E')) {
         Some((coefficient, exponent)) => (coefficient, parse_signed(exponent)),
         None => (unsigned, Some(0)),
     };

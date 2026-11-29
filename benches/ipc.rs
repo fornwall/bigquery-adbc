@@ -6,8 +6,7 @@ use std::io::Write;
 
 use adbc_driver_bigquery::benchmark::IpcFixture;
 use arrow_ipc::{
-    BodyCompressionBuilder, CompressionType, MessageBuilder, MessageHeader, MetadataVersion,
-    RecordBatchBuilder,
+    BodyCompressionBuilder, CompressionType, MessageBuilder, MessageHeader, MetadataVersion, RecordBatchBuilder,
 };
 use flatbuffers::FlatBufferBuilder;
 use lz4_flex::frame::FrameEncoder;
@@ -90,16 +89,12 @@ fn bigquery_lz4(message: &[u8]) -> Vec<u8> {
     for buffer in batch.buffers().expect("a record batch lists its buffers") {
         let start = usize::try_from(buffer.offset()).expect("a valid buffer offset");
         let length = usize::try_from(buffer.length()).expect("a valid buffer length");
-        let raw = body
-            .get(start..start + length)
-            .expect("the buffer lies in the body");
+        let raw = body.get(start..start + length).expect("the buffer lies in the body");
         let offset = compressed.len();
         if !raw.is_empty() {
             compressed.extend_from_slice(&i64::try_from(length).expect("fits").to_le_bytes());
             let mut encoder = FrameEncoder::new(&mut compressed);
-            encoder
-                .write_all(raw)
-                .expect("writing to a vector cannot fail");
+            encoder.write_all(raw).expect("writing to a vector cannot fail");
             encoder.finish().expect("writing to a vector cannot fail");
         }
         let written = compressed.len() - offset;

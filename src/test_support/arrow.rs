@@ -43,20 +43,13 @@ pub(crate) fn strings(array: &ArrayRef) -> Vec<&str> {
 #[track_caller]
 pub(crate) fn string_at(array: &ArrayRef, index: usize) -> &str {
     let array = typed::<StringArray>(array);
-    assert!(
-        array.is_valid(index),
-        "expected a non-null string at {index}"
-    );
+    assert!(array.is_valid(index), "expected a non-null string at {index}");
     array.value(index)
 }
 
 /// `values` as a decimal column of `(precision, scale)`.
 #[track_caller]
-pub(crate) fn decimal_array<T: DecimalType>(
-    values: PrimitiveArray<T>,
-    precision: u8,
-    scale: i8,
-) -> ArrayRef {
+pub(crate) fn decimal_array<T: DecimalType>(values: PrimitiveArray<T>, precision: u8, scale: i8) -> ArrayRef {
     Arc::new(values.with_precision_and_scale(precision, scale).unwrap())
 }
 
@@ -85,11 +78,7 @@ fn string_assertions_reject_values_hidden_by_the_null_mask() {
     use arrow_buffer::NullBuffer;
 
     let (offsets, values, _) = StringArray::from(vec!["hidden"]).into_parts();
-    let array: ArrayRef = Arc::new(StringArray::new(
-        offsets,
-        values,
-        Some(NullBuffer::new_null(1)),
-    ));
+    let array: ArrayRef = Arc::new(StringArray::new(offsets, values, Some(NullBuffer::new_null(1))));
     assert!(catch_unwind(AssertUnwindSafe(|| strings(&array))).is_err());
     assert!(catch_unwind(AssertUnwindSafe(|| string_at(&array, 0))).is_err());
 

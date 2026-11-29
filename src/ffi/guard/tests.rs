@@ -7,8 +7,7 @@ fn catches_a_panic_as_an_internal_error_and_passes_results_through() {
     assert_eq!(error.status, Status::Internal);
     assert!(error.message.contains("kaboom"), "{}", error.message);
     assert_eq!(catch(|| Ok(7)).unwrap(), 7);
-    let failure =
-        catch(|| -> Result<()> { Err(Error::with_message_and_status("nope", Status::NotFound)) });
+    let failure = catch(|| -> Result<()> { Err(Error::with_message_and_status("nope", Status::NotFound)) });
     assert_eq!(failure.unwrap_err().status, Status::NotFound);
 }
 
@@ -24,10 +23,7 @@ fn renders_both_panic_payload_shapes() {
 /// An interior NUL becomes a visible `?` rather than truncating what follows it.
 #[test]
 fn sanitized_cstring_replaces_interior_nuls_instead_of_truncating() {
-    assert_eq!(
-        sanitized_cstring("before\0after").to_bytes(),
-        b"before?after"
-    );
+    assert_eq!(sanitized_cstring("before\0after").to_bytes(), b"before?after");
     assert_eq!(sanitized_cstring("clean").to_bytes(), b"clean");
     assert_eq!(sanitized_cstring("").to_bytes(), b"");
 }

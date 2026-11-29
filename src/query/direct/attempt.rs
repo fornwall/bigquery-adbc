@@ -23,10 +23,7 @@ use crate::query::request::JobsQueryRequest;
 use crate::query::response::{JobResponse, QueryMetadata, QueryPage, QueryResponse};
 
 use super::poll::{confirmed_terminal_query_errors, fetch_job, poll_until_complete};
-use super::{
-    Attempt, AttemptFailure, CompletedQuery, QueryResponseDecoder, TerminalFailure,
-    register_query_job,
-};
+use super::{Attempt, AttemptFailure, CompletedQuery, QueryResponseDecoder, TerminalFailure, register_query_job};
 
 pub(super) async fn execute_once(
     attempt: Attempt<'_>,
@@ -46,9 +43,7 @@ async fn execute_jobs_query(
     request_id: &str,
 ) -> std::result::Result<CompletedQuery, AttemptFailure> {
     let Attempt {
-        operation,
-        progress,
-        ..
+        operation, progress, ..
     } = attempt;
     let body = JobsQueryRequest::new(plan, request_id, attempt.decoder.result_mode).encode()?;
     let mut response = submit_jobs_query(
@@ -131,9 +126,9 @@ async fn describe_unnamed_statement(
             metadata.absorb_job(&mut job);
             Ok(Some(job))
         }
-        Err(source) if source.status == Status::Cancelled => Err(AttemptFailure::Request(
-            with_job_link(source, Some(&reference)),
-        )),
+        Err(source) if source.status == Status::Cancelled => {
+            Err(AttemptFailure::Request(with_job_link(source, Some(&reference))))
+        }
         Err(source) => {
             diag!(
                 Warn,
@@ -153,9 +148,7 @@ async fn execute_jobs_insert(
     job_id: &str,
 ) -> std::result::Result<CompletedQuery, AttemptFailure> {
     let Attempt {
-        operation,
-        progress,
-        ..
+        operation, progress, ..
     } = attempt;
     let request = plan.job_request(job_id)?;
     let body = attempt.client.insert(operation, &request, "query").await?;
@@ -164,10 +157,9 @@ async fn execute_jobs_insert(
     // with no job ID: it names no durable job, so it is neither confirmed nor published.
     let canonical = (!plan.options.dry_run)
         .then(|| {
-            request.reference().confirm(
-                response.job_reference.as_ref(),
-                "the BigQuery jobs.insert response",
-            )
+            request
+                .reference()
+                .confirm(response.job_reference.as_ref(), "the BigQuery jobs.insert response")
         })
         .transpose()?;
     if let Some(reference) = canonical.as_ref() {
@@ -208,15 +200,9 @@ async fn execute_jobs_insert(
                 Status::InvalidData,
             )));
         }
-        return Ok(completed(
-            attempt,
-            metadata,
-            QueryPage::default(),
-            Some(response),
-        ));
+        return Ok(completed(attempt, metadata, QueryPage::default(), Some(response)));
     }
-    let canonical = canonical
-        .expect("a successful non-dry jobs.insert response was required to carry a job reference");
+    let canonical = canonical.expect("a successful non-dry jobs.insert response was required to carry a job reference");
     let page = poll_until_complete(attempt, &canonical, &mut metadata).await?;
     let completed_job = if response.is_done() {
         Some(response)
@@ -295,19 +281,11 @@ pub(super) async fn submit_jobs_query(
             )
             .await?
         {
-            QueryAnswer::Response(body) => {
-                decoder
-                    .decode(body, "the BigQuery jobs.query response", None)
-                    .await?
-            }
+            QueryAnswer::Response(body) => decoder.decode(body, "the BigQuery jobs.query response", None).await?,
             // The job an earlier attempt created, whose results the poll reads instead.
             QueryAnswer::Replayed(job) => QueryResponse::naming(job),
         };
-        canonicalize_query_response_reference(
-            &mut response,
-            project_id.as_str(),
-            location.as_deref(),
-        )?;
+        canonicalize_query_response_reference(&mut response, project_id.as_str(), location.as_deref())?;
         Ok(response)
     });
     let Some(operation) = operation else {

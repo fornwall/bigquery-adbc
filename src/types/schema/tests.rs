@@ -3,9 +3,7 @@ use arrow_schema::{IntervalUnit, TimeUnit};
 
 use crate::test_support::arrow::range_bounds;
 use crate::test_support::schema::{decimal, field, field_mode, range_field, record, table_schema};
-use crate::types::decimal::{
-    BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE, NUMERIC_PRECISION, NUMERIC_SCALE,
-};
+use crate::types::decimal::{BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE, NUMERIC_PRECISION, NUMERIC_SCALE};
 
 use super::*;
 use crate::test_support::errors::assert_failure;
@@ -17,8 +15,7 @@ fn meta<'a>(field: &'a Field, key: &str) -> Option<&'a str> {
 
 #[test]
 fn converts_supported_bigquery_scalar_schema() {
-    let micros =
-        |zone: Option<&str>| DataType::Timestamp(TimeUnit::Microsecond, zone.map(Into::into));
+    let micros = |zone: Option<&str>| DataType::Timestamp(TimeUnit::Microsecond, zone.map(Into::into));
     let types = [
         ("STRING", DataType::Utf8, None),
         ("BYTES", DataType::Binary, None),
@@ -29,21 +26,13 @@ fn converts_supported_bigquery_scalar_schema() {
         ("DATE", DataType::Date32, None),
         ("TIME", DataType::Time64(TimeUnit::Microsecond), None),
         ("DATETIME", micros(None), None),
-        (
-            "NUMERIC",
-            DataType::Decimal128(NUMERIC_PRECISION, NUMERIC_SCALE),
-            None,
-        ),
+        ("NUMERIC", DataType::Decimal128(NUMERIC_PRECISION, NUMERIC_SCALE), None),
         (
             "BIGNUMERIC",
             DataType::Decimal256(BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE),
             None,
         ),
-        (
-            "INTERVAL",
-            DataType::Interval(IntervalUnit::MonthDayNano),
-            None,
-        ),
+        ("INTERVAL", DataType::Interval(IntervalUnit::MonthDayNano), None),
         ("GEOGRAPHY", DataType::Utf8, Some("geoarrow.wkt")),
         ("JSON", DataType::Utf8, Some("arrow.json")),
     ];
@@ -89,11 +78,7 @@ fn escapes_backslashes_and_backticks_in_struct_child_names() {
     let table = table_schema([record(
         "r",
         "RECORD",
-        [
-            field("a\\", "INT64"),
-            field("b`c", "INT64"),
-            field("d\\`e", "INT64"),
-        ],
+        [field("a\\", "INT64"), field("b`c", "INT64"), field("d\\`e", "INT64")],
     )]);
     let schema = convert_schema(&table).unwrap();
     assert_eq!(
@@ -213,8 +198,7 @@ fn a_declared_decimal_shape_is_metadata_on_the_type_query_results_use() {
     ] {
         let field = schema.field(index);
         assert_eq!(field.data_type(), data_type, "{}", field.name());
-        let declared = meta(field, BIGQUERY_FIELD_METADATA_PRECISION)
-            .zip(meta(field, BIGQUERY_FIELD_METADATA_SCALE));
+        let declared = meta(field, BIGQUERY_FIELD_METADATA_PRECISION).zip(meta(field, BIGQUERY_FIELD_METADATA_SCALE));
         assert_eq!(declared, shape, "{}", field.name());
     }
 }
@@ -301,10 +285,7 @@ fn converts_bigquery_range_schema() {
 
     for (index, (element_type, rich_type)) in [
         (DataType::Date32, "RANGE<DATE>"),
-        (
-            DataType::Timestamp(TimeUnit::Microsecond, None),
-            "RANGE<DATETIME>",
-        ),
+        (DataType::Timestamp(TimeUnit::Microsecond, None), "RANGE<DATETIME>"),
         (
             DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
             "RANGE<TIMESTAMP>",
@@ -315,10 +296,7 @@ fn converts_bigquery_range_schema() {
     {
         let field = schema.field(index);
         assert_eq!(meta(field, BIGQUERY_TYPE_METADATA_KEY), Some(rich_type));
-        assert_eq!(
-            field.data_type(),
-            &DataType::Struct(range_bounds(element_type))
-        );
+        assert_eq!(field.data_type(), &DataType::Struct(range_bounds(element_type)));
     }
 }
 
@@ -338,28 +316,15 @@ fn converts_nested_and_repeated_schema() {
     assert_eq!(schema.fields().len(), 2);
 
     let locations = schema.field(0);
-    assert_eq!(
-        meta(locations, BIGQUERY_TYPE_METADATA_KEY),
-        Some("ARRAY<GEOGRAPHY>")
-    );
+    assert_eq!(meta(locations, BIGQUERY_TYPE_METADATA_KEY), Some("ARRAY<GEOGRAPHY>"));
     assert!(!locations.metadata().contains_key("ARROW:extension:name"));
-    assert!(
-        !locations
-            .metadata()
-            .contains_key("ARROW:extension:metadata")
-    );
+    assert!(!locations.metadata().contains_key("ARROW:extension:metadata"));
     let DataType::List(location_item) = locations.data_type() else {
         panic!("expected a list field");
     };
     assert_eq!(location_item.data_type(), &DataType::Utf8);
-    assert_eq!(
-        meta(location_item, BIGQUERY_TYPE_METADATA_KEY),
-        Some("GEOGRAPHY")
-    );
-    assert_eq!(
-        meta(location_item, "ARROW:extension:name"),
-        Some("geoarrow.wkt")
-    );
+    assert_eq!(meta(location_item, BIGQUERY_TYPE_METADATA_KEY), Some("GEOGRAPHY"));
+    assert_eq!(meta(location_item, "ARROW:extension:name"), Some("geoarrow.wkt"));
 
     // The CRS must travel with the extension name onto the item (Go driver PR #313).
     let geography_metadata: serde_json::Value =
@@ -429,10 +394,7 @@ fn a_type_literal_matches_the_converted_fields_metadata() {
         googlesql_type_literal(&record("outer", "STRUCT", [field("mystery", "FOREIGN")])),
         None
     );
-    assert_eq!(
-        googlesql_type_literal(&range_field("period", "INT64")),
-        None
-    );
+    assert_eq!(googlesql_type_literal(&range_field("period", "INT64")), None);
 }
 
 #[test]
@@ -456,10 +418,7 @@ fn rejects_invalid_range_schema() {
 fn rejects_composite_metadata_on_the_wrong_type() {
     let child = field("child", "STRING");
     for (column, expected) in [
-        (
-            record("scalar_with_fields", "STRING", [child.clone()]),
-            "nested fields",
-        ),
+        (record("scalar_with_fields", "STRING", [child.clone()]), "nested fields"),
         (
             TableFieldSchema {
                 fields: vec![child],
@@ -490,8 +449,7 @@ fn rejects_composite_metadata_on_the_wrong_type() {
 
 #[test]
 fn rejects_unknown_field_modes() {
-    let error =
-        convert_schema(&table_schema([field_mode("value", "STRING", "UNKNOWN")])).unwrap_err();
+    let error = convert_schema(&table_schema([field_mode("value", "STRING", "UNKNOWN")])).unwrap_err();
     assert_failure(&error, Status::InvalidData, &["\"UNKNOWN\"", "value"]);
 }
 
@@ -513,10 +471,7 @@ fn a_temporal_column_finer_than_microseconds_is_refused_rather_than_decoded() {
             assert_failure(
                 &failure,
                 Status::NotImplemented,
-                &[
-                    "at most microsecond precision",
-                    &format!("CAST it to {kind}(6)"),
-                ],
+                &["at most microsecond precision", &format!("CAST it to {kind}(6)")],
             );
         }
     }
@@ -577,10 +532,7 @@ fn a_result_schema_nested_past_the_supported_depth_is_refused_rather_than_recurs
     assert_failure(
         &convert_field(&hostile).unwrap_err(),
         Status::InvalidData,
-        &[&format!(
-            "is nested {} levels deep",
-            MAX_SCHEMA_NESTING_DEPTH + 1
-        )],
+        &[&format!("is nested {} levels deep", MAX_SCHEMA_NESTING_DEPTH + 1)],
     );
 
     // Siblings each start at their parent's depth, including repeated STRUCTs.

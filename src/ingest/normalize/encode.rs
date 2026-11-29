@@ -10,8 +10,8 @@ use std::sync::Arc;
 use adbc_core::error::{Result, Status};
 use arrow_array::builder::{IntervalMonthDayNanoBuilder, TimestampMicrosecondBuilder};
 use arrow_array::types::{
-    ArrowPrimitiveType, DurationMicrosecondType, DurationMillisecondType, DurationNanosecondType,
-    DurationSecondType, IntervalMonthDayNanoType,
+    ArrowPrimitiveType, DurationMicrosecondType, DurationMillisecondType, DurationNanosecondType, DurationSecondType,
+    IntervalMonthDayNanoType,
 };
 use arrow_array::{Array, ArrayRef, PrimitiveArray, TimestampMicrosecondArray};
 use arrow_schema::TimeUnit;
@@ -25,30 +25,16 @@ use crate::types::temporal::{
     truncate_to_microsecond_precision,
 };
 
-pub(super) fn encode_duration_column(
-    column: &ArrayRef,
-    unit: TimeUnit,
-    site: &ValueSite<'_>,
-) -> Result<ArrayRef> {
+pub(super) fn encode_duration_column(column: &ArrayRef, unit: TimeUnit, site: &ValueSite<'_>) -> Result<ArrayRef> {
     match unit {
-        TimeUnit::Second => {
-            encode_duration_values::<DurationSecondType>(column, 1_000_000_000, site)
-        }
-        TimeUnit::Millisecond => {
-            encode_duration_values::<DurationMillisecondType>(column, 1_000_000, site)
-        }
-        TimeUnit::Microsecond => {
-            encode_duration_values::<DurationMicrosecondType>(column, 1_000, site)
-        }
+        TimeUnit::Second => encode_duration_values::<DurationSecondType>(column, 1_000_000_000, site),
+        TimeUnit::Millisecond => encode_duration_values::<DurationMillisecondType>(column, 1_000_000, site),
+        TimeUnit::Microsecond => encode_duration_values::<DurationMicrosecondType>(column, 1_000, site),
         TimeUnit::Nanosecond => encode_duration_values::<DurationNanosecondType>(column, 1, site),
     }
 }
 
-fn encode_duration_values<T>(
-    column: &ArrayRef,
-    scale: i128,
-    site: &ValueSite<'_>,
-) -> Result<ArrayRef>
+fn encode_duration_values<T>(column: &ArrayRef, scale: i128, site: &ValueSite<'_>) -> Result<ArrayRef>
 where
     T: ArrowPrimitiveType<Native = i64>,
 {
@@ -97,10 +83,7 @@ fn duration_interval_nanoseconds(nanoseconds: i128) -> Option<i64> {
     micros.checked_mul(1_000)
 }
 
-pub(super) fn truncate_interval_precision(
-    column: &ArrayRef,
-    site: &ValueSite<'_>,
-) -> Result<ArrayRef> {
+pub(super) fn truncate_interval_precision(column: &ArrayRef, site: &ValueSite<'_>) -> Result<ArrayRef> {
     let array = downcast_array::<PrimitiveArray<IntervalMonthDayNanoType>>(column, site.name())?;
     // Both facts are folded over the whole column with no early exit, so the scan vectorizes; a
     // rejection's row is recovered by re-scanning the failing batch.
@@ -125,21 +108,16 @@ pub(super) fn truncate_interval_precision(
     if aligned {
         return Ok(column.clone());
     }
-    Ok(Arc::new(array.unary::<_, IntervalMonthDayNanoType>(
-        |value| {
-            arrow_buffer::IntervalMonthDayNano::new(
-                value.months,
-                value.days,
-                truncate_to_microsecond_precision(value.nanoseconds),
-            )
-        },
-    )))
+    Ok(Arc::new(array.unary::<_, IntervalMonthDayNanoType>(|value| {
+        arrow_buffer::IntervalMonthDayNano::new(
+            value.months,
+            value.days,
+            truncate_to_microsecond_precision(value.nanoseconds),
+        )
+    })))
 }
 
-pub(super) fn encode_range_datetime_column(
-    column: &ArrayRef,
-    site: &ValueSite<'_>,
-) -> Result<ArrayRef> {
+pub(super) fn encode_range_datetime_column(column: &ArrayRef, site: &ValueSite<'_>) -> Result<ArrayRef> {
     let array = downcast_array::<TimestampMicrosecondArray>(column, site.name())?;
     let mut builder = TimestampMicrosecondBuilder::with_capacity(array.len());
     for (index, value) in array.iter().enumerate() {
@@ -192,27 +170,17 @@ mod tests {
     #[test]
     fn duration_nanoseconds_below_a_microsecond_are_truncated_towards_zero() {
         let column: ArrayRef = Arc::new(DurationNanosecondArray::from(vec![1_500, -1_500]));
-        let encoded =
-            encode_duration_column(&column, TimeUnit::Nanosecond, &ValueSite::column("span", 0))
-                .unwrap();
+        let encoded = encode_duration_column(&column, TimeUnit::Nanosecond, &ValueSite::column("span", 0)).unwrap();
         let values = encoded.as_primitive::<IntervalMonthDayNanoType>();
-        assert_eq!(
-            values.value(0),
-            arrow_buffer::IntervalMonthDayNano::new(0, 0, 1_000)
-        );
-        assert_eq!(
-            values.value(1),
-            arrow_buffer::IntervalMonthDayNano::new(0, 0, -1_000)
-        );
+        assert_eq!(values.value(0), arrow_buffer::IntervalMonthDayNano::new(0, 0, 1_000));
+        assert_eq!(values.value(1), arrow_buffer::IntervalMonthDayNano::new(0, 0, -1_000));
     }
 
     /// A duration no INTERVAL can carry names the field and row without exposing the value.
     #[test]
     fn a_duration_beyond_the_interval_range_is_refused_by_field_and_row() {
         let column: ArrayRef = Arc::new(DurationSecondArray::from(vec![0, i64::MAX]));
-        let failure =
-            encode_duration_column(&column, TimeUnit::Second, &ValueSite::column("span", 0))
-                .unwrap_err();
+        let failure = encode_duration_column(&column, TimeUnit::Second, &ValueSite::column("span", 0)).unwrap_err();
         assert_eq!(failure.status, Status::InvalidData);
         assert_eq!(
             failure.message,
@@ -223,12 +191,8 @@ mod tests {
 
     #[test]
     fn range_datetime_errors_do_not_reveal_bound_values() {
-        let column: ArrayRef = Arc::new(TimestampMicrosecondArray::from(vec![
-            0,
-            876_543_210_987_654_321,
-        ]));
-        let failure =
-            encode_range_datetime_column(&column, &ValueSite::column("window", 0)).unwrap_err();
+        let column: ArrayRef = Arc::new(TimestampMicrosecondArray::from(vec![0, 876_543_210_987_654_321]));
+        let failure = encode_range_datetime_column(&column, &ValueSite::column("window", 0)).unwrap_err();
         assert_eq!(failure.status, Status::InvalidData);
         crate::test_support::errors::assert_message(
             &failure,

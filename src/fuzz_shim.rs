@@ -31,14 +31,8 @@ pub fn ipc_decompress_buffer(bytes: &[u8]) -> Result<Buffer, ArrowError> {
 ///
 /// Splitting the two lets a fuzzer spend its whole budget on the record-batch body, which is where
 /// the buffer-length arithmetic lives, instead of on producing a schema message that parses.
-pub fn ipc_decode_record_batch(
-    body: &[u8],
-    schema: Arc<Schema>,
-) -> Result<RecordBatch, ArrowError> {
-    crate::arrow_ipc_bigquery::reader::decode_record_batch_message(
-        &Buffer::from(body.to_vec()),
-        schema,
-    )
+pub fn ipc_decode_record_batch(body: &[u8], schema: Arc<Schema>) -> Result<RecordBatch, ArrowError> {
+    crate::arrow_ipc_bigquery::reader::decode_record_batch_message(&Buffer::from(body.to_vec()), schema)
 }
 
 /// Decodes one REST result page as the query path does a `jobs.query` or `jobs.getQueryResults`
@@ -52,8 +46,7 @@ pub fn rest_rows(schema: &[u8], rows: &[u8]) -> Result<Option<RecordBatch>, Stri
     let schema = serde_json::from_slice(schema).map_err(|source| source.to_string())?;
     let schema = crate::types::schema::convert_schema(&schema).map_err(|source| source.message)?;
     let rows = std::str::from_utf8(rows).map_err(|source| source.to_string())?;
-    let rows =
-        serde_json::from_str::<crate::rows::RestRows>(rows).map_err(|source| source.to_string())?;
+    let rows = serde_json::from_str::<crate::rows::RestRows>(rows).map_err(|source| source.to_string())?;
     crate::rows::rest_rows_to_record_batch(
         rows.into_vec(),
         0,

@@ -151,10 +151,7 @@ impl SlotLock {
                     .compare_exchange_weak(state, state + 1, Ordering::Acquire, Ordering::Relaxed)
                     .is_ok()
             {
-                return SlotGuard {
-                    lock: self,
-                    held: 1,
-                };
+                return SlotGuard { lock: self, held: 1 };
             }
             pause(&mut waits);
         }
@@ -162,9 +159,7 @@ impl SlotLock {
 
     fn write(&self) -> SlotGuard<'_> {
         let mut waits = 0;
-        while self.0.load(Ordering::Relaxed) & WRITER != 0
-            || self.0.fetch_or(WRITER, Ordering::Acquire) & WRITER != 0
-        {
+        while self.0.load(Ordering::Relaxed) & WRITER != 0 || self.0.fetch_or(WRITER, Ordering::Acquire) & WRITER != 0 {
             pause(&mut waits);
         }
         while self.0.load(Ordering::Acquire) != WRITER {
@@ -260,11 +255,7 @@ fn register_fork_handler() -> bool {
 /// holding null or a pointer from this function for the same `S`. All concurrent accesses to the
 /// field must go through this module's slot-locking functions, without overlapping Rust
 /// references to it.
-pub(crate) unsafe fn install<S: Send>(
-    slot: *mut *mut c_void,
-    kind: &str,
-    exported: Exported<S>,
-) -> Result<()> {
+pub(crate) unsafe fn install<S: Send>(slot: *mut *mut c_void, kind: &str, exported: Exported<S>) -> Result<()> {
     if slot.is_null() {
         return Err(missing_argument(kind));
     }
@@ -300,11 +291,7 @@ pub(crate) unsafe fn check_empty(slot: *const *mut c_void, kind: &str) -> Result
         // SAFETY: The caller supplies a live field, and writers hold the write lock.
         unsafe { slot.read() }.is_null()
     };
-    if empty {
-        Ok(())
-    } else {
-        Err(already_populated(kind))
-    }
+    if empty { Ok(()) } else { Err(already_populated(kind)) }
 }
 
 /// `*New` requires a zero-initialized handle. Overwriting a live slot would leak its object.
@@ -369,11 +356,7 @@ where
     // it as `FnOnce`, so the empty arm is unreachable.
     let mut once = Some(f);
     // SAFETY: slot and error keep the caller's provenance and lifetime; the closure is synchronous.
-    unsafe {
-        dispatch_erased(slot, kind, error, &mut |state| {
-            once.take().map_or(Ok(()), |f| f(state))
-        })
-    }
+    unsafe { dispatch_erased(slot, kind, error, &mut |state| once.take().map_or(Ok(()), |f| f(state))) }
 }
 
 /// Share handle lookup, locking, panic containment and error export per state type instead of
@@ -417,19 +400,11 @@ pub(crate) unsafe fn with_locked<S, R>(
 ///
 /// # Safety
 /// `slot` must satisfy [`acquire`]'s contract, and `error` [`finish`]'s.
-pub(crate) unsafe fn cancel<S>(
-    slot: *const *mut c_void,
-    kind: &'static str,
-    error: *mut AdbcError,
-) -> AdbcStatusCode {
+pub(crate) unsafe fn cancel<S>(slot: *const *mut c_void, kind: &'static str, error: *mut AdbcError) -> AdbcStatusCode {
     let outcome = catch(|| {
         // SAFETY: the caller supplies the slot's contract.
         let exported = unsafe { acquire::<S>(slot, kind) }?;
-        exported
-            .cancel
-            .get()
-            .ok_or_else(|| uninitialized(kind))?
-            .try_cancel()
+        exported.cancel.get().ok_or_else(|| uninitialized(kind))?.try_cancel()
     });
     // SAFETY: the caller supplies a valid optional error output for this call.
     unsafe { finish(outcome, error) }
@@ -486,11 +461,7 @@ pub(crate) unsafe fn dispatch_init<S>(
 /// # Safety
 /// `slot` must satisfy [`acquire`]'s contract and permit writes under the slot lock; `error` must
 /// satisfy [`finish`]'s contract.
-pub(crate) unsafe fn release<S>(
-    slot: *mut *mut c_void,
-    kind: &'static str,
-    error: *mut AdbcError,
-) -> AdbcStatusCode {
+pub(crate) unsafe fn release<S>(slot: *mut *mut c_void, kind: &'static str, error: *mut AdbcError) -> AdbcStatusCode {
     // Dropping driver state can run arbitrary code (closing clients, joining tasks), so it is
     // contained like any other call.
     let outcome = catch(|| {

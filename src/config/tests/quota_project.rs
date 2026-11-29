@@ -14,11 +14,7 @@ const QUOTA_ENV: &str = "GOOGLE_CLOUD_QUOTA_PROJECT";
 fn assert_adc_quota_projects() {
     let path = std::env::var("GOOGLE_APPLICATION_CREDENTIALS").unwrap();
     let ambient = std::env::var(QUOTA_ENV).ok();
-    for credential_type in [
-        "service_account",
-        "authorized_user",
-        "impersonated_service_account",
-    ] {
+    for credential_type in ["service_account", "authorized_user", "impersonated_service_account"] {
         for configured in [None, Some("profile-quota")] {
             for authentication_type in [None, Some("adbc.bigquery.sql.auth_type.auth_bigquery")] {
                 let mut responses = Vec::new();
@@ -26,7 +22,9 @@ fn assert_adc_quota_projects() {
                     responses.push(token_grant("user-token"));
                 }
                 if credential_type == "impersonated_service_account" {
-                    responses.push(ok(json!({"accessToken": "target-token", "expireTime": "2099-01-01T00:00:00Z"})));
+                    responses.push(ok(
+                        json!({"accessToken": "target-token", "expireTime": "2099-01-01T00:00:00Z"}),
+                    ));
                 }
                 responses.push(table_resource());
                 let (endpoint, server) = capture_requests(responses);
@@ -34,9 +32,7 @@ fn assert_adc_quota_projects() {
                 user["token_uri"] = json!(format!("{endpoint}/token"));
                 user["quota_project_id"] = json!("file-quota");
                 let document = match credential_type {
-                    "service_account" => {
-                        service_account_json("quota-test@data-project.iam.gserviceaccount.com")
-                    }
+                    "service_account" => service_account_json("quota-test@data-project.iam.gserviceaccount.com"),
                     "authorized_user" => user,
                     _ => json!({
                         "type": "impersonated_service_account", "source_credentials": user,
@@ -54,12 +50,8 @@ fn assert_adc_quota_projects() {
                     ("adbc.bigquery.sql.api_endpoint", endpoint.as_str()),
                     ("bigquery.allow_untrusted_endpoint", "true"),
                 ];
-                options.extend(
-                    authentication_type.map(|value| ("adbc.bigquery.sql.auth_type", value)),
-                );
-                options.extend(
-                    configured.map(|value| ("adbc.bigquery.sql.auth.quota_project", value)),
-                );
+                options.extend(authentication_type.map(|value| ("adbc.bigquery.sql.auth_type", value)));
+                options.extend(configured.map(|value| ("adbc.bigquery.sql.auth.quota_project", value)));
                 read_table_schema(&options);
                 let requests = server.join().unwrap();
                 let request = requests.last().unwrap();
@@ -76,10 +68,7 @@ fn assert_adc_quota_projects() {
                     "authorized_user" => assert_eq!(authorization, "Bearer user-token"),
                     "impersonated_service_account" => {
                         assert_eq!(authorization, "Bearer target-token");
-                        assert_eq!(
-                            requests[1].header("authorization"),
-                            Some("Bearer user-token")
-                        );
+                        assert_eq!(requests[1].header("authorization"), Some("Bearer user-token"));
                     }
                     _ => assert!(authorization.starts_with("Bearer ey")),
                 }
@@ -116,8 +105,7 @@ fn explicit_adc_quota_project_overrides_environment_on_requests() {
 /// Rewriting a header must leave SDK token refresh and cache validation intact.
 #[test]
 fn quota_override_preserves_refresh_cache_tags_and_universe() {
-    let (endpoint, server) =
-        capture_requests(["first-token", "refreshed-token"].map(token_grant).into());
+    let (endpoint, server) = capture_requests(["first-token", "refreshed-token"].map(token_grant).into());
     crate::test_support::block_on_paused_clock(async {
         let mut document = authorized_user_json();
         document["quota_project_id"] = json!("ambient-quota");
@@ -125,15 +113,9 @@ fn quota_override_preserves_refresh_cache_tags_and_universe() {
             .with_token_uri(format!("{endpoint}/token"))
             .build()
             .unwrap();
-        let credentials =
-            crate::config::credentials::override_quota_project(source, "profile-quota").unwrap();
-        assert_eq!(
-            credentials.universe_domain().await.as_deref(),
-            Some("googleapis.com")
-        );
-        let CacheableResource::New { entity_tag, data } =
-            credentials.headers(Extensions::new()).await.unwrap()
-        else {
+        let credentials = crate::config::credentials::override_quota_project(source, "profile-quota").unwrap();
+        assert_eq!(credentials.universe_domain().await.as_deref(), Some("googleapis.com"));
+        let CacheableResource::New { entity_tag, data } = credentials.headers(Extensions::new()).await.unwrap() else {
             panic!("expected initial headers")
         };
         assert_eq!(data["x-goog-user-project"], "profile-quota");

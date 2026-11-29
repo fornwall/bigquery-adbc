@@ -102,8 +102,7 @@ fn cancelling_visibility_reattachment_finalizes_the_pending_stream() {
     let cancellation = Cancellation::new(runtime.clone(), clients, "statement");
     let operation = cancellation.begin();
     let schema = Arc::new(Schema::new(vec![Field::new("n", DataType::Int64, false)]));
-    let batch =
-        RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(vec![1]))]).unwrap();
+    let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(vec![1]))]).unwrap();
     let (schema, mut batches) = ipc_messages(&schema, &[batch]);
     let target = AppendTarget {
         client: &client,

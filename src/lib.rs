@@ -37,10 +37,7 @@ mod transaction;
 
 // C ABI export.
 #[cfg(feature = "ffi")]
-#[allow(
-    unsafe_code,
-    reason = "the C ABI export layer is the one place unsafe is permitted"
-)]
+#[allow(unsafe_code, reason = "the C ABI export layer is the one place unsafe is permitted")]
 mod ffi;
 
 // Options, configuration and errors.
@@ -88,17 +85,14 @@ mod test_support;
 
 pub use connection::BigQueryConnection;
 pub use driver::{BigQueryDatabase, BigQueryDriver};
-pub use options::keys::{
-    BigQueryConnectionOption, BigQueryDatabaseOption, BigQueryStatementOption,
-};
+pub use options::keys::{BigQueryConnectionOption, BigQueryDatabaseOption, BigQueryStatementOption};
 pub use options::values::{
-    BigQueryAuthenticationType, BigQueryBulkIngestMethod, BigQueryCreateDisposition,
-    BigQueryCredentialsType, BigQueryQueryPriority, BigQueryWriteDisposition,
+    BigQueryAuthenticationType, BigQueryBulkIngestMethod, BigQueryCreateDisposition, BigQueryCredentialsType,
+    BigQueryQueryPriority, BigQueryWriteDisposition,
 };
 pub use schema_metadata::{
-    BIGQUERY_FIELD_METADATA_MAX_LENGTH, BIGQUERY_FIELD_METADATA_PRECISION,
-    BIGQUERY_FIELD_METADATA_SCALE, BIGQUERY_SCHEMA_METADATA_JOB_KEYS,
-    BIGQUERY_SCHEMA_METADATA_JOB_TOTAL_BYTES_PROCESSED,
+    BIGQUERY_FIELD_METADATA_MAX_LENGTH, BIGQUERY_FIELD_METADATA_PRECISION, BIGQUERY_FIELD_METADATA_SCALE,
+    BIGQUERY_SCHEMA_METADATA_JOB_KEYS, BIGQUERY_SCHEMA_METADATA_JOB_TOTAL_BYTES_PROCESSED,
     BIGQUERY_SCHEMA_METADATA_NUM_DML_AFFECTED_ROWS, BIGQUERY_SCHEMA_METADATA_QUERY_ID,
     BIGQUERY_SCHEMA_METADATA_QUERY_TOTAL_BYTES_PROCESSED, BIGQUERY_SCHEMA_METADATA_SLOT_MILLIS,
     BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE, BIGQUERY_SCHEMA_METADATA_TOTAL_BYTES_BILLED,
@@ -108,7 +102,5 @@ pub use statement::BigQueryStatement;
 /// Locks `mutex`, recovering the guard a panicking holder poisoned. Only for state that every
 /// critical section leaves whole, so a panic cannot have exposed a half-made update.
 fn lock<T: ?Sized>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }

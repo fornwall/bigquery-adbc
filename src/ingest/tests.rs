@@ -6,8 +6,8 @@ use adbc_core::CancelHandle as _;
 use adbc_core::error::Status;
 use adbc_core::options::IngestMode;
 use arrow_array::{
-    Array, ArrayRef, Date32Array, Int64Array, NullArray, RecordBatch, RecordBatchIterator,
-    RecordBatchOptions, RecordBatchReader, StringArray, StructArray, new_empty_array,
+    Array, ArrayRef, Date32Array, Int64Array, NullArray, RecordBatch, RecordBatchIterator, RecordBatchOptions,
+    RecordBatchReader, StringArray, StructArray, new_empty_array,
 };
 use arrow_schema::{ArrowError, DataType, Field, Fields, Schema, SchemaRef, TimeUnit};
 use google_cloud_bigquery::model::row_error::RowErrorCode;
@@ -22,9 +22,7 @@ use crate::clients::ClientState;
 use crate::config::{DatabaseConfig, ServiceEndpointKind};
 use crate::error::{DETAIL_HTTP_STATUS, DETAIL_REASON};
 use crate::identifiers::ProjectIdentifier;
-use crate::ingest::{
-    IngestContext, IngestOptions, TablePlan, Target, execute_ingest, resolve_table, validate_ingest,
-};
+use crate::ingest::{IngestContext, IngestOptions, TablePlan, Target, execute_ingest, resolve_table, validate_ingest};
 use crate::rest::metadata::TableId;
 use crate::rest::model::TableSchema;
 use crate::runtime::{SharedRuntime, new_runtime};
@@ -33,8 +31,7 @@ use crate::test_support::cancellation::operation;
 use crate::test_support::errors::{assert_failure, assert_message, assert_message_omits};
 use crate::test_support::grpc::{ABORTED, INVALID_ARGUMENT, MockPlan, StorageMock, UNAVAILABLE};
 use crate::test_support::http::{
-    CapturedRequest, capture_requests, capture_requests_gated, capture_requests_until_stopped,
-    error_body, ok,
+    CapturedRequest, capture_requests, capture_requests_gated, capture_requests_until_stopped, error_body, ok,
 };
 use crate::test_support::schema::{field_mode, table_schema};
 
@@ -189,11 +186,7 @@ fn ingest_against_mocks(
     plan: MockPlan,
     mode: IngestMode,
     reader: Box<dyn RecordBatchReader + Send>,
-) -> (
-    adbc_core::error::Result<i64>,
-    Vec<CapturedRequest>,
-    StorageMock,
-) {
+) -> (adbc_core::error::Result<i64>, Vec<CapturedRequest>, StorageMock) {
     let (endpoint, server) = capture_requests_until_stopped(responses);
     let runtime = new_runtime().unwrap();
     let storage = StorageMock::start(&runtime, plan);
@@ -204,10 +197,9 @@ fn ingest_against_mocks(
     config
         .endpoints
         .set(ServiceEndpointKind::BigQuery, Some(Arc::from(endpoint)));
-    config.endpoints.set(
-        ServiceEndpointKind::Storage,
-        Some(Arc::from(storage.endpoint())),
-    );
+    config
+        .endpoints
+        .set(ServiceEndpointKind::Storage, Some(Arc::from(storage.endpoint())));
     let clients = ClientState::new(&config);
     let (_cancellation, operation) = operation(&runtime, clients.clone());
     let outcome = in_context(&runtime, &clients, &operation, |context| {
@@ -234,10 +226,7 @@ fn fails_after_first_batch() -> Box<dyn RecordBatchReader + Send> {
     let batch = one_id_batch();
     let schema = batch.schema();
     Box::new(RecordBatchIterator::new(
-        [
-            Ok(batch),
-            Err(ArrowError::ComputeError("the source broke".to_owned())),
-        ],
+        [Ok(batch), Err(ArrowError::ComputeError("the source broke".to_owned()))],
         schema,
     ))
 }
@@ -357,11 +346,7 @@ fn a_replace_that_fails_after_recreating_the_target_says_its_old_rows_are_gone()
         assert_failure(
             &failure,
             status,
-            &[
-                cause,
-                "already recreated project.dataset.events",
-                "rows are gone",
-            ],
+            &[cause, "already recreated project.dataset.events", "rows are gone"],
         );
         assert!(requests[1].sql().starts_with("CREATE OR REPLACE TABLE"));
     }
@@ -377,11 +362,7 @@ fn data_too_large_to_append_is_refused_before_the_target_changes() {
     let oversized_row = {
         let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Utf8, false)]));
         let large = "x".repeat(10_000_000);
-        RecordBatch::try_new(
-            schema,
-            vec![Arc::new(StringArray::from(vec!["small", large.as_str()]))],
-        )
-        .unwrap()
+        RecordBatch::try_new(schema, vec![Arc::new(StringArray::from(vec!["small", large.as_str()]))]).unwrap()
     };
     let oversized_schema = {
         let schema = Arc::new(Schema::new_with_metadata(
@@ -393,15 +374,9 @@ fn data_too_large_to_append_is_refused_before_the_target_changes() {
     let late_invalid_value = RecordBatch::try_from_iter([
         (
             "label",
-            Arc::new(StringArray::from(vec![
-                "x".repeat(9_500_000),
-                "y".to_owned(),
-            ])) as ArrayRef,
+            Arc::new(StringArray::from(vec!["x".repeat(9_500_000), "y".to_owned()])) as ArrayRef,
         ),
-        (
-            "day",
-            Arc::new(Date32Array::from(vec![0, 3_000_000])) as ArrayRef,
-        ),
+        ("day", Arc::new(Date32Array::from(vec![0, 3_000_000])) as ArrayRef),
     ])
     .unwrap();
     let invalid_range = {
@@ -424,29 +399,14 @@ fn data_too_large_to_append_is_refused_before_the_target_changes() {
         .unwrap()
     };
     for (batch, status, cause) in [
-        (
-            oversized_row,
-            Status::InvalidArguments,
-            "input row 1 serializes",
-        ),
-        (
-            oversized_schema,
-            Status::InvalidArguments,
-            "Arrow schema serializes",
-        ),
-        (
-            late_invalid_value,
-            Status::InvalidData,
-            "out-of-range value at row 1",
-        ),
+        (oversized_row, Status::InvalidArguments, "input row 1 serializes"),
+        (oversized_schema, Status::InvalidArguments, "Arrow schema serializes"),
+        (late_invalid_value, Status::InvalidData, "out-of-range value at row 1"),
         (invalid_range, Status::InvalidData, "lower bound"),
     ] {
         for (mode, responses) in [
             (IngestMode::Create, vec![ok(json!({}))]),
-            (
-                IngestMode::Replace,
-                vec![ok(differing.clone()), ddl_answer()],
-            ),
+            (IngestMode::Replace, vec![ok(differing.clone()), ddl_answer()]),
         ] {
             let (outcome, requests, storage) =
                 ingest_against_mocks(responses, MockPlan::default(), mode, reading(batch.clone()));
@@ -534,11 +494,9 @@ fn a_refused_replace_names_the_target_it_could_not_replace() {
 fn a_replace_cancelled_once_its_statement_was_sent_warns_that_the_old_rows_may_be_gone() {
     type Statement = fn(&IngestContext<'_>) -> adbc_core::error::Result<()>;
     let recreate: Statement = |context| {
-        target(context, IngestMode::Replace)
-            .recreate(&table_schema([field_mode("id", "INTEGER", "REQUIRED")]))
+        target(context, IngestMode::Replace).recreate(&table_schema([field_mode("id", "INTEGER", "REQUIRED")]))
     };
-    let truncate: Statement =
-        |context| target(context, IngestMode::Replace).truncate(Some(context.operation));
+    let truncate: Statement = |context| target(context, IngestMode::Replace).truncate(Some(context.operation));
     for (statement, label, hedge) in [
         (
             recreate,
@@ -596,10 +554,7 @@ fn a_replace_cancelled_once_its_statement_was_sent_warns_that_the_old_rows_may_b
 #[test]
 fn a_truncate_without_an_answer_warns_that_the_old_rows_may_be_gone() {
     let (endpoint, captured) = capture_requests_gated(vec![ddl_answer()], || false);
-    let failure = at_bigquery(&endpoint, |context| {
-        target(context, IngestMode::Replace).truncate(None)
-    })
-    .unwrap_err();
+    let failure = at_bigquery(&endpoint, |context| target(context, IngestMode::Replace).truncate(None)).unwrap_err();
     captured.join().unwrap();
     assert_failure(
         &failure,
@@ -633,9 +588,7 @@ fn a_truncate_bigquery_stops_leaves_the_replace_uncommitted() {
             vec![
                 ok(json!({"jobComplete": false, "jobReference": job})),
                 ok(json!({"jobComplete": true, "jobReference": job, "errors": [stopped]})),
-                ok(
-                    json!({"jobReference": job, "status": {"state": "DONE", "errorResult": stopped}}),
-                ),
+                ok(json!({"jobReference": job, "status": {"state": "DONE", "errorResult": stopped}})),
             ],
             link,
         ),
@@ -657,9 +610,9 @@ fn a_truncate_bigquery_stops_leaves_the_replace_uncommitted() {
             ],
         );
         assert!(
-            failure.message.ends_with(&format!(
-                "none of this ingest's rows were committed{ending}"
-            )),
+            failure
+                .message
+                .ends_with(&format!("none of this ingest's rows were committed{ending}")),
             "{}",
             failure.message
         );
@@ -687,15 +640,9 @@ fn an_ingest_with_no_columns_is_refused_before_any_request() {
         let (executed, _) = against_bigquery(Vec::new(), |context| {
             execute_ingest(*context, &options, reading(batch)).map(|_| ())
         });
-        let (validated, _) = against_bigquery(Vec::new(), |context| {
-            validate_ingest(*context, &options, &schema)
-        });
+        let (validated, _) = against_bigquery(Vec::new(), |context| validate_ingest(*context, &options, &schema));
         for outcome in [executed, validated] {
-            assert_failure(
-                &outcome.unwrap_err(),
-                Status::InvalidArguments,
-                &["no fields"],
-            );
+            assert_failure(&outcome.unwrap_err(), Status::InvalidArguments, &["no fields"]);
         }
     }
 }
@@ -708,9 +655,8 @@ fn an_ingest_with_no_columns_is_refused_before_any_request() {
 fn an_array_of_timestamps_is_refused_before_any_request() {
     let timestamp = DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()));
     let list = |item: DataType| DataType::new_list(item, true);
-    let record = |name: &str, data_type: DataType| {
-        DataType::Struct(Fields::from(vec![Field::new(name, data_type, true)]))
-    };
+    let record =
+        |name: &str, data_type: DataType| DataType::Struct(Fields::from(vec![Field::new(name, data_type, true)]));
     let refused = [
         ("ts", list(timestamp.clone())),
         (
@@ -733,10 +679,7 @@ fn an_array_of_timestamps_is_refused_before_any_request() {
             ),
         ),
         ("record.ts", record("ts", list(timestamp.clone()))),
-        (
-            "outer.inner.ts",
-            record("inner", record("ts", list(timestamp.clone()))),
-        ),
+        ("outer.inner.ts", record("inner", record("ts", list(timestamp.clone())))),
         ("items.ts", list(record("ts", list(timestamp.clone())))),
     ];
     let accepted = [
@@ -755,17 +698,12 @@ fn an_array_of_timestamps_is_refused_before_any_request() {
         let schema = column(path, data_type);
         for mode in MODES {
             let options = target_options(mode);
-            let batch = RecordBatch::try_new(
-                schema.clone(),
-                vec![new_empty_array(schema.field(0).data_type())],
-            )
-            .unwrap();
+            let batch =
+                RecordBatch::try_new(schema.clone(), vec![new_empty_array(schema.field(0).data_type())]).unwrap();
             let (executed, _) = against_bigquery(Vec::new(), |context| {
                 execute_ingest(*context, &options, reading(batch)).map(|_| ())
             });
-            let (validated, _) = against_bigquery(Vec::new(), |context| {
-                validate_ingest(*context, &options, &schema)
-            });
+            let (validated, _) = against_bigquery(Vec::new(), |context| validate_ingest(*context, &options, &schema));
             for outcome in [executed, validated] {
                 let failure = outcome.unwrap_err();
                 assert_eq!(failure.status, Status::NotImplemented, "{path} {mode:?}");
@@ -825,11 +763,7 @@ fn a_target_created_concurrently_is_planned_again() {
         (IngestMode::Replace, TablePlan::Truncate),
     ] {
         let (outcome, requests) = against_bigquery(
-            vec![
-                missing_table(),
-                (409, conflict.clone()),
-                ok(existing.clone()),
-            ],
+            vec![missing_table(), (409, conflict.clone()), ok(existing.clone())],
             |context| plan_and_prepare(context, mode, &bound),
         );
         assert_eq!(outcome.unwrap(), expected, "{mode:?}");
@@ -906,8 +840,7 @@ fn an_all_null_column_without_a_column_to_fill_reports_the_target() {
 fn an_append_into_a_snapshot_names_the_target_before_its_columns() {
     let mut snapshot = table(&json!([{"name": "id", "type": "INTEGER", "mode": "REQUIRED"}]));
     snapshot["type"] = json!("SNAPSHOT");
-    let batch =
-        RecordBatch::try_from_iter([("id", Arc::new(NullArray::new(1)) as ArrayRef)]).unwrap();
+    let batch = RecordBatch::try_from_iter([("id", Arc::new(NullArray::new(1)) as ArrayRef)]).unwrap();
     let (outcome, _, _) = ingest_against_mocks(
         vec![ok(snapshot)],
         MockPlan::default(),
@@ -927,12 +860,7 @@ fn an_append_into_a_snapshot_names_the_target_before_its_columns() {
 fn an_append_into_a_mismatched_table_reads_no_rows() {
     let existing = table(&json!([{"name": "other", "type": "STRING", "mode": "NULLABLE"}]));
     let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
-    let reader = RecordBatchIterator::new(
-        [Err(ArrowError::ComputeError(
-            "the rows were read".to_owned(),
-        ))],
-        schema,
-    );
+    let reader = RecordBatchIterator::new([Err(ArrowError::ComputeError("the rows were read".to_owned()))], schema);
     let (outcome, _, storage) = ingest_against_mocks(
         vec![ok(existing)],
         MockPlan::default(),
@@ -957,27 +885,14 @@ fn only_an_ingest_that_changes_its_target_checks_its_first_batch_first() {
     for (mode, responses, normalized_rows) in [
         (IngestMode::Append, vec![ok(existing.clone())], 1),
         (IngestMode::CreateAppend, vec![ok(existing.clone())], 1),
-        (
-            IngestMode::CreateAppend,
-            vec![missing_table(), ok(json!({}))],
-            2,
-        ),
+        (IngestMode::CreateAppend, vec![missing_table(), ok(json!({}))], 2),
         (IngestMode::Create, vec![ok(json!({}))], 2),
         (IngestMode::Replace, vec![ok(existing), ddl_answer()], 2),
     ] {
         NORMALIZED_ROWS.with(|rows| rows.set(0));
-        let (outcome, _, storage) = ingest_against_mocks(
-            responses,
-            MockPlan::default(),
-            mode,
-            reading(one_id_batch()),
-        );
+        let (outcome, _, storage) = ingest_against_mocks(responses, MockPlan::default(), mode, reading(one_id_batch()));
         assert_eq!(outcome.unwrap(), 1, "{mode:?}");
-        assert_eq!(
-            NORMALIZED_ROWS.with(std::cell::Cell::get),
-            normalized_rows,
-            "{mode:?}"
-        );
+        assert_eq!(NORMALIZED_ROWS.with(std::cell::Cell::get), normalized_rows, "{mode:?}");
         assert_eq!(storage.finalized(), (Some(1), true), "{mode:?}");
     }
 }
@@ -993,15 +908,9 @@ fn an_append_refuses_a_value_past_its_first_request_without_committing() {
     let batch = RecordBatch::try_from_iter([
         (
             "label",
-            Arc::new(StringArray::from(vec![
-                "x".repeat(1_500_000),
-                "y".to_owned(),
-            ])) as ArrayRef,
+            Arc::new(StringArray::from(vec!["x".repeat(1_500_000), "y".to_owned()])) as ArrayRef,
         ),
-        (
-            "day",
-            Arc::new(Date32Array::from(vec![0, 3_000_000])) as ArrayRef,
-        ),
+        ("day", Arc::new(Date32Array::from(vec![0, 3_000_000])) as ArrayRef),
     ])
     .unwrap();
     let (outcome, requests, storage) = ingest_against_mocks(
@@ -1062,9 +971,7 @@ fn a_create_over_an_existing_table_names_the_modes_that_write_into_it() {
 #[test]
 fn a_create_without_a_verdict_says_the_table_may_exist() {
     let schema = table_schema([field_mode("id", "INTEGER", "NULLABLE")]);
-    let create = |context: &IngestContext<'_>, mode| {
-        target(context, mode).prepare(&schema, TablePlan::Create)
-    };
+    let create = |context: &IngestContext<'_>, mode| target(context, mode).prepare(&schema, TablePlan::Create);
     for (mode, answer, remedies) in [
         (
             IngestMode::Create,
@@ -1085,8 +992,7 @@ fn a_create_without_a_verdict_says_the_table_may_exist() {
             &[][..],
         ),
     ] {
-        let (outcome, requests) =
-            against_bigquery(vec![answer.clone()], |context| create(context, mode));
+        let (outcome, requests) = against_bigquery(vec![answer.clone()], |context| create(context, mode));
         let failure = outcome.unwrap_err();
         assert_message(
             &failure,
@@ -1160,10 +1066,7 @@ fn ingest_batches(schema: &SchemaRef) -> Vec<RecordBatch> {
             let names = ids.iter().map(|id| format!("row-{id}")).collect::<Vec<_>>();
             RecordBatch::try_new(
                 schema.clone(),
-                vec![
-                    Arc::new(Int64Array::from(ids)),
-                    Arc::new(StringArray::from(names)),
-                ],
+                vec![Arc::new(Int64Array::from(ids)), Arc::new(StringArray::from(names))],
             )
             .unwrap()
         })
@@ -1176,10 +1079,7 @@ fn ingest(plan: MockPlan) -> (adbc_core::error::Result<i64>, StorageMock) {
     let batches = ingest_batches(&schema);
     ingest_from(
         plan,
-        Box::new(RecordBatchIterator::new(
-            batches.into_iter().map(Ok),
-            schema,
-        )),
+        Box::new(RecordBatchIterator::new(batches.into_iter().map(Ok), schema)),
     )
 }
 
@@ -1194,8 +1094,7 @@ fn ingest_from(
     plan: MockPlan,
     reader: Box<dyn RecordBatchReader + Send>,
 ) -> (adbc_core::error::Result<i64>, StorageMock) {
-    let (outcome, _, mock) =
-        ingest_against_mocks(vec![ok(json!({}))], plan, IngestMode::Create, reader);
+    let (outcome, _, mock) = ingest_against_mocks(vec![ok(json!({}))], plan, IngestMode::Create, reader);
     (outcome, mock)
 }
 
@@ -1272,18 +1171,12 @@ fn a_rejected_append_is_reported_rather_than_its_successors_rejections() {
     let rejected_successors = mock.out_of_range_offsets();
     assert!(!rejected_successors.is_empty());
     assert!(
-        rejected_successors
-            .iter()
-            .all(|offset| *offset > ROWS_PER_BATCH),
+        rejected_successors.iter().all(|offset| *offset > ROWS_PER_BATCH),
         "{rejected_successors:?}"
     );
 
     let failure = outcome.unwrap_err();
-    assert_failure(
-        &failure,
-        Status::InvalidArguments,
-        &[TABLE, "INVALID_ARGUMENT"],
-    );
+    assert_failure(&failure, Status::InvalidArguments, &[TABLE, "INVALID_ARGUMENT"]);
     // The RPC error itself, without upstream's `AppendError` wrapper prose.
     assert_message_omits(&failure, &["the operation failed", "OUT_OF_RANGE"]);
 }
@@ -1344,16 +1237,10 @@ fn a_reader_failure_does_not_wait_for_a_stalled_append() {
     let batches = ingest_batches(&schema);
     let (fail, failure_allowed) = std::sync::mpsc::channel();
     let reader = RecordBatchIterator::new(
-        batches
-            .into_iter()
-            .take(2)
-            .map(Ok)
-            .chain(std::iter::once_with(move || {
-                failure_allowed
-                    .recv_timeout(Duration::from_secs(5))
-                    .unwrap();
-                Err(ArrowError::ComputeError("the source broke".to_owned()))
-            })),
+        batches.into_iter().take(2).map(Ok).chain(std::iter::once_with(move || {
+            failure_allowed.recv_timeout(Duration::from_secs(5)).unwrap();
+            Err(ArrowError::ComputeError("the source broke".to_owned()))
+        })),
         schema,
     );
     let (sent, received) = std::sync::mpsc::channel();
@@ -1369,11 +1256,7 @@ fn a_reader_failure_does_not_wait_for_a_stalled_append() {
         // Release the server even on failure, so the regression cannot hang the test.
         gate.1.notify_one();
         let (outcome, mock) = result.expect("input failure waited for an append");
-        assert_failure(
-            &outcome.unwrap_err(),
-            Status::InvalidData,
-            &["the source broke"],
-        );
+        assert_failure(&outcome.unwrap_err(), Status::InvalidData, &["the source broke"]);
         assert!(mock.finalized().0.is_some());
         assert!(!mock.finalized().1);
     });
@@ -1413,9 +1296,7 @@ fn the_first_append_is_small_and_later_ones_fill_their_requests() {
         schema,
         vec![
             Arc::new(Int64Array::from_iter_values(0..ROWS)),
-            Arc::new(StringArray::from_iter_values(
-                (0..ROWS).map(|row| format!("{row:010}")),
-            )),
+            Arc::new(StringArray::from_iter_values((0..ROWS).map(|row| format!("{row:010}")))),
         ],
     )
     .unwrap();
@@ -1456,18 +1337,14 @@ fn rejected_rows_keep_the_input_offset_and_are_never_replayed() {
 #[test]
 fn a_row_refused_in_a_later_batch_is_named_by_its_stream_row() {
     let day = Arc::new(Date32Array::from(vec![0, 3_000_000])) as ArrayRef;
-    let label = Arc::new(StringArray::from(vec![
-        "x".to_owned(),
-        "x".repeat(10_000_000),
-    ]));
+    let label = Arc::new(StringArray::from(vec!["x".to_owned(), "x".repeat(10_000_000)]));
     for (column, cause) in [
         (day, "out-of-range value at row 4"),
         (label as ArrayRef, "input row 4 serializes"),
     ] {
         let later = RecordBatch::try_from_iter([("value", column)]).unwrap();
         let schema = later.schema();
-        let earlier =
-            RecordBatch::try_new(schema.clone(), vec![later.column(0).slice(0, 1)]).unwrap();
+        let earlier = RecordBatch::try_new(schema.clone(), vec![later.column(0).slice(0, 1)]).unwrap();
         let batches = [earlier.clone(), earlier.clone(), earlier, later];
         let reader = RecordBatchIterator::new(batches.map(Ok), schema);
         let (outcome, mock) = ingest_from(MockPlan::default(), Box::new(reader));
@@ -1500,8 +1377,7 @@ fn ingest_options_name_the_target_over_the_statement_defaults() {
         ..IngestOptions::default()
     };
     let resolve = |options: &IngestOptions| {
-        resolve_table(Some(&default_project), Some("default_dataset"), options)
-            .map(|table| table.to_string())
+        resolve_table(Some(&default_project), Some("default_dataset"), options).map(|table| table.to_string())
     };
     assert_eq!(
         resolve(&options).unwrap(),

@@ -165,10 +165,7 @@ fn encode_fields<'a>(
     builder: &mut FlatBufferBuilder<'a>,
     fields: &arrow_schema::Fields,
     fixture: bool,
-) -> Result<
-    WIPOffset<flatbuffers::Vector<'a, flatbuffers::ForwardsUOffset<TableFinishedWIPOffset>>>,
-    FormatError,
-> {
+) -> Result<WIPOffset<flatbuffers::Vector<'a, flatbuffers::ForwardsUOffset<TableFinishedWIPOffset>>>, FormatError> {
     let offsets = fields
         .iter()
         .map(|field| encode_field(builder, field, 0, fixture))
@@ -236,28 +233,16 @@ fn encode_type<'a>(
         DataType::Binary => (4, empty_table(builder)),
         DataType::Utf8 => (5, empty_table(builder)),
         DataType::Boolean => (6, empty_table(builder)),
-        DataType::Decimal32(precision, scale) if fixture => {
-            (7, decimal_table(builder, *precision, *scale, 32))
-        }
-        DataType::Decimal64(precision, scale) if fixture => {
-            (7, decimal_table(builder, *precision, *scale, 64))
-        }
-        DataType::Decimal128(precision, scale) => {
-            (7, decimal_table(builder, *precision, *scale, 128))
-        }
-        DataType::Decimal256(precision, scale) => {
-            (7, decimal_table(builder, *precision, *scale, 256))
-        }
+        DataType::Decimal32(precision, scale) if fixture => (7, decimal_table(builder, *precision, *scale, 32)),
+        DataType::Decimal64(precision, scale) if fixture => (7, decimal_table(builder, *precision, *scale, 64)),
+        DataType::Decimal128(precision, scale) => (7, decimal_table(builder, *precision, *scale, 128)),
+        DataType::Decimal256(precision, scale) => (7, decimal_table(builder, *precision, *scale, 256)),
         DataType::Date32 => (8, one_i16_table(builder, 0)),
         DataType::Date64 if fixture => (8, one_i16_table(builder, 1)),
         DataType::Time32(unit) if fixture => (9, time_table(builder, *unit, 32)),
-        DataType::Time64(unit) if fixture || *unit == ArrowTimeUnit::Microsecond => {
-            (9, time_table(builder, *unit, 64))
-        }
+        DataType::Time64(unit) if fixture || *unit == ArrowTimeUnit::Microsecond => (9, time_table(builder, *unit, 64)),
         DataType::Timestamp(unit, timezone) if fixture || *unit == ArrowTimeUnit::Microsecond => {
-            let timezone = timezone
-                .as_ref()
-                .map(|timezone| builder.create_string(timezone));
+            let timezone = timezone.as_ref().map(|timezone| builder.create_string(timezone));
             let start = builder.start_table();
             builder.push_slot(slot::TYPE_VALUE_0, encode_time_unit(*unit), 0_i16);
             if let Some(timezone) = timezone {
@@ -266,9 +251,7 @@ fn encode_type<'a>(
             (10, builder.end_table(start))
         }
         DataType::Interval(ArrowIntervalUnit::YearMonth) => (11, one_i16_table(builder, 0)),
-        DataType::Interval(ArrowIntervalUnit::DayTime) if fixture => {
-            (11, one_i16_table(builder, 1))
-        }
+        DataType::Interval(ArrowIntervalUnit::DayTime) if fixture => (11, one_i16_table(builder, 1)),
         DataType::Interval(ArrowIntervalUnit::MonthDayNano) => (11, one_i16_table(builder, 2)),
         DataType::List(_) => (12, empty_table(builder)),
         DataType::Struct(_) => (13, empty_table(builder)),
@@ -333,10 +316,7 @@ fn time_table(
     builder.end_table(start)
 }
 
-fn one_i16_table(
-    builder: &mut FlatBufferBuilder<'_>,
-    value: i16,
-) -> WIPOffset<TableFinishedWIPOffset> {
+fn one_i16_table(builder: &mut FlatBufferBuilder<'_>, value: i16) -> WIPOffset<TableFinishedWIPOffset> {
     let start = builder.start_table();
     // Date and Duration default this physical slot to MILLISECOND (1), while the other
     // one-i16 tables default to zero. Storing it unconditionally is correct for all of them.
@@ -356,8 +336,7 @@ fn encode_time_unit(unit: ArrowTimeUnit) -> i16 {
 fn encode_metadata<'a>(
     builder: &mut FlatBufferBuilder<'a>,
     metadata: &arrow_schema::Metadata,
-) -> Option<WIPOffset<flatbuffers::Vector<'a, flatbuffers::ForwardsUOffset<TableFinishedWIPOffset>>>>
-{
+) -> Option<WIPOffset<flatbuffers::Vector<'a, flatbuffers::ForwardsUOffset<TableFinishedWIPOffset>>>> {
     if metadata.is_empty() {
         return None;
     }

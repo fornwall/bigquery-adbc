@@ -18,10 +18,7 @@ fn active_transaction() -> TransactionState {
 }
 
 fn still_active(transaction: &TransactionState) -> bool {
-    matches!(
-        transaction.begin_query().unwrap(),
-        QueryTransaction::Active(_)
-    )
+    matches!(transaction.begin_query().unwrap(), QueryTransaction::Active(_))
 }
 
 /// Runs `COMMIT TRANSACTION` in the transaction's session against `endpoint`.
@@ -61,10 +58,7 @@ fn run_commit(endpoint: &str, options: &StatementQueryOptions, transaction: &Tra
 fn replayed(then: Vec<(u16, serde_json::Value)>) -> Vec<(u16, serde_json::Value)> {
     let mut responses = vec![
         (503, error_body("backendError", "lost")),
-        (
-            409,
-            error_body("duplicate", "Already Exists: Job project:EU.job_first"),
-        ),
+        (409, error_body("duplicate", "Already Exists: Job project:EU.job_first")),
         ok(json!({
             "jobComplete": true,
             "jobReference": {"projectId":"project","jobId":"job_first","location":"EU"}

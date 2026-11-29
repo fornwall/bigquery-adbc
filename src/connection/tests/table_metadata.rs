@@ -22,10 +22,7 @@ fn cancelled_table_discovery_keeps_the_last_retry_diagnostics() {
             }
             attempts += 1;
             match attempts {
-                1 => Some((
-                    503,
-                    json!({"error": {"message": "earlier backend failure"}}),
-                )),
+                1 => Some((503, json!({"error": {"message": "earlier backend failure"}}))),
                 2 => Some((
                     403,
                     json!({"error": {
@@ -66,15 +63,9 @@ fn cancelled_table_discovery_keeps_the_last_retry_diagnostics() {
         assert_eq!(requests.join().unwrap().len(), count);
         assert_eq!(failure.status, Status::Cancelled);
         assert_eq!(failure.vendor_code, 403);
-        assert_eq!(
-            crate::error::failure_reason(&failure),
-            Some("rateLimitExceeded")
-        );
+        assert_eq!(crate::error::failure_reason(&failure), Some("rateLimitExceeded"));
         assert_message(&failure, &["cancelled", "latest quota failure", "HTTP 403"]);
-        assert_message_omits(
-            &failure,
-            &["earlier backend failure", "must-not-be-exposed"],
-        );
+        assert_message_omits(&failure, &["earlier backend failure", "must-not-be-exposed"]);
     }
 }
 
@@ -141,10 +132,7 @@ fn table_metadata_errors_keep_the_not_found_spelling_dbt_matches() {
         "p",
         "d",
         "t",
-        MetadataError::Failed(crate::error::error(
-            "the statement was cancelled",
-            Status::Cancelled,
-        )),
+        MetadataError::Failed(crate::error::error("the statement was cancelled", Status::Cancelled)),
     );
     assert_eq!(converted.status, Status::Cancelled);
     assert_eq!(
@@ -162,14 +150,7 @@ fn a_table_type_outside_the_advertised_set_is_reported_as_table() {
     }
     // The empty type BigQuery omits, a type it might grow, the INFORMATION_SCHEMA spellings this
     // listing never uses, and a casing BigQuery does not send.
-    for unknown in [
-        "",
-        "SEMANTIC_VIEW",
-        "BASE TABLE",
-        "MATERIALIZED VIEW",
-        "CLONE",
-        "view",
-    ] {
+    for unknown in ["", "SEMANTIC_VIEW", "BASE TABLE", "MATERIALIZED VIEW", "CLONE", "view"] {
         assert_eq!(bigquery_table_type(unknown), "TABLE", "{unknown}");
     }
 }
@@ -179,8 +160,7 @@ fn a_table_type_outside_the_advertised_set_is_reported_as_table() {
 /// `all=true`, so hidden datasets reach GetObjects too.
 #[test]
 fn the_dataset_and_table_walks_follow_every_page_token() {
-    let dataset: fn(&str) -> serde_json::Value =
-        |dataset_id| json!({"datasetReference": {"datasetId": dataset_id}});
+    let dataset: fn(&str) -> serde_json::Value = |dataset_id| json!({"datasetReference": {"datasetId": dataset_id}});
     for (depth, db_schema, key, entry, path, fields) in [
         (
             ObjectDepth::Schemas,
@@ -253,19 +233,11 @@ fn the_table_fan_out_describes_more_tables_than_it_runs_at_once() {
     let (endpoint, requests) = capture_requests(crowded_dataset_responses(TABLES));
     let connection = anonymous_connection_at(&endpoint);
 
-    let batch = objects_batch(
-        &connection,
-        ObjectDepth::Columns,
-        Some("dataset"),
-        None,
-        None,
-    );
+    let batch = objects_batch(&connection, ObjectDepth::Columns, Some("dataset"), None, None);
     let tables = child_structs(child_structs(batch.column(1)).column(1));
     assert_eq!(
         strings(tables.column(0)),
-        (0..TABLES)
-            .map(|index| format!("table-{index:02}"))
-            .collect::<Vec<_>>()
+        (0..TABLES).map(|index| format!("table-{index:02}")).collect::<Vec<_>>()
     );
     assert_eq!(child_structs(tables.column(2)).len(), TABLES);
 
@@ -302,13 +274,7 @@ fn a_table_that_vanishes_mid_fan_out_leaves_the_rest_of_the_dataset_listed() {
             let (endpoint, requests) = capture_requests(responses);
             let connection = anonymous_connection_at(&endpoint);
 
-            let batch = only_batch(discover_metadata(
-                &connection,
-                depth,
-                None,
-                Some("dataset"),
-                None,
-            ));
+            let batch = only_batch(discover_metadata(&connection, depth, None, Some("dataset"), None));
             let schemas = child_structs(batch.column(1));
             assert_eq!(schemas.len(), 1, "the dataset itself must still be listed");
             assert_eq!(string_at(schemas.column(0), 0), "dataset");
@@ -323,9 +289,7 @@ fn a_table_that_vanishes_mid_fan_out_leaves_the_rest_of_the_dataset_listed() {
 /// listing has arrived, which a sequential walk never reaches.
 #[test]
 fn datasets_are_listed_concurrently() {
-    use crate::test_support::http::{
-        accept, mock_listener, read_captured_request, retire, write_response,
-    };
+    use crate::test_support::http::{accept, mock_listener, read_captured_request, retire, write_response};
 
     const DATASETS: usize = 4;
     let (listener, endpoint) = mock_listener();
@@ -366,8 +330,6 @@ fn datasets_are_listed_concurrently() {
     let tables = child_structs(schemas.column(1));
     assert_eq!(
         strings(tables.column(0)),
-        (0..DATASETS)
-            .map(|index| format!("d{index}_table"))
-            .collect::<Vec<_>>()
+        (0..DATASETS).map(|index| format!("d{index}_table")).collect::<Vec<_>>()
     );
 }

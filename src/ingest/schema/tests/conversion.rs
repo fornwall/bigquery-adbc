@@ -41,10 +41,7 @@ fn a_query_result_schema_ingests_back_into_the_same_bigquery_types() {
                         .iter()
                         .map(|child| (child.name.clone(), child.r#type.clone()))
                         .collect::<Vec<_>>(),
-                    field
-                        .range_element_type
-                        .as_ref()
-                        .map(|element| element.r#type.clone()),
+                    field.range_element_type.as_ref().map(|element| element.r#type.clone()),
                 )
             })
             .collect::<Vec<_>>()
@@ -60,8 +57,7 @@ fn rejects_deeply_nested_schemas() {
     let chain = |levels| {
         let mut data_type = DataType::Utf8;
         for _ in 0..levels {
-            data_type =
-                DataType::Struct(vec![Arc::new(Field::new("child", data_type, true))].into());
+            data_type = DataType::Struct(vec![Arc::new(Field::new("child", data_type, true))].into());
         }
         Schema::new(vec![Field::new("record", data_type, true)])
     };
@@ -122,16 +118,8 @@ fn canonicalizes_list_like_schemas_for_bigquery() {
     )]
     .into();
     let schema = Schema::new(vec![
-        Field::new(
-            "large_values",
-            DataType::LargeList(item(DataType::Int32)),
-            true,
-        ),
-        Field::new(
-            "view_values",
-            DataType::ListView(item(DataType::LargeUtf8)),
-            true,
-        ),
+        Field::new("large_values", DataType::LargeList(item(DataType::Int32)), true),
+        Field::new("view_values", DataType::ListView(item(DataType::LargeUtf8)), true),
         Field::new(
             "large_view_values",
             DataType::LargeListView(item(DataType::UInt32)),
@@ -141,11 +129,7 @@ fn canonicalizes_list_like_schemas_for_bigquery() {
     ]);
 
     let normalized = normalize_schema(&schema).unwrap();
-    for (index, element) in [
-        (0, DataType::Int64),
-        (1, DataType::Utf8),
-        (2, DataType::Int64),
-    ] {
+    for (index, element) in [(0, DataType::Int64), (1, DataType::Utf8), (2, DataType::Int64)] {
         let DataType::List(item) = normalized.field(index).data_type() else {
             panic!("expected canonical list")
         };
@@ -179,27 +163,15 @@ fn list_item_names_are_not_checked_as_column_names() {
         let item = Arc::new(Field::new(item_name, data_type, true));
         [
             Field::new(name, DataType::List(item.clone()), true),
-            Field::new(
-                format!("{name}_large"),
-                DataType::LargeList(item.clone()),
-                true,
-            ),
-            Field::new(
-                format!("{name}_view"),
-                DataType::ListView(item.clone()),
-                true,
-            ),
-            Field::new(
-                format!("{name}_fixed"),
-                DataType::FixedSizeList(item, 2),
-                true,
-            ),
+            Field::new(format!("{name}_large"), DataType::LargeList(item.clone()), true),
+            Field::new(format!("{name}_view"), DataType::ListView(item.clone()), true),
+            Field::new(format!("{name}_fixed"), DataType::FixedSizeList(item, 2), true),
         ]
     };
     for item_name in ["$data$", "", "element", "2nd item"] {
         let schema = Schema::new(list("values", item_name, DataType::Int64).to_vec());
-        let normalized = normalize_schema(&schema)
-            .unwrap_or_else(|failure| panic!("{item_name:?} must be accepted: {failure}"));
+        let normalized =
+            normalize_schema(&schema).unwrap_or_else(|failure| panic!("{item_name:?} must be accepted: {failure}"));
         let bigquery = arrow_schema_to_bigquery(&normalized).unwrap();
         for column in &bigquery.fields {
             assert_eq!(column.r#type, "INTEGER");
@@ -208,13 +180,8 @@ fn list_item_names_are_not_checked_as_column_names() {
     }
 
     let record = DataType::Struct(vec![Field::new("total-sales", DataType::Int64, true)].into());
-    let failure =
-        normalize_schema(&Schema::new(list("records", "$data$", record).to_vec())).unwrap_err();
-    assert_failure(
-        &failure,
-        Status::InvalidArguments,
-        &["\"total-sales\" contains \"-\""],
-    );
+    let failure = normalize_schema(&Schema::new(list("records", "$data$", record).to_vec())).unwrap_err();
+    assert_failure(&failure, Status::InvalidArguments, &["\"total-sales\" contains \"-\""]);
 }
 
 /// An Arrow extension annotation describes its storage type, and Storage Write checks the ones it
@@ -229,23 +196,13 @@ fn normalization_drops_extensions_whose_storage_type_it_changed() {
             ("ARROW:extension:metadata".to_owned(), String::new()),
         ]))
     };
-    let uuid = extension(
-        Field::new("id", DataType::FixedSizeBinary(16), true),
-        "arrow.uuid",
-    );
+    let uuid = extension(Field::new("id", DataType::FixedSizeBinary(16), true), "arrow.uuid");
     let flag = extension(Field::new("flag", DataType::Int8, true), "arrow.bool8");
     let schema = Schema::new(vec![
         uuid.clone(),
         Field::new("record", DataType::Struct(vec![flag.clone()].into()), true),
-        Field::new(
-            "ids",
-            DataType::List(Arc::new(uuid.clone().with_name("item"))),
-            true,
-        ),
-        extension(
-            Field::new("document", DataType::LargeUtf8, true),
-            "arrow.json",
-        ),
+        Field::new("ids", DataType::List(Arc::new(uuid.clone().with_name("item"))), true),
+        extension(Field::new("document", DataType::LargeUtf8, true), "arrow.json"),
         extension(Field::new("kept", DataType::Int64, true), "example.custom"),
     ]);
 
@@ -272,9 +229,7 @@ fn normalization_drops_extensions_whose_storage_type_it_changed() {
     assert_eq!(types, ["BYTES", "RECORD", "BYTES", "JSON", "INTEGER"]);
 
     // The batch takes the normalized schema, nested fields included.
-    let ids = Arc::new(
-        arrow_array::FixedSizeBinaryArray::try_from_iter([[7_u8; 16]].into_iter()).unwrap(),
-    ) as ArrayRef;
+    let ids = Arc::new(arrow_array::FixedSizeBinaryArray::try_from_iter([[7_u8; 16]].into_iter()).unwrap()) as ArrayRef;
     let batch = RecordBatch::try_new(
         Arc::new(schema),
         vec![
@@ -295,10 +250,7 @@ fn normalization_drops_extensions_whose_storage_type_it_changed() {
     )
     .unwrap();
     let normalized = Arc::new(normalized);
-    assert_eq!(
-        normalize_batch(batch, normalized.clone()).unwrap().schema(),
-        normalized
-    );
+    assert_eq!(normalize_batch(batch, normalized.clone()).unwrap().schema(), normalized);
 }
 
 /// `BIGQUERY:type` metadata decides the column type over an `arrow.json` or `geoarrow.wkt`
@@ -308,10 +260,7 @@ fn normalization_drops_extensions_whose_storage_type_it_changed() {
 #[test]
 fn normalization_drops_extensions_that_bigquery_type_metadata_overrides() {
     fn extension(field: &Field) -> Option<&str> {
-        field
-            .metadata()
-            .get("ARROW:extension:name")
-            .map(String::as_str)
+        field.metadata().get("ARROW:extension:name").map(String::as_str)
     }
     let annotated = |name: &str, extension: &str, kind: Option<&str>| {
         let mut metadata = HashMap::from([
@@ -329,16 +278,8 @@ fn normalization_drops_extensions_that_bigquery_type_metadata_overrides() {
         annotated("shape", "geoarrow.wkt", Some("JSON")),
         annotated("agreed", "arrow.json", Some("JSON")),
         annotated("plain", "geoarrow.wkt", None),
-        Field::new(
-            "nested",
-            DataType::Struct(vec![overridden.clone()].into()),
-            true,
-        ),
-        Field::new(
-            "listed",
-            DataType::List(Arc::new(overridden.with_name("item"))),
-            true,
-        ),
+        Field::new("nested", DataType::Struct(vec![overridden.clone()].into()), true),
+        Field::new("listed", DataType::List(Arc::new(overridden.with_name("item"))), true),
         bigquery_typed(
             Field::new(
                 "elements",
@@ -365,10 +306,7 @@ fn normalization_drops_extensions_that_bigquery_type_metadata_overrides() {
         assert_eq!(extension(item), None);
     }
     assert!(
-        !normalized
-            .field(0)
-            .metadata()
-            .contains_key("ARROW:extension:metadata"),
+        !normalized.field(0).metadata().contains_key("ARROW:extension:metadata"),
         "the annotation's metadata outlived its name"
     );
 
@@ -380,15 +318,7 @@ fn normalization_drops_extensions_that_bigquery_type_metadata_overrides() {
         .collect::<Vec<_>>();
     assert_eq!(
         types,
-        [
-            "STRING",
-            "JSON",
-            "JSON",
-            "GEOGRAPHY",
-            "RECORD",
-            "STRING",
-            "STRING"
-        ]
+        ["STRING", "JSON", "JSON", "GEOGRAPHY", "RECORD", "STRING", "STRING"]
     );
 }
 
@@ -407,8 +337,7 @@ fn rejects_lists_of_lists() {
     for inner in lists(DataType::Int64) {
         for outer in lists(inner) {
             let schema = Schema::new(vec![Field::new("matrix", outer, true)]);
-            let failure =
-                arrow_schema_to_bigquery(&normalize_schema(&schema).unwrap()).unwrap_err();
+            let failure = arrow_schema_to_bigquery(&normalize_schema(&schema).unwrap()).unwrap_err();
             assert_eq!(failure.status, Status::NotImplemented);
             assert_eq!(
                 failure.message,
@@ -466,8 +395,7 @@ fn normalization_refuses_shapes_bigquery_has_no_column_for() {
 /// rule is Storage Write's.
 #[test]
 fn a_rejected_column_name_reports_the_rule_it_broke() {
-    let normalize =
-        |name: &str| normalize_schema(&Schema::new(vec![Field::new(name, DataType::Int64, true)]));
+    let normalize = |name: &str| normalize_schema(&Schema::new(vec![Field::new(name, DataType::Int64, true)]));
     for (name, message) in [
         ("", "BigQuery column name cannot be empty"),
         (
@@ -519,49 +447,20 @@ fn converts_interval_and_duration_ingest_schemas() {
     let repeated_durations =
         ListArray::from_iter_primitive::<DurationSecondType, _, _>(vec![Some(vec![Some(1), None])]);
     let schema = Schema::new(vec![
-        Field::new(
-            "year_month",
-            DataType::Interval(IntervalUnit::YearMonth),
-            false,
-        ),
+        Field::new("year_month", DataType::Interval(IntervalUnit::YearMonth), false),
         Field::new("day_time", DataType::Interval(IntervalUnit::DayTime), true),
-        Field::new(
-            "month_day_nano",
-            DataType::Interval(IntervalUnit::MonthDayNano),
-            true,
-        ),
+        Field::new("month_day_nano", DataType::Interval(IntervalUnit::MonthDayNano), true),
         repeated_intervals,
         Field::new("seconds", DataType::Duration(TimeUnit::Second), false),
-        Field::new(
-            "milliseconds",
-            DataType::Duration(TimeUnit::Millisecond),
-            true,
-        ),
-        Field::new(
-            "microseconds",
-            DataType::Duration(TimeUnit::Microsecond),
-            true,
-        ),
-        Field::new(
-            "nanoseconds",
-            DataType::Duration(TimeUnit::Nanosecond),
-            true,
-        ),
-        Field::new(
-            "repeated_durations",
-            repeated_durations.data_type().clone(),
-            true,
-        ),
+        Field::new("milliseconds", DataType::Duration(TimeUnit::Millisecond), true),
+        Field::new("microseconds", DataType::Duration(TimeUnit::Microsecond), true),
+        Field::new("nanoseconds", DataType::Duration(TimeUnit::Nanosecond), true),
+        Field::new("repeated_durations", repeated_durations.data_type().clone(), true),
     ]);
     // Normalization rewrites the values (see `temporals`); every column is an INTERVAL.
     let normalized = normalize_schema(&schema).unwrap();
     let bigquery = arrow_schema_to_bigquery(&normalized).unwrap();
-    assert!(
-        bigquery
-            .fields
-            .iter()
-            .all(|field| field.r#type == "INTERVAL")
-    );
+    assert!(bigquery.fields.iter().all(|field| field.r#type == "INTERVAL"));
     assert_eq!(bigquery.fields[3].mode, "REPEATED");
     assert_eq!(bigquery.fields[8].mode, "REPEATED");
 }
@@ -690,9 +589,7 @@ fn an_empty_struct_is_refused_by_its_column() {
         assert_eq!(failure.status, Status::InvalidArguments);
         assert_eq!(
             failure.message,
-            format!(
-                "column {owner:?} has no fields; a BigQuery table or STRUCT needs at least one"
-            )
+            format!("column {owner:?} has no fields; a BigQuery table or STRUCT needs at least one")
         );
     }
 }

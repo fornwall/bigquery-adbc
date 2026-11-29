@@ -4,9 +4,7 @@
 use std::sync::Arc;
 
 use adbc_core::error::{Error, Result, Status};
-use arrow_array::types::{
-    Decimal32Type, Decimal64Type, Decimal128Type, Decimal256Type, DecimalType,
-};
+use arrow_array::types::{Decimal32Type, Decimal64Type, Decimal128Type, Decimal256Type, DecimalType};
 use arrow_array::{Array, ArrayRef, PrimitiveArray};
 use arrow_buffer::i256;
 use arrow_schema::{DataType, Field};
@@ -69,12 +67,8 @@ impl Target {
 
     pub(super) fn rescale(self, column: &ArrayRef, site: &ValueSite<'_>) -> Result<ArrayRef> {
         match self.wire.bigquery_type {
-            BigQueryDecimalType::Numeric => {
-                rescale_values::<Decimal128Type>(column, self, site, i256::to_i128)
-            }
-            BigQueryDecimalType::BigNumeric => {
-                rescale_values::<Decimal256Type>(column, self, site, Some)
-            }
+            BigQueryDecimalType::Numeric => rescale_values::<Decimal128Type>(column, self, site, i256::to_i128),
+            BigQueryDecimalType::BigNumeric => rescale_values::<Decimal256Type>(column, self, site, Some),
         }
     }
 }
@@ -140,9 +134,7 @@ impl Rescale {
         }
         let value = if self.divide {
             let divisor = self.factor.ok_or(Misfit::FractionalDigits)?;
-            let (quotient, remainder) = value
-                .checked_div_rem(divisor)
-                .ok_or(Misfit::IntegerDigits)?;
+            let (quotient, remainder) = value.checked_div_rem(divisor).ok_or(Misfit::IntegerDigits)?;
             if remainder != i256::ZERO {
                 return Err(Misfit::FractionalDigits);
             }
@@ -189,9 +181,7 @@ where
     {
         for (index, value) in array.iter().enumerate() {
             if let Some(value) = value {
-                rescale
-                    .apply(value.into())
-                    .map_err(|misfit| failed(index, misfit))?;
+                rescale.apply(value.into()).map_err(|misfit| failed(index, misfit))?;
             }
         }
         if array.precision() == precision {
@@ -200,15 +190,9 @@ where
         return decimal_array(array.clone(), precision, scale, site);
     }
     let values = match column.data_type() {
-        DataType::Decimal32(_, _) => {
-            convert_each::<Decimal32Type, T>(column, site, failed, convert)
-        }
-        DataType::Decimal64(_, _) => {
-            convert_each::<Decimal64Type, T>(column, site, failed, convert)
-        }
-        DataType::Decimal128(_, _) => {
-            convert_each::<Decimal128Type, T>(column, site, failed, convert)
-        }
+        DataType::Decimal32(_, _) => convert_each::<Decimal32Type, T>(column, site, failed, convert),
+        DataType::Decimal64(_, _) => convert_each::<Decimal64Type, T>(column, site, failed, convert),
+        DataType::Decimal128(_, _) => convert_each::<Decimal128Type, T>(column, site, failed, convert),
         _ => convert_each::<Decimal256Type, T>(column, site, failed, convert),
     }?;
     decimal_array(values, precision, scale, site)

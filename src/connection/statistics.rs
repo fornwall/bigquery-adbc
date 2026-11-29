@@ -5,13 +5,11 @@ use std::sync::Arc;
 use adbc_core::error::Result;
 use adbc_core::options::Statistics;
 use adbc_core::schemas;
-use arrow_array::{
-    Float64Array, Int64Array, RecordBatch, RecordBatchReader, StringArray, StructArray,
-};
+use arrow_array::{Float64Array, Int64Array, RecordBatch, RecordBatchReader, StringArray, StructArray};
 
 use super::arrow::{
-    boolean_column, dense_union, int16_column, nested_struct, single_batch_reader, string_column,
-    struct_fields, union_offset,
+    boolean_column, dense_union, int16_column, nested_struct, single_batch_reader, string_column, struct_fields,
+    union_offset,
 };
 use super::info::MATERIALIZED_VIEW;
 use crate::rest::metadata::Table;
@@ -26,18 +24,9 @@ const PARTITION_COUNT_KEY: i16 = 1030;
 const LAST_MODIFIED_TIME_KEY: i16 = 1031;
 
 const STATISTIC_NAMES: [(&str, i16); 7] = [
-    (
-        "bigquery.statistic.total_logical_bytes",
-        TOTAL_LOGICAL_BYTES_KEY,
-    ),
-    (
-        "bigquery.statistic.total_physical_bytes",
-        TOTAL_PHYSICAL_BYTES_KEY,
-    ),
-    (
-        "bigquery.statistic.active_logical_bytes",
-        ACTIVE_LOGICAL_BYTES_KEY,
-    ),
+    ("bigquery.statistic.total_logical_bytes", TOTAL_LOGICAL_BYTES_KEY),
+    ("bigquery.statistic.total_physical_bytes", TOTAL_PHYSICAL_BYTES_KEY),
+    ("bigquery.statistic.active_logical_bytes", ACTIVE_LOGICAL_BYTES_KEY),
     (
         "bigquery.statistic.long_term_logical_bytes",
         LONG_TERM_LOGICAL_BYTES_KEY,
@@ -47,10 +36,7 @@ const STATISTIC_NAMES: [(&str, i16); 7] = [
         TIME_TRAVEL_PHYSICAL_BYTES_KEY,
     ),
     ("bigquery.statistic.partition_count", PARTITION_COUNT_KEY),
-    (
-        "bigquery.statistic.last_modified_time",
-        LAST_MODIFIED_TIME_KEY,
-    ),
+    ("bigquery.statistic.last_modified_time", LAST_MODIFIED_TIME_KEY),
 ];
 
 #[derive(Debug)]
@@ -85,20 +71,14 @@ pub(crate) fn statistic_names_reader() -> Result<Box<dyn RecordBatchReader + Sen
     let batch = RecordBatch::try_new(
         schemas::GET_STATISTIC_NAMES_SCHEMA.clone(),
         vec![
-            Arc::new(string_column(
-                &mut STATISTIC_NAMES.iter().map(|(name, _)| *name),
-            )),
-            Arc::new(int16_column(
-                &mut STATISTIC_NAMES.iter().map(|(_, key)| *key),
-            )),
+            Arc::new(string_column(&mut STATISTIC_NAMES.iter().map(|(name, _)| *name))),
+            Arc::new(int16_column(&mut STATISTIC_NAMES.iter().map(|(_, key)| *key))),
         ],
     )?;
     Ok(single_batch_reader(batch))
 }
 
-pub(crate) fn statistics_reader(
-    catalogs: &[StatisticCatalog],
-) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
+pub(crate) fn statistics_reader(catalogs: &[StatisticCatalog]) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
     let catalogs = nested_struct(
         schemas::GET_STATISTICS_SCHEMA.fields(),
         catalogs,
@@ -110,11 +90,7 @@ pub(crate) fn statistics_reader(
 }
 
 /// Appends the statistics BigQuery reported for one table, in ascending key order.
-pub(crate) fn table_statistics(
-    table_name: String,
-    metadata: &Table,
-    statistics: &mut Vec<TableStatistic>,
-) {
+pub(crate) fn table_statistics(table_name: String, metadata: &Table, statistics: &mut Vec<TableStatistic>) {
     let table_name = Arc::<str>::from(table_name);
     let statistic = |key: i16, value, is_approximate| TableStatistic {
         table_name: table_name.clone(),
@@ -127,19 +103,10 @@ pub(crate) fn table_statistics(
     // view's `numRows` counts what its last refresh stored, while queries also read later
     // base-table changes.
     let row_count = match (metadata.num_rows, metadata.streaming_buffer_rows) {
-        (Some(rows), None) if metadata.table_type != MATERIALIZED_VIEW => {
-            i64::try_from(rows).ok().map(|rows| {
-                statistic(
-                    Statistics::RowCount.into(),
-                    StatisticValue::Int64(rows),
-                    false,
-                )
-            })
-        }
-        #[allow(
-            clippy::cast_precision_loss,
-            reason = "an approximate count is what float64 is for"
-        )]
+        (Some(rows), None) if metadata.table_type != MATERIALIZED_VIEW => i64::try_from(rows)
+            .ok()
+            .map(|rows| statistic(Statistics::RowCount.into(), StatisticValue::Int64(rows), false)),
+        #[allow(clippy::cast_precision_loss, reason = "an approximate count is what float64 is for")]
         (Some(rows), buffered) => Some(statistic(
             Statistics::RowCount.into(),
             StatisticValue::Float64(rows.saturating_add(buffered.unwrap_or(0)) as f64),
@@ -156,21 +123,14 @@ pub(crate) fn table_statistics(
         ),
         (
             TOTAL_PHYSICAL_BYTES_KEY,
-            metadata
-                .num_total_physical_bytes
-                .or(metadata.num_physical_bytes),
+            metadata.num_total_physical_bytes.or(metadata.num_physical_bytes),
         ),
         (ACTIVE_LOGICAL_BYTES_KEY, metadata.num_active_logical_bytes),
         (
             LONG_TERM_LOGICAL_BYTES_KEY,
-            metadata
-                .num_long_term_logical_bytes
-                .or(metadata.num_long_term_bytes),
+            metadata.num_long_term_logical_bytes.or(metadata.num_long_term_bytes),
         ),
-        (
-            TIME_TRAVEL_PHYSICAL_BYTES_KEY,
-            metadata.num_time_travel_physical_bytes,
-        ),
+        (TIME_TRAVEL_PHYSICAL_BYTES_KEY, metadata.num_time_travel_physical_bytes),
         (PARTITION_COUNT_KEY, metadata.num_partitions),
     ]
     .into_iter()
@@ -204,16 +164,11 @@ fn build_db_schemas(db_schemas: &[&StatisticDbSchema]) -> Result<StructArray> {
 }
 
 fn build_statistics(statistics: &[&TableStatistic]) -> Result<StructArray> {
-    let table_names = string_column(
-        &mut statistics
-            .iter()
-            .map(|statistic| statistic.table_name.as_ref()),
-    );
+    let table_names = string_column(&mut statistics.iter().map(|statistic| statistic.table_name.as_ref()));
     // Every statistic describes a whole table: the table resource carries no per-column ones.
     let column_names = StringArray::new_null(statistics.len());
     let keys = int16_column(&mut statistics.iter().map(|statistic| statistic.key));
-    let approximate =
-        boolean_column(&mut statistics.iter().map(|statistic| statistic.is_approximate));
+    let approximate = boolean_column(&mut statistics.iter().map(|statistic| statistic.is_approximate));
 
     let mut int64_values = Vec::with_capacity(statistics.len());
     let mut float64_values = Vec::new();
@@ -258,18 +213,14 @@ mod tests {
 
     use adbc_core::options::Statistics;
     use adbc_core::schemas;
-    use arrow_array::{
-        Array, BinaryArray, Float64Array, Int16Array, Int64Array, StringArray, UInt64Array,
-        UnionArray,
-    };
+    use arrow_array::{Array, BinaryArray, Float64Array, Int16Array, Int64Array, StringArray, UInt64Array, UnionArray};
 
     use crate::rest::metadata::Table;
     use crate::test_support::arrow::{child_structs, typed};
 
     use super::{
-        LAST_MODIFIED_TIME_KEY, PARTITION_COUNT_KEY, StatisticCatalog, StatisticDbSchema,
-        StatisticValue, TOTAL_LOGICAL_BYTES_KEY, TableStatistic, statistic_names_reader,
-        statistics_reader, table_statistics,
+        LAST_MODIFIED_TIME_KEY, PARTITION_COUNT_KEY, StatisticCatalog, StatisticDbSchema, StatisticValue,
+        TOTAL_LOGICAL_BYTES_KEY, TableStatistic, statistic_names_reader, statistics_reader, table_statistics,
     };
 
     #[test]
@@ -364,10 +315,7 @@ mod tests {
         assert!(statistics[6].is_approximate);
         // Epoch milliseconds as int64, as BigQuery reports them.
         assert_eq!(statistics[7].key, LAST_MODIFIED_TIME_KEY);
-        assert_eq!(
-            statistics[7].value,
-            StatisticValue::Int64(1_756_382_400_123)
-        );
+        assert_eq!(statistics[7].value, StatisticValue::Int64(1_756_382_400_123));
         assert!(!statistics[7].is_approximate);
     }
 

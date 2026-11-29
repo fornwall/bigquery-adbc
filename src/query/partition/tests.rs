@@ -10,9 +10,7 @@ fn options(use_storage_read: bool, unordered_read: bool, prefetch: i64) -> Query
     let mut options = QueryResultOptions::default();
     options.use_storage_read = use_storage_read;
     options.unordered_read = unordered_read;
-    options
-        .set_prefetch_concurrency("prefetch", prefetch)
-        .unwrap();
+    options.set_prefetch_concurrency("prefetch", prefetch).unwrap();
     options
 }
 
@@ -20,11 +18,7 @@ fn options(use_storage_read: bool, unordered_read: bool, prefetch: i64) -> Query
 /// way its `ExecuteQuery` results would.
 #[test]
 fn partition_descriptors_round_trip_the_job_and_result_options() {
-    let reference = JobReference::new(
-        "billing-project",
-        Some("europe-north1"),
-        "adbc_job_123".to_owned(),
-    );
+    let reference = JobReference::new("billing-project", Some("europe-north1"), "adbc_job_123".to_owned());
     for options in [
         QueryResultOptions::default(),
         options(false, true, 3),
@@ -32,10 +26,7 @@ fn partition_descriptors_round_trip_the_job_and_result_options() {
         options(false, false, i64::from(u32::MAX)),
     ] {
         let descriptor = encode_partition(&reference, options).unwrap();
-        assert_eq!(
-            decode_partition(&descriptor).unwrap(),
-            (reference.clone(), options)
-        );
+        assert_eq!(decode_partition(&descriptor).unwrap(), (reference.clone(), options));
     }
     // A wider prefetch than the descriptor holds reads as the widest it does.
     let wide = encode_partition(&reference, options(true, false, i64::MAX)).unwrap();
@@ -47,11 +38,7 @@ fn partition_descriptors_round_trip_the_job_and_result_options() {
 
 #[test]
 fn partition_descriptors_preserve_server_resolved_project_spellings() {
-    for project in [
-        "123456789012",
-        "example.com:project",
-        "FutureProjectSpelling",
-    ] {
+    for project in ["123456789012", "example.com:project", "FutureProjectSpelling"] {
         let reference = JobReference::new(project, Some("US"), "adbc_job_123".to_owned());
         let options = QueryResultOptions::default();
         let descriptor = encode_partition(&reference, options).unwrap();
@@ -67,11 +54,7 @@ fn partition_descriptors_reject_invalid_data() {
         defaults,
     )
     .unwrap();
-    let empty_job_id = encode_partition(
-        &JobReference::new("billing-project", None, String::new()),
-        defaults,
-    )
-    .unwrap();
+    let empty_job_id = encode_partition(&JobReference::new("billing-project", None, String::new()), defaults).unwrap();
     let invalid_project = encode_partition(
         &JobReference::new("path/segment", None, "adbc_job_123".to_owned()),
         defaults,
@@ -99,10 +82,7 @@ fn partition_descriptors_reject_invalid_data() {
     for (invalid, expected) in [
         (Vec::new(), "invalid header"),
         (b"SQBQJOB\x01".to_vec(), "invalid header"),
-        (
-            descriptor[..descriptor.len() - 1].to_vec(),
-            "truncated result options",
-        ),
+        (descriptor[..descriptor.len() - 1].to_vec(), "truncated result options"),
         ([&descriptor[..], b"trailing"].concat(), "trailing data"),
         (with_options(4, 10), "unknown result option flags"),
         (with_options(1, 0), "its prefetch concurrency is zero"),

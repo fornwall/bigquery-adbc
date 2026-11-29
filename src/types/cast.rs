@@ -11,22 +11,19 @@ use adbc_core::error::Result;
 use arrow_array::builder::GenericByteBuilder;
 use arrow_array::cast::AsArray;
 use arrow_array::types::{
-    BinaryType, BinaryViewType, ByteArrayType, ByteViewType, Date32Type, Date64Type,
-    Decimal128Type, Decimal256Type, DecimalType, Float16Type, Float32Type, Float64Type, Int8Type,
-    Int16Type, Int32Type, Int64Type, IntervalDayTimeType, IntervalMonthDayNanoType,
-    IntervalYearMonthType, LargeBinaryType, LargeUtf8Type, StringViewType, Time32MillisecondType,
-    Time32SecondType, Time64MicrosecondType, Time64NanosecondType, TimestampMicrosecondType,
-    TimestampMillisecondType, TimestampNanosecondType, TimestampSecondType, UInt8Type, UInt16Type,
-    UInt32Type, Utf8Type,
+    BinaryType, BinaryViewType, ByteArrayType, ByteViewType, Date32Type, Date64Type, Decimal128Type, Decimal256Type,
+    DecimalType, Float16Type, Float32Type, Float64Type, Int8Type, Int16Type, Int32Type, Int64Type, IntervalDayTimeType,
+    IntervalMonthDayNanoType, IntervalYearMonthType, LargeBinaryType, LargeUtf8Type, StringViewType,
+    Time32MillisecondType, Time32SecondType, Time64MicrosecondType, Time64NanosecondType, TimestampMicrosecondType,
+    TimestampMillisecondType, TimestampNanosecondType, TimestampSecondType, UInt8Type, UInt16Type, UInt32Type,
+    Utf8Type,
 };
 use arrow_array::{
-    Array, ArrayRef, ArrowNativeTypeOp, ArrowPrimitiveType, BinaryArray, FixedSizeBinaryArray,
-    GenericByteArray, GenericByteViewArray, OffsetSizeTrait, PrimitiveArray,
-    downcast_dictionary_array,
+    Array, ArrayRef, ArrowNativeTypeOp, ArrowPrimitiveType, BinaryArray, FixedSizeBinaryArray, GenericByteArray,
+    GenericByteViewArray, OffsetSizeTrait, PrimitiveArray, downcast_dictionary_array,
 };
 use arrow_buffer::{
-    BooleanBuffer, Buffer, IntervalMonthDayNano, MutableBuffer, NullBuffer, OffsetBuffer,
-    ScalarBuffer,
+    BooleanBuffer, Buffer, IntervalMonthDayNano, MutableBuffer, NullBuffer, OffsetBuffer, ScalarBuffer,
 };
 use arrow_data::ArrayData;
 use arrow_data::transform::MutableArrayData;
@@ -82,27 +79,15 @@ fn cast_array(column: &ArrayRef, data_type: &DataType) -> CastResult {
         (DataType::UInt8, DataType::Int64) => unary::<UInt8Type, Int64Type>(column, i64::from),
         (DataType::UInt16, DataType::Int64) => unary::<UInt16Type, Int64Type>(column, i64::from),
         (DataType::UInt32, DataType::Int64) => unary::<UInt32Type, Int64Type>(column, i64::from),
-        (DataType::Float16, DataType::Float64) => {
-            unary::<Float16Type, Float64Type>(column, f64::from)
-        }
-        (DataType::Float32, DataType::Float64) => {
-            unary::<Float32Type, Float64Type>(column, f64::from)
-        }
-        (DataType::LargeUtf8, DataType::Utf8) => {
-            narrow_offsets::<LargeUtf8Type, Utf8Type>(column.as_string::<i64>())?
-        }
-        (DataType::Utf8View, DataType::Utf8) => {
-            from_view::<StringViewType, Utf8Type>(column.as_string_view())?
-        }
+        (DataType::Float16, DataType::Float64) => unary::<Float16Type, Float64Type>(column, f64::from),
+        (DataType::Float32, DataType::Float64) => unary::<Float32Type, Float64Type>(column, f64::from),
+        (DataType::LargeUtf8, DataType::Utf8) => narrow_offsets::<LargeUtf8Type, Utf8Type>(column.as_string::<i64>())?,
+        (DataType::Utf8View, DataType::Utf8) => from_view::<StringViewType, Utf8Type>(column.as_string_view())?,
         (DataType::LargeBinary, DataType::Binary) => {
             narrow_offsets::<LargeBinaryType, BinaryType>(column.as_binary::<i64>())?
         }
-        (DataType::BinaryView, DataType::Binary) => {
-            from_view::<BinaryViewType, BinaryType>(column.as_binary_view())?
-        }
-        (DataType::FixedSizeBinary(_), DataType::Binary) => {
-            from_fixed_size_binary(column.as_fixed_size_binary())?
-        }
+        (DataType::BinaryView, DataType::Binary) => from_view::<BinaryViewType, BinaryType>(column.as_binary_view())?,
+        (DataType::FixedSizeBinary(_), DataType::Binary) => from_fixed_size_binary(column.as_fixed_size_binary())?,
         (DataType::Date64, DataType::Date32) => to_date32(column)?,
         (DataType::Decimal128(_, source_scale), DataType::Decimal128(precision, scale)) => {
             to_decimal::<Decimal128Type, Decimal128Type>(column, *source_scale, *precision, *scale)?
@@ -115,36 +100,27 @@ fn cast_array(column: &ArrayRef, data_type: &DataType) -> CastResult {
         }
         // Ingest validates a time of day against the BigQuery TIME range before rescaling it.
         (DataType::Time32(TimeUnit::Second), DataType::Time64(TimeUnit::Microsecond)) => {
-            unary::<Time32SecondType, Time64MicrosecondType>(column, |value| {
-                i64::from(value) * 1_000_000
-            })
+            unary::<Time32SecondType, Time64MicrosecondType>(column, |value| i64::from(value) * 1_000_000)
         }
         (DataType::Time32(TimeUnit::Millisecond), DataType::Time64(TimeUnit::Microsecond)) => {
-            unary::<Time32MillisecondType, Time64MicrosecondType>(column, |value| {
-                i64::from(value) * 1_000
-            })
+            unary::<Time32MillisecondType, Time64MicrosecondType>(column, |value| i64::from(value) * 1_000)
         }
         (DataType::Time64(TimeUnit::Nanosecond), DataType::Time64(TimeUnit::Microsecond)) => {
-            unary::<Time64NanosecondType, Time64MicrosecondType>(
-                column,
-                nanoseconds_to_microseconds,
-            )
+            unary::<Time64NanosecondType, Time64MicrosecondType>(column, nanoseconds_to_microseconds)
         }
         (DataType::Timestamp(unit, _), DataType::Timestamp(TimeUnit::Microsecond, timezone)) => {
             to_timestamp_micros(column, *unit, timezone.clone())?
         }
-        (
-            DataType::Interval(IntervalUnit::YearMonth),
-            DataType::Interval(IntervalUnit::MonthDayNano),
-        ) => unary::<IntervalYearMonthType, IntervalMonthDayNanoType>(column, |months| {
-            IntervalMonthDayNano::new(months, 0, 0)
-        }),
-        (
-            DataType::Interval(IntervalUnit::DayTime),
-            DataType::Interval(IntervalUnit::MonthDayNano),
-        ) => unary::<IntervalDayTimeType, IntervalMonthDayNanoType>(column, |value| {
-            IntervalMonthDayNano::new(0, value.days, i64::from(value.milliseconds) * 1_000_000)
-        }),
+        (DataType::Interval(IntervalUnit::YearMonth), DataType::Interval(IntervalUnit::MonthDayNano)) => {
+            unary::<IntervalYearMonthType, IntervalMonthDayNanoType>(column, |months| {
+                IntervalMonthDayNano::new(months, 0, 0)
+            })
+        }
+        (DataType::Interval(IntervalUnit::DayTime), DataType::Interval(IntervalUnit::MonthDayNano)) => {
+            unary::<IntervalDayTimeType, IntervalMonthDayNanoType>(column, |value| {
+                IntervalMonthDayNano::new(0, value.days, i64::from(value.milliseconds) * 1_000_000)
+            })
+        }
         _ => return Err(unsupported()),
     })
 }
@@ -191,14 +167,8 @@ where
     // Consecutive keys already describe an Arrow slice. Preserve its buffers and nulls
     // instead of allocating a gather, including for sliced and empty dictionaries.
     if keys.null_count() == 0 {
-        let start = keys
-            .values()
-            .first()
-            .and_then(|key| key.to_usize())
-            .unwrap_or(0);
-        if start
-            .checked_add(keys.len())
-            .is_some_and(|end| end <= values.len())
+        let start = keys.values().first().and_then(|key| key.to_usize()).unwrap_or(0);
+        if start.checked_add(keys.len()).is_some_and(|end| end <= values.len())
             && keys
                 .values()
                 .iter()
@@ -295,8 +265,7 @@ fn run_length(indices: &[usize], row: usize) -> usize {
 /// ascending indices and one per run of [`NULL_ROW`]s.
 fn gather_runs(values: &ArrayRef, indices: &[usize]) -> CastResult {
     let data = values.to_data();
-    let mut expanded =
-        MutableArrayData::new(vec![&data], indices.contains(&NULL_ROW), indices.len());
+    let mut expanded = MutableArrayData::new(vec![&data], indices.contains(&NULL_ROW), indices.len());
     let mut row = 0;
     while let Some(&index) = indices.get(row) {
         let extended = if index == NULL_ROW {
@@ -325,12 +294,7 @@ const MIN_RUN_ROWS: usize = 8;
 /// Gathers the string or binary `values`, whose offsets and bytes these are, refusing an expansion
 /// past `O`'s offsets before copying any. Building the array checks it again, UTF-8 included,
 /// which only a constructor without the checks, and so `unsafe`, would skip.
-fn gather_bytes<O: OffsetSizeTrait>(
-    values: &ArrayRef,
-    offsets: &[O],
-    bytes: &[u8],
-    indices: &[usize],
-) -> CastResult {
+fn gather_bytes<O: OffsetSizeTrait>(values: &ArrayRef, offsets: &[O], bytes: &[u8], indices: &[usize]) -> CastResult {
     let value = |index: usize| {
         let start = offsets.get(index)?.as_usize();
         bytes.get(start..offsets.get(index + 1)?.as_usize())
@@ -384,9 +348,7 @@ fn gathered_nulls(indices: &[usize]) -> Option<NullBuffer> {
         .map(|rows| {
             rows.iter()
                 .rev()
-                .fold(0_u64, |word, &index| {
-                    word << 1 | u64::from(index != NULL_ROW)
-                })
+                .fold(0_u64, |word, &index| word << 1 | u64::from(index != NULL_ROW))
                 .to_le()
         })
         .collect::<Vec<_>>();
@@ -407,8 +369,7 @@ fn gather_fixed_width(values: &ArrayRef, indices: &[usize]) -> CastResult {
     let values_at = |index: usize, count: usize| {
         source.get(index.checked_mul(width)?..index.checked_add(count)?.checked_mul(width)?)
     };
-    let mut gathered =
-        MutableBuffer::new(indices.len().checked_mul(width).ok_or_else(out_of_range)?);
+    let mut gathered = MutableBuffer::new(indices.len().checked_mul(width).ok_or_else(out_of_range)?);
     let mut row = 0;
     while let Some(&index) = indices.get(row) {
         if index == NULL_ROW {
@@ -452,14 +413,9 @@ where
     let start = usize::try_from(first).map_err(|_| out_of_range())?;
     let length = usize::try_from(span).map_err(|_| out_of_range())?;
     if i32::try_from(length).is_err() {
-        return Err(format!(
-            "{length} bytes of values do not fit 32-bit offsets"
-        ));
+        return Err(format!("{length} bytes of values do not fit 32-bit offsets"));
     }
-    if start
-        .checked_add(length)
-        .is_none_or(|end| end > values.len())
-    {
+    if start.checked_add(length).is_none_or(|end| end > values.len()) {
         return Err(format!(
             "{length} bytes of values at offset {start} are outside the {} bytes the array holds",
             values.len()
@@ -467,11 +423,9 @@ where
     }
     // Check the whole window before narrowing. A reduction has no per-offset error branch,
     // allowing validation and rebasing to vectorize; the payload remains shared.
-    let (minimum, maximum) = offsets
-        .iter()
-        .fold((first, last), |(minimum, maximum), &offset| {
-            (minimum.min(offset), maximum.max(offset))
-        });
+    let (minimum, maximum) = offsets.iter().fold((first, last), |(minimum, maximum), &offset| {
+        (minimum.min(offset), maximum.max(offset))
+    });
     if minimum < first || maximum > last {
         return Err(out_of_range());
     }
@@ -485,13 +439,9 @@ where
         .map(|offset| offset.wrapping_sub(first) as i32)
         .collect::<Vec<_>>();
     let values = values.slice_with_length(start, length);
-    GenericByteArray::<T>::try_new(
-        OffsetBuffer::new(ScalarBuffer::from(offsets)),
-        values,
-        nulls,
-    )
-    .map(|array| Arc::new(array) as ArrayRef)
-    .map_err(|source| format!("failed to narrow the offsets: {source}"))
+    GenericByteArray::<T>::try_new(OffsetBuffer::new(ScalarBuffer::from(offsets)), values, nulls)
+        .map(|array| Arc::new(array) as ArrayRef)
+        .map_err(|source| format!("failed to narrow the offsets: {source}"))
 }
 
 /// Materializes a view array as the contiguous 32-bit-offset array of the same value type.
@@ -548,12 +498,7 @@ fn from_fixed_size_binary(array: &FixedSizeBinaryArray) -> CastResult {
         .len()
         .checked_mul(width)
         .filter(|length| i32::try_from(*length).is_ok())
-        .ok_or_else(|| {
-            format!(
-                "{} values of {width} bytes do not fit 32-bit offsets",
-                array.len()
-            )
-        })?;
+        .ok_or_else(|| format!("{} values of {width} bytes do not fit 32-bit offsets", array.len()))?;
     // Check the implied span, since slicing past the values panics; see `narrow_offsets`.
     if length > values.len() {
         return Err(format!(
@@ -602,8 +547,7 @@ where
     S: DecimalType,
     T: DecimalType<Native: From<i32> + From<S::Native>>,
 {
-    let scale_up =
-        u32::try_from(i16::from(scale) - i16::from(source_scale)).map_err(|_| unsupported())?;
+    let scale_up = u32::try_from(i16::from(scale) - i16::from(source_scale)).map_err(|_| unsupported())?;
     let multiplier = T::Native::from(10_i32)
         .pow_checked(scale_up)
         .map_err(|_| format!("decimal scale increase {scale_up} overflows {}", T::PREFIX))?;
@@ -616,9 +560,7 @@ where
         && let Some(array) = column.as_primitive_opt::<T>()
     {
         if validate {
-            array
-                .validate_decimal_precision(precision)
-                .map_err(invalid_precision)?;
+            array.validate_decimal_precision(precision).map_err(invalid_precision)?;
         }
         return with_precision_and_scale(array.clone(), precision, scale);
     }
@@ -634,11 +576,7 @@ where
     with_precision_and_scale(values, precision, scale)
 }
 
-fn with_precision_and_scale<T: DecimalType>(
-    array: PrimitiveArray<T>,
-    precision: u8,
-    scale: i8,
-) -> CastResult {
+fn with_precision_and_scale<T: DecimalType>(array: PrimitiveArray<T>, precision: u8, scale: i8) -> CastResult {
     array
         .with_precision_and_scale(precision, scale)
         .map(|array| Arc::new(array) as ArrayRef)
@@ -647,36 +585,25 @@ fn with_precision_and_scale<T: DecimalType>(
 
 /// Rescales an instant. Timestamp values are absolute, so the target time zone is metadata only:
 /// ingest only ever relabels a zoned timestamp as UTC or drops an empty zone.
-fn to_timestamp_micros(
-    column: &ArrayRef,
-    unit: TimeUnit,
-    timezone: Option<Arc<str>>,
-) -> CastResult {
+fn to_timestamp_micros(column: &ArrayRef, unit: TimeUnit, timezone: Option<Arc<str>>) -> CastResult {
     let values = match unit {
         TimeUnit::Second => scale_up::<TimestampSecondType>(column, 1_000_000)?,
         TimeUnit::Millisecond => scale_up::<TimestampMillisecondType>(column, 1_000)?,
         TimeUnit::Microsecond => column.as_primitive::<TimestampMicrosecondType>().clone(),
         TimeUnit::Nanosecond => column
             .as_primitive::<TimestampNanosecondType>()
-            .unary::<_, TimestampMicrosecondType>(
-            crate::types::temporal::instant_nanoseconds_to_microseconds,
-        ),
+            .unary::<_, TimestampMicrosecondType>(crate::types::temporal::instant_nanoseconds_to_microseconds),
     };
     Ok(Arc::new(values.with_timezone_opt(timezone)))
 }
 
-fn scale_up<T>(
-    column: &ArrayRef,
-    scale: i64,
-) -> std::result::Result<PrimitiveArray<TimestampMicrosecondType>, String>
+fn scale_up<T>(column: &ArrayRef, scale: i64) -> std::result::Result<PrimitiveArray<TimestampMicrosecondType>, String>
 where
     T: ArrowPrimitiveType<Native = i64>,
 {
     column
         .as_primitive::<T>()
-        .try_unary::<_, TimestampMicrosecondType, _>(|value| {
-            value.checked_mul(scale).ok_or_else(out_of_range)
-        })
+        .try_unary::<_, TimestampMicrosecondType, _>(|value| value.checked_mul(scale).ok_or_else(out_of_range))
 }
 
 #[cfg(test)]

@@ -15,9 +15,7 @@ use google_cloud_bigquery::write::format::Arrow;
 use google_cloud_gax::error::Error as GoogleError;
 
 use crate::cancellation::Operation;
-use crate::error::{
-    append_remedy, error, google_error, google_error_is_transient, summarize_errors,
-};
+use crate::error::{append_remedy, error, google_error, google_error_is_transient, summarize_errors};
 
 mod encode;
 mod retry;
@@ -57,11 +55,7 @@ impl FirstBatch {
             let window = encoder.window(&batch, offset, offset, encoder.target_batch_bytes)?;
             offset += encoder.plan(&window, offset)?;
         }
-        Ok(Self {
-            batch,
-            encoder,
-            schema,
-        })
+        Ok(Self { batch, encoder, schema })
     }
 }
 
@@ -74,10 +68,7 @@ pub(super) fn check_append_schema(normalized_schema: SchemaRef) -> Result<()> {
 /// Encodes `batch` chunk by chunk as the appends after a stream's first carry it (window sizing,
 /// normalization and IPC framing, without the network), and returns the IPC bytes framed.
 #[cfg(feature = "benchmark")]
-pub(crate) fn encode_for_benchmark(
-    normalized_schema: SchemaRef,
-    batch: &RecordBatch,
-) -> Result<usize> {
+pub(crate) fn encode_for_benchmark(normalized_schema: SchemaRef, batch: &RecordBatch) -> Result<usize> {
     let (mut encoder, _) = ChunkEncoder::new(normalized_schema)?;
     let (mut offset, mut bytes) = (0, 0);
     while offset < batch.num_rows() {
@@ -150,12 +141,7 @@ pub(super) async fn write_batches(
 /// Completes finalize or commit without racing caller cancellation against its response.
 /// Reporting a landed commit as cancelled could make callers retry and duplicate rows.
 /// Both RPCs are idempotent, so transient failures can be retried within the timeout.
-async fn close_stream_call<T, Call, Fut>(
-    call: Call,
-    what: &str,
-    stream: &str,
-    table_path: &str,
-) -> Result<T>
+async fn close_stream_call<T, Call, Fut>(call: Call, what: &str, stream: &str, table_path: &str) -> Result<T>
 where
     Call: FnMut() -> Fut,
     Fut: Future<Output = std::result::Result<T, GoogleError>>,
@@ -237,17 +223,10 @@ impl StreamWriter<'_> {
         while offset < input.num_rows() {
             self.target.operation.check()?;
             let target_size = self.encoder.target_batch_bytes;
-            let window = self
-                .encoder
-                .window(input, offset, self.total_rows, target_size)?;
+            let window = self.encoder.window(input, offset, self.total_rows, target_size)?;
             let chunk = self.encoder.encode(window, self.total_rows)?;
             self.pipeline
-                .submit(
-                    &self.target,
-                    &mut self.writer,
-                    chunk.rows,
-                    stream_rows(self.total_rows),
-                )
+                .submit(&self.target, &mut self.writer, chunk.rows, stream_rows(self.total_rows))
                 .await?;
             self.total_rows += chunk.row_count;
             offset += chunk.row_count;
@@ -266,8 +245,7 @@ impl StreamWriter<'_> {
         let table_path = target.table_path;
         target.operation.check()?;
         let stream = writer.write_stream();
-        let finalized =
-            close_stream_call(|| writer.finalize(), "finalize", stream, table_path).await?;
+        let finalized = close_stream_call(|| writer.finalize(), "finalize", stream, table_path).await?;
         if finalized.row_count != stream_rows(*total_rows) {
             return Err(error(
                 format!(

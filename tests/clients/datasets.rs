@@ -93,9 +93,7 @@ impl LabelledDatasets {
             run_id: run_id.to_owned(),
         };
         if let Err(error) = datasets.execute("SELECT 1") {
-            panic!(
-                "BigQuery is unavailable; check `gcloud auth application-default login`: {error}"
-            );
+            panic!("BigQuery is unavailable; check `gcloud auth application-default login`: {error}");
         }
         datasets
     }
@@ -217,10 +215,7 @@ mod false_success {
             r#"[STRUCT("bigquery_adbc_x", "duckdb_integration"), STRUCT("run_id", "1793800604_3394134_0adecd60")]"#,
             r#"[STRUCT("bigquery_adbc", "duckdb_integration_x"), STRUCT("run_id", "1793800604_3394134_0adecd60")]"#,
         ] {
-            assert!(
-                check_ownership(Some(labels), OWNER, RUN).is_err(),
-                "{labels}"
-            );
+            assert!(check_ownership(Some(labels), OWNER, RUN).is_err(), "{labels}");
         }
     }
 

@@ -9,12 +9,7 @@ use support::{print_header, run_case};
 fn run_rest_rows_case(name: &str, rows: usize, width: RestRowsWidth) {
     let fixture = RestRowsFixture::new(rows, width);
     // Production runs the two stages on different threads, so they are timed separately.
-    run_case(
-        &format!("{name}/decode"),
-        rows,
-        || (),
-        |()| fixture.decode(),
-    );
+    run_case(&format!("{name}/decode"), rows, || (), |()| fixture.decode());
     run_case(
         &format!("{name}/convert"),
         rows,

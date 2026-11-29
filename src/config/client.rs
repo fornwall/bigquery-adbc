@@ -11,9 +11,8 @@ use google_cloud_auth::credentials::anonymous::Builder as AnonymousCredentialsBu
 use google_cloud_auth::credentials::impersonated::Builder as ImpersonatedCredentialsBuilder;
 
 use super::credentials::{
-    build_json_credentials, build_static_access_token_credentials,
-    build_user_authentication_credentials, override_quota_project, read_credential_file,
-    require_credentials, with_quota_and_scopes,
+    build_json_credentials, build_static_access_token_credentials, build_user_authentication_credentials,
+    override_quota_project, read_credential_file, require_credentials, with_quota_and_scopes,
 };
 use super::external_account::build_external_account_credentials;
 use super::recovery::recovering_credentials;
@@ -33,14 +32,9 @@ impl ClientConfiguration {
         let document = match settings.authentication_type {
             BigQueryAuthenticationType::JsonCredentialFile => {
                 let path = credential_file_path(require_credentials(settings)?)?;
-                Some(Secret::from(read_credential_file(
-                    path,
-                    settings.credentials_from_uri,
-                )?))
+                Some(Secret::from(read_credential_file(path, settings.credentials_from_uri)?))
             }
-            BigQueryAuthenticationType::JsonCredentialString => {
-                Some(Secret::from(require_credentials(settings)?))
-            }
+            BigQueryAuthenticationType::JsonCredentialString => Some(Secret::from(require_credentials(settings)?)),
             _ => None,
         };
         let (mut credentials, mut execution_principal) = base_layer(settings, document.as_deref())?;
@@ -83,10 +77,7 @@ impl ClientConfiguration {
 
 /// The credentials `settings` select, with their redaction layer, and the principal they act as,
 /// if known. `document` is the JSON credential document of the two types that take one.
-fn base_layer(
-    settings: &DatabaseConfig,
-    document: Option<&str>,
-) -> Result<(Credentials, Option<Arc<str>>)> {
+fn base_layer(settings: &DatabaseConfig, document: Option<&str>) -> Result<(Credentials, Option<Arc<str>>)> {
     let (mut credentials, execution_principal) = match settings.authentication_type {
         BigQueryAuthenticationType::Default | BigQueryAuthenticationType::ApplicationDefault => {
             let builder = with_quota_and_scopes!(
@@ -95,9 +86,7 @@ fn base_layer(
                 with_scopes(settings.configured_scopes())
             );
             let credentials = builder.build().map_err(|_| {
-                application_default_credentials_failure(
-                    std::env::var_os("GOOGLE_APPLICATION_CREDENTIALS").as_deref(),
-                )
+                application_default_credentials_failure(std::env::var_os("GOOGLE_APPLICATION_CREDENTIALS").as_deref())
             })?;
             let credentials = match settings.quota_project.as_deref() {
                 Some(project) => override_quota_project(credentials, project)?,
@@ -105,21 +94,13 @@ fn base_layer(
             };
             (credentials, None)
         }
-        BigQueryAuthenticationType::JsonCredentialFile
-        | BigQueryAuthenticationType::JsonCredentialString => {
-            let document = document.ok_or_else(|| {
-                driver_defect(format_args!(
-                    "a JSON credential type was built without its document"
-                ))
-            })?;
+        BigQueryAuthenticationType::JsonCredentialFile | BigQueryAuthenticationType::JsonCredentialString => {
+            let document = document
+                .ok_or_else(|| driver_defect(format_args!("a JSON credential type was built without its document")))?;
             build_json_credentials(settings, document)?
         }
-        BigQueryAuthenticationType::UserAuthentication => {
-            (build_user_authentication_credentials(settings)?, None)
-        }
-        BigQueryAuthenticationType::ExternalAccount => {
-            build_external_account_credentials(settings)?
-        }
+        BigQueryAuthenticationType::UserAuthentication => (build_user_authentication_credentials(settings)?, None),
+        BigQueryAuthenticationType::ExternalAccount => build_external_account_credentials(settings)?,
         BigQueryAuthenticationType::TemporaryAccessToken => {
             let token = settings.access_token.as_deref().ok_or_else(|| {
                 invalid_argument(format!(
@@ -148,22 +129,15 @@ fn base_layer(
 }
 
 /// Impersonation of `target` over `source`, with its redaction layer.
-fn impersonation_layer(
-    source: Credentials,
-    settings: &DatabaseConfig,
-    target: &str,
-) -> Result<Credentials> {
-    let builder = ImpersonatedCredentialsBuilder::from_source_credentials(source)
-        .with_target_principal(target);
+fn impersonation_layer(source: Credentials, settings: &DatabaseConfig, target: &str) -> Result<Credentials> {
+    let builder = ImpersonatedCredentialsBuilder::from_source_credentials(source).with_target_principal(target);
     // The builder error describes the impersonation settings (target principal, delegates,
     // scopes, lifetime), not the source credentials, so it is safe to include.
-    let layer = configure_impersonation(builder, settings)
-        .build()
-        .map_err(|source| {
-            invalid_argument(format!(
-                "failed to initialize configured impersonated credentials: {source}"
-            ))
-        })?;
+    let layer = configure_impersonation(builder, settings).build().map_err(|source| {
+        invalid_argument(format!(
+            "failed to initialize configured impersonated credentials: {source}"
+        ))
+    })?;
     // Wrapped for every source: upstream puts the `generateAccessToken` response body into its
     // error, and a refused grant or lifetime is impersonation's failure. A source failure keeps
     // its own attribution.

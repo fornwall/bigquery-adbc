@@ -5,16 +5,16 @@ use adbc_core::error::Status;
 use adbc_core::options::{OptionConnection, OptionDatabase, OptionStatement, OptionValue};
 use adbc_core::{Connection, Database, Optionable, Statement};
 use adbc_driver_bigquery::{
-    BigQueryAuthenticationType, BigQueryConnection, BigQueryCredentialsType,
-    BigQueryDatabaseOption, BigQueryStatementOption,
+    BigQueryAuthenticationType, BigQueryConnection, BigQueryCredentialsType, BigQueryDatabaseOption,
+    BigQueryStatementOption,
 };
 use arrow_schema::DataType;
 
 use crate::support::{
-    COUNTRY_CODE_ROWS, SCRATCH_DATASET, TempFile, connect, connect_with, connect_with_dataset,
-    db_option, execute_failure, execute_sql, i64_at, int64_batch, open_database, option_string,
-    prepare_query, project, project_and_dataset_options, query_i64, query_string, read_single_i64,
-    read_single_string, scratch_fixture, scratch_table, scratch_tables, set_option,
+    COUNTRY_CODE_ROWS, SCRATCH_DATASET, TempFile, connect, connect_with, connect_with_dataset, db_option,
+    execute_failure, execute_sql, i64_at, int64_batch, open_database, option_string, prepare_query, project,
+    project_and_dataset_options, query_i64, query_string, read_single_i64, read_single_string, scratch_fixture,
+    scratch_table, scratch_tables, set_option,
 };
 
 /// BigQuery resolves a numeric project to its assigned ID in returned job references. Both
@@ -33,13 +33,9 @@ fn numeric_project_identifiers_work_for_queries_metadata_and_copies() {
         db_option(BigQueryDatabaseOption::ProjectId, project_number.as_str()),
         db_option(BigQueryDatabaseOption::DatasetId, SCRATCH_DATASET),
     ]);
-    assert_eq!(
-        query_string(&mut connection, "SELECT @@project_id"),
-        project()
-    );
+    assert_eq!(query_string(&mut connection, "SELECT @@project_id"), project());
 
-    let ([table, copied], _drop_tables) =
-        scratch_tables(["numeric_project", "numeric_project_copy"]);
+    let ([table, copied], _drop_tables) = scratch_tables(["numeric_project", "numeric_project_copy"]);
     let mut destination = prepare_query(&mut connection, "SELECT 42 AS answer");
     set_option(
         &mut destination,
@@ -60,11 +56,7 @@ fn numeric_project_identifiers_work_for_queries_metadata_and_copies() {
     // also looks up that project's dataset location before submitting its job.
     let mut copy = connection.new_statement().unwrap();
     set_option(&mut copy, BigQueryStatementOption::CopyTableSource, table);
-    set_option(
-        &mut copy,
-        BigQueryStatementOption::CopyTableDestination,
-        copied.clone(),
-    );
+    set_option(&mut copy, BigQueryStatementOption::CopyTableDestination, copied.clone());
     copy.execute_update().unwrap();
     let answer = format!("SELECT answer FROM `{copied}`");
     assert_eq!(query_i64(&mut connection, &answer), 42);
@@ -110,24 +102,15 @@ fn queries_with_discrete_user_oauth_credentials() {
         BigQueryAuthenticationType::UserAuthentication,
         [
             db_option(BigQueryDatabaseOption::AuthenticationClientId, client_id),
-            db_option(
-                BigQueryDatabaseOption::AuthenticationClientSecret,
-                client_secret,
-            ),
-            db_option(
-                BigQueryDatabaseOption::AuthenticationRefreshToken,
-                refresh_token,
-            ),
+            db_option(BigQueryDatabaseOption::AuthenticationClientSecret, client_secret),
+            db_option(BigQueryDatabaseOption::AuthenticationRefreshToken, refresh_token),
         ],
     );
     assert!(!expected_principal.is_empty());
 
     let document = authorized_user.to_string();
     // The file holds a refresh token, so it is private and removed on unwind.
-    let file = TempFile::new(
-        &format!("{}.json", scratch_table("oauth")),
-        document.as_bytes(),
-    );
+    let file = TempFile::new(&format!("{}.json", scratch_table("oauth")), document.as_bytes());
     for (credential_form, authentication_type, credentials) in [
         (
             "authorized-user JSON credential file",
@@ -144,10 +127,7 @@ fn queries_with_discrete_user_oauth_credentials() {
             credential_form,
             authentication_type,
             [
-                db_option(
-                    BigQueryDatabaseOption::AuthenticationCredentials,
-                    credentials,
-                ),
+                db_option(BigQueryDatabaseOption::AuthenticationCredentials, credentials),
                 db_option(
                     BigQueryDatabaseOption::AuthenticationCredentialsType,
                     BigQueryCredentialsType::AuthorizedUser,
@@ -162,10 +142,9 @@ fn queries_with_discrete_user_oauth_credentials() {
         .build()
         .unwrap();
     let access_token = runtime.block_on(async {
-        let credentials =
-            google_cloud_auth::credentials::user_account::Builder::new(authorized_user)
-                .build_access_token_credentials()
-                .unwrap_or_else(|_| panic!("could not build the OAuth token provider"));
+        let credentials = google_cloud_auth::credentials::user_account::Builder::new(authorized_user)
+            .build_access_token_credentials()
+            .unwrap_or_else(|_| panic!("could not build the OAuth token provider"));
         credentials
             .access_token()
             .await
@@ -214,10 +193,7 @@ fn queries_with_service_account_key_file_and_json_string() {
             credential_form,
             authentication_type,
             [
-                db_option(
-                    BigQueryDatabaseOption::AuthenticationCredentials,
-                    credentials,
-                ),
+                db_option(BigQueryDatabaseOption::AuthenticationCredentials, credentials),
                 db_option(
                     BigQueryDatabaseOption::AuthenticationCredentialsType,
                     BigQueryCredentialsType::ServiceAccount,
@@ -237,17 +213,13 @@ fn queries_through_rich_uri_endpoint_configuration() {
     let uri = |location| {
         connect_with([(
             OptionDatabase::Uri,
-            format!("bigquery://bigquery.googleapis.com/{project}?OAuthType=0&Location={location}")
-                .into(),
+            format!("bigquery://bigquery.googleapis.com/{project}?OAuthType=0&Location={location}").into(),
         )])
     };
     const US_ONLY: &str = "SELECT COUNT(*) FROM `bigquery-public-data.utility_us.country_code_iso`";
 
     let mut connection = uri("US");
-    assert_eq!(
-        query_string(&mut connection, "SELECT @@project_id"),
-        project
-    );
+    assert_eq!(query_string(&mut connection, "SELECT @@project_id"), project);
     assert_eq!(query_i64(&mut connection, US_ONLY), COUNTRY_CODE_ROWS);
 
     // BigQuery can report either a permission error or a missing regional dataset, depending
@@ -296,10 +268,7 @@ fn manages_transactions_in_a_bigquery_session() {
         .unwrap();
     assert_eq!(statement.execute_update().unwrap(), Some(1));
     // A statement created during the transaction joins it.
-    let mut joined = prepare_query(
-        &mut connection,
-        "INSERT adbc_transaction_values VALUES (43)",
-    );
+    let mut joined = prepare_query(&mut connection, "INSERT adbc_transaction_values VALUES (43)");
     assert_eq!(joined.execute_update().unwrap(), Some(1));
     statement
         .set_sql_query("SELECT COUNT(*) FROM adbc_transaction_values")
@@ -308,15 +277,9 @@ fn manages_transactions_in_a_bigquery_session() {
     // jobs.query can fail without identifying a job or its statement type. The driver cannot
     // prove that the SQL left the transaction open, so further SQL needs an explicit boundary.
     statement.set_sql_query("SELECT ERROR('fails')").unwrap();
-    assert_eq!(
-        statement.execute_update().unwrap_err().status,
-        Status::InvalidArguments
-    );
+    assert_eq!(statement.execute_update().unwrap_err().status, Status::InvalidArguments);
     statement.set_sql_query("SELECT 1").unwrap();
-    assert_eq!(
-        statement.execute_update().unwrap_err().status,
-        Status::InvalidState
-    );
+    assert_eq!(statement.execute_update().unwrap_err().status, Status::InvalidState);
     connection.rollback().unwrap();
 
     statement
@@ -364,9 +327,7 @@ fn manages_transactions_in_a_bigquery_session() {
         .unwrap();
     assert_eq!(read_single_i64(&mut statement), 2);
 
-    statement
-        .set_sql_query("SELECT @@session_id AS session_id")
-        .unwrap();
+    statement.set_sql_query("SELECT @@session_id AS session_id").unwrap();
     assert_eq!(read_single_string(&mut statement), first_session);
 
     set_option(&mut connection, OptionConnection::AutoCommit, true);
@@ -374,14 +335,8 @@ fn manages_transactions_in_a_bigquery_session() {
         option_string(&connection, OptionConnection::AutoCommit),
         ADBC_OPTION_VALUE_ENABLED
     );
-    assert_eq!(
-        connection.commit().unwrap_err().status,
-        Status::InvalidState
-    );
-    assert_eq!(
-        connection.rollback().unwrap_err().status,
-        Status::InvalidState
-    );
+    assert_eq!(connection.commit().unwrap_err().status, Status::InvalidState);
+    assert_eq!(connection.rollback().unwrap_err().status, Status::InvalidState);
 }
 
 /// Releasing a manual-commit connection rolls back its open transaction, so another transaction
@@ -393,18 +348,12 @@ fn manages_transactions_in_a_bigquery_session() {
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
 fn releasing_a_connection_rolls_back_its_open_transaction() {
     let (table, _guard, mut setup) = scratch_fixture("released_transaction");
-    execute_sql(
-        &mut setup,
-        &format!("CREATE TABLE `{table}` AS SELECT 1 AS value"),
-    );
+    execute_sql(&mut setup, &format!("CREATE TABLE `{table}` AS SELECT 1 AS value"));
     let update = |connection: &mut BigQueryConnection, value: i64| {
         set_option(connection, OptionConnection::AutoCommit, false);
-        prepare_query(
-            connection,
-            &format!("UPDATE `{table}` SET value = {value} WHERE true"),
-        )
-        .execute_update()
-        .unwrap()
+        prepare_query(connection, &format!("UPDATE `{table}` SET value = {value} WHERE true"))
+            .execute_update()
+            .unwrap()
     };
 
     let mut released = connect_with_dataset();
@@ -436,10 +385,7 @@ fn begins_the_next_transaction_in_a_new_session_once_the_last_one_ended() {
         assert!(ended, "BigQuery did not end the aborted session");
     }
     let abort = |session: &str| {
-        execute_sql(
-            &mut connect(project()),
-            &format!("CALL BQ.ABORT_SESSION('{session}')"),
-        );
+        execute_sql(&mut connect(project()), &format!("CALL BQ.ABORT_SESSION('{session}')"));
     };
     let mut connection = connect(project());
     set_option(&mut connection, OptionConnection::AutoCommit, false);
@@ -494,11 +440,7 @@ fn creates_the_transaction_session_where_the_default_dataset_is() {
         OptionConnection::CurrentCatalog,
         "bigquery-public-data",
     );
-    set_option(
-        &mut connection,
-        OptionConnection::CurrentSchema,
-        "utility_eu",
-    );
+    set_option(&mut connection, OptionConnection::CurrentSchema, "utility_eu");
     set_option(&mut connection, OptionConnection::AutoCommit, false);
     let count = "SELECT COUNT(*) FROM country_code_iso";
     assert_eq!(query_i64(&mut connection, count), COUNTRY_CODE_ROWS);
@@ -518,10 +460,7 @@ fn uses_current_catalog_and_schema_as_query_defaults() {
     // Created before the namespace changes, as a Python dbapi cursor is: it must still resolve
     // `country_code_iso` in the namespace current when it executes.
     let mut early = prepare_query(&mut connection, "SELECT COUNT(*) FROM country_code_iso");
-    assert_eq!(
-        option_string(&connection, OptionConnection::CurrentCatalog),
-        project()
-    );
+    assert_eq!(option_string(&connection, OptionConnection::CurrentCatalog), project());
     assert_eq!(
         option_string(&connection, OptionConnection::CurrentSchema),
         SCRATCH_DATASET
@@ -531,18 +470,11 @@ fn uses_current_catalog_and_schema_as_query_defaults() {
         OptionConnection::CurrentCatalog,
         "bigquery-public-data",
     );
-    set_option(
-        &mut connection,
-        OptionConnection::CurrentSchema,
-        "utility_us",
-    );
+    set_option(&mut connection, OptionConnection::CurrentSchema, "utility_us");
     // Project IDs cannot contain `google`, so this one can never exist and turn the 404 into a 403.
     assert_eq!(
         connection
-            .set_option(
-                OptionConnection::CurrentCatalog,
-                "google-adbc-no-such-catalog".into(),
-            )
+            .set_option(OptionConnection::CurrentCatalog, "google-adbc-no-such-catalog".into(),)
             .unwrap_err()
             .status,
         Status::NotFound
@@ -553,10 +485,7 @@ fn uses_current_catalog_and_schema_as_query_defaults() {
     );
     assert_eq!(
         connection
-            .set_option(
-                OptionConnection::CurrentSchema,
-                "bigquery_adbc_missing_dataset".into(),
-            )
+            .set_option(OptionConnection::CurrentSchema, "bigquery_adbc_missing_dataset".into(),)
             .unwrap_err()
             .status,
         Status::NotFound
@@ -566,9 +495,7 @@ fn uses_current_catalog_and_schema_as_query_defaults() {
         "utility_us"
     );
 
-    let table_schema = connection
-        .get_table_schema(None, None, "country_code_iso")
-        .unwrap();
+    let table_schema = connection.get_table_schema(None, None, "country_code_iso").unwrap();
     assert_eq!(table_schema.field(0).name(), "country_name");
 
     let mut statement = prepare_query(&mut connection, "SELECT COUNT(*) FROM country_code_iso");
@@ -581,15 +508,8 @@ fn uses_current_catalog_and_schema_as_query_defaults() {
 
     // Clearing the catalog makes unqualified names resolve in the billing project, which is then
     // what the current catalog reads back as.
-    set_option(
-        &mut connection,
-        OptionConnection::CurrentCatalog,
-        String::new(),
-    );
-    assert_eq!(
-        option_string(&connection, OptionConnection::CurrentCatalog),
-        project()
-    );
+    set_option(&mut connection, OptionConnection::CurrentCatalog, String::new());
+    assert_eq!(option_string(&connection, OptionConnection::CurrentCatalog), project());
 }
 
 /// An unqualified ingest target lands where the statement's unqualified SQL names resolve: its
@@ -599,11 +519,7 @@ fn uses_current_catalog_and_schema_as_query_defaults() {
 fn ingest_target_follows_the_statement_default_dataset() {
     let mut connection = connect(project());
     let mut ingest = connection.new_statement().unwrap();
-    set_option(
-        &mut ingest,
-        BigQueryStatementOption::DefaultDatasetId,
-        SCRATCH_DATASET,
-    );
+    set_option(&mut ingest, BigQueryStatementOption::DefaultDatasetId, SCRATCH_DATASET);
     set_option(
         &mut ingest,
         OptionStatement::TargetTable,
@@ -625,11 +541,7 @@ fn queries_concurrently_on_independent_connections() {
             reason = "all workers must be spawned before the first one is joined"
         )]
         let running = (1..=4)
-            .map(|n| {
-                scope.spawn(move || {
-                    query_i64(&mut connect(project()), &format!("SELECT {n} * 7 AS value"))
-                })
-            })
+            .map(|n| scope.spawn(move || query_i64(&mut connect(project()), &format!("SELECT {n} * 7 AS value"))))
             .collect::<Vec<_>>();
         running
             .into_iter()

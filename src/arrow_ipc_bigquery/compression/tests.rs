@@ -15,8 +15,7 @@ fn compressed(info: FrameInfo, payload: &[u8]) -> Vec<u8> {
 
 /// `encoded` with its length prefix replaced by `length`.
 fn declaring(mut encoded: Vec<u8>, length: usize) -> Vec<u8> {
-    encoded[..COMPRESSION_PREFIX_LENGTH]
-        .copy_from_slice(&i64::try_from(length).unwrap().to_le_bytes());
+    encoded[..COMPRESSION_PREFIX_LENGTH].copy_from_slice(&i64::try_from(length).unwrap().to_le_bytes());
     encoded
 }
 
@@ -56,8 +55,7 @@ fn every_frame_layout_decodes_to_its_payload() {
                     .block_checksums(checksums)
                     .content_checksum(checksums)
                     .content_size(checksums.then_some(payload.len() as u64));
-                let decoded =
-                    decompress_buffer(Buffer::from(compressed(info.clone(), &payload))).unwrap();
+                let decoded = decompress_buffer(Buffer::from(compressed(info.clone(), &payload))).unwrap();
                 assert_eq!(decoded.as_slice(), payload.as_slice(), "{info:?}");
             }
         }
@@ -71,11 +69,7 @@ fn an_incompressible_block_is_stored_and_copied() {
     let encoded = compressed(FrameInfo::new(), &payload);
     // The eight-byte Arrow prefix, then magic, FLG, BD and the header checksum.
     let block_header = u32::from_le_bytes(encoded[15..19].try_into().unwrap());
-    assert_ne!(
-        block_header & BLOCK_UNCOMPRESSED,
-        0,
-        "the block must be stored"
-    );
+    assert_ne!(block_header & BLOCK_UNCOMPRESSED, 0, "the block must be stored");
     let decoded = decompress_buffer(Buffer::from(encoded)).unwrap();
     assert_eq!(decoded.as_slice(), payload.as_slice());
 }

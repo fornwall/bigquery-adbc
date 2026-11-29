@@ -13,9 +13,7 @@ use crate::{BigQueryStatement, BigQueryStatementOption};
 
 use super::{ViewAuthorizations, parse_view_authorizations};
 use crate::test_support::errors::{assert_failure, assert_message, assert_message_omits};
-use crate::test_support::options::{
-    assert_string_option, option_string, set_option, set_option_error,
-};
+use crate::test_support::options::{assert_string_option, option_string, set_option, set_option_error};
 
 const OPTION: BigQueryStatementOption = BigQueryStatementOption::AuthorizeViewToDatasets;
 
@@ -25,10 +23,7 @@ fn payload(view: &str, project: &str, dataset: &str) -> String {
 }
 
 /// Parses `value` with the `data-project` default project and `dataset`, if any.
-fn parse(
-    value: &str,
-    dataset: Option<&str>,
-) -> adbc_core::error::Result<Option<ViewAuthorizations>> {
+fn parse(value: &str, dataset: Option<&str>) -> adbc_core::error::Result<Option<ViewAuthorizations>> {
     let project = crate::identifiers::ProjectIdentifier::try_new("data-project").unwrap();
     parse_view_authorizations(value, Some(&project), dataset)
 }
@@ -94,18 +89,15 @@ fn malformed_payloads_are_rejected_before_execution_without_echoing_them() {
         ),
         (
             "empty dataset",
-            json!({"data-project.analytics.v": [{"project": "data-project", "dataset": ""}]})
-                .to_string(),
+            json!({"data-project.analytics.v": [{"project": "data-project", "dataset": ""}]}).to_string(),
         ),
         (
             "dataset is not an identifier",
-            json!({"data-project.analytics.v": [{"project": "data-project", "dataset": "raw-dataset"}]})
-                .to_string(),
+            json!({"data-project.analytics.v": [{"project": "data-project", "dataset": "raw-dataset"}]}).to_string(),
         ),
         (
             "project contains a resource separator",
-            json!({"data-project.analytics.v": [{"project": "path/segment", "dataset": "raw"}]})
-                .to_string(),
+            json!({"data-project.analytics.v": [{"project": "path/segment", "dataset": "raw"}]}).to_string(),
         ),
         (
             "unparsable view name",
@@ -118,15 +110,12 @@ fn malformed_payloads_are_rejected_before_execution_without_echoing_them() {
     }
     assert_eq!(
         option_string(&statement, OPTION),
-        json!({"data-project.analytics.model": [{"dataset": "raw", "project": "data-project"}]})
-            .to_string(),
+        json!({"data-project.analytics.model": [{"dataset": "raw", "project": "data-project"}]}).to_string(),
         "a rejected payload must not replace the previous value"
     );
 
     // A payload that is not JSON reports where parsing stopped, without quoting the payload.
-    let error =
-        parse_view_authorizations("{\n  \"data-project.analytics.v\": [oops]\n}", None, None)
-            .unwrap_err();
+    let error = parse_view_authorizations("{\n  \"data-project.analytics.v\": [oops]\n}", None, None).unwrap_err();
     assert_eq!(
         error.message,
         format!(
@@ -151,10 +140,7 @@ fn view_names_resolve_one_two_and_three_part_spellings() {
     )
     .unwrap()
     .unwrap();
-    let names = views
-        .iter()
-        .map(|(view, _)| view.as_option_value())
-        .collect::<Vec<_>>();
+    let names = views.iter().map(|(view, _)| view.as_option_value()).collect::<Vec<_>>();
     assert_eq!(
         names,
         vec![
@@ -170,10 +156,7 @@ fn view_names_resolve_one_two_and_three_part_spellings() {
         payload("solo_view", "data-project", "raw"),
         json!({"solo_view": []}).to_string(),
     ] {
-        assert_eq!(
-            parse(&value, None).unwrap_err().status,
-            Status::InvalidArguments
-        );
+        assert_eq!(parse(&value, None).unwrap_err().status, Status::InvalidArguments);
     }
 }
 
@@ -237,11 +220,7 @@ fn dbt_grant_access_to_appends_the_view_and_returns_the_dataset_etag() {
             "tableId": "granted_view"
         })
     );
-    assert_eq!(
-        access[2].get("role"),
-        None,
-        "an authorized view carries no role"
-    );
+    assert_eq!(access[2].get("role"), None, "an authorized view carries no role");
     assert_eq!(
         requests[1].header("If-Match"),
         Some("dataset-etag"),
@@ -256,10 +235,7 @@ fn dbt_grant_access_to_appends_the_view_and_returns_the_dataset_etag() {
 
 #[test]
 fn domain_scoped_projects_survive_authorization_paths_and_view_references() {
-    let (endpoint, captured) = capture_requests(vec![
-        ok(json!({"etag": "dataset-etag", "access": []})),
-        ok(json!({})),
-    ]);
+    let (endpoint, captured) = capture_requests(vec![ok(json!({"etag": "dataset-etag", "access": []})), ok(json!({}))]);
     let mut statement = test_statement_at(&endpoint);
     set_option(
         &mut statement,
@@ -327,10 +303,7 @@ fn numeric_view_projects_are_resolved_before_comparing_or_appending_grants() {
         "/bigquery/v2/projects/987654321/datasets/raw?fields=access%2Cetag"
     );
     assert_eq!(requests[2].header("If-Match"), Some("first-etag"));
-    assert_eq!(
-        requests[2].body["access"],
-        json!([other_view, granted_entry()])
-    );
+    assert_eq!(requests[2].body["access"], json!([other_view, granted_entry()]));
 }
 
 /// Authorization itself needs no view-list permission. Canonical names keep that contract;
@@ -342,11 +315,7 @@ fn a_numeric_view_project_must_resolve_to_a_canonical_one_before_any_grant() {
     let mut cases = vec![(
         (403, error_body("accessDenied", "view listing denied")),
         Status::Unauthorized,
-        &[
-            "canonical project ID",
-            "bigquery.tables.list",
-            "view listing denied",
-        ][..],
+        &["canonical project ID", "bigquery.tables.list", "view listing denied"][..],
     )];
     cases.extend(
         [
@@ -472,10 +441,7 @@ fn a_lost_etag_race_is_patched_again_under_the_fresh_etag() {
     assert_eq!(requests[1].header("If-Match"), Some("stale-etag"));
     assert!(requests[2].line.starts_with("GET "), "{}", requests[2].line);
     assert_eq!(requests[3].header("If-Match"), Some("fresh-etag"));
-    assert_eq!(
-        requests[3].body["access"],
-        json!([other_entry(), granted_entry()])
-    );
+    assert_eq!(requests[3].body["access"], json!([other_entry(), granted_entry()]));
 }
 
 /// A patch that may have applied unseen (a 503 or a lost answer) is not replayed: the re-read
@@ -491,11 +457,7 @@ fn an_ambiguous_access_list_patch_is_confirmed_by_a_reread() {
 
     assert_eq!(statement.execute_update().unwrap(), Some(0));
     let requests = captured.join().unwrap();
-    assert_eq!(
-        requests.len(),
-        3,
-        "a read, the patch, and the confirming read"
-    );
+    assert_eq!(requests.len(), 3, "a read, the patch, and the confirming read");
     assert!(requests[2].line.starts_with("GET "), "{}", requests[2].line);
 }
 
@@ -515,10 +477,7 @@ fn an_access_list_that_keeps_changing_fails_after_bounded_rounds() {
     assert_eq!(error.vendor_code, 412);
     assert_message(
         &error,
-        &[
-            "kept changing concurrently",
-            "data-project.analytics.granted_view",
-        ],
+        &["kept changing concurrently", "data-project.analytics.granted_view"],
     );
     captured.join().unwrap();
 }
@@ -576,18 +535,11 @@ fn an_unanswered_access_list_patch_names_the_authorization_once() {
     let context = "failed to authorize view data-project.analytics.granted_view on BigQuery \
                    dataset data-project.raw";
     assert!(
-        error
-            .message
-            .starts_with(&format!("{context}: error sending request")),
+        error.message.starts_with(&format!("{context}: error sending request")),
         "{}",
         error.message
     );
-    assert_eq!(
-        error.message.matches(context).count(),
-        1,
-        "{}",
-        error.message
-    );
+    assert_eq!(error.message.matches(context).count(), 1, "{}", error.message);
     assert_eq!(captured.join().unwrap().len(), 2 * rounds);
 }
 
@@ -597,10 +549,7 @@ fn an_unanswered_access_list_patch_names_the_authorization_once() {
 fn a_dataset_that_cannot_be_patched_fails_after_the_get() {
     for (response, status, expected) in [
         (
-            (
-                404,
-                error_body("notFound", "Not found: Dataset data-project:raw"),
-            ),
+            (404, error_body("notFound", "Not found: Dataset data-project:raw")),
             Status::NotFound,
             "data-project.raw",
         ),

@@ -79,10 +79,7 @@ where
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct TableSchema {
-    #[serde(
-        deserialize_with = "null_as_default",
-        skip_serializing_if = "Vec::is_empty"
-    )]
+    #[serde(deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub(crate) fields: Vec<TableFieldSchema>,
     #[serde(flatten)]
     pub(crate) other: serde_json::Map<String, JsonValue>,
@@ -92,27 +89,15 @@ pub(crate) struct TableSchema {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct TableFieldSchema {
-    #[serde(
-        deserialize_with = "null_as_default",
-        skip_serializing_if = "String::is_empty"
-    )]
+    #[serde(deserialize_with = "null_as_default", skip_serializing_if = "String::is_empty")]
     pub(crate) name: String,
     /// The BigQuery type name, in either its REST or its GoogleSQL spelling.
-    #[serde(
-        deserialize_with = "null_as_default",
-        skip_serializing_if = "String::is_empty"
-    )]
+    #[serde(deserialize_with = "null_as_default", skip_serializing_if = "String::is_empty")]
     pub(crate) r#type: String,
     /// `NULLABLE`, `REQUIRED` or `REPEATED`; an absent mode means `NULLABLE`.
-    #[serde(
-        deserialize_with = "null_as_default",
-        skip_serializing_if = "String::is_empty"
-    )]
+    #[serde(deserialize_with = "null_as_default", skip_serializing_if = "String::is_empty")]
     pub(crate) mode: String,
-    #[serde(
-        deserialize_with = "null_as_default",
-        skip_serializing_if = "Vec::is_empty"
-    )]
+    #[serde(deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub(crate) fields: Vec<Self>,
     /// The column description. Omitting it from a complete schema patch clears an existing one.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -166,10 +151,7 @@ pub(crate) struct TableFieldSchema {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct FieldElementType {
-    #[serde(
-        deserialize_with = "null_as_default",
-        skip_serializing_if = "String::is_empty"
-    )]
+    #[serde(deserialize_with = "null_as_default", skip_serializing_if = "String::is_empty")]
     pub(crate) r#type: String,
 }
 
@@ -178,10 +160,7 @@ pub(crate) struct FieldElementType {
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct PolicyTagList {
     /// The fully qualified policy tag names.
-    #[serde(
-        deserialize_with = "null_as_default",
-        skip_serializing_if = "Vec::is_empty"
-    )]
+    #[serde(deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub(crate) names: Vec<String>,
 }
 
@@ -189,10 +168,7 @@ pub(crate) struct PolicyTagList {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct QueryParameter {
-    #[serde(
-        deserialize_with = "null_as_default",
-        skip_serializing_if = "String::is_empty"
-    )]
+    #[serde(deserialize_with = "null_as_default", skip_serializing_if = "String::is_empty")]
     pub(crate) name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) parameter_type: Option<QueryParameterType>,
@@ -209,23 +185,14 @@ pub(crate) struct QueryParameter {
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct QueryParameterType {
     /// The GoogleSQL type name.
-    #[serde(
-        deserialize_with = "null_as_default",
-        skip_serializing_if = "String::is_empty"
-    )]
+    #[serde(deserialize_with = "null_as_default", skip_serializing_if = "String::is_empty")]
     pub(crate) r#type: String,
     /// The seconds precision BigQuery inferred for a `TIMESTAMP` parameter.
-    #[serde(
-        deserialize_with = "optional_json_int",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(deserialize_with = "optional_json_int", skip_serializing_if = "Option::is_none")]
     pub(crate) timestamp_precision: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) array_type: Option<Box<Self>>,
-    #[serde(
-        deserialize_with = "null_as_default",
-        skip_serializing_if = "Vec::is_empty"
-    )]
+    #[serde(deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub(crate) struct_types: Vec<QueryParameterStructType>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) range_element_type: Option<Box<Self>>,
@@ -235,10 +202,7 @@ pub(crate) struct QueryParameterType {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct QueryParameterStructType {
-    #[serde(
-        deserialize_with = "null_as_default",
-        skip_serializing_if = "String::is_empty"
-    )]
+    #[serde(deserialize_with = "null_as_default", skip_serializing_if = "String::is_empty")]
     pub(crate) name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) r#type: Option<Box<QueryParameterType>>,
@@ -274,20 +238,11 @@ pub(crate) struct RangeValue {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct TableReference {
-    #[serde(
-        deserialize_with = "null_as_default",
-        skip_serializing_if = "String::is_empty"
-    )]
+    #[serde(deserialize_with = "null_as_default", skip_serializing_if = "String::is_empty")]
     pub(crate) project_id: String,
-    #[serde(
-        deserialize_with = "null_as_default",
-        skip_serializing_if = "String::is_empty"
-    )]
+    #[serde(deserialize_with = "null_as_default", skip_serializing_if = "String::is_empty")]
     pub(crate) dataset_id: String,
-    #[serde(
-        deserialize_with = "null_as_default",
-        skip_serializing_if = "String::is_empty"
-    )]
+    #[serde(deserialize_with = "null_as_default", skip_serializing_if = "String::is_empty")]
     pub(crate) table_id: String,
 }
 

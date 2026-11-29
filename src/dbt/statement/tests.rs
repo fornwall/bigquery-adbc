@@ -9,8 +9,7 @@ use crate::test_support::errors::assert_failure;
 use crate::test_support::http::capture_requests;
 use crate::test_support::options::{assert_string_option, set_option};
 
-const AUTHORIZATION: &str =
-    r#"{"data-project.analytics.granted_view":[{"project":"data-project","dataset":"raw"}]}"#;
+const AUTHORIZATION: &str = r#"{"data-project.analytics.granted_view":[{"project":"data-project","dataset":"raw"}]}"#;
 const LOCATION: &str = r#"{"project":"data-project","dataset":"raw"}"#;
 
 /// Every dbt execution mode and a bulk ingest replace one another, whichever is set first.
@@ -21,10 +20,7 @@ fn each_dbt_operation_replaces_every_other_execution_mode() {
         (Key::GetDatasetLocation.into(), LOCATION),
         (Key::CsvFilepath.into(), "/tmp/seed.csv"),
         (Key::CopyTableSource.into(), "data-project.analytics.source"),
-        (
-            Key::CreateBatchParent.into(),
-            "projects/data-project/locations/eu",
-        ),
+        (Key::CreateBatchParent.into(), "projects/data-project/locations/eu"),
         (OptionStatement::TargetTable, "ingested"),
     ];
     for (first, first_value) in &modes {
@@ -66,10 +62,7 @@ fn dbt_dataset_operations_discard_placeholders_and_yield_to_real_sql() {
         ] {
             set_option(&mut statement, option, value);
             statement.set_sql_query(query).unwrap();
-            assert!(
-                statement.get_option_string(option.into()).is_ok(),
-                "{query:?}"
-            );
+            assert!(statement.get_option_string(option.into()).is_ok(), "{query:?}");
             set_option(&mut statement, option, "");
             assert_failure(
                 &statement.execute_update().unwrap_err(),
@@ -89,10 +82,7 @@ fn dbt_dataset_operations_discard_placeholders_and_yield_to_real_sql() {
             statement.prepare().unwrap();
         }
         set_option(&mut statement, option, value);
-        assert_eq!(
-            statement.prepare().unwrap_err().status,
-            Status::InvalidState
-        );
+        assert_eq!(statement.prepare().unwrap_err().status, Status::InvalidState);
     }
 }
 
@@ -204,10 +194,6 @@ fn a_seed_missing_its_destination_or_schema_names_the_option() {
                 missing.as_str()
             )],
         );
-        set_option(
-            &mut statement,
-            Key::DestinationTable,
-            "data-project.analytics.seed",
-        );
+        set_option(&mut statement, Key::DestinationTable, "data-project.analytics.seed");
     }
 }

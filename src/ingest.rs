@@ -30,9 +30,8 @@ mod write;
 
 use align::{align_with_table, has_null_field};
 use schema::{
-    arrow_schema_to_bigquery, create_or_replace_table_ddl, normalize_schema,
-    reject_repeated_timestamps, schemaless_target, schemas_match, storage_write_schema,
-    validate_existing_schema, validate_ingestible_target,
+    arrow_schema_to_bigquery, create_or_replace_table_ddl, normalize_schema, reject_repeated_timestamps,
+    schemaless_target, schemas_match, storage_write_schema, validate_existing_schema, validate_ingestible_target,
 };
 #[cfg(feature = "benchmark")]
 pub(crate) use write::encode_for_benchmark;
@@ -80,11 +79,7 @@ pub(crate) struct IngestContext<'a> {
 /// The checks run in the ingest's order: a schema that leaves an AppendRows request no room for
 /// rows is refused before a `create` or `replace` reads its target, though an ingest of an empty
 /// stream, which sends no append, would not refuse it.
-pub(crate) fn validate_ingest(
-    context: IngestContext<'_>,
-    options: &IngestOptions,
-    schema: &Schema,
-) -> Result<()> {
+pub(crate) fn validate_ingest(context: IngestContext<'_>, options: &IngestOptions, schema: &Schema) -> Result<()> {
     let target = Target::resolve(context, options)?;
     let settled = target.settle_schema(schema)?;
     check_append_schema(Arc::new(storage_write_schema(&settled.normalized_schema)))?;
@@ -142,9 +137,7 @@ pub(crate) fn execute_ingest(
             }
             return Ok(None);
         };
-        let write_client = context
-            .state
-            .write_client(context.runtime, Some(context.operation))?;
+        let write_client = context.state.write_client(context.runtime, Some(context.operation))?;
         let stream = context.runtime.block_on(write_batches(
             &write_client,
             &table_path,
@@ -163,12 +156,7 @@ pub(crate) fn execute_ingest(
         Err(failure) if options.mode == IngestMode::Create => {
             // Even an empty-table check followed by DROP can race a concurrent writer's commit.
             // Keep the table; this ingest has not committed any rows, so retrying append is safe.
-            return Err(kept_created_table(
-                failure,
-                table,
-                "committed no rows but kept",
-                false,
-            ));
+            return Err(kept_created_table(failure, table, "committed no rows but kept", false));
         }
         Err(failure) if plan == TablePlan::Recreate => return Err(recreated(failure, table)),
         Err(failure) => return Err(failure),
@@ -187,10 +175,7 @@ pub(crate) fn execute_ingest(
         .runtime
         .block_on(stream.commit(&table_path))
         .map_err(|failure: CommitFailure| match plan {
-            TablePlan::Truncate => noted(
-                failure.error,
-                &format!("this replace had already emptied {table}"),
-            ),
+            TablePlan::Truncate => noted(failure.error, &format!("this replace had already emptied {table}")),
             TablePlan::Recreate => recreated(failure.error, table),
             // The commit says whether its rows can be retried, but not that a `create` retry
             // would only meet the table this one created.
@@ -220,8 +205,7 @@ fn kept_created_table(
     rows_may_be_committed: bool,
 ) -> adbc_core::error::Error {
     let remedy = if rows_may_be_committed {
-        "check its rows before any retry, since appending them again could duplicate them"
-            .to_owned()
+        "check its rows before any retry, since appending them again could duplicate them".to_owned()
     } else {
         format!(
             "retry with {ADBC_INGEST_OPTION_MODE}={ADBC_INGEST_OPTION_MODE_APPEND:?}, or drop the \
@@ -345,16 +329,13 @@ impl<'a> Target<'a> {
     fn fetch(&self) -> Result<Option<Table>> {
         let Self { context, table, .. } = self;
         // Basic includes the object type, needed to reject views and external tables.
-        match context.runtime.block_on(self.metadata.get_table(
-            Some(context.operation),
-            *table,
-            TableView::Basic,
-        )) {
+        match context.runtime.block_on(
+            self.metadata
+                .get_table(Some(context.operation), *table, TableView::Basic),
+        ) {
             Ok(existing) => Ok(Some(existing)),
             Err(source) if source.is_not_found() => Ok(None),
-            Err(source) => {
-                Err(source.into_error(&format!("failed to inspect BigQuery ingest target {table}")))
-            }
+            Err(source) => Err(source.into_error(&format!("failed to inspect BigQuery ingest target {table}"))),
         }
     }
 
@@ -366,14 +347,11 @@ impl<'a> Target<'a> {
     fn decide(&self, existing: Option<Table>, expected_schema: &TableSchema) -> Result<TablePlan> {
         let table = self.table;
         match (self.mode, existing) {
-            (IngestMode::Create, Some(_)) => {
-                Err(error(already_exists(table), Status::AlreadyExists))
-            }
+            (IngestMode::Create, Some(_)) => Err(error(already_exists(table), Status::AlreadyExists)),
             (IngestMode::Append, None) => Err(missing_target(table)),
             (IngestMode::Append | IngestMode::CreateAppend, Some(existing)) => {
                 validate_ingestible_target(table, &existing.table_type)?;
-                validate_existing_schema(table, existing.schema.as_ref(), expected_schema)
-                    .map(|()| TablePlan::Reuse)
+                validate_existing_schema(table, existing.schema.as_ref(), expected_schema).map(|()| TablePlan::Reuse)
             }
             (IngestMode::Replace, Some(existing)) => {
                 // Reject non-table objects before issuing CREATE OR REPLACE TABLE.
@@ -390,9 +368,7 @@ impl<'a> Target<'a> {
                     },
                 )
             }
-            (IngestMode::Create | IngestMode::Replace | IngestMode::CreateAppend, None) => {
-                Ok(TablePlan::Create)
-            }
+            (IngestMode::Create | IngestMode::Replace | IngestMode::CreateAppend, None) => Ok(TablePlan::Create),
         }
     }
 
@@ -452,18 +428,10 @@ impl<'a> Target<'a> {
     /// A statement that was sent and then cancelled or left unanswered cannot say the target is
     /// untouched: BigQuery can finish a statement it was asked to cancel, or whose answer was
     /// lost. A cancel that arrived before it was sent changed nothing, and says nothing more.
-    fn run_ddl(
-        &self,
-        operation: Option<&Operation>,
-        statement: &str,
-        (verb, done): (&str, &str),
-    ) -> Result<()> {
+    fn run_ddl(&self, operation: Option<&Operation>, statement: &str, (verb, done): (&str, &str)) -> Result<()> {
         let Self { context, table, .. } = self;
         let labelled = |mut source: adbc_core::error::Error| {
-            source.message = format!(
-                "failed to {verb} BigQuery ingest target {table}: {}",
-                source.message
-            );
+            source.message = format!("failed to {verb} BigQuery ingest target {table}: {}", source.message);
             source
         };
         if let Some(operation) = operation {
@@ -505,22 +473,15 @@ impl<'a> Target<'a> {
     /// `create`, all of which can write into it instead.
     fn create(&self, schema: &TableSchema) -> Result<bool> {
         let Self {
-            context,
-            table,
-            mode,
-            ..
+            context, table, mode, ..
         } = self;
         let start = RequestStart::default();
-        match context.runtime.block_on(self.metadata.insert_table(
-            Some(context.operation),
-            *table,
-            schema,
-            &start,
-        )) {
+        match context.runtime.block_on(
+            self.metadata
+                .insert_table(Some(context.operation), *table, schema, &start),
+        ) {
             Ok(()) => Ok(true),
-            Err(MetadataError::Rejected(status, body))
-                if status == reqwest::StatusCode::CONFLICT =>
-            {
+            Err(MetadataError::Rejected(status, body)) if status == reqwest::StatusCode::CONFLICT => {
                 if *mode != IngestMode::Create {
                     return Ok(false);
                 }
@@ -533,18 +494,14 @@ impl<'a> Target<'a> {
                 Err(failure)
             }
             Err(source) => {
-                let mut failure =
-                    source.into_error(&format!("failed to create BigQuery ingest target {table}"));
+                let mut failure = source.into_error(&format!("failed to create BigQuery ingest target {table}"));
                 // The insert is resent only after a refusal that created nothing (see
                 // `send_with_retry`), so a rerun is the retry, and a `create` rerun would only
                 // meet the table if this one landed. An insert that never reached BigQuery
                 // (cancelled before it was sent, or unable to connect), or that BigQuery refused
                 // on every attempt, created nothing and says nothing more.
                 if start.started() && without_verdict(failure.status) {
-                    append_remedy(
-                        &mut failure,
-                        &format!("BigQuery may still have created {table}"),
-                    );
+                    append_remedy(&mut failure, &format!("BigQuery may still have created {table}"));
                     if *mode == IngestMode::Create {
                         append_remedy(
                             &mut failure,
@@ -570,29 +527,22 @@ fn resolve_table<'a>(
     default_schema: Option<&'a str>,
     options: &'a IngestOptions,
 ) -> Result<TableId<'a>> {
-    let project_id = options
-        .target_catalog
-        .as_ref()
-        .or(default_catalog)
-        .ok_or_else(|| {
-            invalid_state(
-                "bulk ingest needs a BigQuery project; set adbc.ingest.target_catalog or \
+    let project_id = options.target_catalog.as_ref().or(default_catalog).ok_or_else(|| {
+        invalid_state(
+            "bulk ingest needs a BigQuery project; set adbc.ingest.target_catalog or \
                  bigquery.project_id",
-            )
-        })?;
-    let dataset_id = options
-        .target_db_schema
-        .as_deref()
-        .or(default_schema)
-        .ok_or_else(|| {
-            invalid_state(
-                "bulk ingest needs a BigQuery dataset; set adbc.ingest.target_db_schema or \
-                 bigquery.dataset_id",
-            )
-        })?;
-    let table_id = options.target_table.as_deref().ok_or_else(|| {
-        invalid_state("bulk ingest needs a target table; set adbc.ingest.target_table")
+        )
     })?;
+    let dataset_id = options.target_db_schema.as_deref().or(default_schema).ok_or_else(|| {
+        invalid_state(
+            "bulk ingest needs a BigQuery dataset; set adbc.ingest.target_db_schema or \
+                 bigquery.dataset_id",
+        )
+    })?;
+    let table_id = options
+        .target_table
+        .as_deref()
+        .ok_or_else(|| invalid_state("bulk ingest needs a target table; set adbc.ingest.target_table"))?;
     Ok(TableId {
         project_id: project_id.as_str(),
         dataset_id,

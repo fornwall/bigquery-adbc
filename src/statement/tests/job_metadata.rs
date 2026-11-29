@@ -3,8 +3,8 @@
 
 use super::*;
 use crate::{
-    BIGQUERY_SCHEMA_METADATA_QUERY_ID, BIGQUERY_SCHEMA_METADATA_SLOT_MILLIS,
-    BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE, BIGQUERY_SCHEMA_METADATA_TOTAL_BYTES_BILLED,
+    BIGQUERY_SCHEMA_METADATA_QUERY_ID, BIGQUERY_SCHEMA_METADATA_SLOT_MILLIS, BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE,
+    BIGQUERY_SCHEMA_METADATA_TOTAL_BYTES_BILLED,
 };
 
 const SELECT: &str = "SELECT 21 + 21 AS answer";
@@ -69,10 +69,7 @@ fn result_schema_reports_the_query_job_id_and_field_metadata() {
     );
     let field = schema.field(0);
     assert_eq!(field.data_type(), &DataType::Int64);
-    assert_eq!(
-        field.metadata().get("BIGQUERY:type").map(String::as_str),
-        Some("INT64")
-    );
+    assert_eq!(field.metadata().get("BIGQUERY:type").map(String::as_str), Some("INT64"));
     assert_eq!(
         field.metadata().get("Type").map(String::as_str),
         Some("INTEGER"),
@@ -103,11 +100,7 @@ fn result_schema_reports_the_durable_job_id_instead_of_the_query_id() {
     );
     assert!(reader.next().is_none(), "an empty result stays empty");
     let requests = requests.join().unwrap();
-    assert_eq!(
-        job_gets(&requests),
-        1,
-        "the job supplies its statement type"
-    );
+    assert_eq!(job_gets(&requests), 1, "the job supplies its statement type");
     assert_eq!(requests.len(), 2, "the query and its metadata fetch");
 }
 
@@ -241,18 +234,9 @@ fn a_polled_result_fetches_the_job_for_the_final_statistics() {
 #[test]
 fn a_failed_job_fetch_leaves_the_result_readable_and_only_a_refusal_disables_storage_read() {
     for (failure, disabled) in [
-        (
-            google_rejection(500, "INTERNAL", "", "backend error"),
-            false,
-        ),
-        (
-            google_rejection(404, "NOT_FOUND", "", "job not found"),
-            false,
-        ),
-        (
-            google_rejection(403, "PERMISSION_DENIED", "", "denied"),
-            true,
-        ),
+        (google_rejection(500, "INTERNAL", "", "backend error"), false),
+        (google_rejection(404, "NOT_FOUND", "", "job not found"), false),
+        (google_rejection(403, "PERMISSION_DENIED", "", "denied"), true),
     ] {
         let status = failure.0;
         let (endpoint, requests) = capture_requests(vec![
@@ -278,10 +262,7 @@ fn a_failed_job_fetch_leaves_the_result_readable_and_only_a_refusal_disables_sto
         assert!(reader.next().is_none(), "the result still reads");
         drop(reader);
         assert_eq!(
-            statement
-                .context
-                .state
-                .storage_read_disabled("fixture-project"),
+            statement.context.state.storage_read_disabled("fixture-project"),
             disabled,
             "a {status} on jobs.get recorded the wrong Storage Read state"
         );

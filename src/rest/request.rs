@@ -21,8 +21,8 @@ use tokio_util::io::ReaderStream;
 use crate::cancellation::{Operation, gate};
 use crate::error::{append_remedy, driver_defect, google_error, invalid_argument};
 use crate::rest::client::{
-    MEDIA_RESPONSE_BODY_TIMEOUT, RestClient, TimeoutBudget, oversized_response_error,
-    timeout_error, transport_error, upload_stalled_error,
+    MEDIA_RESPONSE_BODY_TIMEOUT, RestClient, TimeoutBudget, oversized_response_error, timeout_error, transport_error,
+    upload_stalled_error,
 };
 use crate::rest::rejection::service_error;
 
@@ -264,12 +264,7 @@ impl<'a> Request<'a> {
     }
 
     /// A `PATCH` of a JSON document, guarded by `etag` when the caller has one.
-    pub(crate) fn patch(
-        url: &'a str,
-        etag: &'a str,
-        body: impl Into<bytes::Bytes>,
-        context: &'a str,
-    ) -> Self {
+    pub(crate) fn patch(url: &'a str, etag: &'a str, body: impl Into<bytes::Bytes>, context: &'a str) -> Self {
         Self {
             method: reqwest::Method::PATCH,
             etag,
@@ -351,10 +346,7 @@ pub(crate) async fn send(
     let CacheableResource::New { data: headers, .. } = headers else {
         return Err(driver_defect(format_args!(
             "{}",
-            naming(
-                "BigQuery credentials returned no headers for a fresh request",
-                context
-            )
+            naming("BigQuery credentials returned no headers for a fresh request", context)
         )));
     };
     // A media upload has no whole-request deadline, so it is bounded by its progress instead.
@@ -366,10 +358,7 @@ pub(crate) async fn send(
     });
     let mut builder = client.request(method, url, timeout).headers(headers);
     if let Some((content_type, body)) = body {
-        let RequestBody {
-            body,
-            content_length,
-        } = body;
+        let RequestBody { body, content_length } = body;
         let body = match &progress {
             Some(progress) => reqwest::Body::wrap(WatchedUpload {
                 body,
@@ -434,11 +423,7 @@ pub(crate) async fn send(
     if status == reqwest::StatusCode::UNAUTHORIZED
         && let Some(remedy) = client.unauthenticated_remedy.as_deref()
     {
-        let mut failure = service_error(
-            &naming("BigQuery refused the credentials", context),
-            status,
-            &body,
-        );
+        let mut failure = service_error(&naming("BigQuery refused the credentials", context), status, &body);
         append_remedy(&mut failure, remedy);
         return Err(failure);
     }
@@ -484,9 +469,7 @@ async fn read_body(
     // the time spent waiting for its headers.
     let mut deadline = match budget {
         TimeoutBudget::Request => None,
-        TimeoutBudget::QueryResult => {
-            Some((client.request_timeout, "query response-body progress"))
-        }
+        TimeoutBudget::QueryResult => Some((client.request_timeout, "query response-body progress")),
         TimeoutBudget::MediaUpload => Some((MEDIA_RESPONSE_BODY_TIMEOUT, "response-body")),
     }
     .map(|(window, what)| (tokio::time::Instant::now() + window, window, what));
@@ -536,12 +519,7 @@ async fn read_body(
 /// Both media uploads (`jobs.insert` for a CSV seed, `objects.insert` for a python-model source)
 /// use this shape. `boundary` is not searched for in the parts; callers derive it from
 /// [`crate::rest::jobs::next_identity`], whose random bits collide only by chance.
-pub(crate) fn multipart_related(
-    boundary: &str,
-    metadata: &[u8],
-    media: &[u8],
-    media_content_type: &str,
-) -> Vec<u8> {
+pub(crate) fn multipart_related(boundary: &str, metadata: &[u8], media: &[u8], media_content_type: &str) -> Vec<u8> {
     let (prefix, closing) = multipart_framing(boundary, metadata, media_content_type);
     let mut body = Vec::with_capacity(prefix.len() + media.len() + closing.len());
     body.extend_from_slice(&prefix);
@@ -552,11 +530,7 @@ pub(crate) fn multipart_related(
 
 /// The bytes before and after the media part, shared by the buffered and streamed builders.
 /// `src/dbt/csv_load/tests.rs` checks that the two agree byte for byte.
-fn multipart_framing(
-    boundary: &str,
-    metadata: &[u8],
-    media_content_type: &str,
-) -> (bytes::Bytes, bytes::Bytes) {
+fn multipart_framing(boundary: &str, metadata: &[u8], media_content_type: &str) -> (bytes::Bytes, bytes::Bytes) {
     let opening = format!("--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n");
     let separator = format!("\r\n--{boundary}\r\nContent-Type: {media_content_type}\r\n\r\n");
     let mut prefix = Vec::with_capacity(opening.len() + metadata.len() + separator.len());
@@ -583,24 +557,18 @@ pub(crate) fn multipart_related_file(
 ) -> Result<RequestBody> {
     let (prefix, closing) = multipart_framing(boundary, metadata, media_content_type);
     let framing_length = (prefix.len() + closing.len()) as u64;
-    let content_length = framing_length.checked_add(media_length).ok_or_else(|| {
-        invalid_argument("BigQuery CSV seed multipart body exceeds the HTTP content-length limit")
-    })?;
+    let content_length = framing_length
+        .checked_add(media_length)
+        .ok_or_else(|| invalid_argument("BigQuery CSV seed multipart body exceeds the HTTP content-length limit"))?;
 
-    let media = ReaderStream::with_capacity(
-        tokio::fs::File::from_std(media).take(media_length),
-        64 * 1024,
-    );
+    let media = ReaderStream::with_capacity(tokio::fs::File::from_std(media).take(media_length), 64 * 1024);
     let body = reqwest::Body::wrap(MultipartRelatedFileBody {
         prefix: Some(prefix),
         media,
         closing,
         remaining: content_length,
     });
-    Ok(RequestBody {
-        body,
-        content_length,
-    })
+    Ok(RequestBody { body, content_length })
 }
 
 #[cfg(test)]
@@ -641,8 +609,7 @@ mod tests {
         assert!(!start.started(), "{}", refused.message);
 
         // Read whole, then dropped unanswered: the request may have been acted on.
-        let (endpoint, server) =
-            crate::test_support::http::capture_requests_responding(1, |_| None);
+        let (endpoint, server) = crate::test_support::http::capture_requests_responding(1, |_| None);
         attempt(&format!("{endpoint}/submitted"), &start);
         server.served(1);
         assert!(start.started());
@@ -698,10 +665,7 @@ mod tests {
     struct UnusableCredentials;
 
     impl CredentialsProvider for UnusableCredentials {
-        async fn headers(
-            &self,
-            _extensions: Extensions,
-        ) -> Result<CacheableResource<HeaderMap>, CredentialsError> {
+        async fn headers(&self, _extensions: Extensions) -> Result<CacheableResource<HeaderMap>, CredentialsError> {
             Err(CredentialsError::new(
                 true,
                 "Fetching the token resulted in transient errors.",
@@ -770,10 +734,6 @@ mod tests {
             "{}",
             failure.message
         );
-        assert!(
-            failure.message.contains("bigquery.auth_type"),
-            "{}",
-            failure.message
-        );
+        assert!(failure.message.contains("bigquery.auth_type"), "{}", failure.message);
     }
 }

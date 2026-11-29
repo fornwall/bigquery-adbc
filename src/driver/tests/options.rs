@@ -3,9 +3,7 @@
 use super::*;
 use crate::test_support::errors::{assert_failure, assert_message_omits};
 use crate::test_support::http::ok;
-use crate::test_support::options::{
-    assert_string_option, option_string, set_option, set_option_error,
-};
+use crate::test_support::options::{assert_string_option, option_string, set_option, set_option_error};
 
 #[test]
 fn project_options_accept_opaque_identifiers_and_reject_unsafe_resource_segments() {
@@ -41,24 +39,13 @@ fn database_options_round_trip_and_redact_credentials() {
         "adbc.bigquery.sql.auth_type",
         BigQueryAuthenticationType::Anonymous,
     );
-    assert_eq!(
-        option_string(&database, Key::AuthenticationType),
-        "anonymous"
-    );
+    assert_eq!(option_string(&database, Key::AuthenticationType), "anonymous");
     let original_clients = database.clients().clone();
 
     set_option(&mut database, Key::Location, "EU");
     for (option, alias, value) in [
-        (
-            Key::ProjectId,
-            "adbc.bigquery.sql.project_id",
-            "fixture-project",
-        ),
-        (
-            Key::DatasetId,
-            "adbc.bigquery.sql.dataset_id",
-            "Sample_Dataset1",
-        ),
+        (Key::ProjectId, "adbc.bigquery.sql.project_id", "fixture-project"),
+        (Key::DatasetId, "adbc.bigquery.sql.dataset_id", "Sample_Dataset1"),
     ] {
         set_option(&mut database, alias, value);
         assert_eq!(option_string(&database, alias), value);
@@ -84,11 +71,7 @@ fn database_options_round_trip_and_redact_credentials() {
             Some("fixture-quota-project"),
         ),
         (Key::Endpoint, "127.0.0.1:1", Some("https://127.0.0.1:1")),
-        (
-            Key::StorageEndpoint,
-            "127.0.0.1:2",
-            Some("https://127.0.0.1:2"),
-        ),
+        (Key::StorageEndpoint, "127.0.0.1:2", Some("https://127.0.0.1:2")),
         (Key::AllowUntrustedEndpoint, "true", Some("true")),
         (
             Key::ImpersonationTargetPrincipal,
@@ -98,9 +81,7 @@ fn database_options_round_trip_and_redact_credentials() {
         (
             Key::ImpersonationDelegates,
             "first@fixture-project.iam.gserviceaccount.com, second@fixture-project.iam.gserviceaccount.com",
-            Some(
-                "first@fixture-project.iam.gserviceaccount.com,second@fixture-project.iam.gserviceaccount.com",
-            ),
+            Some("first@fixture-project.iam.gserviceaccount.com,second@fixture-project.iam.gserviceaccount.com"),
         ),
         (
             Key::ImpersonationScopes,
@@ -127,20 +108,13 @@ fn database_options_round_trip_and_redact_credentials() {
 
     let debug = format!("{database:?}");
     assert!(debug.contains("<redacted>"));
-    for secret in [
-        AUTHORIZED_USER_JSON,
-        "fixture-client-secret",
-        "fixture-refresh-token",
-    ] {
+    for secret in [AUTHORIZED_USER_JSON, "fixture-client-secret", "fixture-refresh-token"] {
         assert!(!debug.contains(secret));
     }
     database.new_connection().unwrap();
 
     set_option(&mut database, Key::AllowUntrustedEndpoint, "false");
-    assert_eq!(
-        option_string(&database, Key::AllowUntrustedEndpoint),
-        "false"
-    );
+    assert_eq!(option_string(&database, Key::AllowUntrustedEndpoint), "false");
     let kind = Key::AuthenticationCredentialsType;
     set_option(&mut database, kind, "");
     assert_string_option(&database, kind, None);
@@ -196,10 +170,7 @@ fn database_option_errors_do_not_disclose_payloads() {
         assert_message_omits(&error, &[SECRET, &rendered]);
     }
     assert!(!format!("{database:?}").contains(SECRET));
-    assert_eq!(
-        option_string(&database, Key::AllowUntrustedEndpoint),
-        "false"
-    );
+    assert_eq!(option_string(&database, Key::AllowUntrustedEndpoint), "false");
     assert_eq!(
         option_string(&database, Key::AuthenticationType),
         BigQueryAuthenticationType::Default.as_str()
@@ -236,18 +207,10 @@ fn rejected_option_values_name_their_key_and_the_accepted_form() {
             SECRET.to_owned(),
             "a Go duration such as 30m or 1h30m",
         ),
-        (
-            Key::ImpersonationLifetime,
-            "13h".to_owned(),
-            "at most 12 hours",
-        ),
+        (Key::ImpersonationLifetime, "13h".to_owned(), "at most 12 hours"),
     ] {
         let error = set_option_error(&mut database, option, value);
-        assert_failure(
-            &error,
-            Status::InvalidArguments,
-            &[option.as_str(), accepted_form],
-        );
+        assert_failure(&error, Status::InvalidArguments, &[option.as_str(), accepted_form]);
         assert_message_omits(&error, &[SECRET]);
     }
 }
@@ -265,9 +228,7 @@ fn option_statuses_are_specific() {
         database.get_option_int(unknown.clone()).unwrap_err(),
         database.get_option_double(unknown.clone()).unwrap_err(),
         database.get_option_bytes(unknown).unwrap_err(),
-        database
-            .get_option_int(Key::AuthenticationType.into())
-            .unwrap_err(),
+        database.get_option_int(Key::AuthenticationType.into()).unwrap_err(),
     ] {
         assert_eq!(error.status, Status::NotFound);
     }
@@ -283,11 +244,7 @@ fn the_user_agent_option_extends_the_drivers_own() {
 
     let mut database = new_database();
     assert_string_option(&database, OPTION, None);
-    for value in [
-        "my-app/1.0\nsecret",
-        "my-app/1.0\tsecret",
-        "my-\u{e4}pp/secret",
-    ] {
+    for value in ["my-app/1.0\nsecret", "my-app/1.0\tsecret", "my-\u{e4}pp/secret"] {
         let error = set_option_error(&mut database, OPTION, value);
         assert_eq!(error.status, Status::InvalidArguments, "{value:?}");
         assert_message_omits(&error, &["secret"]);
@@ -295,8 +252,7 @@ fn the_user_agent_option_extends_the_drivers_own() {
     set_option(&mut database, OPTION, "my-app/1.0 (team data)");
     assert_string_option(&database, OPTION, Some("my-app/1.0 (team data)"));
 
-    let (endpoint, captured) =
-        crate::test_support::http::capture_requests(vec![ok(serde_json::json!({}))]);
+    let (endpoint, captured) = crate::test_support::http::capture_requests(vec![ok(serde_json::json!({}))]);
     let credentials = google_cloud_auth::credentials::anonymous::Builder::new().build();
     let client = database.clients().rest_client().unwrap();
     database

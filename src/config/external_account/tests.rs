@@ -12,12 +12,13 @@ use crate::error::CredentialLayer;
 
 use crate::test_support::errors::{assert_failure, assert_message_omits};
 use crate::test_support::http::{
-    CapturedRequest, capture_requests, capture_requests_responding, capture_requests_until_stopped,
-    ok, redirect_once,
+    CapturedRequest, capture_requests, capture_requests_responding, capture_requests_until_stopped, ok, redirect_once,
 };
 
-const AUDIENCE: &str = "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/pool/providers/provider";
-const REQUEST_DATA: &str = "client_id=client&client_secret=s%2Becret+value&grant_type=client_credentials&scope=api%3A%2F%2Fsubject%2F.default";
+const AUDIENCE: &str =
+    "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/pool/providers/provider";
+const REQUEST_DATA: &str =
+    "client_id=client&client_secret=s%2Becret+value&grant_type=client_credentials&scope=api%3A%2F%2Fsubject%2F.default";
 
 fn settings(endpoint: &str) -> DatabaseConfig {
     DatabaseConfig {
@@ -94,23 +95,17 @@ fn external_account_posts_opaque_form_exchanges_jwt_and_shares_cached_headers() 
     let runtime = crate::runtime::new_runtime().unwrap();
     runtime.block_on(async {
         let mut settings = settings(&endpoint);
-        settings.quota_project = Some(
-            crate::identifiers::ProjectIdentifier::try_new_from("test", "quota-project").unwrap(),
-        );
+        settings.quota_project =
+            Some(crate::identifiers::ProjectIdentifier::try_new_from("test", "quota-project").unwrap());
         settings.impersonation.scopes = vec![
             Arc::from("https://www.googleapis.com/auth/bigquery"),
             Arc::from("https://www.googleapis.com/auth/drive"),
         ];
         let credentials = credentials(&settings, &endpoint);
-        let CacheableResource::New { entity_tag, data } =
-            credentials.headers(Extensions::new()).await.unwrap()
-        else {
+        let CacheableResource::New { entity_tag, data } = credentials.headers(Extensions::new()).await.unwrap() else {
             panic!("first headers must be new")
         };
-        assert_eq!(
-            data[http::header::AUTHORIZATION],
-            "Bearer google-access-token"
-        );
+        assert_eq!(data[http::header::AUTHORIZATION], "Bearer google-access-token");
         assert_eq!(data["x-goog-user-project"], "quota-project");
         let mut extensions = Extensions::new();
         extensions.insert::<EntityTag>(entity_tag);
@@ -130,24 +125,15 @@ fn external_account_posts_opaque_form_exchanges_jwt_and_shares_cached_headers() 
     };
     assert_eq!(idp.line, "POST /oauth?api_key=url-secret HTTP/1.1");
     assert_eq!(idp.header("accept"), Some("application/json"));
-    assert_eq!(
-        idp.header("content-type"),
-        Some("application/x-www-form-urlencoded")
-    );
+    assert_eq!(idp.header("content-type"), Some("application/x-www-form-urlencoded"));
     assert_eq!(idp.raw_body, REQUEST_DATA.as_bytes());
     assert_eq!(idp.header("authorization"), None);
     assert_eq!(sts.line, "POST /sts HTTP/1.1");
     let fields = form_fields(sts);
     assert_eq!(fields["audience"], AUDIENCE);
     assert_eq!(fields["subject_token"], "idp.jwt-token");
-    assert_eq!(
-        fields["subject_token_type"],
-        "urn:ietf:params:oauth:token-type:jwt"
-    );
-    assert_eq!(
-        fields["grant_type"],
-        "urn:ietf:params:oauth:grant-type:token-exchange"
-    );
+    assert_eq!(fields["subject_token_type"], "urn:ietf:params:oauth:token-type:jwt");
+    assert_eq!(fields["grant_type"], "urn:ietf:params:oauth:grant-type:token-exchange");
     assert_eq!(
         fields["scope"],
         "https://www.googleapis.com/auth/bigquery https://www.googleapis.com/auth/drive"
@@ -196,12 +182,10 @@ fn external_account_requires_discrete_inputs_and_rejects_unused_ones() {
             // The two STS options are unset in `settings`, so each gets a value here: every
             // external-account option must be refused under another authentication type.
             O::AuthenticationExternalAccountSubjectTokenType => {
-                config.external_account.subject_token_type =
-                    Some(Arc::from(SUBJECT_TOKEN_TYPES[1]));
+                config.external_account.subject_token_type = Some(Arc::from(SUBJECT_TOKEN_TYPES[1]));
             }
             O::AuthenticationExternalAccountTokenUrl => {
-                config.external_account.token_url =
-                    Some(Arc::from("https://sts.googleapis.com/v1/token"));
+                config.external_account.token_url = Some(Arc::from("https://sts.googleapis.com/v1/token"));
             }
             _ => unreachable!("every external-account option is covered above"),
         }
@@ -340,10 +324,7 @@ fn an_unreachable_identity_provider_is_an_io_failure_without_exposing_the_url() 
                 "failed to communicate with the external-account identity provider",
             ],
         );
-        assert_message_omits(
-            &failure,
-            &["127.0.0.1", "url-secret", REQUEST_DATA, "gcloud auth"],
-        );
+        assert_message_omits(&failure, &["127.0.0.1", "url-secret", REQUEST_DATA, "gcloud auth"]);
     });
 }
 
@@ -362,8 +343,7 @@ fn external_account_identity_provider_errors_classify_retryability() {
         (Some(403), false),
         (None, true),
     ] {
-        let (endpoint, server) =
-            capture_requests_responding(1, move |_| status.map(|status| (status, json!({}))));
+        let (endpoint, server) = capture_requests_responding(1, move |_| status.map(|status| (status, json!({}))));
         runtime.block_on(async {
             let provider = identity_provider(&endpoint);
             let error = provider.subject_token().await.unwrap_err();
@@ -379,10 +359,7 @@ fn external_account_identity_provider_errors_classify_retryability() {
 #[test]
 fn external_account_retries_transient_identity_provider_failure() {
     let (endpoint, server) = capture_requests(vec![
-        (
-            503,
-            json!({"error_description": "temporary provider failure"}),
-        ),
+        (503, json!({"error_description": "temporary provider failure"})),
         ok(json!({"access_token": "recovered-subject-token"})),
         (200, sts_response()),
     ]);
@@ -399,15 +376,10 @@ fn external_account_retries_transient_identity_provider_failure() {
             .with_backoff_policy(backoff)
             .build()
             .unwrap();
-        let CacheableResource::New { data, .. } =
-            credentials.headers(Extensions::new()).await.unwrap()
-        else {
+        let CacheableResource::New { data, .. } = credentials.headers(Extensions::new()).await.unwrap() else {
             panic!("expected headers")
         };
-        assert_eq!(
-            data[http::header::AUTHORIZATION],
-            "Bearer google-access-token"
-        );
+        assert_eq!(data[http::header::AUTHORIZATION], "Bearer google-access-token");
     });
     let requests = server.served(3);
     assert_eq!(requests[0].raw_body, requests[1].raw_body);
@@ -415,13 +387,10 @@ fn external_account_retries_transient_identity_provider_failure() {
 
 #[test]
 fn external_account_rejects_oversized_identity_provider_response() {
-    let (endpoint, server) =
-        capture_requests(vec![ok(json!({"access_token":"x".repeat(1024 * 1024)}))]);
+    let (endpoint, server) = capture_requests(vec![ok(json!({"access_token":"x".repeat(1024 * 1024)}))]);
     crate::runtime::new_runtime().unwrap().block_on(async {
         let error = mint_failure(&endpoint).await;
-        assert!(
-            crate::error::chain(&error).any(|cause| cause.to_string().contains("exceeds 1 MiB"))
-        );
+        assert!(crate::error::chain(&error).any(|cause| cause.to_string().contains("exceeds 1 MiB")));
         assert!(!error.is_transient());
     });
     server.join().unwrap();
@@ -457,35 +426,23 @@ fn external_account_refreshes_subject_and_google_tokens_without_rebuilding_crede
     ]);
     crate::test_support::block_on_paused_clock(async {
         let credentials = credentials(&settings(&endpoint), &endpoint);
-        let CacheableResource::New { entity_tag, data } =
-            credentials.headers(Extensions::new()).await.unwrap()
-        else {
+        let CacheableResource::New { entity_tag, data } = credentials.headers(Extensions::new()).await.unwrap() else {
             panic!("expected initial headers")
         };
-        assert_eq!(
-            data[http::header::AUTHORIZATION],
-            "Bearer google-access-token"
-        );
+        assert_eq!(data[http::header::AUTHORIZATION], "Bearer google-access-token");
         // Past the five-second expiry and the cache's ten-second refresh sleep: the expired
         // token makes this call wait for the refresh rather than return the cached headers.
         tokio::time::advance(Duration::from_secs(11)).await;
         let mut extensions = Extensions::new();
         extensions.insert(entity_tag);
-        let CacheableResource::New { data, .. } = credentials.headers(extensions).await.unwrap()
-        else {
+        let CacheableResource::New { data, .. } = credentials.headers(extensions).await.unwrap() else {
             panic!("expected refreshed headers")
         };
-        assert_eq!(
-            data[http::header::AUTHORIZATION],
-            "Bearer refreshed-google-token"
-        );
+        assert_eq!(data[http::header::AUTHORIZATION], "Bearer refreshed-google-token");
     });
     let requests = server.join().unwrap();
     assert_eq!(requests[0].raw_body, requests[2].raw_body);
-    assert_eq!(
-        form_fields(&requests[3])["subject_token"],
-        "refreshed-subject"
-    );
+    assert_eq!(form_fields(&requests[3])["subject_token"], "refreshed-subject");
 }
 
 /// The subject-token type and the STS endpoint are defaults rather than constants: an identity

@@ -10,10 +10,7 @@ const ORDERS: TableId<'static> = TableId {
 };
 
 fn fields_match(actual: &TableFieldSchema, expected: &TableFieldSchema) -> bool {
-    schemas_match(
-        &table_schema([actual.clone()]),
-        &table_schema([expected.clone()]),
-    )
+    schemas_match(&table_schema([actual.clone()]), &table_schema([expected.clone()]))
 }
 
 fn admits(table: TableFieldSchema, data: TableFieldSchema) -> bool {
@@ -78,11 +75,7 @@ fn incompatible_existing_schema_names_every_offending_column() {
     let actual = table_schema([
         field("order_id", "INT64"),
         field_mode("shipped_at", "TIMESTAMP", "REQUIRED"),
-        record(
-            "customer",
-            "RECORD",
-            [field("id", "INT64"), field("name", "STRING")],
-        ),
+        record("customer", "RECORD", [field("id", "INT64"), field("name", "STRING")]),
     ]);
     let expected = table_schema([
         field("order_id", "STRING"),
@@ -105,10 +98,7 @@ fn incompatible_existing_schema_names_every_offending_column() {
     let actual = table_schema([record(
         "customer",
         "STRUCT",
-        [
-            field("id", "INT64"),
-            field_mode("tier", "STRING", "REQUIRED"),
-        ],
+        [field("id", "INT64"), field_mode("tier", "STRING", "REQUIRED")],
     )]);
     let expected = table_schema([record(
         "customer",
@@ -150,11 +140,7 @@ fn incompatible_existing_schema_names_every_offending_column() {
 fn appending_resolves_columns_by_name_like_storage_write() {
     let actual = table_schema([
         field_mode("id", "INT64", "REQUIRED"),
-        record(
-            "customer",
-            "RECORD",
-            [field("id", "INT64"), field("name", "STRING")],
-        ),
+        record("customer", "RECORD", [field("id", "INT64"), field("name", "STRING")]),
         field_mode("tags", "STRING", "REPEATED"),
         field("note", "STRING"),
     ]);
@@ -288,10 +274,7 @@ fn appending_admits_parameterized_data_whose_domain_fits_the_column() {
 #[test]
 fn appending_admits_strings_that_storage_write_parses_or_keeps_unchanged() {
     for kind in ["JSON", "GEOGRAPHY"] {
-        assert!(
-            admits(field("value", kind), field("value", "STRING")),
-            "{kind}"
-        );
+        assert!(admits(field("value", kind), field("value", "STRING")), "{kind}");
         assert!(
             admits(
                 field_mode("value", kind, "REPEATED"),
@@ -312,10 +295,7 @@ fn appending_admits_strings_that_storage_write_parses_or_keeps_unchanged() {
             &table_schema([field("value", "STRING")])
         ));
     }
-    assert!(admits(
-        field("value", "STRING"),
-        field("value", "GEOGRAPHY")
-    ));
+    assert!(admits(field("value", "STRING"), field("value", "GEOGRAPHY")));
     assert!(!admits(field("value", "STRING"), field("value", "JSON")));
     assert!(!admits(field("value", "JSON"), field("value", "GEOGRAPHY")));
     assert!(!admits(field("value", "GEOGRAPHY"), field("value", "JSON")));
@@ -339,19 +319,13 @@ fn plain_bignumeric_is_wider_than_every_parameterized_bignumeric() {
     validate_existing_schema(ORDERS, Some(&plain), &plain).unwrap();
     assert_eq!(
         append_differences(&bounded, &plain),
-        [
-            "column \"amount\" is BIGNUMERIC(76, 38) NULLABLE in the table but BIGNUMERIC NULLABLE in the bound data"
-        ]
+        ["column \"amount\" is BIGNUMERIC(76, 38) NULLABLE in the table but BIGNUMERIC NULLABLE in the bound data"]
     );
 
     // The same distinction applies recursively and to the BIGDECIMAL REST alias.
     let nested = |column| table_schema([record("outer", "STRUCT", [column])]);
     let plain = nested(field_mode("amount", "BIGDECIMAL", "REPEATED"));
-    let bounded = nested(decimal(
-        field_mode("amount", "BIGNUMERIC", "REPEATED"),
-        76,
-        38,
-    ));
+    let bounded = nested(decimal(field_mode("amount", "BIGNUMERIC", "REPEATED"), 76, 38));
     validate_existing_schema(ORDERS, Some(&plain), &bounded).unwrap();
     assert_eq!(
         append_differences(&bounded, &plain),

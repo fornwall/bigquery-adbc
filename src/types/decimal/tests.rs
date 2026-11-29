@@ -1,8 +1,8 @@
 use arrow_schema::DataType;
 
 use super::{
-    BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE, BigQueryDecimalType, bigquery_decimal_data_type,
-    decimal_mapping, decimal_type_hint,
+    BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE, BigQueryDecimalType, bigquery_decimal_data_type, decimal_mapping,
+    decimal_type_hint,
 };
 
 /// A parameter-free BIGNUMERIC is the only mapping whose declared parameters would narrow the
@@ -11,20 +11,14 @@ use super::{
 #[test]
 fn only_the_widest_bignumeric_mapping_narrows_its_arrow_domain() {
     let mapping = |data_type| decimal_mapping(&data_type, None).unwrap();
-    assert!(
-        mapping(DataType::Decimal256(BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE))
-            .narrows_its_arrow_domain()
-    );
+    assert!(mapping(DataType::Decimal256(BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE)).narrows_its_arrow_domain());
     for data_type in [
         DataType::Decimal256(75, BIGNUMERIC_SCALE),
         DataType::Decimal256(38, 0),
         // Plain NUMERIC has no such gap: `Decimal128(38, 9)` is exactly its domain.
         DataType::Decimal128(38, 9),
     ] {
-        assert!(
-            !mapping(data_type.clone()).narrows_its_arrow_domain(),
-            "{data_type}"
-        );
+        assert!(!mapping(data_type.clone()).narrows_its_arrow_domain(), "{data_type}");
     }
 }
 
@@ -119,31 +113,20 @@ fn rejects_unrepresentable_and_malformed_arrow_decimals() {
         // unscaled integer, and 76 + 128 digits fit no BigQuery decimal.
         DataType::Decimal256(76, -128),
     ] {
-        assert!(
-            decimal_mapping(&data_type, None)
-                .unwrap_err()
-                .contains("Arrow decimal")
-        );
+        assert!(decimal_mapping(&data_type, None).unwrap_err().contains("Arrow decimal"));
     }
 }
 
 #[test]
 fn honors_compatible_explicit_bigquery_type() {
-    let mapping = decimal_mapping(
-        &DataType::Decimal256(38, 9),
-        Some(BigQueryDecimalType::BigNumeric),
-    )
-    .unwrap();
+    let mapping = decimal_mapping(&DataType::Decimal256(38, 9), Some(BigQueryDecimalType::BigNumeric)).unwrap();
     assert_eq!(mapping.bigquery_type, BigQueryDecimalType::BigNumeric);
     assert_eq!(mapping.storage_data_type(), DataType::Decimal256(38, 9));
 
     assert!(
-        decimal_mapping(
-            &DataType::Decimal128(38, 20),
-            Some(BigQueryDecimalType::Numeric),
-        )
-        .unwrap_err()
-        .contains("requested BigQuery NUMERIC")
+        decimal_mapping(&DataType::Decimal128(38, 20), Some(BigQueryDecimalType::Numeric),)
+            .unwrap_err()
+            .contains("requested BigQuery NUMERIC")
     );
 }
 

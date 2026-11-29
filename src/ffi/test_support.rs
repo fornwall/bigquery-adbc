@@ -65,9 +65,7 @@ pub(super) fn database_at(endpoint: &str) -> AdbcDatabase {
 }
 
 /// Call an entry point with a fresh 1.1.0 error, returning its status and the message it exported.
-pub(super) fn call(
-    entry_point: impl FnOnce(*mut AdbcError) -> AdbcStatusCode,
-) -> (AdbcStatusCode, Option<String>) {
+pub(super) fn call(entry_point: impl FnOnce(*mut AdbcError) -> AdbcStatusCode) -> (AdbcStatusCode, Option<String>) {
     let mut error = ADBC_ERROR_INIT;
     let status = entry_point(&raw mut error);
     let message = error_message(&error);
@@ -88,11 +86,7 @@ pub(super) fn assert_refused(
 }
 
 /// `Adbc*SetOption` with a string value.
-pub(super) fn set<H: FfiHandle>(
-    handle: &mut H,
-    key: &str,
-    value: &str,
-) -> (AdbcStatusCode, Option<String>) {
+pub(super) fn set<H: FfiHandle>(handle: &mut H, key: &str, value: &str) -> (AdbcStatusCode, Option<String>) {
     let (key, value) = (CString::new(key).unwrap(), CString::new(value).unwrap());
     call(|error| {
         // SAFETY: The handle is exclusively borrowed, and both C strings outlive the call.
@@ -151,11 +145,7 @@ pub(super) unsafe fn c_string(ptr: *const c_char) -> Option<String> {
         return None;
     }
     // SAFETY: Null was excluded; the caller guarantees a live NUL-terminated string.
-    Some(
-        unsafe { CStr::from_ptr(ptr) }
-            .to_string_lossy()
-            .into_owned(),
-    )
+    Some(unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned())
 }
 
 /// Hold the dispatch turn of the object in `slot` on a worker, like a blocked `ExecuteQuery`,
@@ -290,12 +280,7 @@ pub(super) fn nested_schema(depth: usize, released: &'static AtomicUsize) -> FFI
     }
     let mut root = node(c"+s", 1, first_link);
     root.release = Some(release_nested_schema);
-    root.private_data = Box::into_raw(Box::new(NestedSchema {
-        nodes,
-        links,
-        released,
-    }))
-    .cast::<c_void>();
+    root.private_data = Box::into_raw(Box::new(NestedSchema { nodes, links, released })).cast::<c_void>();
     // SAFETY: SchemaParts has ArrowSchema's layout, and root is a live schema whose release
     // callback owns everything it reaches. from_raw moves it out, leaving root released.
     unsafe { FFI_ArrowSchema::from_raw((&raw mut root).cast::<FFI_ArrowSchema>()) }
@@ -312,17 +297,12 @@ pub(super) fn bound_reader(stream: &mut FFI_ArrowArrayStream) -> Result<BoundStr
 /// An Arrow C stream's callback table and private data, for [`edit_stream`].
 #[repr(C)]
 pub(super) struct StreamParts {
-    pub(super) get_schema: Option<
-        unsafe extern "C" fn(*mut FFI_ArrowArrayStream, *mut FFI_ArrowSchema) -> std::ffi::c_int,
-    >,
+    pub(super) get_schema:
+        Option<unsafe extern "C" fn(*mut FFI_ArrowArrayStream, *mut FFI_ArrowSchema) -> std::ffi::c_int>,
     pub(super) get_next: Option<
-        unsafe extern "C" fn(
-            *mut FFI_ArrowArrayStream,
-            *mut arrow_array::ffi::FFI_ArrowArray,
-        ) -> std::ffi::c_int,
+        unsafe extern "C" fn(*mut FFI_ArrowArrayStream, *mut arrow_array::ffi::FFI_ArrowArray) -> std::ffi::c_int,
     >,
-    pub(super) get_last_error:
-        Option<unsafe extern "C" fn(*mut FFI_ArrowArrayStream) -> *const c_char>,
+    pub(super) get_last_error: Option<unsafe extern "C" fn(*mut FFI_ArrowArrayStream) -> *const c_char>,
     pub(super) release: Option<unsafe extern "C" fn(*mut FFI_ArrowArrayStream)>,
     pub(super) private_data: *mut c_void,
 }
@@ -339,10 +319,7 @@ const _: () = {
 /// test makes. Callback outputs must retain readable backing allocations until released, even
 /// when their metadata is deliberately invalid. If `edit` removes the release callback or
 /// changes private data, the caller must retain and eventually release the original ownership.
-pub(super) unsafe fn edit_stream(
-    stream: &mut FFI_ArrowArrayStream,
-    edit: impl FnOnce(&mut StreamParts),
-) {
+pub(super) unsafe fn edit_stream(stream: &mut FFI_ArrowArrayStream, edit: impl FnOnce(&mut StreamParts)) {
     // SAFETY: Both repr(C) structs have the Arrow C stream field order and identical field types;
     // size/alignment are checked above. The mutable borrow excludes concurrent callback access. The
     // caller preserves ownership and callback memory safety despite deliberate protocol errors.

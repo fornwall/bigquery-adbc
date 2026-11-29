@@ -15,8 +15,7 @@ use crate::rows::RestValue;
 use crate::runtime::new_runtime;
 use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::http::{
-    accept, capture_requests_gated, mock_listener, ok, read_captured_request, retire,
-    write_response,
+    accept, capture_requests_gated, mock_listener, ok, read_captured_request, retire, write_response,
 };
 
 fn row(value: usize) -> RestRow {
@@ -34,17 +33,13 @@ fn delivers_resident_rows_while_the_next_page_is_waiting() {
             let (requested, request_received) = tokio::sync::oneshot::channel();
             let (release, wait_for_release) = mpsc::channel();
             let (endpoint, captured) = capture_requests_gated(
-                vec![ok(
-                    json!({"jobComplete":true,"rows":[{"f":[{"v":"10000"}]}]}),
-                )],
+                vec![ok(json!({"jobComplete":true,"rows":[{"f":[{"v":"10000"}]}]}))],
                 // No wall-clock bound on the reader: a pager that withheld resident rows until
                 // this page arrived would never send the release, and the gate's own timeout
                 // then drops the page whose row the test waits for below.
                 move || {
                     requested.send(()).unwrap();
-                    wait_for_release
-                        .recv_timeout(Duration::from_secs(60))
-                        .is_ok()
+                    wait_for_release.recv_timeout(Duration::from_secs(60)).is_ok()
                 },
             );
             let runtime = new_runtime().unwrap();
@@ -59,9 +54,7 @@ fn delivers_resident_rows_while_the_next_page_is_waiting() {
             let schema = integer_schema();
             let (sink, mut batches) = ResultSink::for_test_reading(schema);
             let mut options = QueryResultOptions::default();
-            options
-                .set_prefetch_concurrency("prefetch", concurrency)
-                .unwrap();
+            options.set_prefetch_concurrency("prefetch", concurrency).unwrap();
             let producer = runtime.spawn(buffer_rest_query_results(pager, sink, options));
             runtime.block_on(async {
                 tokio::time::timeout(Duration::from_secs(5), request_received)
@@ -119,24 +112,16 @@ fn started_result_conversion_stops_on_drop_or_operation_cancellation() {
             }),
             0,
         );
-        started_receiver
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap();
+        started_receiver.recv_timeout(Duration::from_secs(5)).unwrap();
 
         if drop_tasks {
             drop(conversions);
-            stopped_receiver
-                .recv_timeout(Duration::from_secs(5))
-                .unwrap();
+            stopped_receiver.recv_timeout(Duration::from_secs(5)).unwrap();
             continue;
         }
-        adbc_core::CancelHandle::try_cancel(&crate::cancellation::OperationCancelHandle(
-            operation_cancellation,
-        ))
-        .unwrap();
-        stopped_receiver
-            .recv_timeout(Duration::from_secs(5))
+        adbc_core::CancelHandle::try_cancel(&crate::cancellation::OperationCancelHandle(operation_cancellation))
             .unwrap();
+        stopped_receiver.recv_timeout(Duration::from_secs(5)).unwrap();
         let converted = runtime.block_on(conversions.next()).unwrap().unwrap();
         assert!(converted.unwrap().is_none());
     }
@@ -151,32 +136,17 @@ fn the_conversion_window_bounds_in_flight_rows_by_bytes_as_well_as_count() {
     let mut conversions = ConversionTasks::new(ResultPipelineCancellation::new(None));
     assert!(conversions.may_start(1));
     conversions.push(spawn(), 2 * CONVERSION_WINDOW_BYTES);
-    assert!(
-        !conversions.may_start(10),
-        "a full byte window admitted a conversion"
-    );
+    assert!(!conversions.may_start(10), "a full byte window admitted a conversion");
 
-    runtime
-        .block_on(conversions.next())
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    runtime.block_on(conversions.next()).unwrap().unwrap().unwrap();
     assert!(conversions.may_start(1));
     conversions.push(spawn(), 1);
     assert!(conversions.may_start(2));
     assert!(!conversions.may_start(1), "the prefetch width was exceeded");
     conversions.push(spawn(), CONVERSION_WINDOW_BYTES - 1);
     assert!(!conversions.may_start(10));
-    runtime
-        .block_on(conversions.next())
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    runtime
-        .block_on(conversions.next())
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    runtime.block_on(conversions.next()).unwrap().unwrap().unwrap();
+    runtime.block_on(conversions.next()).unwrap().unwrap().unwrap();
     assert!(conversions.is_empty());
     assert_eq!(conversions.bytes, 0);
 }
@@ -190,9 +160,7 @@ fn a_skewed_page_charges_the_wide_batch_its_retained_allocation() {
         "x".repeat(PAYLOAD_BYTES),
         r#",{"f":[{"v":null}]}"#.repeat(ROWS - 1),
     );
-    let page = QueryResponse::decode(body.as_bytes(), "skewed fixture")
-        .unwrap()
-        .page();
+    let page = QueryResponse::decode(body.as_bytes(), "skewed fixture").unwrap().page();
     let previous_charge = (page.encoded_len / page.rows.len()) * BATCH_SIZE;
     let runtime = new_runtime().unwrap();
     let mut pager = QueryPager::new(
@@ -209,9 +177,7 @@ fn a_skewed_page_charges_the_wide_batch_its_retained_allocation() {
     assert_eq!(batch.len(), BATCH_SIZE);
     // The first row's initially unsized cell vector has capacity four; every later row learns
     // its single-cell width. Inline nulls allocate nothing outside those vectors.
-    let expected = PAYLOAD_BYTES
-        + (BATCH_SIZE + 3) * size_of::<RestValue>()
-        + BATCH_SIZE * size_of::<RestRow>();
+    let expected = PAYLOAD_BYTES + (BATCH_SIZE + 3) * size_of::<RestValue>() + BATCH_SIZE * size_of::<RestRow>();
     let charged = conversion_input_bytes(&batch);
     assert_eq!(charged, expected);
     assert!(previous_charge < PAYLOAD_BYTES / 8);
@@ -310,19 +276,14 @@ fn a_reader_pausing_past_the_request_timeout_does_not_repeat_a_page_request() {
         Some("next".to_owned()),
     );
     let schema = integer_schema();
-    let filler =
-        RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(vec![0]))]).unwrap();
+    let filler = RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(vec![0]))]).unwrap();
     let (sink, mut batches) = ResultSink::for_test_reading(schema);
     let values = runtime.block_on(async move {
         // Fill the reader's queue, so the first converted batch waits for the reader.
         for _ in 0..QUERY_RESULT_BUFFER_SIZE {
             assert!(sink.deliver(filler.clone()).await);
         }
-        let producer = tokio::spawn(buffer_rest_query_results(
-            pager,
-            sink,
-            QueryResultOptions::default(),
-        ));
+        let producer = tokio::spawn(buffer_rest_query_results(pager, sink, QueryResultOptions::default()));
         tokio::task::spawn_blocking(move || received.recv_timeout(EVENT_TIMEOUT))
             .await
             .unwrap()

@@ -4,11 +4,7 @@ use super::*;
 
 /// One failed attempt: the `jobs.query` response carrying the errors, then the `jobs.get` whose
 /// `status.errorResult` confirms them. `statement_type` feeds `reissuable_statement`.
-fn failed_attempt(
-    job_id: &str,
-    reason: &str,
-    statement_type: &str,
-) -> Vec<(u16, serde_json::Value)> {
+fn failed_attempt(job_id: &str, reason: &str, statement_type: &str) -> Vec<(u16, serde_json::Value)> {
     vec![
         ok(json!({
             "jobComplete": true,
@@ -63,13 +59,7 @@ fn terminal_transient_failures_reissue_three_times_with_fresh_request_ids() {
     assert!(failure.message.ends_with(
         " (Query: https://console.cloud.google.com/bigquery?project=project&j=bq:EU:job-3&page=queryresults)"
     ));
-    assert_eq!(
-        failure
-            .message
-            .matches("https://console.cloud.google.com/")
-            .count(),
-        1
-    );
+    assert_eq!(failure.message.matches("https://console.cloud.google.com/").count(), 1);
 
     let captured = captured.served(2 * (MAX_JOB_REISSUES + 1));
     let request_ids: HashSet<_> = captured
@@ -95,19 +85,11 @@ fn a_failed_script_is_reported_rather_than_run_again() {
         ("a statement BigQuery did not name", ""),
     ] {
         // Only one attempt's worth of responses: a second submission has nothing to answer it.
-        let (endpoint, captured) =
-            capture_requests(failed_attempt("job-0", "backendError", statement_type));
+        let (endpoint, captured) = capture_requests(failed_attempt("job-0", "backendError", statement_type));
         let failure = run(&endpoint, plan(StatementQueryOptions::default())).unwrap_err();
 
         assert_eq!(failure.status, Status::IO, "{what}");
-        assert!(
-            failure.message.contains("backendError: temporary"),
-            "{what}"
-        );
-        assert_eq!(
-            captured.join().unwrap().len(),
-            2,
-            "{what} was submitted more than once"
-        );
+        assert!(failure.message.contains("backendError: temporary"), "{what}");
+        assert_eq!(captured.join().unwrap().len(), 2, "{what} was submitted more than once");
     }
 }

@@ -17,9 +17,7 @@ use crate::query::{ExecutionProgress, QueryResultMode};
 use crate::rest::retry::MAX_ATTEMPTS;
 use crate::runtime::SharedRuntime;
 use crate::test_support::cancellation::{job_client, operation_at};
-use crate::test_support::http::{
-    CapturedRequest, capture_requests, capture_requests_until_stopped, error_body, ok,
-};
+use crate::test_support::http::{CapturedRequest, capture_requests, capture_requests_until_stopped, error_body, ok};
 
 /// The job every fixture below polls.
 fn reference() -> JobReference {
@@ -107,14 +105,8 @@ fn a_rejected_read_of_a_failed_job_becomes_the_terminal_failure_the_job_reports(
         terminal.errors[0].reason, "backendError",
         "the job's reason is reported, not the read's"
     );
-    assert!(
-        retryable_job_errors(&terminal.errors),
-        "backendError is reissuable"
-    );
-    assert_eq!(
-        terminal.job.as_ref().map(|job| job.job_id.as_str()),
-        Some("polled-job")
-    );
+    assert!(retryable_job_errors(&terminal.errors), "backendError is reissuable");
+    assert_eq!(terminal.job.as_ref().map(|job| job.job_id.as_str()), Some("polled-job"));
     assert_eq!(requests.len(), READS + 1, "the reads and one jobs.get");
     assert!(requests[READS].line.contains("/jobs/polled-job"));
 }
@@ -144,10 +136,7 @@ fn verified_terminal_jobs_are_not_cancelled_again() {
             progress: None,
             context: "test",
         };
-        match runtime
-            .block_on(verify_job(attempt, &reference, "SELECT"))
-            .unwrap()
-        {
+        match runtime.block_on(verify_job(attempt, &reference, "SELECT")).unwrap() {
             JobVerdict::Failed(terminal) => {
                 assert!(failed);
                 assert_eq!(terminal.job.unwrap().location.as_deref(), Some("EU"));
@@ -161,11 +150,7 @@ fn verified_terminal_jobs_are_not_cancelled_again() {
         let requests = server.stop();
         assert_eq!(requests.len(), if state == "DONE" { 1 } else { 2 });
         if state == "RUNNING" {
-            assert!(
-                requests[1]
-                    .path()
-                    .ends_with("/jobs/polled-job/cancel?location=EU")
-            );
+            assert!(requests[1].path().ends_with("/jobs/polled-job/cancel?location=EU"));
         }
     }
 }
@@ -309,8 +294,7 @@ fn a_finished_job_with_nothing_left_to_read_completes_without_a_read() {
             .as_str()
             .map(|rows| rows.parse().unwrap());
 
-        let (outcome, requests, metadata) =
-            poll_in(mode, after_rejected_reads(finished_with(&statistics)));
+        let (outcome, requests, metadata) = poll_in(mode, after_rejected_reads(finished_with(&statistics)));
 
         let Ok(page) = outcome else {
             panic!("{what}: a job proven successful was reported failed");
@@ -327,24 +311,11 @@ fn a_finished_job_with_nothing_left_to_read_completes_without_a_read() {
 /// budget the rejection stands, rather than an empty result or a false "without a result schema".
 #[test]
 fn a_finished_job_still_waits_for_a_read_that_supplies_what_the_caller_needs() {
-    let statement =
-        |statement_type| finished_with(&json!({"query": {"statementType": statement_type}}));
+    let statement = |statement_type| finished_with(&json!({"query": {"statementType": statement_type}}));
     for (what, mode, job) in [
-        (
-            "rows of a SELECT",
-            QueryResultMode::Rows,
-            statement("SELECT"),
-        ),
-        (
-            "rows of a script",
-            QueryResultMode::Rows,
-            statement("SCRIPT"),
-        ),
-        (
-            "rows of a procedure",
-            QueryResultMode::Rows,
-            statement("CALL"),
-        ),
+        ("rows of a SELECT", QueryResultMode::Rows, statement("SELECT")),
+        ("rows of a script", QueryResultMode::Rows, statement("SCRIPT")),
+        ("rows of a procedure", QueryResultMode::Rows, statement("CALL")),
         (
             "the schema of a SELECT run for its metadata",
             QueryResultMode::MetadataOnly,
@@ -378,13 +349,7 @@ fn a_finished_job_completed_without_a_read_publishes_its_cost() {
     }))));
     let (runtime, client) = job_client(&endpoint);
     let progress = ExecutionProgress::default();
-    let (outcome, _) = poll_through(
-        &runtime,
-        &client,
-        QueryResultMode::MetadataOnly,
-        None,
-        Some(&progress),
-    );
+    let (outcome, _) = poll_through(&runtime, &client, QueryResultMode::MetadataOnly, None, Some(&progress));
 
     assert!(outcome.is_ok());
     assert_eq!((progress.current(), progress.maximum()), (42.0, 42.0));
@@ -410,10 +375,7 @@ fn a_wait_outlasts_failed_requests_and_leaves_the_job_alone() {
         "rows": [{"f": [{"v": "7"}]}]
     }));
     for (what, mut responses) in [
-        (
-            "every request failing",
-            [failed_round(), failed_round()].concat(),
-        ),
+        ("every request failing", [failed_round(), failed_round()].concat()),
         (
             "reads failing for a job still running",
             [
@@ -433,13 +395,7 @@ fn a_wait_outlasts_failed_requests_and_leaves_the_job_alone() {
         let (runtime, client) = job_client(&endpoint);
         let client = client.with_wait_outage(Duration::from_secs(600));
         let (cancellation, operation) = tracked_job(&runtime, &endpoint);
-        let (outcome, _) = poll_through(
-            &runtime,
-            &client,
-            QueryResultMode::Rows,
-            Some(&operation),
-            None,
-        );
+        let (outcome, _) = poll_through(&runtime, &client, QueryResultMode::Rows, Some(&operation), None);
 
         let Ok(page) = outcome else {
             panic!("{what} ended the wait");
@@ -451,9 +407,7 @@ fn a_wait_outlasts_failed_requests_and_leaves_the_job_alone() {
         let requests = server.stop();
         assert_eq!(requests.len(), staged, "{what}");
         assert!(
-            requests
-                .iter()
-                .all(|request| !request.path().contains("/cancel")),
+            requests.iter().all(|request| !request.path().contains("/cancel")),
             "{what} cancelled the job"
         );
     }
@@ -488,13 +442,7 @@ fn a_wait_that_gives_up_says_the_job_may_still_be_running() {
     let (endpoint, requests) = capture_requests(responses);
     let (runtime, client) = job_client(&endpoint);
     let (_cancellation, operation) = tracked_job(&runtime, &endpoint);
-    let (outcome, _) = poll_through(
-        &runtime,
-        &client,
-        QueryResultMode::Rows,
-        Some(&operation),
-        None,
-    );
+    let (outcome, _) = poll_through(&runtime, &client, QueryResultMode::Rows, Some(&operation), None);
 
     let Err(AttemptFailure::Request(failure)) = outcome else {
         panic!("a spent outage budget must end the wait");
@@ -528,9 +476,7 @@ fn a_wait_with_no_operation_does_not_claim_to_cancel_the_job() {
         panic!("a spent outage budget must end the wait");
     };
     assert!(
-        failure
-            .message
-            .contains("s of failed requests; check the job"),
+        failure.message.contains("s of failed requests; check the job"),
         "{failure:?}"
     );
 }
@@ -545,8 +491,7 @@ fn a_rejection_no_fresh_job_could_answer_is_reported_without_describing_the_job(
         (400, "invalidQuery", 1),
         (404, "notFound", READS),
     ] {
-        let (outcome, requests, _) =
-            poll(std::iter::repeat_n((status, error_body(reason, "no")), reads).collect());
+        let (outcome, requests, _) = poll(std::iter::repeat_n((status, error_body(reason, "no")), reads).collect());
 
         let AttemptFailure::Request(failure) = outcome.expect_err("the poll must fail") else {
             panic!("{reason} must not reissue the query");
@@ -580,10 +525,7 @@ fn a_transient_failure_of_the_verification_fetch_does_not_fail_a_successful_quer
             panic!("one 503 on the verification fetch failed a successful query: {failure:?}")
         }
         Err(AttemptFailure::Terminal(terminal)) => {
-            panic!(
-                "a warning was reported as a terminal failure: {:?}",
-                terminal.errors
-            )
+            panic!("a warning was reported as a terminal failure: {:?}", terminal.errors)
         }
     };
     assert_eq!(page.rows.len(), 1);
@@ -611,15 +553,10 @@ fn an_undecodable_verification_body_reports_the_unverified_errors() {
         panic!("an unverified HTTP-200 error may not reissue the query");
     };
     assert!(
-        failure
-            .message
-            .starts_with("BigQuery query execution failed"),
+        failure.message.starts_with("BigQuery query execution failed"),
         "{failure:?}"
     );
-    assert!(
-        failure.message.contains("backendError: unverified"),
-        "{failure:?}"
-    );
+    assert!(failure.message.contains("backendError: unverified"), "{failure:?}");
     assert_eq!(requests.len(), 2, "the results read and one job fetch");
     assert!(!crate::error::has_job_verdict(&failure));
     assert!(
@@ -648,10 +585,7 @@ fn incomplete_warning_polls_same_default_location_job() {
         })),
     ]);
     let completed = run(&endpoint, plan_at(StatementQueryOptions::default(), None)).unwrap();
-    assert_eq!(
-        completed.metadata.job_reference.as_ref().unwrap().location,
-        None
-    );
+    assert_eq!(completed.metadata.job_reference.as_ref().unwrap().location, None);
 
     let captured = captured.served(2);
     assert!(captured[0].line.starts_with("POST "));
@@ -672,10 +606,7 @@ fn a_row_too_large_for_any_response_leaves_the_rows_to_storage_read() {
     let too_large = || (403, error_body("responseTooLarge", "exceeds max row limit"));
     let (endpoint, captured) = capture_requests(vec![
         too_large(),
-        (
-            409,
-            error_body("duplicate", "Already Exists: Job project:EU.job_large"),
-        ),
+        (409, error_body("duplicate", "Already Exists: Job project:EU.job_large")),
         too_large(),
         ok(json!({
             "jobComplete": true,
@@ -749,8 +680,7 @@ fn completed_warnings_are_verified_as_success_without_reissue() {
     let reference = json!({"projectId":"project","jobId":"job-1","location":"EU"});
     let warnings = json!([{"reason":"backendError","message":"warning"}]);
     for has_schema in [true, false] {
-        let mut response =
-            json!({"jobComplete": true, "jobReference": reference, "errors": warnings});
+        let mut response = json!({"jobComplete": true, "jobReference": reference, "errors": warnings});
         if has_schema {
             response["schema"] = json!({"fields":[]});
         }

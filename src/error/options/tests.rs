@@ -18,11 +18,7 @@ fn a_setter_refuses_with_not_implemented_and_a_getter_with_not_found() {
             Status::NotImplemented,
             "{key}"
         );
-        assert_eq!(
-            option_get_refusal("database", key).status,
-            Status::NotFound,
-            "{key}"
-        );
+        assert_eq!(option_get_refusal("database", key).status, Status::NotFound, "{key}");
     }
 }
 
@@ -86,9 +82,7 @@ fn an_option_known_at_another_scope_is_answered_with_the_scope_it_belongs_to() {
         );
         assert_eq!(
             option_get_refusal(kind, key).message,
-            format!(
-                "{unsupported}; that is a BigQuery {scope} option, so read it from the {scope}"
-            )
+            format!("{unsupported}; that is a BigQuery {scope} option, so read it from the {scope}")
         );
     }
 }
@@ -108,11 +102,7 @@ fn an_option_known_at_two_other_scopes_names_both() {
 #[test]
 fn a_statement_read_of_gos_project_or_dataset_names_the_statement_default() {
     for (key, option, what) in [
-        (
-            "adbc.bigquery.sql.project_id",
-            "default_project_id",
-            "project",
-        ),
+        ("adbc.bigquery.sql.project_id", "default_project_id", "project"),
         ("bigquery.dataset_id", "default_dataset_id", "dataset"),
     ] {
         assert_eq!(
@@ -141,11 +131,7 @@ fn a_standard_option_at_another_scope_is_answered_with_the_scope_it_belongs_to()
         ("connection", "adbc.ingest.mode", "statement"),
         ("connection", "uri", "database"),
         ("statement", "adbc.connection.autocommit", "connection"),
-        (
-            "connection",
-            crate::options::keys::OPTION_BIND_BY_NAME,
-            "statement",
-        ),
+        ("connection", crate::options::keys::OPTION_BIND_BY_NAME, "statement"),
     ] {
         let unsupported = format!("unsupported BigQuery {kind} option {key:?}");
         assert_eq!(
@@ -170,8 +156,7 @@ fn a_knowingly_refused_option_says_why() {
                        and the credential option it names, such as bigquery.auth.credentials";
     let progress = "; adbc.statement.exec.progress and adbc.statement.exec.max_progress are \
                     read-only; read them with AdbcStatementGetOptionDouble while an execute runs";
-    let job_mode =
-        "; ordinary queries allow optional job creation; partitioned execution requires a job";
+    let job_mode = "; ordinary queries allow optional job creation; partitioned execution requires a job";
     let arrow = "; inline Arrow query results are not implemented; results arrive as REST rows or \
                  an LZ4-compressed Storage Read stream";
     for (kind, key, reason) in [
@@ -180,16 +165,8 @@ fn a_knowingly_refused_option_says_why() {
         ("statement", "adbc.statement.exec.progress", progress),
         ("statement", "adbc.statement.exec.max_progress", progress),
         ("statement", "bigquery.query.use_legacy_sql", legacy),
-        (
-            "statement",
-            "adbc.bigquery.sql.query.use_legacy_sql",
-            legacy,
-        ),
-        (
-            "statement",
-            "BigQuery.Query.Disable_Flattened_Results",
-            legacy,
-        ),
+        ("statement", "adbc.bigquery.sql.query.use_legacy_sql", legacy),
+        ("statement", "BigQuery.Query.Disable_Flattened_Results", legacy),
         (
             "statement",
             "bigquery.query.allow_large_results",

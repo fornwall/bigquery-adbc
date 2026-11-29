@@ -99,9 +99,11 @@ fn literal_table_and_column_filters_preserve_depth_and_metadata_options() {
                     }
                 }
                 let requests = requests.served(1);
-                assert!(requests[0].path().starts_with(
-                    "/bigquery/v2/projects/test-project/datasets/a_b/tables/events_2026?"
-                ));
+                assert!(
+                    requests[0]
+                        .path()
+                        .starts_with("/bigquery/v2/projects/test-project/datasets/a_b/tables/events_2026?")
+                );
             }
         }
     }
@@ -129,22 +131,11 @@ fn literal_catalog_filters_do_not_expand_wildcards() {
         (Some("TEST-PROJECT"), 0),
         (Some(""), 0),
     ] {
-        let batch = only_batch(connection.get_objects(
-            ObjectDepth::Catalogs,
-            filter,
-            None,
-            None,
-            None,
-            None,
-        ));
+        let batch = only_batch(connection.get_objects(ObjectDepth::Catalogs, filter, None, None, None, None));
         assert_eq!(batch.num_rows(), rows, "{filter:?}");
     }
     let requests = requests.served(4);
-    for (request, project) in
-        requests
-            .iter()
-            .zip(["%25", "test-%25", "test_project", "TEST-PROJECT"])
-    {
+    for (request, project) in requests.iter().zip(["%25", "test-%25", "test_project", "TEST-PROJECT"]) {
         assert!(
             request
                 .path()
@@ -158,9 +149,7 @@ fn disabling_wildcards_keeps_unfiltered_dataset_and_table_listings() {
     for schema_filter in [None, Some("a_b")] {
         let mut responses = Vec::new();
         if schema_filter.is_none() {
-            responses.push(ok(
-                json!({"datasets": [{"datasetReference": {"datasetId": "a_b"}}]}),
-            ));
+            responses.push(ok(json!({"datasets": [{"datasetReference": {"datasetId": "a_b"}}]})));
         }
         responses.push(ok(
             json!({"tables": [listed_table("events_2026"), listed_table("other")]}),
@@ -202,8 +191,7 @@ fn literal_dataset_filters_preserve_empty_and_missing_results_and_permission_err
         let (endpoint, requests) = capture_requests(responses);
         let mut connection = anonymous_connection_at(&endpoint);
         set_option(&mut connection, OPTION, "true");
-        let result =
-            connection.get_objects(ObjectDepth::Schemas, None, Some(name), None, None, None);
+        let result = connection.get_objects(ObjectDepth::Schemas, None, Some(name), None, None, None);
         if code == 403 {
             let error = result.err().unwrap();
             assert_failure(&error, Status::Unauthorized, &["test-project.a_b"]);
@@ -229,8 +217,7 @@ fn disabling_object_wildcards_does_not_change_statistics_filters() {
     ]);
     let mut connection = anonymous_connection_at(&endpoint);
     set_option(&mut connection, OPTION, "true");
-    let batch =
-        only_batch(connection.get_statistics(Some("test-%"), Some("a_b"), Some("t_%"), false));
+    let batch = only_batch(connection.get_statistics(Some("test-%"), Some("a_b"), Some("t_%"), false));
     let schemas = child_structs(batch.column(1));
     assert_eq!(schemas.len(), 1);
     assert_eq!(string_at(schemas.column(0), 0), "axb");

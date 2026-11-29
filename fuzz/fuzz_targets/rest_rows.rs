@@ -20,9 +20,7 @@ use std::fmt::{Debug, Write as _};
 use std::ops::RangeInclusive;
 
 use arrow_array::cast::AsArray;
-use arrow_array::types::{
-    Date32Type, Decimal128Type, Time64MicrosecondType, TimestampMicrosecondType,
-};
+use arrow_array::types::{Date32Type, Decimal128Type, Time64MicrosecondType, TimestampMicrosecondType};
 use arrow_array::{Array, ArrowPrimitiveType, PrimitiveArray};
 use arrow_schema::DataType;
 use libfuzzer_sys::arbitrary::Unstructured;
@@ -96,17 +94,13 @@ impl Field {
             b'=' => self.mode = "NULLABLE",
             b'~' => self.mode = "SOMETIMES",
             b'p' => self.attributes.push_str(r#","precision":"10","scale":"2""#),
-            b'P' => self
-                .attributes
-                .push_str(r#","precision":"99","scale":"-1""#),
+            b'P' => self.attributes.push_str(r#","precision":"99","scale":"-1""#),
             b'm' => self.attributes.push_str(r#","maxLength":"8""#),
             b'%' => self.attributes.push_str(r#","timestampPrecision":"12""#),
-            b'+' => self.attributes.push_str(
-                r#","description":"d","collation":"und:ci","policyTags":{"names":["t"]}"#,
-            ),
-            b'&' => self
+            b'+' => self
                 .attributes
-                .push_str(r#","rangeElementType":{"type":"DATE"}"#),
+                .push_str(r#","description":"d","collation":"und:ci","policyTags":{"names":["t"]}"#),
+            b'&' => self.attributes.push_str(r#","rangeElementType":{"type":"DATE"}"#),
             b'\'' => self.name = "q`\"\\é".to_owned(),
             b'_' => self.name.clear(),
             _ => {}
@@ -131,10 +125,7 @@ fn parse_schema(spec: &[u8]) -> Vec<Field> {
         let index = level.children.len();
         match letter {
             b'{' | b'(' if depth <= MAX_DEPTH => {
-                open.push(Field::new(
-                    if letter == b'{' { "RECORD" } else { "STRUCT" },
-                    index,
-                ));
+                open.push(Field::new(if letter == b'{' { "RECORD" } else { "STRUCT" }, index));
             }
             b'}' | b')' if depth > 1 => close(&mut open),
             b'<' => {
@@ -165,10 +156,7 @@ fn parse_schema(spec: &[u8]) -> Vec<Field> {
 
 fn close(open: &mut Vec<Field>) {
     let record = open.pop().expect("a RECORD is open");
-    open.last_mut()
-        .expect("the root remains")
-        .children
-        .push(record);
+    open.last_mut().expect("the root remains").children.push(record);
 }
 
 fn render_fields(fields: &[Field], out: &mut String) {
@@ -254,25 +242,12 @@ fn push_cells(fields: &[Field], u: &mut Unstructured, out: &mut String) {
 
 /// Pushes a NULL, a value of some JSON shape, or mostly the value `push` writes. An exhausted
 /// input chooses NULL, which bounds the page by the input.
-fn push_shaped(
-    u: &mut Unstructured,
-    out: &mut String,
-    push: impl FnOnce(&mut Unstructured, &mut String),
-) {
+fn push_shaped(u: &mut Unstructured, out: &mut String, push: impl FnOnce(&mut Unstructured, &mut String)) {
     match u.int_in_range(0..=31_u8).unwrap_or(0) {
         0 => out.push_str("null"),
         1 => out.push_str(one_of(
             u,
-            &[
-                "7",
-                "-7",
-                "-1.5",
-                "1e400",
-                "true",
-                "[]",
-                r#"{"f":[]}"#,
-                r#""""#,
-            ],
+            &["7", "-7", "-1.5", "1e400", "true", "[]", r#"{"f":[]}"#, r#""""#],
         )),
         _ => push(u, out),
     }
@@ -308,9 +283,7 @@ fn cell_text(kind: &str, range_element: Option<&str>, u: &mut Unstructured) -> S
             match u.int_in_range(0..=3_u8).unwrap_or(0) {
                 0 => value.to_string(),
                 1 => format!("{value:e}"),
-                _ => {
-                    one_of(u, &["NaN", "Infinity", "-Infinity", "-0", "1e309", "0x1p3"]).to_owned()
-                }
+                _ => one_of(u, &["NaN", "Infinity", "-Infinity", "-0", "1e309", "0x1p3"]).to_owned(),
             }
         }
         "BOOLEAN" | "BOOL" => one_of(u, &["true", "false", "TRUE", "1"]).to_owned(),
@@ -365,12 +338,7 @@ fn near(u: &mut Unstructured, low: i64, high: i64) -> i64 {
 }
 
 fn date(u: &mut Unstructured) -> String {
-    format!(
-        "{:04}-{:02}-{:02}",
-        near(u, 1, 9_999),
-        near(u, 1, 12),
-        near(u, 1, 31)
-    )
+    format!("{:04}-{:02}-{:02}", near(u, 1, 9_999), near(u, 1, 12), near(u, 1, 31))
 }
 
 fn clock(u: &mut Unstructured) -> String {
@@ -419,9 +387,7 @@ fn base64(bytes: &[u8]) -> String {
         let bits = chunk
             .iter()
             .zip([16, 8, 0])
-            .fold(0_u32, |bits, (byte, shift)| {
-                bits | u32::from(*byte) << shift
-            });
+            .fold(0_u32, |bits, (byte, shift)| bits | u32::from(*byte) << shift);
         for index in 0..4 {
             text.push(if index <= chunk.len() {
                 char::from(ALPHABET[(bits >> (18 - 6 * index) & 63) as usize])
@@ -437,14 +403,8 @@ fn base64(bytes: &[u8]) -> String {
 /// wrong result instead of an error.
 fn check_values(array: &dyn Array) {
     match array.data_type() {
-        DataType::Date32 => in_range(
-            array.as_primitive::<Date32Type>(),
-            MIN_DATE_DAYS..=MAX_DATE_DAYS,
-        ),
-        DataType::Time64(_) => in_range(
-            array.as_primitive::<Time64MicrosecondType>(),
-            0..=DAY_MICROS - 1,
-        ),
+        DataType::Date32 => in_range(array.as_primitive::<Date32Type>(), MIN_DATE_DAYS..=MAX_DATE_DAYS),
+        DataType::Time64(_) => in_range(array.as_primitive::<Time64MicrosecondType>(), 0..=DAY_MICROS - 1),
         DataType::Timestamp(..) => in_range(
             array.as_primitive::<TimestampMicrosecondType>(),
             MIN_MICROS..=MAX_MICROS,
@@ -501,9 +461,6 @@ fuzz_target!(|data: &[u8]| {
                 check_values(column);
             }
         }
-        Err(message) => assert!(
-            !message.contains(CANARY),
-            "a failure echoes a cell: {message}"
-        ),
+        Err(message) => assert!(!message.contains(CANARY), "a failure echoes a cell: {message}"),
     }
 });

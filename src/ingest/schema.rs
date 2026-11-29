@@ -6,9 +6,7 @@
 
 use std::sync::Arc;
 
-use adbc_core::constants::{
-    ADBC_INGEST_OPTION_MODE, ADBC_INGEST_OPTION_MODE_REPLACE, ADBC_INGEST_OPTION_TARGET_TABLE,
-};
+use adbc_core::constants::{ADBC_INGEST_OPTION_MODE, ADBC_INGEST_OPTION_MODE_REPLACE, ADBC_INGEST_OPTION_TARGET_TABLE};
 use adbc_core::error::{Result, Status};
 use arrow_schema::{DataType, Field, Fields, IntervalUnit, Schema};
 
@@ -21,16 +19,12 @@ use crate::types::decimal::{
     bigquery_decimal_data_type, decimal_mapping, is_decimal_type,
 };
 use crate::types::{
-    ARROW_EXTENSION_METADATA_KEY, ARROW_EXTENSION_NAME_KEY, BIGQUERY_TYPE_METADATA_KEY,
-    BigQueryType, INGEST_FIELD, RangeElement, array_item_field, canonical_scalar_data_type,
-    case_duplicate, decimal_metadata_type_hint, extension_overridden_by_metadata, folded_name,
-    has_bigquery_extension, nested_array_error, range_field_element, scalar_arrow_field_type,
-    validate_schema_nesting,
+    ARROW_EXTENSION_METADATA_KEY, ARROW_EXTENSION_NAME_KEY, BIGQUERY_TYPE_METADATA_KEY, BigQueryType, INGEST_FIELD,
+    RangeElement, array_item_field, canonical_scalar_data_type, case_duplicate, decimal_metadata_type_hint,
+    extension_overridden_by_metadata, folded_name, has_bigquery_extension, nested_array_error, range_field_element,
+    scalar_arrow_field_type, validate_schema_nesting,
 };
-use crate::{
-    BIGQUERY_FIELD_METADATA_MAX_LENGTH, BIGQUERY_FIELD_METADATA_PRECISION,
-    BIGQUERY_FIELD_METADATA_SCALE,
-};
+use crate::{BIGQUERY_FIELD_METADATA_MAX_LENGTH, BIGQUERY_FIELD_METADATA_PRECISION, BIGQUERY_FIELD_METADATA_SCALE};
 
 pub(super) fn normalize_schema(schema: &Schema) -> Result<Schema> {
     validate_schema_nesting(schema.fields(), "BigQuery ingest")?;
@@ -61,18 +55,11 @@ pub(super) fn storage_write_schema(normalized: &Schema) -> Schema {
 fn storage_write_field(field: &Field, array_element: bool) -> Field {
     let data_type = match field.data_type() {
         DataType::List(item) => DataType::List(Arc::new(storage_write_field(item, true))),
-        DataType::Struct(fields) => DataType::Struct(
-            fields
-                .iter()
-                .map(|field| storage_write_field(field, false))
-                .collect(),
-        ),
-        DataType::Decimal128(_, _) if array_element => {
-            DataType::Decimal128(NUMERIC_PRECISION, NUMERIC_SCALE)
+        DataType::Struct(fields) => {
+            DataType::Struct(fields.iter().map(|field| storage_write_field(field, false)).collect())
         }
-        DataType::Decimal256(_, _) if array_element => {
-            DataType::Decimal256(BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE)
-        }
+        DataType::Decimal128(_, _) if array_element => DataType::Decimal128(NUMERIC_PRECISION, NUMERIC_SCALE),
+        DataType::Decimal256(_, _) if array_element => DataType::Decimal256(BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE),
         _ => return field.clone(),
     };
     field.clone().with_data_type(data_type)
@@ -90,21 +77,13 @@ fn normalize_field_with_decimal_type(
     field: &Field,
     inherited_decimal_type: Option<BigQueryDecimalType>,
 ) -> Result<Field> {
-    let decimal_type = decimal_metadata_type_hint(
-        field.data_type(),
-        field,
-        inherited_decimal_type,
-        INGEST_FIELD,
-    )?;
+    let decimal_type = decimal_metadata_type_hint(field.data_type(), field, inherited_decimal_type, INGEST_FIELD)?;
     let mut metadata = field.metadata().clone();
     let data_type = match declared_decimal_type(field, decimal_type)? {
         // The family goes on the field, since the declared shape alone can select the other.
         Some((family, data_type)) => {
             if !metadata.contains_key(BIGQUERY_TYPE_METADATA_KEY) {
-                metadata.insert(
-                    BIGQUERY_TYPE_METADATA_KEY.to_owned(),
-                    family.name().to_owned(),
-                );
+                metadata.insert(BIGQUERY_TYPE_METADATA_KEY.to_owned(), family.name().to_owned());
             }
             data_type
         }
@@ -113,9 +92,7 @@ fn normalize_field_with_decimal_type(
     // An extension annotation is a contract on its storage type, and Storage Write refuses a
     // known one, such as `arrow.uuid`, on storage that breaks it, or an `arrow.json` one on the
     // STRING column that `BIGQUERY:type` metadata chose instead.
-    if (&data_type != field.data_type() && !has_bigquery_extension(field))
-        || extension_overridden_by_metadata(field)
-    {
+    if (&data_type != field.data_type() && !has_bigquery_extension(field)) || extension_overridden_by_metadata(field) {
         metadata.remove(ARROW_EXTENSION_NAME_KEY);
         metadata.remove(ARROW_EXTENSION_METADATA_KEY);
     }
@@ -145,9 +122,7 @@ fn declared_decimal_type(
             field.name()
         ))
     };
-    let scale = metadata
-        .get(BIGQUERY_FIELD_METADATA_SCALE)
-        .map_or("0", String::as_str);
+    let scale = metadata.get(BIGQUERY_FIELD_METADATA_SCALE).map_or("0", String::as_str);
     let (Ok(precision), Ok(scale)) = (precision.parse::<i64>(), scale.parse::<i64>()) else {
         return Err(invalid("both must be integers"));
     };
@@ -170,29 +145,17 @@ fn declared_decimal_type(
 /// [`crate::ingest::normalize`] packs a struct's bounds into BigQuery's civil-datetime encoding,
 /// without which an `ARRAY<RANGE<DATETIME>>` column would be filled with raw epoch microseconds.
 /// A maximum length is checked against each string or byte element.
-fn normalize_array_item(
-    item: &Field,
-    decimal_type: Option<BigQueryDecimalType>,
-    list: &Field,
-) -> Result<Field> {
+fn normalize_array_item(item: &Field, decimal_type: Option<BigQueryDecimalType>, list: &Field) -> Result<Field> {
     let mut element = array_item_field(list, item)?;
     // `GetTableSchema` declares a decimal array's shape on the array column.
-    if is_decimal_type(item.data_type())
-        && !item
-            .metadata()
-            .contains_key(BIGQUERY_FIELD_METADATA_PRECISION)
-    {
-        for key in [
-            BIGQUERY_FIELD_METADATA_PRECISION,
-            BIGQUERY_FIELD_METADATA_SCALE,
-        ] {
+    if is_decimal_type(item.data_type()) && !item.metadata().contains_key(BIGQUERY_FIELD_METADATA_PRECISION) {
+        for key in [BIGQUERY_FIELD_METADATA_PRECISION, BIGQUERY_FIELD_METADATA_SCALE] {
             if let Some(value) = list.metadata().get(key) {
                 element.metadata_mut().insert(key.to_owned(), value.clone());
             }
         }
     }
-    let mut normalized =
-        normalize_field_with_decimal_type(&element, decimal_type)?.with_name(item.name());
+    let mut normalized = normalize_field_with_decimal_type(&element, decimal_type)?.with_name(item.name());
     // Only onto an element that can carry a length: on any other the list-level metadata is
     // rejected by `apply_max_length`, which names the list field rather than its `item`.
     if let Some(max_length) = list.metadata().get(BIGQUERY_FIELD_METADATA_MAX_LENGTH)
@@ -286,9 +249,7 @@ fn validate_field_name(name: &str) -> Result<()> {
         return Err(invalid_argument("BigQuery column name cannot be empty"));
     }
     match unwritable_name(name) {
-        Some(reason) => Err(invalid_argument(format!(
-            "BigQuery column name {name:?} {reason}"
-        ))),
+        Some(reason) => Err(invalid_argument(format!("BigQuery column name {name:?} {reason}"))),
         None => Ok(()),
     }
 }
@@ -309,9 +270,7 @@ fn unwritable_name(name: &str) -> Option<String> {
             first.to_string()
         ));
     }
-    if let Some(character) =
-        characters.find(|character| *character != '_' && !character.is_ascii_alphanumeric())
-    {
+    if let Some(character) = characters.find(|character| *character != '_' && !character.is_ascii_alphanumeric()) {
         return Some(format!(
             "contains {:?}, but Storage Write accepts only ASCII letters, digits, and \
              underscores in a column name",
@@ -319,12 +278,7 @@ fn unwritable_name(name: &str) -> Option<String> {
         ));
     }
     // Every accepted character is one ASCII byte, so the byte length is the character count.
-    (name.len() > 300).then(|| {
-        format!(
-            "is {} characters long; a column name cannot exceed 300",
-            name.len()
-        )
-    })
+    (name.len() > 300).then(|| format!("is {} characters long; a column name cannot exceed 300", name.len()))
 }
 
 /// The `CREATE OR REPLACE TABLE` statement that atomically replaces `quoted_table`, already
@@ -333,10 +287,7 @@ fn unwritable_name(name: &str) -> Option<String> {
 /// Only properties [`arrow_schema_to_bigquery`] produces are rendered, so table-level ones
 /// (partitioning, clustering, labels, description) are lost; a `replace` whose schema still
 /// matches keeps them through `TRUNCATE` instead.
-pub(super) fn create_or_replace_table_ddl(
-    quoted_table: &str,
-    schema: &TableSchema,
-) -> Result<String> {
+pub(super) fn create_or_replace_table_ddl(quoted_table: &str, schema: &TableSchema) -> Result<String> {
     let mut ddl = format!("CREATE OR REPLACE TABLE {quoted_table} (");
     write_field_list(&mut ddl, &schema.fields, "the bound data")?;
     ddl.push(')');
@@ -414,8 +365,7 @@ fn write_type(ddl: &mut String, field: &TableFieldSchema) -> Result<()> {
         // the next ingest's schema comparison reports as a difference, and a narrower decimal
         // would silently widen to the full NUMERIC domain.
         BigQueryType::Numeric | BigQueryType::BigNumeric if field.precision != 0 => {
-            write!(ddl, "{}({}, {})", kind.sql(), field.precision, field.scale)
-                .expect(cannot_render);
+            write!(ddl, "{}({}, {})", kind.sql(), field.precision, field.scale).expect(cannot_render);
         }
         BigQueryType::String | BigQueryType::Bytes if field.max_length != 0 => {
             write!(ddl, "{}({})", kind.sql(), field.max_length).expect(cannot_render);
@@ -457,9 +407,7 @@ pub(super) fn reject_repeated_timestamps(schema: &TableSchema) -> Result<()> {
 /// there is one.
 fn repeated_timestamp_path(fields: &[TableFieldSchema]) -> Option<String> {
     fields.iter().find_map(|field| {
-        if field.mode == "REPEATED"
-            && BigQueryType::from_rest(&field.r#type) == Some(BigQueryType::Timestamp)
-        {
+        if field.mode == "REPEATED" && BigQueryType::from_rest(&field.r#type) == Some(BigQueryType::Timestamp) {
             return Some(field.name.clone());
         }
         repeated_timestamp_path(&field.fields).map(|path| format!("{}.{path}", field.name))
@@ -470,11 +418,7 @@ fn arrow_field_to_bigquery(field: &Field) -> Result<TableFieldSchema> {
     if field.data_type() == &DataType::UInt64 {
         return Err(uint64_not_implemented(field.name()));
     }
-    let mode = if field.is_nullable() {
-        "NULLABLE"
-    } else {
-        "REQUIRED"
-    };
+    let mode = if field.is_nullable() { "NULLABLE" } else { "REQUIRED" };
     let mut result = TableFieldSchema {
         name: field.name().clone(),
         mode: mode.to_owned(),
@@ -497,9 +441,7 @@ fn arrow_field_to_bigquery(field: &Field) -> Result<TableFieldSchema> {
                 // Plain BIGNUMERIC carries the full i256 domain, including a partial 77th digit,
                 // so its Arrow type declares (76, 38) only when its metadata says so.
                 if !mapping.narrows_its_arrow_domain()
-                    || field
-                        .metadata()
-                        .contains_key(BIGQUERY_FIELD_METADATA_PRECISION)
+                    || field.metadata().contains_key(BIGQUERY_FIELD_METADATA_PRECISION)
                 {
                     result.precision = i64::from(mapping.precision);
                     result.scale = i64::from(mapping.scale);
@@ -513,8 +455,7 @@ fn arrow_field_to_bigquery(field: &Field) -> Result<TableFieldSchema> {
                     });
                 } else {
                     result.r#type = BigQueryType::Struct.rest().to_owned();
-                    result.fields =
-                        arrow_fields_to_bigquery(fields, &format!("column {:?}", field.name()))?;
+                    result.fields = arrow_fields_to_bigquery(fields, &format!("column {:?}", field.name()))?;
                 }
             }
             DataType::List(item) => {
@@ -560,10 +501,7 @@ fn arrow_fields_to_bigquery(fields: &Fields, owner: &str) -> Result<Vec<TableFie
              and {second:?}; rename one of them"
         )));
     }
-    fields
-        .iter()
-        .map(|field| arrow_field_to_bigquery(field))
-        .collect()
+    fields.iter().map(|field| arrow_field_to_bigquery(field)).collect()
 }
 
 /// Rejects an Arrow integer whose complete domain BigQuery cannot represent, unlike a parameter
@@ -579,17 +517,13 @@ fn apply_max_length(field: &Field, mut result: TableFieldSchema) -> Result<Table
     let Some(value) = field.metadata().get(BIGQUERY_FIELD_METADATA_MAX_LENGTH) else {
         return Ok(result);
     };
-    let max_length = value
-        .parse::<i64>()
-        .ok()
-        .filter(|value| *value > 0)
-        .ok_or_else(|| {
-            invalid_argument(format!(
-                "{BIGQUERY_FIELD_METADATA_MAX_LENGTH} metadata {value:?} on Arrow field {:?} must \
+    let max_length = value.parse::<i64>().ok().filter(|value| *value > 0).ok_or_else(|| {
+        invalid_argument(format!(
+            "{BIGQUERY_FIELD_METADATA_MAX_LENGTH} metadata {value:?} on Arrow field {:?} must \
                  be a positive integer",
-                field.name()
-            ))
-        })?;
+            field.name()
+        ))
+    })?;
     if !matches!(
         BigQueryType::from_rest(&result.r#type),
         Some(BigQueryType::String | BigQueryType::Bytes)
@@ -654,12 +588,7 @@ pub(super) fn validate_existing_schema(
         )));
     }
     let mut differences = Vec::new();
-    collect_append_differences(
-        &mut String::new(),
-        &actual.fields,
-        &expected.fields,
-        &mut differences,
-    );
+    collect_append_differences(&mut String::new(), &actual.fields, &expected.fields, &mut differences);
     if differences.is_empty() {
         return Ok(());
     }
@@ -677,13 +606,10 @@ pub(super) fn validate_existing_schema(
 /// The dotted path of the first column in `fields`, at any depth, whose name Storage Write cannot
 /// write, with the reason.
 fn unwritable_column(fields: &[TableFieldSchema]) -> Option<(String, String)> {
-    fields
-        .iter()
-        .find_map(|field| match unwritable_name(&field.name) {
-            Some(reason) => Some((field.name.clone(), reason)),
-            None => unwritable_column(&field.fields)
-                .map(|(path, reason)| (format!("{}.{path}", field.name), reason)),
-        })
+    fields.iter().find_map(|field| match unwritable_name(&field.name) {
+        Some(reason) => Some((field.name.clone(), reason)),
+        None => unwritable_column(&field.fields).map(|(path, reason)| (format!("{}.{path}", field.name), reason)),
+    })
 }
 
 /// Reports a target BigQuery described without a schema.
@@ -721,10 +647,7 @@ pub(super) fn resolve_column<'a>(
     name: &str,
 ) -> Option<&'a TableFieldSchema> {
     let named = |field: &&TableFieldSchema| field.name.eq_ignore_ascii_case(name);
-    fields
-        .get(index)
-        .filter(named)
-        .or_else(|| fields.iter().find(named))
+    fields.get(index).filter(named).or_else(|| fields.iter().find(named))
 }
 
 /// Walks the bound fields the way the Storage Write API resolves them, appending one message per
@@ -770,9 +693,7 @@ fn collect_append_differences(
     // Storage Write fills an omitted NULLABLE or REPEATED column with its default value, but
     // refuses an append that omits a REQUIRED one even when it has a default (observed).
     for (index, actual) in actual.iter().enumerate() {
-        if canonical_mode(&actual.mode) == "REQUIRED"
-            && resolve_column(expected, index, &actual.name).is_none()
-        {
+        if canonical_mode(&actual.mode) == "REQUIRED" && resolve_column(expected, index, &actual.name).is_none() {
             let column = quoted_column(path, &actual.name);
             differences.push(if actual.default_value_expression.is_some() {
                 format!(
@@ -836,8 +757,7 @@ impl FieldShape<'_> {
             (None, Some(_)) => self.kind == "BIGNUMERIC",
             (table, data) => table == data,
         };
-        let length_fits =
-            self.max_length == 0 || (data.max_length != 0 && data.max_length <= self.max_length);
+        let length_fits = self.max_length == 0 || (data.max_length != 0 && data.max_length <= self.max_length);
         // Storage Write parses a plain string as JSON text or WKT, as it parses one annotated
         // `arrow.json` or `geoarrow.wkt`, and keeps WKT as it is in a STRING column; it refuses an
         // `arrow.json` field for a STRING column (observed).
@@ -890,10 +810,7 @@ fn decimal_shape(field: &TableFieldSchema) -> Option<(i64, i64)> {
         _ => return None,
     };
     Some(if field.precision == 0 {
-        (
-            precision,
-            if field.scale == 0 { scale } else { field.scale },
-        )
+        (precision, if field.scale == 0 { scale } else { field.scale })
     } else {
         (field.precision, field.scale)
     })

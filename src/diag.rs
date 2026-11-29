@@ -131,9 +131,7 @@ fn format_line(timestamp: SystemTime, line: Arguments<'_>) -> String {
     // Diagnostics must not panic even if the system clock exceeds i64 epoch milliseconds.
     let millis = match timestamp.duration_since(UNIX_EPOCH) {
         Ok(elapsed) => i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX),
-        Err(before) => {
-            -i64::try_from(before.duration().as_nanos().div_ceil(1_000_000)).unwrap_or(i64::MAX)
-        }
+        Err(before) => -i64::try_from(before.duration().as_nanos().div_ceil(1_000_000)).unwrap_or(i64::MAX),
     };
     let seconds = millis.div_euclid(1_000);
     let (year, month, day) = civil_from_days(seconds.div_euclid(SECONDS_PER_DAY));
@@ -208,8 +206,6 @@ mod tests {
             assert_eq!(parse(value), None, "{value}");
         }
         // `enabled` admits a level and everything more severe.
-        assert!(
-            Level::Error < Level::Warn && Level::Warn < Level::Info && Level::Info < Level::Debug
-        );
+        assert!(Level::Error < Level::Warn && Level::Warn < Level::Info && Level::Info < Level::Debug);
     }
 }

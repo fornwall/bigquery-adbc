@@ -19,10 +19,7 @@ use crate::BigQueryDatabaseOption;
 use crate::cancellation::{self, Operation};
 use crate::clients::{DatasetKey, DatasetLocations};
 use crate::diag::diag;
-use crate::error::{
-    append_remedy, error, failure_reason, invalid_argument, job_name, with_job_link,
-    with_job_verdict,
-};
+use crate::error::{append_remedy, error, failure_reason, invalid_argument, job_name, with_job_link, with_job_verdict};
 use crate::identifiers::ProjectIdentifier;
 use crate::rest::client::RestClient;
 use crate::rest::json::{decode_json, encode_json};
@@ -124,17 +121,14 @@ impl JobReference {
         Self {
             project_id: project_id.to_owned(),
             job_id,
-            location: location
-                .filter(|location| !location.is_empty())
-                .map(ToOwned::to_owned),
+            location: location.filter(|location| !location.is_empty()).map(ToOwned::to_owned),
         }
     }
 
     /// Checks that `returned`, the job reference in `response`, names this job, and returns the
     /// canonical identity. Later requests use that identity, so a mismatch is caught here.
     pub(crate) fn confirm(&self, returned: Option<&Self>, response: &str) -> Result<Self> {
-        let returned = returned
-            .ok_or_else(|| invalid_data(format!("{response} contains no job reference")))?;
+        let returned = returned.ok_or_else(|| invalid_data(format!("{response} contains no job reference")))?;
         if returned.project_id.is_empty() || returned.job_id.is_empty() {
             return Err(invalid_data(format!(
                 "{response} contains an incomplete job reference {}",
@@ -187,12 +181,9 @@ impl JobReference {
 /// An authenticated response can resolve a project number to its textual ID. Once resolved,
 /// later responses must name that exact project; a different number is never an alias.
 fn matches_project(requested: &str, returned: &str) -> bool {
-    let is_number =
-        |value: &str| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit());
+    let is_number = |value: &str| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit());
     requested == returned
-        || (is_number(requested)
-            && !is_number(returned)
-            && ProjectIdentifier::try_new(returned).is_some())
+        || (is_number(requested) && !is_number(returned) && ProjectIdentifier::try_new(returned).is_some())
 }
 
 fn invalid_data(message: String) -> adbc_core::error::Error {
@@ -367,11 +358,7 @@ pub(crate) struct JobClient {
 }
 
 impl JobClient {
-    pub(crate) fn new(
-        credentials: Credentials,
-        configured_endpoint: Option<&str>,
-        http: RestClient,
-    ) -> Self {
+    pub(crate) fn new(credentials: Credentials, configured_endpoint: Option<&str>, http: RestClient) -> Self {
         Self {
             credentials,
             http,
@@ -496,15 +483,12 @@ impl JobClient {
                 operation,
                 &self.credentials,
                 &self.http,
-                Request::post_json(&url, request.body.clone(), &send_context)
-                    .with_start_signal(&start),
+                Request::post_json(&url, request.body.clone(), &send_context).with_start_signal(&start),
             )
             .await;
             may_exist |= may_have_created(&start, &response);
             let (class, failure) = match response {
-                Ok((reqwest::StatusCode::CONFLICT, body)) => {
-                    (RetryClass::Final, existing_job(&send_context, &body))
-                }
+                Ok((reqwest::StatusCode::CONFLICT, body)) => (RetryClass::Final, existing_job(&send_context, &body)),
                 Err(failure) if failure.status == Status::Cancelled => {
                     // A cancel that raced job visibility may have received 404; confirming the
                     // identity now that the submission has stopped gives it one more try, and the
@@ -532,11 +516,7 @@ impl JobClient {
                     .reconcile_submission(operation, &request.reference, what, Some(failure))
                     .await
                     .map_err(|mut failure| {
-                        relead(
-                            &mut failure,
-                            &error_context,
-                            &format!("failed to {send_context}"),
-                        );
+                        relead(&mut failure, &error_context, &format!("failed to {send_context}"));
                         may_still_run(failure, &request.reference, false)
                     });
             }
@@ -547,9 +527,7 @@ impl JobClient {
                 request.reference.job_id,
                 failure.status
             );
-            if let Err(cancelled) =
-                cancellation::sleep(operation, self.service_delays.delay(class, attempt)).await
-            {
+            if let Err(cancelled) = cancellation::sleep(operation, self.service_delays.delay(class, attempt)).await {
                 // A POST before this backoff may have been accepted, and a visibility-raced
                 // cancel then gets its one post-confirmation generation.
                 settle_submission(operation, &request.reference, may_exist);
@@ -579,11 +557,7 @@ impl JobClient {
         body: bytes::Bytes,
         start: &RequestStart,
     ) -> Result<QueryAnswer> {
-        let url = format!(
-            "{}/{}/queries",
-            self.projects,
-            escape_url_component(project_id)
-        );
+        let url = format!("{}/{}/queries", self.projects, escape_url_component(project_id));
         // A transport failure is a failure to submit; an error document is BigQuery rejecting the
         // query.
         let send_context = "submit the BigQuery jobs.query request";
@@ -618,10 +592,7 @@ impl JobClient {
                 Ok(body) => return Ok(QueryAnswer::Response(body)),
                 Err(rejected) => rejected,
             };
-            if !replayed_too_large
-                && attempt < MAX_ATTEMPTS
-                && failure_reason(&failure) == Some("responseTooLarge")
-            {
+            if !replayed_too_large && attempt < MAX_ATTEMPTS && failure_reason(&failure) == Some("responseTooLarge") {
                 replayed_too_large = true;
                 may_exist = true;
                 continue;
@@ -831,11 +802,7 @@ impl JobClient {
     }
 
     fn jobs_url(&self, reference: &JobReference) -> String {
-        format!(
-            "{}/{}/jobs",
-            self.projects,
-            escape_url_component(&reference.project_id)
-        )
+        format!("{}/{}/jobs", self.projects, escape_url_component(&reference.project_id))
     }
 
     fn job_url(&self, reference: &JobReference, suffix: &str) -> String {
@@ -850,12 +817,7 @@ impl JobClient {
         url
     }
 
-    fn query_results_url(
-        &self,
-        reference: &JobReference,
-        page_token: Option<&str>,
-        max_results: u32,
-    ) -> String {
+    fn query_results_url(&self, reference: &JobReference, page_token: Option<&str>, max_results: u32) -> String {
         let mut url = format!(
             "{}/{}/queries/{}?maxResults={max_results}&timeoutMs={QUERY_COMPLETION_WAIT_MS}&formatOptions.useInt64Timestamp=true",
             self.projects,
@@ -923,10 +885,7 @@ fn confirm_submission(operation: Option<&Operation>, reference: &JobReference) -
 /// to add its remedy. A 5xx is ambiguous. A `start` shared across attempts must be cleared while
 /// none may have created the job, or a later attempt that never reaches BigQuery reads as one
 /// that may have.
-pub(crate) fn may_have_created(
-    start: &RequestStart,
-    response: &Result<(reqwest::StatusCode, bytes::Bytes)>,
-) -> bool {
+pub(crate) fn may_have_created(start: &RequestStart, response: &Result<(reqwest::StatusCode, bytes::Bytes)>) -> bool {
     let refused = match response {
         Ok((status, _)) => {
             status.is_client_error()
@@ -1003,11 +962,7 @@ pub(crate) fn may_still_run(
 /// Ends a stopped submission's provisional identity: confirmed when the job may exist, and
 /// otherwise recorded as finished, so neither a cancel's retry nor the operation's end sends a
 /// `jobs.cancel` that could only answer 404.
-pub(crate) fn settle_submission(
-    operation: Option<&Operation>,
-    reference: &JobReference,
-    may_exist: bool,
-) {
+pub(crate) fn settle_submission(operation: Option<&Operation>, reference: &JobReference, may_exist: bool) {
     if let Some(operation) = operation {
         let _ = if may_exist {
             operation.register_job(reference)
@@ -1080,11 +1035,7 @@ impl InferredSubmission {
     /// Submits the job for a caller waiting under its operation.
     async fn insert(self) -> Result<bytes::Bytes> {
         let Some(operation) = self.operation.clone() else {
-            return self
-                .run()
-                .await
-                .map(|(_, body)| body)
-                .map_err(Unlocated::into_failure);
+            return self.run().await.map(|(_, body)| body).map_err(Unlocated::into_failure);
         };
         // Until the location is known, a cancel addresses the job without one, which reaches a
         // job in the US or EU multi-region. The located identity replaces it.
@@ -1141,8 +1092,8 @@ impl InferredSubmission {
         let mut may_exist = false;
         let failure = loop {
             attempt += 1;
-            let request = Request::post_json(&url, self.body.clone(), &self.send_context)
-                .with_start_signal(&self.start);
+            let request =
+                Request::post_json(&url, self.body.clone(), &self.send_context).with_start_signal(&self.start);
             let response = send(None, &self.client.credentials, &self.client.http, request).await;
             may_exist |= may_have_created(&self.start, &response);
             // As in `JobClient::query`: until an attempt may have created the job, a cancel or a
@@ -1220,11 +1171,7 @@ impl InferredSubmission {
 
     /// `failure` ended recovery of the job, which `reference` names as far as it is known and
     /// which may still run.
-    fn unrecovered(
-        &self,
-        mut failure: adbc_core::error::Error,
-        reference: &JobReference,
-    ) -> Unlocated {
+    fn unrecovered(&self, mut failure: adbc_core::error::Error, reference: &JobReference) -> Unlocated {
         // The last attempt's rejection is no verdict on the earlier ones.
         relead(
             &mut failure,
@@ -1329,10 +1276,7 @@ impl InferredSubmission {
             "{}?allUsers=false&projection=minimal&maxResults=100&minCreationTime={earliest}",
             self.client.jobs_url(&self.reference)
         );
-        let send_context = format!(
-            "find the location of BigQuery job {}",
-            job_name(&self.reference)
-        );
+        let send_context = format!("find the location of BigQuery job {}", job_name(&self.reference));
         let error_context = format!("failed to {send_context}");
         let mut pages = 0;
         for scan in 1..=MAX_RECONCILIATION_ATTEMPTS {
@@ -1389,8 +1333,7 @@ impl InferredSubmission {
             // A just-created job, or a temporarily unreachable region, may be absent from a
             // complete listing. Retry the scan without ever resubmitting the cancelled job.
             if scan < MAX_RECONCILIATION_ATTEMPTS {
-                tokio::time::sleep(self.client.prompt_delays.delay(RetryClass::Transient, scan))
-                    .await;
+                tokio::time::sleep(self.client.prompt_delays.delay(RetryClass::Transient, scan)).await;
             }
         }
         Ok(None)
@@ -1440,9 +1383,7 @@ fn located_by(requested: &JobReference, body: &[u8], response: &str) -> Result<J
 /// other wording names no job.
 fn duplicate_in(body: &[u8], project_id: &str) -> Option<JobReference> {
     let message = reason_message(body, "duplicate")?;
-    let (returned_project, job) = message
-        .strip_prefix("Already Exists: Job ")?
-        .rsplit_once(':')?;
+    let (returned_project, job) = message.strip_prefix("Already Exists: Job ")?.rsplit_once(':')?;
     if !matches_project(project_id, returned_project) {
         return None;
     }
@@ -1465,8 +1406,7 @@ pub(crate) fn duplicate(body: &[u8], reference: &JobReference) -> Option<JobRefe
 /// Appends `{separator}{name}={value}` (`separator` is `?` or `&`) when `value` is non-empty.
 fn append_parameter(url: &mut String, separator: char, name: &str, value: Option<&str>) {
     if let Some(value) = value.filter(|value| !value.is_empty()) {
-        write!(url, "{separator}{name}={}", escape_url_component(value))
-            .expect("writing to a String cannot fail");
+        write!(url, "{separator}{name}={}", escape_url_component(value)).expect("writing to a String cannot fail");
     }
 }
 

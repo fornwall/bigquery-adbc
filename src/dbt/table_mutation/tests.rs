@@ -11,9 +11,7 @@ use crate::rest::model::{TableFieldSchema, TableSchema};
 use crate::test_support::driver::{execute_option_only, test_statement, test_statement_at};
 use crate::test_support::errors::{assert_failure, assert_message_omits};
 use crate::test_support::http::{capture_requests, capture_requests_responding, error_body, ok};
-use crate::test_support::options::{
-    assert_string_option, option_string, set_option, set_option_error,
-};
+use crate::test_support::options::{assert_string_option, option_string, set_option, set_option_error};
 
 #[test]
 fn table_metadata_options_are_typed_sorted_atomic_and_secret_safe() {
@@ -48,22 +46,13 @@ fn table_metadata_options_are_typed_sorted_atomic_and_secret_safe() {
         "a rejected payload must not replace the previous value"
     );
     assert_eq!(
-        set_option_error(
-            &mut statement,
-            Key::UpdateColumnsPolicyTags,
-            r#"{"a":"not-an-array"}"#
-        )
-        .status,
+        set_option_error(&mut statement, Key::UpdateColumnsPolicyTags, r#"{"a":"not-an-array"}"#).status,
         Status::InvalidArguments
     );
 
     // Every other option is cleared by the empty string, and the fork cannot express a cleared
     // description either: it dispatches on a non-empty value.
-    set_option(
-        &mut statement,
-        Key::UpdateDescription,
-        "A documented relation.",
-    );
+    set_option(&mut statement, Key::UpdateDescription, "A documented relation.");
     set_option(&mut statement, Key::UpdateDescription, "");
     assert_string_option(&statement, Key::UpdateDescription, None);
     assert_eq!(
@@ -105,15 +94,9 @@ fn dbt_column_metadata_update_applies_dotted_paths_and_preserves_the_schema() {
     ]);
     let mut statement = test_statement_at(&endpoint);
     statement
-        .set_sql_query(
-            "-- adapter.update_columns via BigQuery REST API on `data-project.docs.model_array`",
-        )
+        .set_sql_query("-- adapter.update_columns via BigQuery REST API on `data-project.docs.model_array`")
         .unwrap();
-    set_option(
-        &mut statement,
-        Key::DestinationTable,
-        "data-project.docs.model_array",
-    );
+    set_option(&mut statement, Key::DestinationTable, "data-project.docs.model_array");
     set_option(
         &mut statement,
         Key::UpdateColumnsDescription,
@@ -184,10 +167,7 @@ fn dbt_column_metadata_update_applies_dotted_paths_and_preserves_the_schema() {
         "a dbt path resolves against the casing BigQuery stored, as BigQuery itself resolves it"
     );
     assert_eq!(stored_case["policyTags"]["names"], json!(["new-case-tag"]));
-    assert_eq!(
-        fields[2]["name"], "Customer",
-        "the stored casing is left alone"
-    );
+    assert_eq!(fields[2]["name"], "Customer", "the stored casing is left alone");
     assert_eq!(stored_case["name"], "Email");
     assert_eq!(requests[1].body.get("etag"), None);
     assert_eq!(requests[1].body.get("description"), None);
@@ -200,15 +180,12 @@ fn dbt_column_metadata_update_applies_dotted_paths_and_preserves_the_schema() {
 fn flexible_column_names_match_the_way_bigquery_folds_their_case() {
     // (column, the payload path naming it)
     let cases = [
-        ("\u{df}", "SS"),         // ß, which BigQuery treats as SS
-        ("\u{1e9e}", "\u{1e9e}"), // ẞ, distinct from ß
-        ("k", "K"),               // Latin k
-        ("\u{212a}", "\u{212a}"), // the Kelvin sign, distinct from k
-        ("\u{131}", "I"),         // dotless ı, which BigQuery treats as I
-        (
-            "\u{39f}\u{394}\u{39f}\u{3a3}",
-            "\u{3bf}\u{3b4}\u{3bf}\u{3c2}",
-        ), // ΟΔΟΣ named with a final sigma
+        ("\u{df}", "SS"),                                                 // ß, which BigQuery treats as SS
+        ("\u{1e9e}", "\u{1e9e}"),                                         // ẞ, distinct from ß
+        ("k", "K"),                                                       // Latin k
+        ("\u{212a}", "\u{212a}"),                                         // the Kelvin sign, distinct from k
+        ("\u{131}", "I"),                                                 // dotless ı, which BigQuery treats as I
+        ("\u{39f}\u{394}\u{39f}\u{3a3}", "\u{3bf}\u{3b4}\u{3bf}\u{3c2}"), // ΟΔΟΣ named with a final sigma
     ];
     let mut schema = TableSchema {
         fields: cases
@@ -237,10 +214,7 @@ fn flexible_column_names_match_the_way_bigquery_folds_their_case() {
 
 /// Both table metadata updates, which one statement runs columns first.
 const BOTH_UPDATES: [(Key, &str); 2] = [
-    (
-        Key::UpdateColumnsDescription,
-        r#"{"id":"Required identifier."}"#,
-    ),
+    (Key::UpdateColumnsDescription, r#"{"id":"Required identifier."}"#),
     (Key::UpdateDescription, "A documented relation."),
 ];
 
@@ -266,10 +240,7 @@ fn documented_model_update(endpoint: &str, updates: &[(Key, &str)]) -> BigQueryS
 #[test]
 fn dbt_table_description_update_patches_only_the_description_without_a_precondition() {
     let (endpoint, captured) = capture_requests(vec![ok(json!({}))]);
-    let mut statement = documented_model_update(
-        &endpoint,
-        &[(Key::UpdateDescription, "A documented relation.")],
-    );
+    let mut statement = documented_model_update(&endpoint, &[(Key::UpdateDescription, "A documented relation.")]);
     // dbt 2.0's `execute_with_options(sql = "", ...)` behind its query comment.
     statement
         .set_sql_query("/* bigquery-adbc: model.project.documented_model */\n")
@@ -278,16 +249,8 @@ fn dbt_table_description_update_patches_only_the_description_without_a_precondit
     assert_eq!(execute_option_only(&mut statement), (0, None));
 
     let requests = captured.join().unwrap();
-    assert_eq!(
-        requests.len(),
-        1,
-        "one table patch, with no ETag read before it"
-    );
-    assert!(
-        requests[0].line.starts_with("PATCH "),
-        "{}",
-        requests[0].line
-    );
+    assert_eq!(requests.len(), 1, "one table patch, with no ETag read before it");
+    assert!(requests[0].line.starts_with("PATCH "), "{}", requests[0].line);
     assert_eq!(
         requests[0].path(),
         "/bigquery/v2/projects/data-project/datasets/docs/tables/documented_model?fields=etag"
@@ -313,10 +276,7 @@ fn failed_table_patches_are_resent_with_the_same_body() {
     for failure in [
         (
             403,
-            error_body(
-                "rateLimitExceeded",
-                "Exceeded rate limits: too many table updates.",
-            ),
+            error_body("rateLimitExceeded", "Exceeded rate limits: too many table updates."),
         ),
         (429, error_body("rateLimitExceeded", "Too many requests.")),
         (503, error_body("backendError", "Backend error.")),
@@ -343,10 +303,7 @@ fn failed_table_patches_are_resent_with_the_same_body() {
             "Required identifier."
         );
         assert_eq!(requests[1].raw_body, requests[2].raw_body);
-        assert_eq!(
-            requests[3].body,
-            json!({"description": "A documented relation."})
-        );
+        assert_eq!(requests[3].body, json!({"description": "A documented relation."}));
         assert_eq!(requests[3].raw_body, requests[4].raw_body);
     }
 }
@@ -363,44 +320,29 @@ fn a_table_patch_transport_failure_names_its_operation_once() {
             "failed to update the description of BigQuery table data-project.docs.documented_model",
         ),
         (
-            (
-                Key::UpdateColumnsDescription,
-                r#"{"id":"Required identifier."}"#,
-            ),
+            (Key::UpdateColumnsDescription, r#"{"id":"Required identifier."}"#),
             true,
             "failed to update BigQuery column metadata for data-project.docs.documented_model",
         ),
     ] {
         let mut served = 0;
-        let (endpoint, captured) =
-            capture_requests_responding(attempts + usize::from(schema_read), move |_| {
-                served += 1;
-                // The schema read is answered; every patch is read whole and its connection
-                // closed without an answer.
-                (schema_read && served == 1)
-                    .then(|| ok(json!({"schema": {"fields": [{"name": "id", "type": "INTEGER"}]}})))
-            });
+        let (endpoint, captured) = capture_requests_responding(attempts + usize::from(schema_read), move |_| {
+            served += 1;
+            // The schema read is answered; every patch is read whole and its connection
+            // closed without an answer.
+            (schema_read && served == 1).then(|| ok(json!({"schema": {"fields": [{"name": "id", "type": "INTEGER"}]}})))
+        });
         let mut statement = documented_model_update(&endpoint, &[update]);
 
         let error = statement.execute_update().unwrap_err();
         assert_eq!(error.status, Status::IO);
         assert!(
-            error
-                .message
-                .starts_with(&format!("{context}: error sending request")),
+            error.message.starts_with(&format!("{context}: error sending request")),
             "{}",
             error.message
         );
-        assert_eq!(
-            error.message.matches(context).count(),
-            1,
-            "{}",
-            error.message
-        );
-        assert_eq!(
-            captured.join().unwrap().len(),
-            attempts + usize::from(schema_read)
-        );
+        assert_eq!(error.message.matches(context).count(), 1, "{}", error.message);
+        assert_eq!(captured.join().unwrap().len(), attempts + usize::from(schema_read));
     }
 }
 
@@ -410,10 +352,6 @@ fn table_metadata_updates_require_a_destination() {
         let mut statement = test_statement();
         set_option(&mut statement, update, value);
         let error = statement.execute_update().unwrap_err();
-        assert_failure(
-            &error,
-            Status::InvalidState,
-            &[Key::DestinationTable.as_str()],
-        );
+        assert_failure(&error, Status::InvalidState, &[Key::DestinationTable.as_str()]);
     }
 }

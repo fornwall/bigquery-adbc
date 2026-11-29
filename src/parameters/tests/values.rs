@@ -44,11 +44,7 @@ fn float_values_spell_non_finite_values_and_keep_a_signed_zero() {
     ] {
         assert_renders(col(Float32Array::from(vec![value])), "FLOAT64", expected);
     }
-    for (value, expected) in [
-        (F16::NAN, "NaN"),
-        (F16::INFINITY, "Infinity"),
-        (-F16::ZERO, "-0"),
-    ] {
+    for (value, expected) in [(F16::NAN, "NaN"), (F16::INFINITY, "Infinity"), (-F16::ZERO, "-0")] {
         assert_renders(col(Float16Array::from(vec![value])), "FLOAT64", expected);
     }
 }
@@ -58,18 +54,10 @@ fn float_values_spell_non_finite_values_and_keep_a_signed_zero() {
 /// rather than truncated.
 #[test]
 fn dates_and_times_are_bounded_by_bigquerys_calendar_and_a_day() {
-    for (days, expected) in [
-        (-719_162, "0001-01-01"),
-        (0, "1970-01-01"),
-        (2_932_896, "9999-12-31"),
-    ] {
+    for (days, expected) in [(-719_162, "0001-01-01"), (0, "1970-01-01"), (2_932_896, "9999-12-31")] {
         assert_renders(col(Date32Array::from(vec![days])), "DATE", expected);
     }
-    assert_renders(
-        col(Date64Array::from(vec![86_400_000])),
-        "DATE",
-        "1970-01-02",
-    );
+    assert_renders(col(Date64Array::from(vec![86_400_000])), "DATE", "1970-01-02");
     for days in [-719_163, 2_932_897] {
         assert_refused(
             col(Date32Array::from(vec![days])),
@@ -77,17 +65,11 @@ fn dates_and_times_are_bounded_by_bigquerys_calendar_and_a_day() {
         );
     }
     for millis in [86_400_001, -1, i64::MIN] {
-        assert_refused(
-            col(Date64Array::from(vec![millis])),
-            "not aligned to a UTC day",
-        );
+        assert_refused(col(Date64Array::from(vec![millis])), "not aligned to a UTC day");
     }
     // An aligned Date64 outside the calendar is a calendar failure, not an arithmetic one.
     let aligned = i64::MIN / 86_400_000 * 86_400_000;
-    assert_refused(
-        col(Date64Array::from(vec![aligned])),
-        "supported year range",
-    );
+    assert_refused(col(Date64Array::from(vec![aligned])), "supported year range");
 
     let times: [(ArrayRef, &str, ArrayRef, ArrayRef); 5] = [
         (
@@ -173,39 +155,23 @@ fn timestamps_round_down_to_microseconds_within_bigquerys_calendar() {
 /// ingest does, so two days are 48 hours on both paths.
 #[test]
 fn intervals_and_durations_render_in_googlesql_interval_form() {
-    let day_time = |days, millis| {
-        col(IntervalDayTimeArray::from(vec![IntervalDayTime::new(
-            days, millis,
-        )]))
-    };
+    let day_time = |days, millis| col(IntervalDayTimeArray::from(vec![IntervalDayTime::new(days, millis)]));
     let month_day_nano = |months, days, nanos| {
-        col(IntervalMonthDayNanoArray::from(vec![
-            IntervalMonthDayNano::new(months, days, nanos),
-        ]))
+        col(IntervalMonthDayNanoArray::from(vec![IntervalMonthDayNano::new(
+            months, days, nanos,
+        )]))
     };
     let cases = [
         (col(IntervalYearMonthArray::from(vec![-25])), "-2-1 0 0:0:0"),
         (day_time(-3, -14_706_008), "0-0 -3 -4:5:6.008000"),
         // Milliseconds cannot leave the range a day-time interval's days already bound.
         (day_time(0, i32::MIN), "0-0 0 -596:31:23.648000"),
-        (
-            month_day_nano(14, 3, 14_706_007_008_999),
-            "1-2 3 4:5:6.007008",
-        ),
+        (month_day_nano(14, 3, 14_706_007_008_999), "1-2 3 4:5:6.007008"),
         (month_day_nano(0, 0, -1_999), "0-0 0 -0:0:0.000001"),
-        (
-            month_day_nano(0, 0, i64::MIN),
-            "0-0 0 -2562047:47:16.854775",
-        ),
+        (month_day_nano(0, 0, i64::MIN), "0-0 0 -2562047:47:16.854775"),
         (col(DurationSecondArray::from(vec![-1])), "0-0 0 -0:0:1"),
-        (
-            col(DurationSecondArray::from(vec![172_800])),
-            "0-0 0 48:0:0",
-        ),
-        (
-            col(DurationSecondArray::from(vec![-172_800])),
-            "0-0 0 -48:0:0",
-        ),
+        (col(DurationSecondArray::from(vec![172_800])), "0-0 0 48:0:0"),
+        (col(DurationSecondArray::from(vec![-172_800])), "0-0 0 -48:0:0"),
         (col(DurationSecondArray::from(vec![90_061])), "0-0 0 25:1:1"),
         (
             col(DurationMillisecondArray::from(vec![14_706_008])),
@@ -223,10 +189,7 @@ fn intervals_and_durations_render_in_googlesql_interval_form() {
             col(DurationMicrosecondArray::from(vec![-MAX_INTERVAL_MICROS])),
             "0-0 0 -87840000:0:0",
         ),
-        (
-            col(DurationNanosecondArray::from(vec![1_999])),
-            "0-0 0 0:0:0.000001",
-        ),
+        (col(DurationNanosecondArray::from(vec![1_999])), "0-0 0 0:0:0.000001"),
         // A nanosecond duration cannot overflow: it only ever truncates.
         (
             col(DurationNanosecondArray::from(vec![i64::MIN])),
@@ -239,28 +202,17 @@ fn intervals_and_durations_render_in_googlesql_interval_form() {
 
     // BigQuery bounds an INTERVAL to +/-10,000 years, in months and in days alike.
     let out_of_range = "outside BigQuery's supported interval range";
-    assert_refused(
-        col(IntervalYearMonthArray::from(vec![120_001])),
-        out_of_range,
-    );
+    assert_refused(col(IntervalYearMonthArray::from(vec![120_001])), out_of_range);
     assert_refused(day_time(3_660_001, 0), out_of_range);
     for months in [i32::MIN, i32::MAX] {
         assert_refused(month_day_nano(months, 0, i64::MIN), out_of_range);
     }
     let overflow = "overflows microsecond precision";
     assert_refused(col(DurationSecondArray::from(vec![i64::MAX])), overflow);
-    assert_refused(
-        col(DurationMillisecondArray::from(vec![i64::MIN])),
-        overflow,
-    );
+    assert_refused(col(DurationMillisecondArray::from(vec![i64::MIN])), overflow);
     // An Arrow duration is the only bound value wider than an INTERVAL's time component, so the
     // driver refuses it rather than leaving BigQuery to refuse the formatted interval.
-    for micros in [
-        MAX_INTERVAL_MICROS + 1,
-        -MAX_INTERVAL_MICROS - 1,
-        i64::MAX,
-        i64::MIN,
-    ] {
+    for micros in [MAX_INTERVAL_MICROS + 1, -MAX_INTERVAL_MICROS - 1, i64::MAX, i64::MIN] {
         assert_refused(
             col(DurationMicrosecondArray::from(vec![micros])),
             &format!("time component {out_of_range}"),
@@ -276,15 +228,9 @@ fn converts_scalar_parameter_rows() {
     let batch = RecordBatch::try_from_iter([
         ("text", col(StringArray::from(vec![Some("hello"), None]))),
         ("integer", col(Int64Array::from(vec![Some(42), None]))),
-        (
-            "float",
-            col(Float64Array::from(vec![Some(f64::INFINITY), None])),
-        ),
+        ("float", col(Float64Array::from(vec![Some(f64::INFINITY), None]))),
         ("boolean", col(BooleanArray::from(vec![Some(true), None]))),
-        (
-            "bytes",
-            col(BinaryArray::from(vec![Some(&[1, 2, 3][..]), None])),
-        ),
+        ("bytes", col(BinaryArray::from(vec![Some(&[1, 2, 3][..]), None]))),
         ("numeric", col(numeric)),
     ])
     .unwrap();
@@ -378,16 +324,10 @@ fn bytes_parameters_encode_every_base64_padding_length() {
 
 #[test]
 fn converts_dictionary_parameter_rows() {
-    let dictionary: DictionaryArray<Int8Type> = vec![Some("first"), None, Some("second")]
-        .into_iter()
-        .collect();
-    let batch =
-        RecordBatch::try_from_iter(vec![("label", Arc::new(dictionary) as ArrayRef)]).unwrap();
+    let dictionary: DictionaryArray<Int8Type> = vec![Some("first"), None, Some("second")].into_iter().collect();
+    let batch = RecordBatch::try_from_iter(vec![("label", Arc::new(dictionary) as ArrayRef)]).unwrap();
 
-    for (row, expected) in [Some("first"), None, Some("second")]
-        .into_iter()
-        .enumerate()
-    {
+    for (row, expected) in [Some("first"), None, Some("second")].into_iter().enumerate() {
         let parameters = parameters_for_row(&batch, row, ParameterMode::Named).unwrap();
         assert_eq!(ptype(&parameters[0]).r#type, "STRING");
         assert_eq!(value_of(&parameters[0]), expected, "row {row}");
@@ -464,11 +404,10 @@ fn converts_rich_logical_parameter_rows() {
         Field::new("period", DataType::Struct(range_fields), true),
         "RANGE<DATE>",
     );
-    let json_field =
-        Field::new("document", DataType::Utf8, false).with_metadata(HashMap::from([(
-            "ARROW:extension:name".to_owned(),
-            "arrow.json".to_owned(),
-        )]));
+    let json_field = Field::new("document", DataType::Utf8, false).with_metadata(HashMap::from([(
+        "ARROW:extension:name".to_owned(),
+        "arrow.json".to_owned(),
+    )]));
     let batch = RecordBatch::try_new(
         Arc::new(Schema::new(vec![range_field, json_field])),
         vec![
@@ -496,21 +435,14 @@ fn converts_rich_logical_parameter_rows() {
         assert_eq!(json!(value(&parameters[0])), expected, "row {row}");
         assert_eq!(ptype(&parameters[1]).r#type, "JSON");
     }
-    let schema_parameters =
-        parameters_for_schema(batch.schema().as_ref(), ParameterMode::Named).unwrap();
+    let schema_parameters = parameters_for_schema(batch.schema().as_ref(), ParameterMode::Named).unwrap();
     assert_eq!(ptype(&schema_parameters[0]).r#type, "RANGE");
 }
 
 #[test]
 fn converts_nested_parameter_rows() {
-    let integers = ListArray::from_iter_primitive::<Int64Type, _, _>(vec![
-        Some(vec![Some(1), Some(2), Some(3)]),
-        None,
-    ]);
-    let fixed = FixedSizeListArray::from_iter_primitive::<Int64Type, _, _>(
-        vec![Some(vec![Some(7), Some(8)]), None],
-        2,
-    );
+    let integers = ListArray::from_iter_primitive::<Int64Type, _, _>(vec![Some(vec![Some(1), Some(2), Some(3)]), None]);
+    let fixed = FixedSizeListArray::from_iter_primitive::<Int64Type, _, _>(vec![Some(vec![Some(7), Some(8)]), None], 2);
     let labels = Arc::new(StringArray::from(vec!["first", "ignored"])) as ArrayRef;
     let flags = Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(vec![
         Some(vec![Some(4), Some(5)]),
@@ -557,10 +489,7 @@ fn converts_nested_parameter_rows() {
         ])
     );
     let nulls = parameters_for_row(&batch, 1, ParameterMode::Named).unwrap();
-    assert_eq!(
-        json!(nulls.iter().map(value).collect::<Vec<_>>()),
-        json!([{}, {}, {}])
-    );
+    assert_eq!(json!(nulls.iter().map(value).collect::<Vec<_>>()), json!([{}, {}, {}]));
 }
 
 /// A BigQuery array holds no NULL element: an array parameter carries no per-element nullability,
@@ -568,20 +497,15 @@ fn converts_nested_parameter_rows() {
 /// because they address their child differently.
 #[test]
 fn array_parameters_reject_null_elements_in_either_layout() {
-    let with_null_element: ArrayRef =
-        Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(vec![
-            Some(vec![Some(1)]),
-            Some(vec![Some(2), None]),
-        ]));
-    let fixed_with_null_element: ArrayRef =
-        Arc::new(FixedSizeListArray::from_iter_primitive::<Int64Type, _, _>(
-            vec![Some(vec![Some(1), Some(2)]), Some(vec![Some(3), None])],
-            2,
-        ));
-    for (name, column) in [
-        ("items", with_null_element),
-        ("fixed", fixed_with_null_element),
-    ] {
+    let with_null_element: ArrayRef = Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(vec![
+        Some(vec![Some(1)]),
+        Some(vec![Some(2), None]),
+    ]));
+    let fixed_with_null_element: ArrayRef = Arc::new(FixedSizeListArray::from_iter_primitive::<Int64Type, _, _>(
+        vec![Some(vec![Some(1), Some(2)]), Some(vec![Some(3), None])],
+        2,
+    ));
+    for (name, column) in [("items", with_null_element), ("fixed", fixed_with_null_element)] {
         let batch = RecordBatch::try_from_iter([(name, column)]).unwrap();
         let failure = parameters_for_row(&batch, 1, ParameterMode::Named).unwrap_err();
         assert_failure(
@@ -596,21 +520,13 @@ fn array_parameters_reject_null_elements_in_either_layout() {
 fn invalid_parameter_values_do_not_appear_in_errors() {
     let future_day = crate::types::temporal::days_from_civil(31_337, 1, 1);
     let cases = [
-        (
-            col(UInt64Array::from(vec![u64::MAX])),
-            "18446744073709551615",
-            "UInt64",
-        ),
+        (col(UInt64Array::from(vec![u64::MAX])), "18446744073709551615", "UInt64"),
         (
             col(Date32Array::from(vec![i32::try_from(future_day).unwrap()])),
             "31337",
             "year range",
         ),
-        (
-            col(Date64Array::from(vec![86_411_223])),
-            "86411223",
-            "not aligned",
-        ),
+        (col(Date64Array::from(vec![86_411_223])), "86411223", "not aligned"),
         (
             col(Time32SecondArray::from(vec![123_456])),
             "123456000000",
@@ -632,16 +548,12 @@ fn invalid_parameter_values_do_not_appear_in_errors() {
             "outside a day",
         ),
         (
-            col(TimestampMicrosecondArray::from(vec![
-                future_day * 86_400_000_000,
-            ])),
+            col(TimestampMicrosecondArray::from(vec![future_day * 86_400_000_000])),
             "31337",
             "year range",
         ),
         (
-            col(DurationMicrosecondArray::from(vec![
-                MAX_INTERVAL_MICROS + 123,
-            ])),
+            col(DurationMicrosecondArray::from(vec![MAX_INTERVAL_MICROS + 123])),
             "316224000000000123",
             "time component",
         ),
@@ -651,16 +563,14 @@ fn invalid_parameter_values_do_not_appear_in_errors() {
             "month component",
         ),
         (
-            col(IntervalDayTimeArray::from(vec![IntervalDayTime::new(
-                4_567_890, 0,
-            )])),
+            col(IntervalDayTimeArray::from(vec![IntervalDayTime::new(4_567_890, 0)])),
             "4567890",
             "day component",
         ),
         (
-            col(IntervalMonthDayNanoArray::from(vec![
-                IntervalMonthDayNano::new(234_567, 0, 0),
-            ])),
+            col(IntervalMonthDayNanoArray::from(vec![IntervalMonthDayNano::new(
+                234_567, 0, 0,
+            )])),
             "234567",
             "month component",
         ),
@@ -684,10 +594,7 @@ fn invalid_parameter_values_do_not_appear_in_errors() {
     for (array, secret, reason) in cases {
         let data_type = array.data_type().clone();
         let message = one_parameter_error(array);
-        assert!(
-            message.contains("\"value\" at row 0"),
-            "{data_type}: {message}"
-        );
+        assert!(message.contains("\"value\" at row 0"), "{data_type}: {message}");
         assert!(message.contains(reason), "{data_type}: {message}");
         assert!(!message.contains(secret), "{data_type}: {message}");
     }
@@ -702,10 +609,8 @@ fn array_parameters_reject_logical_null_elements() {
         )
         .unwrap(),
     );
-    let nested: ArrayRef = Arc::new(
-        DictionaryArray::<Int8Type>::try_new(Int8Array::from(vec![0, 1]), dictionary.clone())
-            .unwrap(),
-    );
+    let nested: ArrayRef =
+        Arc::new(DictionaryArray::<Int8Type>::try_new(Int8Array::from(vec![0, 1]), dictionary.clone()).unwrap());
     for values in [dictionary, nested, Arc::new(NullArray::new(2))] {
         let list = ListArray::new(
             Arc::new(Field::new("item", values.data_type().clone(), true)),
@@ -716,10 +621,7 @@ fn array_parameters_reject_logical_null_elements() {
         let batch = RecordBatch::try_from_iter([("items", Arc::new(list) as ArrayRef)]).unwrap();
         if !matches!(values.data_type(), DataType::Null) {
             let parameters = parameters_for_row(&batch, 0, ParameterMode::Named).unwrap();
-            assert_eq!(
-                value(&parameters[0]).array_values[0].value.as_deref(),
-                Some("visible")
-            );
+            assert_eq!(value(&parameters[0]).array_values[0].value.as_deref(), Some("visible"));
         }
         let failure = parameters_for_row(&batch, 1, ParameterMode::Named).unwrap_err();
         assert_failure(
@@ -779,12 +681,7 @@ fn preserves_empty_non_null_composite_parameter_values() {
         None,
     ]));
     let nested = StructArray::new(
-        vec![Arc::new(Field::new(
-            "values",
-            values.data_type().clone(),
-            true,
-        ))]
-        .into(),
+        vec![Arc::new(Field::new("values", values.data_type().clone(), true))].into(),
         vec![values.clone()],
         None,
     );
@@ -825,11 +722,7 @@ fn a_sliced_batch_binds_the_rows_it_shows() {
         None,
     ]);
     let fixed = FixedSizeListArray::from_iter_primitive::<Int64Type, _, _>(
-        vec![
-            Some(vec![Some(1), Some(2)]),
-            Some(vec![Some(3), Some(4)]),
-            None,
-        ],
+        vec![Some(vec![Some(1), Some(2)]), Some(vec![Some(3), Some(4)]), None],
         2,
     );
     let view = ListViewArray::new(
@@ -866,9 +759,7 @@ fn a_sliced_batch_binds_the_rows_it_shows() {
     }
     let last = batch.slice(1, 1);
     assert_eq!(
-        json!(value(
-            &parameters_for_row(&last, 0, ParameterMode::Named).unwrap()[1]
-        )),
+        json!(value(&parameters_for_row(&last, 0, ParameterMode::Named).unwrap()[1])),
         json!({"arrayValues": [{"value": "3"}, {"value": "4"}]})
     );
 }

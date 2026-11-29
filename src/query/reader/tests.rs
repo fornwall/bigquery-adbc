@@ -29,11 +29,7 @@ fn execution_at(runtime: &SharedRuntime, endpoint: &str) -> ExecutionContext {
 }
 
 /// An execution whose REST requests reach `endpoint` and whose read sessions reach `storage`.
-fn execution_with_storage(
-    runtime: &SharedRuntime,
-    endpoint: &str,
-    storage: &str,
-) -> ExecutionContext {
+fn execution_with_storage(runtime: &SharedRuntime, endpoint: &str, storage: &str) -> ExecutionContext {
     let mut config = crate::config::DatabaseConfig {
         authentication_type: crate::BigQueryAuthenticationType::Anonymous,
         ..crate::config::DatabaseConfig::default()
@@ -86,10 +82,7 @@ fn assert_cancelled(failure: ArrowError) {
         panic!("expected an external ADBC cancellation error, got {failure}");
     };
     assert_eq!(
-        source
-            .downcast_ref::<adbc_core::error::Error>()
-            .unwrap()
-            .status,
+        source.downcast_ref::<adbc_core::error::Error>().unwrap().status,
         Status::Cancelled
     );
 }
@@ -112,21 +105,11 @@ fn a_resident_result_reports_invalid_cells_on_iteration_once() {
 fn results_either_side_of_the_resident_limit_keep_every_row() {
     let execution = offline_execution();
     for row_count in [1, 32, 33] {
-        let values = (0..row_count)
-            .map(|value| value.to_string())
-            .collect::<Vec<_>>();
+        let values = (0..row_count).map(|value| value.to_string()).collect::<Vec<_>>();
         let values = values.iter().map(String::as_str).collect::<Vec<_>>();
-        let reader =
-            reader_from_rest_query(&execution, integer_result(&values), None, None).unwrap();
+        let reader = reader_from_rest_query(&execution, integer_result(&values), None, None).unwrap();
         let actual = reader
-            .flat_map(|batch| {
-                batch
-                    .unwrap()
-                    .column(0)
-                    .as_primitive::<Int64Type>()
-                    .values()
-                    .to_vec()
-            })
+            .flat_map(|batch| batch.unwrap().column(0).as_primitive::<Int64Type>().values().to_vec())
             .collect::<Vec<_>>();
         assert_eq!(actual, (0..row_count).collect::<Vec<i64>>(), "{row_count}");
     }
@@ -164,10 +147,7 @@ fn a_resident_result_reports_a_closed_conversion_pipeline_once() {
     };
     let failure = source.downcast_ref::<adbc_core::error::Error>().unwrap();
     assert_eq!(failure.status, Status::Internal);
-    assert!(
-        failure.message.contains("conversion pipeline shut down"),
-        "{failure}"
-    );
+    assert!(failure.message.contains("conversion pipeline shut down"), "{failure}");
     assert!(reader.next().is_none());
     assert_eq!(reader.schema().field(0).data_type(), &DataType::Int64);
 }
@@ -176,19 +156,9 @@ fn a_resident_result_reports_a_closed_conversion_pipeline_once() {
 fn a_resident_result_reports_cancellation_before_or_after_its_batch_once() {
     let execution = offline_execution();
     for after_batch in [false, true] {
-        let cancellation = Cancellation::new(
-            execution.runtime.clone(),
-            execution.state.clone(),
-            "statement",
-        );
+        let cancellation = Cancellation::new(execution.runtime.clone(), execution.state.clone(), "statement");
         let operation = cancellation.begin();
-        let inner = reader_from_rest_query(
-            &execution,
-            integer_result(&["7"]),
-            Some(operation.clone()),
-            None,
-        )
-        .unwrap();
+        let inner = reader_from_rest_query(&execution, integer_result(&["7"]), Some(operation.clone()), None).unwrap();
         let mut reader = operation_reader(inner, operation);
         if after_batch {
             assert_eq!(reader.next().unwrap().unwrap().num_rows(), 1);
@@ -199,10 +169,7 @@ fn a_resident_result_reports_cancellation_before_or_after_its_batch_once() {
 
         assert_cancelled(reader.next().unwrap().unwrap_err());
         assert!(reader.next().is_none());
-        assert_eq!(
-            handle.try_cancel().unwrap_err().status,
-            Status::InvalidState
-        );
+        assert_eq!(handle.try_cancel().unwrap_err().status, Status::InvalidState);
     }
 }
 
@@ -213,19 +180,11 @@ fn a_resident_result_waiting_for_the_shared_conversion_permit_can_be_cancelled()
 
     let runtime = crate::runtime::new_runtime_with_result_conversion_concurrency(1).unwrap();
     let execution = execution_at(&runtime, crate::test_support::UNREACHABLE_ENDPOINT);
-    let permit = runtime
-        .result_conversion_permits()
-        .try_acquire_owned()
-        .unwrap();
+    let permit = runtime.result_conversion_permits().try_acquire_owned().unwrap();
     let cancellation = Cancellation::new(runtime, execution.state.clone(), "statement");
     let operation = cancellation.begin();
-    let inner = reader_from_rest_query(
-        &execution,
-        integer_result(&["7"]),
-        Some(operation.clone()),
-        None,
-    )
-    .expect("creating a resident reader must not wait for row conversion");
+    let inner = reader_from_rest_query(&execution, integer_result(&["7"]), Some(operation.clone()), None)
+        .expect("creating a resident reader must not wait for row conversion");
     let mut reader = operation_reader(inner, operation);
     let (started, wait_for_start) = mpsc::sync_channel(0);
     let (finished, wait_for_finish) = mpsc::channel();
@@ -236,9 +195,7 @@ fn a_resident_result_waiting_for_the_shared_conversion_permit_can_be_cancelled()
         finished.send((first, exhausted)).unwrap();
     });
     wait_for_start.recv_timeout(Duration::from_secs(5)).unwrap();
-    let early = wait_for_finish
-        .recv_timeout(Duration::from_millis(100))
-        .ok();
+    let early = wait_for_finish.recv_timeout(Duration::from_millis(100)).ok();
     let finished_early = early.is_some();
     let cancelled = OperationCancelHandle(cancellation).try_cancel();
     let result = match early {
@@ -291,9 +248,8 @@ fn a_transient_failure_describing_the_job_is_retried() {
 fn empty_results_keep_metadata_and_empty_pages_follow_their_token() {
     let runtime = crate::runtime::new_runtime().unwrap();
     for paginated in [false, true] {
-        let (endpoint, server) = capture_requests_until_stopped(vec![ok(
-            json!({"jobComplete":true,"rows":[{"f":[{"v":"7"}]}]}),
-        )]);
+        let (endpoint, server) =
+            capture_requests_until_stopped(vec![ok(json!({"jobComplete":true,"rows":[{"f":[{"v":"7"}]}]}))]);
         let mut execution = execution_at(&runtime, &endpoint);
         execution.result_options.use_storage_read = false;
         let mut body = json!({
@@ -398,11 +354,7 @@ fn query_response_statistics_avoid_fetching_a_job_unless_the_statement_type_is_m
             "has_job={has_job}, omitted={omitted:?}"
         );
         for request in requests {
-            assert!(
-                request
-                    .line
-                    .starts_with("GET /bigquery/v2/projects/project/jobs/job?")
-            );
+            assert!(request.line.starts_with("GET /bigquery/v2/projects/project/jobs/job?"));
         }
     }
 }
@@ -442,11 +394,7 @@ fn only_rows_still_to_page_through_justify_a_storage_read() {
         let job_lookups = server
             .stop()
             .iter()
-            .filter(|request| {
-                request
-                    .line
-                    .starts_with("GET /bigquery/v2/projects/project/jobs/job?")
-            })
+            .filter(|request| request.line.starts_with("GET /bigquery/v2/projects/project/jobs/job?"))
             .count();
         assert_eq!(job_lookups, expected_requests, "page token {page_token:?}");
     }
@@ -463,9 +411,7 @@ fn a_result_too_large_for_rest_fails_without_storage_read() {
     );
     complete.metadata.rows_exceed_rest = true;
 
-    let failure = reader_from_rest_query(&execution, complete, None, None)
-        .err()
-        .unwrap();
+    let failure = reader_from_rest_query(&execution, complete, None, None).err().unwrap();
     assert_eq!(failure.status, Status::InvalidArguments);
     crate::test_support::errors::assert_message(
         &failure,
@@ -490,10 +436,7 @@ fn a_result_too_large_for_rest_keeps_the_storage_read_failure_details() {
             failure.details,
             Some(vec![("reason".to_owned(), b"rateLimitExceeded".to_vec())])
         );
-        crate::test_support::errors::assert_message(
-            &failure,
-            &["20 MiB", "BigQuery refused a Storage Read session"],
-        );
+        crate::test_support::errors::assert_message(&failure, &["20 MiB", "BigQuery refused a Storage Read session"]);
     }
 }
 
@@ -507,8 +450,7 @@ fn a_select_identified_by_job_metadata_requires_a_result_schema() {
             "statistics":{"query":{"statementType":"SELECT"}}
         });
         if job_schema {
-            job["statistics"]["query"]["schema"] =
-                json!({"fields":[{"name":"job_result","type":"STRING"}]});
+            job["statistics"]["query"]["schema"] = json!({"fields":[{"name":"job_result","type":"STRING"}]});
         }
         let (endpoint, server) = capture_requests_until_stopped(vec![(200, job)]);
         let execution = execution_at(&runtime, &endpoint);
@@ -526,11 +468,7 @@ fn a_select_identified_by_job_metadata_requires_a_result_schema() {
         if !query_schema && !job_schema {
             let failure = result.err().expect("SELECT requires a result schema");
             assert_eq!(failure.status, Status::InvalidData);
-            assert!(
-                failure
-                    .message
-                    .contains("completed without a result schema")
-            );
+            assert!(failure.message.contains("completed without a result schema"));
         } else {
             let mut reader = result.unwrap();
             let schema = reader.schema();
@@ -562,8 +500,7 @@ fn a_result_read_over_further_rest_pages_reports_it_once() {
         }
         (200, page)
     };
-    let (endpoint, server) =
-        capture_requests_until_stopped(vec![page("8", Some("third")), page("9", None)]);
+    let (endpoint, server) = capture_requests_until_stopped(vec![page("8", Some("third")), page("9", None)]);
     let mut execution = execution_at(&runtime, &endpoint);
     execution.result_options.use_storage_read = false;
     let complete = completed(
@@ -616,10 +553,7 @@ fn a_paginated_result_uses_storage_read_before_emitting_any_rest_rows() {
     );
     let (endpoint, server) = capture_requests_responding(1, |request| {
         Some(
-            if request
-                .path()
-                .starts_with("/bigquery/v2/projects/project/jobs/job?")
-            {
+            if request.path().starts_with("/bigquery/v2/projects/project/jobs/job?") {
                 ok(json!({
                     "jobReference":{"projectId":"project","jobId":"job","location":"US"},
                     "status":{"state":"DONE"},
@@ -646,11 +580,7 @@ fn a_paginated_result_uses_storage_read_before_emitting_any_rest_rows() {
     let complete = completed(&serde_json::to_vec(&body).unwrap());
     let mut reader = reader_from_rest_query(&execution, complete, None, None).unwrap();
     let batch = reader.next().unwrap().unwrap();
-    assert_eq!(
-        batch.num_rows(),
-        2,
-        "the first REST row was emitted separately"
-    );
+    assert_eq!(batch.num_rows(), 2, "the first REST row was emitted separately");
     let values = batch.column(0).as_string::<i32>();
     assert_eq!(values.value(0), "first");
     assert_eq!(values.value(1), wide);
@@ -674,16 +604,8 @@ fn read_through_storage_read(
     use crate::test_support::grpc::{MockPlan, StorageMock, ipc_messages};
 
     let runtime = crate::runtime::new_runtime().unwrap();
-    let schema = Arc::new(Schema::new(vec![Field::new(
-        "value",
-        DataType::Int64,
-        true,
-    )]));
-    let batch = RecordBatch::try_new(
-        schema.clone(),
-        vec![Arc::new(Int64Array::from(vec![1, 2, 3]))],
-    )
-    .unwrap();
+    let schema = Arc::new(Schema::new(vec![Field::new("value", DataType::Int64, true)]));
+    let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(vec![1, 2, 3]))]).unwrap();
     let (read_schema, messages) = ipc_messages(&schema, &[batch]);
     let storage = StorageMock::start(
         &runtime,
@@ -724,18 +646,16 @@ fn read_through_storage_read(
 #[test]
 fn a_storage_read_reads_the_result_table_as_of_the_jobs_end() {
     for (statistics, snapshot) in [
-        (
-            json!({"endTime": "1794392829005"}),
-            Some((1_794_392_829, 5_000_000)),
-        ),
+        (json!({"endTime": "1794392829005"}), Some((1_794_392_829, 5_000_000))),
         (json!({}), None),
     ] {
         let (rows, events, storage) = read_through_storage_read(&statistics);
         assert_eq!(rows, 3, "the rows came from the read session");
         assert_eq!(storage.session_snapshot_times(), [snapshot]);
         assert!(
-            events.iter().any(|event| event
-                == "DEBUG reading BigQuery job project:US.storage-diag through Storage Read"),
+            events
+                .iter()
+                .any(|event| event == "DEBUG reading BigQuery job project:US.storage-diag through Storage Read"),
             "{events:?}"
         );
     }

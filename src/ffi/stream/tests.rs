@@ -19,17 +19,13 @@ fn error_stream(error: ArrowError) -> FFI_ArrowArrayStream {
 }
 
 fn one_row_batch() -> RecordBatch {
-    RecordBatch::try_from_iter([("value", Arc::new(Int64Array::from(vec![7])) as ArrayRef)])
-        .unwrap()
+    RecordBatch::try_from_iter([("value", Arc::new(Int64Array::from(vec![7])) as ArrayRef)]).unwrap()
 }
 
 fn one_row_stream() -> FFI_ArrowArrayStream {
     let batch = one_row_batch();
     let schema = batch.schema();
-    export_reader(Box::new(RecordBatchIterator::new(
-        std::iter::once(Ok(batch)),
-        schema,
-    )))
+    export_reader(Box::new(RecordBatchIterator::new(std::iter::once(Ok(batch)), schema)))
 }
 
 /// Call `get_next` on one of this module's live streams, releasing any array it returns.
@@ -159,11 +155,7 @@ fn exports_plain_arrow_errors_by_what_they_say_failed() {
     let io = || std::io::Error::other("connection reset");
     let x = || "x".to_owned();
     for (error, errno, status) in [
-        (
-            ArrowError::NotYetImplemented(x()),
-            ENOSYS,
-            Status::NotImplemented,
-        ),
+        (ArrowError::NotYetImplemented(x()), ENOSYS, Status::NotImplemented),
         (ArrowError::MemoryError(x()), ENOMEM, Status::Internal),
         (ArrowError::IoError(x(), io()), EIO, Status::IO),
         (ArrowError::ParseError(x()), EIO, Status::InvalidData),
@@ -172,20 +164,12 @@ fn exports_plain_arrow_errors_by_what_they_say_failed() {
         (ArrowError::OffsetOverflowError(1), EIO, Status::InvalidData),
         // Variants the driver raises for unrelated failures say too little to be specific.
         (ArrowError::ComputeError(x()), EIO, Status::Unknown),
-        (
-            ArrowError::ExternalError(Box::new(io())),
-            EIO,
-            Status::Unknown,
-        ),
+        (ArrowError::ExternalError(Box::new(io())), EIO, Status::Unknown),
     ] {
         let label = format!("{error:?}");
         let mut stream = error_stream(error);
         assert_eq!(next(&mut stream), errno, "{label}");
-        assert_eq!(
-            error_from(&mut stream).0,
-            AdbcStatusCode::from(status),
-            "{label}"
-        );
+        assert_eq!(error_from(&mut stream).0, AdbcStatusCode::from(status), "{label}");
         release(&mut stream);
     }
 }
@@ -234,10 +218,7 @@ fn error_from_array_stream_exposes_the_pending_error() {
     release(&mut stream);
     let (status, exported) = error_from(&mut stream);
     assert!(exported.is_null());
-    assert_eq!(
-        status, 0xEE,
-        "status stays untouched for an unrecognized stream"
-    );
+    assert_eq!(status, 0xEE, "status stays untouched for an unrecognized stream");
 }
 
 /// adbc.h invalidates an error's fields only at its release callback, so asking again must return
@@ -319,10 +300,7 @@ fn error_from_array_stream_rejects_foreign_and_null_streams() {
     };
     let (status, error) = error_from(&mut foreign);
     assert!(error.is_null());
-    assert_eq!(
-        status, 0xEE,
-        "status stays untouched for an unrecognized stream"
-    );
+    assert_eq!(status, 0xEE, "status stays untouched for an unrecognized stream");
 }
 
 #[test]
@@ -531,10 +509,7 @@ fn an_exported_error_survives_a_later_callback_that_leaves_it_alone() {
     // SAFETY: The stream is live, so the error it owns is too; the C driver manager writes this
     // field through the pointer it was returned.
     unsafe { (*exported.cast_mut()).private_driver = std::ptr::null() };
-    assert_eq!(
-        message_of(exported).as_deref(),
-        Some("the query was cancelled")
-    );
+    assert_eq!(message_of(exported).as_deref(), Some("the query was cancelled"));
     // SAFETY: As above; the stream still owns the error and its details.
     assert_eq!(unsafe { error_get_detail_count(exported) }, 1);
 

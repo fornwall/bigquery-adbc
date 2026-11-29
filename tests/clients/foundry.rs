@@ -22,8 +22,8 @@ const SUITE: PytestSuite = PytestSuite {
 fn build_wheel(directory: &Path) -> PathBuf {
     progress("building release Python wheel");
     // Cargo checks freshness on every run, so this checkout's target directory is a safe cache.
-    let target_directory = std::env::var_os("CARGO_TARGET_DIR")
-        .unwrap_or_else(|| OsString::from(format!("{REPOSITORY_ROOT}/target")));
+    let target_directory =
+        std::env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| OsString::from(format!("{REPOSITORY_ROOT}/target")));
     run_checked(
         Command::new("uv")
             .args(["build", "--wheel", "--out-dir"])
@@ -53,11 +53,7 @@ fn install_wheel(python: &Path, wheel: &Path) {
             .arg(python)
             .arg(wheel),
     );
-    run_checked(
-        Command::new("uv")
-            .args(["pip", "check", "--python"])
-            .arg(python),
-    );
+    run_checked(Command::new("uv").args(["pip", "check", "--python"]).arg(python));
 }
 
 #[test]
@@ -86,10 +82,7 @@ fn inspect(arguments: &[&str]) {
             .pytest(&python)
             .args(arguments)
             .env("ADBC_BIGQUERY_DATASET", "foundry_collection_primary")
-            .env(
-                "ADBC_BIGQUERY_SECONDARY_DATASET",
-                "foundry_collection_secondary",
-            ),
+            .env("ADBC_BIGQUERY_SECONDARY_DATASET", "foundry_collection_secondary"),
     );
 }
 

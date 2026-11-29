@@ -23,11 +23,7 @@ fn clearing_the_ingest_target_keeps_the_sql_query() {
 fn setting_a_sql_query_clears_the_whole_ingest_target() {
     let mut statement = test_statement();
     set_option(&mut statement, OptionStatement::TargetTable, "events");
-    set_option(
-        &mut statement,
-        OptionStatement::TargetCatalog,
-        "fixture-project",
-    );
+    set_option(&mut statement, OptionStatement::TargetCatalog, "fixture-project");
     set_option(&mut statement, OptionStatement::TargetDbSchema, "dataset");
 
     statement.set_sql_query("SELECT 1").unwrap();
@@ -148,14 +144,8 @@ fn python_model_execution_follows_precedence_as_selectors_are_cleared() {
     let mut statement = test_statement();
     let selectors = [
         (Key::CreateBatchParent, Key::CreateBatchBatchYml),
-        (
-            Key::DataprocSubmitJobClusterName,
-            Key::DataprocSubmitJobGcsPath,
-        ),
-        (
-            Key::NotebookExecuteJobParent,
-            Key::NotebookExecuteJobGscPath,
-        ),
+        (Key::DataprocSubmitJobClusterName, Key::DataprocSubmitJobGcsPath),
+        (Key::NotebookExecuteJobParent, Key::NotebookExecuteJobGscPath),
         (Key::WriteGcsBucket, Key::WriteGcsObjectName),
     ];
     // Configure lower-precedence families last: setter order must not choose what executes.
@@ -166,11 +156,7 @@ fn python_model_execution_follows_precedence_as_selectors_are_cleared() {
 
     for (selector, missing) in selectors {
         let failure = statement.execute_update().unwrap_err();
-        assert_failure(
-            &failure,
-            Status::InvalidState,
-            &[missing.as_str(), "required"],
-        );
+        assert_failure(&failure, Status::InvalidState, &[missing.as_str(), "required"]);
         set_option(&mut statement, selector, "");
     }
     let failure = statement.execute_update().unwrap_err();
@@ -181,8 +167,7 @@ fn python_model_execution_follows_precedence_as_selectors_are_cleared() {
 /// pair is refused at execution, whichever was set first.
 #[test]
 fn a_table_metadata_update_cannot_be_combined_with_another_operation() {
-    let authorization =
-        r#"{"data-project.analytics.granted_view":[{"project":"data-project","dataset":"raw"}]}"#;
+    let authorization = r#"{"data-project.analytics.granted_view":[{"project":"data-project","dataset":"raw"}]}"#;
     for (option, value, family) in [
         (
             BqOption::AuthorizeViewToDatasets.into(),
@@ -235,17 +220,11 @@ fn a_table_metadata_update_cannot_be_combined_with_another_operation() {
     ] {
         for (update, update_value) in [
             (BqOption::UpdateDescription, "a combined table"),
-            (
-                BqOption::UpdateColumnsDescription,
-                r#"{"id":"Required identifier."}"#,
-            ),
+            (BqOption::UpdateColumnsDescription, r#"{"id":"Required identifier."}"#),
         ] {
             for update_first in [true, false] {
                 let mut statement = test_statement();
-                let mut settings = [
-                    (OptionStatement::from(update), update_value),
-                    (option.clone(), value),
-                ];
+                let mut settings = [(OptionStatement::from(update), update_value), (option.clone(), value)];
                 if !update_first {
                     settings.reverse();
                 }
@@ -290,11 +269,7 @@ fn a_table_metadata_update_cannot_be_combined_with_a_sql_query() {
         .set_sql_query("-- bigquery-adbc: model.project.table\n")
         .unwrap();
     let error = statement.execute_update().unwrap_err();
-    assert_failure(
-        &error,
-        Status::InvalidState,
-        &[BqOption::DestinationTable.as_str()],
-    );
+    assert_failure(&error, Status::InvalidState, &[BqOption::DestinationTable.as_str()]);
 }
 
 #[test]
@@ -309,12 +284,7 @@ fn strips_trailing_statement_terminators() {
 /// BigQuery rather than be refused as comment-only text.
 #[test]
 fn a_line_comment_ends_at_a_carriage_return_or_a_newline() {
-    for query in [
-        "-- c\rSELECT 1",
-        "# c\rSELECT 1",
-        "-- c\r\nSELECT 1",
-        "# c\nSELECT 1",
-    ] {
+    for query in ["-- c\rSELECT 1", "# c\rSELECT 1", "-- c\r\nSELECT 1", "# c\nSELECT 1"] {
         assert_eq!(skip_comments(query), "SELECT 1", "{query:?}");
     }
     assert_eq!(skip_comments("-- only a comment\r"), "");

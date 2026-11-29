@@ -4,8 +4,7 @@
 use adbc_core::{Connection as _, Database as _, Driver as _, Statement as _};
 
 use crate::{
-    BigQueryAuthenticationType, BigQueryConnection, BigQueryDatabaseOption, BigQueryDriver,
-    BigQueryStatement,
+    BigQueryAuthenticationType, BigQueryConnection, BigQueryDatabaseOption, BigQueryDriver, BigQueryStatement,
 };
 
 pub(crate) fn test_connection() -> BigQueryConnection {
@@ -19,29 +18,18 @@ pub(crate) fn test_connection_at(endpoint: &str) -> BigQueryConnection {
 /// A test connection with extra options, such as another service endpoint pointed at a mock.
 pub(crate) fn test_connection_with(
     endpoint: &str,
-    options: impl IntoIterator<
-        Item = (
-            adbc_core::options::OptionDatabase,
-            adbc_core::options::OptionValue,
-        ),
-    >,
+    options: impl IntoIterator<Item = (adbc_core::options::OptionDatabase, adbc_core::options::OptionValue)>,
 ) -> BigQueryConnection {
     let mut driver = BigQueryDriver::try_new().unwrap();
     let database = driver
         .new_database_with_opts(
             [
-                (
-                    BigQueryDatabaseOption::ProjectId.into(),
-                    "fixture-project".into(),
-                ),
+                (BigQueryDatabaseOption::ProjectId.into(), "fixture-project".into()),
                 (
                     BigQueryDatabaseOption::AuthenticationType.into(),
                     BigQueryAuthenticationType::Anonymous.into(),
                 ),
-                (
-                    BigQueryDatabaseOption::Endpoint.into(),
-                    endpoint.to_owned().into(),
-                ),
+                (BigQueryDatabaseOption::Endpoint.into(), endpoint.to_owned().into()),
                 (BigQueryDatabaseOption::Location.into(), "EU".into()),
             ]
             .into_iter()
@@ -54,10 +42,7 @@ pub(crate) fn test_connection_with(
 /// A test connection at `endpoint` with no `bigquery.location`, as from a dbt profile that omits
 /// `location`.
 pub(crate) fn unlocated_connection_at(endpoint: &str) -> BigQueryConnection {
-    test_connection_with(
-        endpoint,
-        [(BigQueryDatabaseOption::Location.into(), "".into())],
-    )
+    test_connection_with(endpoint, [(BigQueryDatabaseOption::Location.into(), "".into())])
 }
 
 pub(crate) fn test_statement() -> BigQueryStatement {
@@ -76,9 +61,7 @@ pub(crate) fn execute_option_only(statement: &mut BigQueryStatement) -> (i64, Op
     let schema = reader.schema();
     assert!(schema.fields().is_empty(), "{schema:?}");
     assert!(reader.next().is_none());
-    let job = schema
-        .metadata()
-        .get(crate::BIGQUERY_SCHEMA_METADATA_QUERY_ID);
+    let job = schema.metadata().get(crate::BIGQUERY_SCHEMA_METADATA_QUERY_ID);
     (rows_affected, job.cloned())
 }
 

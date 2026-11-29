@@ -124,9 +124,7 @@ fn decode_frame(
         )));
     }
     if flg & FLG_RESERVED != 0 || bd & !BD_BLOCK_SIZE_MASK != 0 {
-        return Err(ipc_error(
-            "LZ4 Arrow IPC buffer sets reserved frame descriptor bits",
-        ));
+        return Err(ipc_error("LZ4 Arrow IPC buffer sets reserved frame descriptor bits"));
     }
     if flg & FLG_DICTIONARY_ID != 0 {
         return Err(ipc_error(
@@ -158,9 +156,7 @@ fn decode_frame(
     // The header checksum is the second byte of the descriptor's xxHash32.
     let [_, expected_checksum, _, _] = hasher.finish_32().to_le_bytes();
     if expected_checksum != header_checksum {
-        return Err(ipc_error(
-            "LZ4 Arrow IPC buffer fails its frame header checksum",
-        ));
+        return Err(ipc_error("LZ4 Arrow IPC buffer fails its frame header checksum"));
     }
 
     let linked = flg & FLG_INDEPENDENT_BLOCKS == 0;
@@ -213,19 +209,13 @@ fn decode_frame(
             let decompressed = if linked {
                 // A linked block may match into the 64 KiB before it, but not across frames.
                 let window = decoded.len().saturating_sub(WINDOW_SIZE).max(frame_start);
-                lz4_flex::block::decompress_into_with_dict(
-                    block,
-                    target,
-                    decoded.split_at(window).1,
-                )
+                lz4_flex::block::decompress_into_with_dict(block, target, decoded.split_at(window).1)
             } else {
                 lz4_flex::block::decompress_into(block, target)
             };
             decompressed.map_err(|source| match source {
                 DecompressError::OutputTooSmall { .. } if limited => exceeds(),
-                source => ipc_error(format!(
-                    "LZ4 Arrow IPC buffer has an invalid block: {source}"
-                )),
+                source => ipc_error(format!("LZ4 Arrow IPC buffer has an invalid block: {source}")),
             })?
         };
     }
@@ -250,17 +240,13 @@ fn decode_frame(
 
 /// Splits the next `N` bytes off `input`, or names the part of the frame it was cut short in.
 fn take<const N: usize>(input: &mut &[u8], what: &str) -> Result<[u8; N], ArrowError> {
-    let (head, rest) = input
-        .split_first_chunk::<N>()
-        .ok_or_else(|| truncated(what))?;
+    let (head, rest) = input.split_first_chunk::<N>().ok_or_else(|| truncated(what))?;
     *input = rest;
     Ok(*head)
 }
 
 fn take_slice<'a>(input: &mut &'a [u8], length: usize, what: &str) -> Result<&'a [u8], ArrowError> {
-    let (head, rest) = input
-        .split_at_checked(length)
-        .ok_or_else(|| truncated(what))?;
+    let (head, rest) = input.split_at_checked(length).ok_or_else(|| truncated(what))?;
     *input = rest;
     Ok(head)
 }

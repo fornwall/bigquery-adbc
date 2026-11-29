@@ -65,8 +65,7 @@ impl<'a> SqlPattern<'a> {
     /// `analytics_marts` need a listing because `_` is a wildcard. Literal mode allows them.
     /// URL dot segments are excluded because requesting them would address the parent resource.
     pub(crate) fn exact(self) -> Option<&'a str> {
-        ((self.literal || !self.value.contains(['%', '_'])) && !is_dot_segment(self.value))
-            .then_some(self.value)
+        ((self.literal || !self.value.contains(['%', '_'])) && !is_dot_segment(self.value)).then_some(self.value)
     }
 }
 
@@ -101,10 +100,7 @@ mod tests {
             (r"trailing\", "trailing\\"),
             (r"%\", "trailing\\"),
         ] {
-            assert!(
-                SqlPattern::new(pattern).matches(value),
-                "{pattern:?} vs {value:?}"
-            );
+            assert!(SqlPattern::new(pattern).matches(value), "{pattern:?} vs {value:?}");
         }
         for (pattern, value) in [
             ("", "table"),
@@ -123,10 +119,7 @@ mod tests {
             (r"a\%", "a%"),
             (r"trailing\", "trailing"),
         ] {
-            assert!(
-                !SqlPattern::new(pattern).matches(value),
-                "{pattern:?} vs {value:?}"
-            );
+            assert!(!SqlPattern::new(pattern).matches(value), "{pattern:?} vs {value:?}");
         }
     }
 
@@ -157,11 +150,7 @@ mod tests {
         }
         // Only those two spellings: a name that merely contains a dot is an ordinary name.
         for pattern in ["...", "events.2026", ".events"] {
-            assert_eq!(
-                SqlPattern::new(pattern).exact(),
-                Some(pattern),
-                "{pattern:?}"
-            );
+            assert_eq!(SqlPattern::new(pattern).exact(), Some(pattern), "{pattern:?}");
         }
     }
 
@@ -179,12 +168,8 @@ mod tests {
         fn exhaustive(pattern: &[char], value: &[char]) -> bool {
             match (pattern, value) {
                 ([], []) => true,
-                (['%', rest @ ..], _) => {
-                    (0..=value.len()).any(|count| exhaustive(rest, &value[count..]))
-                }
-                ([first, rest @ ..], [character, remaining @ ..])
-                    if *first == '_' || first == character =>
-                {
+                (['%', rest @ ..], _) => (0..=value.len()).any(|count| exhaustive(rest, &value[count..])),
+                ([first, rest @ ..], [character, remaining @ ..]) if *first == '_' || first == character => {
                     exhaustive(rest, remaining)
                 }
                 _ => false,

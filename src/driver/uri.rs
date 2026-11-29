@@ -32,11 +32,7 @@ struct QueryParameter {
 }
 
 const fn parameter(name: &'static str, option: Option<O>, secret: bool) -> QueryParameter {
-    QueryParameter {
-        name,
-        option,
-        secret,
-    }
+    QueryParameter { name, option, secret }
 }
 
 /// The query parameters the driver accepts.
@@ -47,16 +43,8 @@ const QUERY_PARAMETERS: &[QueryParameter] = &[
     parameter("OAuthType", None, false),
     parameter("AuthCredentials", Some(O::AuthenticationCredentials), true),
     parameter("AuthClientId", Some(O::AuthenticationClientId), false),
-    parameter(
-        "AuthClientSecret",
-        Some(O::AuthenticationClientSecret),
-        true,
-    ),
-    parameter(
-        "AuthRefreshToken",
-        Some(O::AuthenticationRefreshToken),
-        true,
-    ),
+    parameter("AuthClientSecret", Some(O::AuthenticationClientSecret), true),
+    parameter("AuthRefreshToken", Some(O::AuthenticationRefreshToken), true),
     parameter("DatasetId", Some(O::DatasetId), false),
     parameter("Location", Some(O::Location), false),
     parameter("QuotaProject", Some(O::AuthenticationQuotaProject), false),
@@ -65,11 +53,7 @@ const QUERY_PARAMETERS: &[QueryParameter] = &[
         Some(O::ImpersonationTargetPrincipal),
         false,
     ),
-    parameter(
-        "ImpersonateDelegates",
-        Some(O::ImpersonationDelegates),
-        false,
-    ),
+    parameter("ImpersonateDelegates", Some(O::ImpersonationDelegates), false),
     parameter("ImpersonateScopes", Some(O::ImpersonationScopes), false),
     parameter("ImpersonateLifetime", Some(O::ImpersonationLifetime), false),
 ];
@@ -124,16 +108,11 @@ pub(crate) fn parse_bigquery_uri(uri: &str) -> Result<Vec<(O, String)>> {
     let mut options = vec![
         (O::ProjectId, project_id),
         (O::Endpoint, endpoint),
-        (
-            O::AuthenticationType,
-            authentication_type.as_str().to_owned(),
-        ),
+        (O::AuthenticationType, authentication_type.as_str().to_owned()),
     ];
     // Validated by their options when applied, which marks a rejection as coming from the URI.
     options.extend(QUERY_PARAMETERS.iter().filter_map(|parameter| {
-        let value = parameters
-            .remove(parameter.name)
-            .filter(|value| !value.is_empty())?;
+        let value = parameters.remove(parameter.name).filter(|value| !value.is_empty())?;
         Some((parameter.option?, value))
     }));
     Ok(options)
@@ -198,8 +177,7 @@ fn endpoint_from_authority(authority: &str) -> Result<String> {
         parse_endpoint_port(port).map_err(|problem| invalid_authority(port, problem))?;
         return Ok(format!("https://{}:{port}", default_endpoint_host!()));
     }
-    let (_, port) = parse_endpoint_authority(authority)
-        .map_err(|problem| invalid_authority(authority, problem))?;
+    let (_, port) = parse_endpoint_authority(authority).map_err(|problem| invalid_authority(authority, problem))?;
     if port.is_some() {
         Ok(format!("https://{authority}"))
     } else {
@@ -215,15 +193,11 @@ fn endpoint_from_authority(authority: &str) -> Result<String> {
 /// credential.
 fn invalid_authority(authority: &str, problem: AuthorityProblem<'_>) -> adbc_core::error::Error {
     match problem {
-        AuthorityProblem::EmptyHost => {
-            invalid_argument("BigQuery URI endpoint host must not be empty")
-        }
-        AuthorityProblem::InvalidHost(host) | AuthorityProblem::InvalidIpv6Host(host) => {
-            invalid_argument(format!(
-                "BigQuery URI endpoint host {host:?} must be a host name of ASCII letters, \
+        AuthorityProblem::EmptyHost => invalid_argument("BigQuery URI endpoint host must not be empty"),
+        AuthorityProblem::InvalidHost(host) | AuthorityProblem::InvalidIpv6Host(host) => invalid_argument(format!(
+            "BigQuery URI endpoint host {host:?} must be a host name of ASCII letters, \
                  digits, dots, hyphens, and underscores, or a bracketed IPv6 address"
-            ))
-        }
+        )),
         AuthorityProblem::MalformedBrackets => invalid_argument(format!(
             "BigQuery URI endpoint authority {authority:?} must be host[:port]"
         )),
@@ -255,20 +229,11 @@ fn parse_query(query: Option<&str>) -> Result<QueryParameters> {
             return Err(query_component_without_a_value(pair, position + 1));
         };
         if encoded_name.is_empty() {
-            return Err(invalid_argument(
-                "BigQuery URI query parameter names must not be empty",
-            ));
+            return Err(invalid_argument("BigQuery URI query parameter names must not be empty"));
         }
-        let name = decode_query_component(encoded_name).map_err(|problem| {
-            decoding_failure(
-                format_args!("query component {}'s name", position + 1),
-                problem,
-            )
-        })?;
-        let Some(parameter) = QUERY_PARAMETERS
-            .iter()
-            .find(|candidate| candidate.name == name)
-        else {
+        let name = decode_query_component(encoded_name)
+            .map_err(|problem| decoding_failure(format_args!("query component {}'s name", position + 1), problem))?;
+        let Some(parameter) = QUERY_PARAMETERS.iter().find(|candidate| candidate.name == name) else {
             // After a credential, an unknown name is most likely the credential's own tail,
             // split off at an unencoded `&`, so it is located rather than quoted.
             if previous.is_some_and(|previous| previous.secret) {
@@ -276,12 +241,8 @@ fn parse_query(query: Option<&str>) -> Result<QueryParameters> {
             }
             return Err(unknown_query_parameter(&name));
         };
-        let value = decode_query_component(encoded_value).map_err(|problem| {
-            decoding_failure(
-                format_args!("query parameter {}'s value", parameter.name),
-                problem,
-            )
-        })?;
+        let value = decode_query_component(encoded_value)
+            .map_err(|problem| decoding_failure(format_args!("query parameter {}'s value", parameter.name), problem))?;
         previous = Some(parameter);
         if parameters.insert(parameter.name, value).is_some() {
             return Err(invalid_argument(format!(
@@ -303,16 +264,10 @@ fn query_component_without_a_value(component: &str, position: usize) -> adbc_cor
             .iter()
             .any(|candidate| candidate.name.eq_ignore_ascii_case(&decoded))
     {
-        return invalid_argument(format!(
-            "BigQuery URI query parameter {decoded} must have a value"
-        ));
+        return invalid_argument(format!("BigQuery URI query parameter {decoded} must have a value"));
     }
     let length = component.chars().count();
-    let unit = if length == 1 {
-        "character"
-    } else {
-        "characters"
-    };
+    let unit = if length == 1 { "character" } else { "characters" };
     invalid_argument(format!(
         "BigQuery URI query component {position} ({length} {unit}) has no value; each component \
          must be name=value, with any & in a value encoded as %26"
@@ -336,14 +291,9 @@ fn unknown_query_parameter(name: &str) -> adbc_core::error::Error {
         .find(|candidate| candidate.name.eq_ignore_ascii_case(name))
     {
         let canonical = canonical.name;
-        return invalid_argument(format!(
-            "BigQuery URI query parameter {name} is spelled {canonical}"
-        ));
+        return invalid_argument(format!("BigQuery URI query parameter {name} is spelled {canonical}"));
     }
-    let names: Vec<&str> = QUERY_PARAMETERS
-        .iter()
-        .map(|parameter| parameter.name)
-        .collect();
+    let names: Vec<&str> = QUERY_PARAMETERS.iter().map(|parameter| parameter.name).collect();
     invalid_argument(format!(
         "BigQuery URI query parameter {name} is not one of {}",
         or_list(&names)
@@ -362,10 +312,7 @@ enum DecodingProblem {
 }
 
 /// Reports a component that could not be decoded, naming the part of the URI it was.
-fn decoding_failure(
-    part: std::fmt::Arguments<'_>,
-    problem: DecodingProblem,
-) -> adbc_core::error::Error {
+fn decoding_failure(part: std::fmt::Arguments<'_>, problem: DecodingProblem) -> adbc_core::error::Error {
     invalid_argument(match problem {
         DecodingProblem::MalformedEscape(offset) => {
             format!("BigQuery URI {part} has malformed percent encoding at byte offset {offset}")
@@ -421,9 +368,7 @@ fn authentication_type(parameters: &QueryParameters) -> Result<BigQueryAuthentic
         "2" => (A::JsonCredentialString, true, false),
         "3" => (A::UserAuthentication, false, true),
         _ => {
-            return Err(invalid_argument(
-                "BigQuery URI OAuthType must be 0, 1, 2, or 3",
-            ));
+            return Err(invalid_argument("BigQuery URI OAuthType must be 0, 1, 2, or 3"));
         }
     };
     let json = is_set(parameters, "AuthCredentials");

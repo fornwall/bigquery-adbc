@@ -30,11 +30,7 @@ pub(crate) fn escape_resource_path(value: &str) -> impl std::fmt::Display + '_ {
 }
 
 /// Only RFC 3986 unreserved characters pass through unchanged.
-const URL_COMPONENT_ESCAPE: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'.')
-    .remove(b'_')
-    .remove(b'~');
+const URL_COMPONENT_ESCAPE: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
 
 /// Escape one path segment or query value, including any `/` it contains.
 pub(crate) fn escape_url_component(value: &str) -> impl std::fmt::Display + '_ {
@@ -83,11 +79,7 @@ mod tests {
             // Escaping leaves dots unchanged; resource validation rejects dot segments separately.
             ("../secret", "../secret", "..%2Fsecret"),
         ] {
-            assert_eq!(
-                escape_resource_path(value).to_string(),
-                as_path,
-                "path: {value}"
-            );
+            assert_eq!(escape_resource_path(value).to_string(), as_path, "path: {value}");
             assert_eq!(
                 escape_url_component(value).to_string(),
                 as_component,

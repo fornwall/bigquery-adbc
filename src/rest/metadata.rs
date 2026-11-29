@@ -17,9 +17,8 @@ use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
 
 use super::model::{
-    Clustering, DatasetReference, EncryptionConfiguration, ExternalDataConfiguration,
-    MaterializedViewDefinition, RangePartitioning, TableConstraints, TableReference, TableSchema,
-    TimePartitioning, ViewDefinition,
+    Clustering, DatasetReference, EncryptionConfiguration, ExternalDataConfiguration, MaterializedViewDefinition,
+    RangePartitioning, TableConstraints, TableReference, TableSchema, TimePartitioning, ViewDefinition,
 };
 use crate::cancellation::{self, Operation};
 use crate::diag::diag;
@@ -75,11 +74,7 @@ impl std::fmt::Display for DatasetId<'_> {
 
 impl std::fmt::Display for TableId<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "{}.{}.{}",
-            self.project_id, self.dataset_id, self.table_id
-        )
+        write!(formatter, "{}.{}.{}", self.project_id, self.dataset_id, self.table_id)
     }
 }
 
@@ -104,9 +99,7 @@ pub(crate) enum TableView {
 impl TableView {
     fn as_str(self) -> &'static str {
         match self {
-            Self::Type | Self::Schema | Self::Constraints | Self::Basic | Self::Configuration => {
-                "BASIC"
-            }
+            Self::Type | Self::Schema | Self::Constraints | Self::Basic | Self::Configuration => "BASIC",
             Self::StorageStats => "STORAGE_STATS",
         }
     }
@@ -182,8 +175,7 @@ impl MetadataError {
     pub(crate) fn is_missing_dataset(&self) -> bool {
         match self {
             Self::Rejected(status, body) if *status == reqwest::StatusCode::NOT_FOUND => {
-                super::rejection::service_message(body)
-                    .is_some_and(|message| message.starts_with("Not found: Dataset"))
+                super::rejection::service_message(body).is_some_and(|message| message.starts_with("Not found: Dataset"))
             }
             _ => false,
         }
@@ -276,11 +268,7 @@ pub(crate) struct MetadataClient {
 
 impl MetadataClient {
     /// Builds the client for one database's credentials and endpoint.
-    pub(crate) fn new(
-        credentials: Credentials,
-        configured_endpoint: Option<&str>,
-        http: RestClient,
-    ) -> Self {
+    pub(crate) fn new(credentials: Credentials, configured_endpoint: Option<&str>, http: RestClient) -> Self {
         Self {
             http,
             credentials,
@@ -313,12 +301,7 @@ impl MetadataClient {
         )
     }
 
-    fn dataset_list_url(
-        &self,
-        project_id: &str,
-        max_results: Option<u32>,
-        page_token: &str,
-    ) -> String {
+    fn dataset_list_url(&self, project_id: &str, max_results: Option<u32>, page_token: &str) -> String {
         let mut url = response_fields(
             format!(
                 "{}/{}/datasets{}",
@@ -410,8 +393,9 @@ impl MetadataClient {
             let request = match call {
                 Call::Get => Request::get(url, ""),
                 Call::Patch { etag, body } => Request::patch(url, etag, body.clone(), ""),
-                Call::Create { body, .. } => Request::post_json(url, body.clone(), "")
-                    .with_start_signal(created.insert(RequestStart::default())),
+                Call::Create { body, .. } => {
+                    Request::post_json(url, body.clone(), "").with_start_signal(created.insert(RequestStart::default()))
+                }
             };
             let answer = send(operation, &self.credentials, &self.http, request).await;
             if let (Call::Create { start, .. }, Some(created)) = (call, &created)
@@ -434,10 +418,7 @@ impl MetadataClient {
                         None => MetadataError::Failed(failure),
                     });
                 }
-                Err(failure) => (
-                    retry_class(None, None, failure.status),
-                    MetadataError::Failed(failure),
-                ),
+                Err(failure) => (retry_class(None, None, failure.status), MetadataError::Failed(failure)),
             };
             let resend = match class {
                 RetryClass::Final => false,
@@ -451,9 +432,7 @@ impl MetadataClient {
                 Debug,
                 "resending a BigQuery metadata request to {url} after attempt {attempt}"
             );
-            if let Err(interruption) =
-                cancellation::sleep(operation, self.delays.delay(class, attempt)).await
-            {
+            if let Err(interruption) = cancellation::sleep(operation, self.delays.delay(class, attempt)).await {
                 return Err(failure.interrupted(interruption));
             }
             last_failure = Some(failure);
@@ -555,16 +534,9 @@ impl MetadataClient {
     ) -> MetadataResult<()> {
         let url = response_fields(self.table_url(table), ETAG_FIELDS);
         let body = body.into();
-        self.send_with_retry(
-            operation,
-            &url,
-            Call::Patch {
-                etag: "",
-                body: &body,
-            },
-        )
-        .await
-        .map(|_| ())
+        self.send_with_retry(operation, &url, Call::Patch { etag: "", body: &body })
+            .await
+            .map(|_| ())
     }
 
     /// One page of `datasets.list`, continuing `page_token` when the caller has one.
@@ -617,8 +589,8 @@ impl MetadataClient {
     ) -> MetadataResult<String> {
         let url = response_fields(self.dataset_url(dataset), "datasetReference(datasetId)");
         let body = self.send_with_retry(operation, &url, Call::Get).await?;
-        let reference = Document::decode(&body, "BigQuery dataset metadata")?
-            .value::<DatasetReference>("datasetReference")?;
+        let reference =
+            Document::decode(&body, "BigQuery dataset metadata")?.value::<DatasetReference>("datasetReference")?;
         Ok(reference.map_or_default(|reference| reference.dataset_id))
     }
 
@@ -630,8 +602,7 @@ impl MetadataClient {
     ) -> MetadataResult<String> {
         let url = response_fields(self.dataset_url(dataset), "location");
         let body = self.send_with_retry(operation, &url, Call::Get).await?;
-        let location = Document::decode(&body, "BigQuery dataset metadata")?
-            .value_or_default::<String>("location")?;
+        let location = Document::decode(&body, "BigQuery dataset metadata")?.value_or_default::<String>("location")?;
         if location.is_empty() {
             return Err(error(
                 "BigQuery returned dataset metadata without a location",
@@ -657,8 +628,7 @@ impl MetadataClient {
 /// Appends an encoded Google API partial-response selector to a URL with or without a query.
 fn response_fields(mut url: String, fields: &str) -> String {
     let separator = if url.contains('?') { '&' } else { '?' };
-    write!(url, "{separator}fields={}", escape_url_component(fields))
-        .expect("writing to a String cannot fail");
+    write!(url, "{separator}fields={}", escape_url_component(fields)).expect("writing to a String cannot fail");
     url
 }
 
@@ -676,10 +646,7 @@ fn listing_query(max_results: Option<u32>, page_token: &str) -> String {
         (None, "") => String::new(),
         (Some(max_results), "") => format!("?maxResults={max_results}"),
         (None, token) => format!("?pageToken={}", escape_url_component(token)),
-        (Some(max_results), token) => format!(
-            "?maxResults={max_results}&pageToken={}",
-            escape_url_component(token)
-        ),
+        (Some(max_results), token) => format!("?maxResults={max_results}&pageToken={}", escape_url_component(token)),
     }
 }
 

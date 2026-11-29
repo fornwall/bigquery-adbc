@@ -29,11 +29,9 @@ fn data_type(code: u8, depth: u8) -> DataType {
         10 => DataType::Interval(IntervalUnit::YearMonth),
         11 => DataType::Interval(IntervalUnit::DayTime),
         12 => DataType::Interval(IntervalUnit::MonthDayNano),
-        13 if depth < MAX_NESTING => DataType::List(Arc::new(Field::new(
-            "item",
-            data_type(code / 16 + 1, depth + 1),
-            true,
-        ))),
+        13 if depth < MAX_NESTING => {
+            DataType::List(Arc::new(Field::new("item", data_type(code / 16 + 1, depth + 1), true)))
+        }
         14 if depth < MAX_NESTING => DataType::Struct(
             vec![
                 Field::new("a", data_type(code / 16 + 2, depth + 1), true),

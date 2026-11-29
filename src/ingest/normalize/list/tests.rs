@@ -13,8 +13,7 @@ use super::{checked_list_length_add, compact_list_ranges, gather_retained_values
 #[test]
 fn contiguous_and_empty_lists_keep_range_scratch_small() {
     let length = 16_384;
-    let (offsets, ranges) =
-        compact_list_ranges(length, "values", |row| Some((row, row + 1))).unwrap();
+    let (offsets, ranges) = compact_list_ranges(length, "values", |row| Some((row, row + 1))).unwrap();
     assert_eq!(offsets.len(), length + 1);
     assert_eq!(ranges, [(0, length)]);
     assert!(ranges.capacity() < length);
@@ -57,9 +56,7 @@ fn gathered_list_values_match_arrow_select_concat() {
         )])),
     ];
     for values in sources {
-        let full =
-            gather_retained_values(&values, &[(0, values.len())], values.data_type(), "values")
-                .unwrap();
+        let full = gather_retained_values(&values, &[(0, values.len())], values.data_type(), "values").unwrap();
         assert!(Arc::ptr_eq(&full, &values));
         let empty = gather_retained_values(&values, &[], values.data_type(), "values").unwrap();
         assert!(empty.is_empty());
@@ -71,25 +68,13 @@ fn gathered_list_values_match_arrow_select_concat() {
             (values.clone(), [(0, 2), (3, 4), (5, 6)].as_slice(), ""),
             (values.slice(1, 5), [(0, 1), (2, 4)].as_slice(), "sliced "),
         ] {
-            let gathered =
-                gather_retained_values(&source, ranges, source.data_type(), "values").unwrap();
+            let gathered = gather_retained_values(&source, ranges, source.data_type(), "values").unwrap();
             let slices = ranges
                 .iter()
                 .map(|&(start, end)| source.slice(start, end - start))
                 .collect::<Vec<_>>();
-            let expected = concat(
-                &slices
-                    .iter()
-                    .map(|slice| slice.as_ref())
-                    .collect::<Vec<_>>(),
-            )
-            .unwrap();
-            assert_eq!(
-                gathered.as_ref(),
-                expected.as_ref(),
-                "{label}{}",
-                source.data_type()
-            );
+            let expected = concat(&slices.iter().map(|slice| slice.as_ref()).collect::<Vec<_>>()).unwrap();
+            assert_eq!(gathered.as_ref(), expected.as_ref(), "{label}{}", source.data_type());
         }
     }
 }
@@ -111,10 +96,9 @@ fn rewriting_null_list_windows_rebases_only_the_addressed_values() {
         Arc::new(Int64Array::from(vec![10, 11, 12, 13, 14])),
         Some(NullBuffer::from(vec![true, false, true, true])),
     );
-    for (start, expected_offsets, expected_values) in [
-        (0, vec![0, 2, 2], vec![10, 11]),
-        (1, vec![0, 0, 2], vec![12, 13]),
-    ] {
+    for (start, expected_offsets, expected_values) in
+        [(0, vec![0, 2, 2], vec![10, 11]), (1, vec![0, 0, 2], vec![12, 13])]
+    {
         let column: ArrayRef = Arc::new(list.slice(start, 2));
         let normalized = super::normalize_list_column(
             &column,

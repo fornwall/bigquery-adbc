@@ -86,18 +86,16 @@ impl OptionOnlyOutcome {
                 let rows = std::iter::once(Ok(rows));
                 (Box::new(RecordBatchIterator::new(rows, schema)), count)
             }
-            None => (
-                empty_reader(Arc::new(self.schema())),
-                self.rows_affected.unwrap_or(-1),
-            ),
+            None => (empty_reader(Arc::new(self.schema())), self.rows_affected.unwrap_or(-1)),
         }
     }
 
     /// Empty schema carrying the job ID as `BIGQUERY:query_id` for dbt 2.0.
     pub(super) fn schema(&self) -> Schema {
-        let metadata = self.job.as_ref().map_or_default(|job| {
-            Metadata::new().with(BIGQUERY_SCHEMA_METADATA_QUERY_ID, job.clone())
-        });
+        let metadata = self
+            .job
+            .as_ref()
+            .map_or_default(|job| Metadata::new().with(BIGQUERY_SCHEMA_METADATA_QUERY_ID, job.clone()));
         Schema::new_with_metadata(Fields::empty(), metadata)
     }
 }
@@ -114,15 +112,12 @@ impl BigQueryStatement {
             let schema = self.parameters.schema().ok_or_else(unbound_ingest_data)?;
             return self
                 .cancellation
-                .run(|operation| {
-                    validate_ingest(self.ingest_context(operation), &self.ingest, &schema)
-                })
+                .run(|operation| validate_ingest(self.ingest_context(operation), &self.ingest, &schema))
                 .map(|()| 0);
         }
         let parameters = self.parameters.take().ok_or_else(unbound_ingest_data)?;
-        self.cancellation.run(|operation| {
-            execute_ingest(self.ingest_context(operation), &self.ingest, parameters)
-        })
+        self.cancellation
+            .run(|operation| execute_ingest(self.ingest_context(operation), &self.ingest, parameters))
     }
 
     /// The option-only operation this statement runs, or `None` when it runs its SQL query. Shared

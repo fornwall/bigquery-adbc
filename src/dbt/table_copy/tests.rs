@@ -9,17 +9,11 @@ use crate::test_support::driver::{execute_option_only, test_statement, test_stat
 use crate::test_support::errors::assert_failure;
 use crate::test_support::http::{capture_requests_responding, ok};
 use crate::test_support::options::{assert_string_option, option_string, set_option};
-use crate::{
-    BigQueryCreateDisposition, BigQueryStatement, BigQueryStatementOption, BigQueryWriteDisposition,
-};
+use crate::{BigQueryCreateDisposition, BigQueryStatement, BigQueryStatementOption, BigQueryWriteDisposition};
 
 fn set_tables(statement: &mut BigQueryStatement, source: &str, destination: &str) {
     set_option(statement, BigQueryStatementOption::CopyTableSource, source);
-    set_option(
-        statement,
-        BigQueryStatementOption::CopyTableDestination,
-        destination,
-    );
+    set_option(statement, BigQueryStatementOption::CopyTableDestination, destination);
 }
 
 /// The copy has its own write disposition: the query's belongs to the SQL path.
@@ -119,10 +113,7 @@ fn dbt_partition_copy_submits_one_job_and_reports_its_rows() {
     let (rows, job) = execute_option_only(&mut statement);
     assert_eq!(rows, 5);
     let request = &captured.served(1)[0];
-    assert_eq!(
-        job.as_deref(),
-        request.body["jobReference"]["jobId"].as_str()
-    );
+    assert_eq!(job.as_deref(), request.body["jobReference"]["jobId"].as_str());
     assert!(
         request
             .line
@@ -148,10 +139,7 @@ fn dbt_partition_copy_submits_one_job_and_reports_its_rows() {
         }),
         "the two option-named endpoints, partition decorators unchanged, and nothing else"
     );
-    assert_eq!(
-        request.body["configuration"]["labels"]["dbt_invocation_id"],
-        "abc"
-    );
+    assert_eq!(request.body["configuration"]["labels"]["dbt_invocation_id"], "abc");
     assert_eq!(request.body["jobReference"]["location"], "EU");
     assert_eq!(request.body["configuration"].get("query"), None);
 }
@@ -160,20 +148,13 @@ fn dbt_partition_copy_submits_one_job_and_reports_its_rows() {
 fn copy_options_round_trip_resolve_defaults_and_switch_operations_cleanly() {
     let mut statement = test_statement();
     assert_eq!(
-        option_string(
-            &statement,
-            BigQueryStatementOption::CopyTableWriteDisposition
-        ),
+        option_string(&statement, BigQueryStatementOption::CopyTableWriteDisposition),
         "WRITE_EMPTY",
         "an unset disposition reads back as the one BigQuery would apply"
     );
 
     // Unqualified endpoints resolve against the statement defaults, like a destination table.
-    set_option(
-        &mut statement,
-        BigQueryStatementOption::DefaultDatasetId,
-        "analytics",
-    );
+    set_option(&mut statement, BigQueryStatementOption::DefaultDatasetId, "analytics");
     set_tables(&mut statement, "tmp_model$20240101", "reporting.model");
     assert_eq!(
         option_string(&statement, BigQueryStatementOption::CopyTableSource),
@@ -187,11 +168,7 @@ fn copy_options_round_trip_resolve_defaults_and_switch_operations_cleanly() {
     // dbt 2.0 asks for an empty query, but its query-comment machinery may hand the driver a
     // comment-only statement. Like the fork, which dispatches on the copy options first, that
     // keeps the copy.
-    for query in [
-        "",
-        "/* bigquery-adbc: model.project.copied */",
-        "# a hash comment",
-    ] {
+    for query in ["", "/* bigquery-adbc: model.project.copied */", "# a hash comment"] {
         statement.set_sql_query(query).unwrap();
         assert_string_option(
             &statement,
@@ -213,9 +190,5 @@ fn copy_options_round_trip_resolve_defaults_and_switch_operations_cleanly() {
 
     // Real SQL leaves the copy behind entirely.
     statement.set_sql_query("/* comment */ select 1").unwrap();
-    assert_string_option(
-        &statement,
-        BigQueryStatementOption::CopyTableDestination,
-        None,
-    );
+    assert_string_option(&statement, BigQueryStatementOption::CopyTableDestination, None);
 }

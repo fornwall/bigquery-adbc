@@ -3,13 +3,10 @@ use std::sync::Arc;
 
 use adbc_core::error::Status;
 use arrow_array::cast::AsArray;
-use arrow_array::types::{
-    Date32Type, Decimal256Type, Int64Type, IntervalMonthDayNanoType, Time64MicrosecondType,
-};
+use arrow_array::types::{Date32Type, Decimal256Type, Int64Type, IntervalMonthDayNanoType, Time64MicrosecondType};
 use arrow_array::{
-    Array, ArrayRef, Date32Array, Date64Array, Decimal128Array, Decimal256Array, Int64Array,
-    IntervalMonthDayNanoArray, LargeListArray, LargeListViewArray, ListArray, RecordBatch,
-    StructArray, Time64MicrosecondArray,
+    Array, ArrayRef, Date32Array, Date64Array, Decimal128Array, Decimal256Array, Int64Array, IntervalMonthDayNanoArray,
+    LargeListArray, LargeListViewArray, ListArray, RecordBatch, StructArray, Time64MicrosecondArray,
 };
 use arrow_buffer::{IntervalMonthDayNano, OffsetBuffer, i256};
 use arrow_schema::{DataType as ArrowDataType, Field as ArrowField, Schema, SchemaRef, TimeUnit};
@@ -19,32 +16,29 @@ use crate::test_support::arrow::decimal_array;
 use crate::test_support::errors::assert_failure;
 
 fn one_field(name: &str, data_type: ArrowDataType, nullable: bool) -> SchemaRef {
-    Arc::new(Schema::new(vec![ArrowField::new(
-        name, data_type, nullable,
-    )]))
+    Arc::new(Schema::new(vec![ArrowField::new(name, data_type, nullable)]))
 }
 
 /// Canonical columns pass through by identity; only a column that needs rewriting is replaced.
 #[test]
 fn normalization_replaces_only_the_columns_it_rewrites() {
-    let interval = Arc::new(IntervalMonthDayNanoArray::from(vec![
-        IntervalMonthDayNano::new(1, 2, 3_999),
-    ])) as ArrayRef;
+    let interval = Arc::new(IntervalMonthDayNanoArray::from(vec![IntervalMonthDayNano::new(
+        1, 2, 3_999,
+    )])) as ArrayRef;
     let columns: Vec<ArrayRef> = vec![
         Arc::new(Time64MicrosecondArray::from(vec![3_723_000_004])),
         decimal_array(Decimal128Array::from(vec![12_345_i128]), 10, 2),
         interval,
-        Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(vec![
-            Some(vec![Some(1), Some(2)]),
-        ])),
+        Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(vec![Some(vec![
+            Some(1),
+            Some(2),
+        ])])),
     ];
     let schema = Arc::new(Schema::new(
         columns
             .iter()
             .enumerate()
-            .map(|(index, column)| {
-                ArrowField::new(format!("column_{index}"), column.data_type().clone(), false)
-            })
+            .map(|(index, column)| ArrowField::new(format!("column_{index}"), column.data_type().clone(), false))
             .collect::<Vec<_>>(),
     ));
     let batch = RecordBatch::try_new(schema.clone(), columns.clone()).unwrap();
@@ -53,17 +47,10 @@ fn normalization_replaces_only_the_columns_it_rewrites() {
 
     assert!(Arc::ptr_eq(normalized.schema_ref(), &schema));
     for (index, (normalized, original)) in normalized.columns().iter().zip(&columns).enumerate() {
-        assert_eq!(
-            Arc::ptr_eq(normalized, original),
-            index != 2,
-            "column {index}"
-        );
+        assert_eq!(Arc::ptr_eq(normalized, original), index != 2, "column {index}");
     }
     assert_eq!(
-        normalized
-            .column(2)
-            .as_primitive::<IntervalMonthDayNanoType>()
-            .value(0),
+        normalized.column(2).as_primitive::<IntervalMonthDayNanoType>().value(0),
         IntervalMonthDayNano::new(1, 2, 3_000)
     );
 }
@@ -73,10 +60,8 @@ fn changed_target_schema_is_attached_to_unchanged_columns() {
     let column = Arc::new(Int64Array::from(vec![1, 2, 3])) as ArrayRef;
     let input_schema = one_field("value", ArrowDataType::Int64, false);
     let target_schema = Arc::new(Schema::new(vec![
-        ArrowField::new("value", ArrowDataType::Int64, false).with_metadata(HashMap::from([(
-            "normalized".to_owned(),
-            "true".to_owned(),
-        )])),
+        ArrowField::new("value", ArrowDataType::Int64, false)
+            .with_metadata(HashMap::from([("normalized".to_owned(), "true".to_owned())])),
     ]));
     let batch = RecordBatch::try_new(input_schema, vec![column.clone()]).unwrap();
 
@@ -104,11 +89,7 @@ fn single_column_batch(name: &str, column: ArrayRef) -> (RecordBatch, SchemaRef)
 #[test]
 fn bignumeric_ingest_uses_its_physical_domain_only_for_its_canonical_shape() {
     let one_e38 = i256::from_string(&format!("1{}", "0".repeat(76))).unwrap();
-    let column = decimal_array(
-        Decimal256Array::from(vec![i256::MIN, one_e38, i256::MAX]),
-        76,
-        38,
-    );
+    let column = decimal_array(Decimal256Array::from(vec![i256::MIN, one_e38, i256::MAX]), 76, 38);
     let (batch, schema) = single_column_batch("value", column);
     let normalized = normalize_batch(batch, schema).unwrap();
     let values = normalized.column(0).as_primitive::<Decimal256Type>();
@@ -130,9 +111,9 @@ fn rejects_null_elements_inside_ingested_arrays() {
         Some(vec![Some(1), Some(2)]),
         Some(vec![Some(3), None]),
     ])) as ArrayRef;
-    let large = Arc::new(LargeListArray::from_iter_primitive::<Int64Type, _, _>(
-        vec![Some(vec![Some(1), None])],
-    )) as ArrayRef;
+    let large = Arc::new(LargeListArray::from_iter_primitive::<Int64Type, _, _>(vec![Some(
+        vec![Some(1), None],
+    )])) as ArrayRef;
     let view = Arc::new(LargeListViewArray::new(
         Arc::new(ArrowField::new("item", ArrowDataType::Int64, true)),
         vec![1_i64].into(),
@@ -266,10 +247,7 @@ fn rejects_date64_values_outside_the_bigquery_calendar() {
     // Both ends of the calendar still normalize to their `Date32` day counts.
     let (batch, _) = single_column_batch(
         "day",
-        Arc::new(Date64Array::from(vec![
-            -62_135_596_800_000,
-            253_402_214_400_000,
-        ])),
+        Arc::new(Date64Array::from(vec![-62_135_596_800_000, 253_402_214_400_000])),
     );
     let schema = one_field("day", ArrowDataType::Date32, false);
     let normalized = normalize_batch(batch, schema).unwrap();
@@ -284,11 +262,7 @@ fn rejects_date64_values_outside_the_bigquery_calendar() {
 #[test]
 fn a_date64_that_is_not_a_whole_day_is_refused_by_row() {
     let days = Date64Array::from(vec![Some(86_400_000), None, Some(-86_400_000 + 1)]);
-    let batch = RecordBatch::try_new(
-        one_field("day", ArrowDataType::Date64, true),
-        vec![Arc::new(days)],
-    )
-    .unwrap();
+    let batch = RecordBatch::try_new(one_field("day", ArrowDataType::Date64, true), vec![Arc::new(days)]).unwrap();
     let schema = one_field("day", ArrowDataType::Date32, true);
     let error = super::normalize_rows(batch, schema, 40).unwrap_err();
     assert_failure(
@@ -397,9 +371,7 @@ fn sliced_lists_gather_visible_ranges_before_validating() {
             item.clone(),
             OffsetBuffer::from_lengths([1, 1, 1, 1, 1]),
             Arc::new(dates),
-            Some(arrow_buffer::NullBuffer::from(vec![
-                true, true, false, true, true,
-            ])),
+            Some(arrow_buffer::NullBuffer::from(vec![true, true, false, true, true])),
         );
         let schema = one_field("days", list.data_type().clone(), true);
         let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(list.slice(1, 3))]).unwrap();
@@ -427,10 +399,7 @@ fn value_domain_rejections_inside_a_list_name_the_batch_row() {
     const MIDNIGHT: i64 = 86_400_000_000;
     let expected = "Arrow time ingest field \"clock\" contains an out-of-range value at row 1; \
                     a time must be within one day";
-    let entries = vec![
-        Some(vec![Some(0), Some(0), Some(0)]),
-        Some(vec![Some(MIDNIGHT)]),
-    ];
+    let entries = vec![Some(vec![Some(0), Some(0), Some(0)]), Some(vec![Some(MIDNIGHT)])];
     let item = Arc::new(ArrowField::new(
         "item",
         ArrowDataType::Time64(TimeUnit::Microsecond),
@@ -445,18 +414,16 @@ fn value_domain_rejections_inside_a_list_name_the_batch_row() {
 
     // A canonical list passes its child through untouched, so an element index addresses the
     // caller's own array.
-    let canonical =
-        Arc::new(ListArray::from_iter_primitive::<Time64MicrosecondType, _, _>(entries.clone()))
-            as ArrayRef;
+    let canonical = Arc::new(ListArray::from_iter_primitive::<Time64MicrosecondType, _, _>(
+        entries.clone(),
+    )) as ArrayRef;
     assert_eq!(normalize(canonical).message, expected);
 
     // A `LargeList` gathers its child first, so the index does not address the caller's array
     // at all.
-    let large = Arc::new(LargeListArray::from_iter_primitive::<
-        Time64MicrosecondType,
-        _,
-        _,
-    >(entries.clone())) as ArrayRef;
+    let large = Arc::new(LargeListArray::from_iter_primitive::<Time64MicrosecondType, _, _>(
+        entries.clone(),
+    )) as ArrayRef;
     assert_eq!(normalize(large).message, expected);
 
     // A sliced list is judged only by the window its offsets address, and reports the row

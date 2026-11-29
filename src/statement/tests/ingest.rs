@@ -156,16 +156,8 @@ fn ingest_modes_inspect_the_target_before_creating_a_missing_one() {
 fn the_ingest_target_falls_back_to_the_statement_defaults() {
     let (endpoint, requests) = capture_requests(vec![table_not_found()]);
     let mut statement = test_statement_at(&endpoint);
-    set_option(
-        &mut statement,
-        BqOption::DefaultProjectId,
-        "statement-project",
-    );
-    set_option(
-        &mut statement,
-        BqOption::DefaultDatasetId,
-        "statement_dataset",
-    );
+    set_option(&mut statement, BqOption::DefaultProjectId, "statement-project");
+    set_option(&mut statement, BqOption::DefaultDatasetId, "statement_dataset");
     set_option(&mut statement, OptionStatement::TargetTable, "events");
     set_option(&mut statement, BqOption::DryRun, "true");
     statement.bind(int64_column("value", vec![1])).unwrap();
@@ -185,10 +177,7 @@ fn the_ingest_target_falls_back_to_the_statement_defaults() {
 /// can be gigabytes is opened but never read into memory.
 #[test]
 fn a_dry_run_csv_seed_validates_the_schema_without_reading_the_seed() {
-    let schema = Schema::new(vec![bigquery_typed(
-        Field::new("id", DataType::Utf8, true),
-        "int64",
-    )]);
+    let schema = Schema::new(vec![bigquery_typed(Field::new("id", DataType::Utf8, true), "int64")]);
     let encoded_schema = encode_schema_fixture(&schema);
 
     let directory = std::env::temp_dir().join(format!("bigquery-adbc-seed-{}", std::process::id()));
@@ -214,9 +203,6 @@ fn a_dry_run_csv_seed_validates_the_schema_without_reading_the_seed() {
 
     // A missing seed still fails the dry run: opening it is what a dry run is run to check.
     std::fs::remove_file(&filepath).unwrap();
-    assert_eq!(
-        statement.execute_update().unwrap_err().status,
-        Status::InvalidArguments
-    );
+    assert_eq!(statement.execute_update().unwrap_err().status, Status::InvalidArguments);
     std::fs::remove_dir_all(&directory).unwrap();
 }

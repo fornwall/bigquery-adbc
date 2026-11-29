@@ -33,26 +33,15 @@ fn user_refresh_requests_send_the_configured_scope_subset() {
             let (endpoint, server) = capture_requests(vec![token_grant("user-token")]);
             let mut document = authorized_user_json();
             document["token_uri"] = json!(endpoint);
-            let (_file, [string, file]) =
-                in_both_credential_modes("user-refresh-scopes", &document);
+            let (_file, [string, file]) = in_both_credential_modes("user-refresh-scopes", &document);
             let mut config = match authentication_type {
-                BigQueryAuthenticationType::UserAuthentication => {
-                    user_authentication_via(&endpoint, true)
-                }
+                BigQueryAuthenticationType::UserAuthentication => user_authentication_via(&endpoint, true),
                 BigQueryAuthenticationType::JsonCredentialString => string,
                 _ => file,
             };
             config.allow_untrusted_endpoint = true;
-            config.scopes = explicit
-                .split(',')
-                .filter(|s| !s.is_empty())
-                .map(Arc::from)
-                .collect();
-            config.impersonation.scopes = fallback
-                .split(',')
-                .filter(|s| !s.is_empty())
-                .map(Arc::from)
-                .collect();
+            config.scopes = explicit.split(',').filter(|s| !s.is_empty()).map(Arc::from).collect();
+            config.impersonation.scopes = fallback.split(',').filter(|s| !s.is_empty()).map(Arc::from).collect();
             let configuration = ClientConfiguration::build(&config).unwrap();
             runtime
                 .block_on(configuration.credentials.headers(http::Extensions::new()))
@@ -104,9 +93,7 @@ fn assert_database_scopes(authentication_type: &str, credential: Option<&str>) {
             ("adbc.bigquery.sql.impersonate.scopes", dbt_scopes),
             ("bigquery.auth.scopes", explicit_scopes),
         ];
-        options.extend(
-            credential.map(|credential| ("adbc.bigquery.sql.auth_credentials", credential)),
-        );
+        options.extend(credential.map(|credential| ("adbc.bigquery.sql.auth_credentials", credential)));
         read_table_schema(&options);
         let requests = server.served(1);
         assert_jwt_scopes(requests[0].header("authorization").unwrap(), expected);
@@ -118,14 +105,8 @@ fn dbt_scopes_reach_service_account_file_and_string_tokens() {
     let document = signing_key();
     let file = TemporaryFile::new("dbt-service-account-scopes", &document);
     for (authentication_type, credential) in [
-        (
-            "adbc.bigquery.sql.auth_type.json_credential_string",
-            document.as_str(),
-        ),
-        (
-            "adbc.bigquery.sql.auth_type.json_credential_file",
-            file.path(),
-        ),
+        ("adbc.bigquery.sql.auth_type.json_credential_string", document.as_str()),
+        ("adbc.bigquery.sql.auth_type.json_credential_file", file.path()),
     ] {
         assert_database_scopes(authentication_type, Some(credential));
     }
@@ -163,14 +144,10 @@ fn impersonation_target_scopes_do_not_restrict_source_tokens() {
         settings.impersonation.target_principal = Some(Arc::from("target@example.com"));
         settings.impersonation.scopes = vec![Arc::from(DRIVE_SCOPE)];
         settings.scopes = explicit.into_iter().map(Arc::from).collect();
-        let (source, _) = crate::config::credentials::build_json_credentials(
-            &settings,
-            settings.credentials.as_deref().unwrap(),
-        )
-        .unwrap();
-        let CacheableResource::New { data, .. } = runtime
-            .block_on(source.headers(http::Extensions::new()))
-            .unwrap()
+        let (source, _) =
+            crate::config::credentials::build_json_credentials(&settings, settings.credentials.as_deref().unwrap())
+                .unwrap();
+        let CacheableResource::New { data, .. } = runtime.block_on(source.headers(http::Extensions::new())).unwrap()
         else {
             panic!("expected fresh source headers")
         };
@@ -194,8 +171,5 @@ fn dbt_scopes_do_not_modify_a_temporary_access_token() {
     else {
         panic!("expected fresh token headers")
     };
-    assert_eq!(
-        data[http::header::AUTHORIZATION],
-        "Bearer already-scoped-token"
-    );
+    assert_eq!(data[http::header::AUTHORIZATION], "Bearer already-scoped-token");
 }

@@ -3,9 +3,7 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use arrow_array::{
-    Array, ArrayRef, BooleanArray, Int64Array, ListArray, RecordBatch, StringArray, StructArray,
-};
+use arrow_array::{Array, ArrayRef, BooleanArray, Int64Array, ListArray, RecordBatch, StringArray, StructArray};
 use arrow_buffer::{Buffer, OffsetBuffer};
 use arrow_schema::{ArrowError, Field};
 
@@ -24,9 +22,7 @@ impl IpcFixture {
     /// Each list has two elements; nullable leaves exercise validity handling as well.
     pub fn new(rows: usize, depth: u32) -> Self {
         let leaf_rows = rows * 2_usize.pow(depth);
-        let numbers = Int64Array::from_iter(
-            (0..leaf_rows).map(|index| (!index.is_multiple_of(7)).then_some(42)),
-        );
+        let numbers = Int64Array::from_iter((0..leaf_rows).map(|index| (!index.is_multiple_of(7)).then_some(42)));
         let text = StringArray::from_iter_values(std::iter::repeat_n("IPC value", leaf_rows));
         let mut batch = RecordBatch::try_from_iter([
             ("number", Arc::new(numbers) as ArrayRef),
@@ -118,9 +114,6 @@ impl IpcFixture {
 
     /// Checks fixture round trips outside the measured region.
     pub fn validate(&self) {
-        assert_eq!(
-            self.decode().expect("the benchmark IPC must decode"),
-            self.batch
-        );
+        assert_eq!(self.decode().expect("the benchmark IPC must decode"), self.batch);
     }
 }

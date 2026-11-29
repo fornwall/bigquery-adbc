@@ -49,9 +49,7 @@ async fn script_ended_transaction(
         .and_then(|body| decode_json::<ChildJobs>(&body, "the BigQuery jobs.list response"));
     match children {
         Ok(children) => Ok(children.jobs.first().and_then(ChildJob::ended_transaction)),
-        Err(failure) if failure.status == Status::Cancelled => {
-            Err(with_job_link(failure, Some(script)))
-        }
+        Err(failure) if failure.status == Status::Cancelled => Err(with_job_link(failure, Some(script))),
         Err(failure) => {
             diag!(
                 Warn,

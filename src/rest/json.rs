@@ -55,18 +55,13 @@ pub(crate) fn decode_failure(what: &str, source: &serde_json::Error) -> Error {
 pub(crate) struct JsonInt<T>(pub(crate) T);
 
 impl<T: std::fmt::Display> Serialize for JsonInt<T> {
-    fn serialize<S: serde::Serializer>(
-        &self,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
         serializer.collect_str(&self.0)
     }
 }
 
 /// An integer type [`JsonInt`] can carry, with its out-of-range wording.
-pub(crate) trait JsonIntValue:
-    Copy + std::str::FromStr + TryFrom<i64> + TryFrom<u64>
-{
+pub(crate) trait JsonIntValue: Copy + std::str::FromStr + TryFrom<i64> + TryFrom<u64> {
     /// The BigQuery type name, as its own diagnostics spell it.
     const NAME: &'static str;
     /// How this type describes a JSON number outside its range, as a verb phrase.
@@ -84,9 +79,7 @@ impl JsonIntValue for u64 {
 }
 
 impl<'de, T: JsonIntValue> Deserialize<'de> for JsonInt<T> {
-    fn deserialize<D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> std::result::Result<Self, D::Error> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
         deserializer.deserialize_any(JsonIntVisitor::<T>(std::marker::PhantomData))
     }
 }
@@ -117,19 +110,15 @@ impl<T: JsonIntValue> serde::de::Visitor<'_> for JsonIntVisitor<T> {
     }
 
     fn visit_str<E: serde::de::Error>(self, value: &str) -> std::result::Result<Self::Value, E> {
-        value.parse().map(JsonInt).map_err(|_| {
-            E::custom(format!(
-                "BigQuery REST {} is not a valid decimal integer",
-                T::NAME
-            ))
-        })
+        value
+            .parse()
+            .map(JsonInt)
+            .map_err(|_| E::custom(format!("BigQuery REST {} is not a valid decimal integer", T::NAME)))
     }
 }
 
 /// A [`JsonInt`] field that may be absent, unwrapped to the integer itself for `deserialize_with`.
-pub(crate) fn optional_json_int<'de, D, T>(
-    deserializer: D,
-) -> std::result::Result<Option<T>, D::Error>
+pub(crate) fn optional_json_int<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: JsonIntValue,
@@ -159,19 +148,12 @@ mod tests {
     #[test]
     fn decode_failures_keep_category_and_location() {
         for (body, detail) in [
-            (
-                b"[\n  true false]".as_slice(),
-                "invalid JSON syntax at line 2 column 8",
-            ),
+            (b"[\n  true false]".as_slice(), "invalid JSON syntax at line 2 column 8"),
             (b"[\n  true", "incomplete JSON at line 2 column 6"),
         ] {
-            let failure =
-                super::decode_json::<serde_json::Value>(body, "the response").unwrap_err();
+            let failure = super::decode_json::<serde_json::Value>(body, "the response").unwrap_err();
             assert_eq!(failure.status, adbc_core::error::Status::InvalidData);
-            assert_eq!(
-                failure.message,
-                format!("failed to decode the response: {detail}")
-            );
+            assert_eq!(failure.message, format!("failed to decode the response: {detail}"));
         }
     }
 
@@ -191,18 +173,14 @@ mod tests {
             "\"9007199254740993\""
         );
 
-        let decoded: Statistics =
-            serde_json::from_str(r#"{"signed": "-12", "unsigned": 9007199254740993}"#).unwrap();
+        let decoded: Statistics = serde_json::from_str(r#"{"signed": "-12", "unsigned": 9007199254740993}"#).unwrap();
         assert_eq!(decoded.signed, Some(-12));
         assert_eq!(decoded.unsigned, Some(9_007_199_254_740_993));
         let absent: Statistics = serde_json::from_str("{}").unwrap();
         assert_eq!((absent.signed, absent.unsigned), (None, None));
 
         for (document, expected) in [
-            (
-                r#"{"unsigned": -1}"#,
-                "BigQuery REST uint64 cannot be negative",
-            ),
+            (r#"{"unsigned": -1}"#, "BigQuery REST uint64 cannot be negative"),
             (
                 r#"{"signed": 18446744073709551615}"#,
                 "BigQuery REST int64 is outside the supported range",

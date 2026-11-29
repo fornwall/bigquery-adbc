@@ -7,9 +7,7 @@ use arrow_schema::{DataType, Field, Metadata, Schema};
 
 use crate::error::{error, not_implemented};
 use crate::rest::model::{QueryParameter, QueryParameterType};
-use crate::types::{
-    BIGQUERY_TYPE_METADATA_KEY, BigQueryType, RangeElement, insert_extension_metadata,
-};
+use crate::types::{BIGQUERY_TYPE_METADATA_KEY, BigQueryType, RangeElement, insert_extension_metadata};
 
 /// Convert BigQuery's server-inferred query parameters to the ADBC parameter schema.
 pub(crate) fn parameter_schema(parameters: &[QueryParameter]) -> Result<Schema> {
@@ -30,10 +28,7 @@ fn parameter_field(name: &str, parameter_type: Option<&QueryParameterType>) -> R
         "ARRAY" => {
             let item = parameter_field("item", parameter_type.array_type.as_deref())?;
             if let Some(item_type) = item.metadata().get(BIGQUERY_TYPE_METADATA_KEY) {
-                metadata.insert(
-                    BIGQUERY_TYPE_METADATA_KEY.to_owned(),
-                    format!("ARRAY<{item_type}>"),
-                );
+                metadata.insert(BIGQUERY_TYPE_METADATA_KEY.to_owned(), format!("ARRAY<{item_type}>"));
             }
             DataType::List(Arc::new(item))
         }
@@ -46,15 +41,12 @@ fn parameter_field(name: &str, parameter_type: Option<&QueryParameterType>) -> R
                 .into(),
         ),
         "RANGE" => {
-            let element_type = parameter_type
-                .range_element_type
-                .as_deref()
-                .ok_or_else(|| {
-                    error(
-                        format!("BigQuery inferred RANGE parameter {name:?} has no element type"),
-                        Status::InvalidData,
-                    )
-                })?;
+            let element_type = parameter_type.range_element_type.as_deref().ok_or_else(|| {
+                error(
+                    format!("BigQuery inferred RANGE parameter {name:?} has no element type"),
+                    Status::InvalidData,
+                )
+            })?;
             let Some(element) = RangeElement::from_rest(&element_type.r#type) else {
                 return Err(error(
                     format!(

@@ -21,11 +21,7 @@ impl QueryPlan {
     /// The `jobs.insert` request for a plan on the job route, in a [`JobRequest`] envelope.
     pub(super) fn job_request(&self, job_id: &str) -> Result<JobRequest> {
         let request = JobRequest::new(
-            JobReference::new(
-                self.project_id.as_str(),
-                self.location.as_deref(),
-                job_id.to_owned(),
-            ),
+            JobReference::new(self.project_id.as_str(), self.location.as_deref(), job_id.to_owned()),
             self.options.dry_run,
             &QueryJobConfiguration::new(self),
             "BigQuery query job request",
@@ -77,17 +73,12 @@ impl<'a> JobsQueryRequest<'a> {
         // SQL dominates a compiled dbt request. Reserve it plus the usual envelope so growing
         // the buffer does not copy it again; escaping, labels and parameters can still grow it.
         let mut body = Vec::with_capacity(self.query.query.len().saturating_add(512));
-        serde_json::to_writer(&mut body, self).map_err(|source| {
-            crate::rest::json::encode_failure("the BigQuery jobs.query request", &source)
-        })?;
+        serde_json::to_writer(&mut body, self)
+            .map_err(|source| crate::rest::json::encode_failure("the BigQuery jobs.query request", &source))?;
         Ok(body)
     }
 
-    pub(super) fn new(
-        plan: &'a QueryPlan,
-        request_id: &'a str,
-        result_mode: QueryResultMode,
-    ) -> Self {
+    pub(super) fn new(plan: &'a QueryPlan, request_id: &'a str, result_mode: QueryResultMode) -> Self {
         Self {
             query: QueryFields::new(plan),
             request_id,
@@ -155,17 +146,12 @@ impl<'a> QueryJob<'a> {
         let options = &plan.options;
         Self {
             query: QueryFields::new(plan),
-            destination_table: options
-                .destination_table
-                .as_ref()
-                .map(QualifiedTableName::id),
-            create_disposition: (options.create_disposition
-                != BigQueryCreateDisposition::default())
-            .then_some(options.create_disposition.as_str()),
+            destination_table: options.destination_table.as_ref().map(QualifiedTableName::id),
+            create_disposition: (options.create_disposition != BigQueryCreateDisposition::default())
+                .then_some(options.create_disposition.as_str()),
             write_disposition: (options.write_disposition != BigQueryWriteDisposition::default())
                 .then_some(options.write_disposition.as_str()),
-            priority: (options.priority != BigQueryQueryPriority::default())
-                .then_some(options.priority.as_str()),
+            priority: (options.priority != BigQueryQueryPriority::default()).then_some(options.priority.as_str()),
         }
     }
 }
@@ -210,8 +196,7 @@ impl<'a> QueryFields<'a> {
             }),
             parameter_mode: parameters.map(|p| p.mode.as_bigquery_value()),
             query_parameters: parameters.map_or(&[], |p| p.values.as_ref()),
-            maximum_bytes_billed: (options.maximum_bytes_billed != 0)
-                .then_some(JsonInt(options.maximum_bytes_billed)),
+            maximum_bytes_billed: (options.maximum_bytes_billed != 0).then_some(JsonInt(options.maximum_bytes_billed)),
             create_session: options.create_session.then_some(true),
             use_query_cache: options.disable_query_cache.then_some(false),
         }

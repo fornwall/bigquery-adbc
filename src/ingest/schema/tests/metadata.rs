@@ -6,10 +6,7 @@ use super::*;
 #[test]
 fn ingest_metadata_must_use_the_googlesql_names_the_driver_emits() {
     let schema_of = |data_type: DataType, rich_type: &str| {
-        Schema::new(vec![bigquery_typed(
-            Field::new("value", data_type, true),
-            rich_type,
-        )])
+        Schema::new(vec![bigquery_typed(Field::new("value", data_type, true), rich_type)])
     };
 
     for (data_type, rich_type, rest) in [
@@ -18,11 +15,7 @@ fn ingest_metadata_must_use_the_googlesql_names_the_driver_emits() {
         (DataType::Boolean, "BOOL", "BOOLEAN"),
         (DataType::Date32, "DATE", "DATE"),
         (DataType::Binary, "BYTES", "BYTES"),
-        (
-            DataType::Interval(IntervalUnit::MonthDayNano),
-            "INTERVAL",
-            "INTERVAL",
-        ),
+        (DataType::Interval(IntervalUnit::MonthDayNano), "INTERVAL", "INTERVAL"),
     ] {
         let accepted = arrow_schema_to_bigquery(&schema_of(data_type.clone(), rich_type)).unwrap();
         assert_eq!(accepted.fields[0].r#type, rest);

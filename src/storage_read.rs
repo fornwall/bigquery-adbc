@@ -28,9 +28,7 @@ use crate::arrow_ipc_bigquery::reader::{decode_record_batch_message, decode_sche
 use crate::cancellation::{Operation, gate};
 use crate::clients::ClientState;
 use crate::error::{error, google_error, google_error_code, google_error_is_transient};
-use crate::pipeline::{
-    ProducerTask, QueryResultOptions, ResultSink, spawn_result_reader, task_failure,
-};
+use crate::pipeline::{ProducerTask, QueryResultOptions, ResultSink, spawn_result_reader, task_failure};
 use crate::rest::jobs::JobReference;
 use crate::rest::metadata::TableId;
 use crate::rest::model::TableReference;
@@ -48,8 +46,7 @@ const ORDERED_MAX_STREAM_COUNT: i32 = 1;
 const READ_ROWS_RESUME_ATTEMPTS: u32 = 4;
 /// Full-jitter exponential backoff, as the REST retries use, so the streams of a parallel read
 /// that one outage broke do not all reopen at once: up to 250 ms, doubling to at most 2 s.
-const READ_ROWS_RESUME_BACKOFF: Schedule =
-    Schedule::new(Duration::from_millis(250), Duration::from_secs(2), 2.0);
+const READ_ROWS_RESUME_BACKOFF: Schedule = Schedule::new(Duration::from_millis(250), Duration::from_secs(2), 2.0);
 
 /// Aggregate backoff limit across all resumes. Once spent, retries proceed immediately;
 /// the consecutive-failure limit still stops streams that make no progress.
@@ -85,9 +82,7 @@ pub(crate) fn eligible(
     job_reference: &JobReference,
     schema: &SchemaRef,
 ) -> bool {
-    options.use_storage_read
-        && !schema.fields().is_empty()
-        && !clients.storage_read_disabled(&job_reference.project_id)
+    options.use_storage_read && !schema.fields().is_empty() && !clients.storage_read_disabled(&job_reference.project_id)
 }
 
 /// The table holding a completed query job's results, and when that job finished.
@@ -163,14 +158,11 @@ pub(crate) fn reader(
         let session_schema = match decode_schema(&arrow_schema.serialized_schema) {
             Ok(schema) => schema,
             Err(ArrowError::NotYetImplemented(reason)) => {
-                let reason = format!(
-                    "the Storage Read schema uses an unsupported Arrow encoding ({reason})"
-                );
+                let reason = format!("the Storage Read schema uses an unsupported Arrow encoding ({reason})");
                 return Ok(Opened::Fallback(error(reason, Status::NotImplemented)));
             }
             Err(source) => {
-                let message =
-                    format!("failed to decode the BigQuery Storage Read session schema: {source}");
+                let message = format!("failed to decode the BigQuery Storage Read session schema: {source}");
                 return Err(error(message, Status::InvalidData));
             }
         };
@@ -184,14 +176,8 @@ pub(crate) fn reader(
                 return Ok(Opened::Fallback(error(reason, Status::NotImplemented)));
             }
         };
-        let streams = session
-            .streams
-            .into_iter()
-            .map(|stream| stream.name)
-            .collect();
-        let read_rows = read_client
-            .read_rows()
-            .with_user_agent(clients.user_agent());
+        let streams = session.streams.into_iter().map(|stream| stream.name).collect();
+        let read_rows = read_client.read_rows().with_user_agent(clients.user_agent());
 
         Ok(Opened::Reader(spawn_result_reader(
             runtime.clone(),
@@ -287,8 +273,7 @@ async fn create_read_session(
     }
     .storage_path();
     // LZ4 frame keeps the wire small without the C toolchain a ZSTD decoder would add.
-    let serialization =
-        ArrowSerializationOptions::new().set_buffer_compression(CompressionCodec::Lz4Frame);
+    let serialization = ArrowSerializationOptions::new().set_buffer_compression(CompressionCodec::Lz4Frame);
     let modifiers = destination.job_end.and_then(|job_end| {
         let mut modifiers = TableModifiers::new();
         // Conversion fails only past the year 9999.
@@ -321,15 +306,9 @@ async fn create_read_session(
                     // Setting the opt-out to `false` on a connection clears the cache.
                     clients.disable_storage_read(&job_reference.project_id);
                 }
-                Ok(Err(google_error(
-                    "BigQuery refused a Storage Read session",
-                    source,
-                )))
+                Ok(Err(google_error("BigQuery refused a Storage Read session", source)))
             }
-            None => Err(google_error(
-                "failed to create a BigQuery Storage Read session",
-                source,
-            )),
+            None => Err(google_error("failed to create a BigQuery Storage Read session", source)),
         },
     }
 }
@@ -363,8 +342,7 @@ async fn receive_rows(
 ) -> std::result::Result<(), ArrowError> {
     let mut offset = 0_i64;
     let mut budget = ResumeBudget::new();
-    let Some(mut responses) = open_with_resumes(request, offset, sink, &mut budget, None).await?
-    else {
+    let Some(mut responses) = open_with_resumes(request, offset, sink, &mut budget, None).await? else {
         return Ok(());
     };
     loop {
@@ -403,14 +381,7 @@ async fn receive_rows(
         offset = offset
             .checked_add(response.row_count)
             .filter(|_| response.row_count >= 0)
-            .ok_or_else(|| {
-                dropped_rows_failure(
-                    stream,
-                    first_row,
-                    response.row_count,
-                    "has an invalid row count",
-                )
-            })?;
+            .ok_or_else(|| dropped_rows_failure(stream, first_row, response.row_count, "has an invalid row count"))?;
         if response.row_count > 0 {
             budget.failures = 0;
         }
@@ -493,9 +464,7 @@ impl ResumeBudget {
     /// Charge one attempt and clamp its wait to the remaining aggregate budget.
     fn spend_attempt(&mut self) -> Duration {
         self.failures += 1;
-        let waited = READ_ROWS_RESUME_BACKOFF
-            .delay(self.failures)
-            .min(self.delay_budget);
+        let waited = READ_ROWS_RESUME_BACKOFF.delay(self.failures).min(self.delay_budget);
         self.delay_budget -= waited;
         waited
     }
@@ -515,8 +484,7 @@ async fn open_with_resumes(
         if let Some(failure) = failure {
             // Quota closures and transport resets are transient too, so they resume at the exact
             // offset; cancellation is not, and must stop the read.
-            if budget.failures >= READ_ROWS_RESUME_ATTEMPTS || !google_error_is_transient(&failure)
-            {
+            if budget.failures >= READ_ROWS_RESUME_ATTEMPTS || !google_error_is_transient(&failure) {
                 return Err(read_rows_failure(failure));
             }
             let waited = budget.spend_attempt();

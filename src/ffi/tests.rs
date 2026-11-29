@@ -36,10 +36,7 @@ fn populates_a_1_1_0_vtable() {
     let (status, table, _) = init_zeroed(ADBC_VERSION_1_1_0);
     assert_eq!(status, ADBC_STATUS_OK);
     for (index, slot) in slots(&table).iter().enumerate() {
-        assert!(
-            !slot.is_null(),
-            "slot {index} is a null the host would call"
-        );
+        assert!(!slot.is_null(), "slot {index} is a null the host would call");
     }
 }
 
@@ -74,14 +71,7 @@ fn the_lifecycle_slots_do_what_their_names_say() {
     ] {
         assert_eq!(
             // SAFETY: The allocated handle and both static C strings remain live for the call.
-            unsafe {
-                table.DatabaseSetOption.unwrap()(
-                    &raw mut database,
-                    key.as_ptr(),
-                    value.as_ptr(),
-                    null(),
-                )
-            },
+            unsafe { table.DatabaseSetOption.unwrap()(&raw mut database, key.as_ptr(), value.as_ptr(), null(),) },
             ADBC_STATUS_OK
         );
     }
@@ -90,11 +80,9 @@ fn the_lifecycle_slots_do_what_their_names_say() {
     assert_eq!(status, ADBC_STATUS_OK);
     // SAFETY: DatabaseNew installed a `database::State` in this live slot.
     let ready = unsafe {
-        handle::with_locked::<database::State, _>(
-            &raw const database.private_data,
-            "database",
-            |state| Ok(matches!(state, handle::Staged::Ready(_))),
-        )
+        handle::with_locked::<database::State, _>(&raw const database.private_data, "database", |state| {
+            Ok(matches!(state, handle::Staged::Ready(_)))
+        })
     };
     assert!(ready.unwrap(), "Init initializes");
 
@@ -108,9 +96,7 @@ fn the_lifecycle_slots_do_what_their_names_say() {
 /// `release` that assumes the 1.1.0 tail exists.
 #[test]
 fn a_1_0_0_caller_can_init_and_release_a_prefix_sized_vtable() {
-    let layout =
-        std::alloc::Layout::from_size_align(ADBC_DRIVER_1_0_0_SIZE, align_of::<AdbcDriver>())
-            .unwrap();
+    let layout = std::alloc::Layout::from_size_align(ADBC_DRIVER_1_0_0_SIZE, align_of::<AdbcDriver>()).unwrap();
     // SAFETY: The nonzero layout describes the exact size and alignment required for the ABI
     // prefix.
     let driver = unsafe { std::alloc::alloc_zeroed(layout) }.cast::<AdbcDriver>();
@@ -139,10 +125,7 @@ fn rejects_an_unknown_version_as_not_implemented() {
     let (status, _, message) = init_zeroed(999);
     assert_eq!(status, abi::ADBC_STATUS_NOT_IMPLEMENTED);
     let message = message.unwrap();
-    assert!(
-        message.contains("unsupported ADBC version 999"),
-        "{message}"
-    );
+    assert!(message.contains("unsupported ADBC version 999"), "{message}");
 }
 
 #[test]

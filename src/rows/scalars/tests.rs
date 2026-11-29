@@ -195,10 +195,7 @@ fn rejects_times_that_are_not_a_time_of_day() {
         (0, 0, 0, 1_000_000_000),
     ] {
         let error = time_of_day_micros("TIME", clock).unwrap_err();
-        assert!(
-            error.to_string().contains("time of day outside"),
-            "{clock:?}: {error}"
-        );
+        assert!(error.to_string().contains("time of day outside"), "{clock:?}: {error}");
     }
 
     for clock in ["24:00:00", "23:60:00", "23:59:60"] {
@@ -231,10 +228,7 @@ fn scalar_parse_failures_never_echo_values() {
     assert!(message.contains("does not fit"), "{message}");
     assert!(!message.contains(&long), "value was echoed: {message}");
     for (secret, error) in [
-        (
-            "not-a-secret-date",
-            parse_date("not-a-secret-date").unwrap_err(),
-        ),
+        ("not-a-secret-date", parse_date("not-a-secret-date").unwrap_err()),
         (
             "not-a-secret-decimal",
             parse_scaled_decimal::<i128>("not-a-secret-decimal").unwrap_err(),
@@ -370,10 +364,7 @@ fn parses_decimals_at_maximum_precision_and_rejects_one_past_it() {
     let maximum = format!("{}.{}", "9".repeat(29), "9".repeat(9));
     let expected = 10_i128.pow(38) - 1;
     assert_eq!(parse_scaled_decimal::<i128>(&maximum).unwrap(), expected);
-    assert_eq!(
-        parse_scaled_decimal::<i128>(&format!("-{maximum}")).unwrap(),
-        -expected
-    );
+    assert_eq!(parse_scaled_decimal::<i128>(&format!("-{maximum}")).unwrap(), -expected);
     // Leading zeros never count against precision.
     assert_eq!(
         parse_scaled_decimal::<i128>(&format!("{}{maximum}", "0".repeat(40))).unwrap(),
@@ -445,10 +436,7 @@ fn rejects_decimal_expansion_beyond_arrow_precision() {
     );
     rejects_decimal::<i128>("1E100000", EXCESS_DIGITS);
     rejects_decimal::<i128>("1E2147483647", EXCESS_DIGITS);
-    rejects_decimal::<i128>(
-        "1E9223372036854775807",
-        "exponent outside the supported range",
-    );
+    rejects_decimal::<i128>("1E9223372036854775807", "exponent outside the supported range");
     rejects_decimal::<i128>("1E-9223372036854775808", EXCESS_SCALE);
 }
 
@@ -546,10 +534,7 @@ fn accumulates_decimal_digits_across_chunk_boundaries() {
         );
     }
     // Trailing zeros the scale appends cross the same boundary.
-    assert_eq!(
-        parse_scaled_decimal::<i128>("1E21").unwrap(),
-        10_i128.pow(30)
-    );
+    assert_eq!(parse_scaled_decimal::<i128>("1E21").unwrap(), 10_i128.pow(30));
     assert_eq!(
         parse_scaled_decimal::<i256>("1").unwrap(),
         i256::from_i128(10_i128.pow(38))

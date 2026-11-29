@@ -49,11 +49,7 @@ fn job_error_formats_every_entry() {
 fn job_error_caps_the_service_supplied_error_list() {
     let errors: Vec<ErrorProto> = (0..25)
         .map(|index| {
-            let reason = if index == 0 {
-                "invalidQuery"
-            } else {
-                "secondary"
-            };
+            let reason = if index == 0 { "invalidQuery" } else { "secondary" };
             proto(reason, "", format!("failure {index}"))
         })
         .collect();
@@ -97,22 +93,10 @@ fn job_error_reads_a_stopped_job_that_timed_out_as_a_timeout() {
 fn structured_fields_and_sqlstate_follow_what_the_service_sent() {
     let class_42 = SQLSTATE_SYNTAX_ERROR_OR_ACCESS_RULE_VIOLATION;
     for (entry, location, sqlstate) in [
-        (
-            proto("invalidQuery", "query", "no such name"),
-            true,
-            class_42,
-        ),
-        (
-            proto("accessDenied", "", "Access Denied: p:d.t"),
-            false,
-            class_42,
-        ),
+        (proto("invalidQuery", "query", "no such name"), true, class_42),
+        (proto("accessDenied", "", "Access Denied: p:d.t"), false, class_42),
         (proto("rateLimitExceeded", "", ""), false, [0; 5]),
-        (
-            proto("invalid", "", "Error while reading data"),
-            false,
-            [0; 5],
-        ),
+        (proto("invalid", "", "Error while reading data"), false, [0; 5]),
     ] {
         let mut details = vec![detail(DETAIL_REASON, &entry.reason)];
         if location {
@@ -179,10 +163,7 @@ fn a_failure_without_error_entries_keeps_what_identity_it_has() {
     let converted = failed(&[]);
     assert_eq!(converted.status, Status::Unknown);
     assert_eq!(converted.sqlstate, [0; 5]);
-    assert_eq!(
-        converted.details,
-        Some(vec![detail(DETAIL_JOB_VERDICT, "failed")])
-    );
+    assert_eq!(converted.details, Some(vec![detail(DETAIL_JOB_VERDICT, "failed")]));
     assert_eq!(
         converted.message,
         "BigQuery query execution failed: the job failed without error details"
@@ -196,10 +177,7 @@ fn a_job_link_preserves_adbc_fields_and_is_only_appended_once() {
     source.vendor_code = 123;
     source.sqlstate = SQLSTATE_SYNTAX_ERROR_OR_ACCESS_RULE_VIOLATION;
     source.details = Some(vec![("detail".to_owned(), vec![0, 1, 2])]);
-    let converted = with_job_link(
-        with_job_link(source.clone(), Some(&reference)),
-        Some(&reference),
-    );
+    let converted = with_job_link(with_job_link(source.clone(), Some(&reference)), Some(&reference));
     assert_eq!(
         converted.message,
         "polling failed (Query: https://console.cloud.google.com/bigquery?project=billing-project&j=bq:europe-west1:job_1&page=queryresults)"
@@ -220,10 +198,7 @@ fn a_job_link_preserves_adbc_fields_and_is_only_appended_once() {
 /// A remedy goes after the service's account and before the console link, which stays last.
 #[test]
 fn a_remedy_is_appended_ahead_of_the_console_link() {
-    let mut plain = error(
-        "BigQuery rejected the query: stopped: x (HTTP 499)",
-        Status::Timeout,
-    );
+    let mut plain = error("BigQuery rejected the query: stopped: x (HTTP 499)", Status::Timeout);
     append_remedy(&mut plain, "raise it");
     assert_eq!(
         plain.message,

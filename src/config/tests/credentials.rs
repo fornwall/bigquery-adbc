@@ -1,9 +1,7 @@
 //! Building each credential type, and what a rejected credential may say.
 
 use super::*;
-use crate::config::rejections::{
-    application_default_credentials_failure, unreadable_credential_file,
-};
+use crate::config::rejections::{application_default_credentials_failure, unreadable_credential_file};
 use crate::test_support::errors::{assert_failure, assert_message, assert_message_omits};
 
 /// The execution principal an operation may name, per authentication type.
@@ -21,14 +19,10 @@ fn the_execution_principal_is_derived_only_where_the_credentials_name_one() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
 
-    let key_file = TemporaryFile::new(
-        "execution-principal",
-        service_account_json(EMAIL).to_string(),
-    );
+    let key_file = TemporaryFile::new("execution-principal", service_account_json(EMAIL).to_string());
     // An authorized-user credential does not identify a service-account principal. Its asserted
     // type matches, so it is accepted.
-    let mut authorized_user =
-        json_credentials(crate::test_support::credentials::authorized_user_json());
+    let mut authorized_user = json_credentials(crate::test_support::credentials::authorized_user_json());
     authorized_user.credentials_type = Some(BigQueryCredentialsType::AuthorizedUser);
     let mut impersonating = json_credentials(service_account_json(EMAIL));
     impersonating.impersonation.target_principal = Some(Arc::from(TARGET));
@@ -69,13 +63,8 @@ fn the_execution_principal_is_derived_only_where_the_credentials_name_one() {
         ),
         ("an impersonation target", Some(TARGET), impersonating),
     ] {
-        let configuration = ClientConfiguration::build(&settings)
-            .unwrap_or_else(|error| panic!("{label}: {error}"));
-        assert_eq!(
-            configuration.execution_principal.as_deref(),
-            expected,
-            "{label}"
-        );
+        let configuration = ClientConfiguration::build(&settings).unwrap_or_else(|error| panic!("{label}: {error}"));
+        assert_eq!(configuration.execution_principal.as_deref(), expected, "{label}");
     }
 }
 
@@ -91,10 +80,7 @@ fn json_impersonation_credentials_name_their_target_principal() {
     let _guard = runtime.enter();
     let source = service_account_json("source@data-project.iam.gserviceaccount.com");
     for (credential_type, mut document) in [
-        (
-            "impersonated_service_account",
-            impersonated_document(source),
-        ),
+        ("impersonated_service_account", impersonated_document(source)),
         ("external_account", external_account_document()),
     ] {
         for (url, expected) in [
@@ -104,16 +90,13 @@ fn json_impersonation_credentials_name_their_target_principal() {
                 Some(TARGET),
             ),
             (
-                format!(
-                    "https://custom.example/v1/projects/-/serviceAccounts/{TARGET}:generateAccessToken"
-                ),
+                format!("https://custom.example/v1/projects/-/serviceAccounts/{TARGET}:generateAccessToken"),
                 None,
             ),
             (format!("{IAM}target%2Fother:generateAccessToken"), None),
         ] {
             document["service_account_impersonation_url"] = url.into();
-            let (_file, modes) =
-                in_both_credential_modes("json-impersonation-principal", &document);
+            let (_file, modes) = in_both_credential_modes("json-impersonation-principal", &document);
             for mut settings in modes {
                 settings.allow_untrusted_endpoint = true;
                 let configuration = ClientConfiguration::build(&settings).unwrap();
@@ -159,10 +142,7 @@ fn a_rejected_credential_document_never_reaches_an_error_or_the_debug_output() {
 
     let accepted = json_credentials(service_account_json(EMAIL));
     let rendered = format!("{:?}", ClientConfiguration::build(&accepted).unwrap());
-    assert!(
-        rendered.contains("credentials: \"<redacted>\""),
-        "{rendered}"
-    );
+    assert!(rendered.contains("credentials: \"<redacted>\""), "{rendered}");
     assert!(
         rendered.contains(EMAIL),
         "the principal is an identifier an operator needs to see: {rendered}"
@@ -211,14 +191,9 @@ fn a_credential_document_in_the_file_path_option_is_refused_without_echoing_it()
     ] {
         let error = ClientConfiguration::build(&json_credential_file(&document)).unwrap_err();
         assert_eq!(error.status, Status::InvalidArguments);
-        assert_message_omits(
-            &error,
-            &["private_key", "not-a-real-key", "BEGIN PRIVATE KEY", EMAIL],
-        );
+        assert_message_omits(&error, &["private_key", "not-a-real-key", "BEGIN PRIVATE KEY", EMAIL]);
         assert!(
-            error
-                .message
-                .contains("must be a JSON credential file path")
+            error.message.contains("must be a JSON credential file path")
                 && error.message.contains("\"json_credential_string\""),
             "the remedy names the option that takes a document: {}",
             error.message
@@ -252,12 +227,7 @@ fn a_credential_file_failure_is_retryable_only_when_trying_again_could_help() {
     // `InvalidData`.
     let p12_key = TemporaryFile::new("p12-key", b"\x30\x82\x09\xff\xfe");
     let failure = ClientConfiguration::build(&json_credential_file(p12_key.path())).unwrap_err();
-    assert_eq!(
-        failure.status,
-        Status::InvalidArguments,
-        "{}",
-        failure.message
-    );
+    assert_eq!(failure.status, Status::InvalidArguments, "{}", failure.message);
 }
 
 /// A credential file path can arrive in a URI, so it can name a log file or `/dev/zero`. No
@@ -271,8 +241,7 @@ fn a_credential_file_over_one_mebibyte_is_refused_after_a_bounded_read() {
     let _guard = runtime.enter();
     // JSON allows leading whitespace, so padding keeps the document valid at any size.
     let padded = |size: usize| {
-        let document =
-            service_account_json("padded@data-project.iam.gserviceaccount.com").to_string();
+        let document = service_account_json("padded@data-project.iam.gserviceaccount.com").to_string();
         format!("{}{document}", " ".repeat(size - document.len()))
     };
 
@@ -311,9 +280,7 @@ fn a_uri_cannot_name_a_credential_file_that_is_not_a_regular_file() {
 
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
-    let fifo = TemporaryFile(
-        std::env::temp_dir().join(format!("bigquery-adbc-fifo-{}", std::process::id())),
-    );
+    let fifo = TemporaryFile(std::env::temp_dir().join(format!("bigquery-adbc-fifo-{}", std::process::id())));
     assert!(
         std::process::Command::new("mkfifo")
             .arg(&fifo.0)
@@ -378,13 +345,7 @@ fn a_uri_cannot_name_a_credential_file_that_is_not_a_regular_file() {
             "/dev/null".into(),
         )
         .unwrap();
-    assert!(
-        database
-            .new_connection()
-            .unwrap_err()
-            .message
-            .contains("syntax error")
-    );
+    assert!(database.new_connection().unwrap_err().message.contains("syntax error"));
 }
 
 /// A URI naming a credential file supplies that document as much as one carrying it inline: the
@@ -428,21 +389,14 @@ fn a_uri_cannot_name_a_credential_file_that_runs_a_command() {
     let mut database = driver
         .new_database_with_opts([
             (OptionDatabase::Uri, uri.as_str().into()),
-            (
-                "bigquery.auth.credentials_type".into(),
-                "external_account".into(),
-            ),
+            ("bigquery.auth.credentials_type".into(), "external_account".into()),
             ("bigquery.allow_untrusted_endpoint".into(), "true".into()),
         ])
         .unwrap();
     refused(&database);
-    database
-        .set_option(credentials(), file.path().into())
-        .unwrap();
+    database.set_option(credentials(), file.path().into()).unwrap();
     database.new_connection().unwrap();
-    database
-        .set_option(OptionDatabase::Uri, uri.as_str().into())
-        .unwrap();
+    database.set_option(OptionDatabase::Uri, uri.as_str().into()).unwrap();
     refused(&database);
 
     for options in [
@@ -515,9 +469,7 @@ fn a_uri_document_may_read_only_a_small_regular_subject_token_file() {
             oversized.path(),
             "/nonexistent/subject-token",
         ] {
-            let error = database(&document(path, nested), true)
-                .new_connection()
-                .unwrap_err();
+            let error = database(&document(path, nested), true).new_connection().unwrap_err();
             assert_eq!(
                 error.message,
                 format!(
@@ -600,8 +552,7 @@ fn credential_type_rejections_name_the_types_involved() {
     }
     // A file that holds no object is already in the file mode, so it gets no such remedy.
     let not_a_document = TemporaryFile::new("credential-not-a-document", "/home/dbt/key.json");
-    let error =
-        ClientConfiguration::build(&json_credential_file(not_a_document.path())).unwrap_err();
+    let error = ClientConfiguration::build(&json_credential_file(not_a_document.path())).unwrap_err();
     assert_message_omits(&error, &["to name a credential file instead"]);
 
     // Option spellings match case-insensitively; the document's own `type` does not, because
@@ -629,8 +580,7 @@ fn temporary_access_token_authentication_builds_static_credentials() {
     let runtime = crate::runtime::new_runtime().unwrap();
     for quota_project in [None, Some("quota-project")] {
         let mut settings = temporary_access_token("static-token-value");
-        settings.quota_project =
-            quota_project.map(|project| ProjectIdentifier::try_new(project).unwrap());
+        settings.quota_project = quota_project.map(|project| ProjectIdentifier::try_new(project).unwrap());
         let configuration = ClientConfiguration::build(&settings).unwrap();
         let CacheableResource::New { entity_tag, data } = runtime
             .block_on(configuration.credentials.headers(http::Extensions::new()))
@@ -643,23 +593,19 @@ fn temporary_access_token_authentication_builds_static_credentials() {
         assert_eq!(value.to_str().unwrap(), "Bearer static-token-value");
         // Unset stays unset: the header is absent rather than empty.
         assert_eq!(
-            data.get("x-goog-user-project")
-                .map(|project| project.to_str().unwrap()),
+            data.get("x-goog-user-project").map(|project| project.to_str().unwrap()),
             quota_project
         );
 
         let mut extensions = http::Extensions::new();
         extensions.insert(entity_tag);
         assert_eq!(
-            runtime
-                .block_on(configuration.credentials.headers(extensions))
-                .unwrap(),
+            runtime.block_on(configuration.credentials.headers(extensions)).unwrap(),
             CacheableResource::NotModified
         );
     }
 
-    let error =
-        ClientConfiguration::build(&temporary_access_token("line\nbreak-secret")).unwrap_err();
+    let error = ClientConfiguration::build(&temporary_access_token("line\nbreak-secret")).unwrap_err();
     assert_eq!(error.status, Status::InvalidArguments);
     assert_message_omits(&error, &["break-secret"]);
 }
@@ -687,11 +633,7 @@ fn application_default_credentials_that_cannot_be_loaded_report_the_cause_and_th
         missing.message
     );
     assert_message_omits(&missing, &[absent]);
-    assert!(
-        missing.message.ends_with(alternatives),
-        "{}",
-        missing.message
-    );
+    assert!(missing.message.ends_with(alternatives), "{}", missing.message);
 
     let readable = std::env::current_exe().unwrap();
     let unusable = application_default_credentials_failure(Some(readable.as_os_str()));
@@ -712,15 +654,11 @@ fn application_default_credentials_that_cannot_be_loaded_report_the_cause_and_th
         "{}",
         unset.message
     );
-    assert_message(
-        &unset,
-        &["run `gcloud auth application-default login` to rewrite it"],
-    );
+    assert_message(&unset, &["run `gcloud auth application-default login` to rewrite it"]);
 
     // A document where a path belongs is never echoed.
-    let document = application_default_credentials_failure(Some(
-        r#"{"type":"service_account","private_key":"secret"}"#.as_ref(),
-    ));
+    let document =
+        application_default_credentials_failure(Some(r#"{"type":"service_account","private_key":"secret"}"#.as_ref()));
     assert_message_omits(&document, &["secret"]);
     assert_message(&document, &["is not a file path"]);
 }
@@ -751,8 +689,7 @@ fn an_unavailable_token_endpoint_is_an_io_failure_and_a_refusal_is_not() {
             2,
         ),
     ] {
-        let (endpoint, captured) =
-            crate::test_support::http::capture_requests(vec![(status, body); exchanges]);
+        let (endpoint, captured) = crate::test_support::http::capture_requests(vec![(status, body); exchanges]);
         let settings = user_authentication_via(&format!("{endpoint}/token"), true);
         let configuration = {
             let _guard = runtime.enter();
@@ -776,8 +713,7 @@ fn an_unavailable_token_endpoint_is_an_io_failure_and_a_refusal_is_not() {
     // therefore needs transport recovery, not a replacement refresh token.
     let configuration = {
         let _guard = runtime.enter();
-        ClientConfiguration::build(&user_authentication_via("http://127.0.0.1:1/token", true))
-            .unwrap()
+        ClientConfiguration::build(&user_authentication_via("http://127.0.0.1:1/token", true)).unwrap()
     };
     let failure = runtime
         .block_on(send(
@@ -787,11 +723,7 @@ fn an_unavailable_token_endpoint_is_an_io_failure_and_a_refusal_is_not() {
             Request::get("http://127.0.0.1:1/unused", "describe it"),
         ))
         .unwrap_err();
-    assert_failure(
-        &failure,
-        Status::IO,
-        &["could not complete a token exchange"],
-    );
+    assert_failure(&failure, Status::IO, &["could not complete a token exchange"]);
     assert_message_omits(&failure, &["refresh token", "127.0.0.1"]);
 }
 

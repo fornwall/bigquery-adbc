@@ -4,17 +4,14 @@ use std::sync::Arc;
 use adbc_core::error::Status;
 use arrow_array::types::{DurationSecondType, Int8Type, Int64Type, Time64NanosecondType};
 use arrow_array::{
-    Array, ArrayRef, Date32Array, Decimal32Array, Decimal64Array, Decimal128Array, Decimal256Array,
-    DictionaryArray, DurationMicrosecondArray, DurationMillisecondArray, DurationNanosecondArray,
-    DurationSecondArray, FixedSizeListArray, Int32Array, Int64Array, IntervalDayTimeArray,
-    IntervalMonthDayNanoArray, IntervalYearMonthArray, LargeListArray, LargeListViewArray,
-    ListArray, ListViewArray, RecordBatch, StringArray, StructArray, Time64MicrosecondArray,
-    Time64NanosecondArray, TimestampMicrosecondArray, TimestampNanosecondArray,
+    Array, ArrayRef, Date32Array, Decimal32Array, Decimal64Array, Decimal128Array, Decimal256Array, DictionaryArray,
+    DurationMicrosecondArray, DurationMillisecondArray, DurationNanosecondArray, DurationSecondArray,
+    FixedSizeListArray, Int32Array, Int64Array, IntervalDayTimeArray, IntervalMonthDayNanoArray,
+    IntervalYearMonthArray, LargeListArray, LargeListViewArray, ListArray, ListViewArray, RecordBatch, StringArray,
+    StructArray, Time64MicrosecondArray, Time64NanosecondArray, TimestampMicrosecondArray, TimestampNanosecondArray,
     TimestampSecondArray,
 };
-use arrow_buffer::{
-    IntervalDayTime, IntervalMonthDayNano, NullBuffer, OffsetBuffer, ScalarBuffer, i256,
-};
+use arrow_buffer::{IntervalDayTime, IntervalMonthDayNano, NullBuffer, OffsetBuffer, ScalarBuffer, i256};
 use arrow_schema::{DataType, Field, Fields, IntervalUnit, Schema, TimeUnit};
 
 use crate::BIGQUERY_FIELD_METADATA_MAX_LENGTH;
@@ -26,8 +23,8 @@ use crate::test_support::schema::{decimal, field, field_mode, record, table_sche
 use crate::types::{BIGQUERY_TYPE_METADATA_KEY, MAX_SCHEMA_NESTING_DEPTH};
 
 use super::{
-    arrow_schema_to_bigquery, canonical_mode, create_or_replace_table_ddl, normalize_schema,
-    schemas_match, storage_write_schema, validate_existing_schema, validate_ingestible_target,
+    arrow_schema_to_bigquery, canonical_mode, create_or_replace_table_ddl, normalize_schema, schemas_match,
+    storage_write_schema, validate_existing_schema, validate_ingestible_target,
 };
 use crate::test_support::errors::{assert_failure, assert_message};
 
@@ -41,11 +38,7 @@ mod temporals;
 mod values;
 
 fn one_column_schema(name: &str, data_type: &DataType, nullable: bool) -> Arc<Schema> {
-    Arc::new(Schema::new(vec![Field::new(
-        name,
-        data_type.clone(),
-        nullable,
-    )]))
+    Arc::new(Schema::new(vec![Field::new(name, data_type.clone(), nullable)]))
 }
 
 /// `batch` normalized to the schema [`normalize_schema`] makes of its own.

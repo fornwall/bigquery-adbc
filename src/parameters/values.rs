@@ -3,20 +3,18 @@
 use adbc_core::error::{Error, Result, Status};
 use arrow_array::downcast_dictionary_array;
 use arrow_array::types::{
-    ArrowDictionaryKeyType, ArrowPrimitiveType, DecimalType, DurationMicrosecondType,
-    DurationMillisecondType, DurationNanosecondType, DurationSecondType, TimestampMicrosecondType,
-    TimestampMillisecondType, TimestampNanosecondType, TimestampSecondType,
+    ArrowDictionaryKeyType, ArrowPrimitiveType, DecimalType, DurationMicrosecondType, DurationMillisecondType,
+    DurationNanosecondType, DurationSecondType, TimestampMicrosecondType, TimestampMillisecondType,
+    TimestampNanosecondType, TimestampSecondType,
 };
 use arrow_array::{
-    Array, BinaryArray, BinaryViewArray, BooleanArray, Date32Array, Date64Array, Decimal32Array,
-    Decimal64Array, Decimal128Array, Decimal256Array, DictionaryArray, FixedSizeBinaryArray,
-    FixedSizeListArray, Float16Array, Float32Array, Float64Array, GenericListArray,
-    GenericListViewArray, Int8Array, Int16Array, Int32Array, Int64Array, IntervalDayTimeArray,
-    IntervalMonthDayNanoArray, IntervalYearMonthArray, LargeBinaryArray, LargeListArray,
-    LargeListViewArray, LargeStringArray, ListArray, ListViewArray, OffsetSizeTrait,
-    PrimitiveArray, StringArray, StringViewArray, StructArray, Time32MillisecondArray,
-    Time32SecondArray, Time64MicrosecondArray, Time64NanosecondArray, UInt8Array, UInt16Array,
-    UInt32Array, UInt64Array,
+    Array, BinaryArray, BinaryViewArray, BooleanArray, Date32Array, Date64Array, Decimal32Array, Decimal64Array,
+    Decimal128Array, Decimal256Array, DictionaryArray, FixedSizeBinaryArray, FixedSizeListArray, Float16Array,
+    Float32Array, Float64Array, GenericListArray, GenericListViewArray, Int8Array, Int16Array, Int32Array, Int64Array,
+    IntervalDayTimeArray, IntervalMonthDayNanoArray, IntervalYearMonthArray, LargeBinaryArray, LargeListArray,
+    LargeListViewArray, LargeStringArray, ListArray, ListViewArray, OffsetSizeTrait, PrimitiveArray, StringArray,
+    StringViewArray, StructArray, Time32MillisecondArray, Time32SecondArray, Time64MicrosecondArray,
+    Time64NanosecondArray, UInt8Array, UInt16Array, UInt32Array, UInt64Array,
 };
 use arrow_buffer::ArrowNativeType;
 use arrow_schema::{DataType, IntervalUnit, TimeUnit};
@@ -27,9 +25,8 @@ use crate::error::{driver_defect, error, not_implemented};
 use crate::rest::model::{QueryParameterType, QueryParameterValue, RangeValue};
 use crate::types::decimal::spans_full_physical_domain;
 use crate::types::temporal::{
-    IntervalOutOfRange, MICROSECONDS_PER_DAY, MILLISECONDS_PER_DAY, NANOSECONDS_PER_DAY,
-    check_interval_micros, check_interval_months_days, civil_from_days,
-    nanoseconds_to_microseconds,
+    IntervalOutOfRange, MICROSECONDS_PER_DAY, MILLISECONDS_PER_DAY, NANOSECONDS_PER_DAY, check_interval_micros,
+    check_interval_months_days, civil_from_days, nanoseconds_to_microseconds,
 };
 use crate::types::{ValueAt, timestamp_is_zoned};
 
@@ -46,21 +43,10 @@ pub(super) fn parameter_value(
         return Ok(QueryParameterValue::default());
     }
     match array.data_type() {
-        DataType::List(_) => {
-            offset_list_value(at, parameter_type, downcast::<ListArray>(array)?, row)
-        }
-        DataType::LargeList(_) => {
-            offset_list_value(at, parameter_type, downcast::<LargeListArray>(array)?, row)
-        }
-        DataType::ListView(_) => {
-            list_view_value(at, parameter_type, downcast::<ListViewArray>(array)?, row)
-        }
-        DataType::LargeListView(_) => list_view_value(
-            at,
-            parameter_type,
-            downcast::<LargeListViewArray>(array)?,
-            row,
-        ),
+        DataType::List(_) => offset_list_value(at, parameter_type, downcast::<ListArray>(array)?, row),
+        DataType::LargeList(_) => offset_list_value(at, parameter_type, downcast::<LargeListArray>(array)?, row),
+        DataType::ListView(_) => list_view_value(at, parameter_type, downcast::<ListViewArray>(array)?, row),
+        DataType::LargeListView(_) => list_view_value(at, parameter_type, downcast::<LargeListViewArray>(array)?, row),
         DataType::FixedSizeList(_, _) => {
             let list = downcast::<FixedSizeListArray>(array)?;
             let length = list.value_length().as_usize();
@@ -73,9 +59,7 @@ pub(super) fn parameter_value(
             array => dictionary_value(at, parameter_type, array, row),
             _ => Err(mismatched_array(array))
         },
-        DataType::Struct(_) if parameter_type.range_element_type.is_some() => {
-            range_value(at, downcast(array)?, row)
-        }
+        DataType::Struct(_) if parameter_type.range_element_type.is_some() => range_value(at, downcast(array)?, row),
         DataType::Struct(_) => struct_value(at, parameter_type, downcast(array)?, row),
         _ => Ok(QueryParameterValue {
             value: Some(scalar_value(at, array, row)?),
@@ -115,9 +99,7 @@ fn scalar_value(at: &ValueAt<'_>, array: &dyn Array, row: usize) -> Result<Strin
         DataType::Binary => BASE64.encode(downcast::<BinaryArray>(array)?.value(row)),
         DataType::LargeBinary => BASE64.encode(downcast::<LargeBinaryArray>(array)?.value(row)),
         DataType::BinaryView => BASE64.encode(downcast::<BinaryViewArray>(array)?.value(row)),
-        DataType::FixedSizeBinary(_) => {
-            BASE64.encode(downcast::<FixedSizeBinaryArray>(array)?.value(row))
-        }
+        DataType::FixedSizeBinary(_) => BASE64.encode(downcast::<FixedSizeBinaryArray>(array)?.value(row)),
         DataType::Date32 => format_date(at, i64::from(downcast::<Date32Array>(array)?.value(row)))?,
         DataType::Date64 => {
             let millis = downcast::<Date64Array>(array)?.value(row);
@@ -186,22 +168,12 @@ fn scalar_value(at: &ValueAt<'_>, array: &dyn Array, row: usize) -> Result<Strin
                 DurationMillisecondType,
                 DurationMicrosecondType,
                 DurationNanosecondType,
-            >(
-                at,
-                array,
-                row,
-                *unit,
-                "duration",
-                nanoseconds_to_microseconds,
-            )?;
+            >(at, array, row, *unit, "duration", nanoseconds_to_microseconds)?;
             format_interval(at, 0, 0, micros)?
         }
-        DataType::Interval(IntervalUnit::YearMonth) => format_interval(
-            at,
-            downcast::<IntervalYearMonthArray>(array)?.value(row),
-            0,
-            0,
-        )?,
+        DataType::Interval(IntervalUnit::YearMonth) => {
+            format_interval(at, downcast::<IntervalYearMonthArray>(array)?.value(row), 0, 0)?
+        }
         DataType::Interval(IntervalUnit::DayTime) => {
             let value = downcast::<IntervalDayTimeArray>(array)?.value(row);
             format_interval(at, 0, value.days, i64::from(value.milliseconds) * 1_000)?
@@ -223,22 +195,16 @@ fn scalar_value(at: &ValueAt<'_>, array: &dyn Array, row: usize) -> Result<Strin
     })
 }
 
-fn decimal_value<T: DecimalType>(
-    at: &ValueAt<'_>,
-    array: &PrimitiveArray<T>,
-    row: usize,
-) -> Result<String> {
+fn decimal_value<T: DecimalType>(at: &ValueAt<'_>, array: &PrimitiveArray<T>, row: usize) -> Result<String> {
     if !spans_full_physical_domain(array.precision(), array.scale()) {
         // Arrow's precision error includes the value. Report only the declared constraint.
-        T::validate_decimal_precision(array.value(row), array.precision(), array.scale()).map_err(
-            |_| {
-                invalid_value(format!(
-                    "{at} is an Arrow {} outside its declared precision {}",
-                    T::PREFIX,
-                    array.precision()
-                ))
-            },
-        )?;
+        T::validate_decimal_precision(array.value(row), array.precision(), array.scale()).map_err(|_| {
+            invalid_value(format!(
+                "{at} is an Arrow {} outside its declared precision {}",
+                T::PREFIX,
+                array.precision()
+            ))
+        })?;
     }
     Ok(array.value_as_string(row))
 }
@@ -249,11 +215,9 @@ fn dictionary_value<K: ArrowDictionaryKeyType>(
     array: &DictionaryArray<K>,
     row: usize,
 ) -> Result<QueryParameterValue> {
-    let key = array.key(row).ok_or_else(|| {
-        invalid_value(format!(
-            "{at} is a non-null Arrow dictionary value with a null key"
-        ))
-    })?;
+    let key = array
+        .key(row)
+        .ok_or_else(|| invalid_value(format!("{at} is a non-null Arrow dictionary value with a null key")))?;
     parameter_value(at, parameter_type, array.values().as_ref(), key)
 }
 
@@ -386,17 +350,11 @@ fn list_view_value<O: OffsetSizeTrait>(
 
 /// Views a parameter column as the concrete Arrow array its `DataType` promises.
 fn downcast<T: Array + 'static>(array: &dyn Array) -> Result<&T> {
-    array
-        .as_any()
-        .downcast_ref()
-        .ok_or_else(|| mismatched_array(array))
+    array.as_any().downcast_ref().ok_or_else(|| mismatched_array(array))
 }
 
 /// The type the plan derived for a child of a nested value; it derives one for every child.
-fn planned<'a>(
-    parameter_type: Option<&'a QueryParameterType>,
-    array: &dyn Array,
-) -> Result<&'a QueryParameterType> {
+fn planned<'a>(parameter_type: Option<&'a QueryParameterType>, array: &dyn Array) -> Result<&'a QueryParameterType> {
     parameter_type.ok_or_else(|| mismatched_array(array))
 }
 
@@ -446,19 +404,11 @@ where
         TimeUnit::Second => downcast::<PrimitiveArray<Second>>(array)?
             .value(row)
             .checked_mul(1_000_000),
-        TimeUnit::Millisecond => downcast::<PrimitiveArray<Milli>>(array)?
-            .value(row)
-            .checked_mul(1_000),
+        TimeUnit::Millisecond => downcast::<PrimitiveArray<Milli>>(array)?.value(row).checked_mul(1_000),
         TimeUnit::Microsecond => Some(downcast::<PrimitiveArray<Micro>>(array)?.value(row)),
-        TimeUnit::Nanosecond => Some(narrow_nanoseconds(
-            downcast::<PrimitiveArray<Nano>>(array)?.value(row),
-        )),
+        TimeUnit::Nanosecond => Some(narrow_nanoseconds(downcast::<PrimitiveArray<Nano>>(array)?.value(row))),
     }
-    .ok_or_else(|| {
-        invalid_value(format!(
-            "{at} is an Arrow {kind} that overflows microsecond precision"
-        ))
-    })
+    .ok_or_else(|| invalid_value(format!("{at} is an Arrow {kind} that overflows microsecond precision")))
 }
 
 fn format_date(at: &ValueAt<'_>, days: i64) -> Result<String> {

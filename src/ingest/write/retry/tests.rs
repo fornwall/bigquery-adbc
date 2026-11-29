@@ -29,29 +29,19 @@ fn classifies_retryable_append_errors_for_replay() {
         Code::Aborted,
         Code::ResourceExhausted,
     ] {
-        assert!(
-            append_error_is_retryable(&rpc_append_error(code)),
-            "{code:?}"
-        );
+        assert!(append_error_is_retryable(&rpc_append_error(code)), "{code:?}");
     }
-    assert!(append_error_is_retryable(
-        &AppendError::UnexpectedEndOfStream
-    ));
+    assert!(append_error_is_retryable(&AppendError::UnexpectedEndOfStream));
     for code in [
         Code::NotFound,
         Code::InvalidArgument,
         Code::AlreadyExists,
         Code::Cancelled,
     ] {
-        assert!(
-            !append_error_is_retryable(&rpc_append_error(code)),
-            "{code:?}"
-        );
+        assert!(!append_error_is_retryable(&rpc_append_error(code)), "{code:?}");
     }
 
-    let attach = |code| {
-        WriterBuilderError::from(GoogleError::service(GoogleStatus::default().set_code(code)))
-    };
+    let attach = |code| WriterBuilderError::from(GoogleError::service(GoogleStatus::default().set_code(code)));
     assert!(attach_error_is_not_found(&attach(Code::NotFound)));
     assert!(!attach_error_is_not_found(&attach(Code::Unavailable)));
     // A refused attach is judged by `google_error_is_transient`, like every control-plane RPC.
@@ -86,10 +76,7 @@ fn recognizes_an_append_that_already_landed() {
     let landed = rpc_append_error(Code::AlreadyExists);
     assert!(replay_landed(true, &landed));
     assert!(!replay_landed(false, &landed));
-    assert!(!replay_landed(
-        true,
-        &rpc_append_error(Code::DeadlineExceeded)
-    ));
+    assert!(!replay_landed(true, &rpc_append_error(Code::DeadlineExceeded)));
     assert!(!replay_landed(true, &AppendError::UnexpectedEndOfStream));
 }
 
@@ -163,18 +150,12 @@ fn stream_error_summaries_are_capped_and_count_the_rest() {
 #[test]
 fn commit_stream_errors_are_classified_by_their_storage_code() {
     for (code, expected) in [
-        (
-            StorageErrorCode::SchemaMismatchExtraFields,
-            Status::InvalidData,
-        ),
+        (StorageErrorCode::SchemaMismatchExtraFields, Status::InvalidData),
         (StorageErrorCode::Unspecified, Status::InvalidData),
         (StorageErrorCode::TableNotFound, Status::NotFound),
         (StorageErrorCode::StreamNotFound, Status::NotFound),
         (StorageErrorCode::InvalidStreamState, Status::InvalidState),
-        (
-            StorageErrorCode::StreamAlreadyCommitted,
-            Status::InvalidState,
-        ),
+        (StorageErrorCode::StreamAlreadyCommitted, Status::InvalidState),
         (StorageErrorCode::OffsetOutOfRange, Status::InvalidState),
         (StorageErrorCode::CmekNotProvided, Status::InvalidArguments),
         (StorageErrorCode::KmsPermissionDenied, Status::Unauthorized),
@@ -207,26 +188,19 @@ fn commit_stream_errors_are_classified_by_their_storage_code() {
 /// itself rather than through upstream's `AppendError` wrapper prose.
 #[test]
 fn a_refused_append_keeps_the_rpc_status_and_code() {
-    let failure = append_failure(
-        "projects/p/datasets/d/tables/t",
-        rpc_append_error(Code::NotFound),
-        0,
-    );
+    let failure = append_failure("projects/p/datasets/d/tables/t", rpc_append_error(Code::NotFound), 0);
     assert_eq!(failure.status, Status::NotFound);
     assert!(
-        failure.message.starts_with(
-            "failed to append rows to BigQuery ingest target projects/p/datasets/d/tables/t: "
-        ),
+        failure
+            .message
+            .starts_with("failed to append rows to BigQuery ingest target projects/p/datasets/d/tables/t: "),
         "{}",
         failure.message
     );
     assert_message_omits(&failure, &["the operation failed"]);
     assert_eq!(
         failure.details,
-        Some(vec![(
-            crate::error::DETAIL_RPC_CODE.to_owned(),
-            b"5".to_vec()
-        )])
+        Some(vec![(crate::error::DETAIL_RPC_CODE.to_owned(), b"5".to_vec())])
     );
 }
 
@@ -274,14 +248,7 @@ fn rejected_rows_are_summarized_without_debug_noise() {
 /// index, and by the latter alone when the sum overflows. A rejection naming no row says so.
 #[test]
 fn a_rejected_row_is_reported_by_the_callers_own_row_number() {
-    let row = |index, code| {
-        vec![
-            RowError::new()
-                .set_index(index)
-                .set_code(code)
-                .set_message("bad value"),
-        ]
-    };
+    let row = |index, code| vec![RowError::new().set_index(index).set_code(code).set_message("bad value")];
     let lead = "BigQuery rejected 1 row and appended none; correct or remove them and retry:";
     let overflowing = i64::MAX;
     for (rows, offset, expected) in [

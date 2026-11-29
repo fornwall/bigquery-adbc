@@ -12,13 +12,13 @@ use crate::arrow_ipc_bigquery::encode_schema_fixture;
 use crate::parameters::ParameterMode;
 use crate::test_support::arrow::{bigquery_typed, typed};
 use crate::test_support::http::{
-    CapturedRequest, CapturedServer, capture_requests, capture_requests_responding, completed_job,
-    done_job, google_rejection, job_reference, ok,
+    CapturedRequest, CapturedServer, capture_requests, capture_requests_responding, completed_job, done_job,
+    google_rejection, job_reference, ok,
 };
 use crate::transaction::QueryTransaction;
 use crate::{
-    BigQueryBulkIngestMethod, BigQueryConnectionOption, BigQueryCreateDisposition,
-    BigQueryQueryPriority, BigQueryStatementOption as BqOption, BigQueryWriteDisposition,
+    BigQueryBulkIngestMethod, BigQueryConnectionOption, BigQueryCreateDisposition, BigQueryQueryPriority,
+    BigQueryStatementOption as BqOption, BigQueryWriteDisposition,
 };
 
 use super::BigQueryStatement;
@@ -27,9 +27,7 @@ use crate::test_support::driver::{
     test_connection, test_connection_at, test_query_at, test_statement, test_statement_at,
 };
 use crate::test_support::errors::{assert_failure, assert_message, assert_message_omits};
-use crate::test_support::options::{
-    assert_string_option, option_int, option_string, set_option, set_option_error,
-};
+use crate::test_support::options::{assert_string_option, option_int, option_string, set_option, set_option_error};
 
 fn int64_column(name: &str, values: Vec<i64>) -> RecordBatch {
     RecordBatch::try_from_iter([(name, Arc::new(Int64Array::from(values)) as ArrayRef)]).unwrap()
@@ -50,10 +48,7 @@ fn integer_schema(name: &str) -> serde_json::Value {
 }
 
 fn select_answer(values: &[&str]) -> (u16, serde_json::Value) {
-    let rows: Vec<_> = values
-        .iter()
-        .map(|value| json!({"f": [{"v": value}]}))
-        .collect();
+    let rows: Vec<_> = values.iter().map(|value| json!({"f": [{"v": value}]})).collect();
     completed_job(
         "select-job",
         json!({

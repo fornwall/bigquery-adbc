@@ -18,13 +18,7 @@ fn suite_passes_against_bigquery() {
     progress("running the dbt suite");
     run_checked(
         Command::new("uv")
-            .args([
-                "run",
-                "--directory",
-                "integration/dbt",
-                "--locked",
-                "run.py",
-            ])
+            .args(["run", "--directory", "integration/dbt", "--locked", "run.py"])
             .current_dir(REPOSITORY_ROOT),
     );
 }

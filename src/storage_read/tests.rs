@@ -83,26 +83,19 @@ impl futures_core::Stream for ScriptedRows {
     ) -> std::task::Poll<Option<Self::Item>> {
         use std::future::Future;
         use std::task::Poll;
-        self.log
-            .polls
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.log.polls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let Some(delay) = &mut self.delay {
             std::task::ready!(delay.as_mut().poll(context));
             self.delay = None;
         }
         if self.rows == 0 {
-            return if self.stall {
-                Poll::Pending
-            } else {
-                Poll::Ready(None)
-            };
+            return if self.stall { Poll::Pending } else { Poll::Ready(None) };
         }
         self.rows -= 1;
         Poll::Ready(Some(Ok(ReadRowsResponse::new()
             .set_row_count(1)
             .set_arrow_record_batch(
-                google_cloud_bigquery::model::ArrowRecordBatch::new()
-                    .set_serialized_record_batch(vec![0_u8; 1]),
+                google_cloud_bigquery::model::ArrowRecordBatch::new().set_serialized_record_batch(vec![0_u8; 1]),
             ))))
     }
 }
@@ -166,10 +159,7 @@ fn a_stopped_stage_polls_no_further_responses() {
                 } else {
                     receiver.close();
                 }
-                assert!(matches!(
-                    receiving.as_mut().poll(&mut context),
-                    Poll::Ready(Ok(()))
-                ));
+                assert!(matches!(receiving.as_mut().poll(&mut context), Poll::Ready(Ok(()))));
                 assert_eq!(log.polls(), polls);
             });
         }
@@ -178,9 +168,7 @@ fn a_stopped_stage_polls_no_further_responses() {
 
 /// Reads `script` to its end on the paused clock: the outcome, the rows received, the offset of
 /// each call and how long it all took.
-fn receive_scripted(
-    script: &[ReadCall],
-) -> (std::result::Result<(), ArrowError>, i64, Vec<i64>, Duration) {
+fn receive_scripted(script: &[ReadCall]) -> (std::result::Result<(), ArrowError>, i64, Vec<i64>, Duration) {
     let (client, log) = scripted_client(script);
     paused_runtime().block_on(async {
         let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
@@ -194,8 +182,7 @@ fn receive_scripted(
             rows
         };
         let started = tokio::time::Instant::now();
-        let (result, rows) =
-            tokio::join!(receive_rows(&request, "stream", sender, &sink), draining);
+        let (result, rows) = tokio::join!(receive_rows(&request, "stream", sender, &sink), draining);
         (result, rows, log.offsets(), started.elapsed())
     })
 }
@@ -220,12 +207,7 @@ fn a_silent_read_stream_resumes_and_then_exhausts_its_allowance() {
     let cases: [(&[ReadCall], &[i64], i64, bool); 6] = [
         (&[Stall(2), Finish(1)], &[0, 2], 3, true),
         (&[Hang, Finish(1)], &[0, 0], 1, true),
-        (
-            &[Stall(1), Stall(0), Hang, Finish(1)],
-            &[0, 1, 1, 1],
-            2,
-            true,
-        ),
+        (&[Stall(1), Stall(0), Hang, Finish(1)], &[0, 1, 1, 1], 2, true),
         (&stalled, &exhausted, 0, false),
         (&lands, &[0, 0, 0], 1, true),
         (&never_lands, &exhausted, 0, false),
@@ -278,17 +260,11 @@ fn a_read_stream_is_not_stalled_while_the_reader_holds_it_back() {
     let tiny = arrow_array::RecordBatch::new_empty(schema.clone());
     let huge = arrow_array::RecordBatch::try_new(
         schema.clone(),
-        vec![Arc::new(arrow_array::Int64Array::from(vec![
-            0_i64;
-            8 * 1024 * 1024
-        ]))],
+        vec![Arc::new(arrow_array::Int64Array::from(vec![0_i64; 8 * 1024 * 1024]))],
     )
     .unwrap();
     let silence = STALL_TIMEOUT * (READ_ROWS_RESUME_ATTEMPTS + 2);
-    let full_pipelines = [
-        vec![tiny; crate::pipeline::QUERY_RESULT_BUFFER_SIZE],
-        vec![huge],
-    ];
+    let full_pipelines = [vec![tiny; crate::pipeline::QUERY_RESULT_BUFFER_SIZE], vec![huge]];
     for batches in full_pipelines {
         let (client, log) = scripted_client(&[ReadCall::Stall(0), ReadCall::Finish(1)]);
         paused_runtime().block_on(async {
@@ -433,15 +409,11 @@ fn the_aggregate_resume_wait_is_bounded_however_often_progress_resets_the_backof
 #[test]
 fn resume_waits_are_jittered_below_a_doubling_cap() {
     let mut budget = ResumeBudget::new();
-    let waits: Vec<Duration> = (0..READ_ROWS_RESUME_ATTEMPTS)
-        .map(|_| budget.spend_attempt())
-        .collect();
+    let waits: Vec<Duration> = (0..READ_ROWS_RESUME_ATTEMPTS).map(|_| budget.spend_attempt()).collect();
     for (wait, cap_ms) in waits.iter().zip([250, 500, 1_000, 2_000]) {
         assert!(*wait <= Duration::from_millis(cap_ms), "{waits:?}");
     }
-    let firsts: std::collections::HashSet<Duration> = (0..32)
-        .map(|_| ResumeBudget::new().spend_attempt())
-        .collect();
+    let firsts: std::collections::HashSet<Duration> = (0..32).map(|_| ResumeBudget::new().spend_attempt()).collect();
     assert!(firsts.len() > 1, "32 first waits were all {firsts:?}");
 }
 
@@ -458,8 +430,7 @@ mod mock_reads {
     use crate::cancellation::{Cancellation, OperationCancelHandle, operation_reader};
     use crate::config::ServiceEndpointKind;
     use crate::test_support::grpc::{
-        INVALID_ARGUMENT, MockPlan, RESET, RESOURCE_EXHAUSTED, ReadEvent, StorageMock, UNAVAILABLE,
-        ipc_messages,
+        INVALID_ARGUMENT, MockPlan, RESET, RESOURCE_EXHAUSTED, ReadEvent, StorageMock, UNAVAILABLE, ipc_messages,
     };
 
     /// Four batches of uneven width, so a resume offset that counted responses or batches
@@ -486,10 +457,7 @@ mod mock_reads {
                     .collect::<Vec<_>>();
                 RecordBatch::try_new(
                     schema.clone(),
-                    vec![
-                        Arc::new(Int64Array::from(ids)),
-                        Arc::new(StringArray::from(names)),
-                    ],
+                    vec![Arc::new(Int64Array::from(ids)), Arc::new(StringArray::from(names))],
                 )
                 .unwrap()
             })
@@ -583,11 +551,7 @@ mod mock_reads {
         }
 
         /// Opens a session on `table` at `clients`, keeping the fallback decision for the test.
-        fn open(
-            &self,
-            clients: &Arc<ClientState>,
-            table: ResultTable,
-        ) -> adbc_core::error::Result<Opened> {
+        fn open(&self, clients: &Arc<ClientState>, table: ResultTable) -> adbc_core::error::Result<Opened> {
             reader(
                 &self.runtime,
                 clients,
@@ -613,19 +577,8 @@ mod mock_reads {
 
         /// The same, under caller-chosen result options (`unordered_read` enables multi-stream
         /// reads).
-        fn read_with(
-            &self,
-            mock: &StorageMock,
-            options: QueryResultOptions,
-        ) -> Result<Vec<RecordBatch>, ArrowError> {
-            storage_reader(
-                &self.runtime,
-                &clients(mock),
-                None,
-                options,
-                self.schema.clone(),
-            )
-            .collect()
+        fn read_with(&self, mock: &StorageMock, options: QueryResultOptions) -> Result<Vec<RecordBatch>, ArrowError> {
+            storage_reader(&self.runtime, &clients(mock), None, options, self.schema.clone()).collect()
         }
     }
 
@@ -643,11 +596,7 @@ mod mock_reads {
     #[test]
     fn paused_results_do_not_block_other_results_or_new_sessions() {
         let runtime = crate::runtime::new_runtime().unwrap();
-        let schema = Arc::new(Schema::new(vec![Field::new(
-            "value",
-            DataType::Utf8,
-            false,
-        )]));
+        let schema = Arc::new(Schema::new(vec![Field::new("value", DataType::Utf8, false)]));
         let batch = RecordBatch::try_new(
             schema.clone(),
             vec![Arc::new(StringArray::from(vec!["x".repeat(4 << 20)]))],
@@ -683,11 +632,7 @@ mod mock_reads {
                 let (runtime, clients) = (runtime.clone(), clients.clone());
                 let batches = tokio::task::spawn_blocking(move || {
                     let options = QueryResultOptions::default();
-                    storage_reader(&runtime, &clients, None, options, schema).collect::<Result<
-                        Vec<_>,
-                        ArrowError,
-                    >>(
-                    )
+                    storage_reader(&runtime, &clients, None, options, schema).collect::<Result<Vec<_>, ArrowError>>()
                 })
                 .await
                 .unwrap()
@@ -738,11 +683,7 @@ mod mock_reads {
                     panic!("malformed IPC must remain an error");
                 };
                 assert_eq!(failure.status, Status::InvalidData);
-                assert!(
-                    failure
-                        .message
-                        .contains("truncated Arrow IPC message prefix")
-                );
+                assert!(failure.message.contains("truncated Arrow IPC message prefix"));
             }
             // Both decisions precede reading rows; the completed query remains available to REST.
             assert!(mock.read_offsets().is_empty());
@@ -769,30 +710,22 @@ mod mock_reads {
                     ..crate::config::DatabaseConfig::default()
                 };
                 for kind in ServiceEndpointKind::ALL {
-                    config.endpoints.set(
-                        kind,
-                        Some(Arc::from(crate::test_support::UNREACHABLE_ENDPOINT)),
-                    );
+                    config
+                        .endpoints
+                        .set(kind, Some(Arc::from(crate::test_support::UNREACHABLE_ENDPOINT)));
                 }
-                config.endpoints.set(
-                    ServiceEndpointKind::Storage,
-                    Some(Arc::from(mock.endpoint())),
-                );
+                config
+                    .endpoints
+                    .set(ServiceEndpointKind::Storage, Some(Arc::from(mock.endpoint())));
                 let clients = ClientState::new(&config);
                 let options = if streams > 1 {
                     unordered()
                 } else {
                     QueryResultOptions::default()
                 };
-                let batches = storage_reader(
-                    &fixture.runtime,
-                    &clients,
-                    None,
-                    options,
-                    fixture.schema.clone(),
-                )
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap();
+                let batches = storage_reader(&fixture.runtime, &clients, None, options, fixture.schema.clone())
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap();
 
                 assert_eq!(batches.len(), BATCH_ROWS.len() * streams);
                 let sessions = mock.session_user_agents();
@@ -800,10 +733,7 @@ mod mock_reads {
                 assert_eq!(sessions.len(), 1);
                 assert_eq!(reads.len(), if interrupted { 3 } else { streams });
                 if interrupted {
-                    assert_eq!(
-                        mock.read_offsets(),
-                        vec![0, 0, BATCH_ROWS[0] + BATCH_ROWS[1]]
-                    );
+                    assert_eq!(mock.read_offsets(), vec![0, 0, BATCH_ROWS[0] + BATCH_ROWS[1]]);
                 }
                 let expected = match caller {
                     Some(caller) => format!("bigquery-adbc/{} {caller}", env!("CARGO_PKG_VERSION")),
@@ -902,10 +832,7 @@ mod mock_reads {
             // none, and three more. The resume therefore has to ask for row five.
             let broken = fixture.mock(|plan| plan.read_breaks = vec![(3, code)]);
             assert_eq!(fixture.read(&broken).unwrap(), fixture.batches);
-            assert_eq!(
-                broken.read_offsets(),
-                vec![0, BATCH_ROWS[0] + BATCH_ROWS[1]]
-            );
+            assert_eq!(broken.read_offsets(), vec![0, BATCH_ROWS[0] + BATCH_ROWS[1]]);
 
             let refused = fixture.mock(|plan| plan.read_open_refusals = vec![code]);
             assert_eq!(fixture.read(&refused).unwrap(), fixture.batches);
@@ -960,10 +887,7 @@ mod mock_reads {
         let mock = fixture.mock(|plan| plan.read_stream_count = STREAMS);
 
         let delivered = fixture.read_with(&mock, unordered()).unwrap();
-        let mut delivered_rows = delivered
-            .iter()
-            .map(|batch| batch.num_rows())
-            .collect::<Vec<_>>();
+        let mut delivered_rows = delivered.iter().map(|batch| batch.num_rows()).collect::<Vec<_>>();
         delivered_rows.sort_unstable();
         let mut expected_rows = fixture
             .batches
@@ -973,10 +897,7 @@ mod mock_reads {
         expected_rows.sort_unstable();
         assert_eq!(delivered_rows, expected_rows);
         for batch in &delivered {
-            assert!(
-                fixture.batches.contains(batch),
-                "unexpected batch {batch:?}"
-            );
+            assert!(fixture.batches.contains(batch), "unexpected batch {batch:?}");
         }
 
         // One call per granted stream, each naming a different one: nothing was reopened, and
@@ -1014,8 +935,7 @@ mod mock_reads {
                 .unwrap();
 
             let slot = sink.delivery_slot().await.unwrap().unwrap();
-            let decoding =
-                tokio::spawn(async move { decode_batches(receiver, schema, &plan, &sink).await });
+            let decoding = tokio::spawn(async move { decode_batches(receiver, schema, &plan, &sink).await });
 
             // The rendezvous: this returns only once the decode has dequeued the first buffer.
             sender
@@ -1058,10 +978,7 @@ mod mock_reads {
                 plan.read_breaks = vec![(0, code); attempts + 3];
             });
             let failure = fixture.read(&mock).unwrap_err();
-            assert!(
-                failure.to_string().contains("Storage Read rows"),
-                "{failure}"
-            );
+            assert!(failure.to_string().contains("Storage Read rows"), "{failure}");
             assert_eq!(
                 mock.read_offsets(),
                 vec![0; attempts + 1],
@@ -1115,11 +1032,7 @@ mod mock_reads {
                 Status::InvalidData,
                 &[&format!("{row_count} rows")],
             );
-            assert_eq!(
-                mock.read_offsets(),
-                vec![0],
-                "invalid data must not be retried"
-            );
+            assert_eq!(mock.read_offsets(), vec![0], "invalid data must not be retried");
             assert!(reader.next().is_none());
         }
     }
@@ -1133,20 +1046,14 @@ mod mock_reads {
             plan.read_responses[0].0 = i64::MAX;
         });
         fixture.runtime.block_on(async {
-            let client = clients(&mock)
-                .read_client(&fixture.runtime, None)
-                .await
-                .unwrap();
+            let client = clients(&mock).read_client(&fixture.runtime, None).await.unwrap();
             let (sender, _receiver) = tokio::sync::mpsc::channel(2);
             let stream = "projects/p/locations/l/sessions/mock/streams/0";
             let request = client.read_rows().set_read_stream(stream);
             let failure = receive_rows(&request, stream, sender, &ResultSink::for_test())
                 .await
                 .unwrap_err();
-            assert!(
-                failure.to_string().contains("invalid row count"),
-                "{failure}"
-            );
+            assert!(failure.to_string().contains("invalid row count"), "{failure}");
         });
         assert_eq!(mock.read_offsets(), vec![0]);
     }

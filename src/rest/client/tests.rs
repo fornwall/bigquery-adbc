@@ -8,9 +8,8 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::{
-    CONNECT_TIMEOUT, MEDIA_RESPONSE_LIMIT, REQUEST_RESPONSE_LIMIT, REQUEST_TIMEOUT, RestClient,
-    TimeoutBudget, Transport, UPLOAD_PROGRESS_TIMEOUT, USER_AGENT, build_http, rest_client,
-    timeout_detail,
+    CONNECT_TIMEOUT, MEDIA_RESPONSE_LIMIT, REQUEST_RESPONSE_LIMIT, REQUEST_TIMEOUT, RestClient, TimeoutBudget,
+    Transport, UPLOAD_PROGRESS_TIMEOUT, USER_AGENT, build_http, rest_client, timeout_detail,
 };
 use crate::rest::request::{Request, send};
 use crate::test_support::errors::assert_message;
@@ -83,11 +82,7 @@ fn redirects_cannot_replay_requests_at_another_endpoint() {
             None,
             &credentials,
             &client,
-            Request::post_json(
-                &endpoint,
-                r#"{"query":"SELECT 'private data'"}"#,
-                "run query",
-            ),
+            Request::post_json(&endpoint, r#"{"query":"SELECT 'private data'"}"#, "run query"),
         ));
         let original = server.join().unwrap();
         let redirected = redirected.stop();
@@ -115,17 +110,14 @@ fn json_and_media_requests_share_one_http2_connection() {
             assert_eq!(refused.uri().path(), "/prime");
             response.send_reset(h2::Reason::REFUSED_STREAM);
 
-            let (prime, mut response) =
-                tokio::time::timeout(Duration::from_secs(10), connection.accept())
-                    .await
-                    .expect("reqwest did not retry the safely refused HTTP/2 stream")
-                    .unwrap()
-                    .unwrap();
+            let (prime, mut response) = tokio::time::timeout(Duration::from_secs(10), connection.accept())
+                .await
+                .expect("reqwest did not retry the safely refused HTTP/2 stream")
+                .unwrap()
+                .unwrap();
             assert_eq!(prime.version(), http::Version::HTTP_2);
             assert_eq!(prime.uri().path(), "/prime");
-            response
-                .send_response(http::Response::new(()), true)
-                .unwrap();
+            response.send_response(http::Response::new(()), true).unwrap();
 
             let first = tokio::time::timeout(Duration::from_secs(10), connection.accept())
                 .await
@@ -144,9 +136,7 @@ fn json_and_media_requests_share_one_http2_connection() {
             for (request, mut response) in [first, second] {
                 assert_eq!(request.version(), http::Version::HTTP_2);
                 let path = request.uri().path();
-                let mut stream = response
-                    .send_response(http::Response::new(()), false)
-                    .unwrap();
+                let mut stream = response.send_response(http::Response::new(()), false).unwrap();
                 stream
                     .send_data(bytes::Bytes::copy_from_slice(path.as_bytes()), true)
                     .unwrap();
@@ -206,18 +196,14 @@ fn a_retry_leaves_an_http2_connection_that_stopped_answering() {
             let (socket, _) = listener.accept().await.unwrap();
             let mut stalled = h2::server::handshake(socket).await.unwrap();
             let (_, mut response) = stalled.accept().await.unwrap().unwrap();
-            response
-                .send_response(http::Response::new(()), true)
-                .unwrap();
+            response.send_response(http::Response::new(()), true).unwrap();
             // Reading the next request flushes that answer. Nothing polls the connection after.
             let _unanswered = stalled.accept().await.unwrap().unwrap();
 
             let (socket, _) = listener.accept().await.unwrap();
             let mut connection = h2::server::handshake(socket).await.unwrap();
             let (_, mut response) = connection.accept().await.unwrap().unwrap();
-            response
-                .send_response(http::Response::new(()), true)
-                .unwrap();
+            response.send_response(http::Response::new(()), true).unwrap();
             close_after_last_stream(connection).await;
         });
 
@@ -245,16 +231,8 @@ fn per_request_timeouts_name_and_apply_their_own_budget() {
     for (budget, connecting, expected) in [
         (TimeoutBudget::Request, true, "30 s HTTP connect timeout"),
         (TimeoutBudget::Request, false, "60 s HTTP request timeout"),
-        (
-            TimeoutBudget::MediaUpload,
-            true,
-            "30 s HTTP connect timeout",
-        ),
-        (
-            TimeoutBudget::MediaUpload,
-            false,
-            "120 s HTTP upload progress timeout",
-        ),
+        (TimeoutBudget::MediaUpload, true, "30 s HTTP connect timeout"),
+        (TimeoutBudget::MediaUpload, false, "120 s HTTP upload progress timeout"),
     ] {
         let detail = timeout_detail(budget, connecting);
         assert!(detail.contains(expected), "{detail}");
@@ -322,20 +300,12 @@ fn an_oversized_response_body_is_refused_by_the_requests_budget() {
                 None,
                 &credentials,
                 &client,
-                Request::post_media(
-                    &url,
-                    "application/octet-stream",
-                    bytes::Bytes::new(),
-                    "upload the seed",
-                ),
+                Request::post_media(&url, "application/octet-stream", bytes::Bytes::new(), "upload the seed"),
             )
             .await
             .unwrap_err();
             assert_eq!(failure.status, adbc_core::error::Status::InvalidData);
-            assert_message(
-                &failure,
-                &[&expected, &format!("{MEDIA_RESPONSE_LIMIT}-byte limit")],
-            );
+            assert_message(&failure, &[&expected, &format!("{MEDIA_RESPONSE_LIMIT}-byte limit")]);
             assert!(
                 failure.message.starts_with("failed to upload the seed"),
                 "{}",
@@ -354,14 +324,8 @@ fn the_response_ceilings_clear_every_documented_bigquery_response() {
     const BIGQUERY_MAXIMUM_ROW: usize = 20 << 20;
     const JSON_ESCAPE_GROWTH: usize = "\\u0001".len();
     assert!(TimeoutBudget::MediaUpload.response_limit() < TimeoutBudget::Request.response_limit());
-    assert_eq!(
-        TimeoutBudget::Request.response_limit(),
-        REQUEST_RESPONSE_LIMIT
-    );
-    assert_eq!(
-        TimeoutBudget::QueryResult.response_limit(),
-        REQUEST_RESPONSE_LIMIT
-    );
+    assert_eq!(TimeoutBudget::Request.response_limit(), REQUEST_RESPONSE_LIMIT);
+    assert_eq!(TimeoutBudget::QueryResult.response_limit(), REQUEST_RESPONSE_LIMIT);
     const { assert!(MEDIA_RESPONSE_LIMIT < BIGQUERY_MAXIMUM_ROW) };
     const {
         assert!(REQUEST_RESPONSE_LIMIT - BIGQUERY_MAXIMUM_ROW * JSON_ESCAPE_GROWTH > 4 << 20);
@@ -420,12 +384,7 @@ fn query_results_that_keep_arriving_outlast_the_request_timeout() {
         let jobs = JobClient::new(anonymous(), Some(&endpoint), client);
         let began = tokio::time::Instant::now();
         let QueryAnswer::Response(first) = jobs
-            .query(
-                None,
-                "p",
-                bytes::Bytes::from_static(b"{}"),
-                &RequestStart::default(),
-            )
+            .query(None, "p", bytes::Bytes::from_static(b"{}"), &RequestStart::default())
             .await
             .unwrap()
         else {
@@ -480,10 +439,8 @@ fn query_response_headers_and_body_stalls_remain_bounded_and_cancellable() {
                 request_timeout: Duration::from_secs(1),
                 ..http1_client()
             };
-            let (cancellation, operation) = crate::test_support::cancellation::operation(
-                &runtime,
-                crate::clients::ClientState::for_test(),
-            );
+            let (cancellation, operation) =
+                crate::test_support::cancellation::operation(&runtime, crate::clients::ClientState::for_test());
             let credentials = anonymous();
             let start = RequestStart::default();
             let request = Request::get(&url, "read query results")
@@ -498,27 +455,16 @@ fn query_response_headers_and_body_stalls_remain_bounded_and_cancellable() {
                         .unwrap();
                 }
             };
-            let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
-                tokio::join!(sending, cancelling)
-            })
-            .await
-            .expect("the query request remained blocked");
+            let (result, ()) =
+                tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(sending, cancelling) })
+                    .await
+                    .expect("the query request remained blocked");
             let _ = finished.send(());
             server.await.unwrap();
             let failure = result.unwrap_err();
-            assert_eq!(
-                failure.status,
-                if cancel {
-                    Status::Cancelled
-                } else {
-                    Status::Timeout
-                }
-            );
+            assert_eq!(failure.status, if cancel { Status::Cancelled } else { Status::Timeout });
             assert_message(&failure, &[expected]);
-            assert!(
-                start.started(),
-                "an unanswered request may have run remotely"
-            );
+            assert!(start.started(), "an unanswered request may have run remotely");
         }
     });
 }
@@ -630,16 +576,10 @@ fn an_upload_that_keeps_moving_outlasts_the_progress_timeout() {
 /// timed out, naming the budget that fired.
 #[test]
 fn an_upload_that_stops_moving_is_timed_out() {
-    for (endpoint, size) in [
-        (UploadEndpoint::Stalled, 32 << 20),
-        (UploadEndpoint::Silent, 1024),
-    ] {
+    for (endpoint, size) in [(UploadEndpoint::Stalled, 32 << 20), (UploadEndpoint::Silent, 1024)] {
         let failure = upload_through(endpoint, size, Duration::from_millis(300)).unwrap_err();
         assert_eq!(failure.status, adbc_core::error::Status::Timeout);
-        assert_message(
-            &failure,
-            &["failed to upload the seed", "HTTP upload progress timeout"],
-        );
+        assert_message(&failure, &["failed to upload the seed", "HTTP upload progress timeout"]);
     }
 }
 
@@ -648,21 +588,14 @@ fn an_upload_that_stops_moving_is_timed_out() {
 #[test]
 fn every_request_names_the_driver_and_asks_for_compact_json() {
     let runtime = crate::runtime::new_runtime().unwrap();
-    let (endpoint, captured) = crate::test_support::http::capture_requests(vec![
-        ok(serde_json::json!({})),
-        ok(serde_json::json!({})),
-    ]);
+    let (endpoint, captured) =
+        crate::test_support::http::capture_requests(vec![ok(serde_json::json!({})), ok(serde_json::json!({}))]);
     let credentials = anonymous();
     let client = rest_client("test").unwrap();
     for target in ["/agent", "/agent?fields=etag"] {
         let url = format!("{endpoint}{target}");
         runtime
-            .block_on(send(
-                None,
-                &credentials,
-                &client,
-                Request::get(&url, "describe it"),
-            ))
+            .block_on(send(None, &credentials, &client, Request::get(&url, "describe it")))
             .unwrap();
     }
     let captured = captured.join().unwrap();

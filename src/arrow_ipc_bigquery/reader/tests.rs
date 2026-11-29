@@ -1,7 +1,6 @@
 use arrow_array::types::IntervalDayTimeType;
 use arrow_array::{
-    ArrayRef, IntervalDayTimeArray, IntervalYearMonthArray, ListArray, RecordBatch, StringArray,
-    new_null_array,
+    ArrayRef, IntervalDayTimeArray, IntervalYearMonthArray, ListArray, RecordBatch, StringArray, new_null_array,
 };
 use arrow_buffer::IntervalDayTime;
 use arrow_schema::{Fields, UnionFields, UnionMode};
@@ -9,8 +8,7 @@ use arrow_schema::{Fields, UnionFields, UnionMode};
 use super::*;
 use crate::arrow_ipc_bigquery::writer::{Writer, frame_message};
 use crate::arrow_ipc_bigquery::{
-    CONTINUATION_MARKER, END_OF_STREAM, canonical_schema, encode_schema_fixture, encode_stream,
-    message_length,
+    CONTINUATION_MARKER, END_OF_STREAM, canonical_schema, encode_schema_fixture, encode_stream, message_length,
 };
 
 // A `CreateReadSession` schema and the one `ReadRowsResponse` batch BigQuery sent for a
@@ -26,8 +24,7 @@ const BIGQUERY_BATCH: &[u8] = include_bytes!("../testdata/all_types_lz4_batch.ar
 #[test]
 fn a_bigquery_storage_read_capture_decodes_as_arrow_ipc_decodes_it() {
     let schema = decode_schema(BIGQUERY_SCHEMA).unwrap();
-    let batch =
-        decode_record_batch_message(&Buffer::from(BIGQUERY_BATCH), Arc::clone(&schema)).unwrap();
+    let batch = decode_record_batch_message(&Buffer::from(BIGQUERY_BATCH), Arc::clone(&schema)).unwrap();
 
     let stream = [BIGQUERY_SCHEMA, BIGQUERY_BATCH].concat();
     let mut oracle = arrow_ipc::reader::StreamReader::try_new(stream.as_slice(), None).unwrap();
@@ -39,8 +36,7 @@ fn a_bigquery_storage_read_capture_decodes_as_arrow_ipc_decodes_it() {
     let column = |name| batch.column_by_name(name).unwrap().as_ref();
     assert_eq!(
         column("label"),
-        &StringArray::from(vec![Some("\u{e9}\u{1f600}"), Some("first"), None])
-            as &dyn arrow_array::Array
+        &StringArray::from(vec![Some("\u{e9}\u{1f600}"), Some("first"), None]) as &dyn arrow_array::Array
     );
     assert_eq!(
         column("text"),
@@ -54,20 +50,11 @@ fn complete_schema_message_decodes_without_an_end_marker() {
     let encoded = encode_stream(&schema, &[]);
     let schema_message = &encoded[..message_length(&encoded)];
 
-    assert_eq!(
-        decode_schema(schema_message).unwrap().as_ref(),
-        schema.as_ref()
-    );
-    assert_eq!(
-        decode_schema(&schema_message[4..]).unwrap().as_ref(),
-        schema.as_ref()
-    );
+    assert_eq!(decode_schema(schema_message).unwrap().as_ref(), schema.as_ref());
+    assert_eq!(decode_schema(&schema_message[4..]).unwrap().as_ref(), schema.as_ref());
     let mut legacy_with_end = schema_message[4..].to_vec();
     legacy_with_end.extend_from_slice(&[0; 4]);
-    assert_eq!(
-        decode_schema(&legacy_with_end).unwrap().as_ref(),
-        schema.as_ref()
-    );
+    assert_eq!(decode_schema(&legacy_with_end).unwrap().as_ref(), schema.as_ref());
 }
 
 #[test]
@@ -148,11 +135,7 @@ fn record_batch_decodes_every_documented_interval_layout() {
     ];
     let nodes = [(3, 1), (3, 1), (3, 1), (4, 1)];
     let body_length = i64::try_from(body.len()).unwrap();
-    let encoded_batch = frame_message(
-        &format::encode_record_batch(3, &nodes, &buffers, body_length),
-        &body,
-    )
-    .unwrap();
+    let encoded_batch = frame_message(&format::encode_record_batch(3, &nodes, &buffers, body_length), &body).unwrap();
     let decoded_schema = decode_schema(&encode_schema_fixture(&expected.schema())).unwrap();
     assert_eq!(
         &decode_record_batch_message(&Buffer::from(encoded_batch), decoded_schema).unwrap(),
@@ -169,9 +152,7 @@ fn complete_messages_decode_all_bigquery_types_and_reject_fragments_and_trailing
 
     let decoded_schema = decode_schema(encoded_schema).unwrap();
     assert_eq!(decoded_schema.as_ref(), schema.as_ref());
-    let decode = |bytes: &[u8]| {
-        decode_record_batch_message(&Buffer::from(bytes.to_vec()), Arc::clone(&decoded_schema))
-    };
+    let decode = |bytes: &[u8]| decode_record_batch_message(&Buffer::from(bytes.to_vec()), Arc::clone(&decoded_schema));
     // The full continuation prefix, then the legacy four-byte one.
     assert_eq!(decode(encoded_batch).unwrap(), batch);
     assert_eq!(decode(&encoded_batch[4..]).unwrap(), batch);
@@ -184,8 +165,7 @@ fn complete_messages_decode_all_bigquery_types_and_reject_fragments_and_trailing
 #[test]
 fn dictionary_batch_is_rejected_without_parsing_unused_nested_data() {
     let encoded = frame_message(&format::encode_dictionary_batch_fixture(), &[]).unwrap();
-    let error =
-        decode_record_batch_message(&Buffer::from(encoded), Arc::new(Schema::empty())).unwrap_err();
+    let error = decode_record_batch_message(&Buffer::from(encoded), Arc::new(Schema::empty())).unwrap_err();
     assert!(matches!(error, ArrowError::NotYetImplemented(_)));
     assert!(error.to_string().contains("dictionary batches"));
 }
@@ -213,10 +193,7 @@ fn a_well_formed_schema_outside_the_bigquery_subset_is_not_yet_implemented() {
         (DataType::Duration(TimeUnit::Second), "type Duration"),
         (DataType::LargeList(item()), "type LargeList"),
         (
-            DataType::RunEndEncoded(
-                Arc::new(Field::new("run_ends", DataType::Int32, false)),
-                item(),
-            ),
+            DataType::RunEndEncoded(Arc::new(Field::new("run_ends", DataType::Int32, false)), item()),
             "type RunEndEncoded",
         ),
         (DataType::ListView(item()), "type ListView"),
@@ -226,9 +203,7 @@ fn a_well_formed_schema_outside_the_bigquery_subset_is_not_yet_implemented() {
         let error = decode_schema(&arrow_ipc_schema(&schema)).unwrap_err();
         assert_eq!(
             error.to_string(),
-            format!(
-                "Not yet implemented: field \"column\" has an unsupported Arrow IPC {expected}"
-            )
+            format!("Not yet implemented: field \"column\" has an unsupported Arrow IPC {expected}")
         );
     }
 
@@ -238,9 +213,7 @@ fn a_well_formed_schema_outside_the_bigquery_subset_is_not_yet_implemented() {
         true,
     )]);
     assert_eq!(
-        decode_schema(&arrow_ipc_schema(&dictionary))
-            .unwrap_err()
-            .to_string(),
+        decode_schema(&arrow_ipc_schema(&dictionary)).unwrap_err().to_string(),
         "Not yet implemented: field \"column\" is dictionary-encoded, which BigQuery's \
          documented Arrow mappings never use"
     );
@@ -338,10 +311,7 @@ fn malformed_buffer_region_is_an_error() {
     };
     let schema = one_column("value", DataType::Int64, false);
     let error = decode_record_batch(&Buffer::from([]), &batch, schema).unwrap_err();
-    assert!(
-        error.to_string().contains("beyond the 0-byte message body"),
-        "{error}"
-    );
+    assert!(error.to_string().contains("beyond the 0-byte message body"), "{error}");
 }
 
 #[test]
@@ -368,10 +338,7 @@ fn validity_bitmap_length_and_null_count_are_checked() {
         } else {
             let decoded = decoded.unwrap();
             assert_eq!(decoded.num_rows(), length);
-            assert_eq!(
-                decoded.column(0).null_count(),
-                usize::try_from(null_count).unwrap()
-            );
+            assert_eq!(decoded.column(0).null_count(), usize::try_from(null_count).unwrap());
         }
     }
 }
@@ -458,10 +425,7 @@ fn a_message_at_a_misaligned_base_address_decodes_rather_than_panicking() {
         "the shifted message must actually be misaligned"
     );
 
-    assert_eq!(
-        &decode_record_batch_message(&misaligned, schema).unwrap(),
-        &batch
-    );
+    assert_eq!(&decode_record_batch_message(&misaligned, schema).unwrap(), &batch);
 }
 
 /// A standalone schema may declare a type that no record batch against it can decode.
@@ -511,13 +475,8 @@ fn variadic_buffer_counts_are_refused() {
         ),
         (&[], None),
     ] {
-        let encoded = frame_message(
-            &format::encode_empty_record_batch_fixture(None, counts),
-            &[],
-        )
-        .unwrap();
-        let decoded =
-            decode_record_batch_message(&Buffer::from(encoded), Arc::new(Schema::empty()));
+        let encoded = frame_message(&format::encode_empty_record_batch_fixture(None, counts), &[]).unwrap();
+        let decoded = decode_record_batch_message(&Buffer::from(encoded), Arc::new(Schema::empty()));
         match expected {
             Some(expected) => assert_eq!(decoded.unwrap_err().to_string(), expected),
             None => assert_eq!(decoded.unwrap().num_rows(), 0),

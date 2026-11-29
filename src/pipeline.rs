@@ -39,17 +39,11 @@ impl QueryResultOptions {
 
     /// Sets the prefetch width from `value`, which the caller set through `key`, its spelling of
     /// the option.
-    pub(crate) fn set_prefetch_concurrency(
-        &mut self,
-        key: &str,
-        value: i64,
-    ) -> adbc_core::error::Result<()> {
+    pub(crate) fn set_prefetch_concurrency(&mut self, key: &str, value: i64) -> adbc_core::error::Result<()> {
         self.prefetch_concurrency = usize::try_from(value)
             .ok()
             .filter(|value| *value > 0)
-            .ok_or_else(|| {
-                invalid_argument(format!("BigQuery option {key} must be a positive integer"))
-            })?;
+            .ok_or_else(|| invalid_argument(format!("BigQuery option {key} must be a positive integer")))?;
         Ok(())
     }
 }
@@ -104,12 +98,7 @@ impl ResultSink {
     /// end without a [`BufferedBigQueryRecordBatchReader`] to drain it.
     #[cfg(test)]
     pub(crate) fn for_test_reading(schema: SchemaRef) -> (Self, DeliveredBatches) {
-        let (sink, receiver) = Self::with_limits(
-            schema,
-            QUERY_RESULT_BUFFER_SIZE,
-            QUERY_RESULT_BUFFER_BYTES,
-            1,
-        );
+        let (sink, receiver) = Self::with_limits(schema, QUERY_RESULT_BUFFER_SIZE, QUERY_RESULT_BUFFER_BYTES, 1);
         (sink, DeliveredBatches(receiver))
     }
 
@@ -136,9 +125,7 @@ impl ResultSink {
 
     /// Acquires one driver-wide conversion permit, bounding CPU-heavy batch decoding across all
     /// concurrent readers. `None` means the pipeline was cancelled.
-    pub(crate) async fn conversion_permit(
-        &self,
-    ) -> Result<Option<tokio::sync::OwnedSemaphorePermit>, ArrowError> {
+    pub(crate) async fn conversion_permit(&self) -> Result<Option<tokio::sync::OwnedSemaphorePermit>, ArrowError> {
         self.cancellation.permit(&self.conversion_permits).await
     }
 
@@ -148,9 +135,7 @@ impl ResultSink {
     ///
     /// Acquire this before the conversion permit to avoid deadlock. Waiting for the byte budget
     /// while holding the slot is safe: the reader releases bytes without taking either permit.
-    pub(crate) async fn delivery_slot(
-        &self,
-    ) -> Result<Option<tokio::sync::OwnedSemaphorePermit>, ArrowError> {
+    pub(crate) async fn delivery_slot(&self) -> Result<Option<tokio::sync::OwnedSemaphorePermit>, ArrowError> {
         self.cancellation.permit(&self.delivery_slots).await
     }
 
@@ -292,11 +277,7 @@ fn buffered_batch_size(batch: &RecordBatch) -> usize {
 }
 
 fn retained_allocations(data: &ArrayData, allocations: &mut Vec<(usize, usize)>) {
-    for buffer in data
-        .buffers()
-        .iter()
-        .chain(data.nulls().map(|nulls| nulls.buffer()))
-    {
+    for buffer in data.buffers().iter().chain(data.nulls().map(|nulls| nulls.buffer())) {
         allocations.push((buffer.data_ptr().as_ptr().addr(), buffer.capacity()));
     }
     for child in data.child_data() {

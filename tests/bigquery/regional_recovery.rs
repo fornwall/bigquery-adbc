@@ -48,28 +48,18 @@ fn regional_recovery_survives_lost_submission_responses() {
     assert_eq!(status, 200, "create regional fixture dataset");
     let table = format!("{}.{dataset}.markers", project());
     let mut control = connect_at_location(project(), REGION);
-    execute_sql(
-        &mut control,
-        &format!("CREATE TABLE `{table}` (marker STRING)"),
-    );
+    execute_sql(&mut control, &format!("CREATE TABLE `{table}` (marker STRING)"));
 
     for (loss, marker) in [(Loss::First, "conflict"), (Loss::Every, "listing")] {
         let proxy = Proxy::new(api.clone(), fixture.jobs.clone(), loss);
         let mut connection = proxy.connection();
-        let mut statement = prepare_query(
-            &mut connection,
-            &format!("INSERT INTO `{table}` VALUES ('{marker}')"),
-        );
+        let mut statement = prepare_query(&mut connection, &format!("INSERT INTO `{table}` VALUES ('{marker}')"));
         job_options(&mut statement);
         assert_eq!(statement.execute_update().unwrap(), Some(1));
         let records = proxy.finish();
         assert_recovery(&records, loss);
         let count = format!("SELECT COUNT(*) FROM `{table}` WHERE marker = '{marker}'");
-        assert_eq!(
-            query_i64(&mut control, &count),
-            1,
-            "recovery duplicated the mutation"
-        );
+        assert_eq!(query_i64(&mut control, &count), 1, "recovery duplicated the mutation");
     }
 
     let proxy = Proxy::new(api.clone(), fixture.jobs.clone(), Loss::Cancel);
@@ -93,10 +83,7 @@ fn regional_recovery_survives_lost_submission_responses() {
     // The proxy drops the held submission response only after observing the first cancellation
     // request. Recovery therefore starts with neither a response nor a known job location.
     cancellation.try_cancel().unwrap();
-    assert_eq!(
-        execution.join().unwrap().unwrap_err().status,
-        Status::Cancelled
-    );
+    assert_eq!(execution.join().unwrap().unwrap_err().status, Status::Cancelled);
     let deadline = Instant::now() + WAIT;
     loop {
         let (status, job) = api.send("GET", &job_path(&reference), None).unwrap();
@@ -105,10 +92,7 @@ fn regional_recovery_survives_lost_submission_responses() {
             assert_eq!(job["status"]["errorResult"]["reason"], "stopped");
             break;
         }
-        assert!(
-            Instant::now() < deadline,
-            "remote job survived cancellation"
-        );
+        assert!(Instant::now() < deadline, "remote job survived cancellation");
         thread::sleep(Duration::from_millis(250));
     }
     assert_recovery(&proxy.finish(), Loss::Cancel);
@@ -162,26 +146,19 @@ fn assert_recovery(records: &[Record], loss: Loss) {
     assert_eq!(reference["jobId"], requested["jobId"]);
     for replay in inserts.iter().skip(1) {
         assert_eq!(replay.request, first.request, "submission identity changed");
-        assert_eq!(
-            replay.status, 409,
-            "the real service must reject the duplicate"
-        );
+        assert_eq!(replay.status, 409, "the real service must reject the duplicate");
     }
     assert!(
-        records.iter().any(|r| r.method == "GET"
-            && r.status == 200
-            && r.path.starts_with(&job_path(reference))),
+        records
+            .iter()
+            .any(|r| r.method == "GET" && r.status == 200 && r.path.starts_with(&job_path(reference))),
         "no successful regional job lookup"
     );
     match loss {
         Loss::First => {
             assert_eq!(inserts.len(), 2);
             assert!(!inserts.get(1).unwrap().dropped);
-            assert!(
-                !records
-                    .iter()
-                    .any(|r| r.method == "GET" && r.path.contains("/jobs?"))
-            );
+            assert!(!records.iter().any(|r| r.method == "GET" && r.path.contains("/jobs?")));
         }
         Loss::Every | Loss::Cancel => {
             assert!(inserts.iter().all(|r| r.dropped));
@@ -192,9 +169,7 @@ fn assert_recovery(records: &[Record], loss: Loss) {
                     && r.response
                         .get("jobs")
                         .and_then(Value::as_array)
-                        .is_some_and(|jobs| jobs
-                            .iter()
-                            .any(|job| job["jobReference"] == *reference))),
+                        .is_some_and(|jobs| jobs.iter().any(|job| job["jobReference"] == *reference))),
                 "cross-region jobs.list never exposed the submitted job"
             );
             assert!(
@@ -208,9 +183,9 @@ fn assert_recovery(records: &[Record], loss: Loss) {
                 assert_eq!(inserts.len(), 1, "cancelled submission was replayed");
                 let cancel = job_path(reference).replace("?location=", "/cancel?location=");
                 assert!(
-                    records.iter().any(|r| r.method == "POST"
-                        && r.status == 200
-                        && r.path.starts_with(&cancel)),
+                    records
+                        .iter()
+                        .any(|r| r.method == "POST" && r.status == 200 && r.path.starts_with(&cancel)),
                     "no successful regional cancellation"
                 );
             }
@@ -314,12 +289,11 @@ struct Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         let mut failures = Vec::new();
-        let mut check =
-            |method, path: &str, expected: &[u16]| match self.api.send(method, path, None) {
-                Ok((status, _)) if expected.contains(&status) => {}
-                Ok((status, _)) => failures.push(format!("{method} {path} returned HTTP {status}")),
-                Err(error) => failures.push(format!("{method} {path}: {error}")),
-            };
+        let mut check = |method, path: &str, expected: &[u16]| match self.api.send(method, path, None) {
+            Ok((status, _)) if expected.contains(&status) => {}
+            Ok((status, _)) => failures.push(format!("{method} {path} returned HTTP {status}")),
+            Err(error) => failures.push(format!("{method} {path}: {error}")),
+        };
         for reference in self.jobs.lock().unwrap().iter() {
             let path = job_path(reference).replace("?location=", "/cancel?location=");
             check("POST", &path, &[200]);

@@ -63,11 +63,7 @@ fn table_metadata_option_controls_describes_and_constraints_without_exposing_col
                 // An exact table proves its dataset exists, so no dataset request goes out.
                 let requests = requests.served(count);
                 if exact {
-                    assert!(
-                        requests[0]
-                            .path()
-                            .contains("/datasets/dataset/tables/events")
-                    );
+                    assert!(requests[0].path().contains("/datasets/dataset/tables/events"));
                 }
                 if exact || describe {
                     let fields = if depth != ObjectDepth::Tables {
@@ -110,13 +106,7 @@ fn a_described_table_type_supersedes_its_listing_type() {
         ]);
         let connection = anonymous_connection_at(&endpoint);
         let batch = match depth {
-            Some(depth) => objects_batch(
-                &connection,
-                depth,
-                Some("dataset"),
-                None,
-                table_types.clone(),
-            ),
+            Some(depth) => objects_batch(&connection, depth, Some("dataset"), None, table_types.clone()),
             None => only_batch(connection.get_statistics(None, Some("dataset"), None, false)),
         };
         let tables = child_structs(child_structs(batch.column(1)).column(1));
@@ -186,10 +176,7 @@ fn reported_names(batch: &arrow_array::RecordBatch) -> Vec<(String, Vec<String>)
             } else {
                 let rows = rows.value(index);
                 let rows = typed::<arrow_array::StructArray>(rows.as_ref());
-                strings(rows.column(0))
-                    .into_iter()
-                    .map(str::to_owned)
-                    .collect()
+                strings(rows.column(0)).into_iter().map(str::to_owned).collect()
             };
             (string_at(schemas.column(0), index).to_owned(), names)
         })
@@ -214,13 +201,7 @@ fn an_exact_lookup_reports_the_names_bigquery_resolved_it_to() {
 
     let (endpoint, requests) = case_insensitive_dataset(1);
     let connection = anonymous_connection_at(&endpoint);
-    let batch = objects_batch(
-        &connection,
-        ObjectDepth::Schemas,
-        Some("DATASET"),
-        None,
-        None,
-    );
+    let batch = objects_batch(&connection, ObjectDepth::Schemas, Some("DATASET"), None, None);
     assert_eq!(reported_names(&batch), names("dataset", &[]));
     assert_eq!(
         requests.join().unwrap()[0].path(),
@@ -250,11 +231,7 @@ fn an_exact_lookup_reports_the_names_bigquery_resolved_it_to() {
             Some("DATASET"),
             Some("EVENTS"),
         ));
-        assert_eq!(
-            reported_names(&batch),
-            names("dataset", &["events"]),
-            "{case}"
-        );
+        assert_eq!(reported_names(&batch), names("dataset", &["events"]), "{case}");
         if matches!(depth, Some(ObjectDepth::Columns | ObjectDepth::All)) {
             let tables = child_structs(child_structs(batch.column(1)).column(1));
             assert_eq!(strings(child_structs(tables.column(2)).column(0)), ["id"]);
@@ -282,21 +259,9 @@ fn an_exact_lookup_reports_the_names_bigquery_resolved_it_to() {
     // Answers that name nothing.
     let (endpoint, requests) = capture_requests(vec![(200, json!({})), (200, described_table())]);
     let connection = anonymous_connection_at(&endpoint);
-    let batch = objects_batch(
-        &connection,
-        ObjectDepth::Schemas,
-        Some("DATASET"),
-        None,
-        None,
-    );
+    let batch = objects_batch(&connection, ObjectDepth::Schemas, Some("DATASET"), None, None);
     assert_eq!(reported_names(&batch), names("DATASET", &[]));
-    let batch = objects_batch(
-        &connection,
-        ObjectDepth::Columns,
-        Some("DATASET"),
-        Some("EVENTS"),
-        None,
-    );
+    let batch = objects_batch(&connection, ObjectDepth::Columns, Some("DATASET"), Some("EVENTS"), None);
     assert_eq!(reported_names(&batch), names("DATASET", &["EVENTS"]));
     requests.served(2);
 }
@@ -315,11 +280,7 @@ fn an_exact_table_in_a_listed_dataset_reports_the_name_bigquery_resolved_it_to()
             Some("data%"),
             Some("EVENTS"),
         ));
-        assert_eq!(
-            reported_names(&batch),
-            names("dataset", &["events"]),
-            "{depth:?}"
-        );
+        assert_eq!(reported_names(&batch), names("dataset", &["events"]), "{depth:?}");
         let requests = requests.join().unwrap();
         let path = requests[1].path();
         assert!(path.contains("/datasets/dataset/tables/EVENTS?"), "{path}");
@@ -335,11 +296,7 @@ fn an_exact_dataset_reports_the_name_its_tables_or_its_lookup_give() {
     for depth in [Some(ObjectDepth::Tables), None] {
         for (case, (table_name, mut responses, tables)) in [
             ("ev%", vec![(200, resolved_listing())], &["events"][..]),
-            (
-                "ev%",
-                vec![(200, json!({})), (200, resolved_dataset())],
-                &[],
-            ),
+            ("ev%", vec![(200, json!({})), (200, resolved_dataset())], &[]),
             (
                 "EVENTS",
                 vec![(404, not_found_response()), (200, resolved_dataset())],
@@ -449,14 +406,7 @@ fn an_exact_table_lookup_keeps_other_bad_requests_as_errors() {
     let (endpoint, requests) = capture_requests(vec![(400, malformed)]);
     let connection = anonymous_connection_at(&endpoint);
     let error = connection
-        .get_objects(
-            ObjectDepth::Tables,
-            None,
-            Some("dataset"),
-            Some("table"),
-            None,
-            None,
-        )
+        .get_objects(ObjectDepth::Tables, None, Some("dataset"), Some("table"), None, None)
         .err()
         .unwrap();
     assert_eq!(error.status, Status::InvalidArguments);
@@ -470,29 +420,17 @@ fn an_exact_table_lookup_keeps_other_bad_requests_as_errors() {
 #[test]
 fn an_exact_filter_with_a_table_decorator_matches_no_table() {
     for depth in [Some(ObjectDepth::Tables), None] {
-        for name in [
-            "events$20260101",
-            "events$2026",
-            "events@0",
-            "events@-3600000",
-        ] {
-            let (endpoint, requests) =
-                crate::test_support::http::capture_requests_responding(1, |request| {
-                    Some(if request.path().contains("/tables/") {
-                        (200, json!({"type": "TABLE", "numRows": "0"}))
-                    } else {
-                        (200, json!({}))
-                    })
-                });
+        for name in ["events$20260101", "events$2026", "events@0", "events@-3600000"] {
+            let (endpoint, requests) = crate::test_support::http::capture_requests_responding(1, |request| {
+                Some(if request.path().contains("/tables/") {
+                    (200, json!({"type": "TABLE", "numRows": "0"}))
+                } else {
+                    (200, json!({}))
+                })
+            });
             let connection = anonymous_connection_at(&endpoint);
 
-            let batch = only_batch(discover_metadata(
-                &connection,
-                depth,
-                None,
-                Some("dataset"),
-                Some(name),
-            ));
+            let batch = only_batch(discover_metadata(&connection, depth, None, Some("dataset"), Some(name)));
             let schemas = child_structs(batch.column(1));
             assert_eq!(schemas.len(), 1, "{name}");
             assert_eq!(child_structs(schemas.column(1)).len(), 0, "{name}");
@@ -517,13 +455,7 @@ fn an_exact_dataset_filter_that_is_not_a_dataset_id_matches_no_dataset() {
         let (endpoint, requests) = capture_requests(vec![(400, invalid.clone())]);
         let connection = anonymous_connection_at(&endpoint);
 
-        let batch = only_batch(discover_metadata(
-            &connection,
-            depth,
-            None,
-            Some("a b"),
-            None,
-        ));
+        let batch = only_batch(discover_metadata(&connection, depth, None, Some("a b"), None));
         assert_eq!(child_structs(batch.column(1)).len(), 0, "{depth:?}");
 
         let requests = requests.served(1);
@@ -568,14 +500,7 @@ fn get_objects_preserves_non_table_fast_path_boundaries() {
             &lookups[..1],
             Expected::NoTables,
         ),
-        (
-            ObjectDepth::Tables,
-            "",
-            "events",
-            None,
-            &[],
-            Expected::NoDbSchema,
-        ),
+        (ObjectDepth::Tables, "", "events", None, &[], Expected::NoDbSchema),
         (
             ObjectDepth::Tables,
             "dataset",
@@ -593,16 +518,9 @@ fn get_objects_preserves_non_table_fast_path_boundaries() {
             Expected::NoTables,
         ),
     ] {
-        let (endpoint, captured) =
-            capture_requests(std::iter::repeat_n((200, json!({})), requests.len()).collect());
+        let (endpoint, captured) = capture_requests(std::iter::repeat_n((200, json!({})), requests.len()).collect());
         let connection = anonymous_connection_at(&endpoint);
-        let batch = objects_batch(
-            &connection,
-            depth,
-            Some(db_schema),
-            Some(table_name),
-            table_types,
-        );
+        let batch = objects_batch(&connection, depth, Some(db_schema), Some(table_name), table_types);
 
         let case = format!("{depth:?} {db_schema:?}.{table_name:?}");
         let db_schemas = child_structs(batch.column(1));
@@ -718,16 +636,10 @@ fn column_ordinals_number_the_table_rather_than_the_filtered_result() {
 /// request is sent. A filter naming one project is the next test's case.
 #[test]
 fn metadata_listings_answer_an_unmatched_catalog_with_an_empty_result() {
-    for (configured_project, catalog) in
-        [(None, None), (Some("test-project"), Some("other%project"))]
-    {
+    for (configured_project, catalog) in [(None, None), (Some("test-project"), Some("other%project"))] {
         let (endpoint, requests) = capture_requests(Vec::new());
         let connection = anonymous_connection_at_with_defaults(&endpoint, configured_project, None);
-        for depth in [
-            ObjectDepth::Catalogs,
-            ObjectDepth::Schemas,
-            ObjectDepth::All,
-        ] {
+        for depth in [ObjectDepth::Catalogs, ObjectDepth::Schemas, ObjectDepth::All] {
             let objects = connection.get_objects(depth, catalog, None, None, None, None);
             assert_eq!(only_batch(objects).num_rows(), 0, "{depth:?}");
         }
@@ -754,16 +666,9 @@ fn an_exactly_named_catalog_is_enumerated_even_when_it_is_not_the_current_one() 
                 json!({}),
             ] {
                 let (endpoint, requests) = capture_requests(vec![ok(listed.clone())]);
-                let connection =
-                    anonymous_connection_at_with_defaults(&endpoint, configured_project, None);
-                let batch = only_batch(connection.get_objects(
-                    ObjectDepth::Schemas,
-                    Some(catalog),
-                    None,
-                    None,
-                    None,
-                    None,
-                ));
+                let connection = anonymous_connection_at_with_defaults(&endpoint, configured_project, None);
+                let batch =
+                    only_batch(connection.get_objects(ObjectDepth::Schemas, Some(catalog), None, None, None, None));
                 assert_eq!(string_at(batch.column(0), 0), catalog);
                 let schemas = child_structs(batch.column(1));
                 if listed == json!({}) {
@@ -813,9 +718,7 @@ fn a_foreign_catalog_whose_lookups_find_something_is_not_probed() {
                 (_, Some(_)) => Vec::new(),
                 (_, None) => vec![ok(listing.clone())],
             };
-            if depth != Some(ObjectDepth::Schemas)
-                && (table_name.is_some() || depth != Some(ObjectDepth::Tables))
-            {
+            if depth != Some(ObjectDepth::Schemas) && (table_name.is_some() || depth != Some(ObjectDepth::Tables)) {
                 responses.push(ok(table.clone()));
             }
             let count = responses.len();
@@ -829,15 +732,10 @@ fn a_foreign_catalog_whose_lookups_find_something_is_not_probed() {
                 table_name,
             ));
             assert_eq!(strings(batch.column(0)), ["other-project"]);
-            assert_eq!(
-                strings(child_structs(batch.column(1)).column(0)),
-                ["dataset"]
-            );
+            assert_eq!(strings(child_structs(batch.column(1)).column(0)), ["dataset"]);
             let requests = requests.served(count);
             assert!(
-                requests
-                    .iter()
-                    .all(|request| !request.path().contains("/datasets?")),
+                requests.iter().all(|request| !request.path().contains("/datasets?")),
                 "{depth:?} {table_name:?}"
             );
         }
@@ -863,27 +761,15 @@ fn an_absent_foreign_catalog_leaves_no_metadata_at_any_depth() {
             Some(ObjectDepth::All),
             None,
         ] {
-            for (schema, table) in [
-                (None, None),
-                (Some("dataset"), None),
-                (Some("dataset"), Some("events")),
-            ] {
+            for (schema, table) in [(None, None), (Some("dataset"), None), (Some("dataset"), Some("events"))] {
                 let count = match (depth, schema, table) {
                     (Some(ObjectDepth::Catalogs), ..) => 1,
                     (Some(ObjectDepth::Schemas), ..) | (_, _, None) => 2,
                     (_, _, Some(_)) => 3,
                 };
-                let (endpoint, requests) =
-                    capture_requests(vec![(404, not_found_response()); count]);
-                let connection =
-                    anonymous_connection_at_with_defaults(&endpoint, configured_project, None);
-                let batch = only_batch(discover_metadata(
-                    &connection,
-                    depth,
-                    FOREIGN,
-                    schema,
-                    table,
-                ));
+                let (endpoint, requests) = capture_requests(vec![(404, not_found_response()); count]);
+                let connection = anonymous_connection_at_with_defaults(&endpoint, configured_project, None);
+                let batch = only_batch(discover_metadata(&connection, depth, FOREIGN, schema, table));
                 assert_eq!(batch.num_rows(), 0, "{depth:?}");
                 let requests = requests.served(count);
                 assert!(
@@ -898,11 +784,7 @@ fn an_absent_foreign_catalog_leaves_no_metadata_at_any_depth() {
 
 #[test]
 fn a_foreign_catalog_can_exist_without_any_matching_schemas() {
-    for depth in [
-        Some(ObjectDepth::Catalogs),
-        Some(ObjectDepth::Schemas),
-        None,
-    ] {
+    for depth in [Some(ObjectDepth::Catalogs), Some(ObjectDepth::Schemas), None] {
         // The missing dataset's `datasets.get` or `tables.list`, then the probe.
         let mut responses = Vec::new();
         if depth != Some(ObjectDepth::Catalogs) {
@@ -911,13 +793,7 @@ fn a_foreign_catalog_can_exist_without_any_matching_schemas() {
         responses.push((200, json!({})));
         let (endpoint, requests) = capture_requests(responses);
         let connection = anonymous_connection_at(&endpoint);
-        let batch = only_batch(discover_metadata(
-            &connection,
-            depth,
-            FOREIGN,
-            Some("missing"),
-            None,
-        ));
+        let batch = only_batch(discover_metadata(&connection, depth, FOREIGN, Some("missing"), None));
         assert_eq!(batch.num_rows(), 1);
         assert_eq!(string_at(batch.column(0), 0), "other-project");
         if depth == Some(ObjectDepth::Catalogs) {
@@ -927,18 +803,8 @@ fn a_foreign_catalog_can_exist_without_any_matching_schemas() {
         }
         let requests = requests.join().unwrap();
         let probe = requests.last().unwrap().path();
-        assert!(
-            probe.contains("/other-project/datasets?maxResults=1&"),
-            "{probe}"
-        );
-        assert_eq!(
-            requests.len(),
-            if depth == Some(ObjectDepth::Catalogs) {
-                1
-            } else {
-                2
-            }
-        );
+        assert!(probe.contains("/other-project/datasets?maxResults=1&"), "{probe}");
+        assert_eq!(requests.len(), if depth == Some(ObjectDepth::Catalogs) { 1 } else { 2 });
     }
 }
 
@@ -971,8 +837,7 @@ fn foreign_catalog_validation_preserves_permission_quota_and_service_errors() {
                 refusal(code, reason),
                 crate::rest::retry::MAX_ATTEMPTS as usize,
             ));
-            let (endpoint, server) =
-                crate::test_support::http::capture_requests_until_stopped(responses);
+            let (endpoint, server) = crate::test_support::http::capture_requests_until_stopped(responses);
             let connection = anonymous_connection_at(&endpoint);
             let failure = discover_metadata(&connection, depth, FOREIGN, Some("dataset"), None)
                 .err()
@@ -994,9 +859,7 @@ fn foreign_catalog_validation_preserves_permission_quota_and_service_errors() {
         for (code, reason, status) in &refusals[1..] {
             let (endpoint, server) =
                 crate::test_support::http::capture_requests_until_stopped(vec![
-                    refusal(
-                        *code, reason
-                    );
+                    refusal(*code, reason);
                     crate::rest::retry::MAX_ATTEMPTS
                         as usize
                 ]);
@@ -1023,14 +886,7 @@ fn catalog_discovery_does_not_probe_the_current_project() {
     let (endpoint, requests) = capture_requests(Vec::new());
     let connection = anonymous_connection_at(&endpoint);
     for filter in [None, Some("test-project"), Some("test-%")] {
-        let batch = only_batch(connection.get_objects(
-            ObjectDepth::Catalogs,
-            filter,
-            None,
-            None,
-            None,
-            None,
-        ));
+        let batch = only_batch(connection.get_objects(ObjectDepth::Catalogs, filter, None, None, None, None));
         assert_eq!(string_at(batch.column(0), 0), "test-project");
     }
     assert!(!connection.context.state.initialized_clients().metadata);
@@ -1069,10 +925,7 @@ fn foreign_catalog_validation_can_be_cancelled_while_waiting_for_the_service() {
     cancel.try_cancel().unwrap();
     let result = result.recv_timeout(Duration::from_secs(10));
     release.send(()).unwrap();
-    let failure = result
-        .unwrap()
-        .err()
-        .expect("metadata lookup must be cancelled");
+    let failure = result.unwrap().err().expect("metadata lookup must be cancelled");
     assert_eq!(failure.status, Status::Cancelled);
     worker.join().unwrap();
     requests.served(1);
@@ -1084,10 +937,7 @@ fn foreign_catalog_validation_can_be_cancelled_while_waiting_for_the_service() {
 fn a_catalog_filter_that_is_not_a_project_id_lists_nothing() {
     for (catalog, encoded_catalog) in [
         ("Nope", "Nope"),
-        (
-            "this catalog does not exist",
-            "this%20catalog%20does%20not%20exist",
-        ),
+        ("this catalog does not exist", "this%20catalog%20does%20not%20exist"),
     ] {
         let rejection = json!({"error": {
             "code": 400,
@@ -1100,8 +950,7 @@ fn a_catalog_filter_that_is_not_a_project_id_lists_nothing() {
         // failed listing.
         let (endpoint, requests) = capture_requests(vec![(400, rejection); 4]);
         let connection = anonymous_connection_at(&endpoint);
-        let objects =
-            connection.get_objects(ObjectDepth::All, Some(catalog), None, None, None, None);
+        let objects = connection.get_objects(ObjectDepth::All, Some(catalog), None, None, None, None);
         assert_eq!(only_batch(objects).num_rows(), 0, "{catalog}");
         let statistics = connection.get_statistics(Some(catalog), None, None, false);
         assert_eq!(only_batch(statistics).num_rows(), 0, "{catalog}");
@@ -1181,11 +1030,7 @@ fn objects_report_only_the_table_types_get_table_types_advertises() {
                     TABLE_TYPES.contains(&row_type),
                     "{context}: {row_type:?} is not advertised by GetTableTypes"
                 );
-                assert_eq!(
-                    requests.join().unwrap().len(),
-                    expected_requests,
-                    "{context}"
-                );
+                assert_eq!(requests.join().unwrap().len(), expected_requests, "{context}");
             }
         }
     }
@@ -1212,13 +1057,7 @@ fn xdbc_type_names_are_the_googlesql_types_get_table_schema_reports() {
     ]);
     let connection = anonymous_connection_at(&endpoint);
 
-    let batch = objects_batch(
-        &connection,
-        ObjectDepth::Columns,
-        Some("dataset"),
-        Some("events"),
-        None,
-    );
+    let batch = objects_batch(&connection, ObjectDepth::Columns, Some("dataset"), Some("events"), None);
     let columns = child_structs(child_structs(child_structs(batch.column(1)).column(1)).column(2));
     let reported = strings(columns.column(4));
     assert_eq!(
@@ -1233,14 +1072,10 @@ fn xdbc_type_names_are_the_googlesql_types_get_table_schema_reports() {
         ]
     );
 
-    let arrow = connection
-        .get_table_schema(None, Some("dataset"), "events")
-        .unwrap();
+    let arrow = connection.get_table_schema(None, Some("dataset"), "events").unwrap();
     for (index, field) in arrow.fields().iter().enumerate() {
         assert_eq!(
-            field
-                .metadata()
-                .get(crate::types::BIGQUERY_TYPE_METADATA_KEY),
+            field.metadata().get(crate::types::BIGQUERY_TYPE_METADATA_KEY),
             Some(&reported[index].to_owned()),
             "{} disagrees between get_objects and get_table_schema",
             field.name()
@@ -1264,13 +1099,7 @@ fn an_unconvertible_column_type_falls_back_to_the_rest_spelling() {
     let (endpoint, requests) = capture_requests(vec![(200, described.clone()), (200, described)]);
     let connection = anonymous_connection_at(&endpoint);
 
-    let batch = objects_batch(
-        &connection,
-        ObjectDepth::Columns,
-        Some("dataset"),
-        Some("events"),
-        None,
-    );
+    let batch = objects_batch(&connection, ObjectDepth::Columns, Some("dataset"), Some("events"), None);
     let columns = child_structs(child_structs(child_structs(batch.column(1)).column(1)).column(2));
     assert_eq!(strings(columns.column(4)), ["INT64", "FOREIGN"]);
 

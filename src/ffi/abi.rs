@@ -3,10 +3,7 @@
 //! Field order in [`AdbcDriver`] is the vtable layout the driver manager indexes into. Never
 //! reorder; append at the end, mirroring the header.
 
-#![allow(
-    non_snake_case,
-    reason = "field and function names mirror the C header verbatim"
-)]
+#![allow(non_snake_case, reason = "field and function names mirror the C header verbatim")]
 
 use std::os::raw::{c_char, c_int, c_void};
 
@@ -14,9 +11,9 @@ pub(crate) use adbc_core::constants::ADBC_STATUS_OK;
 #[cfg(test)]
 pub(crate) use adbc_core::constants::{
     ADBC_STATUS_ALREADY_EXISTS, ADBC_STATUS_CANCELLED, ADBC_STATUS_INTEGRITY, ADBC_STATUS_INTERNAL,
-    ADBC_STATUS_INVALID_ARGUMENT, ADBC_STATUS_INVALID_DATA, ADBC_STATUS_INVALID_STATE,
-    ADBC_STATUS_IO, ADBC_STATUS_NOT_FOUND, ADBC_STATUS_NOT_IMPLEMENTED, ADBC_STATUS_TIMEOUT,
-    ADBC_STATUS_UNAUTHENTICATED, ADBC_STATUS_UNAUTHORIZED, ADBC_STATUS_UNKNOWN,
+    ADBC_STATUS_INVALID_ARGUMENT, ADBC_STATUS_INVALID_DATA, ADBC_STATUS_INVALID_STATE, ADBC_STATUS_IO,
+    ADBC_STATUS_NOT_FOUND, ADBC_STATUS_NOT_IMPLEMENTED, ADBC_STATUS_TIMEOUT, ADBC_STATUS_UNAUTHENTICATED,
+    ADBC_STATUS_UNAUTHORIZED, ADBC_STATUS_UNKNOWN,
 };
 pub(crate) use adbc_core::error::AdbcStatusCode;
 use arrow_array::ffi::{FFI_ArrowArray, FFI_ArrowSchema};
@@ -105,21 +102,12 @@ pub(crate) struct AdbcPartitions {
 /// A vtable slot taking only its object and an error.
 type Call<H> = Option<unsafe extern "C" fn(*mut H, *mut AdbcError) -> AdbcStatusCode>;
 /// `Adbc*SetOption` and its double and integer forms, where `T` is the value.
-type SetOption<H, T> =
-    Option<unsafe extern "C" fn(*mut H, *const c_char, T, *mut AdbcError) -> AdbcStatusCode>;
-type SetOptionBytes<H> = Option<
-    unsafe extern "C" fn(*mut H, *const c_char, *const u8, usize, *mut AdbcError) -> AdbcStatusCode,
->;
+type SetOption<H, T> = Option<unsafe extern "C" fn(*mut H, *const c_char, T, *mut AdbcError) -> AdbcStatusCode>;
+type SetOptionBytes<H> =
+    Option<unsafe extern "C" fn(*mut H, *const c_char, *const u8, usize, *mut AdbcError) -> AdbcStatusCode>;
 /// `Adbc*GetOption` and `Adbc*GetOptionBytes`, which share the in/out length protocol.
-type GetOptionBuffer<H, T> = Option<
-    unsafe extern "C" fn(
-        *mut H,
-        *const c_char,
-        *mut T,
-        *mut usize,
-        *mut AdbcError,
-    ) -> AdbcStatusCode,
->;
+type GetOptionBuffer<H, T> =
+    Option<unsafe extern "C" fn(*mut H, *const c_char, *mut T, *mut usize, *mut AdbcError) -> AdbcStatusCode>;
 /// `Adbc*GetOptionDouble` and `Adbc*GetOptionInt`.
 type GetOptionScalar<H, T> =
     Option<unsafe extern "C" fn(*mut H, *const c_char, *mut T, *mut AdbcError) -> AdbcStatusCode>;
@@ -197,12 +185,7 @@ pub(crate) struct AdbcDriver {
     >,
     pub(crate) StatementBindStream: Output<AdbcStatement, FFI_ArrowArrayStream>,
     pub(crate) StatementExecuteQuery: Option<
-        unsafe extern "C" fn(
-            *mut AdbcStatement,
-            *mut FFI_ArrowArrayStream,
-            *mut i64,
-            *mut AdbcError,
-        ) -> AdbcStatusCode,
+        unsafe extern "C" fn(*mut AdbcStatement, *mut FFI_ArrowArrayStream, *mut i64, *mut AdbcError) -> AdbcStatusCode,
     >,
     pub(crate) StatementExecutePartitions: Option<
         unsafe extern "C" fn(
@@ -218,25 +201,16 @@ pub(crate) struct AdbcDriver {
     pub(crate) StatementPrepare: Call<AdbcStatement>,
     pub(crate) StatementRelease: Call<AdbcStatement>,
     pub(crate) StatementSetOption: SetOption<AdbcStatement, *const c_char>,
-    pub(crate) StatementSetSqlQuery: Option<
-        unsafe extern "C" fn(*mut AdbcStatement, *const c_char, *mut AdbcError) -> AdbcStatusCode,
-    >,
-    pub(crate) StatementSetSubstraitPlan: Option<
-        unsafe extern "C" fn(
-            *mut AdbcStatement,
-            *const u8,
-            usize,
-            *mut AdbcError,
-        ) -> AdbcStatusCode,
-    >,
+    pub(crate) StatementSetSqlQuery:
+        Option<unsafe extern "C" fn(*mut AdbcStatement, *const c_char, *mut AdbcError) -> AdbcStatusCode>,
+    pub(crate) StatementSetSubstraitPlan:
+        Option<unsafe extern "C" fn(*mut AdbcStatement, *const u8, usize, *mut AdbcError) -> AdbcStatusCode>,
 
     // --- ADBC 1.1.0 ---
     pub(crate) ErrorGetDetailCount: Option<unsafe extern "C" fn(*const AdbcError) -> c_int>,
-    pub(crate) ErrorGetDetail:
-        Option<unsafe extern "C" fn(*const AdbcError, c_int) -> AdbcErrorDetail>,
-    pub(crate) ErrorFromArrayStream: Option<
-        unsafe extern "C" fn(*mut FFI_ArrowArrayStream, *mut AdbcStatusCode) -> *const AdbcError,
-    >,
+    pub(crate) ErrorGetDetail: Option<unsafe extern "C" fn(*const AdbcError, c_int) -> AdbcErrorDetail>,
+    pub(crate) ErrorFromArrayStream:
+        Option<unsafe extern "C" fn(*mut FFI_ArrowArrayStream, *mut AdbcStatusCode) -> *const AdbcError>,
     pub(crate) DatabaseGetOption: GetOptionBuffer<AdbcDatabase, c_char>,
     pub(crate) DatabaseGetOptionBytes: GetOptionBuffer<AdbcDatabase, u8>,
     pub(crate) DatabaseGetOptionDouble: GetOptionScalar<AdbcDatabase, f64>,
@@ -277,8 +251,7 @@ pub(crate) struct AdbcDriver {
 
 /// `offsetof(struct AdbcDriver, ErrorGetDetailCount)`: the bytes a 1.0.0 caller allocated, and the
 /// most `init` may write for it.
-pub(crate) const ADBC_DRIVER_1_0_0_SIZE: usize =
-    std::mem::offset_of!(AdbcDriver, ErrorGetDetailCount);
+pub(crate) const ADBC_DRIVER_1_0_0_SIZE: usize = std::mem::offset_of!(AdbcDriver, ErrorGetDetailCount);
 
 /// `offsetof(struct AdbcError, private_data)`: the size of a 1.0.0 error struct.
 pub(crate) const ADBC_ERROR_1_0_0_SIZE: usize = std::mem::offset_of!(AdbcError, private_data);
@@ -365,10 +338,7 @@ mod tests {
         assert_eq!(size_of::<AdbcDriver>(), 464);
 
         assert_eq!(std::mem::offset_of!(AdbcDriver, ConnectionGetInfo), 64);
-        assert_eq!(
-            std::mem::offset_of!(AdbcDriver, StatementSetSubstraitPlan),
-            224
-        );
+        assert_eq!(std::mem::offset_of!(AdbcDriver, StatementSetSubstraitPlan), 224);
         assert_eq!(std::mem::offset_of!(AdbcDriver, StatementSetOptionInt), 456);
     }
 

@@ -57,9 +57,7 @@ fn allocated_value_bytes(values: &Vec<RestValue>) -> usize {
         |bytes, value| {
             bytes.saturating_add(match value {
                 RestValue::String(value) => value.capacity(),
-                RestValue::Repeated(values) | RestValue::Record(values) => {
-                    allocated_value_bytes(values)
-                }
+                RestValue::Repeated(values) | RestValue::Record(values) => allocated_value_bytes(values),
                 _ => 0,
             })
         },
@@ -77,10 +75,7 @@ pub(crate) enum RestValue {
     String(String),
     // BigQuery spells even integers, booleans and temporal values as JSON strings, so most cells
     // are short enough to live in the enum's own 32 bytes rather than in a heap allocation.
-    ShortString {
-        bytes: [u8; INLINE_CAPACITY],
-        length: u8,
-    },
+    ShortString { bytes: [u8; INLINE_CAPACITY], length: u8 },
     Boolean(bool),
     Integer(i64),
     Unsigned(u64),
@@ -124,10 +119,9 @@ impl RestValue {
         match self {
             Self::String(value) => Some(value),
             // The inline bytes were copied from a `&str`, so the check cannot fail.
-            Self::ShortString { .. } => Some(
-                std::str::from_utf8(self.as_bytes()?)
-                    .expect("inline strings copy a complete UTF-8 string"),
-            ),
+            Self::ShortString { .. } => {
+                Some(std::str::from_utf8(self.as_bytes()?).expect("inline strings copy a complete UTF-8 string"))
+            }
             _ => None,
         }
     }
@@ -420,9 +414,7 @@ where
             }
         }
     }
-    cells.ok_or_else(|| {
-        de::Error::custom(format_args!("BigQuery REST {context} is missing field `f`"))
-    })
+    cells.ok_or_else(|| de::Error::custom(format_args!("BigQuery REST {context} is missing field `f`")))
 }
 
 #[derive(Deserialize)]

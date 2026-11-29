@@ -28,8 +28,7 @@ fn project_identifiers_preserve_values_for_service_validation() {
 
 #[test]
 fn rejection_names_the_source_but_never_the_value() {
-    let error = ProjectIdentifier::try_new_from("the bigquery.project_id option", "SECRET/value")
-        .unwrap_err();
+    let error = ProjectIdentifier::try_new_from("the bigquery.project_id option", "SECRET/value").unwrap_err();
     assert_message(&error, &["the bigquery.project_id option"]);
     // A rejected value may be a misdirected secret.
     assert_message_omits(&error, &["SECRET"]);
@@ -64,9 +63,7 @@ fn dataset_ids_are_validated_completely() {
         &"a".repeat(1025),
     ] {
         assert_eq!(
-            validate_dataset_id("BigQuery dataset ID", invalid)
-                .unwrap_err()
-                .status,
+            validate_dataset_id("BigQuery dataset ID", invalid).unwrap_err().status,
             Status::InvalidArguments
         );
     }
@@ -76,14 +73,7 @@ fn dataset_ids_are_validated_completely() {
 /// its own subject.
 #[test]
 fn table_ids_are_validated_completely_under_whichever_subject_named_them() {
-    for valid in [
-        "table",
-        "table$20240101",
-        "a table with spaces",
-        "\u{e5}",
-        "...",
-        "a.b",
-    ] {
+    for valid in ["table", "table$20240101", "a table with spaces", "\u{e5}", "...", "a.b"] {
         validate_table_id("BigQuery table ID", valid).unwrap();
     }
     // BigQuery's limit is 1,024 UTF-8 bytes (verified live), here 512 two-byte characters.
@@ -101,14 +91,8 @@ fn table_ids_are_validated_completely_under_whichever_subject_named_them() {
         // asking for the table. A name that merely contains a dot is untouched, above.
         (".", dots),
         ("..", dots),
-        (
-            &long,
-            "is 1025 bytes long in UTF-8; it cannot exceed 1,024 bytes",
-        ),
-        (
-            &wide,
-            "is 1026 bytes long in UTF-8; it cannot exceed 1,024 bytes",
-        ),
+        (&long, "is 1025 bytes long in UTF-8; it cannot exceed 1,024 bytes"),
+        (&wide, "is 1026 bytes long in UTF-8; it cannot exceed 1,024 bytes"),
     ] {
         for subject in [
             "BigQuery table ID",

@@ -2,8 +2,7 @@
 
 use crate::types::{BigQueryType, googlesql_spelling_of};
 use arrow_schema::{
-    DECIMAL32_MAX_PRECISION, DECIMAL64_MAX_PRECISION, DECIMAL128_MAX_PRECISION,
-    DECIMAL256_MAX_PRECISION, DataType,
+    DECIMAL32_MAX_PRECISION, DECIMAL64_MAX_PRECISION, DECIMAL128_MAX_PRECISION, DECIMAL256_MAX_PRECISION, DataType,
 };
 
 pub(crate) const NUMERIC_PRECISION: u8 = 38;
@@ -91,9 +90,7 @@ pub(crate) fn is_decimal_type(data_type: &DataType) -> bool {
         | DataType::Decimal64(_, _)
         | DataType::Decimal128(_, _)
         | DataType::Decimal256(_, _) => true,
-        DataType::Dictionary(key_type, value_type) if key_type.is_dictionary_key_type() => {
-            is_decimal_type(value_type)
-        }
+        DataType::Dictionary(key_type, value_type) if key_type.is_dictionary_key_type() => is_decimal_type(value_type),
         _ => false,
     }
 }
@@ -137,9 +134,7 @@ pub(crate) fn decimal_type_hint(
 fn decimal_metadata_error(name: &str, element: &str, data_type: &DataType, array: bool) -> String {
     let Some(googlesql) = googlesql_spelling_of(element) else {
         let kind = if array { "decimal array" } else { "decimal" };
-        return format!(
-            "BigQuery type metadata {name:?} is incompatible with Arrow {kind} type {data_type}"
-        );
+        return format!("BigQuery type metadata {name:?} is incompatible with Arrow {kind} type {data_type}");
     };
     let replacement = if array {
         format!("ARRAY<{googlesql}>")
@@ -173,8 +168,7 @@ pub(crate) struct DecimalMapping {
 
 impl DecimalMapping {
     pub(crate) const fn storage_data_type(self) -> DataType {
-        self.bigquery_type
-            .storage_data_type(self.precision, self.scale)
+        self.bigquery_type.storage_data_type(self.precision, self.scale)
     }
 
     /// Whether declaring this mapping's precision and scale on a BigQuery column would make the
@@ -251,30 +245,16 @@ pub(crate) fn bigquery_decimal_data_type(
 ) -> Result<DataType, String> {
     // A parameter-free NUMERIC or BIGNUMERIC field reports zero for both and means the maximums.
     let (precision, scale) = if precision == 0 && scale == 0 {
-        (
-            bigquery_type.maximum_precision(),
-            bigquery_type.maximum_scale(),
-        )
+        (bigquery_type.maximum_precision(), bigquery_type.maximum_scale())
     } else {
         (
-            u8::try_from(precision).map_err(|_| {
-                format!(
-                    "precision must be between 1 and {}",
-                    bigquery_type.maximum_precision()
-                )
-            })?,
-            i8::try_from(scale).map_err(|_| {
-                format!(
-                    "scale must be between 0 and {}",
-                    bigquery_type.maximum_scale()
-                )
-            })?,
+            u8::try_from(precision)
+                .map_err(|_| format!("precision must be between 1 and {}", bigquery_type.maximum_precision()))?,
+            i8::try_from(scale)
+                .map_err(|_| format!("scale must be between 0 and {}", bigquery_type.maximum_scale()))?,
         )
     };
-    if precision == 0
-        || i16::from(scale) > i16::from(precision)
-        || !bigquery_type.contains(precision, scale)
-    {
+    if precision == 0 || i16::from(scale) > i16::from(precision) || !bigquery_type.contains(precision, scale) {
         return Err(format!(
             "precision {precision} and scale {scale} do not fit {}",
             bigquery_type.name()

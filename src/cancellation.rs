@@ -30,11 +30,7 @@ pub(crate) struct Cancellation {
 }
 
 impl Cancellation {
-    pub(crate) fn new(
-        runtime: SharedRuntime,
-        clients: Arc<ClientState>,
-        scope: &'static str,
-    ) -> Arc<Self> {
+    pub(crate) fn new(runtime: SharedRuntime, clients: Arc<ClientState>, scope: &'static str) -> Arc<Self> {
         Arc::new(Self {
             runtime,
             clients,
@@ -63,10 +59,7 @@ impl Cancellation {
     /// Runs a superseding operation to completion, finishing it on success or a returned error.
     /// Work that returns a result stream must use [`Self::begin`] and give the stream ownership
     /// of the operation instead.
-    pub(crate) fn run<T>(
-        self: &Arc<Self>,
-        work: impl FnOnce(&Operation) -> Result<T>,
-    ) -> Result<T> {
+    pub(crate) fn run<T>(self: &Arc<Self>, work: impl FnOnce(&Operation) -> Result<T>) -> Result<T> {
         let operation = self.begin();
         let result = work(&operation);
         operation.finish();
@@ -106,11 +99,7 @@ impl Cancellation {
         Operation { inner }
     }
 
-    fn cancel_job_in_background(
-        self: &Arc<Self>,
-        operation: &OperationInner,
-        retained: Option<&Arc<OperationInner>>,
-    ) {
+    fn cancel_job_in_background(self: &Arc<Self>, operation: &OperationInner, retained: Option<&Arc<OperationInner>>) {
         let Some((reference, _)) = operation.job_to_cancel() else {
             // If registration races with cancellation, register_job observes the local flag and
             // performs the remote cancellation itself once the reference becomes available.
@@ -129,11 +118,7 @@ impl Cancellation {
     }
 
     /// Delivers a cancellation already claimed while registering a late job reference.
-    fn cancel_claimed_in_background(
-        self: &Arc<Self>,
-        operation: &Arc<OperationInner>,
-        reference: JobReference,
-    ) {
+    fn cancel_claimed_in_background(self: &Arc<Self>, operation: &Arc<OperationInner>, reference: JobReference) {
         // Retain the finite operation state until this cancel generation (and its one possible
         // post-confirm retry) finishes. The caller can return Cancelled and drop its handle while
         // the provisional cancel is still in flight; weak retention would lose the confirmation
@@ -146,19 +131,12 @@ impl Cancellation {
     }
 
     /// Spawns cancellation delivery for a path with no caller waiting for its result.
-    fn cancel_in_background(
-        self: &Arc<Self>,
-        mut reference: JobReference,
-        mut retry: Box<RetryCancel<'static>>,
-    ) {
+    fn cancel_in_background(self: &Arc<Self>, mut reference: JobReference, mut retry: Box<RetryCancel<'static>>) {
         let cancellation = self.clone();
         let task: DetachedTask = Box::pin(async move {
             // Superseding, abandoning, and late registration have no caller to report a final
             // request failure to, so their delivery is best effort.
-            if let Err(failure) = cancellation
-                .cancel_until_settled(&mut reference, &mut *retry)
-                .await
-            {
+            if let Err(failure) = cancellation.cancel_until_settled(&mut reference, &mut *retry).await {
                 // Service error messages may contain SQL or other user data, so only the status.
                 diag!(
                     Warn,
@@ -178,11 +156,7 @@ impl Cancellation {
     /// Background cancellation and the synchronous `Cancel` entry point differ in how they retain
     /// state and report a final failure, but the request loop and the rule that a failed
     /// provisional cancellation may be rearmed are the same.
-    async fn cancel_until_settled(
-        &self,
-        reference: &mut JobReference,
-        retry: &mut RetryCancel<'_>,
-    ) -> Result<()> {
+    async fn cancel_until_settled(&self, reference: &mut JobReference, retry: &mut RetryCancel<'_>) -> Result<()> {
         // Bound credentials, HTTP requests and every retry together, independently of the
         // operation being cancelled. A per-request timeout would multiply across retries.
         let deadline = tokio::time::Instant::now() + self.cancel_timeout;
@@ -214,9 +188,7 @@ impl Cancellation {
     }
 
     fn finish(&self, operation: &OperationInner) {
-        lock(&self.active).retain(|active| {
-            active.strong_count() > 0 && !std::ptr::eq(active.as_ptr(), operation)
-        });
+        lock(&self.active).retain(|active| active.strong_count() > 0 && !std::ptr::eq(active.as_ptr(), operation));
     }
 
     async fn cancel_job(&self, reference: &JobReference) -> Result<()> {
@@ -227,10 +199,7 @@ impl Cancellation {
     }
 
     fn try_cancel(self: &Arc<Self>) -> Result<()> {
-        let mut operations = lock(&self.active)
-            .iter()
-            .filter_map(Weak::upgrade)
-            .collect::<Vec<_>>();
+        let mut operations = lock(&self.active).iter().filter_map(Weak::upgrade).collect::<Vec<_>>();
         // Drop rejected references outside the lock: OperationInner::drop also takes it.
         operations.retain(|operation| !operation.finished.load(Ordering::Acquire));
         if operations.is_empty() {
@@ -261,16 +230,15 @@ impl Cancellation {
             if tokio::runtime::Handle::try_current().is_ok() {
                 self.cancel_claimed_in_background(&operation, reference);
             } else {
-                let outcome = self.runtime.block_on(self.cancel_until_settled(
-                    &mut reference,
-                    &mut |reference| {
+                let outcome = self
+                    .runtime
+                    .block_on(self.cancel_until_settled(&mut reference, &mut |reference| {
                         let retry = operation.retry_failed_cancel(reference);
                         if retry.is_some() {
                             provisional = false;
                         }
                         retry
-                    },
-                ));
+                    }));
                 if let Err(mut source) = outcome
                     && result.is_ok()
                     && !(provisional && source.status == Status::NotFound)
@@ -369,9 +337,7 @@ impl Operation {
     fn publish_job(&self, reference: &JobReference, state: JobState) -> Result<()> {
         let cancel = self.inner.register_job(reference, state);
         if let Some(reference) = cancel {
-            self.inner
-                .owner
-                .cancel_claimed_in_background(&self.inner, reference);
+            self.inner.owner.cancel_claimed_in_background(&self.inner, reference);
         }
         self.check()
     }
@@ -462,9 +428,7 @@ impl OperationInner {
     /// look like a failure to cancel a confirmed job.
     fn job_to_cancel(&self) -> Option<(JobReference, bool)> {
         let mut job = lock(&self.job);
-        let provisional = job
-            .as_ref()
-            .is_some_and(|job| job.state == JobState::Provisional);
+        let provisional = job.as_ref().is_some_and(|job| job.state == JobState::Provisional);
         claim_remote_cancel(&mut job).map(|reference| (reference, provisional))
     }
 

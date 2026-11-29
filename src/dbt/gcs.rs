@@ -25,11 +25,7 @@ impl PythonModelOptions {
     ///
     /// Unlike the fork, both the bucket and the object name are required: the object is what the
     /// job submitted next reads, so writing to the wrong key silently runs stale code.
-    pub(crate) fn write_gcs_object(
-        &self,
-        context: &ExecutionContext,
-        operation: &Operation,
-    ) -> Result<()> {
+    pub(crate) fn write_gcs_object(&self, context: &ExecutionContext, operation: &Operation) -> Result<()> {
         // The bucket is a path segment, which `.` or `..` would resolve away. The object name
         // travels in the query string, where no segment is resolved.
         let bucket = resource_segment(
@@ -38,9 +34,7 @@ impl PythonModelOptions {
         )?;
         let object_name = self.required(OPERATION, BigQueryStatementOption::WriteGcsObjectName)?;
         // Unset content writes a zero-byte object.
-        let content = self
-            .get(BigQueryStatementOption::WriteGcsContent)
-            .unwrap_or_default();
+        let content = self.get(BigQueryStatementOption::WriteGcsContent).unwrap_or_default();
 
         let configuration = context.state.configuration(&context.runtime)?;
         let endpoint = configuration.endpoints.gcs();

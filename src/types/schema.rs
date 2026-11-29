@@ -13,13 +13,10 @@ use crate::identifiers::write_quoted_identifier;
 use crate::rest::model::{TableFieldSchema, TableSchema};
 use crate::types::decimal::{BigQueryDecimalType, bigquery_decimal_data_type};
 use crate::types::{
-    ARROW_EXTENSION_METADATA_KEY, ARROW_EXTENSION_NAME_KEY, BIGQUERY_TYPE_METADATA_KEY,
-    BigQueryType, MAX_SCHEMA_NESTING_DEPTH, RangeElement, insert_extension_metadata,
+    ARROW_EXTENSION_METADATA_KEY, ARROW_EXTENSION_NAME_KEY, BIGQUERY_TYPE_METADATA_KEY, BigQueryType,
+    MAX_SCHEMA_NESTING_DEPTH, RangeElement, insert_extension_metadata,
 };
-use crate::{
-    BIGQUERY_FIELD_METADATA_MAX_LENGTH, BIGQUERY_FIELD_METADATA_PRECISION,
-    BIGQUERY_FIELD_METADATA_SCALE,
-};
+use crate::{BIGQUERY_FIELD_METADATA_MAX_LENGTH, BIGQUERY_FIELD_METADATA_PRECISION, BIGQUERY_FIELD_METADATA_SCALE};
 
 pub(crate) fn convert_schema(table_schema: &TableSchema) -> Result<SchemaRef> {
     let fields = table_schema
@@ -56,10 +53,7 @@ fn convert_field_inner(field: &TableFieldSchema, depth: usize) -> Result<Field> 
             field.name
         )));
     }
-    if !matches!(
-        field.mode.as_str(),
-        "" | "NULLABLE" | "REQUIRED" | "REPEATED"
-    ) {
+    if !matches!(field.mode.as_str(), "" | "NULLABLE" | "REQUIRED" | "REPEATED") {
         return Err(invalid_data(format!(
             "BigQuery returned unknown mode {:?} for field {:?}; expected NULLABLE, \
                  REQUIRED, or REPEATED",
@@ -154,10 +148,7 @@ fn convert_field_inner(field: &TableFieldSchema, depth: usize) -> Result<Field> 
                 item_metadata.insert(key.to_owned(), value);
             }
         }
-        metadata.insert(
-            BIGQUERY_TYPE_METADATA_KEY.to_owned(),
-            format!("ARRAY<{rich_type}>"),
-        );
+        metadata.insert(BIGQUERY_TYPE_METADATA_KEY.to_owned(), format!("ARRAY<{rich_type}>"));
         metadata.insert("Repeated".to_owned(), "true".to_owned());
         DataType::List(Arc::new(
             Field::new("item", data_type, true).with_metadata(item_metadata),
@@ -180,11 +171,7 @@ pub(crate) fn googlesql_type_literal(field: &TableFieldSchema) -> Option<String>
 
 /// Writes `field`'s type literal: the full `STRUCT<...>` or `RANGE<...>` shape, inside
 /// `ARRAY<...>` when `repeated`.
-fn write_type_literal(
-    literal: &mut String,
-    field: &TableFieldSchema,
-    repeated: bool,
-) -> Option<()> {
+fn write_type_literal(literal: &mut String, field: &TableFieldSchema, repeated: bool) -> Option<()> {
     if repeated {
         literal.push_str("ARRAY<");
     }
@@ -218,14 +205,8 @@ fn write_type_literal(
 /// The Arrow metadata one converted BigQuery field carries: this driver's `BIGQUERY:*` keys, the
 /// Go driver's legacy spellings of the same values, and the column properties BigQuery reported.
 /// Each property key is present only where BigQuery reported a value (G66).
-fn field_metadata(
-    field: &TableFieldSchema,
-    kind: BigQueryType,
-    rich_type: &str,
-) -> Result<Metadata> {
-    if field.max_length < 0
-        || (field.max_length > 0 && !matches!(kind, BigQueryType::String | BigQueryType::Bytes))
-    {
+fn field_metadata(field: &TableFieldSchema, kind: BigQueryType, rich_type: &str) -> Result<Metadata> {
+    if field.max_length < 0 || (field.max_length > 0 && !matches!(kind, BigQueryType::String | BigQueryType::Bytes)) {
         return Err(invalid_data(format!(
             "BigQuery field {:?} of type {} has invalid max length {}",
             field.name, field.r#type, field.max_length
@@ -238,11 +219,7 @@ fn field_metadata(
         // (`INTEGER`, `FLOAT`, `BOOLEAN`, `RECORD`, ...). dbt 2.0 parses `Type`, `Repeated`,
         // and `Description` to reconstruct composite type strings and column comments.
         .with("Type", field.r#type.clone());
-    if let Some(description) = field
-        .description
-        .as_ref()
-        .filter(|description| !description.is_empty())
-    {
+    if let Some(description) = field.description.as_ref().filter(|description| !description.is_empty()) {
         metadata.insert("Description".to_owned(), description.clone());
     }
     insert_extension_metadata(kind, &mut metadata);
@@ -278,10 +255,7 @@ fn field_metadata(
 
 /// The precision and scale a NUMERIC or BIGNUMERIC column declares, `None` for one that declares
 /// none. BigQuery omits a zero scale, so `NUMERIC(10)` reports precision 10 alone.
-fn declared_decimal_shape(
-    field: &TableFieldSchema,
-    kind: BigQueryType,
-) -> Result<Option<(String, String)>> {
+fn declared_decimal_shape(field: &TableFieldSchema, kind: BigQueryType) -> Result<Option<(String, String)>> {
     let bigquery_type = match kind {
         BigQueryType::Numeric => BigQueryDecimalType::Numeric,
         BigQueryType::BigNumeric => BigQueryDecimalType::BigNumeric,
@@ -307,9 +281,7 @@ const MAX_SUBSECOND_DIGITS: i64 = 6;
 /// JSON so a schema patch can echo it back verbatim; an int64 may be a JSON string or number.
 fn declared_subsecond_digits(field: &TableFieldSchema) -> Option<i64> {
     let declared = field.timestamp_precision.as_ref()?;
-    declared
-        .as_i64()
-        .or_else(|| declared.as_str()?.parse().ok())
+    declared.as_i64().or_else(|| declared.as_str()?.parse().ok())
 }
 
 #[cfg(test)]

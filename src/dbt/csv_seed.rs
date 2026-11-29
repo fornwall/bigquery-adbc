@@ -9,9 +9,7 @@ use crate::BigQueryStatementOption;
 use crate::arrow_ipc_bigquery::reader::decode_schema as decode_ipc_schema;
 use crate::error::{invalid_argument, not_implemented, unreadable_file};
 use crate::rest::model::{TableFieldSchema, TableSchema};
-use crate::types::decimal::{
-    BigQueryDecimalType, DecimalMapping, bigquery_decimal_data_type, decimal_mapping,
-};
+use crate::types::decimal::{BigQueryDecimalType, DecimalMapping, bigquery_decimal_data_type, decimal_mapping};
 use crate::types::{BIGQUERY_TYPE_METADATA_KEY, BigQueryType, scalar_arrow_field_type};
 
 const DEFAULT_DELIMITER: char = ',';
@@ -156,12 +154,7 @@ fn load_field(field: &Field) -> Result<TableFieldSchema> {
     };
     let mut result = TableFieldSchema {
         name: field.name().clone(),
-        mode: if field.is_nullable() {
-            "NULLABLE"
-        } else {
-            "REQUIRED"
-        }
-        .to_owned(),
+        mode: if field.is_nullable() { "NULLABLE" } else { "REQUIRED" }.to_owned(),
         ..TableFieldSchema::default()
     };
     let kind = match seed_type {
@@ -237,9 +230,7 @@ fn parse_logical_type(value: &str) -> Option<SeedType> {
 }
 
 fn logical_type_from_physical(field: &Field) -> Result<SeedType> {
-    if let Some(logical_type) =
-        scalar_arrow_field_type(field.data_type(), field, "BigQuery CSV seed field")?
-    {
+    if let Some(logical_type) = scalar_arrow_field_type(field.data_type(), field, "BigQuery CSV seed field")? {
         return Ok(SeedType::Plain(logical_type));
     }
     match field.data_type() {

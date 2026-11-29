@@ -6,9 +6,8 @@
 use std::sync::Arc;
 
 use arrow_array::builder::{
-    BinaryBuilder, BooleanBuilder, Date32Builder, Decimal128Builder, Decimal256Builder,
-    Float64Builder, Int64Builder, IntervalMonthDayNanoBuilder, PrimitiveBuilder,
-    Time64MicrosecondBuilder, TimestampMicrosecondBuilder,
+    BinaryBuilder, BooleanBuilder, Date32Builder, Decimal128Builder, Decimal256Builder, Float64Builder, Int64Builder,
+    IntervalMonthDayNanoBuilder, PrimitiveBuilder, Time64MicrosecondBuilder, TimestampMicrosecondBuilder,
 };
 use arrow_array::types::{ArrowPrimitiveType, Date32Type, TimestampMicrosecondType};
 use arrow_array::{ArrayRef, ListArray, RecordBatch, RecordBatchOptions, StringArray, StructArray};
@@ -18,14 +17,12 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
 use crate::pipeline::ResultPipelineCancellation;
-use crate::types::decimal::{
-    BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE, NUMERIC_PRECISION, NUMERIC_SCALE,
-};
+use crate::types::decimal::{BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE, NUMERIC_PRECISION, NUMERIC_SCALE};
 use crate::types::{ValueAt, range_metadata, timestamp_is_zoned};
 
 use super::scalars::{
-    invalid_scalar, parse_date, parse_datetime, parse_interval, parse_scaled_decimal, parse_signed,
-    parse_time_of_day, parse_timestamp,
+    invalid_scalar, parse_date, parse_datetime, parse_interval, parse_scaled_decimal, parse_signed, parse_time_of_day,
+    parse_timestamp,
 };
 use super::{RestRow, RestValue};
 
@@ -125,9 +122,7 @@ fn append_cell(
             leaf.append_null();
             Ok(())
         }
-        ColumnBuilder::Leaf(leaf) => leaf
-            .append_value(value)
-            .map_err(|source| value_error(&at, &source)),
+        ColumnBuilder::Leaf(leaf) => leaf.append_value(value).map_err(|source| value_error(&at, &source)),
         composite => composite.append(value, &at, cancellation),
     }
 }
@@ -239,11 +234,7 @@ impl LeafColumn for BytesColumn {
         BASE64
             .decode_vec(encoded, &mut self.scratch)
             .map_err(|_| invalid_scalar("BYTES encoded as base64"))?;
-        check_offset_room(
-            self.builder.values_slice().len(),
-            self.scratch.len(),
-            "BYTES",
-        )?;
+        check_offset_room(self.builder.values_slice().len(), self.scratch.len(), "BYTES")?;
         self.builder.append_value(&self.scratch);
         Ok(())
     }
@@ -276,8 +267,7 @@ impl<T: ArrowPrimitiveType> RangeColumn<T> {
         capacity: usize,
         parse: fn(&[u8]) -> Result<T::Native, ArrowError>,
     ) -> Self {
-        let bound =
-            || PrimitiveBuilder::<T>::with_capacity(capacity).with_data_type(bound_type.clone());
+        let bound = || PrimitiveBuilder::<T>::with_capacity(capacity).with_data_type(bound_type.clone());
         Self {
             fields: fields.clone(),
             start: bound(),
@@ -307,8 +297,7 @@ impl<T: ArrowPrimitiveType> LeafColumn for RangeColumn<T> {
     }
 
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
-        let bounds: Vec<ArrayRef> =
-            vec![Arc::new(self.start.finish()), Arc::new(self.end.finish())];
+        let bounds: Vec<ArrayRef> = vec![Arc::new(self.start.finish()), Arc::new(self.end.finish())];
         finish_struct(self.fields.clone(), bounds, self.nulls.finish())
     }
 }
@@ -373,16 +362,11 @@ impl ColumnBuilder {
             // A zoned timestamp is a BigQuery TIMESTAMP; an unzoned one is a DATETIME, which
             // arrives in a different REST spelling.
             DataType::Timestamp(TimeUnit::Microsecond, timezone) => {
-                let builder = TimestampMicrosecondBuilder::with_capacity(capacity)
-                    .with_data_type(data_type.clone());
+                let builder = TimestampMicrosecondBuilder::with_capacity(capacity).with_data_type(data_type.clone());
                 if timestamp_is_zoned(timezone.as_deref()) {
-                    primitive(builder, |value| {
-                        parse_timestamp(bytes_value(value, "TIMESTAMP")?)
-                    })
+                    primitive(builder, |value| parse_timestamp(bytes_value(value, "TIMESTAMP")?))
                 } else {
-                    primitive(builder, |value| {
-                        parse_datetime(bytes_value(value, "DATETIME")?)
-                    })
+                    primitive(builder, |value| parse_datetime(bytes_value(value, "DATETIME")?))
                 }
             }
             DataType::Decimal128(NUMERIC_PRECISION, NUMERIC_SCALE) => primitive(
@@ -393,10 +377,11 @@ impl ColumnBuilder {
                 Decimal256Builder::with_capacity(capacity).with_data_type(data_type.clone()),
                 |value| parse_scaled_decimal::<i256>(bytes_value(value, "BIGNUMERIC")?),
             ),
-            DataType::Interval(IntervalUnit::MonthDayNano) => primitive(
-                IntervalMonthDayNanoBuilder::with_capacity(capacity),
-                |value| parse_interval(bytes_value(value, "INTERVAL")?),
-            ),
+            DataType::Interval(IntervalUnit::MonthDayNano) => {
+                primitive(IntervalMonthDayNanoBuilder::with_capacity(capacity), |value| {
+                    parse_interval(bytes_value(value, "INTERVAL")?)
+                })
+            }
             DataType::Struct(fields) => return Self::new_struct(field, fields, capacity),
             DataType::List(item_field) => {
                 return Ok(Self::List {
@@ -425,9 +410,9 @@ impl ColumnBuilder {
             });
         }
         let range: Box<dyn LeafColumn> = match fields.first().map(|bound| bound.data_type()) {
-            Some(bound @ DataType::Date32) => Box::new(RangeColumn::<Date32Type>::new(
-                fields, bound, capacity, parse_date,
-            )),
+            Some(bound @ DataType::Date32) => {
+                Box::new(RangeColumn::<Date32Type>::new(fields, bound, capacity, parse_date))
+            }
             Some(bound @ DataType::Timestamp(TimeUnit::Microsecond, timezone)) => {
                 let parse = if timestamp_is_zoned(timezone.as_deref()) {
                     parse_timestamp
@@ -489,9 +474,7 @@ impl ColumnBuilder {
         let located = |source: ArrowError| value_error(at, &source);
         match self {
             Self::Leaf(leaf) => leaf.append_value(value).map_err(located)?,
-            Self::List {
-                offsets, values, ..
-            } => {
+            Self::List { offsets, values, .. } => {
                 let RestValue::Repeated(items) = value else {
                     return Err(located(type_mismatch("array", value)));
                 };
@@ -529,9 +512,7 @@ impl ColumnBuilder {
             // an empty array. Normalize the same shape defensively if a REST-compatible endpoint
             // sends a literal JSON null instead of BigQuery's canonical `[]`.
             Self::List { offsets, .. } => offsets.push_length(0),
-            Self::Struct {
-                children, nulls, ..
-            } => {
+            Self::Struct { children, nulls, .. } => {
                 for child in children {
                     child.append_null();
                 }
@@ -550,9 +531,7 @@ impl ColumnBuilder {
                 offsets,
                 values,
             } => {
-                let offsets = offsets
-                    .try_finish()
-                    .map_err(|_| offsets_overflow("ARRAY"))?;
+                let offsets = offsets.try_finish().map_err(|_| offsets_overflow("ARRAY"))?;
                 ListArray::try_new(item_field, offsets, values.finish()?, None)
                     .map(|array| Arc::new(array) as ArrayRef)
                     .map_err(|source| malformed_column(&source))
@@ -562,21 +541,14 @@ impl ColumnBuilder {
                 children,
                 mut nulls,
             } => {
-                let columns = children
-                    .into_iter()
-                    .map(Self::finish)
-                    .collect::<Result<Vec<_>, _>>()?;
+                let columns = children.into_iter().map(Self::finish).collect::<Result<Vec<_>, _>>()?;
                 finish_struct(fields, columns, nulls.finish())
             }
         }
     }
 }
 
-fn finish_struct(
-    fields: Fields,
-    columns: Vec<ArrayRef>,
-    nulls: Option<NullBuffer>,
-) -> Result<ArrayRef, ArrowError> {
+fn finish_struct(fields: Fields, columns: Vec<ArrayRef>, nulls: Option<NullBuffer>) -> Result<ArrayRef, ArrowError> {
     StructArray::try_new(fields, columns, nulls)
         .map(|array| Arc::new(array) as ArrayRef)
         .map_err(|source| malformed_column(&source))
@@ -660,11 +632,7 @@ struct ColumnAt<'a> {
 
 impl std::fmt::Display for ColumnAt<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "failed to decode BigQuery result column {:?}",
-            self.name
-        )?;
+        write!(formatter, "failed to decode BigQuery result column {:?}", self.name)?;
         match self.row {
             Some(row) => write!(formatter, ", row {row}"),
             None => Ok(()),

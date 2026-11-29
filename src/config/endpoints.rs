@@ -22,13 +22,7 @@ pub(crate) enum ServiceEndpointKind {
 
 impl ServiceEndpointKind {
     /// Every credential-bearing endpoint.
-    pub(crate) const ALL: [Self; 5] = [
-        Self::BigQuery,
-        Self::Storage,
-        Self::Gcs,
-        Self::Dataproc,
-        Self::Vertex,
-    ];
+    pub(crate) const ALL: [Self; 5] = [Self::BigQuery, Self::Storage, Self::Gcs, Self::Dataproc, Self::Vertex];
 
     pub(crate) const fn option(self) -> BigQueryDatabaseOption {
         match self {
@@ -86,8 +80,7 @@ pub(super) fn is_google_api_host(host: &str) -> bool {
 /// `client_secret.json` files still name. Only this host: nothing else on `google.com` is an
 /// endpoint this driver posts a credential to.
 pub(super) fn is_google_oauth_host(host: &str) -> bool {
-    host.trim_end_matches('.')
-        .eq_ignore_ascii_case(GOOGLE_OAUTH_HOST)
+    host.trim_end_matches('.').eq_ignore_ascii_case(GOOGLE_OAUTH_HOST)
 }
 
 /// The host [`is_google_oauth_host`] admits, also named in the refusal.
@@ -98,8 +91,7 @@ pub(super) const GOOGLE_OAUTH_HOST: &str = "accounts.google.com";
 pub(super) fn is_trusted_credential_url(url: &reqwest::Url, legacy_oauth_host: bool) -> bool {
     // `parse_credential_url` requires a host; an empty one would fail the rule anyway.
     let host = url.host_str().unwrap_or_default();
-    url.scheme() == "https"
-        && (is_google_api_host(host) || (legacy_oauth_host && is_google_oauth_host(host)))
+    url.scheme() == "https" && (is_google_api_host(host) || (legacy_oauth_host && is_google_oauth_host(host)))
 }
 
 /// Normalize a service endpoint and identify invalid values by their option key.
@@ -124,10 +116,7 @@ pub(crate) fn normalize_endpoint(mut value: String, key: &str) -> Result<Option<
     let (_, authority) = split_endpoint_scheme(&value)
         .ok_or_else(|| invalid_argument(format!("BigQuery option {key} must use HTTP or HTTPS")))?;
     let authority = authority.trim_end_matches('/');
-    if authority.is_empty()
-        || authority.contains(['/', '@'])
-        || parse_endpoint_authority(authority).is_err()
-    {
+    if authority.is_empty() || authority.contains(['/', '@']) || parse_endpoint_authority(authority).is_err() {
         return Err(invalid_argument(format!(
             "BigQuery option {key} must contain a valid host and optional port, with no path or user information"
         )));
@@ -232,19 +221,13 @@ pub(crate) fn parse_endpoint_authority(
     authority: &str,
 ) -> std::result::Result<(&str, Option<u16>), AuthorityProblem<'_>> {
     let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
-        let (host, suffix) = bracketed
-            .split_once(']')
-            .ok_or(AuthorityProblem::MalformedBrackets)?;
+        let (host, suffix) = bracketed.split_once(']').ok_or(AuthorityProblem::MalformedBrackets)?;
         if host.parse::<std::net::Ipv6Addr>().is_err() {
             return Err(AuthorityProblem::InvalidIpv6Host(host));
         }
         let port = match suffix {
             "" => None,
-            suffix => Some(
-                suffix
-                    .strip_prefix(':')
-                    .ok_or(AuthorityProblem::MalformedBrackets)?,
-            ),
+            suffix => Some(suffix.strip_prefix(':').ok_or(AuthorityProblem::MalformedBrackets)?),
         };
         (host, port)
     } else {
@@ -314,23 +297,13 @@ impl ServiceEndpoints {
     /// An override replaces the whole host, region included, so one mock server can answer for
     /// every region a test configures.
     pub(crate) fn dataproc(&self, region: &str, key: BigQueryStatementOption) -> Result<String> {
-        regional_endpoint(
-            self.get(ServiceEndpointKind::Dataproc),
-            region,
-            "dataproc",
-            key,
-        )
+        regional_endpoint(self.get(ServiceEndpointKind::Dataproc), region, "dataproc", key)
     }
 
     /// The Vertex AI endpoint for `region`: `{region}-aiplatform.googleapis.com`, overridable
     /// whole.
     pub(crate) fn vertex(&self, region: &str, key: BigQueryStatementOption) -> Result<String> {
-        regional_endpoint(
-            self.get(ServiceEndpointKind::Vertex),
-            region,
-            "aiplatform",
-            key,
-        )
+        regional_endpoint(self.get(ServiceEndpointKind::Vertex), region, "aiplatform", key)
     }
 }
 
@@ -349,8 +322,7 @@ fn regional_endpoint(
         return Ok(configured.trim_end_matches('/').to_owned());
     }
     let endpoint = format!("https://{region}-{service}.googleapis.com");
-    let trusted =
-        parse_url(&endpoint).is_some_and(|url| url.host_str().is_some_and(is_google_api_host));
+    let trusted = parse_url(&endpoint).is_some_and(|url| url.host_str().is_some_and(is_google_api_host));
     if trusted {
         Ok(endpoint)
     } else {
@@ -394,8 +366,7 @@ mod tests {
             assert!(parse_credential_url(refused).is_none(), "{refused}");
         }
         // Non-ASCII text past the host is percent-encoded rather than mapped, so it stays legal.
-        let path =
-            parse_credential_url("https://oauth2.googleapis.com/t\u{f6}ken?x=%C3%A9").unwrap();
+        let path = parse_credential_url("https://oauth2.googleapis.com/t\u{f6}ken?x=%C3%A9").unwrap();
         assert_eq!(path.host_str(), Some("oauth2.googleapis.com"));
         let punycode = parse_credential_url("https://xn--bcher-kva.example/token").unwrap();
         assert_eq!(punycode.host_str(), Some("xn--bcher-kva.example"));
@@ -408,15 +379,9 @@ mod tests {
         for (input, expected) in [
             ("bigquery.googleapis.com", "https://bigquery.googleapis.com"),
             ("http://localhost:9050/", "http://localhost:9050"),
-            (
-                "HTTPS://bigquery.googleapis.com/",
-                "https://bigquery.googleapis.com",
-            ),
+            ("HTTPS://bigquery.googleapis.com/", "https://bigquery.googleapis.com"),
             ("https://[::1]:9050", "https://[::1]:9050"),
-            (
-                "http://[::ffff:127.0.0.1]:9050",
-                "http://[::ffff:127.0.0.1]:9050",
-            ),
+            ("http://[::ffff:127.0.0.1]:9050", "http://[::ffff:127.0.0.1]:9050"),
         ] {
             assert_eq!(
                 normalize_endpoint(input.to_owned(), KEY).unwrap(),
@@ -443,9 +408,7 @@ mod tests {
             "::1",
         ] {
             assert_eq!(
-                normalize_endpoint(invalid.to_owned(), KEY)
-                    .unwrap_err()
-                    .status,
+                normalize_endpoint(invalid.to_owned(), KEY).unwrap_err().status,
                 Status::InvalidArguments,
                 "{invalid}"
             );
@@ -476,9 +439,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                normalize_endpoint(input.to_owned(), key)
-                    .unwrap_err()
-                    .message,
+                normalize_endpoint(input.to_owned(), key).unwrap_err().message,
                 format!("BigQuery option {key} {requirement}")
             );
         }
@@ -511,20 +472,13 @@ mod tests {
         ] {
             let failure = defaults.dataproc(region, key).unwrap_err();
             assert_eq!(failure.status, Status::InvalidArguments, "{region:?}");
-            assert!(
-                failure.message.contains(key.as_str()),
-                "{}",
-                failure.message
-            );
+            assert!(failure.message.contains(key.as_str()), "{}", failure.message);
         }
 
         // An override is taken as given: it has already been through the untrusted-endpoint
         // rules.
         let mut overridden = ServiceEndpoints::default();
         overridden.set(ServiceEndpointKind::Dataproc, Some("http://127.0.0.1:9/"));
-        assert_eq!(
-            overridden.dataproc("us-central1", key).unwrap(),
-            "http://127.0.0.1:9"
-        );
+        assert_eq!(overridden.dataproc("us-central1", key).unwrap(), "http://127.0.0.1:9");
     }
 }

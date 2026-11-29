@@ -9,15 +9,15 @@ use adbc_core::options::{OptionStatement, OptionValue};
 
 use crate::dbt::statement::dbt_statement_option;
 use crate::error::{
-    invalid_argument, invalid_state, not_found, not_implemented, option_not_set,
-    option_set_refusal, option_value_json, unknown_or_wrong_type, wrong_option_type,
+    invalid_argument, invalid_state, not_found, not_implemented, option_not_set, option_set_refusal, option_value_json,
+    unknown_or_wrong_type, wrong_option_type,
 };
 use crate::identifiers::{ProjectIdentifier, validate_dataset_id, validate_table_id};
 use crate::options::OptionKind;
 use crate::options::keys::OPTION_BIND_BY_NAME;
 use crate::options::{
-    boolean_option, boolean_value, dataset_needs_a_project, enum_value, ingest_mode_value,
-    integer_value, json_object_value, refuse_enabling, string_value, validate_ingest_method,
+    boolean_option, boolean_value, dataset_needs_a_project, enum_value, ingest_mode_value, integer_value,
+    json_object_value, refuse_enabling, string_value, validate_ingest_method,
 };
 use crate::parameters::ParameterMode;
 use crate::query::QualifiedTableName;
@@ -63,8 +63,7 @@ impl Optionable for BigQueryStatement {
                 }
             }
             OptionStatement::TargetCatalog => {
-                self.ingest.target_catalog =
-                    ProjectIdentifier::from_option(name, string_value(name, value)?)?;
+                self.ingest.target_catalog = ProjectIdentifier::from_option(name, string_value(name, value)?)?;
             }
             OptionStatement::TargetDbSchema => {
                 let value = string_value(name, value)?;
@@ -90,21 +89,13 @@ impl Optionable for BigQueryStatement {
 
     fn get_option_string(&self, key: Self::Option) -> Result<String> {
         let value = match &key {
-            key if is_bind_by_name_option(key) => {
-                Some(boolean_option(self.parameter_mode == ParameterMode::Named))
-            }
-            key if let Some(option) = statement_option_key(key) => {
-                self.bigquery_option_string(option, key.as_ref())?
-            }
+            key if is_bind_by_name_option(key) => Some(boolean_option(self.parameter_mode == ParameterMode::Named)),
+            key if let Some(option) = statement_option_key(key) => self.bigquery_option_string(option, key.as_ref())?,
             OptionStatement::IngestMode => Some(String::from(self.ingest.mode)),
             OptionStatement::TargetTable => self.ingest.target_table.clone(),
-            OptionStatement::TargetCatalog => {
-                self.ingest.target_catalog.as_deref().map(str::to_owned)
-            }
+            OptionStatement::TargetCatalog => self.ingest.target_catalog.as_deref().map(str::to_owned),
             OptionStatement::TargetDbSchema => self.ingest.target_db_schema.clone(),
-            OptionStatement::Temporary | OptionStatement::Incremental => {
-                Some(ADBC_OPTION_VALUE_DISABLED.to_owned())
-            }
+            OptionStatement::Temporary | OptionStatement::Incremental => Some(ADBC_OPTION_VALUE_DISABLED.to_owned()),
             _ => return Err(wrong_accessor(&key, "a string")),
         };
         value.ok_or_else(|| option_not_set(key.as_ref()))
@@ -126,9 +117,7 @@ impl Optionable for BigQueryStatement {
         match statement_option_key(&key) {
             Some(BqOption::MaximumBytesBilled) => Ok(self.query_options.maximum_bytes_billed),
             Some(BqOption::JobTimeout) => Ok(self.query_options.job_timeout_ms),
-            Some(BqOption::MaximumBillingTier) => {
-                Err(not_found(maximum_billing_tier_unsupported(key.as_ref())))
-            }
+            Some(BqOption::MaximumBillingTier) => Err(not_found(maximum_billing_tier_unsupported(key.as_ref()))),
             Some(BqOption::PrefetchConcurrency) => Ok(results.prefetch_concurrency_option_value()),
             Some(BqOption::DataprocPoolingTimeout) => Ok(self.dbt.pooling_timeout_seconds()),
             _ => Err(wrong_accessor(&key, "an integer")),
@@ -149,12 +138,7 @@ impl Optionable for BigQueryStatement {
 }
 
 impl BigQueryStatement {
-    fn set_bigquery_option(
-        &mut self,
-        option: BqOption,
-        name: &str,
-        value: OptionValue,
-    ) -> Result<()> {
+    fn set_bigquery_option(&mut self, option: BqOption, name: &str, value: OptionValue) -> Result<()> {
         let query = &mut self.query_options;
         match option {
             dbt_statement_option!() => {
@@ -167,8 +151,7 @@ impl BigQueryStatement {
             BqOption::ParameterMode => self.parameter_mode = enum_value(name, value)?,
             BqOption::DestinationTable => {
                 let value = string_value(name, value)?;
-                self.query_options.destination_table =
-                    self.query_defaults().table_option(name, &value)?;
+                self.query_options.destination_table = self.query_defaults().table_option(name, &value)?;
             }
             BqOption::DefaultProjectId => {
                 let project = ProjectIdentifier::from_option(name, string_value(name, value)?)?;
@@ -200,8 +183,7 @@ impl BigQueryStatement {
                     ));
                 }
                 validate_dataset_id(&format!("BigQuery option {name}"), &value)?;
-                self.query_options.default_dataset_id =
-                    (!value.is_empty()).then(|| Arc::from(value));
+                self.query_options.default_dataset_id = (!value.is_empty()).then(|| Arc::from(value));
             }
             BqOption::CreateDisposition => query.create_disposition = enum_value(name, value)?,
             BqOption::WriteDisposition => query.write_disposition = enum_value(name, value)?,
@@ -216,8 +198,7 @@ impl BigQueryStatement {
             }
             BqOption::Labels => {
                 let value = string_value(name, value)?;
-                query.labels =
-                    json_object_value(name, &value, "a JSON object of string label values")?;
+                query.labels = json_object_value(name, &value, "a JSON object of string label values")?;
             }
             BqOption::LinkFailedJob => self.link_failed_job = boolean_value(name, value)?,
             // Refused before its value is parsed: no value of a removed option is valid.
@@ -248,9 +229,7 @@ impl BigQueryStatement {
         let results = &self.context.result_options;
         Ok(match option {
             dbt_statement_option!() => return self.dbt.option_string(option, name),
-            BqOption::BulkIngestMethod => {
-                Some(BigQueryBulkIngestMethod::StorageWrite.as_str().to_owned())
-            }
+            BqOption::BulkIngestMethod => Some(BigQueryBulkIngestMethod::StorageWrite.as_str().to_owned()),
             BqOption::ParameterMode => Some(self.parameter_mode.as_str().to_owned()),
             BqOption::DestinationTable => query
                 .destination_table
@@ -281,9 +260,7 @@ impl BigQueryStatement {
                 .transpose()?,
             BqOption::LinkFailedJob => Some(boolean_option(self.link_failed_job)),
             BqOption::UnorderedRead => Some(boolean_option(results.unordered_read)),
-            BqOption::UseStorageApiDisabledClient => {
-                Some(boolean_option(!results.use_storage_read))
-            }
+            BqOption::UseStorageApiDisabledClient => Some(boolean_option(!results.use_storage_read)),
             // The integer options, which read back through `get_option_int`.
             BqOption::JobTimeout
             | BqOption::MaximumBillingTier

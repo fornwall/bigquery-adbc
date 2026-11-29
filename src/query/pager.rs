@@ -55,10 +55,7 @@ impl QueryPager {
     ///
     /// `sink` supplies the cancellation and the driver-wide conversion permit for page decoding;
     /// the pager delivers nothing itself.
-    pub(super) async fn next_batch(
-        &mut self,
-        sink: &ResultSink,
-    ) -> Result<Option<Vec<RestRow>>, ArrowError> {
+    pub(super) async fn next_batch(&mut self, sink: &ResultSink) -> Result<Option<Vec<RestRow>>, ArrowError> {
         loop {
             if self.rows.len() != 0 {
                 return Ok(Some(if self.rows.len() <= BATCH_SIZE {
@@ -106,13 +103,10 @@ impl QueryPager {
             let Some(decode_permit) = sink.conversion_permit().await? else {
                 return Ok(None);
             };
-            let mut response = QueryResponse::decode_bounded(
-                body,
-                "the BigQuery jobs.getQueryResults page response",
-                decode_permit,
-            )
-            .await
-            .map_err(external)?;
+            let mut response =
+                QueryResponse::decode_bounded(body, "the BigQuery jobs.getQueryResults page response", decode_permit)
+                    .await
+                    .map_err(external)?;
             if !response.job_complete {
                 return Err(external(error(
                     "a BigQuery result pagination response unexpectedly reports an incomplete job",
@@ -121,9 +115,7 @@ impl QueryPager {
             }
             // A later page's `errors` are ignored: the job has completed, and the field also
             // carries warnings that must not fail it.
-            let canonical = response
-                .canonical_polled_reference(reference)
-                .map_err(external)?;
+            let canonical = response.canonical_polled_reference(reference).map_err(external)?;
             let page = response.page();
             if self.seen_tokens.len() == REMEMBERED_PAGE_TOKENS {
                 self.seen_tokens.pop_front();
@@ -141,9 +133,7 @@ impl QueryPager {
             }
             if &canonical != reference {
                 if let Some(operation) = self.operation.as_ref() {
-                    operation
-                        .register_completed_job(&canonical)
-                        .map_err(external)?;
+                    operation.register_completed_job(&canonical).map_err(external)?;
                 }
                 self.reference = Some(canonical);
             }

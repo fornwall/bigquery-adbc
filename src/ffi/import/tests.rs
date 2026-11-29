@@ -56,12 +56,7 @@ fn invalid_dictionary_keys_are_rejected_before_reading_buffers() {
         assert_eq!(
             // SAFETY: The descriptor has no backing allocations; an invalid key is rejected
             // before any buffer or child pointer is read.
-            unsafe {
-                check_node(
-                    &column,
-                    &DataType::Dictionary(Box::new(key), Box::new(DataType::Utf8)),
-                )
-            },
+            unsafe { check_node(&column, &DataType::Dictionary(Box::new(key), Box::new(DataType::Utf8)),) },
             Err(expected)
         );
     }
@@ -77,9 +72,7 @@ fn negative_buffer_counts_are_rejected_before_reading_pointers() {
             assert_eq!(
                 // SAFETY: Negative counts are rejected before reading any buffer pointers.
                 unsafe { check_node(&column, &data_type) },
-                Err(format!(
-                    "the {data_type} array has an invalid buffer count: {count}"
-                ))
+                Err(format!("the {data_type} array has an invalid buffer count: {count}"))
             );
         }
     }
@@ -119,9 +112,7 @@ fn negative_imported_buffer_sizes_are_rejected_before_arrow_uses_them() {
             // SAFETY: Local descriptor/pointer arrays and correctly typed offset/length buffers
             // remain live; invalid values do not affect the capacity needed by this check.
             unsafe { column_shape(&node(1, &buffers, &[]), data_type.clone()) },
-            Err(format!(
-                "column \"c\" is invalid: the {data_type} array's {reason}"
-            ))
+            Err(format!("column \"c\" is invalid: the {data_type} array's {reason}"))
         );
     }
 }
@@ -138,9 +129,7 @@ fn unrepresentable_offset_buffer_sizes_are_rejected_before_reading() {
                 // SAFETY: The pointer array is live; the impossible offset range is rejected
                 // before accessing the deliberately undersized offsets allocation.
                 unsafe { check_node(&column, &data_type) },
-                Err(format!(
-                    "the {data_type} array's offsets buffer is too large"
-                ))
+                Err(format!("the {data_type} array's offsets buffer is too large"))
             );
         }
     }
@@ -212,10 +201,7 @@ fn accepts_every_layout_arrow_exports() {
         .enumerate()
         .map(|(index, data_type)| Field::new(format!("c{index}"), data_type.clone(), true))
         .collect();
-    let mut columns: Vec<ArrayRef> = types
-        .iter()
-        .map(|data_type| new_null_array(data_type, 3))
-        .collect();
+    let mut columns: Vec<ArrayRef> = types.iter().map(|data_type| new_null_array(data_type, 3)).collect();
     // Long enough to live out of line, so the export carries variadic data buffers.
     fields.push(Field::new("view", DataType::Utf8View, false));
     columns.push(Arc::new(StringViewArray::from(vec![
@@ -241,18 +227,8 @@ fn misaligned_pointers_arrow_would_read_through_are_refused() {
     for (data_type, buffers, index, alignment) in [
         (DataType::Utf8, offsets.as_slice(), 1, align_of::<i32>()),
         (DataType::Binary, offsets.as_slice(), 1, align_of::<i32>()),
-        (
-            DataType::LargeUtf8,
-            offsets.as_slice(),
-            1,
-            align_of::<i64>(),
-        ),
-        (
-            DataType::LargeBinary,
-            offsets.as_slice(),
-            1,
-            align_of::<i64>(),
-        ),
+        (DataType::LargeUtf8, offsets.as_slice(), 1, align_of::<i64>()),
+        (DataType::LargeBinary, offsets.as_slice(), 1, align_of::<i64>()),
         (DataType::Utf8View, views.as_slice(), 3, align_of::<i64>()),
         (DataType::BinaryView, views.as_slice(), 3, align_of::<i64>()),
     ] {
@@ -365,14 +341,8 @@ fn malformed_schemas_arrow_would_panic_on_are_refused() {
     let mut bad_dictionary = schema_node(c"i".as_ptr(), &[]);
     bad_dictionary.dictionary = &raw const named;
     for (node, expected) in [
-        (
-            &schema_node(std::ptr::null(), &[]),
-            "a schema has a null format",
-        ),
-        (
-            &schema_node(invalid_utf8, &[]),
-            "a schema's format is not valid UTF-8",
-        ),
+        (&schema_node(std::ptr::null(), &[]), "a schema has a null format"),
+        (&schema_node(invalid_utf8, &[]), "a schema's format is not valid UTF-8"),
         (&named, "the \"l\" schema's name is not valid UTF-8"),
         (&negative, "the \"+s\" schema has -1 children"),
         (
@@ -384,10 +354,7 @@ fn malformed_schemas_arrow_would_panic_on_are_refused() {
             &schema_node(c"+m".as_ptr(), &[]),
             "the \"+m\" schema has 0 children, but its format requires 1",
         ),
-        (
-            &bad_dictionary,
-            "the \"l\" schema's name is not valid UTF-8",
-        ),
+        (&bad_dictionary, "the \"l\" schema's name is not valid UTF-8"),
     ] {
         assert_eq!(
             // SAFETY: Strings are static or the live terminated invalid_utf8 buffer; local pointer
@@ -421,10 +388,7 @@ fn nest(kind: usize, inner: DataType) -> DataType {
             UnionMode::Sparse,
         ),
         7 => DataType::Dictionary(Box::new(DataType::Int32), Box::new(inner)),
-        8 => DataType::RunEndEncoded(
-            Arc::new(Field::new("run_ends", DataType::Int32, false)),
-            item,
-        ),
+        8 => DataType::RunEndEncoded(Arc::new(Field::new("run_ends", DataType::Int32, false)), item),
         // Two levels at once: the entries struct, then its key and value.
         9 => DataType::Map(
             Arc::new(Field::new(
@@ -477,13 +441,8 @@ fn the_bind_time_nesting_check_agrees_with_validate_schema_nesting() {
 }
 
 /// Check `depth` schemas chained below a root by `link`, ending in a leaf.
-fn check_chain(
-    depth: usize,
-    link: fn(&mut RawSchema, &[*const RawSchema; 1]),
-) -> std::result::Result<(), String> {
-    let mut nodes: Vec<RawSchema> = (0..=depth)
-        .map(|_| schema_node(c"i".as_ptr(), &[]))
-        .collect();
+fn check_chain(depth: usize, link: fn(&mut RawSchema, &[*const RawSchema; 1])) -> std::result::Result<(), String> {
+    let mut nodes: Vec<RawSchema> = (0..=depth).map(|_| schema_node(c"i".as_ptr(), &[])).collect();
     let first = nodes.as_mut_ptr();
     let links: Vec<[*const RawSchema; 1]> = (1..=depth)
         // SAFETY: index is within nodes, whose allocation is not resized below.
@@ -549,12 +508,7 @@ fn lengths_whose_buffer_sizes_overflow_are_refused_before_import() {
         (DataType::Int64, 1_i64 << 60, 2, &[][..]),
         (DataType::Decimal256(76, 0), 1_i64 << 57, 2, &[]),
         (DataType::FixedSizeBinary(i32::MAX), 1_i64 << 35, 2, &[]),
-        (
-            DataType::FixedSizeList(item.clone(), i32::MAX),
-            1_i64 << 40,
-            1,
-            &leaves,
-        ),
+        (DataType::FixedSizeList(item.clone(), i32::MAX), 1_i64 << 40, 1, &leaves),
         (DataType::List(item.clone()), i64::MAX - 1, 2, &leaves),
         (DataType::ListView(item), 1_i64 << 62, 3, &leaves),
     ] {
@@ -673,8 +627,7 @@ fn imported_streams_reject_null_rows_and_mismatched_column_counts() {
     /// # Safety
     /// `out` must point to exclusively writable, aligned storage for an Arrow array.
     unsafe extern "C" fn null_row(_: *mut FFI_ArrowArrayStream, out: *mut FFI_ArrowArray) -> c_int {
-        let array =
-            StructArray::new_null(vec![Field::new("value", DataType::Int64, true)].into(), 1);
+        let array = StructArray::new_null(vec![Field::new("value", DataType::Int64, true)].into(), 1);
         let (array, _) = to_ffi(&array.to_data()).unwrap();
         // SAFETY: The reader invokes this callback with writable, empty output storage; the
         // exported array transfers its own buffer ownership into that destination.
@@ -684,10 +637,7 @@ fn imported_streams_reject_null_rows_and_mismatched_column_counts() {
 
     for (fields, expected) in [
         (vec![], "the array has 1 columns, but its schema declares 0"),
-        (
-            vec![Field::new("value", DataType::Int64, true)],
-            "top-level null rows",
-        ),
+        (vec![Field::new("value", DataType::Int64, true)], "top-level null rows"),
     ] {
         let mut stream = FFI_ArrowArrayStream::new(Box::new(RecordBatchIterator::new(
             std::iter::empty(),
@@ -718,10 +668,7 @@ fn a_stream_released_or_emptied_mid_read_fails_the_next_read() {
     }
     /// # Safety
     /// `stream` must be the reader's live stream and `out` as [`one_row`] requires.
-    unsafe extern "C" fn clears_get_next(
-        stream: *mut FFI_ArrowArrayStream,
-        out: *mut FFI_ArrowArray,
-    ) -> c_int {
+    unsafe extern "C" fn clears_get_next(stream: *mut FFI_ArrowArrayStream, out: *mut FFI_ArrowArray) -> c_int {
         // SAFETY: The reader passes its own stream and accesses it only after this returns.
         unsafe { edit_stream(&mut *stream, |parts| parts.get_next = None) };
         // SAFETY: The caller's output contract is forwarded.
@@ -729,10 +676,7 @@ fn a_stream_released_or_emptied_mid_read_fails_the_next_read() {
     }
     /// # Safety
     /// As [`clears_get_next`]; the stream's release callback must be its own.
-    unsafe extern "C" fn releases_itself(
-        stream: *mut FFI_ArrowArrayStream,
-        out: *mut FFI_ArrowArray,
-    ) -> c_int {
+    unsafe extern "C" fn releases_itself(stream: *mut FFI_ArrowArrayStream, out: *mut FFI_ArrowArray) -> c_int {
         // SAFETY: The reader passes its own live stream. The release frees only private data this
         // callback never reads; it clears every callback, which is restored so the stream is
         // released but still names a get_next.
@@ -745,10 +689,7 @@ fn a_stream_released_or_emptied_mid_read_fails_the_next_read() {
         }
     }
 
-    for get_next in [
-        clears_get_next as unsafe extern "C" fn(_, _) -> _,
-        releases_itself,
-    ] {
+    for get_next in [clears_get_next as unsafe extern "C" fn(_, _) -> _, releases_itself] {
         let mut stream = FFI_ArrowArrayStream::new(Box::new(RecordBatchIterator::new(
             std::iter::empty(),
             Arc::new(Schema::empty()),
@@ -759,9 +700,7 @@ fn a_stream_released_or_emptied_mid_read_fails_the_next_read() {
         assert_eq!(reader.next().unwrap().unwrap().num_rows(), 1);
         let failure = reader.next().unwrap().unwrap_err();
         assert!(
-            failure
-                .to_string()
-                .contains("released or lost its get_next"),
+            failure.to_string().contains("released or lost its get_next"),
             "{failure}"
         );
         assert!(reader.next().is_none());

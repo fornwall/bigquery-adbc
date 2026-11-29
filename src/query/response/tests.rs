@@ -128,9 +128,9 @@ fn malformed_response_fields_do_not_echo_values() {
         let failure = QueryResponse::decode(body.as_bytes(), "query response").unwrap_err();
         assert_eq!(failure.status, Status::InvalidData);
         assert!(
-            failure.message.starts_with(
-                "failed to decode query response: unexpected JSON structure at line 1 column "
-            ),
+            failure
+                .message
+                .starts_with("failed to decode query response: unexpected JSON structure at line 1 column "),
             "{}",
             failure.message,
         );
@@ -141,8 +141,7 @@ fn malformed_response_fields_do_not_echo_values() {
 /// The body is validated as UTF-8 up front, so a bad byte is still rejected as invalid data.
 #[test]
 fn a_response_that_is_not_utf8_is_invalid_data() {
-    let failure =
-        QueryResponse::decode(b"{\"statementType\":\"\xff\"}", "query response").unwrap_err();
+    let failure = QueryResponse::decode(b"{\"statementType\":\"\xff\"}", "query response").unwrap_err();
     assert_eq!(failure.status, Status::InvalidData);
     assert!(
         failure
@@ -248,10 +247,7 @@ fn polled_identity_keeps_location_and_rejects_replacement() {
     )
     .unwrap();
     assert_eq!(
-        mismatch
-            .canonical_polled_reference(&expected)
-            .unwrap_err()
-            .status,
+        mismatch.canonical_polled_reference(&expected).unwrap_err().status,
         Status::InvalidData
     );
 }
@@ -267,8 +263,7 @@ fn omitted_parameters_are_empty_but_missing_query_statistics_are_unavailable() {
             Some(Vec::new()),
         ),
     ] {
-        let mut response =
-            decode_json::<JobResponse>(body.as_bytes(), "parameter discovery").unwrap();
+        let mut response = decode_json::<JobResponse>(body.as_bytes(), "parameter discovery").unwrap();
         let mut metadata = QueryMetadata::default();
         metadata.absorb_job(&mut response);
         assert_eq!(metadata.undeclared_query_parameters, expected, "{body}");
