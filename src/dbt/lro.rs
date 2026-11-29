@@ -80,12 +80,12 @@ pub(super) struct LroPoller<'a> {
     credentials: &'a Credentials,
     http: RestClient,
     /// The regional host every URL is built on, without its trailing slash.
-    endpoint: String,
+    pub(super) endpoint: String,
     backoff: PollBackoff,
     what: &'a str,
     seconds: i64,
     /// The submitted resource, once the submission response names it.
-    name: Option<String>,
+    pub(super) name: Option<String>,
     /// How long [`Self::poll`] outlasts consecutive failures. See [`JOB_WAIT_OUTAGE`].
     outage: Duration,
     /// The backoff before [`Self::request`] resends.
@@ -128,10 +128,6 @@ impl<'a> LroPoller<'a> {
         }
     }
 
-    pub(super) fn endpoint(&self) -> &str {
-        &self.endpoint
-    }
-
     pub(super) fn resource_url(&self, name: &str, suffix: &str) -> String {
         resource_url(&self.endpoint, name, suffix)
     }
@@ -144,10 +140,6 @@ impl<'a> LroPoller<'a> {
             Status::Timeout => self.backoff.expired(),
             _ => false,
         }
-    }
-
-    pub(super) fn set_running(&mut self, name: String) {
-        self.name = Some(name);
     }
 
     pub(super) fn running(&self) -> String {
@@ -305,17 +297,22 @@ impl<'a> LroPoller<'a> {
     }
 
     /// Polls until `done`, starting with the submission response to avoid polling completed work.
+    /// An abandoned wait posts to `cancel_url` (see [`Self::cancel`]).
     pub(super) async fn wait_until_done(
         &mut self,
         url: &str,
         context: &str,
         mut latest: JsonValue,
+        cancel_url: &str,
     ) -> Result<JsonValue> {
-        loop {
+        let failure = loop {
             match latest.get("done") {
                 Some(JsonValue::Bool(true)) => return Ok(latest),
                 None | Some(JsonValue::Null | JsonValue::Bool(false)) => {
-                    latest = self.poll(url, context).await?;
+                    match self.poll(url, context).await {
+                        Ok(polled) => latest = polled,
+                        Err(failure) => break failure,
+                    }
                 }
                 Some(_) => {
                     return Err(self.left_running(error(
@@ -324,7 +321,11 @@ impl<'a> LroPoller<'a> {
                     )));
                 }
             }
+        };
+        if !self.abandoned(&failure) {
+            return Err(failure);
         }
+        Err(Box::pin(self.cancel(cancel_url, failure)).await)
     }
 
     pub(super) async fn poll(&mut self, url: &str, context: &str) -> Result<JsonValue> {
@@ -452,14 +453,16 @@ pub(super) fn rpc_status_error(context: &str, status: Option<&JsonValue>, fallba
     failure
 }
 
-/// An operation-level error takes precedence over the resource's state.
+/// Fails with a completed operation's error, which takes precedence over the resource's state.
 pub(super) fn operation_failure(
     completed: &JsonValue,
     context: &str,
     fallback: &str,
-) -> Option<Error> {
-    completed
-        .get("error")
-        .filter(|failure| !failure.is_null())
-        .map(|failure| rpc_status_error(context, Some(failure), fallback))
+) -> Result<()> {
+    match completed.get("error") {
+        Some(failure) if !failure.is_null() => {
+            Err(rpc_status_error(context, Some(failure), fallback))
+        }
+        _ => Ok(()),
+    }
 }

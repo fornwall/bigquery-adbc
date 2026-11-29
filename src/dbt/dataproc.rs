@@ -35,6 +35,9 @@ use crate::rest::url::{escape_resource_path, escape_url_component};
 /// [`next_identity`]'s 32 hex digits keep to.
 const REQUEST_ID_PREFIX: &str = "adbc_";
 
+/// A request body's name in an encoding failure.
+const REQUEST: &str = "the BigQuery Dataproc request";
+
 /// Poll from 1 s to 10 s; Spark jobs often run for minutes or hours.
 const INITIAL_POLL_DELAY: Duration = Duration::from_secs(1);
 const MAX_POLL_DELAY: Duration = Duration::from_secs(10);
@@ -100,7 +103,7 @@ impl PythonModelOptions {
             Submission::Batch,
             &target,
             &path,
-            encode(&batch)?,
+            encode_json(&batch, REQUEST)?,
         )
     }
 
@@ -128,20 +131,20 @@ impl PythonModelOptions {
         // body is the request minus those fields: the `Job` under a `job` key, unlike
         // `batches.create` (`body: "batch"`). Repeating the bound fields in the body may be
         // refused as a duplicate binding.
-        let body = encode(&serde_json::json!({
+        let body = serde_json::json!({
             "job": {
                 "placement": {"clusterName": cluster_name},
                 "pysparkJob": {"mainPythonFileUri": gcs_path},
             },
             "requestId": next_identity(REQUEST_ID_PREFIX),
-        }))?;
+        });
         self.submit(
             context,
             operation,
             Submission::ClusterJob,
             &format!("to cluster {cluster_name} in projects/{project}/regions/{region}"),
             &path,
-            body,
+            encode_json(&body, REQUEST)?,
         )
     }
 
@@ -181,19 +184,13 @@ impl PythonModelOptions {
             .await?;
 
             let running = RunningOperation::new(&submitted, what)?;
-            poller.set_running(running.name.clone());
+            poller.name = Some(running.name.clone());
             let poll_url = poller.resource_url(&running.name, "");
             let poll_context = format!("poll the BigQuery {what} {}", running.name);
+            let cancel_url = running.cancel_url(submission, &poller.endpoint);
             // The first poll checks whether submission exhausted the timeout.
-            let completed =
-                match Box::pin(poller.wait_until_done(&poll_url, &poll_context, submitted)).await {
-                    Ok(completed) => completed,
-                    Err(abandoned) if poller.abandoned(&abandoned) => {
-                        let url = running.cancel_url(submission, poller.endpoint());
-                        return Err(Box::pin(poller.cancel(&url, abandoned)).await);
-                    }
-                    Err(failure) => return Err(failure),
-                };
+            let wait = poller.wait_until_done(&poll_url, &poll_context, submitted, &cancel_url);
+            let completed = Box::pin(wait).await?;
             finished(submission, &completed, &running.name)?;
             Ok(running.remote_job(&completed))
         }))
@@ -314,13 +311,11 @@ fn finished(submission: Submission, completed: &JsonValue, name: &str) -> Result
         Submission::Batch => ("/state", "/stateMessage", "SUCCEEDED"),
         Submission::ClusterJob => ("/status/state", "/status/details", "DONE"),
     };
-    if let Some(failure) = operation_failure(
+    operation_failure(
         completed,
         &format!("the BigQuery {what} {name} failed"),
         "the service reported no reason",
-    ) {
-        return Err(failure);
-    }
+    )?;
     // A `done` operation with neither an error nor a readable state reports no outcome, which is
     // an error rather than an assumption of success.
     let reached = completed.get("response").and_then(|response| {
@@ -352,10 +347,6 @@ fn finished(submission: Submission, completed: &JsonValue, name: &str) -> Result
             Status::InvalidData
         },
     ))
-}
-
-fn encode(request: &JsonValue) -> Result<Vec<u8>> {
-    encode_json(request, "the BigQuery Dataproc request")
 }
 
 #[cfg(test)]

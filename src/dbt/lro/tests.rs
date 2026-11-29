@@ -101,8 +101,9 @@ fn completion_flags_poll_until_done_and_malformed_ones_fail() {
     ]);
     let mut poller = test_poller(&operation, &credentials, endpoint.clone());
     let url = format!("{endpoint}/v1/operations/1");
-    let mut wait =
-        |latest| runtime.block_on(poller.wait_until_done(&url, "poll the operation", latest));
+    let mut wait = |latest| {
+        runtime.block_on(poller.wait_until_done(&url, "poll the operation", latest, "unused"))
+    };
 
     for done in [json!("true"), json!(0), json!([]), json!({})] {
         let failure = wait(json!({"done": done})).unwrap_err();
@@ -469,7 +470,7 @@ fn a_failed_operation_forwards_its_status_details() {
         json!({"done": true}),
         json!({"done": true, "error": null, "response": {}}),
     ] {
-        assert!(super::operation_failure(&completed, "operation", "no message").is_none());
+        super::operation_failure(&completed, "operation", "no message").unwrap();
     }
     let error_info = json!({
         "@type": "type.googleapis.com/google.rpc.ErrorInfo",
@@ -485,7 +486,7 @@ fn a_failed_operation_forwards_its_status_details() {
         },
     });
     let failure = super::operation_failure(&completed, "the Dataproc batch failed", "no message")
-        .expect("a done operation with an error failed");
+        .unwrap_err();
     assert_eq!(failure.status, Status::IO);
     let details = failure.details.expect("the code and the typed detail");
     assert_eq!(details.len(), 2, "{details:?}");
@@ -500,7 +501,7 @@ fn a_failed_operation_forwards_its_status_details() {
         "the Dataproc batch failed",
         "no message",
     )
-    .unwrap();
+    .unwrap_err();
     assert_eq!(
         bare.details,
         Some(vec![("bigquery.error.rpc_code".to_owned(), b"5".to_vec())])

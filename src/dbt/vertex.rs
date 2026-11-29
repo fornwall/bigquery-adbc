@@ -136,59 +136,35 @@ async fn run(poller: &mut LroPoller<'_>, request: &NotebookExecutionJob<'_>) -> 
                 Status::InvalidData,
             )
         })?;
-    poller.set_running(job_name.clone());
-    match Box::pin(wait_for_create(
-        poller,
+    poller.name = Some(job_name.clone());
+    // Until the create operation is done, cancelling it is the only way to stop the job.
+    let created = Box::pin(poller.wait_until_done(
+        &poller.resource_url(&operation_name, ""),
+        &format!("poll the BigQuery Vertex AI notebook execution operation {operation_name}"),
         submitted,
-        &operation_name,
-        &job_name,
+        &poller.resource_url(&operation_name, ":cancel"),
     ))
-    .await
-    {
-        Ok(()) => {}
-        // Until the create operation is done, cancelling it is the only way to stop the job.
-        Err(abandoned) if poller.abandoned(&abandoned) => {
-            let url = poller.resource_url(&operation_name, ":cancel");
-            return Err(Box::pin(poller.cancel(&url, abandoned)).await);
-        }
-        Err(failure) => return Err(failure),
-    }
-    match Box::pin(wait_for_job(poller, &job_name)).await {
-        Ok(()) => Ok(job_name),
-        // A done operation cannot be cancelled, and Vertex AI has no method that cancels a
-        // notebook execution job, so nothing can be asked to stop it.
-        Err(mut abandoned) if poller.abandoned(&abandoned) => {
-            let _ = write!(
-                abandoned.message,
-                "; the BigQuery {} may still be running",
-                poller.running()
-            );
-            Err(abandoned)
-        }
-        Err(failure) => Err(failure),
-    }
-}
-
-async fn wait_for_create(
-    poller: &mut LroPoller<'_>,
-    submitted: JsonValue,
-    operation_name: &str,
-    job_name: &str,
-) -> Result<()> {
-    let url = poller.resource_url(operation_name, "");
-    let created = poller
-        .wait_until_done(
-            &url,
-            &format!("poll the BigQuery Vertex AI notebook execution operation {operation_name}"),
-            submitted,
-        )
-        .await?;
+    .await?;
     operation_failure(
         &created,
         &format!("the BigQuery {OPERATION} {job_name} failed"),
         NO_FAILURE_DETAIL,
-    )
-    .map_or(Ok(()), Err)
+    )?;
+    // A done operation cannot be cancelled, and Vertex AI has no method that cancels a notebook
+    // execution job, so nothing can be asked to stop it.
+    Box::pin(wait_for_job(poller, &job_name))
+        .await
+        .map_err(|mut failure| {
+            if poller.abandoned(&failure) {
+                let _ = write!(
+                    failure.message,
+                    "; the BigQuery {} may still be running",
+                    poller.running()
+                );
+            }
+            failure
+        })?;
+    Ok(job_name)
 }
 
 async fn wait_for_job(poller: &mut LroPoller<'_>, job_name: &str) -> Result<()> {
