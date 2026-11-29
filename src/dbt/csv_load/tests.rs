@@ -125,24 +125,32 @@ fn load_metadata_is_compact_explicit_and_keeps_job_options() {
     let request = build_load_request(&options, &destination(), &schema, ';', reference()).unwrap();
     let body: serde_json::Value = serde_json::from_slice(request.body()).unwrap();
 
-    assert_eq!(body["jobReference"]["projectId"], "example-project");
-    assert_eq!(body["jobReference"]["jobId"], "csv-job");
-    assert_eq!(body["jobReference"]["location"], "EU");
-    assert_eq!(body["configuration"]["jobTimeoutMs"], "12345");
-    assert_eq!(body["configuration"]["labels"]["dbt_node"], "seed");
     assert_eq!(
-        body["configuration"]["reservation"],
-        "projects/p/locations/EU/reservations/r"
+        body,
+        json!({
+            "jobReference": {"projectId": "example-project", "jobId": "csv-job", "location": "EU"},
+            "configuration": {
+                "load": {
+                    "schema": {"fields": [{"name": "id", "type": "INTEGER"}]},
+                    "destinationTable": {
+                        "projectId": "example-project",
+                        "datasetId": "sq_scratch",
+                        "tableId": "seed",
+                    },
+                    "createDisposition": "CREATE_NEVER",
+                    "writeDisposition": "WRITE_TRUNCATE",
+                    "fieldDelimiter": ";",
+                    "skipLeadingRows": 1,
+                    "allowQuotedNewlines": true,
+                    "sourceFormat": "CSV",
+                    "autodetect": false,
+                },
+                "jobTimeoutMs": "12345",
+                "labels": {"dbt_node": "seed"},
+                "reservation": "projects/p/locations/EU/reservations/r",
+            },
+        })
     );
-    let load = &body["configuration"]["load"];
-    assert_eq!(load["createDisposition"], "CREATE_NEVER");
-    assert_eq!(load["writeDisposition"], "WRITE_TRUNCATE");
-    assert_eq!(load["fieldDelimiter"], ";");
-    assert_eq!(load["skipLeadingRows"], 1);
-    assert_eq!(load["allowQuotedNewlines"], true);
-    assert_eq!(load["sourceFormat"], "CSV");
-    assert_eq!(load["autodetect"], false);
-    assert_eq!(load["schema"]["fields"][0]["type"], "INTEGER");
 }
 
 #[test]
