@@ -63,16 +63,10 @@ def _cargo_build(repository_root: Path) -> Path:
     """Build the release cdylib and return the path Cargo reports for it."""
 
     # The manifest declares only the rlib; a cdylib-only target also gets the profile's LTO.
-    command = [
-        "cargo",
-        "rustc",
-        "--release",
-        "--locked",
-        "--lib",
-        "--crate-type",
-        "cdylib",
-        "--message-format=json-render-diagnostics",
-    ]
+    command = ["cargo", "rustc", "--release", "--locked", "--lib", "--crate-type", "cdylib"]
+    # Cargo configuration and environment can move the target directory and add a target
+    # triple, so use the artifact this invocation reports, not a guessed path.
+    command.append("--message-format=json-render-diagnostics")
     try:
         result = subprocess.run(command, cwd=repository_root, check=True, stdout=subprocess.PIPE, text=True)
     except FileNotFoundError as error:
@@ -82,17 +76,14 @@ def _cargo_build(repository_root: Path) -> Path:
             "prebuilt bigquery-adbc wheel instead, or set "
             f"{LIBRARY_ENV} to an already-built driver library."
         ) from error
-    # Cargo configuration and environment can move the target directory and add a
-    # target triple, so use the artifact this invocation reports, not a guessed path.
-    libraries = []
-    for line in result.stdout.splitlines():
-        if not line.startswith("{"):
-            continue
-        message = json.loads(line)
-        if message.get("reason") == "compiler-artifact" and message["target"]["name"] == "adbc_driver_bigquery":
-            libraries.extend(
-                Path(filename) for filename in message["filenames"] if filename.endswith((".dll", ".dylib", ".so"))
-            )
+    messages = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+    libraries = [
+        Path(filename)
+        for message in messages
+        if message.get("reason") == "compiler-artifact" and message["target"]["name"] == "adbc_driver_bigquery"
+        for filename in message["filenames"]
+        if filename.endswith((".dll", ".dylib", ".so"))
+    ]
     if len(libraries) != 1:
         raise RuntimeError(f"cargo must report exactly one BigQuery driver library, found {libraries}")
     return libraries[0]
