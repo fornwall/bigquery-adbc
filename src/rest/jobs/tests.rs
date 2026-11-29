@@ -1,16 +1,22 @@
 use std::future::poll_fn;
 use std::pin::pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
 use adbc_core::CancelHandle as _;
-use adbc_core::error::{Result, Status};
+use adbc_core::error::{Error, Result, Status};
+use google_cloud_auth::credentials::{
+    CacheableResource, Credentials, CredentialsProvider, EntityTag,
+};
+use google_cloud_gax::error::CredentialsError;
+use http::HeaderMap;
 use serde_json::{Value as JsonValue, json};
 
 use super::{JobClient, JobReference, JobRequest, QueryAnswer, QueryResultsRead};
-use crate::cancellation::OperationCancelHandle;
+use crate::cancellation::{Cancellation, OperationCancelHandle};
 use crate::clients::{ClientState, DatasetKey};
 use crate::config::ServiceEndpointKind;
 use crate::error::{DETAIL_JOB_ID, has_job_verdict};
@@ -59,6 +65,26 @@ fn cancels_after_confirmation() -> Vec<(u16, JsonValue)> {
 fn assert_unused(server: StoppableServer) {
     thread::sleep(Duration::from_millis(200));
     assert!(server.stop().is_empty());
+}
+
+/// Asserts that `failure` says job `job` may still run, names it in its details, and claims no
+/// verdict on it.
+fn assert_may_still_run(failure: &Error, job: &str) {
+    assert_message(
+        failure,
+        &[&format!(
+            "; BigQuery may still run job {job}; recovery did not complete"
+        )],
+    );
+    assert!(!has_job_verdict(failure), "{}", failure.message);
+    let named = (DETAIL_JOB_ID.to_owned(), job.as_bytes().to_vec());
+    assert!(
+        failure
+            .details
+            .as_ref()
+            .is_some_and(|details| details.contains(&named)),
+        "{failure:?}"
+    );
 }
 
 /// Stages `responses` and submits one `jobs.query` for `project`, returning its answer and the
@@ -111,19 +137,12 @@ fn insert_copy(endpoint: &str, id: &str) -> Result<bytes::Bytes> {
 
 #[test]
 fn a_successful_submission_sends_the_callers_id_and_location() {
-    let (endpoint, captured) = capture_requests(vec![ok(
-        json!({"status": {"state": "DONE"}, "marker": "first"}),
-    )]);
-    let (runtime, client) = job_client(&endpoint);
-
-    let response = insert_query(
-        &runtime,
-        &client,
+    let (response, captured) = query_job(
+        vec![ok(json!({"status": {"state": "DONE"}, "marker": "first"}))],
         &request("job/one", Some("EU west/1"), false),
-    )
-    .unwrap();
+    );
 
-    assert_eq!(response["marker"], "first");
+    assert_eq!(response.unwrap()["marker"], "first");
     let request = &captured.served(1)[0];
     assert_eq!(
         request.path(),
@@ -205,6 +224,17 @@ fn insert_query(
     let response = runtime.block_on(client.insert(Some(&operation), request, "query"));
     operation.finish();
     response.map(|body| serde_json::from_slice(&body).unwrap())
+}
+
+/// Stages `responses` and submits `request` with [`insert_query`], returning its answer and the
+/// server.
+fn query_job(
+    responses: Vec<(u16, JsonValue)>,
+    request: &JobRequest,
+) -> (Result<JsonValue>, CapturedServer) {
+    let (endpoint, captured) = capture_requests(responses);
+    let (runtime, client) = job_client(&endpoint);
+    (insert_query(&runtime, &client, request), captured)
 }
 
 /// Every attempt of a submission whose answers are all lost to a transient failure.
@@ -289,26 +319,13 @@ fn a_conflict_whose_job_cannot_be_fetched_names_the_job_that_may_run() {
         let mut responses = vec![conflict.clone()];
         responses.extend(fetched);
         let count = responses.len();
-        let (endpoint, captured) = capture_requests(responses);
-        let (runtime, client) = job_client(&endpoint);
+        let (answer, captured) = query_job(responses, &request("job-f", None, false));
 
-        let failure = insert_query(&runtime, &client, &request("job-f", None, false)).unwrap_err();
-
+        let failure = answer.unwrap_err();
         assert_eq!(failure.status, status, "{}", failure.message);
         assert!(failure.message.starts_with(lead), "{}", failure.message);
-        assert_message(
-            &failure,
-            &[
-                "; BigQuery may still run job billing/project:asia-northeast1.job-f; recovery did \
-                 not complete",
-                "j=bq:asia-northeast1:job-f",
-            ],
-        );
-        assert!(!has_job_verdict(&failure));
-        assert!(failure.details.unwrap().contains(&(
-            DETAIL_JOB_ID.to_owned(),
-            b"billing/project:asia-northeast1.job-f".to_vec(),
-        )));
+        assert_may_still_run(&failure, "billing/project:asia-northeast1.job-f");
+        assert_message(&failure, &["j=bq:asia-northeast1:job-f"]);
         captured.served(count);
     }
 }
@@ -373,15 +390,19 @@ fn a_conflict_that_does_not_name_this_job_exactly_names_no_location() {
         "Already Exists: Job billing/project:asia northeast1.job-a",
         "Already Exists: Job billing/project:.job-a",
     ] {
-        let (endpoint, captured) = capture_requests(vec![
-            (409, error_body("duplicate", message)),
-            ok(job_in("job-a", "US")),
-        ]);
-        let (runtime, client) = job_client(&endpoint);
+        let (response, captured) = query_job(
+            vec![
+                (409, error_body("duplicate", message)),
+                ok(job_in("job-a", "US")),
+            ],
+            &request("job-a", None, false),
+        );
 
-        let response = insert_query(&runtime, &client, &request("job-a", None, false)).unwrap();
-
-        assert_eq!(response["jobReference"]["location"], "US", "{message}");
+        assert_eq!(
+            response.unwrap()["jobReference"]["location"],
+            "US",
+            "{message}"
+        );
         let captured = captured.join().unwrap();
         assert_eq!(
             captured[1].path(),
@@ -396,12 +417,9 @@ fn a_conflict_that_does_not_name_this_job_exactly_names_no_location() {
 fn a_lost_answer_without_a_location_finds_a_multi_region_job() {
     let mut responses = lost_submissions();
     responses.push(ok(job_in("job-b", "EU")));
-    let (endpoint, captured) = capture_requests(responses);
-    let (runtime, client) = job_client(&endpoint);
+    let (response, captured) = query_job(responses, &request("job-b", None, false));
 
-    let response = insert_query(&runtime, &client, &request("job-b", None, false)).unwrap();
-
-    assert_eq!(response["jobReference"]["location"], "EU");
+    assert_eq!(response.unwrap()["jobReference"]["location"], "EU");
     let captured = captured.served(MAX_ATTEMPTS + 1);
     assert_eq!(
         captured[MAX_ATTEMPTS].path(),
@@ -485,12 +503,7 @@ fn a_job_without_a_location_that_cannot_be_found_may_still_run() {
         "{}",
         failure.message
     );
-    assert!(
-        failure
-            .details
-            .unwrap()
-            .contains(&(DETAIL_JOB_ID.to_owned(), b"billing/project:job-d".to_vec()))
-    );
+    assert_may_still_run(&failure, "billing/project:job-d");
     captured.served(MAX_ATTEMPTS + 3 * MAX_RECONCILIATION_ATTEMPTS + 1);
 }
 
@@ -524,13 +537,7 @@ fn a_failed_job_lookup_without_a_location_says_the_job_may_still_run() {
             "{}",
             failure.message
         );
-        assert!(!has_job_verdict(&failure));
-        assert!(
-            failure
-                .details
-                .unwrap()
-                .contains(&(DETAIL_JOB_ID.to_owned(), b"billing/project:job-e".to_vec()))
-        );
+        assert_may_still_run(&failure, "billing/project:job-e");
         captured.served(count);
     }
 }
@@ -615,15 +622,10 @@ fn a_failed_location_listing_reports_that_the_job_may_still_run() {
         let mut responses = vec![(409, error_body("duplicate", "no location"))];
         responses.extend(not_found_here());
         responses.push((status, body));
-        let (endpoint, captured) = capture_requests(responses);
-        let (runtime, client) = job_client(&endpoint);
-        let failure =
-            insert_query(&runtime, &client, &request("lost-job", None, false)).unwrap_err();
+        let (answer, captured) = query_job(responses, &request("lost-job", None, false));
+        let failure = answer.unwrap_err();
         assert_eq!(failure.status, expected);
-        assert_message(
-            &failure,
-            &["BigQuery may still run job billing/project:lost-job"],
-        );
+        assert_may_still_run(&failure, "billing/project:lost-job");
         captured.served(MAX_RECONCILIATION_ATTEMPTS + 2);
     }
 }
@@ -652,9 +654,8 @@ fn a_listed_job_fetch_failure_keeps_the_recovered_identity() {
         ok(json!({"jobs": [job_in("lost-job", "asia-northeast1")]})),
         (403, error_body("accessDenied", "fetch refused")),
     ]);
-    let (endpoint, captured) = capture_requests(responses);
-    let (runtime, client) = job_client(&endpoint);
-    let failure = insert_query(&runtime, &client, &request("lost-job", None, false)).unwrap_err();
+    let (answer, captured) = query_job(responses, &request("lost-job", None, false));
+    let failure = answer.unwrap_err();
     assert_failure(
         &failure,
         Status::Unauthorized,
@@ -684,9 +685,14 @@ fn a_location_search_bounds_repeated_pagination_tokens() {
 #[test]
 fn a_location_search_deadline_includes_credentials_and_all_pages() {
     let (endpoint, captured) = capture_requests(vec![ok(json!({"nextPageToken": "next"}))]);
-    let mut client = JobClient::for_test(&endpoint);
     let (minting, mut minted) = tokio::sync::mpsc::unbounded_channel();
-    client.credentials = slow_credentials(minting, Duration::from_secs(20));
+    let client = JobClient {
+        credentials: Credentials::from(SlowCredentials {
+            minting,
+            delay: Duration::from_secs(20),
+        }),
+        ..JobClient::for_test(&endpoint)
+    };
     crate::test_support::block_on_paused_clock(async {
         // Each request takes twenty seconds to mint credentials, so the second page must hit the
         // shared deadline.
@@ -883,11 +889,10 @@ fn cancellation_uses_refreshed_credentials_from_the_submission_client() {
                 .with_token_uri(format!("{token_endpoint}/token"))
                 .build()
                 .unwrap();
-        let client = JobClient::new(
+        let client = JobClient {
             credentials,
-            Some(&endpoint),
-            crate::rest::client::rest_client("refresh test").unwrap(),
-        );
+            ..JobClient::for_test(&endpoint)
+        };
         // Retain the cancellation client before submission; both clones must share refreshes.
         let cancellation_client = client.clone();
         let request = request("refresh-job", Some("EU"), false);
@@ -1245,9 +1250,8 @@ fn a_submission_over_the_request_cap_says_what_to_shorten() {
         ),
         ("dry", None, true, "BigQuery rejected the dry-run query job"),
     ] {
-        let (endpoint, captured) = capture_requests(vec![too_large()]);
-        let (runtime, client) = job_client(&endpoint);
-        let failure = insert_query(&runtime, &client, &request(id, location, dry_run)).unwrap_err();
+        let (answer, captured) = query_job(vec![too_large()], &request(id, location, dry_run));
+        let failure = answer.unwrap_err();
         captured.served(1);
         assert_eq!(failure.status, Status::InvalidArguments, "{id}");
         assert_eq!(
@@ -1509,11 +1513,7 @@ fn a_located_job_that_recovery_cannot_fetch_may_still_run() {
                 "j=bq:EU:unfetched",
             ],
         );
-        assert!(!has_job_verdict(&failure));
-        assert!(failure.details.unwrap().contains(&(
-            DETAIL_JOB_ID.to_owned(),
-            b"billing/project:EU.unfetched".to_vec(),
-        )));
+        assert_may_still_run(&failure, "billing/project:EU.unfetched");
         captured.served(count);
     }
 }
@@ -1649,14 +1649,11 @@ fn only_a_submission_with_no_ambiguous_attempt_proves_its_job_was_not_created() 
         assert!(has_job_verdict(&failure), "{location:?}");
         requests.served(1);
 
-        let (endpoint, requests) = capture_requests(vec![
-            unavailable.clone(),
-            refused(),
-            ok(job_in("refused", "EU")),
-        ]);
-        let (runtime, client) = job_client(&endpoint);
-        let response = insert_query(&runtime, &client, &request("refused", location, false))
-            .unwrap_or_else(|failure| panic!("{location:?}: {failure:?}"));
+        let (response, requests) = query_job(
+            vec![unavailable.clone(), refused(), ok(job_in("refused", "EU"))],
+            &request("refused", location, false),
+        );
+        let response = response.unwrap_or_else(|failure| panic!("{location:?}: {failure:?}"));
         assert_eq!(response["jobReference"]["location"], "EU");
         let requests = requests.served(3);
         assert!(requests[2].line.starts_with("GET "), "{location:?}");
@@ -1930,27 +1927,22 @@ struct SlowCredentials {
     delay: Duration,
 }
 
-fn slow_credentials(
-    minting: tokio::sync::mpsc::UnboundedSender<()>,
-    delay: Duration,
-) -> google_cloud_auth::credentials::Credentials {
-    google_cloud_auth::credentials::Credentials::from(SlowCredentials { minting, delay })
+/// The empty headers both credential doubles mint.
+fn minted() -> CacheableResource<HeaderMap> {
+    CacheableResource::New {
+        entity_tag: EntityTag::new(),
+        data: HeaderMap::new(),
+    }
 }
 
-impl google_cloud_auth::credentials::CredentialsProvider for SlowCredentials {
+impl CredentialsProvider for SlowCredentials {
     async fn headers(
         &self,
         _extensions: http::Extensions,
-    ) -> std::result::Result<
-        google_cloud_auth::credentials::CacheableResource<http::HeaderMap>,
-        google_cloud_gax::error::CredentialsError,
-    > {
+    ) -> std::result::Result<CacheableResource<HeaderMap>, CredentialsError> {
         let _ = self.minting.send(());
         tokio::time::sleep(self.delay).await;
-        Ok(google_cloud_auth::credentials::CacheableResource::New {
-            entity_tag: google_cloud_auth::credentials::EntityTag::new(),
-            data: http::HeaderMap::new(),
-        })
+        Ok(minted())
     }
 
     async fn universe_domain(&self) -> Option<String> {
@@ -1962,41 +1954,31 @@ impl google_cloud_auth::credentials::CredentialsProvider for SlowCredentials {
 /// request loops retry. Each failure is counted, after cancelling `cancels` if it is set.
 #[derive(Debug)]
 struct MintsOnce {
-    minted: std::sync::atomic::AtomicBool,
-    failures: Arc<std::sync::atomic::AtomicUsize>,
-    cancels: Option<Arc<crate::cancellation::Cancellation>>,
+    minted: AtomicBool,
+    failures: Arc<AtomicUsize>,
+    cancels: Option<Arc<Cancellation>>,
 }
 
-impl google_cloud_auth::credentials::CredentialsProvider for MintsOnce {
+impl CredentialsProvider for MintsOnce {
     async fn headers(
         &self,
         _extensions: http::Extensions,
-    ) -> std::result::Result<
-        google_cloud_auth::credentials::CacheableResource<http::HeaderMap>,
-        google_cloud_gax::error::CredentialsError,
-    > {
-        if self.minted.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            if let Some(cancellation) = &self.cancels {
-                OperationCancelHandle(cancellation.clone())
-                    .try_cancel()
-                    .unwrap();
-            }
-            self.failures
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let unavailable = crate::error::CredentialFailure::new(
-                crate::error::CredentialLayer::Impersonation,
-                None,
-                Some(crate::error::TokenServiceFailure::Http(503)),
-            );
-            return Err(google_cloud_gax::error::CredentialsError::from_source(
-                true,
-                unavailable,
-            ));
+    ) -> std::result::Result<CacheableResource<HeaderMap>, CredentialsError> {
+        if !self.minted.swap(true, Ordering::Relaxed) {
+            return Ok(minted());
         }
-        Ok(google_cloud_auth::credentials::CacheableResource::New {
-            entity_tag: google_cloud_auth::credentials::EntityTag::new(),
-            data: http::HeaderMap::new(),
-        })
+        if let Some(cancellation) = &self.cancels {
+            OperationCancelHandle(cancellation.clone())
+                .try_cancel()
+                .unwrap();
+        }
+        self.failures.fetch_add(1, Ordering::Relaxed);
+        let unavailable = crate::error::CredentialFailure::new(
+            crate::error::CredentialLayer::Impersonation,
+            None,
+            Some(crate::error::TokenServiceFailure::Http(503)),
+        );
+        Err(CredentialsError::from_source(true, unavailable))
     }
 
     async fn universe_domain(&self) -> Option<String> {
@@ -2007,26 +1989,19 @@ impl google_cloud_auth::credentials::CredentialsProvider for MintsOnce {
 /// A client with [`MintsOnce`] credentials on an endpoint that answers only the first attempt,
 /// with a rate limit, and the count of failed mints.
 fn refused_then_unsent(
-    cancels: Option<Arc<crate::cancellation::Cancellation>>,
-) -> (
-    JobClient,
-    CapturedServer,
-    Arc<std::sync::atomic::AtomicUsize>,
-) {
+    cancels: Option<Arc<Cancellation>>,
+) -> (JobClient, CapturedServer, Arc<AtomicUsize>) {
     let (endpoint, captured) =
         capture_requests(vec![(429, error_body("rateLimitExceeded", "slow down"))]);
     let failures = Arc::default();
-    let credentials = google_cloud_auth::credentials::Credentials::from(MintsOnce {
-        minted: Default::default(),
-        failures: Arc::clone(&failures),
-        cancels,
-    });
-    let client = JobClient::new(
-        credentials,
-        Some(&endpoint),
-        crate::rest::client::rest_client("job client test").unwrap(),
-    )
-    .with_flat_delays(Duration::from_millis(1));
+    let client = JobClient {
+        credentials: Credentials::from(MintsOnce {
+            minted: AtomicBool::new(false),
+            failures: Arc::clone(&failures),
+            cancels,
+        }),
+        ..JobClient::for_test(&endpoint)
+    };
     (client, captured, failures)
 }
 
@@ -2051,7 +2026,7 @@ fn an_unsent_retry_after_a_refusal_proves_its_job_was_not_created() {
         );
         assert_message(&failure, &["token service answered HTTP 503"]);
         captured.served(1);
-        let mints = failures.load(std::sync::atomic::Ordering::Relaxed);
+        let mints = failures.load(Ordering::Relaxed);
         assert_eq!(mints, MAX_ATTEMPTS - 1, "{location:?}");
     }
 }
@@ -2084,7 +2059,7 @@ fn an_unsent_jobs_query_retry_after_a_refusal_ran_nothing() {
         .unwrap_err();
     operation.finish();
     assert_eq!(failure.status, Status::Cancelled, "{}", failure.message);
-    assert_eq!(failures.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(failures.load(Ordering::Relaxed), 1);
     captured.served(1);
 }
 
@@ -2099,11 +2074,13 @@ fn a_cancel_while_the_token_is_minted_confirms_no_job() {
     let (cancellation, operation) = operation_at(&runtime, &cancel_endpoint);
     let (endpoint, inserts) = capture_requests_until_stopped(vec![ok(json!({}))]);
     let (minting, mut minting_started) = tokio::sync::mpsc::unbounded_channel();
-    let client = JobClient::new(
-        slow_credentials(minting, Duration::from_secs(10)),
-        Some(&endpoint),
-        crate::rest::client::rest_client("job client test").unwrap(),
-    );
+    let client = JobClient {
+        credentials: Credentials::from(SlowCredentials {
+            minting,
+            delay: Duration::from_secs(10),
+        }),
+        ..JobClient::for_test(&endpoint)
+    };
     let canceller = thread::spawn(move || {
         minting_started.blocking_recv().unwrap();
         OperationCancelHandle(cancellation).try_cancel()
