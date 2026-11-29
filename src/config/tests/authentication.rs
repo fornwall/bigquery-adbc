@@ -196,37 +196,38 @@ fn configuration_rejections_name_the_option_the_way_every_other_one_does() {
         "BigQuery option bigquery.endpoint must be a valid HTTP or HTTPS endpoint"
     );
 
-    let unused = settings(|config| {
-        config.authentication_type = BigQueryAuthenticationType::ApplicationDefault;
-        config.access_token = Some(Secret::from("token"));
-    });
-    assert_eq!(
-        ClientConfiguration::build(&unused).unwrap_err().message,
-        "BigQuery option bigquery.auth.access_token is set but bigquery.auth_type is \
-         \"app_default_credentials\"; it requires bigquery.auth_type \"temporary_access_token\""
-    );
-
-    // The required types come from the enum rather than a prose list, and are quoted the same
-    // way the configured one is.
-    let json_only = settings(|config| {
-        config.authentication_type = BigQueryAuthenticationType::UserAuthentication;
-        config.credentials = Some(Secret::from("{}"));
-    });
-    assert_eq!(
-        ClientConfiguration::build(&json_only).unwrap_err().message,
-        "BigQuery option bigquery.auth.credentials is set but bigquery.auth_type is \
-         \"user_authentication\"; it requires bigquery.auth_type \"json_credential_file\" or \
-         \"json_credential_string\""
-    );
-
-    // A required option names the type that requires it, not the feature.
+    let mut unused = temporary_access_token("token");
+    unused.authentication_type = BigQueryAuthenticationType::ApplicationDefault;
+    let mut json_only = json_credentials("{}");
+    json_only.authentication_type = BigQueryAuthenticationType::UserAuthentication;
     let missing = settings(|config| {
         config.authentication_type = BigQueryAuthenticationType::JsonCredentialFile;
     });
-    assert_eq!(
-        ClientConfiguration::build(&missing).unwrap_err().message,
-        "BigQuery option bigquery.auth.credentials is required for bigquery.auth_type \
-         \"json_credential_file\"; set it to the path of a Google Cloud JSON credential file \
-         for \"json_credential_file\", or to the document itself for \"json_credential_string\""
-    );
+    for (settings, expected) in [
+        (
+            unused,
+            "BigQuery option bigquery.auth.access_token is set but bigquery.auth_type is \
+             \"app_default_credentials\"; it requires bigquery.auth_type \"temporary_access_token\"",
+        ),
+        // The required types come from the enum rather than a prose list, and are quoted the
+        // same way the configured one is.
+        (
+            json_only,
+            "BigQuery option bigquery.auth.credentials is set but bigquery.auth_type is \
+             \"user_authentication\"; it requires bigquery.auth_type \"json_credential_file\" or \
+             \"json_credential_string\"",
+        ),
+        // A required option names the type that requires it, not the feature.
+        (
+            missing,
+            "BigQuery option bigquery.auth.credentials is required for bigquery.auth_type \
+             \"json_credential_file\"; set it to the path of a Google Cloud JSON credential file \
+             for \"json_credential_file\", or to the document itself for \"json_credential_string\"",
+        ),
+    ] {
+        assert_eq!(
+            ClientConfiguration::build(&settings).unwrap_err().message,
+            expected
+        );
+    }
 }

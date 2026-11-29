@@ -550,33 +550,38 @@ fn a_uri_document_may_read_only_a_small_regular_subject_token_file() {
 fn credential_type_rejections_name_the_types_involved() {
     let mut mismatched = json_credentials(service_account_json("sa@example.com"));
     mismatched.credentials_type = Some(BigQueryCredentialsType::AuthorizedUser);
-    let error = ClientConfiguration::build(&mismatched).unwrap_err();
-    assert_eq!(error.status, Status::InvalidArguments);
-    assert_eq!(
-        error.message,
-        "BigQuery option bigquery.auth.credentials_type is \"authorized_user\" but the configured \
-         JSON credentials are \"service_account\"; set it to \"service_account\", or supply \
-         credentials of the type it asserts"
-    );
-
-    let unsupported = json_credentials(r#"{"type":"gce_metadata"}"#);
-    let error = ClientConfiguration::build(&unsupported).unwrap_err();
-    assert_eq!(error.status, Status::InvalidArguments);
-    assert_eq!(
-        error.message,
-        "the JSON credential document in BigQuery option bigquery.auth.credentials has a missing \
-         or unsupported type; its type field must be exactly one of \"service_account\", \
-         \"authorized_user\", \"impersonated_service_account\", \"external_account\""
-    );
-
-    let malformed = json_credentials(r#"{"private_key": hunter2"#);
-    let error = ClientConfiguration::build(&malformed).unwrap_err();
-    assert_eq!(error.status, Status::InvalidArguments);
-    assert_eq!(
-        error.message,
-        "BigQuery option bigquery.auth.credentials must supply a JSON credential document, but it \
-         has a syntax error at line 1 column 17"
-    );
+    for (settings, expected) in [
+        (
+            mismatched,
+            "BigQuery option bigquery.auth.credentials_type is \"authorized_user\" but the \
+             configured JSON credentials are \"service_account\"; set it to \"service_account\", \
+             or supply credentials of the type it asserts",
+        ),
+        (
+            json_credentials(r#"{"type":"gce_metadata"}"#),
+            "the JSON credential document in BigQuery option bigquery.auth.credentials has a \
+             missing or unsupported type; its type field must be exactly one of \
+             \"service_account\", \"authorized_user\", \"impersonated_service_account\", \
+             \"external_account\"",
+        ),
+        (
+            json_credentials(r#"{"private_key": hunter2"#),
+            "BigQuery option bigquery.auth.credentials must supply a JSON credential document, \
+             but it has a syntax error at line 1 column 17",
+        ),
+        (
+            json_credentials(
+                r#"{"type":"service_account","client_email":"sa@example.com","private_key_id":"secret-id"}"#,
+            ),
+            "the Google auth library could not use the \"service_account\" credentials in \
+             BigQuery option bigquery.auth.credentials; check that the document is as Google \
+             issued it and has client_email, private_key_id, private_key and project_id",
+        ),
+    ] {
+        let error = ClientConfiguration::build(&settings).unwrap_err();
+        assert_eq!(error.status, Status::InvalidArguments);
+        assert_eq!(error.message, expected);
+    }
 
     // A value that does not even begin a JSON object is most likely a file path given to the
     // string mode (or to `OAuthType=2` in a URI), the converse of the file mode's remedy.
@@ -607,18 +612,6 @@ fn credential_type_rejections_name_the_types_involved() {
             .unwrap_err()
             .message
             .contains("must be exactly one of")
-    );
-
-    let incomplete = json_credentials(
-        r#"{"type":"service_account","client_email":"sa@example.com","private_key_id":"secret-id"}"#,
-    );
-    let error = ClientConfiguration::build(&incomplete).unwrap_err();
-    assert_eq!(error.status, Status::InvalidArguments);
-    assert_eq!(
-        error.message,
-        "the Google auth library could not use the \"service_account\" credentials in BigQuery \
-         option bigquery.auth.credentials; check that the document is as Google issued it and \
-         has client_email, private_key_id, private_key and project_id"
     );
 }
 
