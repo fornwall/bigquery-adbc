@@ -18,13 +18,9 @@ set -eu
 version="" package=dbt target="" prefix="" dest="" update=false td="" tmp_file=""
 
 cleanup() {
-    if [ -n "$td" ]; then
-        rm -rf "$td"
-    fi
+    [ -z "$td" ] || rm -rf "$td"
     # A file a failed installation staged but did not rename into place.
-    if [ -n "$tmp_file" ]; then
-        rm -f "$tmp_file"
-    fi
+    [ -z "$tmp_file" ] || rm -f "$tmp_file"
 }
 trap cleanup EXIT
 
