@@ -169,14 +169,9 @@ fn worker_threads() -> usize {
 }
 
 pub(crate) fn new_runtime() -> Result<SharedRuntime> {
-    build_runtime(std::thread::available_parallelism().map_or(1, usize::from))
-}
-
-#[cfg(test)]
-pub(crate) fn new_runtime_with_result_conversion_concurrency(
-    result_conversion_concurrency: usize,
-) -> Result<SharedRuntime> {
-    build_runtime(result_conversion_concurrency)
+    new_runtime_with_result_conversion_concurrency(
+        std::thread::available_parallelism().map_or(1, usize::from),
+    )
 }
 
 /// Install rustls's `ring` crypto provider as the process default.
@@ -192,7 +187,9 @@ pub(crate) fn install_crypto_provider() {
     });
 }
 
-fn build_runtime(result_conversion_concurrency: usize) -> Result<SharedRuntime> {
+pub(crate) fn new_runtime_with_result_conversion_concurrency(
+    result_conversion_concurrency: usize,
+) -> Result<SharedRuntime> {
     install_crypto_provider();
     Builder::new_multi_thread()
         .worker_threads(worker_threads())
