@@ -16,6 +16,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   wide-row REST decode benchmark took 70% longer. [Build and measurements](https://github.com/fornwall/bigquery-adbc/blob/main/docs/BINARY-SIZE.md#release-optimization-level).
 - Patched dbt preserves nested column descriptions and policy tags in `persist_docs`.
   Reading authorized-view options uses fewer allocations.
+- macOS wheels, native libraries and patched dbt builds require macOS 12 or later, up from 10.12
+  on Intel and 11 on Apple silicon.
 - Patched dbt tracks dbt main at `2aaa2a3316`. It reruns a statement, seed or copy whose job
   failed with a transient `adbc.bigquery.job.error_reason`, up to `job_retries` times, and an
   unknown BigQuery table type fails relation listing instead of panicking.

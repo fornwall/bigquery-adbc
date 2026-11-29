@@ -41,7 +41,7 @@ jobs:
           - ubuntu-26.04-arm
           - windows-2025
           - macos-26-intel
-          - macos-26
+          - xcode-27
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -182,7 +182,7 @@ jobs:
             container: ""
             protoc: osx-universal_binary
             protoc-sha256: 83d0dc80672f53486f54299bca6177159f9cad1fd54d4d3143eeea53c4423e1b
-          - os: macos-26
+          - os: xcode-27
             container: ""
             protoc: osx-universal_binary
             protoc-sha256: 83d0dc80672f53486f54299bca6177159f9cad1fd54d4d3143eeea53c4423e1b
@@ -246,8 +246,11 @@ jobs:
           name: native-${{ matrix.os }}
           path: native
 
-      # The native archive is a .tar.gz, or a .zip on Windows.
+      # The native archive is a .tar.gz, or a .zip on Windows. dbt targets macOS 12, as the wheels
+      # do (python/pyproject.toml); other platforms ignore the variable.
       - name: Build dbt
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "12.0"
         run: bash tools/dbt-build/build.sh --driver-archive native/bigquery-adbc-* --output-dir dbt
 
       # Not named bigquery-adbc-* or native-*: the jobs above publish all of those.

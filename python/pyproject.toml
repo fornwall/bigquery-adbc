@@ -183,5 +183,6 @@ inherit.environment = "append"
 environment = { RUSTFLAGS="--remap-path-prefix=/opt/bigquery-adbc/cargo/registry/src/= --remap-path-prefix=/opt/bigquery-adbc/cargo/git/checkouts/=" }
 
 [tool.cibuildwheel.macos]
-# delocate rejects the default 10.9 target: the Rust standard library targets 10.12.
-environment = { MACOSX_DEPLOYMENT_TARGET = "10.12" }
+# macOS 12 is the oldest supported release. Set it explicitly so the wheel tag, the driver library
+# and the dbt build in .github/workflows/wheels.yml agree; delocate rejects the default 10.9.
+environment = { MACOSX_DEPLOYMENT_TARGET = "12.0" }
