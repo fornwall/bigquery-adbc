@@ -162,18 +162,14 @@ fn parse_fields<'a>(
 }
 
 fn validate_child_count(data_type: &IpcType, children: usize) -> Result<(), FormatError> {
-    let valid = match data_type {
-        IpcType::List => children == 1,
-        IpcType::Struct => true,
-        IpcType::Leaf(_) => children == 0,
+    let name = match data_type {
+        IpcType::List if children != 1 => "List".to_owned(),
+        IpcType::Leaf(leaf) if children != 0 => format!("{leaf:?}"),
+        _ => return Ok(()),
     };
-    if valid {
-        Ok(())
-    } else {
-        Err(FormatError::invalid(format!(
-            "invalid child count {children} for Arrow IPC type {data_type:?}"
-        )))
-    }
+    Err(FormatError::invalid(format!(
+        "invalid child count {children} for Arrow IPC type {name}"
+    )))
 }
 
 fn parse_type(tag: u8, table: Table<'_>, budget: &mut ExpansionBudget) -> Result<IpcType, FormatError> {

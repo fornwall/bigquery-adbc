@@ -195,6 +195,36 @@ fn type_parameters_no_arrow_type_has_are_schema_errors() {
     }
 }
 
+/// A leaf with children, or a list without its one child, is malformed, and the refusal names the
+/// field's Arrow type.
+#[test]
+fn a_child_count_the_type_cannot_have_names_the_type() {
+    let mut builder = FlatBufferBuilder::new();
+    let child = field_table(&mut builder, 6, None, None, None);
+    let children = builder.create_vector(&[child]);
+    let start = builder.start_table();
+    builder.push_slot_always(slot::TYPE_VALUE_0, 64_i32);
+    builder.push_slot_always(slot::TYPE_VALUE_1, true);
+    let int64 = builder.end_table(start);
+    let start = builder.start_table();
+    builder.push_slot(slot::FIELD_TYPE_TYPE, 2_u8, 0);
+    builder.push_slot_always(slot::FIELD_TYPE, int64);
+    builder.push_slot_always(slot::FIELD_CHILDREN, children);
+    let leaf = builder.end_table(start);
+    let leaf = schema_message(&mut builder, &[leaf]);
+
+    let mut builder = FlatBufferBuilder::new();
+    let list = field_table(&mut builder, 12, None, None, None);
+    let list = schema_message(&mut builder, &[list]);
+
+    for (message, expected) in [
+        (leaf, "invalid child count 1 for Arrow IPC type Int64"),
+        (list, "invalid child count 0 for Arrow IPC type List"),
+    ] {
+        assert_eq!(decode_message(&message).unwrap_err().to_string(), expected);
+    }
+}
+
 /// Each level's children vector lists the level below eight times, so 20 levels in about a
 /// kilobyte describe 8^20 fields. Without the expansion budget this would not finish.
 #[test]
