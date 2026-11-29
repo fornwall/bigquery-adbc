@@ -71,55 +71,90 @@ fn cast_array(column: &ArrayRef, data_type: &DataType) -> CastResult {
     if column.data_type() == data_type {
         return Ok(column.clone());
     }
-    match (column.data_type(), data_type) {
+    Ok(match (column.data_type(), data_type) {
         (DataType::Dictionary(_, _), _) => {
-            let values = unpack_dictionary(column)?;
-            cast_array(&values, data_type)
+            return cast_array(&unpack_dictionary(column)?, data_type);
         }
-        (_, DataType::Int64) => to_int64(column),
-        (_, DataType::Float64) => to_float64(column),
-        (_, DataType::Utf8) => to_utf8(column),
-        (_, DataType::Binary) => to_binary(column),
-        (DataType::Date64, DataType::Date32) => to_date32(column),
+        // Integers and floats whose whole domain fits the target, so no value can be rejected.
+        (DataType::Int8, DataType::Int64) => unary::<Int8Type, Int64Type>(column, i64::from),
+        (DataType::Int16, DataType::Int64) => unary::<Int16Type, Int64Type>(column, i64::from),
+        (DataType::Int32, DataType::Int64) => unary::<Int32Type, Int64Type>(column, i64::from),
+        (DataType::UInt8, DataType::Int64) => unary::<UInt8Type, Int64Type>(column, i64::from),
+        (DataType::UInt16, DataType::Int64) => unary::<UInt16Type, Int64Type>(column, i64::from),
+        (DataType::UInt32, DataType::Int64) => unary::<UInt32Type, Int64Type>(column, i64::from),
+        (DataType::Float16, DataType::Float64) => {
+            unary::<Float16Type, Float64Type>(column, f64::from)
+        }
+        (DataType::Float32, DataType::Float64) => {
+            unary::<Float32Type, Float64Type>(column, f64::from)
+        }
+        (DataType::LargeUtf8, DataType::Utf8) => {
+            narrow_offsets::<LargeUtf8Type, Utf8Type>(column.as_string::<i64>())?
+        }
+        (DataType::Utf8View, DataType::Utf8) => {
+            from_view::<StringViewType, Utf8Type>(column.as_string_view())?
+        }
+        (DataType::LargeBinary, DataType::Binary) => {
+            narrow_offsets::<LargeBinaryType, BinaryType>(column.as_binary::<i64>())?
+        }
+        (DataType::BinaryView, DataType::Binary) => {
+            from_view::<BinaryViewType, BinaryType>(column.as_binary_view())?
+        }
+        (DataType::FixedSizeBinary(_), DataType::Binary) => {
+            from_fixed_size_binary(column.as_fixed_size_binary())?
+        }
+        (DataType::Date64, DataType::Date32) => to_date32(column)?,
         (DataType::Decimal128(_, source_scale), DataType::Decimal128(precision, scale)) => {
-            to_decimal::<Decimal128Type, Decimal128Type>(column, *source_scale, *precision, *scale)
+            to_decimal::<Decimal128Type, Decimal128Type>(column, *source_scale, *precision, *scale)?
         }
         (DataType::Decimal128(_, source_scale), DataType::Decimal256(precision, scale)) => {
-            to_decimal::<Decimal128Type, Decimal256Type>(column, *source_scale, *precision, *scale)
+            to_decimal::<Decimal128Type, Decimal256Type>(column, *source_scale, *precision, *scale)?
         }
         (DataType::Decimal256(_, source_scale), DataType::Decimal256(precision, scale)) => {
-            to_decimal::<Decimal256Type, Decimal256Type>(column, *source_scale, *precision, *scale)
+            to_decimal::<Decimal256Type, Decimal256Type>(column, *source_scale, *precision, *scale)?
         }
-        (_, DataType::Time64(TimeUnit::Microsecond)) => to_time64_micros(column),
+        // Ingest validates a time of day against the BigQuery TIME range before rescaling it.
+        (DataType::Time32(TimeUnit::Second), DataType::Time64(TimeUnit::Microsecond)) => {
+            unary::<Time32SecondType, Time64MicrosecondType>(column, |value| {
+                i64::from(value) * 1_000_000
+            })
+        }
+        (DataType::Time32(TimeUnit::Millisecond), DataType::Time64(TimeUnit::Microsecond)) => {
+            unary::<Time32MillisecondType, Time64MicrosecondType>(column, |value| {
+                i64::from(value) * 1_000
+            })
+        }
+        (DataType::Time64(TimeUnit::Nanosecond), DataType::Time64(TimeUnit::Microsecond)) => {
+            unary::<Time64NanosecondType, Time64MicrosecondType>(
+                column,
+                nanoseconds_to_microseconds,
+            )
+        }
         (DataType::Timestamp(unit, _), DataType::Timestamp(TimeUnit::Microsecond, timezone)) => {
-            to_timestamp_micros(column, *unit, timezone.clone())
+            to_timestamp_micros(column, *unit, timezone.clone())?
         }
         (
             DataType::Interval(IntervalUnit::YearMonth),
             DataType::Interval(IntervalUnit::MonthDayNano),
-        ) => Ok(Arc::new(
-            column
-                .as_primitive::<IntervalYearMonthType>()
-                .unary::<_, IntervalMonthDayNanoType>(|months| {
-                    IntervalMonthDayNano::new(months, 0, 0)
-                }),
-        )),
+        ) => unary::<IntervalYearMonthType, IntervalMonthDayNanoType>(column, |months| {
+            IntervalMonthDayNano::new(months, 0, 0)
+        }),
         (
             DataType::Interval(IntervalUnit::DayTime),
             DataType::Interval(IntervalUnit::MonthDayNano),
-        ) => Ok(Arc::new(
-            column
-                .as_primitive::<IntervalDayTimeType>()
-                .unary::<_, IntervalMonthDayNanoType>(|value| {
-                    IntervalMonthDayNano::new(
-                        0,
-                        value.days,
-                        i64::from(value.milliseconds) * 1_000_000,
-                    )
-                }),
-        )),
-        _ => Err(unsupported()),
-    }
+        ) => unary::<IntervalDayTimeType, IntervalMonthDayNanoType>(column, |value| {
+            IntervalMonthDayNano::new(0, value.days, i64::from(value.milliseconds) * 1_000_000)
+        }),
+        _ => return Err(unsupported()),
+    })
+}
+
+/// Converts every value of a column known to be of type `S` with `op`, which cannot fail.
+fn unary<S: ArrowPrimitiveType, T: ArrowPrimitiveType>(
+    column: &ArrayRef,
+    op: impl Fn(S::Native) -> T::Native,
+) -> ArrayRef {
+    Arc::new(column.as_primitive::<S>().unary::<_, T>(op))
 }
 
 fn unsupported() -> String {
@@ -399,60 +434,6 @@ fn gather_fixed_width(values: &ArrayRef, indices: &[usize]) -> CastResult {
         .map_err(|source| format!("failed to expand the dictionary: {source}"))
 }
 
-fn to_int64(column: &ArrayRef) -> CastResult {
-    let values = match column.data_type() {
-        DataType::Int8 => widen::<Int8Type>(column),
-        DataType::Int16 => widen::<Int16Type>(column),
-        DataType::Int32 => widen::<Int32Type>(column),
-        DataType::UInt8 => widen::<UInt8Type>(column),
-        DataType::UInt16 => widen::<UInt16Type>(column),
-        DataType::UInt32 => widen::<UInt32Type>(column),
-        _ => return Err(unsupported()),
-    };
-    Ok(Arc::new(values))
-}
-
-/// Widens an integer that always fits [`i64`], so no value can be rejected.
-fn widen<T>(column: &ArrayRef) -> PrimitiveArray<Int64Type>
-where
-    T: ArrowPrimitiveType,
-    i64: From<T::Native>,
-{
-    column.as_primitive::<T>().unary::<_, Int64Type>(i64::from)
-}
-
-fn to_float64(column: &ArrayRef) -> CastResult {
-    let values = match column.data_type() {
-        DataType::Float16 => column
-            .as_primitive::<Float16Type>()
-            .unary::<_, Float64Type>(f64::from),
-        DataType::Float32 => column
-            .as_primitive::<Float32Type>()
-            .unary::<_, Float64Type>(f64::from),
-        _ => return Err(unsupported()),
-    };
-    Ok(Arc::new(values))
-}
-
-fn to_utf8(column: &ArrayRef) -> CastResult {
-    match column.data_type() {
-        DataType::LargeUtf8 => narrow_offsets::<LargeUtf8Type, Utf8Type>(column.as_string::<i64>()),
-        DataType::Utf8View => from_view::<StringViewType, Utf8Type>(column.as_string_view()),
-        _ => Err(unsupported()),
-    }
-}
-
-fn to_binary(column: &ArrayRef) -> CastResult {
-    match column.data_type() {
-        DataType::LargeBinary => {
-            narrow_offsets::<LargeBinaryType, BinaryType>(column.as_binary::<i64>())
-        }
-        DataType::BinaryView => from_view::<BinaryViewType, BinaryType>(column.as_binary_view()),
-        DataType::FixedSizeBinary(_) => from_fixed_size_binary(column.as_fixed_size_binary()),
-        _ => Err(unsupported()),
-    }
-}
-
 /// Rebases 64-bit offsets onto the values they address so they fit 32-bit offsets whenever the
 /// addressed range does, without copying the values themselves.
 fn narrow_offsets<F, T>(array: &GenericByteArray<F>) -> CastResult
@@ -662,26 +643,6 @@ fn with_precision_and_scale<T: DecimalType>(
         .with_precision_and_scale(precision, scale)
         .map(|array| Arc::new(array) as ArrayRef)
         .map_err(|source| source.to_string())
-}
-
-/// Rescales a time of day after ingest validates it against the BigQuery TIME range.
-fn to_time64_micros(column: &ArrayRef) -> CastResult {
-    let values =
-        match column.data_type() {
-            DataType::Time32(TimeUnit::Second) => {
-                column
-                    .as_primitive::<Time32SecondType>()
-                    .unary::<_, Time64MicrosecondType>(|value| i64::from(value) * 1_000_000)
-            }
-            DataType::Time32(TimeUnit::Millisecond) => column
-                .as_primitive::<Time32MillisecondType>()
-                .unary::<_, Time64MicrosecondType>(|value| i64::from(value) * 1_000),
-            DataType::Time64(TimeUnit::Nanosecond) => column
-                .as_primitive::<Time64NanosecondType>()
-                .unary::<_, Time64MicrosecondType>(nanoseconds_to_microseconds),
-            _ => return Err(unsupported()),
-        };
-    Ok(Arc::new(values))
 }
 
 /// Rescales an instant. Timestamp values are absolute, so the target time zone is metadata only:
