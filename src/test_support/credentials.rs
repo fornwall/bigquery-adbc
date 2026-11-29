@@ -42,11 +42,12 @@ pub(crate) fn external_account_document() -> JsonValue {
 
 /// An `impersonated_service_account` document whose source credential is `source`.
 pub(crate) fn impersonated_document(source: JsonValue) -> JsonValue {
-    json!({
+    let mut document = json!({
         "type": "impersonated_service_account",
         "service_account_impersonation_url": IMPERSONATION_URL,
-        "source_credentials": source,
-    })
+    });
+    document["source_credentials"] = source;
+    document
 }
 
 /// An OAuth token endpoint's answer granting `token` for an hour.
