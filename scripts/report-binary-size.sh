@@ -37,13 +37,13 @@ find_tool() {
     return 1
 }
 
-absolute_path() {
-    local path=$1
-    local directory
-    local filename
-    directory=$(dirname -- "$path")
-    filename=$(basename -- "$path")
-    (cd -- "$directory" && printf '%s/%s\n' "$PWD" "$filename")
+# Usage: existing_file DESCRIPTION PATH
+# Prints PATH as an absolute path, resolving a relative one from the caller's directory.
+existing_file() {
+    local path=$2
+    [[ $path == /* ]] || path=$caller_directory/$path
+    [[ -f $path ]] || fail "$1 does not exist: $path"
+    (cd -- "$(dirname -- "$path")" && printf '%s/%s\n' "$PWD" "$(basename -- "$path")")
 }
 
 file_bytes() {
@@ -76,25 +76,14 @@ build_mode=built
 
 while (($# > 0)); do
     case "$1" in
-        --artifact)
-            (($# >= 2)) || fail '--artifact needs a path'
-            artifact=$2
-            build_mode=provided
-            shift 2
-            ;;
-        --symbols-from)
-            (($# >= 2)) || fail '--symbols-from needs a path'
-            symbol_artifact=$2
-            shift 2
-            ;;
-        --profile)
-            (($# >= 2)) || fail '--profile needs a name'
-            profile=$2
-            shift 2
-            ;;
-        --top)
-            (($# >= 2)) || fail '--top needs a count'
-            top_count=$2
+        --artifact | --symbols-from | --profile | --top)
+            (($# >= 2)) || fail "$1 needs a value"
+            case "$1" in
+                --artifact) artifact=$2 build_mode=provided ;;
+                --symbols-from) symbol_artifact=$2 ;;
+                --profile) profile=$2 ;;
+                --top) top_count=$2 ;;
+            esac
             shift 2
             ;;
         -h|--help)
@@ -125,22 +114,9 @@ rustc_host=$(awk -F ': ' '$1 == "host" {print $2}' <<< "$rustc_details")
 if [[ $build_mode == built ]]; then
     artifact=$(cargo_build_driver_library "$repo_root/Cargo.toml" --profile "$profile") ||
         fail 'could not build the driver library'
-elif [[ $artifact != /* ]]; then
-    artifact=$caller_directory/$artifact
 fi
-
-[[ -f $artifact ]] || fail "artifact does not exist: $artifact"
-artifact=$(absolute_path "$artifact")
-
-if [[ -n $symbol_artifact ]]; then
-    if [[ $symbol_artifact != /* ]]; then
-        symbol_artifact=$caller_directory/$symbol_artifact
-    fi
-    [[ -f $symbol_artifact ]] || fail "symbol artifact does not exist: $symbol_artifact"
-    symbol_artifact=$(absolute_path "$symbol_artifact")
-else
-    symbol_artifact=$artifact
-fi
+artifact=$(existing_file artifact "$artifact") || exit
+symbol_artifact=$(existing_file 'symbol artifact' "${symbol_artifact:-$artifact}") || exit
 
 size_tool=$(find_tool llvm-size size) || fail 'llvm-size or size is required'
 strip_tool=$(find_tool llvm-strip strip) || fail 'llvm-strip or strip is required'
@@ -152,11 +128,7 @@ sections_file=$temporary_directory/sections.tsv
 nm_file=$temporary_directory/nm.txt
 text_symbols_file=$temporary_directory/text-symbols.tsv
 crates_file=$temporary_directory/crates.tsv
-
-cleanup() {
-    rm -rf -- "$temporary_directory"
-}
-trap cleanup EXIT
+trap 'rm -rf -- "$temporary_directory"' EXIT
 
 cp -- "$artifact" "$stripped_artifact"
 chmod u+w "$stripped_artifact"
@@ -171,14 +143,10 @@ fi
 [[ -s $sections_file ]] || fail "$size_tool did not report any sections"
 
 if git_commit=$(git rev-parse HEAD 2>/dev/null); then
-    if [[ -n $(git status --porcelain --untracked-files=normal) ]]; then
-        git_tree=dirty
-    else
-        git_tree=clean
-    fi
+    git_tree=clean
+    [[ -z $(git status --porcelain --untracked-files=normal) ]] || git_tree=dirty
 else
-    git_commit=unavailable
-    git_tree=unavailable
+    git_commit=unavailable git_tree=unavailable
 fi
 rustc_version=$(awk -F ': ' '$1 == "release" {print $2}' <<< "$rustc_details")
 rustc_commit=$(awk -F ': ' '$1 == "commit-hash" {print $2}' <<< "$rustc_details")
