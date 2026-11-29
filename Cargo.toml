@@ -141,19 +141,19 @@ arrow-schema = { version = "60.2.0", default-features = false }
 # The BigQuery-scoped IPC codec avoids linking the general-purpose arrow-ipc crate.
 flatbuffers = { version = "25.12.19", default-features = false }
 # Block decoding only; arrow_ipc_bigquery::compression parses the frames.
-lz4_flex = { version = "0.14.0", default-features = false }
+lz4_flex = { version = "0.14.2", default-features = false }
 # LZ4 frame header, block and content checksums.
 twox-hash = { version = "2.1.5", default-features = false, features = ["xxhash32"] }
 # 0.23 matches the google-cloud and reqwest stacks; tonic pins 0.22.
 base64 = { version = "0.23.1", default-features = false }
 # Reference-counted request bodies avoid copying on retries.
-bytes = { version = "1.12.1", default-features = false }
+bytes = { version = "1.12.2", default-features = false }
 # Stream trait for CSV upload bodies.
 futures-core = { version = "0.3.34", default-features = false }
 
 # Disable the default aws-lc TLS provider to avoid its CMake build and binary weight.
 # src/runtime.rs installs rustls's ring provider.
-google-cloud-auth = { version = "1", default-features = false }
+google-cloud-auth = { version = "1.19.0", default-features = false }
 google-cloud-bigquery = { version = "0.20.0", default-features = false }
 # REST uses src/rest and its compact models; bigquery-v2 is only a transitive dependency.
 google-cloud-gax = "1.15.0"
@@ -190,11 +190,11 @@ arrow-select = { version = "60.2.0", default-features = false }
 # Independent IPC oracle and compressed test fixtures; excluded from the shipped driver.
 arrow-ipc = { version = "60.2.0", default-features = false, features = ["lz4"] }
 # Frame encoding for the LZ4 decoder's tests.
-lz4_flex = { version = "0.14.0", default-features = false, features = ["frame"] }
+lz4_flex = { version = "0.14.2", default-features = false, features = ["frame"] }
 # Entry-point type for ManagedDriver::load_static tests.
 adbc_ffi = "0.25.0"
 # Cleartext HTTP/2 server for multiplexing tests.
-h2 = { version = "0.4.20", default-features = false }
+h2 = { version = "0.4.21", default-features = false }
 # Paused-clock tests reach upstream's token-cache refresh without waiting it out.
 tokio = { version = "1.54.1", default-features = false, features = ["test-util"] }
 

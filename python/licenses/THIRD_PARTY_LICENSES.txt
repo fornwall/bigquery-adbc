@@ -27,7 +27,7 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [ebf31b3d15a1750ee6e7b880a14de13bcb6736b19d61c4fcef0ac3c816c34729] src/schemas.rs (source notice 1)
   [ebf31b3d15a1750ee6e7b880a14de13bcb6736b19d61c4fcef0ac3c816c34729] src/sync.rs (source notice 1)
 
-ahash 0.8.12
+ahash 0.8.15
 License declaration: MIT OR Apache-2.0
 Source: registry+https://github.com/rust-lang/crates.io-index
   [a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2] LICENSE-APACHE
@@ -40,7 +40,7 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f] LICENSE-MIT
   [7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c] UNLICENSE
 
-anyhow 1.0.104
+anyhow 1.0.105
 License declaration: MIT OR Apache-2.0
 Source: registry+https://github.com/rust-lang/crates.io-index
   [62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a] LICENSE-APACHE
@@ -52,7 +52,7 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2] LICENSE-APACHE
   [ff3f1cd12af8866d9bde961d6cc40df774cd131d484de31d3170c4b02b21a7b5] LICENSE-MIT
 
-arrayvec 0.7.8
+arrayvec 0.7.9
 License declaration: MIT OR Apache-2.0
 Source: registry+https://github.com/rust-lang/crates.io-index
   [a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2] LICENSE-APACHE
@@ -524,12 +524,12 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2] LICENSE-APACHE
   [42d3bf7e7d4d49d72c0555d14ed99c3ee7ce9ce3cbffbc38bbafe8c103f50969] LICENSE-MIT
 
-bytes 1.12.1
+bytes 1.12.2
 License declaration: MIT
 Source: registry+https://github.com/rust-lang/crates.io-index
   [45f522cacecb1023856e46df79ca625dfc550c94910078bd8aec6e02880b3d42] LICENSE
 
-cc 1.11.1
+cc 1.12.0
 License declaration: MIT OR Apache-2.0
 Source: registry+https://github.com/rust-lang/crates.io-index
   [a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2] LICENSE-APACHE
@@ -568,13 +568,13 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30] LICENSE-APACHE
   [70c9d40f1f9545c3f133b8a67206e89da850f6468eed072281bb3701514114a9] LICENSE-MIT
 
-const-random 0.1.18
+const-random 0.1.20
 License declaration: MIT OR Apache-2.0
 Source: registry+https://github.com/rust-lang/crates.io-index
   [a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2] LICENSE-APACHE
   [ff8f68cb076caf8cefe7a6430d4ac086ce6af2ca8ce2c4e5a2004d4552ef52a2] LICENSE-MIT
 
-const-random-macro 0.1.16
+const-random-macro 0.1.18
 License declaration: MIT OR Apache-2.0
 Source: registry+https://github.com/rust-lang/crates.io-index
   [a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2] LICENSE-APACHE
@@ -756,7 +756,7 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [5d392ff1ac69a18c9beb41720ecbfd56f7792a1ec4321428e73757d4283f5a61] src/wasi.rs (source notice 1)
   [3b7df402160fc95c1ec4d256f720da6b75b1c5c69ad6826acfa5f096e349a42c] src/windows.rs (source notice 1)
 
-find-msvc-tools 0.1.15
+find-msvc-tools 0.1.16
 License declaration: MIT OR Apache-2.0
 Source: registry+https://github.com/rust-lang/crates.io-index
   [a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2] LICENSE-APACHE
@@ -790,7 +790,7 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2] LICENSE-APACHE
   [65fdb6c76cd61612070c066eec9ecdb30ee74fb27859d0d9af58b9f499fd0c3e] LICENSE-MIT
 
-form_urlencoded 1.2.2
+form_urlencoded 1.2.3
 License declaration: MIT OR Apache-2.0
 Source: registry+https://github.com/rust-lang/crates.io-index
   [a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2] LICENSE-APACHE
@@ -1263,7 +1263,7 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [2ceaf7af282272d93947405ab9f546a85585ae50aafe326f186e2927a9c688e7] tests/oneofs.rs (source notice 1)
   [2ceaf7af282272d93947405ab9f546a85585ae50aafe326f186e2927a9c688e7] tests/unknown.rs (source notice 1)
 
-h2 0.4.20
+h2 0.4.21
 License declaration: MIT
 Source: registry+https://github.com/rust-lang/crates.io-index
   [b21623012e6c453d944b0342c515b631cfcbf30704c2621b291526b69c10724d] LICENSE
@@ -1280,7 +1280,7 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2] LICENSE-APACHE
   [ff8f68cb076caf8cefe7a6430d4ac086ce6af2ca8ce2c4e5a2004d4552ef52a2] LICENSE-MIT
 
-hashbrown 0.17.1
+hashbrown 0.17.2
 License declaration: MIT OR Apache-2.0
 Source: registry+https://github.com/rust-lang/crates.io-index
   [a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2] LICENSE-APACHE
@@ -1327,7 +1327,7 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5] LICENSE-APACHE
   [70c9d40f1f9545c3f133b8a67206e89da850f6468eed072281bb3701514114a9] LICENSE-MIT
 
-hyper 1.12.0
+hyper 1.13.0
 License declaration: MIT
 Source: registry+https://github.com/rust-lang/crates.io-index
   [2d01890414494742ba4a509fcec8efa40f6d8be22cbd72be7cff08d6fda4ec89] LICENSE
@@ -1412,21 +1412,42 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a] LICENSE-APACHE
   [23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3] LICENSE-MIT
 
-jiff 0.2.43
+jiff 0.2.46
 License declaration: Unlicense OR MIT
 Source: registry+https://github.com/rust-lang/crates.io-index
   [01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f] COPYING
   [0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f] LICENSE-MIT
   [7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c] UNLICENSE
 
-jiff-core 0.1.5
+jiff 1.0.3
 License declaration: Unlicense OR MIT
 Source: registry+https://github.com/rust-lang/crates.io-index
   [01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f] COPYING
   [0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f] LICENSE-MIT
   [7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c] UNLICENSE
 
-jiff-tzdb 0.1.9
+jiff-core 0.1.8
+License declaration: Unlicense OR MIT
+Source: registry+https://github.com/rust-lang/crates.io-index
+  [01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f] COPYING
+  [0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f] LICENSE-MIT
+  [7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c] UNLICENSE
+
+jiff-core 1.0.2
+License declaration: Unlicense OR MIT
+Source: registry+https://github.com/rust-lang/crates.io-index
+  [01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f] COPYING
+  [0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f] LICENSE-MIT
+  [7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c] UNLICENSE
+
+jiff-tzdb 0.1.10
+License declaration: Unlicense OR MIT
+Source: registry+https://github.com/rust-lang/crates.io-index
+  [01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f] COPYING
+  [0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f] LICENSE-MIT
+  [7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c] UNLICENSE
+
+jiff-tzdb 1.0.0
 License declaration: Unlicense OR MIT
 Source: registry+https://github.com/rust-lang/crates.io-index
   [01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f] COPYING
@@ -1434,6 +1455,13 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c] UNLICENSE
 
 jiff-tzdb-platform 0.1.3
+License declaration: Unlicense OR MIT
+Source: registry+https://github.com/rust-lang/crates.io-index
+  [01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f] COPYING
+  [0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f] LICENSE-MIT
+  [7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c] UNLICENSE
+
+jiff-tzdb-platform 1.0.0
 License declaration: Unlicense OR MIT
 Source: registry+https://github.com/rust-lang/crates.io-index
   [01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f] COPYING
@@ -1583,7 +1611,7 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [5d392ff1ac69a18c9beb41720ecbfd56f7792a1ec4321428e73757d4283f5a61] src/lib.rs (source notice 1)
   [0372df70e5652415fa6fdb9147e8f7efd878ce606b5890678def629645b78104] src/macros.rs (source notice 1)
 
-lz4_flex 0.14.0
+lz4_flex 0.14.2
 License declaration: MIT
 Source: registry+https://github.com/rust-lang/crates.io-index
   [0982c33390159842ecce8e9d6ce2e5e39961fe0e0ffbb2eec39c9ba46db6db10] LICENSE
@@ -1595,7 +1623,7 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f] LICENSE-MIT
   [7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c] UNLICENSE
 
-mio 1.2.4
+mio 1.2.5
 License declaration: MIT
 Source: registry+https://github.com/rust-lang/crates.io-index
   [07919255c7e04793d8ea760d6c2ce32d19f9ff02bdbdde3ce90b1e1880929a9b] LICENSE
@@ -1670,7 +1698,7 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [891519f4249e526687d08cdbd096a2dcb96be60b408870b2f722fcf3915daec1] src/ascii_set.rs (source notice 1)
   [891519f4249e526687d08cdbd096a2dcb96be60b408870b2f722fcf3915daec1] src/lib.rs (source notice 1)
 
-pin-project 1.1.13
+pin-project 1.2.0
 License declaration: Apache-2.0 OR MIT
 Source: registry+https://github.com/rust-lang/crates.io-index
   [0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594] LICENSE-APACHE
@@ -1736,6 +1764,10 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/proper_unpin.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/repr_packed.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/run-pass/private_in_public-enum.rs (source notice 1)
+  [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui-disabled/pin_project/project_replace_unsized.rs (source notice 1)
+  [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui-disabled/pin_project/project_replace_unsized_fn_params.rs (source notice 1)
+  [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui-disabled/pinned_drop/self.rs (source notice 1)
+  [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui-disabled/unstable-features/trivial_bounds-feature-gate.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/cfg/cfg_attr-resolve.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/cfg/cfg_attr-type-mismatch.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/cfg/packed_sneaky-span-issue-1.rs (source notice 1)
@@ -1747,6 +1779,7 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/not_unpin/negative_impls_stable.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pin_project/add-attr-to-struct.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pin_project/add-pinned-field.rs (source notice 1)
+  [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pin_project/conflict-drop-unsized.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pin_project/conflict-drop.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pin_project/conflict-unpin.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pin_project/impl-unsafe-unpin.rs (source notice 1)
@@ -1762,8 +1795,6 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pin_project/packed_sneaky-2.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pin_project/packed_sneaky-3.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pin_project/packed_sneaky-4.rs (source notice 1)
-  [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pin_project/project_replace_unsized.rs (source notice 1)
-  [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pin_project/project_replace_unsized_fn_params.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pin_project/remove-attr-from-field.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pin_project/remove-attr-from-struct.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pin_project/safe_packed_borrows.rs (source notice 1)
@@ -1776,18 +1807,16 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pinned_drop/invalid-self.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pinned_drop/invalid.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pinned_drop/pinned-drop-no-attr-arg.rs (source notice 1)
-  [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pinned_drop/self.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pinned_drop/unsafe-call.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/unsafe_unpin/conflict-unpin.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/unsafe_unpin/negative_impls_stable.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/unstable-features/marker_trait_attr-feature-gate.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/unstable-features/marker_trait_attr.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/unstable-features/negative_impls.rs (source notice 1)
-  [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/unstable-features/trivial_bounds-feature-gate.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/unstable-features/trivial_bounds.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/unsafe_unpin.rs (source notice 1)
 
-pin-project-internal 1.1.13
+pin-project-internal 1.2.0
 License declaration: Apache-2.0 OR MIT
 Source: registry+https://github.com/rust-lang/crates.io-index
   [0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594] LICENSE-APACHE
@@ -1801,7 +1830,7 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] src/pinned_drop.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] src/utils.rs (source notice 1)
 
-pin-project-lite 0.2.17
+pin-project-lite 0.2.18
 License declaration: Apache-2.0 OR MIT
 Source: registry+https://github.com/rust-lang/crates.io-index
   [0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594] LICENSE-APACHE
@@ -1832,8 +1861,10 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/include/basic.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/proper_unpin.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/test.rs (source notice 1)
+  [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui-disabled/pin_project/packed.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/not_unpin/conflict-unpin.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/not_unpin/negative_impls_stable.rs (source notice 1)
+  [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pin_project/conflict-drop-unsized.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pin_project/conflict-drop.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pin_project/conflict-unpin.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pin_project/invalid-bounds.rs (source notice 1)
@@ -1841,7 +1872,6 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pin_project/negative_impls_stable.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pin_project/overlapping_lifetime_names.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pin_project/overlapping_unpin_struct.rs (source notice 1)
-  [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pin_project/packed.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pin_project/unpin_sneaky.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pin_project/unsupported.rs (source notice 1)
   [7fd770efff953e8e1561250e47efa5dda6f1c71889727f2bf1942e2d5db923fd] tests/ui/pinned_drop/call-drop-inner.rs (source notice 1)
@@ -1898,7 +1928,7 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a] LICENSE-APACHE
   [23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3] LICENSE-MIT
 
-rand 0.10.3
+rand 0.10.4
 License declaration: MIT OR Apache-2.0
 Source: registry+https://github.com/rust-lang/crates.io-index
   [90eb64f0279b0d9432accfa6023ff803bc4965212383697eee27a0f426d5f8d5] COPYRIGHT
@@ -2069,19 +2099,19 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a] LICENSE-APACHE
   [23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3] LICENSE-MIT
 
-regex 1.13.1
+regex 1.13.2
 License declaration: MIT OR Apache-2.0
 Source: registry+https://github.com/rust-lang/crates.io-index
   [a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2] LICENSE-APACHE
   [6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb] LICENSE-MIT
 
-regex-automata 0.4.18
+regex-automata 0.4.19
 License declaration: MIT OR Apache-2.0
 Source: registry+https://github.com/rust-lang/crates.io-index
   [a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2] LICENSE-APACHE
   [6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb] LICENSE-MIT
 
-regex-syntax 0.8.11
+regex-syntax 0.8.12
 License declaration: MIT OR Apache-2.0
 Source: registry+https://github.com/rust-lang/crates.io-index
   [a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2] LICENSE-APACHE
@@ -2491,19 +2521,19 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a] LICENSE-APACHE
   [b9eb266294324f672cbe945fe8f2e32f85024f0d61a1a7d14382cdde0ac44769] LICENSE-MIT
 
-serde_with 3.24.0
+serde_with 3.25.0
 License declaration: MIT OR Apache-2.0
 Source: registry+https://github.com/rust-lang/crates.io-index
   [a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2] LICENSE-APACHE
   [7576269ea71f767b99297934c0b2367532690f8c4badc695edf8e04ab6a1e545] LICENSE-MIT
 
-serde_with_macros 3.24.0
+serde_with_macros 3.25.0
 License declaration: MIT OR Apache-2.0
 Source: registry+https://github.com/rust-lang/crates.io-index
   [a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2] LICENSE-APACHE
   [7576269ea71f767b99297934c0b2367532690f8c4badc695edf8e04ab6a1e545] LICENSE-MIT
 
-sha2 0.11.1
+sha2 0.11.2
 License declaration: MIT OR Apache-2.0
 Source: registry+https://github.com/rust-lang/crates.io-index
   [a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5] LICENSE-APACHE
@@ -2533,7 +2563,7 @@ License declaration: MIT
 Source: registry+https://github.com/rust-lang/crates.io-index
   [8ce0830173fdac609dfb4ea603fdc002c2f4af0dc9b1a005653f5da9cf534b18] LICENSE
 
-smallvec 1.16.5
+smallvec 1.16.6
 License declaration: MIT OR Apache-2.0
 Source: registry+https://github.com/rust-lang/crates.io-index
   [a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2] LICENSE-APACHE
@@ -2677,13 +2707,13 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe] LICENSE-APACHE
   [6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6] LICENSE-MIT
 
-toml_edit 0.25.19+spec-1.1.0
+toml_edit 0.25.21+spec-1.1.0
 License declaration: MIT OR Apache-2.0
 Source: registry+https://github.com/rust-lang/crates.io-index
   [249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe] LICENSE-APACHE
   [6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6] LICENSE-MIT
 
-toml_parser 1.1.5+spec-1.1.0
+toml_parser 1.1.7+spec-1.1.0
 License declaration: MIT OR Apache-2.0
 Source: registry+https://github.com/rust-lang/crates.io-index
   [249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe] LICENSE-APACHE
@@ -2846,7 +2876,7 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [baf9e2a528dd5202334bb6cd06c145b3c7c7c91f3fab874f39c9321d2e51ae07] src/reader.rs (source notice 1)
   [2ef6556d2786ddbb146ce007db2c5fc3d478292f79cb87d01ee4d88e7e4b2818] tests/tests.rs (source notice 1)
 
-url 2.5.8
+url 2.5.9
 License declaration: MIT OR Apache-2.0
 Source: registry+https://github.com/rust-lang/crates.io-index
   [a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2] LICENSE-APACHE
@@ -2885,7 +2915,7 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [117319946a34c90bd030673bd950776f1a2d46320be153c61de06dbcb55bacf0] src/utf16.rs (source notice 1)
   [117319946a34c90bd030673bd950776f1a2d46320be153c61de06dbcb55bacf0] src/utf8.rs (source notice 1)
 
-uuid 1.29.2
+uuid 1.29.3
 License declaration: Apache-2.0 OR MIT
 Source: registry+https://github.com/rust-lang/crates.io-index
   [a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2] LICENSE-APACHE
@@ -2944,7 +2974,7 @@ License declaration: MIT
 Source: registry+https://github.com/rust-lang/crates.io-index
   [cb5aedb296c5246d1f22e9099f925a65146f9f0d6b4eebba97fd27a6cdbbab2d] LICENSE-MIT
 
-zerocopy 0.8.63
+zerocopy 0.8.66
 License declaration: BSD-2-Clause OR Apache-2.0 OR MIT
 Source: registry+https://github.com/rust-lang/crates.io-index
   [9d185ac6703c4b0453974c0d85e9eee43e6941009296bb1f5eb0b54e2329e9f3] LICENSE-APACHE
@@ -3020,7 +3050,7 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [9daa4480b2108384a4f6c5b16adc6f31e4db2ff635b732ad069a9e567fb2333f] tests/ui/try_transmute_mut.rs (source notice 1)
   [9daa4480b2108384a4f6c5b16adc6f31e4db2ff635b732ad069a9e567fb2333f] tests/ui/try_transmute_ref.rs (source notice 1)
 
-zerocopy-derive 0.8.63
+zerocopy-derive 0.8.66
 License declaration: BSD-2-Clause OR Apache-2.0 OR MIT
 Source: registry+https://github.com/rust-lang/crates.io-index
   [9d185ac6703c4b0453974c0d85e9eee43e6941009296bb1f5eb0b54e2329e9f3] LICENSE-APACHE
@@ -3055,6 +3085,7 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [05b19f2a815feb8453d570e7f49fe39ccfba2d2da1a67d6ac7e045faeed825d2] tests/issue_2835.rs (source notice 1)
   [09d5310bbaaa9e8df55e9746713f3c2c9b56b1868e5b3cef98f585d0107f90a9] tests/issue_2880.rs (source notice 1)
   [09d5310bbaaa9e8df55e9746713f3c2c9b56b1868e5b3cef98f585d0107f90a9] tests/issue_2915.rs (source notice 1)
+  [09d5310bbaaa9e8df55e9746713f3c2c9b56b1868e5b3cef98f585d0107f90a9] tests/issue_3929.rs (source notice 1)
   [09d5310bbaaa9e8df55e9746713f3c2c9b56b1868e5b3cef98f585d0107f90a9] tests/on_error.rs (source notice 1)
   [dfa265ace1a8eac40d3059e3bce1a736460a767bc58c74162c39a688a14988a8] tests/paths_and_modules.rs (source notice 1)
   [dfa265ace1a8eac40d3059e3bce1a736460a767bc58c74162c39a688a14988a8] tests/priv_in_pub.rs (source notice 1)
@@ -3087,6 +3118,7 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [a18873a1cb2db8f556a0d163de065d681538a93e313caf9c5cb012201cdc9d2e] tests/ui/mid_compile_pass.rs (source notice 1)
   [9daa4480b2108384a4f6c5b16adc6f31e4db2ff635b732ad069a9e567fb2333f] tests/ui/msrv_specific.rs (source notice 1)
   [05b19f2a815feb8453d570e7f49fe39ccfba2d2da1a67d6ac7e045faeed825d2] tests/ui/privacy.rs (source notice 1)
+  [09d5310bbaaa9e8df55e9746713f3c2c9b56b1868e5b3cef98f585d0107f90a9] tests/ui/privacy_collision.rs (source notice 1)
   [dfa265ace1a8eac40d3059e3bce1a736460a767bc58c74162c39a688a14988a8] tests/ui/struct.rs (source notice 1)
   [dfa265ace1a8eac40d3059e3bce1a736460a767bc58c74162c39a688a14988a8] tests/ui/union.rs (source notice 1)
   [dfa265ace1a8eac40d3059e3bce1a736460a767bc58c74162c39a688a14988a8] tests/union_from_bytes.rs (source notice 1)
@@ -3098,7 +3130,7 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [dfa265ace1a8eac40d3059e3bce1a736460a767bc58c74162c39a688a14988a8] tests/union_unaligned.rs (source notice 1)
   [05b19f2a815feb8453d570e7f49fe39ccfba2d2da1a67d6ac7e045faeed825d2] tests/unsafe_cell.rs (source notice 1)
 
-zeroize 1.9.1
+zeroize 1.9.2
 License declaration: Apache-2.0 OR MIT
 Source: registry+https://github.com/rust-lang/crates.io-index
   [cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30] LICENSE-APACHE
@@ -3109,17 +3141,17 @@ License declaration: MIT
 Source: registry+https://github.com/rust-lang/crates.io-index
   [23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3] LICENSE-MIT
 
-zstd 0.14.4
+zstd 0.14.5
 License declaration: BSD-3-Clause
 Source: registry+https://github.com/rust-lang/crates.io-index
   [ce4868c8e4ebe47a7d4b3c93dbf6b802033e5ae2fa7638098173f80836daac60] LICENSE
 
-zstd-safe 8.3.0
+zstd-safe 8.4.0
 License declaration: BSD-3-Clause
 Source: registry+https://github.com/rust-lang/crates.io-index
   [ce4868c8e4ebe47a7d4b3c93dbf6b802033e5ae2fa7638098173f80836daac60] LICENSE
 
-zstd-sys 2.1.3+zstd.1.5.7
+zstd-sys 2.2.0+zstd.1.6.0
 License declaration: BSD-3-Clause AND BSD-2-Clause
 Source: registry+https://github.com/rust-lang/crates.io-index
   [ce4868c8e4ebe47a7d4b3c93dbf6b802033e5ae2fa7638098173f80836daac60] LICENSE
@@ -3139,6 +3171,7 @@ Source: registry+https://github.com/rust-lang/crates.io-index
   [0f6cddb375cbbdbc0b79d7417db729a456340f38d069f4589382df384deaaf28] zstd/lib/common/allocations.h (source notice 1)
   [0f6cddb375cbbdbc0b79d7417db729a456340f38d069f4589382df384deaaf28] zstd/lib/common/bits.h (source notice 1)
   [c8df778c64f03e09229853fd1830a800594cfa3fe3f57b1348a68623f253a4d6] zstd/lib/common/bitstream.h (source notice 1)
+  [0f6cddb375cbbdbc0b79d7417db729a456340f38d069f4589382df384deaaf28] zstd/lib/common/bmi2.h (source notice 1)
   [0f6cddb375cbbdbc0b79d7417db729a456340f38d069f4589382df384deaaf28] zstd/lib/common/compiler.h (source notice 1)
   [0f6cddb375cbbdbc0b79d7417db729a456340f38d069f4589382df384deaaf28] zstd/lib/common/cpu.h (source notice 1)
   [e550d957a44bfadbd12d20f2987a8372bffe1a1189653263e67fc62d05601bed] zstd/lib/common/debug.c (source notice 1)
