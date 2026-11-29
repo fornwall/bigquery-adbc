@@ -274,11 +274,7 @@ fn a_well_formed_schema_outside_the_bigquery_subset_is_not_yet_implemented() {
 /// BigQuery capture, whose first body buffer holds the `id` column's values.
 #[test]
 fn a_refused_buffer_names_its_field() {
-    let schema = Arc::new(Schema::new(vec![Field::new(
-        "label",
-        DataType::Utf8,
-        false,
-    )]));
+    let schema = one_column("label", DataType::Utf8, false);
     let mut body = Vec::new();
     let offsets = [0_i32, 1].map(i32::to_le_bytes).concat();
     let buffers = [
@@ -320,11 +316,7 @@ fn arrow_ipc_schema(schema: &Schema) -> Vec<u8> {
 /// Short buffers must return a field-specific error.
 #[test]
 fn a_misdeclared_offset_buffer_length_is_an_error_rather_than_a_panic() {
-    let schema = Arc::new(Schema::new(vec![Field::new(
-        "value",
-        DataType::Utf8,
-        false,
-    )]));
+    let schema = one_column("value", DataType::Utf8, false);
     for (offsets_length, expected_error) in [
         (0_usize, Some("Need at least 4 bytes")),
         (7, Some("Expected 8 bytes got")),
@@ -334,8 +326,7 @@ fn a_misdeclared_offset_buffer_length_is_an_error_rather_than_a_panic() {
         (12, None),
     ] {
         let mut body = Vec::new();
-        let mut offsets = 0_i32.to_le_bytes().to_vec();
-        offsets.extend_from_slice(&5_i32.to_le_bytes());
+        let mut offsets = [0_i32, 5].map(i32::to_le_bytes).concat();
         offsets.resize(offsets_length, 0);
         let buffers = [
             append_test_buffer(&mut body, b""),
@@ -368,11 +359,7 @@ fn malformed_buffer_region_is_an_error() {
     let MessageHeader::RecordBatch(batch) = format::decode_message(&metadata).unwrap() else {
         panic!("expected record batch");
     };
-    let schema = Arc::new(Schema::new(vec![Field::new(
-        "value",
-        DataType::Int64,
-        false,
-    )]));
+    let schema = one_column("value", DataType::Int64, false);
     let error = decode_record_batch(&Buffer::from([]), &batch, schema).unwrap_err();
     assert!(
         error.to_string().contains("beyond the 0-byte message body"),
@@ -382,11 +369,7 @@ fn malformed_buffer_region_is_an_error() {
 
 #[test]
 fn validity_bitmap_length_and_null_count_are_checked() {
-    let schema = Arc::new(Schema::new(vec![Field::new(
-        "value",
-        DataType::Int64,
-        true,
-    )]));
+    let schema = one_column("value", DataType::Int64, true);
     for (length, null_count, validity, expected_error) in [
         (9, 1, b"".as_slice(), Some("2 bytes")),
         (9, 1, b"\xff".as_slice(), Some("2 bytes")),
@@ -512,11 +495,7 @@ fn a_message_at_a_misaligned_base_address_decodes_rather_than_panicking() {
 #[test]
 fn a_schema_type_no_batch_can_decode_is_refused_by_name() {
     for data_type in csv_seed_only_types() {
-        let schema = Arc::new(Schema::new(vec![Field::new(
-            "value",
-            data_type.clone(),
-            true,
-        )]));
+        let schema = one_column("value", data_type.clone(), true);
         let decoded = decode_schema(&encode_schema_fixture(&schema)).unwrap();
         assert_eq!(decoded.as_ref(), schema.as_ref());
 
@@ -567,6 +546,10 @@ fn variadic_buffer_counts_are_refused() {
             None => assert_eq!(decoded.unwrap().num_rows(), 0),
         }
     }
+}
+
+fn one_column(name: &str, data_type: DataType, nullable: bool) -> SchemaRef {
+    Arc::new(Schema::new(vec![Field::new(name, data_type, nullable)]))
 }
 
 /// The schema message and the first record-batch message of `stream`.

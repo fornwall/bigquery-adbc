@@ -162,9 +162,13 @@ fn nested_batch() -> RecordBatch {
 }
 
 /// The complete stream `arrow-ipc` produces for `batches` under `schema`.
-fn encode_with_arrow_ipc(schema: &SchemaRef, batches: &[RecordBatch]) -> Vec<u8> {
-    let mut writer =
-        StreamWriter::try_new(Vec::new(), schema).expect("arrow-ipc accepts the canonical schema");
+fn encode_with_arrow_ipc(
+    schema: &SchemaRef,
+    batches: &[RecordBatch],
+    options: IpcWriteOptions,
+) -> Vec<u8> {
+    let mut writer = StreamWriter::try_new_with_options(Vec::new(), schema, options)
+        .expect("arrow-ipc accepts the canonical schema");
     for batch in batches {
         writer.write(batch).expect("arrow-ipc encodes the batch");
     }
@@ -215,7 +219,8 @@ fn assert_both_directions_agree(schema: &SchemaRef, batches: &[RecordBatch]) {
     assert_eq!(in_tree_schema.as_ref(), schema.as_ref());
     assert_eq!(in_tree_batches, batches);
 
-    let (oracle_schema, oracle_batches) = decode_in_tree(&encode_with_arrow_ipc(schema, batches));
+    let oracle_stream = encode_with_arrow_ipc(schema, batches, IpcWriteOptions::default());
+    let (oracle_schema, oracle_batches) = decode_in_tree(&oracle_stream);
     assert_eq!(oracle_schema.as_ref(), schema.as_ref());
     assert_eq!(oracle_batches, batches);
 }
@@ -285,14 +290,8 @@ fn an_lz4_compressed_arrow_ipc_stream_decodes_in_tree() {
         let options = IpcWriteOptions::default()
             .try_with_compression(Some(CompressionType::LZ4_FRAME))
             .expect("arrow-ipc is built with LZ4");
-        let mut writer = StreamWriter::try_new_with_options(Vec::new(), &schema, options)
-            .expect("arrow-ipc accepts the canonical schema");
-        for batch in &batches {
-            writer.write(batch).expect("arrow-ipc compresses the batch");
-        }
-        let stream = writer.into_inner().expect("arrow-ipc finishes the stream");
-
-        let (decoded_schema, decoded) = decode_in_tree(&stream);
+        let (decoded_schema, decoded) =
+            decode_in_tree(&encode_with_arrow_ipc(&schema, &batches, options));
         assert_eq!(decoded_schema.as_ref(), schema.as_ref());
         assert_eq!(decoded, batches);
     }
