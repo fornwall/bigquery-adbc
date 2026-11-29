@@ -58,8 +58,8 @@ fn numeric_project_identifiers_work_for_queries_metadata_and_copies() {
     set_option(&mut copy, BigQueryStatementOption::CopyTableSource, table);
     set_option(&mut copy, BigQueryStatementOption::CopyTableDestination, copied.clone());
     copy.execute_update().unwrap();
-    let answer = format!("SELECT answer FROM `{copied}`");
-    assert_eq!(query_i64(&mut connection, &answer), 42);
+    let sql = format!("SELECT answer FROM `{copied}`");
+    assert_eq!(query_i64(&mut connection, &sql), 42);
 }
 
 /// `SESSION_USER()` on the integration project, authenticated by `authentication` and `options`.
@@ -363,8 +363,8 @@ fn releasing_a_connection_rolls_back_its_open_transaction() {
     let mut next = connect_with_dataset();
     assert_eq!(update(&mut next, 3), Some(1));
     next.commit().unwrap();
-    let value = format!("SELECT value FROM `{table}`");
-    assert_eq!(query_i64(&mut setup, &value), 3);
+    let sql = format!("SELECT value FROM `{table}`");
+    assert_eq!(query_i64(&mut setup, &sql), 3);
 }
 
 /// A committed transaction leaves its session for the next one. Once BigQuery ends that session
@@ -442,8 +442,8 @@ fn creates_the_transaction_session_where_the_default_dataset_is() {
     );
     set_option(&mut connection, OptionConnection::CurrentSchema, "utility_eu");
     set_option(&mut connection, OptionConnection::AutoCommit, false);
-    let count = "SELECT COUNT(*) FROM country_code_iso";
-    assert_eq!(query_i64(&mut connection, count), COUNTRY_CODE_ROWS);
+    let sql = "SELECT COUNT(*) FROM country_code_iso";
+    assert_eq!(query_i64(&mut connection, sql), COUNTRY_CODE_ROWS);
     connection.commit().unwrap();
 }
 
