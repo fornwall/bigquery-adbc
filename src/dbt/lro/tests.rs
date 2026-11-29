@@ -152,8 +152,7 @@ fn the_poll_backoff_doubles_caps_and_stops_exactly_at_the_deadline() {
         .unwrap();
 
     runtime.block_on(async {
-        let mut backoff =
-            PollBackoff::new(Duration::from_millis(1), Duration::from_millis(4), None);
+        let mut backoff = PollBackoff::new(Duration::from_millis(1), Duration::from_millis(4), 0);
         for expected in [2, 4, 4, 4] {
             let before = Instant::now();
             let delay = backoff.delay;
@@ -164,11 +163,10 @@ fn the_poll_backoff_doubles_caps_and_stops_exactly_at_the_deadline() {
         assert!(!backoff.expired());
 
         let budget = Duration::from_millis(5);
-        let mut backoff = PollBackoff::new(
-            Duration::from_secs(10),
-            Duration::from_secs(10),
-            Some(Instant::now() + budget),
-        );
+        let mut backoff = PollBackoff {
+            deadline: Some(Instant::now() + budget),
+            ..PollBackoff::new(Duration::from_secs(10), Duration::from_secs(10), 0)
+        };
         let before = Instant::now();
         assert!(
             !backoff
@@ -263,22 +261,10 @@ fn a_rate_limited_poll_waits_the_quota_window_without_outliving_the_deadline() {
             .map(|_| (429, json!({"error": {"message": "slow down"}})))
             .collect(),
     );
-    let client = rest_client("poll quota test").unwrap();
 
     let (failure, waited) = runtime.block_on(async {
-        let mut poller = super::LroPoller::new(
-            &operation,
-            &credentials,
-            client,
-            endpoint.clone(),
-            super::PollBudget {
-                initial: Duration::from_millis(1),
-                maximum: Duration::from_millis(1),
-                deadline: Some(Instant::now() + Duration::from_millis(20)),
-                seconds: 0,
-                what: "test wait",
-            },
-        );
+        let mut poller = test_poller(&operation, &credentials, endpoint.clone());
+        poller.backoff.deadline = Some(Instant::now() + Duration::from_millis(20));
         let started = Instant::now();
         let failure = poller
             .poll(&format!("{endpoint}/v1/operations/1"), "poll it")
@@ -452,13 +438,8 @@ fn test_poller<'a>(
         credentials,
         rest_client("poll budget test").unwrap(),
         endpoint,
-        super::PollBudget {
-            initial: Duration::from_millis(1),
-            maximum: Duration::from_millis(1),
-            deadline: None,
-            seconds: 0,
-            what: "test wait",
-        },
+        "test wait",
+        PollBackoff::new(Duration::from_millis(1), Duration::from_millis(1), 0),
     )
 }
 

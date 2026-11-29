@@ -19,7 +19,9 @@ use std::time::Duration;
 use adbc_core::error::{Result, Status};
 use serde_json::Value as JsonValue;
 
-use super::lro::{Delivery, LroPoller, operation_failure, resource_name, rpc_status_error};
+use super::lro::{
+    Delivery, LroPoller, PollBackoff, operation_failure, resource_name, rpc_status_error,
+};
 use super::statement::PythonModelOptions;
 use super::{region_segment, resource_path, resource_segment};
 use crate::BigQueryStatementOption;
@@ -100,7 +102,12 @@ impl PythonModelOptions {
             configuration
                 .endpoints
                 .vertex(region, Key::NotebookExecuteJobRegion)?,
-            self.poll_budget(OPERATION, INITIAL_POLL_DELAY, MAX_POLL_DELAY),
+            OPERATION,
+            PollBackoff::new(
+                INITIAL_POLL_DELAY,
+                MAX_POLL_DELAY,
+                self.pooling_timeout_seconds,
+            ),
         );
         context
             .runtime

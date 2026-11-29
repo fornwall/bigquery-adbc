@@ -23,19 +23,29 @@ use crate::rest::url::escape_resource_path;
 mod tests;
 
 /// Exponential poll backoff, bounded by an optional deadline and interruptible by cancellation.
+#[derive(Default)]
 pub(super) struct PollBackoff {
     delay: Duration,
     maximum: Duration,
     /// The `adbc.bigquery.dataproc.pooling_timeout` deadline, or `None` to wait indefinitely.
     deadline: Option<Instant>,
+    /// The `pooling_timeout` in seconds, which an expired deadline names.
+    seconds: i64,
 }
 
 impl PollBackoff {
-    pub(super) fn new(initial: Duration, maximum: Duration, deadline: Option<Instant>) -> Self {
+    /// Doubles from `initial` up to `maximum` until a `pooling_timeout` of `seconds` from now
+    /// passes. Zero, like a deadline the clock cannot represent, waits indefinitely rather than
+    /// panicking.
+    pub(super) fn new(initial: Duration, maximum: Duration, seconds: i64) -> Self {
+        let deadline = (seconds != 0)
+            .then(|| Instant::now().checked_add(Duration::from_secs(seconds.unsigned_abs())))
+            .flatten();
         Self {
             delay: initial,
             maximum,
             deadline,
+            seconds,
         }
     }
 
@@ -82,8 +92,8 @@ pub(super) struct LroPoller<'a> {
     /// The regional host every URL is built on, without its trailing slash.
     pub(super) endpoint: String,
     backoff: PollBackoff,
+    /// The kind of work waited on, such as "Dataproc batch".
     what: &'a str,
-    seconds: i64,
     /// The submitted resource, once the submission response names it.
     pub(super) name: Option<String>,
     /// How long [`Self::poll`] outlasts consecutive failures. See [`JOB_WAIT_OUTAGE`].
@@ -92,36 +102,22 @@ pub(super) struct LroPoller<'a> {
     resend_delays: RetryDelays,
 }
 
-/// Backoff, deadline, and the names a long-running operation's messages use.
-#[derive(Clone, Copy, Default)]
-pub(super) struct PollBudget<'a> {
-    /// The first delay between polls, doubled up to `maximum`.
-    pub(super) initial: Duration,
-    pub(super) maximum: Duration,
-    /// The `adbc.bigquery.dataproc.pooling_timeout` deadline, or `None` to wait indefinitely.
-    pub(super) deadline: Option<Instant>,
-    /// The `pooling_timeout` in seconds, which an expired deadline names.
-    pub(super) seconds: i64,
-    /// The kind of work waited on, such as "Dataproc batch".
-    pub(super) what: &'a str,
-}
-
 impl<'a> LroPoller<'a> {
     pub(super) fn new(
         operation: &'a Operation,
         credentials: &'a Credentials,
         http: RestClient,
         endpoint: String,
-        budget: PollBudget<'a>,
+        what: &'a str,
+        backoff: PollBackoff,
     ) -> Self {
         Self {
             operation,
             credentials,
             http,
             endpoint,
-            backoff: PollBackoff::new(budget.initial, budget.maximum, budget.deadline),
-            what: budget.what,
-            seconds: budget.seconds,
+            backoff,
+            what,
             name: None,
             outage: JOB_WAIT_OUTAGE,
             resend_delays: RetryDelays::SERVICE,
@@ -157,7 +153,7 @@ impl<'a> LroPoller<'a> {
                 "the BigQuery {} did not complete within the {} option's {} s",
                 self.running(),
                 BigQueryStatementOption::DataprocPoolingTimeout.as_str(),
-                self.seconds
+                self.backoff.seconds
             ),
             Status::Timeout,
         )

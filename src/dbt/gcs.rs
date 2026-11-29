@@ -5,7 +5,7 @@
 
 use adbc_core::error::Result;
 
-use super::lro::{Delivery, LroPoller, PollBudget};
+use super::lro::{Delivery, LroPoller, PollBackoff};
 use super::resource_segment;
 use super::statement::PythonModelOptions;
 use crate::BigQueryStatementOption;
@@ -72,10 +72,8 @@ impl PythonModelOptions {
             &configuration.credentials,
             context.state.rest_client()?,
             endpoint.to_owned(),
-            PollBudget {
-                what: OPERATION,
-                ..PollBudget::default()
-            },
+            OPERATION,
+            PollBackoff::default(),
         );
         // The object's size is whatever the model compiled to, so the request omits the normal
         // whole-request deadline.

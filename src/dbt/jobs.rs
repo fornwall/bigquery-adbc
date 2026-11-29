@@ -218,7 +218,7 @@ async fn wait_for_job(
     mut job: LoadOrCopyJob,
     what: &str,
 ) -> Result<LoadOrCopyJob> {
-    let mut backoff = PollBackoff::new(Duration::from_millis(100), Duration::from_secs(1), None);
+    let mut backoff = PollBackoff::new(Duration::from_millis(100), Duration::from_secs(1), 0);
     let mut outage = client.wait_outage(Some(operation));
     loop {
         if job.status.as_ref().is_some_and(JobStatus::is_done) {

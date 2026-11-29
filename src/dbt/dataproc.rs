@@ -17,9 +17,10 @@ use std::time::Duration;
 
 use adbc_core::error::{Result, Status};
 use serde_json::Value as JsonValue;
-use tokio::time::Instant;
 
-use super::lro::{Delivery, LroPoller, PollBudget, operation_failure, resource_name, resource_url};
+use super::lro::{
+    Delivery, LroPoller, PollBackoff, operation_failure, resource_name, resource_url,
+};
 use super::statement::PythonModelOptions;
 use super::{region_segment, resource_path, resource_segment};
 use crate::BigQueryStatementOption;
@@ -43,30 +44,6 @@ const INITIAL_POLL_DELAY: Duration = Duration::from_secs(1);
 const MAX_POLL_DELAY: Duration = Duration::from_secs(10);
 
 impl PythonModelOptions {
-    /// The timeout starts here and covers submission and polling, including for Vertex AI.
-    pub(super) fn poll_budget<'a>(
-        &self,
-        what: &'a str,
-        initial: Duration,
-        maximum: Duration,
-    ) -> PollBudget<'a> {
-        // An unrepresentable deadline would never be reached, so it becomes no deadline rather
-        // than an overflow panic.
-        let seconds = self.pooling_timeout_seconds;
-        let deadline = if seconds == 0 {
-            None
-        } else {
-            Instant::now().checked_add(Duration::from_secs(seconds.unsigned_abs()))
-        };
-        PollBudget {
-            initial,
-            maximum,
-            deadline,
-            seconds,
-            what,
-        }
-    }
-
     /// Region is part of the host: reject values that could redirect credentials.
     fn region(&self, what: &str) -> Result<&str> {
         let region = self.required(what, BigQueryStatementOption::DataprocComputeRegion)?;
@@ -173,7 +150,13 @@ impl PythonModelOptions {
             &configuration.credentials,
             context.state.rest_client()?,
             endpoint,
-            self.poll_budget(what, INITIAL_POLL_DELAY, MAX_POLL_DELAY),
+            what,
+            // The timeout starts here and covers submission and polling.
+            PollBackoff::new(
+                INITIAL_POLL_DELAY,
+                MAX_POLL_DELAY,
+                self.pooling_timeout_seconds,
+            ),
         );
 
         context.runtime.block_on(Box::pin(async move {
@@ -252,25 +235,19 @@ impl RunningOperation {
         // `jobs.cancel` needs the project and region the operation name carries, in the shape
         // `projects/{project}/regions/{region}/operations/{id}`; anything else falls back to
         // cancelling the operation itself.
+        let segments: Vec<&str> = self.name.split('/').collect();
         if submission == Submission::ClusterJob
             && let Some(job_id) = self.job_id.as_deref()
+            && let ["projects", project, "regions", region, ..] = segments.as_slice()
         {
-            let mut segments = self.name.split('/');
-            if let (Some("projects"), Some(project), Some("regions"), Some(region)) = (
-                segments.next(),
-                segments.next(),
-                segments.next(),
-                segments.next(),
-            ) {
-                // Each is one URL segment, so `/` is escaped too: a job ID with `?`, `#`, or a
-                // dot segment must not redirect the cancel.
-                return format!(
-                    "{endpoint}/v1/projects/{}/regions/{}/jobs/{}:cancel",
-                    escape_url_component(project),
-                    escape_url_component(region),
-                    escape_url_component(job_id),
-                );
-            }
+            // Each is one URL segment, so `/` is escaped too: a job ID with `?`, `#`, or a dot
+            // segment must not redirect the cancel.
+            return format!(
+                "{endpoint}/v1/projects/{}/regions/{}/jobs/{}:cancel",
+                escape_url_component(project),
+                escape_url_component(region),
+                escape_url_component(job_id),
+            );
         }
         resource_url(endpoint, &self.name, ":cancel")
     }
@@ -307,25 +284,24 @@ fn batch_resource(batch_yml: &str) -> Result<JsonValue> {
 /// fails, including `CANCELLED` and a job's `ATTEMPT_FAILURE`, which the fork reports as success.
 fn finished(submission: Submission, completed: &JsonValue, name: &str) -> Result<()> {
     let what = submission.what();
-    let (state_pointer, message_pointer, succeeded) = match submission {
-        Submission::Batch => ("/state", "/stateMessage", "SUCCEEDED"),
-        Submission::ClusterJob => ("/status/state", "/status/details", "DONE"),
+    let (state, message, succeeded) = match submission {
+        Submission::Batch => ("/response/state", "/response/stateMessage", "SUCCEEDED"),
+        Submission::ClusterJob => ("/response/status/state", "/response/status/details", "DONE"),
     };
     operation_failure(
         completed,
         &format!("the BigQuery {what} {name} failed"),
         "the service reported no reason",
     )?;
+    let text = |pointer| {
+        completed
+            .pointer(pointer)
+            .and_then(JsonValue::as_str)
+            .filter(|text| !text.is_empty())
+    };
     // A `done` operation with neither an error nor a readable state reports no outcome, which is
     // an error rather than an assumption of success.
-    let reached = completed.get("response").and_then(|response| {
-        let state = response
-            .pointer(state_pointer)
-            .and_then(JsonValue::as_str)
-            .filter(|state| !state.is_empty())?;
-        Some((response, state))
-    });
-    let Some((response, state)) = reached else {
+    let Some(state) = text(state) else {
         return Err(error(
             format!("the BigQuery {what} {name} completed without reporting a terminal state"),
             Status::InvalidData,
@@ -334,11 +310,7 @@ fn finished(submission: Submission, completed: &JsonValue, name: &str) -> Result
     if state == succeeded {
         return Ok(());
     }
-    let detail = response
-        .pointer(message_pointer)
-        .and_then(JsonValue::as_str)
-        .filter(|message| !message.is_empty())
-        .map_or_else(String::new, |message| format!(": {message}"));
+    let detail = text(message).map_or_else(String::new, |message| format!(": {message}"));
     Err(error(
         format!("the BigQuery {what} {name} finished in state {state}{detail}"),
         if state == "CANCELLED" {
