@@ -68,7 +68,7 @@ class Sample:
         return max(0.0, self.wall_seconds - self.jobs.warehouse_span_seconds)
 
 
-def log(message: str = "") -> None:
+def log(message: str) -> None:
     print(message, flush=True)
 
 
@@ -181,13 +181,7 @@ def performance_cache(mode: str) -> Path:
 
 
 def mode_environment(
-    mode: str,
-    *,
-    project: str,
-    location: str,
-    dataset: str,
-    threads: int,
-    run_id: str,
+    mode: str, *, project: str, location: str, dataset: str, threads: int, run_id: str
 ) -> dict[str, str]:
     env = os.environ | {
         "BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT": project,
@@ -230,11 +224,7 @@ def warm_driver(mode: str, env: dict[str, str]) -> DriverArtifact:
     target_dir = GENERATED_DIR / "target" / f"warm-{mode}"
     log_dir = RESULTS_DIR / env["DBT_PERF_RUN_ID"] / f"warm-{mode}"
     log_dir.mkdir(parents=True, exist_ok=True)
-    command(
-        dbt_arguments("debug", "--connection", target_dir=target_dir, log_dir=log_dir),
-        cwd=GENERATED_DIR,
-        env=env,
-    )
+    command(dbt_arguments("debug", "--connection", target_dir=target_dir, log_dir=log_dir), cwd=GENERATED_DIR, env=env)
     artifact = resolved_driver(mode, log_dir / "dbt.log", performance_cache(mode))
     log(f"  -> {artifact.name} {artifact.version} ({artifact.sha256[:12]})")
     return artifact
@@ -308,12 +298,7 @@ def collect_job_metrics(
 
 
 def warehouse_signature(
-    client: bigquery.Client,
-    *,
-    project: str,
-    dataset: str,
-    model_count: int,
-    location: str,
+    client: bigquery.Client, *, project: str, dataset: str, model_count: int, location: str
 ) -> dict[str, int]:
     metric_parts = [
         f"select row_count, weighted_sum from `{project}.{dataset}.metric_{index:03d}`"
@@ -349,16 +334,11 @@ def run_sample(
     run_id: str,
     keep_datasets: bool,
     artifact: DriverArtifact,
-    existing: bool = False,
+    existing: bool,
 ) -> Sample:
     sample_run_id = f"{run_id}-r{round_index + 1}-{mode}"
     env = mode_environment(
-        mode,
-        project=project,
-        location=location,
-        dataset=dataset,
-        threads=threads,
-        run_id=f"{sample_run_id}-build",
+        mode, project=project, location=location, dataset=dataset, threads=threads, run_id=f"{sample_run_id}-build"
     )
     dataset_ref = bigquery.Dataset(f"{project}.{dataset}")
     dataset_ref.location = location
@@ -375,12 +355,7 @@ def run_sample(
             preparation_dir.mkdir(parents=True, exist_ok=True)
             log("  -> create existing relations (not timed)")
             command(
-                dbt_arguments(
-                    "run",
-                    "--full-refresh",
-                    target_dir=preparation_dir / "target",
-                    log_dir=preparation_dir,
-                ),
+                dbt_arguments("run", "--full-refresh", target_dir=preparation_dir / "target", log_dir=preparation_dir),
                 cwd=GENERATED_DIR,
                 env=env | {"DBT_PERF_RUN_ID": f"{sample_run_id}-prepare"},
             )
@@ -400,21 +375,14 @@ def run_sample(
             location=location,
             dataset=dataset,
             run_id=env["DBT_PERF_RUN_ID"],
-            expected_statements={
-                "CREATE_TABLE_AS_SELECT": model_count + 1,
-                "SELECT": 2 * (model_count + 1),
-            },
+            expected_statements={"CREATE_TABLE_AS_SELECT": model_count + 1, "SELECT": 2 * (model_count + 1)},
             started=started,
             finished=finished,
         )
         if jobs.cache_hits:
             raise RuntimeError(f"benchmark jobs include {jobs.cache_hits} cache hits; expected none")
         signature = warehouse_signature(
-            client,
-            project=project,
-            dataset=dataset,
-            model_count=model_count,
-            location=location,
+            client, project=project, dataset=dataset, model_count=model_count, location=location
         )
         base_sum = row_count * (row_count + 1) // 2
         expected_signature = {
@@ -427,12 +395,7 @@ def run_sample(
         if signature != expected_signature:
             raise RuntimeError(f"unexpected warehouse result for {mode}: {signature!r} != {expected_signature!r}")
         sample = Sample(
-            round=round_index + 1,
-            mode=mode,
-            dataset=dataset,
-            wall_seconds=wall_seconds,
-            jobs=jobs,
-            signature=signature,
+            round=round_index + 1, mode=mode, dataset=dataset, wall_seconds=wall_seconds, jobs=jobs, signature=signature
         )
         log(
             f"  -> {wall_seconds:.2f}s wall, {jobs.count} jobs, "
@@ -499,9 +462,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--keep-datasets", action="store_true")
     parser.add_argument(
-        "--existing",
-        action="store_true",
-        help="create the relations with dbt run before each timed build",
+        "--existing", action="store_true", help="create the relations with dbt run before each timed build"
     )
     parser.add_argument(
         "--local-library",
@@ -585,10 +546,8 @@ def main() -> int:
     client = bigquery.Client(project=project, location=location)
     samples: list[Sample] = []
     for round_index in range(args.rounds):
-        order = list(modes)
-        if len(order) == 2 and round_index % 2 == 1:
-            order.reverse()
-        for mode in order:
+        # Alternate which driver goes first.
+        for mode in reversed(modes) if round_index % 2 else modes:
             sample = run_sample(
                 client=client,
                 mode=mode,
