@@ -10,20 +10,6 @@ use super::{
     objects_reader,
 };
 
-fn project_catalog(db_schemas: Option<Vec<ObjectDbSchema>>) -> ObjectCatalog {
-    ObjectCatalog {
-        name: "project".to_owned(),
-        db_schemas,
-    }
-}
-
-fn dataset_schema(tables: Option<Vec<ObjectTable>>) -> ObjectDbSchema {
-    ObjectDbSchema {
-        name: "dataset".to_owned(),
-        tables,
-    }
-}
-
 /// The one `get_objects` batch for a `records` table with `columns` and `constraints`.
 fn records_batch(
     columns: Option<Vec<ObjectColumn>>,
@@ -35,10 +21,15 @@ fn records_batch(
         columns,
         constraints,
     };
-    let catalogs = [project_catalog(Some(vec![dataset_schema(Some(vec![
-        table,
-    ]))]))];
-    let mut reader = objects_reader(&catalogs).unwrap();
+    let db_schema = ObjectDbSchema {
+        name: "dataset".to_owned(),
+        tables: Some(vec![table]),
+    };
+    let mut reader = objects_reader(Some(ObjectCatalog {
+        name: "project".to_owned(),
+        db_schemas: Some(vec![db_schema]),
+    }))
+    .unwrap();
     let batch = reader.next().unwrap().unwrap();
     assert!(reader.next().is_none());
     batch

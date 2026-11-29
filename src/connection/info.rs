@@ -8,7 +8,7 @@ use adbc_core::error::Result;
 use adbc_core::options::InfoCode;
 use adbc_core::schemas;
 use arrow_array::{
-    ArrayRef, BooleanArray, Int64Array, RecordBatch, RecordBatchReader, StringArray, UInt32Array,
+    BooleanArray, Int64Array, RecordBatch, RecordBatchReader, StringArray, UInt32Array,
 };
 
 use super::arrow::{dense_union, single_batch_reader, union_offset};
@@ -146,12 +146,11 @@ pub(crate) fn info_reader(
         schemas::GET_INFO_SCHEMA.field(1).data_type(),
         type_ids,
         offsets,
-        &mut |type_id| match type_id {
-            0 => Some(Arc::new(StringArray::from(std::mem::take(&mut strings))) as ArrayRef),
-            1 => Some(Arc::new(BooleanArray::from(std::mem::take(&mut booleans)))),
-            2 => Some(Arc::new(Int64Array::from(std::mem::take(&mut integers)))),
-            _ => None,
-        },
+        &[
+            (0, Arc::new(StringArray::from(strings))),
+            (1, Arc::new(BooleanArray::from(booleans))),
+            (2, Arc::new(Int64Array::from(integers))),
+        ],
     )?;
 
     let batch = RecordBatch::try_new(

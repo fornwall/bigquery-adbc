@@ -11,7 +11,7 @@ use arrow_array::{Array, BooleanArray, Int16Array, Int64Array, RecordBatchReader
 use serde_json::json;
 
 use super::objects::object_table;
-use super::table_metadata::bigquery_table_type;
+use super::table_metadata::{ScannedTable, bigquery_table_type};
 use super::table_schema::format_rfc3339_millis;
 use super::{SqlPattern, resolve_table_reference, table_metadata_error, table_schema_metadata};
 use crate::rest::metadata::{MetadataError, Table};

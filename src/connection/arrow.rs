@@ -8,7 +8,7 @@ use arrow_array::{
     RecordBatchIterator, RecordBatchReader, StringArray, StructArray, UnionArray, new_empty_array,
 };
 use arrow_buffer::{NullBufferBuilder, OffsetBufferBuilder, ScalarBuffer};
-use arrow_schema::{DataType, Field, Fields, SchemaRef, UnionMode};
+use arrow_schema::{DataType, Field, Fields, UnionMode};
 
 /// Appends `value` to a dense union member, returning the offset it landed at.
 pub(super) fn union_offset<T>(values: &mut Vec<T>, value: T) -> i32 {
@@ -17,13 +17,13 @@ pub(super) fn union_offset<T>(values: &mut Vec<T>, value: T) -> i32 {
     i32::try_from(offset).expect("metadata value counts fit i32 union offsets")
 }
 
-/// Builds a dense union from an `adbc_core::schemas` constant. Members absent from `member`
+/// Builds a dense union from an `adbc_core::schemas` constant. Members absent from `members`
 /// get empty arrays of their declared types. Both ADBC metadata unions are dense.
 pub(super) fn dense_union(
     data_type: &DataType,
     type_ids: Vec<i8>,
     offsets: Vec<i32>,
-    member: &mut dyn FnMut(i8) -> Option<ArrayRef>,
+    members: &[(i8, ArrayRef)],
 ) -> Result<UnionArray> {
     let DataType::Union(union_fields, UnionMode::Dense) = data_type else {
         unreachable!("ADBC metadata values use a dense union")
@@ -31,9 +31,15 @@ pub(super) fn dense_union(
     let children = union_fields
         .iter()
         .map(|(type_id, field)| {
-            member(type_id).unwrap_or_else(|| new_empty_array(field.data_type()))
+            members
+                .iter()
+                .find(|(member, _)| *member == type_id)
+                .map_or_else(
+                    || new_empty_array(field.data_type()),
+                    |(_, array)| array.clone(),
+                )
         })
-        .collect::<Vec<_>>();
+        .collect();
     Ok(UnionArray::try_new(
         union_fields.clone(),
         ScalarBuffer::from(type_ids),
@@ -71,23 +77,10 @@ pub(super) fn nested_list_array<'a, P, C: 'a, A: Array + 'static>(
     )?)
 }
 
-/// Builds the catalog-name and nested-schema columns for `GetObjects` or `GetStatistics`.
-pub(super) fn catalog_batch<'a, C, S: 'a>(
-    schema: &SchemaRef,
-    catalogs: &'a [C],
-    name: impl Fn(&'a C) -> &'a str,
-    db_schemas: impl Fn(&'a C) -> Option<&'a [S]>,
-    build: impl FnOnce(&[&'a S]) -> Result<StructArray>,
-) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
-    let names = string_column(&mut catalogs.iter().map(name));
-    let nested = nested_list_array(catalogs, db_schemas, build)?;
-    let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(names), Arc::new(nested)])?;
-    Ok(single_batch_reader(batch))
-}
-
-/// Builds a struct containing a name and a nested list, used for each database schema.
+/// Builds the `fields` struct of a name column and a nested list column: the catalogs of a
+/// `GetObjects` or `GetStatistics` result (as a batch's columns), or their database schemas.
 pub(super) fn nested_struct<'a, P, C: 'a>(
-    data_type: &DataType,
+    fields: &Fields,
     parents: &'a [P],
     name: impl Fn(&'a P) -> &'a str,
     children: impl Fn(&'a P) -> Option<&'a [C]>,
@@ -96,7 +89,7 @@ pub(super) fn nested_struct<'a, P, C: 'a>(
     let names = string_column(&mut parents.iter().map(name));
     let nested = nested_list_array(parents, children, build)?;
     Ok(StructArray::try_new(
-        struct_fields(data_type),
+        fields.clone(),
         vec![Arc::new(names), Arc::new(nested)],
         None,
     )?)

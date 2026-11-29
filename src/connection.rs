@@ -117,6 +117,16 @@ impl BigQueryConnection {
         self.context.state.metadata_client(&self.context.runtime)
     }
 
+    /// Builds a metadata result under a superseding operation, which the returned stream holds.
+    fn metadata_reader(
+        &self,
+        build: impl FnOnce(&Operation) -> Result<Box<dyn RecordBatchReader + Send>>,
+    ) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
+        let operation = self.cancellation.begin();
+        let reader = build(&operation)?;
+        Ok(buffered_operation_reader(reader, operation))
+    }
+
     /// Proves `project_id` exists and is readable with a one-dataset listing.
     fn probe_project(
         &self,
@@ -304,11 +314,7 @@ impl Connection for BigQueryConnection {
         &self,
         codes: Option<HashSet<InfoCode>>,
     ) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
-        let operation = self.cancellation.begin();
-        Ok(buffered_operation_reader(
-            info_reader(codes.as_ref())?,
-            operation,
-        ))
+        self.metadata_reader(|_| info_reader(codes.as_ref()))
     }
 
     fn get_objects(
@@ -320,30 +326,11 @@ impl Connection for BigQueryConnection {
         table_type: Option<Vec<&str>>,
         column_name: Option<&str>,
     ) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
-        let operation = self.cancellation.begin();
         let filter = if self.get_objects_disable_wildcards {
             SqlPattern::literal
         } else {
             SqlPattern::new
         };
-        let empty = |operation| Ok(buffered_operation_reader(objects_reader(&[])?, operation));
-        let Some(catalog) = self.metadata_catalog(catalog.map(filter)) else {
-            return empty(operation);
-        };
-
-        if depth == ObjectDepth::Catalogs {
-            if !catalog.confirmed && !self.catalog_exists(&operation, &catalog.project_id)? {
-                return empty(operation);
-            }
-            return Ok(buffered_operation_reader(
-                objects_reader(&[ObjectCatalog {
-                    name: catalog.project_id.to_string(),
-                    db_schemas: None,
-                }])?,
-                operation,
-            ));
-        }
-
         let include_columns = matches!(depth, ObjectDepth::All | ObjectDepth::Columns);
         let scan = (depth != ObjectDepth::Schemas).then(|| TableScan {
             table_name: table_name.map(filter),
@@ -357,41 +344,44 @@ impl Connection for BigQueryConnection {
             },
             item: "table metadata",
         });
-        let column_name = column_name.map(filter);
-        let Some(scanned) = self.scan_catalog(&operation, &catalog, db_schema.map(filter), scan)?
-        else {
-            return empty(operation);
-        };
-        let db_schemas = scanned
-            .into_iter()
-            .map(|(name, tables)| {
-                let tables = tables
-                    .map(|tables| {
-                        tables
-                            .into_iter()
-                            .map(|table| {
-                                object_table(
-                                    table.name,
-                                    table.table_type,
-                                    table.metadata,
-                                    include_columns,
-                                    column_name,
-                                )
-                            })
-                            .collect::<Result<Vec<_>>>()
-                    })
-                    .transpose()?;
-                Ok(ObjectDbSchema { name, tables })
-            })
-            .collect::<Result<Vec<_>>>()?;
-
-        Ok(buffered_operation_reader(
-            objects_reader(&[ObjectCatalog {
-                name: catalog.project_id.to_string(),
+        self.metadata_reader(|operation| {
+            let Some(catalog) = self.metadata_catalog(catalog.map(filter)) else {
+                return objects_reader(None);
+            };
+            let name = catalog.project_id.to_string();
+            if depth == ObjectDepth::Catalogs {
+                let exists =
+                    catalog.confirmed || self.catalog_exists(operation, &catalog.project_id)?;
+                return objects_reader(exists.then_some(ObjectCatalog {
+                    name,
+                    db_schemas: None,
+                }));
+            }
+            let Some(scanned) =
+                self.scan_catalog(operation, &catalog, db_schema.map(filter), scan)?
+            else {
+                return objects_reader(None);
+            };
+            let column_name = column_name.map(filter);
+            let db_schemas = scanned
+                .into_iter()
+                .map(|(name, tables)| {
+                    let tables = tables
+                        .map(|tables| {
+                            tables
+                                .into_iter()
+                                .map(|table| object_table(table, include_columns, column_name))
+                                .collect()
+                        })
+                        .transpose()?;
+                    Ok(ObjectDbSchema { name, tables })
+                })
+                .collect::<Result<_>>()?;
+            objects_reader(Some(ObjectCatalog {
+                name,
                 db_schemas: Some(db_schemas),
-            }])?,
-            operation,
-        ))
+            }))
+        })
     }
 
     fn get_table_schema(
@@ -400,64 +390,60 @@ impl Connection for BigQueryConnection {
         db_schema: Option<&str>,
         table_name: &str,
     ) -> Result<Schema> {
-        let operation = self.cancellation.begin();
-        let (project_id, dataset_id, table_name) = resolve_table_reference(
-            self.name_catalog(),
-            self.context.current_schema.as_deref(),
-            catalog,
-            db_schema,
-            table_name,
-        )?;
-        // BASIC includes the schema and dbt's relation configuration. Requesting storage
-        // statistics also makes BigQuery collect accounting data this schema never reports.
-        let table = self
-            .context
-            .runtime
-            .block_on(self.metadata_client()?.get_table(
-                Some(&operation),
-                TableId {
-                    project_id: project_id.as_str(),
-                    dataset_id,
-                    table_id: table_name,
-                },
-                TableView::Configuration,
-            ))
-            .map_err(|source| {
-                table_metadata_error(project_id.as_str(), dataset_id, table_name, source)
-            })?;
-        // A table created without columns has no `schema`; a view has none only when its SQL no
-        // longer compiles, which an empty schema would hide.
-        let no_columns = TableSchema::default();
-        let table_schema = match &table.schema {
-            Some(table_schema) => table_schema,
-            None if ![VIEW, MATERIALIZED_VIEW].contains(&table.table_type.as_str()) => &no_columns,
-            None => {
-                return Err(error(
-                    format!(
-                        "BigQuery returned view metadata without a schema for \
-                         {project_id}.{dataset_id}.{table_name}; its SQL may no longer compile"
-                    ),
-                    Status::InvalidData,
-                ));
-            }
-        };
-        let schema = convert_schema(table_schema)
-            .map(|schema| Arc::unwrap_or_clone(schema).with_metadata(table_schema_metadata(table)));
-        operation.finish();
-        schema
+        self.cancellation.run(|operation| {
+            let (project_id, dataset_id, table_name) = resolve_table_reference(
+                self.name_catalog(),
+                self.context.current_schema.as_deref(),
+                catalog,
+                db_schema,
+                table_name,
+            )?;
+            // BASIC includes the schema and dbt's relation configuration. Requesting storage
+            // statistics also makes BigQuery collect accounting data this schema never reports.
+            let table = self
+                .context
+                .runtime
+                .block_on(self.metadata_client()?.get_table(
+                    Some(operation),
+                    TableId {
+                        project_id: project_id.as_str(),
+                        dataset_id,
+                        table_id: table_name,
+                    },
+                    TableView::Configuration,
+                ))
+                .map_err(|source| {
+                    table_metadata_error(project_id.as_str(), dataset_id, table_name, source)
+                })?;
+            // A table created without columns has no `schema`; a view has none only when its SQL
+            // no longer compiles, which an empty schema would hide.
+            let no_columns = TableSchema::default();
+            let table_schema = match &table.schema {
+                Some(table_schema) => table_schema,
+                None if ![VIEW, MATERIALIZED_VIEW].contains(&table.table_type.as_str()) => {
+                    &no_columns
+                }
+                None => {
+                    return Err(error(
+                        format!(
+                            "BigQuery returned view metadata without a schema for \
+                             {project_id}.{dataset_id}.{table_name}; its SQL may no longer compile"
+                        ),
+                        Status::InvalidData,
+                    ));
+                }
+            };
+            let schema = convert_schema(table_schema)?;
+            Ok(Arc::unwrap_or_clone(schema).with_metadata(table_schema_metadata(table)))
+        })
     }
 
     fn get_table_types(&self) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
-        let operation = self.cancellation.begin();
-        Ok(buffered_operation_reader(table_types_reader()?, operation))
+        self.metadata_reader(|_| table_types_reader())
     }
 
     fn get_statistic_names(&self) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
-        let operation = self.cancellation.begin();
-        Ok(buffered_operation_reader(
-            statistic_names_reader()?,
-            operation,
-        ))
+        self.metadata_reader(|_| statistic_names_reader())
     }
 
     fn get_statistics(
@@ -469,17 +455,6 @@ impl Connection for BigQueryConnection {
         // approximate values regardless, and each row reports its own exactness.
         _approximate: bool,
     ) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
-        let operation = self.cancellation.begin();
-        let empty = |operation| {
-            Ok(buffered_operation_reader(
-                statistics_reader(&[])?,
-                operation,
-            ))
-        };
-        let Some(catalog) = self.metadata_catalog(catalog.map(SqlPattern::new)) else {
-            return empty(operation);
-        };
-
         // BigQuery describes views and external tables with zero rows and zero bytes, even over
         // a non-empty source (observed, not documented), which would read as exact empty tables.
         // They get no statistics, as with Go's `INFORMATION_SCHEMA.PARTITIONS` source.
@@ -489,35 +464,32 @@ impl Connection for BigQueryConnection {
             describe: Some(TableView::StorageStats),
             item: "table statistics",
         };
-        let Some(scanned) = self.scan_catalog(
-            &operation,
-            &catalog,
-            db_schema.map(SqlPattern::new),
-            Some(scan),
-        )?
-        else {
-            return empty(operation);
-        };
-        let db_schemas = scanned
-            .into_iter()
-            .map(|(name, tables)| {
-                let mut statistics = Vec::new();
-                for table in tables.unwrap_or_default() {
-                    if let Some(metadata) = &table.metadata {
-                        table_statistics(table.name, metadata, &mut statistics);
+        self.metadata_reader(|operation| {
+            let Some(catalog) = self.metadata_catalog(catalog.map(SqlPattern::new)) else {
+                return statistics_reader(None);
+            };
+            let db_schema = db_schema.map(SqlPattern::new);
+            let Some(scanned) = self.scan_catalog(operation, &catalog, db_schema, Some(scan))?
+            else {
+                return statistics_reader(None);
+            };
+            let db_schemas = scanned
+                .into_iter()
+                .map(|(name, tables)| {
+                    let mut statistics = Vec::new();
+                    for table in tables.unwrap_or_default() {
+                        if let Some(metadata) = &table.metadata {
+                            table_statistics(table.name, metadata, &mut statistics);
+                        }
                     }
-                }
-                StatisticDbSchema { name, statistics }
-            })
-            .collect();
-
-        Ok(buffered_operation_reader(
-            statistics_reader(&[StatisticCatalog {
+                    StatisticDbSchema { name, statistics }
+                })
+                .collect();
+            statistics_reader(Some(StatisticCatalog {
                 name: catalog.project_id.to_string(),
                 db_schemas,
-            }])?,
-            operation,
-        ))
+            }))
+        })
     }
 
     // A cancel finds an operation to accept, but neither call is cancellable; see

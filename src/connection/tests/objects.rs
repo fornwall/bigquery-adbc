@@ -698,19 +698,18 @@ fn column_ordinals_number_the_table_rather_than_the_filtered_result() {
         .unwrap()
     };
     let listed = |column_name| {
-        object_table(
-            "events".to_owned(),
-            "TABLE",
-            Some(metadata()),
-            true,
-            column_name,
-        )
-        .unwrap()
-        .columns
-        .expect("a described table lists its columns")
-        .into_iter()
-        .map(|column| (column.field.name, column.ordinal_position))
-        .collect::<Vec<_>>()
+        let table = ScannedTable {
+            name: "events".to_owned(),
+            table_type: "TABLE",
+            metadata: Some(metadata()),
+        };
+        object_table(table, true, column_name)
+            .unwrap()
+            .columns
+            .expect("a described table lists its columns")
+            .into_iter()
+            .map(|column| (column.field.name, column.ordinal_position))
+            .collect::<Vec<_>>()
     };
     assert_eq!(
         listed(None),
@@ -730,14 +729,12 @@ fn column_ordinals_number_the_table_rather_than_the_filtered_result() {
 fn object_table_lists_an_object_whose_metadata_has_no_schema() {
     // A view whose SQL no longer compiles comes back without a schema; get_objects has no
     // per-object failure, so the view is listed with no columns.
-    let table = object_table(
-        "broken_view".to_owned(),
-        "VIEW",
-        Some(Table::default()),
-        true,
-        None,
-    )
-    .unwrap();
+    let view = ScannedTable {
+        name: "broken_view".to_owned(),
+        table_type: "VIEW",
+        metadata: Some(Table::default()),
+    };
+    let table = object_table(view, true, None).unwrap();
     assert_eq!(table.table_type, "VIEW");
     assert_eq!(table.columns.as_ref().map(Vec::len), Some(0));
 }

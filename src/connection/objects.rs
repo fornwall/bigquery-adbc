@@ -1,25 +1,23 @@
-//! ADBC object metadata representation and Arrow conversion.
-//!
-//! The model here is what `GetObjects` reports; [`rows`] translates one listed BigQuery table
-//! into it.
-
-mod rows;
-
-pub(super) use rows::object_table;
+//! The `GetObjects` result: the model it reports, the translation of one scanned BigQuery table
+//! into it, and its Arrow conversion.
 
 use std::sync::Arc;
 
-use adbc_core::error::Result;
+use adbc_core::error::{Result, Status};
 use adbc_core::schemas;
-use arrow_array::{ArrayRef, Int16Array, RecordBatchReader, StringArray, StructArray};
+use arrow_array::{ArrayRef, Int16Array, RecordBatch, RecordBatchReader, StringArray, StructArray};
 
 use super::arrow::{
-    boolean_column, catalog_batch, int16_column, int32_column, nested_list_array, nested_struct,
-    optional_int16_column, optional_int32_column, optional_string_column, string_column,
-    struct_fields,
+    boolean_column, int16_column, int32_column, nested_list_array, nested_struct,
+    optional_int16_column, optional_int32_column, optional_string_column, single_batch_reader,
+    string_column, struct_fields,
 };
-use crate::rest::model::TableFieldSchema;
+use super::sql_pattern::SqlPattern;
+use super::table_metadata::ScannedTable;
+use crate::error::error;
+use crate::rest::model::{TableConstraints, TableFieldSchema, TableSchema};
 use crate::types::BigQueryType;
+use crate::types::schema::googlesql_type_literal;
 
 #[derive(Debug)]
 pub(crate) struct ObjectCatalog {
@@ -77,20 +75,21 @@ pub(crate) struct ObjectColumnUsage {
 }
 
 pub(crate) fn objects_reader(
-    catalogs: &[ObjectCatalog],
+    catalog: Option<ObjectCatalog>,
 ) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
-    catalog_batch(
-        &schemas::GET_OBJECTS_SCHEMA,
-        catalogs,
+    let catalogs = nested_struct(
+        schemas::GET_OBJECTS_SCHEMA.fields(),
+        catalog.as_slice(),
         |catalog| catalog.name.as_str(),
         |catalog| catalog.db_schemas.as_deref(),
         build_db_schemas,
-    )
+    )?;
+    Ok(single_batch_reader(RecordBatch::from(catalogs)))
 }
 
 fn build_db_schemas(db_schemas: &[&ObjectDbSchema]) -> Result<StructArray> {
     nested_struct(
-        &schemas::OBJECTS_DB_SCHEMA_SCHEMA,
+        &struct_fields(&schemas::OBJECTS_DB_SCHEMA_SCHEMA),
         db_schemas,
         |schema| schema.name.as_str(),
         |schema| schema.tables.as_deref(),
@@ -268,6 +267,111 @@ fn build_column_usage(usages: &[&ObjectColumnUsage]) -> Result<StructArray> {
         ],
         None,
     )?)
+}
+
+/// Builds a table row; skipped metadata yields null columns and constraints.
+pub(super) fn object_table(
+    table: ScannedTable,
+    include_columns: bool,
+    column_name: Option<SqlPattern<'_>>,
+) -> Result<ObjectTable> {
+    let ScannedTable {
+        name,
+        table_type,
+        metadata,
+    } = table;
+    let (columns, constraints) = match metadata {
+        None => (None, None),
+        Some(metadata) => (
+            include_columns.then(|| object_columns(metadata.schema, column_name)),
+            Some(object_constraints(
+                metadata.table_constraints.unwrap_or_default(),
+            )?),
+        ),
+    };
+    Ok(ObjectTable {
+        name,
+        table_type,
+        columns,
+        constraints,
+    })
+}
+
+/// The columns `column_name` keeps of a described table, numbered by their place in the whole
+/// table.
+fn object_columns(
+    schema: Option<TableSchema>,
+    column_name: Option<SqlPattern<'_>>,
+) -> Vec<ObjectColumn> {
+    // adbc.h gives get_objects no per-object failure, so an object described without a schema
+    // (such as a view whose SQL no longer compiles) is listed with no columns. get_table_schema
+    // reports the missing schema as an error.
+    let fields = schema.unwrap_or_default().fields;
+    (1..)
+        .zip(fields)
+        .filter(|(_, field)| column_name.is_none_or(|pattern| pattern.matches(&field.name)))
+        .map(|(ordinal_position, field)| {
+            // `get_table_schema`'s GoogleSQL spelling, or the REST one for a type the driver does
+            // not implement: `get_objects` has no per-object failure to report it with.
+            let type_name = googlesql_type_literal(&field).unwrap_or_else(|| field.r#type.clone());
+            ObjectColumn {
+                field,
+                ordinal_position,
+                type_name,
+            }
+        })
+        .collect()
+}
+
+/// A reference component BigQuery omitted, as the null the ADBC schema reserves for it.
+///
+/// An omitted `TableReference` field decodes to the empty string, which a consumer would resolve
+/// as a name instead of falling back to the current catalog or schema.
+fn absent_as_null(component: &str) -> Option<String> {
+    (!component.is_empty()).then(|| component.to_owned())
+}
+
+fn object_constraints(constraints: TableConstraints) -> Result<Vec<ObjectConstraint>> {
+    let mut objects = Vec::with_capacity(
+        usize::from(constraints.primary_key.is_some()) + constraints.foreign_keys.len(),
+    );
+    if let Some(primary_key) = constraints.primary_key {
+        objects.push(ObjectConstraint {
+            name: None,
+            constraint_type: "PRIMARY KEY",
+            column_names: primary_key.columns,
+            column_usage: None,
+        });
+    }
+    for foreign_key in constraints.foreign_keys {
+        let referenced_table = foreign_key.referenced_table.ok_or_else(|| {
+            error(
+                format!(
+                    "BigQuery returned foreign key {:?} without a referenced table",
+                    foreign_key.name
+                ),
+                Status::InvalidData,
+            )
+        })?;
+        let mut column_names = Vec::with_capacity(foreign_key.column_references.len());
+        let mut column_usage = Vec::with_capacity(foreign_key.column_references.len());
+        for reference in foreign_key.column_references {
+            column_names.push(reference.referencing_column);
+            column_usage.push(ObjectColumnUsage {
+                catalog: absent_as_null(&referenced_table.project_id),
+                db_schema: absent_as_null(&referenced_table.dataset_id),
+                table: referenced_table.table_id.clone(),
+                column: reference.referenced_column,
+            });
+        }
+        objects.push(ObjectConstraint {
+            name: (!foreign_key.name.is_empty()).then_some(foreign_key.name),
+            constraint_type: "FOREIGN KEY",
+            column_names,
+            column_usage: Some(column_usage),
+        });
+    }
+    Ok(objects)
 }
 
 #[cfg(test)]
