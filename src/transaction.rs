@@ -229,12 +229,7 @@ impl TransactionState {
             }
             State::ManualIdle(session_id) => {
                 let session_id = session_id.take();
-                *state = State::ManualStarting;
-                drop(state);
-                // The drop restoration matches `QueryStart::failed`: whether the session survived
-                // the interrupted start is unknown, so it is not reused.
-                let transition = Transition::new(self, State::ManualIdle(None));
-                Ok(QueryTransaction::Start(session_id, QueryStart(transition)))
+                Ok(QueryTransaction::Start(session_id, self.starting(state)))
             }
             State::ManualStarting | State::ManualFinishing => Err(transition_in_progress()),
             State::Released => Err(connection_released()),
@@ -290,7 +285,7 @@ impl TransactionState {
     /// query of the statement that began it because the session had ended. `None` once another
     /// statement has been handed the transaction, which then ended with whatever it ran.
     fn begin_replacing(&self, ended: &str) -> Option<QueryStart<'_>> {
-        let mut state = self.state();
+        let state = self.state();
         let State::ManualActive {
             session_id,
             joined: false,
@@ -299,13 +294,16 @@ impl TransactionState {
         else {
             return None;
         };
-        if **session_id != *ended {
-            return None;
-        }
+        (**session_id == *ended).then(|| self.starting(state))
+    }
+
+    /// Marks a transaction as starting until the returned [`QueryStart`] completes. Dropped
+    /// uncompleted, it settles idle without a session, as `QueryStart::failed(None)` would:
+    /// whether the session survived the interrupted start is unknown, so it is not reused.
+    fn starting(&self, mut state: MutexGuard<'_, State>) -> QueryStart<'_> {
         *state = State::ManualStarting;
         drop(state);
-        let transition = Transition::new(self, State::ManualIdle(None));
-        Some(QueryStart(transition))
+        QueryStart(Transition::new(self, State::ManualIdle(None)))
     }
 
     pub(crate) fn begin_finish(&self, action: FinishAction) -> Result<FinishTransaction<'_>> {
