@@ -44,11 +44,14 @@ impl BigQueryDriver {
             idle_pools: IdlePools::new(),
         })
     }
+}
 
-    /// A new database on the driver's runtime. A `fork` child inherits the C ABI's process-wide
-    /// driver without the runtime's workers, so each database it opens starts a runtime of its
-    /// own, with no pools to share.
-    fn database(&mut self) -> Result<BigQueryDatabase> {
+impl Driver for BigQueryDriver {
+    type DatabaseType = BigQueryDatabase;
+
+    /// A `fork` child inherits the C ABI's process-wide driver without the runtime's workers, so
+    /// each database it opens starts a runtime of its own, with no pools to share.
+    fn new_database(&mut self) -> Result<Self::DatabaseType> {
         if self.runtime.orphaned() {
             self.runtime = new_runtime()?;
             self.idle_pools = IdlePools::new();
@@ -58,34 +61,18 @@ impl BigQueryDriver {
             self.idle_pools.clone(),
         ))
     }
-}
-
-impl Driver for BigQueryDriver {
-    type DatabaseType = BigQueryDatabase;
-
-    fn new_database(&mut self) -> Result<Self::DatabaseType> {
-        self.database()
-    }
 
     fn new_database_with_opts(
         &mut self,
         opts: impl IntoIterator<Item = (OptionDatabase, OptionValue)>,
     ) -> Result<Self::DatabaseType> {
-        let mut database = self.database()?;
+        let mut database = self.new_database()?;
         // The URI goes first so explicit options override it whatever their order; of several
-        // URIs the last wins, as repeated set_option calls would.
-        let mut uri = None;
-        let mut explicit = Vec::new();
-        for (key, value) in opts {
-            match key {
-                OptionDatabase::Uri => uri = Some(value),
-                key => explicit.push((key, value)),
-            }
-        }
-        if let Some(uri) = uri {
-            database.set_option(OptionDatabase::Uri, uri)?;
-        }
-        for (key, value) in explicit {
+        // URIs only the last is applied.
+        let (uris, explicit): (Vec<_>, Vec<_>) = opts
+            .into_iter()
+            .partition(|(key, _)| *key == OptionDatabase::Uri);
+        for (key, value) in uris.into_iter().last().into_iter().chain(explicit) {
             database.set_option(key, value)?;
         }
         Ok(database)
@@ -137,10 +124,6 @@ impl BigQueryDatabase {
             clients: OnceLock::from(Arc::clone(self.clients())),
             uri: self.uri.clone(),
         }
-    }
-
-    fn invalidate_clients(&mut self) {
-        self.clients.take();
     }
 }
 

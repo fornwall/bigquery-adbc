@@ -43,7 +43,7 @@ impl BigQueryDatabase {
         self.config = staged;
         // Never retain credentials in the read-back URI.
         self.uri = Some(Secret::from(redact_uri(uri)));
-        self.invalidate_clients();
+        self.clients.take();
         Ok(())
     }
 }
@@ -92,32 +92,20 @@ fn apply_option(
             config.location = nonempty(value);
             return Ok(false);
         }
-        O::AllowUntrustedEndpoint => {
-            config.allow_untrusted_endpoint = parse_boolean(key, &value)?;
-        }
-        O::AuthenticationType => {
-            config.authentication_type = parse_enum(key, &value)?;
-        }
+        O::AllowUntrustedEndpoint => config.allow_untrusted_endpoint = parse_boolean(key, &value)?,
+        O::AuthenticationType => config.authentication_type = parse_enum(key, &value)?,
         O::AuthenticationCredentials => {
             config.credentials = nonempty(value);
             config.credentials_from_uri = false;
         }
         O::AuthenticationCredentialsType => {
-            config.credentials_type = if value.is_empty() {
-                None
-            } else {
-                Some(parse_enum(key, &value)?)
-            };
+            config.credentials_type = (!value.is_empty())
+                .then(|| parse_enum(key, &value))
+                .transpose()?;
         }
-        O::AuthenticationClientId => {
-            config.user_authentication.client_id = nonempty(value);
-        }
-        O::AuthenticationClientSecret => {
-            config.user_authentication.client_secret = nonempty(value);
-        }
-        O::AuthenticationRefreshToken => {
-            config.user_authentication.refresh_token = nonempty(value);
-        }
+        O::AuthenticationClientId => config.user_authentication.client_id = nonempty(value),
+        O::AuthenticationClientSecret => config.user_authentication.client_secret = nonempty(value),
+        O::AuthenticationRefreshToken => config.user_authentication.refresh_token = nonempty(value),
         O::AuthenticationAccessToken => config.access_token = nonempty(value),
         O::AuthenticationAccessTokenEndpoint => {
             reject_whitespace(key, &value, "a token endpoint URL")?;
@@ -186,11 +174,9 @@ fn apply_option(
             config.impersonation.scopes = parse_comma_separated(key, &value, "OAuth scope URLs")?;
         }
         O::ImpersonationLifetime => {
-            config.impersonation.lifetime = if value.is_empty() {
-                None
-            } else {
-                Some(parse_impersonation_lifetime(key, &value)?)
-            };
+            config.impersonation.lifetime = (!value.is_empty())
+                .then(|| parse_impersonation_lifetime(key, &value))
+                .transpose()?;
         }
         O::UserAgent => {
             // What an HTTP header value admits, short of tabs and non-ASCII bytes that some
@@ -273,7 +259,7 @@ impl Optionable for BigQueryDatabase {
             Some(option) => {
                 let value = string_value(key.as_ref(), value)?;
                 if apply_option(&mut self.config, option, key.as_ref(), value)? {
-                    self.invalidate_clients();
+                    self.clients.take();
                 }
                 Ok(())
             }
@@ -296,31 +282,26 @@ impl Optionable for BigQueryDatabase {
     }
 
     fn get_option_bytes(&self, key: Self::Option) -> Result<Vec<u8>> {
-        Err(unknown_or_wrong_type(
-            "database",
-            key.as_ref(),
-            database_option_kind(&key),
-            "bytes",
-        ))
+        Err(not_a_string(&key, "bytes"))
     }
 
     fn get_option_int(&self, key: Self::Option) -> Result<i64> {
-        Err(unknown_or_wrong_type(
-            "database",
-            key.as_ref(),
-            database_option_kind(&key),
-            "an integer",
-        ))
+        Err(not_a_string(&key, "an integer"))
     }
 
     fn get_option_double(&self, key: Self::Option) -> Result<f64> {
-        Err(unknown_or_wrong_type(
-            "database",
-            key.as_ref(),
-            database_option_kind(&key),
-            "a double",
-        ))
+        Err(not_a_string(&key, "a double"))
     }
+}
+
+/// Every readable database option is a string, so a typed read fails as unknown or mistyped.
+fn not_a_string(key: &OptionDatabase, requested: &str) -> adbc_core::error::Error {
+    unknown_or_wrong_type(
+        "database",
+        key.as_ref(),
+        database_option_kind(key),
+        requested,
+    )
 }
 
 fn database_option_key(key: &OptionDatabase) -> Option<BigQueryDatabaseOption> {

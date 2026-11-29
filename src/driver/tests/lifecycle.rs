@@ -46,7 +46,7 @@ fn anonymous_mock_configuration_builds_every_client_and_invalidates_atomically()
         ServiceEndpointKind::Storage,
         Some(Arc::from("http://127.0.0.1:2")),
     );
-    database.invalidate_clients();
+    database.clients.take();
 
     let original = database.clients().clone();
     assert_all_clients_build(&database);
