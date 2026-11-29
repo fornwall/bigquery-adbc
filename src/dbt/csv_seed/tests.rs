@@ -20,10 +20,10 @@ fn load_fields(fields: Vec<Field>) -> JsonValue {
 }
 
 /// One nullable load column of `type`, with `parameters` such as a precision.
-fn column(name: &str, r#type: &str, parameters: JsonValue) -> JsonValue {
+fn column(name: &str, r#type: &str, parameters: &[(&str, &str)]) -> JsonValue {
     let mut column = json!({"name": name, "type": r#type, "mode": "NULLABLE"});
-    if let (Some(column), JsonValue::Object(parameters)) = (column.as_object_mut(), parameters) {
-        column.extend(parameters);
+    for &(key, value) in parameters {
+        column[key] = value.into();
     }
     column
 }
@@ -54,34 +54,26 @@ fn declared_column_types_become_the_load_schema_exactly() {
     assert_eq!(
         fields,
         json!([
-            column("id", "INTEGER", json!({})),
-            column(
-                "amount",
-                "NUMERIC",
-                json!({"precision": "12", "scale": "2"})
-            ),
-            column("whole", "NUMERIC", json!({"precision": "8"})),
-            column("plain", "NUMERIC", json!({})),
-            column(
-                "aliased",
-                "NUMERIC",
-                json!({"precision": "20", "scale": "4"})
-            ),
+            column("id", "INTEGER", &[]),
+            column("amount", "NUMERIC", &[("precision", "12"), ("scale", "2")]),
+            column("whole", "NUMERIC", &[("precision", "8")]),
+            column("plain", "NUMERIC", &[]),
+            column("aliased", "NUMERIC", &[("precision", "20"), ("scale", "4")]),
             column(
                 "widest",
                 "BIGNUMERIC",
-                json!({"precision": "76", "scale": "38"})
+                &[("precision", "76"), ("scale", "38")]
             ),
-            column("huge", "BIGNUMERIC", json!({})),
-            column("happened_at", "TIMESTAMP", json!({})),
-            column("day", "DATE", json!({})),
-            column("active", "BOOLEAN", json!({})),
-            column("label", "STRING", json!({"maxLength": "100"})),
-            column("payload", "BYTES", json!({"maxLength": "16"})),
-            column("duration", "INTERVAL", json!({})),
-            column("text_value", "STRING", json!({})),
-            column("float_value", "FLOAT", json!({})),
-            column("integer_value", "INTEGER", json!({})),
+            column("huge", "BIGNUMERIC", &[]),
+            column("happened_at", "TIMESTAMP", &[]),
+            column("day", "DATE", &[]),
+            column("active", "BOOLEAN", &[]),
+            column("label", "STRING", &[("maxLength", "100")]),
+            column("payload", "BYTES", &[("maxLength", "16")]),
+            column("duration", "INTERVAL", &[]),
+            column("text_value", "STRING", &[]),
+            column("float_value", "FLOAT", &[]),
+            column("integer_value", "INTEGER", &[]),
         ])
     );
 }
@@ -218,15 +210,15 @@ fn undeclared_columns_take_the_type_their_arrow_type_implies() {
         fields,
         json!([
             {"name": "id", "type": "INTEGER", "mode": "REQUIRED"},
-            column("active", "BOOLEAN", json!({})),
-            column("day", "DATE", json!({})),
-            column("text", "STRING", json!({})),
-            column("overridden_text", "STRING", json!({})),
-            column("amount", "NUMERIC", json!({"precision": "10", "scale": "2"})),
-            column("local_time", "DATETIME", json!({})),
-            column("document", "JSON", json!({})),
-            column("location", "GEOGRAPHY", json!({})),
-            column("widest", "BIGNUMERIC", json!({})),
+            column("active", "BOOLEAN", &[]),
+            column("day", "DATE", &[]),
+            column("text", "STRING", &[]),
+            column("overridden_text", "STRING", &[]),
+            column("amount", "NUMERIC", &[("precision", "10"), ("scale", "2")]),
+            column("local_time", "DATETIME", &[]),
+            column("document", "JSON", &[]),
+            column("location", "GEOGRAPHY", &[]),
+            column("widest", "BIGNUMERIC", &[]),
         ])
     );
 }
