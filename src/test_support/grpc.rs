@@ -13,7 +13,7 @@
 //! Read and write requests must name a stream issued by this server; other names return
 //! `NOT_FOUND`. This verifies that recovery resumes the original stream.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use arrow_array::RecordBatch;
@@ -26,6 +26,7 @@ use http::{HeaderMap, Request, Response};
 
 use crate::arrow_ipc_bigquery::reader::{decode_record_batch_message, decode_schema};
 use crate::arrow_ipc_bigquery::writer::{Writer, encode_schema};
+use crate::lock;
 use crate::runtime::SharedRuntime;
 
 /// gRPC status codes this mock hands out. `OK` ends a stream that ran to completion.
@@ -252,10 +253,6 @@ impl StorageMock {
         let state = lock(&self.state);
         (state.created_streams, state.attached_streams)
     }
-}
-
-fn lock(state: &Arc<Mutex<MockState>>) -> MutexGuard<'_, MockState> {
-    state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 async fn serve(listener: std::net::TcpListener, plan: Arc<MockPlan>, state: Arc<Mutex<MockState>>) {

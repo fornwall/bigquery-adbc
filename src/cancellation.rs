@@ -2,7 +2,7 @@
 
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use adbc_core::CancelHandle;
@@ -14,6 +14,7 @@ use tokio::sync::Notify;
 use crate::clients::ClientState;
 use crate::diag::diag;
 use crate::error::{error, invalid_state, job_name};
+use crate::lock;
 use crate::rest::jobs::JobReference;
 use crate::runtime::{DetachedTask, INHERITED_ACROSS_FORK, SharedRuntime};
 
@@ -41,11 +42,6 @@ impl Cancellation {
             cancel_timeout: Duration::from_secs(30),
             active: Mutex::new(Vec::new()),
         })
-    }
-
-    fn active(&self) -> MutexGuard<'_, Vec<Weak<OperationInner>>> {
-        // The active list is plain data a panic cannot leave torn; recover a poisoned guard.
-        self.active.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Begins an operation that supersedes the ones already running on this object.
@@ -90,7 +86,7 @@ impl Cancellation {
         // reference, and `OperationInner::drop` takes the same lock.
         let mut previous = Vec::new();
         {
-            let mut active = self.active();
+            let mut active = lock(&self.active);
             active.retain(|operation| {
                 let Some(operation) = operation.upgrade() else {
                     return false;
@@ -103,7 +99,7 @@ impl Cancellation {
         }
         for previous in previous {
             if supersedes && previous.supersedable {
-                previous.cancel_local();
+                previous.cancelled.set();
                 self.cancel_job_in_background(&previous, Some(&previous));
             }
         }
@@ -218,7 +214,7 @@ impl Cancellation {
     }
 
     fn finish(&self, operation: &OperationInner) {
-        self.active().retain(|active| {
+        lock(&self.active).retain(|active| {
             active.strong_count() > 0 && !std::ptr::eq(active.as_ptr(), operation)
         });
     }
@@ -231,8 +227,7 @@ impl Cancellation {
     }
 
     fn try_cancel(self: &Arc<Self>) -> Result<()> {
-        let mut operations = self
-            .active()
+        let mut operations = lock(&self.active)
             .iter()
             .filter_map(Weak::upgrade)
             .collect::<Vec<_>>();
@@ -249,7 +244,7 @@ impl Cancellation {
         // never leave a later concurrent partition reader running while Cancel is already active.
         let mut jobs = Vec::with_capacity(operations.len());
         for operation in &operations {
-            operation.cancel_local();
+            operation.cancelled.set();
             if let Some((reference, provisional)) = operation.job_to_cancel() {
                 jobs.push((operation.clone(), reference, provisional));
             }
@@ -394,7 +389,7 @@ impl Operation {
         if self.inner.finished.swap(true, Ordering::AcqRel) {
             return;
         }
-        self.inner.cancel_local();
+        self.inner.cancelled.set();
         self.inner
             .owner
             .cancel_job_in_background(&self.inner, Some(&self.inner));
@@ -417,22 +412,13 @@ struct OperationInner {
 }
 
 impl OperationInner {
-    fn job(&self) -> MutexGuard<'_, Option<RegisteredJob>> {
-        // The job slot is a plain Option a panic cannot leave torn; recover a poisoned guard.
-        self.job.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn cancel_local(&self) {
-        self.cancelled.set();
-    }
-
     /// Publishes a reference and claims its remote cancel when cancellation already won.
     ///
     /// A later response may add the location to an otherwise identical job. That canonical
     /// identity needs its own cancellation request: the earlier location-less request may have
     /// reached the wrong region. Re-registering the exact same identity remains idempotent here.
     fn register_job(&self, reference: &JobReference, state: JobState) -> Option<JobReference> {
-        let mut job = self.job();
+        let mut job = lock(&self.job);
         // Decided under the job lock, which a cancel takes after setting the flag: either the
         // cancel finds this identity, or this sees the flag and leaves nothing to cancel.
         if state == JobState::Provisional && self.cancelled.is_set() {
@@ -453,18 +439,16 @@ impl OperationInner {
             }
             _ => state,
         };
-        if job
-            .as_ref()
-            .is_none_or(|registered| registered.reference != *reference)
-        {
-            *job = Some(RegisteredJob {
-                reference: reference.clone(),
-                cancel_started: false,
-                state,
-                confirmation_retry_started: false,
-            });
-        } else if let Some(registered) = job.as_mut() {
-            registered.state = state;
+        match job.as_mut() {
+            Some(registered) if registered.reference == *reference => registered.state = state,
+            _ => {
+                *job = Some(RegisteredJob {
+                    reference: reference.clone(),
+                    cancel_started: false,
+                    state,
+                    confirmation_retry_started: false,
+                });
+            }
         }
         if !self.cancelled.is_set() {
             return None;
@@ -477,7 +461,7 @@ impl OperationInner {
     /// that settles as finished right after the claim must not make a provisional cancel's 404
     /// look like a failure to cancel a confirmed job.
     fn job_to_cancel(&self) -> Option<(JobReference, bool)> {
-        let mut job = self.job();
+        let mut job = lock(&self.job);
         let provisional = job
             .as_ref()
             .is_some_and(|job| job.state == JobState::Provisional);
@@ -487,7 +471,7 @@ impl OperationInner {
     /// Rearms a failed provisional cancel, and claims the one post-confirmation retry when the
     /// submission outcome became known while that first cancel was in flight.
     fn retry_failed_cancel(&self, reference: &JobReference) -> Option<JobReference> {
-        let mut job = self.job();
+        let mut job = lock(&self.job);
         let registered = job.as_mut()?;
         if registered.reference != *reference || registered.state == JobState::Finished {
             return None;

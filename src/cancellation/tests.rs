@@ -123,7 +123,7 @@ fn a_cancel_claim_keeps_the_state_it_claimed() {
     submitting
         .register_provisional_job(&job("never-created"))
         .unwrap();
-    submitting.inner.cancel_local();
+    submitting.inner.cancelled.set();
     let (claimed, provisional) = submitting.inner.job_to_cancel().unwrap();
     assert_eq!(claimed, job("never-created"));
     assert!(provisional);
@@ -294,7 +294,7 @@ fn cancelled_operation_readers_release_retained_buffers() {
         let inner = Box::new(RecordBatchIterator::new(
             std::iter::from_fn(move || {
                 assert!(during_read, "a cancelled reader must not be polled");
-                reading_operation.inner.cancel_local();
+                reading_operation.inner.cancelled.set();
                 Some(Ok(batch.clone()))
             }),
             schema.clone(),
@@ -347,9 +347,7 @@ fn failed_runtime_thread_cancel_rearms_the_same_confirmed_reference() {
     cancel_from_a_runtime_thread(&cancellation);
     seen.recv_timeout(EVENT_TIMEOUT).unwrap();
     let deadline = std::time::Instant::now() + EVENT_TIMEOUT;
-    while operation
-        .inner
-        .job()
+    while crate::lock(&operation.inner.job)
         .as_ref()
         .is_some_and(|job| job.cancel_started)
     {
@@ -626,7 +624,7 @@ fn canonical_references_preserve_terminal_status() {
         let canonical = JobReference::new("billing-project", Some("EU"), "job".to_owned());
         operation.register_job(&canonical).unwrap();
         {
-            let job = operation.inner.job();
+            let job = crate::lock(&operation.inner.job);
             let job = job.as_ref().unwrap();
             assert_eq!(job.reference, canonical);
             assert_eq!(job.state == super::JobState::Finished, completed);

@@ -104,3 +104,11 @@ pub use schema_metadata::{
     BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE, BIGQUERY_SCHEMA_METADATA_TOTAL_BYTES_BILLED,
 };
 pub use statement::BigQueryStatement;
+
+/// Locks `mutex`, recovering the guard a panicking holder poisoned. Only for state that every
+/// critical section leaves whole, so a panic cannot have exposed a half-made update.
+fn lock<T: ?Sized>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}

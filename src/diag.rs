@@ -13,11 +13,11 @@
 
 use std::fmt::Arguments;
 use std::io::Write as _;
+#[cfg(test)]
+use std::sync::Mutex;
 use std::sync::OnceLock;
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
-#[cfg(test)]
-use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::types::temporal::{SECONDS_PER_DAY, civil_from_days};
@@ -92,7 +92,7 @@ pub(crate) fn enabled(level: Level) -> bool {
 pub(crate) fn write(level: Level, message: Arguments<'_>) {
     #[cfg(test)]
     if CAPTURES.load(Ordering::SeqCst) > 0 {
-        captured().push(format!("{} {message}", level.name()));
+        crate::lock(&CAPTURED).push(format!("{} {message}", level.name()));
         return;
     }
     write_line(format_args!("{} {message}", level.name()));
@@ -106,11 +106,6 @@ static CAPTURES: AtomicUsize = AtomicUsize::new(0);
 #[cfg(test)]
 static CAPTURED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-#[cfg(test)]
-fn captured() -> MutexGuard<'static, Vec<String>> {
-    CAPTURED.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// Runs `run` with every level enabled and returns its result with the events written meanwhile,
 /// as `LEVEL message` lines, instead of writing them. Tests run in parallel, so the events of
 /// others are among them: match on text only your own events contain, such as a job ID.
@@ -121,9 +116,9 @@ pub(crate) fn capture<R>(run: impl FnOnce() -> R) -> (R, Vec<String>) {
     let _active = std::mem::DropGuard::new((), |()| {
         CAPTURES.fetch_sub(1, Ordering::SeqCst);
     });
-    let start = captured().len();
+    let start = crate::lock(&CAPTURED).len();
     let result = run();
-    (result, captured()[start..].to_vec())
+    (result, crate::lock(&CAPTURED)[start..].to_vec())
 }
 
 /// Format the whole line first so one write keeps it intact among other threads' output. Write
