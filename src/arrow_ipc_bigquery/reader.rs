@@ -53,15 +53,15 @@ enum Frame<'a> {
 
 /// Splits one complete IPC message from a BigQuery protobuf bytes field without copying it.
 fn parse_frame(encoded: &[u8]) -> Result<Frame<'_>, ArrowError> {
-    let first = encoded
-        .get(..4)
+    let (first, rest) = encoded
+        .split_first_chunk()
         .ok_or_else(|| ipc_error("truncated Arrow IPC message prefix"))?;
-    let first = u32::from_le_bytes(first.try_into().expect("four-byte slice"));
+    let first = u32::from_le_bytes(*first);
     let (prefix_length, metadata_length) = if first == u32::MAX {
-        let length = encoded
-            .get(4..8)
+        let length = rest
+            .first_chunk()
             .ok_or_else(|| ipc_error("truncated Arrow IPC continuation prefix"))?;
-        let length = u32::from_le_bytes(length.try_into().expect("four-byte slice"));
+        let length = u32::from_le_bytes(*length);
         if length == u32::MAX {
             return Err(ipc_error("repeated Arrow IPC continuation marker"));
         }
