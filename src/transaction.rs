@@ -1,7 +1,7 @@
 //! ADBC manual-commit transactions over BigQuery sessions: the state a connection shares with its
 //! statements, and the `BEGIN`, `COMMIT` and `ROLLBACK` statements that move it.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use adbc_core::constants::ADBC_CONNECTION_OPTION_AUTOCOMMIT;
@@ -162,7 +162,7 @@ impl Finish<'_> {
 impl TransactionState {
     fn state(&self) -> MutexGuard<'_, State> {
         // The enum remains valid if a holder panics, so a poisoned guard can be recovered.
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::lock(&self.state)
     }
 
     /// Whether autocommit is enabled; an error once the connection is released.

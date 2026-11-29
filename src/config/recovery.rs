@@ -1,7 +1,7 @@
 //! Recover from permanent token-cache failures by rebuilding the failed credential layer.
 
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use adbc_core::error::Result;
@@ -59,7 +59,7 @@ impl fmt::Debug for RecoveringCredentials {
 impl RecoveringCredentials {
     /// A poisoned lock is recovered: the slot is only ever assigned whole.
     fn current(&self) -> (u64, Credentials) {
-        let current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
+        let current = crate::lock(&self.current);
         (current.generation, current.credentials.clone())
     }
 
@@ -78,7 +78,7 @@ impl RecoveringCredentials {
         let build = tokio::task::spawn_blocking(move || rebuild().map_err(|error| error.message));
         let failure = match tokio::time::timeout(REBUILD_TIMEOUT, build).await {
             Ok(Ok(Ok(credentials))) => {
-                let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut current = crate::lock(&self.current);
                 current.generation += 1;
                 current.credentials = credentials.clone();
                 return Some(credentials);

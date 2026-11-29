@@ -1,7 +1,7 @@
 //! Shared HTTP connection pool with per-request deadlines and transfer progress timeouts.
 
 use std::borrow::Cow;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use adbc_core::error::{Error, Result, Status};
@@ -120,7 +120,7 @@ impl IdlePools {
     /// The pools, unless a `fork` child inherited them. A poisoned lock is recovered: it is held
     /// only to move one entry.
     fn pools(&self) -> Option<MutexGuard<'_, Vec<reqwest::Client>>> {
-        (self.process == process_id()).then(|| self.pools.lock().unwrap_or_else(PoisonError::into_inner))
+        (self.process == process_id()).then(|| crate::lock(&self.pools))
     }
 }
 
