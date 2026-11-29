@@ -695,34 +695,21 @@ fn destination_table<'a>(
 /// Accept dbt's placeholder tokens with comments and an optional final semicolon.
 fn matches_placeholder(mut query: &str, words: &[&str]) -> bool {
     for word in words {
-        let Some((token, tail)) = next_token(query) else {
+        let Some((token, tail)) = skip_comments(query).split_at_checked(word.len()) else {
             return false;
         };
-        if !token.eq_ignore_ascii_case(word) {
+        // A token ends at whitespace, a semicolon or a comment.
+        let ended = tail.is_empty()
+            || tail.starts_with(|character: char| character.is_whitespace())
+            || tail.starts_with(['#', ';'])
+            || tail.starts_with("--")
+            || tail.starts_with("/*");
+        if !ended || !token.eq_ignore_ascii_case(word) {
             return false;
         }
         query = tail;
     }
     has_no_statement(skip_comments(query).trim_prefix(';'))
-}
-
-/// Reads a token ending at whitespace, a semicolon or a comment; returns the unconsumed suffix.
-fn next_token(query: &str) -> Option<(&str, &str)> {
-    let rest = skip_comments(query);
-    if rest.is_empty() {
-        return None;
-    }
-    let end = rest
-        .char_indices()
-        .find(|(index, character)| {
-            character.is_whitespace()
-                || matches!(character, '#' | ';')
-                || rest
-                    .get(*index..)
-                    .is_some_and(|tail| tail.starts_with("--") || tail.starts_with("/*"))
-        })
-        .map_or(rest.len(), |(index, _)| index);
-    Some(rest.split_at(end))
 }
 
 #[cfg(test)]

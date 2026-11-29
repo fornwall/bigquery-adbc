@@ -61,6 +61,7 @@ fn dbt_dataset_operations_discard_placeholders_and_yield_to_real_sql() {
             "",
             "-- comment only",
             "NONE",
+            "none#hash",
             "/* before */ none /* middle */; # after",
         ] {
             set_option(&mut statement, option, value);
@@ -78,6 +79,7 @@ fn dbt_dataset_operations_discard_placeholders_and_yield_to_real_sql() {
         }
         for query in [
             "SELECT 1",
+            "nonesuch",
             "none of your business",
             "none; /* comment */ SELECT 2",
         ] {
