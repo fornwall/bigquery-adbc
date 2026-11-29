@@ -106,9 +106,7 @@ fn authenticated_request(
         let google_cloud_auth::credentials::CacheableResource::New { data: headers, .. } = headers
         else {
             return Err(
-                "Application Default Credentials returned no headers for a fresh request"
-                    .to_owned()
-                    .into(),
+                "Application Default Credentials returned no headers for a fresh request".into(),
             );
         };
         let response = reqwest::Client::builder()
@@ -693,14 +691,11 @@ fn numeric_authorized_view_grants_are_idempotent() {
             "repeating a numeric or canonical grant must leave exactly one authorization"
         );
         let etag = metadata["etag"].as_str().unwrap();
-        if let Some(first) = &first_etag {
-            assert_eq!(
-                etag, first,
-                "an existing grant must issue no dataset update"
-            );
-        } else {
-            first_etag = Some(etag.to_owned());
-        }
+        let first = first_etag.get_or_insert_with(|| etag.to_owned());
+        assert_eq!(
+            etag, first,
+            "an existing grant must issue no dataset update"
+        );
     }
 }
 

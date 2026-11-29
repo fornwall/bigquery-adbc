@@ -33,6 +33,15 @@ use crate::support::{
     scratch_table, set_option, str_at, strings, struct_at, ts_at, typed,
 };
 
+/// The precision and scale metadata a decimal column declares.
+fn declared_decimal(field: &Field) -> [Option<&str>; 2] {
+    [
+        BIGQUERY_FIELD_METADATA_PRECISION,
+        BIGQUERY_FIELD_METADATA_SCALE,
+    ]
+    .map(|key| field.metadata().get(key).map(String::as_str))
+}
+
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
 fn bulk_ingests_arrow_with_standard_lifecycle_modes() {
@@ -109,28 +118,15 @@ fn bulk_ingests_arrow_with_standard_lifecycle_modes() {
     // its Arrow type; the declared shape is metadata.
     let amount = table_schema.field(3);
     assert_eq!(amount.data_type(), &DataType::Decimal128(38, 9));
-    assert_eq!(
-        [
-            BIGQUERY_FIELD_METADATA_PRECISION,
-            BIGQUERY_FIELD_METADATA_SCALE
-        ]
-        .map(|key| amount.metadata().get(key).map(String::as_str)),
-        [Some("10"), Some("2")]
-    );
-    assert_eq!(
+    assert_eq!(declared_decimal(amount), [Some("10"), Some("2")]);
+    let max_length = |index: usize| {
         table_schema
-            .field(1)
+            .field(index)
             .metadata()
-            .get(BIGQUERY_FIELD_METADATA_MAX_LENGTH),
-        Some(&"16".to_owned())
-    );
-    assert_eq!(
-        table_schema
-            .field(2)
-            .metadata()
-            .get(BIGQUERY_FIELD_METADATA_MAX_LENGTH),
-        Some(&"8".to_owned())
-    );
+            .get(BIGQUERY_FIELD_METADATA_MAX_LENGTH)
+            .map(String::as_str)
+    };
+    assert_eq!([max_length(1), max_length(2)], [Some("16"), Some("8")]);
     // A batch built from the table's own schema appends to it: -1.00 read as NUMERIC's full
     // type fits the column's declared NUMERIC(10, 2) exactly.
     let round_trip_batch = RecordBatch::try_new(
@@ -488,21 +484,14 @@ fn bulk_ingests_decimals_by_value_domain() {
         table_schema
             .fields()
             .iter()
-            .map(|field| {
-                let metadata = |key| field.metadata().get(key).map(String::as_str);
-                (
-                    field.data_type(),
-                    metadata(BIGQUERY_FIELD_METADATA_PRECISION),
-                    metadata(BIGQUERY_FIELD_METADATA_SCALE),
-                )
-            })
+            .map(|field| (field.data_type(), declared_decimal(field)))
             .collect::<Vec<_>>(),
         [
-            (&numeric, Some("3"), Some("2")),
-            (&numeric, Some("5"), Some("0")),
-            (&bignumeric, Some("38"), Some("20")),
-            (&numeric, Some("38"), Some("9")),
-            (&bignumeric, Some("38"), Some("9")),
+            (&numeric, [Some("3"), Some("2")]),
+            (&numeric, [Some("5"), Some("0")]),
+            (&bignumeric, [Some("38"), Some("20")]),
+            (&numeric, [Some("38"), Some("9")]),
+            (&bignumeric, [Some("38"), Some("9")]),
         ]
     );
 
@@ -647,20 +636,15 @@ fn bulk_ingests_decimal_arrays_at_their_declared_scale() {
         let DataType::List(item) = field.data_type() else {
             panic!("expected an array column, found {}", field.data_type());
         };
-        let metadata = |key| field.metadata().get(key).map(String::as_str);
-        (
-            item.data_type().clone(),
-            metadata(BIGQUERY_FIELD_METADATA_PRECISION),
-            metadata(BIGQUERY_FIELD_METADATA_SCALE),
-        )
+        (item.data_type().clone(), declared_decimal(field))
     };
     assert_eq!(
         element(0),
-        (DataType::Decimal128(38, 9), Some("10"), Some("2"))
+        (DataType::Decimal128(38, 9), [Some("10"), Some("2")])
     );
     assert_eq!(
         element(1),
-        (DataType::Decimal256(76, 38), Some("48"), Some("10"))
+        (DataType::Decimal256(76, 38), [Some("48"), Some("10")])
     );
 
     let batch = query_batch(
@@ -1282,13 +1266,7 @@ fn a_table_read_under_its_schema_ingests_into_the_same_declared_decimals() {
             .unwrap()
             .fields()
             .iter()
-            .map(|field| {
-                let metadata = |key| field.metadata().get(key).cloned();
-                (
-                    metadata(BIGQUERY_FIELD_METADATA_PRECISION),
-                    metadata(BIGQUERY_FIELD_METADATA_SCALE),
-                )
-            })
+            .map(|field| declared_decimal(field).map(|value| value.map(str::to_owned)))
             .collect::<Vec<_>>()
     };
     assert_eq!(declared(&copy), declared(&source));

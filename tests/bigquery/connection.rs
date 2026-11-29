@@ -72,16 +72,20 @@ fn numeric_project_identifiers_work_for_queries_metadata_and_copies() {
     assert_eq!(query_i64(&mut connection, &answer), 42);
 }
 
-/// `SESSION_USER()` on the integration project, authenticated by `options`.
+/// `SESSION_USER()` on the integration project, authenticated by `authentication` and `options`.
 #[track_caller]
 fn session_user(
     what: &str,
+    authentication: BigQueryAuthenticationType,
     options: impl IntoIterator<Item = (OptionDatabase, OptionValue)>,
 ) -> String {
     let mut connection = open_database(
-        [db_option(BigQueryDatabaseOption::ProjectId, project())]
-            .into_iter()
-            .chain(options),
+        [
+            db_option(BigQueryDatabaseOption::ProjectId, project()),
+            db_option(BigQueryDatabaseOption::AuthenticationType, authentication),
+        ]
+        .into_iter()
+        .chain(options),
     )
     .new_connection()
     .unwrap_or_else(|error| panic!("{what}: {error}"));
@@ -105,11 +109,8 @@ fn queries_with_discrete_user_oauth_credentials() {
 
     let expected_principal = session_user(
         "discrete OAuth credentials",
+        BigQueryAuthenticationType::UserAuthentication,
         [
-            db_option(
-                BigQueryDatabaseOption::AuthenticationType,
-                BigQueryAuthenticationType::UserAuthentication,
-            ),
             db_option(BigQueryDatabaseOption::AuthenticationClientId, client_id),
             db_option(
                 BigQueryDatabaseOption::AuthenticationClientSecret,
@@ -143,11 +144,8 @@ fn queries_with_discrete_user_oauth_credentials() {
     ] {
         let principal = session_user(
             credential_form,
+            authentication_type,
             [
-                db_option(
-                    BigQueryDatabaseOption::AuthenticationType,
-                    authentication_type,
-                ),
                 db_option(
                     BigQueryDatabaseOption::AuthenticationCredentials,
                     credentials,
@@ -179,16 +177,11 @@ fn queries_with_discrete_user_oauth_credentials() {
     });
     let principal = session_user(
         "temporary access token",
-        [
-            db_option(
-                BigQueryDatabaseOption::AuthenticationType,
-                BigQueryAuthenticationType::TemporaryAccessToken,
-            ),
-            db_option(
-                BigQueryDatabaseOption::AuthenticationAccessToken,
-                access_token,
-            ),
-        ],
+        BigQueryAuthenticationType::TemporaryAccessToken,
+        [db_option(
+            BigQueryDatabaseOption::AuthenticationAccessToken,
+            access_token,
+        )],
     );
     assert_eq!(principal, expected_principal);
 }
@@ -221,11 +214,8 @@ fn queries_with_service_account_key_file_and_json_string() {
     ] {
         let principal = session_user(
             credential_form,
+            authentication_type,
             [
-                db_option(
-                    BigQueryDatabaseOption::AuthenticationType,
-                    authentication_type,
-                ),
                 db_option(
                     BigQueryDatabaseOption::AuthenticationCredentials,
                     credentials,
