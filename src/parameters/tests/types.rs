@@ -76,60 +76,35 @@ fn converts_and_validates_decimal_parameters() {
         RecordBatch::try_new(Arc::new(Schema::new(vec![field])), vec![array]).unwrap()
     };
 
-    // (label, column, BIGQUERY:type metadata, expected type, expected value)
-    let successes: [(&str, ArrayRef, Option<&str>, &str, &str); 6] = [
+    let decimal32 = col(Decimal32Array::from(vec![123])
+        .with_precision_and_scale(3, 2)
+        .unwrap());
+    let decimal64 = col(Decimal64Array::from(vec![-12])
+        .with_precision_and_scale(2, -3)
+        .unwrap());
+    // (column, BIGQUERY:type metadata, expected type, expected value)
+    let successes = [
+        // Every width within NUMERIC's bounds is NUMERIC, a negative scale included.
+        (decimal32, None, "NUMERIC", "1.23"),
+        (decimal64, None, "NUMERIC", "-12000"),
+        (decimal256(123, 38, 9), None, "NUMERIC", "0.000000123"),
+        (decimal256(12_345, 5, 2), None, "NUMERIC", "123.45"),
+        // A scale beyond NUMERIC's needs BIGNUMERIC, and explicit BIGNUMERIC metadata is kept.
         (
-            "decimal32 fits NUMERIC",
-            Arc::new(
-                Decimal32Array::from(vec![123])
-                    .with_precision_and_scale(3, 2)
-                    .unwrap(),
-            ),
-            None,
-            "NUMERIC",
-            "1.23",
-        ),
-        (
-            "decimal64 with a negative scale fits NUMERIC",
-            Arc::new(
-                Decimal64Array::from(vec![-12])
-                    .with_precision_and_scale(2, -3)
-                    .unwrap(),
-            ),
-            None,
-            "NUMERIC",
-            "-12000",
-        ),
-        (
-            "decimal128 scale beyond NUMERIC needs BIGNUMERIC",
             decimal128(123, 38, 20),
             None,
             "BIGNUMERIC",
             "0.00000000000000000123",
         ),
         (
-            "decimal256 within NUMERIC bounds stays NUMERIC",
-            decimal256(123, 38, 9),
-            None,
-            "NUMERIC",
-            "0.000000123",
-        ),
-        (
-            "decimal256 value within its precision",
-            decimal256(12_345, 5, 2),
-            None,
-            "NUMERIC",
-            "123.45",
-        ),
-        (
-            "explicit BIGNUMERIC metadata is preserved",
             decimal256(123, 38, 9),
             Some("BIGNUMERIC"),
             "BIGNUMERIC",
             "0.000000123",
         ),
     ];
-    for (label, array, rich_type, expected_type, expected_value) in successes {
+    for (array, rich_type, expected_type, expected_value) in successes {
+        let label = format!("{} {rich_type:?}", array.data_type());
         let parameters = parameters_for_row(&batch(array, rich_type), 0, ParameterMode::Named)
             .unwrap_or_else(|error| panic!("{label}: {error}"));
         assert_eq!(ptype(&parameters[0]).r#type, expected_type, "{label}");
@@ -145,30 +120,17 @@ fn converts_and_validates_decimal_parameters() {
     .unwrap_err();
     assert_eq!(error.status, Status::InvalidArguments);
 
-    // A value its type cannot hold is invalid data: (label, column, lowercased message fragments).
-    for (label, array, fragments) in [
-        (
-            "decimal128 value exceeds its precision",
-            decimal128(12_345_678, 5, 2),
-            ["row 0", "precision 5", "value", "decimal128"],
-        ),
-        (
-            "decimal256 value exceeds its precision",
-            decimal256(12_345_678, 5, 2),
-            ["row 0", "precision 5", "value", "decimal256"],
-        ),
+    // A value its type cannot hold is invalid data, which the refusal does not repeat.
+    for (array, prefix) in [
+        (decimal128(12_345_678, 5, 2), "Decimal128"),
+        (decimal256(12_345_678, 5, 2), "Decimal256"),
     ] {
         let error =
             parameters_for_row(&batch(array, None), 0, ParameterMode::Positional).unwrap_err();
-        assert_eq!(error.status, Status::InvalidData, "{label}");
+        let refusal =
+            format!("\"value\" at row 0 is an Arrow {prefix} outside its declared precision 5");
+        assert_failure(&error, Status::InvalidData, &[&refusal]);
         crate::test_support::errors::assert_message_omits(&error, &["123456.78", "12345678"]);
-        for fragment in fragments {
-            assert!(
-                error.message.to_ascii_lowercase().contains(fragment),
-                "{label}: {fragment:?} missing from {}",
-                error.message
-            );
-        }
     }
 
     // ARRAY<BIGNUMERIC> metadata reaches the element type of a repeated parameter.
@@ -278,35 +240,20 @@ fn parameter_metadata_must_use_the_googlesql_names_the_driver_emits() {
         );
     }
 
-    for (data_type, rest, googlesql) in [
+    // A REST spelling points at its GoogleSQL name; a mislabelled scalar, list or struct is refused.
+    let list = DataType::List(Arc::new(Field::new("item", DataType::Int64, true)));
+    let record = DataType::Struct(vec![Field::new("child", DataType::Int64, true)].into());
+    for (data_type, rich_type, fragment) in [
         (DataType::Int64, "INTEGER", "INT64"),
         (DataType::Float64, "FLOAT", "FLOAT64"),
         (DataType::Boolean, "BOOLEAN", "BOOL"),
+        (DataType::Int64, "STRING", "incompatible"),
+        (list, "INT64", "incompatible"),
+        (record, "INT64", "incompatible"),
     ] {
-        let failure = parameter_type(&annotated(data_type, rest)).unwrap_err();
-        assert_failure(&failure, Status::InvalidArguments, &[googlesql]);
+        let failure = parameter_type(&annotated(data_type, rich_type)).unwrap_err();
+        assert_failure(&failure, Status::InvalidArguments, &[fragment]);
     }
-
-    let mislabelled = parameter_type(&annotated(DataType::Int64, "STRING")).unwrap_err();
-    assert_failure(&mislabelled, Status::InvalidArguments, &["incompatible"]);
-
-    let list = annotated(
-        DataType::List(Arc::new(Field::new("item", DataType::Int64, true))),
-        "INT64",
-    );
-    assert_eq!(
-        parameter_type(&list).unwrap_err().status,
-        Status::InvalidArguments
-    );
-
-    let record = annotated(
-        DataType::Struct(vec![Field::new("child", DataType::Int64, true)].into()),
-        "INT64",
-    );
-    assert_eq!(
-        parameter_type(&record).unwrap_err().status,
-        Status::InvalidArguments
-    );
 }
 
 /// An `ARRAY<X>` annotation names its element type, and the rich element types (RANGE, JSON,
