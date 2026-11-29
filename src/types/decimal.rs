@@ -104,59 +104,49 @@ pub(crate) fn decimal_type_hint(
     metadata: Option<&str>,
     inherited: Option<BigQueryDecimalType>,
 ) -> Result<Option<BigQueryDecimalType>, String> {
-    let metadata_type = if is_decimal_type(data_type) {
-        metadata.map(|name| {
-            BigQueryDecimalType::from_name(name)
-                .ok_or_else(|| decimal_metadata_error(name, data_type, false))
-        })
+    let array = if is_decimal_type(data_type) {
+        false
     } else if decimal_array_item_type(data_type).is_some_and(is_decimal_type) {
-        metadata.map(|name| {
-            name.strip_prefix("ARRAY<")
-                .and_then(|name| name.strip_suffix('>'))
-                .and_then(BigQueryDecimalType::from_name)
-                .ok_or_else(|| decimal_metadata_error(name, data_type, true))
-        })
+        true
     } else {
-        None
-    }
-    .transpose()?;
-
-    match (inherited, metadata_type) {
-        (Some(inherited), Some(metadata)) if inherited != metadata => Err(format!(
+        return Ok(inherited);
+    };
+    let Some(name) = metadata else {
+        return Ok(inherited);
+    };
+    let element = if array {
+        name.strip_prefix("ARRAY<")
+            .and_then(|element| element.strip_suffix('>'))
+    } else {
+        Some(name)
+    };
+    let metadata_type = element
+        .and_then(BigQueryDecimalType::from_name)
+        .ok_or_else(|| decimal_metadata_error(name, element.unwrap_or(name), data_type, array))?;
+    match inherited {
+        Some(inherited) if inherited != metadata_type => Err(format!(
             "BigQuery decimal type metadata conflicts with inherited {} array metadata",
             inherited.name()
         )),
-        (Some(inherited), _) => Ok(Some(inherited)),
-        (_, metadata) => Ok(metadata),
+        _ => Ok(Some(metadata_type)),
     }
 }
 
 /// Explains rejected decimal metadata, naming the GoogleSQL spelling when the value is only a name
 /// BigQuery accepts elsewhere but this driver never emits, such as `DECIMAL` for `NUMERIC`.
-fn decimal_metadata_error(name: &str, data_type: &DataType, array: bool) -> String {
-    let (element, kind) = if array {
-        let element = name
-            .strip_prefix("ARRAY<")
-            .and_then(|value| value.strip_suffix('>'));
-        (element.unwrap_or(name), "decimal array")
-    } else {
-        (name, "decimal")
-    };
-    match googlesql_spelling_of(element) {
-        Some(googlesql) => {
-            let replacement = if array {
-                format!("ARRAY<{googlesql}>")
-            } else {
-                googlesql.to_owned()
-            };
-            format!(
-                "BigQuery type metadata {name:?} is not a GoogleSQL type name; use {replacement:?}"
-            )
-        }
-        None => format!(
+fn decimal_metadata_error(name: &str, element: &str, data_type: &DataType, array: bool) -> String {
+    let Some(googlesql) = googlesql_spelling_of(element) else {
+        let kind = if array { "decimal array" } else { "decimal" };
+        return format!(
             "BigQuery type metadata {name:?} is incompatible with Arrow {kind} type {data_type}"
-        ),
-    }
+        );
+    };
+    let replacement = if array {
+        format!("ARRAY<{googlesql}>")
+    } else {
+        googlesql.to_owned()
+    };
+    format!("BigQuery type metadata {name:?} is not a GoogleSQL type name; use {replacement:?}")
 }
 
 fn decimal_array_item_type(data_type: &DataType) -> Option<&DataType> {
