@@ -37,15 +37,7 @@ pub(crate) fn panic_message(cause: &(dyn Any + Send)) -> &str {
 
 /// Replace interior NULs with `?` so a vendor diagnostic survives C string conversion.
 pub(crate) fn sanitized_cstring(text: &str) -> CString {
-    CString::new(text).unwrap_or_else(|failure| {
-        let mut bytes = failure.into_vec();
-        for byte in &mut bytes {
-            if *byte == 0 {
-                *byte = b'?';
-            }
-        }
-        CString::new(bytes).unwrap_or_default()
-    })
+    CString::new(text).unwrap_or_else(|_| CString::new(text.replace('\0', "?")).unwrap_or_default())
 }
 
 /// Borrow a required C string argument.
@@ -92,17 +84,15 @@ pub(crate) unsafe fn optional_str_list<'a>(
         return Ok(None);
     }
     let mut items = Vec::new();
-    let mut cursor = ptr;
-    loop {
-        // SAFETY: the caller supplies a readable pointer array through its null terminator.
-        let entry = unsafe { *cursor };
+    for index in 0.. {
+        // SAFETY: the caller supplies a readable pointer array through its null terminator, which
+        // no earlier index reached.
+        let entry = unsafe { ptr.add(index).read() };
         if entry.is_null() {
             break;
         }
         // SAFETY: each non-null entry is a NUL-terminated string that outlives 'a.
         items.push(unsafe { required_str(entry, name) }?);
-        // SAFETY: a non-null entry precedes the terminator, so the next element is in the array.
-        cursor = unsafe { cursor.add(1) };
     }
     Ok(Some(items))
 }

@@ -426,10 +426,11 @@ pub(crate) unsafe fn cancel<S>(
     let outcome = catch(|| {
         // SAFETY: the caller supplies the slot's contract.
         let exported = unsafe { acquire::<S>(slot, kind) }?;
-        match exported.cancel.get() {
-            Some(handle) => handle.try_cancel(),
-            None => Err(uninitialized(kind)),
-        }
+        exported
+            .cancel
+            .get()
+            .ok_or_else(|| uninitialized(kind))?
+            .try_cancel()
     });
     // SAFETY: the caller supplies a valid optional error output for this call.
     unsafe { finish(outcome, error) }
@@ -446,10 +447,11 @@ pub(crate) unsafe fn published_progress<S>(
 ) -> Result<f64> {
     // SAFETY: the caller supplies the slot's contract.
     let exported = unsafe { acquire::<S>(slot, kind) }?;
-    match exported.progress.as_ref() {
-        Some(progress) => Ok(read(progress)),
-        None => Err(uninitialized(kind)),
-    }
+    exported
+        .progress
+        .as_deref()
+        .map(read)
+        .ok_or_else(|| uninitialized(kind))
 }
 
 /// [`dispatch`] for an `Init` that makes the object cancellable: `f` returns the cancellation
