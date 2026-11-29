@@ -249,28 +249,18 @@ impl RequestStart {
 }
 
 impl<'a> Request<'a> {
-    /// A request on the [`TimeoutBudget::Request`] budget, without a precondition or start
-    /// signal.
-    fn new(
-        method: reqwest::Method,
-        url: &'a str,
-        body: Option<(&'a str, RequestBody)>,
-        context: &'a str,
-    ) -> Self {
+    /// A bodyless `GET` on the [`TimeoutBudget::Request`] budget, which the other constructors
+    /// start from.
+    pub(crate) fn get(url: &'a str, context: &'a str) -> Self {
         Self {
-            method,
+            method: reqwest::Method::GET,
             url,
-            body,
+            body: None,
             etag: "",
             context,
             timeout: TimeoutBudget::Request,
             start: None,
         }
-    }
-
-    /// A bodyless `GET`.
-    pub(crate) fn get(url: &'a str, context: &'a str) -> Self {
-        Self::new(reqwest::Method::GET, url, None, context)
     }
 
     /// A `PATCH` of a JSON document, guarded by `etag` when the caller has one.
@@ -281,24 +271,19 @@ impl<'a> Request<'a> {
         context: &'a str,
     ) -> Self {
         Self {
+            method: reqwest::Method::PATCH,
             etag,
-            ..Self::new(
-                reqwest::Method::PATCH,
-                url,
-                Some(("application/json", RequestBody::from(body))),
-                context,
-            )
+            ..Self::post_json(url, body, context)
         }
     }
 
     /// A `POST` of a JSON document.
     pub(crate) fn post_json(url: &'a str, body: impl Into<bytes::Bytes>, context: &'a str) -> Self {
-        Self::new(
-            reqwest::Method::POST,
-            url,
-            Some(("application/json", RequestBody::from(body))),
-            context,
-        )
+        Self {
+            method: reqwest::Method::POST,
+            body: Some(("application/json", RequestBody::from(body))),
+            ..Self::get(url, context)
+        }
     }
 
     /// A buffered or streamed media `POST`, without the normal whole-request deadline.
@@ -309,13 +294,10 @@ impl<'a> Request<'a> {
         context: &'a str,
     ) -> Self {
         Self {
+            method: reqwest::Method::POST,
+            body: Some((content_type, body.into())),
             timeout: TimeoutBudget::MediaUpload,
-            ..Self::new(
-                reqwest::Method::POST,
-                url,
-                Some((content_type, body.into())),
-                context,
-            )
+            ..Self::get(url, context)
         }
     }
 
