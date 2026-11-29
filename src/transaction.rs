@@ -271,14 +271,11 @@ impl TransactionState {
     /// `TransactionContext::start`), the state no longer names it and nothing changes.
     pub(crate) fn forget_ended_session(&self, session_id: &str) -> bool {
         let mut state = self.state();
-        let State::ManualIdle(Some(idle)) = &*state else {
-            return false;
-        };
-        if **idle != *session_id {
-            return false;
+        let forgotten = matches!(&*state, State::ManualIdle(Some(idle)) if **idle == *session_id);
+        if forgotten {
+            *state = State::ManualIdle(None);
         }
-        *state = State::ManualIdle(None);
-        true
+        forgotten
     }
 
     /// Moves the transaction active in `ended` back to starting, after BigQuery refused the first
