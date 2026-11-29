@@ -22,21 +22,18 @@ use crate::test_support::arrow::typed;
 type F16 = <Float16Type as ArrowPrimitiveType>::Native;
 
 /// Casts `column` the way ingest does, panicking with the driver message on failure.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "taking ownership keeps the many `Arc::new` call sites brief"
-)]
-fn cast(column: ArrayRef, data_type: &DataType) -> ArrayRef {
-    cast_column(&column, data_type, "field").unwrap()
+fn cast(column: impl Array + 'static, data_type: &DataType) -> ArrayRef {
+    cast_column(&(Arc::new(column) as ArrayRef), data_type, "field").unwrap()
+}
+
+#[track_caller]
+fn assert_casts(column: impl Array + 'static, data_type: &DataType, expected: &dyn Array) {
+    assert_eq!(cast(column, data_type).as_ref(), expected);
 }
 
 /// Returns the driver message for a cast ingest must reject.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "taking ownership keeps the many `Arc::new` call sites brief"
-)]
-fn cast_error(column: ArrayRef, data_type: &DataType) -> String {
-    let error = cast_column(&column, data_type, "field").unwrap_err();
+fn cast_error(column: impl Array + 'static, data_type: &DataType) -> String {
+    let error = cast_column(&(Arc::new(column) as ArrayRef), data_type, "field").unwrap_err();
     assert_eq!(error.status, Status::InvalidData);
     error.message
 }
@@ -86,25 +83,19 @@ fn rejected_cast_values_do_not_appear_in_errors() {
 
 #[test]
 fn integers_whose_complete_domain_fits_widen_to_int64() {
-    let widened = cast(
-        Arc::new(Int8Array::from(vec![Some(i8::MIN), None, Some(i8::MAX)])),
+    assert_casts(
+        Int8Array::from(vec![Some(i8::MIN), None, Some(i8::MAX)]),
         &DataType::Int64,
-    );
-    assert_eq!(
-        widened.as_ref(),
-        &Int64Array::from(vec![Some(-128), None, Some(127)]) as &dyn Array
+        &Int64Array::from(vec![Some(-128), None, Some(127)]),
     );
 
-    let widened = cast(
-        Arc::new(UInt32Array::from(vec![Some(0), None, Some(u32::MAX)])),
+    assert_casts(
+        UInt32Array::from(vec![Some(0), None, Some(u32::MAX)]),
         &DataType::Int64,
-    );
-    assert_eq!(
-        widened.as_ref(),
-        &Int64Array::from(vec![Some(0), None, Some(i64::from(u32::MAX))]) as &dyn Array
+        &Int64Array::from(vec![Some(0), None, Some(i64::from(u32::MAX))]),
     );
 
-    let message = cast_error(Arc::new(UInt64Array::from(vec![0])), &DataType::Int64);
+    let message = cast_error(UInt64Array::from(vec![0]), &DataType::Int64);
     assert_eq!(
         message,
         "failed to normalize BigQuery ingest column \"field\" from UInt64 to Int64: \
@@ -114,26 +105,16 @@ fn integers_whose_complete_domain_fits_widen_to_int64() {
 
 #[test]
 fn floats_widen_to_float64() {
-    let widened = cast(
-        Arc::new(Float16Array::from(vec![
-            Some(F16::from_f32(0.5)),
-            None,
-            Some(F16::MAX),
-        ])),
+    assert_casts(
+        Float16Array::from(vec![Some(F16::from_f32(0.5)), None, Some(F16::MAX)]),
         &DataType::Float64,
-    );
-    assert_eq!(
-        widened.as_ref(),
-        &Float64Array::from(vec![Some(0.5), None, Some(65504.0)]) as &dyn Array
+        &Float64Array::from(vec![Some(0.5), None, Some(65504.0)]),
     );
 
-    let widened = cast(
-        Arc::new(Float32Array::from(vec![0.25_f32])),
+    assert_casts(
+        Float32Array::from(vec![0.25_f32]),
         &DataType::Float64,
-    );
-    assert_eq!(
-        widened.as_ref(),
-        &Float64Array::from(vec![0.25]) as &dyn Array
+        &Float64Array::from(vec![0.25]),
     );
 }
 
@@ -150,7 +131,7 @@ fn large_byte_offset_narrowing_preserves_slices_at_vector_boundaries() {
     for start in [0, 1, 2, 3, 7, 8, 15] {
         for length in [0, 1, 2, 7, 8, 9, 15, 16, 17, 31, 32, 33, 65_536] {
             let source = strings.slice(start, length);
-            let narrowed = cast(Arc::new(source.clone()), &DataType::Utf8);
+            let narrowed = cast(source.clone(), &DataType::Utf8);
             let narrowed = typed::<StringArray>(&narrowed);
             assert!(narrowed.iter().eq(source.iter()));
             assert_eq!(narrowed.nulls(), source.nulls());
@@ -162,7 +143,7 @@ fn large_byte_offset_narrowing_preserves_slices_at_vector_boundaries() {
             );
 
             let source = binaries.slice(start, length);
-            let narrowed = cast(Arc::new(source.clone()), &DataType::Binary);
+            let narrowed = cast(source.clone(), &DataType::Binary);
             let narrowed = typed::<BinaryArray>(&narrowed);
             assert!(narrowed.iter().eq(source.iter()));
             assert_eq!(narrowed.nulls(), source.nulls());
@@ -183,21 +164,21 @@ fn views_and_fixed_size_binaries_materialize() {
         None,
         Some("a string too long for an inline view"),
     ]);
-    let materialized = cast(Arc::new(view), &DataType::Utf8);
-    assert_eq!(
-        materialized.as_ref(),
+    assert_casts(
+        view,
+        &DataType::Utf8,
         &StringArray::from(vec![
             Some("short"),
             None,
             Some("a string too long for an inline view"),
-        ]) as &dyn Array
+        ]),
     );
 
     let view = BinaryViewArray::from(vec![Some(b"ab".as_slice()), None]);
-    let materialized = cast(Arc::new(view), &DataType::Binary);
-    assert_eq!(
-        materialized.as_ref(),
-        &BinaryArray::from_opt_vec(vec![Some(b"ab".as_slice()), None]) as &dyn Array
+    assert_casts(
+        view,
+        &DataType::Binary,
+        &BinaryArray::from_opt_vec(vec![Some(b"ab".as_slice()), None]),
     );
 
     let fixed = FixedSizeBinaryArray::try_from_sparse_iter_with_size(
@@ -205,7 +186,7 @@ fn views_and_fixed_size_binaries_materialize() {
         2,
     )
     .unwrap();
-    let expanded = cast(Arc::new(fixed.slice(1, 3)), &DataType::Binary);
+    let expanded = cast(fixed.slice(1, 3), &DataType::Binary);
     assert!(expanded.is_null(0));
     let expanded = typed::<BinaryArray>(&expanded);
     assert_eq!(expanded.len(), 3);
@@ -221,7 +202,7 @@ fn repeated_views_reject_offset_overflow_before_allocating() {
         source.data_buffers().to_vec(),
         None,
     );
-    let message = cast_error(Arc::new(repeated), &DataType::Binary);
+    let message = cast_error(repeated, &DataType::Binary);
     assert!(message.ends_with("view values do not fit 32-bit offsets"));
 }
 
@@ -235,7 +216,7 @@ fn view_materialization_does_not_reserve_null_payloads() {
         source.data_buffers().to_vec(),
         Some(NullBuffer::from(validity)),
     );
-    let materialized = cast(Arc::new(repeated), &DataType::Utf8);
+    let materialized = cast(repeated, &DataType::Utf8);
     assert_eq!(materialized.null_count(), 1_023);
     assert_eq!(typed::<StringArray>(&materialized).value(0).len(), 65_536);
     assert!(materialized.get_buffer_memory_size() < 131_072);
@@ -243,22 +224,14 @@ fn view_materialization_does_not_reserve_null_payloads() {
 
 #[test]
 fn date64_requires_exact_days_and_rejects_out_of_range_days() {
-    let dates = cast(
-        Arc::new(Date64Array::from(vec![
-            Some(0),
-            None,
-            Some(86_400_000),
-            Some(-86_400_000),
-        ])),
+    assert_casts(
+        Date64Array::from(vec![Some(0), None, Some(86_400_000), Some(-86_400_000)]),
         &DataType::Date32,
-    );
-    assert_eq!(
-        dates.as_ref(),
-        &Date32Array::from(vec![Some(0), None, Some(1), Some(-1)]) as &dyn Array
+        &Date32Array::from(vec![Some(0), None, Some(1), Some(-1)]),
     );
 
     for value in [86_400_001, -1] {
-        let message = cast_error(Arc::new(Date64Array::from(vec![value])), &DataType::Date32);
+        let message = cast_error(Date64Array::from(vec![value]), &DataType::Date32);
         assert!(
             message.ends_with("value is not aligned to an Arrow Date64 day"),
             "unexpected message: {message}"
@@ -266,9 +239,7 @@ fn date64_requires_exact_days_and_rejects_out_of_range_days() {
     }
 
     let message = cast_error(
-        Arc::new(Date64Array::from(vec![
-            (i64::from(i32::MAX) + 1) * MILLISECONDS_PER_DAY,
-        ])),
+        Date64Array::from(vec![(i64::from(i32::MAX) + 1) * MILLISECONDS_PER_DAY]),
         &DataType::Date32,
     );
     assert!(
@@ -282,7 +253,7 @@ fn decimals_widen_to_a_wider_physical_type_and_a_larger_scale() {
     let decimal128 = Decimal128Array::from(vec![Some(123), None])
         .with_precision_and_scale(38, 20)
         .unwrap();
-    let decimal256 = cast(Arc::new(decimal128), &DataType::Decimal256(38, 20));
+    let decimal256 = cast(decimal128, &DataType::Decimal256(38, 20));
     let decimal256 = typed::<Decimal256Array>(&decimal256);
     assert_eq!(decimal256.value(0), i256::from_i128(123));
     assert!(decimal256.is_null(1));
@@ -290,7 +261,7 @@ fn decimals_widen_to_a_wider_physical_type_and_a_larger_scale() {
     let negative_scale = Decimal128Array::from(vec![-12])
         .with_precision_and_scale(2, -3)
         .unwrap();
-    let normalized = cast(Arc::new(negative_scale), &DataType::Decimal128(5, 0));
+    let normalized = cast(negative_scale, &DataType::Decimal128(5, 0));
     assert_eq!(typed::<Decimal128Array>(&normalized).value(0), -12_000);
 }
 
@@ -305,7 +276,7 @@ fn decimal_relabelling_ignores_the_payload_under_a_null_slot() {
     )
     .with_precision_and_scale(10, 2)
     .unwrap();
-    let widened = cast(Arc::new(with_garbage_null), &DataType::Decimal128(38, 2));
+    let widened = cast(with_garbage_null, &DataType::Decimal128(38, 2));
     let widened = typed::<Decimal128Array>(&widened);
     assert_eq!(widened.value(0), 123);
     assert!(widened.is_null(1));
@@ -316,7 +287,7 @@ fn decimal_relabelling_ignores_the_payload_under_a_null_slot() {
     )
     .with_precision_and_scale(10, 2)
     .unwrap();
-    let widened = cast(Arc::new(with_garbage_null), &DataType::Decimal256(38, 2));
+    let widened = cast(with_garbage_null, &DataType::Decimal256(38, 2));
     let widened = typed::<Decimal256Array>(&widened);
     assert_eq!(widened.value(0), i256::from_i128(123));
     assert!(widened.is_null(1));
@@ -329,11 +300,9 @@ fn decimal_relabelling_ignores_the_payload_under_a_null_slot() {
 #[test]
 fn bignumeric_casts_span_its_full_physical_domain() {
     let relabelled = cast(
-        Arc::new(
-            Decimal256Array::from(vec![i256::MIN, i256::MAX])
-                .with_precision_and_scale(38, 38)
-                .unwrap(),
-        ),
+        Decimal256Array::from(vec![i256::MIN, i256::MAX])
+            .with_precision_and_scale(38, 38)
+            .unwrap(),
         &DataType::Decimal256(76, 38),
     );
     let relabelled = typed::<Decimal256Array>(&relabelled);
@@ -343,11 +312,9 @@ fn bignumeric_casts_span_its_full_physical_domain() {
     // Rescaling reaches the same domain: 10^38 times `i128::MAX` overruns precision 76 and
     // still fits an `i256`.
     let rescaled = cast(
-        Arc::new(
-            Decimal128Array::from(vec![i128::MAX])
-                .with_precision_and_scale(38, 0)
-                .unwrap(),
-        ),
+        Decimal128Array::from(vec![i128::MAX])
+            .with_precision_and_scale(38, 0)
+            .unwrap(),
         &DataType::Decimal256(76, 38),
     );
     assert_eq!(
@@ -363,7 +330,7 @@ fn a_decimal_cast_that_would_narrow_is_refused() {
     let at_scale_two = Decimal128Array::from(vec![120])
         .with_precision_and_scale(10, 2)
         .unwrap();
-    let message = cast_error(Arc::new(at_scale_two), &DataType::Decimal128(10, 1));
+    let message = cast_error(at_scale_two, &DataType::Decimal128(10, 1));
     assert_eq!(
         message,
         "failed to normalize BigQuery ingest column \"field\" from Decimal128(10, 2) to \
@@ -376,7 +343,7 @@ fn a_decimal_cast_that_would_narrow_is_refused() {
             .unwrap()
     };
     for target in [DataType::Decimal256(10, 0), DataType::Decimal128(10, 9)] {
-        let message = cast_error(Arc::new(wide()), &target);
+        let message = cast_error(wide(), &target);
         assert!(message.ends_with("the cast is not supported"), "{message}");
     }
 }
@@ -385,31 +352,22 @@ fn a_decimal_cast_that_would_narrow_is_refused() {
 fn times_rescale_to_microseconds() {
     let micros = DataType::Time64(TimeUnit::Microsecond);
 
-    let times = cast(
-        Arc::new(Time32SecondArray::from(vec![Some(0), None, Some(86_399)])),
+    assert_casts(
+        Time32SecondArray::from(vec![Some(0), None, Some(86_399)]),
         &micros,
-    );
-    assert_eq!(
-        times.as_ref(),
-        &Time64MicrosecondArray::from(vec![Some(0), None, Some(86_399_000_000)]) as &dyn Array
+        &Time64MicrosecondArray::from(vec![Some(0), None, Some(86_399_000_000)]),
     );
 
-    let times = cast(
-        Arc::new(Time32MillisecondArray::from(vec![Some(1), None])),
+    assert_casts(
+        Time32MillisecondArray::from(vec![Some(1), None]),
         &micros,
-    );
-    assert_eq!(
-        times.as_ref(),
-        &Time64MicrosecondArray::from(vec![Some(1_000), None]) as &dyn Array
+        &Time64MicrosecondArray::from(vec![Some(1_000), None]),
     );
 
-    let times = cast(
-        Arc::new(Time64NanosecondArray::from(vec![Some(1_999), None])),
+    assert_casts(
+        Time64NanosecondArray::from(vec![Some(1_999), None]),
         &micros,
-    );
-    assert_eq!(
-        times.as_ref(),
-        &Time64MicrosecondArray::from(vec![Some(1), None]) as &dyn Array
+        &Time64MicrosecondArray::from(vec![Some(1), None]),
     );
 }
 
@@ -418,64 +376,41 @@ fn timestamps_rescale_and_relabel_without_shifting_the_instant() {
     let utc = DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()));
     let naive = DataType::Timestamp(TimeUnit::Microsecond, None);
 
-    let stamps = cast(
-        Arc::new(TimestampSecondArray::from(vec![Some(1), None, Some(-1)])),
+    assert_casts(
+        TimestampSecondArray::from(vec![Some(1), None, Some(-1)]),
         &naive,
-    );
-    assert_eq!(
-        stamps.as_ref(),
-        &TimestampMicrosecondArray::from(vec![Some(1_000_000), None, Some(-1_000_000)])
-            as &dyn Array
+        &TimestampMicrosecondArray::from(vec![Some(1_000_000), None, Some(-1_000_000)]),
     );
 
-    let stamps = cast(
-        Arc::new(TimestampMillisecondArray::from(vec![Some(1)])),
+    assert_casts(
+        TimestampMillisecondArray::from(vec![Some(1)]),
         &naive,
-    );
-    assert_eq!(
-        stamps.as_ref(),
-        &TimestampMicrosecondArray::from(vec![1_000]) as &dyn Array
+        &TimestampMicrosecondArray::from(vec![1_000]),
     );
 
-    let stamps = cast(
-        Arc::new(TimestampNanosecondArray::from(vec![
-            Some(1_999),
-            None,
-            Some(-1_999),
-        ])),
+    // An instant rounds down, so a pre-1970 one does not move into a later microsecond.
+    assert_casts(
+        TimestampNanosecondArray::from(vec![Some(1_999), None, Some(-1_999)]),
         &naive,
-    );
-    assert_eq!(
-        stamps.as_ref(),
-        // An instant rounds down, so a pre-1970 one does not move into a later microsecond.
-        &TimestampMicrosecondArray::from(vec![Some(1), None, Some(-2)]) as &dyn Array
+        &TimestampMicrosecondArray::from(vec![Some(1), None, Some(-2)]),
     );
 
-    // Relabelling a zone keeps the epoch value: only the metadata changes.
-    let stamps = cast(
-        Arc::new(
-            TimestampMicrosecondArray::from(vec![7]).with_timezone("America/New_York".to_string()),
-        ),
+    // Relabelling a zone keeps the epoch value: only the metadata changes. Array equality
+    // compares the data types, zones included.
+    assert_casts(
+        TimestampMicrosecondArray::from(vec![7]).with_timezone("America/New_York".to_string()),
         &utc,
-    );
-    assert_eq!(stamps.data_type(), &utc);
-    assert_eq!(
-        stamps.as_ref(),
-        &TimestampMicrosecondArray::from(vec![7]).with_timezone("UTC".to_string()) as &dyn Array
+        &TimestampMicrosecondArray::from(vec![7]).with_timezone("UTC".to_string()),
     );
 
     // An empty zone is dropped rather than relabelled, and must not shift either.
-    let stamps = cast(
-        Arc::new(TimestampMicrosecondArray::from(vec![7]).with_timezone(String::new())),
+    assert_casts(
+        TimestampMicrosecondArray::from(vec![7]).with_timezone(String::new()),
         &naive,
-    );
-    assert_eq!(stamps.data_type(), &naive);
-    assert_eq!(
-        stamps.as_ref(),
-        &TimestampMicrosecondArray::from(vec![7]) as &dyn Array
+        &TimestampMicrosecondArray::from(vec![7]),
     );
 
-    let message = cast_error(Arc::new(TimestampSecondArray::from(vec![i64::MIN])), &naive);
+    let message = cast_error(TimestampSecondArray::from(vec![i64::MIN]), &naive);
     assert!(
         message.ends_with("value is out of range"),
         "unexpected message: {message}"
@@ -484,36 +419,23 @@ fn timestamps_rescale_and_relabel_without_shifting_the_instant() {
 
 #[test]
 fn narrower_intervals_become_month_day_nano_intervals() {
-    let intervals = cast(
-        Arc::new(IntervalYearMonthArray::from(vec![
-            Some(14),
-            None,
-            Some(-25),
-        ])),
+    assert_casts(
+        IntervalYearMonthArray::from(vec![Some(14), None, Some(-25)]),
         &DataType::Interval(arrow_schema::IntervalUnit::MonthDayNano),
-    );
-    assert_eq!(
-        intervals.as_ref(),
         &IntervalMonthDayNanoArray::from(vec![
             Some(IntervalMonthDayNano::new(14, 0, 0)),
             None,
             Some(IntervalMonthDayNano::new(-25, 0, 0)),
-        ]) as &dyn Array
+        ]),
     );
 
-    let intervals = cast(
-        Arc::new(IntervalDayTimeArray::from(vec![
-            Some(IntervalDayTime::new(2, -3)),
-            None,
-        ])),
+    assert_casts(
+        IntervalDayTimeArray::from(vec![Some(IntervalDayTime::new(2, -3)), None]),
         &DataType::Interval(arrow_schema::IntervalUnit::MonthDayNano),
-    );
-    assert_eq!(
-        intervals.as_ref(),
         &IntervalMonthDayNanoArray::from(vec![
             Some(IntervalMonthDayNano::new(0, 2, -3_000_000)),
             None,
-        ]) as &dyn Array
+        ]),
     );
 }
 
@@ -525,10 +447,10 @@ fn dictionary_values_are_cast_after_expansion() {
         Int32Array::from(vec![Some(0), None]),
         Arc::new(Int8Array::from(vec![7])),
     );
-    let expanded = cast(Arc::new(dictionary), &DataType::Int64);
-    assert_eq!(
-        expanded.as_ref(),
-        &Int64Array::from(vec![Some(7), None]) as &dyn Array
+    assert_casts(
+        dictionary,
+        &DataType::Int64,
+        &Int64Array::from(vec![Some(7), None]),
     );
 }
 
@@ -587,7 +509,7 @@ fn dictionary_expansion_matches_arrow_select_take() {
     ]);
     for values in value_arrays {
         let dictionary = DictionaryArray::new(keys.clone(), values.clone());
-        let expanded = cast(Arc::new(dictionary.clone()), values.data_type());
+        let expanded = cast(dictionary.clone(), values.data_type());
         let expected = take(values.as_ref(), &keys, None).unwrap();
         assert_eq!(
             expanded.as_ref(),
@@ -598,7 +520,7 @@ fn dictionary_expansion_matches_arrow_select_take() {
 
         // A sliced dictionary gathers through its logical key window.
         let sliced = dictionary.slice(1, 3);
-        let expanded = cast(Arc::new(sliced), values.data_type());
+        let expanded = cast(sliced, values.data_type());
         let expected = take(values.as_ref(), &keys.slice(1, 3), None).unwrap();
         assert_eq!(
             expanded.as_ref(),
@@ -612,13 +534,13 @@ fn dictionary_expansion_matches_arrow_select_take() {
     let values: ArrayRef = Arc::new(StringArray::from(vec!["a", "b"]));
     let keys = Int8Array::from(vec![Some(1), None, Some(0)]);
     let dictionary = DictionaryArray::<Int8Type>::new(keys.clone(), values.clone());
-    let expanded = cast(Arc::new(dictionary), &DataType::Utf8);
+    let expanded = cast(dictionary, &DataType::Utf8);
     let expected = take(values.as_ref(), &keys, None).unwrap();
     assert_eq!(expanded.as_ref(), expected.as_ref());
 
     let keys = UInt64Array::from(vec![Some(1), None, Some(0)]);
     let dictionary = DictionaryArray::<UInt64Type>::new(keys.clone(), values.clone());
-    let expanded = cast(Arc::new(dictionary), &DataType::Utf8);
+    let expanded = cast(dictionary, &DataType::Utf8);
     let expected = take(values.as_ref(), &keys, None).unwrap();
     assert_eq!(expanded.as_ref(), expected.as_ref());
 }
@@ -634,7 +556,7 @@ fn contiguous_dictionary_keys_reuse_the_values_buffers() {
     ]));
     let dictionary =
         DictionaryArray::<Int32Type>::new(Int32Array::from(vec![4, 1, 2, 3, 0]), values.clone());
-    let expanded = cast(Arc::new(dictionary.slice(1, 3)), &DataType::Utf8);
+    let expanded = cast(dictionary.slice(1, 3), &DataType::Utf8);
     let expected = values.slice(1, 3);
     assert_eq!(expanded.as_ref(), expected.as_ref());
     assert_eq!(
