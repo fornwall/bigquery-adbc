@@ -19,15 +19,13 @@ unset GOOGLE_APPLICATION_CREDENTIALS GOOGLE_CLOUD_PROJECT \
 
 # CI runs the oldest and newest supported Python versions; unset, uv chooses. Suites that lock
 # DuckDB pin a GIL build in their .python-version.
-wheel_python=()
 if [ -n "${BIGQUERY_ADBC_WHEEL_PYTHON:-}" ]; then
-  wheel_python=(--python "$BIGQUERY_ADBC_WHEEL_PYTHON")
   echo ">> wheel-suite interpreter: $BIGQUERY_ADBC_WHEEL_PYTHON"
 fi
 
 echo ">> python/tests: offline wheel tests"
 # Every file but these two, which need BigQuery and an installed wheel, so a new one runs here too.
-uv run --quiet --project python --locked ${wheel_python[@]+"${wheel_python[@]}"} \
+uv run --quiet --project python --locked ${BIGQUERY_ADBC_WHEEL_PYTHON:+--python "$BIGQUERY_ADBC_WHEEL_PYTHON"} \
   python -m pytest -q -p no:cacheprovider python/tests \
   --ignore=python/tests/test_bigquery.py \
   --ignore=python/tests/test_installed_wheel.py

@@ -7,8 +7,7 @@ if [ "$#" -ne 0 ]; then
   exit 2
 fi
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$REPO_ROOT"
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 if ! command -v uv >/dev/null 2>&1; then
   echo "uv is required; see https://docs.astral.sh/uv/getting-started/installation/" >&2
