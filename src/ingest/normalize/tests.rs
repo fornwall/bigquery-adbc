@@ -218,44 +218,33 @@ fn mismatched_struct_child_counts_are_rejected() {
 /// a batch of thousands of rows cannot act on "this column has a bad value somewhere".
 #[test]
 fn value_domain_rejections_name_the_offending_row() {
-    let (batch, schema) = single_column_batch(
-        "clock",
-        Arc::new(Time64MicrosecondArray::from(vec![0, 1, 86_400_000_000])),
-    );
-    let error = normalize_batch(batch, schema).unwrap_err();
-    assert_eq!(
-        error.message,
-        "Arrow time ingest field \"clock\" contains an out-of-range value at row 2; \
-         a time must be within one day"
-    );
-
-    let (batch, schema) = single_column_batch(
-        "span",
-        Arc::new(IntervalMonthDayNanoArray::from(vec![
-            IntervalMonthDayNano::new(0, 0, 0),
-            IntervalMonthDayNano::new(120_001, 0, 0),
-        ])),
-    );
-    let error = normalize_batch(batch, schema).unwrap_err();
-    assert_eq!(
-        error.message,
-        "Arrow interval ingest field \"span\" has a month component at row 1, outside \
-         BigQuery's supported range"
-    );
-
-    let (batch, schema) = single_column_batch(
-        "amount",
-        decimal_array(Decimal128Array::from(vec![1_i128, 100_000_i128]), 5, 2),
-    );
-    let error = normalize_batch(batch, schema).unwrap_err();
-    assert!(
-        error.message.starts_with(
-            "Arrow decimal ingest field \"amount\" contains a value outside its declared \
-             precision 5 at row 1"
+    let span = IntervalMonthDayNanoArray::from(vec![
+        IntervalMonthDayNano::new(0, 0, 0),
+        IntervalMonthDayNano::new(120_001, 0, 0),
+    ]);
+    for (name, column, message) in [
+        (
+            "clock",
+            Arc::new(Time64MicrosecondArray::from(vec![0, 1, 86_400_000_000])) as ArrayRef,
+            "Arrow time ingest field \"clock\" contains an out-of-range value at row 2; a time \
+             must be within one day",
         ),
-        "{}",
-        error.message
-    );
+        (
+            "span",
+            Arc::new(span),
+            "Arrow interval ingest field \"span\" has a month component at row 1, outside \
+             BigQuery's supported range",
+        ),
+        (
+            "amount",
+            decimal_array(Decimal128Array::from(vec![1_i128, 100_000_i128]), 5, 2),
+            "Arrow decimal ingest field \"amount\" contains a value outside its declared \
+             precision 5 at row 1",
+        ),
+    ] {
+        let (batch, schema) = single_column_batch(name, column);
+        assert_eq!(normalize_batch(batch, schema).unwrap_err().message, message);
+    }
 }
 
 /// A `Date64` outside the BigQuery calendar is rejected before the cast that would let it
