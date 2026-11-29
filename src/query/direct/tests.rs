@@ -66,7 +66,7 @@ fn client_with_one_result_worker(endpoint: &str) -> (SharedRuntime, JobClient) {
     )
 }
 
-pub(super) fn complete(
+fn complete(
     runtime: &SharedRuntime,
     client: &JobClient,
     mut plan: QueryPlan,
@@ -87,6 +87,21 @@ pub(super) fn complete(
 }
 
 pub(super) fn run(endpoint: &str, plan: QueryPlan) -> Result<CompletedQuery> {
+    run_in(endpoint, plan, QueryResultMode::Rows)
+}
+
+fn run_in(endpoint: &str, plan: QueryPlan, mode: QueryResultMode) -> Result<CompletedQuery> {
     let (runtime, client) = job_client(endpoint);
-    complete(&runtime, &client, plan, QueryResultMode::Rows, "test")
+    complete(&runtime, &client, plan, mode, "test")
+}
+
+/// A dry run without a location.
+fn dry_run_plan() -> QueryPlan {
+    plan_at(
+        StatementQueryOptions {
+            dry_run: true,
+            ..StatementQueryOptions::default()
+        },
+        None,
+    )
 }

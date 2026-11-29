@@ -137,10 +137,9 @@ fn required_job_creation_rejects_responses_without_a_job_reference() {
         let (endpoint, captured) = capture_requests(vec![ok(
             json!({"jobComplete": complete_response, "queryId": "jobless-query"}),
         )]);
-        let (runtime, client) = job_client(&endpoint);
         let mut plan = plan(StatementQueryOptions::default());
         plan.job_creation = QueryJobCreation::Required;
-        let failure = complete(&runtime, &client, plan, QueryResultMode::Rows, "test").unwrap_err();
+        let failure = run(&endpoint, plan).unwrap_err();
 
         assert_failure(
             &failure,
@@ -174,21 +173,7 @@ fn dry_insert_without_location_is_synchronous_and_does_not_invent_a_job() {
         "statistics":{"query":{"schema":{"fields":[]},"undeclaredQueryParameters":[]}},
         "status":{"state":"DONE"}
     }))]);
-    let (runtime, client) = job_client(&endpoint);
-    let completed = complete(
-        &runtime,
-        &client,
-        plan_at(
-            StatementQueryOptions {
-                dry_run: true,
-                ..StatementQueryOptions::default()
-            },
-            None,
-        ),
-        QueryResultMode::MetadataOnly,
-        "test",
-    )
-    .unwrap();
+    let completed = run_in(&endpoint, dry_run_plan(), QueryResultMode::MetadataOnly).unwrap();
     assert!(completed.metadata.job_reference.is_none());
     assert!(completed.metadata.schema.is_some());
     assert_eq!(
@@ -389,15 +374,7 @@ fn destination_insert_requests_no_rows_and_drops_an_unexpected_page() {
             "pageToken":"must-not-be-fetched"
         })),
     ]);
-    let (runtime, client) = job_client(&endpoint);
-    let completed = complete(
-        &runtime,
-        &client,
-        plan,
-        QueryResultMode::MetadataOnly,
-        "test",
-    )
-    .unwrap();
+    let completed = run_in(&endpoint, plan, QueryResultMode::MetadataOnly).unwrap();
 
     assert!(completed.metadata.schema.is_some());
     assert!(completed.page.rows.is_empty());
@@ -454,21 +431,7 @@ fn dry_insert_requires_a_done_status() {
     let (endpoint, captured) = capture_requests(vec![ok(
         json!({"configuration":{"dryRun":true},"status":{"state":"RUNNING"}}),
     )]);
-    let (runtime, client) = job_client(&endpoint);
-    let failure = complete(
-        &runtime,
-        &client,
-        plan_at(
-            StatementQueryOptions {
-                dry_run: true,
-                ..StatementQueryOptions::default()
-            },
-            None,
-        ),
-        QueryResultMode::MetadataOnly,
-        "test",
-    )
-    .unwrap_err();
+    let failure = run_in(&endpoint, dry_run_plan(), QueryResultMode::MetadataOnly).unwrap_err();
     assert_eq!(failure.status, Status::InvalidData);
     captured.served(1);
 }

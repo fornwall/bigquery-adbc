@@ -25,15 +25,7 @@ fn failed_jobs_link_to_their_server_returned_location() {
             })),
         ]);
         let (endpoint, captured) = capture_requests(responses);
-        let (runtime, client) = job_client(&endpoint);
-        let failure = complete(
-            &runtime,
-            &client,
-            plan_at(StatementQueryOptions::default(), None),
-            QueryResultMode::Rows,
-            "query failed",
-        )
-        .unwrap_err();
+        let failure = run(&endpoint, plan_at(StatementQueryOptions::default(), None)).unwrap_err();
         assert_failure(
             &failure,
             Status::InvalidArguments,
@@ -67,15 +59,7 @@ fn polling_failures_link_to_the_known_job_but_submission_rejections_do_not() {
             json!({"error":{"errors":[{"reason":"accessDenied","message":"access denied"}]}}),
         ));
         let (endpoint, captured) = capture_requests(responses);
-        let (runtime, client) = job_client(&endpoint);
-        let failure = complete(
-            &runtime,
-            &client,
-            plan(StatementQueryOptions::default()),
-            QueryResultMode::Rows,
-            "query failed",
-        )
-        .unwrap_err();
+        let failure = run(&endpoint, plan(StatementQueryOptions::default())).unwrap_err();
         assert_failure(&failure, Status::Unauthorized, &["access denied"]);
         if polled {
             assert!(failure.message.ends_with(" (Query: https://console.cloud.google.com/bigquery?project=project&j=bq:EU:running-job&page=queryresults)"));

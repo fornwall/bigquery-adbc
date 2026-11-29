@@ -11,7 +11,7 @@ use super::*;
 use crate::cancellation::{Cancellation, OperationCancelHandle};
 use crate::query::StatementQueryOptions;
 use crate::query::direct::QueryResponseDecoder;
-use crate::query::direct::tests::{complete, plan, plan_at, run};
+use crate::query::direct::tests::{plan, plan_at, run};
 use crate::query::response::retryable_job_errors;
 use crate::query::{ExecutionProgress, QueryResultMode};
 use crate::rest::retry::MAX_ATTEMPTS;
@@ -731,16 +731,8 @@ fn instant_incomplete_answers_are_paced_rather_than_spun_on() {
             "rows": []
         })),
     ]);
-    let (runtime, client) = job_client(&endpoint);
     let started = std::time::Instant::now();
-    complete(
-        &runtime,
-        &client,
-        plan(StatementQueryOptions::default()),
-        QueryResultMode::Rows,
-        "test",
-    )
-    .unwrap();
+    run(&endpoint, plan(StatementQueryOptions::default())).unwrap();
     let elapsed = started.elapsed();
 
     captured.served(5);
