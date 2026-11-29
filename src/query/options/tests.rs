@@ -1,8 +1,9 @@
 use adbc_core::error::Status;
 
-use crate::{BigQueryDatabaseOption, BigQueryStatementOption};
-
 use super::QualifiedTableName;
+use crate::test_support::errors::{assert_message, assert_message_omits};
+use crate::test_support::identifiers::project;
+use crate::{BigQueryDatabaseOption, BigQueryStatementOption};
 
 /// Parses `value` as the destination table option.
 fn parse(
@@ -17,64 +18,41 @@ fn parse(
         default_dataset_id,
     )
 }
-use crate::test_support::errors::{assert_message, assert_message_omits};
-use crate::test_support::identifiers::project;
 
 #[test]
 fn parses_and_completes_destination_tables() {
+    // A fully qualified reference keeps its spelling.
+    for value in [
+        "other-project.other_dataset.table",
+        "example.com:project.other_dataset.table",
+        "123456789012.other_dataset.table",
+        "other-project.my_catalog.my_namespace.table",
+        "example.com:project.my_catalog.my_namespace.table",
+    ] {
+        assert_eq!(parse(value, None, None).unwrap().as_option_value(), value);
+    }
     for (value, default_project_id, dataset, expected) in [
         (
             "table",
-            Some("default-project"),
+            "default-project",
             Some("default_dataset"),
             "default-project.default_dataset.table",
         ),
         (
             "other_dataset.table",
-            Some("default-project"),
+            "default-project",
             None,
             "default-project.other_dataset.table",
         ),
         (
-            "other-project.other_dataset.table",
-            None,
-            None,
-            "other-project.other_dataset.table",
-        ),
-        (
-            "example.com:project.other_dataset.table",
-            None,
-            None,
-            "example.com:project.other_dataset.table",
-        ),
-        (
-            "123456789012.other_dataset.table",
-            None,
-            None,
-            "123456789012.other_dataset.table",
-        ),
-        (
             "table",
-            Some("example.com:project"),
+            "example.com:project",
             Some("default_dataset"),
             "example.com:project.default_dataset.table",
         ),
-        (
-            "other-project.my_catalog.my_namespace.table",
-            None,
-            None,
-            "other-project.my_catalog.my_namespace.table",
-        ),
-        (
-            "example.com:project.my_catalog.my_namespace.table",
-            None,
-            None,
-            "example.com:project.my_catalog.my_namespace.table",
-        ),
     ] {
-        let default_project = default_project_id.map(project);
         assert_eq!(
-            parse(value, default_project.as_ref(), dataset)
+            parse(value, Some(&project(default_project_id)), dataset)
                 .unwrap()
                 .as_option_value(),
             expected
