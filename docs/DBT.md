@@ -63,6 +63,12 @@ Ordinary queries accept labels, timeout, priority, reservation and maximum bytes
 `link_failed_job` has no effect. Confirmed failed jobs expose `adbc.bigquery.job.error_reason`
 with BigQuery's final `status.errorResult.reason`, including for failed seeds and copies.
 
+dbt reruns a statement, seed or copy whose reason is transient, such as `backendError` or
+`rateLimitExceeded`, up to `job_retries` times (default 1) within `job_retry_deadline_seconds`.
+The driver has already reissued an eligible single statement up to three times. dbt also reruns
+scripts and procedures, which the driver never reissues because earlier statements may have
+committed.
+
 dbt also sends operations as statement options. Mutations require autocommit, ignore dbt's
 placeholder SQL and reject schema-only execution. Dry runs return `NOT_IMPLEMENTED` for
 mutations except seeds, which only check the file and schema.

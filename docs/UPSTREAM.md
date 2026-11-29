@@ -60,6 +60,6 @@ REST and external identity-provider clients refuse redirects. See the [endpoint 
 | ID | Behavior | Effect |
 | --- | --- | --- |
 | UP-78 | dbt attributes every listed relation to the requested schema. | A wildcard match can misattribute tables. Literal `GetObjects` filters require support from both client and driver. |
-| UP-79 | An unknown table type can panic the dbt process. | The driver reports unrecognized types as TABLE. |
+| UP-79 | An unknown table type fails dbt's relation listing. Releases through 2.0.13 panic instead. | The driver reports unrecognized types as TABLE. |
 | UP-86 | dbt discards seed and copy job IDs. | The driver returns the ID but it is missing from `run_results.json`. |
 | UP-91 | Removing a policy tag from `persist_docs` sends no update for that column. | The tag stays in BigQuery. The driver cannot infer the requested removal. |

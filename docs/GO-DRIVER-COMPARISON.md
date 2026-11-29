@@ -91,7 +91,7 @@ and a custom logger. Its default includes errors.
 | G56, G69, G74 | Matches patterns case-sensitively. An empty type list matches nothing. Direct lookup requires a literal name. The fork's `disable_wildcards` makes underscores literal. | Matches patterns case-insensitively, treats an empty type list as any type and enumerates datasets. |
 | G62, G72 | Skips entries lost to access denial or deletion during a walk. Propagates other service restrictions. | Can suppress other table-level 403s and can fail the entire walk for a lost dataset. |
 | G65, G66 | Uses BASIC table-definition metadata and dbt keys. Fields carry explicit decimal/length parameters, policy tags and element types. Omits absent values. | Includes storage accounting and different aliases, defaults and policy-tag spelling. See [field metadata](REFERENCE.md#supported-types). |
-| G73 | Reports unrecognized table types as TABLE. | Passes the value through, which can cause dbt to panic. |
+| G73 | Reports unrecognized table types as TABLE. | Passes the value through, which fails dbt's relation listing or panics a dbt release. |
 | G82 | Bounds transient retries, retries table creation only after definite rejection and rereads the ACL after an ETag conflict. | The SDK retries selected failures until the context ends. |
 | G136 | Resolves a numeric view project before granting access. | Upstream Go has no authorized-view operation. The fork compares project spellings literally and may duplicate a grant. |
 
