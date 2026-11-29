@@ -257,7 +257,8 @@ fn every_go_option_remapping_key_resolves() {
     );
 }
 
-/// Additional aliases accepted by the dbt-labs fork.
+/// Additional aliases accepted by the dbt-labs fork. With the Go remapping, these cover every
+/// database key and auth-type value a dbt 2.0 profile sends.
 #[test]
 fn aliases_outside_the_go_remapping_are_accounted_for() {
     for (alias, option) in [

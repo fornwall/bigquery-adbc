@@ -66,17 +66,10 @@ fn warmed_job_clients_keep_their_configuration_after_database_changes() {
 
     let (first_endpoint, first_requests) = capture_requests(vec![ok(serde_json::json!({})); 2]);
     let (second_endpoint, second_requests) = capture_requests(vec![ok(serde_json::json!({}))]);
-    let mut database = new_database();
-    set_option(
-        &mut database,
-        BigQueryDatabaseOption::AuthenticationType,
-        BigQueryAuthenticationType::Anonymous,
-    );
-    set_option(
-        &mut database,
-        BigQueryDatabaseOption::Endpoint,
-        first_endpoint,
-    );
+    let mut database = database_with(&[
+        (BigQueryDatabaseOption::AuthenticationType, "anonymous"),
+        (BigQueryDatabaseOption::Endpoint, &first_endpoint),
+    ]);
     let original = database.clients().clone();
     let first_client = original.rest_job_client(&database.runtime).unwrap();
 

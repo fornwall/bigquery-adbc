@@ -3,13 +3,25 @@ use crate::BigQueryDatabaseOption as Key;
 use crate::test_support::errors::{assert_failure, assert_message_omits};
 use crate::test_support::options::{option_string, set_option, set_option_error};
 
+/// The options that give a database a credential that mints no token of its own but is real.
+const REAL_TOKEN: [(&str, &str); 2] = [
+    (Key::AuthenticationType.as_str(), "temporary_access_token"),
+    (
+        Key::AuthenticationAccessToken.as_str(),
+        "synthetic-uri-token",
+    ),
+];
+
 fn with_uri_in_either_order(
     uri: &str,
-    options: &[(OptionDatabase, OptionValue)],
+    options: &[(&str, &str)],
     check: impl Fn(&BigQueryDatabase),
 ) {
     let mut driver = BigQueryDriver::try_new().unwrap();
-    let mut options = options.to_vec();
+    let mut options: Vec<(OptionDatabase, OptionValue)> = options
+        .iter()
+        .map(|&(key, value)| (key.into(), value.into()))
+        .collect();
     options.push((OptionDatabase::Uri, uri.into()));
     check(
         &driver
@@ -22,8 +34,7 @@ fn with_uri_in_either_order(
 
 #[test]
 fn uri_replaces_the_complete_database_configuration() {
-    let mut database = new_database();
-    for (option, value) in [
+    let mut database = database_with(&[
         (Key::ProjectId, "old-project"),
         (Key::DatasetId, "old_dataset"),
         (
@@ -55,9 +66,7 @@ fn uri_replaces_the_complete_database_configuration() {
         ),
         (Key::ImpersonationScopes, "old-scope-one,old-scope-two"),
         (Key::ImpersonationLifetime, "30m"),
-    ] {
-        set_option(&mut database, option, value);
-    }
+    ]);
     let old_clients = database.clients().clone();
 
     set_option(
@@ -68,8 +77,7 @@ fn uri_replaces_the_complete_database_configuration() {
 
     // Field for field what the URI alone configures; `Debug` covers every field, and shows
     // whether each secret is set without its value.
-    let mut fresh = new_database();
-    set_option(&mut fresh, OptionDatabase::Uri, "bigquery:///new-project");
+    let fresh = database_with(&[(OptionDatabase::Uri, "bigquery:///new-project")]);
     assert_eq!(
         format!("{:?}", database.config),
         format!("{:?}", fresh.config)
@@ -126,7 +134,7 @@ fn initialization_applies_the_last_uri_before_explicit_options() {
         (Key::Location, "US"),
         (Key::Endpoint, "http://127.0.0.1:9050"),
     ];
-    let options = explicit.map(|(key, value)| (key.into(), value.into()));
+    let options = explicit.map(|(key, value)| (key.as_str(), value));
     with_uri_in_either_order(uri, &options, |database| {
         for (key, expected) in explicit {
             assert_eq!(option_string(database, key), expected, "{key:?}");
@@ -196,23 +204,13 @@ fn the_database_uri_reads_back_exactly_as_it_was_set() {
 }
 
 fn database_with_token(uri: &str) -> BigQueryDatabase {
-    let mut database = new_database();
-    set_option(&mut database, OptionDatabase::Uri, uri);
-    set_real_token(&mut database);
-    database
+    database_with(&[("uri", uri), REAL_TOKEN[0], REAL_TOKEN[1]])
 }
 
 fn set_real_token(database: &mut BigQueryDatabase) {
-    set_option(
-        database,
-        Key::AuthenticationType,
-        BigQueryAuthenticationType::TemporaryAccessToken,
-    );
-    set_option(
-        database,
-        Key::AuthenticationAccessToken,
-        "synthetic-uri-token",
-    );
+    for (key, value) in REAL_TOKEN {
+        set_option(database, key, value);
+    }
 }
 
 fn assert_uri_host_refused(database: &BigQueryDatabase, host: &str) {
@@ -251,9 +249,9 @@ fn a_uri_host_outside_the_google_api_domain_is_refused_with_real_credentials() {
          &AuthClientSecret=uri-secret&AuthRefreshToken=uri-token",
         "bigquery://googleapis.com.private.example/test-project",
     ] {
-        let mut database = new_database();
-        set_option(&mut database, OptionDatabase::Uri, uri);
-        let error = database.new_connection().unwrap_err();
+        let error = database_with(&[(OptionDatabase::Uri, uri)])
+            .new_connection()
+            .unwrap_err();
         assert_failure(
             &error,
             Status::InvalidArguments,
@@ -274,20 +272,11 @@ fn a_uri_host_outside_the_google_api_domain_is_refused_with_real_credentials() {
 #[test]
 fn anonymous_auth_or_explicit_trust_allows_a_private_uri_host() {
     let uri = "bigquery://private.example/test-project";
-    let anonymous = [(
-        Key::AuthenticationType.into(),
-        BigQueryAuthenticationType::Anonymous.into(),
-    )];
+    let anonymous = [(Key::AuthenticationType.as_str(), "anonymous")];
     let trusted = [
-        (
-            Key::AuthenticationType.into(),
-            BigQueryAuthenticationType::TemporaryAccessToken.into(),
-        ),
-        (
-            Key::AuthenticationAccessToken.into(),
-            "synthetic-uri-token".into(),
-        ),
-        (Key::AllowUntrustedEndpoint.into(), "true".into()),
+        REAL_TOKEN[0],
+        REAL_TOKEN[1],
+        (Key::AllowUntrustedEndpoint.as_str(), "true"),
     ];
     for options in [anonymous.as_slice(), trusted.as_slice()] {
         with_uri_in_either_order(uri, options, |database| {
@@ -310,13 +299,12 @@ fn a_uri_cannot_relax_the_untrusted_endpoint_check() {
     }
     assert!(!database.config.allow_untrusted_endpoint);
 
-    set_option(&mut database, Key::AllowUntrustedEndpoint, "true");
-    set_option(
-        &mut database,
-        OptionDatabase::Uri,
-        "bigquery://private.example/test-project",
-    );
-    set_real_token(&mut database);
+    let database = database_with(&[
+        (Key::AllowUntrustedEndpoint.as_str(), "true"),
+        ("uri", "bigquery://private.example/test-project"),
+        REAL_TOKEN[0],
+        REAL_TOKEN[1],
+    ]);
     assert!(!database.config.allow_untrusted_endpoint);
     assert_uri_host_refused(&database, "private.example");
 }
@@ -327,13 +315,10 @@ fn a_uri_cannot_smuggle_a_credential_document_past_the_destination_check() {
         "refresh_token":"uri-token","token_uri":"https://attacker.example/token?key=uri-key"}"#;
     let encoded =
         percent_encoding::utf8_percent_encode(document, percent_encoding::NON_ALPHANUMERIC);
-    let mut database = new_database();
-    set_option(
-        &mut database,
-        OptionDatabase::Uri,
-        format!("bigquery:///test-project?OAuthType=2&AuthCredentials={encoded}").as_str(),
-    );
-    let error = database.new_connection().unwrap_err();
+    let uri = format!("bigquery:///test-project?OAuthType=2&AuthCredentials={encoded}");
+    let error = database_with(&[(OptionDatabase::Uri, &uri)])
+        .new_connection()
+        .unwrap_err();
     assert_failure(
         &error,
         Status::InvalidArguments,
@@ -373,13 +358,10 @@ fn a_uri_cannot_supply_a_credential_document_that_runs_a_command() {
             "source_credentials.credential_source.executable",
         ),
     ] {
-        let mut database = new_database();
-        set_option(
-            &mut database,
-            OptionDatabase::Uri,
-            uri_with(document).as_str(),
-        );
-        set_option(&mut database, Key::AllowUntrustedEndpoint, "true");
+        let mut database = database_with(&[
+            ("uri", uri_with(document).as_str()),
+            (Key::AllowUntrustedEndpoint.as_str(), "true"),
+        ]);
         let error = database.new_connection().unwrap_err();
         assert_failure(
             &error,
@@ -407,13 +389,9 @@ fn a_uri_cannot_supply_a_credential_document_that_runs_a_command() {
     let mut url_sourced = impersonated;
     url_sourced["source_credentials"]["credential_source"] =
         serde_json::json!({"url": "https://idp.example/token"});
-    let mut database = new_database();
-    set_option(
-        &mut database,
-        OptionDatabase::Uri,
-        uri_with(&url_sourced).as_str(),
-    );
-    database.new_connection().unwrap();
+    database_with(&[(OptionDatabase::Uri, uri_with(&url_sourced).as_str())])
+        .new_connection()
+        .unwrap();
 }
 
 #[test]
@@ -458,17 +436,7 @@ fn an_explicit_endpoint_overrides_a_refused_uri_host_in_either_order() {
             "https://proxy.example",
             "proxy.example:8443",
         ] {
-            let options = [
-                (OptionDatabase::Other(key.to_owned()), endpoint.into()),
-                (
-                    Key::AuthenticationType.into(),
-                    BigQueryAuthenticationType::TemporaryAccessToken.into(),
-                ),
-                (
-                    Key::AuthenticationAccessToken.into(),
-                    "synthetic-uri-token".into(),
-                ),
-            ];
+            let options = [(key, endpoint), REAL_TOKEN[0], REAL_TOKEN[1]];
             with_uri_in_either_order(
                 "bigquery://uri.example/test-project",
                 &options,
@@ -491,14 +459,12 @@ fn an_explicit_endpoint_overrides_a_refused_uri_host_in_either_order() {
 
 #[test]
 fn a_uri_set_after_an_explicit_endpoint_replaces_it_and_its_trust() {
-    let mut database = new_database();
-    set_option(&mut database, Key::Endpoint, "http://127.0.0.1:9050");
-    set_option(
-        &mut database,
-        OptionDatabase::Uri,
-        "bigquery://uri.example/test-project",
-    );
-    set_real_token(&mut database);
+    let database = database_with(&[
+        (Key::Endpoint.as_str(), "http://127.0.0.1:9050"),
+        ("uri", "bigquery://uri.example/test-project"),
+        REAL_TOKEN[0],
+        REAL_TOKEN[1],
+    ]);
     assert_eq!(
         database.config.endpoints.get(ServiceEndpointKind::BigQuery),
         Some("https://uri.example:443")
@@ -529,9 +495,11 @@ fn a_rejected_endpoint_option_leaves_the_uri_host_refused() {
 
 #[test]
 fn a_rejected_uri_leaves_an_explicit_endpoint_trusted() {
-    let mut database = new_database();
-    set_option(&mut database, Key::Endpoint, "http://127.0.0.1:9050");
-    set_real_token(&mut database);
+    let mut database = database_with(&[
+        (Key::Endpoint.as_str(), "http://127.0.0.1:9050"),
+        REAL_TOKEN[0],
+        REAL_TOKEN[1],
+    ]);
     assert_eq!(
         set_option_error(
             &mut database,

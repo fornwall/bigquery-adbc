@@ -13,27 +13,18 @@ use crate::test_support::options::{option_string, set_option, set_option_error};
 /// connection.
 #[test]
 fn a_connection_keeps_its_credential_out_of_debug_output() {
-    let mut driver = BigQueryDriver::try_new().unwrap();
-    let database = driver
-        .new_database_with_opts([
-            (
-                BigQueryDatabaseOption::ProjectId.into(),
-                "fixture-project".into(),
-            ),
-            (
-                BigQueryDatabaseOption::AuthenticationType.into(),
-                BigQueryAuthenticationType::JsonCredentialString.into(),
-            ),
-            (
-                BigQueryDatabaseOption::AuthenticationCredentials.into(),
-                AUTHORIZED_USER_JSON.into(),
-            ),
-            (
-                BigQueryDatabaseOption::AllowUntrustedEndpoint.into(),
-                "true".into(),
-            ),
-        ])
-        .unwrap();
+    let database = database_with(&[
+        (BigQueryDatabaseOption::ProjectId, "fixture-project"),
+        (
+            BigQueryDatabaseOption::AuthenticationType,
+            "json_credential_string",
+        ),
+        (
+            BigQueryDatabaseOption::AuthenticationCredentials,
+            AUTHORIZED_USER_JSON,
+        ),
+        (BigQueryDatabaseOption::AllowUntrustedEndpoint, "true"),
+    ]);
     // Build every client the connection can reach first: a credential that only materializes
     // once a client has been constructed would otherwise never be in the state under test.
     assert_all_clients_build(&database);
@@ -58,21 +49,17 @@ fn a_connection_keeps_its_credential_out_of_debug_output() {
 /// authenticate as anybody.
 #[test]
 fn empty_credential_options_are_not_treated_as_configured() {
-    let mut database = new_database();
-    set_option(
-        &mut database,
-        BigQueryDatabaseOption::AuthenticationType,
-        BigQueryAuthenticationType::Anonymous,
-    );
-    for option in [
-        BigQueryDatabaseOption::AuthenticationCredentials,
-        BigQueryDatabaseOption::AuthenticationClientId,
-        BigQueryDatabaseOption::AuthenticationAccessToken,
-        BigQueryDatabaseOption::AuthenticationExternalAccountAudience,
-        BigQueryDatabaseOption::ImpersonationTargetPrincipal,
-    ] {
-        set_option(&mut database, option, "");
-    }
+    let database = database_with(&[
+        (BigQueryDatabaseOption::AuthenticationType, "anonymous"),
+        (BigQueryDatabaseOption::AuthenticationCredentials, ""),
+        (BigQueryDatabaseOption::AuthenticationClientId, ""),
+        (BigQueryDatabaseOption::AuthenticationAccessToken, ""),
+        (
+            BigQueryDatabaseOption::AuthenticationExternalAccountAudience,
+            "",
+        ),
+        (BigQueryDatabaseOption::ImpersonationTargetPrincipal, ""),
+    ]);
     let configuration = database.clients().configuration(&database.runtime).unwrap();
     let headers = database
         .runtime
@@ -87,23 +74,20 @@ fn empty_credential_options_are_not_treated_as_configured() {
 
 #[test]
 fn json_credentials_validate_type_without_disclosing_the_document() {
-    let mut database = new_database();
-    set_option(
-        &mut database,
-        BigQueryDatabaseOption::AuthenticationType,
-        BigQueryAuthenticationType::JsonCredentialString,
-    );
-    set_option(
-        &mut database,
-        BigQueryDatabaseOption::AuthenticationCredentials,
-        AUTHORIZED_USER_JSON,
-    );
-    set_option(
-        &mut database,
-        BigQueryDatabaseOption::AuthenticationCredentialsType,
-        BigQueryCredentialsType::ServiceAccount,
-    );
-
+    let database = database_with(&[
+        (
+            BigQueryDatabaseOption::AuthenticationType,
+            "json_credential_string",
+        ),
+        (
+            BigQueryDatabaseOption::AuthenticationCredentials,
+            AUTHORIZED_USER_JSON,
+        ),
+        (
+            BigQueryDatabaseOption::AuthenticationCredentialsType,
+            "service_account",
+        ),
+    ]);
     let error = database.new_connection().unwrap_err();
     assert_eq!(error.status, Status::InvalidArguments);
     assert_message_omits(&error, &["fixture-client-secret", "fixture-refresh-token"]);
@@ -111,18 +95,13 @@ fn json_credentials_validate_type_without_disclosing_the_document() {
 
 #[test]
 fn user_authentication_builds_shared_clients_and_redacts_secrets() {
-    let mut database = new_database();
-    set_option(
-        &mut database,
-        BigQueryDatabaseOption::ProjectId,
-        "oauth-project",
-    );
-    set_option(
-        &mut database,
-        BigQueryDatabaseOption::AuthenticationType,
-        BigQueryAuthenticationType::UserAuthentication,
-    );
-
+    let mut database = database_with(&[
+        (BigQueryDatabaseOption::ProjectId, "oauth-project"),
+        (
+            BigQueryDatabaseOption::AuthenticationType,
+            "user_authentication",
+        ),
+    ]);
     for (option, value) in [
         (
             BigQueryDatabaseOption::AuthenticationClientId,
@@ -153,18 +132,8 @@ fn user_authentication_builds_shared_clients_and_redacts_secrets() {
         ),
     ] {
         let previous_clients = database.clients().clone();
-        set_option(
-            &mut database,
-            OptionDatabase::Other(
-                option
-                    .legacy_aliases()
-                    .first()
-                    .copied()
-                    .unwrap_or(option.as_str())
-                    .to_owned(),
-            ),
-            value,
-        );
+        let key = option.legacy_aliases().first().copied();
+        set_option(&mut database, key.unwrap_or(option.as_str()), value);
         assert!(!Arc::ptr_eq(&previous_clients, database.clients()));
     }
 
@@ -194,6 +163,10 @@ fn user_authentication_builds_shared_clients_and_redacts_secrets() {
 fn user_authentication_requires_all_discrete_inputs() {
     let inputs = [
         (
+            BigQueryDatabaseOption::AuthenticationType,
+            "user_authentication",
+        ),
+        (
             BigQueryDatabaseOption::AuthenticationClientId,
             "oauth-client-id",
         ),
@@ -206,21 +179,10 @@ fn user_authentication_requires_all_discrete_inputs() {
             "oauth-refresh-token",
         ),
     ];
-
-    for (missing_index, (missing_option, _)) in inputs.iter().enumerate() {
-        let mut database = new_database();
-        set_option(
-            &mut database,
-            BigQueryDatabaseOption::AuthenticationType,
-            BigQueryAuthenticationType::UserAuthentication,
-        );
-        for (index, (option, value)) in inputs.iter().enumerate() {
-            if index != missing_index {
-                set_option(&mut database, *option, *value);
-            }
-        }
-
-        let error = database.new_connection().unwrap_err();
+    for missing in 1..inputs.len() {
+        let mut options = inputs.to_vec();
+        let (missing_option, _) = options.remove(missing);
+        let error = database_with(&options).new_connection().unwrap_err();
         assert_failure(&error, Status::InvalidArguments, &[missing_option.as_str()]);
         assert_message_omits(&error, &["oauth-client-secret", "oauth-refresh-token"]);
     }
@@ -228,29 +190,20 @@ fn user_authentication_requires_all_discrete_inputs() {
 
 #[test]
 fn impersonation_requires_a_target_and_valid_duration() {
-    let mut database = new_database();
-    set_option(
-        &mut database,
-        BigQueryDatabaseOption::AuthenticationType,
-        BigQueryAuthenticationType::JsonCredentialString,
-    );
-    set_option(
-        &mut database,
-        BigQueryDatabaseOption::AuthenticationCredentials,
-        AUTHORIZED_USER_JSON,
-    );
-    set_option(
-        &mut database,
-        BigQueryDatabaseOption::AllowUntrustedEndpoint,
-        "true",
-    );
-    // Scopes alone are a modifier, not a request to impersonate: dbt 2.0 sets them on
-    // every connection, so they must not require a target.
-    set_option(
-        &mut database,
-        BigQueryDatabaseOption::ImpersonationScopes,
-        "scope-one",
-    );
+    let mut database = database_with(&[
+        (
+            BigQueryDatabaseOption::AuthenticationType,
+            "json_credential_string",
+        ),
+        (
+            BigQueryDatabaseOption::AuthenticationCredentials,
+            AUTHORIZED_USER_JSON,
+        ),
+        (BigQueryDatabaseOption::AllowUntrustedEndpoint, "true"),
+        // Scopes alone are a modifier, not a request to impersonate: dbt 2.0 sets them on
+        // every connection, so they must not require a target.
+        (BigQueryDatabaseOption::ImpersonationScopes, "scope-one"),
+    ]);
     database.new_connection().unwrap();
 
     set_option(
@@ -298,18 +251,13 @@ fn impersonation_requires_a_target_and_valid_duration() {
 fn temporary_access_token_is_write_only_and_opens_connections() {
     const SECRET: &str = "temporary-access-token-secret-sentinel";
 
-    let mut database = new_database();
-    set_option(
-        &mut database,
-        OptionDatabase::Other("adbc.bigquery.sql.auth_type".to_owned()),
-        "adbc.bigquery.sql.auth_type.temporary_access_token",
-    );
-    set_option(
-        &mut database,
-        OptionDatabase::Other("adbc.bigquery.sql.auth.access_token".to_owned()),
-        SECRET.to_owned(),
-    );
-
+    let mut database = database_with(&[
+        (
+            "adbc.bigquery.sql.auth_type",
+            "adbc.bigquery.sql.auth_type.temporary_access_token",
+        ),
+        ("adbc.bigquery.sql.auth.access_token", SECRET),
+    ]);
     let unreadable = database
         .get_option_string(BigQueryDatabaseOption::AuthenticationAccessToken.into())
         .unwrap_err();
@@ -337,26 +285,21 @@ fn temporary_access_token_is_write_only_and_opens_connections() {
 /// ignore them, mirroring the treatment of every other credential option.
 #[test]
 fn access_token_options_reject_mismatched_authentication_types() {
-    let mut database = new_database();
-    set_option(
-        &mut database,
-        BigQueryDatabaseOption::AuthenticationAccessToken,
-        "unused-token",
-    );
-    let error = database.new_connection().unwrap_err();
+    let error = database_with(&[(BigQueryDatabaseOption::AuthenticationAccessToken, "token")])
+        .new_connection()
+        .unwrap_err();
     assert_failure(
         &error,
         Status::InvalidArguments,
         &["bigquery.auth.access_token", "temporary_access_token"],
     );
 
-    let mut database = new_database();
-    set_option(
-        &mut database,
+    let error = database_with(&[(
         BigQueryDatabaseOption::AuthenticationAccessTokenEndpoint,
         "https://oauth2.example/token",
-    );
-    let error = database.new_connection().unwrap_err();
+    )])
+    .new_connection()
+    .unwrap_err();
     assert_eq!(error.status, Status::InvalidArguments);
     assert!(
         error
@@ -370,14 +313,9 @@ fn access_token_options_reject_mismatched_authentication_types() {
 
 #[test]
 fn external_account_accepts_dbt_profile_options_and_preserves_execution_principal() {
-    let mut database = new_database();
+    let mut database = database_with(&[("adbc.bigquery.sql.project_id", "wif-project")]);
     let runtime = database.runtime.clone();
     let _guard = runtime.enter();
-    set_option(
-        &mut database,
-        OptionDatabase::Other("adbc.bigquery.sql.project_id".to_owned()),
-        "wif-project",
-    );
     for (option, value) in [
         (
             "adbc.bigquery.sql.auth_type",
@@ -405,11 +343,7 @@ fn external_account_accepts_dbt_profile_options_and_preserves_execution_principa
         ),
     ] {
         let previous = database.clients().clone();
-        set_option(
-            &mut database,
-            OptionDatabase::Other(option.to_owned()),
-            value,
-        );
+        set_option(&mut database, option, value);
         assert!(!Arc::ptr_eq(&previous, database.clients()));
     }
     assert_eq!(
@@ -489,7 +423,7 @@ fn external_account_option_values_are_rejected_where_they_are_set() {
         ),
     ] {
         for key in [option.as_str(), option.legacy_aliases()[0]] {
-            let error = set_option_error(&mut database, OptionDatabase::Other(key.into()), value);
+            let error = set_option_error(&mut database, key, value);
             assert_eq!(error.status, Status::InvalidArguments, "{key}");
             assert_eq!(
                 error.message,
@@ -572,11 +506,8 @@ fn misplaced_credentials() -> [String; 3] {
 
 /// A connection attempt's failure, whose message reaches logs such as `dbt.log`. The value must
 /// not appear even in part, and the error must still give the cause and the way out.
-fn assert_not_echoed(options: Vec<(OptionDatabase, OptionValue)>, credential: &str) {
-    let mut driver = BigQueryDriver::try_new().unwrap();
-    let failure = driver
-        .new_database_with_opts(options)
-        .unwrap()
+fn assert_not_echoed<K: Clone + Into<OptionDatabase>>(options: &[(K, &str)], credential: &str) {
+    let failure = database_with(options)
         .new_connection()
         .expect_err("a value that names no file cannot connect");
     assert_message_omits(&failure, &[credential, &credential[..16]]);
@@ -591,18 +522,15 @@ fn assert_not_echoed(options: Vec<(OptionDatabase, OptionValue)>, credential: &s
 fn a_misplaced_credential_in_the_file_path_option_is_not_echoed() {
     for credential in misplaced_credentials() {
         assert_not_echoed(
-            vec![
+            &[
+                (BigQueryDatabaseOption::ProjectId, "fixture-project"),
                 (
-                    BigQueryDatabaseOption::ProjectId.into(),
-                    "fixture-project".into(),
+                    BigQueryDatabaseOption::AuthenticationType,
+                    "json_credential_file",
                 ),
                 (
-                    BigQueryDatabaseOption::AuthenticationType.into(),
-                    BigQueryAuthenticationType::JsonCredentialFile.into(),
-                ),
-                (
-                    BigQueryDatabaseOption::AuthenticationCredentials.into(),
-                    credential.as_str().into(),
+                    BigQueryDatabaseOption::AuthenticationCredentials,
+                    &credential,
                 ),
             ],
             &credential,
@@ -619,15 +547,8 @@ fn a_misplaced_credential_in_a_uri_is_not_echoed() {
             .replace('+', "%2B")
             .replace('/', "%2F")
             .replace('=', "%3D");
-        assert_not_echoed(
-            vec![(
-                OptionDatabase::Uri,
-                OptionValue::String(format!(
-                    "bigquery:///fixture-project?OAuthType=1&AuthCredentials={encoded}"
-                )),
-            )],
-            &credential,
-        );
+        let uri = format!("bigquery:///fixture-project?OAuthType=1&AuthCredentials={encoded}");
+        assert_not_echoed(&[(OptionDatabase::Uri, &uri)], &credential);
     }
 }
 
@@ -638,10 +559,7 @@ fn a_misplaced_credential_in_the_adc_environment_variable_is_not_echoed() {
     const CHILD: &str = "BIGQUERY_ADBC_MISPLACED_ADC_TEST_CHILD";
     if std::env::var_os(CHILD).is_some() {
         assert_not_echoed(
-            vec![(
-                BigQueryDatabaseOption::ProjectId.into(),
-                "fixture-project".into(),
-            )],
+            &[(BigQueryDatabaseOption::ProjectId, "fixture-project")],
             &std::env::var("GOOGLE_APPLICATION_CREDENTIALS").unwrap(),
         );
         return;

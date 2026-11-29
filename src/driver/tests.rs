@@ -9,7 +9,6 @@ use crate::config::ServiceEndpointKind;
 use crate::{BigQueryAuthenticationType, BigQueryCredentialsType, BigQueryDatabaseOption};
 
 mod credentials;
-mod dbt;
 mod lifecycle;
 mod options;
 mod uri;
@@ -30,6 +29,16 @@ pub(super) fn new_database() -> BigQueryDatabase {
         new_runtime().unwrap(),
         crate::rest::client::IdlePools::new(),
     )
+}
+
+/// A [`new_database`] with each option set in order.
+#[track_caller]
+fn database_with<K: Clone + Into<OptionDatabase>>(options: &[(K, &str)]) -> BigQueryDatabase {
+    let mut database = new_database();
+    for (key, value) in options {
+        crate::test_support::options::set_option(&mut database, key.clone(), *value);
+    }
+    database
 }
 
 fn assert_all_clients_build(database: &BigQueryDatabase) {
