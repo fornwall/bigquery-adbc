@@ -230,23 +230,18 @@ def _check_job_ids(response: dict, what: str) -> None:
 
 
 def assert_adapter_response_contract(
-    response: object,
-    *,
-    expected_code: str,
-    expected_rows_affected: int | None,
-    expected_project: str,
-    expected_location: str,
+    response: object, *, code: str, rows: int | None, project: str, location: str
 ) -> None:
     """Assert the user-visible BigQuery fields dbt writes to run_results.json.
 
-    `expected_rows_affected` is None for a statement dbt reports no count for, such as a script.
+    `rows` is None for a statement dbt reports no count for, such as a script.
     """
     if not isinstance(response, dict):
         raise RuntimeError(f"adapter_response is not an object: {response!r}")
-    expect("adapter_response code", response.get("code"), expected_code)
+    expect("adapter_response code", response.get("code"), code)
     rows_affected = response.get("rows_affected")
-    if rows_affected != expected_rows_affected or isinstance(rows_affected, bool):
-        raise RuntimeError(f"adapter_response rows_affected is {rows_affected!r}, expected {expected_rows_affected}")
+    if rows_affected != rows or isinstance(rows_affected, bool):
+        raise RuntimeError(f"adapter_response rows_affected is {rows_affected!r}, expected {rows}")
 
     message = response.get("message")
     if response.get("_message") != message or not isinstance(message, str):
@@ -254,8 +249,8 @@ def assert_adapter_response_contract(
             f"adapter_response message/_message are missing or disagree: {message!r} / {response.get('_message')!r}"
         )
     processed = r"(?:0|[0-9]+(?:\.[0-9]+)? (?:Bytes|KiB|MiB|GiB|TiB|PiB))"
-    rows = f"{re.escape(_dbt_rows_number(expected_rows_affected))} rows, " if expected_rows_affected else ""
-    expected_message = rf"{re.escape(expected_code)} \({rows}{processed} processed\)"
+    count = f"{re.escape(_dbt_rows_number(rows))} rows, " if rows else ""
+    expected_message = rf"{re.escape(code)} \({count}{processed} processed\)"
     if re.fullmatch(expected_message, message) is None:
         raise RuntimeError(f"adapter_response message is {message!r}, expected {expected_message!r}")
 
@@ -264,8 +259,8 @@ def assert_adapter_response_contract(
         if not isinstance(value, int) or isinstance(value, bool) or value < 0:
             raise RuntimeError(f"adapter_response {key} is {value!r}, expected a non-negative integer")
     _check_job_ids(response, "adapter_response")
-    expect("adapter_response project_id", response.get("project_id"), expected_project)
-    expect("adapter_response location", response.get("location"), expected_location)
+    expect("adapter_response project_id", response.get("project_id"), project)
+    expect("adapter_response location", response.get("location"), location)
 
 
 def assert_run_result_adapter_response(
@@ -274,13 +269,7 @@ def assert_run_result_adapter_response(
     """Validate one node's adapter response before dbt overwrites the artifact."""
     response = _successful_adapter_response(run_results_path, unique_id=unique_id)
     try:
-        assert_adapter_response_contract(
-            response,
-            expected_code=code,
-            expected_rows_affected=rows,
-            expected_project=project,
-            expected_location=location,
-        )
+        assert_adapter_response_contract(response, code=code, rows=rows, project=project, location=location)
     except RuntimeError as error:
         raise RuntimeError(f"{unique_id}: {error}; observed {json.dumps(response, sort_keys=True)}") from error
 
@@ -371,18 +360,16 @@ def checked_phase_command(
     return assert_nodes_ran(artifact, after=coverage, expected_nodes=expected_nodes)
 
 
-def assert_canonical_incremental_adapter_response(
-    response: object, *, expected_project: str, expected_location: str
-) -> None:
+def assert_canonical_incremental_adapter_response(response: object, *, project: str, location: str) -> None:
     """Pin dbt's canonical driver's known incomplete response for the MERGE wave."""
     if not isinstance(response, dict):
         raise RuntimeError(f"canonical adapter_response is not an object: {response!r}")
     expected = {
         "_message": "SUCCESS (0.0 rows)",
         "code": "SUCCESS",
-        "location": expected_location,
+        "location": location,
         "message": "SUCCESS (0.0 rows)",
-        "project_id": expected_project,
+        "project_id": project,
     }
     expected_keys = {*expected, "job_id", "query_id"}
     if response.keys() != expected_keys:
@@ -1661,8 +1648,8 @@ def main() -> int:
         if staged_driver is None:
             assert_canonical_incremental_adapter_response(
                 _successful_adapter_response(run_results, unique_id=INCREMENTAL_UNIQUE_ID),
-                expected_project=project,
-                expected_location=location,
+                project=project,
+                location=location,
             )
             note("canonical dbt driver retained its known SUCCESS/zero-row MERGE response")
         else:

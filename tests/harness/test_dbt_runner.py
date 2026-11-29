@@ -50,22 +50,16 @@ class NestedPersistDocsTest(unittest.TestCase):
     def test_complete_descriptions_pass(self) -> None:
         self.check(dict(NESTED_COLUMN_DESCRIPTIONS))
 
-    def test_missing_fields_fail(self) -> None:
+    def test_missing_absent_or_wrong_descriptions_fail(self) -> None:
         for path in NESTED_COLUMN_DESCRIPTIONS:
-            with self.subTest(path=path):
-                descriptions = dict(NESTED_COLUMN_DESCRIPTIONS)
-                del descriptions[path]
-                with self.assertRaisesRegex(RuntimeError, "description is None, expected"):
-                    self.check(descriptions)
-
-    def test_absent_or_wrong_descriptions_fail(self) -> None:
-        for path in NESTED_COLUMN_DESCRIPTIONS:
-            for description in (None, "", "wrong description"):
+            missing = {key: value for key, value in NESTED_COLUMN_DESCRIPTIONS.items() if key != path}
+            changed = [{**NESTED_COLUMN_DESCRIPTIONS, path: value} for value in (None, "", "wrong description")]
+            for descriptions in (missing, *changed):
                 with (
-                    self.subTest(path=path, description=description),
-                    self.assertRaisesRegex(RuntimeError, "description is .*expected"),
+                    self.subTest(descriptions=descriptions),
+                    self.assertRaisesRegex(RuntimeError, f"{path} description is .*expected"),
                 ):
-                    self.check({**NESTED_COLUMN_DESCRIPTIONS, path: description})
+                    self.check(descriptions)
 
 
 class DriverDiagnosticsTest(unittest.TestCase):
@@ -102,10 +96,10 @@ class AdapterResponseRowCountTest(unittest.TestCase):
                 "code": code,
                 **response,
             },
-            expected_code=code,
-            expected_rows_affected=rows,
-            expected_project="project",
-            expected_location="US",
+            code=code,
+            rows=rows,
+            project="project",
+            location="US",
         )
 
     def test_a_script_reports_no_count(self) -> None:
@@ -136,7 +130,7 @@ class CanonicalIncrementalResponseTest(unittest.TestCase):
 
     @staticmethod
     def check(response: dict[str, object]) -> None:
-        assert_canonical_incremental_adapter_response(response, expected_project="project", expected_location="US")
+        assert_canonical_incremental_adapter_response(response, project="project", location="US")
 
     def test_the_known_incomplete_response_passes(self) -> None:
         self.check(self.RESPONSE)
@@ -349,49 +343,49 @@ class NodesRanTest(unittest.TestCase):
         for node, status in zip(NODES, ("success", "success", "success", "pass", "pass", "Pass"), strict=True)
     ]
 
-    def _path(self, directory: str, artifact: object) -> Path:
-        path = Path(directory) / "run_results.json"
-        path.write_text(json.dumps(artifact))
-        return path
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "run_results.json"
+
+    def check(self, artifact: object, expected_nodes: list[str] = NODES) -> int:
+        self.path.write_text(json.dumps(artifact))
+        return assert_nodes_ran(self.path, after="build", expected_nodes=expected_nodes)
 
     def test_counts_the_nodes_a_phase_built(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            path = self._path(directory, {"results": list(reversed(self.RESULTS))})
-            self.assertEqual(assert_nodes_ran(path, after="build", expected_nodes=self.NODES), len(self.NODES))
+        self.assertEqual(self.check({"results": list(reversed(self.RESULTS))}), len(self.NODES))
 
     def test_rejects_missing_unexpected_and_duplicate_nodes(self) -> None:
-        cases = (
+        for results in (
             self.RESULTS[:-1],
             [*self.RESULTS, {"unique_id": "model.project.unexpected", "status": "success"}],
             [*self.RESULTS, self.RESULTS[0]],
-        )
-        for results in cases:
-            with tempfile.TemporaryDirectory() as directory, self.subTest(results=results):
-                path = self._path(directory, {"results": results})
-                with self.assertRaisesRegex(RuntimeError, "coverage changed|duplicate results"):
-                    assert_nodes_ran(path, after="build", expected_nodes=self.NODES)
+        ):
+            with (
+                self.subTest(results=results),
+                self.assertRaisesRegex(RuntimeError, "coverage changed|duplicate results"),
+            ):
+                self.check({"results": results})
 
     def test_only_the_known_ephemeral_model_can_be_skipped(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            path = self._path(directory, {"results": [{"unique_id": EPHEMERAL_UNIQUE_ID, "status": "skipped"}]})
-            self.assertEqual(assert_nodes_ran(path, after="build", expected_nodes=[EPHEMERAL_UNIQUE_ID]), 1)
+        artifact = {"results": [{"unique_id": EPHEMERAL_UNIQUE_ID, "status": "skipped"}]}
+        self.assertEqual(self.check(artifact, [EPHEMERAL_UNIQUE_ID]), 1)
 
     def test_rejects_skipped_or_failed_nodes(self) -> None:
         for index, result in enumerate(self.RESULTS):
             for status in ("skipped", "warn", "error", "fail"):
-                with tempfile.TemporaryDirectory() as directory, self.subTest(node=result["unique_id"], status=status):
-                    results = list(self.RESULTS)
-                    results[index] = result | {"status": status}
-                    path = self._path(directory, {"results": results})
-                    with self.assertRaisesRegex(RuntimeError, "status is"):
-                        assert_nodes_ran(path, after="build", expected_nodes=self.NODES)
+                results = list(self.RESULTS)
+                results[index] = result | {"status": status}
+                with (
+                    self.subTest(node=result["unique_id"], status=status),
+                    self.assertRaisesRegex(RuntimeError, "status is"),
+                ):
+                    self.check({"results": results})
 
     def test_rejects_a_phase_that_selected_nothing(self) -> None:
         for artifact in ({"results": []}, {}, {"results": None}):
-            with tempfile.TemporaryDirectory() as directory, self.subTest(artifact=artifact):
-                path = self._path(directory, artifact)
-                with self.assertRaisesRegex(RuntimeError, "selected no dbt nodes"):
-                    assert_nodes_ran(path, after="Rebuild seeds", expected_nodes=self.NODES)
+            with self.subTest(artifact=artifact), self.assertRaisesRegex(RuntimeError, "selected no dbt nodes"):
+                self.check(artifact)
 
 
 class PhaseArtifactTest(unittest.TestCase):
