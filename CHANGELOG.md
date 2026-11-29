@@ -29,6 +29,9 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - A dbt bigframes notebook whose create operation is not nested under a notebook execution job
   fails with `INVALID_DATA` instead of polling the operation's parent as the job, which could
   wait forever without a `pooling_timeout`.
+- A dbt bigframes notebook whose create operation finishes failed after `pooling_timeout`
+  passed reports that failure without asking Vertex AI to cancel the finished operation, as a
+  Dataproc submission does, instead of appending a failed cancellation to its message.
 - Empty bytes clear `adbc.bigquery.ingest.csv_schema`, as an empty value clears every other dbt
   option, instead of failing to decode as Arrow IPC.
 - Release builds optimize for size. On x86-64 Linux the library shrank 21.5% and the local

@@ -394,6 +394,39 @@ fn a_failed_poll_says_the_notebook_job_may_still_be_running() {
     }
 }
 
+/// A create operation that is done has nothing left to cancel, even when it failed after the
+/// deadline passed with a status that reads as a timeout: its own failure is the answer.
+#[test]
+fn a_create_that_fails_after_the_deadline_is_not_cancelled() {
+    let mut served = 0;
+    let (endpoint, captured) = capture_requests_responding(2, move |_| {
+        served += 1;
+        if served == 1 {
+            return Some(ok(lro(false)));
+        }
+        // The poll is answered only once the one-second deadline has passed.
+        thread::sleep(Duration::from_millis(1_500));
+        Some(ok(
+            json!({"name": LRO, "done": true, "error": {"code": 4, "message": "ran out of time"}}),
+        ))
+    });
+
+    let error = bigframes_at(&endpoint, Some("4242"), "1").execute_update().unwrap_err();
+    assert_failure(
+        &error,
+        Status::Timeout,
+        &[&format!(
+            "the BigQuery Vertex AI notebook execution job {JOB} failed: ran out of time"
+        )],
+    );
+    assert_message_omits(&error, &["cancel", "asked to stop", "may keep running"]);
+    assert_eq!(
+        captured.join().unwrap().len(),
+        2,
+        "no cancel follows the create and its poll"
+    );
+}
+
 /// `pooling_timeout` is one deadline over both waits. Here the create spends all of it, so the
 /// operation wait expires at once and the job is never polled.
 #[test]
