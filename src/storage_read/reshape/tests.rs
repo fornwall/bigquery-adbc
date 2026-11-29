@@ -130,63 +130,22 @@ fn nested_year_month_intervals_reshape_to_the_canonical_unit() {
 /// rather than changing a value.
 #[test]
 fn only_lossless_leaf_conversions_are_planned() {
-    let month_day_nano = DataType::Interval(IntervalUnit::MonthDayNano);
+    let (d128, d256) = (DataType::Decimal128, DataType::Decimal256);
+    let interval = DataType::Interval;
+    let (year_month, day_time) = (IntervalUnit::YearMonth, IntervalUnit::DayTime);
+    let month_day_nano = IntervalUnit::MonthDayNano;
     for (source, target, planned) in [
-        (
-            DataType::Decimal128(10, 2),
-            DataType::Decimal128(38, 9),
-            true,
-        ),
-        (
-            DataType::Decimal128(10, 2),
-            DataType::Decimal128(17, 9),
-            true,
-        ),
-        (
-            DataType::Decimal128(10, 2),
-            DataType::Decimal128(12, 9),
-            false,
-        ),
-        (
-            DataType::Decimal128(38, 9),
-            DataType::Decimal128(38, 2),
-            false,
-        ),
-        (
-            DataType::Decimal128(10, 2),
-            DataType::Decimal256(76, 38),
-            true,
-        ),
-        (
-            DataType::Decimal256(38, 38),
-            DataType::Decimal256(76, 38),
-            true,
-        ),
-        (
-            DataType::Decimal256(50, 0),
-            DataType::Decimal256(76, 38),
-            false,
-        ),
-        (
-            DataType::Decimal256(10, 2),
-            DataType::Decimal128(38, 9),
-            false,
-        ),
-        (
-            DataType::Interval(IntervalUnit::YearMonth),
-            month_day_nano.clone(),
-            true,
-        ),
-        (
-            DataType::Interval(IntervalUnit::DayTime),
-            month_day_nano.clone(),
-            true,
-        ),
-        (
-            month_day_nano,
-            DataType::Interval(IntervalUnit::DayTime),
-            false,
-        ),
+        (d128(10, 2), d128(38, 9), true),
+        (d128(10, 2), d128(17, 9), true),
+        (d128(10, 2), d128(12, 9), false),
+        (d128(38, 9), d128(38, 2), false),
+        (d128(10, 2), d256(76, 38), true),
+        (d256(38, 38), d256(76, 38), true),
+        (d256(50, 0), d256(76, 38), false),
+        (d256(10, 2), d128(38, 9), false),
+        (interval(year_month), interval(month_day_nano), true),
+        (interval(day_time), interval(month_day_nano), true),
+        (interval(month_day_nano), interval(day_time), false),
     ] {
         let plan = column_plan(&source, &target);
         assert_eq!(
