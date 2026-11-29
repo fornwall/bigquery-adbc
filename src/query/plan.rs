@@ -19,10 +19,9 @@ use crate::{BigQueryCreateDisposition, BigQueryQueryPriority, BigQueryWriteDispo
 use super::{QueryDefaults, StatementQueryOptions};
 
 /// Whether `jobs.query` may avoid creating a durable job.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum QueryJobCreation {
     /// Let BigQuery omit a job for a query that completes within the submit request.
-    #[default]
     Optional,
     /// Require the durable job reference used by ADBC partition descriptors.
     Required,

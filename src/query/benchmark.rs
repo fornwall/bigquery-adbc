@@ -5,49 +5,28 @@ use bytes::Bytes;
 use std::sync::Arc;
 
 use super::direct::{CompletedQuery, QueryResponseDecoder};
+use super::plan::{QueryIdentity, QueryJobCreation, QueryPlan};
 use super::response::{QueryMetadata, QueryResponse};
-use super::{ExecutionContext, QueryResultMode, reader_from_rest_query};
+use super::{
+    ExecutionContext, QueryDefaults, QueryResultMode, StatementQueryOptions, reader_from_rest_query,
+};
 use crate::cancellation::{Cancellation, Operation, operation_reader};
 use crate::clients::ClientState;
 use crate::config::DatabaseConfig;
+use crate::identifiers::ProjectIdentifier;
 
 /// A query submission with dbt-style labels and a configurable SQL length.
 #[derive(Debug)]
-pub struct QueryRequestFixture(super::plan::QueryPlan);
+pub struct QueryRequestFixture(QueryPlan);
 
 impl QueryRequestFixture {
     /// Builds a fresh execution plan from already-stored statement SQL and options.
     pub fn plan(&self) -> impl std::fmt::Debug {
-        super::plan::QueryPlan::new(
-            Some(&self.0.project_id),
-            super::QueryDefaults {
-                catalog: self
-                    .0
-                    .default_dataset
-                    .as_ref()
-                    .map(|dataset| &dataset.project_id),
-                db_schema: self
-                    .0
-                    .default_dataset
-                    .as_ref()
-                    .map(|dataset| dataset.dataset_id.as_ref()),
-            },
-            self.0.location.as_deref(),
-            None,
-            self.0.sql.clone(),
-            None,
-            &self.0.options,
-            super::plan::QueryJobCreation::Optional,
-        )
-        .expect("the benchmark query plans")
+        dbt_plan(&self.0.project_id, self.0.sql.clone(), &self.0.options)
     }
 
     /// Prepares a SELECT and its plan outside the measured serialization work.
     pub fn new(sql_bytes: usize) -> Self {
-        use super::plan::{QueryJobCreation, QueryPlan};
-        use super::{QueryDefaults, StatementQueryOptions};
-        use crate::identifiers::ProjectIdentifier;
-
         let mut sql =
             "SELECT 0 AS failures, false AS should_warn, false AS should_error".to_owned();
         if sql_bytes > sql.len() + 6 {
@@ -55,44 +34,49 @@ impl QueryRequestFixture {
             sql.extend(std::iter::repeat_n('x', sql_bytes - sql.len() - 2));
             sql.push_str("*/");
         }
+        let labels = [(
+            "dbt_invocation_id".to_owned(),
+            "benchmark-invocation".to_owned(),
+        )];
+        let options = StatementQueryOptions {
+            labels: Some(Arc::new(labels.into_iter().collect())),
+            ..Default::default()
+        };
         let project = ProjectIdentifier::try_new("benchmark-project").expect("a valid project");
-        Self(
-            QueryPlan::new(
-                Some(&project),
-                QueryDefaults {
-                    catalog: Some(&project),
-                    db_schema: Some("dbt_benchmark"),
-                },
-                Some("US"),
-                None,
-                sql.into(),
-                None,
-                &StatementQueryOptions {
-                    labels: Some(Arc::new(
-                        [(
-                            "dbt_invocation_id".to_owned(),
-                            "benchmark-invocation".to_owned(),
-                        )]
-                        .into_iter()
-                        .collect(),
-                    )),
-                    ..Default::default()
-                },
-                QueryJobCreation::Optional,
-            )
-            .expect("the benchmark query plans"),
-        )
+        Self(dbt_plan(&project, sql.into(), &options))
     }
 
     /// Serializes the production jobs.query request, without HTTP or server work.
     pub fn encode(&self) -> Vec<u8> {
-        let super::plan::QueryIdentity::Request(request_id) = &self.0.identity else {
+        let QueryIdentity::Request(request_id) = &self.0.identity else {
             unreachable!("the fixture uses jobs.query");
         };
         super::request::JobsQueryRequest::new(&self.0, request_id, QueryResultMode::Rows)
             .encode()
             .expect("the benchmark query serializes")
     }
+}
+
+/// Plans `sql` as a dbt connection with a default dataset and a location does.
+fn dbt_plan(
+    project: &ProjectIdentifier,
+    sql: Arc<str>,
+    options: &StatementQueryOptions,
+) -> QueryPlan {
+    QueryPlan::new(
+        Some(project),
+        QueryDefaults {
+            catalog: Some(project),
+            db_schema: Some("dbt_benchmark"),
+        },
+        Some("US"),
+        None,
+        sql,
+        None,
+        options,
+        QueryJobCreation::Optional,
+    )
+    .expect("the benchmark query plans")
 }
 
 /// A resident query result, with the integer and two booleans a dbt data test returns.

@@ -84,16 +84,14 @@ pub(super) fn result_schema(
     statement_type: &str,
     context: &str,
 ) -> Result<SchemaRef> {
-    let Some(schema) = schema else {
-        if statement_type == "SELECT" {
-            return Err(error(
-                format!("{context} completed without a result schema"),
-                Status::InvalidData,
-            ));
-        }
-        return convert_schema(&TableSchema::default());
-    };
-    convert_schema(schema)
+    match schema {
+        Some(schema) => convert_schema(schema),
+        None if statement_type == "SELECT" => Err(error(
+            format!("{context} completed without a result schema"),
+            Status::InvalidData,
+        )),
+        None => convert_schema(&TableSchema::default()),
+    }
 }
 
 #[cfg(test)]

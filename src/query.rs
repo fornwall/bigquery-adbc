@@ -94,8 +94,7 @@ pub(crate) fn execute_query(
     )?;
     let rows_affected = reported_rows(&complete.metadata, context.options);
     if context.options.dry_run {
-        let schema = dry_run_schema(&complete.metadata, "BigQuery dry run")?;
-        return Ok((empty_reader(schema), None));
+        return Ok((empty_reader(dry_run_schema(&complete.metadata)?), None));
     }
     let reader = reader_from_rest_query(
         context.execution,
@@ -261,7 +260,7 @@ pub(crate) fn execute_schema(
     parameters: Option<QueryParameters>,
 ) -> Result<Schema> {
     let metadata = describe_query(context, sql, parameters, "BigQuery dry run failed")?;
-    dry_run_schema(&metadata, "BigQuery dry run").map(|schema| schema.as_ref().clone())
+    dry_run_schema(&metadata).map(|schema| schema.as_ref().clone())
 }
 
 pub(crate) fn execute_parameter_schema(
@@ -317,17 +316,15 @@ fn describe_query(
     .map(|complete| complete.metadata)
 }
 
-fn dry_run_schema(
-    metadata: &response::QueryMetadata,
-    context: &str,
-) -> Result<arrow_schema::SchemaRef> {
+fn dry_run_schema(metadata: &response::QueryMetadata) -> Result<arrow_schema::SchemaRef> {
+    const CONTEXT: &str = "BigQuery dry run";
     if metadata.schema.is_none() && metadata.statement_type.is_empty() {
         return Err(error(
-            format!("{context} completed without a result schema"),
+            format!("{CONTEXT} completed without a result schema"),
             Status::InvalidData,
         ));
     }
-    result_schema(metadata.schema.as_ref(), &metadata.statement_type, context)
+    result_schema(metadata.schema.as_ref(), &metadata.statement_type, CONTEXT)
         .map(|schema| schema_with_rest_metadata(schema, metadata))
 }
 
