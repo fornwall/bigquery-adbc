@@ -65,20 +65,12 @@ fn invalid_ingest_values_do_not_appear_in_errors() {
             "day component",
         ),
         (
-            Arc::new(
-                Decimal128Array::from(vec![654_321])
-                    .with_precision_and_scale(3, 0)
-                    .unwrap(),
-            ),
+            decimal_array(Decimal128Array::from(vec![654_321]), 3, 0),
             "654321",
             "precision 3",
         ),
         (
-            Arc::new(
-                Decimal256Array::from(vec![i256::from_i128(654_321)])
-                    .with_precision_and_scale(3, 0)
-                    .unwrap(),
-            ),
+            decimal_array(Decimal256Array::from(vec![i256::from_i128(654_321)]), 3, 0),
             "654321",
             "precision 3",
         ),
@@ -258,16 +250,12 @@ fn preserves_canonical_list_values_without_copying() {
 
 #[test]
 fn canonical_decimal_lists_retain_inherited_item_metadata_without_copying_values() {
-    let numeric = Arc::new(
-        Decimal128Array::from(vec![1, 2])
-            .with_precision_and_scale(38, 9)
-            .unwrap(),
-    ) as ArrayRef;
-    let bignumeric = Arc::new(
-        Decimal256Array::from(vec![i256::ONE, i256::MINUS_ONE])
-            .with_precision_and_scale(76, 38)
-            .unwrap(),
-    ) as ArrayRef;
+    let numeric = decimal_array(Decimal128Array::from(vec![1, 2]), 38, 9);
+    let bignumeric = decimal_array(
+        Decimal256Array::from(vec![i256::ONE, i256::MINUS_ONE]),
+        76,
+        38,
+    );
 
     for (element_type, values) in [("NUMERIC", numeric), ("BIGNUMERIC", bignumeric)] {
         let list = Arc::new(ListArray::new(

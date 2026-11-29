@@ -15,6 +15,7 @@ use arrow_buffer::{IntervalMonthDayNano, OffsetBuffer, i256};
 use arrow_schema::{DataType as ArrowDataType, Field as ArrowField, Schema, SchemaRef, TimeUnit};
 
 use super::normalize_batch;
+use crate::test_support::arrow::decimal_array;
 use crate::test_support::errors::assert_failure;
 
 fn one_field(name: &str, data_type: ArrowDataType, nullable: bool) -> SchemaRef {
@@ -31,11 +32,7 @@ fn normalization_replaces_only_the_columns_it_rewrites() {
     ])) as ArrayRef;
     let columns: Vec<ArrayRef> = vec![
         Arc::new(Time64MicrosecondArray::from(vec![3_723_000_004])),
-        Arc::new(
-            Decimal128Array::from(vec![12_345_i128])
-                .with_precision_and_scale(10, 2)
-                .unwrap(),
-        ),
+        decimal_array(Decimal128Array::from(vec![12_345_i128]), 10, 2),
         interval,
         Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(vec![
             Some(vec![Some(1), Some(2)]),
@@ -107,11 +104,11 @@ fn single_column_batch(name: &str, column: ArrayRef) -> (RecordBatch, SchemaRef)
 #[test]
 fn bignumeric_ingest_uses_its_physical_domain_only_for_its_canonical_shape() {
     let one_e38 = i256::from_string(&format!("1{}", "0".repeat(76))).unwrap();
-    let column = Arc::new(
-        Decimal256Array::from(vec![i256::MIN, one_e38, i256::MAX])
-            .with_precision_and_scale(76, 38)
-            .unwrap(),
-    ) as ArrayRef;
+    let column = decimal_array(
+        Decimal256Array::from(vec![i256::MIN, one_e38, i256::MAX]),
+        76,
+        38,
+    );
     let (batch, schema) = single_column_batch("value", column);
     let normalized = normalize_batch(batch, schema).unwrap();
     let values = normalized.column(0).as_primitive::<Decimal256Type>();
@@ -119,11 +116,7 @@ fn bignumeric_ingest_uses_its_physical_domain_only_for_its_canonical_shape() {
 
     // Any other Decimal256 keeps its declared precision, though its physical integer fits.
     let outside_precision = i256::from_string(&format!("1{}", "0".repeat(75))).unwrap();
-    let column = Arc::new(
-        Decimal256Array::from(vec![outside_precision])
-            .with_precision_and_scale(75, 38)
-            .unwrap(),
-    ) as ArrayRef;
+    let column = decimal_array(Decimal256Array::from(vec![outside_precision]), 75, 38);
     let (batch, schema) = single_column_batch("ordinary", column);
     let error = normalize_batch(batch, schema).unwrap_err();
     assert_failure(&error, Status::InvalidData, &["declared precision"]);
@@ -252,11 +245,7 @@ fn value_domain_rejections_name_the_offending_row() {
 
     let (batch, schema) = single_column_batch(
         "amount",
-        Arc::new(
-            Decimal128Array::from(vec![1_i128, 100_000_i128])
-                .with_precision_and_scale(5, 2)
-                .unwrap(),
-        ),
+        decimal_array(Decimal128Array::from(vec![1_i128, 100_000_i128]), 5, 2),
     );
     let error = normalize_batch(batch, schema).unwrap_err();
     assert!(

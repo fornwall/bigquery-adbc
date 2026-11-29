@@ -6,26 +6,10 @@ use super::*;
 #[test]
 fn normalizes_every_arrow_decimal_width_by_value_domain() {
     let columns: Vec<ArrayRef> = vec![
-        Arc::new(
-            Decimal32Array::from(vec![123])
-                .with_precision_and_scale(3, 2)
-                .unwrap(),
-        ),
-        Arc::new(
-            Decimal64Array::from(vec![-12])
-                .with_precision_and_scale(2, -3)
-                .unwrap(),
-        ),
-        Arc::new(
-            Decimal128Array::from(vec![123])
-                .with_precision_and_scale(38, 20)
-                .unwrap(),
-        ),
-        Arc::new(
-            Decimal256Array::from(vec![i256::from_i128(-123)])
-                .with_precision_and_scale(38, 9)
-                .unwrap(),
-        ),
+        decimal_array(Decimal32Array::from(vec![123]), 3, 2),
+        decimal_array(Decimal64Array::from(vec![-12]), 2, -3),
+        decimal_array(Decimal128Array::from(vec![123]), 38, 20),
+        decimal_array(Decimal256Array::from(vec![i256::from_i128(-123)]), 38, 9),
     ];
     let schema = Arc::new(Schema::new(
         columns
@@ -198,21 +182,17 @@ fn array_element_decimals_are_written_at_their_type_s_full_scale() {
             None,
         ))
     };
-    let numeric = list_of(Arc::new(
-        Decimal128Array::from(vec![1, -9_999_999_999])
-            .with_precision_and_scale(10, 2)
-            .unwrap(),
+    let numeric = list_of(decimal_array(
+        Decimal128Array::from(vec![1, -9_999_999_999]),
+        10,
+        2,
     ));
-    let bignumeric = list_of(Arc::new(
-        Decimal256Array::from(vec![i256::ONE, i256::MINUS_ONE])
-            .with_precision_and_scale(48, 10)
-            .unwrap(),
+    let bignumeric = list_of(decimal_array(
+        Decimal256Array::from(vec![i256::ONE, i256::MINUS_ONE]),
+        48,
+        10,
     ));
-    let nested_values = list_of(Arc::new(
-        Decimal32Array::from(vec![1, 2])
-            .with_precision_and_scale(9, 2)
-            .unwrap(),
-    ));
+    let nested_values = list_of(decimal_array(Decimal32Array::from(vec![1, 2]), 9, 2));
     let nested = Arc::new(StructArray::new(
         Fields::from(vec![
             Field::new("xs", nested_values.data_type().clone(), true),
@@ -220,19 +200,11 @@ fn array_element_decimals_are_written_at_their_type_s_full_scale() {
         ]),
         vec![
             nested_values,
-            Arc::new(
-                Decimal128Array::from(vec![1])
-                    .with_precision_and_scale(10, 2)
-                    .unwrap(),
-            ),
+            decimal_array(Decimal128Array::from(vec![1]), 10, 2),
         ],
         None,
     )) as ArrayRef;
-    let scalar = Arc::new(
-        Decimal128Array::from(vec![1])
-            .with_precision_and_scale(10, 2)
-            .unwrap(),
-    ) as ArrayRef;
+    let scalar = decimal_array(Decimal128Array::from(vec![1]), 10, 2);
     let batch = RecordBatch::try_from_iter([
         ("numeric", numeric),
         ("bignumeric", bignumeric),
@@ -350,26 +322,18 @@ fn a_declared_decimal_shape_survives_a_read_and_an_ingest_back() {
     let batch = RecordBatch::try_new(
         schema,
         vec![
-            Arc::new(
-                Decimal128Array::from(vec![Some(1_230_000_000)])
-                    .with_precision_and_scale(38, 9)
-                    .unwrap(),
-            ),
-            Arc::new(
+            decimal_array(Decimal128Array::from(vec![Some(1_230_000_000)]), 38, 9),
+            decimal_array(
                 Decimal256Array::from(vec![Some(
                     i256::from_i128(45) * i256::from_i128(10_i128.pow(36)),
-                )])
-                .with_precision_and_scale(76, 38)
-                .unwrap(),
+                )]),
+                76,
+                38,
             ),
             Arc::new(ListArray::new(
                 Arc::new(Field::new("item", DataType::Decimal128(38, 9), true)),
                 OffsetBuffer::from_lengths([1]),
-                Arc::new(
-                    Decimal128Array::from(vec![Some(12_340_000_000)])
-                        .with_precision_and_scale(38, 9)
-                        .unwrap(),
-                ),
+                decimal_array(Decimal128Array::from(vec![Some(12_340_000_000)]), 38, 9),
                 None,
             )),
         ],
@@ -418,11 +382,7 @@ fn an_invalid_declared_decimal_shape_names_its_field() {
 #[test]
 fn declared_decimal_shapes_accept_zero_at_extreme_source_scales() {
     for value in [0, 1, -1] {
-        let column: ArrayRef = Arc::new(
-            Decimal128Array::from(vec![Some(value), None])
-                .with_precision_and_scale(1, i8::MIN)
-                .unwrap(),
-        );
+        let column = decimal_array(Decimal128Array::from(vec![Some(value), None]), 1, i8::MIN);
         let schema = Arc::new(Schema::new(vec![declaring(
             Field::new("amount", column.data_type().clone(), true),
             "10",
@@ -447,25 +407,13 @@ fn declared_decimal_shapes_accept_zero_at_extreme_source_scales() {
 #[test]
 fn declared_decimal_shapes_do_not_bypass_source_precision() {
     let columns: Vec<ArrayRef> = vec![
-        Arc::new(
-            Decimal32Array::from(vec![Some(0), None, Some(10)])
-                .with_precision_and_scale(1, 0)
-                .unwrap(),
-        ),
-        Arc::new(
-            Decimal64Array::from(vec![Some(0), None, Some(10)])
-                .with_precision_and_scale(1, 0)
-                .unwrap(),
-        ),
-        Arc::new(
-            Decimal128Array::from(vec![Some(0), None, Some(10)])
-                .with_precision_and_scale(1, 0)
-                .unwrap(),
-        ),
-        Arc::new(
-            Decimal256Array::from(vec![Some(i256::ZERO), None, Some(i256::from_i128(10))])
-                .with_precision_and_scale(1, 0)
-                .unwrap(),
+        decimal_array(Decimal32Array::from(vec![Some(0), None, Some(10)]), 1, 0),
+        decimal_array(Decimal64Array::from(vec![Some(0), None, Some(10)]), 1, 0),
+        decimal_array(Decimal128Array::from(vec![Some(0), None, Some(10)]), 1, 0),
+        decimal_array(
+            Decimal256Array::from(vec![Some(i256::ZERO), None, Some(i256::from_i128(10))]),
+            1,
+            0,
         ),
     ];
     for column in columns {

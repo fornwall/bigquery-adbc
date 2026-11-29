@@ -21,7 +21,7 @@ use crate::BIGQUERY_FIELD_METADATA_MAX_LENGTH;
 use crate::ingest::normalize::normalize_batch;
 use crate::rest::metadata::TableId;
 use crate::rest::model::{FieldElementType, TableFieldSchema, TableSchema};
-use crate::test_support::arrow::{bigquery_typed, range_bounds, typed as array_as};
+use crate::test_support::arrow::{bigquery_typed, decimal_array, range_bounds, typed as array_as};
 use crate::test_support::schema::{decimal, field, field_mode, record, table_schema};
 use crate::types::{BIGQUERY_TYPE_METADATA_KEY, MAX_SCHEMA_NESTING_DEPTH};
 

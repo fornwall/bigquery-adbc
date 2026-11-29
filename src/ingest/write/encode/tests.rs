@@ -14,6 +14,7 @@ use arrow_schema::{DataType, Field, IntervalUnit, Schema};
 
 use super::*;
 use crate::arrow_ipc_bigquery::reader::{decode_record_batch_message, decode_schema};
+use crate::test_support::arrow::decimal_array;
 use crate::test_support::errors::assert_message;
 
 /// An encoder with explicit budgets and a fresh Arrow IPC stream state.
@@ -500,11 +501,7 @@ fn resolved_null_columns_normalize_in_bounded_windows() {
 
 #[test]
 fn widened_columns_are_sized_at_their_normalized_width() {
-    let decimal: ArrayRef = Arc::new(
-        Decimal32Array::from(vec![123; 1_000])
-            .with_precision_and_scale(9, 0)
-            .unwrap(),
-    );
+    let decimal = decimal_array(Decimal32Array::from(vec![123; 1_000]), 9, 0);
     let dictionary: ArrayRef = Arc::new(DictionaryArray::new(
         Int8Array::from(vec![Some(0); 1_000]),
         decimal.clone(),

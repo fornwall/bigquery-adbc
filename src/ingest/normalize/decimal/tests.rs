@@ -7,13 +7,10 @@ use arrow_array::{Decimal32Array, Decimal128Array, Decimal256Array};
 use arrow_schema::Field;
 
 use super::*;
+use crate::test_support::arrow::decimal_array;
 
 fn decimal128(values: Vec<Option<i128>>, precision: u8, scale: i8) -> ArrayRef {
-    Arc::new(
-        Decimal128Array::from(values)
-            .with_precision_and_scale(precision, scale)
-            .unwrap(),
-    )
+    decimal_array(Decimal128Array::from(values), precision, scale)
 }
 
 /// A field of `data_type` declaring `(precision, scale)` in its metadata.
@@ -88,11 +85,7 @@ fn an_element_keeps_its_declared_shape_on_its_full_scale_wire_type() {
 
 #[test]
 fn decimals_cross_widths_both_ways() {
-    let narrow: ArrayRef = Arc::new(
-        Decimal32Array::from(vec![Some(-12_345)])
-            .with_precision_and_scale(7, 3)
-            .unwrap(),
-    );
+    let narrow = decimal_array(Decimal32Array::from(vec![Some(-12_345)]), 7, 3);
     let widened = rescale(
         &narrow,
         &Field::new("amount", DataType::Decimal256(76, 38), true),
@@ -104,19 +97,15 @@ fn decimals_cross_widths_both_ways() {
     );
 
     let huge = i256::MAX;
-    let wide: ArrayRef = Arc::new(
-        Decimal256Array::from(vec![Some(huge)])
-            .with_precision_and_scale(76, 38)
-            .unwrap(),
-    );
+    let wide = decimal_array(Decimal256Array::from(vec![Some(huge)]), 76, 38);
     let numeric = Field::new("amount", DataType::Decimal128(38, 9), true);
     assert!(rescale(&wide, &numeric).is_err());
-    let small: ArrayRef = Arc::new(
+    let small = decimal_array(
         Decimal256Array::from(vec![Some(
             i256::from_i128(5) * i256::from_i128(10).pow_wrapping(37),
-        )])
-        .with_precision_and_scale(76, 38)
-        .unwrap(),
+        )]),
+        76,
+        38,
     );
     assert_eq!(
         rescale(&small, &numeric)
@@ -132,12 +121,12 @@ fn a_declared_bignumeric_76_38_is_bounded_by_its_precision() {
     let ten = i256::from_i128(10);
     // A value with `digits` integer digits, 2 followed by zeroes.
     let column = |digits: u32| -> ArrayRef {
-        Arc::new(
+        decimal_array(
             Decimal256Array::from(vec![Some(
                 i256::from_i128(2) * ten.pow_wrapping(digits - 1) * ten.pow_wrapping(38),
-            )])
-            .with_precision_and_scale(76, 38)
-            .unwrap(),
+            )]),
+            76,
+            38,
         )
     };
     let plain = Field::new("amount", DataType::Decimal256(76, 38), true);
@@ -157,17 +146,17 @@ fn a_declared_bignumeric_76_38_is_bounded_by_its_precision() {
 #[test]
 fn unchanged_decimal_scales_share_values_and_preserve_sliced_nulls() {
     let numeric = decimal128(vec![Some(0), Some(123), None, Some(-456)], 38, 2).slice(1, 3);
-    let bignumeric: ArrayRef = Arc::new(
+    let bignumeric = decimal_array(
         Decimal256Array::from(vec![
             Some(i256::ZERO),
             Some(i256::from_i128(123)),
             None,
             Some(i256::from_i128(-456)),
-        ])
-        .with_precision_and_scale(76, 2)
-        .unwrap()
-        .slice(1, 3),
-    );
+        ]),
+        76,
+        2,
+    )
+    .slice(1, 3);
     for (column, data_type) in [
         (numeric, DataType::Decimal128(10, 2)),
         (bignumeric, DataType::Decimal256(10, 2)),
@@ -188,17 +177,17 @@ fn unchanged_decimal_scales_share_values_and_preserve_sliced_nulls() {
 fn narrower_decimal_metadata_retains_the_wire_array_after_validation() {
     let values =
         arrow_buffer::ScalarBuffer::from(vec![0, 1_230_000_000, i128::MAX, -4_560_000_000]);
-    let column: ArrayRef = Arc::new(
+    let column = decimal_array(
         Decimal128Array::new(
             values,
             Some(arrow_buffer::NullBuffer::from(vec![
                 true, true, false, true,
             ])),
-        )
-        .with_precision_and_scale(38, 9)
-        .unwrap()
-        .slice(1, 3),
-    );
+        ),
+        38,
+        9,
+    )
+    .slice(1, 3);
     let field = declaring(DataType::Decimal128(38, 9), 10, 2);
     let normalized = rescale(&column, &field).unwrap();
     assert!(Arc::ptr_eq(&normalized, &column));

@@ -2,8 +2,10 @@
 //! annotation tests put on the fields they feed in.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
-use arrow_array::{Array, ArrayRef, ListArray, StringArray, StructArray};
+use arrow_array::types::DecimalType;
+use arrow_array::{Array, ArrayRef, ListArray, PrimitiveArray, StringArray, StructArray};
 use arrow_schema::{DataType, Field, Fields};
 
 use crate::types::BIGQUERY_TYPE_METADATA_KEY;
@@ -46,6 +48,16 @@ pub(crate) fn string_at(array: &ArrayRef, index: usize) -> &str {
         "expected a non-null string at {index}"
     );
     array.value(index)
+}
+
+/// `values` as a decimal column of `(precision, scale)`.
+#[track_caller]
+pub(crate) fn decimal_array<T: DecimalType>(
+    values: PrimitiveArray<T>,
+    precision: u8,
+    scale: i8,
+) -> ArrayRef {
+    Arc::new(values.with_precision_and_scale(precision, scale).unwrap())
 }
 
 /// The nullable `start` and `end` bounds of a `RANGE` struct over `data_type`.
