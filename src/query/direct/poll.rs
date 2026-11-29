@@ -13,6 +13,7 @@ use tokio::time::Instant;
 use crate::cancellation::{self, Operation};
 use crate::error::{failure_reason, query_error};
 use crate::rest::jobs::{JobClient, JobReference, QueryResultsRead};
+use crate::rest::json::decode_json;
 use crate::rest::retry::retryable_failure;
 
 use crate::query::response::{JobResponse, QueryMetadata, QueryPage, QueryResponse};
@@ -228,7 +229,7 @@ pub(in crate::query) async fn fetch_job(
 ) -> Result<JobResponse> {
     const RESPONSE: &str = "the BigQuery jobs.get response";
     let body = client.poll(operation, reference, what).await?;
-    let mut job = JobResponse::decode(&body, RESPONSE)?;
+    let mut job: JobResponse = decode_json(&body, RESPONSE)?;
     let reference = reference.confirm(job.job_reference.as_ref(), RESPONSE)?;
     register_query_job(operation, &reference, job.is_done())?;
     job.job_reference = Some(reference);

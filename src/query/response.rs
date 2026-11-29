@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::error::{driver_defect, error};
 use crate::rest::jobs::JobReference;
-use crate::rest::json::{decode_failure, decode_json, optional_json_int};
+use crate::rest::json::{decode_failure, optional_json_int};
 use crate::rest::model::{ErrorProto, JobStatus, QueryParameter, TableReference, TableSchema};
 use crate::rows::{RestRow, RestRows};
 
@@ -152,10 +152,6 @@ pub(super) struct JobResponse {
 }
 
 impl JobResponse {
-    pub(super) fn decode(body: &[u8], what: &str) -> Result<Self> {
-        decode_json(body, what)
-    }
-
     pub(super) fn is_done(&self) -> bool {
         self.status.as_ref().is_some_and(JobStatus::is_done)
     }

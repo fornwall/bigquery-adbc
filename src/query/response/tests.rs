@@ -1,4 +1,5 @@
 use super::*;
+use crate::rest::json::decode_json;
 use crate::test_support::errors::assert_message_omits;
 use serde_json::json;
 
@@ -72,7 +73,7 @@ fn metadata_keeps_submission_fields_missing_from_poll_response() {
 
 #[test]
 fn job_response_projects_schema_parameters_statistics_and_destination() {
-    let mut response = JobResponse::decode(
+    let mut response = decode_json::<JobResponse>(
         br#"{
             "jobReference":{"projectId":"p","jobId":"j","location":"us"},
             "configuration":{"dryRun":true,"query":{"destinationTable":{"projectId":"p","datasetId":"d","tableId":"t"}}},
@@ -215,7 +216,7 @@ fn terminal_errors_lead_with_the_error_result() {
     ] {
         status["state"] = json!("DONE");
         let body = serde_json::to_vec(&json!({"status": status})).unwrap();
-        let mut response = JobResponse::decode(&body, "job response").unwrap();
+        let mut response = decode_json::<JobResponse>(&body, "job response").unwrap();
         let errors = response.take_terminal_errors();
         let reasons = errors
             .as_ref()
@@ -266,7 +267,8 @@ fn omitted_parameters_are_empty_but_missing_query_statistics_are_unavailable() {
             Some(Vec::new()),
         ),
     ] {
-        let mut response = JobResponse::decode(body.as_bytes(), "parameter discovery").unwrap();
+        let mut response =
+            decode_json::<JobResponse>(body.as_bytes(), "parameter discovery").unwrap();
         let mut metadata = QueryMetadata::default();
         metadata.absorb_job(&mut response);
         assert_eq!(metadata.undeclared_query_parameters, expected, "{body}");
@@ -275,7 +277,7 @@ fn omitted_parameters_are_empty_but_missing_query_statistics_are_unavailable() {
 
 #[test]
 fn missing_parameter_list_preserves_previously_discovered_parameters() {
-    let mut response = JobResponse::decode(
+    let mut response = decode_json::<JobResponse>(
         br#"{"statistics":{"query":{"undeclaredQueryParameters":[{"name":"value","parameterType":{"type":"INT64"}}]}}}"#,
         "discovered parameters",
     )
@@ -284,7 +286,7 @@ fn missing_parameter_list_preserves_previously_discovered_parameters() {
     metadata.absorb_job(&mut response);
     let expected = metadata.undeclared_query_parameters.clone();
 
-    let mut later = JobResponse::decode(
+    let mut later = decode_json::<JobResponse>(
         br#"{"statistics":{"query":{"totalBytesProcessed":"1"}}}"#,
         "later statistics",
     )

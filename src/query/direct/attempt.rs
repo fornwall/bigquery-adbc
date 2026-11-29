@@ -14,6 +14,7 @@ use crate::diag::diag;
 use crate::error::{error, with_job_link};
 use crate::identifiers::ProjectIdentifier;
 use crate::rest::jobs::{JobClient, JobReference, QueryAnswer};
+use crate::rest::json::decode_json;
 use crate::rest::request::RequestStart;
 use crate::runtime::DetachedTask;
 
@@ -158,7 +159,7 @@ async fn execute_jobs_insert(
     } = attempt;
     let request = plan.job_request(job_id)?;
     let body = attempt.client.insert(operation, &request, "query").await?;
-    let mut response = JobResponse::decode(&body, "the BigQuery jobs.insert response")?;
+    let mut response: JobResponse = decode_json(&body, "the BigQuery jobs.insert response")?;
     // A dry run's synchronous response may carry only a project and location in `jobReference`,
     // with no job ID: it names no durable job, so it is neither confirmed nor published.
     let canonical = (!plan.options.dry_run)
