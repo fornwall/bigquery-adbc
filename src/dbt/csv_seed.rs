@@ -88,9 +88,14 @@ impl CsvSeedOptions {
         Ok(())
     }
 
+    /// Empty bytes clear the schema, as an empty string clears the other dbt options.
     pub(crate) fn set_schema(&mut self, encoded: Vec<u8>) -> Result<()> {
-        let schema = load_schema(&encoded)?;
-        self.schema = Some((encoded, schema));
+        self.schema = if encoded.is_empty() {
+            None
+        } else {
+            let schema = load_schema(&encoded)?;
+            Some((encoded, schema))
+        };
         Ok(())
     }
 

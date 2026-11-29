@@ -142,6 +142,7 @@ fn a_missing_seed_file_is_rejected_without_reading_the_seed() {
     }
 }
 
+/// An empty value clears either option, as it does every other dbt option.
 #[test]
 fn delimiter_and_schema_are_validated_when_set() {
     let mut options = CsvSeedOptions::default();
@@ -167,6 +168,11 @@ fn delimiter_and_schema_are_validated_when_set() {
             Status::InvalidArguments
         );
     }
+    let schema = encode_schema_fixture(&Schema::new(vec![Field::new("id", DataType::Int64, true)]));
+    options.set_schema(schema.clone()).unwrap();
+    assert_eq!(options.encoded_schema(), Some(schema.as_slice()));
+    options.set_schema(Vec::new()).unwrap();
+    assert_eq!(options.encoded_schema(), None);
 }
 
 /// A column without `column_types` takes the type its Arrow type implies, including extension

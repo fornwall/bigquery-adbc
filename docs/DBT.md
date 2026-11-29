@@ -93,10 +93,11 @@ or the template's execution identity, in that order.
 
 ### CSV seeds
 
-Seeds use `adbc.bigquery.ingest.csv_filepath`, `.csv_delimiter`, `.csv_schema` (Arrow IPC) and
-`adbc.bigquery.sql.query.destination_table`. The driver uploads a CSV load job with one header
-row and quoted newlines enabled. The defaults are `CREATE_IF_NEEDED` and `WRITE_EMPTY`.
-`BIGQUERY:type` preserves declared type parameters. This is a separate API from ADBC bulk ingest.
+Seeds use `adbc.bigquery.ingest.csv_filepath`, `.csv_delimiter`, `.csv_schema` (Arrow IPC bytes;
+empty bytes clear it) and `adbc.bigquery.sql.query.destination_table`. The driver uploads a CSV
+load job with one header row and quoted newlines enabled. The defaults are `CREATE_IF_NEEDED` and
+`WRITE_EMPTY`. `BIGQUERY:type` preserves declared type parameters. This is a separate API from ADBC
+bulk ingest.
 
 A retryable rejection or a request that sent no data can restart the upload with the same job ID.
 After an ambiguous submission, the driver looks up the job. A conflict on a nonempty target

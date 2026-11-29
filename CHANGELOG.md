@@ -29,6 +29,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - A dbt bigframes notebook whose create operation is not nested under a notebook execution job
   fails with `INVALID_DATA` instead of polling the operation's parent as the job, which could
   wait forever without a `pooling_timeout`.
+- Empty bytes clear `adbc.bigquery.ingest.csv_schema`, as an empty value clears every other dbt
+  option, instead of failing to decode as Arrow IPC.
 - Release builds optimize for size. On x86-64 Linux the library shrank 21.5% and the local
   wide-row REST decode benchmark took 70% longer. [Build and measurements](https://github.com/fornwall/bigquery-adbc/blob/main/docs/BINARY-SIZE.md#release-optimization-level).
 - Patched dbt preserves nested column descriptions and policy tags in `persist_docs`.
