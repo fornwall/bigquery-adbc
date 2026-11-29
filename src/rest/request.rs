@@ -126,13 +126,6 @@ struct UploadProgress {
 }
 
 impl UploadProgress {
-    fn new() -> Self {
-        Self {
-            started: tokio::time::Instant::now(),
-            moved: AtomicU64::new(0),
-        }
-    }
-
     fn touch(&self) {
         let elapsed = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.moved.store(elapsed, Ordering::Relaxed);
@@ -383,7 +376,12 @@ pub(crate) async fn send(
         )));
     };
     // A media upload has no whole-request deadline, so it is bounded by its progress instead.
-    let progress = (timeout == TimeoutBudget::MediaUpload).then(|| Arc::new(UploadProgress::new()));
+    let progress = (timeout == TimeoutBudget::MediaUpload).then(|| {
+        Arc::new(UploadProgress {
+            started: tokio::time::Instant::now(),
+            moved: AtomicU64::new(0),
+        })
+    });
     let mut builder = client.request(method, url, timeout).headers(headers);
     if let Some((content_type, body)) = body {
         let RequestBody {

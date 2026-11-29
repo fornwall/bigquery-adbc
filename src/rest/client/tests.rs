@@ -261,33 +261,17 @@ fn per_request_timeouts_name_and_apply_their_own_budget() {
         assert!(detail.starts_with("the driver's fixed "), "{detail}");
     }
 
-    let request = client
-        .request(
-            reqwest::Method::GET,
-            "http://127.0.0.1:1/json",
-            TimeoutBudget::Request,
-        )
-        .build()
-        .unwrap();
-    assert_eq!(request.timeout(), Some(&REQUEST_TIMEOUT));
-    let query = client
-        .request(
-            reqwest::Method::GET,
-            "http://127.0.0.1:1/query",
-            TimeoutBudget::QueryResult,
-        )
-        .build()
-        .unwrap();
-    assert_eq!(query.timeout(), None);
-    let upload = client
-        .request(
-            reqwest::Method::POST,
-            "http://127.0.0.1:1/upload",
-            TimeoutBudget::MediaUpload,
-        )
-        .build()
-        .unwrap();
-    assert_eq!(upload.timeout(), None);
+    for (budget, timeout) in [
+        (TimeoutBudget::Request, Some(&REQUEST_TIMEOUT)),
+        (TimeoutBudget::QueryResult, None),
+        (TimeoutBudget::MediaUpload, None),
+    ] {
+        let request = client
+            .request(reqwest::Method::POST, "http://127.0.0.1:1/", budget)
+            .build()
+            .unwrap();
+        assert_eq!(request.timeout(), timeout, "{budget:?}");
+    }
 
     assert!(
         CONNECT_TIMEOUT < REQUEST_TIMEOUT && REQUEST_TIMEOUT < UPLOAD_PROGRESS_TIMEOUT,

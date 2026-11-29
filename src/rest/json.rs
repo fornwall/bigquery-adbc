@@ -107,23 +107,31 @@ impl<T: JsonIntValue> serde::de::Visitor<'_> for JsonIntVisitor<T> {
     fn visit_i64<E: serde::de::Error>(self, value: i64) -> std::result::Result<Self::Value, E> {
         T::try_from(value)
             .map(JsonInt)
-            .map_err(|_| E::custom(format!("BigQuery REST {} {}", T::NAME, T::OUT_OF_RANGE)))
+            .map_err(|_| out_of_range::<T, E>())
     }
 
     fn visit_u64<E: serde::de::Error>(self, value: u64) -> std::result::Result<Self::Value, E> {
         T::try_from(value)
             .map(JsonInt)
-            .map_err(|_| E::custom(format!("BigQuery REST {} {}", T::NAME, T::OUT_OF_RANGE)))
+            .map_err(|_| out_of_range::<T, E>())
     }
 
     fn visit_str<E: serde::de::Error>(self, value: &str) -> std::result::Result<Self::Value, E> {
         value.parse().map(JsonInt).map_err(|_| {
-            E::custom(format!(
+            E::custom(format_args!(
                 "BigQuery REST {} is not a valid decimal integer",
                 T::NAME
             ))
         })
     }
+}
+
+fn out_of_range<T: JsonIntValue, E: serde::de::Error>() -> E {
+    E::custom(format_args!(
+        "BigQuery REST {} {}",
+        T::NAME,
+        T::OUT_OF_RANGE
+    ))
 }
 
 /// A [`JsonInt`] field that may be absent, unwrapped to the integer itself for `deserialize_with`.
