@@ -125,11 +125,8 @@ fn anonymous_authentication_still_rejects_quota_project_and_impersonation() {
 /// credential file is read.
 #[test]
 fn a_missing_impersonation_target_is_refused_before_the_source_is_read() {
-    let missing_target = settings(|config| {
-        config.authentication_type = BigQueryAuthenticationType::JsonCredentialFile;
-        config.credentials = Some(Secret::from("/nonexistent/bigquery-adbc-key.json"));
-        config.impersonation.lifetime = Some(Duration::from_secs(60));
-    });
+    let mut missing_target = json_credential_file("/nonexistent/bigquery-adbc-key.json");
+    missing_target.impersonation.lifetime = Some(Duration::from_secs(60));
     let message = ClientConfiguration::build(&missing_target)
         .unwrap_err()
         .message;
@@ -176,14 +173,11 @@ fn credential_scopes_are_refused_by_the_types_that_mint_no_token() {
     // Sheets external table.
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
-    let scoped = settings(|config| {
-        config.authentication_type = BigQueryAuthenticationType::JsonCredentialString;
-        config.credentials = Some(Secret::from(service_account_key("sa@example.com")));
-        config.scopes = vec![
-            Arc::from("https://www.googleapis.com/auth/bigquery"),
-            Arc::from("https://www.googleapis.com/auth/drive"),
-        ];
-    });
+    let mut scoped = json_credentials(service_account_json("sa@example.com"));
+    scoped.scopes = vec![
+        Arc::from("https://www.googleapis.com/auth/bigquery"),
+        Arc::from("https://www.googleapis.com/auth/drive"),
+    ];
     ClientConfiguration::build(&scoped).unwrap();
 }
 

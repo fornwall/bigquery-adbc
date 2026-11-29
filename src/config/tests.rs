@@ -10,6 +10,7 @@ use super::{
     Secret, ServiceEndpointKind,
 };
 use crate::identifiers::ProjectIdentifier;
+use crate::test_support::credentials::service_account_json;
 
 mod authentication;
 mod credentials;
@@ -57,24 +58,30 @@ impl Drop for TemporaryFile {
     }
 }
 
-/// A service-account key with the given email, whose private key is never used: building the
-/// credentials only deserializes the document, and no test here mints a token from it.
-fn service_account_key(client_email: &str) -> String {
-    serde_json::json!({
-        "type": "service_account",
-        "project_id": "data-project",
-        "private_key_id": "0123456789abcdef",
-        "private_key": "-----BEGIN PRIVATE KEY-----\nnot-a-real-key\n-----END PRIVATE KEY-----\n",
-        "client_email": client_email,
-    })
-    .to_string()
-}
-
-fn json_credentials(document: impl Into<Secret>) -> DatabaseConfig {
+/// Settings passing `document` itself as the JSON credential.
+fn json_credentials(document: impl std::fmt::Display) -> DatabaseConfig {
     settings(|config| {
         config.authentication_type = BigQueryAuthenticationType::JsonCredentialString;
-        config.credentials = Some(document.into());
+        config.credentials = Some(Secret::from(document.to_string()));
     })
+}
+
+/// Settings reading the JSON credential file at `path`.
+fn json_credential_file(path: &str) -> DatabaseConfig {
+    let mut config = json_credentials(path);
+    config.authentication_type = BigQueryAuthenticationType::JsonCredentialFile;
+    config
+}
+
+/// Settings reading `document` as a string, and as a file while the returned guard lives. Lib
+/// tests share one process, so `label` must be unique to the calling test.
+fn in_both_credential_modes(
+    label: &str,
+    document: &serde_json::Value,
+) -> (TemporaryFile, [DatabaseConfig; 2]) {
+    let file = TemporaryFile::new(label, document.to_string());
+    let from_file = json_credential_file(file.path());
+    (file, [json_credentials(document), from_file])
 }
 
 fn user_authentication_via(token_endpoint: &str, opt_in: bool) -> DatabaseConfig {

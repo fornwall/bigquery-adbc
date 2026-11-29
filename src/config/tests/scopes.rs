@@ -33,25 +33,16 @@ fn user_refresh_requests_send_the_configured_scope_subset() {
             let (endpoint, server) = capture_requests(vec![token_grant("user-token")]);
             let mut document = authorized_user_json();
             document["token_uri"] = json!(endpoint);
-            let document = document.to_string();
-            let file = TemporaryFile::new("user-refresh-scopes", &document);
-            let mut config = if authentication_type
-                == BigQueryAuthenticationType::UserAuthentication
-            {
-                user_authentication_via(&endpoint, true)
-            } else {
-                settings(|config| {
-                    config.authentication_type = authentication_type;
-                    config.allow_untrusted_endpoint = true;
-                    config.credentials = Some(Secret::from(
-                        if authentication_type == BigQueryAuthenticationType::JsonCredentialFile {
-                            file.path()
-                        } else {
-                            &document
-                        },
-                    ));
-                })
+            let (_file, [string, file]) =
+                in_both_credential_modes("user-refresh-scopes", &document);
+            let mut config = match authentication_type {
+                BigQueryAuthenticationType::UserAuthentication => {
+                    user_authentication_via(&endpoint, true)
+                }
+                BigQueryAuthenticationType::JsonCredentialString => string,
+                _ => file,
             };
+            config.allow_untrusted_endpoint = true;
             config.scopes = explicit
                 .split(',')
                 .filter(|s| !s.is_empty())

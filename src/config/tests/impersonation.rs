@@ -23,10 +23,7 @@ fn impersonation_uses_the_configured_source_and_preserves_its_failure() {
     ]);
     let mut document = authorized_user_json();
     document["token_uri"] = serde_json::json!(format!("{endpoint}/token"));
-    let document = document.to_string();
-    let file = TemporaryFile::new("impersonation-source", &document);
-    let mut file_settings = json_credentials(file.path());
-    file_settings.authentication_type = BigQueryAuthenticationType::JsonCredentialFile;
+    let (_file, [string, file]) = in_both_credential_modes("impersonation-source", &document);
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
     for (mut settings, remedy) in [
@@ -34,8 +31,8 @@ fn impersonation_uses_the_configured_source_and_preserves_its_failure() {
             user_authentication_via(&format!("{endpoint}/token"), true),
             "the refresh token in bigquery.auth.refresh_token",
         ),
-        (json_credentials(document), "the JSON credentials"),
-        (file_settings, "the JSON credentials"),
+        (string, "the JSON credentials"),
+        (file, "the JSON credentials"),
     ] {
         settings.allow_untrusted_endpoint = true;
         settings.impersonation.target_principal = Some(Arc::from("target@example.com"));
@@ -112,7 +109,7 @@ fn an_impersonation_refused_when_the_connection_opened_succeeds_once_granted() {
             serde_json::json!({"accessToken": "target-token", "expireTime": "2099-01-01T00:00:00Z"}),
         ),
     ]);
-    let mut settings = json_credentials(impersonated_document(&endpoint).to_string());
+    let mut settings = json_credentials(impersonated_document(&endpoint));
     settings.allow_untrusted_endpoint = true;
     let runtime = crate::runtime::new_runtime().unwrap();
     let configuration = {

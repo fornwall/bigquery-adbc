@@ -3,7 +3,6 @@
 use serde_json::json;
 
 use super::*;
-use crate::test_support::credentials::service_account_json;
 use crate::test_support::errors::{assert_failure, assert_message, assert_message_omits};
 use crate::test_support::http::capture_requests;
 
@@ -426,10 +425,7 @@ fn authorized_user_document() -> serde_json::Value {
 }
 
 fn service_account_document() -> serde_json::Value {
-    serde_json::from_str(&service_account_key(
-        "document@data-project.iam.gserviceaccount.com",
-    ))
-    .unwrap()
+    service_account_json("document@data-project.iam.gserviceaccount.com")
 }
 
 fn external_account_document() -> serde_json::Value {
@@ -533,26 +529,13 @@ fn documents_sending_a_credential_to(url: &str) -> Vec<(&'static str, serde_json
     ]
 }
 
-/// Settings reading `document` as a string, and as a file while the returned guard lives. Lib
-/// tests share one process, so `label` must be unique to the calling test.
-fn in_both_credential_modes(
-    label: &str,
-    document: &serde_json::Value,
-) -> (TemporaryFile, [DatabaseConfig; 2]) {
-    let json = document.to_string();
-    let file = TemporaryFile::new(label, &json);
-    let mut from_file = json_credentials(file.path());
-    from_file.authentication_type = BigQueryAuthenticationType::JsonCredentialFile;
-    (file, [json_credentials(json), from_file])
-}
-
 /// Everything a refusal must not repeat: the URL's path and query, and the document around it.
 const NEVER_QUOTED: [&str; 7] = [
     "secret-path",
     "secret-query",
     "document-client-secret",
     "document-refresh-token",
-    "not-a-real-key",
+    "PRIVATE KEY",
     "/unused/subject-token",
     "\"type\"",
 ];
@@ -589,9 +572,11 @@ fn a_credential_document_cannot_send_a_credential_outside_google() {
         }
     }
 
-    let error = ClientConfiguration::build(&json_credentials(
-        with_field(authorized_user_document(), "token_uri", ATTACKER_URL).to_string(),
-    ))
+    let error = ClientConfiguration::build(&json_credentials(with_field(
+        authorized_user_document(),
+        "token_uri",
+        ATTACKER_URL,
+    )))
     .unwrap_err();
     assert_eq!(
         error.message,
@@ -695,7 +680,7 @@ fn a_credential_source_url_must_have_an_ascii_host() {
             ("source_credentials.", impersonated_document(document)),
         ] {
             for opted_in in [false, true] {
-                let mut settings = json_credentials(document.to_string());
+                let mut settings = json_credentials(&document);
                 settings.allow_untrusted_endpoint = opted_in;
                 let error = ClientConfiguration::build(&settings).unwrap_err();
                 assert_eq!(
@@ -715,9 +700,11 @@ fn a_credential_source_url_must_have_an_ascii_host() {
 /// Trusting a REST endpoint trusts that endpoint alone, and a document is not an option.
 #[test]
 fn a_custom_rest_endpoint_does_not_trust_a_documents_destinations() {
-    let mut settings = json_credentials(
-        with_field(authorized_user_document(), "token_uri", ATTACKER_URL).to_string(),
-    );
+    let mut settings = json_credentials(with_field(
+        authorized_user_document(),
+        "token_uri",
+        ATTACKER_URL,
+    ));
     settings
         .endpoints
         .set(ServiceEndpointKind::BigQuery, Some("http://127.0.0.1:9050"));
@@ -755,8 +742,7 @@ fn document_destinations_follow_the_credential_url_rule() {
         ),
     ] {
         for (field, document) in documents_sending_a_credential_to(url) {
-            let error =
-                ClientConfiguration::build(&json_credentials(document.to_string())).unwrap_err();
+            let error = ClientConfiguration::build(&json_credentials(&document)).unwrap_err();
             assert_message(
                 &error,
                 &[&format!(
@@ -778,7 +764,7 @@ fn document_destinations_follow_the_credential_url_rule() {
         "https://accounts.google.com./o/oauth2/token",
     ] {
         for (field, document) in documents_sending_a_credential_to(url) {
-            let outcome = ClientConfiguration::build(&json_credentials(document.to_string()));
+            let outcome = ClientConfiguration::build(&json_credentials(&document));
             if field.ends_with("token_uri") {
                 outcome.unwrap_or_else(|error| panic!("{field}: {error}"));
             } else {
@@ -801,8 +787,7 @@ fn a_malformed_document_destination_is_refused_without_echoing_it() {
         "",
     ] {
         for (field, document) in documents_sending_a_credential_to(value) {
-            let error =
-                ClientConfiguration::build(&json_credentials(document.to_string())).unwrap_err();
+            let error = ClientConfiguration::build(&json_credentials(&document)).unwrap_err();
             assert_failure(
                 &error,
                 Status::InvalidArguments,
@@ -855,7 +840,7 @@ fn google_issued_credential_documents_are_accepted() {
         impersonated_document(external_account_document()),
         impersonated_document(external_account_authorized_user_document()),
     ] {
-        ClientConfiguration::build(&json_credentials(document.to_string()))
+        ClientConfiguration::build(&json_credentials(&document))
             .unwrap_or_else(|error| panic!("{document}: {error}"));
     }
 }
@@ -885,7 +870,7 @@ fn a_credential_source_is_not_a_credential_destination() {
     ] {
         let document = with_field(external_account_document(), "credential_source", source);
         for document in [document.clone(), impersonated_document(document)] {
-            ClientConfiguration::build(&json_credentials(document.to_string()))
+            ClientConfiguration::build(&json_credentials(&document))
                 .unwrap_or_else(|error| panic!("{document}: {error}"));
         }
     }
@@ -894,9 +879,11 @@ fn a_credential_source_is_not_a_credential_destination() {
 /// A destination of the wrong JSON type is the builder's to refuse, in its own redacted words.
 #[test]
 fn a_document_destination_of_the_wrong_type_is_left_to_the_builder() {
-    let error = ClientConfiguration::build(&json_credentials(
-        with_field(authorized_user_document(), "token_uri", 7).to_string(),
-    ))
+    let error = ClientConfiguration::build(&json_credentials(with_field(
+        authorized_user_document(),
+        "token_uri",
+        7,
+    )))
     .unwrap_err();
     assert!(
         error
@@ -915,7 +902,7 @@ fn a_documents_universe_cannot_redirect_impersonation() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
     let impersonating = |document: &serde_json::Value| {
-        let mut settings = json_credentials(document.to_string());
+        let mut settings = json_credentials(document);
         settings.impersonation.target_principal =
             Some(Arc::from("target@data-project.iam.gserviceaccount.com"));
         settings
@@ -984,7 +971,7 @@ fn a_documents_universe_is_unchecked_without_impersonation() {
         "universe_domain",
         "other-universe.example",
     );
-    let mut settings = json_credentials(document.to_string());
+    let mut settings = json_credentials(&document);
     ClientConfiguration::build(&settings).unwrap();
     settings.impersonation.scopes = vec![Arc::from("scope-one")];
     ClientConfiguration::build(&settings).unwrap();

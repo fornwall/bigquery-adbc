@@ -21,8 +21,54 @@ fn the_execution_principal_is_derived_only_where_the_credentials_name_one() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
 
-    let named = |label: &str, expected: Option<&str>, configure: &dyn Fn(&mut DatabaseConfig)| {
-        let settings = settings(|config| configure(config));
+    let key_file = TemporaryFile::new(
+        "execution-principal",
+        service_account_json(EMAIL).to_string(),
+    );
+    // An authorized-user credential does not identify a service-account principal. Its asserted
+    // type matches, so it is accepted.
+    let mut authorized_user =
+        json_credentials(crate::test_support::credentials::authorized_user_json());
+    authorized_user.credentials_type = Some(BigQueryCredentialsType::AuthorizedUser);
+    let mut impersonating = json_credentials(service_account_json(EMAIL));
+    impersonating.impersonation.target_principal = Some(Arc::from(TARGET));
+    for (label, expected, settings) in [
+        (
+            "a service-account key",
+            Some(EMAIL),
+            json_credentials(service_account_json(EMAIL)),
+        ),
+        (
+            "a service-account key file",
+            Some(EMAIL),
+            json_credential_file(key_file.path()),
+        ),
+        // A key with no `client_email` names nobody rather than an empty principal.
+        (
+            "a service-account key without an email",
+            None,
+            json_credentials(service_account_json("")),
+        ),
+        ("an authorized-user key", None, authorized_user),
+        (
+            "user authentication",
+            None,
+            user_authentication_via("https://oauth2.googleapis.com/token", false),
+        ),
+        (
+            "a temporary access token",
+            None,
+            temporary_access_token("static-token-value"),
+        ),
+        (
+            "anonymous authentication",
+            None,
+            settings(|config| {
+                config.authentication_type = BigQueryAuthenticationType::Anonymous;
+            }),
+        ),
+        ("an impersonation target", Some(TARGET), impersonating),
+    ] {
         let configuration = ClientConfiguration::build(&settings)
             .unwrap_or_else(|error| panic!("{label}: {error}"));
         assert_eq!(
@@ -30,52 +76,7 @@ fn the_execution_principal_is_derived_only_where_the_credentials_name_one() {
             expected,
             "{label}"
         );
-    };
-
-    named("a service-account key", Some(EMAIL), &|config| {
-        config.authentication_type = BigQueryAuthenticationType::JsonCredentialString;
-        config.credentials = Some(Secret::from(service_account_key(EMAIL)));
-    });
-    let key_file = TemporaryFile::new("execution-principal", service_account_key(EMAIL));
-    named("a service-account key file", Some(EMAIL), &|config| {
-        config.authentication_type = BigQueryAuthenticationType::JsonCredentialFile;
-        config.credentials = Some(Secret::from(key_file.path()));
-    });
-    // A key with no `client_email` names nobody rather than an empty principal.
-    named("a service-account key without an email", None, &|config| {
-        config.authentication_type = BigQueryAuthenticationType::JsonCredentialString;
-        config.credentials = Some(Secret::from(
-            r#"{"type":"service_account","project_id":"p","private_key_id":"k","private_key":"pem","client_email":""}"#,
-        ));
-    });
-    // An authorized-user credential does not identify a service-account principal. Its asserted
-    // type matches, so it is accepted.
-    named("an authorized-user key", None, &|config| {
-        config.authentication_type = BigQueryAuthenticationType::JsonCredentialString;
-        config.credentials_type = Some(BigQueryCredentialsType::AuthorizedUser);
-        config.credentials = Some(Secret::from(
-            r#"{"type":"authorized_user","client_id":"id","client_secret":"secret","refresh_token":"token"}"#,
-        ));
-    });
-    named("user authentication", None, &|config| {
-        config.authentication_type = BigQueryAuthenticationType::UserAuthentication;
-        config.user_authentication.client_id = Some(Arc::from("id"));
-        config.user_authentication.client_secret = Some(Secret::from("secret"));
-        config.user_authentication.refresh_token = Some(Secret::from("token"));
-    });
-    named("a temporary access token", None, &|config| {
-        config.authentication_type = BigQueryAuthenticationType::TemporaryAccessToken;
-        config.access_token = Some(Secret::from("static-token-value"));
-    });
-    named("anonymous authentication", None, &|config| {
-        config.authentication_type = BigQueryAuthenticationType::Anonymous;
-    });
-
-    named("an impersonation target", Some(TARGET), &|config| {
-        config.authentication_type = BigQueryAuthenticationType::JsonCredentialString;
-        config.credentials = Some(Secret::from(service_account_key(EMAIL)));
-        config.impersonation.target_principal = Some(Arc::from(TARGET));
-    });
+    }
 }
 
 /// A JSON impersonation target is the executing identity, even when the source is a different
@@ -92,9 +93,8 @@ fn json_impersonation_credentials_name_their_target_principal() {
         let mut document = if credential_type == "impersonated_service_account" {
             serde_json::json!({
                 "type": credential_type,
-                "source_credentials": serde_json::from_str::<serde_json::Value>(
-                    &service_account_key("source@data-project.iam.gserviceaccount.com")
-                ).unwrap(),
+                "source_credentials":
+                    service_account_json("source@data-project.iam.gserviceaccount.com"),
             })
         } else {
             serde_json::json!({
@@ -120,28 +120,16 @@ fn json_impersonation_credentials_name_their_target_principal() {
             (format!("{IAM}target%2Fother:generateAccessToken"), None),
         ] {
             document["service_account_impersonation_url"] = url.into();
-            let json = document.to_string();
-            let file = TemporaryFile::new("json-impersonation-principal", &json);
-            for authentication_type in [
-                BigQueryAuthenticationType::JsonCredentialFile,
-                BigQueryAuthenticationType::JsonCredentialString,
-            ] {
-                let mut settings = settings(|config| {
-                    config.authentication_type = authentication_type;
-                    config.allow_untrusted_endpoint = true;
-                    config.credentials = Some(Secret::from(
-                        if authentication_type == BigQueryAuthenticationType::JsonCredentialFile {
-                            file.path()
-                        } else {
-                            &json
-                        },
-                    ));
-                });
+            let (_file, modes) =
+                in_both_credential_modes("json-impersonation-principal", &document);
+            for mut settings in modes {
+                settings.allow_untrusted_endpoint = true;
                 let configuration = ClientConfiguration::build(&settings).unwrap();
                 assert_eq!(
                     configuration.execution_principal.as_deref(),
                     expected,
-                    "{credential_type} via {authentication_type:?}"
+                    "{credential_type} via {:?}",
+                    settings.authentication_type
                 );
 
                 settings.impersonation.target_principal = Some(Arc::from(OUTER));
@@ -154,8 +142,7 @@ fn json_impersonation_credentials_name_their_target_principal() {
                 .as_object_mut()
                 .unwrap()
                 .remove("service_account_impersonation_url");
-            let configuration =
-                ClientConfiguration::build(&json_credentials(document.to_string())).unwrap();
+            let configuration = ClientConfiguration::build(&json_credentials(document)).unwrap();
             assert_eq!(configuration.execution_principal, None);
         }
     }
@@ -178,7 +165,7 @@ fn a_rejected_credential_document_never_reaches_an_error_or_the_debug_output() {
     assert_eq!(error.status, Status::InvalidArguments);
     assert_message_omits(&error, &[PRIVATE_KEY, EMAIL]);
 
-    let accepted = json_credentials(service_account_key(EMAIL));
+    let accepted = json_credentials(service_account_json(EMAIL));
     let rendered = format!("{:?}", ClientConfiguration::build(&accepted).unwrap());
     assert!(
         rendered.contains("credentials: \"<redacted>\""),
@@ -196,11 +183,7 @@ fn a_rejected_credential_document_never_reaches_an_error_or_the_debug_output() {
 #[test]
 fn unreadable_credential_file_error_names_the_option_and_the_cause_but_not_the_path() {
     let path = "/nonexistent/bigquery-credentials.json";
-    let settings = settings(|config| {
-        config.authentication_type = BigQueryAuthenticationType::JsonCredentialFile;
-        config.credentials = Some(Secret::from(path));
-    });
-    let error = ClientConfiguration::build(&settings).unwrap_err();
+    let error = ClientConfiguration::build(&json_credential_file(path)).unwrap_err();
     assert_eq!(error.status, Status::InvalidArguments);
     assert!(
         error.message.starts_with(
@@ -223,7 +206,7 @@ fn a_credential_document_in_the_file_path_option_is_refused_without_echoing_it()
     const EMAIL: &str = "dbt-runner@data-project.iam.gserviceaccount.com";
 
     for document in [
-        service_account_key(EMAIL),
+        service_account_json(EMAIL).to_string(),
         // Pretty-printed, which is how a key file is read into a profile by hand: the newlines
         // alone disqualify it as a path even before its leading brace does.
         serde_json::to_string_pretty(&serde_json::json!({
@@ -234,11 +217,7 @@ fn a_credential_document_in_the_file_path_option_is_refused_without_echoing_it()
         // A bare PEM block is not JSON, and is refused by its newlines.
         "-----BEGIN PRIVATE KEY-----\nnot-a-real-key\n-----END PRIVATE KEY-----\n".to_owned(),
     ] {
-        let settings = settings(|config| {
-            config.authentication_type = BigQueryAuthenticationType::JsonCredentialFile;
-            config.credentials = Some(Secret::from(document.clone()));
-        });
-        let error = ClientConfiguration::build(&settings).unwrap_err();
+        let error = ClientConfiguration::build(&json_credential_file(&document)).unwrap_err();
         assert_eq!(error.status, Status::InvalidArguments);
         assert_message_omits(
             &error,
@@ -280,11 +259,7 @@ fn a_credential_file_failure_is_retryable_only_when_trying_again_could_help() {
     // A P12 key, Google's other key format, is binary, which reading it as text reports as
     // `InvalidData`.
     let p12_key = TemporaryFile::new("p12-key", b"\x30\x82\x09\xff\xfe");
-    let failure = ClientConfiguration::build(&settings(|config| {
-        config.authentication_type = BigQueryAuthenticationType::JsonCredentialFile;
-        config.credentials = Some(Secret::from(p12_key.path()));
-    }))
-    .unwrap_err();
+    let failure = ClientConfiguration::build(&json_credential_file(p12_key.path())).unwrap_err();
     assert_eq!(
         failure.status,
         Status::InvalidArguments,
@@ -302,23 +277,18 @@ fn a_credential_file_over_one_mebibyte_is_refused_after_a_bounded_read() {
 
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
-    let file_settings = |file: &TemporaryFile| {
-        settings(|config| {
-            config.authentication_type = BigQueryAuthenticationType::JsonCredentialFile;
-            config.credentials = Some(Secret::from(file.path()));
-        })
-    };
     // JSON allows leading whitespace, so padding keeps the document valid at any size.
     let padded = |size: usize| {
-        let document = service_account_key("padded@data-project.iam.gserviceaccount.com");
+        let document =
+            service_account_json("padded@data-project.iam.gserviceaccount.com").to_string();
         format!("{}{document}", " ".repeat(size - document.len()))
     };
 
     let at_limit = TemporaryFile::new("credential-at-limit", padded(LIMIT));
-    ClientConfiguration::build(&file_settings(&at_limit)).unwrap();
+    ClientConfiguration::build(&json_credential_file(at_limit.path())).unwrap();
 
     let oversized = TemporaryFile::new("credential-over-limit", padded(LIMIT + 1));
-    let error = ClientConfiguration::build(&file_settings(&oversized)).unwrap_err();
+    let error = ClientConfiguration::build(&json_credential_file(oversized.path())).unwrap_err();
     assert_eq!(error.status, Status::InvalidArguments, "{}", error.message);
     assert_eq!(
         error.message,
@@ -341,6 +311,11 @@ fn a_uri_cannot_name_a_credential_file_that_is_not_a_regular_file() {
                            not a regular file (value not echoed), such as a pipe or device, whose \
                            read might never end; a URI cannot make the driver read anything \
                            else, so set bigquery.auth.credentials as a database option to read it";
+    fn file_settings(path: &str, from_uri: bool) -> DatabaseConfig {
+        let mut config = json_credential_file(path);
+        config.credentials_from_uri = from_uri;
+        config
+    }
 
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
@@ -355,17 +330,8 @@ fn a_uri_cannot_name_a_credential_file_that_is_not_a_regular_file() {
             .success()
     );
     let directory = std::env::temp_dir();
-    let key = TemporaryFile::new(
-        "uri-credential-file",
-        service_account_key("uri@data-project.iam.gserviceaccount.com"),
-    );
-    let file_settings = |path: &str, from_uri: bool| {
-        settings(|config| {
-            config.authentication_type = BigQueryAuthenticationType::JsonCredentialFile;
-            config.credentials = Some(Secret::from(path));
-            config.credentials_from_uri = from_uri;
-        })
-    };
+    let key = service_account_json("uri@data-project.iam.gserviceaccount.com");
+    let key = TemporaryFile::new("uri-credential-file", key.to_string());
 
     let refused = |path: &str, open: fn(&str) -> adbc_core::error::Result<()>| {
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -385,12 +351,7 @@ fn a_uri_cannot_name_a_credential_file_that_is_not_a_regular_file() {
     };
     for path in ["/dev/null", fifo.path(), directory.to_str().unwrap()] {
         refused(path, |path| {
-            ClientConfiguration::build(&settings(|config| {
-                config.authentication_type = BigQueryAuthenticationType::JsonCredentialFile;
-                config.credentials = Some(Secret::from(path));
-                config.credentials_from_uri = true;
-            }))
-            .map(|_| ())
+            ClientConfiguration::build(&file_settings(path, true)).map(|_| ())
         });
     }
     // A pipe swapped in after the path was checked is opened without waiting for a writer, and
@@ -612,13 +573,8 @@ fn a_uri_document_may_read_only_a_small_regular_subject_token_file() {
 /// use is answered with the fields that type requires.
 #[test]
 fn credential_type_rejections_name_the_types_involved() {
-    const EMAIL: &str = "dbt-runner@data-project.iam.gserviceaccount.com";
-
-    let mismatched = settings(|config| {
-        config.authentication_type = BigQueryAuthenticationType::JsonCredentialString;
-        config.credentials_type = Some(BigQueryCredentialsType::AuthorizedUser);
-        config.credentials = Some(Secret::from(service_account_key(EMAIL)));
-    });
+    let mut mismatched = json_credentials(service_account_json("sa@example.com"));
+    mismatched.credentials_type = Some(BigQueryCredentialsType::AuthorizedUser);
     let error = ClientConfiguration::build(&mismatched).unwrap_err();
     assert_eq!(error.status, Status::InvalidArguments);
     assert_eq!(
@@ -664,11 +620,8 @@ fn credential_type_rejections_name_the_types_involved() {
     }
     // A file that holds no object is already in the file mode, so it gets no such remedy.
     let not_a_document = TemporaryFile::new("credential-not-a-document", "/home/dbt/key.json");
-    let error = ClientConfiguration::build(&settings(|config| {
-        config.authentication_type = BigQueryAuthenticationType::JsonCredentialFile;
-        config.credentials = Some(Secret::from(not_a_document.path()));
-    }))
-    .unwrap_err();
+    let error =
+        ClientConfiguration::build(&json_credential_file(not_a_document.path())).unwrap_err();
     assert_message_omits(&error, &["to name a credential file instead"]);
 
     // Option spellings match case-insensitively; the document's own `type` does not, because
