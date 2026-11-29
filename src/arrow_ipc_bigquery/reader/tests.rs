@@ -174,34 +174,16 @@ fn complete_messages_decode_all_bigquery_types_and_reject_fragments_and_trailing
 
     let decoded_schema = decode_schema(encoded_schema).unwrap();
     assert_eq!(decoded_schema.as_ref(), schema.as_ref());
-    assert_eq!(
-        &decode_record_batch_message(
-            &Buffer::from(encoded_batch.to_vec()),
-            Arc::clone(&decoded_schema)
-        )
-        .unwrap(),
-        &batch
-    );
-    assert_eq!(
-        &decode_record_batch_message(
-            &Buffer::from(encoded_batch[4..].to_vec()),
-            Arc::clone(&decoded_schema)
-        )
-        .unwrap(),
-        &batch
-    );
+    let decode = |bytes: &[u8]| {
+        decode_record_batch_message(&Buffer::from(bytes.to_vec()), Arc::clone(&decoded_schema))
+    };
+    // The full continuation prefix, then the legacy four-byte one.
+    assert_eq!(decode(encoded_batch).unwrap(), batch);
+    assert_eq!(decode(&encoded_batch[4..]).unwrap(), batch);
 
     assert!(decode_schema(&encoded_schema[..3]).is_err());
-    assert!(
-        decode_record_batch_message(
-            &Buffer::from(encoded_batch[..encoded_batch.len() - 1].to_vec()),
-            Arc::clone(&decoded_schema),
-        )
-        .is_err()
-    );
-    let mut trailing = encoded_batch.to_vec();
-    trailing.push(0);
-    assert!(decode_record_batch_message(&Buffer::from(trailing), decoded_schema).is_err());
+    assert!(decode(&encoded_batch[..encoded_batch.len() - 1]).is_err());
+    assert!(decode(&[encoded_batch, &[0]].concat()).is_err());
 }
 
 #[test]
