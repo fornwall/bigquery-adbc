@@ -103,11 +103,16 @@ impl Iterator for BoundStreamReader {
         if self.finished {
             return None;
         }
+        // Every callback receives the stream, so a nonconforming producer can release it or clear
+        // get_next mid-stream. Calling into a released stream would use freed producer data.
+        let (Some(get_next), Some(_)) = (self.stream.get_next(), self.stream.release()) else {
+            self.finished = true;
+            return Some(Err(ArrowError::CDataInterface(
+                "bound Arrow C stream was released or lost its get_next callback while being read"
+                    .to_owned(),
+            )));
+        };
         let mut array = FFI_ArrowArray::empty();
-        let get_next = self
-            .stream
-            .get_next()
-            .expect("validated when the stream was bound");
         // SAFETY: self owns the live producer stream and its callback; array is writable output.
         let code = unsafe { get_next(&raw mut self.stream, &raw mut array) };
         if code != 0 {

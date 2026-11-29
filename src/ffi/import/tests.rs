@@ -702,3 +702,68 @@ fn imported_streams_reject_null_rows_and_mismatched_column_counts() {
         assert!(reader.next().is_none());
     }
 }
+
+/// A producer that releases its stream or clears `get_next` while returning a batch fails the next
+/// read instead of panicking, which would poison the statement, or calling into freed data.
+#[test]
+fn a_stream_released_or_emptied_mid_read_fails_the_next_read() {
+    /// # Safety
+    /// `out` must point to exclusively writable, aligned storage for an Arrow array.
+    unsafe fn one_row(out: *mut FFI_ArrowArray) -> c_int {
+        let (array, _) = to_ffi(&StructArray::new_empty_fields(1, None).to_data()).unwrap();
+        // SAFETY: The reader passes writable, empty output storage; the exported array transfers
+        // its own buffer ownership into it.
+        unsafe { std::ptr::write(out, array) };
+        0
+    }
+    /// # Safety
+    /// `stream` must be the reader's live stream and `out` as [`one_row`] requires.
+    unsafe extern "C" fn clears_get_next(
+        stream: *mut FFI_ArrowArrayStream,
+        out: *mut FFI_ArrowArray,
+    ) -> c_int {
+        // SAFETY: The reader passes its own stream and accesses it only after this returns.
+        unsafe { edit_stream(&mut *stream, |parts| parts.get_next = None) };
+        // SAFETY: The caller's output contract is forwarded.
+        unsafe { one_row(out) }
+    }
+    /// # Safety
+    /// As [`clears_get_next`]; the stream's release callback must be its own.
+    unsafe extern "C" fn releases_itself(
+        stream: *mut FFI_ArrowArrayStream,
+        out: *mut FFI_ArrowArray,
+    ) -> c_int {
+        // SAFETY: The reader passes its own live stream. The release frees only private data this
+        // callback never reads; it clears every callback, which is restored so the stream is
+        // released but still names a get_next.
+        unsafe {
+            if let Some(release) = (*stream).release() {
+                release(stream);
+            }
+            edit_stream(&mut *stream, |parts| parts.get_next = Some(releases_itself));
+            one_row(out)
+        }
+    }
+
+    for get_next in [
+        clears_get_next as unsafe extern "C" fn(_, _) -> _,
+        releases_itself,
+    ] {
+        let mut stream = FFI_ArrowArrayStream::new(Box::new(RecordBatchIterator::new(
+            std::iter::empty(),
+            Arc::new(Schema::empty()),
+        )));
+        // SAFETY: The replacement exports valid owned arrays and reads no private data.
+        unsafe { edit_stream(&mut stream, |parts| parts.get_next = Some(get_next)) };
+        let mut reader = bound_reader(&mut stream).unwrap();
+        assert_eq!(reader.next().unwrap().unwrap().num_rows(), 1);
+        let failure = reader.next().unwrap().unwrap_err();
+        assert!(
+            failure
+                .to_string()
+                .contains("released or lost its get_next"),
+            "{failure}"
+        );
+        assert!(reader.next().is_none());
+    }
+}
