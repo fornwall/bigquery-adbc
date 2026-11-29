@@ -5,11 +5,7 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 ## [Unreleased]
 
 - If a script or unverified query may have ended a manual transaction, further SQL requires an
-  explicit commit, rollback or change to autocommit. Cancelling a query before it sent anything
-  that could create its job, or before rerunning a failed statement, keeps the transaction usable.
-- A query or dbt CSV seed cancelled before anything that could create its job was sent, such as
-  while its token is minted or in the backoff after a refusal, carries `not_created` as its
-  `bigquery.job.verdict`. A cancel before a rerun reports the failed job's verdict, `failed`.
+  explicit commit, rollback or change to autocommit.
 - Confirmed failed jobs expose `adbc.bigquery.job.error_reason` for dbt retries. An unverified
   result leaves the job verdict unset.
 - Failed bulk ingests and manual-transaction `BEGIN`, `COMMIT` or `ROLLBACK` statements that name

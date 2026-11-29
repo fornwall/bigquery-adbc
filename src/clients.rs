@@ -255,27 +255,6 @@ impl ClientState {
         config.endpoints.set(kind, Some(endpoint));
         Self::new(&config)
     }
-
-    /// [`Self::for_test`], with clients that authenticate with `credentials`.
-    #[cfg(test)]
-    pub(crate) fn for_test_with(credentials: google_cloud_auth::credentials::Credentials) -> Arc<Self> {
-        let state = Self::for_test();
-        let configuration = ClientConfiguration {
-            credentials,
-            execution_principal: None,
-            endpoints: state.settings.endpoints.clone(),
-        };
-        state.cache.configuration.set(Arc::new(configuration)).unwrap();
-        state
-    }
-
-    /// [`Self::for_test`], whose queries submit jobs through `jobs`.
-    #[cfg(test)]
-    pub(crate) fn for_test_with_jobs(jobs: JobClient) -> Arc<Self> {
-        let state = Self::for_test();
-        assert!(state.cache.jobs.set(jobs).is_ok(), "a new state has no job client");
-        state
-    }
 }
 
 /// The cell's value, built if it has none. A failure is not cached, so the next caller tries again;
@@ -354,7 +333,7 @@ mod tests {
 
     use super::{ClientState, DATASET_LOCATION_CACHE_ENTRIES, storage_client_error};
     use crate::cancellation::Cancellation;
-    use crate::config::ServiceEndpointKind;
+    use crate::config::{ClientConfiguration, ServiceEndpointKind, ServiceEndpoints};
     use crate::runtime::new_runtime;
     use crate::test_support::cancellation::operation;
     use crate::test_support::http::capture_requests;
@@ -381,7 +360,13 @@ mod tests {
         }
 
         let runtime = new_runtime().unwrap();
-        let state = ClientState::for_test_with(Credentials::from(Stalled));
+        let state = ClientState::for_test();
+        let configuration = ClientConfiguration {
+            credentials: Credentials::from(Stalled),
+            execution_principal: None,
+            endpoints: ServiceEndpoints::default(),
+        };
+        state.cache.configuration.set(Arc::new(configuration)).unwrap();
         let (_cancellation, operation) = operation(&runtime, state.clone());
         operation.finish();
 

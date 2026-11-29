@@ -11,7 +11,7 @@ use bytes::Bytes;
 
 use crate::cancellation::{self, Operation};
 use crate::diag::diag;
-use crate::error::{invalid_data, with_job_link, with_job_verdict};
+use crate::error::{invalid_data, with_job_link};
 use crate::identifiers::ProjectIdentifier;
 use crate::rest::jobs::{JobClient, JobReference, QueryAnswer};
 use crate::rest::json::decode_json;
@@ -254,8 +254,7 @@ pub(super) fn canonicalize_query_response_reference(
 /// the already-cancelled operation and immediately issues the remote cancel.
 ///
 /// The race is biased toward cancellation, so an operation cancelled before it never sends the
-/// request. A cancel that finds no attempt sent, or every earlier one refused, proves that no job
-/// was created.
+/// request.
 pub(super) async fn submit_jobs_query(
     client: JobClient,
     decoder: &QueryResponseDecoder,
@@ -292,19 +291,22 @@ pub(super) async fn submit_jobs_query(
         biased;
         () = operation.cancelled() => {
             let cancelled = operation.cancelled_error();
-            if !request_start.started() {
-                return Err(with_job_verdict(cancelled, "not_created"));
+            if request_start.started() {
+                let operation = operation.clone();
+                let task: DetachedTask = Box::pin(async move {
+                    // The request canonicalized the reference, location included.
+                    if let Ok(response) = request.await
+                        && let Some(reference) = &response.job_reference
+                    {
+                        let _ = cancellation::register_job(
+                            Some(&operation),
+                            reference,
+                            response.job_complete,
+                        );
+                    }
+                });
+                tokio::spawn(task);
             }
-            let operation = operation.clone();
-            let task: DetachedTask = Box::pin(async move {
-                // The request canonicalized the reference, location included.
-                if let Ok(response) = request.await
-                    && let Some(reference) = &response.job_reference
-                {
-                    let _ = cancellation::register_job(Some(&operation), reference, response.job_complete);
-                }
-            });
-            tokio::spawn(task);
             Err(cancelled)
         }
         result = &mut request => result,

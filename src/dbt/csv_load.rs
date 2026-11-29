@@ -15,7 +15,7 @@ use crate::query::{ExecutionContext, QualifiedTableName, StatementQueryOptions};
 use crate::rest::client::RestClient;
 use crate::rest::escape_url_component;
 use crate::rest::jobs::{
-    JobClient, JobReference, JobRequest, duplicate, existing_job, may_have_created, may_still_run, stop_submission,
+    JobClient, JobReference, JobRequest, duplicate, existing_job, may_have_created, may_still_run,
 };
 use crate::rest::metadata::TableId;
 use crate::rest::model::TableSchema;
@@ -108,9 +108,7 @@ async fn submit_csv_load<'r>(
 ) -> Result<LoadOrCopyJob> {
     // Register before the upload so cancellation can address the job if the response is lost or
     // the caller cancels mid-upload.
-    operation
-        .register_provisional_job(requested)
-        .map_err(|cancelled| with_job_verdict(cancelled, "not_created"))?;
+    operation.register_provisional_job(requested)?;
     let rejected = format!("BigQuery rejected the {job}");
     let mut attempt = 0;
     let (failure, may_exist) = loop {
@@ -163,10 +161,13 @@ async fn submit_csv_load<'r>(
     };
     // Either the job cannot exist and no cancel should address it, or a cancel that raced its
     // visibility gets its post-confirm retry, during the recovery GET too.
-    if !may_exist || failure.status == Status::Cancelled {
-        return Err(stop_submission(Some(operation), requested, may_exist, failure));
+    let _ = cancellation::register_job(Some(operation), requested, !may_exist);
+    if failure.status == Status::Cancelled {
+        return Err(failure);
     }
-    let _ = cancellation::register_job(Some(operation), requested, false);
+    if !may_exist {
+        return Err(with_job_verdict(failure, "not_created"));
+    }
     let recovered = jobs
         .reconcile_submission(Some(operation), requested, WHAT, Some(failure))
         .await

@@ -2,9 +2,7 @@
 //! cancellation after the POST still has to clean up.
 
 use super::*;
-use crate::error::DETAIL_JOB_VERDICT;
-use crate::test_support::cancellation::{CancelWhileAuthenticating, cancellation_at};
-use crate::test_support::errors::assert_detail;
+use crate::test_support::cancellation::cancellation_at;
 use crate::test_support::http::{
     CapturedRequest, capture_requests_until_stopped, job_reference, mock_listener, ok, retire,
 };
@@ -34,6 +32,31 @@ fn submit_empty_query(runtime: &SharedRuntime, client: JobClient, operation: &Op
             Some(operation),
         ))
         .unwrap_err()
+}
+
+#[derive(Debug)]
+struct CancelDuringCredentials(Arc<Cancellation>);
+
+impl CredentialsProvider for CancelDuringCredentials {
+    async fn headers(
+        &self,
+        _extensions: http::Extensions,
+    ) -> std::result::Result<CacheableResource<HeaderMap>, google_cloud_gax::error::CredentialsError> {
+        OperationCancelHandle(self.0.clone())
+            .try_cancel()
+            .expect("the test operation is active");
+        // Make cancellation win the orchestration select before credentials become ready.
+        // An incorrectly detached request would resume here and issue its first POST.
+        tokio::task::yield_now().await;
+        Ok(CacheableResource::New {
+            entity_tag: EntityTag::new(),
+            data: HeaderMap::new(),
+        })
+    }
+
+    async fn universe_domain(&self) -> Option<String> {
+        Some("googleapis.com".to_owned())
+    }
 }
 
 /// The race against cancellation is biased, so a cancelled operation never polls the request.
@@ -74,28 +97,23 @@ fn cancellation_during_a_connection_that_then_fails_reports_the_cancellation() {
     assert_eq!(failure.status, Status::Cancelled, "{}", failure.message);
 }
 
-/// A cancel while the request waits for its token, or in the backoff after a token failure, sends
-/// nothing, and says so: no job was created.
 #[test]
 fn cancellation_during_credentials_sends_no_request() {
-    for fail in [false, true] {
-        let (listener, endpoint) = mock_listener();
-        let runtime = new_runtime().unwrap();
-        let cancellation = cancellation_at(&runtime, &endpoint);
-        let operation = cancellation.begin();
-        let client = JobClient::new(
-            Credentials::from(CancelWhileAuthenticating::new(cancellation, fail)),
-            Some(&endpoint),
-            rest_client("direct query test").unwrap(),
-        );
+    let (listener, endpoint) = mock_listener();
+    let runtime = new_runtime().unwrap();
+    let cancellation = cancellation_at(&runtime, &endpoint);
+    let operation = cancellation.begin();
+    let client = JobClient::new(
+        Credentials::from(CancelDuringCredentials(cancellation)),
+        Some(&endpoint),
+        rest_client("direct query test").unwrap(),
+    );
 
-        let failure = submit_empty_query(&runtime, client, &operation);
-        operation.finish();
+    let failure = submit_empty_query(&runtime, client, &operation);
+    operation.finish();
 
-        assert_eq!(failure.status, Status::Cancelled, "{fail}: {}", failure.message);
-        assert_detail(&failure, DETAIL_JOB_VERDICT, b"not_created");
-        assert_no_request(listener);
-    }
+    assert_eq!(failure.status, Status::Cancelled);
+    assert_no_request(listener);
 }
 
 #[test]
