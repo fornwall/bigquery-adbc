@@ -19,13 +19,8 @@ const MAX_DECIMAL_RESPONSE_LENGTH: usize = 1 + 77 + 1 + 4;
 /// Converts the civil time of day of a `kind` value (TIME or DATETIME) to microseconds since
 /// midnight. GoogleSQL has no leap second, so an hour of 24 or a second of 60 is a malformed
 /// response, not a value to fold into the day.
-fn time_of_day_micros(
-    kind: &str,
-    hours: i64,
-    minutes: i64,
-    seconds: i64,
-    nanos: i64,
-) -> Result<i64, ArrowError> {
+fn time_of_day_micros(kind: &str, clock: Clock) -> Result<i64, ArrowError> {
+    let (hours, minutes, seconds, nanos) = clock;
     if !(0..24).contains(&hours)
         || !(0..60).contains(&minutes)
         || !(0..60).contains(&seconds)
@@ -121,24 +116,23 @@ fn parse_subsecond_nanos(fraction: &[u8]) -> Option<i64> {
     Some(nanoseconds * 10_i64.pow(9 - scaled))
 }
 
-/// Splits the `H:M:S[.F]` clock part that BigQuery's TIME, DATETIME and INTERVAL all share into
-/// unbounded `(hours, minutes, seconds, nanoseconds)`: an INTERVAL's hours routinely exceed 24,
-/// and only a TIME's fields are zero-padded.
-fn split_clock(value: &[u8]) -> Option<(i64, i64, i64, i64)> {
+/// Unbounded `(hours, minutes, seconds, nanoseconds)`: an INTERVAL's hours routinely exceed 24.
+type Clock = (i64, i64, i64, i64);
+
+/// Splits the `H:M:S[.F]` clock part that BigQuery's TIME, DATETIME and INTERVAL all share. Only
+/// a TIME's fields are zero-padded.
+fn split_clock(value: &[u8]) -> Option<Clock> {
     let (hours, rest) = split_byte(value, b':')?;
     let (minutes, seconds) = split_byte(rest, b':')?;
-    let (seconds, fraction) = match split_byte(seconds, b'.') {
-        Some((seconds, fraction)) => (seconds, Some(fraction)),
-        None => (seconds, None),
+    let (seconds, nanos) = match split_byte(seconds, b'.') {
+        Some((seconds, fraction)) => (seconds, parse_subsecond_nanos(fraction)?),
+        None => (seconds, 0),
     };
     Some((
         parse_digits(hours)?,
         parse_digits(minutes)?,
         parse_digits(seconds)?,
-        match fraction {
-            Some(fraction) => parse_subsecond_nanos(fraction)?,
-            None => 0,
-        },
+        nanos,
     ))
 }
 
@@ -195,18 +189,16 @@ pub(super) fn parse_date(value: &[u8]) -> Result<i32, ArrowError> {
 
 /// Parses BigQuery's `H:M:S[.F]` TIME spelling into microseconds since midnight.
 pub(super) fn parse_time_of_day(value: &[u8]) -> Result<i64, ArrowError> {
-    let (hours, minutes, seconds, nanos) =
-        split_clock(value).ok_or_else(|| invalid_scalar("TIME"))?;
-    time_of_day_micros("TIME", hours, minutes, seconds, nanos)
+    let clock = split_clock(value).ok_or_else(|| invalid_scalar("TIME"))?;
+    time_of_day_micros("TIME", clock)
 }
 
 /// Parses BigQuery's `YYYY-MM-DDTH:M:S[.F]` DATETIME spelling into microseconds since the epoch.
 pub(super) fn parse_datetime(value: &[u8]) -> Result<i64, ArrowError> {
     let (date, clock) = split_byte(value, b'T').ok_or_else(|| invalid_scalar("DATETIME"))?;
     let days = civil_date_days(date).ok_or_else(|| invalid_scalar("DATETIME"))?;
-    let (hours, minutes, seconds, nanos) =
-        split_clock(clock).ok_or_else(|| invalid_scalar("DATETIME"))?;
-    let time = time_of_day_micros("DATETIME", hours, minutes, seconds, nanos)?;
+    let clock = split_clock(clock).ok_or_else(|| invalid_scalar("DATETIME"))?;
+    let time = time_of_day_micros("DATETIME", clock)?;
     // A year of at most 9999 keeps the day count four orders of magnitude short of overflowing
     // the microsecond scale; the arithmetic stays checked because nothing here enforces that.
     i64::from(days)

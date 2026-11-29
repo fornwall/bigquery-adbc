@@ -182,22 +182,22 @@ fn parses_timestamps_as_epoch_microseconds() {
 #[test]
 fn rejects_times_that_are_not_a_time_of_day() {
     assert_eq!(
-        time_of_day_micros("TIME", 23, 59, 59, 999_999_999).unwrap(),
+        time_of_day_micros("TIME", (23, 59, 59, 999_999_999)).unwrap(),
         86_399_999_999
     );
     // Nanosecond precision truncates to BigQuery's microseconds rather than rounding.
-    assert_eq!(time_of_day_micros("TIME", 0, 0, 0, 1_999).unwrap(), 1);
-    for (hours, minutes, seconds, nanos) in [
+    assert_eq!(time_of_day_micros("TIME", (0, 0, 0, 1_999)).unwrap(), 1);
+    for clock in [
         (-1, 0, 0, 0),
         (0, -1, 0, 0),
         (0, 0, -1, 0),
         (0, 0, 0, -1),
         (0, 0, 0, 1_000_000_000),
     ] {
-        let error = time_of_day_micros("TIME", hours, minutes, seconds, nanos).unwrap_err();
+        let error = time_of_day_micros("TIME", clock).unwrap_err();
         assert!(
             error.to_string().contains("time of day outside"),
-            "{hours}:{minutes}:{seconds}.{nanos}: {error}"
+            "{clock:?}: {error}"
         );
     }
 
