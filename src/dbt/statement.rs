@@ -633,7 +633,8 @@ impl DbtStatementState {
     }
 }
 
-/// dbt sends the timeout as a string. Empty and zero both disable the deadline.
+/// dbt 2.0 releases send the timeout as a string and dbt main as an integer. Empty and zero both
+/// disable the deadline.
 fn parse_pooling_timeout(key: &str, value: OptionValue) -> Result<i64> {
     if matches!(&value, OptionValue::String(value) if value.trim().is_empty()) {
         return Ok(0);

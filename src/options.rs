@@ -257,8 +257,8 @@ pub(crate) fn bytes_value(key: &str, value: OptionValue) -> Result<Vec<u8>> {
 /// Decode an integer option, which a caller may spell as an integer or as a base-10 string.
 ///
 /// Some transports carry only strings (a connection string, a YAML profile, a driver manager
-/// without `SetOptionInt`); dbt 2.0 sends `adbc.bigquery.dataproc.pooling_timeout` as a
-/// string through `AdbcStatementSetOption`.
+/// without `SetOptionInt`). dbt 2.0 releases send `adbc.bigquery.dataproc.pooling_timeout` as a
+/// string through `AdbcStatementSetOption`, and dbt main sends it as an integer.
 pub(crate) fn integer_value(key: &str, value: OptionValue) -> Result<i64> {
     match value {
         OptionValue::Int(value) => Ok(value),
