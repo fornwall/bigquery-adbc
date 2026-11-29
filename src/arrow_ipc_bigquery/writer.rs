@@ -354,7 +354,7 @@ impl Writer {
         let encoded_length = i64::try_from(length)
             .map_err(|_| ipc_error("Arrow IPC buffer length exceeds i64::MAX"))?;
         let padded_length = length
-            .checked_add(padding_for(length))
+            .checked_next_multiple_of(ALIGNMENT)
             .ok_or_else(|| ipc_error("Arrow IPC buffer padded length overflow"))?;
         self.body_length = self
             .body_length
@@ -472,12 +472,9 @@ impl PlannedBatch<'_> {
                     "Arrow IPC body source wrote {written} bytes into a {length}-byte buffer region"
                 )));
             }
-            let padding = padding_for(written);
-            let padded_end = framed
-                .len()
-                .checked_add(padding)
-                .ok_or_else(|| ipc_error("Arrow IPC body padding overflow"))?;
-            framed.resize(padded_end, 0);
+            // `push_source` sized this padded region with checked arithmetic, and it fits the
+            // reservation, so neither the rounding nor the sum can overflow.
+            framed.resize(before + written.next_multiple_of(ALIGNMENT), 0);
         }
         Ok(framed)
     }
@@ -519,16 +516,14 @@ pub(crate) fn frame_message(ipc_message: &[u8], body: &[u8]) -> Result<Vec<u8>, 
 
 /// Reserves the exact `framed_size` and writes the message prefix and padded metadata.
 fn start_framed_message(ipc_message: &[u8], framed_size: usize) -> Result<Vec<u8>, ArrowError> {
-    let padded_metadata_length = padded_metadata_length(ipc_message.len())?;
-    let body_start = MESSAGE_PREFIX_BYTES
-        .checked_add(padded_metadata_length)
-        .ok_or_else(|| ipc_error("Arrow IPC framed metadata size overflow"))?;
-    let prefix_length = i32::try_from(padded_metadata_length)
+    let body_start = body_start(ipc_message.len())?;
+    // The prefix states the padded metadata length, as `arrow-ipc` does.
+    let prefix_length = i32::try_from(body_start - MESSAGE_PREFIX_BYTES)
         .map_err(|_| ipc_error("Arrow IPC metadata exceeds i32::MAX bytes"))?;
     let mut framed = Vec::new();
-    framed
-        .try_reserve_exact(framed_size)
-        .map_err(allocation_error)?;
+    framed.try_reserve_exact(framed_size).map_err(|source| {
+        ArrowError::MemoryError(format!("failed to allocate Arrow IPC message: {source}"))
+    })?;
     framed.extend_from_slice(&CONTINUATION_MARKER);
     framed.extend_from_slice(&prefix_length.to_le_bytes());
     framed.extend_from_slice(ipc_message);
@@ -537,18 +532,17 @@ fn start_framed_message(ipc_message: &[u8], framed_size: usize) -> Result<Vec<u8
 }
 
 fn framed_size(metadata_length: usize, body_length: usize) -> Result<usize, ArrowError> {
-    padded_metadata_length(metadata_length)?
-        .checked_add(MESSAGE_PREFIX_BYTES)
-        .and_then(|size| size.checked_add(body_length))
+    body_start(metadata_length)?
+        .checked_add(body_length)
         .ok_or_else(|| ipc_error("Arrow IPC framed message size overflow"))
 }
 
-fn padded_metadata_length(metadata_length: usize) -> Result<usize, ArrowError> {
+/// Where a framed message's body starts: after the prefix and the metadata, padded so that the
+/// body is 64-byte aligned.
+fn body_start(metadata_length: usize) -> Result<usize, ArrowError> {
     metadata_length
         .checked_add(MESSAGE_PREFIX_BYTES)
-        .and_then(|length| length.checked_add(ALIGNMENT - 1))
-        .map(|length| length & !(ALIGNMENT - 1))
-        .and_then(|framed_metadata_length| framed_metadata_length.checked_sub(MESSAGE_PREFIX_BYTES))
+        .and_then(|end| end.checked_next_multiple_of(ALIGNMENT))
         .ok_or_else(|| ipc_error("Arrow IPC metadata length overflow"))
 }
 
@@ -623,11 +617,6 @@ fn offset_range(
     ))
 }
 
-#[inline]
-fn padding_for(length: usize) -> usize {
-    (ALIGNMENT - length % ALIGNMENT) % ALIGNMENT
-}
-
 #[cold]
 #[inline(never)]
 fn invalid_layout(data: &ArrayData, detail: impl std::fmt::Display) -> ArrowError {
@@ -635,10 +624,6 @@ fn invalid_layout(data: &ArrayData, detail: impl std::fmt::Display) -> ArrowErro
         "invalid {} array layout for BigQuery Arrow IPC: {detail}",
         data.data_type()
     ))
-}
-
-fn allocation_error(source: impl std::fmt::Display) -> ArrowError {
-    ArrowError::MemoryError(format!("failed to allocate Arrow IPC message: {source}"))
 }
 
 #[cfg(test)]
