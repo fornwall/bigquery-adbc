@@ -76,7 +76,18 @@ pub(super) fn validate_scalar_values(column: &ArrayRef, site: &ValueSite<'_>) ->
     match column.data_type() {
         DataType::Date32 => validate_date_values(column, site),
         DataType::Date64 => validate_date64_values(column, site),
-        DataType::Timestamp(unit, _) => validate_timestamp_values(column, site, *unit),
+        DataType::Timestamp(TimeUnit::Second, _) => {
+            validate_epoch_unit::<TimestampSecondType>(column, site, SECONDS_PER_DAY)
+        }
+        DataType::Timestamp(TimeUnit::Millisecond, _) => {
+            validate_epoch_unit::<TimestampMillisecondType>(column, site, MILLISECONDS_PER_DAY)
+        }
+        DataType::Timestamp(TimeUnit::Microsecond, _) => {
+            validate_epoch_unit::<TimestampMicrosecondType>(column, site, MICROSECONDS_PER_DAY)
+        }
+        // Every `i64` nanosecond instant lies between 1677 and 2262, well inside BigQuery's
+        // range, so there is nothing a nanosecond column can carry that needs rejecting.
+        DataType::Timestamp(TimeUnit::Nanosecond, _) => Ok(()),
         // A `Time32` column counts the same day in the same unit, in a width the shared `i64`
         // constants do not have.
         DataType::Time32(TimeUnit::Second) => {
@@ -195,27 +206,6 @@ fn validate_date64_values(column: &ArrayRef, site: &ValueSite<'_>) -> Result<()>
             }
         },
     )
-}
-
-fn validate_timestamp_values(
-    column: &ArrayRef,
-    site: &ValueSite<'_>,
-    unit: TimeUnit,
-) -> Result<()> {
-    match unit {
-        TimeUnit::Second => {
-            validate_epoch_unit::<TimestampSecondType>(column, site, SECONDS_PER_DAY)
-        }
-        TimeUnit::Millisecond => {
-            validate_epoch_unit::<TimestampMillisecondType>(column, site, MILLISECONDS_PER_DAY)
-        }
-        TimeUnit::Microsecond => {
-            validate_epoch_unit::<TimestampMicrosecondType>(column, site, MICROSECONDS_PER_DAY)
-        }
-        // Every `i64` nanosecond instant lies between 1677 and 2262, well inside BigQuery's
-        // range, so there is nothing a nanosecond column can carry that needs rejecting.
-        TimeUnit::Nanosecond => Ok(()),
-    }
 }
 
 /// Checks an `i64` timestamp column of `per_day`-sized units since the epoch against BigQuery's

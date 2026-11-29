@@ -113,14 +113,11 @@ type CompactedListLayout = (Vec<i32>, Vec<(usize, usize)>);
 /// child value range of each non-null list, and the result is the compacted i32 offsets plus
 /// the retained child ranges, coalesced when adjacent. Every list normalization shares this
 /// offset arithmetic.
-fn compact_list_ranges<F>(
+fn compact_list_ranges(
     length: usize,
     field_name: &str,
-    mut value_range: F,
-) -> Result<CompactedListLayout>
-where
-    F: FnMut(usize) -> Option<(usize, usize)>,
-{
+    mut value_range: impl FnMut(usize) -> Option<(usize, usize)>,
+) -> Result<CompactedListLayout> {
     let mut normalized_offsets = Vec::with_capacity(length + 1);
     // Adjacent rows usually coalesce to one range; reserving one per row wastes 16 bytes per
     // list on 64-bit hosts, even when every list is empty.
@@ -178,16 +175,13 @@ fn gather_retained_values(
     }
 }
 
-pub(super) fn normalize_noncanonical_list_column<F>(
+pub(super) fn normalize_noncanonical_list_column(
     values: &ArrayRef,
     length: usize,
     item: &Arc<Field>,
     site: &ValueSite<'_>,
-    value_range: F,
-) -> Result<ArrayRef>
-where
-    F: FnMut(usize) -> Option<(usize, usize)>,
-{
+    value_range: impl FnMut(usize) -> Option<(usize, usize)>,
+) -> Result<ArrayRef> {
     let field_name = site.name();
     let (normalized_offsets, retained_ranges) =
         compact_list_ranges(length, field_name, value_range)?;

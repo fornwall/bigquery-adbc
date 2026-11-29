@@ -230,20 +230,18 @@ fn normalized_data_type(
                  integer"
             )));
         }
-        DataType::List(item)
-        | DataType::LargeList(item)
-        | DataType::ListView(item)
-        | DataType::LargeListView(item) => {
-            DataType::List(Arc::new(normalize_array_item(item, decimal_type, field)?))
-        }
-        DataType::FixedSizeList(item, length) if *length >= 0 => {
-            DataType::List(Arc::new(normalize_array_item(item, decimal_type, field)?))
-        }
-        DataType::FixedSizeList(_, length) => {
+        DataType::FixedSizeList(_, length) if *length < 0 => {
             return Err(invalid_argument(format!(
                 "Arrow fixed-size list ingest field {name:?} has length {length}, which cannot be \
                  negative"
             )));
+        }
+        DataType::List(item)
+        | DataType::LargeList(item)
+        | DataType::ListView(item)
+        | DataType::LargeListView(item)
+        | DataType::FixedSizeList(item, _) => {
+            DataType::List(Arc::new(normalize_array_item(item, decimal_type, field)?))
         }
         DataType::Struct(fields) => DataType::Struct(
             fields
@@ -614,9 +612,6 @@ fn apply_max_length(field: &Field, mut result: TableFieldSchema) -> Result<Table
     Ok(result)
 }
 
-/// BigQuery's own `type` for the one object rows can be appended to.
-const INGESTIBLE_TABLE_TYPE: &str = "TABLE";
-
 /// Rejects an ingest target that exists but cannot take rows.
 ///
 /// Views and external tables carry schemas like tables, so without this check a view would fail
@@ -626,7 +621,7 @@ const INGESTIBLE_TABLE_TYPE: &str = "TABLE";
 /// The status is `INVALID_ARGUMENT`, not the schema mismatch's `ALREADY_EXISTS`: no mode or
 /// schema makes this target writable. An empty type is left to the schema check.
 pub(super) fn validate_ingestible_target(table: TableId<'_>, table_type: &str) -> Result<()> {
-    if table_type.is_empty() || table_type == INGESTIBLE_TABLE_TYPE {
+    if table_type.is_empty() || table_type == "TABLE" {
         return Ok(());
     }
     Err(invalid_argument(format!(
