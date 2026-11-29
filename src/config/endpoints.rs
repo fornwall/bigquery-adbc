@@ -456,40 +456,32 @@ mod tests {
     /// does, rather than the service.
     #[test]
     fn a_rejected_endpoint_names_the_option_it_was_set_through() {
+        const NO_PATH: &str = "must contain a valid host and optional port, with no path or user \
+                               information";
         let storage = BigQueryDatabaseOption::StorageEndpoint.as_str();
-        assert_eq!(
-            normalize_endpoint("https://host/path".to_owned(), storage)
-                .unwrap_err()
-                .message,
-            "BigQuery option bigquery.storage_endpoint must contain a valid host and optional \
-             port, with no path or user information"
-        );
-        assert_eq!(
-            normalize_endpoint("ftp://localhost".to_owned(), storage)
-                .unwrap_err()
-                .message,
-            "BigQuery option bigquery.storage_endpoint must use HTTP or HTTPS"
-        );
-        assert_eq!(
-            normalize_endpoint("https://localhost?query".to_owned(), storage)
-                .unwrap_err()
-                .message,
-            "BigQuery option bigquery.storage_endpoint must not contain whitespace, a query, or \
-             a fragment"
-        );
-
-        // The key is the caller's own spelling, aliases included, so a value set through a
-        // legacy name is reported under that name.
-        assert_eq!(
-            normalize_endpoint(
-                "https://host/path".to_owned(),
+        for (key, input, requirement) in [
+            (storage, "https://host/path", NO_PATH),
+            (storage, "ftp://localhost", "must use HTTP or HTTPS"),
+            (
+                storage,
+                "https://localhost?query",
+                "must not contain whitespace, a query, or a fragment",
+            ),
+            // The key is the caller's own spelling, aliases included, so a value set through a
+            // legacy name is reported under that name.
+            (
                 "adbc.bigquery.sql.storage_read_api_endpoint",
-            )
-            .unwrap_err()
-            .message,
-            "BigQuery option adbc.bigquery.sql.storage_read_api_endpoint must contain a valid \
-             host and optional port, with no path or user information"
-        );
+                "https://host/path",
+                NO_PATH,
+            ),
+        ] {
+            assert_eq!(
+                normalize_endpoint(input.to_owned(), key)
+                    .unwrap_err()
+                    .message,
+                format!("BigQuery option {key} {requirement}")
+            );
+        }
     }
 
     /// A regional host built from a statement option receives a bearer token, so it follows the
