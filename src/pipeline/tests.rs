@@ -155,7 +155,7 @@ fn a_batch_larger_than_the_budget_is_charged_the_whole_budget() {
 #[test]
 fn a_pipelines_delivery_slots_match_its_runtimes_conversion_concurrency() {
     let runtime = crate::runtime::new_runtime_with_result_conversion_concurrency(3).unwrap();
-    assert_eq!(runtime.result_conversion_concurrency(), 3);
+    assert_eq!(runtime.result_conversion_concurrency, 3);
     let mut reader = super::spawn_result_reader(
         runtime,
         Arc::new(arrow_schema::Schema::empty()),

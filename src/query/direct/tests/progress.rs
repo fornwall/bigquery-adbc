@@ -29,7 +29,7 @@ fn initial_and_polled_row_pages_wait_for_the_decode_permit() {
             })))
         });
         let (runtime, client) = client_with_one_result_worker(&endpoint);
-        let acquire = || runtime.result_conversion_permits().try_acquire_owned().unwrap();
+        let acquire = || runtime.result_conversion_permits.clone().try_acquire_owned().unwrap();
         // Polling must release the first response's permit before requesting the next page.
         let permit = (!poll).then(acquire);
         let worker = runtime.clone();

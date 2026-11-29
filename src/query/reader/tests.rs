@@ -140,7 +140,7 @@ fn a_resident_result_reports_a_closed_conversion_pipeline_once() {
     let execution = execution_at(&runtime, crate::test_support::UNREACHABLE_ENDPOINT);
     let mut reader = reader_from_rest_query(&execution, integer_result(&["7"]), None, None)
         .expect("creating a resident reader must not acquire its conversion permit");
-    runtime.result_conversion_permits().close();
+    runtime.result_conversion_permits.close();
 
     let ArrowError::ExternalError(source) = reader.next().unwrap().unwrap_err() else {
         panic!("a closed conversion pipeline must report an embedded driver error");
@@ -180,7 +180,7 @@ fn a_resident_result_waiting_for_the_shared_conversion_permit_can_be_cancelled()
 
     let runtime = crate::runtime::new_runtime_with_result_conversion_concurrency(1).unwrap();
     let execution = execution_at(&runtime, crate::test_support::UNREACHABLE_ENDPOINT);
-    let permit = runtime.result_conversion_permits().try_acquire_owned().unwrap();
+    let permit = runtime.result_conversion_permits.clone().try_acquire_owned().unwrap();
     let cancellation = Cancellation::new(runtime, execution.state.clone(), "statement");
     let operation = cancellation.begin();
     let inner = reader_from_rest_query(&execution, integer_result(&["7"]), Some(operation.clone()), None)

@@ -338,7 +338,7 @@ pub(super) struct QueryResponseDecoder {
 impl QueryResponseDecoder {
     pub(super) fn new(runtime: &SharedRuntime, result_mode: QueryResultMode) -> Self {
         Self {
-            permits: runtime.result_conversion_permits(),
+            permits: runtime.result_conversion_permits.clone(),
             result_mode,
         }
     }

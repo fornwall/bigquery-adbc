@@ -120,7 +120,7 @@ fn cancellation_after_the_post_keeps_the_late_response_and_cancels_its_job() {
     // Cancellation wins after the POST while its response's row-capable decode is still unable to
     // start. The detached continuation must retain both the body and job-registration duty until
     // this permit is released, otherwise the remote job escapes cancellation.
-    let decode_permit = runtime.result_conversion_permits().try_acquire_owned().unwrap();
+    let decode_permit = runtime.result_conversion_permits.clone().try_acquire_owned().unwrap();
     let cancellation = cancellation_at(&runtime, &endpoint);
     let operation = cancellation.begin();
     let handle = OperationCancelHandle(cancellation);

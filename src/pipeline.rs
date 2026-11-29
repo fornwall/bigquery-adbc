@@ -198,8 +198,8 @@ where
         sender,
         buffer_budget: Arc::new(Semaphore::new(QUERY_RESULT_BUFFER_BYTES)),
         // Match conversion concurrency to bound uncharged batches without throttling decoding.
-        delivery_slots: Arc::new(Semaphore::new(runtime.result_conversion_concurrency())),
-        conversion_permits: runtime.result_conversion_permits(),
+        delivery_slots: Arc::new(Semaphore::new(runtime.result_conversion_concurrency)),
+        conversion_permits: runtime.result_conversion_permits.clone(),
     }));
     let producer = runtime.spawn(producer);
     Box::new(BufferedBigQueryRecordBatchReader {

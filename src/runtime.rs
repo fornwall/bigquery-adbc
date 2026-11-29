@@ -49,8 +49,10 @@ pub(crate) struct DriverRuntime {
     runtime: Option<Runtime>,
     /// The process that started the workers. See [`Self::orphaned`].
     process: u32,
-    result_conversion_permits: Arc<Semaphore>,
-    result_conversion_concurrency: usize,
+    pub(crate) result_conversion_permits: Arc<Semaphore>,
+    /// How many result batches may convert at once. A semaphore reports only its *free* permits,
+    /// which is whatever concurrent queries have left, so the count is carried alongside it.
+    pub(crate) result_conversion_concurrency: usize,
 }
 
 impl DriverRuntime {
@@ -59,16 +61,6 @@ impl DriverRuntime {
     /// child blocks on would never finish.
     pub(crate) fn orphaned(&self) -> bool {
         self.process != process_id()
-    }
-
-    pub(crate) fn result_conversion_permits(&self) -> Arc<Semaphore> {
-        self.result_conversion_permits.clone()
-    }
-
-    /// How many result batches may convert at once. A semaphore reports only its *free* permits,
-    /// which is whatever concurrent queries have left, so the count is carried alongside it.
-    pub(crate) fn result_conversion_concurrency(&self) -> usize {
-        self.result_conversion_concurrency
     }
 
     /// Blocks on `future`, erasing its type to share Tokio's blocking machinery across callers.
@@ -245,13 +237,13 @@ mod tests {
     #[test]
     fn result_conversion_limit_is_shared_across_the_driver_runtime() {
         let runtime = new_runtime_with_result_conversion_concurrency(2).unwrap();
-        let permits = runtime.result_conversion_permits();
+        let permits = runtime.result_conversion_permits.clone();
         let first = permits.try_acquire_owned().unwrap();
-        let second = runtime.result_conversion_permits().try_acquire_owned().unwrap();
-        assert!(runtime.result_conversion_permits().try_acquire().is_err());
+        let second = runtime.result_conversion_permits.clone().try_acquire_owned().unwrap();
+        assert!(runtime.result_conversion_permits.try_acquire().is_err());
 
         drop(first);
-        assert!(runtime.result_conversion_permits().try_acquire().is_ok());
+        assert!(runtime.result_conversion_permits.try_acquire().is_ok());
         drop(second);
     }
 
@@ -259,7 +251,7 @@ mod tests {
     fn bounded_result_work_runs_off_the_calling_executor_thread() {
         let runtime = new_runtime_with_result_conversion_concurrency(1).unwrap();
         let caller = std::thread::current().id();
-        let permit = runtime.result_conversion_permits().try_acquire_owned().unwrap();
+        let permit = runtime.result_conversion_permits.clone().try_acquire_owned().unwrap();
         let worker = runtime
             .block_on(super::run_bounded_result_work(permit, || std::thread::current().id()))
             .unwrap();

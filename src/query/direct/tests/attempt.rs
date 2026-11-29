@@ -86,7 +86,7 @@ fn jobs_query_metadata_only_requests_no_rows_and_drops_an_unexpected_page() {
         "statementType": "SELECT"
     }))]);
     let (runtime, client) = client_with_one_result_worker(&endpoint);
-    let permit = runtime.result_conversion_permits().try_acquire_owned().unwrap();
+    let permit = runtime.result_conversion_permits.clone().try_acquire_owned().unwrap();
     let execute_runtime = runtime;
     let (finished, completion) = mpsc::sync_channel(0);
     let execute = thread::spawn(move || {

@@ -56,12 +56,12 @@ impl Iterator for ResidentReader {
         if self.cancellation.is_cancelled() {
             return None;
         }
-        let permits = self.runtime.result_conversion_permits();
+        let permits = &self.runtime.result_conversion_permits;
         // An available permit needs no runtime entry. Contention still uses the cancellable
         // wait, which also reports an unexpectedly closed conversion semaphore.
         let _permit = match permits.clone().try_acquire_owned() {
             Ok(permit) => permit,
-            Err(_) => match self.runtime.block_on(self.cancellation.permit(&permits)) {
+            Err(_) => match self.runtime.block_on(self.cancellation.permit(permits)) {
                 Ok(Some(permit)) => permit,
                 Ok(None) => return None,
                 Err(source) => return Some(Err(source)),
