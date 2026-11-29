@@ -164,7 +164,13 @@ pub(super) fn reader_from_rest_query(
     let client = client
         .map_or_else(|| execution.state.rest_job_client(&execution.runtime), Ok)
         .map_err(link)?;
-    let pager = QueryPager::new(client, rest_reference, operation.clone(), page);
+    let pager = QueryPager::new(
+        client,
+        rest_reference,
+        operation.clone(),
+        page.rows,
+        page.page_token,
+    );
     Ok(spawn_result_reader(
         execution.runtime.clone(),
         schema,

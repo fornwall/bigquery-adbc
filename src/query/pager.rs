@@ -12,9 +12,9 @@ use crate::pipeline::{BATCH_SIZE, ResultSink};
 use crate::rest::jobs::{JobClient, JobReference, QueryResultsRead};
 use crate::rows::RestRow;
 
-use super::response::{QueryPage, QueryResponse};
+use super::response::QueryResponse;
 
-/// Owns the initial completion page and follows its page tokens.
+/// Owns the initial completion page's rows and follows its page tokens.
 ///
 /// Tokens are a sequential cursor, so pages are fetched one at a time; `rest_buffer` converts
 /// fetched batches in parallel.
@@ -36,14 +36,15 @@ impl QueryPager {
         client: JobClient,
         reference: Option<JobReference>,
         operation: Option<Operation>,
-        page: QueryPage,
+        rows: Vec<RestRow>,
+        page_token: Option<String>,
     ) -> Self {
         Self {
             client,
             reference,
             operation,
-            rows: page.rows.into_iter(),
-            page_token: page.page_token,
+            rows: rows.into_iter(),
+            page_token,
             seen_tokens: VecDeque::new(),
         }
     }

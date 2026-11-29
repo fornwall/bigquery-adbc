@@ -28,16 +28,7 @@ fn a_short_page_reuses_its_row_allocation() {
     let (runtime, client) = job_client(crate::test_support::UNREACHABLE_ENDPOINT);
     let rows = vec![row("first"), row("second")];
     let allocation = rows.as_ptr();
-    let mut pager = QueryPager::new(
-        client,
-        None,
-        None,
-        QueryPage {
-            rows,
-            page_token: None,
-            encoded_len: 0,
-        },
-    );
+    let mut pager = QueryPager::new(client, None, None, rows, None);
     let sink = ResultSink::for_test();
     let batch = runtime.block_on(pager.next_batch(&sink)).unwrap().unwrap();
     assert_eq!(batch.as_ptr(), allocation);
@@ -57,13 +48,10 @@ fn splits_resident_pages_without_skipping_or_repeating_rows() {
             client,
             None,
             None,
-            QueryPage {
-                rows: (0..row_count)
-                    .map(|index| row(&index.to_string()))
-                    .collect(),
-                page_token: None,
-                encoded_len: 100,
-            },
+            (0..row_count)
+                .map(|index| row(&index.to_string()))
+                .collect(),
+            None,
         );
         let sink = ResultSink::for_test();
         let mut actual = Vec::new();
@@ -108,11 +96,8 @@ fn consumes_initial_rows_and_opaque_pages_once_in_order() {
         client,
         Some(reference),
         None,
-        QueryPage {
-            rows: vec![row("first")],
-            page_token: Some("first/token ?".to_owned()),
-            encoded_len: 0,
-        },
+        vec![row("first")],
+        Some("first/token ?".to_owned()),
     );
     let sink = ResultSink::for_test();
     for expected in ["first", "second", "third"] {
@@ -147,11 +132,8 @@ fn repeated_token_is_rejected_even_when_the_page_has_rows() {
         client,
         Some(JobReference::new("project", Some("EU"), "job".to_owned())),
         None,
-        QueryPage {
-            rows: vec![row("first")],
-            page_token: Some("same".to_owned()),
-            encoded_len: 0,
-        },
+        vec![row("first")],
+        Some("same".to_owned()),
     );
     let sink = ResultSink::for_test();
     let rows = runtime.block_on(pager.next_batch(&sink)).unwrap().unwrap();
@@ -183,11 +165,8 @@ fn page_identity_mismatch_is_rejected_before_rows_are_delivered() {
         client,
         Some(JobReference::new("project", Some("EU"), "job".to_owned())),
         None,
-        QueryPage {
-            rows: Vec::new(),
-            page_token: Some("next".to_owned()),
-            encoded_len: 0,
-        },
+        Vec::new(),
+        Some("next".to_owned()),
     );
     let sink = ResultSink::for_test();
     let failure = runtime.block_on(pager.next_batch(&sink)).unwrap_err();

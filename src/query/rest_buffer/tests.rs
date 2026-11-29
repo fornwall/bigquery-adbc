@@ -7,7 +7,7 @@ use serde_json::json;
 
 use super::*;
 use crate::pipeline::{BATCH_SIZE, QUERY_RESULT_BUFFER_SIZE};
-use crate::query::response::{QueryPage, QueryResponse};
+use crate::query::response::QueryResponse;
 use crate::rest::jobs::{JobClient, JobReference};
 use crate::rows::RestValue;
 use crate::runtime::new_runtime;
@@ -51,11 +51,8 @@ fn delivers_resident_rows_while_the_next_page_is_waiting() {
                 client,
                 Some(JobReference::new("project", Some("EU"), "job".to_owned())),
                 None,
-                QueryPage {
-                    rows: (0..row_count).map(row).collect(),
-                    page_token: Some("next".to_owned()),
-                    encoded_len: 0,
-                },
+                (0..row_count).map(row).collect(),
+                Some("next".to_owned()),
             );
             let schema = integer_schema();
             let (sink, mut batches) = ResultSink::for_test_reading(schema);
@@ -207,7 +204,13 @@ fn a_skewed_page_charges_the_wide_batch_its_retained_allocation() {
         .page();
     let previous_charge = (page.encoded_len / page.rows.len()) * BATCH_SIZE;
     let runtime = new_runtime().unwrap();
-    let mut pager = QueryPager::new(JobClient::for_test(UNREACHABLE_ENDPOINT), None, None, page);
+    let mut pager = QueryPager::new(
+        JobClient::for_test(UNREACHABLE_ENDPOINT),
+        None,
+        None,
+        page.rows,
+        page.page_token,
+    );
     let batch = runtime
         .block_on(pager.next_batch(&ResultSink::for_test()))
         .unwrap()
@@ -312,11 +315,8 @@ fn a_reader_pausing_past_the_request_timeout_does_not_repeat_a_page_request() {
         JobClient::for_test(&endpoint).with_flat_delays(Duration::ZERO),
         Some(JobReference::new("project", Some("EU"), "job".to_owned())),
         None,
-        QueryPage {
-            rows: vec![row(1)],
-            page_token: Some("next".to_owned()),
-            encoded_len: 0,
-        },
+        vec![row(1)],
+        Some("next".to_owned()),
     );
     let schema = integer_schema();
     let filler =
