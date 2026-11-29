@@ -140,13 +140,8 @@ impl TableView {
     }
 }
 
-/// Partial-response selectors for the metadata calls whose shape is not a [`TableView`].
+/// The partial response of a write, which reads nothing back.
 const ETAG_FIELDS: &str = "etag";
-const DATASET_ACCESS_FIELDS: &str = "access,etag";
-const DATASET_GET_FIELDS: &str = "datasetReference(datasetId)";
-const DATASET_LOCATION_FIELDS: &str = "location";
-const DATASET_LIST_FIELDS: &str = "datasets(datasetReference(datasetId)),nextPageToken";
-const TABLE_LIST_FIELDS: &str = "nextPageToken,tables(tableReference(datasetId,tableId),type)";
 
 /// Why one metadata request produced no document.
 ///
@@ -223,6 +218,12 @@ impl MetadataError {
     }
 }
 
+impl From<Error> for MetadataError {
+    fn from(failure: Error) -> Self {
+        Self::Failed(failure)
+    }
+}
+
 type MetadataResult<T> = std::result::Result<T, MetadataError>;
 
 /// One request [`MetadataClient::send_with_retry`] sends, and may resend.
@@ -288,13 +289,6 @@ impl MetadataClient {
         }
     }
 
-    /// Replaces the retry schedule with one flat, `delay`-bounded one. See [`RetryDelays::flat`].
-    #[cfg(test)]
-    pub(crate) fn with_flat_delays(mut self, delay: std::time::Duration) -> Self {
-        self.delays = RetryDelays::flat(delay);
-        self
-    }
-
     fn dataset_url(&self, dataset: DatasetId<'_>) -> String {
         format!(
             "{}/{}/datasets/{}",
@@ -332,7 +326,7 @@ impl MetadataClient {
                 escape_url_component(project_id),
                 listing_query(max_results, page_token)
             ),
-            DATASET_LIST_FIELDS,
+            "datasets(datasetReference(datasetId)),nextPageToken",
         );
         // ADBC metadata includes hidden datasets. INFORMATION_SCHEMA cannot describe them, but
         // `get_objects` and `get_statistics` use the table metadata API, which can.
@@ -347,7 +341,7 @@ impl MetadataClient {
                 self.dataset_url(dataset),
                 listing_query(Some(METADATA_PAGE_SIZE), page_token)
             ),
-            TABLE_LIST_FIELDS,
+            "nextPageToken,tables(tableReference(datasetId,tableId),type)",
         )
     }
 
@@ -391,11 +385,6 @@ impl MetadataClient {
     pub(crate) async fn back_off(&self, operation: &Operation, round: u32) -> Result<()> {
         let delay = self.delays.delay(RetryClass::Transient, round);
         cancellation::sleep(Some(operation), delay).await
-    }
-
-    /// The body of one successful `GET`. See [`Self::send_with_retry`].
-    async fn read(&self, operation: Option<&Operation>, url: &str) -> MetadataResult<bytes::Bytes> {
-        self.send_with_retry(operation, url, Call::Get).await
     }
 
     /// The body of one successful `call`, resent after failures that say nothing about the
@@ -480,8 +469,8 @@ impl MetadataClient {
         view: TableView,
     ) -> MetadataResult<Table> {
         let url = self.table_get_url(table, view);
-        let body = self.read(operation, &url).await?;
-        Table::decode(&body).map_err(MetadataError::Failed)
+        let body = self.send_with_retry(operation, &url, Call::Get).await?;
+        Ok(Table::decode(&body)?)
     }
 
     /// A table listing reports the canonical project ID even when requested with a project
@@ -496,13 +485,12 @@ impl MetadataClient {
             format!("{}/tables?maxResults=1", self.dataset_url(dataset)),
             "tables(tableReference(projectId))",
         );
-        let body = self.read(operation, &url).await?;
+        let body = self.send_with_retry(operation, &url, Call::Get).await?;
         let page = Page::decode(&body, "BigQuery table listing", "tables", |document| {
             Ok(document
                 .value::<TableReference>("tableReference")?
                 .map(|reference| reference.project_id))
-        })
-        .map_err(MetadataError::Failed)?;
+        })?;
         Ok(page.items.into_iter().next().flatten())
     }
 
@@ -518,15 +506,11 @@ impl MetadataClient {
     ) -> MetadataResult<()> {
         let tables = format!("{}/tables", self.dataset_url(table.dataset()));
         let url = response_fields(tables, ETAG_FIELDS);
-        let body = encode_json(
-            &TableDefinition {
-                table_reference: Some(table),
-                schema,
-            },
-            "the BigQuery table definition",
-        )
-        .map_err(MetadataError::Failed)?;
-        let body = body.into();
+        let definition = TableDefinition {
+            table_reference: Some(table),
+            schema,
+        };
+        let body = encode_json(&definition, "the BigQuery table definition")?.into();
         self.send_with_retry(operation, &url, Call::Create { body: &body, start })
             .await
             .map(|_| ())
@@ -540,14 +524,11 @@ impl MetadataClient {
         table: TableId<'_>,
         schema: &TableSchema,
     ) -> MetadataResult<()> {
-        let body = encode_json(
-            &TableDefinition {
-                table_reference: None,
-                schema,
-            },
-            "the BigQuery column metadata",
-        )
-        .map_err(MetadataError::Failed)?;
+        let definition = TableDefinition {
+            table_reference: None,
+            schema,
+        };
+        let body = encode_json(&definition, "the BigQuery column metadata")?;
         self.patch_table(operation, table, body).await
     }
 
@@ -559,11 +540,8 @@ impl MetadataClient {
         table: TableId<'_>,
         description: &str,
     ) -> MetadataResult<()> {
-        let body = encode_json(
-            &TableDescription { description },
-            "the BigQuery table description",
-        )
-        .map_err(MetadataError::Failed)?;
+        let description = TableDescription { description };
+        let body = encode_json(&description, "the BigQuery table description")?;
         self.patch_table(operation, table, body).await
     }
 
@@ -601,7 +579,7 @@ impl MetadataClient {
         page_token: &str,
     ) -> MetadataResult<Page<String>> {
         let url = self.dataset_list_url(project_id, max_results, page_token);
-        let body = self.read(operation, &url).await?;
+        let body = self.send_with_retry(operation, &url, Call::Get).await?;
         Page::decode(&body, "BigQuery dataset listing", "datasets", |entry| {
             Ok(entry
                 .value::<DatasetReference>("datasetReference")?
@@ -618,7 +596,7 @@ impl MetadataClient {
         page_token: &str,
     ) -> MetadataResult<Page<ListedTable>> {
         let url = self.table_list_url(dataset, page_token);
-        let body = self.read(operation, &url).await?;
+        let body = self.send_with_retry(operation, &url, Call::Get).await?;
         Page::decode(&body, "BigQuery table listing", "tables", |entry| {
             Ok(ListedTable {
                 reference: entry.value("tableReference")?,
@@ -637,12 +615,11 @@ impl MetadataClient {
         operation: Option<&Operation>,
         dataset: DatasetId<'_>,
     ) -> MetadataResult<String> {
-        let url = response_fields(self.dataset_url(dataset), DATASET_GET_FIELDS);
-        let body = self.read(operation, &url).await?;
-        Document::decode(&body, "BigQuery dataset metadata")
-            .and_then(|mut document| document.value::<DatasetReference>("datasetReference"))
-            .map(|reference| reference.map_or_default(|reference| reference.dataset_id))
-            .map_err(MetadataError::Failed)
+        let url = response_fields(self.dataset_url(dataset), "datasetReference(datasetId)");
+        let body = self.send_with_retry(operation, &url, Call::Get).await?;
+        let reference = Document::decode(&body, "BigQuery dataset metadata")?
+            .value::<DatasetReference>("datasetReference")?;
+        Ok(reference.map_or_default(|reference| reference.dataset_id))
     }
 
     /// `datasets.get` of the dataset's location, such as `US` or `asia-northeast1`.
@@ -651,16 +628,16 @@ impl MetadataClient {
         operation: Option<&Operation>,
         dataset: DatasetId<'_>,
     ) -> MetadataResult<String> {
-        let url = response_fields(self.dataset_url(dataset), DATASET_LOCATION_FIELDS);
-        let body = self.read(operation, &url).await?;
-        let location = Document::decode(&body, "BigQuery dataset metadata")
-            .and_then(|mut document| document.value_or_default::<String>("location"))
-            .map_err(MetadataError::Failed)?;
+        let url = response_fields(self.dataset_url(dataset), "location");
+        let body = self.send_with_retry(operation, &url, Call::Get).await?;
+        let location = Document::decode(&body, "BigQuery dataset metadata")?
+            .value_or_default::<String>("location")?;
         if location.is_empty() {
-            return Err(MetadataError::Failed(error(
+            return Err(error(
                 "BigQuery returned dataset metadata without a location",
                 Status::InvalidData,
-            )));
+            )
+            .into());
         }
         Ok(location)
     }
@@ -671,9 +648,9 @@ impl MetadataClient {
         operation: Option<&Operation>,
         dataset: DatasetId<'_>,
     ) -> MetadataResult<Dataset> {
-        let url = response_fields(self.dataset_url(dataset), DATASET_ACCESS_FIELDS);
-        let body = self.read(operation, &url).await?;
-        Dataset::decode(&body).map_err(MetadataError::Failed)
+        let url = response_fields(self.dataset_url(dataset), "access,etag");
+        let body = self.send_with_retry(operation, &url, Call::Get).await?;
+        Ok(Dataset::decode(&body)?)
     }
 }
 
@@ -829,23 +806,20 @@ impl<T> Page<T> {
         entry: impl Fn(&mut Document<'_>) -> Result<T>,
     ) -> Result<Self> {
         let mut document = Document::decode(body, what)?;
-        let items = match document.field(key) {
+        let entries: Vec<&RawValue> = match document.field(key) {
             None => Vec::new(),
-            Some(raw) => match serde_json::from_slice::<Vec<&RawValue>>(raw.get().as_bytes()) {
-                Ok(entries) => entries
-                    .into_iter()
-                    .map(|item| entry(&mut Document::object(item, what)?))
-                    .collect::<Result<Vec<T>>>()?,
-                Err(_) => {
-                    return Err(error(
-                        format!("BigQuery returned {what} whose {key} is not an array"),
-                        Status::InvalidData,
-                    ));
-                }
-            },
+            Some(raw) => serde_json::from_slice(raw.get().as_bytes()).map_err(|_| {
+                error(
+                    format!("BigQuery returned {what} whose {key} is not an array"),
+                    Status::InvalidData,
+                )
+            })?,
         };
         Ok(Self {
-            items,
+            items: entries
+                .into_iter()
+                .map(|item| entry(&mut Document::object(item, what)?))
+                .collect::<Result<_>>()?,
             next_page_token: document.value_or_default("nextPageToken")?,
         })
     }

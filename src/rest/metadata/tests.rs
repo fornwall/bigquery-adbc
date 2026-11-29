@@ -594,7 +594,10 @@ fn cancelling_a_blind_patch_during_its_backoff_returns_cancelled() {
     let (endpoint, captured) =
         capture_requests(vec![(503, error_body("backendError", "Backend error."))]);
     let runtime = crate::runtime::new_runtime().unwrap();
-    let client = client_at(&endpoint).with_flat_delays(Duration::from_secs(3600));
+    let client = MetadataClient {
+        delays: crate::rest::retry::RetryDelays::flat(Duration::from_secs(3600)),
+        ..client_at(&endpoint)
+    };
     let cancellation = Cancellation::new(
         runtime.clone(),
         crate::clients::ClientState::for_test(),
