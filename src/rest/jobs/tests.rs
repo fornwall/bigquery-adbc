@@ -656,15 +656,13 @@ fn a_listed_job_fetch_failure_keeps_the_recovered_identity() {
     ]);
     let (answer, captured) = query_job(responses, &request("lost-job", None, false));
     let failure = answer.unwrap_err();
+    // The listing found the job's location, so the remedy names it as the link does.
     assert_failure(
         &failure,
         Status::Unauthorized,
-        &["recovery did not complete", "j=bq:asia-northeast1:lost-job"],
+        &["j=bq:asia-northeast1:lost-job"],
     );
-    assert!(failure.details.unwrap().contains(&(
-        DETAIL_JOB_ID.to_owned(),
-        b"billing/project:asia-northeast1.lost-job".to_vec(),
-    )));
+    assert_may_still_run(&failure, "billing/project:asia-northeast1.lost-job");
     captured.served(MAX_RECONCILIATION_ATTEMPTS + 3);
 }
 
@@ -677,7 +675,8 @@ fn a_location_search_bounds_repeated_pagination_tokens() {
     let (runtime, client) = job_client(&endpoint);
     let failure = runtime
         .block_on(unlocated_submission(client).locate_by_listing())
-        .unwrap_err();
+        .unwrap_err()
+        .failure;
     assert_failure(&failure, Status::IO, &["jobs.list exceeded the page limit"]);
     captured.served(usize::try_from(super::MAX_JOB_SEARCH_PAGES).unwrap());
 }
@@ -707,7 +706,7 @@ fn a_location_search_deadline_includes_credentials_and_all_pages() {
             }
             tokio::time::advance(advance).await;
         }
-        let failure = search.await.unwrap_err();
+        let failure = search.await.unwrap_err().failure;
         assert_failure(
             &failure,
             Status::Timeout,

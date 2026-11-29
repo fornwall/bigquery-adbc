@@ -1055,6 +1055,7 @@ struct InferredSubmission {
 }
 
 /// Why an [`InferredSubmission`] has no job with a known location.
+#[derive(Debug)]
 struct Unlocated {
     failure: adbc_core::error::Error,
     /// Whether BigQuery may have accepted the job, which may then still run.
@@ -1212,11 +1213,9 @@ impl InferredSubmission {
     /// step finds it, `original` is reported, and if one fails, its failure; either way the job
     /// may still run.
     async fn locate(&self, original: adbc_core::error::Error) -> Located {
-        match self.search().await {
-            Ok(Some(located)) => Ok(located),
-            Ok(None) => Err(self.unrecovered(original, &self.reference)),
-            Err(failure) => Err(self.unrecovered(failure, &self.reference)),
-        }
+        self.search()
+            .await?
+            .ok_or_else(|| self.unrecovered(original, &self.reference))
     }
 
     /// `failure` ended recovery of the job, which `reference` names as far as it is known and
@@ -1240,8 +1239,9 @@ impl InferredSubmission {
 
     /// Steps 2–4: the job with its location and resource, `None` if no step found it, or the
     /// failure that ended the search.
-    async fn search(&self) -> Result<Option<Found>> {
-        let job = self.fetch(&self.reference).await?;
+    async fn search(&self) -> std::result::Result<Option<Found>, Unlocated> {
+        let unrecovered = |failure| self.unrecovered(failure, &self.reference);
+        let job = self.fetch(&self.reference).await.map_err(unrecovered)?;
         if job.is_some() {
             return Ok(job);
         }
@@ -1276,7 +1276,7 @@ impl InferredSubmission {
                     self.reference.job_id.clone(),
                 );
                 searched.push(location);
-                let job = self.fetch(&candidate).await?;
+                let job = self.fetch(&candidate).await.map_err(unrecovered)?;
                 if job.is_some() {
                     return Ok(job);
                 }
@@ -1299,7 +1299,8 @@ impl InferredSubmission {
         }
     }
 
-    async fn locate_by_listing(&self) -> Result<Option<Found>> {
+    /// Step 4. A failure names the job as far as the listing identified it.
+    async fn locate_by_listing(&self) -> std::result::Result<Option<Found>, Unlocated> {
         let mut reference = self.reference.clone();
         tokio::time::timeout(JOB_SEARCH_TIMEOUT, self.search_recent_jobs(&mut reference))
             .await
@@ -1312,7 +1313,7 @@ impl InferredSubmission {
                     Status::Timeout,
                 ))
             })
-            .map_err(|failure| with_job_link(failure, Some(&reference)))
+            .map_err(|failure| self.unrecovered(failure, &reference))
     }
 
     /// Listing the caller's jobs needs no extra IAM permission or location. Keep it independent
