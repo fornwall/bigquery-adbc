@@ -2,8 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
-use std::fmt::Write as _;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use adbc_core::error::Result;
 use google_cloud_bigquery::client::{Read, Write};
@@ -12,6 +11,7 @@ use crate::cancellation::{Operation, gate};
 use crate::config::{ClientConfiguration, DatabaseConfig, ServiceEndpointKind};
 use crate::error::{chain, invalid_argument};
 use crate::identifiers::ProjectIdentifier;
+use crate::lock;
 use crate::rest::client::{IdlePools, RestClient, pooled_rest_client, user_agent};
 use crate::rest::jobs::JobClient;
 use crate::rest::metadata::{DatasetId, MetadataClient, MetadataError};
@@ -39,9 +39,9 @@ pub(crate) struct ClientState {
     /// `bigquery.readsessions.create` is granted per project. Automatic fallback leaves the
     /// configured opt-out value unchanged; re-enabling Storage Read clears the project's entry.
     storage_read_disabled: Mutex<HashSet<String>>,
-    /// Dataset locations shared across connections. Locations are fixed at dataset creation;
-    /// `crate::dbt::jobs::in_job_location` invalidates entries after a failed job.
-    dataset_locations: Mutex<DatasetLocationCache>,
+    /// Dataset locations shared across connections, oldest first. Locations are fixed at dataset
+    /// creation; `crate::dbt::jobs::in_job_location` invalidates entries after a failed job.
+    dataset_locations: Mutex<VecDeque<(DatasetKey, Arc<str>)>>,
 }
 
 /// A dataset's project and dataset IDs.
@@ -49,26 +49,6 @@ pub(crate) type DatasetKey = (ProjectIdentifier, Arc<str>);
 
 /// FIFO eviction bounds retained state; lookups scan at most 32 entries.
 const DATASET_LOCATION_CACHE_ENTRIES: usize = 32;
-
-#[derive(Default)]
-struct DatasetLocationCache(VecDeque<(DatasetKey, Arc<str>)>);
-
-impl DatasetLocationCache {
-    fn insert(&mut self, dataset: DatasetKey, location: Arc<str>) {
-        if let Some((_, cached)) = self.0.iter_mut().find(|(key, _)| key == &dataset) {
-            *cached = location;
-            return;
-        }
-        if self.0.len() == DATASET_LOCATION_CACHE_ENTRIES {
-            self.0.pop_front();
-        }
-        self.0.push_back((dataset, location));
-    }
-
-    fn remove(&mut self, dataset: &DatasetKey) {
-        self.0.retain(|(key, _)| key != dataset);
-    }
-}
 
 /// Cached dataset-location lookups.
 ///
@@ -115,21 +95,20 @@ impl ClientState {
     /// State no database owns, whose REST transport reuses no pool.
     #[cfg(any(test, feature = "benchmark"))]
     pub(crate) fn new(config: &DatabaseConfig) -> Arc<Self> {
-        Self::with_idle_pools(config, None)
+        Self::for_database(config, None)
     }
 
     /// The state of a database whose REST transport reuses one of the driver's `idle_pools`.
-    pub(crate) fn for_database(config: &DatabaseConfig, idle_pools: &Arc<IdlePools>) -> Arc<Self> {
-        Self::with_idle_pools(config, Some(idle_pools.clone()))
-    }
-
-    fn with_idle_pools(config: &DatabaseConfig, idle_pools: Option<Arc<IdlePools>>) -> Arc<Self> {
+    pub(crate) fn for_database(
+        config: &DatabaseConfig,
+        idle_pools: Option<Arc<IdlePools>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             settings: config.clone(),
             cache: ClientCache::default(),
             idle_pools,
-            storage_read_disabled: Mutex::new(HashSet::new()),
-            dataset_locations: Mutex::new(DatasetLocationCache::default()),
+            storage_read_disabled: Mutex::default(),
+            dataset_locations: Mutex::default(),
         })
     }
 
@@ -226,51 +205,40 @@ impl ClientState {
             .map_err(|source| storage_client_error("Storage Read", &source))
     }
 
-    /// A poisoned lock is recovered: no panic can leave a set of project IDs inconsistent.
     pub(crate) fn storage_read_disabled(&self, project: &str) -> bool {
-        self.storage_read_disabled
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(project)
+        lock(&self.storage_read_disabled).contains(project)
     }
 
     pub(crate) fn disable_storage_read(&self, project: &str) {
-        self.storage_read_disabled
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(project.to_owned());
+        lock(&self.storage_read_disabled).insert(project.to_owned());
     }
 
     pub(crate) fn enable_storage_read(&self, project: &str) {
-        self.storage_read_disabled
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(project);
+        lock(&self.storage_read_disabled).remove(project);
     }
 
-    /// A poisoned lock is recovered because each cache entry is written whole.
     pub(crate) fn dataset_location(&self, dataset: &DatasetKey) -> Option<Arc<str>> {
-        self.dataset_locations
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .0
+        lock(&self.dataset_locations)
             .iter()
             .find(|(key, _)| key == dataset)
             .map(|(_, location)| location.clone())
     }
 
+    /// Replacing an entry keeps its place in the eviction order.
     fn remember_dataset_location(&self, dataset: DatasetKey, location: Arc<str>) {
-        self.dataset_locations
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(dataset, location);
+        let mut cache = lock(&self.dataset_locations);
+        if let Some((_, cached)) = cache.iter_mut().find(|(key, _)| *key == dataset) {
+            *cached = location;
+            return;
+        }
+        if cache.len() == DATASET_LOCATION_CACHE_ENTRIES {
+            cache.pop_front();
+        }
+        cache.push_back((dataset, location));
     }
 
     pub(crate) fn forget_dataset_location(&self, dataset: &DatasetKey) {
-        self.dataset_locations
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(dataset);
+        lock(&self.dataset_locations).retain(|(key, _)| key != dataset);
     }
 
     pub(crate) fn dataset_locations(
@@ -370,13 +338,10 @@ fn storage_client_error(
     client: &str,
     source: &(dyn std::error::Error + 'static),
 ) -> adbc_core::error::Error {
-    let mut detail = String::new();
-    for cause in chain(source) {
-        if !detail.is_empty() {
-            detail.push_str(": ");
-        }
-        write!(detail, "{cause}").expect("writing to a String cannot fail");
-    }
+    let detail = chain(source)
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ");
     invalid_argument(format!(
         "failed to initialize the configured Google Cloud BigQuery {client} client: {detail}; \
          check the configured credentials and BigQuery option {}",
@@ -536,7 +501,7 @@ mod tests {
         );
         assert!(state.dataset_location(&datasets[1]).is_none());
         let cache = state.dataset_locations.lock().unwrap();
-        assert_eq!(cache.0.len(), DATASET_LOCATION_CACHE_ENTRIES);
+        assert_eq!(cache.len(), DATASET_LOCATION_CACHE_ENTRIES);
     }
 
     /// A refused configuration is an invalid argument, and the message carries the whole source

@@ -122,7 +122,7 @@ impl BigQueryDatabase {
 
     fn clients(&self) -> &Arc<ClientState> {
         self.clients
-            .get_or_init(|| ClientState::for_database(&self.config, &self.idle_pools))
+            .get_or_init(|| ClientState::for_database(&self.config, Some(self.idle_pools.clone())))
     }
 
     /// A copy sharing this database's runtime and client generation, from which connections can
