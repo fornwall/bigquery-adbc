@@ -24,6 +24,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   result leaves the job verdict unset.
 - When a job submitted without a location is found by listing jobs but cannot be fetched, the
   error names the job with its location, as the console link already did.
+- A dbt bigframes notebook job whose state Vertex AI reports as `null` keeps being polled, as one
+  with no state is, instead of failing as an unrecognized state.
 - Release builds optimize for size. On x86-64 Linux the library shrank 21.5% and the local
   wide-row REST decode benchmark took 70% longer. [Build and measurements](https://github.com/fornwall/bigquery-adbc/blob/main/docs/BINARY-SIZE.md#release-optimization-level).
 - Patched dbt preserves nested column descriptions and policy tags in `persist_docs`.

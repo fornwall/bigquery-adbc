@@ -536,13 +536,14 @@ fn terminal_job_states_are_classified_and_running_ones_keep_polling() {
     assert_failure(&bare, Status::Unknown, &["no failure detail"]);
 }
 
-/// Proto3 JSON omits `JOB_STATE_UNSPECIFIED`, so a job without a state keeps being polled, while
-/// a `jobState` that is not a string names no state to wait on.
+/// Proto3 JSON omits `JOB_STATE_UNSPECIFIED`, and reads a `null` as the default, so a job without
+/// a state keeps being polled, while a `jobState` that is not a string names no state to wait on.
 #[test]
-fn only_an_absent_job_state_reads_as_unspecified() {
+fn only_an_absent_or_null_job_state_reads_as_unspecified() {
     let (endpoint, captured) = capture_requests(vec![
         ok(lro(true)),
         ok(json!({"name": JOB})),
+        ok(json!({"name": JOB, "jobState": null})),
         ok(job_in_state("JOB_STATE_SUCCEEDED")),
         ok(lro(true)),
         ok(json!({"name": JOB, "jobState": 3})),
@@ -551,7 +552,7 @@ fn only_an_absent_job_state_reads_as_unspecified() {
 
     assert_eq!(run().unwrap(), None);
     assert_eq!(run().unwrap_err().status, Status::InvalidData);
-    assert_eq!(captured.join().unwrap().len(), 5);
+    assert_eq!(captured.join().unwrap().len(), 6);
 }
 
 #[test]

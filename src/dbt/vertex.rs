@@ -163,11 +163,12 @@ async fn wait_for_job(poller: &mut LroPoller<'_>, job_name: &str) -> Result<()> 
     let context = format!("read the BigQuery {OPERATION} {job_name}");
     loop {
         let job = poller.poll(&url, &context).await?;
-        // Proto3 JSON omits an enum's zero value, so an absent state is the unspecified one.
-        let state = job
-            .get("jobState")
-            .map_or(Some("JOB_STATE_UNSPECIFIED"), JsonValue::as_str)
-            .unwrap_or_default();
+        // Proto3 JSON omits an enum's zero value and reads `null` as it, so either is the
+        // unspecified state.
+        let state = match job.get("jobState") {
+            None | Some(JsonValue::Null) => "JOB_STATE_UNSPECIFIED",
+            Some(state) => state.as_str().unwrap_or_default(),
+        };
         if let Some(outcome) = job_outcome(state, &job, job_name) {
             return outcome;
         }
