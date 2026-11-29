@@ -37,7 +37,13 @@ pub(crate) fn panic_message(cause: &(dyn Any + Send)) -> &str {
 
 /// Replace interior NULs with `?` so a vendor diagnostic survives C string conversion.
 pub(crate) fn sanitized_cstring(text: &str) -> CString {
-    CString::new(text).unwrap_or_else(|_| CString::new(text.replace('\0', "?")).unwrap_or_default())
+    CString::new(text).unwrap_or_else(|failure| {
+        let mut bytes = failure.into_vec();
+        for byte in bytes.iter_mut().filter(|byte| **byte == 0) {
+            *byte = b'?';
+        }
+        CString::new(bytes).unwrap_or_default()
+    })
 }
 
 /// Borrow a required C string argument.
