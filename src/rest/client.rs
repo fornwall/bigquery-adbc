@@ -376,8 +376,8 @@ fn build_client(what: &str, builder: reqwest::ClientBuilder) -> Result<RestClien
     })
 }
 
-/// Responses are not gzip-encoded: Google pads gzip responses in ways that make `h2` end the
-/// shared connection (UP-94).
+/// Responses are not gzip-encoded: reqwest's `gzip` feature is off. Enabling it would add about
+/// 52 KB to the release library.
 fn build_http(what: &str, builder: reqwest::ClientBuilder) -> Result<reqwest::Client> {
     builder
         // Redirects can replay SQL and upload bodies outside the configured endpoint.
