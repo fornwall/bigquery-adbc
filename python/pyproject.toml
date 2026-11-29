@@ -1,6 +1,6 @@
 [build-system]
 requires = [
-    "packaging>=26.3",
+    "packaging>=26.4",
     "setuptools>=84.2.1",
 ]
 build-backend = "build_backend"
@@ -62,13 +62,13 @@ Changelog = "https://github.com/fornwall/bigquery-adbc/blob/main/CHANGELOG.md"
 
 [dependency-groups]
 dev = [
-    "packaging>=26.3",
+    "packaging>=26.4",
     "pyarrow>=26.0.1",
-    "pyrefly>=1.4.1",
+    "pyrefly>=1.5.0",
     "pytest>=9.2.0",
-    "ruff>=0.17.5",
+    "ruff>=0.17.6",
     "setuptools>=84.2.1",
-    "types-setuptools>=84.2.0.20261104",
+    "types-setuptools>=84.2.0.20261122",
 ]
 
 [tool.uv]
@@ -157,7 +157,7 @@ archs = ["native"]
 build-frontend = "uv"
 build-verbosity = 1
 environment = { RUSTUP_TOOLCHAIN="1.100.1" }
-test-requires = ["packaging>=26.3", "pytest", "setuptools>=84.2.1"]
+test-requires = ["packaging>=26.4", "pytest", "setuptools>=84.2.1"]
 test-extras = ["dbapi"]
 test-command = [
     "python {package}/tests/verify_built_wheel.py {wheel}",
