@@ -1,7 +1,5 @@
 //! One bound row's values, rendered the way BigQuery spells its query parameter literals.
 
-use std::collections::HashMap;
-
 use adbc_core::error::{Error, Result, Status};
 use arrow_array::downcast_dictionary_array;
 use arrow_array::types::{
@@ -316,19 +314,17 @@ fn struct_value(
             ..Default::default()
         });
     }
-    let mut struct_values = HashMap::with_capacity(array.num_columns());
-    for ((field, column), member) in array
+    let struct_values = array
         .fields()
         .iter()
         .zip(array.columns())
         .zip(&parameter_type.struct_types)
-    {
-        let member_type = planned(member.r#type.as_deref(), column.as_ref())?;
-        struct_values.insert(
-            field.name().clone(),
-            parameter_value(&at.member(field.name()), member_type, column.as_ref(), row)?,
-        );
-    }
+        .map(|((field, column), member)| {
+            let member_type = planned(member.r#type.as_deref(), column.as_ref())?;
+            let value = parameter_value(&at.member(field.name()), member_type, column, row)?;
+            Ok((field.name().clone(), value))
+        })
+        .collect::<Result<_>>()?;
     Ok(QueryParameterValue {
         struct_values,
         ..Default::default()
@@ -423,15 +419,11 @@ fn mismatched_array(array: &dyn Array) -> Error {
 }
 
 fn float_value<T: Into<f64>>(value: T) -> String {
-    let value = value.into();
-    if value.is_nan() {
-        "NaN".to_owned()
-    } else if value == f64::INFINITY {
-        "Infinity".to_owned()
-    } else if value == f64::NEG_INFINITY {
-        "-Infinity".to_owned()
-    } else {
-        value.to_string()
+    match value.into() {
+        value if value.is_nan() => "NaN".to_owned(),
+        f64::INFINITY => "Infinity".to_owned(),
+        f64::NEG_INFINITY => "-Infinity".to_owned(),
+        value => value.to_string(),
     }
 }
 
