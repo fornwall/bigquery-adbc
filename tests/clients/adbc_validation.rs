@@ -274,9 +274,8 @@ fn build_harness() -> Harness {
 
     let baseline = suite_file("coverage_baseline.txt");
     let (records, mut errors) = baseline_drift(&baseline, &suite_file("bigquery_validation.cc"));
-    for record in &records {
-        if !cases.iter().any(|case| case == record.case) {
-            let case = record.case;
+    for Record { case, .. } in &records {
+        if !cases.iter().any(|listed| listed == case) {
             errors.push(format!(
                 "{case} is recorded but no longer exists in the suite"
             ));
