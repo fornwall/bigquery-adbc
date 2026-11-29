@@ -21,8 +21,26 @@ from typing import Any
 import pytest
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+SCRIPTS = REPOSITORY_ROOT / "scripts"
 DBT_INSTALLER = REPOSITORY_ROOT / "tools/dbt-build/install.sh"
 posix = pytest.mark.skipif(sys.platform == "win32" or shutil.which("bash") is None, reason="requires POSIX Bash")
+
+
+def run(
+    command: list[str], environment: dict[str, str] | None = None, **kwargs: Any
+) -> subprocess.CompletedProcess[str]:
+    """Run `command` to completion with a timeout, capturing its text output."""
+    return subprocess.run(command, env=environment, capture_output=True, text=True, timeout=15, check=False, **kwargs)
+
+
+def run_sourced(
+    library: str, script: str, *arguments: str, environment: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Run `script` under errexit after sourcing scripts/lib/`library`; `arguments` start at $2."""
+    return run(
+        ["bash", "-c", f'set -euo pipefail\nsource "$1"\n{script}', "bash", str(SCRIPTS / "lib" / library), *arguments],
+        environment,
+    )
 
 
 def fake_path(tmp_path: Path, **tools: str) -> str:
@@ -79,33 +97,17 @@ def test_integration_runners_require_project_before_external_work(
     )
     if value is not None:
         environment[variable] = value
-    result = subprocess.run(
-        [str(REPOSITORY_ROOT / "scripts" / command[0]), *command[1:]],
-        env=environment,
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
-    )
+    result = run([str(SCRIPTS / command[0]), *command[1:]], environment)
     assert result.returncode != 0
     assert variable in result.stderr
 
 
 @posix
 def test_project_preflight_exports_the_explicit_value() -> None:
-    result = subprocess.run(
-        [
-            "bash",
-            "-c",
-            'set -euo pipefail\nsource "$1"\nrequire_bigquery_project\n'
-            'bash -c \'printf "%s" "$BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT"\'\n',
-            "bash",
-            str(REPOSITORY_ROOT / "scripts/lib/google-cloud-preflight.sh"),
-        ],
-        env={**os.environ, "BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT": "chosen-project"},
-        capture_output=True,
-        text=True,
-        check=False,
+    result = run_sourced(
+        "google-cloud-preflight.sh",
+        'require_bigquery_project\nbash -c \'printf "%s" "$BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT"\'\n',
+        environment={**os.environ, "BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT": "chosen-project"},
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout == "chosen-project"
@@ -133,19 +135,15 @@ def test_one_live_test_runner_trusts_cargo_once_the_test_ran(
         'printf "%s" "$CARGO_OUTPUT"\n'
         'exit "$CARGO_STATUS"\n',
     )
-    result = subprocess.run(
-        [str(REPOSITORY_ROOT / "scripts/run-one-live-test.sh"), "case", "--nocapture"],
-        env={
+    result = run(
+        [str(SCRIPTS / "run-one-live-test.sh"), "case", "--nocapture"],
+        {
             **os.environ,
             "PATH": path,
             "BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT": "chosen-project",
             "CARGO_OUTPUT": output,
             "CARGO_STATUS": str(cargo_status),
         },
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
     )
     assert result.returncode == status, result.stderr
 
@@ -163,14 +161,7 @@ def run_oauth_runner(tmp_path: Path, document: str | None, cargo: str) -> subpro
         PATH=fake_path(tmp_path, cargo=cargo),
         FAKE_ROOT=str(tmp_path),
     )
-    return subprocess.run(
-        [str(REPOSITORY_ROOT / "scripts/run-oauth-live-test.sh")],
-        env=environment,
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
-    )
+    return run([str(SCRIPTS / "run-oauth-live-test.sh")], environment)
 
 
 @posix
@@ -265,14 +256,39 @@ def emulator_environment(tmp_path: Path) -> dict[str, str]:
     }
 
 
+def emulator_command(code: str) -> list[str]:
+    return [str(SCRIPTS / "run-emulator-tests.sh"), "--", sys.executable, "-c", code]
+
+
 def run_emulator(code: str, environment: dict[str, str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [str(REPOSITORY_ROOT / "scripts/run-emulator-tests.sh"), "--", sys.executable, "-c", code],
-        env=environment,
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
+    return run(emulator_command(code), environment)
+
+
+@contextlib.contextmanager
+def emulator_runner(code: str, environment: dict[str, str], ready: Path) -> Iterator[subprocess.Popen[str]]:
+    """Start the emulator runner on `code` and yield it once `ready` exists, killing it if it outlives the test."""
+    with subprocess.Popen(
+        emulator_command(code), env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    ) as runner:
+        try:
+            deadline = time.monotonic() + 10
+            while not ready.exists():
+                assert runner.poll() is None, runner.communicate()
+                assert time.monotonic() < deadline, f"{ready.name} was not written"
+                time.sleep(0.01)
+            yield runner
+        finally:
+            if runner.poll() is None:
+                runner.kill()
+                runner.communicate(timeout=10)
+
+
+def sleeper(name: str, *, ignore_sigterm: bool = False) -> str:
+    """Python code that records its PID in $FAKE_ROOT/`name`.pid and sleeps."""
+    ignore = "signal.signal(signal.SIGTERM, signal.SIG_IGN); " if ignore_sigterm else ""
+    return (
+        f"import os, pathlib, signal, time; {ignore}"
+        f'pathlib.Path(os.environ["FAKE_ROOT"], "{name}.pid").write_text(str(os.getpid())); time.sleep(60)'
     )
 
 
@@ -375,44 +391,15 @@ def test_emulator_runner_cleans_up_a_failed_start_without_running_tests(tmp_path
 def test_emulator_runner_terminates_its_server_and_test_on_signal(tmp_path: Path, phase: str) -> None:
     # At startup the emulator has not announced its endpoints, and never will.
     ready = tmp_path / ("server.pid" if phase == "startup" else "child.pid")
-    with subprocess.Popen(
-        [
-            str(REPOSITORY_ROOT / "scripts/run-emulator-tests.sh"),
-            "--",
-            sys.executable,
-            "-c",
-            "import os, pathlib, time; "
-            'pathlib.Path(os.environ["FAKE_ROOT"], "child.pid").write_text(str(os.getpid())); time.sleep(60)',
-        ],
-        env={**emulator_environment(tmp_path), "FAKE_FAILURE": "silent" if phase == "startup" else ""},
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    ) as runner:
-        try:
-            deadline = time.monotonic() + 10
-            while not ready.exists():
-                assert runner.poll() is None, runner.communicate()
-                assert time.monotonic() < deadline, f"{phase} did not begin"
-                time.sleep(0.01)
-            runner.send_signal(signal.SIGTERM)
-            # Well within the 30 seconds the runner waits for the endpoints.
-            runner.communicate(timeout=5)
-            assert runner.returncode == 143
-        finally:
-            if runner.poll() is None:
-                runner.kill()
-                runner.communicate(timeout=10)
+    environment = {**emulator_environment(tmp_path), "FAKE_FAILURE": "silent" if phase == "startup" else ""}
+    with emulator_runner(sleeper("child"), environment, ready) as runner:
+        runner.send_signal(signal.SIGTERM)
+        # Well within the 30 seconds the runner waits for the endpoints.
+        runner.communicate(timeout=5)
+        assert runner.returncode == 143
     assert_process_stopped(tmp_path / "server.pid")
     if phase == "test":
         assert_process_stopped(tmp_path / "child.pid")
-
-
-# Starts a process that ignores SIGTERM and records its PID once it does.
-IGNORE_SIGTERM = (
-    "import os, pathlib, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-    'pathlib.Path(os.environ["FAKE_ROOT"], "{name}.pid").write_text(str(os.getpid())); time.sleep(60)'
-)
 
 
 @posix
@@ -420,7 +407,7 @@ def test_emulator_runner_kills_a_test_descendant_that_ignores_sigterm(tmp_path: 
     # The test command exits at once, leaving its child in the test's process group.
     result = run_emulator(
         "import os, pathlib, subprocess, sys, time; "
-        f"subprocess.Popen([sys.executable, '-c', {IGNORE_SIGTERM.format(name='grandchild')!r}]); "
+        f"subprocess.Popen([sys.executable, '-c', {sleeper('grandchild', ignore_sigterm=True)!r}]); "
         'pid = pathlib.Path(os.environ["FAKE_ROOT"], "grandchild.pid")\n'
         "while not pid.exists(): time.sleep(0.01)",
         emulator_environment(tmp_path),
@@ -432,35 +419,14 @@ def test_emulator_runner_kills_a_test_descendant_that_ignores_sigterm(tmp_path: 
 
 @posix
 def test_emulator_runner_finishes_cleanup_despite_a_second_signal(tmp_path: Path) -> None:
-    with subprocess.Popen(
-        [
-            str(REPOSITORY_ROOT / "scripts/run-emulator-tests.sh"),
-            "--",
-            sys.executable,
-            "-c",
-            IGNORE_SIGTERM.format(name="child"),
-        ],
-        env=emulator_environment(tmp_path),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    ) as runner:
-        try:
-            deadline = time.monotonic() + 10
-            while not (tmp_path / "child.pid").exists():
-                assert runner.poll() is None, runner.communicate()
-                assert time.monotonic() < deadline, "test command did not start"
-                time.sleep(0.01)
-            runner.send_signal(signal.SIGTERM)
-            # Cleanup now waits out the child's ignored SIGTERM before killing it.
-            time.sleep(1)
-            runner.send_signal(signal.SIGINT)
-            runner.communicate(timeout=15)
-            assert runner.returncode == 143
-        finally:
-            if runner.poll() is None:
-                runner.kill()
-                runner.communicate(timeout=10)
+    code = sleeper("child", ignore_sigterm=True)
+    with emulator_runner(code, emulator_environment(tmp_path), tmp_path / "child.pid") as runner:
+        runner.send_signal(signal.SIGTERM)
+        # Cleanup now waits out the child's ignored SIGTERM before killing it.
+        time.sleep(1)
+        runner.send_signal(signal.SIGINT)
+        runner.communicate(timeout=15)
+        assert runner.returncode == 143
     assert_process_stopped(tmp_path / "child.pid")
     assert_process_stopped(tmp_path / "server.pid")
 
@@ -471,7 +437,7 @@ def test_emulator_runner_owns_a_process_signalled_while_it_starts(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, target: str
 ) -> None:
     # A signal that arrives inside Popen, after the fork, must not leave the new process unowned.
-    spec = importlib.util.spec_from_file_location("emulator_tests", REPOSITORY_ROOT / "scripts/lib/emulator-tests.py")
+    spec = importlib.util.spec_from_file_location("emulator_tests", SCRIPTS / "lib/emulator-tests.py")
     assert spec is not None and spec.loader is not None
     runner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(runner)
@@ -518,24 +484,14 @@ def test_built_wheel_helper_under_errexit(tmp_path: Path, count: int, nullglob: 
     for index in range(count):
         (wheel_dir / f"driver-{index}.whl").touch()
 
-    result = subprocess.run(
-        [
-            "bash",
-            "-c",
-            "set -euo pipefail\n"
-            'source "$1"\n'
-            'shopt "$3" nullglob\n'
-            "before=$(shopt -p nullglob || true)\n"
-            'built_wheel "$2"\n'
-            '[[ "$(shopt -p nullglob || true)" == "$before" ]]\n',
-            "bash",
-            str(REPOSITORY_ROOT / "scripts/lib/built-wheel.sh"),
-            str(wheel_dir),
-            nullglob,
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
+    result = run_sourced(
+        "built-wheel.sh",
+        'shopt "$3" nullglob\n'
+        "before=$(shopt -p nullglob || true)\n"
+        'built_wheel "$2"\n'
+        '[[ "$(shopt -p nullglob || true)" == "$before" ]]\n',
+        str(wheel_dir),
+        nullglob,
     )
     if count == 1:
         assert result.returncode == 0, result.stderr
@@ -578,25 +534,17 @@ def test_cargo_driver_library_helper_reports_the_built_library(
     )
     manifest = tmp_path / "Cargo.toml"
 
-    result = subprocess.run(
-        [
-            "bash",
-            "-c",
-            'set -euo pipefail\nsource "$1"\ncargo_build_driver_library "$2" --release\n',
-            "bash",
-            str(REPOSITORY_ROOT / "scripts/lib/cargo-driver-library.sh"),
-            str(manifest),
-        ],
-        env={
+    result = run_sourced(
+        "cargo-driver-library.sh",
+        'cargo_build_driver_library "$2" --release\n',
+        str(manifest),
+        environment={
             **os.environ,
             "PATH": path,
             "BIGQUERY_ADBC_PYTHON": sys.executable,
             "EXPECTED_MANIFEST": str(manifest),
             "CARGO_MESSAGES": "\n".join(json.dumps(message, separators=(",", ":")) for message in messages),
         },
-        capture_output=True,
-        text=True,
-        check=False,
     )
 
     if libraries == 1:
@@ -640,12 +588,12 @@ def test_binary_size_report_distinguishes_artifact_from_reporting_context(
         "printf 'release: 1.0.0\\nhost: x86_64-unknown-linux-gnu\\ncommit-hash: unknown\\n'\n",
     )
 
-    command = [str(REPOSITORY_ROOT / "scripts/report-binary-size.sh"), "--profile", profile, "--top", "1"]
+    command = [str(SCRIPTS / "report-binary-size.sh"), "--profile", profile, "--top", "1"]
     if not build:
         command.extend(["--artifact", str(library)])
-    result = subprocess.run(
+    result = run(
         command,
-        env={
+        {
             **os.environ,
             "PATH": path,
             "BIGQUERY_ADBC_PYTHON": sys.executable,
@@ -654,9 +602,6 @@ def test_binary_size_report_distinguishes_artifact_from_reporting_context(
             # Cargo emits compact JSON, one message per line.
             "CARGO_MESSAGE": json.dumps(artifact, separators=(",", ":")),
         },
-        capture_output=True,
-        text=True,
-        check=False,
     )
 
     assert result.returncode == 0, result.stderr
@@ -728,20 +673,16 @@ def run_dbt_installer(
     tmp_path: Path, releases_url: str, *args: str, environment: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
     # Isolate shell startup changes and the default prefix from the developer's installation.
-    return subprocess.run(
+    return run(
         ["sh", "-s", "--", *args],
-        input=DBT_INSTALLER.read_text(),
-        env={
+        {
             **os.environ,
             **(environment or {}),
             "HOME": str(tmp_path),
             "SHELL": "/bin/bash",
             "BIGQUERY_ADBC_RELEASES_URL": releases_url,
         },
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
+        input=DBT_INSTALLER.read_text(),
     )
 
 
