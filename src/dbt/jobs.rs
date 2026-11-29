@@ -11,7 +11,7 @@ use super::lro::PollBackoff;
 use super::table_copy::CopyConfiguration;
 use crate::BigQueryDatabaseOption;
 use crate::cancellation::Operation;
-use crate::error::{append_remedy, invalid_data, job_error, job_name, with_job_link};
+use crate::error::{invalid_data, job_error, job_name, with_job_link, with_remedy};
 use crate::query::{ExecutionContext, QualifiedTableName, StatementQueryOptions};
 use crate::rest::jobs::{JobClient, JobReference, may_still_run, next_identity};
 use crate::rest::json::decode_json;
@@ -65,17 +65,16 @@ fn dataset_location(
         .runtime
         .block_on(locations.get(Some(operation), &destination.dataset_key()))
         .map_err(|failure| {
-            let mut failure = failure.into_error(&format!(
+            let failure = failure.into_error(&format!(
                 "failed to find the location of BigQuery dataset {dataset} for the {what} job"
             ));
-            append_remedy(
-                &mut failure,
+            with_remedy(
+                failure,
                 &format!(
                     "set BigQuery option {} to submit the job without this lookup",
                     BigQueryDatabaseOption::Location.as_str()
                 ),
-            );
-            failure
+            )
         })
 }
 

@@ -14,7 +14,7 @@ use arrow_schema::Schema;
 
 use crate::cancellation::Operation;
 use crate::clients::ClientState;
-use crate::error::{append_remedy, error, invalid_state, not_found};
+use crate::error::{append_remedy, error, invalid_state, not_found, with_remedy};
 use crate::identifiers::{ProjectIdentifier, write_quoted_identifier};
 use crate::query::{QueryContext, QueryDefaults, execute_driver_statement};
 use crate::rest::metadata::{MetadataClient, MetadataError, Table, TableId, TableView};
@@ -169,13 +169,13 @@ pub(crate) fn execute_ingest(
         // landed would leave the table empty with the new rows uncommitted.
         target
             .truncate(None)
-            .map_err(|failure| noted(failure, "none of this ingest's rows were committed"))?;
+            .map_err(|failure| with_remedy(failure, "none of this ingest's rows were committed"))?;
     }
     context
         .runtime
         .block_on(stream.commit(&table_path))
         .map_err(|failure: CommitFailure| match plan {
-            TablePlan::Truncate => noted(failure.error, &format!("this replace had already emptied {table}")),
+            TablePlan::Truncate => with_remedy(failure.error, &format!("this replace had already emptied {table}")),
             TablePlan::Recreate => recreated(failure.error, table),
             // The commit says whether its rows can be retried, but not that a `create` retry
             // would only meet the table this one created.
@@ -184,12 +184,6 @@ pub(crate) fn execute_ingest(
             }
             TablePlan::Reuse | TablePlan::Create => failure.error,
         })
-}
-
-/// `failure` with `note` appended to its message, ahead of any job link (see [`append_remedy`]).
-fn noted(mut failure: adbc_core::error::Error, note: &str) -> adbc_core::error::Error {
-    append_remedy(&mut failure, note);
-    failure
 }
 
 /// Tells the caller of a failed `create` that the table it created remains, so a retry in that
@@ -212,7 +206,7 @@ fn kept_created_table(
              table and retry"
         )
     };
-    noted(
+    with_remedy(
         failure,
         &format!("the ingest {outcome} the table it created, {table}; {remedy}"),
     )
@@ -221,7 +215,7 @@ fn kept_created_table(
 /// Tells the caller of a `replace` that failed after recreating its target that the old table's
 /// rows are gone, since nothing else in the failure would.
 fn recreated(failure: adbc_core::error::Error, table: TableId<'_>) -> adbc_core::error::Error {
-    noted(
+    with_remedy(
         failure,
         &format!(
             "this replace had already recreated {table} with the bound schema, so its previous \
@@ -459,7 +453,7 @@ impl<'a> Target<'a> {
             if !without_verdict(failure.status) {
                 return failure;
             }
-            noted(
+            with_remedy(
                 failure,
                 &format!(
                     "BigQuery may still have {done} {table}, in which case its previous rows are \

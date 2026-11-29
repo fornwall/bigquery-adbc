@@ -12,7 +12,7 @@ use adbc_core::error::{Error, Result, Status};
 use arrow_array::RecordBatch;
 use arrow_schema::{DataType, Field, Fields, Schema};
 
-use crate::error::{append_remedy, invalid_argument};
+use crate::error::{append_remedy, invalid_argument, with_remedy};
 use crate::options::string_enum;
 use crate::rest::model::{QueryParameter, QueryParameterType, QueryParameterValue};
 use crate::types::{BIGQUERY_TYPE_METADATA_KEY, ValueAt, case_duplicate, validate_schema_nesting};
@@ -172,7 +172,7 @@ pub(crate) fn parameters_for_schema(schema: &Schema, mode: ParameterMode) -> Res
 /// BigQuery coerces a STRING parameter to few other types (an INT64 column refuses it), so the
 /// caller cannot tell from BigQuery's message where the STRING came from. Every such field is
 /// named, since BigQuery's message identifies the refused one only by its place in the SQL.
-pub(crate) fn explain_untyped_null(schema: &Schema, mut failure: Error) -> Error {
+pub(crate) fn explain_untyped_null(schema: &Schema, failure: Error) -> Error {
     if failure.status != Status::InvalidArguments || !failure.message.contains("STRING") {
         return failure;
     }
@@ -199,8 +199,7 @@ pub(crate) fn explain_untyped_null(schema: &Schema, mut failure: Error) -> Error
             fields.join(", ")
         ),
     };
-    append_remedy(&mut failure, &remedy);
-    failure
+    with_remedy(failure, &remedy)
 }
 
 /// The longest named parameter name BigQuery accepts, in UTF-16 code units, so a character beyond

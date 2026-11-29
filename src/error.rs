@@ -230,6 +230,12 @@ pub(crate) fn append_remedy(failure: &mut Error, remedy: &str) {
     failure.message.insert_str(at, &format!("; {remedy}"));
 }
 
+/// [`append_remedy`] on a failure passed by value.
+pub(crate) fn with_remedy(mut failure: Error, remedy: &str) -> Error {
+    append_remedy(&mut failure, remedy);
+    failure
+}
+
 /// Records what `failure` proves about its job; see [`DETAIL_JOB_VERDICT`].
 pub(crate) fn with_job_verdict(mut failure: Error, verdict: &str) -> Error {
     failure

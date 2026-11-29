@@ -15,7 +15,7 @@ use google_cloud_bigquery::write::format::Arrow;
 use google_cloud_gax::error::Error as GoogleError;
 
 use crate::cancellation::Operation;
-use crate::error::{append_remedy, error, google_error, google_error_is_transient, invalid_data, summarize_errors};
+use crate::error::{error, google_error, google_error_is_transient, invalid_data, summarize_errors, with_remedy};
 
 mod encode;
 mod retry;
@@ -318,10 +318,7 @@ impl FinalizedStream {
             table_path,
         )
         .await
-        .map_err(|mut source| {
-            append_remedy(&mut source, &unknown);
-            CommitFailure::unknown(source)
-        })?;
+        .map_err(|source| CommitFailure::unknown(with_remedy(source, &unknown)))?;
         let stream_errors = match outcome {
             Ok(_) => return Ok(total_rows),
             Err(CommitError::FailedTransaction { stream_errors, .. }) => stream_errors,

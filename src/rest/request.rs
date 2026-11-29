@@ -19,7 +19,7 @@ use tokio::io::AsyncReadExt as _;
 use tokio_util::io::ReaderStream;
 
 use crate::cancellation::{Operation, gate};
-use crate::error::{append_remedy, driver_defect, google_error, invalid_argument};
+use crate::error::{driver_defect, google_error, invalid_argument, with_remedy};
 use crate::rest::client::{
     MEDIA_RESPONSE_BODY_TIMEOUT, RestClient, TimeoutBudget, oversized_response_error, timeout_error, transport_error,
     upload_stalled_error,
@@ -423,9 +423,8 @@ pub(crate) async fn send(
     if status == reqwest::StatusCode::UNAUTHORIZED
         && let Some(remedy) = client.unauthenticated_remedy.as_deref()
     {
-        let mut failure = service_error(&naming("BigQuery refused the credentials", context), status, &body);
-        append_remedy(&mut failure, remedy);
-        return Err(failure);
+        let failure = service_error(&naming("BigQuery refused the credentials", context), status, &body);
+        return Err(with_remedy(failure, remedy));
     }
     Ok((status, body))
 }

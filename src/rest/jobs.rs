@@ -21,6 +21,7 @@ use crate::clients::{DatasetKey, DatasetLocations};
 use crate::diag::diag;
 use crate::error::{
     append_remedy, error, failure_reason, invalid_argument, invalid_data, job_name, with_job_link, with_job_verdict,
+    with_remedy,
 };
 use crate::identifiers::ProjectIdentifier;
 use crate::rest::client::RestClient;
@@ -309,7 +310,7 @@ impl WaitOutage {
     /// run over by one round.
     pub(crate) fn outlast(
         &mut self,
-        mut failure: adbc_core::error::Error,
+        failure: adbc_core::error::Error,
         job: &JobReference,
         round_started: tokio::time::Instant,
     ) -> Result<()> {
@@ -325,16 +326,15 @@ impl WaitOutage {
         } else {
             ""
         };
-        append_remedy(
-            &mut failure,
+        Err(with_remedy(
+            failure,
             &format!(
                 "the driver stopped waiting for BigQuery job {} after {} s of failed \
                  requests{cancelling}; check the job before running this again",
                 job_name(job),
                 waited.as_secs()
             ),
-        );
-        Err(failure)
+        ))
     }
 }
 
@@ -936,7 +936,7 @@ fn explain_oversized(mut failure: adbc_core::error::Error) -> adbc_core::error::
 /// configured location avoids the search. A cancellation is returned as is: it stopped the
 /// recovery, and the operation cancels the job.
 pub(crate) fn may_still_run(
-    mut failure: adbc_core::error::Error,
+    failure: adbc_core::error::Error,
     reference: &JobReference,
     set_location: bool,
 ) -> adbc_core::error::Error {
@@ -952,8 +952,7 @@ pub(crate) fn may_still_run(
         remedy.push_str(", or set ");
         remedy.push_str(BigQueryDatabaseOption::Location.as_str());
     }
-    append_remedy(&mut failure, &remedy);
-    with_job_link(failure, Some(reference))
+    with_job_link(with_remedy(failure, &remedy), Some(reference))
 }
 
 /// Ends a submission stopped by `failure`: its provisional identity settles as in
