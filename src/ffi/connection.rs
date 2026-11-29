@@ -45,7 +45,7 @@ pub(super) unsafe extern "C" fn connection_init(
                 Ok(database.ready(super::database::KIND)?.snapshot())
             })?
             .new_connection_with_opts(options.clone())?;
-            // `connection_cancel` uses this handle without the dispatch turn.
+            // `AdbcConnectionCancel` uses this handle without the dispatch turn.
             let cancel = ready.get_cancel_handle();
             *state = State::Ready(ready);
             Ok(cancel)
@@ -71,18 +71,6 @@ pub(super) unsafe extern "C" fn connection_rollback(
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe { with_state(connection, error, |state| state.ready(KIND)?.rollback()) }
-}
-
-/// # Safety
-/// The [shared FFI safety contracts](super) apply.
-pub(super) unsafe extern "C" fn connection_cancel(
-    connection: *mut AdbcConnection,
-    error: *mut AdbcError,
-) -> AdbcStatusCode {
-    // Bypasses dispatch through the handle installed at init; see `handle::cancel`. With no
-    // operation in flight it reports `InvalidState`, as ADBC requires.
-    // SAFETY: The caller keeps the connection struct live and grants error output access.
-    unsafe { super::handle::cancel::<State>(slot_of(connection), KIND, error) }
 }
 
 /// # Safety

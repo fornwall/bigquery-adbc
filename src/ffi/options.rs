@@ -165,14 +165,9 @@ where
     }
 }
 
-type KeyOf<H> = <<H as FfiHandle>::State as OptionTarget>::Key;
-
 /// The address of a caller-supplied handle's `private_data` field, or null for a null handle.
-///
-/// Every read and write of that field goes through [`super::handle`], which orders `New` and
-/// `Release` with the calls that may race them, so no reference to the whole struct is ever
-/// formed. It also keeps two failures apart: a null slot is a bad argument (`INVALID_ARGUMENT`),
-/// and an unpopulated one an object used out of order (`INVALID_STATE`).
+/// Every access to that field goes through [`super::handle`], which orders `New` and `Release`
+/// with the calls that may race them, so no reference to the whole struct is ever formed.
 pub(super) fn slot_of<H: FfiHandle>(handle: *mut H) -> *mut *mut c_void {
     handle.cast()
 }
@@ -236,8 +231,7 @@ where
     unsafe { finish(install(slot_of(handle), H::KIND, exported), error) }
 }
 
-/// Every `*Release`: empty the slot and drop its reference, so a second release is an error
-/// rather than a double free.
+/// Every `*Release`.
 ///
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
@@ -247,6 +241,20 @@ pub(super) unsafe extern "C" fn release_handle<H: FfiHandle>(
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe { super::handle::release::<H::State>(slot_of(handle), H::KIND, error) }
+}
+
+/// `AdbcConnectionCancel` and `AdbcStatementCancel`, which bypass the state lock an operation in
+/// flight holds; see [`super::handle::cancel`]. With nothing to cancel they report
+/// `INVALID_STATE`, as ADBC requires.
+///
+/// # Safety
+/// The [shared FFI safety contracts](super) apply.
+pub(super) unsafe extern "C" fn cancel_handle<H: FfiHandle>(
+    handle: *mut H,
+    error: *mut AdbcError,
+) -> AdbcStatusCode {
+    // SAFETY: The caller upholds the shared contracts for every argument.
+    unsafe { super::handle::cancel::<H::State>(slot_of(handle), H::KIND, error) }
 }
 
 /// Run `f` on the locked state behind a second handle that an entry point uses besides the one
@@ -264,9 +272,9 @@ pub(super) unsafe fn with_handle<H: FfiHandle, R>(
 
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
-unsafe fn parse_key<H: FfiHandle>(key: *const c_char) -> Result<KeyOf<H>> {
+unsafe fn parse_key<H: FfiHandle>(key: *const c_char) -> Result<<H::State as OptionTarget>::Key> {
     // SAFETY: The caller supplies a readable NUL-terminated key for this call, or null is rejected.
-    Ok(KeyOf::<H>::from(unsafe { required_str(key, "key") }?))
+    unsafe { required_str(key, "key") }.map(Into::into)
 }
 
 /// Apply an option value converted from its C representation, or report why it could not be.

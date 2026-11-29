@@ -33,19 +33,11 @@ unsafe impl FfiHandle for AdbcStatement {
     const KIND: &'static str = KIND;
 }
 
-/// Test-only option for exercising panic containment through the C ABI.
-#[cfg(test)]
-pub(super) const PANIC_OPTION: &str = "adbc.bigquery.test.panic";
-
 impl super::options::OptionTarget for BigQueryStatement {
     type Key = OptionStatement;
     type Options = Self;
 
     fn set(&mut self, key: OptionStatement, value: OptionValue) -> Result<()> {
-        #[cfg(test)]
-        if matches!(&key, OptionStatement::Other(name) if name == PANIC_OPTION) {
-            panic!("the option setter exploded");
-        }
         self.set_option(key, value)
     }
 
@@ -155,17 +147,6 @@ pub(super) unsafe extern "C" fn statement_prepare(
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe { with_state(statement, error, State::prepare) }
-}
-
-/// # Safety
-/// The [shared FFI safety contracts](super) apply.
-pub(super) unsafe extern "C" fn statement_cancel(
-    statement: *mut AdbcStatement,
-    error: *mut AdbcError,
-) -> AdbcStatusCode {
-    // Bypass the state lock held by execution. An idle statement reports `InvalidState`.
-    // SAFETY: The caller keeps the statement struct live and grants error output access.
-    unsafe { super::handle::cancel::<State>(slot_of(statement), KIND, error) }
 }
 
 /// `AdbcStatementBind`, which takes both inputs before anything else, as [`take`] explains.

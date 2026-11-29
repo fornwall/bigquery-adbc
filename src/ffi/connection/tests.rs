@@ -13,8 +13,8 @@ use super::super::options::with_handle;
 use super::*;
 use crate::ffi::abi::AdbcStatement;
 use crate::ffi::options::{
-    get_option, get_option_bytes, get_option_double, get_option_int, new_handle, release_handle,
-    set_option, set_option_bytes, set_option_double, set_option_int,
+    cancel_handle, get_option, get_option_bytes, get_option_double, get_option_int, new_handle,
+    release_handle, set_option, set_option_bytes, set_option_double, set_option_int,
 };
 use crate::ffi::test_support::{
     allocated, assert_refused, call, database_at, get, hold_the_dispatch_turn,
@@ -253,7 +253,7 @@ fn entry_points_need_an_initialized_connection() {
     let c = &raw mut connection;
     let release_turn = hold_the_dispatch_turn::<State>(&raw const connection.private_data);
     // SAFETY: The pending connection is live; cancel takes no state lock.
-    let status = unsafe { connection_cancel(c, null()) };
+    let status = unsafe { cancel_handle(c, null()) };
     assert_eq!(status, ADBC_STATUS_INVALID_STATE);
     release_turn();
 
@@ -508,7 +508,7 @@ fn every_entry_point_refuses_a_released_handle() {
             connection_init(c, &raw mut database, null()),
             connection_commit(c, null()),
             connection_rollback(c, null()),
-            connection_cancel(c, null()),
+            cancel_handle(c, null()),
             connection_get_info(c, null(), 0, null(), null()),
             connection_get_objects(c, 0, null(), null(), null(), null(), null(), null(), null()),
             connection_get_table_schema(c, null(), null(), name, null(), null()),
@@ -644,7 +644,7 @@ fn init_installs_cancellation_on_its_own_object_when_the_slot_is_refilled() {
     let (mut database, mut connection, _) = parked.finish();
     let cancel = call(|error| {
         // SAFETY: The struct holds the pending object `New` installed.
-        unsafe { connection_cancel(&raw mut *connection, error) }
+        unsafe { cancel_handle(&raw mut *connection, error) }
     });
     assert_refused(cancel, ADBC_STATUS_INVALID_STATE, "uninitialized");
     release(&mut *connection);

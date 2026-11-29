@@ -12,8 +12,8 @@ use crate::ffi::abi::{
     ADBC_STATUS_INVALID_STATE, ADBC_STATUS_NOT_IMPLEMENTED, ADBC_STATUS_OK,
 };
 use crate::ffi::options::{
-    get_option, get_option_bytes, get_option_int, release_handle, set_option, set_option_bytes,
-    set_option_double, set_option_int,
+    cancel_handle, get_option, get_option_bytes, get_option_int, release_handle, set_option,
+    set_option_bytes, set_option_double, set_option_int,
 };
 use crate::ffi::test_support::{
     RecordingCancel, assert_refused, bound_reader, call, edit_stream, get, hold_the_dispatch_turn,
@@ -44,7 +44,7 @@ fn handle_for(state: State) -> AdbcStatement {
 fn assert_nothing_to_cancel(handle: &mut AdbcStatement) {
     let (status, message) = call(|error| {
         // SAFETY: The handle is a live local; the error output is fresh.
-        unsafe { statement_cancel(handle, error) }
+        unsafe { cancel_handle(handle, error) }
     });
     assert_eq!(status, ADBC_STATUS_INVALID_STATE);
     assert_eq!(
@@ -165,7 +165,7 @@ fn rejects_a_null_statement_handle() {
             statement_new(null(), null(), null()),
             release_handle::<AdbcStatement>(null(), null()),
             statement_prepare(null(), null()),
-            statement_cancel(null(), null()),
+            cancel_handle::<AdbcStatement>(null(), null()),
         ]
     };
     assert_eq!(statuses, [ADBC_STATUS_INVALID_ARGUMENT; 4]);
@@ -205,7 +205,7 @@ fn every_entry_point_refuses_a_released_handle() {
     let statuses = unsafe {
         [
             statement_prepare(s, null()),
-            statement_cancel(s, null()),
+            cancel_handle(s, null()),
             statement_set_sql_query(s, name, null()),
             set_option(s, name, name, null()),
             set_option_int(s, name, 1, null()),
@@ -675,8 +675,9 @@ fn exported_partitions_expose_their_payloads_and_release_idempotently() {
 }
 
 /// Why `Cargo.toml` keeps `panic = "unwind"`: a driver panic must reach the caller as
-/// `ADBC_STATUS_INTERNAL` with a message, not abort the host. This checks the exported entry
-/// point and what the panic leaves behind: the object refuses further work, but `Cancel` works.
+/// `ADBC_STATUS_INTERNAL` with a message, not abort the host. The panic goes through the dispatch
+/// every entry point shares, and what it leaves behind is checked through the exported ones: the
+/// object refuses further work, but `Cancel` works.
 #[test]
 fn a_panic_in_driver_code_reaches_the_caller_as_an_internal_error() {
     let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -686,8 +687,16 @@ fn a_panic_in_driver_code_reaches_the_caller_as_an_internal_error() {
         None,
     ));
 
+    let panicked = call(|error| {
+        // SAFETY: The handle is a live local; the error output is fresh.
+        unsafe {
+            with_state(&raw mut handle, error, |_| {
+                panic!("the option setter exploded")
+            })
+        }
+    });
     assert_refused(
-        set(&mut handle, PANIC_OPTION, "boom"),
+        panicked,
         ADBC_STATUS_INTERNAL,
         "uncaught panic in the BigQuery driver: the option setter exploded",
     );
@@ -701,7 +710,7 @@ fn a_panic_in_driver_code_reaches_the_caller_as_an_internal_error() {
 
     // Cancel ignores poisoning, so it can stop work the panicked call left running.
     // SAFETY: The statement owns a live driver allocation; the error output is optional.
-    let status = unsafe { statement_cancel(&raw mut handle, null()) };
+    let status = unsafe { cancel_handle(&raw mut handle, null()) };
     assert_eq!(status, ADBC_STATUS_OK);
     assert!(cancelled.load(Ordering::SeqCst));
 
