@@ -13,8 +13,7 @@ use crate::cancellation::Operation;
 use crate::diag::diag;
 use crate::error::{error, with_job_link};
 use crate::identifiers::ProjectIdentifier;
-use crate::query::ExecutionProgress;
-use crate::rest::jobs::{JobClient, JobReference, JobRequest, QueryAnswer};
+use crate::rest::jobs::{JobClient, JobReference, QueryAnswer};
 use crate::rest::request::RequestStart;
 use crate::runtime::DetachedTask;
 
@@ -22,53 +21,38 @@ use crate::query::plan::{QueryIdentity, QueryJobCreation, QueryPlan};
 use crate::query::request::JobsQueryRequest;
 use crate::query::response::{JobResponse, QueryMetadata, QueryPage, QueryResponse};
 
+use super::poll::{confirmed_terminal_query_errors, fetch_job, poll_until_complete};
 use super::{
-    AttemptFailure, CompletedQuery, QueryResponseDecoder, TerminalFailure,
-    poll::{fetch_job, poll_until_complete},
+    Attempt, AttemptFailure, CompletedQuery, QueryResponseDecoder, TerminalFailure,
+    register_query_job,
 };
-use crate::query::direct::poll::confirmed_terminal_query_errors;
 
 pub(super) async fn execute_once(
-    client: &JobClient,
-    decoder: &QueryResponseDecoder,
+    attempt: Attempt<'_>,
     plan: &QueryPlan,
-    operation: Option<&Operation>,
-    progress: Option<&ExecutionProgress>,
-    context: &str,
 ) -> std::result::Result<CompletedQuery, AttemptFailure> {
     match &plan.identity {
-        QueryIdentity::Request(request_id) => {
-            let request = JobsQueryRequest::new(plan, request_id, decoder.result_mode);
-            execute_jobs_query(
-                client, decoder, plan, &request, operation, progress, context,
-            )
-            .await
-        }
-        QueryIdentity::Job(job_id) => {
-            let request = plan.job_request(job_id)?;
-            execute_jobs_insert(
-                client, decoder, plan, &request, operation, progress, context,
-            )
-            .await
-        }
+        QueryIdentity::Request(request_id) => execute_jobs_query(attempt, plan, request_id).await,
+        QueryIdentity::Job(job_id) => execute_jobs_insert(attempt, plan, job_id).await,
     }
 }
 
 /// One `jobs.query` submission, whose response may be the whole result. Only a job-backed
 /// response has an identity to register for cancellation or to verify a terminal failure against.
 async fn execute_jobs_query(
-    client: &JobClient,
-    decoder: &QueryResponseDecoder,
+    attempt: Attempt<'_>,
     plan: &QueryPlan,
-    request: &JobsQueryRequest<'_>,
-    operation: Option<&Operation>,
-    progress: Option<&ExecutionProgress>,
-    context: &str,
+    request_id: &str,
 ) -> std::result::Result<CompletedQuery, AttemptFailure> {
-    let body = request.encode()?;
+    let Attempt {
+        operation,
+        progress,
+        ..
+    } = attempt;
+    let body = JobsQueryRequest::new(plan, request_id, attempt.decoder.result_mode).encode()?;
     let mut response = submit_jobs_query(
-        client.clone(),
-        decoder,
+        attempt.client.clone(),
+        attempt.decoder,
         plan.project_id.clone(),
         plan.location.clone(),
         body.into(),
@@ -79,16 +63,12 @@ async fn execute_jobs_query(
     metadata.absorb_query(&mut response);
     // `submit_jobs_query` already confirmed this reference against the plan.
     if let Some(reference) = metadata.job_reference.as_ref() {
-        if let Some(operation) = operation {
-            register_query_job(operation, reference, response.job_complete)
-                .map_err(|failure| with_job_link(failure, Some(reference)))?;
-        }
+        register_query_job(operation, reference, response.job_complete)
+            .map_err(|failure| with_job_link(failure, Some(reference)))?;
     } else {
         // A job-backed response observes cancellation through registration above; a jobless
         // one checks it explicitly before accepting the result.
-        if let Some(operation) = operation {
-            operation.check()?;
-        }
+        operation.map_or(Ok(()), Operation::check)?;
         if plan.job_creation == QueryJobCreation::Required {
             return Err(AttemptFailure::Request(error(
                 "BigQuery query requiring a durable job returned without a job reference",
@@ -100,12 +80,10 @@ async fn execute_jobs_query(
         progress.publish_current(value);
     }
     if let Some(terminal) = confirmed_terminal_query_errors(
-        client,
+        attempt,
         &mut response,
-        operation,
         metadata.job_reference.as_ref(),
         &metadata.statement_type,
-        context,
     )
     .await
     .map_err(|failure| failure.with_job_link(metadata.job_reference.as_ref()))?
@@ -114,9 +92,9 @@ async fn execute_jobs_query(
     }
     if response.job_complete {
         if let Some(progress) = progress {
-            progress.complete(response.total_bytes_processed());
+            progress.complete(response.total_bytes_processed);
         }
-        return Ok(completed(decoder, metadata, response.page(), None));
+        return Ok(completed(attempt, metadata, response.page(), None));
     }
     let reference = metadata.job_reference.clone().ok_or_else(|| {
         error(
@@ -124,18 +102,9 @@ async fn execute_jobs_query(
             Status::InvalidData,
         )
     })?;
-    let page = poll_until_complete(
-        client,
-        decoder,
-        &reference,
-        operation,
-        progress,
-        &mut metadata,
-        context,
-    )
-    .await?;
-    let job = describe_unnamed_statement(client, operation, &mut metadata).await?;
-    Ok(completed(decoder, metadata, page, job))
+    let page = poll_until_complete(attempt, &reference, &mut metadata).await?;
+    let job = describe_unnamed_statement(attempt, &mut metadata).await?;
+    Ok(completed(attempt, metadata, page, job))
 }
 
 /// Fetches the job of a completed query whose responses never named its statement type, which
@@ -146,8 +115,7 @@ async fn execute_jobs_query(
 ///
 /// Best effort, since the query already ran: only cancellation propagates.
 async fn describe_unnamed_statement(
-    client: &JobClient,
-    operation: Option<&Operation>,
+    attempt: Attempt<'_>,
     metadata: &mut QueryMetadata,
 ) -> std::result::Result<Option<JobResponse>, AttemptFailure> {
     let Some(reference) = metadata
@@ -157,7 +125,7 @@ async fn describe_unnamed_statement(
     else {
         return Ok(None);
     };
-    match fetch_job(client, operation, &reference, "query").await {
+    match fetch_job(attempt.client, attempt.operation, &reference, "query").await {
         Ok(mut job) => {
             metadata.absorb_job(&mut job);
             Ok(Some(job))
@@ -179,15 +147,17 @@ async fn describe_unnamed_statement(
 /// One `jobs.insert` submission: the only route that can dry-run, and the only one whose
 /// response is a job resource rather than a result.
 async fn execute_jobs_insert(
-    client: &JobClient,
-    decoder: &QueryResponseDecoder,
+    attempt: Attempt<'_>,
     plan: &QueryPlan,
-    request: &JobRequest,
-    operation: Option<&Operation>,
-    progress: Option<&ExecutionProgress>,
-    context: &str,
+    job_id: &str,
 ) -> std::result::Result<CompletedQuery, AttemptFailure> {
-    let body = client.insert(operation, request, "query").await?;
+    let Attempt {
+        operation,
+        progress,
+        ..
+    } = attempt;
+    let request = plan.job_request(job_id)?;
+    let body = attempt.client.insert(operation, &request, "query").await?;
     let mut response = JobResponse::decode(&body, "the BigQuery jobs.insert response")?;
     // A dry run's synchronous response may carry only a project and location in `jobReference`,
     // with no job ID: it names no durable job, so it is neither confirmed nor published.
@@ -199,7 +169,7 @@ async fn execute_jobs_insert(
             )
         })
         .transpose()?;
-    if let (Some(operation), Some(reference)) = (operation, canonical.as_ref()) {
+    if let Some(reference) = canonical.as_ref() {
         register_query_job(operation, reference, response.is_done())
             .map_err(|failure| with_job_link(failure, Some(reference)))?;
     }
@@ -238,7 +208,7 @@ async fn execute_jobs_insert(
             )));
         }
         return Ok(completed(
-            decoder,
+            attempt,
             metadata,
             QueryPage::default(),
             Some(response),
@@ -246,54 +216,31 @@ async fn execute_jobs_insert(
     }
     let canonical = canonical
         .expect("a successful non-dry jobs.insert response was required to carry a job reference");
-    let page = poll_until_complete(
-        client,
-        decoder,
-        &canonical,
-        operation,
-        progress,
-        &mut metadata,
-        context,
-    )
-    .await?;
+    let page = poll_until_complete(attempt, &canonical, &mut metadata).await?;
     let completed_job = if response.is_done() {
         Some(response)
     } else {
-        describe_unnamed_statement(client, operation, &mut metadata).await?
+        describe_unnamed_statement(attempt, &mut metadata).await?
     };
-    Ok(completed(decoder, metadata, page, completed_job))
+    Ok(completed(attempt, metadata, page, completed_job))
 }
 
 /// A metadata-only completion keeps no page, which leaves its reader empty: `maxResults=0`
 /// returns no rows, but can still return a page token.
 fn completed(
-    decoder: &QueryResponseDecoder,
+    attempt: Attempt<'_>,
     metadata: QueryMetadata,
     page: QueryPage,
     completed_job: Option<JobResponse>,
 ) -> CompletedQuery {
     CompletedQuery {
         metadata,
-        page: if decoder.result_mode.returns_rows() {
+        page: if attempt.decoder.result_mode.returns_rows() {
             page
         } else {
             QueryPage::default()
         },
         completed_job,
-    }
-}
-
-/// Registers the job a query response names for cancellation, as already finished when the
-/// response completed it.
-fn register_query_job(
-    operation: &Operation,
-    reference: &JobReference,
-    complete: bool,
-) -> Result<()> {
-    if complete {
-        operation.register_completed_job(reference)
-    } else {
-        operation.register_job(reference)
     }
 }
 
@@ -376,7 +323,11 @@ pub(super) async fn submit_jobs_query(
                     if let Ok(response) = request.await
                         && let Some(reference) = &response.job_reference
                     {
-                        let _ = register_query_job(&operation, reference, response.job_complete);
+                        let _ = register_query_job(
+                            Some(&operation),
+                            reference,
+                            response.job_complete,
+                        );
                     }
                 });
                 tokio::spawn(task);

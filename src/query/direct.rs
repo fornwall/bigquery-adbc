@@ -35,7 +35,8 @@ use poll::poll_until_complete;
 
 use super::plan::{QueryJobCreation, QueryPlan};
 use super::response::{
-    JobResponse, QueryMetadata, QueryPage, reissuable_statement, retryable_job_errors,
+    INLINE_RESULT_BYTES, JobResponse, QueryMetadata, QueryPage, QueryResponse,
+    reissuable_statement, retryable_job_errors,
 };
 use super::transaction_end::ended_transaction;
 use super::{QueryContext, QueryResultMode, StatementQueryContext, StatementQueryOptions};
@@ -50,6 +51,17 @@ pub(super) struct CompletedQuery {
     /// The finished job's resource, when the attempt already has it, sparing the reader its
     /// `jobs.get`.
     pub(super) completed_job: Option<JobResponse>,
+}
+
+/// What every request of one query execution shares.
+#[derive(Clone, Copy)]
+struct Attempt<'a> {
+    client: &'a JobClient,
+    decoder: &'a QueryResponseDecoder,
+    operation: Option<&'a Operation>,
+    progress: Option<&'a ExecutionProgress>,
+    /// The caller's failure sentence.
+    context: &'a str,
 }
 
 pub(super) fn complete_statement_query(
@@ -154,11 +166,10 @@ fn complete_in_session(
         let failed_atomically =
             matches!(&failure, AttemptFailure::Terminal(terminal) if terminal.reissuable_statement);
         let mut failure = explain_job_timeout(failure.into_error(what), job_timeout_ms);
-        let not_created = failure.details.as_ref().is_some_and(|details| {
-            details.iter().any(|(key, value)| {
+        let not_created =
+            failure.details.iter().flatten().any(|(key, value)| {
                 key == crate::error::DETAIL_JOB_VERDICT && value == b"not_created"
-            })
-        });
+            });
         if let Some(session_id) = plan.session_id.as_deref()
             && !context.options.dry_run
             && !failed_atomically
@@ -228,7 +239,7 @@ pub(super) fn complete_context_query(
 
 /// Executes a fresh query, rerunning the SQL only for terminal transient failures, and publishes
 /// each response's reported cost into `progress`.
-pub(super) async fn complete_query_with_progress(
+async fn complete_query_with_progress(
     runtime: &SharedRuntime,
     client: &JobClient,
     plan: &mut QueryPlan,
@@ -237,9 +248,7 @@ pub(super) async fn complete_query_with_progress(
     progress: Option<&ExecutionProgress>,
     context: &str,
 ) -> std::result::Result<CompletedQuery, AttemptFailure> {
-    if let Some(operation) = operation {
-        operation.check()?;
-    }
+    operation.map_or(Ok(()), Operation::check)?;
     // Describing parameters can run beside an earlier execution; even retries must leave its
     // progress untouched. Dry runs report estimates, not executed work.
     let progress = progress.filter(|_| !plan.options.dry_run);
@@ -247,13 +256,16 @@ pub(super) async fn complete_query_with_progress(
         progress.begin_job();
     }
     let decoder = QueryResponseDecoder::new(runtime, result_mode);
+    let attempt = Attempt {
+        client,
+        decoder: &decoder,
+        operation,
+        progress,
+        context,
+    };
     let mut reissues = 0;
     loop {
-        match Box::pin(execute_once(
-            client, &decoder, plan, operation, progress, context,
-        ))
-        .await
-        {
+        match Box::pin(execute_once(attempt, plan)).await {
             Ok(completed) => return Ok(completed),
             Err(AttemptFailure::Terminal(terminal))
                 if reissues < MAX_JOB_REISSUES && terminal.may_reissue() =>
@@ -311,27 +323,21 @@ pub(super) async fn complete_attached_query(
         ..QueryMetadata::default()
     };
     let decoder = QueryResponseDecoder::new(runtime, QueryResultMode::Rows);
-    match poll_until_complete(
-        &client,
-        &decoder,
-        &reference,
+    let attempt = Attempt {
+        client: &client,
+        decoder: &decoder,
         operation,
-        None,
-        &mut metadata,
+        progress: None,
         context,
-    )
-    .await
-    {
-        Ok(page) => Ok(CompletedQuery {
-            metadata,
-            page,
-            completed_job: None,
-        }),
-        Err(AttemptFailure::Request(failure)) => Err(failure),
-        Err(AttemptFailure::Terminal(terminal)) => {
-            Err(job_error(context, terminal.job.as_ref(), &terminal.errors))
-        }
-    }
+    };
+    let page = poll_until_complete(attempt, &reference, &mut metadata)
+        .await
+        .map_err(|failure| failure.into_error(context))?;
+    Ok(CompletedQuery {
+        metadata,
+        page,
+        completed_job: None,
+    })
 }
 
 /// Decodes a query response according to whether its request was allowed to return rows.
@@ -359,36 +365,28 @@ impl QueryResponseDecoder {
         body: bytes::Bytes,
         what: &'static str,
         operation: Option<&Operation>,
-    ) -> Result<super::response::QueryResponse> {
-        if !self.result_mode.returns_rows() {
-            if let Some(operation) = operation {
-                operation.check()?;
-            }
-            let response = super::response::QueryResponse::decode(&body, what)?;
-            if let Some(operation) = operation {
-                operation.check()?;
-            }
-            return Ok(response);
-        }
-
-        let permit = gate(operation, self.permits.clone().acquire_owned())
-            .await?
-            .map_err(|_| {
-                driver_defect(format_args!(
-                    "BigQuery result decoding stopped because the driver's result-work limit \
-                     shut down"
-                ))
-            })?;
-        let response = if body.len() <= super::response::INLINE_RESULT_BYTES {
-            let _permit = permit;
-            super::response::QueryResponse::decode(&body, what)?
+    ) -> Result<QueryResponse> {
+        let check = || operation.map_or(Ok(()), Operation::check);
+        let response = if !self.result_mode.returns_rows() {
+            check()?;
+            QueryResponse::decode(&body, what)?
         } else {
-            let decode = super::response::QueryResponse::decode_bounded(body, what, permit);
-            gate(operation, decode).await??
+            let permit = gate(operation, self.permits.clone().acquire_owned())
+                .await?
+                .map_err(|_| {
+                    driver_defect(format_args!(
+                        "BigQuery result decoding stopped because the driver's result-work limit \
+                         shut down"
+                    ))
+                })?;
+            if body.len() <= INLINE_RESULT_BYTES {
+                let _permit = permit;
+                QueryResponse::decode(&body, what)?
+            } else {
+                gate(operation, QueryResponse::decode_bounded(body, what, permit)).await??
+            }
         };
-        if let Some(operation) = operation {
-            operation.check()?;
-        }
+        check()?;
         Ok(response)
     }
 }
@@ -421,6 +419,20 @@ impl AttemptFailure {
             // Terminal failures retain their reference until the reissue policy is resolved.
             terminal @ Self::Terminal(_) => terminal,
         }
+    }
+}
+
+/// Registers the job a query response names for cancellation, as already finished when the
+/// response completed it.
+fn register_query_job(
+    operation: Option<&Operation>,
+    reference: &JobReference,
+    complete: bool,
+) -> Result<()> {
+    match operation {
+        Some(operation) if complete => operation.register_completed_job(reference),
+        Some(operation) => operation.register_job(reference),
+        None => Ok(()),
     }
 }
 

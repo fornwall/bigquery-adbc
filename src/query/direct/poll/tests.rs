@@ -8,8 +8,9 @@ use serde_json::json;
 
 use super::*;
 use crate::cancellation::{Cancellation, OperationCancelHandle};
-use crate::query::QueryResultMode;
+use crate::query::direct::QueryResponseDecoder;
 use crate::query::response::retryable_job_errors;
+use crate::query::{ExecutionProgress, QueryResultMode};
 use crate::rest::retry::MAX_ATTEMPTS;
 use crate::runtime::SharedRuntime;
 use crate::test_support::cancellation::{job_client, operation_at};
@@ -22,11 +23,31 @@ fn reference() -> JobReference {
     JobReference::new("project", Some("EU"), "polled-job".to_owned())
 }
 
-type Polled = (
-    Result<QueryPage, AttemptFailure>,
-    Vec<CapturedRequest>,
-    QueryMetadata,
-);
+type Outcome = std::result::Result<QueryPage, AttemptFailure>;
+type Polled = (Outcome, Vec<CapturedRequest>, QueryMetadata);
+
+/// Polls the fixture job to completion through `client`.
+fn poll_through(
+    runtime: &SharedRuntime,
+    client: &JobClient,
+    mode: QueryResultMode,
+    operation: Option<&Operation>,
+    progress: Option<&ExecutionProgress>,
+) -> (Outcome, QueryMetadata) {
+    let decoder = QueryResponseDecoder::new(runtime, mode);
+    let attempt = Attempt {
+        client,
+        decoder: &decoder,
+        operation,
+        progress,
+        // The production string, which is a whole sentence: a results read must never render it
+        // into a noun slot of its own message. See `JobClient::get_query_results`.
+        context: "BigQuery query execution failed",
+    };
+    let mut metadata = QueryMetadata::default();
+    let outcome = runtime.block_on(poll_until_complete(attempt, &reference(), &mut metadata));
+    (outcome, metadata)
+}
 
 /// Polls the fixture job for its rows. See [`poll_in`].
 fn poll(responses: Vec<(u16, serde_json::Value)>) -> Polled {
@@ -37,19 +58,7 @@ fn poll(responses: Vec<(u16, serde_json::Value)>) -> Polled {
 fn poll_in(mode: QueryResultMode, responses: Vec<(u16, serde_json::Value)>) -> Polled {
     let (endpoint, requests) = capture_requests(responses);
     let (runtime, client) = job_client(&endpoint);
-    let decoder = QueryResponseDecoder::new(&runtime, mode);
-    let mut metadata = QueryMetadata::default();
-    let outcome = runtime.block_on(poll_until_complete(
-        &client,
-        &decoder,
-        &reference(),
-        None,
-        None,
-        &mut metadata,
-        // The production string, which is a whole sentence: a results read must never render it
-        // into a noun slot of its own message. See `JobClient::get_query_results`.
-        "BigQuery query execution failed",
-    ));
+    let (outcome, metadata) = poll_through(&runtime, &client, mode, None, None);
     (outcome, requests.join().unwrap(), metadata)
 }
 
@@ -124,17 +133,25 @@ fn verified_terminal_jobs_are_not_cancelled_again() {
         let (cancellation, operation) = operation_at(&runtime, &endpoint);
         let reference = JobReference::new("project", None, "polled-job".to_owned());
         operation.register_job(&reference).unwrap();
-        let verdict = runtime.block_on(verify_job(&client, Some(&operation), &reference, "SELECT"));
-        match verdict {
+        let decoder = QueryResponseDecoder::new(&runtime, QueryResultMode::Rows);
+        let attempt = Attempt {
+            client: &client,
+            decoder: &decoder,
+            operation: Some(&operation),
+            progress: None,
+            context: "test",
+        };
+        match runtime
+            .block_on(verify_job(attempt, &reference, "SELECT"))
+            .unwrap()
+        {
             JobVerdict::Failed(terminal) => {
                 assert!(failed);
                 assert_eq!(terminal.job.unwrap().location.as_deref(), Some("EU"));
             }
             JobVerdict::Succeeded(_) => assert_eq!((state, failed), ("DONE", false)),
             JobVerdict::Running => assert_eq!(state, "RUNNING"),
-            JobVerdict::Unverified | JobVerdict::Cancelled(_) => {
-                panic!("the job was fetched, and the operation has not been cancelled")
-            }
+            JobVerdict::Unverified => panic!("the job was fetched"),
         }
         OperationCancelHandle(cancellation).try_cancel().unwrap();
         operation.finish();
@@ -357,17 +374,14 @@ fn a_finished_job_completed_without_a_read_publishes_its_cost() {
         "query": {"statementType": "DELETE", "totalBytesProcessed": "42"}
     }))));
     let (runtime, client) = job_client(&endpoint);
-    let decoder = QueryResponseDecoder::new(&runtime, QueryResultMode::MetadataOnly);
     let progress = ExecutionProgress::default();
-    let outcome = runtime.block_on(poll_until_complete(
+    let (outcome, _) = poll_through(
+        &runtime,
         &client,
-        &decoder,
-        &reference(),
+        QueryResultMode::MetadataOnly,
         None,
         Some(&progress),
-        &mut QueryMetadata::default(),
-        "BigQuery query execution failed",
-    ));
+    );
 
     assert!(outcome.is_ok());
     assert_eq!((progress.current(), progress.maximum()), (42.0, 42.0));
@@ -416,16 +430,13 @@ fn a_wait_outlasts_failed_requests_and_leaves_the_job_alone() {
         let (runtime, client) = job_client(&endpoint);
         let client = client.with_wait_outage(Duration::from_secs(600));
         let (cancellation, operation) = tracked_job(&runtime, &endpoint);
-        let decoder = QueryResponseDecoder::new(&runtime, QueryResultMode::Rows);
-        let outcome = runtime.block_on(poll_until_complete(
+        let (outcome, _) = poll_through(
+            &runtime,
             &client,
-            &decoder,
-            &reference(),
+            QueryResultMode::Rows,
             Some(&operation),
             None,
-            &mut QueryMetadata::default(),
-            "BigQuery query execution failed",
-        ));
+        );
 
         let Ok(page) = outcome else {
             panic!("{what} ended the wait");
@@ -474,16 +485,13 @@ fn a_wait_that_gives_up_says_the_job_may_still_be_running() {
     let (endpoint, requests) = capture_requests(responses);
     let (runtime, client) = job_client(&endpoint);
     let (_cancellation, operation) = tracked_job(&runtime, &endpoint);
-    let decoder = QueryResponseDecoder::new(&runtime, QueryResultMode::Rows);
-    let outcome = runtime.block_on(poll_until_complete(
+    let (outcome, _) = poll_through(
+        &runtime,
         &client,
-        &decoder,
-        &reference(),
+        QueryResultMode::Rows,
         Some(&operation),
         None,
-        &mut QueryMetadata::default(),
-        "BigQuery query execution failed",
-    ));
+    );
 
     let Err(AttemptFailure::Request(failure)) = outcome else {
         panic!("a spent outage budget must end the wait");

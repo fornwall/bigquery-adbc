@@ -7,18 +7,17 @@
 
 use std::time::Duration;
 
-use adbc_core::error::Status;
+use adbc_core::error::{Result, Status};
 use tokio::time::Instant;
 
 use crate::cancellation::{self, Operation};
 use crate::error::{failure_reason, query_error};
-use crate::query::ExecutionProgress;
 use crate::rest::jobs::{JobClient, JobReference, QueryResultsRead};
 use crate::rest::retry::retryable_failure;
 
 use crate::query::response::{JobResponse, QueryMetadata, QueryPage, QueryResponse};
 
-use super::{AttemptFailure, QueryResponseDecoder, TerminalFailure};
+use super::{Attempt, AttemptFailure, TerminalFailure, register_query_job};
 
 /// Minimum interval between completion polls.
 ///
@@ -33,16 +32,18 @@ pub(super) const MINIMUM_POLL_INTERVAL: Duration = if cfg!(test) {
 };
 
 pub(super) async fn poll_until_complete(
-    client: &JobClient,
-    decoder: &QueryResponseDecoder,
+    attempt: Attempt<'_>,
     reference: &JobReference,
-    operation: Option<&Operation>,
-    progress: Option<&ExecutionProgress>,
     metadata: &mut QueryMetadata,
-    context: &str,
-) -> Result<QueryPage, AttemptFailure> {
+) -> std::result::Result<QueryPage, AttemptFailure> {
+    let Attempt {
+        client,
+        operation,
+        progress,
+        ..
+    } = attempt;
     let mut reference = reference.clone();
-    let mut max_results = decoder.result_mode.max_results();
+    let mut max_results = attempt.decoder.result_mode.max_results();
     let mut outage = client.wait_outage(operation);
     async {
         loop {
@@ -83,13 +84,9 @@ pub(super) async fn poll_until_complete(
                 // The rejection's own reason is not trusted, since a `rateLimitExceeded` may
                 // concern the read itself. Only `verify_job` decides.
                 Err(failure) => {
-                    match verify_job(client, operation, &reference, &metadata.statement_type).await
-                    {
+                    match verify_job(attempt, &reference, &metadata.statement_type).await? {
                         JobVerdict::Failed(terminal) => {
                             return Err(AttemptFailure::Terminal(terminal));
-                        }
-                        JobVerdict::Cancelled(cancelled) => {
-                            return Err(AttemptFailure::Request(cancelled));
                         }
                         // The job's end bounds this wait.
                         JobVerdict::Running => outage.end(),
@@ -111,7 +108,8 @@ pub(super) async fn poll_until_complete(
                 }
             };
             outage.end();
-            let mut response = decoder
+            let mut response = attempt
+                .decoder
                 .decode(
                     body,
                     "the BigQuery jobs.getQueryResults response",
@@ -124,21 +122,15 @@ pub(super) async fn poll_until_complete(
             {
                 progress.publish_current(value);
             }
-            if let Some(operation) = operation {
-                if response.job_complete {
-                    operation.register_completed_job(&canonical)?;
-                } else if canonical != reference {
-                    operation.register_job(&canonical)?;
-                }
+            if response.job_complete || canonical != reference {
+                register_query_job(operation, &canonical, response.job_complete)?;
             }
             reference = canonical;
             if let Some(terminal) = confirmed_terminal_query_errors(
-                client,
+                attempt,
                 &mut response,
-                operation,
                 Some(&reference),
                 &metadata.statement_type,
-                context,
             )
             .await?
             {
@@ -146,7 +138,7 @@ pub(super) async fn poll_until_complete(
             }
             if response.job_complete {
                 if let Some(progress) = progress {
-                    progress.complete(response.total_bytes_processed());
+                    progress.complete(response.total_bytes_processed);
                 }
                 metadata.completed_by_poll = true;
                 return Ok(response.page());
@@ -159,7 +151,7 @@ pub(super) async fn poll_until_complete(
 }
 
 /// Paces only an answer that came back early.
-async fn pace(operation: Option<&Operation>, started: Instant) -> adbc_core::error::Result<()> {
+async fn pace(operation: Option<&Operation>, started: Instant) -> Result<()> {
     match MINIMUM_POLL_INTERVAL.checked_sub(started.elapsed()) {
         Some(remaining) => cancellation::sleep(operation, remaining).await,
         None => Ok(()),
@@ -186,13 +178,11 @@ fn read_adds_nothing(metadata: &QueryMetadata, max_results: u32) -> bool {
 /// against `status.errorResult`; if verification is unavailable, the HTTP-200 error is reported
 /// without reissuing the query.
 pub(super) async fn confirmed_terminal_query_errors(
-    client: &JobClient,
+    attempt: Attempt<'_>,
     response: &mut QueryResponse,
-    operation: Option<&Operation>,
     reference: Option<&JobReference>,
     statement_type: &str,
-    context: &str,
-) -> Result<Option<TerminalFailure>, AttemptFailure> {
+) -> std::result::Result<Option<TerminalFailure>, AttemptFailure> {
     if response.errors.is_empty() || !response.job_complete {
         return Ok(None);
     }
@@ -203,13 +193,12 @@ pub(super) async fn confirmed_terminal_query_errors(
         // warnings.
         return Ok(None);
     };
-    match verify_job(client, operation, reference, statement_type).await {
+    match verify_job(attempt, reference, statement_type).await? {
         JobVerdict::Failed(terminal) => Ok(Some(terminal)),
         // A DONE job without `errorResult` succeeded; its `errors` are warnings.
         JobVerdict::Succeeded(_) => Ok(None),
-        JobVerdict::Cancelled(cancelled) => Err(AttemptFailure::Request(cancelled)),
         JobVerdict::Running | JobVerdict::Unverified => Err(AttemptFailure::Request(query_error(
-            context,
+            attempt.context,
             Some(reference),
             &unverified,
         ))),
@@ -227,8 +216,6 @@ enum JobVerdict {
     Running,
     /// The fetch failed or was undecodable, or the resource named another job.
     Unverified,
-    /// The caller cancelled during verification; this replaces the original failure.
-    Cancelled(adbc_core::error::Error),
 }
 
 /// Fetches the job `reference` names with a retried `jobs.get`, as `what` names it, confirming
@@ -238,38 +225,33 @@ pub(in crate::query) async fn fetch_job(
     operation: Option<&Operation>,
     reference: &JobReference,
     what: &str,
-) -> adbc_core::error::Result<JobResponse> {
+) -> Result<JobResponse> {
     const RESPONSE: &str = "the BigQuery jobs.get response";
     let body = client.poll(operation, reference, what).await?;
     let mut job = JobResponse::decode(&body, RESPONSE)?;
     let reference = reference.confirm(job.job_reference.as_ref(), RESPONSE)?;
-    if let Some(operation) = operation {
-        if job.is_done() {
-            operation.register_completed_job(&reference)?;
-        } else {
-            operation.register_job(&reference)?;
-        }
-    }
+    register_query_job(operation, &reference, job.is_done())?;
     job.job_reference = Some(reference);
     Ok(job)
 }
 
 /// Asks `jobs.get` whether the job failed. A results read cannot tell (a rejection maps the job's
 /// reason onto the read, and a 200 body's `errors` may be warnings), and rerunning DML on either
-/// could duplicate writes. Uses a retried poll so one 503 cannot decide the verdict.
+/// could duplicate writes. Uses a retried poll so one 503 cannot decide the verdict. Only
+/// cancellation fails, replacing the failure being verified.
 async fn verify_job(
-    client: &JobClient,
-    operation: Option<&Operation>,
+    attempt: Attempt<'_>,
     reference: &JobReference,
     statement_type: &str,
-) -> JobVerdict {
-    let mut job = match fetch_job(client, operation, reference, "failed query").await {
+) -> Result<JobVerdict> {
+    let fetched = fetch_job(attempt.client, attempt.operation, reference, "failed query").await;
+    let mut job = match fetched {
         Ok(job) if job.is_done() => job,
-        Ok(_) => return JobVerdict::Running,
-        Err(source) if source.status == Status::Cancelled => return JobVerdict::Cancelled(source),
-        Err(_) => return JobVerdict::Unverified,
+        Ok(_) => return Ok(JobVerdict::Running),
+        Err(source) if source.status == Status::Cancelled => return Err(source),
+        Err(_) => return Ok(JobVerdict::Unverified),
     };
-    match job.take_terminal_errors() {
+    Ok(match job.take_terminal_errors() {
         Some(errors) => JobVerdict::Failed(TerminalFailure::new(
             errors,
             job.job_reference.take(),
@@ -277,7 +259,7 @@ async fn verify_job(
             statement_type,
         )),
         None => JobVerdict::Succeeded(Box::new(job)),
-    }
+    })
 }
 
 #[cfg(test)]

@@ -41,7 +41,7 @@ pub(super) struct QueryResponse {
     #[serde(default)]
     pub(super) rows: RestRows,
     #[serde(default, deserialize_with = "optional_json_int")]
-    total_bytes_processed: Option<i64>,
+    pub(super) total_bytes_processed: Option<i64>,
     #[serde(default, deserialize_with = "optional_json_int")]
     total_bytes_billed: Option<i64>,
     #[serde(default, deserialize_with = "optional_json_int")]
@@ -116,10 +116,6 @@ impl QueryResponse {
             page_token: (!self.page_token.is_empty()).then(|| std::mem::take(&mut self.page_token)),
             encoded_len: self.encoded_len,
         }
-    }
-
-    pub(super) fn total_bytes_processed(&self) -> Option<i64> {
-        self.total_bytes_processed
     }
 
     /// Validates a `getQueryResults` response against the job being polled and returns the most
