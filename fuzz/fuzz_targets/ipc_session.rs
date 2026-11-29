@@ -14,10 +14,9 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let head = usize::from(u16::from_le_bytes(*length));
-    if head > rest.len() {
+    let Some((schema, batch)) = rest.split_at_checked(head) else {
         return;
-    }
-    let (schema, batch) = rest.split_at(head);
+    };
     let Ok(schema) = adbc_driver_bigquery::fuzz_shim::ipc_decode_schema(schema) else {
         return;
     };

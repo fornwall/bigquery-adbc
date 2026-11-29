@@ -49,11 +49,9 @@ fuzz_target!(|data: &[u8]| {
     let Some((&width, rest)) = data.split_first() else {
         return;
     };
-    let field_count = usize::from(width % MAX_FIELDS);
-    if rest.len() < field_count {
+    let Some((codes, body)) = rest.split_at_checked(usize::from(width % MAX_FIELDS)) else {
         return;
-    }
-    let (codes, body) = rest.split_at(field_count);
+    };
     let fields: Vec<Field> = codes
         .iter()
         .enumerate()
