@@ -85,9 +85,7 @@ fn parameter_field(name: &str, parameter_type: Option<&QueryParameterType>) -> R
             };
             // Every scalar spelling BigQuery may report (REST, GoogleSQL, or alias) resolves
             // through the one type table; ARRAY, RANGE, and STRUCT are matched above.
-            let Some(kind) = BigQueryType::from_rest(type_name) else {
-                return Err(unimplemented());
-            };
+            let kind = BigQueryType::from_rest(type_name).ok_or_else(unimplemented)?;
             if kind == BigQueryType::Timestamp
                 && let Some(precision) = parameter_type.timestamp_precision
                 && precision > 6

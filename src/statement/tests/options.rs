@@ -224,35 +224,23 @@ fn query_prefetch_concurrency_validates_round_trips_and_snapshots_connection_def
 
 #[test]
 fn result_buffer_size_is_not_exposed() {
+    fn check<O: Optionable<Option: Clone>>(target: &mut O, key: O::Option) {
+        let error = set_option_error(target, key.clone(), OptionValue::Int(1));
+        assert_eq!(error.status, Status::NotImplemented);
+        assert_eq!(
+            target.get_option_int(key).unwrap_err().status,
+            Status::NotFound
+        );
+    }
+
     let mut connection = test_connection();
     let mut statement = connection.new_statement().unwrap();
-
     for name in [
         "bigquery.query.result_buffer_size",
         "adbc.bigquery.sql.query.result_buffer_size",
     ] {
-        let connection_key = OptionConnection::Other(name.to_owned());
-        assert_eq!(
-            set_option_error(&mut connection, connection_key.clone(), OptionValue::Int(1)).status,
-            Status::NotImplemented
-        );
-        assert_eq!(
-            connection
-                .get_option_int(connection_key)
-                .unwrap_err()
-                .status,
-            Status::NotFound
-        );
-
-        let statement_key = OptionStatement::Other(name.to_owned());
-        assert_eq!(
-            set_option_error(&mut statement, statement_key.clone(), OptionValue::Int(1)).status,
-            Status::NotImplemented
-        );
-        assert_eq!(
-            statement.get_option_int(statement_key).unwrap_err().status,
-            Status::NotFound
-        );
+        check(&mut connection, OptionConnection::Other(name.to_owned()));
+        check(&mut statement, OptionStatement::Other(name.to_owned()));
     }
 }
 
