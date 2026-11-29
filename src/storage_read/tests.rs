@@ -693,22 +693,14 @@ mod mock_reads {
                     assert_eq!(observed.recv().await, Some(ReadEvent::Blocked(call)));
                 }
 
-                let opened = super::open_reader(
-                    &runtime,
-                    &clients,
-                    None,
-                    QueryResultOptions::default(),
-                    &JobReference::new("project", None, "job".to_owned()),
-                    destination(),
-                    schema,
-                )
-                .await
-                .unwrap();
-                let Opened::Reader(reader) = opened else {
-                    panic!("the active result must use Storage Read");
-                };
+                let (runtime, clients) = (runtime.clone(), clients.clone());
                 let batches = tokio::task::spawn_blocking(move || {
-                    reader.collect::<Result<Vec<_>, ArrowError>>()
+                    let options = QueryResultOptions::default();
+                    storage_reader(&runtime, &clients, None, options, schema).collect::<Result<
+                        Vec<_>,
+                        ArrowError,
+                    >>(
+                    )
                 })
                 .await
                 .unwrap()

@@ -116,36 +116,6 @@ pub(crate) fn reader(
     destination: ResultTable,
     schema: SchemaRef,
 ) -> Result<Opened> {
-    runtime.block_on(open_reader(
-        runtime,
-        clients,
-        operation,
-        options,
-        job_reference,
-        destination,
-        schema,
-    ))
-}
-
-/// What [`reader`] opened: a Storage Read stream, or the reason the result must be read over
-/// REST instead.
-pub(crate) enum Opened {
-    Reader(Box<dyn RecordBatchReader + Send + 'static>),
-    /// A destination naming one partition, a refused or empty read session, or a result whose
-    /// Arrow shape cannot be reconciled with the canonical schema. The error says which, with the
-    /// status it would have if REST could not read the result either.
-    Fallback(adbc_core::error::Error),
-}
-
-async fn open_reader(
-    runtime: &SharedRuntime,
-    clients: &Arc<ClientState>,
-    operation: Option<&Operation>,
-    options: QueryResultOptions,
-    job_reference: &JobReference,
-    destination: ResultTable,
-    schema: SchemaRef,
-) -> Result<Opened> {
     // `CreateReadSession` refuses table decorators, which a destination naming one partition
     // (`table$20240101`) carries; no table name may contain `$`.
     if destination.table.table_id.contains('$') {
@@ -159,77 +129,87 @@ async fn open_reader(
     } else {
         ORDERED_MAX_STREAM_COUNT
     };
-    let read_client = clients.read_client(runtime, operation).await?;
-    let session = match create_read_session(
-        &read_client,
-        clients,
-        operation,
-        job_reference,
-        &destination,
-        max_streams,
-    )
-    .await?
-    {
-        Ok(session) => session,
-        Err(refusal) => return Ok(Opened::Fallback(refusal)),
-    };
-    if session.streams.is_empty() {
-        // An empty session has nothing to read; REST reports the same emptiness for less work.
-        return Ok(Opened::Fallback(error(
-            "the read session has no streams to read",
-            Status::InvalidData,
-        )));
-    }
-    let Some(arrow_schema) = session.arrow_schema() else {
-        return Ok(Opened::Fallback(error(
-            "the read session declared no Arrow schema",
-            Status::InvalidData,
-        )));
-    };
-    // Check the session's Arrow schema (a lone IPC schema message) before any reader reaches the
-    // caller, so a shape that cannot be reconciled with the canonical schema falls back to REST.
-    let session_schema = match decode_schema(&arrow_schema.serialized_schema) {
-        Ok(schema) => schema,
-        Err(ArrowError::NotYetImplemented(reason)) => {
+    runtime.block_on(async move {
+        let read_client = clients.read_client(runtime, operation).await?;
+        let session = match create_read_session(
+            &read_client,
+            clients,
+            operation,
+            job_reference,
+            &destination,
+            max_streams,
+        )
+        .await?
+        {
+            Ok(session) => session,
+            Err(refusal) => return Ok(Opened::Fallback(refusal)),
+        };
+        if session.streams.is_empty() {
+            // An empty session has nothing to read; REST reports the same emptiness for less work.
             return Ok(Opened::Fallback(error(
-                format!("the Storage Read schema uses an unsupported Arrow encoding ({reason})"),
-                Status::NotImplemented,
+                "the read session has no streams to read",
+                Status::InvalidData,
             )));
         }
-        Err(source) => {
-            return Err(error(
-                format!("failed to decode the BigQuery Storage Read session schema: {source}"),
-                Status::InvalidData,
-            ));
-        }
-    };
-    let plan = match reshape_plans(&session_schema, &schema) {
-        Ok(plan) => Arc::new(plan),
-        Err(reason) => {
+        let Some(arrow_schema) = session.arrow_schema() else {
             return Ok(Opened::Fallback(error(
-                format!(
+                "the read session declared no Arrow schema",
+                Status::InvalidData,
+            )));
+        };
+        // Check the session's Arrow schema (a lone IPC schema message) before any reader reaches
+        // the caller, so a shape that cannot be reconciled with the canonical schema falls back
+        // to REST.
+        let session_schema = match decode_schema(&arrow_schema.serialized_schema) {
+            Ok(schema) => schema,
+            Err(ArrowError::NotYetImplemented(reason)) => {
+                let reason = format!(
+                    "the Storage Read schema uses an unsupported Arrow encoding ({reason})"
+                );
+                return Ok(Opened::Fallback(error(reason, Status::NotImplemented)));
+            }
+            Err(source) => {
+                let message =
+                    format!("failed to decode the BigQuery Storage Read session schema: {source}");
+                return Err(error(message, Status::InvalidData));
+            }
+        };
+        let plan = match reshape_plans(&session_schema, &schema) {
+            Ok(plan) => Arc::new(plan),
+            Err(reason) => {
+                let reason = format!(
                     "the Storage Read schema cannot be reconciled with the driver's Arrow schema \
                      ({reason})"
-                ),
-                Status::NotImplemented,
-            )));
-        }
-    };
-    let streams = session
-        .streams
-        .into_iter()
-        .map(|stream| stream.name)
-        .collect();
-    let read_rows = read_client
-        .read_rows()
-        .with_user_agent(clients.user_agent());
+                );
+                return Ok(Opened::Fallback(error(reason, Status::NotImplemented)));
+            }
+        };
+        let streams = session
+            .streams
+            .into_iter()
+            .map(|stream| stream.name)
+            .collect();
+        let read_rows = read_client
+            .read_rows()
+            .with_user_agent(clients.user_agent());
 
-    Ok(Opened::Reader(spawn_result_reader(
-        runtime.clone(),
-        schema,
-        operation.cloned(),
-        |sink| read_streams(read_rows, streams, session_schema, plan, sink),
-    )))
+        Ok(Opened::Reader(spawn_result_reader(
+            runtime.clone(),
+            schema,
+            operation.cloned(),
+            |sink| read_streams(read_rows, streams, session_schema, plan, sink),
+        )))
+    })
+}
+
+/// What [`reader`] opened: a Storage Read stream, or the reason the result must be read over
+/// REST instead.
+pub(crate) enum Opened {
+    Reader(Box<dyn RecordBatchReader + Send + 'static>),
+    /// A destination naming one partition, a refused or empty read session, or a result whose
+    /// Arrow shape cannot be reconciled with the canonical schema. The error says which, with the
+    /// status it would have if REST could not read the result either.
+    Fallback(adbc_core::error::Error),
 }
 
 /// Read granted streams concurrently under the shared pipeline limits.
