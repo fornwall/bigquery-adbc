@@ -84,9 +84,7 @@ impl std::fmt::Display for CredentialFailure {
 
 impl std::error::Error for CredentialFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.source
-            .as_ref()
-            .map(|source| source.as_ref() as &(dyn std::error::Error + 'static))
+        self.source.as_deref().map(|source| source as _)
     }
 }
 

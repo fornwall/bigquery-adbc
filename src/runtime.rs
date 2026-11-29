@@ -85,8 +85,7 @@ impl DriverRuntime {
     /// Share Tokio's blocking-task machinery across session-control and cleanup tasks.
     /// Session-control tasks report their outcomes through their own channels.
     pub(crate) fn spawn_detached_blocking(&self, work: Box<dyn FnOnce() + Send>) {
-        let runtime: &Runtime = self;
-        runtime.spawn_blocking(work);
+        self.spawn_blocking(work);
     }
 
     fn block_on_erased(&self, future: Pin<&mut dyn Future<Output = ()>>) {
