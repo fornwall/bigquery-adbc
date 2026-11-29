@@ -20,7 +20,8 @@ use serde_json::Value as JsonValue;
 use tokio::time::Instant;
 
 use super::lro::{Delivery, LroPoller, PollBudget, operation_failure, resource_name, resource_url};
-use super::{region_segment, resource_path, resource_segment, text_slots};
+use super::statement::PythonModelOptions;
+use super::{region_segment, resource_path, resource_segment};
 use crate::BigQueryStatementOption;
 use crate::cancellation::Operation;
 use crate::error::{error, invalid_argument};
@@ -38,40 +39,7 @@ const REQUEST_ID_PREFIX: &str = "adbc_";
 const INITIAL_POLL_DELAY: Duration = Duration::from_secs(1);
 const MAX_POLL_DELAY: Duration = Duration::from_secs(10);
 
-/// Shared options for dbt's Dataproc submissions.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct DataprocOptions {
-    compute_region: Option<String>,
-    project: Option<String>,
-    /// Zero disables the client-side deadline.
-    pub(super) pooling_timeout_seconds: i64,
-    submit_job_cluster_name: Option<String>,
-    submit_job_gcs_path: Option<String>,
-    create_batch_parent: Option<String>,
-    create_batch_batch_yml: Option<String>,
-    create_batch_batch_id: Option<String>,
-}
-
-text_slots!(DataprocOptions {
-    DataprocComputeRegion => compute_region,
-    DataprocProject => project,
-    DataprocSubmitJobClusterName => submit_job_cluster_name,
-    DataprocSubmitJobGcsPath => submit_job_gcs_path,
-    CreateBatchParent => create_batch_parent,
-    CreateBatchBatchYml => create_batch_batch_yml,
-    CreateBatchBatchId => create_batch_batch_id,
-});
-
-impl DataprocOptions {
-    /// `batch_id` alone does not select this operation because notebook jobs also use it.
-    pub(crate) fn batch_is_active(&self) -> bool {
-        self.create_batch_parent.is_some() || self.create_batch_batch_yml.is_some()
-    }
-
-    pub(crate) fn cluster_job_is_active(&self) -> bool {
-        self.submit_job_cluster_name.is_some() || self.submit_job_gcs_path.is_some()
-    }
-
+impl PythonModelOptions {
     /// The timeout starts here and covers submission and polling, including for Vertex AI.
     pub(super) fn poll_budget<'a>(
         &self,
@@ -96,10 +64,6 @@ impl DataprocOptions {
         }
     }
 
-    pub(crate) fn create_batch_batch_id(&self) -> Option<&str> {
-        self.create_batch_batch_id.as_deref()
-    }
-
     /// Region is part of the host: reject values that could redirect credentials.
     fn region(&self, what: &str) -> Result<&str> {
         let region = self.required(what, BigQueryStatementOption::DataprocComputeRegion)?;
@@ -118,7 +82,7 @@ impl DataprocOptions {
         let batch_yml = self.required(what, BigQueryStatementOption::CreateBatchBatchYml)?;
         let parent = resource_path(parent, BigQueryStatementOption::CreateBatchParent)?;
         let batch = batch_resource(batch_yml)?;
-        let (target, batch_id) = match self.create_batch_batch_id.as_deref() {
+        let (target, batch_id) = match self.get(BigQueryStatementOption::CreateBatchBatchId) {
             Some(batch_id) => (
                 format!("{batch_id} in {parent}"),
                 format!("batchId={}&", escape_url_component(batch_id)),

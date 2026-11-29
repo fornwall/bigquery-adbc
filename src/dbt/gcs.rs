@@ -6,7 +6,8 @@
 use adbc_core::error::Result;
 
 use super::lro::{Delivery, LroPoller, PollBudget};
-use super::{resource_segment, text_slots};
+use super::resource_segment;
+use super::statement::PythonModelOptions;
 use crate::BigQueryStatementOption;
 use crate::cancellation::Operation;
 use crate::query::ExecutionContext;
@@ -18,29 +19,17 @@ use crate::rest::url::escape_url_component;
 /// The operation's name in error messages.
 const OPERATION: &str = "Cloud Storage object write";
 
-/// A Cloud Storage object write configured on an ADBC statement by dbt 2.0.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct GcsWriteOptions {
-    bucket: Option<String>,
-    object_name: Option<String>,
-    /// The object's bytes. An empty value clears the option; leaving it unset writes a zero-byte
-    /// object.
-    content: Option<String>,
-}
-
-text_slots!(GcsWriteOptions {
-    WriteGcsBucket => bucket,
-    WriteGcsObjectName => object_name,
-    WriteGcsContent => content,
-});
-
-impl GcsWriteOptions {
+impl PythonModelOptions {
     /// Uploads the configured content, resending after a transient failure: a multipart insert
     /// replaces the object atomically, and a replay writes the same bytes.
     ///
     /// Unlike the fork, both the bucket and the object name are required: the object is what the
     /// job submitted next reads, so writing to the wrong key silently runs stale code.
-    pub(crate) fn execute(&self, context: &ExecutionContext, operation: &Operation) -> Result<()> {
+    pub(crate) fn write_gcs_object(
+        &self,
+        context: &ExecutionContext,
+        operation: &Operation,
+    ) -> Result<()> {
         // The bucket is a path segment, which `.` or `..` would resolve away. The object name
         // travels in the query string, where no segment is resolved.
         let bucket = resource_segment(
@@ -48,7 +37,10 @@ impl GcsWriteOptions {
             BigQueryStatementOption::WriteGcsBucket,
         )?;
         let object_name = self.required(OPERATION, BigQueryStatementOption::WriteGcsObjectName)?;
-        let content = self.content.as_deref().unwrap_or_default();
+        // Unset content writes a zero-byte object.
+        let content = self
+            .get(BigQueryStatementOption::WriteGcsContent)
+            .unwrap_or_default();
 
         let configuration = context.state.configuration(&context.runtime)?;
         let endpoint = configuration.endpoints.gcs();

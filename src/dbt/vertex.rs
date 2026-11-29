@@ -5,7 +5,8 @@
 //! the operation. Two inputs arrive under Dataproc keys (`src/dbt/dataproc.rs`):
 //! `adbc.bigquery.create_batch.batch_id` is the display name and
 //! `adbc.bigquery.dataproc.pooling_timeout` bounds the wait. The `gsc` misspellings are part of
-//! the dbt 2.0 option contract.
+//! the dbt 2.0 option contract. `model_name` is accepted but unused: the fork reads it only to
+//! find the notebook output it logs.
 //!
 //! The create returns a long-running operation, polled until `done`; the job is then polled until
 //! a terminal `JOB_STATE_*`, because the operation reports only that the create finished. One
@@ -18,9 +19,9 @@ use std::time::Duration;
 use adbc_core::error::{Result, Status};
 use serde_json::Value as JsonValue;
 
-use super::dataproc::DataprocOptions;
 use super::lro::{Delivery, LroPoller, operation_failure, resource_name, rpc_status_error};
-use super::{region_segment, resource_path, resource_segment, text_slots};
+use super::statement::PythonModelOptions;
+use super::{region_segment, resource_path, resource_segment};
 use crate::BigQueryStatementOption;
 use crate::cancellation::Operation;
 use crate::error::{error, invalid_state, not_found};
@@ -42,41 +43,13 @@ const NO_FAILURE_DETAIL: &str = "the service reported no failure detail";
 /// string: `notebookRuntimeType = ONE_CLICK`.
 const ONE_CLICK_FILTER: &str = "notebookRuntimeType%20%3D%20ONE_CLICK";
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct NotebookExecutionOptions {
-    gsc_path: Option<String>,
-    gsc_bucket: Option<String>,
-    model_file_name: Option<String>,
-    /// Accepted but unused: the fork reads it only to find the notebook output it logs.
-    model_name: Option<String>,
-    parent: Option<String>,
-    project: Option<String>,
-    region: Option<String>,
-    /// An explicit execution principal, overriding the one the credentials name.
-    service_account: Option<String>,
-    template_id: Option<String>,
-}
-
-text_slots!(NotebookExecutionOptions {
-    NotebookExecuteJobGscPath => gsc_path,
-    NotebookExecuteJobGscBucket => gsc_bucket,
-    NotebookExecuteJobModelFileName => model_file_name,
-    NotebookExecuteJobModelName => model_name,
-    NotebookExecuteJobParent => parent,
-    NotebookExecuteJobProject => project,
-    NotebookExecuteJobRegion => region,
-    NotebookExecuteJobServiceAccount => service_account,
-    NotebookExecuteJobTemplateId => template_id,
-});
-
-impl NotebookExecutionOptions {
+impl PythonModelOptions {
     /// Returns the job resource name for `BIGQUERY:query_id` and the Colab Enterprise console.
     /// `pooling_timeout` covers template resolution, creation and job polling. Requests already
     /// in flight may overrun it; no further submission or poll starts after expiry.
-    pub(crate) fn execute(
+    pub(crate) fn execute_notebook(
         &self,
         context: &ExecutionContext,
-        dataproc: &DataprocOptions,
         operation: &Operation,
     ) -> Result<String> {
         use BigQueryStatementOption as Key;
@@ -95,12 +68,12 @@ impl NotebookExecutionOptions {
         // The display name arrives under a Dataproc key, so the error explains its role here.
         // Unlike in the fork it is required: without it the job cannot be found in the Colab
         // Enterprise console.
-        let display_name = dataproc.create_batch_batch_id().ok_or_else(|| {
+        let display_name = self.get(Key::CreateBatchBatchId).ok_or_else(|| {
             invalid_state(format!(
                 "BigQuery option {} is required for submission_method: bigframes, as the \
                  Vertex AI notebook execution job's display name in the Colab Enterprise \
                  console",
-                BigQueryStatementOption::CreateBatchBatchId.as_str()
+                Key::CreateBatchBatchId.as_str()
             ))
         })?;
 
@@ -108,14 +81,13 @@ impl NotebookExecutionOptions {
         // An explicit principal overrides the one derived from the credentials, which may name a
         // different principal or none.
         let service_account = self
-            .service_account
-            .as_deref()
+            .get(Key::NotebookExecuteJobServiceAccount)
             .or(configuration.execution_principal.as_deref());
         let request = NotebookExecutionJob {
             parent,
             project,
             region,
-            template_id: self.template_id.as_deref(),
+            template_id: self.get(Key::NotebookExecuteJobTemplateId),
             gcs_notebook_uri: gsc_path,
             gcs_output_uri: format!("gs://{gsc_bucket}/{model_file_name}/logs"),
             display_name,
@@ -127,8 +99,8 @@ impl NotebookExecutionOptions {
             context.state.rest_client()?,
             configuration
                 .endpoints
-                .vertex(region, BigQueryStatementOption::NotebookExecuteJobRegion)?,
-            dataproc.poll_budget(OPERATION, INITIAL_POLL_DELAY, MAX_POLL_DELAY),
+                .vertex(region, Key::NotebookExecuteJobRegion)?,
+            self.poll_budget(OPERATION, INITIAL_POLL_DELAY, MAX_POLL_DELAY),
         );
         context
             .runtime

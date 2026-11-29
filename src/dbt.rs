@@ -22,59 +22,6 @@ use adbc_core::error::{Error, Result};
 use crate::BigQueryStatementOption;
 use crate::error::{invalid_argument, invalid_state};
 
-/// Maps text options to fields in one place for both getters and setters.
-macro_rules! text_slots {
-    ($operation:ty { $($option:ident => $field:ident),+ $(,)? }) => {
-        impl $operation {
-            /// The field `option` names, or `None` when it names no text field of this operation.
-            pub(crate) fn text_slot(
-                &self,
-                option: crate::BigQueryStatementOption,
-            ) -> Option<&Option<String>> {
-                match option {
-                    $(crate::BigQueryStatementOption::$option => Some(&self.$field),)+
-                    _ => None,
-                }
-            }
-
-            pub(crate) fn text_slot_mut(
-                &mut self,
-                option: crate::BigQueryStatementOption,
-            ) -> Option<&mut Option<String>> {
-                match option {
-                    $(crate::BigQueryStatementOption::$option => Some(&mut self.$field),)+
-                    _ => None,
-                }
-            }
-
-            /// A required option's value, or the [`crate::dbt::missing_option`] error naming it.
-            pub(crate) fn required(
-                &self,
-                operation: &str,
-                option: crate::BigQueryStatementOption,
-            ) -> adbc_core::error::Result<&str> {
-                self.text_slot(option)
-                    .and_then(Option::as_deref)
-                    .ok_or_else(|| crate::dbt::missing_option(operation, option))
-            }
-
-            /// Whether any text option is set, which selects this operation. A half-configured
-            /// operation stays selected so it fails naming the missing option rather than
-            /// falling through to the SQL path.
-            #[allow(
-                dead_code,
-                reason = "the Dataproc options split activation between their two submissions, \
-                          since the keys they share select neither"
-            )]
-            pub(crate) fn is_active(&self) -> bool {
-                $(self.$field.is_some())||+
-            }
-        }
-    };
-}
-
-pub(crate) use text_slots;
-
 /// Reports the option a half-configured operation is missing.
 ///
 /// `operation` ("Dataproc batch", "table copy") must be named because operations share option

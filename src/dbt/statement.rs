@@ -2,15 +2,14 @@
 
 use std::sync::Arc;
 
-use adbc_core::error::{Error, Result};
+use adbc_core::error::Result;
 use adbc_core::options::OptionValue;
 use arrow_schema::Schema;
 
 use crate::BigQueryStatementOption;
 use crate::cancellation::Cancellation;
 use crate::error::{
-    driver_defect, invalid_argument, invalid_state, not_implemented, option_value_json,
-    wrong_option_type,
+    invalid_argument, invalid_state, not_implemented, option_value_json, wrong_option_type,
 };
 use crate::options::{bytes_value, enum_value, integer_value, json_object_value, string_value};
 use crate::query::{ExecutionContext, QualifiedTableName, QueryDefaults, StatementQueryOptions};
@@ -20,13 +19,10 @@ use crate::transaction::TransactionState;
 
 use super::csv_load::execute_csv_load;
 use super::csv_seed::CsvSeedOptions;
-use super::dataproc::DataprocOptions;
 use super::dataset_authorization::{DatasetAuthorizationOptions, parse_view_authorizations};
 use super::dataset_location::{DatasetLocationOptions, location_schema};
-use super::gcs::GcsWriteOptions;
 use super::table_copy::TableCopyOptions;
 use super::table_mutation::TableMutationOptions;
-use super::vertex::NotebookExecutionOptions;
 use super::{FinishedJob, missing_option};
 
 /// A pattern matching every statement option [`DbtStatementState`] serves, which lets the generic
@@ -139,8 +135,9 @@ pub(crate) enum SqlDisposition {
     Replace,
 }
 
-/// The selected Python-model operation, shared by execution and conflict diagnostics.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The selected Python-model operation, shared by execution and conflict diagnostics, declared in
+/// execution precedence order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum PythonModelOperation {
     DataprocBatch,
     DataprocClusterJob,
@@ -149,6 +146,29 @@ pub(crate) enum PythonModelOperation {
 }
 
 impl PythonModelOperation {
+    /// The operation `option` selects. The Dataproc region, project and batch ID select none,
+    /// since the notebook job reads them too (see [`crate::dbt::dataproc`]).
+    fn selected_by(option: BigQueryStatementOption) -> Option<Self> {
+        use BigQueryStatementOption as Key;
+        Some(match option {
+            Key::CreateBatchParent | Key::CreateBatchBatchYml => Self::DataprocBatch,
+            Key::DataprocSubmitJobClusterName | Key::DataprocSubmitJobGcsPath => {
+                Self::DataprocClusterJob
+            }
+            Key::NotebookExecuteJobGscPath
+            | Key::NotebookExecuteJobGscBucket
+            | Key::NotebookExecuteJobModelFileName
+            | Key::NotebookExecuteJobModelName
+            | Key::NotebookExecuteJobParent
+            | Key::NotebookExecuteJobProject
+            | Key::NotebookExecuteJobRegion
+            | Key::NotebookExecuteJobServiceAccount
+            | Key::NotebookExecuteJobTemplateId => Self::Notebook,
+            Key::WriteGcsBucket | Key::WriteGcsObjectName | Key::WriteGcsContent => Self::GcsWrite,
+            _ => return None,
+        })
+    }
+
     fn subject(self) -> &'static str {
         match self {
             Self::DataprocBatch => "Dataproc batch submission",
@@ -165,6 +185,51 @@ impl PythonModelOperation {
             Self::Notebook => "adbc.bigquery.notebook_execute_job.*",
             Self::GcsWrite => "adbc.bigquery.write_gcs.*",
         }
+    }
+}
+
+/// The text options of every python-model operation, whose families share keys, and the
+/// `adbc.bigquery.dataproc.pooling_timeout` that bounds them.
+#[derive(Debug, Default)]
+pub(crate) struct PythonModelOptions {
+    /// The options set, each to a non-empty value: an empty one clears it.
+    text: Vec<(BigQueryStatementOption, String)>,
+    /// Zero disables the client-side deadline.
+    pub(super) pooling_timeout_seconds: i64,
+}
+
+impl PythonModelOptions {
+    pub(super) fn get(&self, option: BigQueryStatementOption) -> Option<&str> {
+        self.text
+            .iter()
+            .find_map(|(set, value)| (*set == option).then_some(value.as_str()))
+    }
+
+    fn set(&mut self, option: BigQueryStatementOption, value: String) {
+        self.text.retain(|(set, _)| *set != option);
+        if !value.is_empty() {
+            self.text.push((option, value));
+        }
+    }
+
+    /// A required option's value, or the [`missing_option`] error naming it.
+    pub(super) fn required(
+        &self,
+        operation: &str,
+        option: BigQueryStatementOption,
+    ) -> Result<&str> {
+        self.get(option)
+            .ok_or_else(|| missing_option(operation, option))
+    }
+
+    /// The operation of highest precedence that any option set selects. A half-configured one
+    /// stays selected, so that it fails naming the missing option rather than falling through to
+    /// the SQL path.
+    fn operation(&self) -> Option<PythonModelOperation> {
+        self.text
+            .iter()
+            .filter_map(|(option, _)| PythonModelOperation::selected_by(*option))
+            .min()
     }
 }
 
@@ -185,11 +250,8 @@ pub(crate) struct DbtStatementState {
     dataset_location: DatasetLocationOptions,
     table_mutation: TableMutationOptions,
     table_copy: TableCopyOptions,
-    /// The three dbt 2.0 python-model operations share one mode because their option
-    /// families overlap (see [`crate::dbt::dataproc`]).
-    gcs_write: GcsWriteOptions,
-    dataproc: DataprocOptions,
-    notebook: NotebookExecutionOptions,
+    /// The python-model operations share one mode because their option families overlap.
+    python_model: PythonModelOptions,
 }
 
 impl DbtStatementState {
@@ -269,17 +331,12 @@ impl DbtStatementState {
                 None
             }
             BigQueryStatementOption::DataprocPoolingTimeout => {
-                self.dataproc.pooling_timeout_seconds = parse_pooling_timeout(key, value)?;
+                self.python_model.pooling_timeout_seconds = parse_pooling_timeout(key, value)?;
                 self.python_model_mode()
             }
-            // The python-model text options: one string into the field the key names (an empty
-            // value clears it), through the same slot table the getter reads.
+            // The python-model text options.
             _ => {
-                let value = string_value(key, value)?;
-                let Some(slot) = self.python_model_text_slot_mut(option) else {
-                    return Err(unwired_python_model_option(option));
-                };
-                *slot = (!value.is_empty()).then_some(value);
+                self.python_model.set(option, string_value(key, value)?);
                 self.python_model_mode()
             }
         })
@@ -332,12 +389,7 @@ impl DbtStatementState {
             | BigQueryStatementOption::DataprocPoolingTimeout => {
                 return Err(wrong_option_type(key, option.option_kind(), "a string"));
             }
-            _ => {
-                let Some(slot) = self.python_model_text_slot(option) else {
-                    return Err(unwired_python_model_option(option));
-                };
-                slot.clone()
-            }
+            _ => self.python_model.get(option).map(str::to_owned),
         })
     }
 
@@ -346,27 +398,23 @@ impl DbtStatementState {
     }
 
     pub(crate) fn pooling_timeout_seconds(&self) -> i64 {
-        self.dataproc.pooling_timeout_seconds
+        self.python_model.pooling_timeout_seconds
     }
 
-    /// Enters `mode`, clearing the options of every other dbt mode; `None` clears them all.
+    /// Enters `mode`, clearing the options of every other dbt mode; `None` clears them all. A
+    /// table metadata update is no mode, so it is kept.
     pub(crate) fn enter_mode(&mut self, mode: Option<DbtMode>) {
-        if mode != Some(DbtMode::CsvSeed) {
-            self.csv_seed = Default::default();
-        }
-        if mode != Some(DbtMode::DatasetAuthorization) {
-            self.dataset_authorization = Default::default();
-        }
-        if mode != Some(DbtMode::DatasetLocation) {
-            self.dataset_location = Default::default();
-        }
-        if mode != Some(DbtMode::TableCopy) {
-            self.table_copy = Default::default();
-        }
-        if mode != Some(DbtMode::PythonModel) {
-            self.gcs_write = Default::default();
-            self.dataproc = Default::default();
-            self.notebook = Default::default();
+        let previous = std::mem::take(self);
+        self.table_mutation = previous.table_mutation;
+        match mode {
+            Some(DbtMode::CsvSeed) => self.csv_seed = previous.csv_seed,
+            Some(DbtMode::DatasetAuthorization) => {
+                self.dataset_authorization = previous.dataset_authorization;
+            }
+            Some(DbtMode::DatasetLocation) => self.dataset_location = previous.dataset_location,
+            Some(DbtMode::TableCopy) => self.table_copy = previous.table_copy,
+            Some(DbtMode::PythonModel) => self.python_model = previous.python_model,
+            None => {}
         }
     }
 
@@ -375,10 +423,11 @@ impl DbtStatementState {
         self.table_copy.is_active().then_some(DbtMode::TableCopy)
     }
 
-    /// A configured python-model operation leaves every other execution mode. The three
-    /// python-model families do not clear one another: execution precedence picks between them.
+    /// A configured python-model operation leaves every other execution mode. The python-model
+    /// families do not clear one another: execution precedence picks between them.
     fn python_model_mode(&self) -> Option<DbtMode> {
-        self.python_model_operation()
+        self.python_model
+            .operation()
             .is_some()
             .then_some(DbtMode::PythonModel)
     }
@@ -390,7 +439,7 @@ impl DbtStatementState {
         {
             return SqlDisposition::Drop;
         }
-        let python_model = self.python_model_operation().is_some();
+        let python_model = self.python_model.operation().is_some();
         if python_model && matches_placeholder(query, &["select", "1"]) {
             return SqlDisposition::Drop;
         }
@@ -418,7 +467,7 @@ impl DbtStatementState {
         } else if self.table_copy.is_active() {
             Some(DbtOperation::TableCopy)
         } else {
-            self.python_model_operation().map(DbtOperation::PythonModel)
+            self.python_model.operation().map(DbtOperation::PythonModel)
         }
     }
 
@@ -517,7 +566,8 @@ impl DbtStatementState {
     /// through [`Self::reject_pending_table_mutation`].
     fn execute_table_mutation(&self, statement: &DbtExecution<'_>) -> Result<OptionOnlyOutcome> {
         let competing = self
-            .python_model_operation()
+            .python_model
+            .operation()
             .map(PythonModelOperation::option_family)
             .or_else(|| {
                 self.table_copy
@@ -573,63 +623,27 @@ impl DbtStatementState {
             .transaction
             .require_autocommit(selected.subject())?;
         refuse_dry_run(statement, selected.subject())?;
+        let options = &self.python_model;
+        let context = statement.context;
         let job = statement.cancellation.run(|operation| match selected {
-            PythonModelOperation::DataprocBatch => self
-                .dataproc
-                .execute_batch(statement.context, operation)
-                .map(Some),
-            PythonModelOperation::DataprocClusterJob => self
-                .dataproc
-                .execute_cluster_job(statement.context, operation)
-                .map(Some),
-            PythonModelOperation::Notebook => self
-                .notebook
-                .execute(statement.context, &self.dataproc, operation)
-                .map(Some),
-            PythonModelOperation::GcsWrite => self
-                .gcs_write
-                .execute(statement.context, operation)
-                .map(|()| None),
+            PythonModelOperation::DataprocBatch => {
+                options.execute_batch(context, operation).map(Some)
+            }
+            PythonModelOperation::DataprocClusterJob => {
+                options.execute_cluster_job(context, operation).map(Some)
+            }
+            PythonModelOperation::Notebook => {
+                options.execute_notebook(context, operation).map(Some)
+            }
+            PythonModelOperation::GcsWrite => {
+                options.write_gcs_object(context, operation).map(|()| None)
+            }
         })?;
         Ok(OptionOnlyOutcome {
             rows_affected: None,
             job,
             rows: None,
         })
-    }
-
-    /// The configured Python-model operation in execution precedence order. Shared Dataproc
-    /// options (region, project, batch ID, timeout) select no operation on their own.
-    fn python_model_operation(&self) -> Option<PythonModelOperation> {
-        if self.dataproc.batch_is_active() {
-            Some(PythonModelOperation::DataprocBatch)
-        } else if self.dataproc.cluster_job_is_active() {
-            Some(PythonModelOperation::DataprocClusterJob)
-        } else if self.notebook.is_active() {
-            Some(PythonModelOperation::Notebook)
-        } else if self.gcs_write.is_active() {
-            Some(PythonModelOperation::GcsWrite)
-        } else {
-            None
-        }
-    }
-
-    /// Looks up a text option across the disjoint python-model option families.
-    fn python_model_text_slot(&self, option: BigQueryStatementOption) -> Option<&Option<String>> {
-        self.gcs_write
-            .text_slot(option)
-            .or_else(|| self.dataproc.text_slot(option))
-            .or_else(|| self.notebook.text_slot(option))
-    }
-
-    fn python_model_text_slot_mut(
-        &mut self,
-        option: BigQueryStatementOption,
-    ) -> Option<&mut Option<String>> {
-        self.gcs_write
-            .text_slot_mut(option)
-            .or_else(|| self.dataproc.text_slot_mut(option))
-            .or_else(|| self.notebook.text_slot_mut(option))
     }
 }
 
@@ -677,15 +691,6 @@ fn destination_table<'a>(
                 BigQueryStatementOption::DestinationTable,
             )
         })
-}
-
-/// A python-model text option [`dbt_statement_option`] lists but no slot table claims. Unreachable
-/// (a round-trip test walks every key), but reported as an error rather than a panic.
-fn unwired_python_model_option(option: BigQueryStatementOption) -> Error {
-    driver_defect(format_args!(
-        "BigQuery option {} was accepted but not applied to the python model configuration",
-        option.as_str()
-    ))
 }
 
 impl From<FinishedJob> for OptionOnlyOutcome {
