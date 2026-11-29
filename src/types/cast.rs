@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use adbc_core::error::{Result, Status};
+use adbc_core::error::Result;
 use arrow_array::builder::GenericByteBuilder;
 use arrow_array::cast::AsArray;
 use arrow_array::types::{
@@ -32,7 +32,7 @@ use arrow_data::ArrayData;
 use arrow_data::transform::MutableArrayData;
 use arrow_schema::{DataType, IntervalUnit, TimeUnit};
 
-use crate::error::error;
+use crate::error::invalid_data;
 use crate::types::decimal::spans_full_physical_domain;
 use crate::types::temporal::{MILLISECONDS_PER_DAY, nanoseconds_to_microseconds};
 
@@ -42,13 +42,10 @@ type CastResult = std::result::Result<ArrayRef, String>;
 /// Casts an ingest column to `data_type`, the normalized BigQuery Arrow type of its field.
 pub(crate) fn cast_column(column: &ArrayRef, data_type: &DataType, name: &str) -> Result<ArrayRef> {
     cast_array(column, data_type).map_err(|reason| {
-        error(
-            format!(
-                "failed to normalize BigQuery ingest column {name:?} from {} to {data_type}: {reason}",
-                column.data_type()
-            ),
-            Status::InvalidData,
-        )
+        invalid_data(format!(
+            "failed to normalize BigQuery ingest column {name:?} from {} to {data_type}: {reason}",
+            column.data_type()
+        ))
     })
 }
 

@@ -112,18 +112,17 @@ pub(crate) fn request_error(context: &str, source: &reqwest::Error) -> Error {
 /// are handled separately because their causes may quote secrets.
 fn transport_causes(source: &reqwest::Error) -> String {
     let mut causes: Vec<String> = Vec::new();
-    for cause in chain(source).skip(1) {
-        let text = cause.to_string();
+    for text in chain(source).skip(1).map(ToString::to_string) {
         // Hyper's wrappers often repeat their source's text; skip causes already reported.
-        if text.is_empty() || causes.iter().any(|reported| reported.contains(&text)) {
-            continue;
+        if !text.is_empty() && !causes.iter().any(|reported| reported.contains(&text)) {
+            causes.push(text);
         }
-        causes.push(text);
     }
     if causes.is_empty() {
-        return String::new();
+        String::new()
+    } else {
+        format!(" (caused by: {})", causes.join(": "))
     }
-    format!(" (caused by: {})", causes.join(": "))
 }
 
 /// Maps a REST status code to the status [`code_status`] gives the gRPC code it canonically

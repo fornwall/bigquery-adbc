@@ -5,10 +5,10 @@
 
 use std::sync::Arc;
 
-use adbc_core::error::{Result, Status};
+use adbc_core::error::Result;
 use arrow_schema::{DataType, Field, Fields, Metadata, Schema, SchemaRef};
 
-use crate::error::{error, not_implemented};
+use crate::error::{invalid_data, not_implemented};
 use crate::identifiers::write_quoted_identifier;
 use crate::rest::model::{TableFieldSchema, TableSchema};
 use crate::types::decimal::{BigQueryDecimalType, bigquery_decimal_data_type};
@@ -50,27 +50,21 @@ fn convert_field_inner(field: &TableFieldSchema, depth: usize) -> Result<Field> 
     // overflow aborts the host rather than unwinding through the FFI guard. The later type
     // literal and row-builder walks see only fields that passed this check.
     if depth > MAX_SCHEMA_NESTING_DEPTH {
-        return Err(error(
-            format!(
-                "BigQuery result field {:?} is nested {depth} levels deep; the maximum is \
+        return Err(invalid_data(format!(
+            "BigQuery result field {:?} is nested {depth} levels deep; the maximum is \
                  {MAX_SCHEMA_NESTING_DEPTH}",
-                field.name
-            ),
-            Status::InvalidData,
-        ));
+            field.name
+        )));
     }
     if !matches!(
         field.mode.as_str(),
         "" | "NULLABLE" | "REQUIRED" | "REPEATED"
     ) {
-        return Err(error(
-            format!(
-                "BigQuery returned unknown mode {:?} for field {:?}; expected NULLABLE, \
+        return Err(invalid_data(format!(
+            "BigQuery returned unknown mode {:?} for field {:?}; expected NULLABLE, \
                  REQUIRED, or REPEATED",
-                field.mode, field.name
-            ),
-            Status::InvalidData,
-        ));
+            field.mode, field.name
+        )));
     }
 
     let kind = BigQueryType::from_rest(&field.r#type).ok_or_else(|| {
@@ -82,22 +76,16 @@ fn convert_field_inner(field: &TableFieldSchema, depth: usize) -> Result<Field> 
     })?;
 
     if kind != BigQueryType::Struct && !field.fields.is_empty() {
-        return Err(error(
-            format!(
-                "BigQuery field {:?} of type {} unexpectedly has nested fields",
-                field.name, field.r#type
-            ),
-            Status::InvalidData,
-        ));
+        return Err(invalid_data(format!(
+            "BigQuery field {:?} of type {} unexpectedly has nested fields",
+            field.name, field.r#type
+        )));
     }
     if kind != BigQueryType::Range && field.range_element_type.is_some() {
-        return Err(error(
-            format!(
-                "BigQuery field {:?} of type {} unexpectedly has a RANGE element type",
-                field.name, field.r#type
-            ),
-            Status::InvalidData,
-        ));
+        return Err(invalid_data(format!(
+            "BigQuery field {:?} of type {} unexpectedly has a RANGE element type",
+            field.name, field.r#type
+        )));
     }
     // The canonical temporal types are microsecond, so a column declaring more sub-second digits
     // would decode wrongly rather than fail. BigQuery does not yet accept such columns ("Timestamp
@@ -122,23 +110,17 @@ fn convert_field_inner(field: &TableFieldSchema, depth: usize) -> Result<Field> 
                 .as_ref()
                 .map(|element| element.r#type.as_str())
                 .ok_or_else(|| {
-                    error(
-                        format!(
-                            "BigQuery RANGE field {:?} is missing its element type",
-                            field.name
-                        ),
-                        Status::InvalidData,
-                    )
+                    invalid_data(format!(
+                        "BigQuery RANGE field {:?} is missing its element type",
+                        field.name
+                    ))
                 })?;
             let Some(element) = RangeElement::from_rest(element_name) else {
-                return Err(error(
-                    format!(
-                        "BigQuery RANGE field {:?} has unsupported element type \
+                return Err(invalid_data(format!(
+                    "BigQuery RANGE field {:?} has unsupported element type \
                          {element_name}; use DATE, DATETIME, or TIMESTAMP",
-                        field.name
-                    ),
-                    Status::InvalidData,
-                ));
+                    field.name
+                )));
             };
             let element_data_type = element.canonical_arrow_type();
             let fields: Fields = vec![
@@ -244,13 +226,10 @@ fn field_metadata(
     if field.max_length < 0
         || (field.max_length > 0 && !matches!(kind, BigQueryType::String | BigQueryType::Bytes))
     {
-        return Err(error(
-            format!(
-                "BigQuery field {:?} of type {} has invalid max length {}",
-                field.name, field.r#type, field.max_length
-            ),
-            Status::InvalidData,
-        ));
+        return Err(invalid_data(format!(
+            "BigQuery field {:?} of type {} has invalid max length {}",
+            field.name, field.r#type, field.max_length
+        )));
     }
 
     let mut metadata = Metadata::new()
@@ -312,14 +291,11 @@ fn declared_decimal_shape(
         return Ok(None);
     }
     bigquery_decimal_data_type(bigquery_type, field.precision, field.scale).map_err(|reason| {
-        error(
-            format!(
-                "BigQuery {} field {:?} has invalid decimal shape: {reason}",
-                bigquery_type.name(),
-                field.name
-            ),
-            Status::InvalidData,
-        )
+        invalid_data(format!(
+            "BigQuery {} field {:?} has invalid decimal shape: {reason}",
+            bigquery_type.name(),
+            field.name
+        ))
     })?;
     Ok(Some((field.precision.to_string(), field.scale.to_string())))
 }

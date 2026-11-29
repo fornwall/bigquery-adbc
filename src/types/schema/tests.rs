@@ -1,3 +1,4 @@
+use adbc_core::error::Status;
 use arrow_schema::{IntervalUnit, TimeUnit};
 
 use crate::test_support::schema::{field, field_mode, range_field, record, table_schema};

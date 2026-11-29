@@ -86,6 +86,10 @@ pub(crate) fn not_implemented(message: impl Into<String>) -> Error {
     error(message, Status::NotImplemented)
 }
 
+pub(crate) fn invalid_data(message: impl Into<String>) -> Error {
+    error(message, Status::InvalidData)
+}
+
 /// The failure to read a file the caller named, such as a credential file or a dbt seed.
 ///
 /// A path that names nothing readable, or a file that is not what the option describes, does not
@@ -225,12 +229,11 @@ pub(crate) fn query_error(
 /// when its location is. Idempotent, since nested completion and polling boundaries may see the
 /// same failure.
 pub(crate) fn with_job_link(mut failure: Error, reference: Option<&JobReference>) -> Error {
-    let Some(reference) = reference else {
+    let Some(reference) = reference
+        .filter(|reference| !reference.project_id.is_empty() && !reference.job_id.is_empty())
+    else {
         return failure;
     };
-    if reference.project_id.is_empty() || reference.job_id.is_empty() {
-        return failure;
-    }
     let details = failure.details.get_or_insert_default();
     if !details.iter().any(|(key, _)| key == DETAIL_JOB_ID) {
         details.push((DETAIL_JOB_ID.to_owned(), job_name(reference).into_bytes()));
