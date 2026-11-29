@@ -67,8 +67,7 @@ pub(crate) struct IngestContext<'a> {
     /// The dataset an unqualified target lands in: the statement's default dataset, else the
     /// connection's current schema.
     pub(crate) current_schema: Option<&'a str>,
-    /// The database location: the one execution setting ingest DDL carries (see
-    /// [`run_ingest_ddl`]).
+    /// The database location: the one execution setting ingest DDL carries (see [`Target::run_ddl`]).
     pub(crate) location: Option<&'a str>,
     pub(crate) operation: &'a Operation,
 }
