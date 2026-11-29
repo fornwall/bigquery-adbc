@@ -16,6 +16,11 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   wide-row REST decode benchmark took 70% longer. [Build and measurements](https://github.com/fornwall/bigquery-adbc/blob/main/docs/BINARY-SIZE.md#release-optimization-level).
 - Patched dbt preserves nested column descriptions and policy tags in `persist_docs`.
   Reading authorized-view options uses fewer allocations.
+- Patched dbt tracks dbt main at `2aaa2a3316`. It reruns a statement, seed or copy whose job
+  failed with a transient `adbc.bigquery.job.error_reason`, up to `job_retries` times, and an
+  unknown BigQuery table type fails relation listing instead of panicking.
+- The Storage Read LZ4 decoder uses `lz4_flex` 0.14.2, which no longer computes an
+  out-of-bounds pointer when a match ends exactly at the end of the output.
 - Building from source requires Rust 1.100.1. The driver uses the published ADBC 0.25.0,
   Arrow 60.2.0, Google Cloud BigQuery 0.20.0, auth 1.19.0 and GAX 1.15.0 crates. Rust
   dependents use `adbc_core` 0.25.0 and no longer need Arrow `[patch.crates-io]` entries.
