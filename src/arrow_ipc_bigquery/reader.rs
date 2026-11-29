@@ -30,7 +30,7 @@ use arrow_array::{RecordBatch, RecordBatchOptions, make_array};
 use arrow_buffer::Buffer;
 use arrow_data::{ArrayData, ArrayDataBuilder};
 use arrow_schema::{
-    ArrowError, DataType, Field, FieldRef, IntervalUnit, Schema, SchemaRef, TimeUnit,
+    ArrowError, DataType, Field, FieldRef, Fields, IntervalUnit, Schema, SchemaRef, TimeUnit,
 };
 
 use super::compression::decompress_buffer;
@@ -124,36 +124,31 @@ pub(crate) fn decode_schema(encoded: &[u8]) -> Result<SchemaRef, ArrowError> {
             "BigQuery read-session schema contained only an Arrow IPC end marker",
         ));
     };
-    let schema = match frame.header {
-        MessageHeader::Schema(schema) => {
-            if frame.body_length != 0 {
-                return Err(ipc_error(
-                    "Arrow IPC schema message unexpectedly has a body",
-                ));
-            }
-            Arc::new(decode_arrow_schema(schema))
-        }
-        MessageHeader::RecordBatch(_) => {
-            return Err(ipc_error(
-                "BigQuery read-session schema contained a record batch",
-            ));
-        }
+    let MessageHeader::Schema(schema) = frame.header else {
+        return Err(ipc_error(
+            "BigQuery read-session schema contained a record batch",
+        ));
     };
-
+    if frame.body_length != 0 {
+        return Err(ipc_error(
+            "Arrow IPC schema message unexpectedly has a body",
+        ));
+    }
     let trailing = encoded
         .get(frame.length..)
         .ok_or_else(|| ipc_error("invalid Arrow IPC schema message length"))?;
-    if !trailing.is_empty() {
-        match parse_frame(trailing)? {
-            Frame::End { length } if length == trailing.len() => {}
-            _ => {
-                return Err(ipc_error(
-                    "BigQuery read-session schema contains trailing bytes",
-                ));
-            }
-        }
+    if !trailing.is_empty()
+        && !matches!(parse_frame(trailing)?, Frame::End { length } if length == trailing.len())
+    {
+        return Err(ipc_error(
+            "BigQuery read-session schema contains trailing bytes",
+        ));
     }
-    Ok(schema)
+    let fields = schema.fields.into_iter().map(decode_field);
+    Ok(Arc::new(Schema::new_with_metadata(
+        fields.collect::<Fields>(),
+        decode_metadata(schema.metadata),
+    )))
 }
 
 /// Decodes the one complete record-batch message carried by a BigQuery `ReadRowsResponse`.
@@ -179,15 +174,6 @@ pub(crate) fn decode_record_batch_message(
             "BigQuery Storage Read record batch contained an Arrow IPC schema message",
         )),
     }
-}
-
-fn decode_arrow_schema(encoded: format::SchemaMessage<'_>) -> Schema {
-    let fields = encoded
-        .fields
-        .into_iter()
-        .map(decode_field)
-        .collect::<Vec<_>>();
-    Schema::new_with_metadata(fields, decode_metadata(encoded.metadata))
 }
 
 /// Completes one parsed field's Arrow type from its children, whose count the format parser has
