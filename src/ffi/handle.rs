@@ -394,9 +394,8 @@ unsafe fn dispatch_erased<S>(
     unsafe { finish(outcome, error) }
 }
 
-/// Run `f` on the locked state behind a handle's slot. Entry points also use it for a second
-/// handle besides the one they dispatch on, such as the database `ConnectionInit` reads, inside
-/// their own panic containment. The caller must still check readiness.
+/// Run `f` on the locked state behind a handle's slot, without containing panics. The caller
+/// must still check readiness.
 ///
 /// # Safety
 /// `slot` must satisfy [`acquire`]'s contract.

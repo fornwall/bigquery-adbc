@@ -258,7 +258,8 @@ pub(super) unsafe extern "C" fn cancel_handle<H: FfiHandle>(
 }
 
 /// Run `f` on the locked state behind a second handle that an entry point uses besides the one
-/// it dispatches on. The caller must still check readiness.
+/// it dispatches on, such as the database `ConnectionInit` reads, inside the entry point's panic
+/// containment. The caller must still check readiness.
 ///
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
