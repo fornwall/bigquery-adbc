@@ -17,6 +17,15 @@ def _vendor_version() -> str:
     return f"google-cloud-bigquery {version}"
 
 
+# Column types in upstream's ad-hoc DDL, as (upstream text, GoogleSQL replacement).
+_QUERY_OVERRIDES = {
+    "TestConnection.test_get_table_schema_catalog": ("(spam INT, eggs VARCHAR)", "(spam INT64, eggs STRING)"),
+    "TestConnection.test_get_table_schema_schema": ("(spam INT, eggs VARCHAR)", "(spam INT64, eggs STRING)"),
+    "TestStatement.sample_table": ("(id INT, value VARCHAR)", "(id INT64, value STRING)"),
+    "TestStatement.test_rows_affected.create_table": ("(id INT)", "(id INT64)"),
+}
+
+
 class BigQueryQuirks(model.DriverQuirks):
     """Driver Foundry configuration for the BigQuery ADBC driver."""
 
@@ -91,29 +100,11 @@ class BigQueryQuirks(model.DriverQuirks):
         return quirks.split_statement(statement)
 
     def query_override(self, context: str, default: str) -> str:
-        overrides = {
-            "TestConnection.test_get_table_schema_catalog": (
-                "(spam INT, eggs VARCHAR)",
-                "(spam INT64, eggs STRING)",
-            ),
-            "TestConnection.test_get_table_schema_schema": (
-                "(spam INT, eggs VARCHAR)",
-                "(spam INT64, eggs STRING)",
-            ),
-            "TestStatement.sample_table": (
-                "(id INT, value VARCHAR)",
-                "(id INT64, value STRING)",
-            ),
-            "TestStatement.test_rows_affected.create_table": (
-                "(id INT)",
-                "(id INT64)",
-            ),
-        }
-        if context in overrides:
-            original, replacement = overrides[context]
-            assert original in default, f"pinned Driver Foundry changed {context}: {default!r}"
-            return default.replace(original, replacement)
-        return super().query_override(context, default)
+        if context not in _QUERY_OVERRIDES:
+            return super().query_override(context, default)
+        original, replacement = _QUERY_OVERRIDES[context]
+        assert original in default, f"pinned Driver Foundry changed {context}: {default!r}"
+        return default.replace(original, replacement)
 
     @property
     def sample_ddl_constraints(self) -> list[str]:
