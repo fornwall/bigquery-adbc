@@ -98,8 +98,8 @@ against a local keep-alive server. Reuse took 23.8 million. On live BigQuery wit
 the median difference between a later database's first and second `SELECT 1` was 160 ms with a
 fresh pool and 125 ms with reuse (four runs of eleven databases each, Linux x86-64).
 
-To reproduce the baseline, make `IdlePools::take` in [the REST client](../src/rest/client.rs)
-return `None`. Run the local and live measurements on each build:
+To reproduce the baseline, make `pooled_rest_client` in [the REST client](../src/rest/client.rs)
+build a new pool instead of taking an idle one. Run the local and live measurements on each build:
 
 ```sh
 cargo test --locked --release --lib --no-run

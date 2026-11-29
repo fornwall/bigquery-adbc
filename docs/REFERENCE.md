@@ -253,7 +253,7 @@ is configured).
 
 ## Errors
 
-A failed job's message names the project, location and ID and includes a console link. Use
+A failed job's message names the project, location and ID and ends with a console link. Use
 `AdbcErrorGetDetail` to distinguish a confirmed failure from an unknown outcome.
 
 | Detail | Meaning |
@@ -479,7 +479,9 @@ and releasing them in the child leaks their inherited storage. A blocking Rust c
 inherited object panics.
 
 Arrow C Data and Stream producers must provide valid memory for every pointer and length.
-The driver can validate descriptors but cannot infer an allocation's actual capacity.
+The driver can validate descriptors but cannot infer an allocation's actual capacity. A bound
+stream that its producer releases, or whose `get_next` it clears, while the driver reads it fails
+the next read.
 
 ## Rust API
 

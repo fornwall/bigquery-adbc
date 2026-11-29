@@ -23,7 +23,7 @@ flowchart LR
 1. [Statements](../src/statement.rs) hold SQL, options and bound parameters. The
    [parameter converter](../src/parameters) maps Arrow fields and values to GoogleSQL types.
 2. The [query planner](../src/query/plan.rs) selects `jobs.query` for ordinary SQL or
-   `jobs.insert` for dry runs and job-only options. The [REST client](../src/rest/jobs.rs)
+   `jobs.insert` for dry runs and job-only options. The [job client](../src/rest/jobs.rs)
    retries submissions and recovers jobs after lost responses.
 3. The [result reader](../src/query/reader.rs) uses REST for a complete first page. For
    paginated results it tries Storage Read before returning rows. Both paths use the schema
@@ -35,7 +35,7 @@ flowchart LR
 ## Bulk ingest
 
 [Ingestion](../src/ingest.rs) resolves the target and checks its schema. For appends,
-[alignment](../src/ingest/align) applies destination types and column limits.
+[alignment](../src/ingest/align.rs) applies destination types and column limits.
 [Normalization](../src/ingest/normalize) converts input in request-sized windows.
 The [writer](../src/ingest/write) encodes the rows as Arrow IPC and commits a pending stream.
 Rows become visible together. Table creation, truncation or replacement is a separate request.
@@ -49,7 +49,7 @@ Rows become visible together. Table creation, truncation or replacement is a sep
 | [clients](../src/clients.rs), [rest](../src/rest) | Service clients, REST requests and wire models. Closed databases can pass idle REST pools to the next database on the same driver. |
 | [rows](../src/rows), [storage_read](../src/storage_read), [Arrow IPC codec](../src/arrow_ipc_bigquery) | Decode REST JSON and Storage API Arrow messages. The codec implements the IPC subset BigQuery uses. |
 | [connection](../src/connection), [types](../src/types) | Metadata discovery, table schemas, statistics and Arrow type mappings. |
-| [transaction](../src/transaction.rs), [cancellation](../src/cancellation) | Session state shared by a connection and its statements, local cancellation and remote job cancellation. |
+| [transaction](../src/transaction.rs), [cancellation](../src/cancellation.rs) | Session state shared by a connection and its statements, local cancellation and remote job cancellation. |
 | [dbt](../src/dbt) | dbt's option-only operations, including seeds, copies and Python-model submissions. |
 | [error](../src/error), [diagnostics](../src/diag.rs) | ADBC status and details, and opt-in stderr logging. Validation messages omit credentials and row values. |
 

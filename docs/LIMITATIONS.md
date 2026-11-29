@@ -24,6 +24,6 @@ The [driver reference](REFERENCE.md) lists supported operations and input types.
 The [emulator runner](../CONTRIBUTING.md#bigquery-emulator) supports Rust and Python DB-API
 tests. Other client suites and the ignored FFI live tests require BigQuery.
 
-The SmallQuery emulator rejects Storage Read's job-end snapshot. The driver falls back to REST, so the smoke
+The emulator rejects Storage Read's job-end snapshot. The driver falls back to REST, so the smoke
 test that asserts a Storage Read path fails. Tests of real credentials, IAM, Cloud Storage,
 regional placement and service-specific responses explicitly require BigQuery.
