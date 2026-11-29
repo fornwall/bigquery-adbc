@@ -4,7 +4,7 @@ use arrow_array::{ArrayRef, Int64Array, RecordBatchIterator};
 use arrow_schema::Field;
 
 use super::*;
-use crate::ffi::test_support::{edit_stream, nested_struct_array, null};
+use crate::ffi::test_support::{bound_reader, edit_stream, nested_struct_array, null};
 use crate::test_support::errors::{assert_failure, assert_message};
 
 fn node(length: i64, buffers: &[*const c_void], children: &[*const RawArray]) -> RawArray {
@@ -40,13 +40,6 @@ unsafe fn column_shape(column: &RawArray, data_type: DataType) -> std::result::R
     let columns = [std::ptr::from_ref(column)];
     // SAFETY: The root's pointer arrays are locals, and the caller vouches for its column.
     unsafe { shape_of(&node(1, &validity, &columns), data_type) }
-}
-
-/// Take `stream` as a bound stream would, and validate it into a reader.
-fn bound_reader(stream: &mut FFI_ArrowArrayStream) -> Result<BoundStreamReader> {
-    // SAFETY: Test streams retain their producer ownership and valid callback outputs, whose
-    // declared shape the reader checks before using a batch.
-    unsafe { BoundStreamReader::new(take_stream(stream).unwrap()) }
 }
 
 #[test]

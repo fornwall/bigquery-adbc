@@ -15,6 +15,7 @@ use arrow_schema::Field;
 use super::abi::{ADBC_ERROR_INIT, ADBC_STATUS_OK, AdbcDatabase, AdbcError, AdbcStatusCode};
 use super::database::database_init;
 use super::handle::dispatch;
+use super::import::BoundStreamReader;
 use super::options::{FfiHandle, get_option, new_handle, release_handle, set_option};
 
 /// Run the driver's release callback on an out parameter, when one was set.
@@ -298,6 +299,14 @@ pub(super) fn nested_schema(depth: usize, released: &'static AtomicUsize) -> FFI
     // SAFETY: SchemaParts has ArrowSchema's layout, and root is a live schema whose release
     // callback owns everything it reaches. from_raw moves it out, leaving root released.
     unsafe { FFI_ArrowSchema::from_raw((&raw mut root).cast::<FFI_ArrowSchema>()) }
+}
+
+/// Take `stream` as a bind does, and validate it into a reader.
+pub(super) fn bound_reader(stream: &mut FFI_ArrowArrayStream) -> Result<BoundStreamReader> {
+    let taken = std::mem::replace(stream, FFI_ArrowArrayStream::empty());
+    // SAFETY: Test streams keep their producer's ownership and valid callback outputs, whose
+    // declared shape the reader checks before using a batch.
+    unsafe { BoundStreamReader::new(taken) }
 }
 
 /// An Arrow C stream's callback table and private data, for [`edit_stream`].

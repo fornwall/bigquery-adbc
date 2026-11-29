@@ -5,7 +5,7 @@
 
 use std::ffi::{c_char, c_void};
 
-use adbc_core::error::{Error, Result};
+use adbc_core::error::Result;
 use adbc_core::options::{OptionStatement, OptionValue};
 use adbc_core::{Connection, Optionable, Statement};
 use arrow_array::RecordBatch;
@@ -13,12 +13,10 @@ use arrow_array::ffi::{FFI_ArrowArray, FFI_ArrowSchema};
 use arrow_array::ffi_stream::FFI_ArrowArrayStream;
 use arrow_schema::DataType;
 
-use super::abi::{
-    ADBC_STATUS_OK, AdbcConnection, AdbcError, AdbcPartitions, AdbcStatement, AdbcStatusCode,
-};
-use super::guard::{byte_slice, catch, missing_argument, required_output, required_str, write_out};
+use super::abi::{AdbcConnection, AdbcError, AdbcPartitions, AdbcStatement, AdbcStatusCode};
+use super::guard::{byte_slice, catch, required_output, required_str, write_out};
 use super::handle::{Exported, check_empty, finish, install, published_progress};
-use super::import::{BoundStreamReader, check_schema, import_struct, take_stream};
+use super::import::{BoundStreamReader, check_schema, import_struct, take};
 use super::options::{FfiHandle, get_option_double, slot_of, with_handle, with_state};
 use super::stream::{export_reader, write_schema};
 use crate::error::invalid_argument;
@@ -97,28 +95,25 @@ pub(super) unsafe extern "C" fn statement_get_option_double(
     value: *mut f64,
     error: *mut AdbcError,
 ) -> AdbcStatusCode {
+    // Parsing the key cannot panic, so only the progress read is contained.
+    // SAFETY: The caller keeps the NUL-terminated key readable for this call, or null is rejected.
+    let read: fn(&ExecutionProgress) -> f64 =
+        match unsafe { required_str(key, "key") }.map(OptionStatement::from) {
+            Ok(OptionStatement::Progress) => ExecutionProgress::current,
+            Ok(OptionStatement::MaxProgress) => ExecutionProgress::maximum,
+            // SAFETY: The caller supplies a live handle/key and disjoint writable outputs.
+            Ok(_) => return unsafe { get_option_double(statement, key, value, error) },
+            // SAFETY: the caller provides initialized, exclusively writable error storage or null.
+            Err(failure) => return unsafe { finish(Err(failure), error) },
+        };
     let answered = catch(|| {
-        // SAFETY: The caller keeps the NUL-terminated key readable for this call, or null is
-        // rejected.
-        let read: fn(&ExecutionProgress) -> f64 =
-            match OptionStatement::from(unsafe { required_str(key, "key") }?) {
-                OptionStatement::Progress => ExecutionProgress::current,
-                OptionStatement::MaxProgress => ExecutionProgress::maximum,
-                _ => return Ok(false),
-            };
         // SAFETY: The caller keeps the statement struct live for the call.
         let found = unsafe { published_progress::<State>(slot_of(statement), KIND, read) }?;
         // SAFETY: The caller grants exclusive scalar output storage; write_out rejects null.
-        unsafe { write_out(value, found, "value") }?;
-        Ok(true)
+        unsafe { write_out(value, found, "value") }
     });
-    match answered {
-        Ok(true) => ADBC_STATUS_OK,
-        // SAFETY: The caller supplies a live handle/key and disjoint writable scalar/error outputs.
-        Ok(false) => unsafe { get_option_double(statement, key, value, error) },
-        // SAFETY: the caller provides initialized, exclusively writable error storage or null.
-        Err(failure) => unsafe { finish(Err(failure), error) },
-    }
+    // SAFETY: the caller provides initialized, exclusively writable error storage or null.
+    unsafe { finish(answered, error) }
 }
 
 /// # Safety
@@ -173,10 +168,7 @@ pub(super) unsafe extern "C" fn statement_cancel(
     unsafe { super::handle::cancel::<State>(slot_of(statement), KIND, error) }
 }
 
-/// `AdbcStatementBind`.
-///
-/// Take ownership of both inputs before validation, including when binding fails. Null or
-/// released inputs have no ownership to transfer and are rejected before Arrow's importer.
+/// `AdbcStatementBind`, which takes both inputs before anything else, as [`take`] explains.
 ///
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
@@ -186,33 +178,28 @@ pub(super) unsafe extern "C" fn statement_bind(
     schema: *mut FFI_ArrowSchema,
     error: *mut AdbcError,
 ) -> AdbcStatusCode {
-    // Do not hold a shared reference across `from_raw`: it writes to the source struct.
-    // SAFETY: Short-circuiting excludes null; the caller keeps the initialized array struct
-    // readable.
-    let taken_values = if values.is_null() || unsafe { (*values).release().is_none() } {
-        None
-    } else {
-        // SAFETY: The caller transfers this live array exclusively; from_raw marks its former
-        // struct released.
-        Some(unsafe { FFI_ArrowArray::from_raw(values) })
-    };
-    // SAFETY: Short-circuiting excludes null; the caller keeps the initialized schema struct
-    // readable.
-    let taken_schema = if schema.is_null() || unsafe { (*schema).release().is_none() } {
-        None
-    } else {
-        // SAFETY: The caller transfers this live schema exclusively; from_raw marks its former
-        // struct released.
-        Some(unsafe { FFI_ArrowSchema::from_raw(schema) })
+    // SAFETY: The caller transfers both inputs exclusively, with their producers' contracts.
+    let (values, schema) = unsafe {
+        (
+            take(
+                values,
+                "values",
+                FFI_ArrowArray::release,
+                FFI_ArrowArray::from_raw,
+            ),
+            take(
+                schema,
+                "schema",
+                FFI_ArrowSchema::release,
+                FFI_ArrowSchema::from_raw,
+            ),
+        )
     };
     // SAFETY: The caller grants statement/error access; the moved arrays retain producer-owned
     // buffers matching fields.
     unsafe {
         with_state(statement, error, move |state| {
-            let values =
-                taken_values.ok_or_else(|| unusable_bind_argument("values", values.is_null()))?;
-            let schema =
-                taken_schema.ok_or_else(|| unusable_bind_argument("schema", schema.is_null()))?;
+            let (values, schema) = (values?, schema?);
             let data_type = check_schema(&schema)
                 .and_then(|()| DataType::try_from(&schema).map_err(|failure| failure.to_string()))
                 .map_err(|failure| {
@@ -232,17 +219,6 @@ pub(super) unsafe extern "C" fn statement_bind(
     }
 }
 
-/// Distinguish missing inputs from inputs whose ownership was already released.
-#[cold]
-#[inline(never)]
-fn unusable_bind_argument(name: &str, missing: bool) -> Error {
-    if missing {
-        missing_argument(name)
-    } else {
-        invalid_argument(format!("{name} has already been released"))
-    }
-}
-
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
 pub(super) unsafe extern "C" fn statement_bind_stream(
@@ -250,10 +226,16 @@ pub(super) unsafe extern "C" fn statement_bind_stream(
     stream: *mut FFI_ArrowArrayStream,
     error: *mut AdbcError,
 ) -> AdbcStatusCode {
-    // Taken before the handle is consulted, for the reason `take_stream` gives.
     // SAFETY: The caller transfers a live stream exclusively, retaining the producer
     // callback/buffer contract.
-    let taken = unsafe { take_stream(stream) };
+    let taken = unsafe {
+        take(
+            stream,
+            "stream",
+            FFI_ArrowArrayStream::release,
+            FFI_ArrowArrayStream::from_raw,
+        )
+    };
     // SAFETY: The caller grants statement/error access; the taken stream owns its callbacks and
     // backing data.
     unsafe {
@@ -275,13 +257,13 @@ pub(super) unsafe extern "C" fn statement_execute_query(
     unsafe {
         with_state(statement, error, |state| {
             // A null output requests execution without a result stream.
-            if out.is_null() {
-                let affected = state.execute_update()?.unwrap_or(-1);
-                write_rows_affected(rows_affected, affected);
-                return Ok(());
-            }
-            let (reader, affected) = state.execute_with_rows_affected()?;
-            std::ptr::write_unaligned(out, export_reader(reader));
+            let affected = if out.is_null() {
+                state.execute_update()?.unwrap_or(-1)
+            } else {
+                let (reader, affected) = state.execute_with_rows_affected()?;
+                std::ptr::write_unaligned(out, export_reader(reader));
+                affected
+            };
             write_rows_affected(rows_affected, affected);
             Ok(())
         })

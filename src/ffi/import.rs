@@ -21,36 +21,42 @@ pub(super) struct BoundStreamReader {
     finished: bool,
 }
 
-/// Take the caller's bound stream, leaving its struct released.
+/// Take a bound Arrow C struct named `name`, leaving the caller's struct released.
 ///
-/// ADBC transfers ownership even when binding fails. Call this before validating the handle,
-/// callbacks or schema so every error path drops the stream. Null and released inputs have no
-/// ownership to transfer.
+/// ADBC transfers bound inputs even when binding fails. Call this before validating the handle,
+/// callbacks or schema so every error path drops the input. Null and released inputs have no
+/// ownership to transfer and are refused.
 ///
 /// # Safety
-/// `stream` must be null or point to an exclusively accessible, aligned Arrow C stream. The
-/// caller transfers ownership of its producer data and callbacks; their outputs must retain
-/// valid backing allocations and physical types until released, even after this call returns.
-pub(super) unsafe fn take_stream(
-    stream: *mut FFI_ArrowArrayStream,
-) -> Result<FFI_ArrowArrayStream> {
-    // SAFETY: the caller keeps the initialized stream struct readable; as_ref handles null.
-    let Some(stream_ref) = (unsafe { stream.as_ref() }) else {
-        return Err(missing_argument("stream"));
+/// `input` must be null or point to an exclusively accessible, aligned Arrow C struct, and
+/// `release` and `from_raw` must be its type's own. The caller transfers ownership of its
+/// producer data and callbacks; their outputs must retain valid backing allocations and physical
+/// types until released, even after this call returns.
+pub(super) unsafe fn take<T>(
+    input: *mut T,
+    name: &str,
+    release: fn(&T) -> Option<unsafe extern "C" fn(*mut T)>,
+    from_raw: unsafe fn(*mut T) -> T,
+) -> Result<T> {
+    // SAFETY: the caller keeps the initialized struct readable; as_ref handles null.
+    let Some(borrowed) = (unsafe { input.as_ref() }) else {
+        return Err(missing_argument(name));
     };
-    if stream_ref.release().is_none() {
-        return Err(invalid_argument("stream has already been released"));
+    if release(borrowed).is_none() {
+        return Err(invalid_argument(format!(
+            "{name} has already been released"
+        )));
     }
-    // SAFETY: the caller grants exclusive ownership and the stream has a release callback.
-    // The shared borrow above has ended; from_raw moves ownership and marks the source released.
-    Ok(unsafe { FFI_ArrowArrayStream::from_raw(stream) })
+    // SAFETY: the caller grants exclusive ownership of this live struct. The shared borrow above
+    // has ended; from_raw moves ownership and marks the source released.
+    Ok(unsafe { from_raw(input) })
 }
 
 impl BoundStreamReader {
-    /// Validate a stream taken by [`take_stream`] and read its schema.
+    /// Validate a stream taken by [`take`] and read its schema.
     ///
     /// # Safety
-    /// The producer must uphold [`take_stream`]'s callback and allocation contract for the
+    /// The producer must uphold [`take`]'s callback and allocation contract for the
     /// reader's lifetime. In particular, every batch's physical buffers must match the stream's
     /// declared schema; owning the callback table alone cannot establish this relationship.
     pub(super) unsafe fn new(mut stream: FFI_ArrowArrayStream) -> Result<Self> {

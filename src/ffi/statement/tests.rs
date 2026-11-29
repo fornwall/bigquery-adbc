@@ -9,15 +9,15 @@ use arrow_schema::Schema;
 use super::*;
 use crate::ffi::abi::{
     ADBC_STATUS_INTERNAL, ADBC_STATUS_INVALID_ARGUMENT, ADBC_STATUS_INVALID_DATA,
-    ADBC_STATUS_INVALID_STATE, ADBC_STATUS_NOT_IMPLEMENTED,
+    ADBC_STATUS_INVALID_STATE, ADBC_STATUS_NOT_IMPLEMENTED, ADBC_STATUS_OK,
 };
 use crate::ffi::options::{
     get_option, get_option_bytes, get_option_int, release_handle, set_option, set_option_bytes,
     set_option_double, set_option_int,
 };
 use crate::ffi::test_support::{
-    RecordingCancel, assert_refused, call, edit_stream, get, hold_the_dispatch_turn, nested_schema,
-    nested_struct_array, null, release, set,
+    RecordingCancel, assert_refused, bound_reader, call, edit_stream, get, hold_the_dispatch_turn,
+    nested_schema, nested_struct_array, null, release, set,
 };
 use crate::test_support::driver::{publish_progress, test_statement};
 use crate::types::{MAX_SCHEMA_NESTING_DEPTH, validate_schema_nesting};
@@ -564,10 +564,7 @@ fn imported_arrays_are_validated_and_name_the_column_that_fails() {
     // declared UTF-8 content is invalid and is checked before string access. The original private
     // data and release callback remain paired.
     unsafe { edit_stream(&mut stream, |parts| parts.get_next = Some(non_utf8_view)) };
-    // SAFETY: The stream retains producer ownership and correctly sized view buffers; importing
-    // checks the mismatched UTF-8 declaration before exposing any string values.
-    let mut reader =
-        unsafe { BoundStreamReader::new(take_stream(&raw mut stream).unwrap()) }.unwrap();
+    let mut reader = bound_reader(&mut stream).unwrap();
     let failure = reader.next().unwrap().unwrap_err().to_string();
     assert!(
         failure.contains(r#"column "payload" is invalid"#),
