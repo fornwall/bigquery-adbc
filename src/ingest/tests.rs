@@ -25,8 +25,7 @@ use crate::config::{DatabaseConfig, ServiceEndpointKind};
 use crate::error::{DETAIL_HTTP_STATUS, DETAIL_REASON};
 use crate::identifiers::ProjectIdentifier;
 use crate::ingest::{
-    IngestContext, IngestOptions, TablePlan, execute_ingest, plan_table, prepare_table,
-    recreate_table, truncate_table, validate_ingest,
+    IngestContext, IngestOptions, TablePlan, Target, execute_ingest, resolve_table, validate_ingest,
 };
 use crate::rest::metadata::TableId;
 use crate::rest::model::TableSchema;
@@ -41,20 +40,29 @@ use crate::test_support::http::{
 };
 use crate::test_support::schema::{field_mode, table_schema};
 
+/// [`TARGET`] for an ingest in `mode`, reached through `context`.
+fn target<'a>(context: &IngestContext<'a>, mode: IngestMode) -> Target<'a> {
+    Target {
+        context: *context,
+        metadata: context.state.metadata_client(context.runtime).unwrap(),
+        table: TARGET,
+        mode,
+    }
+}
+
 /// Plans the target and prepares it as an execution does: a `create` reads nothing first.
 fn plan_and_prepare(
     context: &IngestContext<'_>,
-    table: TableId<'_>,
     mode: IngestMode,
     schema: &TableSchema,
 ) -> adbc_core::error::Result<TablePlan> {
-    let client = context.state.metadata_client(context.runtime)?;
+    let target = target(context, mode);
     let plan = if mode == IngestMode::Create {
         TablePlan::Create
     } else {
-        plan_table(context, &client, table, mode, schema)?
+        target.plan(schema)?
     };
-    prepare_table(context, &client, table, mode, schema, plan)
+    target.prepare(schema, plan)
 }
 
 const TARGET: TableId<'static> = TableId {
@@ -490,7 +498,7 @@ fn replacing_a_mismatched_table_never_deletes_it_first() {
         field_mode("name", "STRING", "NULLABLE"),
     ]);
     let (outcome, requests) = against_bigquery(vec![ok(existing), ddl_answer()], |context| {
-        plan_and_prepare(context, TARGET, IngestMode::Replace, &bound)
+        plan_and_prepare(context, IngestMode::Replace, &bound)
     });
     outcome.unwrap();
 
@@ -510,7 +518,7 @@ fn a_refused_replace_names_the_target_it_could_not_replace() {
     let bound = table_schema([field_mode("id", "INTEGER", "REQUIRED")]);
     let refusal = json!({"error": {"code": 403, "message": "Permission denied on table"}});
     let (outcome, _requests) = against_bigquery(vec![ok(existing), (403, refusal)], |context| {
-        plan_and_prepare(context, TARGET, IngestMode::Replace, &bound)
+        plan_and_prepare(context, IngestMode::Replace, &bound)
     });
     let failure = outcome.unwrap_err();
     assert_message(
@@ -528,13 +536,11 @@ fn a_refused_replace_names_the_target_it_could_not_replace() {
 fn a_replace_cancelled_once_its_statement_was_sent_warns_that_the_old_rows_may_be_gone() {
     type Statement = fn(&IngestContext<'_>) -> adbc_core::error::Result<()>;
     let recreate: Statement = |context| {
-        recreate_table(
-            context,
-            TARGET,
-            &table_schema([field_mode("id", "INTEGER", "REQUIRED")]),
-        )
+        target(context, IngestMode::Replace)
+            .recreate(&table_schema([field_mode("id", "INTEGER", "REQUIRED")]))
     };
-    let truncate: Statement = |context| truncate_table(context, TARGET, Some(context.operation));
+    let truncate: Statement =
+        |context| target(context, IngestMode::Replace).truncate(Some(context.operation));
     for (statement, label, hedge) in [
         (
             recreate,
@@ -592,8 +598,10 @@ fn a_replace_cancelled_once_its_statement_was_sent_warns_that_the_old_rows_may_b
 #[test]
 fn a_truncate_without_an_answer_warns_that_the_old_rows_may_be_gone() {
     let (endpoint, captured) = capture_requests_gated(vec![ddl_answer()], || false);
-    let failure =
-        at_bigquery(&endpoint, |context| truncate_table(context, TARGET, None)).unwrap_err();
+    let failure = at_bigquery(&endpoint, |context| {
+        target(context, IngestMode::Replace).truncate(None)
+    })
+    .unwrap_err();
     captured.join().unwrap();
     assert_failure(
         &failure,
@@ -797,7 +805,7 @@ fn cancelling_an_ingest_stops_its_table_setup_requests() {
         let (cancellation, operation) = operation(&runtime, clients.clone());
         OperationCancelHandle(cancellation).try_cancel().unwrap();
         let failure = in_context(&runtime, &clients, &operation, |context| {
-            plan_and_prepare(context, TARGET, mode, &TableSchema::default())
+            plan_and_prepare(context, mode, &TableSchema::default())
         })
         .unwrap_err();
         operation.finish();
@@ -824,7 +832,7 @@ fn a_target_created_concurrently_is_planned_again() {
                 (409, conflict.clone()),
                 ok(existing.clone()),
             ],
-            |context| plan_and_prepare(context, TARGET, mode, &bound),
+            |context| plan_and_prepare(context, mode, &bound),
         );
         assert_eq!(outcome.unwrap(), expected, "{mode:?}");
         assert_eq!(methods(&requests), ["GET", "POST", "GET"], "{mode:?}");
@@ -1029,7 +1037,6 @@ fn a_create_over_an_existing_table_names_the_modes_that_write_into_it() {
     let (outcome, requests) = against_bigquery(vec![(409, conflict)], |context| {
         plan_and_prepare(
             context,
-            TARGET,
             IngestMode::Create,
             &table_schema([field_mode("id", "INTEGER", "REQUIRED")]),
         )
@@ -1058,8 +1065,7 @@ fn a_create_over_an_existing_table_names_the_modes_that_write_into_it() {
 fn a_create_without_a_verdict_says_the_table_may_exist() {
     let schema = table_schema([field_mode("id", "INTEGER", "NULLABLE")]);
     let create = |context: &IngestContext<'_>, mode| {
-        let client = context.state.metadata_client(context.runtime)?;
-        prepare_table(context, &client, TARGET, mode, &schema, TablePlan::Create)
+        target(context, mode).prepare(&schema, TablePlan::Create)
     };
     for (mode, answer, remedies) in [
         (
@@ -1511,4 +1517,60 @@ fn a_lost_commit_response_is_retried_without_duplicating_rows() {
     assert_eq!(mock.written_rows(), TOTAL);
     assert_eq!(mock.finalized(), (Some(TOTAL), true));
     assert_eq!(mock.append_offsets(), vec![0, 2, 4, 6, 8]);
+}
+
+#[test]
+fn ingest_options_name_the_target_over_the_statement_defaults() {
+    let default_project = ProjectIdentifier::try_new("default-project").unwrap();
+    let explicit_project = ProjectIdentifier::try_new("explicit-project").unwrap();
+    let mut options = IngestOptions {
+        target_table: Some("target table".to_owned()),
+        ..IngestOptions::default()
+    };
+    let resolve = |options: &IngestOptions| {
+        resolve_table(Some(&default_project), Some("default_dataset"), options)
+            .map(|table| table.to_string())
+    };
+    assert_eq!(
+        resolve(&options).unwrap(),
+        "default-project.default_dataset.target table"
+    );
+    options.target_catalog = Some(explicit_project);
+    options.target_db_schema = Some("explicit_dataset".to_owned());
+    assert_eq!(
+        resolve(&options).unwrap(),
+        "explicit-project.explicit_dataset.target table"
+    );
+
+    // Each missing part names the options that would supply it.
+    for (catalog, schema, table, message) in [
+        (
+            None,
+            Some("dataset"),
+            Some("table"),
+            "bulk ingest needs a BigQuery project; set adbc.ingest.target_catalog or \
+             bigquery.project_id",
+        ),
+        (
+            Some(&default_project),
+            None,
+            Some("table"),
+            "bulk ingest needs a BigQuery dataset; set adbc.ingest.target_db_schema or \
+             bigquery.dataset_id",
+        ),
+        (
+            Some(&default_project),
+            Some("dataset"),
+            None,
+            "bulk ingest needs a target table; set adbc.ingest.target_table",
+        ),
+    ] {
+        let options = IngestOptions {
+            target_table: table.map(str::to_owned),
+            ..IngestOptions::default()
+        };
+        let failure = resolve_table(catalog, schema, &options).unwrap_err();
+        assert_eq!(failure.status, Status::InvalidState);
+        assert_eq!(failure.message, message);
+    }
 }
