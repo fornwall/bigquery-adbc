@@ -43,15 +43,15 @@ async fn script_ended_transaction(
     operation: Option<&Operation>,
     script: &JobReference,
 ) -> Result<Option<bool>> {
-    let children = match client.latest_child_job(operation, script).await {
-        Ok(body) => decode_json::<ChildJobs>(&body, "the BigQuery jobs.list response"),
-        Err(failure) if failure.status == Status::Cancelled => {
-            return Err(with_job_link(failure, Some(script)));
-        }
-        Err(failure) => Err(failure),
-    };
+    let children = client
+        .latest_child_job(operation, script)
+        .await
+        .and_then(|body| decode_json::<ChildJobs>(&body, "the BigQuery jobs.list response"));
     match children {
         Ok(children) => Ok(children.jobs.first().and_then(ChildJob::ended_transaction)),
+        Err(failure) if failure.status == Status::Cancelled => {
+            Err(with_job_link(failure, Some(script)))
+        }
         Err(failure) => {
             diag!(
                 Warn,

@@ -313,11 +313,8 @@ pub(super) async fn complete_attached_query(
     operation: Option<&Operation>,
     context: &str,
 ) -> Result<CompletedQuery> {
-    if let Some(operation) = operation {
-        operation
-            .register_completed_job(&reference)
-            .map_err(|failure| with_job_link(failure, Some(&reference)))?;
-    }
+    register_query_job(operation, &reference, true)
+        .map_err(|failure| with_job_link(failure, Some(&reference)))?;
     let mut metadata = QueryMetadata {
         job_reference: Some(reference.clone()),
         ..QueryMetadata::default()
