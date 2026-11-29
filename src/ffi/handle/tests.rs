@@ -59,21 +59,25 @@ fn a_pending_object_is_not_ready() {
     assert_eq!(*staged.ready("database").unwrap(), 3);
 }
 
+/// The panicking object refuses further work, though cancelling what the panicked call left
+/// running still works, while an unrelated object is unaffected.
 #[test]
 fn a_panicking_call_poisons_only_that_object() {
-    let mut first = installed(0_u32, None);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let mut first = installed(0_u32, Some(Box::new(RecordingCancel(cancelled.clone()))));
     let mut second = installed(0_u32, None);
     assert_eq!(
         run(&mut first, |_| panic!("inside the driver")),
         ADBC_STATUS_INTERNAL
     );
-    // The panicking object refuses further work, while an unrelated object is unaffected.
     let set = |state: &mut u32| {
         *state = 1;
         Ok(())
     };
     assert_eq!(run(&mut first, set), ADBC_STATUS_INTERNAL);
     assert_eq!(run(&mut second, set), ADBC_STATUS_OK);
+    assert_eq!(cancel_slot(&mut first), ADBC_STATUS_OK);
+    assert!(cancelled.load(Ordering::SeqCst));
     assert_eq!(release_slot(&mut first), ADBC_STATUS_OK);
     assert_eq!(release_slot(&mut second), ADBC_STATUS_OK);
 }
@@ -303,20 +307,6 @@ fn concurrent_dispatches_serialize_instead_of_racing() {
     });
     assert_eq!(status, ADBC_STATUS_OK);
     assert_eq!(total, u32::try_from(THREADS).unwrap() * CALLS);
-    assert_eq!(release_slot(&mut slot), ADBC_STATUS_OK);
-}
-
-#[test]
-fn cancel_still_works_after_a_panic_poisoned_the_object() {
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let mut slot = installed(0_u32, Some(Box::new(RecordingCancel(cancelled.clone()))));
-    assert_eq!(
-        run(&mut slot, |_| panic!("inside the driver")),
-        ADBC_STATUS_INTERNAL
-    );
-    // Dispatches are refused, but cancelling what the panicked call left behind still works.
-    assert_eq!(cancel_slot(&mut slot), ADBC_STATUS_OK);
-    assert!(cancelled.load(Ordering::SeqCst));
     assert_eq!(release_slot(&mut slot), ADBC_STATUS_OK);
 }
 

@@ -190,20 +190,6 @@ fn exports_plain_arrow_errors_by_what_they_say_failed() {
     }
 }
 
-/// A nonconforming host may keep the callback pointer and call it after release, when
-/// `private_data` is already null; that must yield a null message, not undefined behavior.
-#[test]
-fn get_last_error_tolerates_a_released_or_null_stream() {
-    let mut stream = error_stream(ArrowError::ComputeError("boom".to_owned()));
-    let saved = stream.get_last_error().unwrap();
-    release(&mut stream);
-    // SAFETY: The saved driver callback checks the cleared private-data pointer before using the
-    // released stream.
-    assert!(unsafe { saved(&raw mut stream) }.is_null());
-    // SAFETY: This driver callback explicitly accepts a null stream.
-    assert!(unsafe { saved(null()) }.is_null());
-}
-
 #[test]
 fn error_from_array_stream_exposes_the_pending_error() {
     let mut error = Error::with_message_and_status("stream blew up", Status::Cancelled);
@@ -340,43 +326,30 @@ fn error_from_array_stream_rejects_foreign_and_null_streams() {
 }
 
 #[test]
-fn contains_reader_panics_in_get_next() {
-    let mut stream = export_reader(Box::new(PanickingReader {
-        schema: Arc::new(Schema::empty()),
-        panic_in_schema: false,
-        panic_in_drop: false,
-    }));
+fn contains_reader_panics_in_every_callback() {
+    let reader = |panic_in_schema, panic_in_drop| {
+        export_reader(Box::new(PanickingReader {
+            schema: Arc::new(Schema::new(vec![Field::new("x", DataType::Int64, false)])),
+            panic_in_schema,
+            panic_in_drop,
+        }))
+    };
+
+    let mut stream = reader(false, false);
     assert_eq!(next(&mut stream), EINVAL);
     let message = last_error(&mut stream).unwrap();
     assert!(message.contains("next contains a NUL: ?"), "{message}");
-
     // Once a reader has panicked, do not enter its potentially inconsistent state again.
     assert_eq!(next(&mut stream), EINVAL);
-}
 
-#[test]
-fn contains_reader_panics_in_get_schema() {
-    let schema = Arc::new(Schema::new(vec![Field::new("x", DataType::Int64, false)]));
-    let mut stream = export_reader(Box::new(PanickingReader {
-        schema,
-        panic_in_schema: true,
-        panic_in_drop: false,
-    }));
+    let mut stream = reader(true, false);
     assert_eq!(schema_of(&mut stream), EINVAL);
     let message = last_error(&mut stream).unwrap();
     assert!(message.contains("schema failed"), "{message}");
-}
 
-#[test]
-fn contains_reader_panics_in_release() {
-    let mut stream = export_reader(Box::new(PanickingReader {
-        schema: Arc::new(Schema::empty()),
-        panic_in_schema: false,
-        panic_in_drop: true,
-    }));
+    let mut stream = reader(false, true);
     release(&mut stream);
-    assert!(stream.release().is_none());
-    assert!(stream.private_data().is_null());
+    assert!(stream.release().is_none() && stream.private_data().is_null());
 }
 
 /// A reader that records when it is dropped.
@@ -426,13 +399,14 @@ fn releasing_an_inherited_stream_does_not_drop_its_reader() {
 }
 
 /// A nonconforming host may release a stream twice, or call callback pointers it copied before
-/// the release. The driver must survive both.
+/// the release, when `private_data` is already null. The driver must survive both.
 #[test]
 fn a_released_stream_survives_a_second_release_and_stale_callbacks() {
     let mut stream = one_row_stream();
-    let (get_next, get_schema, release) = (
+    let (get_next, get_schema, get_last_error, release) = (
         stream.get_next().unwrap(),
         stream.get_schema().unwrap(),
+        stream.get_last_error().unwrap(),
         stream.release().unwrap(),
     );
 
@@ -450,7 +424,8 @@ fn a_released_stream_survives_a_second_release_and_stale_callbacks() {
     unsafe { release(&raw mut stream) };
     assert!(stream.private_data().is_null());
 
-    // Stale callbacks report EINVAL rather than dereferencing the null they were left with.
+    // Stale callbacks report EINVAL or no message rather than dereferencing the null they were
+    // left with.
     let mut array = FFI_ArrowArray::empty();
     let mut schema = FFI_ArrowSchema::empty();
     // SAFETY: The stream struct and outputs are writable locals; the driver callbacks check the
@@ -459,8 +434,10 @@ fn a_released_stream_survives_a_second_release_and_stale_callbacks() {
     unsafe {
         assert_eq!(get_next(&raw mut stream, &raw mut array), EINVAL);
         assert_eq!(get_schema(&raw mut stream, &raw mut schema), EINVAL);
+        assert!(get_last_error(&raw mut stream).is_null());
         assert_eq!(get_next(null(), &raw mut array), EINVAL);
         assert_eq!(get_schema(null(), &raw mut schema), EINVAL);
+        assert!(get_last_error(null()).is_null());
         release(null());
     }
 }

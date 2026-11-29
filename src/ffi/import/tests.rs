@@ -628,32 +628,30 @@ fn bound_stream_schema_failures_preserve_diagnostics_and_release_ownership() {
 
 #[test]
 fn imported_stream_batches_preserve_schema_rows_and_buffers_after_release() {
-    use arrow_array::{RecordBatchOptions, RecordBatchReader};
-    use arrow_schema::{DataType, Field};
+    use std::collections::HashMap;
 
-    for fields in [vec![], vec![Field::new("value", DataType::Int64, true)]] {
-        let schema = Arc::new(
-            Schema::new(fields).with_metadata(std::collections::HashMap::from([(
-                "source".to_owned(),
-                "caller".to_owned(),
-            )])),
-        );
-        let columns = if schema.fields().is_empty() {
-            vec![]
+    use arrow_array::{RecordBatchOptions, RecordBatchReader};
+
+    for with_column in [false, true] {
+        let fields = if with_column {
+            vec![Field::new("value", DataType::Int64, true)]
         } else {
-            vec![Arc::new(Int64Array::from(vec![Some(1), None, Some(3)])) as ArrayRef]
+            vec![]
         };
-        let batch = RecordBatch::try_new_with_options(
-            schema.clone(),
-            columns,
-            &RecordBatchOptions::new().with_row_count(Some(3)),
-        )
-        .unwrap();
+        let metadata = [("source".to_owned(), "caller".to_owned())];
+        let schema = Arc::new(Schema::new(fields).with_metadata(HashMap::from(metadata)));
+        // Built afresh for the comparison, so it cannot keep the imported buffers alive.
+        let batch = || {
+            let columns = if with_column {
+                vec![Arc::new(Int64Array::from(vec![Some(1), None, Some(3)])) as ArrayRef]
+            } else {
+                vec![]
+            };
+            let options = RecordBatchOptions::new().with_row_count(Some(3));
+            RecordBatch::try_new_with_options(schema.clone(), columns, &options).unwrap()
+        };
         let mut stream = FFI_ArrowArrayStream::new(Box::new(RecordBatchIterator::new(
-            [
-                Ok(RecordBatch::new_empty(schema.clone())),
-                Ok(batch.clone()),
-            ],
+            [Ok(RecordBatch::new_empty(schema.clone())), Ok(batch())],
             schema.clone(),
         )));
         let mut reader = bound_reader(&mut stream).unwrap();
@@ -661,21 +659,10 @@ fn imported_stream_batches_preserve_schema_rows_and_buffers_after_release() {
         assert_eq!(reader.schema(), schema);
         assert_eq!(reader.next().unwrap().unwrap().num_rows(), 0);
         let found = reader.next().unwrap().unwrap();
-        assert_eq!(found, batch);
-        drop(batch);
         assert!(reader.next().is_none());
         assert!(reader.next().is_none());
         drop(reader);
-        assert_eq!(found.num_rows(), 3);
-        assert_eq!(found.schema(), schema);
-        if !found.columns().is_empty() {
-            let values = found
-                .column(0)
-                .as_any()
-                .downcast_ref::<Int64Array>()
-                .unwrap();
-            assert_eq!(values, &Int64Array::from(vec![Some(1), None, Some(3)]));
-        }
+        assert_eq!(found, batch());
     }
 }
 

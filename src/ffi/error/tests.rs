@@ -57,18 +57,22 @@ fn release_v100(error: &mut AdbcError) {
     unsafe { release(std::ptr::from_mut(error).cast()) };
 }
 
+/// adbc.h:304: `private_data` "is NULLPTR iff the error is uninitialized/freed", so a populated
+/// 1.1.0 error carries a detail box even when it has no details to put in it.
 #[test]
 fn exports_a_message_and_releases_idempotently() {
     let mut out = ADBC_ERROR_INIT;
     export(&mut out, io_error("boom"));
     assert_eq!(error_message(&out).as_deref(), Some("boom"));
     assert_eq!(out.vendor_code, ADBC_ERROR_VENDOR_CODE_PRIVATE_DATA);
+    assert!(!out.private_data.is_null());
+    assert!(details_of(&out).is_empty());
 
     let release = out.release.expect("driver sets a release callback");
     // SAFETY: The callback belongs to `out`, which has not been released and is exclusively
     // writable here.
     unsafe { release(&raw mut out) };
-    assert!(out.message.is_null());
+    assert!(out.message.is_null() && out.private_data.is_null());
     assert!(out.release.is_none());
     // A second release must be a no-op rather than a double free.
     // SAFETY: The first release cleared ownership fields; this driver callback accepts that
@@ -76,12 +80,13 @@ fn exports_a_message_and_releases_idempotently() {
     unsafe { release(&raw mut out) };
 }
 
+/// An interior NUL becomes a visible `?` rather than truncating the message.
 #[test]
 fn reusing_an_out_parameter_releases_the_previous_error() {
     let mut out = ADBC_ERROR_INIT;
     export(&mut out, io_error("first"));
-    export(&mut out, io_error("second"));
-    assert_eq!(error_message(&out).as_deref(), Some("second"));
+    export(&mut out, io_error("before\0after"));
+    assert_eq!(error_message(&out).as_deref(), Some("before?after"));
     release_error(&mut out);
 }
 
@@ -202,26 +207,6 @@ fn null_out_parameters_are_tolerated() {
         assert_eq!(error_get_detail_count(null()), 0);
         assert!(error_get_detail(null(), 0).key.is_null());
     }
-}
-
-#[test]
-fn a_message_with_an_interior_nul_is_still_reported() {
-    let mut out = ADBC_ERROR_INIT;
-    export(&mut out, io_error("before\0after"));
-    assert_eq!(error_message(&out).as_deref(), Some("before?after"));
-    release_error(&mut out);
-}
-
-/// adbc.h:304: `private_data` "is NULLPTR iff the error is uninitialized/freed", so a populated
-/// 1.1.0 error carries a detail box even when it has no details to put in it.
-#[test]
-fn a_detail_free_error_still_marks_itself_initialized() {
-    let mut out = ADBC_ERROR_INIT;
-    export(&mut out, io_error("plain"));
-    assert!(!out.private_data.is_null());
-    assert!(details_of(&out).is_empty());
-    release_error(&mut out);
-    assert!(out.private_data.is_null());
 }
 
 /// The driver manager sets `private_driver` before the call and reads it afterwards to route the
