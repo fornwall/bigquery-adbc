@@ -13,11 +13,11 @@ use crate::error::{
     not_implemented, option_get_refusal, option_not_set, option_set_refusal, unknown_or_wrong_type,
     wrong_option_type,
 };
-use crate::options::OptionKind;
 use crate::options::{
-    boolean_option, boolean_value, integer_value, refuse_enabling, string_value,
+    OptionKind, boolean_option, boolean_value, integer_value, refuse_enabling, string_value,
     validate_ingest_method,
 };
+use crate::transaction::FinishAction;
 use crate::{BigQueryBulkIngestMethod, BigQueryConnectionOption, BigQueryDatabaseOption};
 
 impl Optionable for BigQueryConnection {
@@ -62,16 +62,20 @@ impl Optionable for BigQueryConnection {
             }
             return Ok(());
         }
-        let operation = self.cancellation.begin();
-        let result = match key {
+        // A clone, so the work can borrow the connection mutably.
+        self.cancellation.clone().run(|operation| match key {
             OptionConnection::AutoCommit => {
-                self.set_autocommit(boolean_value(key.as_ref(), value)?)
+                if boolean_value(key.as_ref(), value)? {
+                    self.finish_transaction(FinishAction::EnableAutocommit)
+                } else {
+                    self.transaction.disable_autocommit()
+                }
             }
             OptionConnection::CurrentCatalog => {
-                self.set_current_catalog(&operation, string_value(key.as_ref(), value)?)
+                self.set_current_catalog(operation, string_value(key.as_ref(), value)?)
             }
             OptionConnection::CurrentSchema => {
-                self.set_current_schema(&operation, string_value(key.as_ref(), value)?)
+                self.set_current_schema(operation, string_value(key.as_ref(), value)?)
             }
             OptionConnection::ReadOnly => refuse_enabling(
                 key.as_ref(),
@@ -79,26 +83,17 @@ impl Optionable for BigQueryConnection {
                 "read-only connections are not implemented; restrict the credential's IAM permissions instead",
             ),
             // Both spellings describe BigQuery's snapshot isolation.
-            OptionConnection::IsolationLevel => {
-                let value = string_value(key.as_ref(), value)?;
-                if value == ADBC_OPTION_ISOLATION_LEVEL_DEFAULT
-                    || value == ADBC_OPTION_ISOLATION_LEVEL_SNAPSHOT
-                {
-                    Ok(())
-                } else {
-                    Err(not_implemented(format!(
-                        "BigQuery option {} must be \"{}\" or \"{}\", because BigQuery \
-                         transactions are snapshot-isolated",
-                        key.as_ref(),
-                        ADBC_OPTION_ISOLATION_LEVEL_DEFAULT,
-                        ADBC_OPTION_ISOLATION_LEVEL_SNAPSHOT,
-                    )))
-                }
-            }
+            OptionConnection::IsolationLevel => match string_value(key.as_ref(), value)?.as_str() {
+                ADBC_OPTION_ISOLATION_LEVEL_DEFAULT | ADBC_OPTION_ISOLATION_LEVEL_SNAPSHOT => Ok(()),
+                _ => Err(not_implemented(format!(
+                    "BigQuery option {} must be \"{ADBC_OPTION_ISOLATION_LEVEL_DEFAULT}\" or \
+                     \"{ADBC_OPTION_ISOLATION_LEVEL_SNAPSHOT}\", because BigQuery transactions \
+                     are snapshot-isolated",
+                    key.as_ref(),
+                ))),
+            },
             _ => Err(option_set_refusal("connection", key.as_ref())),
-        };
-        operation.finish();
-        result
+        })
     }
 
     fn get_option_string(&self, key: Self::Option) -> Result<String> {
@@ -148,12 +143,7 @@ impl Optionable for BigQueryConnection {
     }
 
     fn get_option_bytes(&self, key: Self::Option) -> Result<Vec<u8>> {
-        Err(unknown_or_wrong_type(
-            "connection",
-            key.as_ref(),
-            connection_option_kind(&key),
-            "bytes",
-        ))
+        Err(wrong_accessor(&key, "bytes"))
     }
 
     fn get_option_int(&self, key: Self::Option) -> Result<i64> {
@@ -162,23 +152,24 @@ impl Optionable for BigQueryConnection {
                 .context
                 .result_options
                 .prefetch_concurrency_option_value()),
-            _ => Err(unknown_or_wrong_type(
-                "connection",
-                key.as_ref(),
-                connection_option_kind(&key),
-                "an integer",
-            )),
+            _ => Err(wrong_accessor(&key, "an integer")),
         }
     }
 
     fn get_option_double(&self, key: Self::Option) -> Result<f64> {
-        Err(unknown_or_wrong_type(
-            "connection",
-            key.as_ref(),
-            connection_option_kind(&key),
-            "a double",
-        ))
+        Err(wrong_accessor(&key, "a double"))
     }
+}
+
+/// A getter's refusal of a key it does not serve: a known option of another type reports both
+/// types, anything else is an unknown option.
+fn wrong_accessor(key: &OptionConnection, requested: &str) -> adbc_core::error::Error {
+    unknown_or_wrong_type(
+        "connection",
+        key.as_ref(),
+        connection_option_kind(key),
+        requested,
+    )
 }
 
 /// Classifies known options so FFI calls can reject unknown keys before `Init`.

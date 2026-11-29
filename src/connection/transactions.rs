@@ -11,16 +11,8 @@ use crate::transaction::{
 };
 
 impl BigQueryConnection {
-    pub(super) fn set_autocommit(&self, enabled: bool) -> Result<()> {
-        if enabled {
-            self.finish_transaction(FinishAction::EnableAutocommit)
-        } else {
-            self.transaction.disable_autocommit()
-        }
-    }
-
     pub(super) fn finish_transaction(&self, action: FinishAction) -> Result<()> {
-        let context = self.transaction_context();
+        let context = TransactionContext::new(&self.context, self.context.defaults());
         let (session_id, finish) = match self.transaction.begin_finish(action)? {
             FinishTransaction::Active(session_id, finish) => (session_id, finish),
             FinishTransaction::Idle(session_id) => {
@@ -40,7 +32,8 @@ impl BigQueryConnection {
         // A definitive commit refusal leaves the transaction open for retry or rollback.
         if let Err(source) = &outcome
             && committing
-            && commit_refused(source)
+            && !transaction_lost(source)
+            && !outcome_unknown(source)
         {
             finish.failed()?;
             return outcome;
@@ -56,10 +49,6 @@ impl BigQueryConnection {
         };
         let ended = context.abort(&session_id);
         outcome.map_err(|source| ended_session_error(source, committing, ended, next))
-    }
-
-    fn transaction_context(&self) -> TransactionContext<'_> {
-        TransactionContext::new(&self.context, self.context.defaults())
     }
 
     /// Ends the BigQuery session a released connection still owns, best effort.
@@ -108,11 +97,6 @@ impl Drop for BigQueryConnection {
 /// its session ended. Neither answer has a reason of its own, so the message is the only signal.
 fn transaction_lost(failure: &adbc_core::error::Error) -> bool {
     no_active_transaction(failure) || session_expired(failure)
-}
-
-/// Whether BigQuery refused a `COMMIT`, which leaves its transaction open.
-fn commit_refused(failure: &adbc_core::error::Error) -> bool {
-    !transaction_lost(failure) && !outcome_unknown(failure)
 }
 
 /// Explains `failure` of a `COMMIT` (`committing`) or `ROLLBACK` after which the driver tried to
