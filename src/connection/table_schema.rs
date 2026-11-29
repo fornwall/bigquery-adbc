@@ -8,9 +8,6 @@ use super::table_metadata::bigquery_table_type;
 use crate::error::{invalid_argument, invalid_state};
 use crate::identifiers::{ProjectIdentifier, is_dot_segment};
 use crate::rest::metadata::Table;
-use crate::rest::model::{
-    ExternalDataConfiguration, MaterializedViewDefinition, RangePartitioning, TimePartitioning,
-};
 use crate::types::temporal::civil_from_days;
 
 /// Schema-level metadata mirroring the dbt-labs Go driver's `GetTableSchema` contract.
@@ -31,36 +28,146 @@ pub(super) fn table_schema_metadata(table: Table) -> Metadata {
     if !table.resource_tags.is_empty() {
         metadata.insert("ResourceTags", to_json(&table.resource_tags));
     }
-    if let Some(clustering) = table
-        .clustering
-        .as_ref()
-        .filter(|clustering| !clustering.fields.is_empty())
-    {
-        metadata.insert("Clustering.Fields", to_json(&clustering.fields));
+    if let Some(clustering) = table.clustering {
+        insert_list(&mut metadata, "Clustering.Fields", &clustering.fields);
     }
-    insert_partitioning(
+    if let Some(partitioning) = table.time_partitioning {
+        for (key, value) in [
+            ("TimePartitioning.Type", partitioning.r#type),
+            (
+                "TimePartitioning.Field",
+                partitioning.field.unwrap_or_default(),
+            ),
+        ] {
+            insert_text(&mut metadata, key, value);
+        }
+        insert_duration(
+            &mut metadata,
+            "TimePartitioning.Expiration",
+            partitioning.expiration_ms,
+        );
+    }
+    if let Some(partitioning) = table.range_partitioning {
+        insert_text(&mut metadata, "RangePartitioning.Field", partitioning.field);
+        if let Some(range) = partitioning.range {
+            // Start, end, and interval arrive as INT64 values already rendered as strings.
+            for (key, value) in [
+                ("RangePartitioning.Range.Start", range.start),
+                ("RangePartitioning.Range.End", range.end),
+                ("RangePartitioning.Range.Interval", range.interval),
+            ] {
+                insert_text(&mut metadata, key, value);
+            }
+        }
+    }
+    // Governs time and range partitioning alike.
+    insert_option(
         &mut metadata,
-        table.time_partitioning,
-        table.range_partitioning,
+        "RequirePartitionFilter",
         table.require_partition_filter,
     );
     if let Some(epoch_ms) = table.expiration_time.filter(|&ms| ms > 0) {
         metadata.insert("ExpirationTime", format_rfc3339_millis(epoch_ms));
     }
-    insert_external_data_config(&mut metadata, table.external_data_configuration);
+    if let Some(external) = table.external_data_configuration {
+        for (key, value) in [
+            ("ExternalDataConfig.SourceFormat", external.source_format),
+            ("ExternalDataConfig.Compression", external.compression),
+            ("ExternalDataConfig.ConnectionID", external.connection_id),
+            (
+                "ExternalDataConfig.ReferenceFileSchemaURI",
+                external.reference_file_schema_uri,
+            ),
+            (
+                "ExternalDataConfig.MetadataCacheMode",
+                external.metadata_cache_mode,
+            ),
+        ] {
+            insert_text(&mut metadata, key, value);
+        }
+        for (key, values) in [
+            ("ExternalDataConfig.SourceURIs", &external.source_uris),
+            (
+                "ExternalDataConfig.DecimalTargetTypes",
+                &external.decimal_target_types,
+            ),
+        ] {
+            insert_list(&mut metadata, key, values);
+        }
+        for (key, value) in [
+            ("ExternalDataConfig.AutoDetect", external.auto_detect),
+            (
+                "ExternalDataConfig.IgnoreUnknownValues",
+                external.ignore_unknown_values,
+            ),
+        ] {
+            insert_option(&mut metadata, key, value);
+        }
+        insert_option(
+            &mut metadata,
+            "ExternalDataConfig.MaxBadRecords",
+            external.max_bad_records,
+        );
+        if let Some(hive) = external.hive_partitioning_options {
+            for (key, value) in [
+                ("ExternalDataConfig.HivePartitioningOptions.Mode", hive.mode),
+                (
+                    "ExternalDataConfig.HivePartitioningOptions.SourceURIPrefix",
+                    hive.source_uri_prefix,
+                ),
+            ] {
+                insert_text(&mut metadata, key, value);
+            }
+            insert_option(
+                &mut metadata,
+                "ExternalDataConfig.HivePartitioningOptions.RequirePartitionFilter",
+                hive.require_partition_filter,
+            );
+        }
+    }
     if let Some(kms_key) = table
         .encryption_configuration
         .and_then(|configuration| configuration.kms_key_name)
     {
         insert_text(&mut metadata, "EncryptionConfig.KMSKeyName", kms_key);
     }
-    insert_materialized_view(&mut metadata, table.materialized_view, table.max_staleness);
+    // `max_staleness` is a table-level field, but the Go driver publishes it under the
+    // `MaterializedView.` prefix, and only for a materialized view.
+    if let Some(view) = table.materialized_view {
+        for (key, value) in [
+            ("MaterializedView.Query", view.query),
+            ("MaterializedView.MaxStaleness", table.max_staleness),
+        ] {
+            insert_text(&mut metadata, key, value);
+        }
+        for (key, value) in [
+            ("MaterializedView.EnableRefresh", view.enable_refresh),
+            (
+                "MaterializedView.AllowNonIncrementalDefinition",
+                view.allow_non_incremental_definition,
+            ),
+        ] {
+            insert_option(&mut metadata, key, value);
+        }
+        insert_duration(
+            &mut metadata,
+            "MaterializedView.RefreshInterval",
+            view.refresh_interval_ms,
+        );
+    }
     metadata
 }
 
 fn insert_text(metadata: &mut Metadata, key: &str, value: String) {
     if !value.is_empty() {
         metadata.insert(key, value);
+    }
+}
+
+/// A list in its significant order (clustering keys, declared source URIs), as JSON.
+fn insert_list(metadata: &mut Metadata, key: &str, values: &[String]) {
+    if !values.is_empty() {
+        metadata.insert(key, to_json(&values));
     }
 }
 
@@ -79,140 +186,8 @@ fn insert_duration(metadata: &mut Metadata, key: &str, millis: Option<u64>) {
     }
 }
 
-/// The time and range partitioning keys, and the partition-filter requirement that governs both.
-fn insert_partitioning(
-    metadata: &mut Metadata,
-    time: Option<TimePartitioning>,
-    range: Option<RangePartitioning>,
-    require_partition_filter: Option<bool>,
-) {
-    if let Some(partitioning) = time {
-        insert_text(metadata, "TimePartitioning.Type", partitioning.r#type);
-        if let Some(field) = partitioning.field {
-            insert_text(metadata, "TimePartitioning.Field", field);
-        }
-        insert_duration(
-            metadata,
-            "TimePartitioning.Expiration",
-            partitioning.expiration_ms,
-        );
-    }
-    if let Some(partitioning) = range {
-        insert_text(metadata, "RangePartitioning.Field", partitioning.field);
-        if let Some(range) = partitioning.range {
-            // Start, end, and interval arrive as INT64 values already rendered as strings.
-            for (key, value) in [
-                ("RangePartitioning.Range.Start", range.start),
-                ("RangePartitioning.Range.End", range.end),
-                ("RangePartitioning.Range.Interval", range.interval),
-            ] {
-                insert_text(metadata, key, value);
-            }
-        }
-    }
-    insert_option(metadata, "RequirePartitionFilter", require_partition_filter);
-}
-
-/// External sources and their parsing options.
-fn insert_external_data_config(
-    metadata: &mut Metadata,
-    external: Option<ExternalDataConfiguration>,
-) {
-    let Some(external) = external else {
-        return;
-    };
-    for (key, value) in [
-        ("ExternalDataConfig.SourceFormat", external.source_format),
-        ("ExternalDataConfig.Compression", external.compression),
-        ("ExternalDataConfig.ConnectionID", external.connection_id),
-        (
-            "ExternalDataConfig.ReferenceFileSchemaURI",
-            external.reference_file_schema_uri,
-        ),
-        (
-            "ExternalDataConfig.MetadataCacheMode",
-            external.metadata_cache_mode,
-        ),
-    ] {
-        insert_text(metadata, key, value);
-    }
-    if !external.source_uris.is_empty() {
-        metadata.insert(
-            "ExternalDataConfig.SourceURIs",
-            to_json(&external.source_uris),
-        );
-    }
-    if !external.decimal_target_types.is_empty() {
-        metadata.insert(
-            "ExternalDataConfig.DecimalTargetTypes",
-            to_json(&external.decimal_target_types),
-        );
-    }
-    insert_option(
-        metadata,
-        "ExternalDataConfig.AutoDetect",
-        external.auto_detect,
-    );
-    insert_option(
-        metadata,
-        "ExternalDataConfig.IgnoreUnknownValues",
-        external.ignore_unknown_values,
-    );
-    insert_option(
-        metadata,
-        "ExternalDataConfig.MaxBadRecords",
-        external.max_bad_records,
-    );
-    if let Some(hive) = external.hive_partitioning_options {
-        insert_text(
-            metadata,
-            "ExternalDataConfig.HivePartitioningOptions.Mode",
-            hive.mode,
-        );
-        insert_text(
-            metadata,
-            "ExternalDataConfig.HivePartitioningOptions.SourceURIPrefix",
-            hive.source_uri_prefix,
-        );
-        insert_option(
-            metadata,
-            "ExternalDataConfig.HivePartitioningOptions.RequirePartitionFilter",
-            hive.require_partition_filter,
-        );
-    }
-}
-
-/// The materialized view's definition and refresh policy.
-///
-/// `max_staleness` is a table-level field, but the Go driver publishes it under the
-/// `MaterializedView.` prefix, and only for a materialized view.
-fn insert_materialized_view(
-    metadata: &mut Metadata,
-    view: Option<MaterializedViewDefinition>,
-    max_staleness: String,
-) {
-    let Some(view) = view else { return };
-    insert_text(metadata, "MaterializedView.Query", view.query);
-    insert_option(
-        metadata,
-        "MaterializedView.EnableRefresh",
-        view.enable_refresh,
-    );
-    insert_option(
-        metadata,
-        "MaterializedView.AllowNonIncrementalDefinition",
-        view.allow_non_incremental_definition,
-    );
-    insert_duration(
-        metadata,
-        "MaterializedView.RefreshInterval",
-        view.refresh_interval_ms,
-    );
-    insert_text(metadata, "MaterializedView.MaxStaleness", max_staleness);
-}
-
-/// Serializes a list of strings (in its significant order: clustering keys, declared source URIs)
-/// or a `BTreeMap` of labels or tags (in sorted key order) as JSON, as the Go driver does.
+/// Serializes a list, or a `BTreeMap` of labels or tags in sorted key order, as JSON, as the Go
+/// driver does.
 fn to_json(value: &impl serde::Serialize) -> String {
     serde_json::to_string(value).expect("strings serialize to JSON")
 }
