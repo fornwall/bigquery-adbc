@@ -78,10 +78,7 @@ fn reservation_reaches_both_submission_paths_and_clearing_omits_it() {
 #[test]
 fn failed_update_poll_cancels_the_unfinished_remote_job() {
     let (endpoint, requests) = capture_requests(vec![
-        ok(json!({
-            "jobComplete": false,
-            "jobReference": {"projectId":"fixture-project", "jobId":"running-job", "location":"EU"}
-        })),
+        running_job("running-job"),
         (403, error_body("accessDenied", "poll denied")),
         ok(json!({})),
     ]);
@@ -99,13 +96,10 @@ fn failed_update_poll_cancels_the_unfinished_remote_job() {
 #[test]
 fn completed_query_reader_cancellation_needs_no_job_cancel_permission() {
     for complete_on_submit in [true, false] {
-        let reference =
-            json!({"projectId":"fixture-project", "jobId":"completed-job", "location":"EU"});
-        let mut responses = Vec::new();
+        let mut responses = vec![completed_job("completed-job", json!({}))];
         if !complete_on_submit {
-            responses.push(ok(json!({"jobComplete":false, "jobReference":reference})));
+            responses.insert(0, running_job("completed-job"));
         }
-        responses.push(ok(json!({"jobComplete":true, "jobReference":reference})));
         let (endpoint, requests) = capture_requests(responses);
         let mut statement = test_query_at(&endpoint, "DELETE FROM dataset.table WHERE true");
         let reader = statement.execute().unwrap();
@@ -300,28 +294,40 @@ fn an_unknown_dml_count_keeps_the_combined_count_unknown() {
     }
 }
 
-/// The completing response carries `numDmlAffectedRows`, so DML run through
-/// `AdbcStatementExecuteQuery` reports the same count as `AdbcStatementExecuteUpdate`, which
-/// Python's `cursor.rowcount` relies on. DML that matched nothing reports 0; DDL reports -1. A
-/// script ending in DML is answered with neither count (verified live), so it reports -1 too.
+/// The completing response carries `totalRows` for a result and `numDmlAffectedRows` for DML, so
+/// `AdbcStatementExecuteQuery` reports either up front, as PEP 249's `cursor.rowcount` expects,
+/// and DML reports the count `AdbcStatementExecuteUpdate` does. A script counts its final result.
+/// DDL, a script ending in DML (answered with neither count, verified live) and a count too large
+/// for `int64_t` report -1.
 #[test]
-fn dml_through_execute_query_reports_its_affected_rows() {
+fn execute_reports_a_results_total_rows_or_its_dml_count() {
+    let result = |statement_type: &str, total_rows: Option<&str>, rows: usize| {
+        let mut fields = json!({
+            "statementType": statement_type,
+            "schema": integer_schema("answer"),
+            "rows": vec![json!({"f": [{"v": "42"}]}); rows],
+        });
+        if let Some(total_rows) = total_rows {
+            fields["totalRows"] = json!(total_rows);
+        }
+        completed_job("job", fields)
+    };
     let cases = [
-        ("DELETE", Some("7"), 7),
-        ("UPDATE", Some("0"), 0),
-        ("CREATE_TABLE", None, -1),
-        ("SCRIPT", None, -1),
+        (result("SELECT", Some("3"), 3), 3),
+        (result("SELECT", Some("0"), 0), 0),
+        (result("SCRIPT", Some("2"), 2), 2),
+        (result("SCRIPT", None, 0), -1),
+        (result("SELECT", Some("18446744073709551615"), 1), -1),
+        (dml_answer("DELETE", Some("7")), 7),
+        (dml_answer("UPDATE", Some("0")), 0),
+        (dml_answer("CREATE_TABLE", None), -1),
     ];
-    let (endpoint, requests) = capture_requests(
-        cases
-            .iter()
-            .map(|(statement_type, count, _)| dml_answer(statement_type, *count))
-            .collect(),
-    );
-    let mut statement = test_query_at(&endpoint, "DELETE FROM dataset.table WHERE true");
-    for (statement_type, _, expected) in cases {
+    let (endpoint, requests) =
+        capture_requests(cases.iter().map(|(answer, _)| answer.clone()).collect());
+    let mut statement = test_query_at(&endpoint, "SELECT 42 AS answer");
+    for ((_, answer), expected) in cases {
         let (_, rows_affected) = statement.execute_with_rows_affected().unwrap();
-        assert_eq!(rows_affected, expected, "{statement_type}");
+        assert_eq!(rows_affected, expected, "{answer}");
     }
     requests.join().unwrap();
 }
@@ -630,45 +636,6 @@ fn an_unbound_positional_placeholder_is_refused_as_missing_its_parameters() {
     }
 }
 
-/// The completing response carries `totalRows`, so `AdbcStatementExecuteQuery` reports the
-/// result size up front, as PEP 249's `cursor.rowcount` expects. A script counts its final
-/// result; one ending in anything else reports -1, as does a count too large for `int64_t`.
-#[test]
-fn execute_reports_a_query_results_total_rows() {
-    let cases = [
-        ("SELECT", Some("3"), 3, 3),
-        ("SELECT", Some("0"), 0, 0),
-        ("SCRIPT", Some("2"), 2, 2),
-        ("SCRIPT", None, 0, -1),
-        ("SELECT", Some("18446744073709551615"), 1, -1),
-    ];
-    let (endpoint, requests) = capture_requests(
-        cases
-            .iter()
-            .map(|&(statement_type, total_rows, rows, _)| {
-                let mut fields = json!({
-                    "statementType": statement_type,
-                    "schema": integer_schema("answer"),
-                    "rows": vec![json!({"f": [{"v": "42"}]}); rows],
-                });
-                if let Some(total_rows) = total_rows {
-                    fields["totalRows"] = json!(total_rows);
-                }
-                completed_job("job", fields)
-            })
-            .collect(),
-    );
-    let mut statement = test_query_at(&endpoint, "SELECT 42 AS answer");
-    for (statement_type, total_rows, _, expected) in cases {
-        let (_, affected) = statement.execute_with_rows_affected().unwrap();
-        assert_eq!(
-            affected, expected,
-            "{statement_type} totalRows={total_rows:?}"
-        );
-    }
-    requests.join().unwrap();
-}
-
 /// Later parameter rows of a lazily executed query run while the stream is drained, so their
 /// total is not known when `AdbcStatementExecuteQuery` returns, even though the first row's is.
 #[test]
@@ -701,15 +668,7 @@ fn bound_procedure_calls_return_each_result_in_parameter_order() {
     let (reader, affected) = statement.execute_with_rows_affected().unwrap();
     assert_eq!(affected, -1);
     let values: Vec<_> = reader
-        .map(|batch| {
-            batch
-                .unwrap()
-                .column(0)
-                .as_any()
-                .downcast_ref::<Int64Array>()
-                .unwrap()
-                .value(0)
-        })
+        .map(|batch| typed::<Int64Array>(batch.unwrap().column(0)).value(0))
         .collect();
     assert_eq!(values, [1, 2]);
     requests.served(2);
@@ -1003,16 +962,9 @@ fn parameter_schema_cache_tracks_the_session_and_rejects_a_released_connection()
     );
 
     let requests = requests.served(3);
-    for (request, session) in requests.iter().zip([false, true, false]) {
-        let properties = &request.body["configuration"]["query"]["connectionProperties"];
-        if session {
-            assert_eq!(
-                properties,
-                &json!([{"key": "session_id", "value": "parameter-session"}])
-            );
-        } else {
-            assert!(properties.is_null());
-        }
+    let expected = [json!(null), in_session("parameter-session"), json!(null)];
+    for (request, expected) in requests.iter().zip(&expected) {
+        assert_eq!(request.connection_properties(), expected);
     }
 }
 

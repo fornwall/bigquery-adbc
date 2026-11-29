@@ -10,7 +10,7 @@ use serde_json::json;
 
 use crate::arrow_ipc_bigquery::encode_schema_fixture;
 use crate::parameters::ParameterMode;
-use crate::test_support::arrow::bigquery_typed;
+use crate::test_support::arrow::{bigquery_typed, typed};
 use crate::test_support::http::{
     CapturedRequest, CapturedServer, capture_requests, capture_requests_responding, completed_job,
     done_job, google_rejection, job_reference, ok,
@@ -73,6 +73,16 @@ fn dry_run_answer(query: serde_json::Value) -> (u16, serde_json::Value) {
     let mut answer = json!({"status": {"state": "DONE"}});
     answer["statistics"]["query"] = query;
     ok(answer)
+}
+
+/// A `jobs.query` answer for job `job_id`, still running when the call returned.
+fn running_job(job_id: &str) -> (u16, serde_json::Value) {
+    ok(json!({"jobComplete": false, "jobReference": job_reference("fixture-project", job_id)}))
+}
+
+/// The `connectionProperties` of a query that runs in BigQuery session `session`.
+fn in_session(session: &str) -> serde_json::Value {
+    json!([{"key": "session_id", "value": session}])
 }
 
 fn row_count(reader: impl Iterator<Item = Result<RecordBatch, ArrowError>>) -> usize {

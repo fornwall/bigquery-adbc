@@ -1,7 +1,7 @@
 //! Manual transactions at statement scope: what joins the connection's session, what is refused
 //! outside autocommit, and what a failed lazy begin leaves behind.
 
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::mpsc::sync_channel;
 
 use super::*;
 use crate::BigQueryConnection;
@@ -42,18 +42,24 @@ fn statement_in_session(endpoint: &str, session: &str) -> BigQueryStatement {
     statement
 }
 
-/// Serves `responses`, reporting the first request and then holding its answer until released.
-fn capture_statements_held(
-    responses: Vec<(u16, serde_json::Value)>,
-) -> (String, CapturedServer, Receiver<()>, SyncSender<()>) {
-    let (request_seen, wait_for_request) = sync_channel(0);
-    let (release_response, response_released) = sync_channel(0);
-    let (endpoint, requests) = capture_statements_gated(responses, move || {
-        request_seen.send(()).unwrap();
-        response_released.recv().unwrap();
-        true
-    });
-    (endpoint, requests, wait_for_request, release_response)
+/// The statement's next query begins its transaction in a new session.
+#[track_caller]
+fn assert_no_session(statement: &BigQueryStatement) {
+    assert!(matches!(
+        statement.transaction.begin_query().unwrap(),
+        QueryTransaction::Start(None, _)
+    ));
+}
+
+/// A script left the transaction's outcome unknown, so the statement's next query is refused.
+#[track_caller]
+fn assert_blocked(statement: &mut BigQueryStatement) {
+    statement.set_sql_query(INSERT).unwrap();
+    assert_failure(
+        &statement.execute_update().unwrap_err(),
+        Status::InvalidState,
+        &["transaction state is unknown"],
+    );
 }
 
 #[test]
@@ -87,26 +93,38 @@ fn enabling_autocommit_commits_pending_manual_work() {
     assert!(requests[0].connection_properties().is_null());
 }
 
-/// A `BEGIN` refused in the session it created leaves no transaction and no session to reuse:
-/// the caller's query does not run, and the next statement begins in a new session.
+/// A `BEGIN` refused in the session it created, or whose job names no session, fails the
+/// statement before the caller's query runs. It leaves autocommit disabled and no session to end
+/// or reuse: the next statement begins in a new one.
 #[test]
-fn failed_lazy_begin_does_not_execute_the_caller_query_or_enable_autocommit() {
+fn a_failed_session_creating_begin_fails_the_statement_before_its_query() {
     let (status, mut refusal) =
         google_rejection(400, "INVALID_ARGUMENT", "", "injected BEGIN failure");
     refusal["sessionInfo"] = json!({"sessionId": "mock-session"});
-    let (endpoint, requests) = capture_statements(vec![(status, refusal)]);
-    let (connection, mut statement) = manual_insert_at(&endpoint);
+    for (answer, expected_status, expected) in [
+        (
+            (status, refusal),
+            Status::InvalidArguments,
+            "injected BEGIN failure",
+        ),
+        (
+            finished(),
+            Status::InvalidData,
+            "without returning the session's ID",
+        ),
+    ] {
+        let (endpoint, requests) = capture_statements(vec![answer]);
+        let (connection, mut statement) = manual_insert_at(&endpoint);
 
-    assert!(statement.execute_update().is_err());
-    assert_eq!(
-        option_string(&connection, OptionConnection::AutoCommit),
-        ADBC_OPTION_VALUE_DISABLED
-    );
-    assert_eq!(sql_of(&requests.join().unwrap()), ["BEGIN TRANSACTION"]);
-    assert!(matches!(
-        statement.transaction.begin_query().unwrap(),
-        QueryTransaction::Start(None, _)
-    ));
+        let failure = statement.execute_update().unwrap_err();
+        assert_failure(&failure, expected_status, &[expected]);
+        assert_eq!(
+            option_string(&connection, OptionConnection::AutoCommit),
+            ADBC_OPTION_VALUE_DISABLED
+        );
+        assert_eq!(sql_of(&requests.join().unwrap()), ["BEGIN TRANSACTION"]);
+        assert_no_session(&statement);
+    }
 }
 
 /// A statement that cannot run for want of a project says so with the same status in manual-commit
@@ -131,90 +149,60 @@ fn a_manual_commit_statement_without_a_project_fails_as_in_autocommit() {
     }
 }
 
-/// A `BEGIN` whose job names no session fails the statement with `INVALID_DATA`, before the
-/// caller's query runs, and leaves no session to end or reuse.
+/// A cancel, or a release of the connection, that lands while the `BEGIN` creating the session is
+/// in flight still ends the session BigQuery creates. A cancel leaves the next statement to open a
+/// fresh session; a release leaves nothing to commit the transaction, so the statement reports it.
 #[test]
-fn a_session_creating_begin_that_names_no_session_fails_the_statement() {
-    let (endpoint, requests) = capture_statements(vec![finished()]);
-    let (_connection, mut statement) = manual_insert_at(&endpoint);
+fn interrupting_the_session_creating_begin_still_ends_the_session() {
+    for release in [false, true] {
+        let (request_seen, wait_for_request) = sync_channel(0);
+        let (release_response, response_released) = sync_channel(0);
+        let (endpoint, requests) =
+            capture_statements_gated(vec![session_created(), finished()], move || {
+                request_seen.send(()).unwrap();
+                response_released.recv().unwrap();
+                true
+            });
+        let (connection, mut statement) = manual_insert_at(&endpoint);
+        let cancel = statement.get_cancel_handle();
+        let interrupter = std::thread::spawn(move || {
+            wait_for_request.recv().unwrap();
+            // A cancelled statement's connection outlives the execute.
+            let connection = if release {
+                drop(connection);
+                None
+            } else {
+                cancel.try_cancel().unwrap();
+                Some(connection)
+            };
+            release_response.send(()).unwrap();
+            connection
+        });
 
-    let failure = statement.execute_update().unwrap_err();
-    assert_failure(
-        &failure,
-        Status::InvalidData,
-        &["without returning the session's ID"],
-    );
-    assert_eq!(sql_of(&requests.join().unwrap()), ["BEGIN TRANSACTION"]);
-    assert!(matches!(
-        statement.transaction.begin_query().unwrap(),
-        QueryTransaction::Start(None, _)
-    ));
-}
+        let failure = statement.execute_update().unwrap_err();
+        let _connection = interrupter.join().unwrap();
 
-/// A cancel that lands while the `BEGIN` creating the session is in flight still ends the
-/// session BigQuery creates, and leaves the next statement to open a fresh one.
-#[test]
-fn cancelling_while_the_session_is_created_still_ends_the_session() {
-    let (endpoint, requests, wait_for_request, release_response) =
-        capture_statements_held(vec![session_created(), finished()]);
-    let (_connection, mut statement) = manual_insert_at(&endpoint);
-    let cancel = statement.get_cancel_handle();
-    let canceller = std::thread::spawn(move || {
-        wait_for_request.recv().unwrap();
-        cancel.try_cancel().unwrap();
-        release_response.send(()).unwrap();
-    });
-
-    let failure = statement.execute_update().unwrap_err();
-    canceller.join().unwrap();
-
-    assert_eq!(failure.status, Status::Cancelled, "{failure}");
-    let requests = requests.join().unwrap();
-    assert_eq!(
-        sql_of(&requests),
-        ["BEGIN TRANSACTION", "CALL BQ.ABORT_SESSION('mock-session')"]
-    );
-    assert_eq!(
-        *requests[1].connection_properties(),
-        json!([{"key": "session_id", "value": "mock-session"}])
-    );
-    assert!(matches!(
-        statement.transaction.begin_query().unwrap(),
-        QueryTransaction::Start(None, _)
-    ));
-}
-
-/// A connection released while a statement opens its transaction leaves nothing to commit that
-/// transaction, so the statement reports the release and ends the session it opened.
-#[test]
-fn releasing_the_connection_while_a_statement_opens_its_transaction_ends_the_session() {
-    let (endpoint, requests, wait_for_request, release_response) =
-        capture_statements_held(vec![session_created(), finished()]);
-    let (connection, mut statement) = manual_insert_at(&endpoint);
-    let releaser = std::thread::spawn(move || {
-        wait_for_request.recv().unwrap();
-        drop(connection);
-        release_response.send(()).unwrap();
-    });
-
-    let failure = statement.execute_update().unwrap_err();
-    releaser.join().unwrap();
-
-    assert_failure(&failure, Status::InvalidState, &["released"]);
-    let requests = requests.join().unwrap();
-    assert_eq!(
-        sql_of(&requests),
-        ["BEGIN TRANSACTION", "CALL BQ.ABORT_SESSION('mock-session')"]
-    );
-    assert_eq!(
-        *requests[1].connection_properties(),
-        json!([{"key": "session_id", "value": "mock-session"}])
-    );
-    // The mock has finished, so a request would fail with an I/O error rather than this one.
-    assert_eq!(
-        statement.execute_update().unwrap_err().status,
-        Status::InvalidState
-    );
+        let requests = requests.join().unwrap();
+        assert_eq!(
+            sql_of(&requests),
+            ["BEGIN TRANSACTION", "CALL BQ.ABORT_SESSION('mock-session')"]
+        );
+        assert_eq!(
+            *requests[1].connection_properties(),
+            in_session("mock-session")
+        );
+        if release {
+            assert_failure(&failure, Status::InvalidState, &["released"]);
+            // The mock has finished, so a request would fail with an I/O error rather than this.
+            assert_eq!(
+                statement.execute_update().unwrap_err().status,
+                Status::InvalidState
+            );
+        } else {
+            assert_eq!(failure.status, Status::Cancelled, "{failure}");
+            assert_no_session(&statement);
+        }
+    }
 }
 
 /// Every execute refuses an ingest in manual-commit mode, before it looks for bound data. So does
@@ -272,7 +260,7 @@ fn queries_are_unaffected_by_the_ingest_transaction_rejection() {
     assert_eq!(sql_of(&requests), [INSERT]);
     assert_eq!(
         *requests[0].connection_properties(),
-        json!([{"key": "session_id", "value": "fixture-session"}])
+        in_session("fixture-session")
     );
 }
 
@@ -288,10 +276,7 @@ fn empty_parameter_update_does_not_start_a_manual_transaction() {
     assert_eq!(statement.execute_update().unwrap(), Some(0));
     assert!(!statement.transaction.is_autocommit().unwrap());
     assert!(statement.transaction.session_id().unwrap().is_none());
-    assert!(matches!(
-        statement.transaction.begin_query().unwrap(),
-        QueryTransaction::Start(None, _)
-    ));
+    assert_no_session(&statement);
 }
 
 /// Every query in manual-commit mode runs in the transaction's session, and BigQuery refuses a
@@ -329,21 +314,17 @@ fn session_creation_is_refused_inside_a_transaction_before_anything_runs() {
         statement.parameters.schema().is_some(),
         "the binding was consumed"
     );
-    assert!(matches!(
-        statement.transaction.begin_query().unwrap(),
-        QueryTransaction::Start(None, _)
-    ));
+    assert_no_session(&statement);
 }
 
 #[test]
 fn each_bound_transaction_boundary_starts_the_next_transaction() {
     for boundary in ["COMMIT", "ROLLBACK"] {
         for execute in EXECUTE_ENTRIES {
-            let ended = ok(json!({
-                "jobComplete": true,
-                "statementType": format!("{boundary}_TRANSACTION"),
-                "jobReference": {"projectId": "fixture-project", "jobId": "boundary", "location": "EU"}
-            }));
+            let ended = completed_job(
+                "boundary",
+                json!({"statementType": format!("{boundary}_TRANSACTION")}),
+            );
             let (endpoint, requests) = capture_statements(vec![ended.clone(), finished(), ended]);
             let mut statement = statement_in_session(&endpoint, "bound-session");
             let sql = format!("{boundary} TRANSACTION");
@@ -368,7 +349,7 @@ fn each_bound_transaction_boundary_starts_the_next_transaction() {
             for request in &requests {
                 assert_eq!(
                     *request.connection_properties(),
-                    json!([{"key": "session_id", "value": "bound-session"}])
+                    in_session("bound-session")
                 );
             }
         }
@@ -473,12 +454,7 @@ fn a_failed_or_unverified_script_blocks_later_queries() {
         if verified {
             assert_failure(&failure, Status::InvalidArguments, &["after commit"]);
         }
-        statement.set_sql_query(INSERT).unwrap();
-        assert_failure(
-            &statement.execute_update().unwrap_err(),
-            Status::InvalidState,
-            &["transaction state is unknown"],
-        );
+        assert_blocked(&mut statement);
         requests.served(2);
     }
 }
@@ -514,10 +490,7 @@ fn a_confirmed_atomic_failure_leaves_the_transaction_usable() {
 #[test]
 fn missing_statement_metadata_blocks_later_queries() {
     let (endpoint, requests) = capture_requests(vec![
-        ok(json!({
-            "jobComplete": false,
-            "jobReference": {"projectId": "fixture-project", "jobId": "commit", "location": "EU"}
-        })),
+        running_job("commit"),
         completed_job("commit", json!({})),
         google_rejection(
             403,
@@ -529,11 +502,7 @@ fn missing_statement_metadata_blocks_later_queries() {
     let mut statement = statement_in_session(&endpoint, "mock-session");
     statement.set_sql_query("COMMIT TRANSACTION").unwrap();
     statement.execute_update().unwrap();
-    statement.set_sql_query(INSERT).unwrap();
-    assert_eq!(
-        statement.execute_update().unwrap_err().status,
-        Status::InvalidState
-    );
+    assert_blocked(&mut statement);
     requests.served(3);
 }
 
@@ -565,10 +534,6 @@ fn cancelling_script_inspection_blocks_later_queries() {
         Status::Cancelled
     );
     canceller.join().unwrap();
-    statement.set_sql_query(INSERT).unwrap();
-    assert_eq!(
-        statement.execute_update().unwrap_err().status,
-        Status::InvalidState
-    );
+    assert_blocked(&mut statement);
     requests.served(2);
 }

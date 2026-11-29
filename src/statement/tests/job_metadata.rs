@@ -137,16 +137,7 @@ fn a_jobless_result_reports_its_query_id_and_statistics_without_follow_up_reques
         assert_eq!(schema_metadata(&schema, key), Some(value));
     }
     let batch = reader.next().unwrap().unwrap();
-    assert_eq!(batch.num_rows(), 1);
-    assert_eq!(
-        batch
-            .column(0)
-            .as_any()
-            .downcast_ref::<Int64Array>()
-            .unwrap()
-            .value(0),
-        42
-    );
+    assert_eq!(typed::<Int64Array>(batch.column(0)).values(), &[42]);
     assert!(reader.next().is_none());
     drop(reader);
     requests.served(1);
