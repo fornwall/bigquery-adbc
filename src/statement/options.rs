@@ -105,7 +105,8 @@ impl Optionable for BigQueryStatement {
         match statement_option_key(&key) {
             Some(BqOption::CsvSchema) => self
                 .dbt
-                .csv_schema()
+                .csv_seed
+                .encoded_schema()
                 .map(<[u8]>::to_vec)
                 .ok_or_else(|| option_not_set(key.as_ref())),
             _ => Err(wrong_accessor(&key, "bytes")),
@@ -119,7 +120,7 @@ impl Optionable for BigQueryStatement {
             Some(BqOption::JobTimeout) => Ok(self.query_options.job_timeout_ms),
             Some(BqOption::MaximumBillingTier) => Err(not_found(maximum_billing_tier_unsupported(key.as_ref()))),
             Some(BqOption::PrefetchConcurrency) => Ok(results.prefetch_concurrency_option_value()),
-            Some(BqOption::DataprocPoolingTimeout) => Ok(self.dbt.pooling_timeout_seconds()),
+            Some(BqOption::DataprocPoolingTimeout) => Ok(self.dbt.python_model.pooling_timeout_seconds),
             _ => Err(wrong_accessor(&key, "an integer")),
         }
     }

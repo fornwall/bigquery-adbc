@@ -198,7 +198,7 @@ pub(crate) struct PythonModelOptions {
     /// The options set, each to a non-empty value: an empty one clears it.
     text: Vec<(BigQueryStatementOption, String)>,
     /// Zero disables the client-side deadline.
-    pub(super) pooling_timeout_seconds: i64,
+    pub(crate) pooling_timeout_seconds: i64,
 }
 
 impl PythonModelOptions {
@@ -243,13 +243,13 @@ pub(crate) struct DbtExecution<'a> {
 /// The configuration of every dbt operation a statement can run.
 #[derive(Debug, Default)]
 pub(crate) struct DbtStatementState {
-    csv_seed: CsvSeedOptions,
+    pub(crate) csv_seed: CsvSeedOptions,
     dataset_authorization: Option<ViewAuthorizations>,
     dataset_location: Option<DatasetLookup>,
     table_mutation: TableMutationOptions,
     table_copy: TableCopyOptions,
     /// The python-model operations share one mode because their option families overlap.
-    python_model: PythonModelOptions,
+    pub(crate) python_model: PythonModelOptions,
 }
 
 impl DbtStatementState {
@@ -376,14 +376,6 @@ impl DbtStatementState {
             }
             _ => self.python_model.get(option).map(str::to_owned),
         })
-    }
-
-    pub(crate) fn csv_schema(&self) -> Option<&[u8]> {
-        self.csv_seed.encoded_schema()
-    }
-
-    pub(crate) fn pooling_timeout_seconds(&self) -> i64 {
-        self.python_model.pooling_timeout_seconds
     }
 
     /// Enters `mode`, clearing the options of every other dbt mode; `None` clears them all. A

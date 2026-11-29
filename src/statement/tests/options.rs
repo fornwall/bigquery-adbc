@@ -432,7 +432,7 @@ fn statement_options_reject_invalid_values() {
         assert_string_option(&statement, option, None);
     }
     assert_string_option(&statement, BqOption::Reservation, Some("none"));
-    assert!(statement.dbt.csv_schema().is_none());
+    assert!(statement.dbt.csv_seed.encoded_schema().is_none());
 }
 
 // Keep dbt's literal key spellings here, including its `gsc` spelling for GCS.
