@@ -117,18 +117,22 @@ async fn run(poller: &mut LroPoller<'_>, request: &NotebookExecutionJob<'_>) -> 
     let template = Box::pin(runtime_template(poller, request)).await?;
     let submitted = Box::pin(create(poller, request, &template)).await?;
     let operation_name = resource_name(&submitted, "Vertex AI notebook execution operation")?;
+    // The operation is nested under the job it created, as dbt-bigquery also assumes. Under any
+    // other resource, polling that resource would find no `jobState` and might never end.
     let job_name = operation_name
         .split_once("/operations/")
-        .map(|(job, _)| job.to_owned())
+        .map(|(job, _)| job)
+        .filter(|job| job.rsplit('/').nth(1) == Some("notebookExecutionJobs"))
         .ok_or_else(|| {
             error(
                 format!(
                     "the BigQuery Vertex AI notebook execution operation {operation_name} does \
-                     not name a job"
+                     not name a job; the BigQuery {OPERATION} may still be running"
                 ),
                 Status::InvalidData,
             )
-        })?;
+        })?
+        .to_owned();
     poller.name = Some(job_name.clone());
     // Until the create operation is done, cancelling it is the only way to stop the job.
     let created = Box::pin(poller.wait_until_done(

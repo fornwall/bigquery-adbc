@@ -169,6 +169,28 @@ fn a_configured_template_id_names_the_template_without_listing() {
     );
 }
 
+/// The job is the resource an operation is nested under. One under anything else, such as the
+/// location's own operations, names no job, and polling that resource would find no `jobState`
+/// and, without a `pooling_timeout`, wait forever.
+#[test]
+fn an_operation_that_names_no_job_is_refused_without_polling() {
+    let (endpoint, server) = capture_requests_until_stopped(vec![
+        ok(json!({"name": format!("{PARENT}/operations/op-1"), "done": true})),
+        ok(job_in_state("JOB_STATE_SUCCEEDED")),
+    ]);
+
+    let error = bigframes_at(&endpoint, Some("4242"), "0").execute_update().unwrap_err();
+    assert_failure(
+        &error,
+        Status::InvalidData,
+        &[
+            &format!("operation {PARENT}/operations/op-1 does not name a job"),
+            "; the BigQuery Vertex AI notebook execution job may still be running",
+        ],
+    );
+    assert_eq!(server.stop().len(), 1, "only the create");
+}
+
 #[test]
 fn a_refused_request_names_the_resource_it_addressed() {
     let denied = json!({"error": {"code": 403, "message": "Vertex AI API has not been used"}});
