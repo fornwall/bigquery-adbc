@@ -8,9 +8,8 @@ use serde_json::{Value as JsonValue, json};
 
 use super::{build_load_request, submit_csv_load};
 use crate::cancellation::{Cancellation, Operation, OperationCancelHandle};
-use crate::clients::ClientState;
-use crate::config::ServiceEndpointKind;
 use crate::dbt::jobs::LoadOrCopyJob;
+use crate::error::{DETAIL_JOB_ID, DETAIL_JOB_VERDICT};
 use crate::query::{QualifiedTableName, StatementQueryOptions};
 use crate::rest::client::rest_client;
 use crate::rest::jobs::{JobClient, JobReference};
@@ -18,6 +17,10 @@ use crate::rest::model::{TableFieldSchema, TableSchema};
 use crate::rest::request::{Request, RequestBody, multipart_related, multipart_related_file};
 use crate::rest::retry::{MAX_ATTEMPTS, RetryDelays};
 use crate::runtime::{SharedRuntime, new_runtime};
+use crate::test_support::cancellation::operation_at;
+use crate::test_support::errors::{
+    assert_detail, assert_failure, assert_message, assert_message_omits,
+};
 use crate::test_support::http::{
     capture_requests, capture_requests_gated, capture_requests_until_stopped, error_body,
     job_reference, ok,
@@ -49,12 +52,7 @@ fn job(state: &str, statistics: &JsonValue) -> (u16, JsonValue) {
 
 fn cancellable_at(endpoint: &str) -> (SharedRuntime, Arc<Cancellation>, Operation) {
     let runtime = new_runtime().unwrap();
-    let cancellation = Cancellation::new(
-        runtime.clone(),
-        ClientState::for_test_at(ServiceEndpointKind::BigQuery, endpoint),
-        "statement",
-    );
-    let operation = cancellation.begin();
+    let (cancellation, operation) = operation_at(&runtime, endpoint);
     (runtime, cancellation, operation)
 }
 
@@ -310,7 +308,7 @@ fn an_unrecovered_upload_says_its_job_may_still_run() {
         .unwrap_err();
         operation.finish();
 
-        crate::test_support::errors::assert_message(
+        assert_message(
             &failure,
             &[
                 reported,
@@ -319,10 +317,7 @@ fn an_unrecovered_upload_says_its_job_may_still_run() {
                 "j=bq:EU:csv-job",
             ],
         );
-        assert!(failure.details.unwrap().contains(&(
-            crate::error::DETAIL_JOB_ID.to_owned(),
-            b"example-project:EU.csv-job".to_vec(),
-        )));
+        assert_detail(&failure, DETAIL_JOB_ID, b"example-project:EU.csv-job");
         uploads.served(1);
         reconciliations.served(fetches);
         cancels.stop();
@@ -353,18 +348,15 @@ fn a_refused_upload_leaves_no_job_to_cancel() {
             &mut || Ok(upload(&url, bytes::Bytes::new().into())),
         )
         .unwrap_err();
-        crate::test_support::errors::assert_failure(
+        assert_failure(
             &failure,
             status,
             &[&format!(
                 "BigQuery rejected the CSV load job: {reason}: refused (HTTP {code})"
             )],
         );
-        crate::test_support::errors::assert_message_omits(&failure, &["may still run"]);
-        assert!(failure.details.as_ref().unwrap().contains(&(
-            crate::error::DETAIL_JOB_VERDICT.to_owned(),
-            b"not_created".to_vec(),
-        )));
+        assert_message_omits(&failure, &["may still run"]);
+        assert_detail(&failure, DETAIL_JOB_VERDICT, b"not_created");
         OperationCancelHandle(cancellation).try_cancel().unwrap();
 
         assert_eq!(
@@ -466,15 +458,8 @@ fn a_resend_that_finds_its_job_reports_that_job() {
         )
         .unwrap_err();
 
-        crate::test_support::errors::assert_failure(
-            &failure,
-            status,
-            &[reported, "j=bq:EU:csv-job"],
-        );
-        assert!(failure.details.unwrap().contains(&(
-            crate::error::DETAIL_JOB_ID.to_owned(),
-            b"example-project:EU.csv-job".to_vec(),
-        )));
+        assert_failure(&failure, status, &[reported, "j=bq:EU:csv-job"]);
+        assert_detail(&failure, DETAIL_JOB_ID, b"example-project:EU.csv-job");
         OperationCancelHandle(cancellation).try_cancel().unwrap();
         operation.finish();
         let requests = server.stop();

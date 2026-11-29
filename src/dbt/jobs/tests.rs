@@ -9,12 +9,13 @@ use serde_json::{Value as JsonValue, json};
 
 use super::{decode_polled_job, decode_resolved_job, wait_for_submitted};
 use crate::cancellation::OperationCancelHandle;
+use crate::error::{DETAIL_JOB_ERROR_REASON, DETAIL_JOB_ID};
 use crate::rest::jobs::JobReference;
 use crate::rest::retry::MAX_ATTEMPTS;
 use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::cancellation::{job_client, operation_at};
 use crate::test_support::driver::{test_connection_at, unlocated_connection_at};
-use crate::test_support::errors::assert_failure;
+use crate::test_support::errors::{assert_detail, assert_failure};
 use crate::test_support::http::{
     CapturedRequest, CapturedServer, capture_requests, capture_requests_responding,
     capture_requests_until_stopped, error_body, ok,
@@ -191,10 +192,7 @@ fn a_failed_wait_links_its_job() {
                  &j=bq:EU:job-1&page=queryresults)",
             ],
         );
-        assert!(failure.details.unwrap().contains(&(
-            crate::error::DETAIL_JOB_ID.to_owned(),
-            b"billing-project:EU.job-1".to_vec(),
-        )));
+        assert_detail(&failure, DETAIL_JOB_ID, b"billing-project:EU.job-1");
         OperationCancelHandle(cancellation).try_cancel().unwrap();
         operation.finish();
         let requests = server.stop();
@@ -233,10 +231,7 @@ fn a_completed_job_reports_its_authoritative_error_first() {
         ]
     }));
     assert_eq!(failure.status, Status::Cancelled);
-    assert!(failure.details.as_ref().unwrap().contains(&(
-        crate::error::DETAIL_JOB_ERROR_REASON.to_owned(),
-        b"stopped".to_vec()
-    )));
+    assert_detail(&failure, DETAIL_JOB_ERROR_REASON, b"stopped");
     assert_eq!(
         failure.message,
         format!(
@@ -245,13 +240,8 @@ fn a_completed_job_reports_its_authoritative_error_first() {
              https://console.cloud.google.com/bigquery?project=billing-project&j=bq:EU:job-1&page=queryresults)"
         )
     );
-    assert!(
-        failure.details.is_some_and(|details| details
-            .iter()
-            .any(|(key, value)| key == crate::error::DETAIL_JOB_ID
-                && value == b"billing-project:EU.job-1")),
-        "the job ID goes out unflattened as well"
-    );
+    // The job ID goes out unflattened as well.
+    assert_detail(&failure, DETAIL_JOB_ID, b"billing-project:EU.job-1");
 
     let missing = failure_for(json!({
         "state": "DONE", "errorResult": {"reason":"notFound", "message":"Not found: Table p:d.missing"}

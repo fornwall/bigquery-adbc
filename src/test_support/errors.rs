@@ -24,6 +24,19 @@ pub(crate) fn assert_message(error: &Error, fragments: &[&str]) {
     }
 }
 
+/// Asserts that `error` carries the detail `key` with `value`.
+#[track_caller]
+pub(crate) fn assert_detail(error: &Error, key: &str, value: &[u8]) {
+    let details = error.details.as_deref().unwrap_or_default();
+    assert!(
+        details
+            .iter()
+            .any(|(name, set)| name == key && set == value),
+        "expected {key}={:?} in: {details:?}",
+        String::from_utf8_lossy(value)
+    );
+}
+
 /// Asserts that `error`'s message contains none of `fragments` (secrets or caller payloads it must
 /// not echo), naming the one that leaked.
 #[track_caller]
