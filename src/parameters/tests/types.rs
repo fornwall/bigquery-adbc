@@ -69,8 +69,8 @@ fn converts_and_validates_decimal_parameters() {
         RecordBatch::try_new(Arc::new(Schema::new(vec![field])), vec![array]).unwrap()
     };
 
-    let decimal32 = col(Decimal32Array::from(vec![123]).with_precision_and_scale(3, 2).unwrap());
-    let decimal64 = col(Decimal64Array::from(vec![-12]).with_precision_and_scale(2, -3).unwrap());
+    let decimal32 = decimal_array(Decimal32Array::from(vec![123]), 3, 2);
+    let decimal64 = decimal_array(Decimal64Array::from(vec![-12]), 2, -3);
     // (column, BIGQUERY:type metadata, expected type, expected value)
     let successes = [
         // Every width within NUMERIC's bounds is NUMERIC, a negative scale included.

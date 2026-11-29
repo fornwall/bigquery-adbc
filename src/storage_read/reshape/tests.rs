@@ -4,6 +4,7 @@ use arrow_buffer::IntervalMonthDayNano;
 use arrow_schema::{Field, Schema};
 
 use super::*;
+use crate::test_support::arrow::decimal_array;
 
 fn field_of(data_type: DataType) -> Field {
     Field::new("value", data_type, true)
@@ -81,11 +82,7 @@ fn a_mixed_plan_preserves_identity_columns_and_casts_the_rest() {
     assert!(!plan.identity);
 
     let id: ArrayRef = Arc::new(Int64Array::from(vec![1]));
-    let amount: ArrayRef = Arc::new(
-        Decimal128Array::from(vec![123_i128])
-            .with_precision_and_scale(10, 2)
-            .unwrap(),
-    );
+    let amount: ArrayRef = decimal_array(Decimal128Array::from(vec![123_i128]), 10, 2);
     let batch = RecordBatch::try_new(session, vec![id.clone(), amount]).unwrap();
     let reshaped = reshape(batch, &canonical, &plan).unwrap();
 

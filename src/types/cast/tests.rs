@@ -14,7 +14,7 @@ use arrow_buffer::{IntervalDayTime, IntervalMonthDayNano, NullBuffer, i256};
 use arrow_schema::{DataType, TimeUnit};
 
 use super::{ArrowPrimitiveType, MILLISECONDS_PER_DAY, cast_column};
-use crate::test_support::arrow::typed;
+use crate::test_support::arrow::{decimal_array, typed};
 
 /// `half::f16`, reached through arrow rather than through a dev-dependency on `half`.
 type F16 = <Float16Type as ArrowPrimitiveType>::Native;
@@ -38,13 +38,7 @@ fn cast_error(column: impl Array + 'static, data_type: &DataType) -> String {
 
 #[test]
 fn rejected_cast_values_do_not_appear_in_errors() {
-    let decimal = || {
-        Arc::new(
-            Decimal128Array::from(vec![654_321])
-                .with_precision_and_scale(6, 0)
-                .unwrap(),
-        ) as ArrayRef
-    };
+    let decimal = || decimal_array(Decimal128Array::from(vec![654_321]), 6, 0);
     let cases = [
         (decimal(), DataType::Decimal128(3, 0), "654321", "precision 3"),
         (decimal(), DataType::Decimal256(3, 0), "654321", "precision 3"),
@@ -237,17 +231,13 @@ fn date64_requires_exact_days_and_rejects_out_of_range_days() {
 
 #[test]
 fn decimals_widen_to_a_wider_physical_type_and_a_larger_scale() {
-    let decimal128 = Decimal128Array::from(vec![Some(123), None])
-        .with_precision_and_scale(38, 20)
-        .unwrap();
+    let decimal128 = decimal_array(Decimal128Array::from(vec![Some(123), None]), 38, 20);
     let decimal256 = cast(decimal128, &DataType::Decimal256(38, 20));
     let decimal256 = typed::<Decimal256Array>(&decimal256);
     assert_eq!(decimal256.value(0), i256::from_i128(123));
     assert!(decimal256.is_null(1));
 
-    let negative_scale = Decimal128Array::from(vec![-12])
-        .with_precision_and_scale(2, -3)
-        .unwrap();
+    let negative_scale = decimal_array(Decimal128Array::from(vec![-12]), 2, -3);
     let normalized = cast(negative_scale, &DataType::Decimal128(5, 0));
     assert_eq!(typed::<Decimal128Array>(&normalized).value(0), -12_000);
 }
@@ -287,9 +277,7 @@ fn decimal_relabelling_ignores_the_payload_under_a_null_slot() {
 #[test]
 fn bignumeric_casts_span_its_full_physical_domain() {
     let relabelled = cast(
-        Decimal256Array::from(vec![i256::MIN, i256::MAX])
-            .with_precision_and_scale(38, 38)
-            .unwrap(),
+        decimal_array(Decimal256Array::from(vec![i256::MIN, i256::MAX]), 38, 38),
         &DataType::Decimal256(76, 38),
     );
     let relabelled = typed::<Decimal256Array>(&relabelled);
@@ -299,9 +287,7 @@ fn bignumeric_casts_span_its_full_physical_domain() {
     // Rescaling reaches the same domain: 10^38 times `i128::MAX` overruns precision 76 and
     // still fits an `i256`.
     let rescaled = cast(
-        Decimal128Array::from(vec![i128::MAX])
-            .with_precision_and_scale(38, 0)
-            .unwrap(),
+        decimal_array(Decimal128Array::from(vec![i128::MAX]), 38, 0),
         &DataType::Decimal256(76, 38),
     );
     assert_eq!(
@@ -314,9 +300,7 @@ fn bignumeric_casts_span_its_full_physical_domain() {
 /// so a pair that needs to is refused even when the values would survive.
 #[test]
 fn a_decimal_cast_that_would_narrow_is_refused() {
-    let at_scale_two = Decimal128Array::from(vec![120])
-        .with_precision_and_scale(10, 2)
-        .unwrap();
+    let at_scale_two = decimal_array(Decimal128Array::from(vec![120]), 10, 2);
     let message = cast_error(at_scale_two, &DataType::Decimal128(10, 1));
     assert_eq!(
         message,
@@ -324,11 +308,7 @@ fn a_decimal_cast_that_would_narrow_is_refused() {
          Decimal128(10, 1): the cast is not supported"
     );
 
-    let wide = || {
-        Decimal256Array::from(vec![i256::from_i128(1)])
-            .with_precision_and_scale(10, 9)
-            .unwrap()
-    };
+    let wide = || decimal_array(Decimal256Array::from(vec![i256::from_i128(1)]), 10, 9);
     for target in [DataType::Decimal256(10, 0), DataType::Decimal128(10, 9)] {
         let message = cast_error(wide(), &target);
         assert!(message.ends_with("the cast is not supported"), "{message}");
@@ -459,11 +439,7 @@ fn dictionary_expansion_matches_arrow_select_take() {
             None,
             Some(b"c"),
         ])),
-        Arc::new(
-            Decimal128Array::from(vec![Some(1), None, Some(-2)])
-                .with_precision_and_scale(38, 9)
-                .unwrap(),
-        ),
+        decimal_array(Decimal128Array::from(vec![Some(1), None, Some(-2)]), 38, 9),
         Arc::new(TimestampMicrosecondArray::from(vec![Some(1), None, Some(-1)]).with_timezone("UTC".to_string())),
         Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(vec![
             Some(vec![Some(1), Some(2)]),

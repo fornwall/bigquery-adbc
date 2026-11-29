@@ -20,9 +20,10 @@ use arrow_schema::{DataType, Field, IntervalUnit, Metadata, Schema};
 use crate::support::{
     DropTable, assert_bignumeric_extremes, assert_decimal_domain_result, bignumeric_extremes_batch,
     bignumeric_extremes_select, bool_at, concatenated, connect, connect_at_location, connect_with_dataset_at,
-    count_rows, date_value, decimal_domain_batch, decimal_domain_select, execute_sql, i64_at, int64_batch, interval_at,
-    list_at, named_parameter_query, prepare_query, project, query_batch, read_all, schema_without_job_metadata,
-    scratch_table, scratch_tables, set_option, single_batch, str_at, strings, struct_at, ts_value, typed,
+    count_rows, date_value, decimal_array, decimal_domain_batch, decimal_domain_select, execute_sql, i64_at,
+    int64_batch, interval_at, list_at, named_parameter_query, prepare_query, project, query_batch, read_all,
+    schema_without_job_metadata, scratch_table, scratch_tables, set_option, single_batch, str_at, strings, struct_at,
+    ts_value, typed,
 };
 
 #[test]
@@ -590,14 +591,7 @@ fn binds_typed_null_parameters() {
             Arc::new(TimestampMicrosecondArray::from(vec![None]).with_timezone_utc()),
         ),
         ("civil", Arc::new(TimestampMicrosecondArray::from(vec![None]))),
-        (
-            "numeric",
-            Arc::new(
-                Decimal128Array::from(vec![None])
-                    .with_precision_and_scale(38, 9)
-                    .unwrap(),
-            ),
-        ),
+        ("numeric", decimal_array(Decimal128Array::from(vec![None]), 38, 9)),
     ];
     let untyped = [
         ("null_integer", "INT64"),

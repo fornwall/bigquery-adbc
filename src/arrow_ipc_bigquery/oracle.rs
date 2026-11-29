@@ -22,6 +22,7 @@ use arrow_select::concat::concat_batches;
 
 use super::reader::{decode_record_batch_message, decode_schema};
 use super::{canonical_schema, encode_stream, message_length};
+use crate::test_support::arrow::decimal_array;
 
 /// A populated three-row batch of [`canonical_schema`], one null in every column.
 ///
@@ -50,15 +51,11 @@ fn canonical_batch() -> RecordBatch {
         Arc::new(
             TimestampMicrosecondArray::from(vec![Some(-1), None, Some(1_700_000_000_000_000)]).with_timezone("UTC"),
         ),
-        Arc::new(
-            Decimal128Array::from(vec![Some(-1_i128), None, Some(i128::MAX)])
-                .with_precision_and_scale(38, 9)
-                .unwrap(),
-        ),
-        Arc::new(
-            Decimal256Array::from(vec![Some(i256::MINUS_ONE), None, Some(i256::MAX)])
-                .with_precision_and_scale(76, 38)
-                .unwrap(),
+        decimal_array(Decimal128Array::from(vec![Some(-1_i128), None, Some(i128::MAX)]), 38, 9),
+        decimal_array(
+            Decimal256Array::from(vec![Some(i256::MINUS_ONE), None, Some(i256::MAX)]),
+            76,
+            38,
         ),
         Arc::new(IntervalMonthDayNanoArray::from(vec![
             Some(IntervalMonthDayNano::new(1, -2, 3)),

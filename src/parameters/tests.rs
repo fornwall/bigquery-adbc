@@ -25,7 +25,7 @@ use super::{
     ParameterMode, ParameterPlan, explain_untyped_null, parameter_schema, parameter_type, parameters_for_schema,
 };
 use crate::ingest::schema::arrow_schema_to_bigquery;
-use crate::test_support::arrow::{bigquery_typed, range_bounds};
+use crate::test_support::arrow::{bigquery_typed, decimal_array, range_bounds};
 use crate::test_support::errors::{assert_failure, assert_message};
 use crate::types::{BigQueryType, MAX_SCHEMA_NESTING_DEPTH};
 
@@ -66,19 +66,11 @@ fn annotated_column(name: &str, array: &dyn Array, rich_type: &str) -> Field {
 }
 
 fn decimal128(value: i128, precision: u8, scale: i8) -> ArrayRef {
-    Arc::new(
-        Decimal128Array::from(vec![value])
-            .with_precision_and_scale(precision, scale)
-            .unwrap(),
-    )
+    decimal_array(Decimal128Array::from(vec![value]), precision, scale)
 }
 
 fn decimal256(value: i128, precision: u8, scale: i8) -> ArrayRef {
-    Arc::new(
-        Decimal256Array::from(vec![i256::from_i128(value)])
-            .with_precision_and_scale(precision, scale)
-            .unwrap(),
-    )
+    decimal_array(Decimal256Array::from(vec![i256::from_i128(value)]), precision, scale)
 }
 
 fn one_column_batch(array: ArrayRef) -> RecordBatch {

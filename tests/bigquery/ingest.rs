@@ -23,10 +23,10 @@ use arrow_schema::{ArrowError, DataType, Field, Fields, Schema, TimeUnit};
 
 use crate::support::{
     DropTable, SCRATCH_DATASET, assert_bignumeric_extremes, assert_decimal_domain_result, bignumeric_extremes_batch,
-    bignumeric_extremes_select, concatenated, connect, connect_with_dataset, count_rows, date_at, decimal_domain_batch,
-    decimal_domain_select, execute_sql, i64_at, ingest, ingest_batch, int64_batch, interval_at, option_string,
-    prepare_query, project, query_batch, query_i64, query_string, read_all, scratch_fixture, scratch_table,
-    scratch_tables, set_option, str_at, strings, struct_at, ts_at, typed,
+    bignumeric_extremes_select, concatenated, connect, connect_with_dataset, count_rows, date_at, decimal_array,
+    decimal_domain_batch, decimal_domain_select, execute_sql, i64_at, ingest, ingest_batch, int64_batch, interval_at,
+    option_string, prepare_query, project, query_batch, query_i64, query_string, read_all, scratch_fixture,
+    scratch_table, scratch_tables, set_option, str_at, strings, struct_at, ts_at, typed,
 };
 
 /// The precision and scale metadata a decimal column declares.
@@ -123,11 +123,7 @@ fn bulk_ingests_arrow_with_standard_lifecycle_modes() {
             Arc::new(Int64Array::from(vec![3])) as ArrayRef,
             Arc::new(StringArray::from(vec![Some("three")])) as ArrayRef,
             Arc::new(StringArray::from(vec![Some("odd")])) as ArrayRef,
-            Arc::new(
-                Decimal128Array::from(vec![Some(-1_000_000_000)])
-                    .with_precision_and_scale(38, 9)
-                    .unwrap(),
-            ) as ArrayRef,
+            decimal_array(Decimal128Array::from(vec![Some(-1_000_000_000)]), 38, 9),
         ],
     )
     .unwrap();
@@ -518,19 +514,17 @@ fn bulk_ingests_decimal_arrays_at_their_declared_scale() {
             None,
         ))
     };
-    let numeric = one_row_list(Arc::new(
-        Decimal128Array::from(vec![1, -150, 9_999_999_999])
-            .with_precision_and_scale(10, 2)
-            .unwrap(),
+    let numeric = one_row_list(decimal_array(
+        Decimal128Array::from(vec![1, -150, 9_999_999_999]),
+        10,
+        2,
     ));
-    let bignumeric = one_row_list(Arc::new(
-        Decimal256Array::from(vec![i256::ONE, i256::from_i128(-15_000_000_000)])
-            .with_precision_and_scale(48, 10)
-            .unwrap(),
+    let bignumeric = one_row_list(decimal_array(
+        Decimal256Array::from(vec![i256::ONE, i256::from_i128(-15_000_000_000)]),
+        48,
+        10,
     ));
-    let nested_values = one_row_list(Arc::new(
-        Decimal32Array::from(vec![1]).with_precision_and_scale(9, 2).unwrap(),
-    ));
+    let nested_values = one_row_list(decimal_array(Decimal32Array::from(vec![1]), 9, 2));
     let nested = StructArray::new(
         vec![Arc::new(Field::new("xs", nested_values.data_type().clone(), true))].into(),
         vec![nested_values],
@@ -971,13 +965,7 @@ fn appends_resolve_columns_by_name_and_refuse_what_storage_write_would_alter() {
         let batch = RecordBatch::try_from_iter(columns).unwrap();
         ingest(connection, &table, IngestMode::Append, batch)
     };
-    let amount = |value, precision, scale| {
-        Arc::new(
-            Decimal128Array::from(vec![value])
-                .with_precision_and_scale(precision, scale)
-                .unwrap(),
-        ) as ArrayRef
-    };
+    let amount = |value, precision, scale| decimal_array(Decimal128Array::from(vec![value]), precision, scale);
     let customer = Arc::new(StructArray::from(vec![(
         Arc::new(Field::new("Name", DataType::Utf8, true)),
         Arc::new(StringArray::from(vec!["Ada"])) as ArrayRef,

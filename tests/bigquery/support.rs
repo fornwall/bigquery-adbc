@@ -13,10 +13,11 @@ use adbc_driver_bigquery::{
     BIGQUERY_SCHEMA_METADATA_TOTAL_BYTES_BILLED, BigQueryConnection, BigQueryDatabase, BigQueryDatabaseOption,
     BigQueryDriver, BigQueryStatement, BigQueryStatementOption,
 };
+use arrow_array::types::DecimalType;
 use arrow_array::{
     Array, ArrayRef, BooleanArray, Date32Array, Decimal32Array, Decimal64Array, Decimal128Array, Decimal256Array,
-    Int64Array, IntervalMonthDayNanoArray, ListArray, RecordBatch, RecordBatchReader, StringArray, StructArray,
-    TimestampMicrosecondArray,
+    Int64Array, IntervalMonthDayNanoArray, ListArray, PrimitiveArray, RecordBatch, RecordBatchReader, StringArray,
+    StructArray, TimestampMicrosecondArray,
 };
 use arrow_buffer::{IntervalMonthDayNano, i256};
 use arrow_schema::{ArrowError, DataType, Field, Schema};
@@ -482,6 +483,11 @@ pub(crate) fn row_count(batches: &[RecordBatch]) -> usize {
     batches.iter().map(RecordBatch::num_rows).sum()
 }
 
+/// `values` as a decimal column of `(precision, scale)`.
+pub(crate) fn decimal_array<T: DecimalType>(values: PrimitiveArray<T>, precision: u8, scale: i8) -> ArrayRef {
+    Arc::new(values.with_precision_and_scale(precision, scale).unwrap())
+}
+
 pub(crate) fn decimal_domain_batch() -> RecordBatch {
     let schema = Arc::new(Schema::new(vec![
         Field::new("decimal32", DataType::Decimal32(3, 2), false),
@@ -494,23 +500,11 @@ pub(crate) fn decimal_domain_batch() -> RecordBatch {
     RecordBatch::try_new(
         schema,
         vec![
-            Arc::new(Decimal32Array::from(vec![123]).with_precision_and_scale(3, 2).unwrap()),
-            Arc::new(Decimal64Array::from(vec![-12]).with_precision_and_scale(2, -3).unwrap()),
-            Arc::new(
-                Decimal128Array::from(vec![123])
-                    .with_precision_and_scale(38, 20)
-                    .unwrap(),
-            ),
-            Arc::new(
-                Decimal256Array::from(vec![i256::from_i128(123)])
-                    .with_precision_and_scale(38, 9)
-                    .unwrap(),
-            ),
-            Arc::new(
-                Decimal256Array::from(vec![i256::from_i128(123)])
-                    .with_precision_and_scale(38, 9)
-                    .unwrap(),
-            ),
+            decimal_array(Decimal32Array::from(vec![123]), 3, 2),
+            decimal_array(Decimal64Array::from(vec![-12]), 2, -3),
+            decimal_array(Decimal128Array::from(vec![123]), 38, 20),
+            decimal_array(Decimal256Array::from(vec![i256::from_i128(123)]), 38, 9),
+            decimal_array(Decimal256Array::from(vec![i256::from_i128(123)]), 38, 9),
         ],
     )
     .unwrap()
@@ -556,13 +550,7 @@ const BIGNUMERIC_MIN: &str = "-578960446186580977117854925043439539266.349923328
 
 /// One row holding BIGNUMERIC's extremes, as columns `largest` and `smallest`.
 pub(crate) fn bignumeric_extremes_batch() -> RecordBatch {
-    let bignumeric = |value: i256| {
-        Arc::new(
-            Decimal256Array::from(vec![value])
-                .with_precision_and_scale(76, 38)
-                .unwrap(),
-        ) as ArrayRef
-    };
+    let bignumeric = |value: i256| decimal_array(Decimal256Array::from(vec![value]), 76, 38);
     let schema = Arc::new(Schema::new(vec![
         Field::new("largest", DataType::Decimal256(76, 38), false),
         Field::new("smallest", DataType::Decimal256(76, 38), false),

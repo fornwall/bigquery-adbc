@@ -222,16 +222,14 @@ fn intervals_and_durations_render_in_googlesql_interval_form() {
 
 #[test]
 fn converts_scalar_parameter_rows() {
-    let numeric = Decimal128Array::from(vec![Some(12_345), None])
-        .with_precision_and_scale(10, 2)
-        .unwrap();
+    let numeric = decimal_array(Decimal128Array::from(vec![Some(12_345), None]), 10, 2);
     let batch = RecordBatch::try_from_iter([
         ("text", col(StringArray::from(vec![Some("hello"), None]))),
         ("integer", col(Int64Array::from(vec![Some(42), None]))),
         ("float", col(Float64Array::from(vec![Some(f64::INFINITY), None]))),
         ("boolean", col(BooleanArray::from(vec![Some(true), None]))),
         ("bytes", col(BinaryArray::from(vec![Some(&[1, 2, 3][..]), None]))),
-        ("numeric", col(numeric)),
+        ("numeric", numeric),
     ])
     .unwrap();
 
@@ -266,11 +264,7 @@ fn converts_scalar_parameter_rows() {
 /// driver itself just returned must not be refused by a third, stricter rule.
 #[test]
 fn bignumeric_parameters_accept_the_whole_i256_domain() {
-    let bignumeric = |value: i256| {
-        col(Decimal256Array::from(vec![value])
-            .with_precision_and_scale(76, 38)
-            .unwrap())
-    };
+    let bignumeric = |value: i256| decimal_array(Decimal256Array::from(vec![value]), 76, 38);
 
     for (value, expected) in [
         (
@@ -295,10 +289,8 @@ fn bignumeric_parameters_accept_the_whole_i256_domain() {
     assert_refused(decimal256(12_345_678, 5, 2), "precision 5");
 
     let outside_precision = i256::from_string(&format!("1{}", "0".repeat(75))).unwrap();
-    let ordinary = Decimal256Array::from(vec![outside_precision])
-        .with_precision_and_scale(75, 38)
-        .unwrap();
-    assert_refused(col(ordinary), "precision 75");
+    let ordinary = decimal_array(Decimal256Array::from(vec![outside_precision]), 75, 38);
+    assert_refused(ordinary, "precision 75");
 }
 
 /// Base64 pads to a multiple of four characters, so a byte string's length modulo three picks the
@@ -575,16 +567,12 @@ fn invalid_parameter_values_do_not_appear_in_errors() {
             "month component",
         ),
         (
-            col(Decimal32Array::from(vec![654_321])
-                .with_precision_and_scale(3, 0)
-                .unwrap()),
+            decimal_array(Decimal32Array::from(vec![654_321]), 3, 0),
             "654321",
             "precision 3",
         ),
         (
-            col(Decimal64Array::from(vec![654_321])
-                .with_precision_and_scale(3, 0)
-                .unwrap()),
+            decimal_array(Decimal64Array::from(vec![654_321]), 3, 0),
             "654321",
             "precision 3",
         ),
