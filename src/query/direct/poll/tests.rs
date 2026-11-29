@@ -560,6 +560,7 @@ fn an_undecodable_verification_body_reports_the_unverified_errors() {
     assert!(failure.message.contains("backendError: unverified"), "{failure:?}");
     assert_eq!(requests.len(), 2, "the results read and one job fetch");
     assert!(!crate::error::has_job_verdict(&failure));
+    assert!(failure.details.is_some(), "{failure:?}");
     assert_eq!(unique_detail(&failure, crate::error::DETAIL_JOB_ERROR_REASON), None);
 }
 
