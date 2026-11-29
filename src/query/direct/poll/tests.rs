@@ -674,8 +674,7 @@ fn a_row_too_large_for_any_response_leaves_the_rows_to_storage_read() {
         too_large(),
         (
             409,
-            json!({"error": {"code": 409, "errors": [{"reason": "duplicate",
-                "message": "Already Exists: Job project:EU.job_large"}]}}),
+            error_body("duplicate", "Already Exists: Job project:EU.job_large"),
         ),
         too_large(),
         ok(json!({

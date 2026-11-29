@@ -17,8 +17,7 @@ fn a_replayed_jobs_query_reads_the_job_its_first_attempt_created() {
         (503, error_body("backendError", "lost")),
         (
             409,
-            json!({"error": {"code": 409, "errors": [{"reason": "duplicate",
-                "message": "Already Exists: Job project:EU.job_first"}]}}),
+            error_body("duplicate", "Already Exists: Job project:EU.job_first"),
         ),
         ok(json!({
             "jobComplete": true,

@@ -2,7 +2,7 @@
 //! transaction in it.
 
 use super::*;
-use crate::test_support::http::{CapturedRequest, capture_requests_responding, ok};
+use crate::test_support::http::{capture_requests_responding, ok};
 
 /// Begins a transaction in a new session at `endpoint`, in `location`.
 fn begin_in_new_session_at(endpoint: &str, location: Option<&str>) -> Result<Arc<str>> {
@@ -14,29 +14,6 @@ fn begin_in_new_session_at(endpoint: &str, location: Option<&str>) -> Result<Arc
         Some(&ProjectIdentifier::try_new_from("test", "project").unwrap()),
         location,
     )
-}
-
-/// The job ID a `jobs.get` or `jobs.getQueryResults` request names.
-fn requested_job_id(request: &CapturedRequest) -> String {
-    let path = request.path();
-    let after = path
-        .split("/queries/")
-        .nth(1)
-        .or_else(|| path.split("/jobs/").nth(1))
-        .unwrap();
-    after.split('?').next().unwrap().to_owned()
-}
-
-/// The completed results of the job `request` polls, in `location`.
-fn completed_poll(request: &CapturedRequest, location: &str) -> (u16, serde_json::Value) {
-    ok(json!({
-        "jobComplete": true,
-        "jobReference": {
-            "projectId": "project",
-            "jobId": requested_job_id(request),
-            "location": location
-        }
-    }))
 }
 
 /// One `BEGIN` job creates the session: its RUNNING answer already names the session and the
@@ -95,11 +72,7 @@ fn a_lost_answer_to_the_session_creating_begin_recovers_its_session() {
         index += 1;
         Some(match index {
             1 => (503, error_body("backendError", "lost")),
-            2 => (
-                409,
-                json!({"error": {"code": 409, "errors": [{"reason": "duplicate",
-                    "message": "Already Exists: Job"}]}}),
-            ),
+            2 => (409, error_body("duplicate", "Already Exists: Job")),
             3 => ok(json!({
                 "jobReference": {
                     "projectId": "project",

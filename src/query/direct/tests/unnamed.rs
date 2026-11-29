@@ -63,8 +63,7 @@ fn replayed(then: Vec<(u16, serde_json::Value)>) -> Vec<(u16, serde_json::Value)
         (503, error_body("backendError", "lost")),
         (
             409,
-            json!({"error": {"code": 409, "errors": [{"reason": "duplicate",
-                "message": "Already Exists: Job project:EU.job_first"}]}}),
+            error_body("duplicate", "Already Exists: Job project:EU.job_first"),
         ),
         ok(json!({
             "jobComplete": true,
@@ -115,12 +114,7 @@ fn an_inserted_commit_ends_the_transaction_from_its_running_answer() {
                 "statistics": {"query": {"statementType": "COMMIT_TRANSACTION"}}
             }))
         } else {
-            let job_id = request.path().split("/queries/").nth(1).unwrap();
-            let job_id = job_id.split('?').next().unwrap().to_owned();
-            ok(json!({
-                "jobComplete": true,
-                "jobReference": {"projectId":"project","jobId":job_id,"location":"EU"}
-            }))
+            completed_poll(request, "EU")
         })
     });
     let transaction = active_transaction();

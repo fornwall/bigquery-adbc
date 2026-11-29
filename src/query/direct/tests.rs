@@ -26,7 +26,9 @@ use crate::rest::client::rest_client;
 use crate::runtime::{SharedRuntime, new_runtime, new_runtime_with_result_conversion_concurrency};
 use crate::test_support::cancellation::job_client;
 use crate::test_support::errors::assert_failure;
-use crate::test_support::http::{capture_requests, capture_requests_gated, error_body, ok};
+use crate::test_support::http::{
+    CapturedRequest, capture_requests, capture_requests_gated, error_body, ok,
+};
 
 mod attempt;
 mod cancellation;
@@ -104,4 +106,27 @@ fn dry_run_plan() -> QueryPlan {
         },
         None,
     )
+}
+
+/// The job ID a `jobs.get` or `jobs.getQueryResults` request names.
+fn requested_job_id(request: &CapturedRequest) -> String {
+    let path = request.path();
+    let after = path
+        .split("/queries/")
+        .nth(1)
+        .or_else(|| path.split("/jobs/").nth(1))
+        .unwrap();
+    after.split('?').next().unwrap().to_owned()
+}
+
+/// The completed results of the job `request` polls, in `location`.
+fn completed_poll(request: &CapturedRequest, location: &str) -> (u16, serde_json::Value) {
+    ok(json!({
+        "jobComplete": true,
+        "jobReference": {
+            "projectId": "project",
+            "jobId": requested_job_id(request),
+            "location": location
+        }
+    }))
 }
