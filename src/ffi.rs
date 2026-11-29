@@ -183,40 +183,26 @@ unsafe fn init(version: c_int, driver: *mut c_void, error: *mut AdbcError) -> Ad
         return unsafe { finish(Err(guard::missing_argument("driver")), error) };
     }
 
+    let size = match version {
+        ADBC_VERSION_1_1_0 => size_of::<AdbcDriver>(),
+        ADBC_VERSION_1_0_0 => ADBC_DRIVER_1_0_0_SIZE,
+        // The header tells callers to retry at a lower revision on NOT_IMPLEMENTED, so an
+        // unsupported version must not be reported as a bad argument.
+        _ => {
+            let unsupported = not_implemented(format!(
+                "unsupported ADBC version {version}; this driver implements {ADBC_VERSION_1_0_0} \
+                 and {ADBC_VERSION_1_1_0}"
+            ));
+            // SAFETY: the caller provides initialized, exclusively writable error storage or null.
+            return unsafe { finish(Err(unsupported), error) };
+        }
+    };
     // Before the caller can create any handle.
     handle::track_forks();
     let table = vtable();
-    match version {
-        // SAFETY: the caller advertises writable space for the complete 1.1.0 vtable.
-        ADBC_VERSION_1_1_0 => unsafe {
-            std::ptr::write_unaligned(driver.cast::<AdbcDriver>(), table);
-        },
-        ADBC_VERSION_1_0_0 => {
-            // SAFETY: the caller supplies a writable 1.0.0 prefix disjoint from our local table.
-            // Copy only that prefix; the omitted function pointers own no resources.
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    (&raw const table).cast::<u8>(),
-                    driver.cast::<u8>(),
-                    ADBC_DRIVER_1_0_0_SIZE,
-                );
-            }
-        }
-        _ => {
-            // The header tells callers to retry at a lower revision on NOT_IMPLEMENTED, so an
-            // unsupported version must not be reported as a bad argument.
-            // SAFETY: the caller provides initialized, exclusively writable error storage or null.
-            return unsafe {
-                finish(
-                    Err(not_implemented(format!(
-                        "unsupported ADBC version {version}; this driver implements \
-                         {ADBC_VERSION_1_0_0} and {ADBC_VERSION_1_1_0}"
-                    ))),
-                    error,
-                )
-            };
-        }
-    }
+    // SAFETY: the caller advertises `size` writable bytes for this revision, disjoint from our
+    // local table. A 1.0.0 copy omits function pointers, which own no resources.
+    unsafe { std::ptr::copy_nonoverlapping((&raw const table).cast::<u8>(), driver.cast(), size) };
     ADBC_STATUS_OK
 }
 
