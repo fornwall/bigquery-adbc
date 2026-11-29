@@ -21,8 +21,8 @@ use tokio_util::io::ReaderStream;
 use crate::cancellation::{Operation, gate};
 use crate::error::{append_remedy, driver_defect, google_error, invalid_argument};
 use crate::rest::client::{
-    RestClient, TimeoutBudget, oversized_response_error, query_response_timeout_error,
-    response_body_timeout_error, transport_error, upload_stalled_error,
+    MEDIA_RESPONSE_BODY_TIMEOUT, RestClient, TimeoutBudget, oversized_response_error,
+    timeout_error, transport_error, upload_stalled_error,
 };
 use crate::rest::rejection::service_error;
 
@@ -308,13 +308,6 @@ impl<'a> Request<'a> {
         )
     }
 
-    /// A bodyless `POST`, as used by `jobs.cancel`.
-    pub(super) fn post_empty(url: &'a str, context: &'a str) -> Self {
-        // BigQuery answers an unframed POST with 411 Length Required; an empty body makes reqwest
-        // send `Content-Length: 0`.
-        Self::post_json(url, bytes::Bytes::new(), context)
-    }
-
     /// A buffered or streamed media `POST`, without the normal whole-request deadline.
     pub(crate) fn post_media(
         url: &'a str,
@@ -359,9 +352,15 @@ pub(crate) async fn send(
     client: &RestClient,
     request: Request<'_>,
 ) -> Result<(reqwest::StatusCode, bytes::Bytes)> {
-    let context = request.context;
-    let start = request.start;
-    let timeout = request.timeout;
+    let Request {
+        method,
+        url,
+        body,
+        etag,
+        context,
+        timeout,
+        start,
+    } = request;
     let headers = gate(operation, credentials.headers(http::Extensions::new()))
         .await?
         .map_err(|source| {
@@ -385,10 +384,8 @@ pub(crate) async fn send(
     };
     // A media upload has no whole-request deadline, so it is bounded by its progress instead.
     let progress = (timeout == TimeoutBudget::MediaUpload).then(|| Arc::new(UploadProgress::new()));
-    let mut builder = client
-        .request(request.method, request.url, timeout)
-        .headers(headers);
-    if let Some((content_type, body)) = request.body {
+    let mut builder = client.request(method, url, timeout).headers(headers);
+    if let Some((content_type, body)) = body {
         let RequestBody {
             body,
             content_length,
@@ -406,8 +403,8 @@ pub(crate) async fn send(
             .header(reqwest::header::CONTENT_LENGTH, content_length)
             .body(body);
     }
-    if !request.etag.is_empty() {
-        builder = builder.header(reqwest::header::IF_MATCH, request.etag);
+    if !etag.is_empty() {
+        builder = builder.header(reqwest::header::IF_MATCH, etag);
     }
     let network_send = builder.send();
     tokio::pin!(network_send);
@@ -436,15 +433,15 @@ pub(crate) async fn send(
     };
     let response = gate(operation, async {
         if timeout == TimeoutBudget::QueryResult {
-            let window = client.request_timeout();
+            let window = client.request_timeout;
             return tokio::time::timeout(window, sent)
                 .await
-                .map_err(|_| query_response_timeout_error(context, window, "response-header"))?;
+                .map_err(|_| timeout_error(context, window, "query response-header"))?;
         }
         let Some(progress) = progress else {
             return sent.await;
         };
-        let window = client.upload_progress_timeout();
+        let window = client.upload_progress_timeout;
         tokio::select! {
             biased;
             response = sent => response,
@@ -455,7 +452,7 @@ pub(crate) async fn send(
     let status = response.status();
     let body = gate(operation, read_body(context, response, timeout, client)).await??;
     if status == reqwest::StatusCode::UNAUTHORIZED
-        && let Some(remedy) = client.unauthenticated_remedy()
+        && let Some(remedy) = client.unauthenticated_remedy.as_deref()
     {
         let mut failure = service_error(
             &naming("BigQuery refused the credentials", context),
@@ -502,39 +499,33 @@ async fn read_body(
     let mut total = 0_usize;
     // Formatted lazily; only a failed read uses it.
     let read_context = || naming("read the response", context);
-    // Small media-upload replies have one fixed deadline. Query result pages get a fresh window
-    // only when nonempty data arrives, independent of time spent waiting for their headers.
-    let body_timeout = budget.response_body_timeout();
-    let body_deadline =
-        body_timeout.map(|timeout| (tokio::time::Instant::now() + timeout, timeout));
-    let progress_timeout = client.request_timeout();
-    let mut progress_deadline = tokio::time::Instant::now() + progress_timeout;
+    // A whole-request deadline already bounds a `Request` body. A small media-upload reply has one
+    // fixed deadline; a query result page a window that only nonempty data renews, independent of
+    // the time spent waiting for its headers.
+    let mut deadline = match budget {
+        TimeoutBudget::Request => None,
+        TimeoutBudget::QueryResult => {
+            Some((client.request_timeout, "query response-body progress"))
+        }
+        TimeoutBudget::MediaUpload => Some((MEDIA_RESPONSE_BODY_TIMEOUT, "response-body")),
+    }
+    .map(|(window, what)| (tokio::time::Instant::now() + window, window, what));
     loop {
-        let chunk = if budget == TimeoutBudget::QueryResult {
-            tokio::time::timeout_at(progress_deadline, response.chunk())
+        let chunk = match deadline {
+            Some((at, window, what)) => tokio::time::timeout_at(at, response.chunk())
                 .await
-                .map_err(|_| {
-                    query_response_timeout_error(
-                        &read_context(),
-                        progress_timeout,
-                        "response-body progress",
-                    )
-                })?
-        } else {
-            match body_deadline {
-                Some((deadline, timeout)) => tokio::time::timeout_at(deadline, response.chunk())
-                    .await
-                    .map_err(|_| response_body_timeout_error(&read_context(), timeout))?,
-                None => response.chunk().await,
-            }
+                .map_err(|_| timeout_error(&read_context(), window, what))?,
+            None => response.chunk().await,
         }
         .map_err(|source| transport_error(&read_context(), &source, budget))?;
         let Some(chunk) = chunk else { break };
         if chunk.is_empty() {
             continue;
         }
-        if budget == TimeoutBudget::QueryResult {
-            progress_deadline = tokio::time::Instant::now() + progress_timeout;
+        if budget == TimeoutBudget::QueryResult
+            && let Some((at, window, _)) = &mut deadline
+        {
+            *at = tokio::time::Instant::now() + *window;
         }
 
         total = total.saturating_add(chunk.len());

@@ -35,7 +35,7 @@ const HTTP2_PING_INTERVAL: Duration = if cfg!(test) {
 const UPLOAD_PROGRESS_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Bounds the complete upload response body: one small `Job` or Cloud Storage `Object` document.
-const MEDIA_RESPONSE_BODY_TIMEOUT: Duration = Duration::from_secs(120);
+pub(super) const MEDIA_RESPONSE_BODY_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Raw-response limits, separate from the pipeline's decoded-batch budget. Media uploads return one
 /// resource document. A query page holds about 10 MiB of row data, or one row of up to 20 MiB, but
@@ -62,14 +62,6 @@ impl TimeoutBudget {
             Self::MediaUpload => MEDIA_RESPONSE_LIMIT,
         }
     }
-
-    /// A fixed response-body deadline for small media-upload replies.
-    pub(super) fn response_body_timeout(self) -> Option<Duration> {
-        match self {
-            Self::Request | Self::QueryResult => None,
-            Self::MediaUpload => Some(MEDIA_RESPONSE_BODY_TIMEOUT),
-        }
-    }
 }
 
 /// Clones share one connection pool for all direct REST operations.
@@ -79,11 +71,11 @@ pub(crate) struct RestClient {
     /// Sent with each request rather than set on the pool, so a pool can serve any database.
     user_agent: HeaderValue,
     /// HTTP 401 remedy for credentials without token-minting diagnostics.
-    unauthenticated_remedy: Option<Arc<str>>,
+    pub(super) unauthenticated_remedy: Option<Arc<str>>,
     /// [`UPLOAD_PROGRESS_TIMEOUT`], which tests shorten.
-    upload_progress_timeout: Duration,
+    pub(super) upload_progress_timeout: Duration,
     /// [`REQUEST_TIMEOUT`], shortened by tests for both whole-request and query progress bounds.
-    request_timeout: Duration,
+    pub(super) request_timeout: Duration,
 }
 
 /// A connection pool, which the databases of one driver reuse one after another.
@@ -131,10 +123,6 @@ impl IdlePools {
         (self.process == process_id())
             .then(|| self.pools.lock().unwrap_or_else(PoisonError::into_inner))
     }
-
-    fn take(&self) -> Option<reqwest::Client> {
-        self.pools()?.pop()
-    }
 }
 
 impl std::fmt::Debug for IdlePools {
@@ -156,30 +144,6 @@ impl Drop for Transport {
 impl RestClient {
     pub(crate) fn with_unauthenticated_remedy(mut self, remedy: Option<String>) -> Self {
         self.unauthenticated_remedy = remedy.map(Arc::from);
-        self
-    }
-
-    pub(super) fn unauthenticated_remedy(&self) -> Option<&str> {
-        self.unauthenticated_remedy.as_deref()
-    }
-
-    pub(super) fn upload_progress_timeout(&self) -> Duration {
-        self.upload_progress_timeout
-    }
-
-    pub(super) fn request_timeout(&self) -> Duration {
-        self.request_timeout
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_upload_progress_timeout(mut self, timeout: Duration) -> Self {
-        self.upload_progress_timeout = timeout;
-        self
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_request_timeout(mut self, timeout: Duration) -> Self {
-        self.request_timeout = timeout;
         self
     }
 
@@ -214,16 +178,16 @@ fn timeout_detail(budget: TimeoutBudget, connecting: bool) -> String {
             CONNECT_TIMEOUT.as_secs()
         );
     }
-    if budget == TimeoutBudget::MediaUpload {
-        return upload_progress_detail(UPLOAD_PROGRESS_TIMEOUT);
+    match budget {
+        TimeoutBudget::Request => format!(
+            "the driver's fixed {} s HTTP request timeout elapsed",
+            REQUEST_TIMEOUT.as_secs()
+        ),
+        TimeoutBudget::QueryResult => {
+            "the HTTP transport timed out while receiving a query response".to_owned()
+        }
+        TimeoutBudget::MediaUpload => upload_progress_detail(UPLOAD_PROGRESS_TIMEOUT),
     }
-    if budget == TimeoutBudget::QueryResult {
-        return "the HTTP transport timed out while receiving a query response".to_owned();
-    }
-    format!(
-        "the driver's fixed {} s HTTP request timeout elapsed",
-        REQUEST_TIMEOUT.as_secs()
-    )
 }
 
 #[cold]
@@ -269,29 +233,15 @@ pub(super) fn oversized_response_error(
     )
 }
 
+/// The driver's fixed `timeout` for `what` ("response-body") elapsed.
 #[cold]
 #[inline(never)]
-pub(super) fn response_body_timeout_error(context: &str, deadline: Duration) -> Error {
+pub(super) fn timeout_error(context: &str, timeout: Duration, what: &str) -> Error {
     error(
         failed_to(
             context,
             format_args!(
-                "the driver's fixed {} s HTTP response-body timeout elapsed",
-                deadline.as_secs()
-            ),
-        ),
-        Status::Timeout,
-    )
-}
-
-#[cold]
-#[inline(never)]
-pub(super) fn query_response_timeout_error(context: &str, timeout: Duration, stage: &str) -> Error {
-    error(
-        failed_to(
-            context,
-            format_args!(
-                "the driver's fixed {} s HTTP query {stage} timeout elapsed",
+                "the driver's fixed {} s HTTP {what} timeout elapsed",
                 timeout.as_secs()
             ),
         ),
@@ -319,7 +269,7 @@ pub(super) fn transport_error(
 /// A client on a pool of its own, which no other client reuses.
 #[cfg(test)]
 pub(crate) fn rest_client(what: &str) -> Result<RestClient> {
-    build_client(what, reqwest::Client::builder())
+    pooled_rest_client(what, USER_AGENT, None)
 }
 
 /// A client sending `user_agent`. With `idle`, it takes one of those pools, or builds one that
@@ -334,7 +284,7 @@ pub(crate) fn pooled_rest_client(
             "the BigQuery {what} user agent is not an HTTP header value"
         ))
     })?;
-    let http = match idle.and_then(|idle| idle.take()) {
+    let http = match idle.and_then(|idle| idle.pools()?.pop()) {
         Some(http) => http,
         None => build_http(what, reqwest::Client::builder())?,
     };
@@ -359,21 +309,6 @@ pub(crate) fn user_agent(caller: Option<&str>) -> Cow<'static, str> {
         Some(caller) => Cow::Owned(format!("{USER_AGENT} {caller}")),
         None => Cow::Borrowed(USER_AGENT),
     }
-}
-
-/// A client on a pool built from `builder`, which no other client reuses.
-#[cfg(test)]
-fn build_client(what: &str, builder: reqwest::ClientBuilder) -> Result<RestClient> {
-    Ok(RestClient {
-        transport: Arc::new(Transport {
-            http: build_http(what, builder)?,
-            idle: None,
-        }),
-        user_agent: HeaderValue::from_static(USER_AGENT),
-        unauthenticated_remedy: None,
-        upload_progress_timeout: UPLOAD_PROGRESS_TIMEOUT,
-        request_timeout: REQUEST_TIMEOUT,
-    })
 }
 
 /// Responses are not gzip-encoded: reqwest's `gzip` feature is off. Enabling it would add about

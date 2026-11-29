@@ -739,9 +739,13 @@ impl JobClient {
         let send_context = format!("cancel the BigQuery {what} job");
         let error_context = format!("failed to {send_context}");
         let plan = Retry::for_job(self.prompt_delays, &error_context);
-        self.retrying(None, plan, &mut || Request::post_empty(&url, &send_context))
-            .await
-            .map(|_| ())
+        // BigQuery answers an unframed POST with 411 Length Required; an empty body makes reqwest
+        // send `Content-Length: 0`.
+        self.retrying(None, plan, &mut || {
+            Request::post_json(&url, bytes::Bytes::new(), &send_context)
+        })
+        .await
+        .map(|_| ())
     }
 
     /// Fetches a job whose submission answer was ambiguous, retrying through propagation delay

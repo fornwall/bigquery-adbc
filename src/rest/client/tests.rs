@@ -1,10 +1,16 @@
 //! Tests for the shared client's connection pool and per-request timeout budgets.
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use reqwest::header::HeaderValue;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+
 use super::{
-    CONNECT_TIMEOUT, MEDIA_RESPONSE_LIMIT, REQUEST_RESPONSE_LIMIT, REQUEST_TIMEOUT, TimeoutBudget,
-    UPLOAD_PROGRESS_TIMEOUT, rest_client, timeout_detail,
+    CONNECT_TIMEOUT, MEDIA_RESPONSE_LIMIT, REQUEST_RESPONSE_LIMIT, REQUEST_TIMEOUT, RestClient,
+    TimeoutBudget, Transport, UPLOAD_PROGRESS_TIMEOUT, USER_AGENT, build_http, rest_client,
+    timeout_detail,
 };
 use crate::rest::request::{Request, send};
 use crate::test_support::errors::assert_message;
@@ -14,24 +20,49 @@ fn anonymous() -> google_cloud_auth::credentials::Credentials {
     google_cloud_auth::credentials::anonymous::Builder::new().build()
 }
 
-/// The production client without proxies, which would otherwise see loopback mocks.
-fn http1_client() -> super::RestClient {
-    super::build_client("test", reqwest::Client::builder().no_proxy()).unwrap()
+/// The production client on a pool of its own, without the proxies that would see loopback mocks.
+fn http1_client() -> RestClient {
+    client_on(reqwest::Client::builder())
 }
 
 /// [`http1_client`], speaking HTTP/2 without the TLS negotiation production uses.
-fn http2_client() -> super::RestClient {
-    let builder = reqwest::Client::builder()
-        .no_proxy()
-        .http2_prior_knowledge();
-    super::build_client("test", builder).unwrap()
+fn http2_client() -> RestClient {
+    client_on(reqwest::Client::builder().http2_prior_knowledge())
+}
+
+fn client_on(builder: reqwest::ClientBuilder) -> RestClient {
+    RestClient {
+        transport: Arc::new(Transport {
+            http: build_http("test", builder.no_proxy()).unwrap(),
+            idle: None,
+        }),
+        user_agent: HeaderValue::from_static(USER_AGENT),
+        unauthenticated_remedy: None,
+        upload_progress_timeout: UPLOAD_PROGRESS_TIMEOUT,
+        request_timeout: REQUEST_TIMEOUT,
+    }
+}
+
+/// A loopback listener and its `http://` endpoint.
+async fn listen() -> (TcpListener, String) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    (listener, endpoint)
+}
+
+/// Accepts one connection and reads its request head, through the blank line.
+async fn accept_head(listener: &TcpListener) -> (TcpStream, Vec<u8>) {
+    let (mut socket, _) = listener.accept().await.unwrap();
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(socket.read_u8().await.unwrap());
+    }
+    (socket, head)
 }
 
 /// Sends GOAWAY and waits for the client to leave. A client that resets the socket instead of
 /// closing it ends the connection with an error (seen on Windows CI), so only another stream fails.
-async fn close_after_last_stream(
-    mut connection: h2::server::Connection<tokio::net::TcpStream, bytes::Bytes>,
-) {
+async fn close_after_last_stream(mut connection: h2::server::Connection<TcpStream, bytes::Bytes>) {
     connection.graceful_shutdown();
     if let Some(Ok((request, _))) = connection.accept().await {
         panic!("unexpected HTTP/2 stream to {}", request.uri());
@@ -74,8 +105,7 @@ fn redirects_cannot_replay_requests_at_another_endpoint() {
 fn json_and_media_requests_share_one_http2_connection() {
     let runtime = crate::runtime::new_runtime().unwrap();
     runtime.block_on(async {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let (listener, endpoint) = listen().await;
         let server = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
             let mut connection = h2::server::handshake(socket).await.unwrap();
@@ -171,8 +201,7 @@ fn json_and_media_requests_share_one_http2_connection() {
 fn a_retry_leaves_an_http2_connection_that_stopped_answering() {
     let runtime = crate::runtime::new_runtime().unwrap();
     runtime.block_on(async {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let (listener, endpoint) = listen().await;
         let server = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
             let mut stalled = h2::server::handshake(socket).await.unwrap();
@@ -272,40 +301,19 @@ fn per_request_timeouts_name_and_apply_their_own_budget() {
 fn an_oversized_response_body_is_refused_by_the_requests_budget() {
     let runtime = crate::runtime::new_runtime().unwrap();
     runtime.block_on(async {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let (listener, endpoint) = listen().await;
         let over = MEDIA_RESPONSE_LIMIT + (1 << 20);
         let server = tokio::spawn(async move {
-            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-
-            async fn answer(
-                listener: &tokio::net::TcpListener,
-                head: &str,
-            ) -> tokio::net::TcpStream {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let mut request = Vec::new();
-                let mut byte = [0_u8; 1];
-                while !request.ends_with(b"\r\n\r\n") {
-                    if socket.read(&mut byte).await.unwrap() == 0 {
-                        break;
-                    }
-                    request.push(byte[0]);
-                }
-                socket.write_all(head.as_bytes()).await.unwrap();
-                socket
-            }
-
             // Announced: a length over the ceiling, and then no body at all.
-            let mut announced = answer(
-                &listener,
-                &format!("HTTP/1.1 200 OK\r\nContent-Length: {over}\r\n\r\n"),
-            )
-            .await;
+            let (mut announced, _) = accept_head(&listener).await;
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {over}\r\n\r\n");
+            announced.write_all(head.as_bytes()).await.unwrap();
             announced.flush().await.unwrap();
 
             // Streamed: no length at all, so only the ceiling can end it.
-            let mut streamed =
-                answer(&listener, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n").await;
+            let (mut streamed, _) = accept_head(&listener).await;
+            let head = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n";
+            streamed.write_all(head).await.unwrap();
             let chunk = vec![b'x'; 64 * 1024];
             for _ in 0..over.div_ceil(chunk.len()) {
                 // The driver stops reading at its ceiling, so this write fails partway through.
@@ -374,8 +382,6 @@ fn the_response_ceilings_clear_every_documented_bigquery_response() {
     const {
         assert!(REQUEST_RESPONSE_LIMIT - BIGQUERY_MAXIMUM_ROW * JSON_ESCAPE_GROWTH > 4 << 20);
     };
-    assert!(TimeoutBudget::Request.response_body_timeout().is_none());
-    assert!(TimeoutBudget::MediaUpload.response_body_timeout().is_some());
 }
 
 /// Both the initial response and later result pages may take longer than the header budget to
@@ -384,21 +390,15 @@ fn the_response_ceilings_clear_every_documented_bigquery_response() {
 fn query_results_that_keep_arriving_outlast_the_request_timeout() {
     use crate::rest::jobs::{JobClient, JobReference, QueryAnswer, QueryResultsRead};
     use crate::rest::request::RequestStart;
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     let runtime = crate::runtime::new_runtime().unwrap();
     runtime.block_on(async {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let (listener, endpoint) = listen().await;
         let window = Duration::from_secs(1);
         let body = b"      {}";
         let server = tokio::spawn(async move {
             for method in ["POST", "GET"] {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let mut head = Vec::new();
-                while !head.ends_with(b"\r\n\r\n") {
-                    head.push(socket.read_u8().await.unwrap());
-                }
+                let (mut socket, head) = accept_head(&listener).await;
                 assert!(head.starts_with(method.as_bytes()));
                 if method == "POST" {
                     let mut request_body = [0; 2];
@@ -429,7 +429,10 @@ fn query_results_that_keep_arriving_outlast_the_request_timeout() {
             }
         });
 
-        let client = http1_client().with_request_timeout(window);
+        let client = RestClient {
+            request_timeout: window,
+            ..http1_client()
+        };
         let jobs = JobClient::new(anonymous(), Some(&endpoint), client);
         let began = tokio::time::Instant::now();
         let QueryAnswer::Response(first) = jobs
@@ -465,7 +468,6 @@ fn query_response_headers_and_body_stalls_remain_bounded_and_cancellable() {
     use crate::rest::request::RequestStart;
     use adbc_core::CancelHandle as _;
     use adbc_core::error::Status;
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     let runtime = crate::runtime::new_runtime().unwrap();
     runtime.block_on(async {
@@ -474,16 +476,12 @@ fn query_response_headers_and_body_stalls_remain_bounded_and_cancellable() {
             (true, false, "response-body progress timeout"),
             (true, true, "operation was cancelled"),
         ] {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let url = format!("http://{}/query", listener.local_addr().unwrap());
+            let (listener, endpoint) = listen().await;
+            let url = format!("{endpoint}/query");
             let (accepted, ready) = tokio::sync::oneshot::channel();
             let (finished, stop) = tokio::sync::oneshot::channel::<()>();
             let server = tokio::spawn(async move {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let mut head = Vec::new();
-                while !head.ends_with(b"\r\n\r\n") {
-                    head.push(socket.read_u8().await.unwrap());
-                }
+                let (mut socket, _) = accept_head(&listener).await;
                 if answer_headers {
                     socket
                         .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{")
@@ -494,7 +492,10 @@ fn query_response_headers_and_body_stalls_remain_bounded_and_cancellable() {
                 // A server that neither closes nor supplies the missing bytes.
                 let _ = stop.await;
             });
-            let client = http1_client().with_request_timeout(Duration::from_secs(1));
+            let client = RestClient {
+                request_timeout: Duration::from_secs(1),
+                ..http1_client()
+            };
             let (cancellation, operation) = crate::test_support::cancellation::operation(
                 &runtime,
                 crate::clients::ClientState::for_test(),
@@ -556,19 +557,13 @@ fn upload_through(
     size: usize,
     progress_timeout: Duration,
 ) -> adbc_core::error::Result<reqwest::StatusCode> {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-
     let runtime = crate::runtime::new_runtime().unwrap();
     runtime.block_on(async {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/upload", listener.local_addr().unwrap());
+        let (listener, url) = listen().await;
+        let url = format!("{url}/upload");
         let (finished, mut stop) = tokio::sync::oneshot::channel::<()>();
         let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut head = Vec::new();
-            while !head.ends_with(b"\r\n\r\n") {
-                head.push(socket.read_u8().await.unwrap());
-            }
+            let (mut socket, _) = accept_head(&listener).await;
             let mut buffer = vec![0_u8; 1 << 20];
             let mut seen = 0;
             match endpoint {
@@ -597,7 +592,10 @@ fn upload_through(
             let _ = (&mut stop).await;
         });
 
-        let client = http1_client().with_upload_progress_timeout(progress_timeout);
+        let client = RestClient {
+            upload_progress_timeout: progress_timeout,
+            ..http1_client()
+        };
         let credentials = anonymous();
         let answer = send(
             None,
@@ -707,7 +705,7 @@ fn a_closed_databases_pool_serves_the_next_database_of_its_driver() {
     let (pools, other_driver) = (IdlePools::new(), IdlePools::new());
     let (endpoint, finish) = keep_alive_server();
     let credentials = anonymous();
-    let get = |client: &super::RestClient| {
+    let get = |client: &RestClient| {
         runtime
             .block_on(send(
                 None,
@@ -760,11 +758,11 @@ fn inherited_pools_are_left_alone_and_idle_ones_are_bounded() {
             .http
             .clone()
     };
-    let inherited = std::sync::Arc::new(IdlePools {
+    let inherited = Arc::new(IdlePools {
         pools: std::sync::Mutex::new(vec![built()]),
         process: 0,
     });
-    assert!(inherited.take().is_none());
+    assert!(inherited.pools().is_none());
     drop(pooled_rest_client("test", "agent", Some(&inherited)).unwrap());
     assert_eq!(inherited.pools.lock().unwrap().len(), 1);
 
