@@ -2,6 +2,7 @@ use super::*;
 use google_cloud_gax::error::rpc::Status as GoogleStatus;
 
 use crate::error::{DETAIL_HTTP_STATUS, DETAIL_RPC_CODE};
+use crate::test_support::errors::assert_failure;
 
 /// A service answer with no message or details.
 fn service(code: Code) -> GoogleError {
@@ -107,17 +108,9 @@ fn exhausted_retries_keep_the_last_attempts_status_and_details() {
         "read BigQuery rows",
         GoogleError::exhausted("no last attempt"),
     );
-    assert_eq!(failure.status, Status::Unknown);
-    assert!(
-        failure.message.starts_with("read BigQuery rows: "),
-        "{}",
-        failure.message
-    );
-    assert!(
-        failure.message.contains("no last attempt"),
-        "{}",
-        failure.message
-    );
+    assert_failure(&failure, Status::Unknown, &["no last attempt"]);
+    let message = &failure.message;
+    assert!(message.starts_with("read BigQuery rows: "), "{message}");
 }
 
 /// A rejection whose body carried no `google.rpc.Status` is classified by its HTTP status, so a
@@ -353,12 +346,10 @@ fn a_disabled_storage_api_is_a_precondition_rather_than_a_denial() {
                 }))]),
         )
     };
-    let disabled = google_error("read BigQuery rows", refusal("SERVICE_DISABLED"));
-    assert_eq!(disabled.status, Status::InvalidState);
-    assert!(
-        disabled.message.contains("has not been used"),
-        "{}",
-        disabled.message
+    assert_failure(
+        &google_error("read BigQuery rows", refusal("SERVICE_DISABLED")),
+        Status::InvalidState,
+        &["has not been used"],
     );
     assert_eq!(
         google_error("read BigQuery rows", refusal("IAM_PERMISSION_DENIED")).status,
