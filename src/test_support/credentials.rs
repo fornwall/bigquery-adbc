@@ -1,4 +1,4 @@
-//! Synthetic credential material shared by token-signing tests.
+//! Synthetic credential material shared by credential and token-signing tests.
 
 use serde_json::{Value as JsonValue, json};
 
@@ -21,6 +21,31 @@ pub(crate) fn authorized_user_json() -> JsonValue {
         "client_id": "client-id",
         "client_secret": "client-secret",
         "refresh_token": "refresh-token",
+    })
+}
+
+/// Where [`impersonated_document`] mints its token.
+pub(crate) const IMPERSONATION_URL: &str = "https://iamcredentials.googleapis.com/v1/projects/-/\
+                                            serviceAccounts/target@data-project.iam.gserviceaccount.com:\
+                                            generateAccessToken";
+
+/// A workload identity federation document whose subject token file is never read.
+pub(crate) fn external_account_document() -> JsonValue {
+    json!({
+        "type": "external_account",
+        "audience": "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/pool/providers/provider",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+        "token_url": "https://sts.googleapis.com/v1/token",
+        "credential_source": {"file": "/unused/subject-token"},
+    })
+}
+
+/// An `impersonated_service_account` document whose source credential is `source`.
+pub(crate) fn impersonated_document(source: JsonValue) -> JsonValue {
+    json!({
+        "type": "impersonated_service_account",
+        "service_account_impersonation_url": IMPERSONATION_URL,
+        "source_credentials": source,
     })
 }
 

@@ -10,7 +10,9 @@ use super::{
     ServiceEndpointKind,
 };
 use crate::identifiers::ProjectIdentifier;
-use crate::test_support::credentials::service_account_json;
+use crate::test_support::credentials::{
+    IMPERSONATION_URL, external_account_document, impersonated_document, service_account_json,
+};
 
 mod authentication;
 mod credentials;
@@ -49,29 +51,6 @@ impl Drop for TemporaryFile {
             eprintln!("failed to remove the test credential file {:?}: {source}", self.0);
         }
     }
-}
-
-const IMPERSONATION_URL: &str = "https://iamcredentials.googleapis.com/v1/projects/-/\
-                                 serviceAccounts/target@data-project.iam.gserviceaccount.com:\
-                                 generateAccessToken";
-
-/// A workload identity federation document whose subject token file is never read.
-fn external_account_document() -> serde_json::Value {
-    serde_json::json!({
-        "type": "external_account",
-        "audience": "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/pool/providers/provider",
-        "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
-        "token_url": "https://sts.googleapis.com/v1/token",
-        "credential_source": {"file": "/unused/subject-token"},
-    })
-}
-
-fn impersonated_document(source: serde_json::Value) -> serde_json::Value {
-    let document = serde_json::json!({
-        "type": "impersonated_service_account",
-        "service_account_impersonation_url": IMPERSONATION_URL,
-    });
-    with_field(document, "source_credentials", source)
 }
 
 fn with_field(mut document: serde_json::Value, field: &str, value: impl Into<serde_json::Value>) -> serde_json::Value {

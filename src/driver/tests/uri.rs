@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::credentials::{external_account_document, impersonated_document};
 use crate::test_support::errors::{assert_failure, assert_message_omits};
 use crate::test_support::options::{option_string, set_option, set_option_error};
 
@@ -301,18 +302,9 @@ fn a_uri_cannot_smuggle_a_credential_document_past_the_destination_check() {
 #[test]
 fn a_uri_cannot_supply_a_credential_document_that_runs_a_command() {
     const COMMAND: &str = "/usr/local/bin/uri-supplied-command";
-    let external = serde_json::json!({
-        "type": "external_account",
-        "audience": "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/pool/providers/provider",
-        "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
-        "token_url": "https://sts.googleapis.com/v1/token",
-        "credential_source": {"executable": {"command": COMMAND, "timeout_millis": 5000}},
-    });
-    let impersonated = serde_json::json!({
-        "type": "impersonated_service_account",
-        "service_account_impersonation_url": "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/sa@p.iam.gserviceaccount.com:generateAccessToken",
-        "source_credentials": external,
-    });
+    let mut external = external_account_document();
+    external["credential_source"] = serde_json::json!({"executable": {"command": COMMAND, "timeout_millis": 5000}});
+    let impersonated = impersonated_document(external.clone());
     let uri_with = |document: &serde_json::Value| {
         let encoded = percent_encoding::utf8_percent_encode(&document.to_string(), percent_encoding::NON_ALPHANUMERIC)
             .to_string();
