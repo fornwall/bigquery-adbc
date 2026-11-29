@@ -21,9 +21,9 @@ use super::csv_load::execute_csv_load;
 use super::csv_seed::CsvSeedOptions;
 use super::dataset_authorization::{DatasetAuthorizationOptions, parse_view_authorizations};
 use super::dataset_location::{DatasetLocationOptions, location_schema};
+use super::missing_option;
 use super::table_copy::TableCopyOptions;
 use super::table_mutation::TableMutationOptions;
-use super::{FinishedJob, missing_option};
 
 /// A pattern matching every statement option [`DbtStatementState`] serves, which lets the generic
 /// option dispatch route them without naming them and still match exhaustively.
@@ -511,20 +511,17 @@ impl DbtStatementState {
         if statement.query_options.dry_run {
             return Ok(OptionOnlyOutcome::rows(None));
         }
-        statement
-            .cancellation
-            .run(|operation| {
-                execute_csv_load(
-                    statement.context,
-                    statement.query_options,
-                    destination,
-                    operation,
-                    csv,
-                    schema,
-                    self.csv_seed.delimiter,
-                )
-            })
-            .map(OptionOnlyOutcome::from)
+        statement.cancellation.run(|operation| {
+            execute_csv_load(
+                statement.context,
+                statement.query_options,
+                destination,
+                operation,
+                csv,
+                schema,
+                self.csv_seed.delimiter,
+            )
+        })
     }
 
     fn execute_dataset_authorization(
@@ -603,13 +600,10 @@ impl DbtStatementState {
         statement.transaction.require_autocommit("table copy")?;
         // BigQuery answers `dryRun` on a copy job with `400 Dry run not supported for copy job`.
         refuse_dry_run(statement, DbtOperation::TableCopy.subject())?;
-        statement
-            .cancellation
-            .run(|operation| {
-                self.table_copy
-                    .execute(statement.context, statement.query_options, operation)
-            })
-            .map(OptionOnlyOutcome::from)
+        statement.cancellation.run(|operation| {
+            self.table_copy
+                .execute(statement.context, statement.query_options, operation)
+        })
     }
 
     /// Runs the selected Python-model operation, answering its remote job; a Cloud Storage
@@ -691,16 +685,6 @@ fn destination_table<'a>(
                 BigQueryStatementOption::DestinationTable,
             )
         })
-}
-
-impl From<FinishedJob> for OptionOnlyOutcome {
-    fn from(job: FinishedJob) -> Self {
-        Self {
-            rows_affected: job.rows,
-            job: Some(job.job_id),
-            rows: None,
-        }
-    }
 }
 
 /// Accept dbt's placeholder tokens with comments and an optional final semicolon.

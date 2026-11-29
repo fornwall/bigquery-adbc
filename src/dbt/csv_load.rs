@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use super::csv_seed::CsvSeedFile;
 use super::jobs::{
-    FinishedJob, JobConfiguration, JobOperation, LoadOrCopyJob, in_job_location, wait_for_submitted,
+    JobConfiguration, JobOperation, LoadOrCopyJob, in_job_location, wait_for_submitted,
 };
 use crate::cancellation::{self, Operation};
 use crate::diag::diag;
@@ -24,6 +24,7 @@ use crate::rest::model::TableSchema;
 use crate::rest::request::{Request, RequestStart, multipart_related_file, send};
 use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, RetryDelays, classify};
 use crate::rest::url::escape_url_component;
+use crate::statement::OptionOnlyOutcome;
 
 /// The job's name in error messages.
 const WHAT: &str = "CSV load";
@@ -36,7 +37,7 @@ pub(crate) fn execute_csv_load(
     csv: CsvSeedFile<'_>,
     schema: &TableSchema,
     delimiter: char,
-) -> Result<FinishedJob> {
+) -> Result<OptionOnlyOutcome> {
     in_job_location(
         execution,
         operation,
@@ -88,9 +89,10 @@ pub(crate) fn execute_csv_load(
                 &job,
                 RetryDelays::SERVICE,
             ))?;
-            Ok(FinishedJob {
-                rows: loaded.output_rows(),
-                job_id: request.reference().job_id.clone(),
+            Ok(OptionOnlyOutcome {
+                rows_affected: loaded.output_rows(),
+                job: Some(request.reference().job_id.clone()),
+                rows: None,
             })
         },
     )

@@ -15,8 +15,6 @@ mod table_copy;
 mod table_mutation;
 mod vertex;
 
-use jobs::FinishedJob;
-
 use adbc_core::error::{Error, Result};
 
 use crate::BigQueryStatementOption;

@@ -7,14 +7,13 @@
 use adbc_core::error::Result;
 use serde::Serialize;
 
-use super::jobs::{
-    FinishedJob, JobConfiguration, JobOperation, in_job_location, wait_for_submitted,
-};
+use super::jobs::{JobConfiguration, JobOperation, in_job_location, wait_for_submitted};
 use super::missing_option;
 use crate::cancellation::Operation;
 use crate::query::{ExecutionContext, QualifiedTableName, StatementQueryOptions};
 use crate::rest::jobs::{JobReference, JobRequest};
 use crate::rest::metadata::TableId;
+use crate::statement::OptionOnlyOutcome;
 use crate::{BigQueryStatementOption, BigQueryWriteDisposition};
 
 /// A table copy configured on an ADBC statement by dbt 2.0.
@@ -32,14 +31,14 @@ impl TableCopyOptions {
         self.source.is_some() || self.destination.is_some()
     }
 
-    /// Submits the copy job and waits for it, returning the rows BigQuery reports copying, if
-    /// any.
+    /// Submits the copy job and waits for it, answering the rows BigQuery reports copying, if
+    /// any, and the job.
     pub(crate) fn execute(
         &self,
         context: &ExecutionContext,
         options: &StatementQueryOptions,
         operation: &Operation,
-    ) -> Result<FinishedJob> {
+    ) -> Result<OptionOnlyOutcome> {
         let source = self
             .source
             .as_ref()
@@ -57,9 +56,10 @@ impl TableCopyOptions {
                 let body = client.insert(Some(operation), &request, WHAT).await?;
                 let job = wait_for_submitted(&client, operation, request.reference(), &body, WHAT)
                     .await?;
-                Ok(FinishedJob {
-                    rows: job.copied_rows(),
-                    job_id: request.reference().job_id.clone(),
+                Ok(OptionOnlyOutcome {
+                    rows_affected: job.copied_rows(),
+                    job: Some(request.reference().job_id.clone()),
+                    rows: None,
                 })
             })
         })

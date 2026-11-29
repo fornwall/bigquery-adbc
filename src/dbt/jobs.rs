@@ -79,12 +79,6 @@ fn dataset_location(
         })
 }
 
-/// A successful load or copy job. Its ID becomes the result's `BIGQUERY:query_id`.
-pub(crate) struct FinishedJob {
-    pub(crate) rows: Option<i64>,
-    pub(crate) job_id: String,
-}
-
 /// BigQuery accepts `reservation` for both operations: loads use it; copies only record it.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
