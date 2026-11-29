@@ -320,7 +320,10 @@ pub(crate) fn database_option_kind(key: &OptionDatabase) -> Option<OptionKind> {
 
 /// The service an endpoint option configures, for callers matching on the endpoint options.
 fn service_endpoint(option: BigQueryDatabaseOption) -> ServiceEndpointKind {
-    ServiceEndpointKind::from_option(option).expect("the caller matched an endpoint option")
+    ServiceEndpointKind::ALL
+        .into_iter()
+        .find(|kind| kind.option() == option)
+        .expect("the caller matched an endpoint option")
 }
 
 /// A comma-separated list option, which is unset when empty.

@@ -39,10 +39,6 @@ impl ServiceEndpointKind {
             Self::Vertex => BigQueryDatabaseOption::VertexEndpoint,
         }
     }
-
-    pub(crate) fn from_option(option: BigQueryDatabaseOption) -> Option<Self> {
-        Self::ALL.into_iter().find(|kind| kind.option() == option)
-    }
 }
 
 /// Endpoint overrides indexed by [`ServiceEndpointKind`].

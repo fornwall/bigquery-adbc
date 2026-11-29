@@ -238,7 +238,6 @@ pub(crate) fn dataset_needs_a_project(
     ))
 }
 
-/// Decode a string option.
 pub(crate) fn string_value(key: &str, value: OptionValue) -> Result<String> {
     match value {
         OptionValue::String(value) => Ok(value),
@@ -246,7 +245,6 @@ pub(crate) fn string_value(key: &str, value: OptionValue) -> Result<String> {
     }
 }
 
-/// Decode a bytes option.
 pub(crate) fn bytes_value(key: &str, value: OptionValue) -> Result<Vec<u8>> {
     match value {
         OptionValue::Bytes(value) => Ok(value),
@@ -305,7 +303,6 @@ pub(crate) fn json_object_value<V: DeserializeOwned>(
     Ok((!map.is_empty()).then(|| Arc::new(map)))
 }
 
-/// Decode one of the driver's string enums.
 pub(crate) fn enum_value<T: StringEnum>(key: &str, value: OptionValue) -> Result<T> {
     parse_enum(key, &string_value(key, value)?)
 }
