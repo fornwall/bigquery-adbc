@@ -14,24 +14,26 @@ import pytest
 import sql
 from sql import Session
 
+from tests.conftest import NewTable, Table
+
 # Same location as the run's datasets, so one job can read across them.
 LOCATION = "US"
 
 
-def _table_type(session: Session, project: str, dataset: str, table: str) -> str | None:
+def _table_type(session: Session, table: Table) -> str | None:
     """Return the object's INFORMATION_SCHEMA.TABLES type, or None if it does not exist."""
     rows = session.query(
-        f"SELECT table_type FROM {sql.qualified(project, dataset)}.INFORMATION_SCHEMA.TABLES "
-        f"WHERE table_name = {sql.string_literal(table)}"
+        f"SELECT table_type FROM {sql.qualified(table.project, table.dataset)}.INFORMATION_SCHEMA.TABLES "
+        f"WHERE table_name = {sql.string_literal(table.name)}"
     )
     return rows[0][0] if rows else None
 
 
-def _table_option(session: Session, project: str, dataset: str, table: str, option: str) -> str | None:
+def _table_option(session: Session, table: Table, option: str) -> str | None:
     """Return one `TABLE_OPTIONS` value, still in its GoogleSQL literal form."""
     rows = session.query(
-        f"SELECT option_value FROM {sql.qualified(project, dataset)}.INFORMATION_SCHEMA.TABLE_OPTIONS "
-        f"WHERE table_name = {sql.string_literal(table)} AND option_name = {sql.string_literal(option)}"
+        f"SELECT option_value FROM {sql.qualified(table.project, table.dataset)}.INFORMATION_SCHEMA.TABLE_OPTIONS "
+        f"WHERE table_name = {sql.string_literal(table.name)} AND option_name = {sql.string_literal(option)}"
     )
     return str(rows[0][0]) if rows else None
 
@@ -45,27 +47,23 @@ def test_call_reports_a_single_true_success_row(duck: duckdb.DuckDBPyConnection,
     assert relation.fetchall() == [(True,)]
 
 
-def test_create_alter_and_drop_a_table(
-    session: Session, project: str, dataset: str, name: Callable[[str], str]
-) -> None:
-    table = name("table")
-    path = sql.qualified(project, dataset, table)
+def test_create_alter_and_drop_a_table(session: Session, new_table: NewTable) -> None:
+    table = new_table("table")
+    path = table.path
 
     session.execute(f"CREATE TABLE {path} (id INT64, label STRING)")
-    assert session.columns(project, dataset, table) == [("id", "INT64"), ("label", "STRING")]
+    assert session.columns(*table) == [("id", "INT64"), ("label", "STRING")]
 
     session.execute(f"ALTER TABLE {path} ADD COLUMN score FLOAT64")
     session.execute(f"ALTER TABLE {path} RENAME COLUMN label TO title")
-    assert session.columns(project, dataset, table) == [("id", "INT64"), ("title", "STRING"), ("score", "FLOAT64")]
+    assert session.columns(*table) == [("id", "INT64"), ("title", "STRING"), ("score", "FLOAT64")]
 
     session.execute(f"DROP TABLE {path}")
-    assert _table_type(session, project, dataset, table) is None
+    assert _table_type(session, table) is None
 
 
-def test_create_table_as_select_replace_and_if_not_exists(
-    session: Session, project: str, dataset: str, name: Callable[[str], str]
-) -> None:
-    path = sql.qualified(project, dataset, name("ctas"))
+def test_create_table_as_select_replace_and_if_not_exists(session: Session, new_table: NewTable) -> None:
+    path = new_table("ctas").path
 
     session.execute(f"CREATE TABLE {path} AS SELECT 1 AS id, 'first' AS label")
     assert session.query(f"SELECT id, label FROM {path}") == [(1, "first")]
@@ -78,35 +76,33 @@ def test_create_table_as_select_replace_and_if_not_exists(
     assert session.query(f"SELECT id, label FROM {path}") == [(2, "second")]
 
 
-def test_drop_table_if_exists_on_a_missing_table_succeeds(
-    session: Session, project: str, dataset: str, name: Callable[[str], str]
-) -> None:
-    session.execute(f"DROP TABLE IF EXISTS {sql.qualified(project, dataset, name('never_created'))}")
+def test_drop_table_if_exists_on_a_missing_table_succeeds(session: Session, new_table: NewTable) -> None:
+    session.execute(f"DROP TABLE IF EXISTS {new_table('never_created').path}")
 
 
-def test_view_lifecycle(session: Session, project: str, dataset: str, name: Callable[[str], str]) -> None:
-    table_path = sql.qualified(project, dataset, name("base"))
-    view = name("view")
-    view_path = sql.qualified(project, dataset, view)
+def test_view_lifecycle(session: Session, new_table: NewTable) -> None:
+    table_path = new_table("base").path
+    view = new_table("view")
+    view_path = view.path
 
     session.execute(f"CREATE TABLE {table_path} AS SELECT * FROM UNNEST([STRUCT(1 AS id, 10 AS value), (2, 20)])")
     session.execute(f"CREATE VIEW {view_path} AS SELECT id FROM {table_path}")
 
     assert session.query(f"SELECT id FROM {view_path} ORDER BY id") == [(1,), (2,)]
-    assert _table_type(session, project, dataset, view) == "VIEW"
+    assert _table_type(session, view) == "VIEW"
 
     session.execute(f"CREATE OR REPLACE VIEW {view_path} AS SELECT id FROM {table_path} WHERE value > 15")
     assert session.query(f"SELECT id FROM {view_path}") == [(2,)]
 
     session.execute(f"DROP VIEW {view_path}")
-    assert _table_type(session, project, dataset, view) is None
+    assert _table_type(session, view) is None
 
 
-def test_materialized_view_lifecycle(session: Session, project: str, dataset: str, name: Callable[[str], str]) -> None:
+def test_materialized_view_lifecycle(session: Session, new_table: NewTable) -> None:
     """A materialized view's DDL job also writes data; the tiny base table keeps it cheap."""
-    table_path = sql.qualified(project, dataset, name("mvbase"))
-    view = name("mv")
-    view_path = sql.qualified(project, dataset, view)
+    table_path = new_table("mvbase").path
+    view = new_table("mv")
+    view_path = view.path
 
     session.execute(
         f"CREATE TABLE {table_path} AS SELECT * FROM UNNEST([STRUCT('eu' AS region, 1 AS value), ('eu', 2), ('us', 4)])"
@@ -116,15 +112,15 @@ def test_materialized_view_lifecycle(session: Session, project: str, dataset: st
     )
 
     assert session.query(f"SELECT region, total FROM {view_path} ORDER BY region") == [("eu", 3), ("us", 4)]
-    assert _table_type(session, project, dataset, view) == "MATERIALIZED VIEW"
+    assert _table_type(session, view) == "MATERIALIZED VIEW"
 
     session.execute(f"DROP MATERIALIZED VIEW {view_path}")
-    assert _table_type(session, project, dataset, view) is None
+    assert _table_type(session, view) is None
 
 
-def test_insert_update_and_delete(session: Session, project: str, dataset: str, name: Callable[[str], str]) -> None:
+def test_insert_update_and_delete(session: Session, new_table: NewTable) -> None:
     """`adbc_execute()` reports no row count, so each statement's effect is read back."""
-    path = sql.qualified(project, dataset, name("dml"))
+    path = new_table("dml").path
     session.execute(f"CREATE TABLE {path} (id INT64, label STRING)")
 
     session.execute(f"INSERT INTO {path} (id, label) VALUES (1, 'one'), (2, 'two')")
@@ -137,8 +133,8 @@ def test_insert_update_and_delete(session: Session, project: str, dataset: str, 
     assert session.query(f"SELECT id FROM {path}") == [(2,)]
 
 
-def test_merge_updates_and_inserts(session: Session, project: str, dataset: str, name: Callable[[str], str]) -> None:
-    path = sql.qualified(project, dataset, name("merge"))
+def test_merge_updates_and_inserts(session: Session, new_table: NewTable) -> None:
+    path = new_table("merge").path
     session.execute(f"CREATE TABLE {path} AS SELECT * FROM UNNEST([STRUCT(1 AS id, 'one' AS label), (2, 'two')])")
 
     session.execute(
@@ -152,21 +148,21 @@ def test_merge_updates_and_inserts(session: Session, project: str, dataset: str,
     assert session.query(f"SELECT id, label FROM {path} ORDER BY id") == [(1, "one"), (2, "TWO"), (3, "three")]
 
 
-def test_truncate_table_empties_it(session: Session, project: str, dataset: str, name: Callable[[str], str]) -> None:
+def test_truncate_table_empties_it(session: Session, new_table: NewTable) -> None:
     """TRUNCATE is DML in GoogleSQL, and leaves the table itself behind."""
-    table = name("truncate")
-    path = sql.qualified(project, dataset, table)
+    table = new_table("truncate")
+    path = table.path
     session.execute(f"CREATE TABLE {path} AS SELECT id FROM UNNEST([1, 2, 3]) AS id")
 
     session.execute(f"TRUNCATE TABLE {path}")
 
     assert session.scalar(f"SELECT COUNT(*) AS n FROM {path}") == 0
-    assert _table_type(session, project, dataset, table) == "BASE TABLE"
+    assert _table_type(session, table) == "BASE TABLE"
 
 
-def test_multi_statement_script(session: Session, project: str, dataset: str, name: Callable[[str], str]) -> None:
+def test_multi_statement_script(session: Session, new_table: NewTable) -> None:
     """A `BEGIN ... END` script job has its own statement type and no result schema."""
-    path = sql.qualified(project, dataset, name("script"))
+    path = new_table("script").path
     session.execute(f"CREATE TABLE {path} (id INT64)")
 
     session.execute(f"BEGIN\n  INSERT INTO {path} (id) VALUES (1);\n  INSERT INTO {path} (id) VALUES (2);\nEND")
@@ -174,11 +170,9 @@ def test_multi_statement_script(session: Session, project: str, dataset: str, na
     assert session.query(f"SELECT id FROM {path} ORDER BY id") == [(1,), (2,)]
 
 
-def test_script_with_declared_variables(
-    session: Session, project: str, dataset: str, name: Callable[[str], str]
-) -> None:
+def test_script_with_declared_variables(session: Session, new_table: NewTable) -> None:
     """`DECLARE` and `SET` need the scripting path, not the query path."""
-    path = sql.qualified(project, dataset, name("declare"))
+    path = new_table("declare").path
     session.execute(f"CREATE TABLE {path} (id INT64)")
 
     session.execute(
@@ -190,11 +184,9 @@ def test_script_with_declared_variables(
     assert session.query(f"SELECT id FROM {path}") == [(3,)]
 
 
-def test_a_failing_script_keeps_what_ran_before_it(
-    session: Session, project: str, dataset: str, name: Callable[[str], str]
-) -> None:
+def test_a_failing_script_keeps_what_ran_before_it(session: Session, new_table: NewTable) -> None:
     """A script is not a transaction; statements before the failure commit."""
-    path = sql.qualified(project, dataset, name("partial"))
+    path = new_table("partial").path
     session.execute(f"CREATE TABLE {path} (id INT64)")
 
     with pytest.raises(duckdb.IOException, match="deliberate failure halfway through the script"):
@@ -223,17 +215,15 @@ def test_create_and_drop_a_schema(session: Session, project: str, name: Callable
     assert session.scalar(exists) == 0
 
 
-def test_ddl_in_the_secondary_dataset(
-    session: Session, project: str, dataset: str, secondary_dataset: str, name: Callable[[str], str]
-) -> None:
+def test_ddl_in_the_secondary_dataset(session: Session, secondary_dataset: str, new_table: NewTable) -> None:
     """`bigquery.dataset_id` supplies a default dataset but does not confine statements to it."""
-    table = name("secondary")
-    path = sql.qualified(project, secondary_dataset, table)
+    table = new_table("secondary")
+    elsewhere = table._replace(dataset=secondary_dataset)
 
-    session.execute(f"CREATE TABLE {path} AS SELECT 1 AS id")
-    assert _table_type(session, project, secondary_dataset, table) == "BASE TABLE"
-    assert _table_type(session, project, dataset, table) is None
-    assert session.query(f"SELECT id FROM {path}") == [(1,)]
+    session.execute(f"CREATE TABLE {elsewhere.path} AS SELECT 1 AS id")
+    assert _table_type(session, elsewhere) == "BASE TABLE"
+    assert _table_type(session, table) is None
+    assert session.query(f"SELECT id FROM {elsewhere.path}") == [(1,)]
 
 
 def test_sql_udf_created_by_execute_and_called_by_a_scan(
@@ -267,25 +257,23 @@ def test_stored_procedure_created_and_called_by_execute(
     assert session.query(f"SELECT id FROM {table_path}") == [(7,)]
 
 
-def test_table_options_are_set_and_altered(
-    session: Session, project: str, dataset: str, name: Callable[[str], str]
-) -> None:
+def test_table_options_are_set_and_altered(session: Session, new_table: NewTable) -> None:
     """TABLE_OPTIONS returns GoogleSQL literals: quoted descriptions and STRUCT arrays for labels."""
-    table = name("options")
-    path = sql.qualified(project, dataset, table)
+    table = new_table("options")
+    path = table.path
     labels = '[STRUCT("suite", "duckdb")]'
 
     session.execute(
         f"CREATE TABLE {path} (id INT64) "
         f"OPTIONS(description = {sql.string_literal('created with a description')}, labels = [('suite', 'duckdb')])"
     )
-    assert _table_option(session, project, dataset, table, "description") == '"created with a description"'
-    assert _table_option(session, project, dataset, table, "labels") == labels
+    assert _table_option(session, table, "description") == '"created with a description"'
+    assert _table_option(session, table, "labels") == labels
 
     session.execute(f"ALTER TABLE {path} SET OPTIONS(description = {sql.string_literal('altered afterwards')})")
-    assert _table_option(session, project, dataset, table, "description") == '"altered afterwards"'
+    assert _table_option(session, table, "description") == '"altered afterwards"'
     # SET OPTIONS replaces only the options it names.
-    assert _table_option(session, project, dataset, table, "labels") == labels
+    assert _table_option(session, table, "labels") == labels
 
 
 def test_partitioned_and_clustered_table(
@@ -336,12 +324,12 @@ def test_a_failed_statement_reports_the_message(
 
 
 def test_execute_and_read_do_not_share_an_adbc_connection(
-    session: Session, project: str, dataset: str, name: Callable[[str], str]
+    session: Session, name: Callable[[str], str], new_table: NewTable
 ) -> None:
     """Calls use separate connections, so only committed tables survive.
 
     read_adbc resolves its schema while binding, hence BinderException for the temporary table."""
-    path = sql.qualified(project, dataset, name("shared"))
+    path = new_table("shared").path
     temporary = name("temp")
 
     session.execute(f"CREATE TABLE {path} AS SELECT 1 AS id")

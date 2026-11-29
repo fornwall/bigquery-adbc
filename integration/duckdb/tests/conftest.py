@@ -13,6 +13,7 @@ import re
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from pathlib import Path
+from typing import NamedTuple
 
 import duckdb
 import extension
@@ -24,6 +25,25 @@ from sql import Session
 ATTACHED_CATALOG = "bq"
 
 MakeProfile = Callable[..., str]
+
+
+class Table(NamedTuple):
+    """A BigQuery table name, quoted as a GoogleSQL `path` or as an `attached` DuckDB name."""
+
+    project: str
+    dataset: str
+    name: str
+
+    @property
+    def path(self) -> str:
+        return sql.qualified(self.project, self.dataset, self.name)
+
+    @property
+    def attached(self) -> str:
+        return sql.attached(ATTACHED_CATALOG, self.dataset, self.name)
+
+
+NewTable = Callable[[str], Table]
 
 _UNSAFE_NAME = re.compile(r"[^a-z0-9_]+")
 _counter = itertools.count()
@@ -123,3 +143,9 @@ def name(request: pytest.FixtureRequest) -> Callable[[str], str]:
     """Return a factory for unique BigQuery object names that embed the creating test."""
     stem = _UNSAFE_NAME.sub("_", request.node.name.lower()).strip("_")
     return lambda suffix="t": f"{stem}_{suffix}_{next(_counter)}"
+
+
+@pytest.fixture
+def new_table(name: Callable[[str], str], project: str, dataset: str) -> NewTable:
+    """Return a factory for uniquely named tables in the run's primary dataset."""
+    return lambda suffix: Table(project, dataset, name(suffix))

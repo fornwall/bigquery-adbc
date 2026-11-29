@@ -15,7 +15,7 @@ import pytest
 import sql
 from sql import Session
 
-from tests.conftest import ATTACHED_CATALOG, MakeProfile
+from tests.conftest import ATTACHED_CATALOG, MakeProfile, NewTable
 
 # A second catalog alias, for the tests that attach the same project twice.
 OTHER_CATALOG = "bq_other"
@@ -186,38 +186,28 @@ def test_empty_table_resolves_and_scans_to_no_rows(attached: duckdb.DuckDBPyConn
 
 
 def test_table_created_after_attach_is_visible_without_clearing_the_cache(
-    attached: duckdb.DuckDBPyConnection,
-    bigquery: Session,
-    people: str,
-    project: str,
-    dataset: str,
-    name: Callable[[str], str],
+    attached: duckdb.DuckDBPyConnection, bigquery: Session, people: str, new_table: NewTable
 ) -> None:
     """Only resolved tables are cached unless a whole-catalog scan has run."""
     # Cache the schema entry before the new table exists.
     assert _rows(attached, f"SELECT COUNT(*) FROM {people}") == [(4,)]
 
-    created = name("late")
-    bigquery.execute(f"CREATE TABLE {sql.qualified(project, dataset, created)} AS SELECT 'late' AS label")
+    created = new_table("late")
+    bigquery.execute(f"CREATE TABLE {created.path} AS SELECT 'late' AS label")
 
-    assert _rows(attached, f"SELECT * FROM {sql.attached(ATTACHED_CATALOG, dataset, created)}") == [("late",)]
+    assert _rows(attached, f"SELECT * FROM {created.attached}") == [("late",)]
 
 
 def test_adbc_clear_cache_refreshes_a_stale_table_entry(
-    attached: duckdb.DuckDBPyConnection,
-    bigquery: Session,
-    project: str,
-    dataset: str,
-    name: Callable[[str], str],
+    attached: duckdb.DuckDBPyConnection, bigquery: Session, new_table: NewTable
 ) -> None:
     """adbc_clear_cache discards every attachment's cached entries; the next reference rebinds."""
-    table = name("evolving")
-    qualified = sql.qualified(project, dataset, table)
-    bigquery.execute(f"CREATE TABLE {qualified} AS SELECT 1 AS id")
-    evolving = sql.attached(ATTACHED_CATALOG, dataset, table)
+    table = new_table("evolving")
+    bigquery.execute(f"CREATE TABLE {table.path} AS SELECT 1 AS id")
+    evolving = table.attached
     assert _rows(attached, f"SELECT * FROM {evolving}") == [(1,)]
 
-    bigquery.execute(f"ALTER TABLE {qualified} ADD COLUMN label STRING")
+    bigquery.execute(f"ALTER TABLE {table.path} ADD COLUMN label STRING")
     assert [column for column, _ in _described(attached, evolving)] == ["id"]
 
     attached.execute("CALL adbc_clear_cache()")
@@ -299,21 +289,19 @@ def test_default_delimiter_resolves_no_table(
         attached.execute(f"SELECT * FROM {sql.attached('raw', dataset, PEOPLE)}")
 
 
-def test_missing_table_reports_a_catalog_error(
-    attached: duckdb.DuckDBPyConnection, dataset: str, name: Callable[[str], str]
-) -> None:
+def test_missing_table_reports_a_catalog_error(attached: duckdb.DuckDBPyConnection, new_table: NewTable) -> None:
     attached.execute(CATALOG_ERROR_SUGGESTIONS_OFF)
-    missing = name("absent")
+    missing = new_table("absent")
 
-    with pytest.raises(duckdb.CatalogException, match=f"Table with name {missing} does not exist"):
-        attached.execute(f"SELECT * FROM {sql.attached(ATTACHED_CATALOG, dataset, missing)}")
+    with pytest.raises(duckdb.CatalogException, match=f"Table with name {missing.name} does not exist"):
+        attached.execute(f"SELECT * FROM {missing.attached}")
 
 
 def test_creating_a_view_through_the_catalog_is_unsupported(
-    attached: duckdb.DuckDBPyConnection, dataset: str, name: Callable[[str], str]
+    attached: duckdb.DuckDBPyConnection, name: Callable[[str], str], new_table: NewTable
 ) -> None:
     """Dropping a table is in test_write.py's test_write_statements_the_extension_does_not_implement."""
-    view = sql.attached(ATTACHED_CATALOG, dataset, name("view"))
+    view = new_table("view").attached
     with pytest.raises(duckdb.NotImplementedException, match="CreateView not yet supported with the ADBC extension"):
         attached.execute(f"CREATE VIEW {view} AS SELECT 1 AS id")
 

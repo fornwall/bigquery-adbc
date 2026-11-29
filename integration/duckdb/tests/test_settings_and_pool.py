@@ -6,7 +6,6 @@ The extension exposes no connection counts, so tests check completion and rows."
 from __future__ import annotations
 
 import concurrent.futures
-from collections.abc import Callable
 from contextlib import closing
 
 import duckdb
@@ -15,7 +14,7 @@ import pytest
 import sql
 from sql import Session
 
-from tests.conftest import ATTACHED_CATALOG
+from tests.conftest import ATTACHED_CATALOG, NewTable, Table
 
 # `duckdb_settings()` reports every value as a string, alongside the type DuckDB parses it as,
 # and one non-default value per setting for the SET/RESET round trip.
@@ -32,12 +31,9 @@ def _setting(connection: duckdb.DuckDBPyConnection, name: str) -> str:
     return value
 
 
-def _counted_table(bigquery: Session, project: str, dataset: str, table: str, rows: int) -> None:
+def _counted_table(bigquery: Session, table: Table, rows: int) -> None:
     """Create i = 1..rows; call before ATTACH caches table metadata."""
-    bigquery.execute(
-        f"CREATE TABLE {sql.qualified(project, dataset, table)} AS "
-        f"SELECT n AS i FROM UNNEST(GENERATE_ARRAY(1, {rows})) AS n"
-    )
+    bigquery.execute(f"CREATE TABLE {table.path} AS SELECT n AS i FROM UNNEST(GENERATE_ARRAY(1, {rows})) AS n")
 
 
 def test_settings_report_their_documented_defaults(duck: duckdb.DuckDBPyConnection) -> None:
@@ -58,23 +54,18 @@ def test_each_setting_takes_a_value_and_returns_to_its_default(duck: duckdb.Duck
 
 
 def test_an_attachment_survives_repeated_scans_a_pool_resize_and_a_cache_clear(
-    duck: duckdb.DuckDBPyConnection,
-    profile: str,
-    bigquery: Session,
-    name: Callable[[str], str],
-    project: str,
-    dataset: str,
+    duck: duckdb.DuckDBPyConnection, profile: str, bigquery: Session, new_table: NewTable
 ) -> None:
     """The pool is lazy and never evicts, so repeated scans reuse one connection.
 
     ATTACH fixes pool capacity, which SQL cannot inspect, so a later SET can only be checked by
     scans still working."""
-    table = name("scan")
-    _counted_table(bigquery, project, dataset, table, 5)
+    table = new_table("scan")
+    _counted_table(bigquery, table, 5)
 
     duck.execute("SET adbc_connection_pool_size = 1")
     duck.execute(sql.attach(profile, ATTACHED_CATALOG))
-    scan = f"SELECT COUNT(*), SUM(i) FROM {sql.attached(ATTACHED_CATALOG, dataset, table)}"
+    scan = f"SELECT COUNT(*), SUM(i) FROM {table.attached}"
     for _ in range(3):
         assert duck.execute(scan).fetchall() == [(5, 15)]
 
@@ -87,55 +78,42 @@ def test_an_attachment_survives_repeated_scans_a_pool_resize_and_a_cache_clear(
 
 
 def test_a_pool_of_one_serves_several_scans_in_one_statement(
-    profile: str,
-    bigquery: Session,
-    name: Callable[[str], str],
-    project: str,
-    dataset: str,
+    profile: str, bigquery: Session, new_table: NewTable
 ) -> None:
     """An exhausted pool falls back to ephemeral connections."""
 
-    left = name("left")
-    right = name("right")
-    _counted_table(bigquery, project, dataset, left, 5)
-    _counted_table(bigquery, project, dataset, right, 5)
+    left = new_table("left")
+    right = new_table("right")
+    _counted_table(bigquery, left, 5)
+    _counted_table(bigquery, right, 5)
 
     with closing(extension.connect(threads=4)) as connection:
         connection.execute("SET adbc_connection_pool_size = 1")
         connection.execute(sql.attach(profile, ATTACHED_CATALOG))
-        left_table = sql.attached(ATTACHED_CATALOG, dataset, left)
-        right_table = sql.attached(ATTACHED_CATALOG, dataset, right)
-
         joined = connection.execute(
-            f"SELECT COUNT(*), SUM(x.i) FROM {left_table} x JOIN {right_table} y ON x.i = y.i"
+            f"SELECT COUNT(*), SUM(x.i) FROM {left.attached} x JOIN {right.attached} y ON x.i = y.i"
         ).fetchall()
         assert joined == [(5, 15)]
 
         unioned = connection.execute(
-            f"SELECT COUNT(*), SUM(i) FROM (SELECT i FROM {left_table} UNION ALL SELECT i FROM {right_table})"
+            f"SELECT COUNT(*), SUM(i) FROM (SELECT i FROM {left.attached} UNION ALL SELECT i FROM {right.attached})"
         ).fetchall()
         assert unioned == [(10, 30)]
 
 
 def test_a_larger_pool_scans_several_tables_across_worker_threads(
-    profile: str,
-    bigquery: Session,
-    name: Callable[[str], str],
-    project: str,
-    dataset: str,
+    profile: str, bigquery: Session, new_table: NewTable
 ) -> None:
     """Four scans on four workers, each with its own pooled connection and client."""
 
-    tables = [name(f"part{index}") for index in range(4)]
+    tables = [new_table(f"part{index}") for index in range(4)]
     for index, table in enumerate(tables, start=1):
-        _counted_table(bigquery, project, dataset, table, index)
+        _counted_table(bigquery, table, index)
 
     with closing(extension.connect(threads=4)) as connection:
         connection.execute("SET adbc_connection_pool_size = 8")
         connection.execute(sql.attach(profile, ATTACHED_CATALOG))
-        branches = " UNION ALL ".join(
-            f"SELECT i FROM {sql.attached(ATTACHED_CATALOG, dataset, table)}" for table in tables
-        )
+        branches = " UNION ALL ".join(f"SELECT i FROM {table.attached}" for table in tables)
         # Rows: 1+2+3+4. Sum: 1 + (1+2) + (1+2+3) + (1+2+3+4).
         assert connection.execute(f"SELECT COUNT(*), SUM(i) FROM ({branches})").fetchall() == [(10, 20)]
 
@@ -160,34 +138,23 @@ def test_parallel_duckdb_connections_share_one_profile(profile: str) -> None:
 
 
 def test_a_read_and_a_write_run_concurrently_on_one_dataset(
-    profile: str,
-    bigquery: Session,
-    name: Callable[[str], str],
-    project: str,
-    dataset: str,
+    profile: str, bigquery: Session, new_table: NewTable
 ) -> None:
     """Use separate tables so results do not depend on ordering."""
 
-    source = name("source")
-    destination = name("destination")
-    _counted_table(bigquery, project, dataset, source, 10)
-    bigquery.execute(f"CREATE TABLE {sql.qualified(project, dataset, destination)} (i BIGINT)")
+    source = new_table("source")
+    destination = new_table("destination")
+    _counted_table(bigquery, source, 10)
+    bigquery.execute(f"CREATE TABLE {destination.path} (i BIGINT)")
 
     def read() -> list[tuple]:
         with closing(extension.connect()) as connection:
-            return connection.execute(
-                sql.read_adbc(
-                    profile,
-                    f"SELECT SUM(i) AS total FROM {sql.qualified(project, dataset, source)}",
-                )
-            ).fetchall()
+            return connection.execute(sql.read_adbc(profile, f"SELECT SUM(i) AS total FROM {source.path}")).fetchall()
 
     def write() -> list[tuple]:
         with closing(extension.connect()) as connection:
             connection.execute(sql.attach(profile, ATTACHED_CATALOG))
-            return connection.execute(
-                f"INSERT INTO {sql.attached(ATTACHED_CATALOG, dataset, destination)} SELECT i FROM range(1, 6) t(i)"
-            ).fetchall()
+            return connection.execute(f"INSERT INTO {destination.attached} SELECT i FROM range(1, 6) t(i)").fetchall()
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         reader = pool.submit(read)
@@ -195,37 +162,30 @@ def test_a_read_and_a_write_run_concurrently_on_one_dataset(
         assert reader.result() == [(55,)]
         assert writer.result() == [(5,)]
 
-    assert bigquery.query(f"SELECT COUNT(*), SUM(i) FROM {sql.qualified(project, dataset, destination)}") == [(5, 15)]
+    assert bigquery.query(f"SELECT COUNT(*), SUM(i) FROM {destination.path}") == [(5, 15)]
 
 
 def test_mixing_a_read_and_a_write_needs_the_setting(
-    duck: duckdb.DuckDBPyConnection,
-    profile: str,
-    bigquery: Session,
-    name: Callable[[str], str],
-    project: str,
-    dataset: str,
+    duck: duckdb.DuckDBPyConnection, profile: str, bigquery: Session, new_table: NewTable
 ) -> None:
     """Unknown target isolation makes the extension refuse mixed reads and writes by default."""
 
-    source = name("source")
-    destination = name("destination")
-    _counted_table(bigquery, project, dataset, source, 4)
-    bigquery.execute(f"CREATE TABLE {sql.qualified(project, dataset, destination)} (i INT64)")
+    source = new_table("source")
+    destination = new_table("destination")
+    _counted_table(bigquery, source, 4)
+    bigquery.execute(f"CREATE TABLE {destination.path} (i INT64)")
 
     duck.execute(sql.attach(profile, ATTACHED_CATALOG))
-    statement = f"INSERT INTO {sql.attached(ATTACHED_CATALOG, dataset, destination)} " + sql.read_adbc(
-        profile, f"SELECT i FROM {sql.qualified(project, dataset, source)}"
-    )
+    statement = f"INSERT INTO {destination.attached} " + sql.read_adbc(profile, f"SELECT i FROM {source.path}")
 
     with pytest.raises(duckdb.NotImplementedException, match="mixes ADBC reads and writes"):
         duck.execute(statement)
     # The refusal is a plan-time check, so nothing reached BigQuery.
-    assert bigquery.query(f"SELECT COUNT(*) FROM {sql.qualified(project, dataset, destination)}") == [(0,)]
+    assert bigquery.query(f"SELECT COUNT(*) FROM {destination.path}") == [(0,)]
 
     duck.execute("SET adbc_mix_reads_writes = true")
     assert duck.execute(statement).fetchall() == [(4,)]
-    assert bigquery.query(f"SELECT COUNT(*), SUM(i) FROM {sql.qualified(project, dataset, destination)}") == [(4, 10)]
+    assert bigquery.query(f"SELECT COUNT(*), SUM(i) FROM {destination.path}") == [(4, 10)]
 
 
 def test_settings_do_not_leak_between_duckdb_connections() -> None:
