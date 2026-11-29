@@ -217,7 +217,7 @@ pub(crate) const INGEST_FIELD: &str = "bulk ingest field";
 pub(crate) const PARAMETER_FIELD: &str = "query parameter field";
 
 macro_rules! bigquery_types {
-    ($($variant:ident => $sql:literal, $rest:literal, $scalar:literal, [$($alias:literal),*];)+) => {
+    ($($variant:ident => $sql:literal, $rest:literal, [$($alias:literal),*];)+) => {
         /// A BigQuery type, independent of how the current namespace spells it.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub(crate) enum BigQueryType {
@@ -242,14 +242,6 @@ macro_rules! bigquery_types {
                 }
             }
 
-            /// Whether the type is complete on its own, rather than parameterized by element
-            /// types.
-            pub(crate) const fn is_scalar(self) -> bool {
-                match self {
-                    $(Self::$variant => $scalar,)+
-                }
-            }
-
             /// Further REST spellings BigQuery accepts for this type but never reports.
             const fn rest_aliases(self) -> &'static [&'static str] {
                 match self {
@@ -261,25 +253,30 @@ macro_rules! bigquery_types {
 }
 
 bigquery_types! {
-    String     => "STRING",     "STRING",     true,     [];
-    Bytes      => "BYTES",      "BYTES",      true,     [];
-    Int64      => "INT64",      "INTEGER",    true,     [];
-    Float64    => "FLOAT64",    "FLOAT",      true,     [];
-    Bool       => "BOOL",       "BOOLEAN",    true,     [];
-    Timestamp  => "TIMESTAMP",  "TIMESTAMP",  true,     [];
-    Date       => "DATE",       "DATE",       true,     [];
-    Time       => "TIME",       "TIME",       true,     [];
-    DateTime   => "DATETIME",   "DATETIME",   true,     [];
-    Numeric    => "NUMERIC",    "NUMERIC",    true,     ["DECIMAL"];
-    BigNumeric => "BIGNUMERIC", "BIGNUMERIC", true,     ["BIGDECIMAL"];
-    Interval   => "INTERVAL",   "INTERVAL",   true,     [];
-    Geography  => "GEOGRAPHY",  "GEOGRAPHY",  true,     [];
-    Json       => "JSON",       "JSON",       true,     [];
-    Struct     => "STRUCT",     "RECORD",     false,    [];
-    Range      => "RANGE",      "RANGE",      false,    [];
+    String     => "STRING",     "STRING",     [];
+    Bytes      => "BYTES",      "BYTES",      [];
+    Int64      => "INT64",      "INTEGER",    [];
+    Float64    => "FLOAT64",    "FLOAT",      [];
+    Bool       => "BOOL",       "BOOLEAN",    [];
+    Timestamp  => "TIMESTAMP",  "TIMESTAMP",  [];
+    Date       => "DATE",       "DATE",       [];
+    Time       => "TIME",       "TIME",       [];
+    DateTime   => "DATETIME",   "DATETIME",   [];
+    Numeric    => "NUMERIC",    "NUMERIC",    ["DECIMAL"];
+    BigNumeric => "BIGNUMERIC", "BIGNUMERIC", ["BIGDECIMAL"];
+    Interval   => "INTERVAL",   "INTERVAL",   [];
+    Geography  => "GEOGRAPHY",  "GEOGRAPHY",  [];
+    Json       => "JSON",       "JSON",       [];
+    Struct     => "STRUCT",     "RECORD",     [];
+    Range      => "RANGE",      "RANGE",      [];
 }
 
 impl BigQueryType {
+    /// Whether the type is complete on its own, rather than parameterized by element types.
+    pub(crate) const fn is_scalar(self) -> bool {
+        !matches!(self, Self::Struct | Self::Range)
+    }
+
     /// The canonical Arrow type for a scalar BigQuery type: what a query result decodes into and
     /// what an inferred query parameter is built from. `None` for the composite types, whose
     /// Arrow shape is parameterized.
