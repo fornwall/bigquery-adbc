@@ -322,8 +322,7 @@ fn table_schema_and_statistics_request_the_metadata_each_consumes() {
         ])
     );
 
-    let batch =
-        first_batch(connection.get_statistics(None, Some("dataset"), Some("events"), false));
+    let batch = only_batch(connection.get_statistics(None, Some("dataset"), Some("events"), false));
     let statistics = child_structs(child_structs(batch.column(1)).column(1));
     assert_eq!(statistics.len(), 1);
     assert_eq!(

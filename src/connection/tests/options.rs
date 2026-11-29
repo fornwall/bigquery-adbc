@@ -580,7 +580,7 @@ fn metadata_listings_follow_a_cleared_catalog_to_the_billing_project() {
     set_option(&mut connection, OptionConnection::CurrentCatalog, "");
 
     for catalog in [None, Some("test-%"), Some("test-project")] {
-        let batch = first_batch(connection.get_objects(
+        let batch = only_batch(connection.get_objects(
             ObjectDepth::Catalogs,
             catalog,
             None,
@@ -592,7 +592,7 @@ fn metadata_listings_follow_a_cleared_catalog_to_the_billing_project() {
         assert_eq!(string_at(batch.column(0), 0), "test-project", "{catalog:?}");
     }
     let batch =
-        first_batch(connection.get_objects(ObjectDepth::Schemas, None, None, None, None, None));
+        only_batch(connection.get_objects(ObjectDepth::Schemas, None, None, None, None, None));
     assert_eq!(
         string_at(child_structs(batch.column(1)).column(0), 0),
         "dataset"

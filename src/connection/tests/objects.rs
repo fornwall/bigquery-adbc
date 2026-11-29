@@ -117,7 +117,7 @@ fn a_described_table_type_supersedes_its_listing_type() {
                 None,
                 table_types.clone(),
             ),
-            None => first_batch(connection.get_statistics(None, Some("dataset"), None, false)),
+            None => only_batch(connection.get_statistics(None, Some("dataset"), None, false)),
         };
         let tables = child_structs(child_structs(batch.column(1)).column(1));
         if depth.is_some() && table_types.is_none() {
@@ -243,7 +243,7 @@ fn an_exact_lookup_reports_the_names_bigquery_resolved_it_to() {
             BigQueryConnectionOption::GetObjectsSkipTableMetadata,
             skip_table_metadata,
         );
-        let batch = first_batch(discover_metadata(
+        let batch = only_batch(discover_metadata(
             &connection,
             depth,
             None,
@@ -308,7 +308,7 @@ fn an_exact_table_in_a_listed_dataset_reports_the_name_bigquery_resolved_it_to()
     for depth in [Some(ObjectDepth::Tables), Some(ObjectDepth::Columns), None] {
         let (endpoint, requests) = case_insensitive_dataset(2);
         let connection = anonymous_connection_at(&endpoint);
-        let batch = first_batch(discover_metadata(
+        let batch = only_batch(discover_metadata(
             &connection,
             depth,
             None,
@@ -357,7 +357,7 @@ fn an_exact_dataset_reports_the_name_its_tables_or_its_lookup_give() {
             let count = responses.len();
             let (endpoint, requests) = capture_requests(responses);
             let connection = anonymous_connection_at(&endpoint);
-            let batch = first_batch(discover_metadata(
+            let batch = only_batch(discover_metadata(
                 &connection,
                 depth,
                 None,
@@ -486,7 +486,7 @@ fn an_exact_filter_with_a_table_decorator_matches_no_table() {
                 });
             let connection = anonymous_connection_at(&endpoint);
 
-            let batch = first_batch(discover_metadata(
+            let batch = only_batch(discover_metadata(
                 &connection,
                 depth,
                 None,
@@ -517,7 +517,7 @@ fn an_exact_dataset_filter_that_is_not_a_dataset_id_matches_no_dataset() {
         let (endpoint, requests) = capture_requests(vec![(400, invalid.clone())]);
         let connection = anonymous_connection_at(&endpoint);
 
-        let batch = first_batch(discover_metadata(
+        let batch = only_batch(discover_metadata(
             &connection,
             depth,
             None,
@@ -754,17 +754,11 @@ fn metadata_listings_answer_an_unmatched_catalog_with_an_empty_result() {
             ObjectDepth::Schemas,
             ObjectDepth::All,
         ] {
-            let mut reader = connection
-                .get_objects(depth, catalog, None, None, None, None)
-                .unwrap();
-            assert_eq!(reader.next().unwrap().unwrap().num_rows(), 0, "{depth:?}");
-            assert!(reader.next().is_none());
+            let objects = connection.get_objects(depth, catalog, None, None, None, None);
+            assert_eq!(only_batch(objects).num_rows(), 0, "{depth:?}");
         }
-        let mut reader = connection
-            .get_statistics(catalog, None, None, false)
-            .unwrap();
-        assert_eq!(reader.next().unwrap().unwrap().num_rows(), 0);
-        assert!(reader.next().is_none());
+        let statistics = connection.get_statistics(catalog, None, None, false);
+        assert_eq!(only_batch(statistics).num_rows(), 0);
         assert!(requests.join().unwrap().is_empty());
     }
 }
@@ -788,10 +782,14 @@ fn an_exactly_named_catalog_is_enumerated_even_when_it_is_not_the_current_one() 
                 let (endpoint, requests) = capture_requests(vec![ok(listed.clone())]);
                 let connection =
                     anonymous_connection_at_with_defaults(&endpoint, configured_project, None);
-                let mut reader = connection
-                    .get_objects(ObjectDepth::Schemas, Some(catalog), None, None, None, None)
-                    .unwrap();
-                let batch = reader.next().unwrap().unwrap();
+                let batch = only_batch(connection.get_objects(
+                    ObjectDepth::Schemas,
+                    Some(catalog),
+                    None,
+                    None,
+                    None,
+                    None,
+                ));
                 assert_eq!(string_at(batch.column(0), 0), catalog);
                 let schemas = child_structs(batch.column(1));
                 if listed == json!({}) {
@@ -849,7 +847,7 @@ fn a_foreign_catalog_whose_lookups_find_something_is_not_probed() {
             let count = responses.len();
             let (endpoint, requests) = capture_requests(responses);
             let connection = anonymous_connection_at(&endpoint);
-            let batch = first_batch(discover_metadata(
+            let batch = only_batch(discover_metadata(
                 &connection,
                 depth,
                 FOREIGN,
@@ -905,10 +903,14 @@ fn an_absent_foreign_catalog_leaves_no_metadata_at_any_depth() {
                     capture_requests(vec![(404, not_found_response()); count]);
                 let connection =
                     anonymous_connection_at_with_defaults(&endpoint, configured_project, None);
-                let mut reader =
-                    discover_metadata(&connection, depth, FOREIGN, schema, table).unwrap();
-                assert_eq!(reader.next().unwrap().unwrap().num_rows(), 0, "{depth:?}");
-                assert!(reader.next().is_none());
+                let batch = only_batch(discover_metadata(
+                    &connection,
+                    depth,
+                    FOREIGN,
+                    schema,
+                    table,
+                ));
+                assert_eq!(batch.num_rows(), 0, "{depth:?}");
                 let requests = requests.served(count);
                 assert!(
                     requests[count - 1]
@@ -935,7 +937,7 @@ fn a_foreign_catalog_can_exist_without_any_matching_schemas() {
         responses.push((200, json!({})));
         let (endpoint, requests) = capture_requests(responses);
         let connection = anonymous_connection_at(&endpoint);
-        let batch = first_batch(discover_metadata(
+        let batch = only_batch(discover_metadata(
             &connection,
             depth,
             FOREIGN,
@@ -1047,7 +1049,7 @@ fn catalog_discovery_does_not_probe_the_current_project() {
     let (endpoint, requests) = capture_requests(Vec::new());
     let connection = anonymous_connection_at(&endpoint);
     for filter in [None, Some("test-project"), Some("test-%")] {
-        let batch = first_batch(connection.get_objects(
+        let batch = only_batch(connection.get_objects(
             ObjectDepth::Catalogs,
             filter,
             None,
@@ -1124,16 +1126,11 @@ fn a_catalog_filter_that_is_not_a_project_id_lists_nothing() {
         // failed listing.
         let (endpoint, requests) = capture_requests(vec![(400, rejection); 4]);
         let connection = anonymous_connection_at(&endpoint);
-        let mut reader = connection
-            .get_objects(ObjectDepth::All, Some(catalog), None, None, None, None)
-            .unwrap();
-        assert_eq!(reader.next().unwrap().unwrap().num_rows(), 0, "{catalog}");
-        assert!(reader.next().is_none());
-        let mut reader = connection
-            .get_statistics(Some(catalog), None, None, false)
-            .unwrap();
-        assert_eq!(reader.next().unwrap().unwrap().num_rows(), 0, "{catalog}");
-        assert!(reader.next().is_none());
+        let objects =
+            connection.get_objects(ObjectDepth::All, Some(catalog), None, None, None, None);
+        assert_eq!(only_batch(objects).num_rows(), 0, "{catalog}");
+        let statistics = connection.get_statistics(Some(catalog), None, None, false);
+        assert_eq!(only_batch(statistics).num_rows(), 0, "{catalog}");
         let requests = requests.served(4);
         for (request, page_size) in requests.iter().zip([1000, 1, 1000, 1]) {
             assert!(

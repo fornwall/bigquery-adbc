@@ -42,29 +42,16 @@ fn anonymous_connection_at_with_defaults(
     project_id: Option<&str>,
     dataset_id: Option<&str>,
 ) -> crate::BigQueryConnection {
-    let mut driver = BigQueryDriver::try_new().unwrap();
     let mut options = vec![
         (
             BigQueryDatabaseOption::AuthenticationType.into(),
             BigQueryAuthenticationType::Anonymous.into(),
         ),
-        (
-            BigQueryDatabaseOption::Endpoint.into(),
-            endpoint.to_owned().into(),
-        ),
+        (BigQueryDatabaseOption::Endpoint.into(), endpoint.into()),
     ];
-    if let Some(project_id) = project_id {
-        options.push((
-            BigQueryDatabaseOption::ProjectId.into(),
-            project_id.to_owned().into(),
-        ));
-    }
-    if let Some(dataset_id) = dataset_id {
-        options.push((
-            BigQueryDatabaseOption::DatasetId.into(),
-            dataset_id.to_owned().into(),
-        ));
-    }
+    options.extend(project_id.map(|id| (BigQueryDatabaseOption::ProjectId.into(), id.into())));
+    options.extend(dataset_id.map(|id| (BigQueryDatabaseOption::DatasetId.into(), id.into())));
+    let mut driver = BigQueryDriver::try_new().unwrap();
     let database = driver.new_database_with_opts(options).unwrap();
     database.new_connection().unwrap()
 }
@@ -104,13 +91,17 @@ fn objects_batch(
     table_name: Option<&str>,
     table_types: Option<Vec<&str>>,
 ) -> arrow_array::RecordBatch {
-    first_batch(connection.get_objects(depth, None, db_schema, table_name, table_types, None))
+    only_batch(connection.get_objects(depth, None, db_schema, table_name, table_types, None))
 }
 
-fn first_batch(
+/// The one batch every metadata result holds.
+fn only_batch(
     reader: adbc_core::error::Result<Box<dyn RecordBatchReader + Send + 'static>>,
 ) -> arrow_array::RecordBatch {
-    reader.unwrap().next().unwrap().unwrap()
+    let mut reader = reader.unwrap();
+    let batch = reader.next().unwrap().unwrap();
+    assert!(reader.next().is_none(), "a metadata result is one batch");
+    batch
 }
 
 /// `None` selects statistics; a depth selects object discovery through the same table walker.

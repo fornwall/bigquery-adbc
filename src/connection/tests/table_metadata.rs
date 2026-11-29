@@ -307,7 +307,7 @@ fn a_table_that_vanishes_mid_fan_out_leaves_the_rest_of_the_dataset_listed() {
             let (endpoint, requests) = capture_requests(responses);
             let connection = anonymous_connection_at(&endpoint);
 
-            let batch = first_batch(discover_metadata(
+            let batch = only_batch(discover_metadata(
                 &connection,
                 depth,
                 None,
