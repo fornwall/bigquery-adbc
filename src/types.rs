@@ -174,24 +174,14 @@ const GEOGRAPHY_EXTENSION_METADATA: &str =
 /// Inserts the Arrow extension-type annotations a BigQuery GEOGRAPHY or JSON column carries;
 /// no other type has any.
 pub(crate) fn insert_extension_metadata(kind: BigQueryType, metadata: &mut Metadata) {
-    match kind {
-        BigQueryType::Geography => {
-            metadata.insert(
-                ARROW_EXTENSION_NAME_KEY.to_owned(),
-                GEOGRAPHY_EXTENSION_NAME.to_owned(),
-            );
-            metadata.insert(
-                ARROW_EXTENSION_METADATA_KEY.to_owned(),
-                GEOGRAPHY_EXTENSION_METADATA.to_owned(),
-            );
-        }
-        BigQueryType::Json => {
-            metadata.insert(
-                ARROW_EXTENSION_NAME_KEY.to_owned(),
-                JSON_EXTENSION_NAME.to_owned(),
-            );
-        }
-        _ => {}
+    let (name, extension_metadata) = match kind {
+        BigQueryType::Geography => (GEOGRAPHY_EXTENSION_NAME, Some(GEOGRAPHY_EXTENSION_METADATA)),
+        BigQueryType::Json => (JSON_EXTENSION_NAME, None),
+        _ => return,
+    };
+    metadata.insert(ARROW_EXTENSION_NAME_KEY.to_owned(), name.to_owned());
+    if let Some(value) = extension_metadata {
+        metadata.insert(ARROW_EXTENSION_METADATA_KEY.to_owned(), value.to_owned());
     }
 }
 
@@ -664,7 +654,7 @@ pub(crate) fn decimal_metadata_type_hint(
 }
 
 /// The error for `BIGQUERY:type` metadata that cannot describe the Arrow field it annotates.
-pub(crate) fn incompatible_metadata_error(field: &Field, name: &str) -> Error {
+fn incompatible_metadata_error(field: &Field, name: &str) -> Error {
     invalid_argument(format!(
         "BigQuery type metadata {name:?} is incompatible with Arrow field {:?} of type {}",
         field.name(),
