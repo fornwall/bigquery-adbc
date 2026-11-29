@@ -64,6 +64,16 @@ fn connection_running_notebooks_as_a_service_account(endpoint: String) -> BigQue
     )
 }
 
+/// [`bigframes_statement`] on a [`connection_running_notebooks_at`] `endpoint`.
+fn bigframes_at(
+    endpoint: &str,
+    template_id: Option<&str>,
+    pooling_timeout: &str,
+) -> BigQueryStatement {
+    let mut connection = connection_running_notebooks_at(endpoint.to_owned());
+    bigframes_statement(&mut connection, template_id, pooling_timeout)
+}
+
 /// The `bigframes` option order and SQL placeholder emitted by dbt 2.0.
 fn bigframes_statement(
     connection: &mut BigQueryConnection,
@@ -88,13 +98,13 @@ fn bigframes_statement(
         (Key::CreateBatchBatchId, "5e2a7c18-batch"),
         (Key::DataprocPoolingTimeout, pooling_timeout),
     ] {
-        set_option(&mut statement, option, value.to_owned());
+        set_option(&mut statement, option, value);
     }
     if let Some(template_id) = template_id {
         set_option(
             &mut statement,
             Key::NotebookExecuteJobTemplateId,
-            template_id.to_owned(),
+            template_id,
         );
     }
     // dbt 2.0 finalizes the statement with a real, executable query, which must not run.
@@ -118,8 +128,7 @@ fn dbt_bigframes_model_submits_one_notebook_execution_job() {
         ok(job_in_state("JOB_STATE_RUNNING")),
         ok(job_in_state("JOB_STATE_SUCCEEDED")),
     ]);
-    let mut connection = connection_running_notebooks_at(endpoint);
-    let mut statement = bigframes_statement(&mut connection, None, "3600");
+    let mut statement = bigframes_at(&endpoint, None, "3600");
 
     assert_eq!(
         execute_option_only(&mut statement),
@@ -176,8 +185,7 @@ fn dbt_bigframes_model_submits_one_notebook_execution_job() {
 fn a_configured_template_id_names_the_template_without_listing() {
     let (endpoint, captured) =
         capture_requests(vec![ok(lro(true)), ok(job_in_state("JOB_STATE_SUCCEEDED"))]);
-    let mut connection = connection_running_notebooks_at(endpoint);
-    let mut statement = bigframes_statement(&mut connection, Some("4242"), "3600");
+    let mut statement = bigframes_at(&endpoint, Some("4242"), "3600");
 
     assert_eq!(statement.execute_update().unwrap(), None);
 
@@ -199,7 +207,6 @@ fn a_refused_request_names_the_resource_it_addressed() {
         ok(lro(true)),
         (403, denied),
     ]);
-    let mut connection = connection_running_notebooks_at(endpoint);
 
     let cases = [
         (
@@ -219,7 +226,7 @@ fn a_refused_request_names_the_resource_it_addressed() {
         ),
     ];
     for (template_id, expected) in cases {
-        let error = bigframes_statement(&mut connection, template_id, "0")
+        let error = bigframes_at(&endpoint, template_id, "0")
             .execute_update()
             .unwrap_err();
         assert_failure(
@@ -246,8 +253,7 @@ fn the_listing_is_resent_after_a_transient_failure_and_the_create_after_a_rate_l
         ok(lro(true)),
         ok(job_in_state("JOB_STATE_SUCCEEDED")),
     ]);
-    let mut connection = connection_running_notebooks_at(endpoint);
-    bigframes_statement(&mut connection, None, "3600")
+    bigframes_at(&endpoint, None, "3600")
         .execute_update()
         .unwrap();
 
@@ -271,9 +277,8 @@ fn a_create_without_a_verdict_says_the_job_may_have_started() {
         served += 1;
         (served == 2).then(|| (403, json!({"error": {"code": 403, "message": "Denied"}})))
     });
-    let mut connection = connection_running_notebooks_at(endpoint);
-    let mut run = || {
-        bigframes_statement(&mut connection, Some("4242"), "0")
+    let run = || {
+        bigframes_at(&endpoint, Some("4242"), "0")
             .execute_update()
             .unwrap_err()
     };
@@ -297,8 +302,7 @@ fn template_lookup_continues_past_empty_pages() {
         ok(lro(true)),
         ok(job_in_state("JOB_STATE_SUCCEEDED")),
     ]);
-    let mut connection = connection_running_notebooks_at(endpoint);
-    bigframes_statement(&mut connection, None, "3600")
+    bigframes_at(&endpoint, None, "3600")
         .execute_update()
         .unwrap();
 
@@ -372,8 +376,7 @@ fn a_template_listing_that_names_no_template_fails_without_creating_one() {
     ] {
         let count = pages.len();
         let (endpoint, captured) = capture_requests(pages.into_iter().map(ok).collect());
-        let mut connection = connection_running_notebooks_at(endpoint);
-        let error = bigframes_statement(&mut connection, None, "0")
+        let error = bigframes_at(&endpoint, None, "0")
             .execute_update()
             .unwrap_err();
         assert_failure(&error, status, expected);
@@ -402,8 +405,7 @@ fn failed_notebook_jobs_preserve_the_service_status_and_message() {
             ok(json!({"name": JOB, "jobState": state,
                 "status": {"code": code, "message": message}})),
         ]);
-        let mut connection = connection_running_notebooks_at(endpoint);
-        let mut statement = bigframes_statement(&mut connection, Some("4242"), "3600");
+        let mut statement = bigframes_at(&endpoint, Some("4242"), "3600");
 
         let error = statement.execute_update().unwrap_err();
         assert_eq!(error.status, status, "{state}");
@@ -420,8 +422,7 @@ fn a_failed_poll_says_the_notebook_job_may_still_be_running() {
         vec![ok(lro(true)), (403, denied)],
     ] {
         let (endpoint, captured) = capture_requests(responses);
-        let mut connection = connection_running_notebooks_at(endpoint);
-        let mut statement = bigframes_statement(&mut connection, Some("4242"), "0");
+        let mut statement = bigframes_at(&endpoint, Some("4242"), "0");
 
         let error = statement.execute_update().unwrap_err();
         assert_eq!(error.status, Status::Unauthorized, "{}", error.message);
@@ -444,8 +445,7 @@ fn one_deadline_covers_both_waits_and_expiry_stops_the_job() {
         thread::sleep(Duration::from_millis(1_500));
         true
     });
-    let mut connection = connection_running_notebooks_at(endpoint);
-    let mut statement = bigframes_statement(&mut connection, Some("4242"), "1");
+    let mut statement = bigframes_at(&endpoint, Some("4242"), "1");
 
     let error = statement.execute_update().unwrap_err();
     assert_failure(
@@ -485,8 +485,7 @@ fn a_deadline_that_expires_while_the_job_runs_says_it_may_still_be_running() {
     let mut responses = vec![ok(lro(true))];
     responses.resize(32, ok(job_in_state("JOB_STATE_RUNNING")));
     let (endpoint, server) = capture_requests_until_stopped(responses);
-    let mut connection = connection_running_notebooks_at(endpoint);
-    let mut statement = bigframes_statement(&mut connection, Some("4242"), "1");
+    let mut statement = bigframes_at(&endpoint, Some("4242"), "1");
 
     let error = statement.execute_update().unwrap_err();
     assert_failure(
@@ -518,8 +517,7 @@ fn cancelling_during_the_create_stops_the_job_it_started() {
             server_seen.wait();
             true
         });
-    let mut connection = connection_running_notebooks_at(endpoint);
-    let mut statement = bigframes_statement(&mut connection, Some("4242"), "3600");
+    let mut statement = bigframes_at(&endpoint, Some("4242"), "3600");
     let handle = statement.get_cancel_handle();
     let canceller = thread::spawn(move || {
         request_seen.wait();
@@ -554,7 +552,7 @@ fn a_half_configured_notebook_job_names_the_option_it_is_missing() {
         (Key::NotebookExecuteJobProject, "data-project"),
         (Key::NotebookExecuteJobRegion, "us-central1"),
     ] {
-        set_option(&mut statement, option, value.to_owned());
+        set_option(&mut statement, option, value);
     }
     let error = statement.execute_update().unwrap_err();
     // The key is Dataproc-namespaced, so the message says whose option it is and what it is for.
@@ -636,8 +634,7 @@ fn only_an_absent_job_state_reads_as_unspecified() {
         ok(lro(true)),
         ok(json!({"name": JOB, "jobState": 3})),
     ]);
-    let mut connection = connection_running_notebooks_at(endpoint);
-    let mut run = || bigframes_statement(&mut connection, Some("4242"), "3600").execute_update();
+    let run = || bigframes_at(&endpoint, Some("4242"), "3600").execute_update();
 
     assert_eq!(run().unwrap(), None);
     assert_eq!(run().unwrap_err().status, Status::InvalidData);
@@ -709,9 +706,8 @@ fn resource_options_that_would_redirect_the_request_are_refused() {
         (Key::NotebookExecuteJobTemplateId, "."),
     ] {
         // A port nothing listens on: the option must be refused before any request is made.
-        let mut connection = connection_running_notebooks_at("http://127.0.0.1:1".to_owned());
-        let mut statement = bigframes_statement(&mut connection, Some("4242"), "3600");
-        set_option(&mut statement, option, value.to_owned());
+        let mut statement = bigframes_at("http://127.0.0.1:1", Some("4242"), "3600");
+        set_option(&mut statement, option, value);
         let error = statement.execute_update().unwrap_err();
         assert_failure(&error, Status::InvalidArguments, &[option.as_str()]);
     }

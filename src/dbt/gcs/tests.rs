@@ -32,7 +32,7 @@ fn write_statement(
     ];
     options.extend(content.map(|content| (BigQueryStatementOption::WriteGcsContent, content)));
     for (option, value) in options {
-        set_option(&mut statement, option, value.to_owned());
+        set_option(&mut statement, option, value);
     }
     statement.set_sql_query("SELECT 1").unwrap();
     statement
