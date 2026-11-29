@@ -53,10 +53,10 @@ pub(crate) fn retry_class(
     let rate_limited = reason.is_some_and(|reason| RATE_LIMIT_REASONS.contains(&reason));
     match http {
         reqwest::StatusCode::TOO_MANY_REQUESTS => RetryClass::RateLimited,
-        reqwest::StatusCode::FORBIDDEN if !rate_limited => RetryClass::Final,
         reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::BAD_REQUEST if rate_limited => {
             RetryClass::RateLimited
         }
+        reqwest::StatusCode::FORBIDDEN => RetryClass::Final,
         _ => RetryClass::Transient,
     }
 }

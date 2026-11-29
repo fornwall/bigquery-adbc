@@ -35,42 +35,43 @@ pub(crate) fn service_failure(
     status: reqwest::StatusCode,
     body: &[u8],
 ) -> (Error, Option<String>) {
-    let mut rejection = Rejection::read(body);
-    if rejection.errors.is_empty() {
-        let google_document = rejection.message.is_some();
-        // Without `errors` entries, a `google.rpc.ErrorInfo` reason is the one refinement.
-        let reason = rejection.error_info_reason.take();
-        let refined = service_status(status, reason.as_deref());
-        let mut rendered = named(context, rejection.detail(status));
-        append_http_status(&mut rendered, status);
-        // A bare 404 would otherwise read exactly like a missing table.
-        if !google_document && status == reqwest::StatusCode::NOT_FOUND {
-            write!(
-                rendered,
-                "; the response is not a Google API error, so the URL may not be a Google API; \
-                 check {} and the other endpoint options",
-                crate::BigQueryDatabaseOption::Endpoint.as_str()
-            )
-            .expect("writing to a String cannot fail");
+    let Rejection {
+        errors,
+        message,
+        error_info_reason,
+    } = Rejection::read(body);
+    let (mut failure, reason) = match errors.first() {
+        // Refining by the first entry's reason keeps a 403 rate limit from reading as a
+        // permission failure.
+        Some(first) => {
+            let refined = service_status(status, Some(&first.reason));
+            let failure = bigquery_errors(context, &errors, refined);
+            (failure, Some(first.reason.clone()))
         }
-        let mut failure = error(rendered, refined);
-        record_http_status(&mut failure, status);
-        return (failure, reason);
+        // Without `errors` entries, a `google.rpc.ErrorInfo` reason is the one refinement.
+        None => {
+            let refined = service_status(status, error_info_reason.as_deref());
+            let detail = message
+                .as_deref()
+                .or_else(|| status.canonical_reason())
+                .unwrap_or("the service sent no message");
+            (error(named(context, detail), refined), error_info_reason)
+        }
+    };
+    // Every rendered rejection ends with the numeric status and shows it nowhere else.
+    write!(failure.message, " (HTTP {})", status.as_u16())
+        .expect("writing to a String cannot fail");
+    // A bare 404 would otherwise read exactly like a missing table.
+    if errors.is_empty() && message.is_none() && status == reqwest::StatusCode::NOT_FOUND {
+        write!(
+            failure.message,
+            "; the response is not a Google API error, so the URL may not be a Google API; \
+             check {} and the other endpoint options",
+            crate::BigQueryDatabaseOption::Endpoint.as_str()
+        )
+        .expect("writing to a String cannot fail");
     }
-    // Refining by the first entry's reason keeps a 403 rate limit from reading as a permission
-    // failure.
-    let refined = service_status(
-        status,
-        rejection.errors.first().map(|entry| entry.reason.as_str()),
-    );
-    let mut failure = bigquery_errors(context, &rejection.errors, refined);
-    append_http_status(&mut failure.message, status);
     record_http_status(&mut failure, status);
-    let reason = rejection
-        .errors
-        .into_iter()
-        .next()
-        .map(|entry| entry.reason);
     (failure, reason)
 }
 
@@ -86,11 +87,6 @@ pub(crate) fn reason_message(body: &[u8], reason: &str) -> Option<String> {
 /// The flat `error.message`, if the body has one.
 pub(crate) fn service_message(body: &[u8]) -> Option<String> {
     Rejection::read(body).message
-}
-
-/// Every rendered rejection ends with the numeric status and shows it nowhere else.
-fn append_http_status(rendered: &mut String, status: reqwest::StatusCode) {
-    write!(rendered, " (HTTP {})", status.as_u16()).expect("writing to a String cannot fail");
 }
 
 /// Renders a request whose `If-Match` precondition the service refused.
@@ -143,6 +139,7 @@ struct DetailReason {
 }
 
 /// The displayable parts of a Google error document.
+#[derive(Default)]
 struct Rejection {
     /// The `error.errors` entries, which carry the `reason` and often a `location` that
     /// `error.message` lacks.
@@ -160,11 +157,7 @@ impl Rejection {
     fn read(body: &[u8]) -> Self {
         let document = serde_json::from_slice::<ErrorDocument<'_>>(body).unwrap_or_default();
         let Some(envelope) = document.error else {
-            return Self {
-                errors: Vec::new(),
-                message: None,
-                error_info_reason: None,
-            };
+            return Self::default();
         };
         // A malformed `errors` drops only the entries.
         let mut errors = envelope
@@ -198,15 +191,5 @@ impl Rejection {
             message: envelope.message,
             error_info_reason,
         }
-    }
-
-    /// The service's message, else the status name. The caller appends the numeric status.
-    fn detail(self, status: reqwest::StatusCode) -> String {
-        self.message.unwrap_or_else(|| {
-            status
-                .canonical_reason()
-                .unwrap_or("the service sent no message")
-                .to_owned()
-        })
     }
 }
