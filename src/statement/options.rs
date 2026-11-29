@@ -296,17 +296,9 @@ fn is_bind_by_name_option(key: &OptionStatement) -> bool {
 
 /// A getter's refusal of a key it does not serve: a known option of another type reports both
 /// types, anything else is an unknown option.
-///
-/// The double-typed progress options are handled here because [`OptionKind`] has no double
-/// variant.
 fn wrong_accessor(key: &OptionStatement, requested: &str) -> Error {
     let kind = match key {
-        OptionStatement::Progress | OptionStatement::MaxProgress => {
-            return not_found(format!(
-                "BigQuery option {} has type double, but was requested as {requested}",
-                key.as_ref()
-            ));
-        }
+        OptionStatement::Progress | OptionStatement::MaxProgress => Some(OptionKind::Double),
         OptionStatement::IngestMode
         | OptionStatement::TargetTable
         | OptionStatement::TargetCatalog

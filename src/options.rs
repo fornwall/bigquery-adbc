@@ -171,6 +171,7 @@ pub(crate) enum OptionKind {
     String,
     Bytes,
     Int,
+    Double,
 }
 
 impl OptionKind {
@@ -179,6 +180,7 @@ impl OptionKind {
             Self::String => "string",
             Self::Bytes => "bytes",
             Self::Int => "integer",
+            Self::Double => "double",
         }
     }
 }

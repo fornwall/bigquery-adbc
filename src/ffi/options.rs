@@ -83,6 +83,7 @@ pub(super) trait RecognizedKey: AsRef<str> {
             // `options::integer_value` also accepts base-10 strings, since some transports carry
             // only strings (dbt 2.0's does).
             OptionKind::Int => matches!(value, OptionValue::Int(_) | OptionValue::String(_)),
+            OptionKind::Double => matches!(value, OptionValue::Double(_)),
         };
         if accepted {
             Ok(())
