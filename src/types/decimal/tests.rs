@@ -50,6 +50,21 @@ fn decimal_metadata_uses_the_googlesql_names_the_driver_emits() {
 
     let unrelated = decimal_type_hint(&decimal, Some("NOT_A_TYPE"), None).unwrap_err();
     assert!(unrelated.contains("incompatible"), "{unrelated}");
+
+    // An enclosing array's type carries to its items, absent or matching item metadata, and
+    // conflicting item metadata is refused; a non-decimal field keeps what it inherited.
+    let numeric = Some(BigQueryDecimalType::Numeric);
+    for metadata in [None, Some("NUMERIC")] {
+        assert_eq!(decimal_type_hint(&decimal, metadata, numeric), Ok(numeric));
+    }
+    assert_eq!(
+        decimal_type_hint(&decimal, Some("BIGNUMERIC"), numeric).unwrap_err(),
+        "BigQuery decimal type metadata conflicts with inherited NUMERIC array metadata"
+    );
+    assert_eq!(
+        decimal_type_hint(&DataType::Utf8, Some("BIGNUMERIC"), numeric),
+        Ok(numeric)
+    );
 }
 
 #[test]
