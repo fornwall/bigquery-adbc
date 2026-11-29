@@ -21,11 +21,9 @@ fn a_custom_rest_endpoint_does_not_authorize_other_services_to_receive_credentia
             config.authentication_type = BigQueryAuthenticationType::ApplicationDefault;
             config.endpoints.set(
                 ServiceEndpointKind::BigQuery,
-                Some(Arc::from("https://private.example")),
+                Some("https://private.example"),
             );
-            config
-                .endpoints
-                .set(kind, Some(Arc::from("https://evil.example.com")));
+            config.endpoints.set(kind, Some("https://evil.example.com"));
         });
         let error = ClientConfiguration::build(&settings).unwrap_err();
         assert_eq!(error.status, Status::InvalidArguments);
@@ -68,7 +66,7 @@ fn look_alike_hosts_and_plaintext_schemes_do_not_pass_as_google_api_endpoints() 
             config.authentication_type = BigQueryAuthenticationType::ApplicationDefault;
             config.endpoints.set(
                 ServiceEndpointKind::Storage,
-                Some(Arc::from(format!("{scheme}://{host}"))),
+                Some(format!("{scheme}://{host}")),
             );
         });
         let outcome = settings.validate_endpoints();
@@ -112,7 +110,7 @@ fn an_oauth_token_endpoint_outside_googleapis_com_is_refused() {
         let mut settings = user_authentication_via(endpoint, false);
         settings.endpoints.set(
             ServiceEndpointKind::BigQuery,
-            Some(Arc::from("https://private.example")),
+            Some("https://private.example"),
         );
         let error = settings.validate_endpoints().unwrap_err();
         assert_eq!(error.status, Status::InvalidArguments, "{endpoint}");
@@ -204,7 +202,7 @@ fn the_legacy_google_oauth_token_endpoint_is_trusted_for_the_token_exchange_alon
         config.authentication_type = BigQueryAuthenticationType::ExternalAccount;
         config.endpoints.set(
             ServiceEndpointKind::BigQuery,
-            Some(Arc::from("https://private.example")),
+            Some("https://private.example"),
         );
         config.external_account.token_url = Some(Arc::from("https://accounts.google.com/v1/token"));
     });
@@ -242,7 +240,7 @@ fn trusted_or_opted_in_endpoints_are_accepted() {
     ] {
         for kind in ServiceEndpointKind::ALL {
             accepted(&format!("{kind:?}: {endpoint}"), &|config| {
-                config.endpoints.set(kind, Some(Arc::from(endpoint)));
+                config.endpoints.set(kind, Some(endpoint));
             });
         }
     }
@@ -250,9 +248,7 @@ fn trusted_or_opted_in_endpoints_are_accepted() {
     for kind in ServiceEndpointKind::ALL {
         accepted(&format!("{kind:?}: anonymous emulator"), &|config| {
             config.authentication_type = BigQueryAuthenticationType::Anonymous;
-            config
-                .endpoints
-                .set(kind, Some(Arc::from("http://127.0.0.1:9050")));
+            config.endpoints.set(kind, Some("http://127.0.0.1:9050"));
         });
     }
     // The configured REST endpoint itself opts in, including HTTP proxies.
@@ -260,15 +256,13 @@ fn trusted_or_opted_in_endpoints_are_accepted() {
         accepted(endpoint, &|config| {
             config
                 .endpoints
-                .set(ServiceEndpointKind::BigQuery, Some(Arc::from(endpoint)));
+                .set(ServiceEndpointKind::BigQuery, Some(endpoint));
         });
     }
     // The explicit opt-in accepts any endpoint.
     for kind in ServiceEndpointKind::ALL {
         accepted(&format!("{kind:?}: untrusted-endpoint opt-in"), &|config| {
-            config
-                .endpoints
-                .set(kind, Some(Arc::from("https://private.example")));
+            config.endpoints.set(kind, Some("https://private.example"));
             config.allow_untrusted_endpoint = true;
         });
     }
@@ -286,7 +280,7 @@ fn an_endpoint_from_a_uri_must_be_https_on_a_google_api_host() {
             config.authentication_type = BigQueryAuthenticationType::ApplicationDefault;
             config
                 .endpoints
-                .set(ServiceEndpointKind::BigQuery, Some(Arc::from(endpoint)));
+                .set(ServiceEndpointKind::BigQuery, Some(endpoint));
             config.endpoint_from_uri = endpoint_from_uri;
         })
     };
@@ -381,10 +375,9 @@ fn custom_rest_endpoint_options_send_credentials_without_an_extra_opt_in() {
 fn a_custom_rest_endpoint_does_not_allow_plaintext_identity_provider_requests() {
     let settings = settings(|config| {
         config.authentication_type = BigQueryAuthenticationType::ExternalAccount;
-        config.endpoints.set(
-            ServiceEndpointKind::BigQuery,
-            Some(Arc::from("http://127.0.0.1:9050")),
-        );
+        config
+            .endpoints
+            .set(ServiceEndpointKind::BigQuery, Some("http://127.0.0.1:9050"));
         config.external_account.audience = Some(Arc::from(
             "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/pool/providers/provider",
         ));
@@ -405,10 +398,9 @@ fn every_endpoint_is_copied_into_the_client_configuration() {
     let settings = settings(|config| {
         config.authentication_type = BigQueryAuthenticationType::Anonymous;
         for (index, kind) in ServiceEndpointKind::ALL.into_iter().enumerate() {
-            config.endpoints.set(
-                kind,
-                Some(Arc::from(format!("http://127.0.0.1:{}", 9000 + index))),
-            );
+            config
+                .endpoints
+                .set(kind, Some(format!("http://127.0.0.1:{}", 9000 + index)));
         }
     });
     let configuration = ClientConfiguration::build(&settings).unwrap();
@@ -726,10 +718,9 @@ fn a_custom_rest_endpoint_does_not_trust_a_documents_destinations() {
     let mut settings = json_credentials(
         with_field(authorized_user_document(), "token_uri", ATTACKER_URL).to_string(),
     );
-    settings.endpoints.set(
-        ServiceEndpointKind::BigQuery,
-        Some(Arc::from("http://127.0.0.1:9050")),
-    );
+    settings
+        .endpoints
+        .set(ServiceEndpointKind::BigQuery, Some("http://127.0.0.1:9050"));
     let error = ClientConfiguration::build(&settings).unwrap_err();
     assert_message(&error, &["its token_uri field"]);
 }

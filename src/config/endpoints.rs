@@ -57,11 +57,11 @@ impl ServiceEndpoints {
             .as_deref()
     }
 
-    pub(crate) fn set(&mut self, kind: ServiceEndpointKind, value: Option<Arc<str>>) {
+    pub(crate) fn set(&mut self, kind: ServiceEndpointKind, value: Option<impl Into<Arc<str>>>) {
         *self
             .0
             .get_mut(kind as usize)
-            .expect("every service kind has an endpoint slot") = value;
+            .expect("every service kind has an endpoint slot") = value.map(Into::into);
     }
 }
 
@@ -374,8 +374,6 @@ fn regional_endpoint(
 mod tests {
     use adbc_core::error::Status;
 
-    use std::sync::Arc;
-
     use super::{is_trusted_credential_url, normalize_endpoint, parse_credential_url};
     use crate::config::{ServiceEndpointKind, ServiceEndpoints};
     use crate::{BigQueryDatabaseOption, BigQueryStatementOption};
@@ -539,10 +537,7 @@ mod tests {
         // An override is taken as given: it has already been through the untrusted-endpoint
         // rules.
         let mut overridden = ServiceEndpoints::default();
-        overridden.set(
-            ServiceEndpointKind::Dataproc,
-            Some(Arc::from("http://127.0.0.1:9/")),
-        );
+        overridden.set(ServiceEndpointKind::Dataproc, Some("http://127.0.0.1:9/"));
         assert_eq!(
             overridden.dataproc("us-central1", key).unwrap(),
             "http://127.0.0.1:9"

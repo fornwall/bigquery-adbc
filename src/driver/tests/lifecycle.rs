@@ -38,14 +38,9 @@ fn a_forked_child_opens_databases_on_a_runtime_of_its_own() {
 fn anonymous_mock_configuration_builds_every_client_and_invalidates_atomically() {
     let mut database = new_database();
     database.config.authentication_type = BigQueryAuthenticationType::Anonymous;
-    database.config.endpoints.set(
-        ServiceEndpointKind::BigQuery,
-        Some(Arc::from("http://127.0.0.1:1")),
-    );
-    database.config.endpoints.set(
-        ServiceEndpointKind::Storage,
-        Some(Arc::from("http://127.0.0.1:2")),
-    );
+    let endpoints = &mut database.config.endpoints;
+    endpoints.set(ServiceEndpointKind::BigQuery, Some("http://127.0.0.1:1"));
+    endpoints.set(ServiceEndpointKind::Storage, Some("http://127.0.0.1:2"));
     database.clients.take();
 
     let original = database.clients().clone();

@@ -66,9 +66,7 @@ fn apply_option(
         | O::DataprocEndpoint
         | O::VertexEndpoint => {
             let kind = service_endpoint(option);
-            config
-                .endpoints
-                .set(kind, normalize_endpoint(value, key)?.map(Arc::from));
+            config.endpoints.set(kind, normalize_endpoint(value, key)?);
             if kind == ServiceEndpointKind::BigQuery {
                 config.endpoint_from_uri = false;
             }

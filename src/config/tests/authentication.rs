@@ -194,7 +194,7 @@ fn configuration_rejections_name_the_option_the_way_every_other_one_does() {
         config.authentication_type = BigQueryAuthenticationType::ApplicationDefault;
         config.endpoints.set(
             ServiceEndpointKind::BigQuery,
-            Some(Arc::from("bigquery.googleapis.com")),
+            Some("bigquery.googleapis.com"),
         );
     });
     assert_eq!(
