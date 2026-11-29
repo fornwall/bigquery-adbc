@@ -30,7 +30,7 @@ use arrow_array::{RecordBatch, RecordBatchOptions, make_array};
 use arrow_buffer::Buffer;
 use arrow_data::{ArrayData, ArrayDataBuilder};
 use arrow_schema::{
-    ArrowError, DataType, Field, Fields, IntervalUnit, Schema, SchemaRef, TimeUnit,
+    ArrowError, DataType, Field, FieldRef, Fields, IntervalUnit, Schema, SchemaRef, TimeUnit,
 };
 
 use super::compression::decompress_buffer;
@@ -367,38 +367,16 @@ struct BatchDecoder<'a> {
 impl BatchDecoder<'_> {
     // Children stay validated `ArrayData` until the whole column is materialized once. Building
     // an `ArrayRef` per child would make every ancestor convert it back and rebuild its wrappers.
+    //
+    // The body holds each array's validity buffer, then its value buffers (offsets before
+    // values), then its children's buffers depth first.
     fn decode_array_data(&mut self, field: &Field) -> Result<ArrayData, ArrowError> {
         let (length, null_count) = self.next_node(field)?;
         let data_type = field.data_type();
-        match data_type {
-            DataType::Utf8 | DataType::Binary => {
-                let validity = self.next_buffer(field)?;
-                let offsets = self.next_buffer(field)?;
-                let values = self.next_buffer(field)?;
-                let builder = ArrayData::builder(data_type.clone())
-                    .len(length)
-                    .add_buffer(offsets)
-                    .add_buffer(values);
-                build_nullable(builder, field, validity, length, null_count)
-            }
-            DataType::List(child_field) => {
-                let validity = self.next_buffer(field)?;
-                let offsets = self.next_buffer(field)?;
-                let child = self.decode_array_data(child_field)?;
-                let builder = ArrayData::builder(data_type.clone())
-                    .len(length)
-                    .add_buffer(offsets)
-                    .add_child_data(child);
-                build_nullable(builder, field, validity, length, null_count)
-            }
-            DataType::Struct(child_fields) => {
-                let validity = self.next_buffer(field)?;
-                let mut builder = ArrayData::builder(data_type.clone()).len(length);
-                for child_field in child_fields {
-                    builder = builder.add_child_data(self.decode_array_data(child_field)?);
-                }
-                build_nullable(builder, field, validity, length, null_count)
-            }
+        let (value_buffers, children): (usize, &[FieldRef]) = match data_type {
+            DataType::Utf8 | DataType::Binary => (2, &[]),
+            DataType::List(child) => (1, std::slice::from_ref(child)),
+            DataType::Struct(children) => (0, children),
             DataType::Boolean
             | DataType::Int64
             | DataType::Float64
@@ -409,18 +387,23 @@ impl BatchDecoder<'_> {
             | DataType::Decimal256(_, _)
             | DataType::Interval(IntervalUnit::YearMonth)
             | DataType::Interval(IntervalUnit::DayTime)
-            | DataType::Interval(IntervalUnit::MonthDayNano) => {
-                let validity = self.next_buffer(field)?;
-                let values = self.next_buffer(field)?;
-                let builder = ArrayData::builder(data_type.clone())
-                    .len(length)
-                    .add_buffer(values);
-                build_nullable(builder, field, validity, length, null_count)
+            | DataType::Interval(IntervalUnit::MonthDayNano) => (1, &[]),
+            unsupported => {
+                return Err(ArrowError::NotYetImplemented(format!(
+                    "Arrow array type {unsupported} is outside the BigQuery Storage Read type \
+                     mapping"
+                )));
             }
-            unsupported => Err(ArrowError::NotYetImplemented(format!(
-                "Arrow array type {unsupported} is outside the BigQuery Storage Read type mapping"
-            ))),
+        };
+        let validity = self.next_buffer(field)?;
+        let mut builder = ArrayData::builder(data_type.clone()).len(length);
+        for _ in 0..value_buffers {
+            builder = builder.add_buffer(self.next_buffer(field)?);
         }
+        for child in children {
+            builder = builder.add_child_data(self.decode_array_data(child)?);
+        }
+        build_nullable(builder, field, validity, length, null_count)
     }
 
     /// The next field node's `(length, null_count)`. Metadata parsing validated every node and
