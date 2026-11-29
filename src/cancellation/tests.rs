@@ -9,7 +9,6 @@ use arrow_schema::Schema;
 use serde_json::json;
 
 use crate::clients::ClientState;
-use crate::config::ServiceEndpointKind;
 use crate::rest::jobs::JobReference;
 use crate::runtime::new_runtime;
 use crate::test_support::http::{
@@ -29,11 +28,7 @@ fn cancellation() -> Arc<Cancellation> {
 }
 
 fn cancellation_at(endpoint: &str) -> Arc<Cancellation> {
-    Cancellation::new(
-        new_runtime().unwrap(),
-        ClientState::for_test_at(ServiceEndpointKind::BigQuery, endpoint),
-        "statement",
-    )
+    crate::test_support::cancellation::cancellation_at(&new_runtime().unwrap(), endpoint)
 }
 
 fn job(id: &str) -> JobReference {

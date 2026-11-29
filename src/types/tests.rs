@@ -61,39 +61,27 @@ fn extension_names_imply_their_bigquery_types() {
 
 #[test]
 fn range_metadata_names_its_element_type() {
-    use arrow_schema::{DataType, Fields};
-
-    let field = |metadata: Option<&str>| {
-        let mut map = Metadata::new();
-        if let Some(value) = metadata {
-            map.insert(BIGQUERY_TYPE_METADATA_KEY.to_owned(), value.to_owned());
-        }
-        Field::new("period", DataType::Struct(Fields::empty()), true).with_metadata(map)
+    let field = Field::new("period", DataType::Struct(Fields::empty()), true);
+    let element = |metadata| {
+        range_element_from_metadata(&bigquery_typed(field.clone(), metadata), "test field")
     };
 
-    for (metadata, element) in [
-        ("RANGE<DATE>", RangeElement::Date),
-        ("RANGE<DATETIME>", RangeElement::DateTime),
-        ("RANGE<TIMESTAMP>", RangeElement::Timestamp),
+    assert_eq!(
+        range_element_from_metadata(&field, "test field").unwrap(),
+        None
+    );
+    for (metadata, expected) in [
+        ("RANGE<DATE>", Some(RangeElement::Date)),
+        ("RANGE<DATETIME>", Some(RangeElement::DateTime)),
+        ("RANGE<TIMESTAMP>", Some(RangeElement::Timestamp)),
+        ("STRUCT<a INT64>", None),
     ] {
-        assert_eq!(
-            range_element_from_metadata(&field(Some(metadata)), "test field").unwrap(),
-            Some(element)
-        );
+        assert_eq!(element(metadata).unwrap(), expected, "{metadata}");
     }
-    assert_eq!(
-        range_element_from_metadata(&field(None), "test field").unwrap(),
-        None
-    );
-    assert_eq!(
-        range_element_from_metadata(&field(Some("STRUCT<a INT64>")), "test field").unwrap(),
-        None
-    );
     // Malformed RANGE metadata and unsupported element types are errors, and an unsupported
     // element is reported as an element-type problem in both conversion directions.
     for metadata in ["RANGE<DATE", "RANGE", "RANGE<INT64>", "RANGE<date>"] {
-        let failure =
-            range_element_from_metadata(&field(Some(metadata)), "test field").unwrap_err();
+        let failure = element(metadata).unwrap_err();
         assert_eq!(failure.status, Status::InvalidArguments, "{metadata}");
     }
     assert_eq!(RangeElement::Date.sql(), "DATE");

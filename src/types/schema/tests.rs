@@ -1,7 +1,8 @@
 use adbc_core::error::Status;
 use arrow_schema::{IntervalUnit, TimeUnit};
 
-use crate::test_support::schema::{field, field_mode, range_field, record, table_schema};
+use crate::test_support::arrow::range_bounds;
+use crate::test_support::schema::{decimal, field, field_mode, range_field, record, table_schema};
 use crate::types::decimal::{
     BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE, NUMERIC_PRECISION, NUMERIC_SCALE,
 };
@@ -117,40 +118,25 @@ fn preserves_constrained_bigquery_string_types() {
         record("record", "RECORD", [bounded("label", "STRING", 8)]),
     ]);
     let schema = convert_schema(&table).unwrap();
-    assert_eq!(
-        meta(schema.field(0), BIGQUERY_FIELD_METADATA_MAX_LENGTH),
-        Some("32")
-    );
-    assert_eq!(
-        meta(schema.field(1), BIGQUERY_FIELD_METADATA_MAX_LENGTH),
-        Some("64")
-    );
-    assert_eq!(
-        meta(schema.field(2), BIGQUERY_FIELD_METADATA_MAX_LENGTH),
-        Some("16")
-    );
     let DataType::List(item) = schema.field(2).data_type() else {
         panic!("expected repeated STRING to be represented as an Arrow list");
     };
-    assert!(
-        !item
-            .metadata()
-            .contains_key(BIGQUERY_FIELD_METADATA_MAX_LENGTH)
-    );
     let DataType::Struct(children) = schema.field(3).data_type() else {
         panic!("expected RECORD to be represented as an Arrow struct");
     };
-    assert_eq!(
-        meta(&children[0], BIGQUERY_FIELD_METADATA_MAX_LENGTH),
-        Some("8")
-    );
-    // The Go driver's key for the same value, on the same field, including the outer field of a
-    // repeated column, where Go puts it too.
-    for (index, expected) in [(0, "32"), (1, "64"), (2, "16")] {
-        assert_eq!(meta(schema.field(index), "MaxLength"), Some(expected));
+    // `MaxLength` is the Go driver's key for the same value, on the same field, including the
+    // outer field of a repeated column, where Go puts it too.
+    for key in [BIGQUERY_FIELD_METADATA_MAX_LENGTH, "MaxLength"] {
+        for (field, expected) in [
+            (schema.field(0), Some("32")),
+            (schema.field(1), Some("64")),
+            (schema.field(2), Some("16")),
+            (item.as_ref(), None),
+            (&children[0], Some("8")),
+        ] {
+            assert_eq!(meta(field, key), expected, "{key} of {}", field.name());
+        }
     }
-    assert_eq!(meta(&children[0], "MaxLength"), Some("8"));
-    assert!(!item.metadata().contains_key("MaxLength"));
 }
 
 /// A column BigQuery reports no length, collation or policy tags for carries none of those keys,
@@ -210,15 +196,10 @@ fn a_column_publishes_its_collation_and_policy_tags() {
 /// declared shape moves to metadata; BigQuery omits a zero scale (`NUMERIC(10)`).
 #[test]
 fn a_declared_decimal_shape_is_metadata_on_the_type_query_results_use() {
-    let declared = |name: &str, kind: &str, precision: i64, scale: i64| TableFieldSchema {
-        precision,
-        scale,
-        ..field(name, kind)
-    };
     let schema = convert_schema(&table_schema([
-        declared("numeric", "NUMERIC", 10, 2),
-        declared("integral", "NUMERIC", 10, 0),
-        declared("bignumeric", "BIGNUMERIC", 20, 4),
+        decimal(field("numeric", "NUMERIC"), 10, 2),
+        decimal(field("integral", "NUMERIC"), 10, 0),
+        decimal(field("bignumeric", "BIGNUMERIC"), 20, 4),
         field("plain", "NUMERIC"),
     ]))
     .unwrap();
@@ -247,11 +228,7 @@ fn rejects_invalid_bigquery_decimal_constraints() {
         ("BIGNUMERIC", 40, 40),
         ("BIGNUMERIC", 77, 38),
     ] {
-        let column = TableFieldSchema {
-            precision,
-            scale,
-            ..field("invalid_decimal", data_type)
-        };
+        let column = decimal(field("invalid_decimal", data_type), precision, scale);
         // Every sibling failure in `convert_field` shares the status, so the message has to
         // carry what a caller acts on: which column, and which constraint it violated.
         assert_failure(
@@ -338,16 +315,10 @@ fn converts_bigquery_range_schema() {
     {
         let field = schema.field(index);
         assert_eq!(meta(field, BIGQUERY_TYPE_METADATA_KEY), Some(rich_type));
-        let DataType::Struct(bounds) = field.data_type() else {
-            panic!("expected a struct field");
-        };
-        assert_eq!(bounds.len(), 2);
-        assert_eq!(bounds[0].name(), "start");
-        assert_eq!(bounds[0].data_type(), &element_type);
-        assert!(bounds[0].is_nullable());
-        assert_eq!(bounds[1].name(), "end");
-        assert_eq!(bounds[1].data_type(), &element_type);
-        assert!(bounds[1].is_nullable());
+        assert_eq!(
+            field.data_type(),
+            &DataType::Struct(range_bounds(element_type))
+        );
     }
 }
 
