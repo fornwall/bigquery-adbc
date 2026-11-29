@@ -23,8 +23,8 @@ use crate::support::{
     bignumeric_extremes_select, bool_at, concatenated, connect, connect_at_location,
     connect_with_dataset_at, count_rows, date_value, decimal_domain_batch, decimal_domain_select,
     execute_sql, i64_at, int64_batch, interval_at, list_at, named_parameter_query, prepare_query,
-    project, query_batch, read_all, schema_without_job_metadata, scratch_table, set_option,
-    single_batch, str_at, strings, struct_at, ts_value, typed,
+    project, query_batch, read_all, schema_without_job_metadata, scratch_table, scratch_tables,
+    set_option, single_batch, str_at, strings, struct_at, ts_value, typed,
 };
 
 #[test]
@@ -70,10 +70,8 @@ fn executes_and_reads_parameterized_query_partitions() {
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
 fn executes_every_bound_row_before_execute_returns() {
     let mut connection = connect_with_dataset_at("US");
-    let target = scratch_table("multi_row_dml");
-    let destination = scratch_table("bound_destination");
-    let _drop_target = DropTable::table(&target);
-    let _drop_destination = DropTable::table(&destination);
+    let ([target, destination], _drop_tables) =
+        scratch_tables(["multi_row_dml", "bound_destination"]);
     execute_sql(
         &mut connection,
         &format!("CREATE TABLE `{target}` (a INT64)"),

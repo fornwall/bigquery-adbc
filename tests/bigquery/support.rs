@@ -231,6 +231,13 @@ impl Drop for DropTable {
     }
 }
 
+/// Unique scratch tables named after `prefixes`, and the guards that drop them.
+pub(crate) fn scratch_tables<const N: usize>(prefixes: [&str; N]) -> ([String; N], [DropTable; N]) {
+    let tables = prefixes.map(scratch_table);
+    let guards = tables.each_ref().map(|table| DropTable::table(table));
+    (tables, guards)
+}
+
 /// A unique scratch table, the guard that drops it, and a connection to the scratch dataset.
 #[track_caller]
 pub(crate) fn scratch_fixture(prefix: &str) -> (String, DropTable, BigQueryConnection) {

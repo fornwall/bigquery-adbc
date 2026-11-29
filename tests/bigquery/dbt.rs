@@ -15,7 +15,7 @@ use crate::support::{
     DropTable, SCRATCH_DATASET, TempFile, connect_with, connect_with_dataset,
     connect_with_dataset_at, count_rows, db_option, execute_sql, project, query_batch,
     query_string, read_single_string, report_failed_cleanup, scratch_bucket, scratch_table,
-    set_option, strings, typed,
+    scratch_tables, set_option, strings, typed,
 };
 
 /// An Arrow IPC stream with the CSV seed schema: `id`, `amount`, `civil`, `payload`, and `label`,
@@ -395,12 +395,8 @@ fn copy_table(
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
 fn copies_partitions_and_tables_without_running_a_query() {
     let project = project();
-    let source = scratch_table("copy_source");
-    let target = scratch_table("copy_target");
-    let created = scratch_table("copy_created");
-    let _drop_source = DropTable::table(&source);
-    let _drop_target = DropTable::table(&target);
-    let _drop_created = DropTable::table(&created);
+    let ([source, target, created], _drop_tables) =
+        scratch_tables(["copy_source", "copy_target", "copy_created"]);
     let mut connection = connect_with_dataset_at("US");
 
     execute_sql(
@@ -541,10 +537,7 @@ fn updates_a_materialized_view_description_during_its_initial_refresh() {
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
 fn seeds_and_copies_without_a_location_run_where_the_dataset_is() {
-    let seeded = scratch_table("unlocated_seed");
-    let copied = scratch_table("unlocated_copy");
-    let _drop_seeded = DropTable::table(&seeded);
-    let _drop_copied = DropTable::table(&copied);
+    let ([seeded, copied], _drop_tables) = scratch_tables(["unlocated_seed", "unlocated_copy"]);
     let mut connection = connect_with_dataset();
     let csv = TempFile::new(&format!("{seeded}.csv"), SEED_CSV);
 

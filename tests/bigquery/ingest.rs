@@ -30,7 +30,7 @@ use crate::support::{
     connect_with_dataset, count_rows, date_at, decimal_domain_batch, decimal_domain_select,
     execute_sql, i64_at, ingest, ingest_batch, int64_batch, interval_at, option_string,
     prepare_query, project, query_batch, query_i64, query_string, read_all, scratch_fixture,
-    scratch_table, set_option, str_at, strings, struct_at, ts_at, typed,
+    scratch_table, scratch_tables, set_option, str_at, strings, struct_at, ts_at, typed,
 };
 
 /// The precision and scale metadata a decimal column declares.
@@ -724,10 +724,8 @@ fn bulk_ingests_range_values() {
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
 fn refuses_array_timestamp_ingest_and_its_staging_workaround_works() {
-    let table = scratch_table("array_timestamp");
-    let staging = scratch_table("array_timestamp_staging");
-    let _drop_table = DropTable::table(&table);
-    let _drop_staging = DropTable::table(&staging);
+    let ([table, staging], _drop_tables) =
+        scratch_tables(["array_timestamp", "array_timestamp_staging"]);
     let mut connection = connect_with_dataset();
 
     let row = |values: ArrayRef| {
@@ -1239,10 +1237,7 @@ fn appends_take_null_column_types_and_string_lengths_from_the_table() {
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
 fn a_table_read_under_its_schema_ingests_into_the_same_declared_decimals() {
-    let source = scratch_table("decimal_source");
-    let copy = scratch_table("decimal_copy");
-    let _drop_source = DropTable::table(&source);
-    let _drop_copy = DropTable::table(&copy);
+    let ([source, copy], _drop_tables) = scratch_tables(["decimal_source", "decimal_copy"]);
     let mut connection = connect_with_dataset();
     execute_sql(
         &mut connection,

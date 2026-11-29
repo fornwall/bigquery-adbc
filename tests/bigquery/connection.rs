@@ -11,10 +11,10 @@ use adbc_driver_bigquery::{
 use arrow_schema::DataType;
 
 use crate::support::{
-    COUNTRY_CODE_ROWS, DropTable, SCRATCH_DATASET, TempFile, connect, connect_with,
-    connect_with_dataset, db_option, execute_failure, execute_sql, i64_at, int64_batch,
-    open_database, option_string, prepare_query, project, project_and_dataset_options, query_i64,
-    query_string, read_single_i64, read_single_string, scratch_fixture, scratch_table, set_option,
+    COUNTRY_CODE_ROWS, SCRATCH_DATASET, TempFile, connect, connect_with, connect_with_dataset,
+    db_option, execute_failure, execute_sql, i64_at, int64_batch, open_database, option_string,
+    prepare_query, project, project_and_dataset_options, query_i64, query_string, read_single_i64,
+    read_single_string, scratch_fixture, scratch_table, scratch_tables, set_option,
 };
 
 /// BigQuery resolves a numeric project to its assigned ID in returned job references. Both
@@ -38,10 +38,8 @@ fn numeric_project_identifiers_work_for_queries_metadata_and_copies() {
         project()
     );
 
-    let table = scratch_table("numeric_project");
-    let copied = scratch_table("numeric_project_copy");
-    let _drop_table = DropTable::table(&table);
-    let _drop_copy = DropTable::table(&copied);
+    let ([table, copied], _drop_tables) =
+        scratch_tables(["numeric_project", "numeric_project_copy"]);
     let mut destination = prepare_query(&mut connection, "SELECT 42 AS answer");
     set_option(
         &mut destination,
