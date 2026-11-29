@@ -448,28 +448,15 @@ fn resume_waits_are_jittered_below_a_doubling_cap() {
 /// Everything one scripted Storage Read needs: a mock server, a client state pointed at it, and
 /// the canonical schema its session declares.
 mod mock_reads {
-    use std::sync::Arc;
-    use std::time::Duration;
-
-    use arrow_array::{Int64Array, RecordBatch, StringArray};
-    use arrow_buffer::Buffer;
-    use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef};
+    use std::result::Result;
 
     use adbc_core::CancelHandle;
-    use adbc_core::error::Status;
-    use arrow_array::RecordBatchReader;
+    use arrow_array::{Int64Array, RecordBatch, StringArray};
+    use arrow_schema::{DataType, Field, Schema};
 
-    use super::{
-        Opened, READ_ROWS_RESUME_ATTEMPTS, ReshapePlan, ResultTable, adbc_failure, assert_failure,
-        create_read_session, decode_batches, reader, reshape_plans,
-    };
-    use crate::cancellation::{Cancellation, Operation, OperationCancelHandle, operation_reader};
-    use crate::clients::ClientState;
+    use super::*;
+    use crate::cancellation::{Cancellation, OperationCancelHandle, operation_reader};
     use crate::config::ServiceEndpointKind;
-    use crate::pipeline::{QueryResultOptions, ResultSink};
-    use crate::rest::jobs::JobReference;
-    use crate::rest::model::TableReference;
-    use crate::runtime::SharedRuntime;
     use crate::test_support::grpc::{
         INVALID_ARGUMENT, MockPlan, RESET, RESOURCE_EXHAUSTED, ReadEvent, StorageMock, UNAVAILABLE,
         ipc_messages,
@@ -1153,7 +1140,7 @@ mod mock_reads {
             let (sender, _receiver) = tokio::sync::mpsc::channel(2);
             let stream = "projects/p/locations/l/sessions/mock/streams/0";
             let request = client.read_rows().set_read_stream(stream);
-            let failure = super::receive_rows(&request, stream, sender, &ResultSink::for_test())
+            let failure = receive_rows(&request, stream, sender, &ResultSink::for_test())
                 .await
                 .unwrap_err();
             assert!(
