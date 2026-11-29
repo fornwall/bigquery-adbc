@@ -8,20 +8,14 @@ use crate::test_support::cancellation::job_client;
 use crate::test_support::http::{capture_requests, ok};
 
 fn row(value: &str) -> RestRow {
-    RestRow::new(vec![RestValue::String(value.to_owned())])
+    RestRow {
+        cells: vec![RestValue::String(value.to_owned())],
+    }
 }
 
 fn values(rows: Vec<RestRow>) -> Vec<String> {
     rows.into_iter()
-        .map(|row| {
-            row.into_cells()
-                .into_iter()
-                .next()
-                .unwrap()
-                .as_str()
-                .unwrap()
-                .to_owned()
-        })
+        .map(|row| row.cells.into_iter().next().unwrap().as_str().unwrap().to_owned())
         .collect()
 }
 

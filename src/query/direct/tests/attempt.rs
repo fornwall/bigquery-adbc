@@ -66,7 +66,7 @@ fn jobs_query_jobless_result_keeps_initial_page() {
     assert_eq!(completed.metadata.statement_type, "SELECT");
     assert_eq!(completed.metadata.session_id.as_deref(), Some("session-1"));
     assert_eq!(completed.page.rows.len(), 1);
-    let cells = completed.page.rows.into_iter().next().unwrap().into_cells();
+    let cells = completed.page.rows.into_iter().next().unwrap().cells;
     assert_eq!(cells.len(), 1);
     assert_eq!(cells[0].as_str(), Some("7"));
     assert!(completed.page.page_token.is_none());

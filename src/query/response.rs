@@ -103,7 +103,7 @@ impl QueryResponse {
 
     pub(super) fn page(&mut self) -> QueryPage {
         QueryPage {
-            rows: std::mem::take(&mut self.rows).into_vec(),
+            rows: std::mem::take(&mut self.rows.0),
             page_token: (!self.page_token.is_empty()).then(|| std::mem::take(&mut self.page_token)),
             encoded_len: self.encoded_len,
         }

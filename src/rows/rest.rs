@@ -16,34 +16,15 @@ use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqA
 /// schema's width, and serde_json's `SeqAccess::size_hint` is always `None`, so an unsized vector
 /// would regrow on every row.
 #[derive(Debug, Default, PartialEq)]
-pub(crate) struct RestRows(Vec<RestRow>);
-
-impl RestRows {
-    pub(crate) fn into_vec(self) -> Vec<RestRow> {
-        self.0
-    }
-}
+pub(crate) struct RestRows(pub(crate) Vec<RestRow>);
 
 /// One BigQuery REST result row, with cells in result-schema order.
 #[derive(Debug, PartialEq)]
 pub(crate) struct RestRow {
-    cells: Vec<RestValue>,
+    pub(crate) cells: Vec<RestValue>,
 }
 
 impl RestRow {
-    #[cfg(test)]
-    pub(crate) fn new(cells: Vec<RestValue>) -> Self {
-        Self { cells }
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.cells.len()
-    }
-
-    pub(crate) fn into_cells(self) -> Vec<RestValue> {
-        self.cells
-    }
-
     /// Heap allocations owned by this row, including spare cell and nested-value capacity.
     /// The row itself is stored in its batch's separately charged vector.
     pub(crate) fn allocated_bytes(&self) -> usize {

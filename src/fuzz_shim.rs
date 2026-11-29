@@ -48,7 +48,7 @@ pub fn rest_rows(schema: &[u8], rows: &[u8]) -> Result<Option<RecordBatch>, Stri
     let rows = std::str::from_utf8(rows).map_err(|source| source.to_string())?;
     let rows = serde_json::from_str::<crate::rows::RestRows>(rows).map_err(|source| source.to_string())?;
     crate::rows::rest_rows_to_record_batch(
-        rows.into_vec(),
+        rows.0,
         0,
         schema,
         &crate::pipeline::ResultPipelineCancellation::new(None),

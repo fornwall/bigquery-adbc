@@ -64,14 +64,14 @@ pub(crate) fn rest_rows_to_record_batch(
         .iter()
         .map(|field| ColumnBuilder::new(field, capacity))
         .collect::<Result<Vec<_>, ArrowError>>()?;
-    for (row, cells) in (first_row..).zip(rows) {
+    for (row, RestRow { cells }) in (first_row..).zip(rows) {
         if cancellation.is_cancelled() {
             return Ok(None);
         }
         if cells.len() != builders.len() {
             return Err(row_width_error(row, builders.len(), cells.len()));
         }
-        for ((builder, field), value) in builders.iter_mut().zip(fields).zip(cells.into_cells()) {
+        for ((builder, field), value) in builders.iter_mut().zip(fields).zip(cells) {
             if let Err(source) = append_cell(builder, field, &value, row, cancellation) {
                 if cancellation.is_cancelled() {
                     return Ok(None);

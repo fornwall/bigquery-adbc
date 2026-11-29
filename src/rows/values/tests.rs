@@ -43,7 +43,12 @@ fn decoded_rows_to_record_batch(
     schema: SchemaRef,
     cancellation: &ResultPipelineCancellation,
 ) -> Result<Option<RecordBatch>, ArrowError> {
-    rest_rows_to_record_batch(rows.into_iter().map(RestRow::new).collect(), 0, schema, cancellation)
+    rest_rows_to_record_batch(
+        rows.into_iter().map(|cells| RestRow { cells }).collect(),
+        0,
+        schema,
+        cancellation,
+    )
 }
 
 #[test]
@@ -566,7 +571,7 @@ fn decodes_rest_wire_scalars_and_composites_into_arrow() {
         ]}]"#,
     )
     .unwrap();
-    let batch = rest_rows_to_record_batch(rows.into_vec(), 0, schema, &uncancelled())
+    let batch = rest_rows_to_record_batch(rows.0, 0, schema, &uncancelled())
         .unwrap()
         .unwrap();
 
@@ -591,7 +596,7 @@ fn decodes_rest_wire_scalars_and_composites_into_arrow() {
 fn preserves_row_count_for_zero_column_batches() {
     let schema = convert_schema(&table_schema([])).unwrap();
     for row_count in [0, 3] {
-        let rows = (0..row_count).map(|_| RestRow::new(Vec::new())).collect();
+        let rows = (0..row_count).map(|_| RestRow { cells: Vec::new() }).collect();
         let batch = rest_rows_to_record_batch(rows, 0, schema.clone(), &uncancelled())
             .unwrap()
             .unwrap();
@@ -608,8 +613,7 @@ fn rejects_top_level_rows_with_missing_or_extra_cells() {
         (vec![RestValue::Integer(1)], 1),
         (vec![RestValue::Integer(1), text("b"), text("extra")], 3),
     ] {
-        let error =
-            rest_rows_to_record_batch(vec![RestRow::new(cells)], 0, schema.clone(), &uncancelled()).unwrap_err();
+        let error = rest_rows_to_record_batch(vec![RestRow { cells }], 0, schema.clone(), &uncancelled()).unwrap_err();
         let message = error.to_string();
         assert!(message.contains(&format!("has {actual} cells")), "{message}");
         assert!(message.contains("schema has 2 fields"), "{message}");
@@ -622,7 +626,9 @@ fn direct_conversion_observes_pipeline_cancellation_before_rows() {
     let cancellation = uncancelled();
     cancellation.cancel_local();
     let converted = rest_rows_to_record_batch(
-        vec![RestRow::new(vec![RestValue::Integer(1)])],
+        vec![RestRow {
+            cells: vec![RestValue::Integer(1)],
+        }],
         0,
         schema,
         &cancellation,
@@ -701,8 +707,12 @@ fn a_decode_failure_names_the_row_within_the_result() {
     };
 
     let message = convert(vec![
-        RestRow::new(vec![RestValue::Null]),
-        RestRow::new(vec![text("not a timestamp")]),
+        RestRow {
+            cells: vec![RestValue::Null],
+        },
+        RestRow {
+            cells: vec![text("not a timestamp")],
+        },
     ]);
     assert_eq!(
         message,
@@ -710,6 +720,11 @@ fn a_decode_failure_names_the_row_within_the_result() {
          result value is not a valid TIMESTAMP"
     );
 
-    let message = convert(vec![RestRow::new(vec![RestValue::Null]), RestRow::new(Vec::new())]);
+    let message = convert(vec![
+        RestRow {
+            cells: vec![RestValue::Null],
+        },
+        RestRow { cells: Vec::new() },
+    ]);
     assert!(message.contains("result row 2049 has 0 cells"), "{message}");
 }

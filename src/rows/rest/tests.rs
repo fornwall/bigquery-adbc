@@ -1,8 +1,8 @@
 use super::*;
 
 fn decode_row(json: &str) -> serde_json::Result<RestRow> {
-    let page: RestRows = serde_json::from_str(&format!("[{json}]"))?;
-    Ok(page.into_vec().remove(0))
+    let mut page: RestRows = serde_json::from_str(&format!("[{json}]"))?;
+    Ok(page.0.remove(0))
 }
 
 fn decode(json: &str) -> RestRow {
@@ -34,7 +34,7 @@ fn decodes_scalars_nulls_and_empty_composites() {
             vec![RestValue::string("ok")],
         ),
     ] {
-        assert_eq!(decode(json), RestRow::new(cells), "{json}");
+        assert_eq!(decode(json), RestRow { cells }, "{json}");
     }
 }
 
@@ -55,17 +55,19 @@ fn decodes_nested_repeated_and_positional_records() {
     );
     assert_eq!(
         row,
-        RestRow::new(vec![
-            RestValue::Repeated(vec![RestValue::string("a"), RestValue::Null, RestValue::string("b"),]),
-            RestValue::Record(vec![
-                RestValue::string("first anonymous"),
-                RestValue::Record(vec![RestValue::string("nested")]),
-                RestValue::Repeated(vec![RestValue::Record(vec![
-                    RestValue::string("1"),
-                    RestValue::string("x"),
-                ])]),
-            ]),
-        ])
+        RestRow {
+            cells: vec![
+                RestValue::Repeated(vec![RestValue::string("a"), RestValue::Null, RestValue::string("b"),]),
+                RestValue::Record(vec![
+                    RestValue::string("first anonymous"),
+                    RestValue::Record(vec![RestValue::string("nested")]),
+                    RestValue::Repeated(vec![RestValue::Record(vec![
+                        RestValue::string("1"),
+                        RestValue::string("x"),
+                    ])]),
+                ]),
+            ]
+        }
     );
 }
 
@@ -83,10 +85,10 @@ fn a_page_decodes_rows_of_every_width_after_any_other_width() {
     )
     .unwrap();
     let widths = page
-        .into_vec()
+        .0
         .into_iter()
         .map(|row| {
-            row.into_cells()
+            row.cells
                 .into_iter()
                 .map(|value| value.as_str().unwrap().to_owned())
                 .collect::<Vec<_>>()
@@ -166,10 +168,10 @@ fn retained_bytes_include_nested_allocations_and_spare_capacity() {
     let cell_bytes = cells.capacity() * size_of::<RestValue>();
 
     assert_eq!(
-        RestRow::new(cells).allocated_bytes(),
+        RestRow { cells }.allocated_bytes(),
         cell_bytes + record_bytes + repeated_bytes + text_bytes,
     );
-    assert_eq!(RestRow::new(Vec::new()).allocated_bytes(), 0);
+    assert_eq!(RestRow { cells: Vec::new() }.allocated_bytes(), 0);
 }
 
 #[test]

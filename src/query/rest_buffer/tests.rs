@@ -19,7 +19,9 @@ use crate::test_support::http::{
 };
 
 fn row(value: usize) -> RestRow {
-    RestRow::new(vec![RestValue::String(value.to_string())])
+    RestRow {
+        cells: vec![RestValue::String(value.to_string())],
+    }
 }
 
 fn integer_schema() -> Arc<Schema> {

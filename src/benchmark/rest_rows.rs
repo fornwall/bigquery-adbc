@@ -63,7 +63,7 @@ impl RestRowsFixture {
             // As `QueryResponse::decode` does: validate the page once, then decode a `&str`.
             serde_json::from_str::<RestRows>(std::str::from_utf8(&self.page).expect("the benchmark page is UTF-8"))
                 .expect("the static REST benchmark page is valid BigQuery result JSON")
-                .into_vec(),
+                .0,
         )
     }
 
