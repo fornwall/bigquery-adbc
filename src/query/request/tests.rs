@@ -68,12 +68,12 @@ fn request_body(plan: &QueryPlan) -> Value {
 }
 
 /// Two job labels, whose request order is the sorted map's.
-fn labels() -> Option<Arc<std::collections::BTreeMap<String, String>>> {
+fn labels() -> Arc<std::collections::BTreeMap<String, String>> {
     let labels = [
         ("dbt_invocation_id".to_owned(), "abc-123".to_owned()),
         ("team".to_owned(), "analytics".to_owned()),
     ];
-    Some(Arc::new(labels.into_iter().collect()))
+    Arc::new(labels.into_iter().collect())
 }
 
 fn parameter(name: Option<&str>, value: &str) -> QueryParameter {
@@ -114,7 +114,7 @@ fn jobs_query_preserves_every_shared_option_and_required_job_mode() {
     let options = StatementQueryOptions {
         maximum_bytes_billed: 123,
         job_timeout_ms: 456,
-        labels: labels(),
+        labels: Some(labels()),
         create_session: true,
         disable_query_cache: true,
         // These explicit semantic defaults must remain absent and must not force jobs.insert.
@@ -256,7 +256,7 @@ fn jobs_insert_is_the_exact_compact_job_envelope() {
         write_disposition: BigQueryWriteDisposition::WriteAppend,
         maximum_bytes_billed: 123,
         job_timeout_ms: 456,
-        labels: labels(),
+        labels: Some(labels()),
         priority: BigQueryQueryPriority::Batch,
         create_session: true,
         disable_query_cache: true,
