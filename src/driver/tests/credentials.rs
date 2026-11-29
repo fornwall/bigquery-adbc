@@ -463,41 +463,40 @@ fn external_account_accepts_dbt_profile_options_and_preserves_execution_principa
 }
 
 /// External-account option values are rejected by the call that sets them, not later by
-/// `new_connection`. No rejection echoes the value: `request_url` carries identity-provider
-/// credentials in its query, and the others follow the same rule.
+/// `new_connection`, under the key the caller spelled. No rejection echoes the value:
+/// `request_url` carries identity-provider credentials in its query, and the others follow the
+/// same rule.
 #[test]
 fn external_account_option_values_are_rejected_where_they_are_set() {
     let mut database = new_database();
-    for (option, value, expected) in [
+    for (option, value, requirement) in [
         (
             BigQueryDatabaseOption::AuthenticationExternalAccountAudience,
             "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/my pool",
-            "BigQuery option bigquery.auth.external_account.audience must be a workload identity \
-             pool provider resource, without whitespace",
+            "must be a workload identity pool provider resource, without whitespace",
         ),
         (
             BigQueryDatabaseOption::AuthenticationExternalAccountRequestUrl,
             "idp.example/token?api_key=url-secret",
-            "BigQuery option bigquery.auth.external_account.request_url must be an absolute HTTP \
-             or HTTPS URL without user information or a fragment",
+            "must be an absolute HTTP or HTTPS URL without user information or a fragment",
         ),
         (
             BigQueryDatabaseOption::AuthenticationExternalAccountImpersonationUrl,
             "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/sa@example.com\
              :generateIdToken",
-            "BigQuery option bigquery.auth.external_account.impersonation_url must be the \
-             standard HTTPS IAM Credentials generateAccessToken URL for a service account",
+            "must be the standard HTTPS IAM Credentials generateAccessToken URL for a service \
+             account",
         ),
     ] {
-        let error = set_option_error(&mut database, option, value);
-        assert_eq!(
-            error.status,
-            Status::InvalidArguments,
-            "{}",
-            option.as_str()
-        );
-        assert_eq!(error.message, expected);
-        assert_message_omits(&error, &["url-secret"]);
+        for key in [option.as_str(), option.legacy_aliases()[0]] {
+            let error = set_option_error(&mut database, OptionDatabase::Other(key.into()), value);
+            assert_eq!(error.status, Status::InvalidArguments, "{key}");
+            assert_eq!(
+                error.message,
+                format!("BigQuery option {key} {requirement}")
+            );
+            assert_message_omits(&error, &["url-secret"]);
+        }
     }
 }
 

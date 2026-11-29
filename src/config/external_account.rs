@@ -205,7 +205,9 @@ fn external_account_builder<'a>(
     }
     let mut principal = None;
     if let Some(url) = config.impersonation_url.as_deref() {
-        let (encoded, decoded) = impersonation_principal(url)?;
+        let (encoded, decoded) = impersonation_principal(url).ok_or_else(|| {
+            invalid_impersonation_url(O::AuthenticationExternalAccountImpersonationUrl.as_str())
+        })?;
         builder = builder.with_target_principal(encoded);
         principal = Some(Arc::from(decoded.as_ref()));
     }
@@ -225,32 +227,27 @@ fn parse_request_url(value: &str, allow_untrusted: bool) -> Result<reqwest::Url>
         })
 }
 
-/// The service account an impersonation URL names: as it appears in the URL, and decoded.
-pub(crate) fn impersonation_principal(value: &str) -> Result<(&str, Cow<'_, str>)> {
+/// The service account an impersonation URL names: as it appears in the URL, and decoded. `None`
+/// unless the URL is the standard IAM Credentials `generateAccessToken` URL of a valid principal.
+pub(crate) fn impersonation_principal(value: &str) -> Option<(&str, Cow<'_, str>)> {
     const PREFIX: &str = "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/";
     const SUFFIX: &str = ":generateAccessToken";
-    let invalid = || {
-        invalid_argument(format!(
-            "BigQuery option {} must be the standard HTTPS IAM Credentials generateAccessToken URL \
-             for a service account",
-            BigQueryDatabaseOption::AuthenticationExternalAccountImpersonationUrl.as_str()
-        ))
-    };
-    if parse_url(value).ok_or_else(invalid)?.as_str() != value {
-        return Err(invalid());
+    if parse_url(value)?.as_str() != value {
+        return None;
     }
-    let principal = value
-        .strip_prefix(PREFIX)
-        .and_then(|value| value.strip_suffix(SUFFIX))
-        .filter(|principal| !principal.is_empty())
-        .ok_or_else(invalid)?;
+    let principal = value.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?;
     let decoded = percent_encoding::percent_decode_str(principal)
         .decode_utf8()
-        .map_err(|_| invalid())?;
-    if !super::valid_service_account_principal(&decoded) {
-        return Err(invalid());
-    }
-    Ok((principal, decoded))
+        .ok()?;
+    super::valid_service_account_principal(&decoded).then_some((principal, decoded))
+}
+
+/// Refuses an `impersonation_url` [`impersonation_principal`] cannot read, naming `key`.
+pub(crate) fn invalid_impersonation_url(key: &str) -> adbc_core::error::Error {
+    invalid_argument(format!(
+        "BigQuery option {key} must be the standard HTTPS IAM Credentials generateAccessToken URL \
+         for a service account"
+    ))
 }
 
 struct IdentityProvider {

@@ -9,8 +9,8 @@ use adbc_core::options::{OptionDatabase, OptionValue};
 use super::BigQueryDatabase;
 use crate::config::endpoints::normalize_endpoint;
 use crate::config::external_account::{
-    SUBJECT_TOKEN_TYPES, impersonation_principal, reject_malformed_request_url,
-    reject_workforce_pool_audience,
+    SUBJECT_TOKEN_TYPES, impersonation_principal, invalid_impersonation_url,
+    reject_malformed_request_url, reject_workforce_pool_audience,
 };
 use crate::config::secret::Secret;
 use crate::config::{DatabaseConfig, ServiceEndpointKind, valid_service_account_principal};
@@ -130,8 +130,8 @@ fn apply_option(
             config.external_account.request_data = nonempty(value);
         }
         O::AuthenticationExternalAccountImpersonationUrl => {
-            if !value.is_empty() {
-                impersonation_principal(&value)?;
+            if !value.is_empty() && impersonation_principal(&value).is_none() {
+                return Err(invalid_impersonation_url(key));
             }
             config.external_account.impersonation_url = nonempty(value);
         }

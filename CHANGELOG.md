@@ -9,6 +9,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - A failed manual-transaction `BEGIN`, `COMMIT` or `ROLLBACK` that names a BigQuery job keeps
   the job's console link at the end of its message, after what the driver says about the
   transaction and its session.
+- A rejected `bigquery.auth.external_account.impersonation_url` names the key it was set
+  under, including its `adbc.bigquery.sql.*` alias, as every other option rejection does.
 - Authorized-view grants recognize the same view by numeric or canonical project ID. Numeric
   view IDs require `bigquery.tables.list` on the view's dataset.
 - Each Storage Read result gets its own connection, so a paused reader cannot block another.

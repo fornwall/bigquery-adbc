@@ -523,7 +523,7 @@ pub(super) fn build_json_credentials(
         | BigQueryCredentialsType::ExternalAccount => value
             .get("service_account_impersonation_url")
             .and_then(Value::as_str)
-            .and_then(|url| super::external_account::impersonation_principal(url).ok())
+            .and_then(super::external_account::impersonation_principal)
             .map(|(_, principal)| Arc::from(principal.as_ref())),
         BigQueryCredentialsType::AuthorizedUser => None,
     };
