@@ -89,6 +89,14 @@ fn row_count(reader: impl Iterator<Item = Result<RecordBatch, ArrowError>>) -> u
     reader.map(|batch| batch.unwrap().num_rows()).sum()
 }
 
+/// Both `adbc.statement.exec.progress` and `adbc.statement.exec.max_progress` read `expected`.
+#[track_caller]
+fn assert_progress(statement: &BigQueryStatement, expected: f64) {
+    for key in [OptionStatement::Progress, OptionStatement::MaxProgress] {
+        assert_eq!(statement.get_option_double(key).unwrap(), expected);
+    }
+}
+
 fn start_transaction(statement: &BigQueryStatement, session: &str) {
     let QueryTransaction::Start(None, start) = statement.transaction.begin_query().unwrap() else {
         panic!("expected a starting transaction")

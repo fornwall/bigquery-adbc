@@ -1113,9 +1113,7 @@ fn getting_the_parameter_schema_preserves_a_draining_result_and_its_progress() {
     assert_eq!(reader.next().unwrap().unwrap().num_rows(), 1);
 
     assert_eq!(statement.get_parameter_schema().unwrap().fields().len(), 1);
-    for key in [OptionStatement::Progress, OptionStatement::MaxProgress] {
-        assert_eq!(statement.get_option_double(key).unwrap(), 7.0);
-    }
+    assert_progress(&statement, 7.0);
 
     // The second parameter set still runs, and the stream still ends of its own accord.
     assert_eq!(

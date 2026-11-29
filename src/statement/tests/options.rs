@@ -5,27 +5,15 @@ use super::*;
 use crate::dbt::statement::DbtOperation;
 
 #[test]
-fn reservation_rejects_wrong_types_and_the_legacy_alias() {
+fn reservation_has_no_legacy_alias() {
     let mut statement = test_statement();
-    let key = BqOption::Reservation;
-    assert_string_option(&statement, key, None);
-    set_option(&mut statement, key, "none");
-    for value in [
-        OptionValue::Int(1),
-        OptionValue::Bytes(vec![]),
-        OptionValue::Double(1.0),
-    ] {
-        let error = set_option_error(&mut statement, key, value);
-        assert_eq!(error.status, Status::InvalidArguments);
-        assert_eq!(option_string(&statement, key), "none");
-    }
-    assert!(statement.get_option_int(key.into()).is_err());
     let legacy = OptionStatement::Other("adbc.bigquery.sql.query.reservation".to_owned());
     assert_eq!(
         set_option_error(&mut statement, legacy.clone(), "none").status,
         Status::NotImplemented
     );
     assert_string_option(&statement, legacy, None);
+    assert_string_option(&statement, BqOption::Reservation, None);
 }
 
 /// The dbt option reports configuration even when automatic fallback has cached a refusal.
@@ -461,10 +449,18 @@ fn statement_options_report_their_defaults_and_clear_back_to_them() {
     }
 }
 
+/// A refused value, including one of the wrong type, leaves the option as it was.
 #[test]
 fn statement_options_reject_invalid_values() {
     let mut statement = test_statement();
-    let rows: [(BqOption, OptionValue); 17] = [
+    set_option(&mut statement, BqOption::Reservation, "none");
+    let rows: [(BqOption, OptionValue); 23] = [
+        (BqOption::Reservation, OptionValue::Int(1)),
+        (BqOption::Reservation, OptionValue::Bytes(vec![])),
+        (BqOption::Reservation, OptionValue::Double(1.0)),
+        (BqOption::CsvFilepath, OptionValue::Bytes(Vec::new())),
+        (BqOption::CsvDelimiter, OptionValue::Bytes(Vec::new())),
+        (BqOption::CsvSchema, OptionValue::String(String::new())),
         (BqOption::MaximumBytesBilled, OptionValue::Int(-1)),
         (BqOption::JobTimeout, OptionValue::Int(-1)),
         (BqOption::Priority, "batch_mode".into()),
@@ -500,9 +496,12 @@ fn statement_options_reject_invalid_values() {
         BqOption::CopyTableSource,
         BqOption::CopyTableDestination,
         BqOption::WriteGcsBucket,
+        BqOption::CsvFilepath,
     ] {
         assert_string_option(&statement, option, None);
     }
+    assert_string_option(&statement, BqOption::Reservation, Some("none"));
+    assert!(statement.dbt.csv_schema().is_none());
 }
 
 // Keep dbt's literal key spellings here, including its `gsc` spelling for GCS.
@@ -686,29 +685,6 @@ fn dbt_csv_seed_options_round_trip_and_switch_operations_cleanly() {
 }
 
 #[test]
-fn dbt_csv_seed_options_reject_wrong_accessor_types() {
-    let mut statement = test_statement();
-    for (option, value) in [
-        (BqOption::CsvFilepath, OptionValue::Bytes(Vec::new())),
-        (BqOption::CsvDelimiter, OptionValue::Bytes(Vec::new())),
-        (BqOption::CsvSchema, OptionValue::String(String::new())),
-    ] {
-        assert_eq!(
-            set_option_error(&mut statement, option, value).status,
-            Status::InvalidArguments
-        );
-    }
-    assert_string_option(&statement, BqOption::CsvSchema, None);
-    assert_eq!(
-        statement
-            .get_option_bytes(BqOption::CsvFilepath.into())
-            .unwrap_err()
-            .status,
-        Status::NotFound
-    );
-}
-
-#[test]
 fn project_options_preserve_identifiers_and_reject_unsafe_resource_segments() {
     let mut statement = test_statement();
     for option in [
@@ -875,13 +851,6 @@ fn naming_a_default_dataset_without_a_project_reports_the_options_that_supply_on
     );
 }
 
-#[track_caller]
-fn assert_progress(statement: &BigQueryStatement, expected: f64) {
-    for key in [OptionStatement::Progress, OptionStatement::MaxProgress] {
-        assert_eq!(statement.get_option_double(key).unwrap(), expected);
-    }
-}
-
 /// adbc.h's `adbc.statement.exec.progress` and `adbc.statement.exec.max_progress`: after a query
 /// finishes, progress is its maximum and both are the bytes the job processed.
 #[test]
@@ -904,12 +873,7 @@ fn execution_progress_reports_the_bytes_the_query_processed() {
     assert_progress(&statement, 4096.0);
     // Progress is of execution, not of consumption: draining the reader does not change it.
     drop(reader);
-    assert_eq!(
-        statement
-            .get_option_double(OptionStatement::Progress)
-            .unwrap(),
-        4096.0
-    );
+    assert_progress(&statement, 4096.0);
     requests.served(1);
 }
 

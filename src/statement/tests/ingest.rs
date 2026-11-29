@@ -110,17 +110,44 @@ fn create_ingest_maps_insert_conflict_to_already_exists() {
     assert!(requests[0].line.starts_with("POST "));
 }
 
+/// Every mode but create inspects the target, validating an existing one and creating a missing
+/// one; a create dry run inspects it without inserting, and keeps the binding.
 #[test]
-fn create_ingest_dry_run_still_inspects_the_target_without_inserting() {
-    let (endpoint, requests) = capture_requests(vec![table_not_found()]);
-    let mut statement = empty_ingest_statement_at(&endpoint);
-    set_option(&mut statement, BqOption::DryRun, "true");
+fn ingest_modes_inspect_the_target_before_creating_a_missing_one() {
+    let existing = ok(json!({
+        "tableReference": {
+            "projectId": "fixture-project",
+            "datasetId": "dataset",
+            "tableId": "events"
+        },
+        "schema": {"fields": [{"name": "value", "type": "INTEGER", "mode": "REQUIRED"}]}
+    }));
+    let created = || vec![table_not_found(), table_created()];
+    for (mode, dry_run, responses, methods) in [
+        ("create", true, vec![table_not_found()], &["GET"][..]),
+        ("append", false, vec![existing], &["GET"]),
+        ("create_append", false, created(), &["GET", "POST"]),
+        ("replace", false, created(), &["GET", "POST"]),
+    ] {
+        let (endpoint, requests) = capture_requests(responses);
+        let mut statement = empty_ingest_statement_at(&endpoint);
+        let mode_value = format!("adbc.ingest.mode.{mode}");
+        set_option(&mut statement, OptionStatement::IngestMode, mode_value);
+        set_option(&mut statement, BqOption::DryRun, dry_run);
 
-    assert_eq!(statement.execute_update().unwrap(), Some(0));
-    assert!(statement.parameters.schema().is_some());
-    let requests = requests.served(1);
-    assert!(requests[0].line.starts_with("GET "));
-    assert!(requests[0].path().contains("/tables/events"));
+        assert_eq!(statement.execute_update().unwrap(), Some(0), "{mode}");
+        assert_eq!(statement.parameters.schema().is_some(), dry_run, "{mode}");
+        let requests = requests.served(methods.len());
+        for (request, method) in requests.iter().zip(methods) {
+            let target = if *method == "GET" {
+                "/datasets/dataset/tables/events"
+            } else {
+                "/datasets/dataset/tables"
+            };
+            assert!(request.line.starts_with(method), "{mode}: {}", request.line);
+            assert!(request.path().contains(target), "{mode}: {}", request.line);
+        }
+    }
 }
 
 /// An unqualified ingest target lands where an unqualified name in the statement's SQL
@@ -152,43 +179,6 @@ fn the_ingest_target_falls_back_to_the_statement_defaults() {
         "{}",
         requests[0].path()
     );
-}
-
-#[test]
-fn append_ingest_still_inspects_and_validates_the_existing_target() {
-    let (endpoint, requests) = capture_requests(vec![ok(json!({
-        "tableReference": {
-            "projectId": "fixture-project",
-            "datasetId": "dataset",
-            "tableId": "events"
-        },
-        "schema": {"fields": [{"name": "value", "type": "INTEGER", "mode": "REQUIRED"}]}
-    }))]);
-    let mut statement = empty_ingest_statement_at(&endpoint);
-    set_option(
-        &mut statement,
-        OptionStatement::IngestMode,
-        "adbc.ingest.mode.append",
-    );
-
-    assert_eq!(statement.execute_update().unwrap(), Some(0));
-    let requests = requests.served(1);
-    assert!(requests[0].line.starts_with("GET "));
-    assert!(requests[0].path().contains("/tables/events"));
-}
-
-#[test]
-fn create_append_and_replace_still_probe_before_creating_a_missing_target() {
-    for mode in ["adbc.ingest.mode.create_append", "adbc.ingest.mode.replace"] {
-        let (endpoint, requests) = capture_requests(vec![table_not_found(), table_created()]);
-        let mut statement = empty_ingest_statement_at(&endpoint);
-        set_option(&mut statement, OptionStatement::IngestMode, mode);
-
-        assert_eq!(statement.execute_update().unwrap(), Some(0), "mode {mode}");
-        let requests = requests.served(2);
-        assert!(requests[0].line.starts_with("GET "), "mode {mode}");
-        assert!(requests[1].line.starts_with("POST "), "mode {mode}");
-    }
 }
 
 /// A dry run of a CSV seed validates the seed's declared schema and nothing else, so a seed that
