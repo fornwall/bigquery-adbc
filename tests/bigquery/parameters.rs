@@ -236,33 +236,27 @@ fn executes_negative_sub_hour_interval_parameters() {
         @minutes = INTERVAL -90 SECOND, \
         @mixed = MAKE_INTERVAL(1, 2, -3, 0, -4, -5)",
     );
-    let schema = Arc::new(Schema::new(vec![
-        Field::new(
+    let month_day_nano =
+        |interval| Arc::new(IntervalMonthDayNanoArray::from(vec![interval])) as ArrayRef;
+    let batch = RecordBatch::try_from_iter_with_nullable([
+        (
             "microsecond",
-            DataType::Interval(IntervalUnit::MonthDayNano),
+            month_day_nano(IntervalMonthDayNano::new(0, 0, -1_000)),
             false,
         ),
-        Field::new("minutes", DataType::Interval(IntervalUnit::DayTime), false),
-        Field::new(
-            "mixed",
-            DataType::Interval(IntervalUnit::MonthDayNano),
-            false,
-        ),
-    ]));
-    let batch = RecordBatch::try_new(
-        schema,
-        vec![
-            Arc::new(IntervalMonthDayNanoArray::from(vec![
-                IntervalMonthDayNano::new(0, 0, -1_000),
-            ])) as ArrayRef,
+        (
+            "minutes",
             Arc::new(IntervalDayTimeArray::from(vec![IntervalDayTime::new(
                 0, -90_000,
-            )])) as ArrayRef,
-            Arc::new(IntervalMonthDayNanoArray::from(vec![
-                IntervalMonthDayNano::new(14, -3, -245_000_000_000),
-            ])) as ArrayRef,
-        ],
-    )
+            )])),
+            false,
+        ),
+        (
+            "mixed",
+            month_day_nano(IntervalMonthDayNano::new(14, -3, -245_000_000_000)),
+            false,
+        ),
+    ])
     .unwrap();
     statement.bind(batch).unwrap();
     let batch = single_batch(&mut statement);

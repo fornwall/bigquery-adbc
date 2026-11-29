@@ -737,13 +737,10 @@ fn refuses_array_timestamp_ingest_and_its_staging_workaround_works() {
             values,
             None,
         );
-        RecordBatch::try_new(
-            Arc::new(Schema::new(vec![
-                Field::new("id", DataType::Int64, false),
-                Field::new("ts", list.data_type().clone(), true),
-            ])),
-            vec![Arc::new(Int64Array::from(vec![1])), Arc::new(list)],
-        )
+        RecordBatch::try_from_iter_with_nullable([
+            ("id", Arc::new(Int64Array::from(vec![1])) as ArrayRef, false),
+            ("ts", Arc::new(list), true),
+        ])
         .unwrap()
     };
     let timestamps = || -> ArrayRef {
