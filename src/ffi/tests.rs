@@ -1,6 +1,5 @@
 use super::*;
-use crate::ffi::abi::ADBC_ERROR_INIT;
-use crate::ffi::test_support::{error_message, null, release_error};
+use crate::ffi::test_support::{call, null};
 
 /// Every function slot in the vtable, in header order: the words after `private_data`,
 /// `private_manager` and `release`. A null slot is a null pointer the host will call, so the
@@ -24,13 +23,10 @@ const PREFIX_SLOTS: usize = ADBC_DRIVER_1_0_0_SIZE / size_of::<*const c_void>() 
 /// message of any error exported.
 fn init_zeroed(version: c_int) -> (AdbcStatusCode, AdbcDriver, Option<String>) {
     let mut table = std::mem::MaybeUninit::<AdbcDriver>::zeroed();
-    let mut error = ADBC_ERROR_INIT;
-    // SAFETY: The table allocation covers every ABI version, and `error` is initialized and
-    // writable.
-    let status =
-        unsafe { AdbcDriverBigqueryInit(version, table.as_mut_ptr().cast(), &raw mut error) };
-    let message = error_message(&error);
-    release_error(&mut error);
+    let (status, message) = call(|error| {
+        // SAFETY: The table allocation covers every ABI version, and `error` is fresh.
+        unsafe { AdbcDriverBigqueryInit(version, table.as_mut_ptr().cast(), error) }
+    });
     // SAFETY: Zero is valid for every field, and init writes only valid function pointers.
     (status, unsafe { table.assume_init() }, message)
 }
@@ -151,15 +147,12 @@ fn rejects_an_unknown_version_as_not_implemented() {
 
 #[test]
 fn rejects_a_null_vtable() {
-    let mut error = ADBC_ERROR_INIT;
-    // SAFETY: Init explicitly rejects a null table; the initialized error destination is writable.
-    let status = unsafe { AdbcDriverBigqueryInit(ADBC_VERSION_1_1_0, null(), &raw mut error) };
-    assert_eq!(status, abi::ADBC_STATUS_INVALID_ARGUMENT);
-    assert_eq!(
-        error_message(&error).as_deref(),
-        Some("driver must not be null")
-    );
-    release_error(&mut error);
+    let refusal = call(|error| {
+        // SAFETY: Init explicitly rejects a null table; the error destination is fresh.
+        unsafe { AdbcDriverBigqueryInit(ADBC_VERSION_1_1_0, null(), error) }
+    });
+    let expected = Some("driver must not be null".to_owned());
+    assert_eq!(refusal, (abi::ADBC_STATUS_INVALID_ARGUMENT, expected));
 }
 
 #[test]
@@ -169,16 +162,9 @@ fn releasing_the_driver_twice_reports_invalid_state() {
     // SAFETY: The table owns the initialized callback and no database/connection handles were
     // created.
     assert_eq!(unsafe { release(&raw mut table, null()) }, ADBC_STATUS_OK);
-    let mut error = ADBC_ERROR_INIT;
-    assert_eq!(
-        // SAFETY: The table remains allocated with its release field cleared; this callback checks
-        // the released state. The initialized error destination is writable.
-        unsafe { release(&raw mut table, &raw mut error) },
-        abi::ADBC_STATUS_INVALID_STATE
-    );
-    assert_eq!(
-        error_message(&error).as_deref(),
-        Some("driver is already released")
-    );
-    release_error(&mut error);
+    // SAFETY: The table remains allocated with its release field cleared; this callback checks
+    // the released state. The error destination is fresh.
+    let refusal = call(|error| unsafe { release(&raw mut table, error) });
+    let expected = Some("driver is already released".to_owned());
+    assert_eq!(refusal, (abi::ADBC_STATUS_INVALID_STATE, expected));
 }

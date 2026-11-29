@@ -253,26 +253,18 @@ fn exported_rest_first_batch_failure_is_not_eof() {
     requests.served(1);
 }
 
-/// Per-option behavior is tested natively. Here, one database option crosses the C boundary; the
-/// statement's string and integer options cross it below.
+/// Per-option behavior is tested natively. Here, one database option crosses the C boundary, and
+/// an unknown one surfaces as a driver error with a message rather than a panic or a bare status
+/// code; the statement's string and integer options cross it below.
 #[test]
 fn exported_driver_database_options_round_trip() {
+    let database = anonymous_database();
     assert_eq!(
-        anonymous_database()
+        database
             .get_option_string(crate::BigQueryDatabaseOption::Endpoint.into())
             .unwrap(),
-        "http://127.0.0.1:1"
+        crate::test_support::UNREACHABLE_ENDPOINT
     );
-}
-
-/// An unknown option must surface as a driver error through the C boundary rather than a panic or
-/// a bare status code with no message.
-#[test]
-fn exported_driver_reports_unknown_options_with_a_message() {
-    let mut driver = load_driver();
-    let database = driver
-        .new_database_with_opts([(OptionDatabase::Uri, "bigquery:///example-project".into())]);
-    let database = database.unwrap();
     let error = database
         .get_option_string(OptionDatabase::Other("adbc.bigquery.nope".into()))
         .unwrap_err();
@@ -305,39 +297,22 @@ fn exported_driver_option_getters_report_type_mismatches_as_not_found() {
         1_000_000
     );
 
-    // Every getter whose type does not match the stored value reports NotFound.
+    // Every getter whose type does not match the stored value reports NotFound: the string option
+    // through the bytes, integer and double getters, then the integer option through the string,
+    // bytes and double getters.
     let string = |key| statement.get_option_string(key).unwrap_err().status;
     let bytes = |key| statement.get_option_bytes(key).unwrap_err().status;
     let int = |key| statement.get_option_int(key).unwrap_err().status;
     let double = |key| statement.get_option_double(key).unwrap_err().status;
-    for (label, status) in [
-        (
-            "string option through get_option_bytes",
-            bytes(string_key.clone()),
-        ),
-        (
-            "string option through get_option_int",
-            int(string_key.clone()),
-        ),
-        (
-            "string option through get_option_double",
-            double(string_key),
-        ),
-        (
-            "integer option through get_option_string",
-            string(integer_key.clone()),
-        ),
-        (
-            "integer option through get_option_bytes",
-            bytes(integer_key.clone()),
-        ),
-        (
-            "integer option through get_option_double",
-            double(integer_key),
-        ),
-    ] {
-        assert_eq!(status, Status::NotFound, "{label}");
-    }
+    let mismatches = [
+        bytes(string_key.clone()),
+        int(string_key.clone()),
+        double(string_key),
+        string(integer_key.clone()),
+        bytes(integer_key.clone()),
+        double(integer_key),
+    ];
+    assert_eq!(mismatches, [Status::NotFound; 6]);
 }
 
 #[test]
