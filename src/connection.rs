@@ -453,7 +453,7 @@ impl Connection for BigQueryConnection {
     }
 
     // A cancel finds an operation to accept, but neither call is cancellable; see
-    // `TransactionContext::run_to_verdict`.
+    // `transaction::run_to_verdict`.
     fn commit(&mut self) -> Result<()> {
         self.cancellation.run(|_| self.finish_transaction(FinishAction::Commit))
     }

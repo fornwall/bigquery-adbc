@@ -28,7 +28,7 @@ use crate::query::{
     execute_update_with_parameters,
 };
 use crate::rest::model::QueryParameter;
-use crate::transaction::{TransactionContext, TransactionState};
+use crate::transaction::{TransactionState, execution_session};
 use crate::types::validate_schema_nesting;
 use crate::{
     BIGQUERY_SCHEMA_METADATA_NUM_DML_AFFECTED_ROWS, BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE, BigQueryStatementOption,
@@ -290,11 +290,7 @@ impl BigQueryStatement {
         parameters: Option<Vec<QueryParameter>>,
         query: impl FnOnce(StatementQueryContext<'_>, &Arc<str>, Option<QueryParameters>) -> Result<T>,
     ) -> Result<T> {
-        let session_id = TransactionContext::new(&self.context, self.query_defaults()).execution_session(
-            &self.transaction,
-            operation,
-            self.query_options.dry_run,
-        )?;
+        let session_id = execution_session(self.query_context(None, operation))?;
         let mode = parameters.is_some().then_some(self.parameter_mode);
         query(
             self.query_context(session_id.as_deref(), operation),

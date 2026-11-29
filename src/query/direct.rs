@@ -23,7 +23,7 @@ use crate::query::ExecutionProgress;
 use crate::rest::jobs::{JobClient, JobReference};
 use crate::rest::model::ErrorProto;
 use crate::runtime::SharedRuntime;
-use crate::transaction::{TransactionContext, no_active_transaction, session_expired};
+use crate::transaction::{begin_again, no_active_transaction, session_expired};
 use tokio::sync::Semaphore;
 
 mod attempt;
@@ -101,15 +101,13 @@ pub(super) fn complete_statement_query(
         None
     } else {
         // The statement that began the transaction can find its session ended right after the
-        // `BEGIN` (see `TransactionContext::begin_again`). Only BigQuery's refusal
-        // (`resourcesExceeded`) proves none of the statement ran: a script the session's end
-        // stopped partway fails with the same message as `invalidQuery`, and may have committed.
+        // `BEGIN` (see `begin_again`). Only BigQuery's refusal (`resourcesExceeded`) proves none
+        // of the statement ran: a script the session's end stopped partway fails with the same
+        // message as `invalidQuery`, and may have committed.
         if failure_reason(&failure) != Some("resourcesExceeded") {
             return Err(failure);
         }
-        let transaction =
-            TransactionContext::new(context.execution, context.execution.statement_defaults(context.options));
-        let Some(session_id) = transaction.begin_again(context.transaction, context.operation, ended)? else {
+        let Some(session_id) = begin_again(context, ended)? else {
             return Err(failure);
         };
         if let Some(progress) = context.progress {

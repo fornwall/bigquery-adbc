@@ -12,7 +12,9 @@ use crate::cancellation::Operation;
 use crate::clients::DatasetKey;
 use crate::diag::diag;
 use crate::error::{append_remedy, driver_defect, error, has_job_verdict, invalid_state};
-use crate::query::{ExecutionContext, QueryContext, QueryDefaults, begin_in_new_session, execute_driver_statement};
+use crate::query::{
+    self, ExecutionContext, QueryContext, QueryDefaults, StatementQueryContext, execute_driver_statement,
+};
 use crate::rest::retry::retryable_failure;
 
 #[derive(Debug, Default)]
@@ -258,7 +260,7 @@ impl TransactionState {
     /// Only an idle session is forgotten: it holds no transaction, so the next statement simply
     /// begins in a new session. A transaction active in it ended with it, and is left for the next
     /// commit or rollback to report. Once a statement has started replacing the session (see
-    /// `TransactionContext::start`), the state no longer names it and nothing changes.
+    /// [`start`]), the state no longer names it and nothing changes.
     pub(crate) fn forget_ended_session(&self, session_id: &str) -> bool {
         let mut state = self.state();
         let forgotten = matches!(&*state, State::ManualIdle(Some(idle)) if **idle == *session_id);
@@ -503,260 +505,243 @@ fn transition_in_progress() -> adbc_core::error::Error {
     )
 }
 
-pub(crate) struct TransactionContext<'a> {
-    context: &'a ExecutionContext,
-    defaults: QueryDefaults<'a>,
+/// Resolves the session for one query of a statement, including a later bound parameter row; the
+/// first query of a manual-commit transaction begins it. `context.session_id` is not read.
+pub(crate) fn execution_session(context: StatementQueryContext<'_>) -> Result<Option<Arc<str>>> {
+    // Describing a query must not open a transaction.
+    if context.options.dry_run {
+        return context.transaction.session_id();
+    }
+    match context.transaction.begin_query()? {
+        QueryTransaction::Autocommit => Ok(None),
+        QueryTransaction::Active(session_id) => Ok(Some(session_id)),
+        QueryTransaction::Start(previous_session_id, start) => begin(context, start, previous_session_id).map(Some),
+    }
 }
 
-impl<'a> TransactionContext<'a> {
-    /// The transaction context an execution context describes, resolving names against
-    /// `defaults` (the connection's, or the statement's shadowing copy).
-    pub(crate) fn new(context: &'a ExecutionContext, defaults: QueryDefaults<'a>) -> Self {
-        Self { context, defaults }
-    }
+/// Begins the transaction again in a new session after BigQuery refused the first query of the
+/// statement that began it, because its session `ended` in between (BigQuery ends a session
+/// asynchronously). The transaction then held only its `BEGIN`, which ended with the session, so
+/// the statement can run in the new one instead. `None` once another statement has been handed
+/// the transaction.
+pub(crate) fn begin_again(context: StatementQueryContext<'_>, ended: &str) -> Result<Option<Arc<str>>> {
+    let Some(start) = context.transaction.begin_replacing(ended) else {
+        return Ok(None);
+    };
+    diag!(
+        Warn,
+        "the BigQuery session ended right after the transaction began in it; beginning the \
+         transaction again in a new session"
+    );
+    begin(context, start, None).map(Some)
+}
 
-    /// Resolves the session for each query, including later bound parameter rows.
-    pub(crate) fn execution_session(
-        &self,
-        transaction: &TransactionState,
-        operation: &Operation,
-        dry_run: bool,
-    ) -> Result<Option<Arc<str>>> {
-        // Describing a query must not open a transaction.
-        if dry_run {
-            return transaction.session_id();
+/// Completes `query_start` with a transaction begun by [`start`].
+fn begin(
+    context: StatementQueryContext<'_>,
+    query_start: QueryStart<'_>,
+    previous: Option<Arc<str>>,
+) -> Result<Arc<str>> {
+    match start(context, previous) {
+        Ok(session_id) => {
+            if let Err(source) = query_start.started(session_id.clone()) {
+                // The state did not take the session (the connection was released meanwhile), so
+                // nothing else ends it. Its transaction has run nothing, so there is nothing to
+                // roll back first.
+                abort(context.execution, &session_id);
+                return Err(source);
+            }
+            Ok(session_id)
         }
-        match transaction.begin_query()? {
-            QueryTransaction::Autocommit => Ok(None),
-            QueryTransaction::Active(session_id) => Ok(Some(session_id)),
-            QueryTransaction::Start(previous_session_id, start) => {
-                self.begin(start, operation, previous_session_id).map(Some)
+        Err((source, kept)) => {
+            if let Err(released) = query_start.failed(kept.clone()) {
+                if let Some(session_id) = kept {
+                    abort(context.execution, &session_id);
+                }
+                return Err(released);
+            }
+            Err(source)
+        }
+    }
+}
+
+/// Begins a transaction in the session the previous one ended in, or in a new session (see
+/// [`begin_in_new_session`]). A failure returns the session to keep for the next statement, if
+/// any.
+///
+/// In a previous session, `BEGIN TRANSACTION` runs to a verdict like a commit (see
+/// [`run_to_verdict`]): once sent it can land, and a session with a transaction the driver does
+/// not know about would fail the next `BEGIN`. A previous session BigQuery has since ended (after
+/// 24 idle hours, or through `BQ.ABORT_SESSION`) took its temporary tables and variables with it,
+/// so the transaction begins in a new session. One BigQuery refused to begin in keeps them; only
+/// when the outcome is unknown is it ended, and the error says so.
+fn start(
+    context: StatementQueryContext<'_>,
+    previous: Option<Arc<str>>,
+) -> std::result::Result<Arc<str>, (adbc_core::error::Error, Option<Arc<str>>)> {
+    let execution = context.execution;
+    if let Some(session_id) = previous {
+        match run_to_verdict(execution, &session_id, "BEGIN TRANSACTION") {
+            Ok(()) => return Ok(session_id),
+            Err(source) if session_expired(&source) => diag!(
+                Warn,
+                "the BigQuery session ended with its temporary tables; beginning the transaction \
+                 in a new session"
+            ),
+            Err(source) if !outcome_unknown(&source) => return Err((source, Some(session_id))),
+            Err(mut source) => {
+                let end = abort(execution, &session_id).describe();
+                append_remedy(
+                    &mut source,
+                    &format!(
+                        "whether the transaction began is unknown, so the driver gave up the \
+                         session, with its temporary tables and variables. {end} and the next \
+                         statement opens a new one"
+                    ),
+                );
+                return Err((source, None));
             }
         }
     }
+    let defaults = execution.statement_defaults(context.options);
+    begin_in_new_session(execution, defaults, context.operation, CONTROL_TIMEOUT).map_err(|source| (source, None))
+}
 
-    /// Begins the transaction again in a new session after BigQuery refused the first query of
-    /// the statement that began it, because its session `ended` in between (BigQuery ends a
-    /// session asynchronously). The transaction then held only its `BEGIN`, which ended with the
-    /// session, so the statement can run in the new one instead. `None` once another statement
-    /// has been handed the transaction.
-    pub(crate) fn begin_again(
-        &self,
-        transaction: &TransactionState,
-        operation: &Operation,
-        ended: &str,
-    ) -> Result<Option<Arc<str>>> {
-        let Some(start) = transaction.begin_replacing(ended) else {
-            return Ok(None);
-        };
-        diag!(
-            Warn,
-            "the BigQuery session ended right after the transaction began in it; beginning the \
-             transaction again in a new session"
+/// Begins the transaction in a new session, with one job that creates the session, and returns
+/// the session for the caller, or ends it if the caller stops waiting first. The session's
+/// location falls back to that of the dataset `defaults` name.
+///
+/// Cancelling the request could drop the only response that names the session, so the job runs
+/// to completion on the blocking pool, and cancellation or `timeout` ends only the caller's wait.
+/// Whichever side holds the session ID once the caller stops waiting ends the session, and with
+/// it the transaction. A `BEGIN` that fails, or whose outcome is unknown, returns no session to
+/// keep or end: BigQuery expires the session it may have created, which holds at most an empty
+/// transaction and so no locks.
+///
+/// A failure keeps its own status, unlike one in an existing session (see [`run_to_verdict`]): no
+/// caller acts on whether this `BEGIN` took effect, and a failure before it is sent, such as a
+/// missing project, names what to fix.
+fn begin_in_new_session(
+    execution: &ExecutionContext,
+    defaults: QueryDefaults<'_>,
+    operation: &Operation,
+    timeout: Duration,
+) -> Result<Arc<str>> {
+    operation.check()?;
+    let context = execution.clone();
+    let default_dataset = defaults
+        .catalog
+        .zip(defaults.db_schema)
+        .map(|(project_id, dataset_id)| (project_id.clone(), Arc::from(dataset_id)));
+    let (created, mut receiver) = oneshot::channel();
+    execution.runtime.spawn_detached_blocking(Box::new(move || {
+        let location = context
+            .location
+            .clone()
+            .or_else(|| dataset_location(&context, &default_dataset?));
+        let session = query::begin_in_new_session(
+            &context.runtime,
+            &context.state,
+            context.billing_project_id.as_ref(),
+            location.as_deref(),
         );
-        self.begin(start, operation, None).map(Some)
-    }
-
-    /// Completes `start` with a transaction begun by [`Self::start`].
-    fn begin(&self, start: QueryStart<'_>, operation: &Operation, previous: Option<Arc<str>>) -> Result<Arc<str>> {
-        match self.start(operation, previous) {
-            Ok(session_id) => {
-                if let Err(source) = start.started(session_id.clone()) {
-                    // The state did not take the session (the connection was released
-                    // meanwhile), so nothing else ends it. Its transaction has run nothing, so
-                    // there is nothing to roll back first.
-                    self.abort(&session_id);
-                    return Err(source);
-                }
-                Ok(session_id)
-            }
-            Err((source, kept)) => {
-                if let Err(released) = start.failed(kept.clone()) {
-                    if let Some(session_id) = kept {
-                        self.abort(&session_id);
-                    }
-                    return Err(released);
-                }
-                Err(source)
-            }
+        if let Err(Ok(session_id)) = created.send(session) {
+            abort(&context, &session_id);
         }
-    }
-
-    /// Begins a transaction in the session the previous one ended in, or in a new session (see
-    /// [`Self::begin_in_new_session`]). A failure returns the session to keep for the next
-    /// statement, if any.
-    ///
-    /// In a previous session, `BEGIN TRANSACTION` runs to a verdict like a commit (see
-    /// [`Self::run_to_verdict`]): once sent it can land, and a session with a transaction the
-    /// driver does not know about would fail the next `BEGIN`. A previous session BigQuery has
-    /// since ended (after 24 idle hours, or through `BQ.ABORT_SESSION`) took its temporary tables
-    /// and variables with it, so the transaction begins in a new session. One BigQuery refused to
-    /// begin in keeps them; only when the outcome is unknown is it ended, and the error says so.
-    fn start(
-        &self,
-        operation: &Operation,
-        previous: Option<Arc<str>>,
-    ) -> std::result::Result<Arc<str>, (adbc_core::error::Error, Option<Arc<str>>)> {
-        if let Some(session_id) = previous {
-            match self.run_to_verdict(&session_id, "BEGIN TRANSACTION") {
-                Ok(()) => return Ok(session_id),
-                Err(source) if session_expired(&source) => diag!(
-                    Warn,
-                    "the BigQuery session ended with its temporary tables; beginning the \
-                     transaction in a new session"
-                ),
-                Err(source) if !outcome_unknown(&source) => return Err((source, Some(session_id))),
-                Err(mut source) => {
-                    let end = self.abort(&session_id).describe();
-                    append_remedy(
-                        &mut source,
-                        &format!(
-                            "whether the transaction began is unknown, so the driver gave up the \
-                             session, with its temporary tables and variables. {end} and the next \
-                             statement opens a new one"
-                        ),
-                    );
-                    return Err((source, None));
-                }
-            }
+    }));
+    // The timer is created inside the runtime, which it needs.
+    let waited = execution
+        .runtime
+        .block_on(async { tokio::time::timeout(timeout, operation.wait(&mut receiver)).await });
+    let stopped = match waited {
+        Ok(Ok(Ok(outcome))) => return outcome,
+        Ok(Ok(Err(_))) => {
+            return Err(driver_defect(format_args!(
+                "beginning a BigQuery transaction in a new session ended without a result"
+            )));
         }
-        self.begin_in_new_session(operation, CONTROL_TIMEOUT)
-            .map_err(|source| (source, None))
+        Ok(Err(cancelled)) => cancelled,
+        Err(_) => control_timeout("BEGIN TRANSACTION", timeout),
+    };
+    // A session sent before `close` is the caller's to end; a later one fails to send and the
+    // creating task ends it.
+    receiver.close();
+    if let Ok(Ok(session_id)) = receiver.try_recv() {
+        abort(execution, &session_id);
     }
+    Err(stopped)
+}
 
-    /// Begins the transaction in a new session, with one job that creates the session, and
-    /// returns the session for the caller, or ends it if the caller stops waiting first.
-    ///
-    /// Cancelling the request could drop the only response that names the session, so the job
-    /// runs to completion on the blocking pool, and cancellation or `timeout` ends only the
-    /// caller's wait. Whichever side holds the session ID once the caller stops waiting ends the
-    /// session, and with it the transaction. A `BEGIN` that fails, or whose outcome is unknown,
-    /// returns no session to keep or end: BigQuery expires the session it may have created, which
-    /// holds at most an empty transaction and so no locks.
-    ///
-    /// A failure keeps its own status, unlike one in an existing session (see
-    /// [`Self::run_to_verdict`]): no caller acts on whether this `BEGIN` took effect, and a
-    /// failure before it is sent, such as a missing project, names what to fix.
-    fn begin_in_new_session(&self, operation: &Operation, timeout: Duration) -> Result<Arc<str>> {
-        operation.check()?;
-        let context = self.context.clone();
-        let default_dataset = self
-            .defaults
-            .catalog
-            .zip(self.defaults.db_schema)
-            .map(|(project_id, dataset_id)| (project_id.clone(), Arc::from(dataset_id)));
-        let (created, mut receiver) = oneshot::channel();
-        self.context.runtime.spawn_detached_blocking(Box::new(move || {
-            let location = context
-                .location
-                .clone()
-                .or_else(|| dataset_location(&context, &default_dataset?));
-            let session = begin_in_new_session(
-                &context.runtime,
-                &context.state,
-                context.billing_project_id.as_ref(),
-                location.as_deref(),
-            );
-            if let Err(Ok(session_id)) = created.send(session) {
-                TransactionContext::new(&context, context.defaults()).abort(&session_id);
-            }
-        }));
-        // The timer is created inside the runtime, which it needs.
-        let waited = self
-            .context
-            .runtime
-            .block_on(async { tokio::time::timeout(timeout, operation.wait(&mut receiver)).await });
-        let stopped = match waited {
-            Ok(Ok(Ok(outcome))) => return outcome,
-            Ok(Ok(Err(_))) => {
-                return Err(driver_defect(format_args!(
-                    "beginning a BigQuery transaction in a new session ended without a result"
-                )));
-            }
-            Ok(Err(cancelled)) => cancelled,
-            Err(_) => control_timeout("BEGIN TRANSACTION", timeout),
-        };
-        // A session sent before `close` is the caller's to end; a later one fails to send and the
-        // creating task ends it.
-        receiver.close();
-        if let Ok(Ok(session_id)) = receiver.try_recv() {
-            self.abort(&session_id);
-        }
-        Err(stopped)
-    }
+/// Runs `BEGIN`, `COMMIT` or `ROLLBACK TRANSACTION` in `session_id` until BigQuery answers, for at
+/// most [`CONTROL_TIMEOUT`].
+///
+/// Not cancellable: a request already sent can still land, and a commit reported as cancelled
+/// after it landed would leave the transaction active in the driver while BigQuery autocommits
+/// every later statement in the session. [`outcome_unknown`] says when a failure leaves the
+/// outcome open.
+pub(crate) fn run_to_verdict(context: &ExecutionContext, session_id: &Arc<str>, sql: &str) -> Result<()> {
+    run_within(context, CONTROL_TIMEOUT, session_id, sql)
+}
 
-    /// Runs `BEGIN`, `COMMIT` or `ROLLBACK TRANSACTION` in `session_id` until BigQuery answers,
-    /// for at most [`CONTROL_TIMEOUT`].
-    ///
-    /// Not cancellable: a request already sent can still land, and a commit reported as cancelled
-    /// after it landed would leave the transaction active in the driver while BigQuery autocommits
-    /// every later statement in the session. [`outcome_unknown`] says when a failure leaves the
-    /// outcome open.
-    pub(crate) fn run_to_verdict(&self, session_id: &Arc<str>, sql: &str) -> Result<()> {
-        self.run_within(CONTROL_TIMEOUT, session_id, sql)
-    }
-
-    /// Runs `sql` in `session_id` on the blocking pool, waiting for at most `timeout`.
-    fn run_within(&self, timeout: Duration, session_id: &Arc<str>, sql: &str) -> Result<()> {
-        let context = self.context.clone();
-        let session_id = session_id.clone();
-        let statement = sql.to_owned();
-        let (finished, receiver) = oneshot::channel();
-        self.context.runtime.spawn_detached_blocking(Box::new(move || {
-            let outcome = execute_driver_statement(
-                &context.runtime,
-                &context.state,
-                context.billing_project_id.as_ref(),
-                QueryContext {
-                    defaults: context.defaults(),
-                    location: context.location.as_deref(),
-                    session_id: Some(&session_id),
-                    operation: None,
-                },
-                &statement,
-                0,
-            );
-            // The caller stopped waiting at the deadline and reports the outcome as unknown.
-            let _ = finished.send(outcome);
-        }));
-        // The timer is created inside the runtime, which it needs.
-        match self
-            .context
-            .runtime
-            .block_on(async { tokio::time::timeout(timeout, receiver).await })
-        {
-            // Callers branch on the status, and one from a job lookup says nothing of `sql`.
-            Ok(Ok(outcome)) => outcome.map_err(|mut failure| {
-                if outcome_unknown(&failure) && !retryable_failure(failure.status) {
-                    failure.status = Status::IO;
-                }
-                failure
-            }),
-            Ok(Err(_)) => Err(driver_defect(format_args!("BigQuery {sql} ended without a result"))),
-            Err(_) => Err(control_timeout(sql, timeout)),
-        }
-    }
-
-    /// Ends the session, waiting at most [`ABORT_WAIT`], and says what became of it. Best-effort:
-    /// a failure is only written as a diagnostic, and a caller that reports on the session says so.
-    pub(crate) fn abort(&self, session_id: &Arc<str>) -> SessionEnd {
-        let sql = format!("CALL BQ.ABORT_SESSION({})", googlesql_string_literal(session_id));
-        let failure = match self.run_within(ABORT_WAIT, session_id, &sql) {
-            Err(failure) if !session_expired(&failure) => failure,
-            _ => return SessionEnd::Ended,
-        };
-        // Service error messages may contain SQL or other user data, so only the status.
-        diag!(
-            Warn,
-            "could not confirm that a BigQuery session ended (status {:?}); BigQuery ends it when \
-             it expires",
-            failure.status
+/// Runs `sql` in `session_id` on the blocking pool, waiting for at most `timeout`.
+fn run_within(execution: &ExecutionContext, timeout: Duration, session_id: &Arc<str>, sql: &str) -> Result<()> {
+    let context = execution.clone();
+    let session_id = session_id.clone();
+    let statement = sql.to_owned();
+    let (finished, receiver) = oneshot::channel();
+    execution.runtime.spawn_detached_blocking(Box::new(move || {
+        let outcome = execute_driver_statement(
+            &context.runtime,
+            &context.state,
+            context.billing_project_id.as_ref(),
+            QueryContext {
+                defaults: context.defaults(),
+                location: context.location.as_deref(),
+                session_id: Some(&session_id),
+                operation: None,
+            },
+            &statement,
+            0,
         );
-        if outcome_unknown(&failure) {
-            SessionEnd::Unconfirmed
-        } else {
-            SessionEnd::Refused
-        }
+        // The caller stopped waiting at the deadline and reports the outcome as unknown.
+        let _ = finished.send(outcome);
+    }));
+    // The timer is created inside the runtime, which it needs.
+    match execution
+        .runtime
+        .block_on(async { tokio::time::timeout(timeout, receiver).await })
+    {
+        // Callers branch on the status, and one from a job lookup says nothing of `sql`.
+        Ok(Ok(outcome)) => outcome.map_err(|mut failure| {
+            if outcome_unknown(&failure) && !retryable_failure(failure.status) {
+                failure.status = Status::IO;
+            }
+            failure
+        }),
+        Ok(Err(_)) => Err(driver_defect(format_args!("BigQuery {sql} ended without a result"))),
+        Err(_) => Err(control_timeout(sql, timeout)),
+    }
+}
+
+/// Ends the session, waiting at most [`ABORT_WAIT`], and says what became of it. Best-effort: a
+/// failure is only written as a diagnostic, and a caller that reports on the session says so.
+pub(crate) fn abort(context: &ExecutionContext, session_id: &Arc<str>) -> SessionEnd {
+    let sql = format!("CALL BQ.ABORT_SESSION({})", googlesql_string_literal(session_id));
+    let failure = match run_within(context, ABORT_WAIT, session_id, &sql) {
+        Err(failure) if !session_expired(&failure) => failure,
+        _ => return SessionEnd::Ended,
+    };
+    // Service error messages may contain SQL or other user data, so only the status.
+    diag!(
+        Warn,
+        "could not confirm that a BigQuery session ended (status {:?}); BigQuery ends it when it \
+         expires",
+        failure.status
+    );
+    if outcome_unknown(&failure) {
+        SessionEnd::Unconfirmed
+    } else {
+        SessionEnd::Refused
     }
 }
 

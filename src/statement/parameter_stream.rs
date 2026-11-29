@@ -12,7 +12,7 @@ use crate::error::{error, invalid_state};
 use crate::parameters::{ParameterMode, ParameterPlan, QueryParameters, explain_untyped_null};
 use crate::query::{ExecutionContext, StatementQueryContext, StatementQueryOptions, execute_query};
 use crate::rest::model::QueryParameter;
-use crate::transaction::{TransactionContext, TransactionState};
+use crate::transaction::{TransactionState, execution_session};
 
 /// Bound Arrow data, as `bind_stream` receives it.
 pub(super) type BoundStream = Box<dyn RecordBatchReader + Send>;
@@ -272,18 +272,21 @@ impl ParameterizedRecordBatchReader {
             else {
                 return Ok(None);
             };
-            self.current = TransactionContext::new(&self.context, self.context.statement_defaults(&self.query_options))
-                .execution_session(&self.transaction, &self.operation, self.query_options.dry_run)
+            let context = StatementQueryContext {
+                execution: &self.context,
+                session_id: None,
+                operation: &self.operation,
+                options: &self.query_options,
+                transaction: &self.transaction,
+                // Keep progress tied to the initial execute call.
+                progress: None,
+            };
+            self.current = execution_session(context)
                 .and_then(|session_id| {
                     execute_query(
                         StatementQueryContext {
-                            execution: &self.context,
                             session_id: session_id.as_deref(),
-                            operation: &self.operation,
-                            options: &self.query_options,
-                            transaction: &self.transaction,
-                            // Keep progress tied to the initial execute call.
-                            progress: None,
+                            ..context
                         },
                         &self.sql,
                         Some(QueryParameters {

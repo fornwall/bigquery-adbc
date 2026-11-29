@@ -7,18 +7,18 @@ use super::BigQueryConnection;
 use crate::error::append_remedy;
 use crate::query::ExecutionContext;
 use crate::transaction::{
-    FinishAction, FinishTransaction, SessionEnd, SessionRelease, TransactionContext, no_active_transaction,
-    outcome_unknown, session_expired,
+    FinishAction, FinishTransaction, SessionEnd, SessionRelease, abort, no_active_transaction, outcome_unknown,
+    run_to_verdict, session_expired,
 };
 
 impl BigQueryConnection {
     pub(super) fn finish_transaction(&self, action: FinishAction) -> Result<()> {
-        let context = TransactionContext::new(&self.context, self.context.defaults());
+        let context = &self.context;
         let (session_id, finish) = match self.transaction.begin_finish(action)? {
             FinishTransaction::Active(session_id, finish) => (session_id, finish),
             FinishTransaction::Idle(session_id) => {
                 if let Some(id) = session_id {
-                    context.abort(&id);
+                    abort(context, &id);
                 }
                 return Ok(());
             }
@@ -29,7 +29,7 @@ impl BigQueryConnection {
         } else {
             "ROLLBACK TRANSACTION"
         };
-        let outcome = context.run_to_verdict(&session_id, sql);
+        let outcome = run_to_verdict(context, &session_id, sql);
         // A definitive commit refusal leaves the transaction open for retry or rollback.
         if let Err(source) = &outcome
             && committing
@@ -48,7 +48,7 @@ impl BigQueryConnection {
             finish.abandoned()?;
             "the next statement starts a new transaction"
         };
-        let ended = context.abort(&session_id);
+        let ended = abort(context, &session_id);
         outcome.map_err(|source| ended_session_error(source, committing, ended, next))
     }
 
@@ -57,13 +57,12 @@ impl BigQueryConnection {
     /// An abandoned session keeps its open transaction's locks until BigQuery times it out,
     /// which can block DML on the tables it touched.
     fn release_session(context: &ExecutionContext, release: &SessionRelease) {
-        let transaction = TransactionContext::new(context, context.defaults());
         if release.open_transaction {
             // Aborting the session leaves its transaction for the service to roll back on its
             // own schedule.
-            let _ = transaction.run_to_verdict(&release.session_id, "ROLLBACK TRANSACTION");
+            let _ = run_to_verdict(context, &release.session_id, "ROLLBACK TRANSACTION");
         }
-        transaction.abort(&release.session_id);
+        abort(context, &release.session_id);
     }
 }
 

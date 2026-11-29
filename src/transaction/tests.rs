@@ -5,7 +5,7 @@ use adbc_core::error::Status;
 use serde_json::json;
 
 use super::{
-    Finish, FinishAction, FinishTransaction, QueryStart, QueryTransaction, TransactionContext, TransactionState,
+    Finish, FinishAction, FinishTransaction, QueryStart, QueryTransaction, TransactionState, begin_in_new_session,
     googlesql_string_literal, outcome_unknown,
 };
 use crate::clients::ClientState;
@@ -333,9 +333,8 @@ fn a_session_creating_begin_past_its_deadline_times_out_and_ends_the_session() {
     };
     let (_cancellation, operation) = operation_at(&context.runtime, &endpoint);
 
-    let failure = TransactionContext::new(&context, context.defaults())
-        .begin_in_new_session(&operation, Duration::from_millis(200))
-        .unwrap_err();
+    let failure =
+        begin_in_new_session(&context, context.defaults(), &operation, Duration::from_millis(200)).unwrap_err();
     assert_failure(&failure, Status::Timeout, &["did not finish BEGIN TRANSACTION"]);
     release.send(()).unwrap();
 
