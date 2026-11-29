@@ -24,13 +24,13 @@ use crate::cancellation::{self, Operation};
 use crate::diag::diag;
 use crate::error::{invalid_data, named};
 use crate::rest::client::RestClient;
+use crate::rest::escape_url_component;
 use crate::rest::jobs::may_have_created;
 use crate::rest::json::{JsonInt, JsonIntValue, decode_json, encode_json};
 use crate::rest::projects_prefix;
 use crate::rest::rejection::{precondition_error, service_error, service_failure};
 use crate::rest::request::{Request, RequestStart, send};
 use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, RetryDelays, retry_class};
-use crate::rest::url::escape_url_component;
 
 /// The `project.dataset` pair a dataset request names, serialized as a `DatasetReference`.
 #[derive(Clone, Copy, Debug, serde::Serialize)]

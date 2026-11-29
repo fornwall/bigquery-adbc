@@ -26,9 +26,9 @@ use crate::BigQueryStatementOption;
 use crate::cancellation::Operation;
 use crate::error::{error, invalid_data, invalid_state, not_found};
 use crate::query::ExecutionContext;
+use crate::rest::escape_url_component;
 use crate::rest::json::encode_json;
 use crate::rest::request::Request;
-use crate::rest::url::escape_url_component;
 
 const OPERATION: &str = "Vertex AI notebook execution job";
 

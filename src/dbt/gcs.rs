@@ -11,10 +11,10 @@ use super::statement::PythonModelOptions;
 use crate::BigQueryStatementOption;
 use crate::cancellation::Operation;
 use crate::query::ExecutionContext;
+use crate::rest::escape_url_component;
 use crate::rest::jobs::next_identity;
 use crate::rest::json::encode_json;
 use crate::rest::request::{Request, multipart_related};
-use crate::rest::url::escape_url_component;
 
 /// The operation's name in error messages.
 const OPERATION: &str = "Cloud Storage object write";

@@ -13,11 +13,11 @@ use crate::cancellation::Operation;
 use crate::diag::diag;
 use crate::error::{error, invalid_data, record_json_status_details, record_rpc_code, rpc_code_status};
 use crate::rest::client::RestClient;
+use crate::rest::escape_resource_path;
 use crate::rest::jobs::JOB_WAIT_OUTAGE;
 use crate::rest::json::decode_json;
 use crate::rest::request::{Request, RequestStart, send};
 use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, RetryDelays, classify};
-use crate::rest::url::escape_resource_path;
 
 #[cfg(test)]
 mod tests;

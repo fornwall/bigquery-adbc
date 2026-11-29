@@ -13,6 +13,7 @@ use crate::diag::diag;
 use crate::error::{job_name, with_job_verdict};
 use crate::query::{ExecutionContext, QualifiedTableName, StatementQueryOptions};
 use crate::rest::client::RestClient;
+use crate::rest::escape_url_component;
 use crate::rest::jobs::{
     JobClient, JobReference, JobRequest, duplicate, existing_job, may_have_created, may_still_run,
 };
@@ -20,7 +21,6 @@ use crate::rest::metadata::TableId;
 use crate::rest::model::TableSchema;
 use crate::rest::request::{Request, RequestStart, multipart_related_file, send};
 use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, RetryDelays, classify};
-use crate::rest::url::escape_url_component;
 use crate::statement::OptionOnlyOutcome;
 
 /// The job's name in error messages.

@@ -25,12 +25,12 @@ use crate::error::{
 };
 use crate::identifiers::ProjectIdentifier;
 use crate::rest::client::RestClient;
+use crate::rest::escape_url_component;
 use crate::rest::json::{decode_json, encode_json};
 use crate::rest::projects_prefix;
 use crate::rest::rejection::{reason_message, service_error};
 use crate::rest::request::{Request, RequestStart, send};
 use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, RetryDelays, classify, retryable_failure};
-use crate::rest::url::escape_url_component;
 use crate::runtime::DetachedTask;
 
 /// The server-side wait for a query whose job reference is already registered.

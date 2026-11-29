@@ -28,7 +28,7 @@ use crate::query::ExecutionContext;
 use crate::rest::jobs::next_identity;
 use crate::rest::json::encode_json;
 use crate::rest::request::Request;
-use crate::rest::url::{escape_resource_path, escape_url_component};
+use crate::rest::{escape_resource_path, escape_url_component};
 
 /// A `requestId` allows letters, digits, `_` and `-`, at most 40 characters, which this prefix and
 /// [`next_identity`]'s 32 hex digits keep to.
