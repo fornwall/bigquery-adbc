@@ -7,11 +7,12 @@ use adbc_core::{CancelHandle as _, Connection as _, Statement as _};
 use arrow_schema::{DataType, Field, Schema};
 use serde_json::{Value as JsonValue, json};
 
-use super::{decode_polled_job, decode_resolved_job, wait_for_submitted};
-use crate::cancellation::OperationCancelHandle;
+use super::{LoadOrCopyJob, decode_polled_job, decode_resolved_job, wait_for_submitted};
+use crate::cancellation::{Operation, OperationCancelHandle};
 use crate::error::{DETAIL_JOB_ERROR_REASON, DETAIL_JOB_ID};
-use crate::rest::jobs::JobReference;
+use crate::rest::jobs::{JobClient, JobReference};
 use crate::rest::retry::MAX_ATTEMPTS;
+use crate::runtime::SharedRuntime;
 use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::cancellation::{job_client, operation_at};
 use crate::test_support::driver::{test_connection_at, unlocated_connection_at};
@@ -27,6 +28,23 @@ const WHAT: &str = "table copy";
 
 fn requested() -> JobReference {
     JobReference::new("billing-project", Some("EU"), "job-1".to_owned())
+}
+
+/// Waits for [`requested`], whose submission was answered with `status`.
+fn wait(
+    runtime: &SharedRuntime,
+    client: &JobClient,
+    operation: &Operation,
+    status: &JsonValue,
+) -> Result<LoadOrCopyJob> {
+    let body = json!({"jobReference": requested(), "status": status}).to_string();
+    runtime.block_on(wait_for_submitted(
+        client,
+        operation,
+        &requested(),
+        body.as_bytes(),
+        WHAT,
+    ))
 }
 
 #[test]
@@ -104,35 +122,25 @@ fn a_polled_job_reports_a_state_it_cannot_act_on() {
 
 #[test]
 fn a_wait_outlasts_failed_polls_and_leaves_the_job_alone() {
-    let polled = |state| {
-        json!({
-            "jobReference": {"projectId": "billing-project", "jobId": "job-1", "location": "EU"},
-            "status": {"state": state}
-        })
-    };
     let unavailable = (
         503,
         json!({"error": {"code": 503, "message": "unavailable", "status": "UNAVAILABLE"}}),
     );
     let mut responses = vec![unavailable; 2 * MAX_ATTEMPTS as usize + 1];
-    responses.push((200, polled("DONE")));
+    responses.push(ok(
+        json!({"jobReference": requested(), "status": {"state": "DONE"}}),
+    ));
     let staged = responses.len();
     let (endpoint, server) = capture_requests_until_stopped(responses);
     let (runtime, client) = job_client(&endpoint);
     let client = client.with_wait_outage(Duration::from_secs(600));
     let (cancellation, operation) = operation_at(&runtime, &endpoint);
-    let mut running = polled("RUNNING");
-    running["status"]["errorResult"] = json!({"reason": "invalid", "message": "not terminal"});
+    let running = json!({
+        "state": "RUNNING",
+        "errorResult": {"reason": "invalid", "message": "not terminal"},
+    });
 
-    let finished = runtime
-        .block_on(wait_for_submitted(
-            &client,
-            &operation,
-            &requested(),
-            &serde_json::to_vec(&running).unwrap(),
-            WHAT,
-        ))
-        .unwrap();
+    let finished = wait(&runtime, &client, &operation, &running).unwrap();
 
     assert!(finished.status.as_ref().unwrap().is_done());
     // Delivers synchronously any cancellation still claimable, so none can be missed below.
@@ -167,21 +175,9 @@ fn a_failed_wait_links_its_job() {
         let (endpoint, server) = capture_requests_until_stopped(responses);
         let (runtime, client) = job_client(&endpoint);
         let (cancellation, operation) = operation_at(&runtime, &endpoint);
-        let submitted = json!({
-            "jobReference": {"projectId": "billing-project", "jobId": "job-1", "location": "EU"},
-            "status": {"state": "RUNNING"}
-        })
-        .to_string();
 
-        let failure = runtime
-            .block_on(wait_for_submitted(
-                &client,
-                &operation,
-                &requested(),
-                submitted.as_bytes(),
-                WHAT,
-            ))
-            .unwrap_err();
+        let running = json!({"state": "RUNNING"});
+        let failure = wait(&runtime, &client, &operation, &running).unwrap_err();
 
         assert_failure(
             &failure,
@@ -210,17 +206,7 @@ fn a_completed_job_reports_its_authoritative_error_first() {
     let (runtime, client) = job_client(UNREACHABLE_ENDPOINT);
     let failure_for = |status| {
         let (_cancellation, operation) = operation_at(&runtime, UNREACHABLE_ENDPOINT);
-        let body =
-            serde_json::to_vec(&json!({"jobReference": requested(), "status": status})).unwrap();
-        runtime
-            .block_on(wait_for_submitted(
-                &client,
-                &operation,
-                &requested(),
-                &body,
-                WHAT,
-            ))
-            .unwrap_err()
+        wait(&runtime, &client, &operation, &status).unwrap_err()
     };
     let failure = failure_for(json!({
         "state": "DONE",
@@ -266,7 +252,7 @@ fn a_completed_job_reports_its_row_count_when_bigquery_gives_one() {
             None,
         ),
     ] {
-        let job: super::LoadOrCopyJob =
+        let job: LoadOrCopyJob =
             serde_json::from_str(&format!(r#"{{"statistics":{statistics}}}"#)).unwrap();
         assert_eq!((job.output_rows(), job.copied_rows()), (loaded, copied));
     }
