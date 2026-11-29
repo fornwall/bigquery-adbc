@@ -30,18 +30,9 @@ fn execution_at(runtime: &SharedRuntime, endpoint: &str) -> ExecutionContext {
 
 /// An execution whose REST requests reach `endpoint` and whose read sessions reach `storage`.
 fn execution_with_storage(runtime: &SharedRuntime, endpoint: &str, storage: &str) -> ExecutionContext {
-    let mut config = crate::config::DatabaseConfig {
-        authentication_type: crate::BigQueryAuthenticationType::Anonymous,
-        ..crate::config::DatabaseConfig::default()
-    };
-    for kind in ServiceEndpointKind::ALL {
-        let endpoint = match kind {
-            ServiceEndpointKind::BigQuery => endpoint,
-            ServiceEndpointKind::Storage => storage,
-            _ => crate::test_support::UNREACHABLE_ENDPOINT,
-        };
-        config.endpoints.set(kind, Some(endpoint));
-    }
+    let mut config = crate::clients::test_config();
+    config.endpoints.set(ServiceEndpointKind::BigQuery, Some(endpoint));
+    config.endpoints.set(ServiceEndpointKind::Storage, Some(storage));
     ExecutionContext {
         state: ClientState::new(&config),
         ..execution_at(runtime, endpoint)

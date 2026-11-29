@@ -19,7 +19,7 @@ use tokio::sync::Notify;
 use super::write::NORMALIZED_ROWS;
 use crate::cancellation::{Cancellation, Operation, OperationCancelHandle};
 use crate::clients::ClientState;
-use crate::config::{DatabaseConfig, ServiceEndpointKind};
+use crate::config::ServiceEndpointKind;
 use crate::error::{DETAIL_HTTP_STATUS, DETAIL_REASON};
 use crate::identifiers::ProjectIdentifier;
 use crate::ingest::{IngestContext, IngestOptions, TablePlan, Target, execute_ingest, resolve_table, validate_ingest};
@@ -190,10 +190,7 @@ fn ingest_against_mocks(
     let (endpoint, server) = capture_requests_until_stopped(responses);
     let runtime = new_runtime().unwrap();
     let storage = StorageMock::start(&runtime, plan);
-    let mut config = DatabaseConfig {
-        authentication_type: crate::BigQueryAuthenticationType::Anonymous,
-        ..DatabaseConfig::default()
-    };
+    let mut config = crate::clients::test_config();
     config.endpoints.set(ServiceEndpointKind::BigQuery, Some(endpoint));
     config
         .endpoints

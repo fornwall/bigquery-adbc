@@ -704,16 +704,8 @@ mod mock_reads {
                         plan.read_breaks = vec![(0, UNAVAILABLE), (3, UNAVAILABLE)];
                     }
                 });
-                let mut config = crate::config::DatabaseConfig {
-                    authentication_type: crate::BigQueryAuthenticationType::Anonymous,
-                    user_agent: caller.map(Arc::from),
-                    ..crate::config::DatabaseConfig::default()
-                };
-                for kind in ServiceEndpointKind::ALL {
-                    config
-                        .endpoints
-                        .set(kind, Some(crate::test_support::UNREACHABLE_ENDPOINT));
-                }
+                let mut config = crate::clients::test_config();
+                config.user_agent = caller.map(Arc::from);
                 config
                     .endpoints
                     .set(ServiceEndpointKind::Storage, Some(mock.endpoint()));

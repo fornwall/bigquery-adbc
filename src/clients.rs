@@ -300,8 +300,9 @@ fn unauthenticated_remedy(settings: &DatabaseConfig) -> Option<String> {
     }
 }
 
+/// An anonymous configuration whose every service endpoint is unreachable.
 #[cfg(test)]
-fn test_config() -> DatabaseConfig {
+pub(crate) fn test_config() -> DatabaseConfig {
     let mut config = DatabaseConfig {
         authentication_type: crate::BigQueryAuthenticationType::Anonymous,
         ..DatabaseConfig::default()
