@@ -2,7 +2,6 @@
 //!
 //! [`options`] implements ADBC `Optionable` and dispatches statement option keys.
 
-mod binding;
 mod operations;
 mod options;
 mod parameter_stream;
@@ -38,11 +37,11 @@ use crate::{
     BigQueryStatementOption,
 };
 
-use binding::{BoundStream, ParameterBinding};
 pub(crate) use operations::OptionOnlyOutcome;
 use operations::{OptionOnlyOperation, StatementMode};
 use parameter_stream::{
-    ParameterRows, ParameterizedRecordBatchReader, add_rows_affected, require_same_result_schema,
+    BoundStream, ParameterBinding, ParameterRows, ParameterizedRecordBatchReader,
+    add_rows_affected, require_same_result_schema,
 };
 use sql_text::{normalize_sql, require_sql};
 
