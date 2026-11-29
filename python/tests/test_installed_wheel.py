@@ -70,29 +70,22 @@ def test_native_database_handle_loads_and_closes(explicit_entrypoint: bool) -> N
     if not explicit_entrypoint:
         del options["entrypoint"]
 
-    database = adbc_driver_manager.AdbcDatabase(**options)
-    try:
+    with adbc_driver_manager.AdbcDatabase(**options) as database:
         assert database.get_option("uri") == options["uri"]
         assert database.get_option(driver.DatabaseOptions.AUTHENTICATION_TYPE) == driver.AuthenticationType.ANONYMOUS
-    finally:
-        database.close()
 
 
 def test_native_database_reports_an_unset_uri_as_not_found() -> None:
-    """The public connect() API supports configuration entirely through options."""
-
-    database = driver.connect(
+    # The public connect() API supports configuration entirely through options.
+    with driver.connect(
         db_kwargs={
             driver.DatabaseOptions.AUTHENTICATION_TYPE: driver.AuthenticationType.ANONYMOUS,
             driver.DatabaseOptions.PROJECT_ID: "offline-wheel-test",
         }
-    )
-    try:
+    ) as database:
         with pytest.raises(adbc_driver_manager.ProgrammingError) as error:
             database.get_option("uri")
         assert error.value.status_code == adbc_driver_manager.AdbcStatusCode.NOT_FOUND
-    finally:
-        database.close()
 
 
 @pytest.mark.skipif(
@@ -255,12 +248,7 @@ def test_native_user_authentication_options_build_credentials() -> None:
 
 def test_invalid_database_option_has_a_useful_error() -> None:
     with pytest.raises(adbc_driver_manager.NotSupportedError) as error:
-        adbc_driver_manager.AdbcDatabase(
-            driver=driver.driver_path(),
-            entrypoint=driver.ENTRYPOINT,
-            uri="bigquery:///offline-wheel-test",
-            **{"bigquery.invalid_option": "invalid"},
-        )
+        adbc_driver_manager.AdbcDatabase(**_offline_options(**{"bigquery.invalid_option": "invalid"}))
 
     assert "bigquery.invalid_option" in str(error.value)
     assert error.value.status_code == adbc_driver_manager.AdbcStatusCode.NOT_IMPLEMENTED
@@ -374,9 +362,7 @@ def offline_cursor() -> Iterator[dbapi.Cursor]:
         yield cursor
 
 
-def test_dbapi_cursor_has_no_result_set_before_execute(
-    offline_cursor: dbapi.Cursor,
-) -> None:
+def test_dbapi_cursor_has_no_result_set_before_execute(offline_cursor: dbapi.Cursor) -> None:
     # PEP 249 values for a cursor with no result set.
     assert offline_cursor.description is None
     assert offline_cursor.rowcount == -1
