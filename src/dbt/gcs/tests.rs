@@ -8,24 +8,21 @@ use crate::test_support::http::{capture_requests, ok};
 use crate::test_support::options::set_option;
 use crate::{BigQueryDatabaseOption, BigQueryStatementOption};
 
-/// A test connection whose Cloud Storage calls go to `endpoint`. BigQuery points at a closed
-/// port, so a stray BigQuery request fails rather than reaching the mock.
-fn connection_writing_objects_to(endpoint: String) -> crate::BigQueryConnection {
-    test_connection_with(
-        "http://127.0.0.1:1",
-        [(BigQueryDatabaseOption::GcsEndpoint.into(), endpoint.into())],
-    )
-}
-
 /// The object write dbt 2.0 configures for a python model: the bucket, the object name, and
 /// the source when it is non-empty. dbt finalizes the statement with a real, executable query,
-/// which must not run.
+/// which must not run. Cloud Storage calls go to `endpoint`; BigQuery points at a closed port, so
+/// a stray BigQuery request fails rather than reaching the mock.
 fn write_statement(
-    connection: &mut crate::BigQueryConnection,
+    endpoint: &str,
     object_name: &str,
     content: Option<&str>,
 ) -> crate::BigQueryStatement {
-    let mut statement = connection.new_statement().unwrap();
+    let mut statement = test_connection_with(
+        "http://127.0.0.1:1",
+        [(BigQueryDatabaseOption::GcsEndpoint.into(), endpoint.into())],
+    )
+    .new_statement()
+    .unwrap();
     let mut options = vec![
         (BigQueryStatementOption::WriteGcsBucket, "dbt-python"),
         (BigQueryStatementOption::WriteGcsObjectName, object_name),
@@ -46,8 +43,7 @@ fn dbt_write_gcs_uploads_the_model_source_in_one_multipart_insert() {
     let (endpoint, captured) = capture_requests(vec![ok(
         json!({"kind": "storage#object", "bucket": "dbt-python", "name": "analytics/m.py"}),
     )]);
-    let mut connection = connection_writing_objects_to(endpoint);
-    let mut statement = write_statement(&mut connection, "analytics/my model.py", Some(CONTENT));
+    let mut statement = write_statement(&endpoint, "analytics/my model.py", Some(CONTENT));
 
     assert_eq!(
         execute_option_only(&mut statement),
@@ -138,9 +134,8 @@ fn a_half_configured_write_names_the_option_it_is_missing() {
 #[test]
 fn a_bucket_that_would_reshape_the_upload_url_is_refused() {
     let (endpoint, captured) = capture_requests(vec![ok(json!({"kind": "storage#object"}))]);
-    let mut connection = connection_writing_objects_to(endpoint);
     for bucket in [".", "..", "dbt/python"] {
-        let mut statement = write_statement(&mut connection, "a/b.py", None);
+        let mut statement = write_statement(&endpoint, "a/b.py", None);
         set_option(
             &mut statement,
             BigQueryStatementOption::WriteGcsBucket,
@@ -154,7 +149,7 @@ fn a_bucket_that_would_reshape_the_upload_url_is_refused() {
         );
     }
 
-    let mut statement = write_statement(&mut connection, "a/b.py", None);
+    let mut statement = write_statement(&endpoint, "a/b.py", None);
     set_option(
         &mut statement,
         BigQueryStatementOption::WriteGcsBucket,
@@ -179,8 +174,7 @@ fn a_failed_upload_reports_the_service_status_over_the_wire() {
         403,
         json!({"error": {"code": 403, "message": "storage.objects.create denied"}}),
     )]);
-    let mut connection = connection_writing_objects_to(endpoint);
-    let mut statement = write_statement(&mut connection, "a/b.py", None);
+    let mut statement = write_statement(&endpoint, "a/b.py", None);
     let error = statement.execute_update().unwrap_err();
     assert_failure(
         &error,
@@ -199,8 +193,7 @@ fn a_transiently_failed_upload_is_resent_and_unset_content_is_an_empty_object() 
         (503, json!({"error": {"code": 503, "message": "Try again"}})),
         ok(json!({"kind": "storage#object"})),
     ]);
-    let mut connection = connection_writing_objects_to(endpoint);
-    let mut statement = write_statement(&mut connection, "a/b.py", None);
+    let mut statement = write_statement(&endpoint, "a/b.py", None);
     assert_eq!(statement.execute_update().unwrap(), None);
 
     let requests = captured.served(2);
