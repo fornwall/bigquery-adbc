@@ -180,11 +180,6 @@ pub(crate) fn insert_extension_metadata(kind: BigQueryType, metadata: &mut Metad
     }
 }
 
-/// Whether a field's Arrow extension name selects its BigQuery type, as JSON and GEOGRAPHY do.
-pub(crate) fn has_bigquery_extension(field: &Field) -> bool {
-    extension_type(field).is_some()
-}
-
 /// Whether a field's `BIGQUERY:type` metadata names a type other than the one its Arrow extension
 /// implies. The metadata decides the field's type (see [`scalar_arrow_field_type`]).
 pub(crate) fn extension_overridden_by_metadata(field: &Field) -> bool {
@@ -198,7 +193,7 @@ pub(crate) fn extension_overridden_by_metadata(field: &Field) -> bool {
 
 /// The BigQuery type a field's Arrow extension name implies; the inverse of
 /// [`insert_extension_metadata`].
-fn extension_type(field: &Field) -> Option<BigQueryType> {
+pub(crate) fn extension_type(field: &Field) -> Option<BigQueryType> {
     match field.metadata().get(ARROW_EXTENSION_NAME_KEY)?.as_str() {
         JSON_EXTENSION_NAME => Some(BigQueryType::Json),
         GEOGRAPHY_EXTENSION_NAME => Some(BigQueryType::Geography),

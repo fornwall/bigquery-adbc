@@ -21,7 +21,7 @@ use crate::types::decimal::{
 use crate::types::{
     ARROW_EXTENSION_METADATA_KEY, ARROW_EXTENSION_NAME_KEY, BIGQUERY_TYPE_METADATA_KEY, BigQueryType, INGEST_FIELD,
     RangeElement, array_item_field, canonical_scalar_data_type, case_duplicate, decimal_metadata_type_hint,
-    extension_overridden_by_metadata, folded_name, has_bigquery_extension, nested_array_error, range_field_element,
+    extension_overridden_by_metadata, extension_type, folded_name, nested_array_error, range_field_element,
     scalar_arrow_field_type, validate_schema_nesting,
 };
 use crate::{BIGQUERY_FIELD_METADATA_MAX_LENGTH, BIGQUERY_FIELD_METADATA_PRECISION, BIGQUERY_FIELD_METADATA_SCALE};
@@ -92,7 +92,7 @@ fn normalize_field_with_decimal_type(
     // An extension annotation is a contract on its storage type, and Storage Write refuses a
     // known one, such as `arrow.uuid`, on storage that breaks it, or an `arrow.json` one on the
     // STRING column that `BIGQUERY:type` metadata chose instead.
-    if (&data_type != field.data_type() && !has_bigquery_extension(field)) || extension_overridden_by_metadata(field) {
+    if (&data_type != field.data_type() && extension_type(field).is_none()) || extension_overridden_by_metadata(field) {
         metadata.remove(ARROW_EXTENSION_NAME_KEY);
         metadata.remove(ARROW_EXTENSION_METADATA_KEY);
     }

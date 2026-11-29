@@ -14,7 +14,7 @@ use crate::error::{invalid_argument, invalid_data};
 use crate::rest::model::{TableFieldSchema, TableSchema};
 use crate::types::decimal::{BigQueryDecimalType, bigquery_decimal_data_type};
 use crate::types::schema::convert_field;
-use crate::types::{BIGQUERY_TYPE_METADATA_KEY, BigQueryType, has_bigquery_extension};
+use crate::types::{BIGQUERY_TYPE_METADATA_KEY, BigQueryType, extension_type};
 use crate::{BIGQUERY_FIELD_METADATA_MAX_LENGTH, BIGQUERY_FIELD_METADATA_PRECISION, BIGQUERY_FIELD_METADATA_SCALE};
 
 use super::schema::{canonical_mode, resolve_column};
@@ -160,7 +160,7 @@ fn with_column_decimal(values: &Field, column: &TableFieldSchema) -> Result<Fiel
 /// Metadata on either the value or enclosing column can exclude logical types such as JSON.
 fn with_column_length(values: &Field, field: &Field, column: &TableFieldSchema) -> Field {
     let typed = |field: &Field| {
-        has_bigquery_extension(field)
+        extension_type(field).is_some()
             || field
                 .metadata()
                 .get(BIGQUERY_TYPE_METADATA_KEY)
