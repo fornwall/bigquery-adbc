@@ -36,7 +36,7 @@ and phase artifacts in `integration/dbt/target/<mode>/phases/`.
 [coverage.json](coverage.json) lists the expected nodes. The suite checks compiled artifacts,
 warehouse contents, types, partitioning, labels and adapter responses. It exercises forced REST
 pagination, Storage Read, authorized views, partition copies, a Cloud Storage upload and a
-rejected Dataproc submission. Successful Python models still have mock coverage only.
+rejected Dataproc submission. Successful Python models have mock coverage only.
 
 The comparison allows the canonical driver to lose precision and scale on the parameterized
 decimal seed column. Two fixtures also account for canonical-driver behavior:

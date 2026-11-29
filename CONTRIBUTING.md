@@ -89,7 +89,7 @@ invariants in a preceding `// SAFETY:` comment on each unsafe block or implement
 
 Run the affected fuzz targets after IPC or REST decoder changes. Run Miri for FFI changes.
 Use the nightly toolchain pinned in [CI](.github/workflows/ci.yml) and install `cargo-fuzz` for
-fuzzing. Select the same nightly for these commands.
+fuzzing.
 
 ```sh
 nightly=nightly-2026-11-28

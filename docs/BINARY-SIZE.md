@@ -28,9 +28,8 @@ target and linker flags with each artifact. Use the same build path for comparis
 ## Release optimization level
 
 The [release profile](../Cargo.toml) uses `opt-level = "z"`, fat LTO and one codegen unit. Build
-the `cdylib` alone to enable fat LTO. On x86-64 Linux with Rust 1.100.0, the size profile saved
-21.5% and increased local wide-row JSON decoding time. These are measurements of the two named
-revisions.
+the `cdylib` alone to enable fat LTO. Measured at the two revisions below on x86-64 Linux with
+Rust 1.100.0, the size profile saved 21.5% and slowed local wide-row JSON decoding.
 
 | Revision | Optimization | Stripped bytes | Wide REST decode |
 | --- | --- | ---: | ---: |

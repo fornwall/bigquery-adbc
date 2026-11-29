@@ -158,8 +158,8 @@ defaults follow subsequent connection changes unless explicitly set on the state
 ## Supported types
 
 Result and table-schema fields carry a GoogleSQL type literal in `BIGQUERY:type`. A list carries
-`ARRAY<T>` on its field and `T` on its item. RANGE accepts DATE, DATETIME or TIMESTAMP elements. Use GoogleSQL spelling for input
-annotations.
+`ARRAY<T>` on its field and `T` on its item. RANGE accepts DATE, DATETIME or TIMESTAMP elements.
+Use GoogleSQL spelling for input annotations.
 
 | BigQuery type | Arrow type |
 | --- | --- |

@@ -14,10 +14,10 @@ The [driver reference](REFERENCE.md) lists supported operations and input types.
 | Area | What has been tested |
 | --- | --- |
 | External identity providers | Workload and workforce token exchange, refresh and failure handling have mock coverage only. |
-| dbt Python models | Mocks cover successful Dataproc and Vertex AI jobs. Live tests cover a Cloud Storage upload and rejected Dataproc submission. Successful execution and Dataproc request-ID deduplication still lack live coverage. |
+| dbt Python models | Mocks cover successful Dataproc and Vertex AI jobs. Live tests cover a Cloud Storage upload and rejected Dataproc submission. Successful execution and Dataproc request-ID deduplication lack live coverage. |
 | Patched dbt | CI checks driver loading. The live suite runs manually on Linux with ADC. Other profile authentication methods lack end-to-end coverage. Installer and self-update tests run only on Linux. |
 | Lost submissions | Mocks cover the wording used to recover a replayed `jobs.query` and a refused `jobs.insert` replay after a lost response. The [regional recovery test](../tests/bigquery/regional_recovery.rs) does not establish that BigQuery returns those responses. |
-| BigLake Iceberg | Live tests cover dataset resolution for four-part names. Writing and reading an Iceberg destination still require a project with a BigLake catalog. |
+| BigLake Iceberg | Live tests cover dataset resolution for four-part names. Writing and reading an Iceberg destination require a project with a BigLake catalog. |
 
 ## Emulator coverage
 

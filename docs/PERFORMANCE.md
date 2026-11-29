@@ -71,9 +71,9 @@ below are medians and ranges of three runs per driver. Warehouse execution overl
 
 ## Reading and writing batches
 
-A complete first result page uses REST. A continuation token selects Storage Read when available.
-In two alternating live runs with caching disabled, the read path made the following difference
-for ordered rows from `SELECT n FROM UNNEST(GENERATE_ARRAY(1, N)) AS n ORDER BY n`:
+In two alternating live runs with caching disabled, the [read path](REFERENCE.md#reading-large-results-through-the-storage-read-api)
+made the following difference for ordered rows from
+`SELECT n FROM UNNEST(GENERATE_ARRAY(1, N)) AS n ORDER BY n`:
 
 | Rows | Storage Read | Forced REST |
 | ---: | ---: | ---: |
