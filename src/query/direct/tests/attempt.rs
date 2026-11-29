@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// The destination table option set to `value`.
+fn destination(value: &str) -> Option<crate::query::QualifiedTableName> {
+    QueryDefaults::default()
+        .table_option("destination", value)
+        .unwrap()
+}
+
 /// A transport failure can lose the response to a `jobs.query` BigQuery accepted; its replay then
 /// gets 409 `duplicate` naming the job, whose results the query reads instead of failing.
 #[test]
@@ -260,15 +267,7 @@ fn non_dry_insert_without_location_polls_where_bigquery_ran_the_job() {
 fn a_lost_destination_insert_without_location_is_found_in_the_destination_dataset() {
     let plan = plan_at(
         StatementQueryOptions {
-            destination_table: Some(
-                crate::query::QualifiedTableName::parse_option(
-                    BigQueryStatementOption::DestinationTable.as_str(),
-                    "project.dataset.destination",
-                    None,
-                    None,
-                )
-                .unwrap(),
-            ),
+            destination_table: destination("project.dataset.destination"),
             ..StatementQueryOptions::default()
         },
         None,
@@ -372,15 +371,7 @@ fn non_dry_insert_requires_and_uses_the_exact_caller_job_id() {
 #[test]
 fn destination_insert_requests_no_rows_and_drops_an_unexpected_page() {
     let plan = plan(StatementQueryOptions {
-        destination_table: Some(
-            crate::query::QualifiedTableName::parse_option(
-                BigQueryStatementOption::DestinationTable.as_str(),
-                "project.dataset.destination",
-                None,
-                None,
-            )
-            .unwrap(),
-        ),
+        destination_table: destination("project.dataset.destination"),
         ..StatementQueryOptions::default()
     });
     let job_id = plan.job_id().unwrap().to_owned();

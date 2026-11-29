@@ -48,6 +48,13 @@ fn simple_plan(options: &StatementQueryOptions) -> QueryPlan {
     )
 }
 
+/// The destination table option set to `value`.
+fn destination(value: &str) -> Option<QualifiedTableName> {
+    QueryDefaults::default()
+        .table_option("destination", value)
+        .unwrap()
+}
+
 fn request_body(plan: &QueryPlan) -> Value {
     match &plan.identity {
         QueryIdentity::Request(id) => {
@@ -175,20 +182,15 @@ fn jobs_query_preserves_every_shared_option_and_required_job_mode() {
 
 #[test]
 fn each_job_only_option_selects_jobs_insert() {
-    let destination = QualifiedTableName::parse_option(
-        crate::BigQueryStatementOption::DestinationTable.as_str(),
-        "destination-project.destination_dataset.destination_table",
-        None,
-        None,
-    )
-    .unwrap();
     let forcing_options = [
         StatementQueryOptions {
             dry_run: true,
             ..StatementQueryOptions::default()
         },
         StatementQueryOptions {
-            destination_table: Some(destination),
+            destination_table: destination(
+                "destination-project.destination_dataset.destination_table",
+            ),
             ..StatementQueryOptions::default()
         },
         StatementQueryOptions {
@@ -231,15 +233,7 @@ fn qualified_destinations_reach_the_job_configuration() {
         ),
     ] {
         let options = StatementQueryOptions {
-            destination_table: Some(
-                QualifiedTableName::parse_option(
-                    crate::BigQueryStatementOption::DestinationTable.as_str(),
-                    value,
-                    None,
-                    None,
-                )
-                .unwrap(),
-            ),
+            destination_table: destination(value),
             ..StatementQueryOptions::default()
         };
         let job = request_body(&simple_plan(&options));
@@ -259,15 +253,7 @@ fn qualified_destinations_reach_the_job_configuration() {
 #[test]
 fn jobs_insert_is_the_exact_compact_job_envelope() {
     let options = StatementQueryOptions {
-        destination_table: Some(
-            QualifiedTableName::parse_option(
-                crate::BigQueryStatementOption::DestinationTable.as_str(),
-                "destination-project.destination_dataset.destination_table",
-                None,
-                None,
-            )
-            .unwrap(),
-        ),
+        destination_table: destination("destination-project.destination_dataset.destination_table"),
         create_disposition: BigQueryCreateDisposition::CreateNever,
         write_disposition: BigQueryWriteDisposition::WriteAppend,
         maximum_bytes_billed: 123,
