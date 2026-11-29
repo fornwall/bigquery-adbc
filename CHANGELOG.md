@@ -6,6 +6,9 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 - A bulk ingest failure that names a BigQuery job keeps the job's console link at the end of
   its message, after what the ingest says about the target's rows.
+- A failed manual-transaction `BEGIN`, `COMMIT` or `ROLLBACK` that names a BigQuery job keeps
+  the job's console link at the end of its message, after what the driver says about the
+  transaction and its session.
 - Authorized-view grants recognize the same view by numeric or canonical project ID. Numeric
   view IDs require `bigquery.tables.list` on the view's dataset.
 - Each Storage Read result gets its own connection, so a paused reader cannot block another.

@@ -92,6 +92,19 @@ fn statements(requests: &[CapturedRequest]) -> Vec<&str> {
         .collect()
 }
 
+/// Asserts that `failure` ends with its job's console link, after everything the driver said
+/// about the transaction and session, as `append_remedy` keeps it.
+fn assert_job_link_last(failure: &adbc_core::error::Error) {
+    let message = &failure.message;
+    let link = message
+        .find(" (Query: https://console.cloud.google.com/bigquery?")
+        .unwrap_or_else(|| panic!("the failure links its job: {message}"));
+    assert!(
+        message[link..].ends_with("&page=queryresults)") && !message[link..].contains(';'),
+        "{message}"
+    );
+}
+
 /// A released connection ends its session rather than leaving its open transaction's locks to
 /// BigQuery's session timeout. dbt 2.0 links the driver as an rlib inside its own Tokio runtime,
 /// so a release can land on a worker thread where `block_on` panics; the cleanup still runs.
@@ -232,6 +245,7 @@ fn finding_the_transaction_gone_ends_the_session_and_the_next_statement_starts_a
         }
         .unwrap_err();
         assert_failure(&failure, Status::InvalidState, fragments);
+        assert_job_link_last(&failure);
         assert_eq!(
             option_string(&connection, OptionConnection::AutoCommit),
             ADBC_OPTION_VALUE_DISABLED
@@ -963,6 +977,7 @@ fn a_begin_without_a_verdict_ends_the_session_rather_than_wedging_it() {
         Status::IO,
         &["whether the transaction began is unknown"],
     );
+    assert_job_link_last(&failure);
     execute(&mut connection, sql).unwrap();
     drop(connection);
     assert_sql_after_preamble(

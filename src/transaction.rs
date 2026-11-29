@@ -11,7 +11,7 @@ use tokio::sync::oneshot;
 use crate::cancellation::Operation;
 use crate::clients::DatasetKey;
 use crate::diag::diag;
-use crate::error::{driver_defect, error, has_job_verdict, invalid_state};
+use crate::error::{append_remedy, driver_defect, error, has_job_verdict, invalid_state};
 use crate::query::{
     ExecutionContext, QueryContext, QueryDefaults, begin_in_new_session, execute_driver_statement,
 };
@@ -630,11 +630,13 @@ impl<'a> TransactionContext<'a> {
                 Err(source) if !outcome_unknown(&source) => return Err((source, Some(session_id))),
                 Err(mut source) => {
                     let end = self.abort(&session_id).describe();
-                    source.message = format!(
-                        "{}; whether the transaction began is unknown, so the driver gave up the \
-                         session, with its temporary tables and variables. {end} and the next \
-                         statement opens a new one",
-                        source.message
+                    append_remedy(
+                        &mut source,
+                        &format!(
+                            "whether the transaction began is unknown, so the driver gave up the \
+                             session, with its temporary tables and variables. {end} and the next \
+                             statement opens a new one"
+                        ),
                     );
                     return Err((source, None));
                 }

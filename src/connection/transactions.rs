@@ -4,6 +4,7 @@
 use adbc_core::error::{Result, Status};
 
 use super::BigQueryConnection;
+use crate::error::append_remedy;
 use crate::query::ExecutionContext;
 use crate::transaction::{
     FinishAction, FinishTransaction, SessionEnd, SessionRelease, TransactionContext,
@@ -120,10 +121,9 @@ fn ended_session_error(
     } else {
         "ending the session discards the transaction's changes"
     };
-    failure.message = format!(
-        "{}; {what}. {} and {next}",
-        failure.message,
-        ended.describe()
+    append_remedy(
+        &mut failure,
+        &format!("{what}. {} and {next}", ended.describe()),
     );
     failure
 }
