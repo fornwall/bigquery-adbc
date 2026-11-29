@@ -148,17 +148,12 @@ fn record_batch_decodes_every_documented_interval_layout() {
     ];
     let nodes = [(3, 1), (3, 1), (3, 1), (4, 1)];
     let body_length = i64::try_from(body.len()).unwrap();
-    let encoded_schema = frame_message(
-        &format::encode_schema_fixture(expected.schema().as_ref()).unwrap(),
-        &[],
-    )
-    .unwrap();
     let encoded_batch = frame_message(
         &format::encode_record_batch(3, &nodes, &buffers, body_length),
         &body,
     )
     .unwrap();
-    let decoded_schema = decode_schema(&encoded_schema).unwrap();
+    let decoded_schema = decode_schema(&encode_schema_fixture(&expected.schema())).unwrap();
     assert_eq!(
         &decode_record_batch_message(&Buffer::from(encoded_batch), decoded_schema).unwrap(),
         &expected
