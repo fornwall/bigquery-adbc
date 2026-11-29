@@ -80,30 +80,44 @@ fn prepare(handle: &mut AdbcStatement) -> (AdbcStatusCode, Option<String>) {
     call(|error| unsafe { statement_prepare(handle, error) })
 }
 
-/// `AdbcStatementBind`, which takes ownership of both structs whatever it returns.
+/// `AdbcStatementBind`, which must consume both structs whatever it returns (adbc.h:2100-2102):
+/// callers free neither, so a struct left populated would leak once per bind.
+#[track_caller]
 fn bind(
     handle: &mut AdbcStatement,
     values: &mut FFI_ArrowArray,
     schema: &mut FFI_ArrowSchema,
 ) -> (AdbcStatusCode, Option<String>) {
-    call(|error| {
+    let outcome = call(|error| {
         // SAFETY: The handle is exclusively borrowed, and each struct is released or a live Arrow
         // export whose ownership the call takes. A caller that edited an export's metadata makes
         // sure the driver refuses it before reading memory the edit misdescribes.
         unsafe { statement_bind(handle, values, schema, error) }
-    })
+    });
+    assert!(
+        values.release().is_none() && schema.release().is_none(),
+        "Bind must consume both structs: {outcome:?}"
+    );
+    outcome
 }
 
-/// `AdbcStatementBindStream`, which takes ownership of the stream whatever it returns.
+/// `AdbcStatementBindStream`, which must consume the stream whatever it returns
+/// (adbc.h:2114-2116).
+#[track_caller]
 fn bind_stream(
     handle: &mut AdbcStatement,
     stream: &mut FFI_ArrowArrayStream,
 ) -> (AdbcStatusCode, Option<String>) {
-    call(|error| {
+    let outcome = call(|error| {
         // SAFETY: The handle is exclusively borrowed and the stream is live, with callbacks that
         // match its private data or that the driver rejects before calling them.
         unsafe { statement_bind_stream(handle, stream, error) }
-    })
+    });
+    assert!(
+        stream.release().is_none(),
+        "BindStream must consume the stream: {outcome:?}"
+    );
+    outcome
 }
 
 /// A well-formed bind on `handle`, which a statement that was not poisoned accepts.
@@ -141,10 +155,6 @@ fn bindable_stream() -> FFI_ArrowArrayStream {
         std::iter::once(Ok(batch)),
         schema,
     )))
-}
-
-fn consumed(values: &FFI_ArrowArray, schema: &FFI_ArrowSchema) -> bool {
-    values.release().is_none() && schema.release().is_none()
 }
 
 #[test]
@@ -279,28 +289,19 @@ fn prepare_requires_a_query_and_accepts_one() {
     release(&mut handle);
 }
 
-/// While a worker holds the dispatch turn, `statement_cancel` still reaches the driver's cancel
-/// handle promptly. With no operation in flight it reports `InvalidState`.
-#[test]
-fn cancel_does_not_wait_for_the_statement_dispatch_turn() {
-    let mut handle = live_handle();
-    let release_turn = hold_the_dispatch_turn::<State>(&raw const handle.private_data);
-    assert_nothing_to_cancel(&mut handle);
-    release_turn();
-    release(&mut handle);
-}
-
 /// adbc.h keeps option getters thread-safe during other calls, and a monitoring thread polls
 /// `adbc.statement.exec.progress` while an execute runs. With a worker holding the dispatch turn,
-/// both progress keys still return what the statement published.
+/// both progress keys still return what the statement published, and `Cancel` still reaches the
+/// statement's own cancel handle.
 #[test]
-fn the_progress_getters_do_not_wait_for_the_statement_dispatch_turn() {
+fn progress_and_cancel_do_not_wait_for_the_statement_dispatch_turn() {
     let state = test_statement();
     publish_progress(&state, 42.0, 84.0);
     let mut handle = handle_for(state);
     let release_turn = hold_the_dispatch_turn::<State>(&raw const handle.private_data);
     assert_eq!(progress_through_the_abi(&mut handle, PROGRESS), 42.0);
     assert_eq!(progress_through_the_abi(&mut handle, MAX_PROGRESS), 84.0);
+    assert_nothing_to_cancel(&mut handle);
     release_turn();
     release(&mut handle);
 }
@@ -336,9 +337,6 @@ fn binds_a_struct_array_and_rejects_anything_else() {
         bind(&mut handle, &mut values, &mut schema).0,
         ADBC_STATUS_OK
     );
-    // adbc.h gives `Bind` ownership of both structs, and callers free neither, so a schema left
-    // populated here would leak once per bind.
-    assert!(consumed(&values, &schema), "both structs must be consumed");
 
     // A bare array is not a set of parameter rows; it is refused, not wrapped in a struct.
     let (mut values, mut schema) = to_ffi(&Int64Array::from(vec![7_i64]).to_data()).unwrap();
@@ -351,32 +349,44 @@ fn binds_a_struct_array_and_rejects_anything_else() {
     release(&mut handle);
 }
 
-/// adbc.h:2100-2102 has the driver release `values`, with no exception for refused calls, so a
-/// null schema must not leak the array, nor a null array the schema.
+/// A null or released input is refused by name and the other input still consumed, since
+/// adbc.h:2100-2102 makes no exception for refused calls. The statement stays usable rather than
+/// poisoned by a panic inside the Arrow importer.
 #[test]
-fn a_refused_bind_still_releases_the_array_it_was_handed() {
+fn a_bind_missing_an_input_is_refused_and_consumes_the_other() {
     let mut handle = live_handle();
-    let (mut values, mut schema) = fresh_bind_arguments();
-    let (array_only, schema_only) = (
-        call(|error| {
-            // SAFETY: The handle and the live export are valid; bind consumes the array even
-            // when rejecting the null schema.
-            unsafe { statement_bind(&raw mut handle, &raw mut values, null(), error) }
-        }),
-        call(|error| {
-            // SAFETY: As above, for the schema and a null array.
-            unsafe { statement_bind(&raw mut handle, null(), &raw mut schema, error) }
-        }),
-    );
-    for ((status, message), missing) in [(array_only, "schema"), (schema_only, "values")] {
-        assert_eq!(status, ADBC_STATUS_INVALID_ARGUMENT);
-        assert_eq!(message, Some(format!("{missing} must not be null")));
+    for (absent, reason) in [
+        (true, "must not be null"),
+        (false, "has already been released"),
+    ] {
+        let (mut values, mut schema) = fresh_bind_arguments();
+        let (mut released_values, mut released_schema) =
+            (FFI_ArrowArray::empty(), FFI_ArrowSchema::empty());
+        let (no_values, no_schema) = if absent {
+            (null(), null())
+        } else {
+            (&raw mut released_values, &raw mut released_schema)
+        };
+        let refusals = [
+            // SAFETY: The handle and live export are valid; bind refuses the null or released
+            // schema before reading it.
+            call(|error| unsafe {
+                statement_bind(&raw mut handle, &raw mut values, no_schema, error)
+            }),
+            // SAFETY: As above, for the array and a live schema.
+            call(|error| unsafe {
+                statement_bind(&raw mut handle, no_values, &raw mut schema, error)
+            }),
+        ];
+        for ((status, message), missing) in refusals.into_iter().zip(["schema", "values"]) {
+            assert_eq!(status, ADBC_STATUS_INVALID_ARGUMENT);
+            assert_eq!(message, Some(format!("{missing} {reason}")));
+        }
+        assert!(values.release().is_none() && schema.release().is_none());
     }
-    assert!(
-        consumed(&values, &schema),
-        "a refused bind must still consume what it was handed"
-    );
-    release(&mut handle);
+    assert_eq!(set_sql(&mut handle, c"SELECT 1;"), ADBC_STATUS_OK);
+    assert_eq!(prepare(&mut handle).0, ADBC_STATUS_OK);
+    finish_usable(handle);
 }
 
 /// The same holds when the handle, not an argument, is refused.
@@ -386,38 +396,8 @@ fn binding_to_a_released_handle_still_releases_what_it_was_handed() {
     let (mut values, mut schema) = fresh_bind_arguments();
     let (status, _) = bind(&mut handle, &mut values, &mut schema);
     assert_eq!(status, ADBC_STATUS_INVALID_STATE);
-    assert!(consumed(&values, &schema));
-
-    let mut stream = bindable_stream();
-    let (status, _) = bind_stream(&mut handle, &mut stream);
+    let (status, _) = bind_stream(&mut handle, &mut bindable_stream());
     assert_eq!(status, ADBC_STATUS_INVALID_STATE);
-    assert!(stream.release().is_none());
-}
-
-/// Binding an already-released struct is a caller mistake: it is reported as one and leaves the
-/// statement usable rather than poisoned by a panic inside the Arrow importer. Refused calls still
-/// consume whatever was handed over (adbc.h:2100-2102).
-#[test]
-fn a_released_bind_argument_is_refused_without_poisoning_the_statement() {
-    let mut handle = live_handle();
-    let (mut values, mut schema) = fresh_bind_arguments();
-
-    // Release the schema the way a producer does, leaving the caller's struct zeroed.
-    let (status, message) = bind(&mut handle, &mut values, &mut FFI_ArrowSchema::empty());
-    assert_eq!(status, ADBC_STATUS_INVALID_ARGUMENT);
-    assert_eq!(message.as_deref(), Some("schema has already been released"));
-    // Conversely, with a released array, the valid schema is consumed.
-    let (status, message) = bind(&mut handle, &mut FFI_ArrowArray::empty(), &mut schema);
-    assert_eq!(status, ADBC_STATUS_INVALID_ARGUMENT);
-    assert_eq!(message.as_deref(), Some("values has already been released"));
-    assert!(
-        consumed(&values, &schema),
-        "a refused bind must still consume what it was handed"
-    );
-
-    assert_eq!(set_sql(&mut handle, c"SELECT 1;"), ADBC_STATUS_OK);
-    assert_eq!(prepare(&mut handle).0, ADBC_STATUS_OK);
-    finish_usable(handle);
 }
 
 #[test]
@@ -454,8 +434,6 @@ fn binds_a_stream_and_leaves_the_callers_struct_released() {
     let mut handle = live_handle();
     let mut stream = bindable_stream();
     assert_eq!(bind_stream(&mut handle, &mut stream).0, ADBC_STATUS_OK);
-    // Ownership moved to the driver, so the caller's struct must be safe to drop.
-    assert!(stream.release().is_none());
 
     // SAFETY: The statement remains live; a null stream input is explicitly rejected.
     let status = unsafe { statement_bind_stream(&raw mut handle, null(), null()) };
@@ -650,67 +628,50 @@ fn null_schema_outputs_leave_statement_progress_unchanged() {
     release(&mut handle);
 }
 
-/// Release exported partitions through their own callback.
-fn release_partitions(partitions: &mut AdbcPartitions) {
-    // SAFETY: The partitions were exported by this module, which owns the callback and payload.
-    unsafe { partitions.release.unwrap()(partitions) };
-}
-
 #[test]
 fn exported_partitions_expose_their_payloads_and_release_idempotently() {
-    let payloads = vec![b"first".to_vec(), Vec::new(), b"third-partition".to_vec()];
-    let mut exported = export_partitions(payloads.clone());
-
-    assert_eq!(exported.num_partitions, payloads.len());
-    assert!(!exported.private_data.is_null());
-    for (index, expected) in payloads.iter().enumerate() {
-        // SAFETY: The export owns pointer and length arrays of num_partitions elements, and index
-        // is in that range.
-        let (pointer, length) = unsafe {
-            (
-                *exported.partitions.add(index),
-                *exported.partition_lengths.add(index),
-            )
-        };
-        assert_eq!(length, expected.len(), "partition {index}");
-        // An empty payload's pointer may dangle; its zero length is enough.
-        if !expected.is_empty() {
-            // SAFETY: The nonempty payload has exactly length initialized bytes owned by the
-            // unreleased export.
-            let payload = unsafe { std::slice::from_raw_parts(pointer, length) };
-            assert_eq!(payload, expected.as_slice(), "partition {index}");
+    let some = vec![b"first".to_vec(), Vec::new(), b"third-partition".to_vec()];
+    for payloads in [some, Vec::new()] {
+        let mut exported = export_partitions(payloads.clone());
+        assert_eq!(exported.num_partitions, payloads.len());
+        assert!(!exported.private_data.is_null());
+        // An empty `Vec`'s pointer dangles; an empty export has null arrays instead.
+        assert_eq!(exported.partitions.is_null(), payloads.is_empty());
+        assert_eq!(exported.partition_lengths.is_null(), payloads.is_empty());
+        for (index, expected) in payloads.iter().enumerate() {
+            // SAFETY: The export owns pointer and length arrays of num_partitions elements, and
+            // index is in that range.
+            let (pointer, length) = unsafe {
+                (
+                    *exported.partitions.add(index),
+                    *exported.partition_lengths.add(index),
+                )
+            };
+            assert_eq!(length, expected.len(), "partition {index}");
+            // An empty payload's pointer may dangle; its zero length is enough.
+            if !expected.is_empty() {
+                // SAFETY: The nonempty payload has exactly length initialized bytes owned by the
+                // unreleased export.
+                let payload = unsafe { std::slice::from_raw_parts(pointer, length) };
+                assert_eq!(payload, expected.as_slice(), "partition {index}");
+            }
         }
+
+        let release = exported.release.unwrap();
+        // A second release, and a release of null, must be no-ops, not double frees.
+        // SAFETY: The export owns its callback and payloads. The first release clears ownership
+        // fields, and this callback explicitly handles a released export and a null pointer.
+        unsafe {
+            release(&raw mut exported);
+            release(&raw mut exported);
+            release(null());
+        }
+        assert!(exported.private_data.is_null());
+        assert!(exported.partitions.is_null());
+        assert!(exported.partition_lengths.is_null());
+        assert_eq!(exported.num_partitions, 0);
+        assert!(exported.release.is_none());
     }
-
-    let release = exported.release.unwrap();
-    release_partitions(&mut exported);
-    assert!(exported.private_data.is_null());
-    assert!(exported.partitions.is_null());
-    assert!(exported.partition_lengths.is_null());
-    assert_eq!(exported.num_partitions, 0);
-    assert!(exported.release.is_none());
-
-    // A second release, and a release of null, must be no-ops, not double frees.
-    // SAFETY: The first release cleared ownership fields, and this callback explicitly handles a
-    // released export and a null pointer.
-    unsafe {
-        release(&raw mut exported);
-        release(null());
-    }
-    assert!(exported.private_data.is_null());
-    assert_eq!(exported.num_partitions, 0);
-}
-
-#[test]
-fn exporting_no_partitions_still_releases_cleanly() {
-    let mut exported = export_partitions(Vec::new());
-    assert_eq!(exported.num_partitions, 0);
-    assert!(!exported.private_data.is_null());
-    // An empty `Vec`'s pointer dangles; export null instead.
-    assert!(exported.partitions.is_null());
-    assert!(exported.partition_lengths.is_null());
-    release_partitions(&mut exported);
-    assert!(exported.private_data.is_null());
 }
 
 /// Why `Cargo.toml` keeps `panic = "unwind"`: a driver panic must reach the caller as
@@ -778,7 +739,6 @@ fn a_bind_whose_array_disagrees_with_its_schema_is_refused_without_poisoning() {
         let mut schema = FFI_ArrowSchema::try_from(&DataType::Struct(declared.into())).unwrap();
         let refusal = bind(&mut handle, &mut values, &mut schema);
         assert_refused(refusal, ADBC_STATUS_INVALID_ARGUMENT, expected);
-        assert!(consumed(&values, &schema));
     }
     finish_usable(handle);
 }
@@ -819,7 +779,6 @@ fn a_bind_whose_length_overflows_its_buffer_size_is_refused_without_poisoning() 
         ADBC_STATUS_INVALID_ARGUMENT,
         r#"column "value" is invalid: the Int64 array's length"#,
     );
-    assert!(consumed(&values, &schema));
     finish_usable(handle);
 }
 
@@ -854,7 +813,6 @@ fn a_bind_or_bind_stream_with_a_malformed_schema_is_refused_without_poisoning() 
             format!("the {format:?} schema has 0 children, but its format requires {required}");
         let refusal = bind(&mut handle, &mut values, &mut schema);
         assert_refused(refusal, ADBC_STATUS_INVALID_ARGUMENT, &expected);
-        assert!(consumed(&values, &schema));
     }
 
     let mut stream = bindable_stream();
@@ -866,7 +824,6 @@ fn a_bind_or_bind_stream_with_a_malformed_schema_is_refused_without_poisoning() 
         ADBC_STATUS_INVALID_ARGUMENT,
         "the \"+l\" schema has 0 children, but its format requires 1",
     );
-    assert!(stream.release().is_none());
     finish_usable(handle);
 }
 
@@ -901,7 +858,6 @@ fn a_bind_or_bind_stream_is_accepted_at_the_nesting_limit_and_refused_one_past_i
         let (mut values, mut schema) = to_ffi(&columns.to_data()).unwrap();
         let (actual, message) = bind(&mut handle, &mut values, &mut schema);
         assert_outcome(actual, message);
-        assert!(consumed(&values, &schema));
 
         let batch = RecordBatch::from(columns);
         let schema = batch.schema();
@@ -911,7 +867,6 @@ fn a_bind_or_bind_stream_is_accepted_at_the_nesting_limit_and_refused_one_past_i
         )));
         let (actual, message) = bind_stream(&mut handle, &mut stream);
         assert_outcome(actual, message);
-        assert!(stream.release().is_none());
     }
     release(&mut handle);
 }
@@ -922,24 +877,7 @@ fn a_bind_or_bind_stream_is_accepted_at_the_nesting_limit_and_refused_one_past_i
 const STACK_OVERFLOWING_DEPTH: usize = if cfg!(miri) { 1_000 } else { 100_000 };
 
 #[test]
-fn a_bind_nested_deep_enough_to_overflow_the_stack_is_refused_and_released() {
-    static RELEASED: AtomicUsize = AtomicUsize::new(0);
-
-    let mut handle = live_handle();
-    let (mut values, _) = fresh_bind_arguments();
-    let mut schema = nested_schema(STACK_OVERFLOWING_DEPTH, &RELEASED);
-    assert_refused(
-        bind(&mut handle, &mut values, &mut schema),
-        ADBC_STATUS_INVALID_ARGUMENT,
-        "bind schema is not a valid Arrow schema: a schema is nested",
-    );
-    assert!(consumed(&values, &schema));
-    assert_eq!(RELEASED.load(Ordering::SeqCst), 1);
-    finish_usable(handle);
-}
-
-#[test]
-fn a_bind_stream_nested_deep_enough_to_overflow_the_stack_is_refused_and_released() {
+fn a_bind_or_bind_stream_nested_deep_enough_to_overflow_the_stack_is_refused_and_released() {
     static RELEASED: AtomicUsize = AtomicUsize::new(0);
 
     /// # Safety
@@ -954,6 +892,15 @@ fn a_bind_stream_nested_deep_enough_to_overflow_the_stack_is_refused_and_release
     }
 
     let mut handle = live_handle();
+    let (mut values, _) = fresh_bind_arguments();
+    let mut schema = nested_schema(STACK_OVERFLOWING_DEPTH, &RELEASED);
+    assert_refused(
+        bind(&mut handle, &mut values, &mut schema),
+        ADBC_STATUS_INVALID_ARGUMENT,
+        "bind schema is not a valid Arrow schema: a schema is nested",
+    );
+    assert_eq!(RELEASED.load(Ordering::SeqCst), 1);
+
     let mut stream = bindable_stream();
     // SAFETY: The replacement callback writes an owned schema and touches no private data; the
     // original release callback keeps the producer's ownership.
@@ -963,8 +910,7 @@ fn a_bind_stream_nested_deep_enough_to_overflow_the_stack_is_refused_and_release
         ADBC_STATUS_INVALID_ARGUMENT,
         "bound stream returned an invalid schema: a schema is nested",
     );
-    assert!(stream.release().is_none());
-    assert_eq!(RELEASED.load(Ordering::SeqCst), 1);
+    assert_eq!(RELEASED.load(Ordering::SeqCst), 2);
     finish_usable(handle);
 }
 
@@ -997,7 +943,6 @@ fn bind_rejects_invalid_null_counts_without_losing_null_rows() {
         unsafe { (*(&raw mut values).cast::<ArrayPrefix>()).null_count = null_count };
         let refusal = bind(&mut handle, &mut values, &mut schema);
         assert_refused(refusal, ADBC_STATUS_INVALID_ARGUMENT, expected);
-        assert!(consumed(&values, &schema));
     }
     finish_usable(handle);
 }
