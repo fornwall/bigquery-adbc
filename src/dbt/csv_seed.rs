@@ -57,22 +57,12 @@ impl<'a> CsvSeedFile<'a> {
     }
 }
 
+#[derive(Debug)]
 pub(crate) struct CsvSeedOptions {
     pub(super) filepath: Option<String>,
     pub(super) delimiter: char,
     /// Keep the original IPC bytes for option read-back alongside the validated load schema.
     schema: Option<(Vec<u8>, TableSchema)>,
-}
-
-impl std::fmt::Debug for CsvSeedOptions {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("CsvSeedOptions")
-            .field("filepath_set", &self.filepath.is_some())
-            .field("delimiter", &self.delimiter)
-            .field("schema_set", &self.schema.is_some())
-            .finish()
-    }
 }
 
 impl Default for CsvSeedOptions {
@@ -137,13 +127,12 @@ fn load_schema(encoded: &[u8]) -> Result<TableSchema> {
             "the BigQuery CSV seed Arrow IPC schema has no columns",
         ));
     }
-    let fields = schema
-        .fields()
-        .iter()
-        .map(|field| load_field(field))
-        .collect::<Result<Vec<_>>>()?;
     Ok(TableSchema {
-        fields,
+        fields: schema
+            .fields()
+            .iter()
+            .map(|field| load_field(field))
+            .collect::<Result<_>>()?,
         ..TableSchema::default()
     })
 }

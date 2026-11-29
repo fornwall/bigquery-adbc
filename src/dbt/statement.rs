@@ -282,8 +282,7 @@ impl DbtStatementState {
                     .then_some(DbtMode::DatasetLocation)
             }
             BigQueryStatementOption::CsvDelimiter => {
-                let value = string_value(key, value)?;
-                self.csv_seed.set_delimiter(&value)?;
+                self.csv_seed.set_delimiter(&string_value(key, value)?)?;
                 None
             }
             BigQueryStatementOption::CsvFilepath => {
@@ -296,13 +295,12 @@ impl DbtStatementState {
                 None
             }
             BigQueryStatementOption::CopyTableSource => {
-                let value = string_value(key, value)?;
-                self.table_copy.source = defaults.table_option(option.as_str(), &value)?;
+                self.table_copy.source = defaults.table_option(key, &string_value(key, value)?)?;
                 self.table_copy_mode()
             }
             BigQueryStatementOption::CopyTableDestination => {
-                let value = string_value(key, value)?;
-                self.table_copy.destination = defaults.table_option(option.as_str(), &value)?;
+                self.table_copy.destination =
+                    defaults.table_option(key, &string_value(key, value)?)?;
                 self.table_copy_mode()
             }
             BigQueryStatementOption::CopyTableWriteDisposition => {
@@ -310,19 +308,17 @@ impl DbtStatementState {
                 None
             }
             BigQueryStatementOption::UpdateColumnsDescription => {
-                let value = string_value(key, value)?;
                 self.table_mutation.descriptions = json_object_value(
                     key,
-                    &value,
+                    &string_value(key, value)?,
                     "a JSON object mapping column paths to string descriptions",
                 )?;
                 None
             }
             BigQueryStatementOption::UpdateColumnsPolicyTags => {
-                let value = string_value(key, value)?;
                 self.table_mutation.policy_tags = json_object_value(
                     key,
-                    &value,
+                    &string_value(key, value)?,
                     "a JSON object mapping column paths to arrays of policy tag names",
                 )?;
                 None
