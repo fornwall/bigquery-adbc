@@ -33,14 +33,15 @@ fn parse(
     parse_view_authorizations(value, Some(&project), dataset)
 }
 
-/// Configures the one view every request scenario below authorizes on `data-project.raw`.
-fn authorize_granted_view(statement: &mut BigQueryStatement) {
-    set_option(
-        statement,
-        OPTION,
-        payload("data-project.analytics.granted_view", "data-project", "raw"),
-    );
+/// A statement against `endpoint` that authorizes `view` on `data-project.raw`.
+fn authorizing_at(endpoint: &str, view: &str) -> BigQueryStatement {
+    let mut statement = test_statement_at(endpoint);
+    set_option(&mut statement, OPTION, payload(view, "data-project", "raw"));
+    statement
 }
+
+/// The one view every request scenario below authorizes.
+const GRANTED_VIEW: &str = "data-project.analytics.granted_view";
 
 /// A view mapped to no datasets is dropped while parsing, so it neither selects this operation
 /// nor deselects another one; a payload of only such views clears the option, as `{}` does.
@@ -195,13 +196,12 @@ fn dbt_grant_access_to_appends_the_view_and_returns_the_dataset_etag() {
         })),
         ok(json!({})),
     ]);
-    let mut statement = test_statement_at(&endpoint);
+    let mut statement = authorizing_at(&endpoint, GRANTED_VIEW);
     set_option(
         &mut statement,
         BigQueryStatementOption::Labels,
         r#"{"dbt_invocation_id":"abc"}"#,
     );
-    authorize_granted_view(&mut statement);
     // dbt 2.0's `execute_with_options(sql = "none", ...)` behind its query comment.
     statement
         .set_sql_query("/* bigquery-adbc: model.project.granted_view */\nnone")
@@ -334,56 +334,40 @@ fn numeric_view_projects_are_resolved_before_comparing_or_appending_grants() {
 }
 
 /// Authorization itself needs no view-list permission. Canonical names keep that contract;
-/// numeric names that cannot be resolved fail before changing any source dataset.
+/// numeric names that cannot be resolved fail before changing any source dataset, and a denied
+/// lookup explains how to avoid the extra permission.
 #[test]
-fn a_denied_numeric_view_lookup_explains_how_to_avoid_the_extra_permission() {
-    let (endpoint, captured) = capture_requests(vec![(
-        403,
-        error_body("accessDenied", "view listing denied"),
-    )]);
-    let mut statement = test_statement_at(&endpoint);
-    set_option(
-        &mut statement,
-        OPTION,
-        payload("123456789.analytics.granted_view", "data-project", "raw"),
-    );
-    let failure = statement.execute_update().unwrap_err();
-    assert_failure(
-        &failure,
+fn a_numeric_view_project_must_resolve_to_a_canonical_one_before_any_grant() {
+    let unresolved = ["no canonical project ID"];
+    let mut cases = vec![(
+        (403, error_body("accessDenied", "view listing denied")),
         Status::Unauthorized,
         &[
             "canonical project ID",
             "bigquery.tables.list",
             "view listing denied",
-        ],
+        ][..],
+    )];
+    cases.extend(
+        [
+            json!({}),
+            json!({"tables": []}),
+            json!({"tables": [{}]}),
+            json!({"tables": [{"tableReference": {}}]}),
+            json!({"tables": [{"tableReference": {"projectId": ""}}]}),
+            json!({"tables": [{"tableReference": {"projectId": "123456789"}}]}),
+            json!({"tables": [{"tableReference": {"projectId": "other/project"}}]}),
+        ]
+        .map(|metadata| (ok(metadata), Status::InvalidData, &unresolved[..])),
     );
-    assert_eq!(failure.vendor_code, 403);
-    assert_eq!(captured.join().unwrap().len(), 1);
-}
-
-#[test]
-fn a_numeric_view_lookup_must_return_a_canonical_project_before_any_grant() {
-    for metadata in [
-        json!({}),
-        json!({"tables": []}),
-        json!({"tables": [{}]}),
-        json!({"tables": [{"tableReference": {}}]}),
-        json!({"tables": [{"tableReference": {"projectId": ""}}]}),
-        json!({"tables": [{"tableReference": {"projectId": "123456789"}}]}),
-        json!({"tables": [{"tableReference": {"projectId": "other/project"}}]}),
-    ] {
-        let (endpoint, captured) = capture_requests(vec![ok(metadata)]);
-        let mut statement = test_statement_at(&endpoint);
-        set_option(
-            &mut statement,
-            OPTION,
-            payload("123456789.analytics.granted_view", "data-project", "raw"),
-        );
-        assert_failure(
-            &statement.execute_update().unwrap_err(),
-            Status::InvalidData,
-            &["no canonical project ID"],
-        );
+    for (response, status, expected) in cases {
+        let (endpoint, captured) = capture_requests(vec![response]);
+        let mut statement = authorizing_at(&endpoint, "123456789.analytics.granted_view");
+        let failure = statement.execute_update().unwrap_err();
+        assert_failure(&failure, status, expected);
+        if status == Status::Unauthorized {
+            assert_eq!(failure.vendor_code, 403);
+        }
         assert_eq!(captured.join().unwrap().len(), 1);
     }
 }
@@ -480,8 +464,7 @@ fn a_lost_etag_race_is_patched_again_under_the_fresh_etag() {
         ok(json!({"etag": "fresh-etag", "access": [other_entry()]})),
         ok(json!({})),
     ]);
-    let mut statement = test_statement_at(&endpoint);
-    authorize_granted_view(&mut statement);
+    let mut statement = authorizing_at(&endpoint, GRANTED_VIEW);
 
     assert_eq!(statement.execute_update().unwrap(), Some(0));
 
@@ -504,8 +487,7 @@ fn an_ambiguous_access_list_patch_is_confirmed_by_a_reread() {
         (503, error_body("backendError", "Backend error.")),
         ok(json!({"etag": "applied-etag", "access": [granted_entry()]})),
     ]);
-    let mut statement = test_statement_at(&endpoint);
-    authorize_granted_view(&mut statement);
+    let mut statement = authorizing_at(&endpoint, GRANTED_VIEW);
 
     assert_eq!(statement.execute_update().unwrap(), Some(0));
     let requests = captured.join().unwrap();
@@ -526,8 +508,7 @@ fn an_access_list_that_keeps_changing_fails_after_bounded_rounds() {
         responses.push(precondition_failed());
     }
     let (endpoint, captured) = capture_requests(responses);
-    let mut statement = test_statement_at(&endpoint);
-    authorize_granted_view(&mut statement);
+    let mut statement = authorizing_at(&endpoint, GRANTED_VIEW);
 
     let error = statement.execute_update().unwrap_err();
     assert_eq!(error.status, Status::InvalidState);
@@ -560,8 +541,7 @@ fn a_rate_limited_access_list_patch_is_resent_under_the_same_etag() {
         ),
         ok(json!({})),
     ]);
-    let mut statement = test_statement_at(&endpoint);
-    authorize_granted_view(&mut statement);
+    let mut statement = authorizing_at(&endpoint, GRANTED_VIEW);
 
     assert_eq!(statement.execute_update().unwrap(), Some(0));
 
@@ -589,8 +569,7 @@ fn an_unanswered_access_list_patch_names_the_authorization_once() {
             .starts_with("GET ")
             .then(|| ok(json!({"etag": "dataset-etag", "access": []})))
     });
-    let mut statement = test_statement_at(&endpoint);
-    authorize_granted_view(&mut statement);
+    let mut statement = authorizing_at(&endpoint, GRANTED_VIEW);
 
     let error = statement.execute_update().unwrap_err();
     assert_eq!(error.status, Status::IO);
@@ -628,8 +607,7 @@ fn a_dataset_that_cannot_be_patched_fails_after_the_get() {
         (ok(json!({"access": []})), Status::InvalidData, "no ETag"),
     ] {
         let (endpoint, captured) = capture_requests(vec![response]);
-        let mut statement = test_statement_at(&endpoint);
-        authorize_granted_view(&mut statement);
+        let mut statement = authorizing_at(&endpoint, GRANTED_VIEW);
 
         let error = statement.execute_update().unwrap_err();
         assert_failure(&error, status, &[expected, "data-project.raw"]);
@@ -648,8 +626,7 @@ fn cancelling_an_authorization_interrupts_the_request() {
         server_cancelled.wait();
         false
     });
-    let mut statement = test_statement_at(&endpoint);
-    authorize_granted_view(&mut statement);
+    let mut statement = authorizing_at(&endpoint, GRANTED_VIEW);
     let handle = statement.get_cancel_handle();
     let canceller = thread::spawn(move || {
         request_ready.wait();
