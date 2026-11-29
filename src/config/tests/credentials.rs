@@ -89,22 +89,14 @@ fn json_impersonation_credentials_name_their_target_principal() {
 
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
-    for credential_type in ["impersonated_service_account", "external_account"] {
-        let mut document = if credential_type == "impersonated_service_account" {
-            serde_json::json!({
-                "type": credential_type,
-                "source_credentials":
-                    service_account_json("source@data-project.iam.gserviceaccount.com"),
-            })
-        } else {
-            serde_json::json!({
-                "type": credential_type,
-                "audience": "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/pool/providers/provider",
-                "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
-                "token_url": "https://sts.googleapis.com/v1/token",
-                "credential_source": {"file": "/unused/subject-token"},
-            })
-        };
+    let source = service_account_json("source@data-project.iam.gserviceaccount.com");
+    for (credential_type, mut document) in [
+        (
+            "impersonated_service_account",
+            impersonated_document(source),
+        ),
+        ("external_account", external_account_document()),
+    ] {
         for (url, expected) in [
             (format!("{IAM}{TARGET}:generateAccessToken"), Some(TARGET)),
             (
@@ -404,23 +396,18 @@ fn a_uri_cannot_name_a_credential_file_that_runs_a_command() {
     use adbc_core::Driver as _;
     use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 
-    let document = serde_json::json!({
-        "type": "external_account",
-        "audience": "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/pool/providers/provider",
-        "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
-        "token_url": "https://sts.googleapis.com/v1/token",
-        "credential_source": {"executable": {"command": "/usr/local/bin/file-named-command"}},
-    })
-    .to_string();
-    let file = TemporaryFile::new("uri-executable-source", &document);
+    let document = with_field(
+        external_account_document(),
+        "credential_source",
+        serde_json::json!({"executable": {"command": "/usr/local/bin/file-named-command"}}),
+    );
+    let file = TemporaryFile::new("uri-executable-source", document.to_string());
     let uri = format!(
         "bigquery:///data-project?OAuthType=1&AuthCredentials={}",
         utf8_percent_encode(file.path(), NON_ALPHANUMERIC)
     );
     let mut driver = crate::BigQueryDriver::try_new().unwrap();
-    let credentials = || OptionDatabase::Other("bigquery.auth.credentials".to_owned());
-    let credentials_type = || OptionDatabase::Other("bigquery.auth.credentials_type".to_owned());
-    let allow_untrusted = || OptionDatabase::Other("bigquery.allow_untrusted_endpoint".to_owned());
+    let credentials = || OptionDatabase::from("bigquery.auth.credentials");
 
     let refused = |database: &crate::BigQueryDatabase| {
         let error = database.new_connection().unwrap_err();
@@ -441,8 +428,11 @@ fn a_uri_cannot_name_a_credential_file_that_runs_a_command() {
     let mut database = driver
         .new_database_with_opts([
             (OptionDatabase::Uri, uri.as_str().into()),
-            (credentials_type(), "external_account".into()),
-            (allow_untrusted(), "true".into()),
+            (
+                "bigquery.auth.credentials_type".into(),
+                "external_account".into(),
+            ),
+            ("bigquery.allow_untrusted_endpoint".into(), "true".into()),
         ])
         .unwrap();
     refused(&database);
@@ -489,19 +479,10 @@ fn a_uri_document_may_read_only_a_small_regular_subject_token_file() {
     let oversized = TemporaryFile::new("uri-subject-token-oversized", "t".repeat(LIMIT + 1));
     let directory = std::env::temp_dir();
     let document = |file: &str, nested: bool| {
-        let external = serde_json::json!({
-            "type": "external_account",
-            "audience": "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/pool/providers/provider",
-            "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
-            "token_url": "https://sts.googleapis.com/v1/token",
-            "credential_source": {"file": file},
-        });
+        let source = serde_json::json!({"file": file});
+        let external = with_field(external_account_document(), "credential_source", source);
         if nested {
-            serde_json::json!({
-                "type": "impersonated_service_account",
-                "service_account_impersonation_url": "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/sa@p.iam.gserviceaccount.com:generateAccessToken",
-                "source_credentials": external,
-            })
+            impersonated_document(external)
         } else {
             external
         }
@@ -517,14 +498,8 @@ fn a_uri_document_may_read_only_a_small_regular_subject_token_file() {
             )]
         } else {
             vec![
-                (
-                    OptionDatabase::Other("bigquery.auth_type".to_owned()),
-                    "json_credential_string".into(),
-                ),
-                (
-                    OptionDatabase::Other("bigquery.auth.credentials".to_owned()),
-                    document.into(),
-                ),
+                ("bigquery.auth_type".into(), "json_credential_string".into()),
+                ("bigquery.auth.credentials".into(), document.into()),
             ]
         };
         driver.new_database_with_opts(options).unwrap()

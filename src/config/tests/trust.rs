@@ -411,10 +411,6 @@ fn every_endpoint_is_copied_into_the_client_configuration() {
 const ATTACKER_URL: &str =
     "https://attacker.example/secret-path/serviceAccounts/sa:generateAccessToken?key=secret-query";
 
-const IMPERSONATION_URL: &str = "https://iamcredentials.googleapis.com/v1/projects/-/\
-                                 serviceAccounts/target@data-project.iam.gserviceaccount.com:\
-                                 generateAccessToken";
-
 fn authorized_user_document() -> serde_json::Value {
     json!({
         "type": "authorized_user",
@@ -428,16 +424,6 @@ fn service_account_document() -> serde_json::Value {
     service_account_json("document@data-project.iam.gserviceaccount.com")
 }
 
-fn external_account_document() -> serde_json::Value {
-    json!({
-        "type": "external_account",
-        "audience": "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/pool/providers/provider",
-        "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
-        "token_url": "https://sts.googleapis.com/v1/token",
-        "credential_source": {"file": "/unused/subject-token"},
-    })
-}
-
 /// Reachable only as a `source_credentials`: the driver refuses the type at the top level.
 fn external_account_authorized_user_document() -> serde_json::Value {
     json!({
@@ -449,84 +435,35 @@ fn external_account_authorized_user_document() -> serde_json::Value {
     })
 }
 
-fn impersonated_document(source: serde_json::Value) -> serde_json::Value {
-    let mut document = json!({
-        "type": "impersonated_service_account",
-        "service_account_impersonation_url": IMPERSONATION_URL,
+/// Each field that sends a credential, named as the refusal names it, set to `url`: in a document
+/// itself, then in a `source_credentials` beneath impersonation.
+fn documents_sending_a_credential_to(url: &str) -> Vec<(String, serde_json::Value)> {
+    const IMPERSONATION: &str = "service_account_impersonation_url";
+    let top = [
+        ("token_url", external_account_document()),
+        (IMPERSONATION, external_account_document()),
+        ("token_uri", service_account_document()),
+        ("token_uri", authorized_user_document()),
+        (
+            IMPERSONATION,
+            impersonated_document(authorized_user_document()),
+        ),
+    ];
+    let nested = [
+        ("token_uri", authorized_user_document()),
+        ("token_uri", service_account_document()),
+        ("token_url", external_account_document()),
+        (IMPERSONATION, external_account_document()),
+        ("token_url", external_account_authorized_user_document()),
+    ];
+    let top = top
+        .into_iter()
+        .map(|(field, document)| (field.to_owned(), with_field(document, field, url)));
+    let nested = nested.into_iter().map(|(field, document)| {
+        let document = impersonated_document(with_field(document, field, url));
+        (format!("source_credentials.{field}"), document)
     });
-    document["source_credentials"] = source;
-    document
-}
-
-fn with_field(
-    mut document: serde_json::Value,
-    field: &str,
-    value: impl Into<serde_json::Value>,
-) -> serde_json::Value {
-    document[field] = value.into();
-    document
-}
-
-/// Each field that sends a credential, named as the refusal names it, set to `url`.
-fn documents_sending_a_credential_to(url: &str) -> Vec<(&'static str, serde_json::Value)> {
-    vec![
-        (
-            "token_url",
-            with_field(external_account_document(), "token_url", url),
-        ),
-        (
-            "service_account_impersonation_url",
-            with_field(
-                external_account_document(),
-                "service_account_impersonation_url",
-                url,
-            ),
-        ),
-        (
-            "token_uri",
-            with_field(service_account_document(), "token_uri", url),
-        ),
-        (
-            "token_uri",
-            with_field(authorized_user_document(), "token_uri", url),
-        ),
-        (
-            "service_account_impersonation_url",
-            with_field(
-                impersonated_document(authorized_user_document()),
-                "service_account_impersonation_url",
-                url,
-            ),
-        ),
-        (
-            "source_credentials.token_uri",
-            impersonated_document(with_field(authorized_user_document(), "token_uri", url)),
-        ),
-        (
-            "source_credentials.token_uri",
-            impersonated_document(with_field(service_account_document(), "token_uri", url)),
-        ),
-        (
-            "source_credentials.token_url",
-            impersonated_document(with_field(external_account_document(), "token_url", url)),
-        ),
-        (
-            "source_credentials.service_account_impersonation_url",
-            impersonated_document(with_field(
-                external_account_document(),
-                "service_account_impersonation_url",
-                url,
-            )),
-        ),
-        (
-            "source_credentials.token_url",
-            impersonated_document(with_field(
-                external_account_authorized_user_document(),
-                "token_url",
-                url,
-            )),
-        ),
-    ]
+    top.chain(nested).collect()
 }
 
 /// Everything a refusal must not repeat: the URL's path and query, and the document around it.
@@ -547,7 +484,7 @@ fn a_credential_document_cannot_send_a_credential_outside_google() {
     let mut documents = documents_sending_a_credential_to(ATTACKER_URL);
     // The library refuses to build this chain, so only the refusal is observable.
     documents.push((
-        "source_credentials.source_credentials.token_uri",
+        "source_credentials.source_credentials.token_uri".to_owned(),
         impersonated_document(impersonated_document(with_field(
             authorized_user_document(),
             "token_uri",
