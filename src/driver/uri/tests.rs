@@ -1,14 +1,10 @@
-use crate::BigQueryAuthenticationType;
-use crate::BigQueryDatabaseOption;
+use crate::BigQueryDatabaseOption as O;
 
 use super::parse_bigquery_uri;
 use crate::test_support::errors::assert_message_omits;
-use crate::test_support::options::{option_string, set_option, set_option_error};
+use crate::test_support::options::{option_string, set_option_error};
 
-fn value(
-    options: &[(BigQueryDatabaseOption, String)],
-    option: BigQueryDatabaseOption,
-) -> Option<&str> {
+fn value(options: &[(O, String)], option: O) -> Option<&str> {
     options
         .iter()
         .find(|(candidate, _)| *candidate == option)
@@ -28,66 +24,47 @@ fn applies_endpoint_defaults_and_supports_port_only_authorities() {
         ("bigquery://[::1]/project", "https://[::1]:443"),
     ] {
         let parsed = parse_bigquery_uri(uri).unwrap();
-        assert_eq!(
-            value(&parsed, BigQueryDatabaseOption::Endpoint),
-            Some(endpoint),
-            "{uri}"
-        );
+        assert_eq!(value(&parsed, O::Endpoint), Some(endpoint), "{uri}");
     }
 }
 
 #[test]
 fn parses_each_oauth_type_and_decodes_secrets_once() {
-    let parsed = parse_bigquery_uri("bigquery:///project?OAuthType=0").unwrap();
-    assert_eq!(
-        value(&parsed, BigQueryDatabaseOption::AuthenticationType),
-        Some(BigQueryAuthenticationType::ApplicationDefault.as_str())
-    );
-
-    let parsed =
-        parse_bigquery_uri("bigquery:///project?OAuthType=1&AuthCredentials=%2Ftmp%2Fkey%252Ejson")
-            .unwrap();
-    assert_eq!(
-        value(&parsed, BigQueryDatabaseOption::AuthenticationType),
-        Some(BigQueryAuthenticationType::JsonCredentialFile.as_str())
-    );
-    assert_eq!(
-        value(&parsed, BigQueryDatabaseOption::AuthenticationCredentials),
-        Some("/tmp/key%2Ejson")
-    );
-
-    let parsed =
-        parse_bigquery_uri("bigquery:///project?OAuthType=2&AuthCredentials=%257Bsecret%257D")
-            .unwrap();
-    assert_eq!(
-        value(&parsed, BigQueryDatabaseOption::AuthenticationType),
-        Some(BigQueryAuthenticationType::JsonCredentialString.as_str())
-    );
-    assert_eq!(
-        value(&parsed, BigQueryDatabaseOption::AuthenticationCredentials),
-        Some("%7Bsecret%7D")
-    );
-
-    let parsed = parse_bigquery_uri(
-        "bigquery:///project?OAuthType=3&AuthClientId=client%252Bid&AuthClientSecret=secret%252Bvalue&AuthRefreshToken=token%252Bvalue",
-    )
-    .unwrap();
-    assert_eq!(
-        value(&parsed, BigQueryDatabaseOption::AuthenticationType),
-        Some(BigQueryAuthenticationType::UserAuthentication.as_str())
-    );
-    assert_eq!(
-        value(&parsed, BigQueryDatabaseOption::AuthenticationClientId),
-        Some("client%2Bid")
-    );
-    assert_eq!(
-        value(&parsed, BigQueryDatabaseOption::AuthenticationClientSecret),
-        Some("secret%2Bvalue")
-    );
-    assert_eq!(
-        value(&parsed, BigQueryDatabaseOption::AuthenticationRefreshToken),
-        Some("token%2Bvalue")
-    );
+    for (uri, expected) in [
+        (
+            "bigquery:///project?OAuthType=0",
+            &[(O::AuthenticationType, "app_default_credentials")][..],
+        ),
+        (
+            "bigquery:///project?OAuthType=1&AuthCredentials=%2Ftmp%2Fkey%252Ejson",
+            &[
+                (O::AuthenticationType, "json_credential_file"),
+                (O::AuthenticationCredentials, "/tmp/key%2Ejson"),
+            ],
+        ),
+        (
+            "bigquery:///project?OAuthType=2&AuthCredentials=%257Bsecret%257D",
+            &[
+                (O::AuthenticationType, "json_credential_string"),
+                (O::AuthenticationCredentials, "%7Bsecret%7D"),
+            ],
+        ),
+        (
+            "bigquery:///project?OAuthType=3&AuthClientId=client%252Bid\
+             &AuthClientSecret=secret%252Bvalue&AuthRefreshToken=token%252Bvalue",
+            &[
+                (O::AuthenticationType, "user_authentication"),
+                (O::AuthenticationClientId, "client%2Bid"),
+                (O::AuthenticationClientSecret, "secret%2Bvalue"),
+                (O::AuthenticationRefreshToken, "token%2Bvalue"),
+            ],
+        ),
+    ] {
+        let parsed = parse_bigquery_uri(uri).unwrap();
+        for &(option, expected) in expected {
+            assert_eq!(value(&parsed, option), Some(expected), "{uri}: {option:?}");
+        }
+    }
 }
 
 #[test]
@@ -130,15 +107,11 @@ fn an_empty_query_parameter_value_means_unset() {
     ] {
         let parsed = parse_bigquery_uri(uri).unwrap_or_else(|error| panic!("{uri}: {error}"));
         assert_eq!(
-            value(&parsed, BigQueryDatabaseOption::AuthenticationType),
-            Some(BigQueryAuthenticationType::ApplicationDefault.as_str()),
+            value(&parsed, O::AuthenticationType),
+            Some("app_default_credentials"),
             "{uri}"
         );
-        assert_eq!(
-            value(&parsed, BigQueryDatabaseOption::AuthenticationCredentials),
-            None,
-            "{uri}"
-        );
+        assert_eq!(value(&parsed, O::AuthenticationCredentials), None, "{uri}");
     }
 
     // An empty parameter the selected type does not take is absent, not a conflict.
@@ -147,8 +120,8 @@ fn an_empty_query_parameter_value_means_unset() {
     )
     .unwrap();
     assert_eq!(
-        value(&parsed, BigQueryDatabaseOption::AuthenticationType),
-        Some(BigQueryAuthenticationType::JsonCredentialFile.as_str())
+        value(&parsed, O::AuthenticationType),
+        Some("json_credential_file")
     );
 
     // A parameter that carries something still has to agree with the type that was named.
@@ -208,7 +181,7 @@ fn the_uri_endpoint_authority_uses_the_option_grammar() {
         "bigquery://:8443/my-project",
     ] {
         let parsed = parse_bigquery_uri(uri).unwrap_or_else(|error| panic!("{uri}: {error}"));
-        let endpoint = value(&parsed, BigQueryDatabaseOption::Endpoint).unwrap();
+        let endpoint = value(&parsed, O::Endpoint).unwrap();
         crate::config::endpoints::normalize_endpoint(endpoint.to_owned(), "bigquery.endpoint")
             .unwrap_or_else(|error| panic!("{uri}: {endpoint}: {error}"));
     }
@@ -224,16 +197,10 @@ fn accepts_impersonation_scopes_without_a_target_principal() {
     )
     .unwrap();
     assert_eq!(
-        value(&parsed, BigQueryDatabaseOption::ImpersonationScopes),
+        value(&parsed, O::ImpersonationScopes),
         Some("https://www.googleapis.com/auth/bigquery")
     );
-    assert_eq!(
-        value(
-            &parsed,
-            BigQueryDatabaseOption::ImpersonationTargetPrincipal
-        ),
-        None
-    );
+    assert_eq!(value(&parsed, O::ImpersonationTargetPrincipal), None);
 }
 
 /// A rejected URI must show what was wrong with the caller's spelling: the parameter that
@@ -321,11 +288,7 @@ fn punctuation_that_names_no_parameter_or_segment_is_accepted() {
         "bigquery://bigquery.googleapis.com/my-project/",
     ] {
         let parsed = parse_bigquery_uri(uri).unwrap_or_else(|error| panic!("{uri}: {error}"));
-        assert_eq!(
-            value(&parsed, BigQueryDatabaseOption::ProjectId),
-            Some("my-project"),
-            "{uri}"
-        );
+        assert_eq!(value(&parsed, O::ProjectId), Some("my-project"), "{uri}");
     }
 }
 
@@ -408,11 +371,7 @@ fn an_empty_port_is_the_default_port() {
         ("bigquery://[::1]:/project", "https://[::1]:443"),
     ] {
         let parsed = parse_bigquery_uri(uri).unwrap_or_else(|error| panic!("{uri}: {error}"));
-        assert_eq!(
-            value(&parsed, BigQueryDatabaseOption::Endpoint),
-            Some(endpoint),
-            "{uri}"
-        );
+        assert_eq!(value(&parsed, O::Endpoint), Some(endpoint), "{uri}");
     }
     assert_eq!(
         parse_bigquery_uri("bigquery://example.com:443:/project")
@@ -470,11 +429,7 @@ fn project_uri_paths_preserve_identifiers_for_service_validation() {
         ("bigquery:///%C3%A5bcdef", "åbcdef"),
     ] {
         let parsed = parse_bigquery_uri(uri).unwrap();
-        assert_eq!(
-            value(&parsed, BigQueryDatabaseOption::ProjectId),
-            Some(expected),
-            "{uri}"
-        );
+        assert_eq!(value(&parsed, O::ProjectId), Some(expected), "{uri}");
     }
 }
 
@@ -485,14 +440,8 @@ fn project_uri_paths_preserve_identifiers_for_service_validation() {
 #[test]
 fn the_authority_is_the_endpoint_and_the_path_is_the_project() {
     let parsed = parse_bigquery_uri("bigquery://my-project/my-dataset").unwrap();
-    assert_eq!(
-        value(&parsed, BigQueryDatabaseOption::ProjectId),
-        Some("my-dataset")
-    );
-    assert_eq!(
-        value(&parsed, BigQueryDatabaseOption::Endpoint),
-        Some("https://my-project:443")
-    );
+    assert_eq!(value(&parsed, O::ProjectId), Some("my-dataset"));
+    assert_eq!(value(&parsed, O::Endpoint), Some("https://my-project:443"));
 }
 
 /// The `uri` option cannot read back a value its own option refuses: `bigquery.auth.credentials`,
@@ -503,7 +452,7 @@ fn the_uri_option_cannot_read_back_a_secret_its_own_option_refuses() {
     use adbc_core::Optionable;
     use adbc_core::options::OptionDatabase;
 
-    use crate::driver::tests::new_database;
+    use crate::driver::tests::database_with;
 
     // One case per write-only option a URI can carry, each with a value that appears nowhere
     // else in the URI.
@@ -511,21 +460,17 @@ fn the_uri_option_cannot_read_back_a_secret_its_own_option_refuses() {
         (
             "bigquery://uri.example/uri-project?OAuthType=3&AuthClientId=client-id\
              &AuthClientSecret=leaked-client-secret&AuthRefreshToken=leaked-refresh-token",
-            &[
-                BigQueryDatabaseOption::AuthenticationClientSecret,
-                BigQueryDatabaseOption::AuthenticationRefreshToken,
-            ][..],
+            &[O::AuthenticationClientSecret, O::AuthenticationRefreshToken][..],
             &["leaked-client-secret", "leaked-refresh-token"][..],
         ),
         (
             "bigquery:///uri-project?OAuthType=2\
              &AuthCredentials=%7B%22private_key%22%3A%22leaked-private-key%22%7D",
-            &[BigQueryDatabaseOption::AuthenticationCredentials][..],
+            &[O::AuthenticationCredentials][..],
             &["leaked-private-key"][..],
         ),
     ] {
-        let mut database = new_database();
-        set_option(&mut database, OptionDatabase::Uri, uri);
+        let database = database_with(&[(OptionDatabase::Uri, uri)]);
         let read_back = option_string(&database, OptionDatabase::Uri);
         for secret in secrets {
             assert!(
@@ -584,12 +529,9 @@ fn the_uri_option_cannot_read_back_a_secret_its_own_option_refuses() {
 fn an_impersonation_principal_must_be_a_service_account_email_address() {
     use adbc_core::options::OptionDatabase;
 
-    use crate::driver::tests::new_database;
+    use crate::driver::tests::{database_with, new_database};
 
-    let refused = |uri: &str| {
-        let mut database = new_database();
-        set_option_error(&mut database, OptionDatabase::Uri, uri)
-    };
+    let refused = |uri: &str| set_option_error(&mut new_database(), OptionDatabase::Uri, uri);
 
     // `:generateIdToken?x=` percent-encoded: the shape that reaches another IAM method.
     let error = refused(
@@ -619,19 +561,14 @@ fn an_impersonation_principal_must_be_a_service_account_email_address() {
         error.message
     );
 
-    // Ordinary principals still pass, and an empty value still clears the option.
-    let mut database = new_database();
-    set_option(
-        &mut database,
+    // Ordinary principals still pass.
+    let database = database_with(&[(
         OptionDatabase::Uri,
         "bigquery:///my-project?ImpersonateTargetPrincipal=my-sa%40my-project.iam.gserviceaccount.com\
          &ImpersonateDelegates=first%40example.com%2Csecond%40example.com",
-    );
+    )]);
     assert_eq!(
-        option_string(
-            &database,
-            BigQueryDatabaseOption::ImpersonationTargetPrincipal
-        ),
+        option_string(&database, O::ImpersonationTargetPrincipal),
         "my-sa@my-project.iam.gserviceaccount.com"
     );
 }

@@ -33,7 +33,9 @@ pub(super) fn new_database() -> BigQueryDatabase {
 
 /// A [`new_database`] with each option set in order.
 #[track_caller]
-fn database_with<K: Clone + Into<OptionDatabase>>(options: &[(K, &str)]) -> BigQueryDatabase {
+pub(super) fn database_with<K: Clone + Into<OptionDatabase>>(
+    options: &[(K, &str)],
+) -> BigQueryDatabase {
     let mut database = new_database();
     for (key, value) in options {
         crate::test_support::options::set_option(&mut database, key.clone(), *value);
