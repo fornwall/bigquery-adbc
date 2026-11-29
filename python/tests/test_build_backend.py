@@ -487,8 +487,7 @@ def test_native_archives_carry_manifest_library_and_complete_licenses(
     library.write_bytes(b"native fixture")
     library.chmod(0o600)
     monkeypatch.setattr(_build_support.platform, "system", lambda: system)
-    monkeypatch.setattr(package_native, "validate_native_library", lambda path: None)
-    monkeypatch.setattr(package_native, "inspect_native_binary", lambda path: NativeBinaryInfo(binary_format, "x86_64"))
+    monkeypatch.setattr(package_native, "validate_native_library", lambda path: NativeBinaryInfo(binary_format, "x86_64"))
     result = package_native.package_library(REPOSITORY_ROOT, library, tmp_path / "output")
     if binary_format == "pe":
         with zipfile.ZipFile(result) as archive:
@@ -521,8 +520,7 @@ def test_compressed_library_uses_the_name_dbt_builds_download(monkeypatch: pytes
     library = tmp_path / "custom-driver-build"
     library.write_bytes(b"native fixture")
     monkeypatch.setattr(_build_support.platform, "system", lambda: "Linux")
-    monkeypatch.setattr(package_native, "validate_native_library", lambda path: None)
-    monkeypatch.setattr(package_native, "inspect_native_binary", lambda path: NativeBinaryInfo("elf", "x86_64"))
+    monkeypatch.setattr(package_native, "validate_native_library", lambda path: NativeBinaryInfo("elf", "x86_64"))
     result = package_native.compress_library(REPOSITORY_ROOT, library, tmp_path / "output")
     version = cargo_version(REPOSITORY_ROOT / "Cargo.toml")
     assert result.name == f"libadbc_driver_bigquery-{version}-linux-x86_64.so.zst"

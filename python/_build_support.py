@@ -14,7 +14,7 @@ from setuptools import Distribution
 from setuptools.command.bdist_wheel import bdist_wheel as _bdist_wheel
 from setuptools.command.build_py import build_py as _build_py
 
-from _native_wheel import exported_symbols, inspect_native_binary, platform_tag_for_binary
+from _native_wheel import NativeBinaryInfo, exported_symbols, inspect_native_binary, platform_tag_for_binary
 
 PACKAGE = "bigquery_adbc"
 BUILD_BASE_ENV = "BIGQUERY_ADBC_BUILD_BASE"
@@ -98,7 +98,9 @@ def _cargo_build(repository_root: Path) -> Path:
     return libraries[0]
 
 
-def validate_native_library(library: Path) -> None:
+def validate_native_library(library: Path) -> NativeBinaryInfo:
+    """Reject a library that is not a driver for this host, and return its format and architecture."""
+
     binary = inspect_native_binary(library)
     expected_format = _host_library()[0]
     if binary.format != expected_format:
@@ -108,6 +110,7 @@ def validate_native_library(library: Path) -> None:
     missing = _REQUIRED_SYMBOLS - exported_symbols(library, binary.format)
     if missing:
         raise RuntimeError(f"native library {library} does not export: {', '.join(sorted(missing))}")
+    return binary
 
 
 def setup_options() -> dict[str, dict[str, str]]:

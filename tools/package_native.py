@@ -20,7 +20,7 @@ from _build_support import (
     validate_native_library,
 )
 from _licenses import LICENSE_FILES, validate_bundle
-from _native_wheel import NativeBinaryInfo, inspect_native_binary
+from _native_wheel import NativeBinaryInfo
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -89,9 +89,8 @@ def compress_library(root: Path, library: Path, output: Path) -> Path:
     # In the standard library from Python 3.14, which the release workflow uses.
     from compression import zstd
 
-    validate_native_library(library)
+    release = release_suffix(root, validate_native_library(library))
     name = Path(native_library_name())
-    release = release_suffix(root, inspect_native_binary(library))
     output.mkdir(parents=True, exist_ok=True)
     destination = output / f"{name.stem}-{release}{name.suffix}.zst"
     destination.write_bytes(zstd.compress(library.read_bytes(), level=19))
@@ -110,8 +109,7 @@ def _release_member(member: tarfile.TarInfo, *, mode: int) -> tarfile.TarInfo:
 
 def package_library(root: Path, library: Path, output: Path) -> Path:
     validate_bundle(root)
-    validate_native_library(library)
-    binary = inspect_native_binary(library)
+    binary = validate_native_library(library)
     version = cargo_version(root / "Cargo.toml")
     name = f"bigquery-adbc-{release_suffix(root, binary)}"
     filename = name + (".zip" if binary.format == "pe" else ".tar.gz")
