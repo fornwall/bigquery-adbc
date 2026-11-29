@@ -194,12 +194,10 @@ fn ingest_against_mocks(
         authentication_type: crate::BigQueryAuthenticationType::Anonymous,
         ..DatabaseConfig::default()
     };
+    config.endpoints.set(ServiceEndpointKind::BigQuery, Some(endpoint));
     config
         .endpoints
-        .set(ServiceEndpointKind::BigQuery, Some(Arc::from(endpoint)));
-    config
-        .endpoints
-        .set(ServiceEndpointKind::Storage, Some(Arc::from(storage.endpoint())));
+        .set(ServiceEndpointKind::Storage, Some(storage.endpoint()));
     let clients = ClientState::new(&config);
     let (_cancellation, operation) = operation(&runtime, clients.clone());
     let outcome = in_context(&runtime, &clients, &operation, |context| {

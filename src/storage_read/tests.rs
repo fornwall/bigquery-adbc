@@ -712,11 +712,11 @@ mod mock_reads {
                 for kind in ServiceEndpointKind::ALL {
                     config
                         .endpoints
-                        .set(kind, Some(Arc::from(crate::test_support::UNREACHABLE_ENDPOINT)));
+                        .set(kind, Some(crate::test_support::UNREACHABLE_ENDPOINT));
                 }
                 config
                     .endpoints
-                    .set(ServiceEndpointKind::Storage, Some(Arc::from(mock.endpoint())));
+                    .set(ServiceEndpointKind::Storage, Some(mock.endpoint()));
                 let clients = ClientState::new(&config);
                 let options = if streams > 1 {
                     unordered()

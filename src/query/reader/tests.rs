@@ -40,7 +40,7 @@ fn execution_with_storage(runtime: &SharedRuntime, endpoint: &str, storage: &str
             ServiceEndpointKind::Storage => storage,
             _ => crate::test_support::UNREACHABLE_ENDPOINT,
         };
-        config.endpoints.set(kind, Some(Arc::from(endpoint)));
+        config.endpoints.set(kind, Some(endpoint));
     }
     ExecutionContext {
         state: ClientState::new(&config),

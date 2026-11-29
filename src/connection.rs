@@ -126,7 +126,7 @@ impl BigQueryConnection {
 
     /// Proves `project_id` exists and is readable with a one-dataset listing.
     fn probe_project(&self, operation: &Operation, project_id: &str) -> std::result::Result<(), MetadataError> {
-        let client = self.metadata_client().map_err(MetadataError::Failed)?;
+        let client = self.metadata_client()?;
         self.context
             .runtime
             .block_on(client.list_datasets(Some(operation), project_id, Some(1), ""))

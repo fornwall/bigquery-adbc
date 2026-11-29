@@ -252,7 +252,7 @@ impl ClientState {
     #[cfg(test)]
     pub(crate) fn for_test_at(kind: ServiceEndpointKind, endpoint: &str) -> Arc<Self> {
         let mut config = test_config();
-        config.endpoints.set(kind, Some(Arc::from(endpoint)));
+        config.endpoints.set(kind, Some(endpoint));
         Self::new(&config)
     }
 
@@ -309,7 +309,7 @@ fn test_config() -> DatabaseConfig {
     for kind in ServiceEndpointKind::ALL {
         config
             .endpoints
-            .set(kind, Some(Arc::from(crate::test_support::UNREACHABLE_ENDPOINT)));
+            .set(kind, Some(crate::test_support::UNREACHABLE_ENDPOINT));
     }
     config
 }
