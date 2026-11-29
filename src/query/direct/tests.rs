@@ -7,8 +7,7 @@ use std::time::Duration;
 use adbc_core::CancelHandle as _;
 use adbc_core::error::Status;
 use bytes::Bytes;
-use google_cloud_auth::credentials::{CacheableResource, Credentials, CredentialsProvider, EntityTag};
-use http::HeaderMap;
+use google_cloud_auth::credentials::Credentials;
 use serde_json::json;
 
 use super::attempt::{canonicalize_query_response_reference, submit_jobs_query};

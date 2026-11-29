@@ -236,7 +236,8 @@ With `adbc.connection.autocommit=false`, the first query needing a transaction r
 is configured).
 
 - An SQL commit or rollback, including one in a script, ends the transaction. The next query
-  begins another. A confirmed atomic statement failure or refused submission keeps earlier work open.
+  begins another. A confirmed atomic statement failure, a refused submission, or one cancelled
+  before it was sent keeps earlier work open.
 - If a failed script or unverified query may have ended the transaction, further SQL returns
   `INVALID_STATE`. Call ADBC commit, rollback or enable autocommit to resolve the state. If the
   transaction already ended, the boundary returns `INVALID_STATE` and ends the session. Work

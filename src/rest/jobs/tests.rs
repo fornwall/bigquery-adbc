@@ -17,12 +17,12 @@ use super::{JobClient, JobReference, JobRequest, QueryAnswer, QueryResultsRead};
 use crate::cancellation::{Cancellation, OperationCancelHandle};
 use crate::clients::{ClientState, DatasetKey};
 use crate::config::ServiceEndpointKind;
-use crate::error::{DETAIL_JOB_ID, has_job_verdict};
+use crate::error::{DETAIL_JOB_ID, DETAIL_JOB_VERDICT, has_job_verdict};
 use crate::rest::request::RequestStart;
 use crate::runtime::{SharedRuntime, new_runtime};
 use crate::test_support::cancellation::{job_client, operation, operation_at};
 use crate::test_support::credentials::{authorized_user_json, token_grant};
-use crate::test_support::errors::{assert_failure, assert_message};
+use crate::test_support::errors::{assert_detail, assert_failure, assert_message};
 use crate::test_support::http::{
     CapturedRequest, CapturedServer, StoppableServer, capture_requests, capture_requests_gated,
     capture_requests_responding, capture_requests_until_stopped, error_body, ok,
@@ -1685,7 +1685,8 @@ fn a_dry_run_cancelled_in_flight_sends_nothing_more() {
     }
 }
 
-/// An operation cancelled before its submission sends neither the job nor a cancel for it.
+/// An operation cancelled before its submission sends neither the job nor a cancel for it, and
+/// says that no job was created.
 #[test]
 fn a_submission_under_an_already_cancelled_operation_sends_nothing() {
     let runtime = new_runtime().unwrap();
@@ -1703,6 +1704,7 @@ fn a_submission_under_an_already_cancelled_operation_sends_nothing() {
             ))
             .unwrap_err();
         assert_eq!(failure.status, Status::Cancelled, "{location:?}");
+        assert_detail(&failure, DETAIL_JOB_VERDICT, b"not_created");
     }
     operation.finish();
 
@@ -1827,7 +1829,8 @@ fn an_unsent_jobs_query_retry_after_a_refusal_ran_nothing() {
     assert!(!start.started());
     captured.served(1);
 
-    // The second attempt's failed mint cancels the operation.
+    // The second attempt's failed mint cancels the operation, which then stops in the backoff
+    // with nothing sent since the refusal.
     let (cancellation, operation) = operation(&runtime, ClientState::for_test());
     let (client, captured, failures) = refused_then_unsent(Some(cancellation));
     let failure = runtime
@@ -1835,6 +1838,7 @@ fn an_unsent_jobs_query_retry_after_a_refusal_ran_nothing() {
         .unwrap_err();
     operation.finish();
     assert_eq!(failure.status, Status::Cancelled, "{}", failure.message);
+    assert_detail(&failure, DETAIL_JOB_VERDICT, b"not_created");
     assert_eq!(failures.load(Ordering::Relaxed), 1);
     captured.served(1);
 }
@@ -1869,6 +1873,7 @@ fn a_cancel_while_the_token_is_minted_confirms_no_job() {
     operation.finish();
 
     assert_eq!(failure.status, Status::Cancelled);
+    assert_detail(&failure, DETAIL_JOB_VERDICT, b"not_created");
     assert!(cancelled.is_ok(), "{cancelled:?}");
     // A second generation would be sent in the background as soon as the identity was confirmed.
     thread::sleep(Duration::from_millis(200));

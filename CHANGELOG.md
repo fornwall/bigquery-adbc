@@ -20,6 +20,9 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   REST result downloads can exceed 60 seconds while data continues arriving.
 - If a script or unverified query may have ended a manual transaction, further SQL requires
   an explicit commit, rollback or change to autocommit.
+- A query cancelled before anything that could create its job was sent, such as while its token
+  is minted or during a retry backoff after a refusal, carries `bigquery.job.verdict=not_created`
+  and leaves a manual transaction usable instead of marking its state unknown.
 - Confirmed failed jobs expose `adbc.bigquery.job.error_reason` for dbt retries. An unverified
   result leaves the job verdict unset.
 - When a job submitted without a location is found by listing jobs but cannot be fetched, the

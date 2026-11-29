@@ -3,8 +3,16 @@
 
 use std::sync::mpsc::sync_channel;
 
+use google_cloud_auth::credentials::Credentials;
+
 use super::*;
 use crate::BigQueryConnection;
+use crate::clients::ClientState;
+use crate::error::DETAIL_JOB_VERDICT;
+use crate::test_support::UNREACHABLE_ENDPOINT;
+use crate::test_support::cancellation::CancelWhileAuthenticating;
+use crate::test_support::driver::unlocated_connection_at;
+use crate::test_support::errors::assert_detail;
 use crate::test_support::http::{capture_statements, capture_statements_gated};
 
 const INSERT: &str = "INSERT dataset.table VALUES (42)";
@@ -116,8 +124,7 @@ fn a_failed_session_creating_begin_fails_the_statement_before_its_query() {
 #[test]
 fn a_manual_commit_statement_without_a_project_fails_as_in_autocommit() {
     let project = (crate::BigQueryDatabaseOption::ProjectId.into(), "".into());
-    let mut connection =
-        crate::test_support::driver::test_connection_with(crate::test_support::UNREACHABLE_ENDPOINT, [project]);
+    let mut connection = crate::test_support::driver::test_connection_with(UNREACHABLE_ENDPOINT, [project]);
     for autocommit in [true, false] {
         set_option(&mut connection, OptionConnection::AutoCommit, autocommit);
         let mut statement = connection.new_statement().unwrap();
@@ -428,6 +435,49 @@ fn missing_statement_metadata_blocks_later_queries() {
     statement.execute_update().unwrap();
     assert_blocked(&mut statement);
     requests.served(3);
+}
+
+/// A cancel that finds nothing sent proves that no job was created, so it leaves the transaction
+/// usable: here while the submission waits for its token, or backs off after its token service
+/// failed, on each route (`jobs.query`, `jobs.insert`, and `jobs.insert` without a location).
+#[test]
+fn a_query_cancelled_before_it_was_sent_leaves_the_transaction_usable() {
+    for (priority, located, fail) in [
+        ("INTERACTIVE", true, false),
+        ("INTERACTIVE", true, true),
+        ("BATCH", true, false),
+        ("BATCH", true, true),
+        ("BATCH", false, false),
+    ] {
+        // The connection goes first, so its release has no session to end.
+        let mut statement = if located {
+            test_connection()
+        } else {
+            unlocated_connection_at(UNREACHABLE_ENDPOINT)
+        }
+        .new_statement()
+        .unwrap();
+        statement.transaction.disable_autocommit().unwrap();
+        start_transaction(&statement, "mock-session");
+        // Every endpoint is unreachable, so a request that was sent fails with `IO`.
+        let credentials = CancelWhileAuthenticating::new(statement.cancellation.clone(), fail);
+        statement.context.state = ClientState::for_test_with(Credentials::from(credentials));
+        set_option(&mut statement, BqOption::Priority, priority);
+        statement.set_sql_query(INSERT).unwrap();
+
+        let failure = statement.execute_update().unwrap_err();
+        let case = format!("{priority} located={located} fail={fail}");
+        assert_eq!(failure.status, Status::Cancelled, "{case}: {}", failure.message);
+        assert_detail(&failure, DETAIL_JOB_VERDICT, b"not_created");
+        assert_message_omits(&failure, &["transaction state is unknown"]);
+        assert!(
+            matches!(
+                statement.transaction.begin_query().unwrap(),
+                QueryTransaction::Active(_)
+            ),
+            "{case}"
+        );
+    }
 }
 
 #[test]

@@ -471,7 +471,9 @@ impl JobClient {
                 .map_err(explain_oversized);
         }
         if let Some(operation) = operation {
-            operation.register_provisional_job(&request.reference)?;
+            operation
+                .register_provisional_job(&request.reference)
+                .map_err(|cancelled| with_job_verdict(cancelled, "not_created"))?;
         }
         // A submission that stops with no attempt that may have created the job withdraws its
         // identity rather than confirming it. Each attempt has its own start signal, so one that
@@ -493,8 +495,7 @@ impl JobClient {
                     // A cancel that raced job visibility may have received 404; confirming the
                     // identity now that the submission has stopped gives it one more try, and the
                     // operation suppresses a duplicate cancel.
-                    let _ = cancellation::register_job(operation, &request.reference, !may_exist);
-                    return Err(failure);
+                    return Err(stop_submission(operation, &request.reference, may_exist, failure));
                 }
                 answer => match classify_submission(answer, &error_context) {
                     Ok(body) => {
@@ -506,8 +507,7 @@ impl JobClient {
             };
             if class == RetryClass::Final || attempt == MAX_ATTEMPTS {
                 if !may_exist {
-                    let _ = cancellation::register_job(operation, &request.reference, true);
-                    return Err(with_job_verdict(failure, "not_created"));
+                    return Err(stop_submission(operation, &request.reference, false, failure));
                 }
                 // A 409 says the job exists. Any other answer is about the last attempt alone,
                 // not an earlier one whose answer was lost, so the job is looked for either way.
@@ -530,8 +530,7 @@ impl JobClient {
             if let Err(cancelled) = cancellation::sleep(operation, self.service_delays.delay(class, attempt)).await {
                 // A POST before this backoff may have been accepted, and a visibility-raced
                 // cancel then gets its one post-confirmation generation.
-                let _ = cancellation::register_job(operation, &request.reference, !may_exist);
-                return Err(cancelled);
+                return Err(stop_submission(operation, &request.reference, may_exist, cancelled));
             }
         }
         unreachable!("the bounded insert loop returns on its final attempt")
@@ -573,9 +572,12 @@ impl JobClient {
         };
         let mut replayed_too_large = false;
         let mut may_exist = false;
+        // Until an attempt may have run the statement, a cancel stops the submission with proof
+        // that it did not.
+        let unsent = |cancelled| with_job_verdict(cancelled, "not_created");
         for attempt in 1..=MAX_ATTEMPTS {
             if !may_exist && let Some(operation) = operation {
-                operation.check()?;
+                operation.check().map_err(unsent)?;
             }
             let request = Request::post_json(&url, body.clone(), send_context)
                 .with_query_result()
@@ -622,7 +624,8 @@ impl JobClient {
                 operation.filter(|_| !may_exist),
                 self.service_delays.delay(class, attempt),
             )
-            .await?;
+            .await
+            .map_err(unsent)?;
         }
         unreachable!("the bounded jobs.query loop returns on its final attempt")
     }
@@ -955,6 +958,23 @@ pub(crate) fn may_still_run(
     with_job_link(failure, Some(reference))
 }
 
+/// Ends a submission stopped by `failure`: its provisional identity settles as in
+/// [`cancellation::register_job`], and a failure proves that no job was created unless an attempt
+/// `may_exist`.
+fn stop_submission(
+    operation: Option<&Operation>,
+    reference: &JobReference,
+    may_exist: bool,
+    failure: adbc_core::error::Error,
+) -> adbc_core::error::Error {
+    let _ = cancellation::register_job(operation, reference, !may_exist);
+    if may_exist {
+        failure
+    } else {
+        with_job_verdict(failure, "not_created")
+    }
+}
+
 /// A real `jobs.insert` without a location, which BigQuery runs where the data it reads or writes
 /// is. Its answer names that location, and every later request about the job carries it.
 ///
@@ -1022,7 +1042,9 @@ impl InferredSubmission {
         };
         // Until the location is known, a cancel addresses the job without one, which reaches a
         // job in the US or EU multi-region. The located identity replaces it.
-        operation.register_provisional_job(&self.reference)?;
+        operation
+            .register_provisional_job(&self.reference)
+            .map_err(|cancelled| with_job_verdict(cancelled, "not_created"))?;
         let start = self.start.clone();
         let reference = self.reference.clone();
         let what = self.what.clone();
@@ -1030,31 +1052,32 @@ impl InferredSubmission {
         tokio::select! {
             biased;
             () = operation.cancelled() => {
-                if start.started() {
-                    let operation = operation.clone();
-                    let task: DetachedTask = Box::pin(async move {
-                        match running.await {
-                            // Registration sees the cancelled operation and cancels the job.
-                            Ok((located, _)) => {
-                                let _ = operation.register_job(&located);
-                            }
-                            // Service error messages may contain SQL, so only the status.
-                            Err(unlocated) if unlocated.job_may_exist => diag!(
-                                Warn,
-                                "the cancelled BigQuery {what} job {} may keep running and \
-                                 billing: the driver could not recover the submitted job \
-                                 (status {:?})",
-                                job_name(&reference),
-                                unlocated.failure.status
-                            ),
-                            Err(_) => {}
-                        }
-                    });
-                    tokio::spawn(task);
-                } else {
+                let cancelled = operation.cancelled_error();
+                // No attempt is in flight, and every earlier one was refused or never sent.
+                if !start.started() {
                     let _ = operation.register_completed_job(&reference);
+                    return Err(with_job_verdict(cancelled, "not_created"));
                 }
-                Err(operation.cancelled_error())
+                let operation = operation.clone();
+                let task: DetachedTask = Box::pin(async move {
+                    match running.await {
+                        // Registration sees the cancelled operation and cancels the job.
+                        Ok((located, _)) => {
+                            let _ = operation.register_job(&located);
+                        }
+                        // Service error messages may contain SQL, so only the status.
+                        Err(unlocated) if unlocated.job_may_exist => diag!(
+                            Warn,
+                            "the cancelled BigQuery {what} job {} may keep running and billing: \
+                             the driver could not recover the submitted job (status {:?})",
+                            job_name(&reference),
+                            unlocated.failure.status
+                        ),
+                        Err(_) => {}
+                    }
+                });
+                tokio::spawn(task);
+                Err(cancelled)
             }
             located = &mut running => {
                 let (located, body) = located.map_err(|unlocated| {

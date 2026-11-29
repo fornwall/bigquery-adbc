@@ -16,7 +16,7 @@ use adbc_core::error::{Error, Result, Status};
 use crate::BigQueryStatementOption;
 use crate::cancellation::{self, Operation, gate};
 use crate::clients::ClientState;
-use crate::error::{append_remedy, driver_defect, failure_reason, job_error, with_job_link};
+use crate::error::{append_remedy, driver_defect, failure_reason, job_error, with_job_link, with_job_verdict};
 use crate::identifiers::ProjectIdentifier;
 use crate::parameters::QueryParameters;
 use crate::query::ExecutionProgress;
@@ -129,7 +129,6 @@ fn complete_in_session(
     let runtime = &context.execution.runtime;
     let client = client_for(runtime, &context.execution.state, plan)?;
     let job_timeout_ms = plan.options.job_timeout_ms;
-    context.operation.check()?;
     let outcome: std::result::Result<CompletedQuery, AttemptFailure> = runtime.block_on(async {
         let complete = complete_query_with_progress(
             runtime,
@@ -155,8 +154,8 @@ fn complete_in_session(
         Ok(complete)
     });
     outcome.map_err(|failure| {
-        // Scripts can commit before failing. A confirmed atomic failure or a submission
-        // refused before creating a job leaves the transaction untouched.
+        // Scripts can commit before failing. A confirmed atomic failure, or a submission
+        // refused or cancelled before it could create a job, leaves the transaction untouched.
         let failed_atomically = matches!(&failure, AttemptFailure::Terminal(terminal) if terminal.reissuable_statement);
         let mut failure = explain_job_timeout(failure.into_error(what), job_timeout_ms);
         let not_created = failure
@@ -238,7 +237,9 @@ async fn complete_query_with_progress(
     progress: Option<&ExecutionProgress>,
     context: &str,
 ) -> std::result::Result<CompletedQuery, AttemptFailure> {
-    operation.map_or(Ok(()), Operation::check)?;
+    operation
+        .map_or(Ok(()), Operation::check)
+        .map_err(|cancelled| with_job_verdict(cancelled, "not_created"))?;
     // Describing parameters can run beside an earlier execution; even retries must leave its
     // progress untouched. Dry runs report estimates, not executed work.
     let progress = progress.filter(|_| !plan.options.dry_run);
