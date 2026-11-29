@@ -5,6 +5,7 @@ Anchors follow GitHub's heading slugs. External URLs are not fetched, except tha
 repository's files on `main` are checked like relative ones.
 """
 
+import functools
 import re
 import subprocess
 import sys
@@ -45,22 +46,18 @@ def slug(heading: str) -> str:
     return "".join(kept).replace(" ", "-")
 
 
-_anchors: dict[Path, set[str]] = {}
-
-
+@functools.cache
 def anchors(path: Path) -> set[str]:
-    if path not in _anchors:
-        seen: dict[str, int] = {}
-        found = set()
-        for line in prose_lines(path.read_text(encoding="utf-8")):
-            if match := HEADING.match(line):
-                base = slug(match.group(2))
-                count = seen.get(base, 0)
-                found.add(base if count == 0 else f"{base}-{count}")
-                seen[base] = count + 1
-            found.update(re.findall(r'<a\s+(?:id|name)="([^"]+)"', line))
-        _anchors[path] = found
-    return _anchors[path]
+    seen: dict[str, int] = {}
+    found = set()
+    for line in prose_lines(path.read_text(encoding="utf-8")):
+        if match := HEADING.match(line):
+            base = slug(match.group(2))
+            count = seen.get(base, 0)
+            found.add(base if count == 0 else f"{base}-{count}")
+            seen[base] = count + 1
+        found.update(re.findall(r'<a\s+(?:id|name)="([^"]+)"', line))
+    return found
 
 
 def check_link(source: str, line: int, target: str, errors: list[str]) -> None:
