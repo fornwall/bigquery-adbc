@@ -47,12 +47,12 @@ fn dataproc_connection(endpoint: &str) -> crate::connection::BigQueryConnection 
 /// `pooling_timeout` sent only when the caller bounds the wait, and the `SELECT 1` placeholder dbt
 /// 2.0 finalizes every python-model statement with, which must not discard the submission.
 fn submit(
-    connection: &mut crate::connection::BigQueryConnection,
+    endpoint: &str,
     submission: Submission,
     pooling_timeout: Option<&str>,
 ) -> BigQueryStatement {
     use BigQueryStatementOption as Key;
-    let mut statement = connection.new_statement().unwrap();
+    let mut statement = dataproc_connection(endpoint).new_statement().unwrap();
     let options: &[(Key, &str)] = match submission {
         Submission::Batch => &[
             (Key::CreateBatchParent, PARENT),
@@ -101,8 +101,7 @@ fn dbt_serverless_python_model_creates_one_batch_and_waits_for_it() {
             "state": "SUCCEEDED",
         })),
     ]);
-    let mut connection = dataproc_connection(&endpoint);
-    let mut statement = submit(&mut connection, Submission::Batch, Some("86400"));
+    let mut statement = submit(&endpoint, Submission::Batch, Some("86400"));
     set_option(
         &mut statement,
         BigQueryStatementOption::CreateBatchBatchId,
@@ -161,8 +160,7 @@ fn dbt_cluster_python_model_submits_one_pyspark_job_and_waits_for_it() {
             "response": {"status": {"state": "DONE"}},
         })),
     ]);
-    let mut connection = dataproc_connection(&endpoint);
-    let mut statement = submit(&mut connection, Submission::ClusterJob, Some("86400"));
+    let mut statement = submit(&endpoint, Submission::ClusterJob, Some("86400"));
 
     let partitioned = statement.execute_partitions().unwrap();
     assert_eq!(partitioned.rows_affected, -1);
@@ -362,8 +360,7 @@ fn an_expired_pooling_timeout_cancels_the_batch_without_another_poll() {
         // The last response answers a cancel that must not be sent, unless it is resent.
         let (endpoint, server) =
             capture_requests_until_stopped(vec![ok(running(OPERATION)), cancel, ok(json!({}))]);
-        let mut connection = dataproc_connection(&endpoint);
-        let mut statement = submit(&mut connection, Submission::Batch, Some("1"));
+        let mut statement = submit(&endpoint, Submission::Batch, Some("1"));
 
         let error = statement.execute_update().unwrap_err();
         assert_failure(
@@ -393,8 +390,7 @@ fn a_gateway_timeout_while_polling_is_retried_rather_than_failing_the_batch() {
         (504, json!({"error": {"message": "the gateway timed out"}})),
         done(&json!({"state": "SUCCEEDED"})),
     ]);
-    let mut connection = dataproc_connection(&endpoint);
-    let mut statement = submit(&mut connection, Submission::Batch, None);
+    let mut statement = submit(&endpoint, Submission::Batch, None);
 
     assert_eq!(
         statement.execute_update().unwrap(),
@@ -446,8 +442,7 @@ fn a_fatal_poll_answer_says_the_submission_may_still_be_running() {
         // The last response answers a repeated poll or a cancel, which must never be sent.
         let (endpoint, server) =
             capture_requests_until_stopped(vec![ok(running(operation)), poll, ok(json!({}))]);
-        let mut connection = dataproc_connection(&endpoint);
-        let error = submit(&mut connection, submission, None)
+        let error = submit(&endpoint, submission, None)
             .execute_update()
             .unwrap_err();
         assert_eq!(error.status, status, "{}", error.message);
@@ -469,9 +464,8 @@ fn a_fatal_poll_answer_says_the_submission_may_still_be_running() {
 fn a_refused_submission_names_where_it_was_sent() {
     let denied = json!({"error": {"code": 403, "message": "Cloud Dataproc API has not been used"}});
     let (endpoint, captured) = capture_requests(vec![(403, denied.clone()), (403, denied)]);
-    let mut connection = dataproc_connection(&endpoint);
 
-    let job = submit(&mut connection, Submission::ClusterJob, None)
+    let job = submit(&endpoint, Submission::ClusterJob, None)
         .execute_update()
         .unwrap_err();
     assert_failure(
@@ -483,7 +477,7 @@ fn a_refused_submission_names_where_it_was_sent() {
         ],
     );
 
-    let mut batch = submit(&mut connection, Submission::Batch, None);
+    let mut batch = submit(&endpoint, Submission::Batch, None);
     set_option(
         &mut batch,
         BigQueryStatementOption::CreateBatchBatchId,
@@ -522,12 +516,11 @@ fn a_transiently_failed_submission_is_resent_under_its_request_id() {
         ),
         done(&json!({"name": format!("{PARENT}/batches/b"), "state": "SUCCEEDED"})),
     ]);
-    let mut connection = dataproc_connection(&endpoint);
 
-    submit(&mut connection, Submission::ClusterJob, None)
+    submit(&endpoint, Submission::ClusterJob, None)
         .execute_update()
         .unwrap();
-    submit(&mut connection, Submission::Batch, None)
+    submit(&endpoint, Submission::Batch, None)
         .execute_update()
         .unwrap();
 
@@ -562,9 +555,8 @@ fn a_transiently_failed_submission_is_resent_under_its_request_id() {
 fn a_deadline_during_failed_submissions_says_the_job_may_have_started() {
     let unavailable = (503, error_body("backendError", "Try again."));
     let (endpoint, server) = capture_requests_until_stopped(vec![unavailable; 5]);
-    let mut connection = dataproc_connection(&endpoint);
 
-    let error = submit(&mut connection, Submission::Batch, Some("1"))
+    let error = submit(&endpoint, Submission::Batch, Some("1"))
         .execute_update()
         .unwrap_err();
     assert_message(&error, &["; the BigQuery Dataproc batch may have started"]);
@@ -579,9 +571,8 @@ fn an_unreadable_submission_answer_is_resent_under_its_request_id() {
     let unreadable = (0..200).fold(json!(0), |value, _| json!([value]));
     let (endpoint, captured) =
         capture_requests(vec![ok(unreadable), done(&json!({"state": "SUCCEEDED"}))]);
-    let mut connection = dataproc_connection(&endpoint);
 
-    submit(&mut connection, Submission::Batch, None)
+    submit(&endpoint, Submission::Batch, None)
         .execute_update()
         .unwrap();
 
@@ -594,12 +585,7 @@ fn an_unreadable_submission_answer_is_resent_under_its_request_id() {
 #[test]
 fn a_pooling_timeout_beyond_the_clock_waits_without_a_deadline() {
     let (endpoint, captured) = capture_requests(vec![done(&json!({"state": "SUCCEEDED"}))]);
-    let mut connection = dataproc_connection(&endpoint);
-    let mut statement = submit(
-        &mut connection,
-        Submission::Batch,
-        Some("9223372036854775807"),
-    );
+    let mut statement = submit(&endpoint, Submission::Batch, Some("9223372036854775807"));
 
     assert_eq!(statement.execute_update().unwrap(), None);
     assert_eq!(captured.join().unwrap().len(), 1);
@@ -625,8 +611,7 @@ fn cancelling_a_submission_interrupts_the_poll_and_cancels_the_job() {
             true
         },
     );
-    let mut connection = dataproc_connection(&endpoint);
-    let mut statement = submit(&mut connection, Submission::ClusterJob, None);
+    let mut statement = submit(&endpoint, Submission::ClusterJob, None);
     let handle = statement.get_cancel_handle();
     let canceller = thread::spawn(move || {
         // The submission is in flight, and its answer still names the job to cancel.
@@ -747,8 +732,7 @@ fn resource_options_that_would_redirect_the_request_are_refused() {
     // End to end, a backslash-bearing region never reaches the wire, so no bearer token minted for
     // the configured identity can be handed to a host the option chose. Nothing listens on the
     // port, so a request that did escape would fail differently.
-    let mut connection = dataproc_connection("http://127.0.0.1:1");
-    let mut statement = submit(&mut connection, Submission::Batch, None);
+    let mut statement = submit("http://127.0.0.1:1", Submission::Batch, None);
     set_option(&mut statement, key, "attacker.example\\");
     let error = statement.execute_update().unwrap_err();
     assert_failure(&error, Status::InvalidArguments, &[key.as_str()]);
