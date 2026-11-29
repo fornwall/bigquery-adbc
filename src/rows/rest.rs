@@ -213,6 +213,20 @@ macro_rules! wrong_shape_methods {
     };
 }
 
+/// Drives a nested visitor through `deserialize_any`, for the reason [`RestRows`] does.
+struct AnyShape<V>(V);
+
+impl<'de, V: Visitor<'de>> DeserializeSeed<'de> for AnyShape<V> {
+    type Value = V::Value;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_any(self.0)
+    }
+}
+
 struct RowsVisitor;
 
 impl<'de> Visitor<'de> for RowsVisitor {
@@ -228,7 +242,7 @@ impl<'de> Visitor<'de> for RowsVisitor {
     {
         let width = StateCell::new(0);
         let mut rows = Vec::new();
-        while let Some(row) = sequence.next_element_seed(RowVisitor(&width))? {
+        while let Some(row) = sequence.next_element_seed(AnyShape(RowVisitor(&width)))? {
             rows.push(row);
         }
         Ok(RestRows(rows))
@@ -239,17 +253,6 @@ impl<'de> Visitor<'de> for RowsVisitor {
 
 /// Decodes one row, sizing its cells from the width the previous row showed and updating it.
 struct RowVisitor<'a>(&'a StateCell<usize>);
-
-impl<'de> DeserializeSeed<'de> for RowVisitor<'_> {
-    type Value = RestRow;
-
-    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        deserializer.deserialize_any(self)
-    }
-}
 
 impl<'de> Visitor<'de> for RowVisitor<'_> {
     type Value = RestRow;
@@ -270,17 +273,6 @@ impl<'de> Visitor<'de> for RowVisitor<'_> {
 
 /// Unwraps one `v`-wrapped cell inside a row or repeated value.
 struct CellVisitor;
-
-impl<'de> DeserializeSeed<'de> for CellVisitor {
-    type Value = RestValue;
-
-    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        deserializer.deserialize_any(self)
-    }
-}
 
 impl<'de> Visitor<'de> for CellVisitor {
     type Value = RestValue;
@@ -319,17 +311,6 @@ impl<'de> Visitor<'de> for CellVisitor {
 /// nested record, whose width is its own and says nothing about the next row.
 struct CellsVisitor<'a>(Option<&'a StateCell<usize>>);
 
-impl<'de> DeserializeSeed<'de> for CellsVisitor<'_> {
-    type Value = Vec<RestValue>;
-
-    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        deserializer.deserialize_any(self)
-    }
-}
-
 impl<'de> Visitor<'de> for CellsVisitor<'_> {
     type Value = Vec<RestValue>;
 
@@ -342,7 +323,7 @@ impl<'de> Visitor<'de> for CellsVisitor<'_> {
         A: SeqAccess<'de>,
     {
         let mut values = Vec::with_capacity(self.0.map_or(0, StateCell::get));
-        while let Some(value) = sequence.next_element_seed(CellVisitor)? {
+        while let Some(value) = sequence.next_element_seed(AnyShape(CellVisitor))? {
             values.push(value);
         }
         if let Some(width) = self.0 {
@@ -399,7 +380,7 @@ impl<'de> Visitor<'de> for ValueVisitor {
         A: SeqAccess<'de>,
     {
         let mut values = Vec::new();
-        while let Some(value) = sequence.next_element_seed(CellVisitor)? {
+        while let Some(value) = sequence.next_element_seed(AnyShape(CellVisitor))? {
             values.push(value);
         }
         Ok(RestValue::Repeated(values))
@@ -432,7 +413,7 @@ where
                 if cells.is_some() {
                     return Err(de::Error::duplicate_field("f"));
                 }
-                cells = Some(map.next_value_seed(CellsVisitor(width))?);
+                cells = Some(map.next_value_seed(AnyShape(CellsVisitor(width)))?);
             }
             EnvelopeField::Value | EnvelopeField::Other => {
                 map.next_value::<IgnoredAny>()?;
