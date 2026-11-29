@@ -412,12 +412,10 @@ async fn receive_rows(
         let response = match response {
             Ok(response) => response,
             Err(source) => {
-                let reopened =
-                    open_with_resumes(request, offset, sink, &mut budget, Some(source)).await?;
-                let Some(reopened) = reopened else {
-                    return Ok(());
-                };
-                responses = reopened;
+                match open_with_resumes(request, offset, sink, &mut budget, Some(source)).await? {
+                    Some(reopened) => responses = reopened,
+                    None => return Ok(()),
+                }
                 continue;
             }
         };
@@ -434,7 +432,7 @@ async fn receive_rows(
                 )
             })?;
         if response.row_count > 0 {
-            budget.earn_by_progress();
+            budget.failures = 0;
         }
         // Schema/statistics responses may carry no rows. A positive count without a payload
         // would advance the resume offset past missing rows, so it must fail.
@@ -502,10 +500,6 @@ impl ResumeBudget {
         }
     }
 
-    fn has_attempt_left(&self) -> bool {
-        self.failures < READ_ROWS_RESUME_ATTEMPTS
-    }
-
     /// How long an open stream may go without a complete response.
     ///
     /// The SDK yields a response only once all of it has arrived, so on a slow link a large one
@@ -514,11 +508,6 @@ impl ResumeBudget {
     /// no payload, so a dead connection still fails after five short waits.
     fn stall_limit(&self) -> Duration {
         STALL_TIMEOUT * (1 << self.failures)
-    }
-
-    /// Progress resets consecutive failures, but not the aggregate backoff budget.
-    fn earn_by_progress(&mut self) {
-        self.failures = 0;
     }
 
     /// Charge one attempt and clamp its wait to the remaining aggregate budget.
@@ -540,30 +529,26 @@ async fn open_with_resumes(
     offset: i64,
     sink: &ResultSink,
     budget: &mut ResumeBudget,
-    failure: Option<GoogleError>,
+    mut failure: Option<GoogleError>,
 ) -> std::result::Result<Option<ResponseStream<ReadRowsResponse>>, ArrowError> {
-    let mut failure = match failure {
-        Some(failure) => failure,
-        None => match open_read_rows(request, offset, sink).await {
-            Ok(opened) => return Ok(opened),
-            Err(source) => source,
-        },
-    };
     loop {
-        // Quota closures and transport resets are transient too, so they resume at the exact
-        // offset; cancellation is not, and must stop the read.
-        if !budget.has_attempt_left() || !google_error_is_transient(&failure) {
-            return Err(read_rows_failure(failure));
-        }
-        let waited = budget.spend_attempt();
-        tokio::select! {
-            biased;
-            () = sink.cancellation.cancelled() => return Ok(None),
-            () = tokio::time::sleep(waited) => {}
+        if let Some(failure) = failure {
+            // Quota closures and transport resets are transient too, so they resume at the exact
+            // offset; cancellation is not, and must stop the read.
+            if budget.failures >= READ_ROWS_RESUME_ATTEMPTS || !google_error_is_transient(&failure)
+            {
+                return Err(read_rows_failure(failure));
+            }
+            let waited = budget.spend_attempt();
+            tokio::select! {
+                biased;
+                () = sink.cancellation.cancelled() => return Ok(None),
+                () = tokio::time::sleep(waited) => {}
+            }
         }
         match open_read_rows(request, offset, sink).await {
             Ok(opened) => return Ok(opened),
-            Err(reopened) => failure = reopened,
+            Err(source) => failure = Some(source),
         }
     }
 }
