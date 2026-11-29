@@ -158,7 +158,9 @@ impl<'a> LroPoller<'a> {
         )
     }
 
-    /// Abandoned waits are handled separately by the caller, which attempts cancellation.
+    /// Says the named work may still be running after a failure that ends the wait. An abandoned
+    /// wait is left alone: [`Self::wait_until_done`] cancels the work, and a caller that cannot
+    /// cancel it says so itself.
     fn left_running(&self, mut failure: Error) -> Error {
         if self.name.is_some() && !self.abandoned(&failure) {
             let _ = write!(

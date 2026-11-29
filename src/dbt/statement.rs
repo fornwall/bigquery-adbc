@@ -146,8 +146,9 @@ pub(crate) enum PythonModelOperation {
 }
 
 impl PythonModelOperation {
-    /// The operation `option` selects. The Dataproc region, project and batch ID select none,
-    /// since the notebook job reads them too (see [`crate::dbt::dataproc`]).
+    /// The operation `option` selects. The Dataproc region and project select none, since both
+    /// Dataproc submissions read them (see [`crate::dbt::dataproc`]), nor does the batch ID,
+    /// which the notebook job reads too.
     fn selected_by(option: BigQueryStatementOption) -> Option<Self> {
         use BigQueryStatementOption as Key;
         Some(match option {
