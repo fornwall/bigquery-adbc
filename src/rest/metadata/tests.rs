@@ -589,7 +589,7 @@ fn cancelling_a_blind_patch_during_its_backoff_returns_cancelled() {
 
     use adbc_core::CancelHandle as _;
 
-    use crate::cancellation::{Cancellation, OperationCancelHandle};
+    use crate::cancellation::OperationCancelHandle;
 
     let (endpoint, captured) =
         capture_requests(vec![(503, error_body("backendError", "Backend error."))]);
@@ -598,12 +598,10 @@ fn cancelling_a_blind_patch_during_its_backoff_returns_cancelled() {
         delays: crate::rest::retry::RetryDelays::flat(Duration::from_secs(3600)),
         ..client_at(&endpoint)
     };
-    let cancellation = Cancellation::new(
-        runtime.clone(),
+    let (cancellation, operation) = crate::test_support::cancellation::operation(
+        &runtime,
         crate::clients::ClientState::for_test(),
-        "statement",
     );
-    let operation = cancellation.begin();
     let (finished, result) = mpsc::channel();
     let patch_operation = operation.clone();
     let patch = std::thread::spawn(move || {
