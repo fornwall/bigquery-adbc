@@ -5,7 +5,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 ## [Unreleased]
 
 - A bound Arrow C stream whose producer releases it or clears its `get_next` callback while
-  the driver reads it fails that read instead of panicking and invalidating the statement.
+  the driver reads it fails that read instead of panicking and invalidating the statement. One
+  released by a failing `get_schema` or `get_next` is not asked for its last error.
 - A bulk ingest failure that names a BigQuery job keeps the job's console link at the end of
   its message, after what the ingest says about the target's rows.
 - A failed manual-transaction `BEGIN`, `COMMIT` or `ROLLBACK` that names a BigQuery job keeps

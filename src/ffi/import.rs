@@ -619,6 +619,11 @@ fn element_bits(data_type: &DataType) -> usize {
 }
 
 fn stream_error(stream: &mut FFI_ArrowArrayStream, callback: &str, code: c_int) -> String {
+    let failed = format!("bound Arrow C stream {callback} failed with error code {code}");
+    // The failed callback may have released the stream, freeing what get_last_error would read.
+    if stream.release().is_none() {
+        return format!("{failed} and released the stream");
+    }
     // SAFETY: stream owns the live producer callback; exclusive access serializes calls.
     let message = stream
         .get_last_error()
@@ -630,7 +635,7 @@ fn stream_error(stream: &mut FFI_ArrowArrayStream, callback: &str, code: c_int) 
         // callback; no callback occurs while this borrowed message is formatted.
         unsafe { CStr::from_ptr(message) }.to_string_lossy()
     };
-    format!("bound Arrow C stream {callback} failed with error code {code}: {detail}")
+    format!("{failed}: {detail}")
 }
 
 #[cfg(test)]

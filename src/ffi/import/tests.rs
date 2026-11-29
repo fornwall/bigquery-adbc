@@ -706,3 +706,65 @@ fn a_stream_released_or_emptied_mid_read_fails_the_next_read() {
         assert!(reader.next().is_none());
     }
 }
+
+/// A producer that releases its stream inside a failing `get_schema` or `get_next` is not asked for
+/// its last error, which would read freed producer data.
+#[test]
+fn a_stream_released_by_a_failing_callback_is_not_asked_for_its_error() {
+    extern "C" fn after_release(_: *mut FFI_ArrowArrayStream) -> *const c_char {
+        c"read after release".as_ptr()
+    }
+    /// # Safety
+    /// `stream` must be the reader's live stream, and its release callback its own.
+    unsafe fn release(stream: *mut FFI_ArrowArrayStream) -> c_int {
+        // SAFETY: The reader passes its own live stream and accesses it only after this returns.
+        // The release clears every callback; a get_last_error reading no private data is restored.
+        unsafe {
+            if let Some(release) = (*stream).release() {
+                release(stream);
+            }
+            edit_stream(&mut *stream, |parts| parts.get_last_error = Some(after_release));
+        }
+        libc::EIO
+    }
+    /// # Safety
+    /// As [`release`].
+    unsafe extern "C" fn failed_schema(stream: *mut FFI_ArrowArrayStream, _: *mut FFI_ArrowSchema) -> c_int {
+        // SAFETY: The caller's contract is forwarded.
+        unsafe { release(stream) }
+    }
+    /// # Safety
+    /// As [`release`].
+    unsafe extern "C" fn failed_next(stream: *mut FFI_ArrowArrayStream, _: *mut FFI_ArrowArray) -> c_int {
+        // SAFETY: The caller's contract is forwarded.
+        unsafe { release(stream) }
+    }
+
+    for in_schema in [true, false] {
+        let mut stream = FFI_ArrowArrayStream::new(Box::new(RecordBatchIterator::new(
+            std::iter::empty(),
+            Arc::new(Schema::empty()),
+        )));
+        // SAFETY: The replacements read no private data and write no output; the original release
+        // callback keeps the producer's ownership.
+        unsafe {
+            edit_stream(&mut stream, |parts| {
+                if in_schema {
+                    parts.get_schema = Some(failed_schema);
+                } else {
+                    parts.get_next = Some(failed_next);
+                }
+            });
+        }
+        let failure = match bound_reader(&mut stream) {
+            Ok(mut reader) => reader.next().unwrap().unwrap_err().to_string(),
+            Err(failure) => failure.message,
+        };
+        let callback = if in_schema { "get_schema" } else { "get_next" };
+        assert!(
+            failure.contains(&format!("{callback} failed with error code {} and released", libc::EIO)),
+            "{failure}"
+        );
+        assert!(!failure.contains("read after release"), "{failure}");
+    }
+}
