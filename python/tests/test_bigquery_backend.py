@@ -7,13 +7,12 @@ import sys
 from pathlib import Path
 
 import pytest
+import test_bigquery
 from bigquery_backend import REST_ENDPOINT, STORAGE_ENDPOINT, emulator_options, integration_project
 
 
 @pytest.mark.parametrize("value", [None, "", "project/dataset"])
 def test_live_fixture_requires_project_before_connecting(monkeypatch: pytest.MonkeyPatch, value: str | None) -> None:
-    import test_bigquery
-
     variable = "BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT"
     monkeypatch.delenv(variable, raising=False)
     if value is not None:
@@ -156,8 +155,6 @@ def test_python_runner_only_requires_adc_for_real_bigquery(tmp_path: Path, backe
     ],
 )
 def test_cleanup_requires_both_ownership_labels(monkeypatch: pytest.MonkeyPatch, labels: dict[str, str]) -> None:
-    import test_bigquery
-
     statements: list[tuple[str, str]] = []
     sql_labels = "[" + ", ".join(f'STRUCT("{key}", "{value}")' for key, value in labels.items()) + "]"
     monkeypatch.setattr(test_bigquery, "_dataset_exists", lambda project, dataset: True)
@@ -173,8 +170,6 @@ def test_cleanup_requires_both_ownership_labels(monkeypatch: pytest.MonkeyPatch,
 
 
 def test_cleanup_of_a_dataset_that_does_not_exist_does_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    import test_bigquery
-
     def unexpected(*args: object) -> None:
         raise AssertionError(f"unexpected call {args!r}")
 
@@ -187,8 +182,6 @@ def test_cleanup_of_a_dataset_that_does_not_exist_does_nothing(monkeypatch: pyte
 @pytest.mark.parametrize("create_fails", [False, True])
 def test_live_fixture_owns_its_dataset_before_creating_it(monkeypatch: pytest.MonkeyPatch, create_fails: bool) -> None:
     # A CREATE that fails on the client can still land in BigQuery, so cleanup runs either way.
-    import test_bigquery
-
     failure = RuntimeError("lost response")
     cleanups: list[tuple[str, str, str]] = []
 
