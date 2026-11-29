@@ -35,7 +35,7 @@ fn normalizes_day_time_intervals_to_month_day_nano() {
         IntervalMonthDayNano::new(-14, -3, -1_999),
     ])) as ArrayRef;
     let batch = RecordBatch::try_new(
-        schema.clone(),
+        schema,
         vec![
             year_month.clone(),
             day_time,
@@ -44,8 +44,7 @@ fn normalizes_day_time_intervals_to_month_day_nano() {
         ],
     )
     .unwrap();
-    let normalized_schema = Arc::new(normalize_schema(&schema).unwrap());
-    let normalized = normalize_batch(batch, normalized_schema).unwrap();
+    let normalized = normalize_own(batch).unwrap();
 
     assert!(Arc::ptr_eq(normalized.column(0), &year_month));
     assert_eq!(
@@ -85,7 +84,7 @@ fn normalizes_duration_values_to_month_day_nano() {
         Field::new("repeated", repeated.data_type().clone(), true),
     ]));
     let batch = RecordBatch::try_new(
-        schema.clone(),
+        schema,
         vec![
             Arc::new(DurationSecondArray::from(vec![Some(259_200), None])),
             Arc::new(DurationMillisecondArray::from(vec![
@@ -104,8 +103,7 @@ fn normalizes_duration_values_to_month_day_nano() {
         ],
     )
     .unwrap();
-    let normalized_schema = Arc::new(normalize_schema(&schema).unwrap());
-    let normalized = normalize_batch(batch, normalized_schema).unwrap();
+    let normalized = normalize_own(batch).unwrap();
     let value =
         |column: usize| column_as::<IntervalMonthDayNanoArray>(&normalized, column).value(0);
     // A duration is an exact elapsed time, so its whole span is the interval's time component:
@@ -163,9 +161,8 @@ fn narrows_nanosecond_temporals_to_microseconds() {
         Field::new("timestamp_value", timestamp.data_type().clone(), true),
         Field::new("repeated_time", repeated.data_type().clone(), true),
     ]));
-    let batch = RecordBatch::try_new(schema.clone(), vec![time, timestamp, repeated]).unwrap();
-    let normalized_schema = Arc::new(normalize_schema(&schema).unwrap());
-    let normalized = normalize_batch(batch, normalized_schema).unwrap();
+    let batch = RecordBatch::try_new(schema, vec![time, timestamp, repeated]).unwrap();
+    let normalized = normalize_own(batch).unwrap();
 
     let time = column_as::<Time64MicrosecondArray>(&normalized, 0);
     assert_eq!(time.value(0), 3_723_456_789);
@@ -221,8 +218,7 @@ fn only_packs_datetime_values_inside_ranges() {
         ],
     )
     .unwrap();
-    let schema = Arc::new(normalize_schema(batch.schema().as_ref()).unwrap());
-    let normalized = normalize_batch(batch, schema).unwrap();
+    let normalized = normalize_own(batch).unwrap();
 
     assert_eq!(
         column_as::<TimestampMicrosecondArray>(&normalized, 0).value(0),

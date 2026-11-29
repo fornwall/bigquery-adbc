@@ -77,9 +77,8 @@ fn invalid_ingest_values_do_not_appear_in_errors() {
     ];
     for (column, secret, reason) in cases {
         let schema = one_column_schema("value", column.data_type(), false);
-        let batch = RecordBatch::try_new(schema.clone(), vec![column]).unwrap();
-        let normalized = Arc::new(normalize_schema(&schema).unwrap());
-        let failure = normalize_batch(batch, normalized).unwrap_err();
+        let batch = RecordBatch::try_new(schema, vec![column]).unwrap();
+        let failure = normalize_own(batch).unwrap_err();
         assert_failure(&failure, Status::InvalidData, &["\"value\"", reason]);
         assert_message_omits(&failure, &[secret]);
     }
@@ -199,9 +198,8 @@ fn normalizes_null_and_noncanonical_lists() {
     ];
     for (name, column, expected_offsets, expected_values) in cases {
         let schema = one_column_schema("values", column.data_type(), true);
-        let batch = RecordBatch::try_new(schema.clone(), vec![column]).unwrap();
-        let normalized_schema = Arc::new(normalize_schema(&schema).unwrap());
-        let normalized = normalize_batch(batch, normalized_schema).unwrap();
+        let batch = RecordBatch::try_new(schema, vec![column]).unwrap();
+        let normalized = normalize_own(batch).unwrap();
         let column = normalized.column(0);
         let column = match column.as_any().downcast_ref::<StructArray>() {
             Some(records) => records.column(0),
@@ -240,9 +238,8 @@ fn preserves_canonical_list_values_without_copying() {
         None,
     ));
     let schema = one_column_schema("values", list.data_type(), false);
-    let batch = RecordBatch::try_new(schema.clone(), vec![list]).unwrap();
-    let normalized_schema = Arc::new(normalize_schema(&schema).unwrap());
-    let normalized = normalize_batch(batch, normalized_schema).unwrap();
+    let batch = RecordBatch::try_new(schema, vec![list]).unwrap();
+    let normalized = normalize_own(batch).unwrap();
     let list = column_as::<ListArray>(&normalized, 0);
     assert_eq!(list.value_offsets(), &[0, 2, 3]);
     assert!(Arc::ptr_eq(list.values(), &values));
@@ -293,7 +290,7 @@ fn normalizes_batches_without_copying_canonical_columns() {
     ]));
     let names = Arc::new(StringArray::from(vec![Some("one"), None])) as ArrayRef;
     let batch = RecordBatch::try_new(
-        schema.clone(),
+        schema,
         vec![
             Arc::new(Int32Array::from(vec![1, 2])),
             names.clone(),
@@ -301,8 +298,7 @@ fn normalizes_batches_without_copying_canonical_columns() {
         ],
     )
     .unwrap();
-    let normalized_schema = Arc::new(normalize_schema(&schema).unwrap());
-    let normalized = normalize_batch(batch, normalized_schema).unwrap();
+    let normalized = normalize_own(batch).unwrap();
     assert_eq!(normalized.column(0).data_type(), &DataType::Int64);
     assert!(Arc::ptr_eq(normalized.column(1), &names));
     assert_eq!(normalized.column(2).data_type(), &DataType::Utf8);

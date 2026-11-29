@@ -388,11 +388,7 @@ fn declared_decimal_shapes_accept_zero_at_extreme_source_scales() {
             "10",
             "2",
         )]));
-        let normalized_schema = Arc::new(normalize_schema(&schema).unwrap());
-        let result = normalize_batch(
-            RecordBatch::try_new(schema, vec![column]).unwrap(),
-            normalized_schema,
-        );
+        let result = normalize_own(RecordBatch::try_new(schema, vec![column]).unwrap());
         if value == 0 {
             let batch = result.unwrap();
             let column = column_as::<Decimal128Array>(&batch, 0);
@@ -422,12 +418,8 @@ fn declared_decimal_shapes_do_not_bypass_source_precision() {
             "2",
             "0",
         )]));
-        let normalized_schema = Arc::new(normalize_schema(&schema).unwrap());
-        let failure = normalize_batch(
-            RecordBatch::try_new(schema, vec![column]).unwrap(),
-            normalized_schema,
-        )
-        .unwrap_err();
+        let failure =
+            normalize_own(RecordBatch::try_new(schema, vec![column]).unwrap()).unwrap_err();
         assert_eq!(failure.status, Status::InvalidData);
         assert_eq!(
             failure.message,

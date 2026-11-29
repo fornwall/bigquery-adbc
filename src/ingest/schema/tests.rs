@@ -48,6 +48,12 @@ fn one_column_schema(name: &str, data_type: &DataType, nullable: bool) -> Arc<Sc
     )]))
 }
 
+/// `batch` normalized to the schema [`normalize_schema`] makes of its own.
+fn normalize_own(batch: RecordBatch) -> adbc_core::error::Result<RecordBatch> {
+    let schema = Arc::new(normalize_schema(batch.schema_ref()).unwrap());
+    normalize_batch(batch, schema)
+}
+
 fn column_as<T: Array + 'static>(batch: &RecordBatch, index: usize) -> &T {
     array_as(batch.column(index))
 }

@@ -142,9 +142,8 @@ fn rejects_empty_and_reversed_ranges_after_normalization() {
         Arc::new(TimestampNanosecondArray::from(vec![999]).with_timezone("UTC")),
         None,
     );
-    let schema = Arc::new(normalize_schema(batch.schema_ref()).unwrap());
     assert_eq!(
-        normalize_batch(batch, schema).unwrap_err().status,
+        normalize_own(batch).unwrap_err().status,
         Status::InvalidData,
         "bounds that become equal at microsecond precision must be rejected"
     );
