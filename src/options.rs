@@ -121,12 +121,7 @@ macro_rules! string_enum {
         }
 
         impl $crate::options::StringEnum for $name {
-            const ALL: &'static [Self] = Self::ALL;
             const NAMES: &'static [&'static str] = &[$($value),+];
-
-            fn as_str(self) -> &'static str {
-                $name::as_str(self)
-            }
 
             fn from_name(value: &str) -> Option<Self> {
                 $name::from_name(value)
@@ -185,11 +180,8 @@ impl OptionKind {
     }
 }
 
-pub(crate) trait StringEnum: Copy + 'static {
-    const ALL: &'static [Self];
+pub(crate) trait StringEnum: Copy + PartialEq + std::fmt::Debug + 'static {
     const NAMES: &'static [&'static str];
-
-    fn as_str(self) -> &'static str;
 
     fn from_name(value: &str) -> Option<Self>;
 }

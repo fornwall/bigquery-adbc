@@ -226,9 +226,9 @@ fn nearest_key<T: StringEnum>(key: &str) -> Option<(usize, &'static str)> {
     // The edit distance is at least the difference in length, so an option outside the budget
     // by length alone is skipped before the quadratic comparison: a caller can pass a huge key.
     let length = key.chars().count();
-    T::ALL
+    T::NAMES
         .iter()
-        .map(|option| option.as_str())
+        .copied()
         .filter(|option| length.abs_diff(option.chars().count()) <= budget)
         .map(|option| (edit_distance(key, option), option))
         .filter(|&(distance, _)| distance <= budget)

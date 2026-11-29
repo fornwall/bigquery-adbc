@@ -137,7 +137,8 @@ fn assert_remappings<T: StringEnum>(legacy: &str, canonical: &str, names: &[&str
     for name in names {
         let alias = format!("{legacy}{name}");
         let expected = format!("{canonical}{name}");
-        assert_eq!(T::from_name(&alias).map(T::as_str), Some(expected.as_str()), "{alias}");
+        assert!(T::NAMES.contains(&expected.as_str()), "{expected} is not canonical");
+        assert_eq!(T::from_name(&alias), T::from_name(&expected), "{alias}");
     }
     names.len()
 }
