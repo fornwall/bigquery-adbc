@@ -151,13 +151,21 @@ fn impersonation_layer(
     settings: &DatabaseConfig,
     target: &str,
 ) -> Result<Credentials> {
+    let builder = ImpersonatedCredentialsBuilder::from_source_credentials(source)
+        .with_target_principal(target);
+    // The builder error describes the impersonation settings (target principal, delegates,
+    // scopes, lifetime), not the source credentials, so it is safe to include.
+    let layer = configure_impersonation(builder, settings)
+        .build()
+        .map_err(|source| {
+            invalid_argument(format!(
+                "failed to initialize configured impersonated credentials: {source}"
+            ))
+        })?;
     // Wrapped for every source: upstream puts the `generateAccessToken` response body into its
     // error, and a refused grant or lifetime is impersonation's failure. A source failure keeps
     // its own attribution.
-    Ok(redacted_credentials(
-        impersonated_credentials(source, settings, target)?,
-        CredentialLayer::Impersonation,
-    ))
+    Ok(redacted_credentials(layer, CredentialLayer::Impersonation))
 }
 
 fn is_application_default(authentication_type: BigQueryAuthenticationType) -> bool {
@@ -208,25 +216,6 @@ fn exchanges_tokens(authentication_type: BigQueryAuthenticationType) -> bool {
         authentication_type,
         BigQueryAuthenticationType::TemporaryAccessToken | BigQueryAuthenticationType::Anonymous
     )
-}
-
-/// Layers impersonation of `target` over the source credentials.
-fn impersonated_credentials(
-    source: Credentials,
-    settings: &DatabaseConfig,
-    target: &str,
-) -> Result<Credentials> {
-    let builder = ImpersonatedCredentialsBuilder::from_source_credentials(source)
-        .with_target_principal(target);
-    // The builder error describes the impersonation settings (target principal, delegates,
-    // scopes, lifetime), not the source credentials, so it is safe to include.
-    configure_impersonation(builder, settings)
-        .build()
-        .map_err(|source| {
-            invalid_argument(format!(
-                "failed to initialize configured impersonated credentials: {source}"
-            ))
-        })
 }
 
 /// Applies the impersonation options other than the target principal.

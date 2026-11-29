@@ -183,15 +183,11 @@ fn iam_refusal(
             .iter()
             .find(|detail| detail.type_url.as_deref() == Some(ERROR_INFO_TYPE))
     }
-    .map(|info| info.reason.as_deref().unwrap_or_default());
-    let mut message = format!("IAM refused generateAccessToken with HTTP {code}");
-    if let Some(reason) = reason {
-        message.push_str(" (");
-        message.push_str(reason);
-        message.push(')');
-    }
-    message.push_str(": ");
-    message.push_str(&status.message);
+    .map_or_default(|info| format!(" ({})", info.reason.as_deref().unwrap_or_default()));
+    let message = format!(
+        "IAM refused generateAccessToken with HTTP {code}{reason}: {}",
+        status.message
+    );
     Some(message.into())
 }
 
@@ -218,9 +214,8 @@ struct RefusalStatus {
 /// A `details` or `errors` entry; only an `ErrorInfo`'s `reason` is read.
 #[derive(serde::Deserialize)]
 struct RefusalDetail {
-    #[serde(rename = "@type", default)]
+    #[serde(rename = "@type")]
     type_url: Option<String>,
-    #[serde(default)]
     reason: Option<String>,
 }
 
