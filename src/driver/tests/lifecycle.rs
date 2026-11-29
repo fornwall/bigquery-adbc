@@ -119,8 +119,11 @@ fn warmed_job_clients_keep_their_configuration_after_database_changes() {
 #[test]
 fn a_database_reuses_the_connections_a_closed_one_left_idle() {
     use crate::rest::request::{Request, send};
+    use crate::test_support::http::{SerialRuntime, keep_alive_server};
 
-    let (endpoint, finish) = crate::test_support::http::keep_alive_server();
+    let (endpoint, finish) = keep_alive_server();
+    // On the databases' multi-thread runtime, which connection serves each request is a race.
+    let runtime = SerialRuntime::new();
     let mut driver = BigQueryDriver::try_new().unwrap();
     let mut open = || {
         let mut database = driver.new_database().unwrap();
@@ -134,8 +137,7 @@ fn a_database_reuses_the_connections_a_closed_one_left_idle() {
     let get = |database: &BigQueryDatabase| {
         let state = database.clients();
         let configuration = state.configuration(&database.runtime).unwrap();
-        database
-            .runtime
+        runtime
             .block_on(send(
                 None,
                 &configuration.credentials,

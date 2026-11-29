@@ -572,6 +572,36 @@ pub(crate) fn keep_alive_server() -> (String, impl FnOnce() -> Vec<(usize, Optio
     (endpoint, finish)
 }
 
+/// A runtime on the test's thread for requests whose [`keep_alive_server`] connections a test
+/// asserts.
+///
+/// Hyper returns an HTTP/1 connection to its pool from a task it spawns, which the poll that ends
+/// the response body wakes. On a multi-thread runtime that task may still wait for a worker when
+/// the next request checks the pool out. Hyper then dials another connection, which either serves
+/// that request or joins the pool unused and shifts the server's connection numbers. Here every
+/// task runs on this thread, and [`Self::block_on`] runs the woken ones before it returns.
+pub(crate) struct SerialRuntime(tokio::runtime::Runtime);
+
+impl SerialRuntime {
+    pub(crate) fn new() -> Self {
+        crate::runtime::install_crypto_provider();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        Self(runtime)
+    }
+
+    /// Runs `future`, then the tasks it left woken, which a yield lets run before it resumes.
+    pub(crate) fn block_on<F: Future>(&self, future: F) -> F::Output {
+        self.0.block_on(async {
+            let output = future.await;
+            tokio::task::yield_now().await;
+            output
+        })
+    }
+}
+
 #[test]
 fn a_panicking_mock_still_retires_its_port() {
     let (endpoint, server) =

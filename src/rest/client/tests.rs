@@ -700,10 +700,12 @@ fn every_request_names_the_driver_and_asks_for_compact_json() {
 #[test]
 fn a_closed_databases_pool_serves_the_next_database_of_its_driver() {
     use super::{IdlePools, pooled_rest_client};
+    use crate::test_support::http::{SerialRuntime, keep_alive_server};
 
-    let runtime = crate::runtime::new_runtime().unwrap();
+    // On a driver's multi-thread runtime, which connection serves each request is a race.
+    let runtime = SerialRuntime::new();
     let (pools, other_driver) = (IdlePools::new(), IdlePools::new());
-    let (endpoint, finish) = crate::test_support::http::keep_alive_server();
+    let (endpoint, finish) = keep_alive_server();
     let credentials = anonymous();
     let get = |client: &super::RestClient| {
         runtime
