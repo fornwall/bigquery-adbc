@@ -9,7 +9,6 @@ use google_cloud_auth::credentials::{CacheableResource, Credentials, Credentials
 use google_cloud_gax::error::CredentialsError;
 use http::{Extensions, HeaderMap};
 
-use crate::BigQueryAuthenticationType;
 use crate::error::{CredentialFailure, CredentialLayer, TokenServiceFailure};
 
 use super::external_account::IdentityProviderError;
@@ -113,25 +112,20 @@ fn redact(source: CredentialsError, layer: CredentialLayer) -> CredentialsError 
                 .then(|| iam_refusal(&source))
                 .flatten()
         });
-    let unavailable = transient
-        .then(|| {
-            answered_status(&source)
-                .map(TokenServiceFailure::Http)
-                .or_else(|| {
-                    // ADC without a local credential probes the metadata server even off Google Cloud.
-                    // Keep the missing-ADC remedy there; an explicitly selected credential or an IAM
-                    // exchange instead needs its transport to recover, not a replacement credential.
-                    (!matches!(
-                        layer,
-                        CredentialLayer::Authentication(
-                            BigQueryAuthenticationType::Default
-                                | BigQueryAuthenticationType::ApplicationDefault
-                        )
-                    ))
-                    .then_some(TokenServiceFailure::Exchange)
-                })
-        })
-        .flatten();
+    // ADC without a local credential probes the metadata server even off Google Cloud. Keep the
+    // missing-ADC remedy there; an explicitly selected credential or an IAM exchange instead needs
+    // its transport to recover, not a replacement credential.
+    let application_default = matches!(
+        layer,
+        CredentialLayer::Authentication(kind) if kind.is_application_default()
+    );
+    let unavailable = if transient {
+        answered_status(&source)
+            .map(TokenServiceFailure::Http)
+            .or_else(|| (!application_default).then_some(TokenServiceFailure::Exchange))
+    } else {
+        None
+    };
     CredentialsError::from_source(
         transient,
         CredentialFailure::new(layer, safe, unavailable).noting_reauthentication(&source),

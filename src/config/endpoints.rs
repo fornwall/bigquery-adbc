@@ -143,14 +143,10 @@ pub(crate) fn normalize_endpoint(mut value: String, key: &str) -> Result<Option<
 
 /// Split an endpoint into its scheme and authority, accepting only HTTP and HTTPS.
 fn split_endpoint_scheme(endpoint: &str) -> Option<(&'static str, &str)> {
-    endpoint
-        .strip_prefix("https://")
-        .map(|authority| ("https", authority))
-        .or_else(|| {
-            endpoint
-                .strip_prefix("http://")
-                .map(|authority| ("http", authority))
-        })
+    ["https", "http"].into_iter().find_map(|scheme| {
+        let authority = endpoint.strip_prefix(scheme)?.strip_prefix("://")?;
+        Some((scheme, authority))
+    })
 }
 
 /// Split a normalized endpoint into its scheme and host, without the port and IPv6 brackets. An

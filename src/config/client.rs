@@ -48,7 +48,9 @@ impl ClientConfiguration {
         // reuses the source token beneath it. Without an exchange there is nothing to recover.
         if exchanges_tokens(settings.authentication_type) {
             let rebuilt = settings.clone();
-            let adc_file = is_application_default(settings.authentication_type)
+            let adc_file = settings
+                .authentication_type
+                .is_application_default()
                 .then(application_default_credentials_file);
             credentials = recovering_credentials(credentials, move || {
                 if let Some(file) = adc_file
@@ -166,13 +168,6 @@ fn impersonation_layer(
     // error, and a refused grant or lifetime is impersonation's failure. A source failure keeps
     // its own attribution.
     Ok(redacted_credentials(layer, CredentialLayer::Impersonation))
-}
-
-fn is_application_default(authentication_type: BigQueryAuthenticationType) -> bool {
-    matches!(
-        authentication_type,
-        BigQueryAuthenticationType::Default | BigQueryAuthenticationType::ApplicationDefault
-    )
 }
 
 /// Whether Application Default Credentials come from a file rather than the metadata server, as
