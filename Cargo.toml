@@ -9,7 +9,6 @@ repository = "https://github.com/fornwall/bigquery-adbc"
 readme = "README.md"
 keywords = ["adbc", "arrow", "bigquery", "database", "google-cloud"]
 categories = ["database"]
-publish = false
 
 # Unused in code; listed only to set their release-level log caps and the IDNA back end.
 [package.metadata.cargo-machete]
