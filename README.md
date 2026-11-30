@@ -1,24 +1,23 @@
 # bigquery-adbc
 
-bigquery-adbc is a Rust driver for Google BigQuery. It runs GoogleSQL queries, returns Apache Arrow
-results, and writes Arrow batches to BigQuery through the Storage Write API. It implements the
-Arrow Database Connectivity (ADBC) 1.0 and 1.1 C interfaces and ships Python wheels for Linux
-(glibc 2.28+), macOS 12+ and Windows.
+An [Arrow Database Connectivity (ADBC)](https://arrow.apache.org/adbc/) driver for Google
+BigQuery, written in Rust. It runs GoogleSQL queries, returns results as Apache Arrow and ingests
+Arrow data through the Storage Write API. It implements ADBC 1.0 and 1.1, and ships as a Rust
+crate, a C library and Python wheels for Linux (glibc 2.28+), macOS 12+ and Windows.
 
 The driver is experimental and AI-generated, with no reported production use. The
-[Go BigQuery ADBC driver](https://github.com/adbc-drivers/bigquery/tree/main/go) is an established alternative.
+[Go BigQuery ADBC driver](https://github.com/adbc-drivers/bigquery/tree/main/go) is an
+established alternative.
 
-## Run a query from Python
+Credentials come from Application Default Credentials unless options select another method. For
+local use, run `gcloud auth application-default login` and pick a project where you can run
+BigQuery jobs.
 
-Install the package with PyArrow in a Python 3.11+ environment. For local development, sign in
-with Application Default Credentials.
+## Python
 
 ```sh
 python -m pip install "bigquery-adbc[dbapi]"
-gcloud auth application-default login
 ```
-
-Use a project where your account can run BigQuery jobs.
 
 ```python
 from bigquery_adbc import dbapi
@@ -29,24 +28,58 @@ with dbapi.connect("bigquery:///my-project", autocommit=True) as connection:
         print(cursor.fetchone())  # (1,)
 ```
 
-Use `fetch_arrow_table()` to read the result as Arrow. The DB-API default opens a transaction
-when needed. Set `autocommit=True` for independent queries and bulk ingestion.
+Python 3.11 or newer is required. `fetch_arrow_table()` returns the result as Arrow. Without
+`autocommit=True`, the DB-API opens a transaction when needed.
 
-## Using the driver
+## Rust
 
-- [Python](python/README.md) covers connection options, parameters, ingestion and the low-level API.
-- [Native library](CONTRIBUTING.md#native-library) covers installation and loading from C or C++.
-  There are runnable [C, Python and Rust examples](examples).
-- [dbt](docs/DBT.md) explains how to run an existing project with the patched `dbt-bigquery-adbc` binary.
-- [Driver reference](docs/REFERENCE.md) lists options, Arrow types, metadata, transactions and errors.
-  See also the [known limitations](docs/LIMITATIONS.md) and [Go driver differences](docs/GO-DRIVER-COMPARISON.md).
+```toml
+[dependencies]
+bigquery-adbc = { version = "0.8", default-features = false }
+adbc_core = "0.25.0"
+```
+
+The library is named `adbc_driver_bigquery`. Its default features add the C ABI, which Rust
+callers don't need. Use the driver's `adbc_core` version so the trait types match.
+
+```rust
+use adbc_core::options::{OptionDatabase, OptionValue};
+use adbc_core::{Connection, Database, Driver, Statement};
+use adbc_driver_bigquery::BigQueryDriver;
+
+let mut driver = BigQueryDriver::try_new()?;
+let database = driver.new_database_with_opts([(
+    OptionDatabase::Uri,
+    OptionValue::String("bigquery:///my-project".into()),
+)])?;
+let mut connection = database.new_connection()?;
+let mut statement = connection.new_statement()?;
+statement.set_sql_query("SELECT 1 AS n")?;
+for batch in statement.execute()? {
+    println!("{} rows", batch?.num_rows());
+}
+```
+
+## C and other languages
+
+[Releases](https://github.com/fornwall/bigquery-adbc/releases) include the shared library and an
+ADBC driver manifest for each platform. [Native library](CONTRIBUTING.md#native-library) covers
+building it and loading it through an ADBC driver manager.
+
+## Documentation
+
+- [Python guide](python/README.md): connection options, parameters, ingestion and the low-level API.
+- [Driver reference](docs/REFERENCE.md): options, Arrow types, metadata, transactions and errors.
+- [dbt](docs/DBT.md): running an existing project with the patched `dbt-bigquery-adbc` binary.
+- [Limitations](docs/LIMITATIONS.md) and [differences from the Go driver](docs/GO-DRIVER-COMPARISON.md).
+- [Examples](examples) in C, Python and Rust.
 
 ## Development
 
-See [Contributing](CONTRIBUTING.md) for builds and tests, [Architecture](docs/ARCHITECTURE.md)
-for the code layout and the [changelog](CHANGELOG.md) for release notes.
-Benchmarks cover [runtime performance](docs/PERFORMANCE.md) and [library size](docs/BINARY-SIZE.md).
-Report vulnerabilities through the [security policy](SECURITY.md).
+[Contributing](CONTRIBUTING.md) covers builds and tests, and [Architecture](docs/ARCHITECTURE.md)
+the code layout. Release notes are in the [changelog](CHANGELOG.md). Measurements cover
+[performance](docs/PERFORMANCE.md) and [binary size](docs/BINARY-SIZE.md). Report vulnerabilities
+through the [security policy](SECURITY.md).
 
 ## License
 
