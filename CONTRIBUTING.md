@@ -174,7 +174,7 @@ The wheel build checks the library's architecture and exports and derives its pl
 To package a prebuilt library from the same locked checkout, set `BIGQUERY_ADBC_BUILD_LIBRARY`
 to its absolute path. For an editable install, build the [native library](#native-library) and
 set `BIGQUERY_ADBC_LIBRARY` at **runtime** to load it. Local Linux builds use a `linux_<arch>`
-tag. The [wheel workflow](.github/workflows/wheels.yml) builds portable wheels with cibuildwheel.
+tag. The [release workflow](.github/workflows/release.yml) builds portable wheels with cibuildwheel.
 
 Run a single offline module with `uv run --project python --locked pytest -q python/tests/test_api.py`.
 For live wheel tests, configure the [test project and ADC](#live-tests) and run
@@ -216,12 +216,12 @@ git tag vX.Y.Z
 git push origin vX.Y.Z
 ```
 
-After CI and platform checks pass, the wheel workflow publishes wheels and the source
+After CI and platform checks pass, the release workflow publishes wheels and the source
 distribution to PyPI and the crate to crates.io, and attaches native archives, checksums and the
 dbt installer to the GitHub release. [Patched dbt builds](tools/dbt-build/README.md) embed the
 published library hashes and attach their archives afterward. Rerun an interrupted upload to finish
 it. Replacing a published PyPI or crates.io artifact requires a new version.
 
-Both registries trust `.github/workflows/wheels.yml` through Trusted Publishing, from the `pypi`
+Both registries trust `.github/workflows/release.yml` through Trusted Publishing, from the `pypi`
 and `crates-io` environments, which accept only `v*` tags. Renaming the workflow or an environment
 stops publishing until the registry's trusted publisher matches again.

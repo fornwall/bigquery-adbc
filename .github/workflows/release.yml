@@ -1,11 +1,11 @@
-name: Wheels and releases
+name: Build and release
 
 # Cargo resolves every declared target's path, so benches/ and tools/ are inputs too; LICENSE
 # and NOTICE ship in the wheel, beside the dependency notices each build generates.
 on:
   pull_request:
     paths: &wheel-inputs
-      - ".github/workflows/wheels.yml"
+      - ".github/workflows/release.yml"
       - "Cargo.lock"
       - "Cargo.toml"
       - "LICENSE"
@@ -26,7 +26,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: wheels-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: release-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
