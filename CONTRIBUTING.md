@@ -217,7 +217,11 @@ git push origin vX.Y.Z
 ```
 
 After CI and platform checks pass, the wheel workflow publishes wheels and the source
-distribution to PyPI and attaches native archives, checksums and the dbt installer to the GitHub
-release. [Patched dbt builds](tools/dbt-build/README.md) embed the published library hashes and
-attach their archives afterward. Rerun an interrupted upload to finish it. Replacing a published
-PyPI artifact requires a new version.
+distribution to PyPI and the crate to crates.io, and attaches native archives, checksums and the
+dbt installer to the GitHub release. [Patched dbt builds](tools/dbt-build/README.md) embed the
+published library hashes and attach their archives afterward. Rerun an interrupted upload to finish
+it. Replacing a published PyPI or crates.io artifact requires a new version.
+
+Both registries trust `.github/workflows/wheels.yml` through Trusted Publishing, from the `pypi`
+and `crates-io` environments, which accept only `v*` tags. Renaming the workflow or an environment
+stops publishing until the registry's trusted publisher matches again.

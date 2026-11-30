@@ -61,6 +61,12 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
+      # A release publishes this package to crates.io. Building it from its own files catches a
+      # missing `include` entry before a tag, when PyPI could publish and crates.io fail.
+      - name: Package the crate
+        if: runner.os == 'Linux'
+        run: cargo publish --dry-run --locked
+
       # Compile and enumerate the pinned C++ suite without BigQuery credentials.
       - name: ADBC validation drift
         if: runner.os == 'Linux'

@@ -484,11 +484,12 @@ the next read.
 
 ## Rust API
 
-The Rust crate is available from Git and its API is unstable. Use the `adbc_core` version
-from [Cargo.toml](../Cargo.toml) so the trait types match, and lock the dependencies.
+Releases from 0.8.0 publish the Rust crate to [crates.io](https://crates.io/crates/bigquery-adbc).
+Its API is unstable, and a minor release may break it. Use the `adbc_core` version from
+[Cargo.toml](../Cargo.toml) so the trait types match, and lock the dependencies.
 
 ```toml
-bigquery-adbc = { git = "https://github.com/fornwall/bigquery-adbc", default-features = false }
+bigquery-adbc = { version = "0.8", default-features = false }
 adbc_core = "0.25.0"
 ```
 

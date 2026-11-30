@@ -4,6 +4,7 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 ## [Unreleased]
 
+- Releases publish the Rust crate to [crates.io](https://crates.io/crates/bigquery-adbc).
 - If a script or unverified query may have ended a manual transaction, further SQL requires an
   explicit commit, rollback or change to autocommit.
 - Confirmed failed jobs expose `adbc.bigquery.job.error_reason` for dbt retries. An unverified
