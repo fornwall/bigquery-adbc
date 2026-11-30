@@ -4,6 +4,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-11-30
+
 - A `bigquery://` URI whose user information lacks its `@host`, such as
   `bigquery://user:password/project`, is refused without quoting the password. URI endpoint errors
   no longer quote a port, or an authority or bracketed host containing a colon.
@@ -124,7 +126,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - First public release. Python wheels cover Linux x86-64 and AArch64, macOS x86-64 and arm64,
   and Windows x86-64.
 
-[Unreleased]: https://github.com/fornwall/bigquery-adbc/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/fornwall/bigquery-adbc/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/fornwall/bigquery-adbc/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/fornwall/bigquery-adbc/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/fornwall/bigquery-adbc/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/fornwall/bigquery-adbc/compare/v0.4.0...v0.5.0
