@@ -9,6 +9,10 @@ repository = "https://github.com/fornwall/bigquery-adbc"
 readme = "README.md"
 keywords = ["adbc", "arrow", "bigquery", "database", "google-cloud"]
 categories = ["database"]
+# Ship the library and its licenses only. Tests, benchmarks, tools and the Python and client
+# harnesses stay in the repository: unit tests read repository files outside `src/`, so they run
+# from a checkout, not from the published crate.
+include = ["/src/**", "/LICENSE", "/NOTICE", "/README.md"]
 
 # Unused in code; listed only to set their release-level log caps and the IDNA back end.
 [package.metadata.cargo-machete]
