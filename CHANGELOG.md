@@ -4,6 +4,9 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 ## [Unreleased]
 
+- A `bigquery://` URI whose user information lacks its `@host`, such as
+  `bigquery://user:password/project`, is refused without quoting the password. URI endpoint errors
+  no longer quote a port, or an authority or bracketed host containing a colon.
 - `bigquery.skip_hidden_datasets` and `bigquery.skip_query_result_tables`, as in the Go driver,
   leave hidden datasets or cached query results out of `GetObjects` and `GetStatistics`. Skipped
   query results cost no metadata request. A database value is each new connection's default.

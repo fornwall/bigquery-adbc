@@ -157,9 +157,9 @@ pub(crate) fn redact_uri(uri: &str) -> String {
 
 fn endpoint_from_authority(authority: &str) -> Result<String> {
     if authority.contains('@') || authority.chars().any(char::is_whitespace) {
-        // The one authority that is never quoted, refused before any part of it can reach a
-        // message that quotes a host or port: `user:password@host`, and `:password@host`, which
-        // would otherwise read as a port.
+        // Refused before any part of it is parsed: `user:password@host`, and `:password@host`,
+        // whose password would otherwise read as a port. [`invalid_authority`] covers user
+        // information that lacks its `@host`.
         return Err(invalid_argument(
             "BigQuery URI endpoint authority must be host[:port], without user information or \
              whitespace",
@@ -174,10 +174,10 @@ fn endpoint_from_authority(authority: &str) -> Result<String> {
         return Ok(format!("https://{DEFAULT_ENDPOINT_AUTHORITY}"));
     }
     if let Some(port) = authority.strip_prefix(':') {
-        parse_endpoint_port(port).map_err(|problem| invalid_authority(port, problem))?;
+        parse_endpoint_port(port).map_err(invalid_authority)?;
         return Ok(format!("https://{}:{port}", default_endpoint_host!()));
     }
-    let (_, port) = parse_endpoint_authority(authority).map_err(|problem| invalid_authority(authority, problem))?;
+    let (_, port) = parse_endpoint_authority(authority).map_err(invalid_authority)?;
     if port.is_some() {
         Ok(format!("https://{authority}"))
     } else {
@@ -188,26 +188,31 @@ fn endpoint_from_authority(authority: &str) -> Result<String> {
 /// The URI's own wording for each way an authority can fail the endpoint grammar it shares with
 /// `bigquery.endpoint`, so a caller who set a URI is not told to fix an option they never set.
 ///
-/// The host, port and authority are quoted: [`endpoint_from_authority`] has already refused any
-/// authority carrying user information or whitespace, so what reaches here cannot repeat a
-/// credential.
-fn invalid_authority(authority: &str, problem: AuthorityProblem<'_>) -> adbc_core::error::Error {
+/// Nothing after a colon is quoted. User information that lacks its `@host`, as in
+/// `bigquery://user:password/project`, reads as a host and a port, so a port, or an authority or
+/// bracketed host containing a colon, may be a password. A host without a colon is quoted:
+/// [`endpoint_from_authority`] has refused any authority with an `@` or whitespace.
+fn invalid_authority(problem: AuthorityProblem<'_>) -> adbc_core::error::Error {
+    const HOST_REQUIREMENT: &str = "must be a host name of ASCII letters, digits, dots, hyphens, and underscores, or \
+                                    a bracketed IPv6 address";
     match problem {
         AuthorityProblem::EmptyHost => invalid_argument("BigQuery URI endpoint host must not be empty"),
-        AuthorityProblem::InvalidHost(host) | AuthorityProblem::InvalidIpv6Host(host) => invalid_argument(format!(
-            "BigQuery URI endpoint host {host:?} must be a host name of ASCII letters, \
-                 digits, dots, hyphens, and underscores, or a bracketed IPv6 address"
-        )),
-        AuthorityProblem::MalformedBrackets => invalid_argument(format!(
-            "BigQuery URI endpoint authority {authority:?} must be host[:port]"
-        )),
-        AuthorityProblem::UnbracketedIpv6 => invalid_argument(format!(
-            "BigQuery URI endpoint authority {authority:?} must be host[:port], with an IPv6 host \
-             enclosed in brackets"
-        )),
-        AuthorityProblem::PortNotDigits(port) => invalid_argument(format!(
-            "BigQuery URI endpoint port {port:?} must be decimal digits only"
-        )),
+        AuthorityProblem::InvalidHost(host) | AuthorityProblem::InvalidIpv6Host(host) if !host.contains(':') => {
+            invalid_argument(format!("BigQuery URI endpoint host {host:?} {HOST_REQUIREMENT}"))
+        }
+        AuthorityProblem::InvalidHost(_) | AuthorityProblem::InvalidIpv6Host(_) => {
+            invalid_argument(format!("BigQuery URI endpoint host {HOST_REQUIREMENT}"))
+        }
+        AuthorityProblem::MalformedBrackets => invalid_argument(
+            "BigQuery URI endpoint authority must be host[:port], with an IPv6 host written as [address] or \
+             [address]:port",
+        ),
+        AuthorityProblem::UnbracketedIpv6 => invalid_argument(
+            "BigQuery URI endpoint authority must be host[:port], with an IPv6 host enclosed in brackets",
+        ),
+        AuthorityProblem::PortNotDigits(_) => {
+            invalid_argument("BigQuery URI endpoint port must be decimal digits only")
+        }
         AuthorityProblem::PortOutOfRange(_) => {
             invalid_argument("BigQuery URI endpoint port must be between 1 and 65535")
         }

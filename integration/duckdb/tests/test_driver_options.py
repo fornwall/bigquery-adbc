@@ -169,7 +169,7 @@ def test_a_valid_database_option_is_accepted(
         ({"uri": "bigquery:///"}, "BigQuery URI must contain exactly one project ID path segment"),
         (
             {"uri": "bigquery://bigquery.googleapis.com:port/some-project"},
-            'BigQuery URI endpoint port "port" must be decimal digits only',
+            "BigQuery URI endpoint port must be decimal digits only",
         ),
         (
             {"uri": "bigquery:///some-project?DatasetId=a&DatasetId=b"},

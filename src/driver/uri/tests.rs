@@ -226,11 +226,12 @@ fn rejections_name_the_parameter_or_the_form_that_would_have_worked() {
         ),
         (
             "bigquery://host:port/my-project",
-            "BigQuery URI endpoint port \"port\" must be decimal digits only",
+            "BigQuery URI endpoint port must be decimal digits only",
         ),
         (
             "bigquery://[::1/my-project",
-            "BigQuery URI endpoint authority \"[::1\" must be host[:port]",
+            "BigQuery URI endpoint authority must be host[:port], with an IPv6 host written as \
+             [address] or [address]:port",
         ),
         (
             "bigquery://user@host/my-project",
@@ -330,6 +331,47 @@ fn a_password_in_the_authority_is_never_echoed() {
     }
 }
 
+/// User information without its `@host` reads as a host and a port, so nothing after a colon is
+/// quoted, whichever part of the grammar it fails. A host before any colon still is.
+#[test]
+fn a_password_without_its_host_is_never_echoed() {
+    for (uri, expected) in [
+        (
+            "bigquery://user:hunter2-secret/my-project",
+            "BigQuery URI endpoint port must be decimal digits only",
+        ),
+        (
+            "bigquery://:hunter2-secret/my-project",
+            "BigQuery URI endpoint port must be decimal digits only",
+        ),
+        (
+            "bigquery://user:hunter2:secret/my-project",
+            "BigQuery URI endpoint authority must be host[:port], with an IPv6 host enclosed in \
+             brackets",
+        ),
+        (
+            "bigquery://[user:hunter2-secret/my-project",
+            "BigQuery URI endpoint authority must be host[:port], with an IPv6 host written as \
+             [address] or [address]:port",
+        ),
+        (
+            "bigquery://[user:hunter2-secret]/my-project",
+            "BigQuery URI endpoint host must be a host name of ASCII letters, digits, dots, \
+             hyphens, and underscores, or a bracketed IPv6 address",
+        ),
+        (
+            "bigquery://us\u{e9}r:hunter2-secret/my-project",
+            "BigQuery URI endpoint host \"us\u{e9}r\" must be a host name of ASCII letters, digits, \
+             dots, hyphens, and underscores, or a bracketed IPv6 address",
+        ),
+    ] {
+        let error = parse_bigquery_uri(uri).unwrap_err();
+        assert_eq!(error.status, adbc_core::error::Status::InvalidArguments, "{uri}");
+        assert_eq!(error.message, expected, "{uri}");
+        assert_message_omits(&error, &["hunter2"]);
+    }
+}
+
 /// An empty port is the default one, as RFC 3986 and Go's `url.URL.Port` read it, but a second
 /// colon still makes the authority malformed.
 #[test]
@@ -346,8 +388,8 @@ fn an_empty_port_is_the_default_port() {
         parse_bigquery_uri("bigquery://example.com:443:/project")
             .unwrap_err()
             .message,
-        "BigQuery URI endpoint authority \"example.com:443:\" must be host[:port], with an IPv6 \
-         host enclosed in brackets"
+        "BigQuery URI endpoint authority must be host[:port], with an IPv6 host enclosed in \
+         brackets"
     );
 }
 
