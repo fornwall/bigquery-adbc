@@ -302,7 +302,7 @@ fn a_listing_page_decodes_its_entries_and_its_continuation() {
     let client = client_at(&endpoint);
 
     let page = runtime
-        .block_on(client.list_datasets(None, "p", None, ""))
+        .block_on(client.list_datasets(None, "p", None, "", true))
         .ok()
         .unwrap();
     assert_eq!(page.items, ["first".to_owned(), String::new()]);
@@ -461,7 +461,7 @@ fn metadata_urls_project_every_consumed_response_field() {
     }
 
     assert_url(
-        &client.dataset_list_url("test-project", Some(1), "next/page"),
+        &client.dataset_list_url("test-project", Some(1), "next/page", true),
         "/bigquery/v2/projects/test-project/datasets",
         &[
             ("all", "true"),
@@ -469,6 +469,11 @@ fn metadata_urls_project_every_consumed_response_field() {
             ("maxResults", "1"),
             ("pageToken", "next/page"),
         ],
+    );
+    assert_url(
+        &client.dataset_list_url("test-project", None, "", false),
+        "/bigquery/v2/projects/test-project/datasets",
+        &[("fields", "datasets(datasetReference(datasetId)),nextPageToken")],
     );
     assert_url(
         &client.table_list_url(dataset, "next/page"),

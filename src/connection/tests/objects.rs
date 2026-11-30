@@ -164,25 +164,6 @@ fn case_insensitive_dataset(count: usize) -> (String, CapturedServer) {
     })
 }
 
-/// The dataset names a metadata batch reports, and for each the names leading its rows: table
-/// names in `get_objects`, and each statistic's table name in `get_statistics`.
-fn reported_names(batch: &arrow_array::RecordBatch) -> Vec<(String, Vec<String>)> {
-    let schemas = child_structs(batch.column(1));
-    let rows = list(schemas.column(1));
-    (0..schemas.len())
-        .map(|index| {
-            let names = if rows.is_null(index) {
-                Vec::new()
-            } else {
-                let rows = rows.value(index);
-                let rows = typed::<arrow_array::StructArray>(rows.as_ref());
-                strings(rows.column(0)).into_iter().map(str::to_owned).collect()
-            };
-            (string_at(schemas.column(0), index).to_owned(), names)
-        })
-        .collect()
-}
-
 fn names(dataset: &str, tables: &[&str]) -> Vec<(String, Vec<String>)> {
     vec![(
         dataset.to_owned(),

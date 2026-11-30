@@ -4,6 +4,9 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 ## [Unreleased]
 
+- `bigquery.skip_hidden_datasets` and `bigquery.skip_query_result_tables`, as in the Go driver,
+  leave hidden datasets or cached query results out of `GetObjects` and `GetStatistics`. Skipped
+  query results cost no metadata request. A database value is each new connection's default.
 - Releases publish the Rust crate to [crates.io](https://crates.io/crates/bigquery-adbc).
 - Intel Macs are no longer supported. Releases have no x86-64 macOS wheels, native archives or dbt
   builds, and the dbt installer refuses Intel Macs.

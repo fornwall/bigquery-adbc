@@ -301,7 +301,7 @@ impl MetadataClient {
         )
     }
 
-    fn dataset_list_url(&self, project_id: &str, max_results: Option<u32>, page_token: &str) -> String {
+    fn dataset_list_url(&self, project_id: &str, max_results: Option<u32>, page_token: &str, hidden: bool) -> String {
         let mut url = response_fields(
             format!(
                 "{}/{}/datasets{}",
@@ -311,9 +311,12 @@ impl MetadataClient {
             ),
             "datasets(datasetReference(datasetId)),nextPageToken",
         );
-        // ADBC metadata includes hidden datasets. INFORMATION_SCHEMA cannot describe them, but
-        // `get_objects` and `get_statistics` use the table metadata API, which can.
-        url.push_str("&all=true");
+        // ADBC metadata includes hidden datasets unless `bigquery.skip_hidden_datasets` is set.
+        // INFORMATION_SCHEMA cannot describe them, but `get_objects` and `get_statistics` use the
+        // table metadata API, which can.
+        if hidden {
+            url.push_str("&all=true");
+        }
         url
     }
 
@@ -541,15 +544,16 @@ impl MetadataClient {
     /// One page of `datasets.list`, continuing `page_token` when the caller has one.
     ///
     /// `max_results` bounds the page; the current-catalog check asks for one dataset to prove the
-    /// project is readable.
+    /// project is readable. `hidden` includes the datasets whose names start with an underscore.
     pub(crate) async fn list_datasets(
         &self,
         operation: Option<&Operation>,
         project_id: &str,
         max_results: Option<u32>,
         page_token: &str,
+        hidden: bool,
     ) -> MetadataResult<Page<String>> {
-        let url = self.dataset_list_url(project_id, max_results, page_token);
+        let url = self.dataset_list_url(project_id, max_results, page_token, hidden);
         let body = self.send_with_retry(operation, &url, Call::Get).await?;
         Page::decode(&body, "BigQuery dataset listing", "datasets", |entry| {
             Ok(entry

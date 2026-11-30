@@ -25,6 +25,37 @@ use crate::rest::rejection::{service_error, service_failure};
 /// Shared rather than per dataset: listing many small datasets is bound by round trips.
 const TABLE_METADATA_CONCURRENCY: usize = 16;
 
+/// The hidden objects the walks leave out, from `bigquery.skip_hidden_datasets` and
+/// `bigquery.skip_query_result_tables`. A database's value is each new connection's default.
+///
+/// The rules are the Go driver's, which applies them to `get_objects` only (G141). Both skip an
+/// object before any request about it: a listing of a busy project otherwise spends a
+/// `tables.get` on every cached query result, most of them other users' and refused.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct HiddenObjects {
+    pub(crate) skip_hidden_datasets: bool,
+    pub(crate) skip_query_result_tables: bool,
+}
+
+impl HiddenObjects {
+    /// Whether `dataset_id` is left out: BigQuery hides a dataset whose name starts with an
+    /// underscore, and lists it only when `datasets.list` sends `all=true`.
+    pub(super) fn hides_dataset(self, dataset_id: &str) -> bool {
+        self.skip_hidden_datasets && dataset_id.starts_with('_')
+    }
+
+    /// Whether `table_id` is a cached query result that is left out. BigQuery names those tables
+    /// `anon…` and keeps them in hidden datasets named `_` and 40 lowercase hex digits. A table in
+    /// any other dataset, including a user's own hidden one, is kept.
+    pub(super) fn hides_table(self, dataset_id: &str, table_id: &str) -> bool {
+        self.skip_query_result_tables
+            && table_id.starts_with("anon")
+            && dataset_id
+                .strip_prefix('_')
+                .is_some_and(|hex| hex.len() == 40 && hex.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+    }
+}
+
 /// Guards a paginated listing against a repeated page token, which would otherwise loop forever
 /// while the result grows without bound.
 fn accept_page_token(seen: &mut HashSet<String>, token: &str, subject: std::fmt::Arguments<'_>) -> Result<()> {
@@ -120,8 +151,9 @@ impl BigQueryConnection {
         project_id: &str,
         db_schema: Option<SqlPattern<'_>>,
     ) -> Result<Vec<String>> {
+        let hidden = self.hidden_objects;
         if let Some(dataset_id) = db_schema.and_then(SqlPattern::exact) {
-            if dataset_id.is_empty() {
+            if dataset_id.is_empty() || hidden.hides_dataset(dataset_id) {
                 return Ok(Vec::new());
             }
             let result = self.context.runtime.block_on(
@@ -144,7 +176,13 @@ impl BigQueryConnection {
             let mut seen_tokens = HashSet::new();
             loop {
                 let page = metadata_client
-                    .list_datasets(Some(operation), project_id, Some(METADATA_PAGE_SIZE), &page_token)
+                    .list_datasets(
+                        Some(operation),
+                        project_id,
+                        Some(METADATA_PAGE_SIZE),
+                        &page_token,
+                        !hidden.skip_hidden_datasets,
+                    )
                     .await
                     .map_err(|source| {
                         source.into_error(&format!("failed to list BigQuery datasets in project {project_id}"))
@@ -155,7 +193,11 @@ impl BigQueryConnection {
                             "BigQuery returned a dataset without an ID while listing project {project_id}"
                         )));
                     }
-                    if db_schema.is_none_or(|pattern| pattern.matches(&dataset_id)) {
+                    // Without `all=true` BigQuery leaves hidden datasets out; the check keeps the
+                    // rule independent of that.
+                    if !hidden.hides_dataset(&dataset_id)
+                        && db_schema.is_none_or(|pattern| pattern.matches(&dataset_id))
+                    {
                         datasets.push(dataset_id);
                     }
                 }
@@ -182,6 +224,7 @@ impl BigQueryConnection {
     /// the describe queue stays near one page per slot.
     ///
     /// A table that vanishes or denies access to its metadata is dropped; see [`skip_unreadable`].
+    /// A cached query result [`HiddenObjects`] leaves out is dropped without a request.
     pub(super) fn scan_tables(
         &self,
         operation: &Operation,
@@ -190,6 +233,7 @@ impl BigQueryConnection {
         scan: TableScan<'_>,
     ) -> Result<Vec<DatasetScan>> {
         let metadata_client = self.metadata_client()?;
+        let hidden = self.hidden_objects;
         let exact_table = scan.table_name.and_then(SqlPattern::exact);
         let mut datasets = dataset_ids
             .iter()
@@ -207,8 +251,10 @@ impl BigQueryConnection {
         }
         let mut lists = VecDeque::new();
         let mut gets = VecDeque::new();
-        for index in 0..datasets.len() {
+        for (index, dataset) in datasets.iter().enumerate() {
             match exact_table {
+                // Not asked about, as a listing would leave it out.
+                Some(table_id) if hidden.hides_table(&dataset.id, table_id) => {}
                 Some(table_id) => gets.push_back((
                     index,
                     Request::Get {
@@ -291,7 +337,8 @@ impl BigQueryConnection {
                             resolved_dataset_id.get_or_insert_with(|| resolved_name(reference.dataset_id, dataset_id));
                             let table_id = reference.table_id;
                             let table_type = bigquery_table_type(&table.table_type);
-                            if scan.table_name.is_some_and(|pattern| !pattern.matches(&table_id))
+                            if hidden.hides_table(dataset_id, &table_id)
+                                || scan.table_name.is_some_and(|pattern| !pattern.matches(&table_id))
                                 || scan.table_types.is_some_and(|types| !types.contains(&table_type))
                             {
                                 continue;

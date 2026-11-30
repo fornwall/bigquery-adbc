@@ -32,6 +32,12 @@ impl Optionable for BigQueryConnection {
                 BigQueryConnectionOption::GetObjectsDisableWildcards => {
                     self.get_objects_disable_wildcards = boolean_value(key.as_ref(), value)?;
                 }
+                BigQueryConnectionOption::SkipHiddenDatasets => {
+                    self.hidden_objects.skip_hidden_datasets = boolean_value(key.as_ref(), value)?;
+                }
+                BigQueryConnectionOption::SkipQueryResultTables => {
+                    self.hidden_objects.skip_query_result_tables = boolean_value(key.as_ref(), value)?;
+                }
                 BigQueryConnectionOption::BulkIngestMethod => {
                     validate_ingest_method(key.as_ref(), value)?;
                 }
@@ -97,6 +103,12 @@ impl Optionable for BigQueryConnection {
                 }
                 BigQueryConnectionOption::GetObjectsDisableWildcards => {
                     Ok(boolean_option(self.get_objects_disable_wildcards))
+                }
+                BigQueryConnectionOption::SkipHiddenDatasets => {
+                    Ok(boolean_option(self.hidden_objects.skip_hidden_datasets))
+                }
+                BigQueryConnectionOption::SkipQueryResultTables => {
+                    Ok(boolean_option(self.hidden_objects.skip_query_result_tables))
                 }
                 BigQueryConnectionOption::BulkIngestMethod => {
                     Ok(BigQueryBulkIngestMethod::StorageWrite.as_str().to_owned())
@@ -208,7 +220,7 @@ fn connection_option_key(key: &OptionConnection) -> Option<BigQueryConnectionOpt
 mod tests {
     use crate::{BigQueryConnectionOption, BigQueryStatementOption};
 
-    /// Query and ingest options have statement overrides; metadata options are connection-only.
+    /// Query and ingest options have statement overrides; metadata options do not.
     #[test]
     fn connection_options_have_statement_overrides_except_for_metadata() {
         for &option in BigQueryConnectionOption::ALL {
@@ -218,6 +230,8 @@ mod tests {
                     option,
                     BigQueryConnectionOption::GetObjectsSkipTableMetadata
                         | BigQueryConnectionOption::GetObjectsDisableWildcards
+                        | BigQueryConnectionOption::SkipHiddenDatasets
+                        | BigQueryConnectionOption::SkipQueryResultTables
                 ))
                 .then_some(option.as_str()),
                 "{}",

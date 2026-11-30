@@ -136,6 +136,7 @@ impl Database for BigQueryDatabase {
             self.config.project_id.clone(),
             self.config.dataset_id.clone(),
             self.config.location.clone(),
+            self.config.hidden_objects,
         ))
     }
 

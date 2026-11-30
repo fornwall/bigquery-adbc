@@ -114,6 +114,8 @@ defaults follow subsequent connection changes unless explicitly set on the state
 | --- | --- | --- |
 | `bigquery.get_objects.skip_table_metadata` | Connection | Default `true`. At table depth, skip per-table requests and return null columns and constraints. Set `false` to fetch constraints. |
 | `bigquery.get_objects.disable_wildcards` | Connection | Default `false`. Treat `%` and `_` literally in `GetObjects` filters, enabling direct dataset and table lookups. `GetStatistics` still uses patterns. |
+| `bigquery.skip_hidden_datasets` | Database, connection | Default `false`. Leave hidden datasets, whose names start with an underscore, out of `GetObjects` and `GetStatistics`. A database value is each new connection's default. |
+| `bigquery.skip_query_result_tables` | Database, connection | Default `false`. Leave cached query results out of `GetObjects` and `GetStatistics` without requesting their metadata: tables whose names start with `anon` in hidden datasets named `_` and 40 hex digits. Other hidden datasets keep theirs. A database value is each new connection's default. |
 | `bigquery.bulk_ingest.method` | Connection, statement | `storage_write` (default and only supported value). `load` returns `NOT_IMPLEMENTED`. |
 | `bigquery.query.prefetch_concurrency` | Connection, statement | Positive integer, default 10. Maximum REST batches converted concurrently per reader, subject to byte and CPU limits. |
 | `bigquery.query.unordered_read` | Connection, statement | Default `false`. Allow parallel Storage Read streams and return batches in arrival order, including for queries with `ORDER BY`. |
@@ -450,8 +452,8 @@ have no statistics. Other reported statistics are Int64. Missing values are omit
 `GetObjects` and `GetStatistics` enumerate the project named by a literal catalog filter,
 including projects other than the current one. A missing project gives an empty result. A null
 or wildcard filter searches only the current catalog. Both calls include accessible hidden
-datasets. Entries dropped during listing or refused with access-denied or reasonless HTTP 403
-are skipped. Other service restrictions fail the call.
+datasets unless `bigquery.skip_hidden_datasets` is set. Entries dropped during listing or refused
+with access-denied or reasonless HTTP 403 are skipped. Other service restrictions fail the call.
 
 Schema and table filters match case-sensitively. Direct lookup of a literal name follows
 BigQuery's rules in a case-insensitive dataset. A replaced table is reported by its described

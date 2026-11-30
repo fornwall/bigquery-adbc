@@ -59,7 +59,8 @@ fn apply_option(config: &mut DatabaseConfig, option: BigQueryDatabaseOption, key
                 config.endpoint_from_uri = false;
             }
         }
-        // Project, dataset and location affect new connections, not cached clients.
+        // Project, dataset, location and the hidden-object filters affect new connections, not
+        // cached clients.
         O::ProjectId => {
             config.project_id = ProjectIdentifier::from_option(key, value)?;
             return Ok(false);
@@ -72,6 +73,14 @@ fn apply_option(config: &mut DatabaseConfig, option: BigQueryDatabaseOption, key
         O::Location => {
             reject_whitespace(key, &value, "a location name such as US, EU, or us-central1")?;
             config.location = nonempty(value);
+            return Ok(false);
+        }
+        O::SkipHiddenDatasets => {
+            config.hidden_objects.skip_hidden_datasets = parse_boolean(key, &value)?;
+            return Ok(false);
+        }
+        O::SkipQueryResultTables => {
+            config.hidden_objects.skip_query_result_tables = parse_boolean(key, &value)?;
             return Ok(false);
         }
         O::AllowUntrustedEndpoint => config.allow_untrusted_endpoint = parse_boolean(key, &value)?,
@@ -198,6 +207,8 @@ fn read_option(config: &DatabaseConfig, option: BigQueryDatabaseOption) -> Resul
         O::DatasetId => config.dataset_id.as_deref(),
         O::Location => config.location.as_deref(),
         O::AllowUntrustedEndpoint => return Ok(boolean_option(config.allow_untrusted_endpoint)),
+        O::SkipHiddenDatasets => return Ok(boolean_option(config.hidden_objects.skip_hidden_datasets)),
+        O::SkipQueryResultTables => return Ok(boolean_option(config.hidden_objects.skip_query_result_tables)),
         O::AuthenticationType => Some(config.authentication_type.as_str()),
         O::AuthenticationCredentialsType => config.credentials_type.map(|value| value.as_str()),
         O::AuthenticationClientId => user.client_id.as_deref(),

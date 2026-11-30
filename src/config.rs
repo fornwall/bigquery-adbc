@@ -100,6 +100,8 @@ pub(crate) struct DatabaseConfig {
     pub(crate) allow_untrusted_endpoint: bool,
     /// Caller text appended to the driver's own user agent; only printable ASCII.
     pub(crate) user_agent: Option<Arc<str>>,
+    /// Each new connection's default for the hidden objects metadata listings leave out.
+    pub(crate) hidden_objects: crate::connection::HiddenObjects,
 }
 
 /// One cloneable credential value and the endpoints paired with it.

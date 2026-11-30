@@ -227,6 +227,19 @@ string_enum! {
         /// Text such as `my-app/1.0` appended to the `bigquery-adbc/<version>` user agent of REST
         /// and Storage Read requests, which Cloud Audit Logs record.
         UserAgent => ("bigquery.user_agent", [], String),
+        /// Boolean string, default `false`: `GetObjects` and `GetStatistics` leave out hidden
+        /// datasets, whose names start with an underscore, including the datasets that hold
+        /// cached query results.
+        ///
+        /// The default for each new connection, which can override it.
+        SkipHiddenDatasets => ("bigquery.skip_hidden_datasets", [], String),
+        /// Boolean string, default `false`: `GetObjects` and `GetStatistics` leave out cached
+        /// query results, the tables whose names start with `anon` in the hidden datasets BigQuery
+        /// names `_` and 40 hex digits, without requesting their metadata. Tables in other hidden
+        /// datasets are kept.
+        ///
+        /// The default for each new connection, which can override it.
+        SkipQueryResultTables => ("bigquery.skip_query_result_tables", [], String),
     }
     into OptionDatabase::Other;
 }
@@ -235,7 +248,8 @@ string_enum! {
     /// BigQuery-specific connection option keys.
     ///
     /// Query and ingest options are also [`BigQueryStatementOption`] values, where they
-    /// override the connection value for one statement. Metadata options are connection-only.
+    /// override the connection value for one statement. Metadata options have no statement
+    /// override, and the hidden-object filters take their defaults from the database.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum BigQueryConnectionOption {
         /// The bulk-ingest implementation: a `BigQueryBulkIngestMethod` value.
@@ -246,6 +260,13 @@ string_enum! {
         /// Boolean string, default `false`: match GetObjects filters as exact, case-sensitive
         /// names, treating `%` and `_` literally. GetStatistics is unaffected.
         GetObjectsDisableWildcards => ("bigquery.get_objects.disable_wildcards", [], String),
+        /// Boolean string, defaulting to the database's value, itself `false`: `GetObjects` and
+        /// `GetStatistics` leave out hidden datasets, whose names start with an underscore.
+        SkipHiddenDatasets => ("bigquery.skip_hidden_datasets", [], String),
+        /// Boolean string, defaulting to the database's value, itself `false`: `GetObjects` and
+        /// `GetStatistics` leave out the `anon…` tables of cached query results in the hidden
+        /// datasets BigQuery names `_` and 40 hex digits, without requesting their metadata.
+        SkipQueryResultTables => ("bigquery.skip_query_result_tables", [], String),
         /// The maximum number of REST row batches one reader converts concurrently, a positive
         /// integer defaulting to `10`.
         ///

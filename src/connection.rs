@@ -15,6 +15,7 @@ mod transactions;
 pub(crate) use namespace::{CurrentNamespace, Namespace};
 #[cfg(feature = "ffi")]
 pub(crate) use options::{connection_option_kind, connection_set_refusal};
+pub(crate) use table_metadata::HiddenObjects;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -62,6 +63,8 @@ pub struct BigQueryConnection {
     schema_predates_catalog: bool,
     get_objects_skip_table_metadata: bool,
     get_objects_disable_wildcards: bool,
+    /// Seeded from the database, then overridable per connection.
+    hidden_objects: HiddenObjects,
     transaction: Arc<TransactionState>,
     cancellation: Arc<Cancellation>,
 }
@@ -85,6 +88,7 @@ impl BigQueryConnection {
         billing_project_id: Option<ProjectIdentifier>,
         dataset_id: Option<Arc<str>>,
         location: Option<Arc<str>>,
+        hidden_objects: HiddenObjects,
     ) -> Self {
         let current_catalog = billing_project_id.clone();
         let cancellation = Cancellation::new(runtime.clone(), state.clone(), "connection");
@@ -105,6 +109,7 @@ impl BigQueryConnection {
             schema_predates_catalog: false,
             get_objects_skip_table_metadata: true,
             get_objects_disable_wildcards: false,
+            hidden_objects,
             transaction: Arc::new(TransactionState::default()),
             cancellation,
         }
@@ -129,7 +134,7 @@ impl BigQueryConnection {
         let client = self.metadata_client()?;
         self.context
             .runtime
-            .block_on(client.list_datasets(Some(operation), project_id, Some(1), ""))
+            .block_on(client.list_datasets(Some(operation), project_id, Some(1), "", true))
             .map(drop)
     }
 
@@ -222,9 +227,10 @@ impl BigQueryConnection {
     ) -> Result<Vec<ScannedSchema>> {
         // A scan that can match nothing sends no request, so it proves nothing about the dataset.
         let direct = scan.filter(|scan| !scan.matches_nothing());
+        // A hidden dataset left out is answered by `list_datasets`, without a request.
         let exact_dataset = db_schema
             .and_then(SqlPattern::exact)
-            .filter(|dataset_id| !dataset_id.is_empty());
+            .filter(|dataset_id| !dataset_id.is_empty() && !self.hidden_objects.hides_dataset(dataset_id));
         if let (Some(scan), Some(dataset_id)) = (direct, exact_dataset) {
             let scanned = self
                 .scan_tables(operation, project_id, &[dataset_id.to_owned()], scan)?

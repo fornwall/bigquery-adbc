@@ -159,6 +159,17 @@ class DatabaseOptions(enum.StrEnum):
     #: and Storage Read requests, which Cloud Audit Logs record.
     USER_AGENT = "bigquery.user_agent"
 
+    #: Boolean string, default `false`: `GetObjects` and `GetStatistics` leave out hidden
+    #: datasets, whose names start with an underscore, including the datasets that hold cached
+    #: query results. The default for each new connection, which can override it.
+    SKIP_HIDDEN_DATASETS = "bigquery.skip_hidden_datasets"
+
+    #: Boolean string, default `false`: `GetObjects` and `GetStatistics` leave out cached query
+    #: results, the tables whose names start with `anon` in the hidden datasets BigQuery names
+    #: `_` and 40 hex digits, without requesting their metadata. Tables in other hidden datasets
+    #: are kept. The default for each new connection, which can override it.
+    SKIP_QUERY_RESULT_TABLES = "bigquery.skip_query_result_tables"
+
 
 class ConnectionOptions(enum.StrEnum):
     """Options accepted by an ADBC connection."""
@@ -195,6 +206,15 @@ class ConnectionOptions(enum.StrEnum):
     #: Boolean string, default `false`: match GetObjects filters as exact, case-sensitive names,
     #: treating `%` and `_` literally. GetStatistics is unaffected.
     GET_OBJECTS_DISABLE_WILDCARDS = "bigquery.get_objects.disable_wildcards"
+
+    #: Boolean string, defaulting to the database's value, itself `false`: `GetObjects` and
+    #: `GetStatistics` leave out hidden datasets, whose names start with an underscore.
+    SKIP_HIDDEN_DATASETS = "bigquery.skip_hidden_datasets"
+
+    #: Boolean string, defaulting to the database's value, itself `false`: `GetObjects` and
+    #: `GetStatistics` leave out the `anon…` tables of cached query results in the hidden
+    #: datasets BigQuery names `_` and 40 hex digits, without requesting their metadata.
+    SKIP_QUERY_RESULT_TABLES = "bigquery.skip_query_result_tables"
 
     #: The maximum number of REST row batches one reader converts concurrently, a positive
     #: integer defaulting to `10`. Conversion is also bounded by the process's available

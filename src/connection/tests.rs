@@ -22,6 +22,7 @@ use crate::test_support::identifiers::project;
 use crate::{BigQueryAuthenticationType, BigQueryDatabaseOption, BigQueryDriver};
 
 mod disable_wildcards;
+mod hidden_objects;
 mod lifecycle;
 mod objects;
 mod options;
@@ -118,4 +119,23 @@ fn discover_metadata(
         Some(depth) => connection.get_objects(depth, catalog, db_schema, table_name, None, None),
         None => connection.get_statistics(catalog, db_schema, table_name, false),
     }
+}
+
+/// The dataset names a metadata batch reports, and for each the names leading its rows: table
+/// names in `get_objects`, and each statistic's table name in `get_statistics`.
+fn reported_names(batch: &arrow_array::RecordBatch) -> Vec<(String, Vec<String>)> {
+    let schemas = child_structs(batch.column(1));
+    let rows = list(schemas.column(1));
+    (0..schemas.len())
+        .map(|index| {
+            let names = if rows.is_null(index) {
+                Vec::new()
+            } else {
+                let rows = rows.value(index);
+                let rows = typed::<arrow_array::StructArray>(rows.as_ref());
+                strings(rows.column(0)).into_iter().map(str::to_owned).collect()
+            };
+            (string_at(schemas.column(0), index).to_owned(), names)
+        })
+        .collect()
 }
