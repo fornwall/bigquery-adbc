@@ -127,6 +127,8 @@ and a custom logger. Its default includes errors.
 
 - **G14.** Rust exports `AdbcDriverBigqueryInit` and `AdbcDriverInit` for driver managers.
   Go also exports the direct C API and `AdbcDriverBigQueryInit`.
+- **G140.** Both release Linux x86-64 and ARM, Apple Silicon macOS and Windows x86-64 builds. Go
+  also releases Windows ARM.
 - **G59.** Rust validates Arrow descriptors and callbacks before import, checks a bound stream's
   callbacks before each read and releases rejected inputs. Null handles return `INVALID_ARGUMENT`.
   A panic poisons the affected handles. Go returns `INVALID_STATE` for null handles, can discard

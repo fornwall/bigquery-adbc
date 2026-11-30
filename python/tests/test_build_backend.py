@@ -546,11 +546,11 @@ def test_missing_dependency_license_requires_review(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("system", "binary_format", "platform_key", "filename"),
+    ("system", "binary_format", "architecture", "platform_key", "filename"),
     [
-        ("Linux", "elf", "linux_amd64", "libadbc_driver_bigquery.so"),
-        ("Darwin", "macho", "macos_amd64", "libadbc_driver_bigquery.dylib"),
-        ("Windows", "pe", "windows_amd64", "adbc_driver_bigquery.dll"),
+        ("Linux", "elf", "x86_64", "linux_amd64", "libadbc_driver_bigquery.so"),
+        ("Darwin", "macho", "aarch64", "macos_arm64", "libadbc_driver_bigquery.dylib"),
+        ("Windows", "pe", "x86_64", "windows_amd64", "adbc_driver_bigquery.dll"),
     ],
 )
 def test_native_archives_carry_manifest_library_and_complete_licenses(
@@ -558,6 +558,7 @@ def test_native_archives_carry_manifest_library_and_complete_licenses(
     tmp_path: Path,
     system: str,
     binary_format: str,
+    architecture: str,
     platform_key: str,
     filename: str,
 ) -> None:
@@ -572,7 +573,7 @@ def test_native_archives_carry_manifest_library_and_complete_licenses(
         licenses[document].chmod(0o600)
     monkeypatch.setattr(_build_support.platform, "system", lambda: system)
     monkeypatch.setattr(
-        package_native, "validate_native_library", lambda path: NativeBinaryInfo(binary_format, "x86_64")
+        package_native, "validate_native_library", lambda path: NativeBinaryInfo(binary_format, architecture)
     )
     with pytest.raises(RuntimeError, match="exactly the license files"):
         package_native.package_library(REPOSITORY_ROOT, library, {"LICENSE": licenses["LICENSE"]}, tmp_path / "output")
@@ -600,8 +601,13 @@ def test_native_archives_carry_manifest_library_and_complete_licenses(
     assert manifest["version"] == VERSION
     assert manifest["Driver"]["entrypoint"] in _build_support._REQUIRED_SYMBOLS
     shared = manifest["Driver"]["shared"]
-    assert set(shared) == {"linux_amd64", "linux_arm64", "macos_amd64", "macos_arm64", "windows_amd64"}
+    assert set(shared) == {"linux_amd64", "linux_arm64", "macos_arm64", "windows_amd64"}
     assert PureWindowsPath(shared[platform_key]).name == filename
+
+
+def test_native_archives_refuse_intel_macos() -> None:
+    with pytest.raises(RuntimeError, match="No reviewed license bundle for macos/x86_64"):
+        package_native.release_suffix(REPOSITORY_ROOT, NativeBinaryInfo("macho", "x86_64"))
 
 
 def test_compressed_library_uses_the_name_dbt_builds_download(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

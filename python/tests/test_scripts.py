@@ -631,7 +631,7 @@ def dbt_release(tmp_path: Path) -> Iterator[tuple[str, Path]]:
     tag.parent.mkdir()
     tag.touch()
     checksums = []
-    for target in ("linux-x86_64", "linux-aarch64", "macos-x86_64", "macos-aarch64"):
+    for target in ("linux-x86_64", "linux-aarch64", "macos-aarch64"):
         name = f"dbt-bigquery-adbc-1.2.3-{target}"
         package = tmp_path / name
         package.mkdir()
@@ -689,7 +689,7 @@ def run_dbt_installer(
 @posix
 @pytest.mark.parametrize(
     "target",
-    ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin", "aarch64-apple-darwin"],
+    ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin"],
 )
 def test_dbt_installer_updates_beside_stock_dbt(tmp_path: Path, dbt_release: tuple[str, Path], target: str) -> None:
     prefix = tmp_path / ".local"
@@ -722,6 +722,27 @@ def test_dbt_installer_updates_beside_stock_dbt(tmp_path: Path, dbt_release: tup
     assert repeated.returncode == 0, repeated.stdout + repeated.stderr
     assert "already installed" in repeated.stdout
     assert shell_config.read_bytes() == original_config
+
+
+@posix
+@pytest.mark.parametrize("translated", [False, True])
+def test_dbt_installer_refuses_intel_macs_but_not_rosetta(
+    tmp_path: Path, dbt_release: tuple[str, Path], translated: bool
+) -> None:
+    # A shell under Rosetta reports x86_64 on Apple Silicon, which runs the native build.
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    sysctl = tools / "sysctl"
+    sysctl.write_text("#!/bin/sh\necho 1\n" if translated else "#!/bin/sh\nexit 1\n")
+    sysctl.chmod(0o755)
+    environment = {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}
+    result = run_dbt_installer(tmp_path, dbt_release[0], "--target", "x86_64-apple-darwin", environment=environment)
+    if translated:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "Target: macos-aarch64" in result.stdout
+    else:
+        assert result.returncode != 0
+        assert "Intel Macs are not supported" in result.stdout
 
 
 @posix

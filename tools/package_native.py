@@ -50,7 +50,6 @@ entrypoint = 'AdbcDriverBigqueryInit'
 [Driver.shared]
 linux_amd64 = '/usr/local/lib/libadbc_driver_bigquery.so'
 linux_arm64 = '/usr/local/lib/libadbc_driver_bigquery.so'
-macos_amd64 = '/usr/local/lib/libadbc_driver_bigquery.dylib'
 macos_arm64 = '/usr/local/lib/libadbc_driver_bigquery.dylib'
 windows_amd64 = 'C:\Program Files\ADBC\Drivers\adbc_driver_bigquery.dll'
 """
@@ -99,7 +98,6 @@ def release_suffix(root: Path, binary: NativeBinaryInfo) -> str:
     supported = {
         ("linux", "x86_64"),
         ("linux", "aarch64"),
-        ("macos", "x86_64"),
         ("macos", "aarch64"),
         ("windows", "x86_64"),
     }

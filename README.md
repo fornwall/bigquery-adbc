@@ -3,7 +3,7 @@
 An [Arrow Database Connectivity (ADBC)](https://arrow.apache.org/adbc/) driver for Google
 BigQuery, written in Rust. It runs GoogleSQL queries, returns results as Apache Arrow and ingests
 Arrow data through the Storage Write API. It implements ADBC 1.0 and 1.1, and ships as a Rust
-crate, a C library and Python wheels for Linux (glibc 2.28+), macOS 12+ and Windows.
+crate, a C library and Python wheels for Linux (glibc 2.28+), Apple Silicon macOS 12+ and Windows.
 
 The driver is experimental and AI-generated, with no reported production use. The
 [Go BigQuery ADBC driver](https://github.com/adbc-drivers/bigquery/tree/main/go) is an

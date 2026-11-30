@@ -125,7 +125,11 @@ fi
 case ${target:-$(uname -s)-$(uname -m)} in
 x86_64-unknown-linux-gnu | linux-x86_64 | Linux-x86_64) target=linux-x86_64 ;;
 aarch64-unknown-linux-gnu | linux-aarch64 | Linux-aarch64 | Linux-arm64) target=linux-aarch64 ;;
-x86_64-apple-darwin | macos-x86_64 | Darwin-x86_64) target=macos-x86_64 ;;
+x86_64-apple-darwin | macos-x86_64 | Darwin-x86_64)
+    # A shell under Rosetta reports x86_64 on Apple Silicon, where the native build runs.
+    [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ] || err_and_exit "Intel Macs are not supported"
+    target=macos-aarch64
+    ;;
 aarch64-apple-darwin | macos-aarch64 | Darwin-arm64) target=macos-aarch64 ;;
 *) err_and_exit "Unsupported target: ${target:-$(uname -s) $(uname -m)}" ;;
 esac

@@ -36,7 +36,6 @@ exe=
 case $(uname -s)-$(uname -m) in
   Linux-x86_64) platform=linux-x86_64 library=libadbc_driver_bigquery.so ;;
   Linux-aarch64) platform=linux-aarch64 library=libadbc_driver_bigquery.so ;;
-  Darwin-x86_64) platform=macos-x86_64 library=libadbc_driver_bigquery.dylib ;;
   Darwin-arm64) platform=macos-aarch64 library=libadbc_driver_bigquery.dylib ;;
   MINGW64_NT-*-x86_64) platform=windows-x86_64 library=adbc_driver_bigquery.dll exe=.exe ;;
   *)

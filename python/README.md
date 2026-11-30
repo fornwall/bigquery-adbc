@@ -14,8 +14,9 @@ python -m pip install "bigquery-adbc[dbapi]"
 gcloud auth application-default login
 ```
 
-To build from source, install Rust and run `python -m pip install "./python[dbapi]"` from the
-[repository root](https://github.com/fornwall/bigquery-adbc).
+Wheels cover x86-64 and ARM Linux (glibc 2.28+), Apple Silicon macOS 12+ and x86-64 Windows.
+Elsewhere pip builds from source, which needs Rust. To build a checkout, run
+`python -m pip install "./python[dbapi]"` from the [repository root](https://github.com/fornwall/bigquery-adbc).
 
 ## Query BigQuery
 

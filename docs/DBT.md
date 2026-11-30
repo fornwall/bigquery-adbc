@@ -5,7 +5,7 @@ beside stock dbt and uses your existing dbt project and BigQuery profile.
 
 ## Installing
 
-On Linux or macOS, install the latest release in `~/.local/bin`:
+On Linux or an Apple Silicon Mac, install the latest release in `~/.local/bin`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/fornwall/bigquery-adbc/main/tools/dbt-build/install.sh | sh -s -- --update
