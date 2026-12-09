@@ -8,7 +8,6 @@ use super::{BigQueryDatabase, BigQueryDriver, new_runtime};
 use crate::config::ServiceEndpointKind;
 use crate::options::{AuthenticationType, BigQueryDatabaseOption as Key, CredentialsType};
 
-mod builder;
 mod credentials;
 mod lifecycle;
 mod options;

@@ -47,12 +47,9 @@ struct CachedParameterSchema {
     schema: Schema,
 }
 
-/// A statement to configure and run through the [`Statement`] trait: GoogleSQL or a bulk ingest,
-/// with its bound data and options.
+/// An ADBC statement: GoogleSQL text or a bulk ingest, with its bound data and options.
 ///
-/// [`Connection::new_statement`](adbc_core::Connection::new_statement) creates one. It is needed for
-/// the options of a single statement. Otherwise, use the methods of
-/// [`BigQueryConnection`](crate::BigQueryConnection).
+/// Created by [`Connection::new_statement`](adbc_core::Connection::new_statement).
 pub struct BigQueryStatement {
     /// A snapshot of the connection's context, which statement options shadow. Its current
     /// catalog and schema are refreshed from `namespace` on each use.

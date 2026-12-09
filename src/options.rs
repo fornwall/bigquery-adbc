@@ -17,8 +17,7 @@ use adbc_core::constants::{
     ADBC_INGEST_OPTION_MODE_REPLACE, ADBC_OPTION_VALUE_DISABLED, ADBC_OPTION_VALUE_ENABLED,
 };
 use adbc_core::error::Result;
-pub use adbc_core::options::IngestMode;
-use adbc_core::options::OptionValue;
+use adbc_core::options::{IngestMode, OptionValue};
 use serde::de::DeserializeOwned;
 use serde_json::error::Category;
 
@@ -49,7 +48,7 @@ macro_rules! string_enum {
 
         impl $name {
             /// The option string, as the driver reads it back.
-            pub const fn as_str(self) -> &'static str {
+            pub(crate) const fn as_str(self) -> &'static str {
                 match self {
                     $(Self::$variant => $value),+
                 }

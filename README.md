@@ -42,25 +42,13 @@ has more.
 
 ## Rust
 
+This project is strictly an ADBC driver. It is also published as a crate, whose Rust interface is the
+[adbc_core](https://docs.rs/adbc_core) traits and nothing more. To query BigQuery from a Rust program,
+use Google's own [client library](https://docs.rs/google-cloud-bigquery) instead.
+
 ```toml
-[dependencies]
 bigquery-adbc = { version = "0.8", default-features = false }
 ```
-
-The library is named `adbc_driver_bigquery`. Its default features add the C ABI, which Rust
-programs don't need.
-
-```rust
-use adbc_driver_bigquery::BigQueryDatabase;
-
-let connection = BigQueryDatabase::open("bigquery:///my-project")?.connect()?;
-for batch in connection.query("SELECT 1 AS n")? {
-    println!("{:?}", batch?.columns());
-}
-```
-
-The [crate documentation](https://docs.rs/bigquery-adbc) covers authentication, parameters,
-ingestion, transactions and use from async code.
 
 ## C and other languages
 

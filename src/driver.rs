@@ -2,7 +2,6 @@
 //!
 //! The option surface lives in [`options`] and URI parsing in [`uri`].
 
-mod builder;
 mod options;
 mod uri;
 
@@ -19,15 +18,13 @@ use crate::connection::BigQueryConnection;
 use crate::rest::client::IdlePools;
 use crate::runtime::{SharedRuntime, new_runtime};
 
-pub use builder::BigQueryDatabaseBuilder;
 #[cfg(feature = "ffi")]
 pub(crate) use options::database_option_kind;
 
-/// The ADBC driver object, which opens databases through the [`Driver`] trait.
+/// The ADBC driver, which creates databases through the [`Driver`] trait.
 ///
-/// [`BigQueryDatabase::open`] and [`BigQueryDatabase::builder`] create a driver themselves. Create
-/// one to open several databases that share its worker threads, or for code written against the ADBC
-/// traits. A clone shares the threads too.
+/// A driver has worker threads, which its clones and everything created from it share, so one is
+/// enough for a process.
 #[derive(Clone, Debug)]
 pub struct BigQueryDriver {
     runtime: SharedRuntime,
@@ -37,7 +34,7 @@ pub struct BigQueryDriver {
 
 impl BigQueryDriver {
     /// Creates a driver and starts its worker threads, which stop once the driver and everything
-    /// opened from it are dropped.
+    /// created from it are dropped.
     pub fn try_new() -> Result<Self> {
         crate::diag::init();
         Ok(Self {
@@ -75,10 +72,10 @@ impl Driver for BigQueryDriver {
     }
 }
 
-/// The configuration of the BigQuery project to use, which opens connections.
+/// An ADBC database: the configuration its connections start from.
 ///
-/// Connections share the database's credentials and network connections. Changing an option through
-/// the [`Optionable`] trait affects connections opened afterwards.
+/// Connections share the database's credentials and network connections. Changing an option affects
+/// connections opened afterwards.
 #[derive(Debug)]
 pub struct BigQueryDatabase {
     runtime: SharedRuntime,

@@ -23,7 +23,6 @@ use crate::test_support::http::{CapturedRequest, CapturedServer, capture_request
 use crate::test_support::identifiers::project;
 
 mod disable_wildcards;
-mod execute;
 mod hidden_objects;
 mod lifecycle;
 mod objects;

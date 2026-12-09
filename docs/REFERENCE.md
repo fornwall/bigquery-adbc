@@ -38,21 +38,13 @@ itself, see [contributing](../CONTRIBUTING.md) and the [architecture](ARCHITECTU
 
 ## Rust API
 
-Releases from 0.8.0 publish the crate to [crates.io](https://crates.io/crates/bigquery-adbc). Its
-API is unstable, and a minor release may break it. The
-[crate documentation](https://docs.rs/bigquery-adbc) describes it with examples.
+The driver does not target Rust programs that just want to query BigQuery: Google's own
+[client library](https://docs.rs/google-cloud-bigquery) serves them better. The crate implements the
+[adbc_core](https://docs.rs/adbc_core) traits, for programs written against those, and adds only enums
+of the option names and values and constants for the metadata keys. The
+[crate documentation](https://docs.rs/bigquery-adbc) has an example and describes use with Tokio. A
+minor release may break the Rust interface.
 
-`BigQueryDatabase::open` and `BigQueryDatabase::builder` open a database, and the methods of
-`BigQueryConnection` run SQL, bind named parameters, ingest batches and control transactions. They
-use the same implementation as the `adbc_core` traits, so the other pages apply to them too. Use the
-traits for statement options, listings and cancellation. The option keys and values are enums in the
-`options` module, and the schema metadata keys constants in `metadata`. The crate re-exports
-`adbc_core`, `arrow_array` and `arrow_schema` in the versions it uses.
-
-Rust programs should disable the default features, which add the C ABI and, through Cargo's feature
-unification, compile `log` and `tracing` events out of the whole program's release builds. The
-ASCII-only `idna_adapter` pin applies to the whole program either way.
-
-The API is synchronous. From async code use `spawn_blocking` or a multithreaded Tokio runtime.
-A blocking call in a current-thread runtime panics. When called within Tokio, remote cancellation
-runs in the background and its failures appear only in the [log](ERRORS.md#logging).
+Set `default-features = false` to leave out the C interface, which also turns off the `log` and
+`tracing` crates in release builds of the whole program. With or without it, the driver pins
+`idna_adapter` to a version that supports only ASCII host names.
