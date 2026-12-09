@@ -1,29 +1,48 @@
-# Known limitations
+# Limitations
 
-Remote cancellation requires a BigQuery job ID, and REST paging limits the size of a result row.
-The [driver reference](REFERENCE.md) lists supported operations and input types.
+This page lists what the driver does not do and what has not been tested against the real service.
 
-- A query may finish before its initial `jobs.query` response arrives. Remote cancellation
-  needs a job reference, which is also unavailable if submission retries end without one.
-  See [query cancellation](QUERIES.md#cancelling).
-- A row over 20 MiB on a later REST page fails the read when Storage Read is disabled or
-  unavailable. The reader chooses a transport before returning rows. See [result reading](QUERIES.md#how-results-are-read).
+## Not supported
+
+| Feature | What to do instead |
+| --- | --- |
+| Legacy SQL and Substrait plans | Use GoogleSQL. |
+| Load jobs for bulk ingest | Use [Storage Write](INGEST.md), which is the default. |
+| Ingest into temporary tables | Ingest into an ordinary table, with an expiration time if you like. |
+| Ingest inside a transaction | Turn [autocommit](TRANSACTIONS.md#what-bigquery-allows) on. |
+| Ingest of `ARRAY<TIMESTAMP>`, `UInt64` and Arrow maps, or into tables with flexible column names | See the [limits of Storage Write](INGEST.md#limits-of-storage-write) and [creating a table](INGEST.md#creating-a-table). |
+| Times with more than six fractional digits | [Cast](TYPES.md#reading) them to six digits. |
+| Running later queries in a session made with `create_session` | Use [one script](QUERIES.md#sessions). |
+| Listing all projects | [Name the project](METADATA.md#listing-objects) in the catalog filter. |
+
+## Known problems
+
+- **Cancelling a short query can come too late.** BigQuery can only cancel a job it has named, and
+  the name arrives with the first response. See [cancelling](QUERIES.md#cancelling).
+- **A row over 20 MiB can fail a read.** This happens if the row is not on the first page and
+  Storage Read is turned off or not permitted. See
+  [how results are read](QUERIES.md#how-results-are-read).
+- **Row counts in table statistics trail writes** by some seconds. See
+  [statistics](METADATA.md#statistics).
+
+[Upstream issues](UPSTREAM.md) lists problems in BigQuery and in other projects.
 
 ## Validation gaps
 
 | Area | What has been tested |
 | --- | --- |
-| External identity providers | Workload and workforce token exchange, refresh and failure handling have mock coverage only. |
-| dbt Python models | Mocks cover successful Dataproc and Vertex AI jobs. Live tests cover a Cloud Storage upload and rejected Dataproc submission. Successful execution and Dataproc request-ID deduplication lack live coverage. |
-| Patched dbt | CI checks driver loading. The live suite runs manually on Linux with ADC. Other profile authentication methods lack end-to-end coverage. Installer and self-update tests run only on Linux. |
-| Lost submissions | Mocks cover the wording used to recover a replayed `jobs.query` and a refused `jobs.insert` replay after a lost response. The [regional recovery test](../tests/bigquery/regional_recovery.rs) does not establish that BigQuery returns those responses. |
-| BigLake Iceberg | Live tests cover dataset resolution for four-part names. Writing and reading an Iceberg destination require a project with a BigLake catalog. |
+| External identity providers | Token exchange, refresh and failures of workload and workforce identities have been tested with mocks only. |
+| dbt Python models | Successful Dataproc and Vertex AI jobs have been tested with mocks only, and so has Dataproc's handling of repeated request IDs. Live tests cover an upload to Cloud Storage and a submission that Dataproc rejects. |
+| Patched dbt | CI checks that the driver loads. The live suite is run by hand, on Linux with ADC. Other authentication methods in a dbt profile have not been tested end to end. The installer and self-update are tested on Linux only. |
+| Lost submissions | Recovering a job after a lost response depends on how BigQuery words its answer to a repeated request. That wording is tested with mocks only. The [regional recovery test](../tests/bigquery/regional_recovery.rs) does not show that BigQuery answers this way. |
+| BigLake Iceberg | Live tests cover how four-part names are resolved. Writing and reading an Iceberg table needs a project with a BigLake catalog and has not been tested. |
 
 ## Emulator coverage
 
-The [emulator runner](../CONTRIBUTING.md#bigquery-emulator) supports Rust and Python DB-API
-tests. Other client suites and the ignored FFI live tests require BigQuery.
+The Rust and Python DB-API tests can run against
+[a BigQuery emulator](../CONTRIBUTING.md#bigquery-emulator). The other client suites and the live
+tests of the C interface need BigQuery, and so do tests of real credentials, permissions, Cloud
+Storage, locations and responses that only the service gives.
 
-The emulator rejects Storage Read's job-end snapshot. The driver falls back to REST, so the smoke
-test that asserts a Storage Read path fails. Tests of real credentials, IAM, Cloud Storage,
-regional placement and service-specific responses explicitly require BigQuery.
+The emulator refuses to read a table as of the time a job ended. The driver then falls back to REST,
+so the one test that expects Storage Read fails there.

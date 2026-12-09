@@ -1,15 +1,20 @@
-# Driver architecture
+# Architecture
 
-bigquery-adbc implements the Rust `adbc_core` driver, database, connection and statement traits.
-The C ABI exposes those objects to Python, dbt, DuckDB and native driver managers.
+This page is for people who work on the driver. It follows a query and an ingest through the code,
+and then lists where to find the rest. The [documentation index](REFERENCE.md) describes the
+behavior that users rely on.
+
+The driver is one Rust crate. It implements the `Driver`, `Database`, `Connection` and `Statement`
+traits of `adbc_core`, and the same objects are exported through the ADBC C interface for Python,
+dbt, DuckDB and other clients.
 
 ```mermaid
 flowchart LR
-    clients["ADBC clients"] --> ffi["C ABI"]
+    clients["ADBC clients"] --> ffi["C interface"]
     ffi --> objects["Rust ADBC objects"]
     rust["Rust callers"] --> objects
-    objects --> query["Query execution"]
-    objects --> ingest["Bulk ingestion"]
+    objects --> query["Queries"]
+    objects --> ingest["Bulk ingest"]
     objects --> dbt["dbt operations"]
     query --> rest["BigQuery REST"]
     query --> read["Storage Read"]
@@ -18,42 +23,91 @@ flowchart LR
     dbt --> rest
 ```
 
-## Running a query
+ADBC calls block, while the network code is asynchronous. A [runtime](../src/runtime.rs) that all
+objects of a driver share runs the asynchronous part, and each call waits for it.
 
-1. [Statements](../src/statement.rs) hold SQL, options and bound parameters. The
-   [parameter converter](../src/parameters) maps Arrow fields and values to GoogleSQL types.
-2. The [query planner](../src/query/plan.rs) selects `jobs.query` for ordinary SQL or
-   `jobs.insert` for dry runs and job-only options. [Submission](../src/rest/jobs/submission.rs)
-   retries under one ID and finds the job after a lost response. The
-   [job client](../src/rest/jobs.rs) waits for it.
-3. The [result reader](../src/query/reader.rs) uses REST for a complete first page. For
-   paginated results it tries Storage Read before returning rows. Both paths use the schema
-   derived from BigQuery's table schema. Each Storage Read result owns its connection.
-4. The [pipeline](../src/pipeline.rs) delivers Arrow batches to the synchronous caller under
-   batch and byte budgets. Small complete results convert on first read. Dropping a reader
-   cancels outstanding work.
+## The life of a query
 
-## Bulk ingest
+1. **C call.** [src/ffi](../src/ffi) checks the arguments, finds the Rust object behind the handle
+   and locks it. A panic further down is caught here and disables the handles it affected.
+2. **Statement.** [statement.rs](../src/statement.rs) holds the SQL, the options and the bound data.
+   It decides what `execute` means: a query, a query for each parameter row, an ingest or a dbt
+   operation. [parameters](../src/parameters.rs) turns a row of Arrow values into query parameters.
+3. **Transaction.** With autocommit off, [transaction.rs](../src/transaction.rs) begins a
+   transaction if none is open, and supplies the session that the query must run in.
+4. **Plan.** [query/plan.rs](../src/query/plan.rs) chooses between `jobs.query` and `jobs.insert`
+   and assigns the ID that makes retries safe.
+5. **Submission.** [rest/jobs/submission.rs](../src/rest/jobs/submission.rs) sends the request,
+   repeats it after a network failure and looks for the job if the answer was lost.
+   [query/direct.rs](../src/query/direct.rs) waits for the job to finish. It is the only place that
+   runs a query a second time.
+6. **Choosing a reader.** [query/reader.rs](../src/query/reader.rs) uses the first page if it holds
+   the whole result. Otherwise it tries Storage Read, and falls back to REST pages.
+7. **Decoding.** [rows](../src/rows) converts JSON rows to Arrow.
+   [storage_read.rs](../src/storage_read.rs) receives Arrow messages, which
+   [arrow_ipc_bigquery](../src/arrow_ipc_bigquery.rs) decodes. Both produce the schema that
+   [types/schema.rs](../src/types/schema.rs) derives from BigQuery's table schema.
+8. **Delivery.** [pipeline.rs](../src/pipeline.rs) passes batches from the asynchronous side to the
+   caller, within limits on their number and size. A small result skips it and is converted when it
+   is first read. Releasing the reader stops the work behind it.
 
-[Ingestion](../src/ingest.rs) resolves the target and checks its schema. For appends,
-[alignment](../src/ingest/align.rs) applies destination types and column limits.
-[Normalization](../src/ingest/normalize) converts input in request-sized windows.
-The [writer](../src/ingest/write) encodes the rows as Arrow IPC and commits a pending stream.
-Rows become visible together. Table creation, truncation or replacement is a separate request.
+[cancellation.rs](../src/cancellation.rs) accompanies all of this. Each call registers an operation,
+which learns the job's ID as soon as there is one. A cancellation stops local work through it and
+asks BigQuery to cancel the job.
 
-## Module boundaries
+## The life of an ingest
 
-| Path | Responsibility |
+1. [ingest.rs](../src/ingest.rs) finds the target table and converts the Arrow schema to a BigQuery
+   schema, with [ingest/schema.rs](../src/ingest/schema.rs). For an append,
+   [ingest/align.rs](../src/ingest/align.rs) takes over types and limits from the existing table.
+2. Unless the ingest appends to an existing table, the first batch with rows is checked completely.
+   Only then is a table created or replaced.
+3. [ingest/normalize](../src/ingest/normalize.rs) converts the data to the types that Storage Write
+   accepts and checks the values. It works on one piece at a time, so a large batch does not need
+   twice its memory.
+4. [ingest/write](../src/ingest/write.rs) encodes each piece as an Arrow message that fits a request
+   and appends it to a *pending* stream, whose rows are invisible. Appends are repeated at their
+   offset after a failure.
+5. The stream is finalized. A `replace` whose schema matches now empties the table. Then the stream
+   is committed, and all rows become visible together.
+
+## Where to find things
+
+| To change | Look in |
 | --- | --- |
-| [ffi](../src/ffi), [runtime](../src/runtime.rs) | C handles, ownership and panic containment. A shared Tokio runtime bridges blocking ADBC calls to asynchronous clients. The C library stays loaded for the process lifetime. |
-| [config](../src/config), [options](../src/options) | Credentials, endpoint trust, option keys and values. [Python enum generation](../src/python_options.rs) uses the Rust definitions. |
-| [clients](../src/clients.rs), [rest](../src/rest) | Service clients, REST requests and wire models. Closed databases can pass idle REST pools to the next database on the same driver. |
-| [rows](../src/rows), [storage_read](../src/storage_read), [Arrow IPC codec](../src/arrow_ipc_bigquery) | Decode REST JSON and Storage API Arrow messages. The codec implements the IPC subset BigQuery uses. |
-| [connection](../src/connection), [types](../src/types) | Metadata discovery, table schemas, statistics and Arrow type mappings. |
-| [transaction](../src/transaction.rs), [cancellation](../src/cancellation.rs) | Session state shared by a connection and its statements, local cancellation and remote job cancellation. |
-| [dbt](../src/dbt) | dbt's option-only operations, including seeds, copies and Python-model submissions. |
-| [error](../src/error), [diagnostics](../src/diag.rs) | ADBC status and details, and opt-in stderr logging. Validation messages omit credentials and row values. |
+| An option's name, aliases or values | [options](../src/options.rs). The Python enums are [generated](../src/python_options.rs) from it. |
+| What setting an option does | `options.rs` under [driver](../src/driver), [connection](../src/connection) and [statement](../src/statement) |
+| URI parsing | [driver/uri.rs](../src/driver/uri.rs) |
+| Credentials, impersonation and token errors | [config](../src/config) |
+| Which hosts may receive credentials | [config/endpoints.rs](../src/config/endpoints.rs) |
+| HTTP connections and proxies | [rest/client.rs](../src/rest/client.rs), and [clients.rs](../src/clients.rs) for sharing them |
+| Timeouts and retries of a REST request | [rest/request.rs](../src/rest/request.rs), [rest/retry.rs](../src/rest/retry.rs) |
+| The status and text of an error | [error](../src/error.rs), with the mapping in [error/status.rs](../src/error/status.rs) |
+| Type mappings and casts | [types](../src/types.rs) |
+| `GetObjects`, `GetTableSchema`, `GetStatistics`, `GetInfo` | [connection](../src/connection.rs), with the requests in [rest/metadata.rs](../src/rest/metadata.rs) |
+| Commit, rollback and autocommit | [connection/transactions.rs](../src/connection/transactions.rs) |
+| Partition descriptors | [query/partition.rs](../src/query/partition.rs) |
+| Result metadata and statistics | [query/job_metadata.rs](../src/query/job_metadata.rs) |
+| Seeds, table copies, Python models and other dbt operations | [dbt](../src/dbt.rs) |
+| C handles, locking and `fork` | [ffi/handle.rs](../src/ffi/handle.rs) |
+| Checks on Arrow data from C | [ffi/import.rs](../src/ffi/import.rs) |
+| Logging | [diag.rs](../src/diag.rs) |
+| The Python package | [python/src](../python/src) |
 
-Unsafe code is confined to the C boundary. Unit and mock tests live alongside their modules.
-See [Contributing](../CONTRIBUTING.md) for live client suites, fuzz targets and Miri. The
-[driver reference](REFERENCE.md) describes the contracts callers can rely on.
+## Rules the code keeps
+
+- Unsafe code exists only in `src/ffi`. The compiler refuses it elsewhere.
+- Error messages name the option, column or row at fault and leave out credentials and values.
+- A statement runs again only if that cannot repeat a change. Requests are repeated with the same
+  ID.
+- A reader chooses between REST and Storage Read before it returns a row, and never switches later.
+- Nothing is buffered without a limit.
+- The C library stays loaded until the process exits, because its runtime has threads.
+
+## Tests
+
+Unit tests and tests against a mock server are next to the code they cover, in `tests.rs` files and
+`tests` directories. [tests/bigquery](../tests/bigquery) runs against BigQuery.
+[integration](../integration) runs other projects' test suites and clients against the C library,
+and [fuzz](../fuzz) feeds malformed data to the decoders. [Contributing](../CONTRIBUTING.md)
+explains how to run them.
