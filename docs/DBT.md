@@ -96,7 +96,7 @@ The rest of this page describes the interface between dbt and the driver, for pe
 either.
 
 dbt sends some operations as statement options instead of SQL. Executing the statement then carries
-out the operation and ignores its SQL. The options are those of
+out the operation. The options are those of
 [dbt's fork of the Go driver](https://github.com/dbt-labs/bigquery-adbc).
 
 | Operation | Options |
@@ -110,9 +110,14 @@ out the operation and ignores its SQL. The options are those of
 | Upload a Python model | `adbc.bigquery.write_gcs.bucket`, `.object_name` and `.content` |
 | Run a Python model | `adbc.bigquery.create_batch.*` for Dataproc Serverless, `adbc.bigquery.dataproc.submit_job.*` for a Dataproc cluster and `adbc.bigquery.notebook_execute_job.*` for [Vertex AI](#python-models) |
 
-All of them except the location lookup change something. They need autocommit and cannot be used to
-discover a schema. A dry run returns `NOT_IMPLEMENTED`, except for a seed, where it checks the file
-and the schema.
+dbt also sets a placeholder as the statement's SQL, which the driver ignores: nothing, a comment,
+`none` for the two dataset operations, or `select 1` for an upload or a Python model. If you set any
+other SQL after the options, it replaces the operation. Descriptions and policy tags are an
+exception, and return `INVALID_STATE` together with SQL.
+
+All operations except the location lookup change something. They need autocommit and cannot be used
+to discover a schema. A dry run returns `NOT_IMPLEMENTED`, except for a seed, where it checks the
+file and the schema.
 
 A job that certainly failed, including a seed or a copy, has BigQuery's reason in the error detail
 `adbc.bigquery.job.error_reason`. dbt decides on retries from it. An error for a missing table
