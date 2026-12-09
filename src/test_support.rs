@@ -1,5 +1,9 @@
 //! Fixtures shared by tests across the crate.
 
+use std::time::Duration;
+
+use crate::rest::retry::{RetryDelays, Schedule, Timing};
+
 pub(crate) mod arrow;
 pub(crate) mod cancellation;
 pub(crate) mod credentials;
@@ -14,6 +18,20 @@ pub(crate) mod schema;
 /// An endpoint that refuses every connection at once. No ephemeral bind is ever assigned port 1,
 /// so unlike a freed ephemeral port it can never turn into another test's mock.
 pub(crate) const UNREACHABLE_ENDPOINT: &str = "http://127.0.0.1:1";
+
+/// Waits too short to notice and no patience for an outage, for tests whose requests fail. Ending a
+/// session keeps seconds: tests give up on it only when they withhold its answer.
+pub(crate) fn short_timing() -> Timing {
+    let moment = Duration::from_millis(1);
+    let delays = RetryDelays::uniform(Schedule::new(moment, moment, 2.0));
+    Timing {
+        service: delays,
+        prompt: delays,
+        poll: delays,
+        outage: Duration::ZERO,
+        session_end: Duration::from_secs(3),
+    }
+}
 
 /// Runs `future` on a current-thread runtime whose clock moves only by `tokio::time::advance`.
 ///

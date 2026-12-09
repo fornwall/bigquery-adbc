@@ -25,7 +25,7 @@ fn client() -> MetadataClient {
     client_at(crate::test_support::UNREACHABLE_ENDPOINT)
 }
 
-/// An anonymous client on `endpoint`, with the test build's 1 ms retry delays.
+/// An anonymous client on `endpoint`.
 fn client_at(endpoint: &str) -> MetadataClient {
     // Building any reqwest client needs the rustls provider the driver runtime installs.
     crate::runtime::install_crypto_provider();
@@ -33,6 +33,7 @@ fn client_at(endpoint: &str) -> MetadataClient {
         google_cloud_auth::credentials::anonymous::Builder::new().build(),
         Some(endpoint),
         crate::rest::client::rest_client("metadata test").unwrap(),
+        crate::test_support::short_timing(),
     )
 }
 
@@ -558,10 +559,12 @@ fn cancelling_a_blind_patch_during_its_backoff_returns_cancelled() {
 
     use crate::cancellation::OperationCancelHandle;
 
+    use crate::rest::retry::{RetryDelays, Schedule};
+
     let (endpoint, captured) = capture_requests(vec![(503, error_body("backendError", "Backend error."))]);
     let runtime = crate::runtime::new_runtime().unwrap();
     let client = MetadataClient {
-        delays: crate::rest::retry::RetryDelays::flat(Duration::from_secs(3600)),
+        delays: RetryDelays::uniform(Schedule::new(Duration::from_secs(3600), Duration::from_secs(3600), 2.0)),
         ..client_at(&endpoint)
     };
     let (cancellation, operation) =

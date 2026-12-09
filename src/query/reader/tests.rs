@@ -34,7 +34,7 @@ fn execution_with_storage(runtime: &SharedRuntime, endpoint: &str, storage: &str
     config.endpoints.set(ServiceEndpointKind::BigQuery, Some(endpoint));
     config.endpoints.set(ServiceEndpointKind::Storage, Some(storage));
     ExecutionContext {
-        state: ClientState::new(&config),
+        state: ClientState::for_test_with(&config),
         ..execution_at(runtime, endpoint)
     }
 }

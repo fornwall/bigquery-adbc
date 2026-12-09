@@ -29,7 +29,7 @@ use crate::rest::json::{JsonInt, JsonIntValue, decode_json, encode_json};
 use crate::rest::projects_prefix;
 use crate::rest::rejection::{precondition_error, service_error, service_failure};
 use crate::rest::request::{Request, refused, submit};
-use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, RetryDelays, retry_class};
+use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, RetryDelays, Timing, retry_class};
 
 /// The `project.dataset` pair a dataset request names, serialized as a `DatasetReference`.
 #[derive(Clone, Copy, Debug, serde::Serialize)]
@@ -265,12 +265,6 @@ impl Call<'_> {
     }
 }
 
-/// Metadata retry schedule; tests use a flat 1 ms delay.
-#[cfg(not(test))]
-const METADATA_DELAYS: RetryDelays = RetryDelays::SERVICE;
-#[cfg(test)]
-const METADATA_DELAYS: RetryDelays = RetryDelays::flat(std::time::Duration::from_millis(1));
-
 /// The transport for the driver's table and dataset requests. Clones are cheap and share one
 /// connection pool.
 #[derive(Clone)]
@@ -279,18 +273,23 @@ pub(crate) struct MetadataClient {
     credentials: Credentials,
     /// The prefix every metadata URL is built on. See [`projects_prefix`].
     projects: Arc<str>,
-    /// The backoff between attempts, [`METADATA_DELAYS`] unless a test replaces it.
+    /// The backoff between attempts. See [`Timing::service`].
     delays: RetryDelays,
 }
 
 impl MetadataClient {
     /// Builds the client for one database's credentials and endpoint.
-    pub(crate) fn new(credentials: Credentials, configured_endpoint: Option<&str>, http: RestClient) -> Self {
+    pub(crate) fn new(
+        credentials: Credentials,
+        configured_endpoint: Option<&str>,
+        http: RestClient,
+        timing: Timing,
+    ) -> Self {
         Self {
             http,
             credentials,
             projects: projects_prefix(configured_endpoint),
-            delays: METADATA_DELAYS,
+            delays: timing.service,
         }
     }
 

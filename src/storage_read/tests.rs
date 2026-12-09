@@ -709,7 +709,7 @@ mod mock_reads {
                 config
                     .endpoints
                     .set(ServiceEndpointKind::Storage, Some(mock.endpoint()));
-                let clients = ClientState::new(&config);
+                let clients = ClientState::for_test_with(&config);
                 let options = if streams > 1 {
                     unordered()
                 } else {

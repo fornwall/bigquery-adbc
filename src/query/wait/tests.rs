@@ -3,6 +3,7 @@
 //! decides whether a query may run again.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use adbc_core::CancelHandle as _;
 use serde_json::json;
@@ -386,8 +387,8 @@ fn a_wait_outlasts_failed_requests_and_leaves_the_job_alone() {
         responses.push(complete.clone());
         let staged = responses.len();
         let (endpoint, server) = capture_requests_until_stopped(responses);
-        let (runtime, client) = job_client(&endpoint);
-        let client = client.with_wait_outage(Duration::from_secs(600));
+        let (runtime, mut client) = job_client(&endpoint);
+        client.timing.outage = Duration::from_secs(600);
         let (cancellation, operation) = tracked_job(&runtime, &endpoint);
         let (outcome, _) = poll_through(
             &runtime,

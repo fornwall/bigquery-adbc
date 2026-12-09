@@ -445,10 +445,6 @@ fn dataset_location(context: &ExecutionContext, dataset: &DatasetKey) -> Option<
 /// long a cancel waits for one.
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// How long a caller waits for its session to end. The job keeps running after that, but no caller
-/// needs its answer, and it queues behind whatever the session is still running.
-const ABORT_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 10 });
-
 /// Whether a failed `BEGIN`, `COMMIT` or `ROLLBACK` may still have taken effect.
 ///
 /// Only proof rules that out ([`has_job_verdict`]), never a status: a statement recovered after a
@@ -718,11 +714,12 @@ fn run_within(execution: &ExecutionContext, timeout: Duration, session_id: &Arc<
     }
 }
 
-/// Ends the session, waiting at most [`ABORT_WAIT`], and says what became of it. Best-effort: a
-/// failure is only written as a diagnostic, and a caller that reports on the session says so.
+/// Ends the session and says what became of it, waiting at most
+/// [`Timing::session_end`](crate::rest::retry::Timing::session_end). Best-effort: a failure is only
+/// written as a diagnostic, and a caller that reports on the session says so.
 pub(crate) fn abort(context: &ExecutionContext, session_id: &Arc<str>) -> SessionEnd {
     let sql = format!("CALL BQ.ABORT_SESSION({})", googlesql_string_literal(session_id));
-    let failure = match run_within(context, ABORT_WAIT, session_id, &sql) {
+    let failure = match run_within(context, context.state.timing.session_end, session_id, &sql) {
         Err(failure) if !session_expired(&failure) => failure,
         _ => return SessionEnd::Ended,
     };

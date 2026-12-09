@@ -8,12 +8,14 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::{
-    CONNECT_TIMEOUT, MEDIA_RESPONSE_BODY_TIMEOUT, MEDIA_RESPONSE_LIMIT, REQUEST_RESPONSE_LIMIT, REQUEST_TIMEOUT,
-    RestClient, TimeoutBudget, Transport, UPLOAD_PROGRESS_TIMEOUT, USER_AGENT, build_http, rest_client, timeout_detail,
+    CONNECT_TIMEOUT, HTTP2_PING_INTERVAL, MEDIA_RESPONSE_BODY_TIMEOUT, MEDIA_RESPONSE_LIMIT, REQUEST_RESPONSE_LIMIT,
+    REQUEST_TIMEOUT, RestClient, TimeoutBudget, Transport, UPLOAD_PROGRESS_TIMEOUT, USER_AGENT, build_http,
+    rest_client, timeout_detail,
 };
 use crate::rest::request::{Request, send};
 use crate::test_support::errors::assert_message;
 use crate::test_support::http::ok;
+use crate::test_support::short_timing;
 
 fn anonymous() -> google_cloud_auth::credentials::Credentials {
     google_cloud_auth::credentials::anonymous::Builder::new().build()
@@ -21,18 +23,18 @@ fn anonymous() -> google_cloud_auth::credentials::Credentials {
 
 /// The production client on a pool of its own, without the proxies that would see loopback mocks.
 fn http1_client() -> RestClient {
-    client_on(reqwest::Client::builder())
+    client_on(reqwest::Client::builder(), HTTP2_PING_INTERVAL)
 }
 
 /// [`http1_client`], speaking HTTP/2 without the TLS negotiation production uses.
 fn http2_client() -> RestClient {
-    client_on(reqwest::Client::builder().http2_prior_knowledge())
+    client_on(reqwest::Client::builder().http2_prior_knowledge(), HTTP2_PING_INTERVAL)
 }
 
-fn client_on(builder: reqwest::ClientBuilder) -> RestClient {
+fn client_on(builder: reqwest::ClientBuilder, ping_interval: Duration) -> RestClient {
     RestClient {
         transport: Arc::new(Transport {
-            http: build_http("test", builder.no_proxy()).unwrap(),
+            http: build_http("test", builder.no_proxy(), ping_interval).unwrap(),
             idle: None,
         }),
         user_agent: HeaderValue::from_static(USER_AGENT),
@@ -207,9 +209,11 @@ fn a_retry_leaves_an_http2_connection_that_stopped_answering() {
             close_after_last_stream(connection).await;
         });
 
-        let client = http2_client();
-        let jobs = crate::rest::jobs::JobClient::new(anonymous(), Some(&endpoint), client)
-            .with_flat_delays(Duration::from_millis(1));
+        let client = client_on(
+            reqwest::Client::builder().http2_prior_knowledge(),
+            Duration::from_secs(1),
+        );
+        let jobs = crate::rest::jobs::JobClient::new(anonymous(), Some(&endpoint), client, short_timing());
         let job = crate::rest::jobs::JobReference::new("p", None, "job".to_owned());
         jobs.poll(None, &job, "copy").await.unwrap();
 
@@ -380,7 +384,7 @@ fn query_results_that_keep_arriving_outlast_the_request_timeout() {
             request_timeout: window,
             ..http1_client()
         };
-        let jobs = JobClient::new(anonymous(), Some(&endpoint), client);
+        let jobs = JobClient::new(anonymous(), Some(&endpoint), client, short_timing());
         let began = tokio::time::Instant::now();
         let QueryAnswer::Response(first) = jobs.query(None, "p", bytes::Bytes::from_static(b"{}")).await.unwrap()
         else {

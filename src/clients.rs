@@ -15,6 +15,7 @@ use crate::lock;
 use crate::rest::client::{IdlePools, RestClient, pooled_rest_client, user_agent};
 use crate::rest::jobs::JobClient;
 use crate::rest::metadata::{DatasetId, MetadataClient, MetadataError};
+use crate::rest::retry::Timing;
 use crate::runtime::SharedRuntime;
 
 #[derive(Default)]
@@ -31,6 +32,7 @@ struct ClientCache {
 /// state for new connections; existing connections keep their credentials and endpoints.
 pub(crate) struct ClientState {
     settings: DatabaseConfig,
+    pub(crate) timing: Timing,
     cache: ClientCache,
     /// The driver's idle REST connection pools, of which the REST transport takes one and to
     /// which it returns; `None` where no database owns the state.
@@ -60,16 +62,10 @@ pub(crate) struct InitializedClients {
 }
 
 impl ClientState {
-    /// State no database owns, whose REST transport reuses no pool.
-    #[cfg(any(test, feature = "benchmark"))]
-    pub(crate) fn new(config: &DatabaseConfig) -> Arc<Self> {
-        Self::for_database(config, None)
-    }
-
-    /// The state of a database whose REST transport reuses one of the driver's `idle_pools`.
-    pub(crate) fn for_database(config: &DatabaseConfig, idle_pools: Option<Arc<IdlePools>>) -> Arc<Self> {
+    pub(crate) fn new(config: &DatabaseConfig, idle_pools: Option<Arc<IdlePools>>, timing: Timing) -> Arc<Self> {
         Arc::new(Self {
             settings: config.clone(),
+            timing,
             cache: ClientCache::default(),
             idle_pools,
             storage_read_disabled: Mutex::default(),
@@ -94,6 +90,7 @@ impl ClientState {
                 configuration.credentials.clone(),
                 configuration.endpoints.get(ServiceEndpointKind::BigQuery),
                 self.rest_client()?,
+                self.timing,
             ))
         })
     }
@@ -113,8 +110,6 @@ impl ClientState {
         user_agent(self.settings.user_agent.as_deref())
     }
 
-    /// Dataset-location resolvers are attached only to returned clones: attaching one to the
-    /// cached client would create an `Arc` cycle back to this state.
     pub(crate) fn rest_job_client(&self, runtime: &SharedRuntime) -> Result<JobClient> {
         cached(&self.cache.jobs, || {
             let configuration = self.configuration(runtime)?;
@@ -122,6 +117,7 @@ impl ClientState {
                 configuration.credentials.clone(),
                 configuration.endpoints.get(ServiceEndpointKind::BigQuery),
                 self.rest_client()?,
+                self.timing,
             ))
         })
     }
@@ -228,7 +224,13 @@ impl ClientState {
     /// cancellation, from contacting Google during tests.
     #[cfg(test)]
     pub(crate) fn for_test() -> Arc<Self> {
-        Self::new(&test_config())
+        Self::for_test_with(&test_config())
+    }
+
+    /// State no database owns, on a pool of its own and with waits too short to notice.
+    #[cfg(test)]
+    pub(crate) fn for_test_with(config: &DatabaseConfig) -> Arc<Self> {
+        Self::new(config, None, crate::test_support::short_timing())
     }
 
     /// Points one service at a mock; all other services stay unreachable.
@@ -236,7 +238,7 @@ impl ClientState {
     pub(crate) fn for_test_at(kind: ServiceEndpointKind, endpoint: &str) -> Arc<Self> {
         let mut config = test_config();
         config.endpoints.set(kind, Some(endpoint));
-        Self::new(&config)
+        Self::for_test_with(&config)
     }
 }
 

@@ -95,6 +95,7 @@ impl PythonModelOptions {
             configuration.endpoints.vertex(region, Key::NotebookExecuteJobRegion)?,
             OPERATION,
             PollBackoff::new(INITIAL_POLL_DELAY, MAX_POLL_DELAY, self.pooling_timeout_seconds),
+            context.state.timing,
         );
         let job = context.runtime.block_on(Box::pin(run(&mut poller, &request)))?;
         // The model's own writes are not reported, so the row count is unknown.

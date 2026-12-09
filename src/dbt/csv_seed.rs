@@ -22,7 +22,7 @@ use crate::rest::jobs::{JobClient, JobReference, JobRequest, duplicate, existing
 use crate::rest::metadata::TableId;
 use crate::rest::model::TableSchema;
 use crate::rest::request::{Request, multipart_related_file, submit};
-use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, RetryDelays, classify};
+use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, classify};
 use crate::statement::OptionOnlyOutcome;
 
 /// The job's name in error messages.
@@ -131,7 +131,6 @@ impl CsvSeedOptions {
                 &mut upload_request,
                 request.reference(),
                 &job,
-                RetryDelays::SERVICE,
             ))?;
             Ok(OptionOnlyOutcome::job(
                 loaded.output_rows(),
@@ -176,10 +175,6 @@ fn open_seed(path: &str) -> Result<(std::fs::File, u64)> {
 /// ID, each time from a fresh `upload_request`. A 400 job failure may come from a job it created,
 /// which the resend's 409 then names. `job` names the job in a refusal's message, as `jobs.insert`
 /// names it.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "tests substitute the clients, the uploads and the backoff"
-)]
 async fn submit_csv_load<'r>(
     operation: &Operation,
     credentials: &google_cloud_auth::credentials::Credentials,
@@ -188,7 +183,6 @@ async fn submit_csv_load<'r>(
     upload_request: &mut dyn FnMut() -> Result<Request<'r>>,
     requested: &JobReference,
     job: &str,
-    delays: RetryDelays,
 ) -> Result<LoadOrCopyJob> {
     let rejected = format!("BigQuery rejected the {job}");
     let mut attempt = 0;
@@ -237,7 +231,7 @@ async fn submit_csv_load<'r>(
              ({:?})",
             failure.status
         );
-        if let Err(cancelled) = cancellation::sleep(Some(operation), delays.delay(class, attempt)).await {
+        if let Err(cancelled) = cancellation::sleep(Some(operation), jobs.timing.service.delay(class, attempt)).await {
             break (cancelled, false);
         }
     };

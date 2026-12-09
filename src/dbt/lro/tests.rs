@@ -16,12 +16,12 @@ use crate::cancellation::{Cancellation, Operation, OperationCancelHandle};
 use crate::clients::ClientState;
 use crate::rest::client::rest_client;
 use crate::rest::request::Request;
-use crate::rest::retry::{MAX_ATTEMPTS, RetryDelays};
+use crate::rest::retry::{MAX_ATTEMPTS, Timing};
 use crate::runtime::SharedRuntime;
-use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::cancellation::operation;
 use crate::test_support::errors::{assert_failure, assert_message_omits};
 use crate::test_support::http::{capture_requests, capture_requests_until_stopped, error_body, ok};
+use crate::test_support::{UNREACHABLE_ENDPOINT, short_timing};
 
 /// A runtime, an operation begun on it that is cancelled when the returned scope drops, and
 /// anonymous credentials.
@@ -33,16 +33,15 @@ fn fixture() -> (SharedRuntime, Arc<Cancellation>, Operation, Credentials) {
 
 /// A poller whose delays are short enough that a whole budget of failures costs milliseconds.
 fn test_poller<'a>(operation: &'a Operation, credentials: &'a Credentials, endpoint: &str) -> LroPoller<'a> {
-    let mut poller = LroPoller::new(
+    LroPoller::new(
         operation,
         credentials,
         rest_client("poll budget test").unwrap(),
         endpoint.to_owned(),
         "test wait",
         PollBackoff::new(Duration::from_millis(1), Duration::from_millis(1), 0),
-    );
-    poller.resend_delays = RetryDelays::flat(Duration::from_millis(1));
-    poller
+        short_timing(),
+    )
 }
 
 /// A runtime whose clock only the test advances.
@@ -89,7 +88,7 @@ fn resends_stop_when_the_deadline_expires_during_their_backoff() {
     let (_driver_runtime, _cancellation, operation, credentials) = fixture();
     paused_runtime().block_on(async {
         let mut poller = test_poller(&operation, &credentials, UNREACHABLE_ENDPOINT);
-        poller.resend_delays = RetryDelays::SERVICE;
+        poller.timing = Timing::default();
         // Tokio rounds sleep deadlines to milliseconds. Start between ticks so even zero
         // retry jitter yields a pending timer, then expire on the next tick.
         tokio::time::advance(Duration::from_micros(1)).await;
@@ -154,7 +153,7 @@ fn a_wait_outlasts_gateway_timeouts_within_its_budget_and_outage_limit() {
         responses.push(ok(json!({"done": true})));
         let (endpoint, server) = capture_requests_until_stopped(responses);
         let mut poller = test_poller(&operation, &credentials, &endpoint);
-        poller.outage = outage;
+        poller.timing.outage = outage;
 
         let url = format!("{endpoint}/v1/operations/1");
         let waited = runtime.block_on(poller.wait_until_done(&url, "poll it", json!({}), &url));

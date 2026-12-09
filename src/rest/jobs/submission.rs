@@ -134,7 +134,7 @@ impl JobClient {
         let send_context = format!("submit the BigQuery {job}");
         let error_context = format!("BigQuery rejected the {job}");
         let url = self.jobs_url(&request.reference);
-        let plan = Retry::new(self.service_delays, &error_context);
+        let plan = Retry::new(self.timing.service, &error_context);
         self.retrying(operation, plan, &mut || {
             Request::post_json(&url, request.body.clone(), &send_context)
         })
@@ -233,7 +233,7 @@ impl JobClient {
                 failure.status
             );
             let operation = operation.filter(|_| !may_have_run);
-            cancellation::sleep(operation, self.service_delays.delay(class, attempt)).await?;
+            cancellation::sleep(operation, self.timing.service.delay(class, attempt)).await?;
         }
     }
 
@@ -262,7 +262,7 @@ impl JobClient {
         let error_context = format!("failed to {send_context}");
         let plan = Retry {
             attempts: MAX_LOOKUP_ATTEMPTS,
-            ..Retry::for_job(self.prompt_delays, &error_context)
+            ..Retry::for_job(self.timing.prompt, &error_context)
         };
         self.retrying(operation, plan, &mut || Request::get(&url, &send_context))
             .await
@@ -335,7 +335,7 @@ impl Insertion {
                 failure.status
             );
             // A cancelled submission is not sent again: that could only start a job to cancel.
-            if let Err(cancelled) = cancellation::sleep(operation, client.service_delays.delay(class, attempt)).await {
+            if let Err(cancelled) = cancellation::sleep(operation, client.timing.service.delay(class, attempt)).await {
                 break (cancelled, None);
             }
         };
@@ -399,7 +399,7 @@ impl Insertion {
         for scan in 1..=MAX_LOOKUP_ATTEMPTS {
             let mut url = base.clone();
             loop {
-                let plan = Retry::new(client.prompt_delays, &error_context);
+                let plan = Retry::new(client.timing.prompt, &error_context);
                 let page = client
                     .retrying(None, plan, &mut || Request::get(&url, &send_context))
                     .await
@@ -418,7 +418,7 @@ impl Insertion {
                 url = format!("{base}&pageToken={}", escape_url_component(&page.next_page_token));
             }
             if scan < MAX_LOOKUP_ATTEMPTS {
-                tokio::time::sleep(client.prompt_delays.delay(RetryClass::Transient, scan)).await;
+                tokio::time::sleep(client.timing.prompt.delay(RetryClass::Transient, scan)).await;
             }
         }
         None

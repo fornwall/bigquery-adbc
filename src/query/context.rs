@@ -92,7 +92,7 @@ mod tests {
             access_token: Some(TOKEN.into()),
             ..DatabaseConfig::default()
         };
-        let state = ClientState::new(&config);
+        let state = ClientState::for_test_with(&config);
         state.rest_job_client(&runtime).unwrap();
         let context = ExecutionContext {
             runtime,

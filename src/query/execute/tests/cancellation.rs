@@ -103,6 +103,7 @@ fn cancellation_during_credentials_sends_no_request() {
         Credentials::from(CancelDuringCredentials(cancellation)),
         Some(&endpoint),
         rest_client("direct query test").unwrap(),
+        crate::test_support::short_timing(),
     );
 
     let failure = submit_query(&runtime, &client, &operation);

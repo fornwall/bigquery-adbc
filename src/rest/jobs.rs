@@ -18,7 +18,7 @@ use crate::rest::client::RestClient;
 use crate::rest::escape_url_component;
 use crate::rest::projects_prefix;
 use crate::rest::request::{Request, send};
-use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, RetryDelays, classify, retryable_failure};
+use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, RetryDelays, Timing, classify, retryable_failure};
 
 mod reference;
 mod submission;
@@ -70,17 +70,7 @@ const JOB_VERDICT_REASONS: [&str; 7] = [
 /// Attempts to fetch a job that may exist: one BigQuery accepted can take a moment to appear.
 pub(crate) const MAX_LOOKUP_ATTEMPTS: u32 = 3;
 
-/// How long a wait for a job outlasts consecutive retryable failures. A request's own retries span
-/// seconds, far less than a network blip, and ending the wait cancels the job. Go waits until its
-/// context ends; this bound keeps a network that never returns from blocking, forever, a caller
-/// that has no way to cancel. Tests give up at once unless they set their own limit.
-pub(crate) const JOB_WAIT_OUTAGE: Duration = if cfg!(test) {
-    Duration::ZERO
-} else {
-    Duration::from_secs(600)
-};
-
-/// The failed requests of one wait for a job to finish. See [`JOB_WAIT_OUTAGE`].
+/// The failed requests of one wait for a job to finish. See [`Timing::outage`].
 pub(crate) struct WaitOutage {
     limit: Duration,
     since: Option<tokio::time::Instant>,
@@ -138,65 +128,33 @@ pub(crate) struct JobClient {
     http: RestClient,
     /// The prefix every job URL is built on. See [`projects_prefix`].
     projects: Arc<str>,
-    /// Retry schedules. See [`RetryDelays`].
-    service_delays: RetryDelays,
-    prompt_delays: RetryDelays,
-    poll_delays: RetryDelays,
-    /// See [`JOB_WAIT_OUTAGE`].
-    wait_outage: Duration,
+    pub(crate) timing: Timing,
 }
 
 impl JobClient {
-    pub(crate) fn new(credentials: Credentials, configured_endpoint: Option<&str>, http: RestClient) -> Self {
+    pub(crate) fn new(
+        credentials: Credentials,
+        configured_endpoint: Option<&str>,
+        http: RestClient,
+        timing: Timing,
+    ) -> Self {
         Self {
             credentials,
             http,
             projects: projects_prefix(configured_endpoint),
-            service_delays: RetryDelays::SERVICE,
-            prompt_delays: RetryDelays::PROMPT,
-            poll_delays: RetryDelays::POLL,
-            wait_outage: JOB_WAIT_OUTAGE,
+            timing,
         }
-    }
-
-    /// An anonymous client on `endpoint` whose retries wait a millisecond.
-    #[cfg(test)]
-    pub(crate) fn for_test(endpoint: &str) -> Self {
-        crate::runtime::install_crypto_provider();
-        Self::new(
-            google_cloud_auth::credentials::anonymous::Builder::new().build(),
-            Some(endpoint),
-            crate::rest::client::rest_client("job client test").unwrap(),
-        )
-        .with_flat_delays(Duration::from_millis(1))
-    }
-
-    /// Replaces every retry schedule with one flat, `delay`-bounded one. See
-    /// [`RetryDelays::flat`].
-    #[cfg(test)]
-    pub(crate) fn with_flat_delays(mut self, delay: Duration) -> Self {
-        self.service_delays = RetryDelays::flat(delay);
-        self.prompt_delays = RetryDelays::flat(delay);
-        self.poll_delays = RetryDelays::flat(delay);
-        self
-    }
-
-    /// Sets how long a wait outlasts failed requests. See [`JOB_WAIT_OUTAGE`].
-    #[cfg(test)]
-    pub(crate) fn with_wait_outage(mut self, limit: Duration) -> Self {
-        self.wait_outage = limit;
-        self
     }
 
     /// How long to wait before running a failed job's SQL again, after `reissues` earlier reruns.
     pub(crate) fn reissue_delay(&self, reissues: u32) -> Duration {
-        self.service_delays.delay(RetryClass::RateLimited, reissues)
+        self.timing.service.delay(RetryClass::RateLimited, reissues)
     }
 
     /// The outage state of a new wait for a job to finish.
     pub(crate) fn wait_outage(&self, operation: Option<&Operation>) -> WaitOutage {
         WaitOutage {
-            limit: self.wait_outage,
+            limit: self.timing.outage,
             since: None,
             cancels: operation.is_some(),
         }
@@ -217,7 +175,7 @@ impl JobClient {
         let url = self.query_results_url(reference, page_token, max_results);
         let send_context = format!("get the BigQuery {read}");
         let error_context = format!("failed to get the BigQuery {read}");
-        let plan = Retry::for_job(self.service_delays, &error_context);
+        let plan = Retry::for_job(self.timing.service, &error_context);
         let mut failure = match self
             .retrying(operation, plan, &mut || {
                 Request::get(&url, &send_context).with_query_result()
@@ -239,7 +197,7 @@ impl JobClient {
     }
 
     /// Polls one job. A failed read says nothing about the job and a 404 means it is not yet
-    /// visible, so both are retried on [`RetryDelays::POLL`].
+    /// visible, so both are retried on [`Timing::poll`].
     pub(crate) async fn poll(
         &self,
         operation: Option<&Operation>,
@@ -249,7 +207,7 @@ impl JobClient {
         let url = self.job_url(reference, "");
         let send_context = format!("poll the BigQuery {what} job {}", job_name(reference));
         let error_context = format!("failed to {send_context}");
-        let plan = Retry::for_job(self.poll_delays, &error_context);
+        let plan = Retry::for_job(self.timing.poll, &error_context);
         self.retrying(operation, plan, &mut || Request::get(&url, &send_context))
             .await
     }
@@ -268,7 +226,7 @@ impl JobClient {
         );
         let send_context = format!("list the child jobs of BigQuery job {}", job_name(parent));
         let error_context = format!("failed to {send_context}");
-        let plan = Retry::new(self.poll_delays, &error_context);
+        let plan = Retry::new(self.timing.poll, &error_context);
         self.retrying(operation, plan, &mut || Request::get(&url, &send_context))
             .await
     }
@@ -279,7 +237,7 @@ impl JobClient {
         let url = self.job_url(reference, "/cancel");
         let send_context = format!("cancel the BigQuery {what} job");
         let error_context = format!("failed to {send_context}");
-        let plan = Retry::for_job(self.prompt_delays, &error_context);
+        let plan = Retry::for_job(self.timing.prompt, &error_context);
         // BigQuery answers an unframed POST with 411 Length Required; an empty body makes reqwest
         // send `Content-Length: 0`.
         self.retrying(None, plan, &mut || {

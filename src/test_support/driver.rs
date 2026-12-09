@@ -20,7 +20,7 @@ pub(crate) fn test_connection_with(
     options: impl IntoIterator<Item = (adbc_core::options::OptionDatabase, adbc_core::options::OptionValue)>,
 ) -> BigQueryConnection {
     let mut driver = BigQueryDriver::try_new().unwrap();
-    let database = driver
+    let mut database = driver
         .new_database_with_opts(
             [
                 (BigQueryDatabaseOption::ProjectId.into(), "fixture-project".into()),
@@ -35,6 +35,7 @@ pub(crate) fn test_connection_with(
             .chain(options),
         )
         .unwrap();
+    database.timing = super::short_timing();
     database.new_connection().unwrap()
 }
 

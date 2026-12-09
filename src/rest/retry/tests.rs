@@ -2,7 +2,7 @@
 
 use adbc_core::error::Status;
 
-use super::{MAX_ATTEMPTS, RATE_LIMIT_REASONS, RetryClass, RetryDelays, retry_class};
+use super::{MAX_ATTEMPTS, RATE_LIMIT_REASONS, RetryClass, Timing, retry_class};
 
 /// 403 pacing depends on [`RATE_LIMIT_REASONS`] agreeing with `service_status` in `crate::error`,
 /// which sets the status [`retry_class`] checks first. Every rate-limit reason must refine to a
@@ -175,14 +175,15 @@ fn a_rejection_without_an_error_document_is_retried_by_its_status_alone() {
 #[test]
 fn every_retry_schedule_binds_its_ceiling_and_bounds_its_whole_window() {
     let retries = MAX_ATTEMPTS - 1;
+    let timing = Timing::default();
 
     for (name, schedule, window) in [
-        ("service transient", RetryDelays::SERVICE.transient, 5.25),
-        ("service rate limited", RetryDelays::SERVICE.rate_limited, 21.0),
-        ("prompt transient", RetryDelays::PROMPT.transient, 1.05),
-        ("prompt rate limited", RetryDelays::PROMPT.rate_limited, 1.05),
-        ("poll transient", RetryDelays::POLL.transient, 1.5),
-        ("poll rate limited", RetryDelays::POLL.rate_limited, 21.0),
+        ("service transient", timing.service.transient, 5.25),
+        ("service rate limited", timing.service.rate_limited, 21.0),
+        ("prompt transient", timing.prompt.transient, 1.05),
+        ("prompt rate limited", timing.prompt.rate_limited, 1.05),
+        ("poll transient", timing.poll.transient, 1.5),
+        ("poll rate limited", timing.poll.rate_limited, 21.0),
     ] {
         let maximum = schedule.maximum.as_secs_f64();
         let nominal = |retry: u32| {

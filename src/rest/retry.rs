@@ -96,7 +96,7 @@ impl Schedule {
     }
 }
 
-/// Backoff schedules per failure class. Tests substitute short, flat delays.
+/// Backoff schedules per failure class.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RetryDelays {
     transient: Schedule,
@@ -104,28 +104,12 @@ pub(crate) struct RetryDelays {
 }
 
 impl RetryDelays {
-    /// Submission, result retrieval, and metadata requests. Four retries wait at most 5.25 s
-    /// for transient failures or 21 s for rate limits shared by concurrent dbt models.
-    pub(crate) const SERVICE: Self = Self {
-        transient: Schedule::new(Duration::from_millis(250), Duration::from_secs(2), 4.0),
-        rate_limited: Schedule::new(Duration::from_secs(1), Duration::from_secs(8), 4.0),
-    };
-
-    /// Synchronous `jobs.cancel` and the search for a job whose submission was lost: at most 1.05 s of backoff.
-    pub(crate) const PROMPT: Self = {
-        let blocking = Schedule::new(Duration::from_millis(50), Duration::from_millis(400), 4.0);
+    pub(crate) const fn uniform(schedule: Schedule) -> Self {
         Self {
-            transient: blocking,
-            rate_limited: blocking,
+            transient: schedule,
+            rate_limited: schedule,
         }
-    };
-
-    /// Job and LRO polls: at most 1.5 s transient or 21 s rate-limited backoff, matching the poll
-    /// cadence and [`Self::SERVICE`]'s quota window respectively.
-    pub(crate) const POLL: Self = Self {
-        transient: Schedule::new(Duration::from_millis(100), Duration::from_millis(800), 2.0),
-        rate_limited: Schedule::new(Duration::from_secs(1), Duration::from_secs(8), 4.0),
-    };
+    }
 
     pub(crate) fn delay(self, class: RetryClass, failures: u32) -> Duration {
         match class {
@@ -133,14 +117,51 @@ impl RetryDelays {
             _ => self.transient.delay(failures),
         }
     }
+}
 
-    /// Every class on one flat schedule, for tests.
-    #[cfg(test)]
-    pub(crate) const fn flat(delay: Duration) -> Self {
-        let schedule = Schedule::new(delay, delay, 2.0);
+/// How long REST work waits. No option sets these. A database hands them to its clients, so that a
+/// test can fail every attempt, or sit out an outage, in milliseconds.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Timing {
+    /// Between attempts of submission, result retrieval and metadata requests. Four retries wait
+    /// at most 5.25 s for transient failures or 21 s for rate limits shared by concurrent dbt
+    /// models.
+    pub(crate) service: RetryDelays,
+    /// Between attempts of a synchronous `jobs.cancel` or of the search for a job whose submission
+    /// was lost: at most 1.05 s in all.
+    pub(crate) prompt: RetryDelays,
+    /// Between attempts of one job or LRO poll: at most 1.5 s transient or 21 s rate-limited,
+    /// matching the poll cadence and [`Self::service`]'s quota window respectively.
+    pub(crate) poll: RetryDelays,
+    /// How long a wait for a job outlasts consecutive retryable failures. A request's own retries
+    /// span seconds, far less than a network blip, and ending the wait cancels the job. Go waits
+    /// until its context ends; this bound keeps a network that never returns from blocking,
+    /// forever, a caller that has no way to cancel.
+    pub(crate) outage: Duration,
+    /// How long a caller waits for its session to end. The job keeps running after that, but no
+    /// caller needs its answer, and it queues behind whatever the session is still running.
+    pub(crate) session_end: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        let rate_limited = Schedule::new(Duration::from_secs(1), Duration::from_secs(8), 4.0);
         Self {
-            transient: schedule,
-            rate_limited: schedule,
+            service: RetryDelays {
+                transient: Schedule::new(Duration::from_millis(250), Duration::from_secs(2), 4.0),
+                rate_limited,
+            },
+            prompt: RetryDelays::uniform(Schedule::new(
+                Duration::from_millis(50),
+                Duration::from_millis(400),
+                4.0,
+            )),
+            poll: RetryDelays {
+                transient: Schedule::new(Duration::from_millis(100), Duration::from_millis(800), 2.0),
+                rate_limited,
+            },
+            outage: Duration::from_secs(600),
+            session_end: Duration::from_secs(10),
         }
     }
 }

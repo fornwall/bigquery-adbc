@@ -399,7 +399,7 @@ fn a_paused_reader_does_not_repeat_a_page_request() {
         .start_paused(true)
         .build()
         .unwrap();
-    let client = JobClient::for_test(&endpoint).with_flat_delays(Duration::ZERO);
+    let client = JobClient::for_test(&endpoint);
     let pager = pager(client, vec![row(1)], Some("next"));
     let schema = integer_schema();
     let filler = RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(vec![0]))]).unwrap();

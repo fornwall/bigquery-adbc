@@ -66,6 +66,7 @@ impl PythonModelOptions {
             endpoint.to_owned(),
             OPERATION,
             PollBackoff::default(),
+            context.state.timing,
         );
         // The object's size is whatever the model compiled to, so the request omits the normal
         // whole-request deadline.

@@ -51,7 +51,8 @@ fn anonymous_connection_at_with_defaults(
     options.extend(project_id.map(|id| (BigQueryDatabaseOption::ProjectId.into(), id.into())));
     options.extend(dataset_id.map(|id| (BigQueryDatabaseOption::DatasetId.into(), id.into())));
     let mut driver = BigQueryDriver::try_new().unwrap();
-    let database = driver.new_database_with_opts(options).unwrap();
+    let mut database = driver.new_database_with_opts(options).unwrap();
+    database.timing = crate::test_support::short_timing();
     database.new_connection().unwrap()
 }
 

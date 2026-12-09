@@ -17,7 +17,7 @@ use crate::rest::client::rest_client;
 use crate::rest::jobs::{JobClient, JobReference, MAX_LOOKUP_ATTEMPTS};
 use crate::rest::model::{TableFieldSchema, TableSchema};
 use crate::rest::request::{Request, RequestBody, multipart_related, multipart_related_file};
-use crate::rest::retry::{MAX_ATTEMPTS, RetryDelays};
+use crate::rest::retry::MAX_ATTEMPTS;
 use crate::runtime::{SharedRuntime, new_runtime};
 use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::cancellation::operation_at;
@@ -84,7 +84,6 @@ impl Load {
             },
             &reference(),
             "CSV load job",
-            RetryDelays::flat(Duration::from_millis(1)),
         ));
         loaded.map(|job| job.output_rows())
     }

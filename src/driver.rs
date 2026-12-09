@@ -16,6 +16,7 @@ use crate::config::DatabaseConfig;
 use crate::config::secret::Secret;
 use crate::connection::BigQueryConnection;
 use crate::rest::client::IdlePools;
+use crate::rest::retry::Timing;
 use crate::runtime::{SharedRuntime, new_runtime};
 
 #[cfg(feature = "ffi")]
@@ -81,6 +82,7 @@ pub struct BigQueryDatabase {
     runtime: SharedRuntime,
     idle_pools: Arc<IdlePools>,
     config: DatabaseConfig,
+    pub(crate) timing: Timing,
     /// Built from `config` for the first connection. An option that affects the clients clears this,
     /// so the next connection builds new ones and connections already open keep theirs.
     clients: OnceLock<Arc<ClientState>>,
@@ -96,6 +98,7 @@ impl BigQueryDatabase {
             runtime,
             idle_pools,
             config: DatabaseConfig::default(),
+            timing: Timing::default(),
             clients: OnceLock::new(),
             uri: None,
         }
@@ -103,7 +106,7 @@ impl BigQueryDatabase {
 
     fn clients(&self) -> &Arc<ClientState> {
         self.clients
-            .get_or_init(|| ClientState::for_database(&self.config, Some(self.idle_pools.clone())))
+            .get_or_init(|| ClientState::new(&self.config, Some(self.idle_pools.clone()), self.timing))
     }
 
     /// A copy sharing this database's runtime and client generation, from which connections can
@@ -115,6 +118,7 @@ impl BigQueryDatabase {
             runtime: self.runtime.clone(),
             idle_pools: self.idle_pools.clone(),
             config: self.config.clone(),
+            timing: self.timing,
             clients: OnceLock::from(Arc::clone(self.clients())),
             uri: self.uri.clone(),
         }

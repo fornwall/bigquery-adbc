@@ -108,8 +108,8 @@ fn a_wait_outlasts_failed_polls_and_leaves_the_job_alone() {
     responses.push(ok(json!({"jobReference": requested(), "status": {"state": "DONE"}})));
     let staged = responses.len();
     let (endpoint, server) = capture_requests_until_stopped(responses);
-    let (runtime, client) = job_client(&endpoint);
-    let client = client.with_wait_outage(Duration::from_secs(600));
+    let (runtime, mut client) = job_client(&endpoint);
+    client.timing.outage = Duration::from_secs(600);
     let (cancellation, operation) = operation_at(&runtime, &endpoint);
     let running = json!({
         "state": "RUNNING",

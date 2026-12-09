@@ -143,6 +143,7 @@ impl PythonModelOptions {
             what,
             // The timeout starts here and covers submission and polling.
             PollBackoff::new(INITIAL_POLL_DELAY, MAX_POLL_DELAY, self.pooling_timeout_seconds),
+            context.state.timing,
         );
 
         context.runtime.block_on(Box::pin(async move {

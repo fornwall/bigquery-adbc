@@ -12,6 +12,7 @@ use crate::cancellation::{Cancellation, Operation, operation_reader};
 use crate::clients::ClientState;
 use crate::config::DatabaseConfig;
 use crate::identifiers::ProjectIdentifier;
+use crate::rest::retry::Timing;
 
 /// A query submission with dbt-style labels and a configurable SQL length.
 #[derive(Debug)]
@@ -115,10 +116,11 @@ impl QueryResultFixture {
         }))
         .expect("the benchmark response serializes");
         let runtime = crate::runtime::new_runtime().expect("the benchmark runtime starts");
-        let state = ClientState::new(&DatabaseConfig {
+        let config = DatabaseConfig {
             authentication_type: crate::options::AuthenticationType::Anonymous,
             ..Default::default()
-        });
+        };
+        let state = ClientState::new(&config, None, Timing::default());
         state
             .rest_job_client(&runtime)
             .expect("the anonymous client initializes");

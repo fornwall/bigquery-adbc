@@ -17,7 +17,7 @@ use crate::test_support::errors::{assert_failure, assert_message};
 /// `AdbcStatementCancel` while the ingest was closing its stream.
 fn cancelled_operation() -> (crate::cancellation::Operation, std::sync::Arc<Cancellation>) {
     let runtime = crate::runtime::new_runtime().unwrap();
-    let clients = crate::clients::ClientState::new(&crate::config::DatabaseConfig::default());
+    let clients = crate::clients::ClientState::for_test_with(&crate::config::DatabaseConfig::default());
     let cancellation = Cancellation::new(runtime, clients, "statement");
     let operation = cancellation.begin();
     OperationCancelHandle(cancellation.clone()).try_cancel().unwrap();

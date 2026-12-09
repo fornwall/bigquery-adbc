@@ -195,7 +195,7 @@ fn ingest_against_mocks(
     config
         .endpoints
         .set(ServiceEndpointKind::Storage, Some(storage.endpoint()));
-    let clients = ClientState::new(&config);
+    let clients = ClientState::for_test_with(&config);
     let (_cancellation, operation) = operation(&runtime, clients.clone());
     let outcome = in_context(&runtime, &clients, &operation, |context| {
         execute_ingest(*context, &target_options(mode), reader)

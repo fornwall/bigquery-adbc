@@ -24,11 +24,7 @@ pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a connection with an open stream may stay silent before it is pinged. An unanswered
 /// ping closes it within [`REQUEST_TIMEOUT`], so a retry can leave a peer whose socket lives on but
 /// whose HTTP/2 layer stalled, such as a wedged proxy. Idle connections are not pinged.
-const HTTP2_PING_INTERVAL: Duration = if cfg!(test) {
-    Duration::from_secs(1)
-} else {
-    Duration::from_secs(30)
-};
+const HTTP2_PING_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Bounds gaps between upload frames and the wait for response headers after the last frame.
 /// Gigabyte CSV seeds need no whole-request deadline; reqwest's read timeout ignores body progress.
@@ -257,7 +253,7 @@ pub(crate) fn pooled_rest_client(what: &str, user_agent: &str, idle: Option<&Arc
     })?;
     let http = match idle.and_then(|idle| idle.pools()?.pop()) {
         Some(http) => http,
-        None => build_http(what, reqwest::Client::builder())?,
+        None => build_http(what, reqwest::Client::builder(), HTTP2_PING_INTERVAL)?,
     };
     Ok(RestClient {
         transport: Arc::new(Transport {
@@ -284,7 +280,7 @@ pub(crate) fn user_agent(caller: Option<&str>) -> Cow<'static, str> {
 
 /// Responses are not gzip-encoded: reqwest's `gzip` feature is off. Enabling it would add about
 /// 52 KB to the release library.
-fn build_http(what: &str, builder: reqwest::ClientBuilder) -> Result<reqwest::Client> {
+fn build_http(what: &str, builder: reqwest::ClientBuilder, ping_interval: Duration) -> Result<reqwest::Client> {
     builder
         // Redirects can replay SQL and upload bodies outside the configured endpoint.
         .redirect(reqwest::redirect::Policy::none())
@@ -292,8 +288,8 @@ fn build_http(what: &str, builder: reqwest::ClientBuilder) -> Result<reqwest::Cl
         // result page use the available bandwidth without reserving a large window for every
         // small control-plane response on the shared connection.
         .http2_adaptive_window(true)
-        .http2_keep_alive_interval(HTTP2_PING_INTERVAL)
-        .http2_keep_alive_timeout(HTTP2_PING_INTERVAL / 2)
+        .http2_keep_alive_interval(ping_interval)
+        .http2_keep_alive_timeout(ping_interval / 2)
         .connect_timeout(CONNECT_TIMEOUT)
         .build()
         .map_err(|source| {
