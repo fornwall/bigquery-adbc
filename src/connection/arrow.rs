@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use adbc_core::error::Result;
 use arrow_array::{
-    Array, ArrayRef, BooleanArray, Int16Array, Int32Array, ListArray, RecordBatch, RecordBatchIterator,
-    RecordBatchReader, StringArray, StructArray, UnionArray, new_empty_array,
+    Array, ArrayRef, ListArray, RecordBatch, RecordBatchIterator, RecordBatchReader, StringArray, StructArray,
+    UnionArray, new_empty_array,
 };
 use arrow_buffer::{NullBufferBuilder, OffsetBufferBuilder, ScalarBuffer};
 use arrow_schema::{DataType, Field, Fields, UnionMode};
@@ -83,50 +83,13 @@ pub(super) fn nested_struct<'a, P, C: 'a>(
     children: impl Fn(&'a P) -> Option<&'a [C]>,
     build: impl FnOnce(&[&'a C]) -> Result<StructArray>,
 ) -> Result<StructArray> {
-    let names = string_column(&mut parents.iter().map(name));
+    let names = StringArray::from_iter_values(parents.iter().map(name));
     let nested = nested_list_array(parents, children, build)?;
     Ok(StructArray::try_new(
         fields.clone(),
         vec![Arc::new(names), Arc::new(nested)],
         None,
     )?)
-}
-
-/// Erased iterators and `inline(never)` keep one copy of each Arrow builder instead of one
-/// per column closure. These run once per metadata call; see BINARY-SIZE.md for measurements.
-#[inline(never)]
-pub(super) fn string_column(values: &mut dyn Iterator<Item = &str>) -> StringArray {
-    StringArray::from_iter_values(values)
-}
-
-#[inline(never)]
-pub(super) fn optional_string_column(values: &mut dyn Iterator<Item = Option<&str>>) -> StringArray {
-    values.collect()
-}
-
-#[inline(never)]
-pub(super) fn int16_column(values: &mut dyn Iterator<Item = i16>) -> Int16Array {
-    Int16Array::from_iter_values(values)
-}
-
-#[inline(never)]
-pub(super) fn optional_int16_column(values: &mut dyn Iterator<Item = Option<i16>>) -> Int16Array {
-    values.collect()
-}
-
-#[inline(never)]
-pub(super) fn int32_column(values: &mut dyn Iterator<Item = i32>) -> Int32Array {
-    Int32Array::from_iter_values(values)
-}
-
-#[inline(never)]
-pub(super) fn optional_int32_column(values: &mut dyn Iterator<Item = Option<i32>>) -> Int32Array {
-    values.collect()
-}
-
-#[inline(never)]
-pub(super) fn boolean_column(values: &mut dyn Iterator<Item = bool>) -> BooleanArray {
-    values.collect()
 }
 
 /// The fields of an ADBC nested metadata struct type.

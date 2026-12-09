@@ -5,12 +5,11 @@ use std::sync::Arc;
 use adbc_core::error::Result;
 use adbc_core::options::Statistics;
 use adbc_core::schemas;
-use arrow_array::{Float64Array, Int64Array, RecordBatch, RecordBatchReader, StringArray, StructArray};
-
-use super::arrow::{
-    boolean_column, dense_union, int16_column, nested_struct, single_batch_reader, string_column, struct_fields,
-    union_offset,
+use arrow_array::{
+    BooleanArray, Float64Array, Int16Array, Int64Array, RecordBatch, RecordBatchReader, StringArray, StructArray,
 };
+
+use super::arrow::{dense_union, nested_struct, single_batch_reader, struct_fields, union_offset};
 use crate::rest::metadata::Table;
 
 const TOTAL_LOGICAL_BYTES_KEY: i16 = 1024;
@@ -75,8 +74,12 @@ pub(crate) fn statistic_names_reader() -> Result<Box<dyn RecordBatchReader + Sen
     let batch = RecordBatch::try_new(
         schemas::GET_STATISTIC_NAMES_SCHEMA.clone(),
         vec![
-            Arc::new(string_column(&mut STATISTIC_NAMES.iter().map(|(name, _)| *name))),
-            Arc::new(int16_column(&mut STATISTIC_NAMES.iter().map(|(_, key)| *key))),
+            Arc::new(StringArray::from_iter_values(
+                STATISTIC_NAMES.iter().map(|(name, _)| *name),
+            )),
+            Arc::new(Int16Array::from_iter_values(
+                STATISTIC_NAMES.iter().map(|(_, key)| *key),
+            )),
         ],
     )?;
     Ok(single_batch_reader(batch))
@@ -149,11 +152,11 @@ fn build_db_schemas(db_schemas: &[&StatisticDbSchema]) -> Result<StructArray> {
 }
 
 fn build_statistics(statistics: &[&TableStatistic]) -> Result<StructArray> {
-    let table_names = string_column(&mut statistics.iter().map(|statistic| statistic.table_name.as_ref()));
+    let table_names = StringArray::from_iter_values(statistics.iter().map(|statistic| statistic.table_name.as_ref()));
     // Every statistic describes a whole table: the table resource carries no per-column ones.
     let column_names = StringArray::new_null(statistics.len());
-    let keys = int16_column(&mut statistics.iter().map(|statistic| statistic.key));
-    let approximate = boolean_column(&mut std::iter::repeat_n(true, statistics.len()));
+    let keys = Int16Array::from_iter_values(statistics.iter().map(|statistic| statistic.key));
+    let approximate = BooleanArray::from(vec![true; statistics.len()]);
 
     let mut int64_values = Vec::with_capacity(statistics.len());
     let mut float64_values = Vec::new();
