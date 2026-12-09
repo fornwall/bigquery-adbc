@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import contextlib
-import os
 import secrets
 import time
 from collections.abc import Callable, Iterator
@@ -11,8 +10,10 @@ from decimal import Decimal
 from typing import Any, TypeVar
 
 import adbc_driver_manager
+import owned_datasets
 import pyarrow as pa
 import pytest
+from owned_datasets import datasets  # noqa: F401
 
 import bigquery_adbc as driver
 from bigquery_adbc import dbapi
@@ -36,22 +37,7 @@ def _uri(project: str) -> str:
 
 
 def _db_options(dataset: str | None = None) -> dict[str, str]:
-    """Return options for real BigQuery, or for the emulator the environment names."""
-    rest = os.environ.get("ADBC_BIGQUERY_EMULATOR_REST_ENDPOINT")
-    storage = os.environ.get("ADBC_BIGQUERY_EMULATOR_STORAGE_ENDPOINT")
-    # With only one endpoint, the rest of the traffic would go to Google.
-    if bool(rest) != bool(storage):
-        raise RuntimeError("set both ADBC_BIGQUERY_EMULATOR_REST_ENDPOINT and ADBC_BIGQUERY_EMULATOR_STORAGE_ENDPOINT")
-    options = {}
-    if rest and storage:
-        options = {
-            "bigquery.auth_type": "anonymous",
-            "bigquery.endpoint": rest,
-            "bigquery.storage_endpoint": storage,
-            "bigquery.gcs_endpoint": rest,
-            "bigquery.dataproc_endpoint": rest,
-            "bigquery.vertex_endpoint": rest,
-        }
+    options = owned_datasets.backend_options()
     if dataset is not None:
         options[driver.DatabaseOptions.DATASET_ID] = dataset
     return options
@@ -61,28 +47,9 @@ def _connect(project: str, dataset: str | None = None) -> dbapi.Connection:
     return dbapi.connect(_uri(project), _db_options(dataset), autocommit=True)
 
 
-def _execute_update(project: str, sql: str) -> int:
-    with (
-        _connect(project) as connection,
-        adbc_driver_manager.AdbcStatement(connection.adbc_connection) as statement,
-    ):
-        statement.set_sql_query(sql)
-        return statement.execute_update()
-
-
 @pytest.fixture(scope="session")
-def bigquery_dataset() -> Iterator[tuple[str, str]]:
-    """Create a dataset for the run and delete it afterwards."""
-    project = os.environ["BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT"]
-    dataset = f"bigquery_adbc_py_{datetime.now(UTC):%Y%m%d_%H%M%S}_{secrets.token_hex(4)}"
-    path = _identifier(f"{project}.{dataset}")
-    # A CREATE that fails on the client can still land in BigQuery, so drop the dataset either way.
-    try:
-        # If the process is killed, its tables expire.
-        _execute_update(project, f"CREATE SCHEMA {path} OPTIONS (location = 'US', default_table_expiration_days = 1)")
-        yield project, dataset
-    finally:
-        _execute_update(project, f"DROP SCHEMA IF EXISTS {path} CASCADE")
+def bigquery_dataset(datasets: None) -> tuple[str, str]:  # noqa: F811
+    return owned_datasets.project(), owned_datasets.PRIMARY
 
 
 @contextlib.contextmanager

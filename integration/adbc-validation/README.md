@@ -5,30 +5,24 @@ ingestion, metadata and ownership of Arrow streams and errors.
 
 ## Run the suite
 
-Use Linux or macOS with Rust, Git, CMake 3.20+ and a C++20 compiler. Set the test project even
-for offline collection. From the repository root:
+Use Linux or macOS with Rust, CMake 3.24+ and a C++20 compiler. Application Default Credentials need
+permission to manage datasets and tables, read metadata, run jobs and use Storage Write. From the
+repository root:
 
 ```sh
 export BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT=my-test-project
-cargo test --locked --test clients suite_matches_coverage_baseline -- --ignored
+scripts/run-client-tests.sh adbc
+scripts/run-client-tests.sh adbc --gtest_filter='*Ingest*'
+scripts/run-client-tests.sh adbc --gtest_list_tests   # needs no credentials
 ```
 
-For a live run, configure Application Default Credentials with permission to manage datasets and
-tables, read metadata, run jobs and transactions, and use Storage Write.
-
-```sh
-cargo test --locked --test clients adbc_validation::suite_passes_against_bigquery -- --ignored
-```
-
-The [runner](../../tests/clients/adbc_validation.rs) builds the library and adapter, creates
-labelled datasets per test and drops them afterward, including on failure or interruption.
-Set `ADBC_VALIDATION_SANITIZE=address,undefined` to instrument the C++ adapter, suite and driver
-manager. The Rust library uses its regular build.
+Each test creates its own dataset and drops it afterward. Ctrl-C ends the run after the current test.
 
 ## BigQuery expectations
 
-[coverage_baseline.txt](coverage_baseline.txt) lists skips and relaxed assertions. Offline
-collection checks it against the tests at the Apache ADBC release locked in [Cargo.lock](../../Cargo.lock).
-The [adapter patch](patches/validation-quirks.patch) selects representable temporal inputs,
-accepts null arrays stored as empty, and isolates table names and metadata filters. A separate
+The suite comes from the Apache ADBC release locked in [Cargo.lock](../../Cargo.lock).
+[bigquery_validation.cc](bigquery_validation.cc) adapts it to BigQuery and lists the tests that must
+skip. Any other skip fails the run, and so does a release with a different number of tests.
+The [patch](validation-quirks.patch) selects representable temporal inputs, accepts null arrays
+stored as empty, and isolates table names and metadata filters. A separate
 [Rust live test](../../CONTRIBUTING.md#live-tests) covers rapid table recreation under the same name.

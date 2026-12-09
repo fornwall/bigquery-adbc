@@ -20,8 +20,10 @@ use crate::test_support::http::{capture_requests, completed_job, error_body};
 
 use super::abi::{AdbcError, AdbcStatusCode};
 
-#[path = "../../tests/support/project.rs"]
-mod project_config;
+fn live_project() -> String {
+    std::env::var("BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT")
+        .expect("set BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT to the project to test in")
+}
 
 fn load_driver() -> ManagedDriver {
     // `load_static` wants `adbc_ffi`'s spelling of the init function. Ours differs only in the
@@ -292,7 +294,7 @@ fn exported_driver_cancels_connection_stream() {
     let database = driver
         .new_database_with_opts([(
             crate::options::BigQueryDatabaseOption::ProjectId.into(),
-            project_config::project().into(),
+            live_project().into(),
         )])
         .unwrap();
     let connection = database.new_connection().unwrap();
@@ -309,7 +311,7 @@ fn exported_driver_cancels_connection_stream() {
 #[test]
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
 fn exported_driver_streams_metadata_and_query() {
-    let project = project_config::project();
+    let project = live_project();
     let mut driver = load_driver();
     let database = driver
         .new_database_with_opts([(OptionDatabase::Uri, format!("bigquery:///{project}").into())])
@@ -332,7 +334,7 @@ fn exported_driver_streams_metadata_and_query() {
 
     // The catalog filter matches only the connection's own project, so build the pattern from it.
     let mut objects = connection
-        .get_objects(ObjectDepth::Catalogs, Some(project), None, None, None, None)
+        .get_objects(ObjectDepth::Catalogs, Some(&project), None, None, None, None)
         .unwrap();
     assert_eq!(objects.next().unwrap().unwrap().num_rows(), 1);
     assert!(objects.next().is_none());

@@ -157,7 +157,7 @@ starts it, creates the test datasets and stops it afterwards.
 export BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT=my-emulator-project
 export ADBC_BIGQUERY_EMULATOR_BIN=/path/to/emulator
 scripts/run-emulator-tests.sh
-scripts/run-emulator-tests.sh -- scripts/run-python-tests.sh -q
+scripts/run-emulator-tests.sh -- scripts/run-client-tests.sh python -q
 ```
 
 To use an emulator that is already running, set `ADBC_BIGQUERY_EMULATOR_REST_ENDPOINT` and
@@ -186,7 +186,7 @@ The live tests build the library themselves. They need the [project and credenti
 from above, and pass other arguments on to pytest:
 
 ```sh
-scripts/run-python-tests.sh -k parameter_binding
+scripts/run-client-tests.sh python -k parameter_binding
 ```
 
 Building wheels is part of [packaging](docs/MAINTAINING.md#packaging).

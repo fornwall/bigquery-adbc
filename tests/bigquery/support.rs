@@ -19,7 +19,14 @@ use arrow_array::{
 use arrow_buffer::{IntervalMonthDayNano, i256};
 use arrow_schema::{ArrowError, DataType, Field, Schema};
 
-pub(crate) use crate::project_config::project;
+pub(crate) fn project() -> &'static str {
+    static PROJECT: OnceLock<String> = OnceLock::new();
+    PROJECT.get_or_init(|| {
+        std::env::var("BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT")
+            .expect("set BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT to the project to test in")
+    })
+}
+
 /// The row count of `bigquery-public-data.utility_us.country_code_iso`.
 ///
 /// An exact count checks that an unqualified table name resolved to this fixture.
@@ -57,8 +64,7 @@ pub(crate) fn open_database(options: impl IntoIterator<Item = (OptionDatabase, O
 fn try_open_database(
     options: impl IntoIterator<Item = (OptionDatabase, OptionValue)>,
 ) -> Result<BigQueryDatabase, Error> {
-    project();
-    BigQueryDriver::try_new()?.new_database_with_opts(options.into_iter().chain(crate::backend::database_options()?))
+    BigQueryDriver::try_new()?.new_database_with_opts(options.into_iter().chain(crate::backend::database_options()))
 }
 
 #[track_caller]

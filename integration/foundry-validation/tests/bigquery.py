@@ -6,6 +6,7 @@ from pathlib import Path
 
 import adbc_driver_manager
 from adbc_drivers_validation import model, quirks
+from owned_datasets import PRIMARY, SECONDARY
 
 
 def _vendor_version() -> str:
@@ -57,10 +58,10 @@ class BigQueryQuirks(model.DriverQuirks):
         statement_prepare=True,
         statement_rows_affected=True,
         current_catalog=model.FromEnv("BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT"),
-        current_schema=model.FromEnv("ADBC_BIGQUERY_DATASET"),
-        secondary_schema=model.FromEnv("ADBC_BIGQUERY_SECONDARY_DATASET"),
+        current_schema=PRIMARY,
+        secondary_schema=SECONDARY,
         secondary_catalog=model.FromEnv("BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT"),
-        secondary_catalog_schema=model.FromEnv("ADBC_BIGQUERY_SECONDARY_DATASET"),
+        secondary_catalog_schema=SECONDARY,
         supported_info_fields={
             "sql_schema_term": "dataset",
             "sql_catalog_term": "project",
@@ -76,7 +77,7 @@ class BigQueryQuirks(model.DriverQuirks):
     setup = model.DriverSetup(
         database={
             "uri": model.FromEnv("BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT", template="bigquery:///{}"),
-            "bigquery.dataset_id": model.FromEnv("ADBC_BIGQUERY_DATASET"),
+            "bigquery.dataset_id": PRIMARY,
         },
     )
 

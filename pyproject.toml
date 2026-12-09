@@ -131,9 +131,10 @@ unused-type-ignore = "error"
 
 [tool.pytest.ini_options]
 testpaths = ["python/tests"]
+pythonpath = ["integration"]
 addopts = ["--strict-markers", "-m", "not bigquery and not wheel"]
 markers = [
-    "bigquery: queries BigQuery or the configured emulator; run with scripts/run-python-tests.sh",
+    "bigquery: queries BigQuery or the configured emulator; run with scripts/run-client-tests.sh python",
     "wheel: needs the package installed from a wheel",
 ]
 

@@ -5,22 +5,14 @@ to query BigQuery, inspect attached tables and write data through the driver's C
 
 ## Run the suite
 
-From the repository root, use Rust, uv and Application Default Credentials with permission to
-manage datasets and run jobs. The [runner](../../tests/clients/duckdb.rs) builds the library,
-downloads the extension for the pinned DuckDB version, creates two labelled datasets and removes
-them after pytest. Use `PYTEST_ADDOPTS` to select tests.
+Use Rust, uv and Application Default Credentials with permission to manage datasets and run jobs.
+The run downloads the extension for the pinned DuckDB version, creates two datasets and drops them
+when it ends, also after Ctrl-C. From the repository root:
 
 ```sh
 export BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT=my-test-project
-cargo test --locked --test clients duckdb -- --ignored
-PYTEST_ADDOPTS=tests/test_write.py cargo test --locked --test clients duckdb -- --ignored
-```
-
-Profile and SQL helper tests run offline.
-
-```sh
-uv run --project integration/duckdb --locked python -m pytest \
-    integration/duckdb/tests/test_sql.py integration/duckdb/tests/test_profiles.py
+scripts/run-client-tests.sh duckdb
+scripts/run-client-tests.sh duckdb tests/test_write.py
 ```
 
 To use the driver from DuckDB yourself, see the [DuckDB guide](../../docs/DUCKDB.md).

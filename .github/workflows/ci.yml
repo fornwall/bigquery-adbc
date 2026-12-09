@@ -67,13 +67,14 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo publish --dry-run --locked
 
-      # Compile and enumerate the pinned C++ suite without BigQuery credentials.
-      - name: ADBC validation drift
+      # The suite checks the tests of the pinned Arrow ADBC release before it lists them. Running
+      # them needs BigQuery.
+      - name: Build the ADBC validation suite
         if: runner.os == 'Linux'
-        env:
-          BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT: offline-validation-project
-          BIGQUERY_ADBC_TEST_TARGET: clients
-        run: scripts/run-one-live-test.sh suite_matches_coverage_baseline
+        run: |
+          cmake -S integration/adbc-validation -B target/adbc-validation -DCMAKE_BUILD_TYPE=Debug
+          cmake --build target/adbc-validation --parallel --target bigquery_validation query_example
+          target/adbc-validation/bigquery_validation --gtest_list_tests
 
   safety:
     name: ${{ matrix.check }}

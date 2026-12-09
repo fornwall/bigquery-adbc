@@ -1,4 +1,3 @@
-/.adbc-validation-build*/
 /target/
 # cargo-fuzz output. The seed corpus is tracked; inputs a local run adds are ignored, so keep one
 # with `git add -f`.

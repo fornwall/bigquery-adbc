@@ -54,7 +54,7 @@ fn sequential_databases_measurement() {
             .new_database_with_opts(
                 [db_option(BigQueryDatabaseOption::ProjectId, project())]
                     .into_iter()
-                    .chain(crate::backend::database_options().unwrap()),
+                    .chain(crate::backend::database_options()),
             )
             .unwrap();
         let mut connection = database.new_connection().unwrap();

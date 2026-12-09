@@ -4,19 +4,13 @@ from __future__ import annotations
 
 import duckdb
 
-EXTENSION_NAME = "adbc"
-
 
 def connect(**config: str | bool | int | float | list[str]) -> duckdb.DuckDBPyConnection:
-    """Return an in-memory DuckDB connection with the extension loaded.
-
-    `INSTALL ... FROM community` is a no-op once the extension is in DuckDB's
-    extension directory, where install_extension.py puts it before the tests.
-    """
+    """Return an in-memory DuckDB connection with the extension loaded, downloading it on first use."""
     connection = duckdb.connect(config=config)
     try:
-        connection.execute(f"INSTALL {EXTENSION_NAME} FROM community")
-        connection.execute(f"LOAD {EXTENSION_NAME}")
+        connection.execute("INSTALL adbc FROM community")
+        connection.execute("LOAD adbc")
     except BaseException:
         connection.close()
         raise

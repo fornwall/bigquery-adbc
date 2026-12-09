@@ -1,8 +1,7 @@
 """Fixtures wiring DuckDB, the `adbc` extension, and this checkout's driver.
 
-The runner creates the run's two BigQuery datasets and exports them with the
-built driver library. Profiles go into one session-scoped directory on
-`ADBC_PROFILE_PATH`, so a test needing a driver option writes another profile.
+Profiles go into one session-scoped directory on `ADBC_PROFILE_PATH`, so a test needing a driver
+option writes another profile.
 """
 
 from __future__ import annotations
@@ -16,7 +15,9 @@ from pathlib import Path
 from typing import NamedTuple
 
 import duckdb
+import owned_datasets
 import pytest
+from owned_datasets import datasets  # noqa: F401
 
 import extension
 import profiles
@@ -50,39 +51,35 @@ _UNSAFE_NAME = re.compile(r"[^a-z0-9_]+")
 _counter = itertools.count()
 
 
-def _required(variable: str) -> str:
-    value = os.environ.get(variable)
-    if not value:
-        raise RuntimeError(
-            f"{variable} is not set; run the suite through cargo test --test clients duckdb -- --ignored"
-        )
-    return value
+def pytest_report_header() -> str:
+    """Name the extension build, which is not pinned. The first run downloads it here."""
+    with closing(extension.connect()) as connection:
+        [(build,)] = connection.execute(
+            "SELECT extension_version FROM duckdb_extensions() WHERE extension_name = 'adbc'"
+        ).fetchall()
+    return f"duckdb {duckdb.__version__}, adbc extension {build}"
 
 
 @pytest.fixture(scope="session")
 def project() -> str:
-    return _required("BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT")
+    return owned_datasets.project()
 
 
 @pytest.fixture(scope="session")
-def dataset() -> str:
-    """Dropped by the runner when the run ends."""
-    return _required("ADBC_BIGQUERY_DATASET")
+def dataset(datasets: None) -> str:  # noqa: F811
+    return owned_datasets.PRIMARY
 
 
 @pytest.fixture(scope="session")
-def secondary_dataset() -> str:
+def secondary_dataset(datasets: None) -> str:  # noqa: F811
     """For anything that must cross a schema boundary."""
-    return _required("ADBC_BIGQUERY_SECONDARY_DATASET")
+    return owned_datasets.SECONDARY
 
 
 @pytest.fixture(scope="session")
 def driver_library() -> str:
-    """The built cdylib; the extension loads the driver by absolute path."""
-    path = Path(_required("ADBC_BIGQUERY_LIBRARY"))
-    if not path.is_file():
-        raise RuntimeError(f"ADBC_BIGQUERY_LIBRARY is not a file: {path}")
-    return str(path.resolve())
+    """The extension loads the driver by absolute path."""
+    return owned_datasets.library()
 
 
 @pytest.fixture(scope="session")

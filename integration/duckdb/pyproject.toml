@@ -5,6 +5,7 @@ requires-python = ">=3.15,<3.16"
 # `INSTALL adbc FROM community` takes the current extension build for this DuckDB
 # release, so the suite follows new builds; each run logs the one it used.
 dependencies = [
+    "adbc-driver-manager==1.13.0",
     "duckdb==2.0.1",
     "pytest==9.2.0",
     # DuckDB's Python layer needs pytz to fetch a TIMESTAMP WITH TIME ZONE.
@@ -13,3 +14,10 @@ dependencies = [
 
 [tool.uv]
 package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# owned_datasets.py is in integration/.
+pythonpath = ["..", "."]
+addopts = ["-ra", "--strict-config", "--strict-markers"]
+filterwarnings = ["error"]

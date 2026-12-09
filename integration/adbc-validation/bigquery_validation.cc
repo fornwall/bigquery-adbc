@@ -4,15 +4,20 @@
 #include <arrow-adbc/adbc.h>
 #include <gtest/gtest.h>
 
-#include <cctype>
+#include <algorithm>
+#include <chrono>
+#include <csignal>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <iterator>
 #include <optional>
+#include <random>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "validation/adbc_validation.h"
@@ -20,11 +25,41 @@
 
 namespace {
 
-constexpr std::string_view kDatasetPrefix = "bigquery_adbc_validation_";
+// A changed count fails, so that a new Arrow ADBC release gets a review of what
+// it tests.
+constexpr int kTestCount = 100;
 
-std::string EnvOr(const char* name, const char* fallback = "") {
+// The tests that must skip. Any other skip fails the run, as does one of these
+// that stops skipping.
+constexpr std::string_view kExpectedSkips[] = {
+    // BigQuery has no UInt64 type.
+    "BigQueryStatementTest.SqlIngestUInt64",
+    // Bulk ingest cannot create BigQuery temporary tables.
+    "BigQueryStatementTest.SqlIngestTemporary",
+    "BigQueryStatementTest.SqlIngestTemporaryAppend",
+    "BigQueryStatementTest.SqlIngestTemporaryReplace",
+    "BigQueryStatementTest.SqlIngestTemporaryExclusive",
+    // BigQuery enforces no primary key and has no auto-increment column.
+    "BigQueryStatementTest.SqlIngestPrimaryKey",
+    // See ddl_implicit_commit_txn. SqlQueryInsertRollback covers DML.
+    "BigQueryStatementTest.Transactions",
+};
+
+volatile std::sig_atomic_t g_interrupted = 0;
+
+std::string RequiredEnv(const char* name) {
   const char* value = std::getenv(name);
-  return value == nullptr ? std::string(fallback) : std::string(value);
+  if (value == nullptr || *value == '\0') {
+    std::cerr << name << " must be set\n";
+    std::exit(2);
+  }
+  return value;
+}
+
+const std::string& Project() {
+  static const std::string project =
+      RequiredEnv("BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT");
+  return project;
 }
 
 std::string QuoteIdentifier(std::string_view name) {
@@ -37,33 +72,14 @@ std::string QuoteIdentifier(std::string_view name) {
   return quoted;
 }
 
-bool IsDatasetId(std::string_view name) {
-  if (name.empty() || name.size() > 1024) return false;
-  for (char raw_character : name) {
-    const auto character = static_cast<unsigned char>(raw_character);
-    if (!std::isalnum(character) && character != '_') return false;
-  }
-  return true;
-}
-
-// Options shared by the suite's databases and the dataset administration mode.
 AdbcStatusCode SetDriverOptions(struct AdbcDatabase* database,
                                 struct AdbcError* error) {
-  const std::string library = EnvOr("ADBC_BIGQUERY_LIBRARY");
-  const std::string project =
-      EnvOr("BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT");
+  static const std::string library = RequiredEnv("BIGQUERY_ADBC_LIBRARY");
   RAISE_ADBC(AdbcDatabaseSetOption(database, "driver", library.c_str(), error));
   RAISE_ADBC(AdbcDatabaseSetOption(database, "entrypoint",
                                    "AdbcDriverBigqueryInit", error));
-  return AdbcDatabaseSetOption(database, "bigquery.project_id", project.c_str(),
-                               error);
-}
-
-std::string QualifiedTable(std::string_view name, std::string_view db_schema) {
-  const std::string project = EnvOr("BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT");
-  const std::string schema = db_schema.empty() ? EnvOr("ADBC_BIGQUERY_DATASET")
-                                               : std::string(db_schema);
-  return QuoteIdentifier(project + "." + schema + "." + std::string(name));
+  return AdbcDatabaseSetOption(database, "bigquery.project_id",
+                               Project().c_str(), error);
 }
 
 AdbcStatusCode RunIgnoringResult(struct AdbcConnection* connection,
@@ -77,21 +93,82 @@ AdbcStatusCode RunIgnoringResult(struct AdbcConnection* connection,
   return AdbcStatementRelease(&statement.value, error);
 }
 
+// Runs a statement on a connection of its own, without a default dataset.
+AdbcStatusCode RunAlone(const std::string& sql, struct AdbcError* error) {
+  adbc_validation::Handle<struct AdbcDatabase> database;
+  adbc_validation::Handle<struct AdbcConnection> connection;
+  RAISE_ADBC(AdbcDatabaseNew(&database.value, error));
+  RAISE_ADBC(SetDriverOptions(&database.value, error));
+  RAISE_ADBC(AdbcDatabaseInit(&database.value, error));
+  RAISE_ADBC(AdbcConnectionNew(&connection.value, error));
+  RAISE_ADBC(AdbcConnectionInit(&connection.value, &database.value, error));
+  RAISE_ADBC(RunIgnoringResult(&connection.value, sql, error));
+  RAISE_ADBC(AdbcConnectionRelease(&connection.value, error));
+  return AdbcDatabaseRelease(&database.value, error);
+}
+
+// A dataset that one test owns, so that the table names tests share never meet.
+class Dataset {
+ public:
+  explicit Dataset(std::string name) : name_(std::move(name)) {}
+  Dataset(const Dataset&) = delete;
+  Dataset& operator=(const Dataset&) = delete;
+
+  ~Dataset() {
+    if (!owned_) return;
+    struct AdbcError error{};
+    EXPECT_THAT(
+        RunAlone("DROP SCHEMA IF EXISTS " + Path() + " CASCADE", &error),
+        adbc_validation::IsOkStatus(&error))
+        << "leaked dataset " << name_;
+  }
+
+  AdbcStatusCode Create(struct AdbcError* error) {
+    // A CREATE that fails on the client can still land in BigQuery.
+    owned_ = true;
+    // If the process is killed, its tables expire.
+    return RunAlone("CREATE SCHEMA " + Path() +
+                        " OPTIONS (default_table_expiration_days = 1)",
+                    error);
+  }
+
+  const std::string& name() const { return name_; }
+
+ private:
+  std::string Path() const { return QuoteIdentifier(Project() + "." + name_); }
+
+  std::string name_;
+  bool owned_ = false;
+};
+
+std::string NewDatasetName() {
+  static const std::string run =
+      "bigquery_adbc_validation_" +
+      std::to_string(std::chrono::duration_cast<std::chrono::seconds>(
+                         std::chrono::system_clock::now().time_since_epoch())
+                         .count()) +
+      "_" + std::to_string(std::random_device{}());
+  static int count = 0;
+  return run + "_" + std::to_string(++count);
+}
+
 class BigQueryQuirks : public adbc_validation::DriverQuirks {
  public:
+  AdbcStatusCode CreateDataset(struct AdbcError* error) {
+    return primary_.Create(error);
+  }
+
   AdbcStatusCode SetupDatabase(struct AdbcDatabase* database,
                                struct AdbcError* error) const override {
-    const std::string dataset = EnvOr("ADBC_BIGQUERY_DATASET");
     RAISE_ADBC(SetDriverOptions(database, error));
     return AdbcDatabaseSetOption(database, "bigquery.dataset_id",
-                                 dataset.c_str(), error);
+                                 primary_.name().c_str(), error);
   }
 
   AdbcStatusCode DropTable(struct AdbcConnection* connection,
                            const std::string& name,
                            struct AdbcError* error) const override {
-    return RunIgnoringResult(
-        connection, "DROP TABLE IF EXISTS " + QualifiedTable(name, ""), error);
+    return DropTable(connection, name, primary_.name(), error);
   }
 
   AdbcStatusCode DropTable(struct AdbcConnection* connection,
@@ -104,17 +181,14 @@ class BigQueryQuirks : public adbc_validation::DriverQuirks {
   }
 
   AdbcStatusCode EnsureDbSchema(struct AdbcConnection*, const std::string& name,
-                                struct AdbcError*) const override {
-    // The runner creates this dataset without IF NOT EXISTS and owns it for the
-    // whole invocation.
-    return name == EnvOr("ADBC_BIGQUERY_SECONDARY_DATASET")
-               ? ADBC_STATUS_OK
-               : ADBC_STATUS_INVALID_ARGUMENT;
+                                struct AdbcError* error) const override {
+    return name == secondary_.name() ? secondary_.Create(error)
+                                     : ADBC_STATUS_INVALID_ARGUMENT;
   }
 
   std::optional<std::string> PrimaryKeyTableDdl(
       std::string_view name) const override {
-    return "CREATE TABLE " + QualifiedTable(name, "") +
+    return "CREATE TABLE " + QualifiedTable(name, primary_.name()) +
            " (id INT64, PRIMARY KEY (id) NOT ENFORCED)";
   }
 
@@ -125,7 +199,7 @@ class BigQueryQuirks : public adbc_validation::DriverQuirks {
 
   std::optional<std::string> CompositePrimaryKeyTableDdl(
       std::string_view name) const override {
-    return "CREATE TABLE " + QualifiedTable(name, "") +
+    return "CREATE TABLE " + QualifiedTable(name, primary_.name()) +
            " (id_primary_col1 INT64, id_primary_col2 INT64, "
            "PRIMARY KEY (id_primary_col1, id_primary_col2) NOT ENFORCED)";
   }
@@ -133,14 +207,14 @@ class BigQueryQuirks : public adbc_validation::DriverQuirks {
   std::optional<std::string> ForeignKeyChildTableDdl(
       std::string_view child_name, std::string_view parent_name_1,
       std::string_view parent_name_2) const override {
-    return "CREATE TABLE " + QualifiedTable(child_name, "") +
+    return "CREATE TABLE " + QualifiedTable(child_name, primary_.name()) +
            " (id_child_col1 INT64, id_child_col2 INT64, id_child_col3 INT64, "
            "PRIMARY KEY (id_child_col1) NOT ENFORCED, "
            "FOREIGN KEY (id_child_col3) REFERENCES " +
-           QualifiedTable(parent_name_1, "") +
+           QualifiedTable(parent_name_1, primary_.name()) +
            " (id) NOT ENFORCED, "
            "FOREIGN KEY (id_child_col1, id_child_col2) REFERENCES " +
-           QualifiedTable(parent_name_2, "") +
+           QualifiedTable(parent_name_2, primary_.name()) +
            " (id_primary_col1, id_primary_col2) NOT ENFORCED)";
   }
 
@@ -265,6 +339,8 @@ class BigQueryQuirks : public adbc_validation::DriverQuirks {
     }
   }
 
+  // The temporal tests ingest -42, 0 and 42 in each unit, but BigQuery stores
+  // microseconds, so the nanosecond tests ingest 42000.
   int64_t IngestTemporalValueMultiplier(
       ArrowType type, enum ArrowTimeUnit unit) const override {
     if (unit == NANOARROW_TIME_UNIT_NANO &&
@@ -274,6 +350,7 @@ class BigQueryQuirks : public adbc_validation::DriverQuirks {
     return 1;
   }
 
+  // BigQuery stores a null ARRAY as an empty one.
   bool ingest_null_lists_as_empty() const override { return true; }
 
   bool supports_bulk_ingest(const char* mode) const override {
@@ -322,17 +399,20 @@ class BigQueryQuirks : public adbc_validation::DriverQuirks {
     }
   }
 
-  std::string catalog() const override {
-    return EnvOr("BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT");
+  std::string catalog() const override { return Project(); }
+  std::string db_schema() const override { return primary_.name(); }
+  std::string secondary_db_schema() const override { return secondary_.name(); }
+
+ private:
+  static std::string QualifiedTable(std::string_view name,
+                                    const std::string& db_schema) {
+    return ::QuoteIdentifier(Project() + "." + db_schema + "." +
+                             std::string(name));
   }
 
-  std::string db_schema() const override {
-    return EnvOr("ADBC_BIGQUERY_DATASET");
-  }
-
-  std::string secondary_db_schema() const override {
-    return EnvOr("ADBC_BIGQUERY_SECONDARY_DATASET");
-  }
+  Dataset primary_{NewDatasetName()};
+  // Created for the one test that asks for it.
+  mutable Dataset secondary_{primary_.name() + "_secondary"};
 };
 
 // Upstream fixtures are mixins that need GoogleTest's hooks and the quirks.
@@ -342,10 +422,22 @@ class BigQueryTest : public ::testing::Test, public Fixture {
   const adbc_validation::DriverQuirks* quirks() const override {
     return &quirks_;
   }
+  // GoogleTest does not run a test whose constructor fails.
+  BigQueryTest() { CreateDataset(); }
   void SetUp() override { ASSERT_NO_FATAL_FAILURE(this->SetUpTest()); }
   void TearDown() override { ASSERT_NO_FATAL_FAILURE(this->TearDownTest()); }
 
  private:
+  void CreateDataset() {
+    if (g_interrupted != 0) {
+      std::cerr << "interrupted\n";
+      std::exit(1);
+    }
+    struct AdbcError error{};
+    ASSERT_THAT(quirks_.CreateDataset(&error),
+                adbc_validation::IsOkStatus(&error));
+  }
+
   BigQueryQuirks quirks_;
 };
 
@@ -410,64 +502,61 @@ class BigQueryStatementTest
 };
 ADBCV_TEST_STATEMENT(BigQueryStatementTest)
 
-// Creates or drops ADBC_BIGQUERY_DATASET for tests/clients/adbc_validation.rs,
-// labelled and with expiring tables.
-int AdminDataset(bool create) {
-  const std::string project =
-      EnvOr("BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT");
-  const std::string dataset = EnvOr("ADBC_BIGQUERY_DATASET");
-  if (EnvOr("ADBC_BIGQUERY_LIBRARY").empty()) {
-    std::cerr << "ADBC_BIGQUERY_LIBRARY must name the driver library\n";
-    return 2;
-  }
-  if (!IsDatasetId(dataset) || !dataset.starts_with(kDatasetPrefix)) {
-    std::cerr << "unsafe validation dataset ID: " << dataset << '\n';
-    return 2;
-  }
-  const std::string path = QuoteIdentifier(project + "." + dataset);
-  const std::string sql =
-      create ? "CREATE SCHEMA " + path +
-                   " OPTIONS(default_table_expiration_days=1, "
-                   "labels=[(\"adbc_validation\", \"true\"), "
-                   "(\"bigquery_adbc_driver\", \"rust\")])"
-             : "DROP SCHEMA IF EXISTS " + path + " CASCADE";
+std::string FullName(const ::testing::TestInfo& test) {
+  return std::string(test.test_suite_name()) + "." + test.name();
+}
 
-  // No default dataset: the one being created does not exist yet.
-  adbc_validation::Handle<struct AdbcDatabase> database;
-  adbc_validation::Handle<struct AdbcConnection> connection;
-  const auto run = [&](struct AdbcError* error) -> AdbcStatusCode {
-    RAISE_ADBC(AdbcDatabaseNew(&database.value, error));
-    RAISE_ADBC(SetDriverOptions(&database.value, error));
-    RAISE_ADBC(AdbcDatabaseInit(&database.value, error));
-    RAISE_ADBC(AdbcConnectionNew(&connection.value, error));
-    RAISE_ADBC(AdbcConnectionInit(&connection.value, &database.value, error));
-    RAISE_ADBC(RunIgnoringResult(&connection.value, sql, error));
-    RAISE_ADBC(AdbcConnectionRelease(&connection.value, error));
-    return AdbcDatabaseRelease(&database.value, error);
-  };
-  struct AdbcError error{};
-  if (run(&error) == ADBC_STATUS_OK) return 0;
-  std::cerr << "BigQuery dataset administration failed: "
-            << (error.message == nullptr ? "no error detail" : error.message)
-            << "\nSQL: " << sql << '\n';
-  if (error.release != nullptr) error.release(&error);
-  return 1;
+bool MustSkip(const ::testing::TestInfo* test) {
+  return std::ranges::find(kExpectedSkips, FullName(*test)) !=
+         std::end(kExpectedSkips);
+}
+
+std::vector<const ::testing::TestInfo*> AllTests() {
+  std::vector<const ::testing::TestInfo*> tests;
+  const auto& unit_test = *::testing::UnitTest::GetInstance();
+  for (int i = 0; i < unit_test.total_test_suite_count(); ++i) {
+    const auto& suite = *unit_test.GetTestSuite(i);
+    for (int j = 0; j < suite.total_test_count(); ++j) {
+      tests.push_back(suite.GetTestInfo(j));
+    }
+  }
+  return tests;
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (EnvOr("BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT").empty()) {
-    std::cerr << "BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT must be set "
-                 "to a non-empty project ID\n";
-    return 2;
-  }
-  if (argc == 2 && std::string_view(argv[1]) == "--adbc-create-dataset") {
-    return AdminDataset(true);
-  }
-  if (argc == 2 && std::string_view(argv[1]) == "--adbc-drop-dataset") {
-    return AdminDataset(false);
-  }
   ::testing::InitGoogleTest(&argc, argv);
-  return RUN_ALL_TESTS();
+  const auto tests = AllTests();
+  const auto skips = std::ranges::count_if(tests, MustSkip);
+  if (std::ssize(tests) != kTestCount || skips != std::ssize(kExpectedSkips)) {
+    std::cerr << "Arrow ADBC changed its tests: found " << tests.size()
+              << " instead of " << kTestCount << ", and " << skips << " of "
+              << std::size(kExpectedSkips) << " expected skips\n";
+    return 1;
+  }
+
+  // The run ends after the current test, which drops its datasets. A second
+  // signal ends it at once.
+  const auto interrupt = [](int signal) {
+    g_interrupted = 1;
+    std::signal(signal, SIG_DFL);
+  };
+  std::signal(SIGINT, interrupt);
+  std::signal(SIGTERM, interrupt);
+
+  int status = RUN_ALL_TESTS();
+  if (status != 0 || GTEST_FLAG_GET(list_tests)) return status;
+  if (::testing::UnitTest::GetInstance()->test_to_run_count() == 0) {
+    std::cerr << "no test matches the filter\n";
+    return 1;
+  }
+  for (const auto* test : tests) {
+    if (test->should_run() && test->result()->Skipped() != MustSkip(test)) {
+      std::cerr << FullName(*test) << " should "
+                << (MustSkip(test) ? "have" : "not have") << " skipped\n";
+      status = 1;
+    }
+  }
+  return status;
 }
