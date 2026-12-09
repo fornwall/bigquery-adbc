@@ -17,16 +17,16 @@ use crate::rest::metadata::TableId;
 use crate::rest::model::{FieldElementType, TableFieldSchema, TableSchema};
 use crate::types::decimal::{
     BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE, BigQueryDecimalType, NUMERIC_PRECISION, NUMERIC_SCALE,
-    bigquery_decimal_data_type, decimal_mapping, is_decimal_type,
+    bigquery_decimal_data_type, is_decimal_type, spans_full_physical_domain,
 };
 use crate::types::{
     ARROW_EXTENSION_METADATA_KEY, ARROW_EXTENSION_NAME_KEY, BigQueryType, INGEST_FIELD, RangeElement, array_item_field,
-    canonical_scalar_data_type, case_duplicate, decimal_metadata_type_hint, extension_overridden_by_metadata,
-    extension_type, folded_name, nested_array_error, range_field_element, scalar_arrow_field_type,
-    validate_schema_nesting,
+    canonical_scalar_data_type, case_duplicate, decimal_field_mapping, extension_overridden_by_metadata,
+    extension_type, folded_name, nested_array_error, range_field_element, requested_decimal_type,
+    scalar_arrow_field_type, validate_schema_nesting,
 };
 
-pub(super) fn normalize_schema(schema: &Schema) -> Result<Schema> {
+pub(crate) fn normalize_schema(schema: &Schema) -> Result<Schema> {
     validate_schema_nesting(schema.fields(), "BigQuery ingest")?;
     let fields = schema
         .fields()
@@ -68,27 +68,17 @@ fn storage_write_field(field: &Field, array_element: bool) -> Field {
 /// Normalizes a table column or struct field, whose name becomes a BigQuery column name.
 fn normalize_column_field(field: &Arc<Field>) -> Result<Field> {
     validate_field_name(field.name())?;
-    normalize_field_with_decimal_type(field, None)
+    normalize_field(field)
 }
 
 /// Normalizes a field without checking its name. A list item's name is not a column name, and
 /// Arrow writers spell it `item`, `element`, `$data$` or leave it empty.
-fn normalize_field_with_decimal_type(
-    field: &Field,
-    inherited_decimal_type: Option<BigQueryDecimalType>,
-) -> Result<Field> {
-    let decimal_type = decimal_metadata_type_hint(field.data_type(), field, inherited_decimal_type, INGEST_FIELD)?;
-    let mut metadata = field.metadata().clone();
-    let data_type = match declared_decimal_type(field, decimal_type)? {
-        // The family goes on the field, since the declared shape alone can select the other.
-        Some((family, data_type)) => {
-            if !metadata.contains_key(metadata::TYPE) {
-                metadata.insert(metadata::TYPE.to_owned(), family.name().to_owned());
-            }
-            data_type
-        }
-        None => normalized_data_type(field.data_type(), field, decimal_type)?,
+fn normalize_field(field: &Field) -> Result<Field> {
+    let data_type = match declared_decimal_type(field)? {
+        Some(declared) => declared,
+        None => normalized_data_type(field.data_type(), field)?,
     };
+    let mut metadata = field.metadata().clone();
     // An extension annotation is a contract on its storage type, and Storage Write refuses a
     // known one, such as `arrow.uuid`, on storage that breaks it, or an `arrow.json` one on the
     // STRING column that `BIGQUERY:type` metadata chose instead.
@@ -102,19 +92,16 @@ fn normalize_field_with_decimal_type(
 /// The column type that `BIGQUERY:precision` and `BIGQUERY:scale` metadata declare for a decimal
 /// field, as `GetTableSchema` reports a parameterized NUMERIC or BIGNUMERIC column under its
 /// family's full Arrow type. The field's values are converted to it exactly, so the shape
-/// survives a read and an ingest back. The family is the requested one, else the narrowest that
-/// holds the shape.
-fn declared_decimal_type(
-    field: &Field,
-    requested: Option<BigQueryDecimalType>,
-) -> Result<Option<(BigQueryDecimalType, DataType)>> {
+/// survives a read and an ingest back. The shape is NUMERIC's or BIGNUMERIC's as the metadata
+/// names, else that of the narrowest one it fits.
+fn declared_decimal_type(field: &Field) -> Result<Option<DataType>> {
     let metadata = field.metadata();
-    let Some(precision) = metadata.get(metadata::PRECISION) else {
+    let Some(precision) = metadata
+        .get(metadata::PRECISION)
+        .filter(|_| is_decimal_type(field.data_type()))
+    else {
         return Ok(None);
     };
-    if !is_decimal_type(field.data_type()) {
-        return Ok(None);
-    }
     let invalid = |reason: &str| {
         invalid_argument(format!(
             "Arrow ingest field {:?} has invalid BIGQUERY:precision and BIGQUERY:scale \
@@ -126,66 +113,59 @@ fn declared_decimal_type(
     let (Ok(precision), Ok(scale)) = (precision.parse::<i64>(), scale.parse::<i64>()) else {
         return Err(invalid("both must be integers"));
     };
-    let family = requested.unwrap_or_else(|| {
-        if bigquery_decimal_data_type(BigQueryDecimalType::Numeric, precision, scale).is_ok() {
-            BigQueryDecimalType::Numeric
-        } else {
-            BigQueryDecimalType::BigNumeric
-        }
-    });
-    bigquery_decimal_data_type(family, precision, scale)
-        .map(|data_type| Some((family, data_type)))
-        .map_err(|reason| invalid(&reason))
+    // BigQuery spells a type without parameters as zero precision, which nothing can declare.
+    if precision == 0 {
+        return Err(invalid("precision must be at least 1"));
+    }
+    let shape_of = |decimal| bigquery_decimal_data_type(decimal, precision, scale);
+    match requested_decimal_type(field, INGEST_FIELD)? {
+        Some(requested) => shape_of(requested),
+        None => shape_of(BigQueryDecimalType::Numeric).or_else(|_| shape_of(BigQueryDecimalType::BigNumeric)),
+    }
+    .map(Some)
+    .map_err(|reason| invalid(&reason))
 }
 
-/// Normalizes an array's item field as [`array_item_field`] reads it, with the list field's other
-/// metadata that describes its elements, and gives it its own name back.
-///
-/// The element type matters beyond the table schema: a `RANGE<...>` one decides whether
-/// [`crate::ingest::normalize`] packs a struct's bounds into BigQuery's civil-datetime encoding,
-/// without which an `ARRAY<RANGE<DATETIME>>` column would be filled with raw epoch microseconds.
-/// A maximum length is checked against each string or byte element.
-fn normalize_array_item(item: &Field, decimal_type: Option<BigQueryDecimalType>, list: &Field) -> Result<Field> {
+/// Normalizes the item field of an Arrow list, after giving it what the list field's metadata says
+/// of its elements and its own does not: their type, which [`array_item_field`] resolves, and the
+/// decimal shape and maximum length that `GetTableSchema` reports on the array column. Table
+/// schema conversion and [`crate::ingest::normalize`] then read the item alone.
+fn normalize_array_item(list: &Field, item: &Field) -> Result<Field> {
     let mut element = array_item_field(list, item)?;
-    // `GetTableSchema` declares a decimal array's shape on the array column.
-    if is_decimal_type(item.data_type()) && !item.metadata().contains_key(metadata::PRECISION) {
-        for key in [metadata::PRECISION, metadata::SCALE] {
+    for keys in [&[metadata::PRECISION, metadata::SCALE][..], &[metadata::MAX_LENGTH]] {
+        if keys.iter().any(|key| item.metadata().contains_key(key)) {
+            continue;
+        }
+        for key in keys {
             if let Some(value) = list.metadata().get(key) {
-                element.metadata_mut().insert(key.to_owned(), value.clone());
+                element.metadata_mut().insert(*key, value);
             }
         }
     }
-    let mut normalized = normalize_field_with_decimal_type(&element, decimal_type)?.with_name(item.name());
-    // Only onto an element that can carry a length: on any other the list-level metadata is
-    // rejected by `apply_max_length`, which names the list field rather than its `item`.
-    if let Some(max_length) = list.metadata().get(metadata::MAX_LENGTH)
-        && matches!(normalized.data_type(), DataType::Utf8 | DataType::Binary)
-    {
-        let metadata = normalized.metadata_mut();
-        if !metadata.contains_key(metadata::MAX_LENGTH) {
-            metadata.insert(metadata::MAX_LENGTH, max_length.clone());
-        }
-    }
-    Ok(normalized)
+    // Errors name the list, since an item's own name is nothing the caller bound.
+    Ok(normalize_field(&element)?.with_name(item.name()))
 }
 
 /// The canonical Arrow type `data_type` normalizes to. `field` is the field that carries it, for
 /// its name and metadata; a dictionary's value type is normalized against the same field.
-fn normalized_data_type(
-    data_type: &DataType,
-    field: &Field,
-    decimal_type: Option<BigQueryDecimalType>,
-) -> Result<DataType> {
+fn normalized_data_type(data_type: &DataType, field: &Field) -> Result<DataType> {
     let name = field.name();
     let data_type = match data_type {
-        DataType::UInt64 => return Err(uint64_not_implemented(name)),
+        // INT64 cannot hold the whole domain the column declares. A parameter, which is one
+        // value, is checked against INT64's range instead (see [`scalar_arrow_field_type`]).
+        DataType::UInt64 => {
+            return Err(not_implemented(format!(
+                "Arrow ingest field {name:?} has type UInt64, but BigQuery has no unsigned integer \
+                 type; cast it to Int64 or Decimal128(20, 0)"
+            )));
+        }
         // Two ingest rules stand outside the shared scalar table: a year-month interval is exact
         // and the writer encodes it as is, so it keeps its layout rather than widening to
         // month-day-nano; and an Arrow duration, which has no BigQuery type, becomes INTERVAL.
         DataType::Interval(IntervalUnit::YearMonth) => data_type.clone(),
         DataType::Duration(_) => DataType::Interval(IntervalUnit::MonthDayNano),
         DataType::Dictionary(key_type, value_type) if key_type.is_dictionary_key_type() => {
-            normalized_data_type(value_type, field, decimal_type)?
+            normalized_data_type(value_type, field)?
         }
         DataType::Dictionary(key_type, _) => {
             return Err(invalid_argument(format!(
@@ -203,9 +183,7 @@ fn normalized_data_type(
         | DataType::LargeList(item)
         | DataType::ListView(item)
         | DataType::LargeListView(item)
-        | DataType::FixedSizeList(item, _) => {
-            DataType::List(Arc::new(normalize_array_item(item, decimal_type, field)?))
-        }
+        | DataType::FixedSizeList(item, _) => DataType::List(Arc::new(normalize_array_item(field, item)?)),
         DataType::Struct(fields) => DataType::Struct(
             fields
                 .iter()
@@ -223,21 +201,14 @@ fn normalized_data_type(
         DataType::Decimal32(_, _)
         | DataType::Decimal64(_, _)
         | DataType::Decimal128(_, _)
-        | DataType::Decimal256(_, _) => decimal_mapping(data_type, decimal_type)
-            .map_err(invalid_argument)?
-            .storage_data_type(),
+        | DataType::Decimal256(_, _) => decimal_field_mapping(data_type, field, INGEST_FIELD)?.storage_data_type(),
         // Everything else BigQuery has a scalar type for normalizes to that type's canonical
         // Arrow layout, which is the same table a query result decodes into.
         data_type => match canonical_scalar_data_type(data_type) {
             Some(canonical) => canonical,
             // Only the table an append fills can type it (see `crate::ingest::align`).
             None if data_type == &DataType::Null => DataType::Null,
-            None => {
-                return Err(not_implemented(format!(
-                    "Arrow type {data_type} of ingest field {name:?} is not implemented for \
-                     BigQuery bulk ingest"
-                )));
-            }
+            None => return Err(unsupported_type(data_type, name)),
         },
     };
     Ok(data_type)
@@ -381,10 +352,11 @@ fn no_columns(owner: &str) -> adbc_core::error::Error {
     ))
 }
 
-pub(crate) fn arrow_schema_to_bigquery(schema: &Schema) -> Result<TableSchema> {
-    validate_schema_nesting(schema.fields(), "BigQuery")?;
+/// The schema of a table that holds rows of `normalized`, which [`normalize_schema`] returned and
+/// an append may have aligned with its table (see [`crate::ingest::align`]).
+pub(crate) fn arrow_schema_to_bigquery(normalized: &Schema) -> Result<TableSchema> {
     Ok(TableSchema {
-        fields: arrow_fields_to_bigquery(schema.fields(), "the bound data")?,
+        fields: arrow_fields_to_bigquery(normalized.fields(), "the bound data")?,
         ..Default::default()
     })
 }
@@ -415,76 +387,63 @@ fn repeated_timestamp_path(fields: &[TableFieldSchema]) -> Option<String> {
 }
 
 fn arrow_field_to_bigquery(field: &Field) -> Result<TableFieldSchema> {
-    if field.data_type() == &DataType::UInt64 {
-        return Err(uint64_not_implemented(field.name()));
-    }
     let mode = if field.is_nullable() { "NULLABLE" } else { "REQUIRED" };
-    let mut result = TableFieldSchema {
+    let mut column = TableFieldSchema {
         name: field.name().clone(),
         mode: mode.to_owned(),
         ..Default::default()
     };
-    if let Some(kind) = scalar_arrow_field_type(field.data_type(), field, INGEST_FIELD)? {
-        result.r#type = kind.rest().to_owned();
-    } else {
-        match field.data_type() {
-            data_type @ (DataType::Decimal32(_, _)
-            | DataType::Decimal64(_, _)
-            | DataType::Decimal128(_, _)
-            | DataType::Decimal256(_, _)) => {
-                let mapping = decimal_mapping(
-                    data_type,
-                    decimal_metadata_type_hint(field.data_type(), field, None, INGEST_FIELD)?,
-                )
-                .map_err(invalid_argument)?;
-                result.r#type = mapping.bigquery_type.name().to_owned();
-                // Plain BIGNUMERIC carries the full i256 domain, including a partial 77th digit,
-                // so its Arrow type declares (76, 38) only when its metadata says so.
-                if !mapping.narrows_its_arrow_domain() || field.metadata().contains_key(metadata::PRECISION) {
-                    result.precision = i64::from(mapping.precision);
-                    result.scale = i64::from(mapping.scale);
-                }
+    let kind = match field.data_type() {
+        DataType::List(item) => {
+            let element = arrow_field_to_bigquery(&item.as_ref().clone().with_name(field.name()))?;
+            if element.mode == "REPEATED" {
+                return Err(nested_array_error(field));
             }
-            DataType::Struct(fields) => {
-                if let Some(element) = range_field_element(field, fields, INGEST_FIELD)? {
-                    result.r#type = BigQueryType::Range.rest().to_owned();
-                    result.range_element_type = Some(FieldElementType {
-                        r#type: element.rest().to_owned(),
-                    });
-                } else {
-                    result.r#type = BigQueryType::Struct.rest().to_owned();
-                    result.fields = arrow_fields_to_bigquery(fields, &format!("column {:?}", field.name()))?;
-                }
+            return Ok(TableFieldSchema {
+                mode: "REPEATED".to_owned(),
+                ..element
+            });
+        }
+        DataType::Struct(fields) => match range_field_element(field, fields, INGEST_FIELD)? {
+            Some(element) => {
+                column.range_element_type = Some(FieldElementType {
+                    r#type: element.rest().to_owned(),
+                });
+                BigQueryType::Range
             }
-            DataType::List(item) => {
-                let item = arrow_field_to_bigquery(&array_item_field(field, item)?)?;
-                if item.mode == "REPEATED" {
-                    return Err(nested_array_error(field));
-                }
-                result = TableFieldSchema {
-                    mode: "REPEATED".to_owned(),
-                    ..item
-                };
+            None => {
+                column.fields = arrow_fields_to_bigquery(fields, &format!("column {:?}", field.name()))?;
+                BigQueryType::Struct
             }
-            // pandas, pyarrow and Polars infer `Null` for a column that holds only nulls.
-            DataType::Null => {
-                return Err(not_implemented(format!(
-                    "Arrow ingest field {:?} has type Null, which no BigQuery column type \
-                     matches; cast it to the column's intended type, or append it to a table \
-                     that has the column",
-                    field.name()
-                )));
+        },
+        data_type @ (DataType::Decimal128(precision, scale) | DataType::Decimal256(precision, scale)) => {
+            // Plain BIGNUMERIC carries the full i256 domain, including a partial 77th digit, so
+            // its Arrow type declares (76, 38) only when its metadata says so.
+            if !spans_full_physical_domain(*precision, *scale) || field.metadata().contains_key(metadata::PRECISION) {
+                column.precision = i64::from(*precision);
+                column.scale = i64::from(*scale);
             }
-            data_type => {
-                return Err(not_implemented(format!(
-                    "Arrow type {data_type} of ingest field {:?} is not implemented for BigQuery \
-                     bulk ingest",
-                    field.name()
-                )));
+            if matches!(data_type, DataType::Decimal128(_, _)) {
+                BigQueryType::Numeric
+            } else {
+                BigQueryType::BigNumeric
             }
         }
-    }
-    apply_max_length(field, result)
+        // pandas, pyarrow and Polars infer `Null` for a column that holds only nulls.
+        DataType::Null => {
+            return Err(not_implemented(format!(
+                "Arrow ingest field {:?} has type Null, which no BigQuery column type \
+                 matches; cast it to the column's intended type, or append it to a table \
+                 that has the column",
+                field.name()
+            )));
+        }
+        data_type => scalar_arrow_field_type(data_type, field, INGEST_FIELD)?
+            .ok_or_else(|| unsupported_type(data_type, field.name()))?,
+    };
+    column.r#type = kind.rest().to_owned();
+    column.max_length = declared_max_length(field, kind)?;
+    Ok(column)
 }
 
 /// An empty table schema creates an unwritable table, and BigQuery rejects an empty STRUCT.
@@ -502,29 +461,18 @@ fn arrow_fields_to_bigquery(fields: &Fields, owner: &str) -> Result<Vec<TableFie
     fields.iter().map(|field| arrow_field_to_bigquery(field)).collect()
 }
 
-/// Rejects an Arrow integer whose complete domain BigQuery cannot represent, unlike a parameter
-/// (see [`scalar_arrow_field_type`]).
-fn uint64_not_implemented(name: &str) -> adbc_core::error::Error {
+fn unsupported_type(data_type: &DataType, name: &str) -> adbc_core::error::Error {
     not_implemented(format!(
-        "Arrow ingest field {name:?} has type UInt64, but BigQuery has no unsigned integer type; \
-         cast it to Int64 or Decimal128(20, 0)"
+        "Arrow type {data_type} of ingest field {name:?} is not implemented for BigQuery bulk ingest"
     ))
 }
 
-fn apply_max_length(field: &Field, mut result: TableFieldSchema) -> Result<TableFieldSchema> {
+/// The maximum length a STRING or BYTES field's metadata declares, zero without any.
+fn declared_max_length(field: &Field, kind: BigQueryType) -> Result<i64> {
     let Some(value) = field.metadata().get(metadata::MAX_LENGTH) else {
-        return Ok(result);
+        return Ok(0);
     };
-    let max_length = value.parse::<i64>().ok().filter(|value| *value > 0).ok_or_else(|| {
-        invalid_argument(format!(
-            "BIGQUERY:max_length metadata {value:?} on Arrow field {:?} must be a positive integer",
-            field.name()
-        ))
-    })?;
-    if !matches!(
-        BigQueryType::from_rest(&result.r#type),
-        Some(BigQueryType::String | BigQueryType::Bytes)
-    ) {
+    if !matches!(kind, BigQueryType::String | BigQueryType::Bytes) {
         return Err(invalid_argument(format!(
             "BIGQUERY:max_length metadata applies only to STRING and BYTES columns, not \
              Arrow field {:?} of type {}",
@@ -532,14 +480,13 @@ fn apply_max_length(field: &Field, mut result: TableFieldSchema) -> Result<Table
             field.data_type()
         )));
     }
-    if result.max_length != 0 && result.max_length != max_length {
-        return Err(invalid_argument(format!(
-            "BIGQUERY:max_length metadata on list field {:?} differs from its item's",
+    value.parse().ok().filter(|length| *length > 0).ok_or_else(|| {
+        invalid_argument(format!(
+            "BIGQUERY:max_length metadata {value:?} on Arrow field {:?} must \
+             be a positive integer",
             field.name()
-        )));
-    }
-    result.max_length = max_length;
-    Ok(result)
+        ))
+    })
 }
 
 /// Rejects an ingest target that exists but cannot take rows.

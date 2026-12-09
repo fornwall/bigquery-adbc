@@ -1,9 +1,6 @@
 use arrow_schema::DataType;
 
-use super::{
-    BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE, BigQueryDecimalType, bigquery_decimal_data_type, decimal_mapping,
-    decimal_type_hint,
-};
+use super::{BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE, BigQueryDecimalType, bigquery_decimal_data_type, decimal_mapping};
 
 /// A parameter-free BIGNUMERIC is the only mapping whose declared parameters would narrow the
 /// BigQuery column below the Arrow values it carries, so it is the only one ingest declares
@@ -20,45 +17,6 @@ fn only_the_widest_bignumeric_mapping_narrows_its_arrow_domain() {
     ] {
         assert!(!mapping(data_type.clone()).narrows_its_arrow_domain(), "{data_type}");
     }
-}
-
-#[test]
-fn decimal_metadata_uses_the_googlesql_names_the_driver_emits() {
-    let decimal = DataType::Decimal128(38, 9);
-    assert_eq!(
-        decimal_type_hint(&decimal, Some("NUMERIC"), None).unwrap(),
-        Some(BigQueryDecimalType::Numeric)
-    );
-
-    let alias = decimal_type_hint(&decimal, Some("DECIMAL"), None).unwrap_err();
-    assert!(alias.contains("NUMERIC"), "{alias}");
-    assert!(alias.contains("GoogleSQL"), "{alias}");
-
-    let array = DataType::List(std::sync::Arc::new(arrow_schema::Field::new(
-        "item",
-        DataType::Decimal256(76, 38),
-        true,
-    )));
-    let array_alias = decimal_type_hint(&array, Some("ARRAY<BIGDECIMAL>"), None).unwrap_err();
-    assert!(array_alias.contains("ARRAY<BIGNUMERIC>"), "{array_alias}");
-
-    let unrelated = decimal_type_hint(&decimal, Some("NOT_A_TYPE"), None).unwrap_err();
-    assert!(unrelated.contains("incompatible"), "{unrelated}");
-
-    // An enclosing array's type carries to its items, absent or matching item metadata, and
-    // conflicting item metadata is refused; a non-decimal field keeps what it inherited.
-    let numeric = Some(BigQueryDecimalType::Numeric);
-    for metadata in [None, Some("NUMERIC")] {
-        assert_eq!(decimal_type_hint(&decimal, metadata, numeric), Ok(numeric));
-    }
-    assert_eq!(
-        decimal_type_hint(&decimal, Some("BIGNUMERIC"), numeric).unwrap_err(),
-        "BigQuery decimal type metadata conflicts with inherited NUMERIC array metadata"
-    );
-    assert_eq!(
-        decimal_type_hint(&DataType::Utf8, Some("BIGNUMERIC"), numeric),
-        Ok(numeric)
-    );
 }
 
 #[test]

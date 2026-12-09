@@ -28,7 +28,8 @@ pub(crate) mod schema;
 pub(crate) mod temporal;
 
 use decimal::{
-    BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE, BigQueryDecimalType, NUMERIC_PRECISION, NUMERIC_SCALE, decimal_type_hint,
+    BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE, BigQueryDecimalType, DecimalMapping, NUMERIC_PRECISION, NUMERIC_SCALE,
+    decimal_mapping,
 };
 
 /// The deepest schema the recursive converters accept. BigQuery caps STRUCT nesting at 15
@@ -603,25 +604,21 @@ pub(crate) fn canonical_scalar_data_type(data_type: &DataType) -> Option<DataTyp
     inferred_scalar_type(data_type)?.canonical_data_type()
 }
 
-/// The decimal type a field's `BIGQUERY:type` metadata asks for, with errors naming `subject`
-/// ([`INGEST_FIELD`] or [`PARAMETER_FIELD`]).
-pub(crate) fn decimal_metadata_type_hint(
-    data_type: &DataType,
-    field: &Field,
-    inherited: Option<BigQueryDecimalType>,
-    subject: &str,
-) -> Result<Option<BigQueryDecimalType>> {
-    decimal_type_hint(
-        data_type,
-        field.metadata().get(metadata::TYPE).map(String::as_str),
-        inherited,
-    )
-    .map_err(|reason| {
-        invalid_argument(format!(
-            "Arrow {subject} {:?} has invalid decimal metadata: {reason}",
-            field.name()
-        ))
-    })
+/// The decimal type a decimal field's `BIGQUERY:type` metadata names, if it has any.
+pub(crate) fn requested_decimal_type(field: &Field, subject: &str) -> Result<Option<BigQueryDecimalType>> {
+    let Some(name) = field.metadata().get(metadata::TYPE) else {
+        return Ok(None);
+    };
+    let decimal = BigQueryDecimalType::from_name(name);
+    metadata_type(field, name, decimal.map(BigQueryDecimalType::bigquery_type), subject)?;
+    Ok(decimal)
+}
+
+/// The BigQuery decimal that holds every value of the Arrow decimal `data_type` `field` carries:
+/// the one its metadata names, else the narrowest.
+pub(crate) fn decimal_field_mapping(data_type: &DataType, field: &Field, subject: &str) -> Result<DecimalMapping> {
+    decimal_mapping(data_type, requested_decimal_type(field, subject)?)
+        .map_err(|reason| invalid_argument(format!("Arrow {subject} {:?} is invalid: {reason}", field.name())))
 }
 
 /// The error for `BIGQUERY:type` metadata that cannot describe the Arrow field it annotates.

@@ -332,7 +332,7 @@ fn ingest_and_parameter_binding_read_one_array_annotation_the_same_way() {
     let (fields, arrays): (Vec<_>, Vec<_>) = columns.into_iter().unzip();
     let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays).unwrap();
 
-    let ingest = arrow_schema_to_bigquery(&batch.schema()).unwrap();
+    let ingest = arrow_schema_to_bigquery(&normalize_schema(&batch.schema()).unwrap()).unwrap();
     let parameters = parameters_for_row(&batch, 0, ParameterMode::Named).unwrap();
     for (column, parameter) in ingest.fields.iter().zip(&parameters) {
         let name = &column.name;
@@ -386,7 +386,7 @@ fn ingest_and_parameter_binding_read_one_array_annotation_the_same_way() {
     let failure = parameters_for_row(&batch, 0, ParameterMode::Positional).unwrap_err();
     assert_eq!(failure.status, Status::InvalidArguments);
     assert_eq!(failure.message, format!("bound BigQuery parameter 0: {refusal}"));
-    let ingest_failure = arrow_schema_to_bigquery(&batch.schema()).unwrap_err();
+    let ingest_failure = arrow_schema_to_bigquery(&normalize_schema(&batch.schema()).unwrap()).unwrap_err();
     assert_eq!(ingest_failure.status, Status::InvalidArguments);
     assert_eq!(ingest_failure.message, refusal);
 }

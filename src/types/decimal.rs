@@ -1,6 +1,6 @@
 //! Shared Arrow decimal and BigQuery decimal type semantics.
 
-use crate::types::{BigQueryType, googlesql_spelling_of};
+use crate::types::BigQueryType;
 use arrow_schema::{
     DECIMAL32_MAX_PRECISION, DECIMAL64_MAX_PRECISION, DECIMAL128_MAX_PRECISION, DECIMAL256_MAX_PRECISION, DataType,
 };
@@ -92,66 +92,6 @@ pub(crate) fn is_decimal_type(data_type: &DataType) -> bool {
         | DataType::Decimal256(_, _) => true,
         DataType::Dictionary(key_type, value_type) if key_type.is_dictionary_key_type() => is_decimal_type(value_type),
         _ => false,
-    }
-}
-
-/// Resolves decimal type metadata on a decimal field or its enclosing array field.
-pub(crate) fn decimal_type_hint(
-    data_type: &DataType,
-    metadata: Option<&str>,
-    inherited: Option<BigQueryDecimalType>,
-) -> Result<Option<BigQueryDecimalType>, String> {
-    let array = if is_decimal_type(data_type) {
-        false
-    } else if decimal_array_item_type(data_type).is_some_and(is_decimal_type) {
-        true
-    } else {
-        return Ok(inherited);
-    };
-    let Some(name) = metadata else {
-        return Ok(inherited);
-    };
-    let element = if array {
-        name.strip_prefix("ARRAY<")
-            .and_then(|element| element.strip_suffix('>'))
-    } else {
-        Some(name)
-    };
-    let metadata_type = element
-        .and_then(BigQueryDecimalType::from_name)
-        .ok_or_else(|| decimal_metadata_error(name, element.unwrap_or(name), data_type, array))?;
-    match inherited {
-        Some(inherited) if inherited != metadata_type => Err(format!(
-            "BigQuery decimal type metadata conflicts with inherited {} array metadata",
-            inherited.name()
-        )),
-        _ => Ok(Some(metadata_type)),
-    }
-}
-
-/// Explains rejected decimal metadata, naming the GoogleSQL spelling when the value is only a name
-/// BigQuery accepts elsewhere but this driver never emits, such as `DECIMAL` for `NUMERIC`.
-fn decimal_metadata_error(name: &str, element: &str, data_type: &DataType, array: bool) -> String {
-    let Some(googlesql) = googlesql_spelling_of(element) else {
-        let kind = if array { "decimal array" } else { "decimal" };
-        return format!("BigQuery type metadata {name:?} is incompatible with Arrow {kind} type {data_type}");
-    };
-    let replacement = if array {
-        format!("ARRAY<{googlesql}>")
-    } else {
-        googlesql.to_owned()
-    };
-    format!("BigQuery type metadata {name:?} is not a GoogleSQL type name; use {replacement:?}")
-}
-
-fn decimal_array_item_type(data_type: &DataType) -> Option<&DataType> {
-    match data_type {
-        DataType::List(item)
-        | DataType::LargeList(item)
-        | DataType::ListView(item)
-        | DataType::LargeListView(item)
-        | DataType::FixedSizeList(item, _) => Some(item.data_type()),
-        _ => None,
     }
 }
 

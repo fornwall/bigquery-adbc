@@ -6,14 +6,13 @@ use arrow_schema::{DataType, Field, Fields};
 use crate::error::{invalid_argument, not_implemented};
 use crate::metadata;
 use crate::rest::model::{QueryParameterStructType, QueryParameterType};
-use crate::types::decimal::{BigQueryDecimalType, decimal_mapping};
 use crate::types::{
-    BigQueryType, PARAMETER_FIELD, array_item_field, case_duplicate, decimal_metadata_type_hint, folded_name,
+    BigQueryType, PARAMETER_FIELD, array_item_field, case_duplicate, decimal_field_mapping, folded_name,
     is_composite_literal, metadata_type, nested_array_error, range_field_element, scalar_arrow_field_type,
 };
 
 pub(super) fn parameter_type(field: &Field) -> Result<QueryParameterType> {
-    parameter_type_for(field.data_type(), field, None)
+    parameter_type_for(field.data_type(), field)
 }
 
 fn named(name: &str) -> QueryParameterType {
@@ -49,11 +48,7 @@ fn implied_scalar_type(field: &Field, data_type: &DataType, implied: BigQueryTyp
     metadata_type(field, name, implied, PARAMETER_FIELD)
 }
 
-fn parameter_type_for(
-    data_type: &DataType,
-    field: &Field,
-    inherited_decimal_type: Option<BigQueryDecimalType>,
-) -> Result<QueryParameterType> {
+fn parameter_type_for(data_type: &DataType, field: &Field) -> Result<QueryParameterType> {
     if let Some(kind) = scalar_arrow_field_type(data_type, field, PARAMETER_FIELD)? {
         return Ok(named(kind.sql()));
     }
@@ -70,13 +65,7 @@ fn parameter_type_for(
         | DataType::Decimal64(_, _)
         | DataType::Decimal128(_, _)
         | DataType::Decimal256(_, _) => {
-            let requested = decimal_metadata_type_hint(data_type, field, inherited_decimal_type, PARAMETER_FIELD)?;
-            let mapping = decimal_mapping(data_type, requested).map_err(|reason| {
-                invalid_argument(format!(
-                    "Arrow decimal parameter field {:?} is invalid: {reason}",
-                    field.name()
-                ))
-            })?;
+            let mapping = decimal_field_mapping(data_type, field, PARAMETER_FIELD)?;
             Ok(named(mapping.bigquery_type.name()))
         }
         DataType::List(item)
@@ -85,8 +74,7 @@ fn parameter_type_for(
         | DataType::LargeList(item)
         | DataType::LargeListView(item) => {
             let item = array_item_field(field, item)?;
-            let decimal_type = decimal_metadata_type_hint(data_type, field, None, PARAMETER_FIELD)?;
-            let element_type = parameter_type_for(item.data_type(), &item, decimal_type)?;
+            let element_type = parameter_type(&item)?;
             if element_type.r#type == "ARRAY" {
                 return Err(nested_array_error(field));
             }
@@ -96,7 +84,7 @@ fn parameter_type_for(
             })
         }
         DataType::Dictionary(key_type, value_type) if key_type.is_dictionary_key_type() => {
-            parameter_type_for(value_type, field, inherited_decimal_type)
+            parameter_type_for(value_type, field)
         }
         DataType::Dictionary(key_type, _) => Err(invalid_argument(format!(
             "Arrow dictionary parameter field {:?} has key type {key_type}, which is not an \

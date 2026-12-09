@@ -24,7 +24,7 @@ use crate::rest::model::{QueryParameter, QueryParameterType, QueryParameterValue
 use super::{
     ParameterMode, ParameterPlan, explain_untyped_null, parameter_schema, parameter_type, parameters_for_schema,
 };
-use crate::ingest::schema::arrow_schema_to_bigquery;
+use crate::ingest::schema::{arrow_schema_to_bigquery, normalize_schema};
 use crate::test_support::arrow::{bigquery_typed, decimal_array, range_bounds};
 use crate::test_support::errors::{assert_failure, assert_message};
 use crate::types::{BigQueryType, MAX_SCHEMA_NESTING_DEPTH};

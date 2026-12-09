@@ -25,7 +25,7 @@ fn converts_range_ingest_schema() {
         Field::new("date_ranges", DataType::new_list(date.data_type().clone(), true), true),
         "ARRAY<RANGE<DATE>>",
     );
-    let bigquery = arrow_schema_to_bigquery(&Schema::new(vec![date, datetime, timestamp, repeated_date])).unwrap();
+    let bigquery = created_table(&Schema::new(vec![date, datetime, timestamp, repeated_date])).unwrap();
 
     for (field, element_type, mode) in [
         (&bigquery.fields[0], "DATE", "NULLABLE"),
@@ -64,7 +64,7 @@ fn validates_range_ingest_schema() {
         ),
     ] {
         assert_eq!(
-            arrow_schema_to_bigquery(&Schema::new(vec![field])).unwrap_err().status,
+            created_table(&Schema::new(vec![field])).unwrap_err().status,
             Status::InvalidArguments
         );
     }

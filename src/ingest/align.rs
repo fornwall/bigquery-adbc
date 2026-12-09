@@ -15,7 +15,7 @@ use crate::metadata;
 use crate::rest::model::{TableFieldSchema, TableSchema};
 use crate::types::decimal::{BigQueryDecimalType, bigquery_decimal_data_type};
 use crate::types::schema::convert_field;
-use crate::types::{BigQueryType, extension_type};
+use crate::types::{BigQueryType, INGEST_FIELD, scalar_arrow_field_type};
 
 use super::schema::{canonical_mode, resolve_column};
 
@@ -102,12 +102,12 @@ fn align_field(field: &Field, column: &TableFieldSchema) -> Result<Field> {
             }
             _ => Ok(field
                 .clone()
-                .with_data_type(DataType::List(Arc::new(settle_values(item, field, column)?)))),
+                .with_data_type(DataType::List(Arc::new(settle_values(item, column)?)))),
         },
         DataType::Struct(children) if !repeated && is_record(column) => Ok(field
             .clone()
             .with_data_type(DataType::Struct(align_fields(children, &column.fields)?))),
-        _ if !repeated => settle_values(field, field, column),
+        _ if !repeated => settle_values(field, column),
         _ => Ok(field.clone()),
     }
 }
@@ -117,11 +117,11 @@ fn is_record(column: &TableFieldSchema) -> bool {
 }
 
 /// Apply the column's decimal shape or maximum length to a scalar or list item.
-/// `field` carries the enclosing column's metadata when `values` is a list item.
-fn settle_values(values: &Field, field: &Field, column: &TableFieldSchema) -> Result<Field> {
+fn settle_values(values: &Field, column: &TableFieldSchema) -> Result<Field> {
     match values.data_type() {
         DataType::Decimal128(_, _) | DataType::Decimal256(_, _) => with_column_decimal(values, column),
-        _ => Ok(with_column_length(values, field, column)),
+        DataType::Utf8 | DataType::Binary => with_column_length(values, column),
+        _ => Ok(values.clone()),
     }
 }
 
@@ -142,7 +142,6 @@ fn with_column_decimal(values: &Field, column: &TableFieldSchema) -> Result<Fiel
     })?;
     let mut values = values.clone().with_data_type(data_type);
     let metadata = values.metadata_mut();
-    metadata.insert(metadata::TYPE.to_owned(), family.name().to_owned());
     for (key, value) in [(metadata::PRECISION, column.precision), (metadata::SCALE, column.scale)] {
         if column.precision == 0 {
             metadata.remove(key);
@@ -153,29 +152,20 @@ fn with_column_decimal(values: &Field, column: &TableFieldSchema) -> Result<Fiel
     Ok(values)
 }
 
-/// Inherit the column's maximum length for plain strings and bytes with no declared limit.
-/// Metadata on either the value or enclosing column can exclude logical types such as JSON.
-fn with_column_length(values: &Field, field: &Field, column: &TableFieldSchema) -> Field {
-    let typed = |field: &Field| {
-        extension_type(field).is_some()
-            || field
-                .metadata()
-                .get(metadata::TYPE)
-                .is_some_and(|name| !matches!(name.as_str(), "STRING" | "BYTES" | "ARRAY<STRING>" | "ARRAY<BYTES>"))
-    };
-    if column.max_length == 0
-        || !matches!(values.data_type(), DataType::Utf8 | DataType::Binary)
-        || values.metadata().contains_key(metadata::MAX_LENGTH)
-        || typed(field)
-        || typed(values)
-    {
-        return values.clone();
-    }
+/// Inherit the column's maximum length for a STRING or BYTES field that declares none. Text bound
+/// as JSON or GEOGRAPHY has no length.
+fn with_column_length(values: &Field, column: &TableFieldSchema) -> Result<Field> {
     let mut values = values.clone();
-    values
-        .metadata_mut()
-        .insert(metadata::MAX_LENGTH.to_owned(), column.max_length.to_string());
-    values
+    if column.max_length != 0
+        && !values.metadata().contains_key(metadata::MAX_LENGTH)
+        && let Some(BigQueryType::String | BigQueryType::Bytes) =
+            scalar_arrow_field_type(values.data_type(), &values, INGEST_FIELD)?
+    {
+        values
+            .metadata_mut()
+            .insert(metadata::MAX_LENGTH, column.max_length.to_string());
+    }
+    Ok(values)
 }
 
 #[cfg(test)]

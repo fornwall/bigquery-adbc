@@ -216,56 +216,45 @@ fn unknown_extensions_do_not_hide_column_length_limits() {
 }
 
 /// A decimal takes the type and declared shape of the NUMERIC or BIGNUMERIC column it fills,
-/// whatever shape its Arrow type has: a value read back as NUMERIC's full `(38, 9)` from a
+/// whatever its Arrow type and metadata say: a value read back as NUMERIC's full `(38, 9)` from a
 /// `NUMERIC(10, 2)` column appends to it, and normalization checks that each value fits exactly.
 #[test]
-fn a_decimal_takes_the_shape_of_the_column_it_fills() {
+fn a_decimal_takes_the_shape_of_its_column() {
+    let repeated = |column: TableFieldSchema| TableFieldSchema {
+        mode: "REPEATED".to_owned(),
+        ..column
+    };
     let table = table_schema([
         decimal(field("amount", "NUMERIC"), 10, 2),
         decimal(field("big", "BIGNUMERIC"), 0, 0),
-        TableFieldSchema {
-            mode: "REPEATED".to_owned(),
-            ..decimal(field("amounts", "NUMERIC"), 10, 2)
-        },
+        // Its Arrow type is plain BIGNUMERIC's; only the declared shape tells the two apart.
+        decimal(field("widest", "BIGNUMERIC"), 76, 38),
+        repeated(decimal(field("amounts", "NUMERIC"), 10, 2)),
     ]);
+    let source = DataType::Decimal128(38, 9);
     let bound = Schema::new(vec![
-        Field::new("amount", DataType::Decimal128(38, 9), true),
-        Field::new("big", DataType::Decimal128(38, 9), true),
-        Field::new_list("amounts", Field::new("item", DataType::Decimal128(38, 9), true), true),
+        Field::new("amount", source.clone(), true),
+        bigquery_typed(Field::new("big", source.clone(), true), "NUMERIC"),
+        Field::new("widest", source, true),
+        bigquery_typed(
+            Field::new_list("amounts", Field::new("item", DataType::Decimal256(38, 9), true), true),
+            "ARRAY<BIGNUMERIC>",
+        ),
     ]);
-    let aligned = align_with_table(&bound, &table).unwrap();
-    let shape = |field: &Field| {
-        let metadata = |key: &str| field.metadata().get(key).cloned();
-        (
-            field.data_type().clone(),
-            metadata(metadata::TYPE),
-            metadata(metadata::PRECISION),
-            metadata(metadata::SCALE),
-        )
-    };
-    let declared = |data_type, kind: &str, shape: Option<(&str, &str)>| {
-        (
-            data_type,
-            Some(kind.to_owned()),
-            shape.map(|(precision, _)| precision.to_owned()),
-            shape.map(|(_, scale)| scale.to_owned()),
-        )
-    };
-    assert_eq!(
-        shape(aligned.field(0)),
-        declared(DataType::Decimal128(10, 2), "NUMERIC", Some(("10", "2")))
-    );
-    assert_eq!(
-        shape(aligned.field(1)),
-        declared(DataType::Decimal256(76, 38), "BIGNUMERIC", None)
-    );
-    let DataType::List(item) = aligned.field(2).data_type() else {
-        panic!("amounts is not a list");
-    };
-    assert_eq!(
-        shape(item),
-        declared(DataType::Decimal128(10, 2), "NUMERIC", Some(("10", "2")))
-    );
+    let aligned = align_with_table(&normalize_schema(&bound).unwrap(), &table).unwrap();
+    assert_eq!(aligned.field(0).data_type(), &DataType::Decimal128(10, 2));
+    assert_eq!(aligned.field(1).data_type(), &DataType::Decimal256(76, 38));
+    assert_eq!(aligned.field(2).data_type(), &DataType::Decimal256(76, 38));
+    assert_eq!(item_type(aligned.field(3)), &DataType::Decimal128(10, 2));
+
+    let converted = arrow_schema_to_bigquery(&aligned).unwrap();
+    for (converted, column) in converted.fields.iter().zip(&table.fields) {
+        assert_eq!(
+            (&converted.r#type, converted.precision, converted.scale),
+            (&column.r#type, column.precision, column.scale)
+        );
+    }
+    validate_existing_schema(TARGET, Some(&table), &converted).unwrap();
 }
 
 /// A `Null` field takes its decimal column's declared shape, not just the full type reading the
@@ -288,17 +277,4 @@ fn a_null_field_takes_its_decimal_columns_declared_shape() {
     assert_eq!(item_type(aligned.field(1)), &DataType::Decimal128(10, 2));
     let checked = arrow_schema_to_bigquery(&aligned).unwrap();
     assert!(checked.fields.iter().all(|field| field.precision == 10));
-}
-
-/// A `BIGNUMERIC(76, 38)` column has the Arrow type of plain BIGNUMERIC; the declared shape that
-/// goes with it keeps it parameterized, so an append into it is admitted.
-#[test]
-fn an_append_into_a_bignumeric_76_38_column_keeps_its_shape() {
-    let table = table_schema([decimal(field("big", "BIGNUMERIC"), 76, 38)]);
-    let bound = Schema::new(vec![Field::new("big", DataType::Decimal128(10, 2), true)]);
-    let aligned = align_with_table(&bound, &table).unwrap();
-    assert_eq!(aligned.field(0).data_type(), &DataType::Decimal256(76, 38));
-    let checked = arrow_schema_to_bigquery(&aligned).unwrap();
-    assert_eq!((checked.fields[0].precision, checked.fields[0].scale), (76, 38));
-    validate_existing_schema(TARGET, Some(&table), &checked).unwrap();
 }

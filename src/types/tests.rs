@@ -245,30 +245,32 @@ fn the_canonical_scalar_table_answers_for_every_physical_scalar_type() {
     }
 }
 
-/// Ingest and parameter binding share the decimal-metadata check and differ only in the subject
-/// they name.
+/// A decimal takes the type its metadata names, which must be a decimal in its GoogleSQL spelling
+/// that holds every value of the Arrow type.
 #[test]
-fn decimal_metadata_rejections_name_their_input_surface() {
-    let field = bigquery_typed(Field::new("amount", DataType::Decimal128(38, 9), true), "STRING");
-    for (subject, expected) in [
-        (INGEST_FIELD, "Arrow bulk ingest field \"amount\""),
-        (PARAMETER_FIELD, "Arrow query parameter field \"amount\""),
-    ] {
-        let failure = decimal_metadata_type_hint(field.data_type(), &field, None, subject).unwrap_err();
-        assert_eq!(failure.status, Status::InvalidArguments);
-        assert!(
-            failure
-                .message
-                .starts_with(&format!("{expected} has invalid decimal metadata: ")),
-            "{}",
-            failure.message
-        );
-    }
+fn decimal_metadata_chooses_the_type() {
+    let data_type = DataType::Decimal128(38, 9);
+    let plain = Field::new("amount", data_type.clone(), true);
+    let mapping = |field: &Field| decimal_field_mapping(&data_type, field, INGEST_FIELD);
+    assert_eq!(mapping(&plain).unwrap().bigquery_type, BigQueryDecimalType::Numeric);
+    let big = bigquery_typed(plain.clone(), "BIGNUMERIC");
+    assert_eq!(mapping(&big).unwrap().bigquery_type, BigQueryDecimalType::BigNumeric);
 
-    let numeric = Field::new("amount", DataType::Decimal128(38, 9), true);
-    assert_eq!(
-        decimal_metadata_type_hint(numeric.data_type(), &numeric, None, INGEST_FIELD).unwrap(),
-        None
+    for (name, status, reason) in [
+        ("DECIMAL", Status::InvalidArguments, "use \"NUMERIC\""),
+        ("STRING", Status::InvalidArguments, "incompatible"),
+        ("ARRAY<NUMERIC>", Status::InvalidArguments, "incompatible"),
+        ("NOT_A_TYPE", Status::NotImplemented, "not implemented"),
+    ] {
+        let failure = mapping(&bigquery_typed(plain.clone(), name)).unwrap_err();
+        assert_failure(&failure, status, &["\"amount\"", reason]);
+    }
+    let fractional = bigquery_typed(plain, "NUMERIC");
+    let failure = decimal_field_mapping(&DataType::Decimal128(38, 20), &fractional, PARAMETER_FIELD).unwrap_err();
+    assert_failure(
+        &failure,
+        Status::InvalidArguments,
+        &["query parameter field \"amount\"", "requested BigQuery NUMERIC"],
     );
 }
 

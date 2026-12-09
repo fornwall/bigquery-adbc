@@ -25,7 +25,7 @@ fn a_query_result_schema_ingests_back_into_the_same_bigquery_types() {
     // A query result carries GoogleSQL type metadata; ingesting it must reproduce the very
     // BigQuery types it was read from.
     let arrow = crate::types::schema::convert_schema(&original).unwrap();
-    let round_tripped = arrow_schema_to_bigquery(&arrow).unwrap();
+    let round_tripped = created_table(&arrow).unwrap();
 
     let shape = |schema: &TableSchema| {
         schema
@@ -50,8 +50,6 @@ fn a_query_result_schema_ingests_back_into_the_same_bigquery_types() {
 }
 
 /// The depth bound must reject a chain of structs before a recursive walk overflows the stack.
-/// `arrow_schema_to_bigquery` also converts the fields an append took from its table, which
-/// normalization never saw, so it enforces the bound itself rather than trust its callers.
 #[test]
 fn rejects_deeply_nested_schemas() {
     let chain = |levels| {
@@ -59,43 +57,27 @@ fn rejects_deeply_nested_schemas() {
         for _ in 0..levels {
             data_type = DataType::Struct(vec![Arc::new(Field::new("child", data_type, true))].into());
         }
-        Schema::new(vec![Field::new("record", data_type, true)])
+        created_table(&Schema::new(vec![Field::new("record", data_type, true)]))
     };
-    let too_deep = chain(100);
     let bound = MAX_SCHEMA_NESTING_DEPTH.to_string();
-    for failure in [
-        normalize_schema(&too_deep).unwrap_err(),
-        arrow_schema_to_bigquery(&too_deep).unwrap_err(),
-    ] {
-        assert_failure(&failure, Status::InvalidArguments, &["nested", &bound]);
-    }
-
-    let at_the_bound = chain(MAX_SCHEMA_NESTING_DEPTH - 1);
-    normalize_schema(&at_the_bound).unwrap();
-    arrow_schema_to_bigquery(&at_the_bound).unwrap();
+    assert_failure(&chain(100).unwrap_err(), Status::InvalidArguments, &["nested", &bound]);
+    chain(MAX_SCHEMA_NESTING_DEPTH - 1).unwrap();
 }
 
 #[test]
-fn rejects_uint64_instead_of_implicitly_narrowing_it_to_int64() {
+fn rejects_uint64_instead_of_narrowing_it() {
     // An element is named by its list column: the item's own name is nothing the caller bound.
     for (name, data_type) in [
         ("value", DataType::UInt64),
         ("values", DataType::new_list(DataType::UInt64, true)),
     ] {
-        let schema = Schema::new(vec![Field::new(name, data_type, true)]);
-        for error in [
-            normalize_schema(&schema).unwrap_err(),
-            arrow_schema_to_bigquery(&schema).unwrap_err(),
-        ] {
-            assert_eq!(error.status, Status::NotImplemented);
-            assert_eq!(
-                error.message,
-                format!(
-                    "Arrow ingest field {name:?} has type UInt64, but BigQuery has no unsigned \
-                     integer type; cast it to Int64 or Decimal128(20, 0)"
-                )
-            );
-        }
+        let failure = normalize_schema(&Schema::new(vec![Field::new(name, data_type, true)])).unwrap_err();
+        let field = format!("{name:?}");
+        assert_failure(
+            &failure,
+            Status::NotImplemented,
+            &[&field, "UInt64", "cast it to Int64"],
+        );
     }
 }
 
@@ -337,7 +319,7 @@ fn rejects_lists_of_lists() {
     for inner in lists(DataType::Int64) {
         for outer in lists(inner) {
             let schema = Schema::new(vec![Field::new("matrix", outer, true)]);
-            let failure = arrow_schema_to_bigquery(&normalize_schema(&schema).unwrap()).unwrap_err();
+            let failure = created_table(&schema).unwrap_err();
             assert_eq!(failure.status, Status::NotImplemented);
             assert_eq!(
                 failure.message,
@@ -508,7 +490,7 @@ fn string_length_metadata_constrains_strings_and_bytes_alone() {
 /// two siblings differing only in case would both land in one column of an existing table.
 #[test]
 fn rejects_sibling_columns_that_differ_only_in_case() {
-    let failure = arrow_schema_to_bigquery(&Schema::new(vec![
+    let failure = created_table(&Schema::new(vec![
         Field::new("id", DataType::Int64, true),
         Field::new("name", DataType::Utf8, true),
         Field::new("ID", DataType::Int64, true),
@@ -530,9 +512,7 @@ fn rejects_sibling_columns_that_differ_only_in_case() {
         true,
     );
     assert_eq!(
-        arrow_schema_to_bigquery(&Schema::new(vec![nested]))
-            .unwrap_err()
-            .message,
+        created_table(&Schema::new(vec![nested])).unwrap_err().message,
         "BigQuery column names are case-insensitive, so column \"customer\" cannot carry both \
          \"Email\" and \"email\"; rename one of them"
     );
@@ -585,7 +565,7 @@ fn an_empty_struct_is_refused_by_its_column() {
             "inner",
         ),
     ] {
-        let failure = arrow_schema_to_bigquery(&Schema::new(vec![field])).unwrap_err();
+        let failure = created_table(&Schema::new(vec![field])).unwrap_err();
         assert_eq!(failure.status, Status::InvalidArguments);
         assert_eq!(
             failure.message,

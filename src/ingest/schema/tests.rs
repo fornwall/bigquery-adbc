@@ -40,6 +40,11 @@ fn one_column_schema(name: &str, data_type: &DataType, nullable: bool) -> Arc<Sc
     Arc::new(Schema::new(vec![Field::new(name, data_type.clone(), nullable)]))
 }
 
+/// The table an ingest of `schema` creates.
+fn created_table(schema: &Schema) -> adbc_core::error::Result<TableSchema> {
+    arrow_schema_to_bigquery(&normalize_schema(schema)?)
+}
+
 /// `batch` normalized to the schema [`normalize_schema`] makes of its own.
 fn normalize_own(batch: RecordBatch) -> adbc_core::error::Result<RecordBatch> {
     let schema = Arc::new(normalize_schema(batch.schema_ref()).unwrap());

@@ -17,13 +17,13 @@ fn ingest_metadata_must_use_the_googlesql_names_the_driver_emits() {
         (DataType::Binary, "BYTES", "BYTES"),
         (DataType::Interval(IntervalUnit::MonthDayNano), "INTERVAL", "INTERVAL"),
     ] {
-        let accepted = arrow_schema_to_bigquery(&schema_of(data_type.clone(), rich_type)).unwrap();
+        let accepted = created_table(&schema_of(data_type.clone(), rich_type)).unwrap();
         assert_eq!(accepted.fields[0].r#type, rest);
 
         if rich_type == rest {
             continue;
         }
-        let rejected = arrow_schema_to_bigquery(&schema_of(data_type, rest)).unwrap_err();
+        let rejected = created_table(&schema_of(data_type, rest)).unwrap_err();
         assert_eq!(rejected.status, Status::InvalidArguments);
         assert!(
             rejected.message.contains(rich_type),
@@ -40,27 +40,21 @@ fn ingest_rejects_scalar_metadata_that_contradicts_its_arrow_type() {
         Field::new("value", DataType::Float64, true),
         "STRING",
     )]);
-    let failure = arrow_schema_to_bigquery(&mislabelled).unwrap_err();
+    let failure = created_table(&mislabelled).unwrap_err();
     assert_failure(&failure, Status::InvalidArguments, &["incompatible"]);
 
     let unknown = Schema::new(vec![bigquery_typed(
         Field::new("value", DataType::Int64, true),
         "NOT_A_TYPE",
     )]);
-    assert_eq!(
-        arrow_schema_to_bigquery(&unknown).unwrap_err().status,
-        Status::NotImplemented
-    );
+    assert_eq!(created_table(&unknown).unwrap_err().status, Status::NotImplemented);
 
     // A composite field's metadata must describe a composite, not be quietly ignored.
     let list = Schema::new(vec![bigquery_typed(
         Field::new("values", DataType::new_list(DataType::Float64, true), true),
         "FLOAT64",
     )]);
-    assert_eq!(
-        arrow_schema_to_bigquery(&list).unwrap_err().status,
-        Status::InvalidArguments
-    );
+    assert_eq!(created_table(&list).unwrap_err().status, Status::InvalidArguments);
 
     let record = Schema::new(vec![bigquery_typed(
         Field::new(
@@ -70,10 +64,7 @@ fn ingest_rejects_scalar_metadata_that_contradicts_its_arrow_type() {
         ),
         "INT64",
     )]);
-    assert_eq!(
-        arrow_schema_to_bigquery(&record).unwrap_err().status,
-        Status::InvalidArguments
-    );
+    assert_eq!(created_table(&record).unwrap_err().status, Status::InvalidArguments);
 }
 
 #[test]
@@ -84,10 +75,10 @@ fn ingest_array_element_metadata_must_use_googlesql_names() {
             rich_type,
         )])
     };
-    let accepted = arrow_schema_to_bigquery(&list("ARRAY<FLOAT64>")).unwrap();
+    let accepted = created_table(&list("ARRAY<FLOAT64>")).unwrap();
     assert_eq!(accepted.fields[0].r#type, "FLOAT");
     assert_eq!(accepted.fields[0].mode, "REPEATED");
 
-    let rejected = arrow_schema_to_bigquery(&list("ARRAY<FLOAT>")).unwrap_err();
+    let rejected = created_table(&list("ARRAY<FLOAT>")).unwrap_err();
     assert_failure(&rejected, Status::InvalidArguments, &["FLOAT64"]);
 }

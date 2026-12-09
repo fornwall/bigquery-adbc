@@ -294,6 +294,7 @@ fn a_declared_decimal_shape_survives_a_read_and_an_ingest_back() {
 fn an_invalid_declared_decimal_shape_names_its_field() {
     for (precision, scale, reason) in [
         ("ten", "2", "both must be integers"),
+        ("0", "0", "precision must be at least 1"),
         ("80", "2", "precision 80 and scale 2 do not fit BIGNUMERIC"),
     ] {
         let field = declaring(
