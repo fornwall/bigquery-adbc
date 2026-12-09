@@ -56,6 +56,7 @@ uv run --directory integration/dbt --locked \
 
 ## Benchmarks
 
-[benchmark.py](benchmark.py) times builds with alternating drivers on generated datasets.
+[benchmark.py](benchmark.py) times builds with alternating drivers on generated datasets, all on
+the patched dbt build this suite uses.
 [benchmark_metadata.py](benchmark_metadata.py) compares BigQuery metadata views. Commands,
 workload settings and recorded results are in the [performance guide](../../docs/PERFORMANCE.md#live-dbt-workload).

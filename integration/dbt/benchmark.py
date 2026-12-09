@@ -1,4 +1,9 @@
-"""Benchmark dbt 2.0 with its opt-in Foundry and local BigQuery drivers."""
+"""Benchmark this repository's BigQuery driver against dbt's own drivers on the patched dbt build.
+
+Every driver runs on the same tools/dbt-build binary at its pinned dbt commit: this repository's
+driver loads from the build, and BIGQUERY_ADBC_USE_DBT_DRIVER selects dbt's Foundry or canonical
+driver as stock dbt resolves them.
+"""
 
 from __future__ import annotations
 
@@ -21,6 +26,16 @@ from typing import Any
 import local_driver
 from google.api_core.exceptions import GoogleAPICallError
 from google.cloud import bigquery
+from run import (
+    DBT_EXECUTABLE,
+    DBT_IDENTIFIER,
+    USE_DBT_DRIVER,
+    USE_FOUNDRY,
+    BuiltDriver,
+    build_dbt,
+    built_driver,
+    install_dbt,
+)
 
 from config import require_project
 
@@ -43,8 +58,8 @@ class JobMetrics:
 
 @dataclass(frozen=True)
 class DriverArtifact:
-    name: str
-    version: str
+    # What dbt logs after "BigQuery driver resolved: ", such as `bigquery_foundry <version>`.
+    resolution: str
     path: str
     sha256: str
 
@@ -77,19 +92,6 @@ def command(arguments: list[str], *, cwd: Path, env: dict[str, str]) -> None:
     subprocess.run(arguments, cwd=cwd, env=env, check=True)
 
 
-def stage_local_driver(cache_home: Path, library: Path | None) -> tuple[Path, str]:
-    log("\n==> Build and stage the local driver (not timed)")
-    if library is None:
-        log(f"  $ {' '.join(local_driver.BUILD_COMMAND)}")
-        library = local_driver.build()
-    destination = local_driver.cache_path(cache_home)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(library, destination)
-    digest = local_driver.sha256(destination)
-    log(f"  -> staged {destination} ({digest[:12]})")
-    return destination, digest
-
-
 def write_workload(model_count: int, row_count: int) -> None:
     if GENERATED_DIR.exists():
         # Generated under target/; holds no user files.
@@ -115,6 +117,9 @@ query-comment: "bigquery-adbc performance {{ env_var('DBT_PERF_RUN_ID') }}"
     performance:
       type: bigquery
       method: oauth
+      # dbt's default scopes include BigQuery and Drive, which gcloud's ordinary ADC grant lacks,
+      # and this driver requests them when refreshing user credentials.
+      scopes: ["https://www.googleapis.com/auth/cloud-platform"]
       project: "{{ env_var('BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT') }}"
       dataset: "{{ env_var('DBT_BIGQUERY_SCHEMA') }}"
       location: "{{ env_var('DBT_BIGQUERY_LOCATION') }}"
@@ -167,9 +172,9 @@ group by group_id, event_date
     )
 
 
-def dbt_arguments(*arguments: str, target_dir: Path, log_dir: Path) -> list[str]:
+def dbt_arguments(dbt: Path, *arguments: str, target_dir: Path, log_dir: Path) -> list[str]:
     return [
-        "dbt",
+        str(dbt),
         *arguments,
         *("--project-dir", str(GENERATED_DIR), "--profiles-dir", str(GENERATED_DIR)),
         *("--target-path", str(target_dir), "--log-path", str(log_dir), "--no-version-check"),
@@ -191,42 +196,57 @@ def mode_environment(
         "DBT_PERF_RUN_ID": run_id,
         "XDG_CACHE_HOME": str(performance_cache(mode).resolve()),
     }
-    if mode in ("foundry", "local"):
-        env["DBT_ADBC_BIGQUERY_USE_FOUNDRY"] = "1"
+    # The local driver is the build's own; the other modes resolve dbt's, as stock dbt does.
+    if mode == "local":
+        env.pop(USE_DBT_DRIVER, None)
+        env.pop(USE_FOUNDRY, None)
     else:
-        env.pop("DBT_ADBC_BIGQUERY_USE_FOUNDRY", None)
+        env[USE_DBT_DRIVER] = "1"
+        env[USE_FOUNDRY] = "1" if mode == "foundry" else "0"
     return env
 
 
-def resolved_driver(mode: str, log_path: Path, cache_home: Path) -> DriverArtifact:
-    resolutions = set(re.findall(r"BigQuery driver resolved: (\S+) (\S+)", log_path.read_text()))
+def logged_resolution(mode: str, log_path: Path) -> str:
+    resolutions = {match.strip() for match in re.findall(r"BigQuery driver resolved: (.+)", log_path.read_text())}
     if len(resolutions) != 1:
         raise RuntimeError(f"expected one {mode} driver resolution, found {resolutions}")
-    name, version = resolutions.pop()
-    expected_name = "bigquery" if mode == "upstream" else "bigquery_foundry"
-    if name != expected_name or (mode == "local" and version != local_driver.version()):
-        raise RuntimeError(f"unexpected {mode} driver resolution: {name} {version}")
-    libraries = list(cache_home.rglob(f"libadbc_driver_{name}-{version}.so"))
-    if len(libraries) != 1:
-        raise RuntimeError(f"expected one cached {mode} driver, found {libraries}")
-    path = libraries[0].resolve()
-    return DriverArtifact(name, version, str(path), local_driver.sha256(path))
+    return resolutions.pop()
+
+
+def resolved_driver(mode: str, log_path: Path, cache_home: Path, local: BuiltDriver) -> DriverArtifact:
+    resolution = logged_resolution(mode, log_path)
+    if mode == "local":
+        if f"BigQuery driver resolved: {resolution}" != local.resolution:
+            raise RuntimeError(f"unexpected {mode} driver resolution: {resolution}")
+        path = local.library
+    else:
+        name, _, version = resolution.partition(" ")
+        if name != ("bigquery" if mode == "upstream" else "bigquery_foundry"):
+            raise RuntimeError(f"unexpected {mode} driver resolution: {resolution}")
+        libraries = list(cache_home.rglob(f"libadbc_driver_{name}-{version}.so"))
+        if len(libraries) != 1:
+            raise RuntimeError(f"expected one cached {mode} driver, found {libraries}")
+        path = libraries[0].resolve()
+    return DriverArtifact(resolution, str(path), local_driver.sha256(path))
 
 
 def assert_driver_unchanged(mode: str, log_path: Path, artifact: DriverArtifact) -> None:
-    actual = resolved_driver(mode, log_path, performance_cache(mode))
-    if actual != artifact:
+    if (
+        logged_resolution(mode, log_path) != artifact.resolution
+        or local_driver.sha256(Path(artifact.path)) != artifact.sha256
+    ):
         raise RuntimeError(f"dbt changed the {mode} driver during the benchmark")
 
 
-def warm_driver(mode: str, env: dict[str, str]) -> DriverArtifact:
+def warm_driver(mode: str, env: dict[str, str], dbt: Path, local: BuiltDriver) -> DriverArtifact:
     log(f"\n==> Warm {mode} driver and verify the connection (not timed)")
     target_dir = GENERATED_DIR / "target" / f"warm-{mode}"
     log_dir = RESULTS_DIR / env["DBT_PERF_RUN_ID"] / f"warm-{mode}"
     log_dir.mkdir(parents=True, exist_ok=True)
-    command(dbt_arguments("debug", "--connection", target_dir=target_dir, log_dir=log_dir), cwd=GENERATED_DIR, env=env)
-    artifact = resolved_driver(mode, log_dir / "dbt.log", performance_cache(mode))
-    log(f"  -> {artifact.name} {artifact.version} ({artifact.sha256[:12]})")
+    arguments = dbt_arguments(dbt, "debug", "--connection", target_dir=target_dir, log_dir=log_dir)
+    command(arguments, cwd=GENERATED_DIR, env=env)
+    artifact = resolved_driver(mode, log_dir / "dbt.log", performance_cache(mode), local)
+    log(f"  -> {artifact.resolution} ({artifact.sha256[:12]})")
     return artifact
 
 
@@ -323,6 +343,7 @@ def warehouse_signature(
 def run_sample(
     *,
     client: bigquery.Client,
+    dbt: Path,
     mode: str,
     round_index: int,
     project: str,
@@ -343,7 +364,7 @@ def run_sample(
     log_dir = RESULTS_DIR / run_id / f"round-{round_index}-{mode}"
     target_dir = log_dir / "target"
     log_dir.mkdir(parents=True, exist_ok=True)
-    arguments = dbt_arguments("build", "--full-refresh", target_dir=target_dir, log_dir=log_dir)
+    arguments = dbt_arguments(dbt, "build", "--full-refresh", target_dir=target_dir, log_dir=log_dir)
     log(f"\n==> Round {round_index + 1}: {mode} driver ({dataset})")
     dataset_ref = bigquery.Dataset(f"{project}.{dataset}")
     dataset_ref.location = location
@@ -356,7 +377,9 @@ def run_sample(
             preparation_dir.mkdir(parents=True, exist_ok=True)
             log("  -> create existing relations (not timed)")
             command(
-                dbt_arguments("run", "--full-refresh", target_dir=preparation_dir / "target", log_dir=preparation_dir),
+                dbt_arguments(
+                    dbt, "run", "--full-refresh", target_dir=preparation_dir / "target", log_dir=preparation_dir
+                ),
                 cwd=GENERATED_DIR,
                 env=env | {"DBT_PERF_RUN_ID": f"{sample_run_id}-prepare"},
             )
@@ -459,16 +482,21 @@ def parse_args() -> argparse.Namespace:
         "--mode",
         choices=("both", "foundry", "upstream", "local"),
         default="both",
-        help="both compares the downloaded opt-in Foundry driver with the local driver",
+        help="both compares dbt's Foundry driver with this repository's",
     )
     parser.add_argument("--keep-datasets", action="store_true")
     parser.add_argument(
         "--existing", action="store_true", help="create the relations with dbt run before each timed build"
     )
     parser.add_argument(
+        "--dbt-archive",
+        type=Path,
+        help="use an existing tools/dbt-build archive instead of building one",
+    )
+    parser.add_argument(
         "--local-library",
         type=Path,
-        help="stage an existing release shared library instead of building the local driver",
+        help="replace the dbt build's driver library with a saved release shared library",
     )
     return parser.parse_args()
 
@@ -478,17 +506,24 @@ def main() -> int:
     project = require_project()
     if args.rounds < 1 or args.models < 1 or args.rows < 1 or args.threads < 1:
         raise RuntimeError("rounds, models, rows, and threads must all be positive")
-    if shutil.which("dbt") is None:
-        raise RuntimeError("dbt is not on PATH")
     if args.local_library is not None:
         args.local_library = args.local_library.resolve(strict=True)
         if args.mode not in ("both", "local"):
             raise RuntimeError("--local-library requires --mode both or --mode local")
-    if shutil.which("cargo") is None and args.mode in ("both", "local") and args.local_library is None:
-        raise RuntimeError("cargo is not on PATH")
-    dbt_version = subprocess.run(["dbt", "--version"], check=True, text=True, capture_output=True).stdout.strip()
-    if not dbt_version.startswith("dbt 2."):
-        raise RuntimeError(f"dbt 2.x is required; found {dbt_version}")
+
+    archive = (args.dbt_archive or build_dbt(PROJECT_DIR / ".cache" / "dbt-build")).resolve()
+    install = install_dbt(archive, PROJECT_DIR / ".cache" / "dbt" / "performance")
+    dbt = install / DBT_EXECUTABLE
+    dbt_version = subprocess.run([dbt, "--version"], check=True, text=True, capture_output=True).stdout.strip()
+    identifier = DBT_IDENTIFIER.fullmatch(dbt_version)
+    if identifier is None:
+        raise RuntimeError(f"a tools/dbt-build archive is required; found: {dbt_version}")
+    local = built_driver(install, performance_cache("local").resolve(), identifier["driver"])
+    if args.local_library is not None:
+        # A release build downloads its driver and never reads lib/bigquery-adbc/.
+        if local.downloaded:
+            raise RuntimeError("--local-library requires a non-release dbt build, which loads its packaged library")
+        shutil.copy2(args.local_library, local.library)
 
     def git(*arguments: str) -> str:
         return subprocess.run(
@@ -498,7 +533,7 @@ def main() -> int:
     environment = {
         "platform": platform.platform(),
         "python": platform.python_version(),
-        "dbt_path": shutil.which("dbt"),
+        "dbt_archive": str(archive),
         "git_revision": git("rev-parse", "HEAD").strip(),
         "git_status": git("status", "--short").splitlines(),
     }
@@ -521,10 +556,6 @@ def main() -> int:
     write_workload(args.models, args.rows)
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
-    local_artifact: tuple[Path, str] | None = None
-    if "local" in modes:
-        local_artifact = stage_local_driver(performance_cache("local"), args.local_library)
-
     artifacts = {
         mode: warm_driver(
             mode,
@@ -536,11 +567,11 @@ def main() -> int:
                 threads=args.threads,
                 run_id=run_id,
             ),
+            dbt,
+            local,
         )
         for mode in modes
     }
-    if local_artifact is not None and artifacts["local"].sha256 != local_artifact[1]:
-        raise RuntimeError("dbt replaced the staged local driver during warmup")
     if "foundry" in artifacts and "local" in artifacts and artifacts["foundry"].sha256 == artifacts["local"].sha256:
         raise RuntimeError("Foundry and local caches contain the same driver binary")
 
@@ -551,6 +582,7 @@ def main() -> int:
         for mode in reversed(modes) if round_index % 2 else modes:
             sample = run_sample(
                 client=client,
+                dbt=dbt,
                 mode=mode,
                 round_index=round_index,
                 project=project,
@@ -565,11 +597,6 @@ def main() -> int:
                 existing=args.existing,
             )
             samples.append(sample)
-
-    if local_artifact is not None:
-        path, digest = local_artifact
-        if local_driver.sha256(path) != digest:
-            raise RuntimeError("dbt replaced the staged local driver during the benchmark")
 
     output = RESULTS_DIR / run_id / "results.json"
     output.parent.mkdir(parents=True, exist_ok=True)

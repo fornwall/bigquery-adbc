@@ -46,7 +46,9 @@ rounds with alternating driver order. Each sample starts a new dbt process and c
 cache hits and aggregate results. Setup and dataset creation occur outside the timed build.
 
 Configure [live test credentials](../CONTRIBUTING.md#live-tests) and a project that can create
-datasets. The default comparison uses dbt's opt-in Foundry driver and a local release build.
+datasets. Every driver runs on the [patched dbt build](../tools/dbt-build/build.sh) at its pinned
+dbt commit, so only the driver differs. The default comparison uses dbt's Foundry driver and the
+release library the build carries.
 
 ```sh
 export BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT=my-test-project
@@ -55,19 +57,21 @@ uv run --directory integration/dbt --locked benchmark.py --existing
 uv run --directory integration/dbt --locked benchmark_metadata.py --include-materialized-view
 ```
 
-`--existing` prepares the tables before timing. Select the driver with `--mode`, use
-`--local-library` for a saved library, or adjust `--rounds`, `--models`, `--rows` and `--threads`.
+`--existing` prepares the tables before timing. Select drivers with `--mode`, where `upstream` is
+dbt's canonical driver. `--dbt-archive` reuses a build and `--local-library` swaps a saved library
+into it. Adjust the workload with `--rounds`, `--models`, `--rows` and `--threads`.
 `DBT_BIGQUERY_LOCATION` selects the region. Samples, driver hashes and dbt artifacts are under
 `integration/dbt/logs/performance/`. The metadata benchmark compares paired `tables.get` requests
 with `BASIC` and `FULL` views on the same relations.
 
-For dbt 2.0.9 in `US`, each build ran 13 CTAS and 26 SELECT jobs without cache hits. Wall times
-below are medians and ranges of three runs per driver. Warehouse execution overlaps across jobs.
+For the build at dbt `27e9c3d174` in `US`, each build ran 13 CTAS and 26 SELECT jobs without cache
+hits. Wall times below are medians and ranges of three runs per driver. Warehouse execution
+overlaps across jobs.
 
-| Dataset | Foundry `0.21.0.dev+dbt0.1.5` | bigquery-adbc |
+| Dataset | Foundry `0.21.0.dev+dbt0.1.16` | bigquery-adbc |
 | --- | ---: | ---: |
-| Fresh | 23.92 s (23.39–28.62) | 8.64 s (8.39–10.31) |
-| Existing tables | 25.39 s (24.86–28.16) | 10.23 s (9.78–17.43) |
+| Fresh | 22.94 s (22.53–27.00) | 9.46 s (9.37–9.72) |
+| Existing tables | 21.44 s (21.29–21.86) | 8.82 s (8.29–9.13) |
 
 ## Reading and writing batches
 

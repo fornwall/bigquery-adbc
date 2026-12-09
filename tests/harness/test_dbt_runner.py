@@ -20,6 +20,7 @@ from run import (
     LIBRARY_NAME,
     NESTED_COLUMN_DESCRIPTIONS,
     READ_PATH_EVENTS,
+    BuiltDriver,
     assert_adapter_response_contract,
     assert_canonical_incremental_adapter_response,
     assert_dbt_driver_resolution,
@@ -228,49 +229,66 @@ class BuiltDbtTest(unittest.TestCase):
 
 
 class BenchmarkDriverSelectionTest(unittest.TestCase):
-    def test_modes_override_inherited_opt_in_and_isolate_caches(self) -> None:
+    def test_modes_override_inherited_selection_and_isolate_caches(self) -> None:
+        expected = {
+            "local": {"BIGQUERY_ADBC_USE_DBT_DRIVER": None, "DBT_ADBC_BIGQUERY_USE_FOUNDRY": None},
+            "foundry": {"BIGQUERY_ADBC_USE_DBT_DRIVER": "1", "DBT_ADBC_BIGQUERY_USE_FOUNDRY": "1"},
+            "upstream": {"BIGQUERY_ADBC_USE_DBT_DRIVER": "1", "DBT_ADBC_BIGQUERY_USE_FOUNDRY": "0"},
+        }
         caches = set()
         for inherited in ("1", "0"):
-            for mode in ("foundry", "local", "upstream"):
+            for mode, variables in expected.items():
                 with (
                     self.subTest(inherited=inherited, mode=mode),
-                    mock.patch.dict(os.environ, {"DBT_ADBC_BIGQUERY_USE_FOUNDRY": inherited}),
+                    mock.patch.dict(os.environ, dict.fromkeys(variables, inherited)),
                 ):
                     env = benchmark.mode_environment(
                         mode, project="project", location="US", dataset="dataset", threads=8, run_id="run"
                     )
-                    if mode == "upstream":
-                        self.assertNotIn("DBT_ADBC_BIGQUERY_USE_FOUNDRY", env)
-                    else:
-                        self.assertEqual(env["DBT_ADBC_BIGQUERY_USE_FOUNDRY"], "1")
+                    self.assertEqual({name: env.get(name) for name in variables}, variables)
                     caches.add(env["XDG_CACHE_HOME"])
         self.assertEqual(len(caches), 3)
 
-    def test_resolved_driver_checks_channel_version_and_binary(self) -> None:
+    def test_the_local_driver_is_the_builds_and_the_others_are_dbts(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            cache = Path(directory)
-            log_path = cache / "dbt.log"
-            library = cache / f"libadbc_driver_bigquery_foundry-{benchmark.local_driver.version()}.so"
-            library.write_bytes(b"original driver")
-            marker = f"BigQuery driver resolved: bigquery_foundry {benchmark.local_driver.version()}"
-            log_path.write_text(f"[debug]: {marker}\n[debug]: {marker}\n")
-            artifact = benchmark.resolved_driver("local", log_path, cache)
-            self.assertEqual(artifact.path, str(library))
-            with self.assertRaisesRegex(RuntimeError, "unexpected upstream driver resolution"):
-                benchmark.resolved_driver("upstream", log_path, cache)
-            with mock.patch("benchmark.performance_cache", return_value=cache):
+            root = Path(directory)
+            log_path = root / "dbt.log"
+            installed = root / "lib" / "bigquery-adbc" / LIBRARY_NAME
+            installed.parent.mkdir(parents=True)
+            installed.write_bytes(b"this repository's driver")
+            local = BuiltDriver(installed, f"BigQuery driver resolved: installed {installed}", downloaded=False)
+            foundry = root / "cache" / "libadbc_driver_bigquery_foundry-0.1.so"
+            foundry.parent.mkdir()
+            foundry.write_bytes(b"dbt's Foundry driver")
+
+            log_path.write_text(f"[debug]: {local.resolution}\n[debug]: {local.resolution}\n")
+            artifact = benchmark.resolved_driver("local", log_path, root / "cache", local)
+            self.assertEqual(artifact.path, str(installed))
+            for mode in ("foundry", "upstream"):
+                with self.subTest(mode=mode), self.assertRaisesRegex(RuntimeError, f"unexpected {mode} driver"):
+                    benchmark.resolved_driver(mode, log_path, root / "cache", local)
+            benchmark.assert_driver_unchanged("local", log_path, artifact)
+            installed.write_bytes(b"replacement driver")
+            with self.assertRaisesRegex(RuntimeError, "changed the local driver"):
                 benchmark.assert_driver_unchanged("local", log_path, artifact)
-                library.write_bytes(b"replacement driver")
-                with self.assertRaisesRegex(RuntimeError, "changed the local driver"):
-                    benchmark.assert_driver_unchanged("local", log_path, artifact)
-            log_path.write_text("BigQuery driver resolved: bigquery_foundry other-version\n")
-            with self.assertRaisesRegex(RuntimeError, "unexpected local driver resolution"):
-                benchmark.resolved_driver("local", log_path, cache)
+
+            log_path.write_text("[debug]: BigQuery driver resolved: bigquery_foundry 0.1\n")
+            artifact = benchmark.resolved_driver("foundry", log_path, root / "cache", local)
+            self.assertEqual(artifact.path, str(foundry.resolve()))
+            for mode in ("local", "upstream"):
+                with self.subTest(mode=mode), self.assertRaisesRegex(RuntimeError, f"unexpected {mode} driver"):
+                    benchmark.resolved_driver(mode, log_path, root / "cache", local)
+            log_path.write_text("[debug]: BigQuery driver resolved: bigquery_foundry 0.2\n")
+            with self.assertRaisesRegex(RuntimeError, "changed the foundry driver"):
+                benchmark.assert_driver_unchanged("foundry", log_path, artifact)
+            with self.assertRaisesRegex(RuntimeError, "expected one cached foundry driver"):
+                benchmark.resolved_driver("foundry", log_path, root / "cache", local)
 
     def test_missing_or_mixed_resolution_fails(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             cache = Path(directory)
             log_path = cache / "dbt.log"
+            local = BuiltDriver(cache / LIBRARY_NAME, "BigQuery driver resolved: installed x", downloaded=False)
             for content in (
                 "no driver was loaded",
                 "BigQuery driver resolved: bigquery_foundry 1\nBigQuery driver resolved: bigquery_foundry 2\n",
@@ -278,7 +296,7 @@ class BenchmarkDriverSelectionTest(unittest.TestCase):
                 with self.subTest(content=content):
                     log_path.write_text(content)
                     with self.assertRaisesRegex(RuntimeError, "expected one foundry driver resolution"):
-                        benchmark.resolved_driver("foundry", log_path, cache)
+                        benchmark.resolved_driver("foundry", log_path, cache, local)
 
     def test_a_sample_that_fails_before_its_run_creates_no_dataset(self) -> None:
         client = mock.Mock()
@@ -288,6 +306,7 @@ class BenchmarkDriverSelectionTest(unittest.TestCase):
             with mock.patch("benchmark.RESULTS_DIR", results), self.assertRaises(OSError):
                 benchmark.run_sample(
                     client=client,
+                    dbt=Path("dbt"),
                     mode="local",
                     round_index=0,
                     project="project",
