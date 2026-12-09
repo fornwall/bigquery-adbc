@@ -9,11 +9,11 @@ import concurrent.futures
 from contextlib import closing
 
 import duckdb
-import extension
 import pytest
+
+import extension
 import sql
 from sql import Session
-
 from tests.conftest import ATTACHED_CATALOG, NewTable, Table
 
 # `duckdb_settings()` reports every value as a string, alongside the type DuckDB parses it as,

@@ -15,12 +15,19 @@ import pytest
 import bigquery_adbc as driver
 from bigquery_adbc import dbapi
 
+pytestmark = pytest.mark.wheel
+
 
 def test_installed_distribution_metadata() -> None:
     distribution = importlib.metadata.distribution("bigquery-adbc")
 
     assert distribution.version == driver.__version__
     assert distribution.metadata["Name"] == "bigquery-adbc"
+    # Redistributing the driver requires its dependencies' notices.
+    licenses = {"LICENSE", "NOTICE", "licenses/THIRD_PARTY_LICENSES.txt", "licenses/RUST-STD.html"}
+    assert set(distribution.metadata.get_all("License-File")) == licenses
+    for name in licenses:
+        assert distribution.read_text(f"licenses/{name}"), name
 
 
 def _offline_options(**options: object) -> dict[str, object]:

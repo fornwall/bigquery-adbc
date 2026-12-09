@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import tomllib
 
-import profiles
 import pytest
+
+import profiles
 
 
 @pytest.mark.parametrize(

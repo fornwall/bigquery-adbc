@@ -16,9 +16,10 @@ from pathlib import Path
 from typing import NamedTuple
 
 import duckdb
+import pytest
+
 import extension
 import profiles
-import pytest
 import sql
 from sql import Session
 

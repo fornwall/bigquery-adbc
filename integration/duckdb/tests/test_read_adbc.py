@@ -9,6 +9,7 @@ from typing import Any
 
 import duckdb
 import pytest
+
 import sql
 from sql import Session
 

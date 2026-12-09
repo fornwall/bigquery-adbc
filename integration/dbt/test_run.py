@@ -16,6 +16,8 @@ from typing import ClassVar
 from unittest import mock
 
 from google.api_core.exceptions import NotFound, ServiceUnavailable
+
+import benchmark
 from run import (
     DBT_EXECUTABLE,
     DBT_IDENTIFIER,
@@ -39,8 +41,6 @@ from run import (
     install_dbt,
     owned_datasets,
 )
-
-import benchmark
 
 
 class FakeBigQuery:

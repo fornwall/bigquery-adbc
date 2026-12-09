@@ -23,9 +23,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-import local_driver
 from google.api_core.exceptions import GoogleAPICallError
 from google.cloud import bigquery
+
+import local_driver
+from config import require_project
 from run import (
     DBT_EXECUTABLE,
     DBT_IDENTIFIER,
@@ -36,8 +38,6 @@ from run import (
     built_driver,
     install_dbt,
 )
-
-from config import require_project
 
 PROJECT_DIR = Path(__file__).resolve().parent
 GENERATED_DIR = PROJECT_DIR / "target" / "performance" / "workload"

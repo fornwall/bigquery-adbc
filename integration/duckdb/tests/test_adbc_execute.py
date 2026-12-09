@@ -11,9 +11,9 @@ from collections.abc import Callable
 
 import duckdb
 import pytest
+
 import sql
 from sql import Session
-
 from tests.conftest import NewTable, Table
 
 # Same location as the run's datasets, so one job can read across them.

@@ -12,9 +12,9 @@ from datetime import date
 
 import duckdb
 import pytest
+
 import sql
 from sql import Session
-
 from tests.conftest import ATTACHED_CATALOG, MakeProfile, NewTable
 
 # A second catalog alias, for the tests that attach the same project twice.

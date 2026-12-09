@@ -11,9 +11,9 @@ from pathlib import Path
 
 import duckdb
 import pytest
+
 import sql
 from sql import Session
-
 from tests.conftest import ATTACHED_CATALOG, NewTable, Table
 
 # DuckDB streams an attached-catalog write in chunks of this many rows.

@@ -20,11 +20,11 @@ from pathlib import Path
 from urllib.parse import quote
 
 import google.auth
-import local_driver
 from google.api_core.exceptions import GoogleAPICallError, NotFound
 from google.auth.transport.requests import AuthorizedSession
 from google.cloud import bigquery
 
+import local_driver
 from config import require_project
 
 PROJECT_DIR = Path(__file__).resolve().parent

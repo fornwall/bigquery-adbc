@@ -108,11 +108,9 @@ else
       echo "error: on Windows, pass --driver-archive" >&2
       exit 2
     fi
-    driver_archive=$(
-      cd "$root"
-      uv run --project python --locked python tools/package_native.py \
-        --output-dir "$work/driver" | tail -n 1
-    )
+    uv run "$root/tools/generate_licenses.py"
+    uv build --wheel --clear --out-dir "$work/wheel" "$root"
+    driver_archive=$(uv run "$root/tools/package_native.py" "$work"/wheel/*.whl --output-dir "$work/driver" | tail -n 1)
   fi
   mkdir -p "$stage/lib/bigquery-adbc"
   copy_from_driver_archive "$stage/lib/bigquery-adbc" "$library"
@@ -124,8 +122,8 @@ licenses=(LICENSE NOTICE licenses/THIRD_PARTY_LICENSES.txt licenses/RUST-STD.htm
 if [ -n "$driver_archive" ]; then
   copy_from_driver_archive "$stage/licenses/bigquery-adbc" "${licenses[@]}"
 else
-  (cd "$root" && uv run --project python --locked python tools/generate_licenses.py > /dev/null)
-  cp "${licenses[@]/#/$root/python/}" "$stage/licenses/bigquery-adbc/"
+  uv run "$root/tools/generate_licenses.py"
+  cp "${licenses[@]/#/$root/}" "$stage/licenses/bigquery-adbc/"
 fi
 
 source_dir=$work/dbt

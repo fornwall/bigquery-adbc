@@ -66,7 +66,7 @@ BENCH_COUNT=wide/decode/1024 /usr/bin/time -f '%e' taskset -c 8 /path/to/rest_ro
   37,376 bytes. The AArch64 wheel uses GNU ld and applies only the path remapping.
 - Keep compiler unwind support for the C boundary and overflow checks for Arrow indexing. Package
   settings and wheel linker flags are in [Cargo.toml](../Cargo.toml) and
-  [pyproject.toml](../python/pyproject.toml).
+  [pyproject.toml](../pyproject.toml).
 
 To inspect the linked dependency features for a release target:
 

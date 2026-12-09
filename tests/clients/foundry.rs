@@ -28,7 +28,6 @@ fn build_wheel(directory: &Path) -> PathBuf {
         Command::new("uv")
             .args(["build", "--wheel", "--out-dir"])
             .arg(directory)
-            .arg("python")
             .current_dir(REPOSITORY_ROOT)
             .env("CARGO_TARGET_DIR", target_directory)
             .env_remove("BIGQUERY_ADBC_BUILD_LIBRARY")

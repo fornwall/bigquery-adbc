@@ -10,19 +10,12 @@
 __pycache__/
 .pytest_cache/
 .ruff_cache/
-*.egg-info/
-*.py[cod]
+.venv/
 
-/logs/
-
-/.venv-wheel-test/
-/.venv/
 /dist/
 /wheelhouse/
-/python/build/
-# Builds generate the dependency license notices; see python/_licenses.py.
-/python/licenses/
-/python/dist/
-/python/.venv/
+# Written by tools/generate_licenses.py.
+/licenses/
+/logs/
 
 .claude/

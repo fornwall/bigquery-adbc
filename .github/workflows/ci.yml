@@ -129,14 +129,9 @@ jobs:
           path: fuzz/artifacts/
           if-no-files-found: ignore
 
-  # Exercise stdlib compatibility on the oldest and newest supported Python versions.
   python-tests:
-    name: Python tests (${{ matrix.python-version }})
+    name: Python tests
     runs-on: ubuntu-26.04
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.11", "3.15"]
 
     steps:
       - *checkout
@@ -146,12 +141,11 @@ jobs:
         with:
           version: "0.13.13"
 
-      # The DuckDB suites pin `3.15+gil`, a request uv can satisfy but will not download.
-      - name: Install the Python version the DuckDB suites pin
+      # The integration suites pin `3.15+gil`, a request uv can satisfy but will not download.
+      - name: Install the newest supported Python
         run: uv python install 3.15
 
       - name: Python, shell, workflow, and link lint
-        if: matrix.python-version == '3.15'
         run: |
           scripts/run-python-lint.sh
           scripts/check-doc-links.py
@@ -159,9 +153,10 @@ jobs:
           go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -color
 
       - name: Offline Python tests
-        env:
-          BIGQUERY_ADBC_WHEEL_PYTHON: ${{ matrix.python-version }}
         run: scripts/run-offline-python-tests.sh
+
+      - name: Package tests on the oldest supported Python
+        run: uv run --isolated --locked --python 3.11 pytest -q
 
   # Build from the sdist, then test with the released and pinned driver managers.
   # This catches missing source files and undeclared runtime dependencies.
@@ -182,32 +177,25 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      # uv builds the wheel from the sdist by default. The sdist build generates the dependency
-      # license notices, so a dependency without complete license text fails here.
+      # A dependency without complete license text fails here.
+      - name: Generate the dependency license notices
+        run: python3 tools/generate_licenses.py
+
+      # uv builds the wheel from the sdist.
       - name: Build the source distribution and wheel
-        run: uv build --out-dir dist python
+        run: uv build
 
       # Use only declared dependencies and pytest, as a fresh installation would.
       - name: Test the installed wheel with the released adbc-driver-manager
-        run: |
-          . scripts/lib/built-wheel.sh
-          wheel=$(built_wheel dist)
-          uv venv .venv-wheel-test
-          uv pip install --python .venv-wheel-test/bin/python \
-            "${wheel}[dbapi]" pytest
-          uv pip check --python .venv-wheel-test/bin/python
-          .venv-wheel-test/bin/python -m pytest -q -p no:cacheprovider \
-            python/tests/test_installed_wheel.py
+        run: >-
+          uv run --isolated --no-project --with "$(echo dist/*.whl)[dbapi]" --with pytest
+          pytest -q -m wheel python/tests/test_installed_wheel.py
 
       - name: Test the installed wheel with the locked adbc-driver-manager
         run: |
-          uv export --project python --locked --no-dev --no-emit-project --no-hashes \
-            --output-file .venv-wheel-test/pinned-requirements.txt
-          uv pip install --python .venv-wheel-test/bin/python \
-            --requirements .venv-wheel-test/pinned-requirements.txt
-          uv pip check --python .venv-wheel-test/bin/python
-          .venv-wheel-test/bin/python -m pytest -q -p no:cacheprovider \
-            python/tests/test_installed_wheel.py
+          uv sync --locked --no-install-project
+          uv pip install --no-deps dist/*.whl
+          uv run --no-sync pytest -q -m wheel python/tests/test_installed_wheel.py
 
       # Also reject non-release tags selected through workflow_dispatch.
       - name: Check the release tag matches the package version

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import contextlib
 import os
-import re
 import secrets
 import time
 from collections.abc import Callable, Iterator
@@ -14,16 +13,12 @@ from typing import Any, TypeVar
 import adbc_driver_manager
 import pyarrow as pa
 import pytest
-from bigquery_backend import emulator_options, integration_project
 
 import bigquery_adbc as driver
 from bigquery_adbc import dbapi
 
 pytestmark = pytest.mark.bigquery
 
-_DATASET_PREFIX = "bigquery_adbc_py_"
-_OWNER_LABEL = ("bigquery_adbc", "python_tests")
-_RUN_LABEL_KEY = "run_id"
 _METADATA_TIMEOUT_SECONDS = 45
 _QUERY_ID_KEY = b"BIGQUERY:query_id"
 _STATEMENT_TYPE_KEY = b"BIGQUERY:statistics:query:statement_type"
@@ -36,16 +31,27 @@ def _identifier(value: str) -> str:
     return f"`{value}`"
 
 
-def _string_literal(value: str) -> str:
-    return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
-
-
 def _uri(project: str) -> str:
     return f"bigquery:///{project}"
 
 
 def _db_options(dataset: str | None = None) -> dict[str, str]:
-    options = emulator_options()
+    """Return options for real BigQuery, or for the emulator the environment names."""
+    rest = os.environ.get("ADBC_BIGQUERY_EMULATOR_REST_ENDPOINT")
+    storage = os.environ.get("ADBC_BIGQUERY_EMULATOR_STORAGE_ENDPOINT")
+    # With only one endpoint, the rest of the traffic would go to Google.
+    if bool(rest) != bool(storage):
+        raise RuntimeError("set both ADBC_BIGQUERY_EMULATOR_REST_ENDPOINT and ADBC_BIGQUERY_EMULATOR_STORAGE_ENDPOINT")
+    options = {}
+    if rest and storage:
+        options = {
+            "bigquery.auth_type": "anonymous",
+            "bigquery.endpoint": rest,
+            "bigquery.storage_endpoint": storage,
+            "bigquery.gcs_endpoint": rest,
+            "bigquery.dataproc_endpoint": rest,
+            "bigquery.vertex_endpoint": rest,
+        }
     if dataset is not None:
         options[driver.DatabaseOptions.DATASET_ID] = dataset
     return options
@@ -64,74 +70,19 @@ def _execute_update(project: str, sql: str) -> int:
         return statement.execute_update()
 
 
-def _dataset_exists(project: str, dataset: str) -> bool:
-    """Asks the dataset itself: INFORMATION_SCHEMA can lag a CREATE that landed late."""
-    with _connect(project) as connection:
-        try:
-            connection.adbc_connection.set_options(**{driver.ConnectionOptions.CURRENT_DB_SCHEMA: dataset})
-        except adbc_driver_manager.ProgrammingError as error:
-            if error.status_code == adbc_driver_manager.AdbcStatusCode.NOT_FOUND:
-                return False
-            raise
-    return True
-
-
-def _dataset_label_value(project: str, dataset: str) -> str | None:
-    sql = f"""
-        SELECT option_value
-        FROM {_identifier(project)}.`region-us`.INFORMATION_SCHEMA.SCHEMATA_OPTIONS
-        WHERE schema_name = {_string_literal(dataset)}
-          AND option_name = 'labels'
-    """
-    with _connect(project) as connection, connection.cursor() as cursor:
-        cursor.execute(sql)
-        row = cursor.fetchone()
-    return None if row is None else row[0]
-
-
-def _cleanup_dataset(project: str, dataset: str, run_label: str) -> None:
-    expected_dataset = _DATASET_PREFIX + run_label
-    if dataset != expected_dataset or not re.fullmatch(r"[a-z0-9_]+", dataset):
-        raise RuntimeError(f"refusing to clean up unsafe dataset ID: {dataset!r}")
-    if not _dataset_exists(project, dataset):
-        return
-
-    labels = _dataset_label_value(project, dataset) or ""
-    for key, value in (_OWNER_LABEL, (_RUN_LABEL_KEY, run_label)):
-        if not re.search(rf'STRUCT\(\s*"{re.escape(key)}"\s*,\s*"{re.escape(value)}"\s*\)', labels):
-            raise RuntimeError(f"refusing to clean up {project}.{dataset}: ownership labels do not match")
-
-    _execute_update(project, f"DROP SCHEMA {_identifier(f'{project}.{dataset}')} CASCADE")
-
-
 @pytest.fixture(scope="session")
 def bigquery_dataset() -> Iterator[tuple[str, str]]:
-    if os.environ.get("ADBC_BIGQUERY_RUN_INTEGRATION") != "1":
-        pytest.skip("set ADBC_BIGQUERY_RUN_INTEGRATION=1 to run BigQuery tests")
-
-    project = integration_project()
-
-    run_label = (datetime.now(UTC).strftime("%Y%m%d_%H%M%S") + f"_{os.getpid()}_{secrets.token_hex(4)}").lower()
-    dataset = _DATASET_PREFIX + run_label
-    # Owned before the CREATE: a request that fails on the client can still land in BigQuery.
+    """Create a dataset for the run and delete it afterwards."""
+    project = os.environ["BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT"]
+    dataset = f"bigquery_adbc_py_{datetime.now(UTC):%Y%m%d_%H%M%S}_{secrets.token_hex(4)}"
+    path = _identifier(f"{project}.{dataset}")
+    # A CREATE that fails on the client can still land in BigQuery, so drop the dataset either way.
     try:
-        _execute_update(
-            project,
-            f"""
-                CREATE SCHEMA {_identifier(f"{project}.{dataset}")}
-                OPTIONS (
-                    location = 'US',
-                    default_table_expiration_days = 1,
-                    labels = [
-                        ({_string_literal(_OWNER_LABEL[0])}, {_string_literal(_OWNER_LABEL[1])}),
-                        ({_string_literal(_RUN_LABEL_KEY)}, {_string_literal(run_label)})
-                    ]
-                )
-            """,
-        )
+        # If the process is killed, its tables expire.
+        _execute_update(project, f"CREATE SCHEMA {path} OPTIONS (location = 'US', default_table_expiration_days = 1)")
         yield project, dataset
     finally:
-        _cleanup_dataset(project, dataset, run_label)
+        _execute_update(project, f"DROP SCHEMA IF EXISTS {path} CASCADE")
 
 
 @contextlib.contextmanager

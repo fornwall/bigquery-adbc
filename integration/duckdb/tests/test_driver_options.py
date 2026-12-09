@@ -12,9 +12,9 @@ from threading import Thread
 
 import duckdb
 import pytest
+
 import sql
 from sql import Session
-
 from tests.conftest import MakeProfile
 
 # `INFORMATION_SCHEMA.TABLES` is a dataset-scoped view, so an unqualified

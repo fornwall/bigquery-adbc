@@ -1,0 +1,214 @@
+[build-system]
+requires = ["hatchling>=1.33"]
+build-backend = "hatchling.build"
+
+[project]
+name = "bigquery-adbc"
+dynamic = ["version"]
+description = "Arrow-native BigQuery access for Python: a Rust ADBC driver with a DB-API 2.0 interface"
+readme = "python/README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+# tools/generate_licenses.py writes the notices of the driver's dependencies to licenses/.
+license-files = ["LICENSE", "NOTICE", "licenses/*"]
+authors = [
+    { name = "Fredrik Fornwall" },
+]
+keywords = ["adbc", "arrow", "bigquery", "database", "dbapi", "google-cloud", "sql"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Programming Language :: Rust",
+    "Topic :: Database",
+    "Topic :: Database :: Front-Ends",
+    "Typing :: Typed",
+]
+dependencies = [
+    "adbc-driver-manager>=1.13,<2",
+]
+
+[project.optional-dependencies]
+# The manager's dbapi extra also installs pandas; this Arrow API needs only PyArrow.
+dbapi = [
+    "pyarrow>=26.0.1",
+]
+# Everything needed for `Cursor.fetch_df()`, including the DB-API facade.
+pandas = [
+    "pandas",
+    "pyarrow>=26.0.1",
+]
+
+[project.urls]
+Homepage = "https://github.com/fornwall/bigquery-adbc"
+Documentation = "https://github.com/fornwall/bigquery-adbc/blob/main/docs/REFERENCE.md"
+Repository = "https://github.com/fornwall/bigquery-adbc"
+Issues = "https://github.com/fornwall/bigquery-adbc/issues"
+Changelog = "https://github.com/fornwall/bigquery-adbc/blob/main/CHANGELOG.md"
+
+[dependency-groups]
+dev = [
+    "hatchling>=1.33",
+    "pyarrow>=26.0.1",
+    "pyrefly>=1.5.3",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.hatch.version]
+path = "Cargo.toml"
+
+# Cargo needs the source of every target that Cargo.toml declares, even those it does not build.
+[tool.hatch.build.targets.sdist]
+only-include = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+    "benches",
+    "python/src",
+    "src",
+    "tools/generate_python_options.rs",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["python/src/bigquery_adbc"]
+
+# hatch_build.py compiles the driver.
+[tool.hatch.build.targets.wheel.hooks.custom]
+
+[tool.uv]
+# Reinstall the editable package when its version, which Cargo.toml holds, changes.
+cache-keys = [{ file = "pyproject.toml" }, { file = "Cargo.toml" }]
+
+[tool.pyrefly]
+python-version = "3.11"
+# Fail local and CI checks on warnings as well as errors.
+min-severity = "warn"
+strict-callable-subtyping = true
+strict-partial-subtyping = true
+project-includes = [
+    "hatch_build.py",
+    "python/src",
+    # Type-checks the public API's accepted argument types.
+    "python/tests/test_api.py",
+    "tools/generate_licenses.py",
+    "integration/duckdb/extension.py",
+    "integration/duckdb/profiles.py",
+    "integration/duckdb/sql.py",
+    "integration/dbt/run.py",
+    "integration/dbt/benchmark.py",
+    "integration/dbt/benchmark_metadata.py",
+    "integration/dbt/local_driver.py",
+]
+# The default excludes would skip every file of a worktree below an ignored directory.
+disable-project-excludes-heuristics = true
+search-path = [
+    "python/src",
+    "integration/foundry-validation",
+    "integration/dbt",
+    "integration/duckdb",
+]
+# The integration suites are uv projects of their own, whose dependencies are not installed here.
+ignore-missing-imports = ["adbc_drivers_validation.*", "duckdb.*", "google.*"]
+
+[tool.pyrefly.errors]
+direct-abstract-base-instantiation = "error"
+method-assign = "error"
+open-unpacking = "error"
+potential-bad-keyword-argument = "error"
+unreachable = "error"
+unused-ignore = "error"
+unused-type-ignore = "error"
+
+[tool.pytest.ini_options]
+testpaths = ["python/tests"]
+addopts = ["--strict-markers", "-m", "not bigquery and not wheel"]
+markers = [
+    "bigquery: queries BigQuery or the configured emulator; run with scripts/run-python-tests.sh",
+    "wheel: needs the package installed from a wheel",
+]
+
+[tool.ruff]
+# Long enough for the generated `_options.py`, whose longest constant lines exceed 100.
+line-length = 120
+src = ["python/src", "integration/dbt", "integration/duckdb"]
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # import sorting
+    "UP",   # pyupgrade: no syntax older than requires-python
+    "B",    # bugbear: likely bugs, not style
+    "BLE",  # blind `except Exception`, which must be justified with a noqa reason
+    "C4",   # comprehension rewrites
+    "SIM",  # simplifiable constructs
+    "RET",  # return-statement simplifications
+    "PIE",  # miscellaneous lints
+    "PGH",  # require specific suppression codes
+    "PLE",  # pylint errors
+    "PLW1510", # require explicit subprocess failure handling
+    "PT012", # keep exception assertions focused on one operation
+    "PTH",  # prefer pathlib over os.path
+    "FA",   # `from __future__ import annotations` where the file needs it
+    "TID",  # tidy imports: no relative imports beyond the current package
+    "DTZ",  # timezone-naive datetime calls
+    "LOG",  # logging misuse
+    "G",    # logging format-string misuse
+    "YTT",  # sys.version misuse
+    "EXE",  # shebang/executable-bit mismatches
+    "SLOT", # __slots__ on subclasses of immutables
+    "T10",  # debugger statements
+    "FURB", # modernizations
+    "RUF",  # ruff's own rules, including stale-noqa detection
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests may use `assert False` to mark unreachable paths.
+"**/tests/**" = ["B011"]
+
+[tool.ruff.format]
+# Generated by Rust; cargo test --all-features checks the canonical rendering.
+exclude = ["_options.py"]
+
+[tool.cibuildwheel]
+# The wheel does not use the Python ABI, so one build serves every supported Python version.
+build = "cp311-*"
+skip = "*-musllinux_*"
+archs = ["native"]
+build-frontend = "uv"
+build-verbosity = 1
+before-build = "python {package}/tools/generate_licenses.py"
+test-requires = ["pytest"]
+test-extras = ["dbapi"]
+test-command = "python -m pytest -q -m wheel {package}/python/tests/test_installed_wheel.py"
+
+[tool.cibuildwheel.linux]
+manylinux-x86_64-image = "manylinux_2_28"
+manylinux-aarch64-image = "manylinux_2_28"
+# `rustup toolchain install` reads rust-toolchain.toml.
+before-all = "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none && rustup toolchain install"
+# Fixed container paths allow registry and git-checkout path remapping.
+# Size measurements are in docs/BINARY-SIZE.md.
+environment = { CARGO_HOME="/opt/bigquery-adbc/cargo", CARGO_TARGET_DIR="/tmp/bigquery-adbc-target", RUSTUP_HOME="/opt/bigquery-adbc/rustup", PATH="/opt/bigquery-adbc/cargo/bin:$PATH", RUSTFLAGS="--remap-path-prefix=/opt/bigquery-adbc/cargo/registry/src/= --remap-path-prefix=/opt/bigquery-adbc/cargo/git/checkouts/=" }
+
+# Only x86-64's default linker, rust-lld, accepts --icf; aarch64 links with GNU ld.
+[[tool.cibuildwheel.overrides]]
+select = "*-manylinux_x86_64"
+inherit.environment = "append"
+environment = { RUSTFLAGS="$RUSTFLAGS -Clink-arg=-Wl,--icf=all" }
+
+[tool.cibuildwheel.macos]
+# macOS 12 is the oldest supported release. Set it explicitly so the wheel tag, the driver library
+# and the dbt build in .github/workflows/release.yml agree; delocate rejects the default 10.9.
+environment = { MACOSX_DEPLOYMENT_TARGET = "12.0" }

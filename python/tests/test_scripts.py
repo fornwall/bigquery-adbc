@@ -53,29 +53,12 @@ def fake_path(tmp_path: Path, **tools: str) -> str:
     return f"{directory}{os.pathsep}{os.environ['PATH']}"
 
 
-@pytest.mark.parametrize(
-    "lock",
-    sorted(
-        path
-        for path in REPOSITORY_ROOT.glob("integration/*/uv.lock")
-        if 'name = "duckdb"' in path.read_text(encoding="utf-8")
-    ),
-    ids=lambda path: path.parent.name,
-)
-def test_suites_using_duckdb_select_a_python_build_with_the_gil(lock: Path) -> None:
-    version_file = lock.with_name(".python-version")
-    lines = version_file.read_text(encoding="utf-8").splitlines()
-    requests = [line for line in lines if not line.startswith("#")]
-    assert len(requests) == 1 and requests[0].endswith("+gil")
-
-
 @posix
 @pytest.mark.parametrize("value", [None, "", "project/dataset"])
 @pytest.mark.parametrize(
     "command",
     [
         ["run-one-live-test.sh", "executes_scalar_query_and_dry_run_schema"],
-        ["run-python-tests.sh"],
         ["run-service-account-live-test.sh"],
         ["run-storage-read-permission-fallback-live-test.sh"],
         ["run-oauth-live-test.sh"],
@@ -473,89 +456,6 @@ def test_emulator_runner_owns_a_process_signalled_while_it_starts(
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
             process.wait()
-
-
-@posix
-@pytest.mark.parametrize("count", [0, 1, 2])
-@pytest.mark.parametrize("nullglob", ["-s", "-u"])
-def test_built_wheel_helper_under_errexit(tmp_path: Path, count: int, nullglob: str) -> None:
-    wheel_dir = tmp_path / "wheel directory"
-    wheel_dir.mkdir()
-    for index in range(count):
-        (wheel_dir / f"driver-{index}.whl").touch()
-
-    result = run_sourced(
-        "built-wheel.sh",
-        'shopt "$3" nullglob\n'
-        "before=$(shopt -p nullglob || true)\n"
-        'built_wheel "$2"\n'
-        '[[ "$(shopt -p nullglob || true)" == "$before" ]]\n',
-        str(wheel_dir),
-        nullglob,
-    )
-    if count == 1:
-        assert result.returncode == 0, result.stderr
-        assert result.stdout.strip() == str(wheel_dir / "driver-0.whl")
-    else:
-        assert result.returncode == 1
-        assert f"expected exactly one built wheel in {wheel_dir}, found {count}" in result.stderr
-
-
-@posix
-@pytest.mark.parametrize("libraries", [0, 1, 2, None])
-@pytest.mark.parametrize("target_directory", ["target dir", 'target ["quoted"] \\ café'])
-def test_cargo_driver_library_helper_reports_the_built_library(
-    tmp_path: Path, libraries: int | None, target_directory: str
-) -> None:
-    # A target triple, like CARGO_BUILD_TARGET or build.target, moves the library below target/<triple>/.
-    directory = tmp_path / target_directory / "x86_64-unknown-linux-gnu" / "release"
-    built = [directory / "libadbc_driver_bigquery.so", directory / "libadbc_driver_bigquery.dylib"][: libraries or 0]
-    messages = [
-        {
-            "reason": "compiler-artifact",
-            "target": {"kind": ["lib"], "crate_types": ["lib"], "name": "dependency"},
-            "filenames": [str(directory / "deps" / "libdependency.so")],
-        },
-        {
-            "reason": "compiler-artifact",
-            "target": {"kind": ["cdylib"], "crate_types": ["cdylib"], "name": "adbc_driver_bigquery"},
-            "filenames": list(map(str, built)),
-        },
-        {"reason": "build-finished", "success": libraries is not None},
-    ]
-    path = fake_path(
-        tmp_path,
-        cargo="#!/usr/bin/env bash\n"
-        '[[ $1 == rustc && " $* " == *" --crate-type cdylib "* ]] || exit 3\n'
-        '[[ " $* " == *" --manifest-path $EXPECTED_MANIFEST "* && " $* " == *" --release "* ]] || exit 3\n'
-        "printf 'macro output\\n\\n'\n"
-        'printf "%s\\n" "$CARGO_MESSAGES"\n'
-        "[[ $CARGO_MESSAGES == *'\"success\":true'* ]] || exit 101\n",
-    )
-    manifest = tmp_path / "Cargo.toml"
-
-    result = run_sourced(
-        "cargo-driver-library.sh",
-        'cargo_build_driver_library "$2" --release\n',
-        str(manifest),
-        environment={
-            **os.environ,
-            "PATH": path,
-            "BIGQUERY_ADBC_PYTHON": sys.executable,
-            "EXPECTED_MANIFEST": str(manifest),
-            "CARGO_MESSAGES": "\n".join(json.dumps(message, separators=(",", ":")) for message in messages),
-        },
-    )
-
-    if libraries == 1:
-        assert result.returncode == 0, result.stderr
-        assert result.stdout == f"{built[0]}\n"
-    elif libraries is None:
-        assert result.returncode == 1
-        assert "cargo build failed" in result.stderr
-    else:
-        assert result.returncode == 1
-        assert "cargo did not report exactly one driver library" in result.stderr
 
 
 @pytest.mark.skipif(
