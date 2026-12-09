@@ -120,7 +120,7 @@ fn the_widest_bignumeric_ingests_back_as_a_parameter_free_column() {
         [("BIGNUMERIC", 0, 0), ("BIGNUMERIC", 0, 0), ("BIGNUMERIC", 75, 38),]
     );
     assert_eq!(
-        create_or_replace_table_ddl("`p.d.t`", &bigquery).unwrap(),
+        create_or_replace_table_ddl("`p.d.t`", &bigquery),
         "CREATE OR REPLACE TABLE `p.d.t` (`widest` BIGNUMERIC NOT NULL, \
          `widest_array` ARRAY<BIGNUMERIC>, `narrower` BIGNUMERIC(75, 38))"
     );
@@ -180,7 +180,7 @@ fn array_element_decimals_are_written_at_their_type_s_full_scale() {
     let normalized = normalize_schema(batch.schema_ref()).unwrap();
     let table = arrow_schema_to_bigquery(&normalized).unwrap();
     assert_eq!(
-        create_or_replace_table_ddl("`p.d.t`", &table).unwrap(),
+        create_or_replace_table_ddl("`p.d.t`", &table),
         "CREATE OR REPLACE TABLE `p.d.t` (`numeric` ARRAY<NUMERIC(10, 2)>, \
          `bignumeric` ARRAY<BIGNUMERIC(48, 10)>, \
          `nested` STRUCT<`xs` ARRAY<NUMERIC(9, 2)>, `x` NUMERIC(10, 2)> NOT NULL, \

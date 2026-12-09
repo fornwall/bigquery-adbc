@@ -11,7 +11,6 @@ use adbc_core::error::{Result, Status};
 use arrow_schema::{DataType, Field, Fields, IntervalUnit, Schema};
 
 use crate::error::{error, invalid_argument, not_implemented, summarize_errors};
-use crate::identifiers::write_quoted_identifier;
 use crate::metadata;
 use crate::rest::metadata::TableId;
 use crate::rest::model::{FieldElementType, TableFieldSchema, TableSchema};
@@ -19,8 +18,9 @@ use crate::types::decimal::{
     BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE, BigQueryDecimalType, NUMERIC_PRECISION, NUMERIC_SCALE,
     bigquery_decimal_data_type, is_decimal_type, spans_full_physical_domain,
 };
+use crate::types::schema::write_fields;
 use crate::types::{
-    ARROW_EXTENSION_METADATA_KEY, ARROW_EXTENSION_NAME_KEY, BigQueryType, INGEST_FIELD, RangeElement, array_item_field,
+    ARROW_EXTENSION_METADATA_KEY, ARROW_EXTENSION_NAME_KEY, BigQueryType, INGEST_FIELD, array_item_field,
     canonical_scalar_data_type, case_duplicate, decimal_field_mapping, extension_overridden_by_metadata,
     extension_type, folded_name, nested_array_error, range_field_element, requested_decimal_type,
     scalar_arrow_field_type, validate_schema_nesting,
@@ -253,97 +253,15 @@ fn unwritable_name(name: &str) -> Option<String> {
 }
 
 /// The `CREATE OR REPLACE TABLE` statement that atomically replaces `quoted_table`, already
-/// backtick-quoted, with an empty table carrying `schema` (see `recreate_table` for why DDL).
+/// backtick-quoted, with an empty table of `schema`, which [`arrow_schema_to_bigquery`] returned.
 ///
-/// Only properties [`arrow_schema_to_bigquery`] produces are rendered, so table-level ones
-/// (partitioning, clustering, labels, description) are lost; a `replace` whose schema still
-/// matches keeps them through `TRUNCATE` instead.
-pub(super) fn create_or_replace_table_ddl(quoted_table: &str, schema: &TableSchema) -> Result<String> {
+/// The table's partitioning, clustering, labels and description are lost; a `replace` whose schema
+/// still matches keeps them through `TRUNCATE` instead.
+pub(super) fn create_or_replace_table_ddl(quoted_table: &str, schema: &TableSchema) -> String {
     let mut ddl = format!("CREATE OR REPLACE TABLE {quoted_table} (");
-    write_field_list(&mut ddl, &schema.fields, "the bound data")?;
+    write_fields(&mut ddl, &schema.fields, true).expect("schema conversion only returns types the driver implements");
     ddl.push(')');
-    Ok(ddl)
-}
-
-/// Writes one comma-separated `field_name column_schema` list, which is both a table's column
-/// list and a `STRUCT`'s field list in BigQuery's DDL grammar.
-fn write_field_list(ddl: &mut String, fields: &[TableFieldSchema], owner: &str) -> Result<()> {
-    if fields.is_empty() {
-        return Err(no_columns(owner));
-    }
-    for (index, field) in fields.iter().enumerate() {
-        if index != 0 {
-            ddl.push_str(", ");
-        }
-        write_quoted_identifier(ddl, &[&field.name]);
-        ddl.push(' ');
-        write_column_schema(ddl, field)?;
-    }
-    Ok(())
-}
-
-/// Writes one `column_schema`: the field's type, and the `NOT NULL` its mode may add.
-///
-/// A `REPEATED` field is an `ARRAY<...>` with no element constraint, since BigQuery arrays cannot
-/// hold NULL elements.
-fn write_column_schema(ddl: &mut String, field: &TableFieldSchema) -> Result<()> {
-    match field.mode.as_str() {
-        "REPEATED" => {
-            ddl.push_str("ARRAY<");
-            write_type(ddl, field)?;
-            ddl.push('>');
-        }
-        "REQUIRED" => {
-            write_type(ddl, field)?;
-            ddl.push_str(" NOT NULL");
-        }
-        // An absent mode is `NULLABLE`, which is the DDL default and spells nothing.
-        _ => write_type(ddl, field)?,
-    }
-    Ok(())
-}
-
-fn write_type(ddl: &mut String, field: &TableFieldSchema) -> Result<()> {
-    use std::fmt::Write as _;
-
-    let cannot_render = "writing a BigQuery DDL type into a String cannot fail";
-    let Some(kind) = BigQueryType::from_rest(&field.r#type) else {
-        return Err(not_implemented(format!(
-            "BigQuery type {:?} of column {:?} is not implemented for bulk ingest",
-            field.r#type, field.name
-        )));
-    };
-    match kind {
-        BigQueryType::Struct => {
-            ddl.push_str("STRUCT<");
-            write_field_list(ddl, &field.fields, &format!("column {:?}", field.name))?;
-            ddl.push('>');
-        }
-        BigQueryType::Range => {
-            let element = field
-                .range_element_type
-                .as_ref()
-                .and_then(|element| RangeElement::from_rest(&element.r#type))
-                .ok_or_else(|| {
-                    invalid_argument(format!(
-                        "BigQuery RANGE column {:?} names no supported element type",
-                        field.name
-                    ))
-                })?;
-            write!(ddl, "RANGE<{}>", element.sql()).expect(cannot_render);
-        }
-        // A declared precision is part of the column's type: dropping it would create a column
-        // the next ingest's schema comparison reports as a difference, and a narrower decimal
-        // would silently widen to the full NUMERIC domain.
-        BigQueryType::Numeric | BigQueryType::BigNumeric if field.precision != 0 => {
-            write!(ddl, "{}({}, {})", kind.sql(), field.precision, field.scale).expect(cannot_render);
-        }
-        BigQueryType::String | BigQueryType::Bytes if field.max_length != 0 => {
-            write!(ddl, "{}({})", kind.sql(), field.max_length).expect(cannot_render);
-        }
-        _ => ddl.push_str(kind.sql()),
-    }
-    Ok(())
+    ddl
 }
 
 fn no_columns(owner: &str) -> adbc_core::error::Error {

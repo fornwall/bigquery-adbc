@@ -6,7 +6,7 @@ use super::*;
 /// in the GoogleSQL spellings BigQuery reports back. A dropped property would make every later
 /// run replace the table again; a wrong one is DDL BigQuery refuses.
 #[test]
-fn an_atomic_replace_renders_every_property_the_ingest_schema_carries() {
+fn replace_ddl_renders_every_schema_property() {
     let schema = table_schema([
         field_mode("id", "INTEGER", "REQUIRED"),
         field_mode("name", "STRING", "NULLABLE"),
@@ -41,7 +41,7 @@ fn an_atomic_replace_renders_every_property_the_ingest_schema_carries() {
     ]);
 
     assert_eq!(
-        create_or_replace_table_ddl("`p.d.t`", &schema).unwrap(),
+        create_or_replace_table_ddl("`p.d.t`", &schema),
         "CREATE OR REPLACE TABLE `p.d.t` (\
          `id` INT64 NOT NULL, \
          `name` STRING, \
@@ -54,23 +54,5 @@ fn an_atomic_replace_renders_every_property_the_ingest_schema_carries() {
          `visits` ARRAY<STRUCT<`at` TIMESTAMP NOT NULL>>, \
          `windows` ARRAY<RANGE<DATETIME>>, \
          `select` BOOL)"
-    );
-}
-
-/// A table with no columns is refused here rather than as a BigQuery syntax error on `()`.
-#[test]
-fn an_atomic_replace_refuses_a_schema_with_no_columns() {
-    let error = create_or_replace_table_ddl("`p.d.t`", &table_schema([])).unwrap_err();
-    assert_eq!(error.status, Status::InvalidArguments);
-    assert_eq!(
-        error.message,
-        "the bound data has no fields; a BigQuery table or STRUCT needs at least one"
-    );
-
-    let error = create_or_replace_table_ddl("`p.d.t`", &table_schema([record("customer", "RECORD", [])])).unwrap_err();
-    assert_eq!(error.status, Status::InvalidArguments);
-    assert_eq!(
-        error.message,
-        "column \"customer\" has no fields; a BigQuery table or STRUCT needs at least one"
     );
 }

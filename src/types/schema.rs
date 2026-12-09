@@ -3,6 +3,7 @@
 //! Each [`TableFieldSchema`] becomes an Arrow [`Field`] carrying the GoogleSQL type literal that
 //! the decoder and consumers read, so the converted schema alone describes a result.
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use adbc_core::error::Result;
@@ -137,7 +138,7 @@ fn convert_field_inner(field: &TableFieldSchema, depth: usize) -> Result<Field> 
             .expect("Range and Struct, the only composite types, are matched above"),
     };
     let mut rich_type = String::new();
-    write_type_literal(&mut rich_type, field, false)
+    write_element_type(&mut rich_type, field, false)
         .expect("the field and every child were converted, so each has an implemented type");
     let mut metadata = field_metadata(field, kind, &rich_type)?;
 
@@ -165,39 +166,64 @@ fn convert_field_inner(field: &TableFieldSchema, depth: usize) -> Result<Field> 
 /// at any depth.
 pub(crate) fn googlesql_type_literal(field: &TableFieldSchema) -> Option<String> {
     let mut literal = String::new();
-    write_type_literal(&mut literal, field, field.mode == "REPEATED")?;
+    write_type(&mut literal, field, false)?;
     Some(literal)
 }
 
-/// Writes `field`'s type literal: the full `STRUCT<...>` or `RANGE<...>` shape, inside
-/// `ARRAY<...>` when `repeated`.
-fn write_type_literal(literal: &mut String, field: &TableFieldSchema, repeated: bool) -> Option<()> {
-    if repeated {
-        literal.push_str("ARRAY<");
+/// Writes a comma-separated `name type` list: a `STRUCT`'s fields, or with `ddl` a table's columns.
+///
+/// `ddl` adds what a column definition states beyond the type literal: `NOT NULL`, and the
+/// parameters of a `STRING(L)`, `BYTES(L)`, `NUMERIC(P, S)` or `BIGNUMERIC(P, S)`. `None` for a
+/// type the driver does not implement, at any depth.
+pub(crate) fn write_fields(sql: &mut String, fields: &[TableFieldSchema], ddl: bool) -> Option<()> {
+    for (index, field) in fields.iter().enumerate() {
+        if index != 0 {
+            sql.push_str(", ");
+        }
+        write_quoted_identifier(sql, &[&field.name]);
+        sql.push(' ');
+        write_type(sql, field, ddl)?;
     }
-    match BigQueryType::from_rest(&field.r#type)? {
+    Some(())
+}
+
+fn write_type(sql: &mut String, field: &TableFieldSchema, ddl: bool) -> Option<()> {
+    if field.mode == "REPEATED" {
+        sql.push_str("ARRAY<");
+        write_element_type(sql, field, ddl)?;
+        sql.push('>');
+        return Some(());
+    }
+    write_element_type(sql, field, ddl)?;
+    if ddl && field.mode == "REQUIRED" {
+        sql.push_str(" NOT NULL");
+    }
+    Some(())
+}
+
+/// Writes the type of one value of `field`: for a `REPEATED` field, of one element.
+fn write_element_type(sql: &mut String, field: &TableFieldSchema, ddl: bool) -> Option<()> {
+    let kind = BigQueryType::from_rest(&field.r#type)?;
+    sql.push_str(kind.sql());
+    match kind {
         BigQueryType::Range => {
             let element = RangeElement::from_rest(&field.range_element_type.as_ref()?.r#type)?;
-            literal.push_str("RANGE<");
-            literal.push_str(element.sql());
-            literal.push('>');
+            sql.push('<');
+            sql.push_str(element.sql());
+            sql.push('>');
         }
         BigQueryType::Struct => {
-            literal.push_str("STRUCT<");
-            for (index, child) in field.fields.iter().enumerate() {
-                if index != 0 {
-                    literal.push_str(", ");
-                }
-                write_quoted_identifier(literal, &[&child.name]);
-                literal.push(' ');
-                write_type_literal(literal, child, child.mode == "REPEATED")?;
-            }
-            literal.push('>');
+            sql.push('<');
+            write_fields(sql, &field.fields, ddl)?;
+            sql.push('>');
         }
-        scalar => literal.push_str(scalar.sql()),
-    }
-    if repeated {
-        literal.push('>');
+        BigQueryType::Numeric | BigQueryType::BigNumeric if ddl && field.precision != 0 => {
+            write!(sql, "({}, {})", field.precision, field.scale).ok()?;
+        }
+        BigQueryType::String | BigQueryType::Bytes if ddl && field.max_length != 0 => {
+            write!(sql, "({})", field.max_length).ok()?;
+        }
+        _ => {}
     }
     Some(())
 }

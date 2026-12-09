@@ -408,7 +408,7 @@ impl<'a> Target<'a> {
 
     /// Atomically replaces a target whose schema differs, avoiding a delete/create gap.
     fn recreate(&self, expected_schema: &TableSchema) -> Result<()> {
-        let ddl = create_or_replace_table_ddl(&self.quoted_name(), expected_schema)?;
+        let ddl = create_or_replace_table_ddl(&self.quoted_name(), expected_schema);
         self.run_ddl(Some(self.context.operation), &ddl, ("replace", "replaced"))
     }
 
