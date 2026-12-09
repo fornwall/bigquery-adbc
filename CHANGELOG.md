@@ -12,9 +12,14 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   processed byte count is gone, though results still carry its key.
 - Rust and Python: the `BulkIngestMethod` enum, which had a single value, is removed. The
   `bigquery.bulk_ingest.method` option still accepts `storage_write`.
+- Rust: `from_name` on the option enums is no longer public.
 
 ### Added
 
+- Rust: `BigQueryDatabase::open(uri)?.connect()?` opens a connection, and
+  `BigQueryDatabase::builder()` does so from named settings. `BigQueryConnection` has the methods
+  `query`, `query_with`, `execute`, `execute_with`, `ingest`, `set_autocommit`, `commit` and
+  `rollback`. The ADBC traits remain for everything else.
 - Rust: the crate re-exports `adbc_core`, `arrow_array` and `arrow_schema`, so a program no longer
   has to depend on matching versions itself.
 
@@ -24,9 +29,16 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   User credentials from Application Default Credentials or a JSON document no longer request the
   scopes in `bigquery.impersonate.scopes`, which dbt sends on every connection.
 - When Google refuses the configured OAuth scopes, the error lists them.
+- Rust: a program that uses the crate with `default-features = false` keeps its own `log` and
+  `tracing` output in release builds. Only the `ffi` feature turns them off.
 
 ### Changed
 
+- If you cancel while a job is being submitted, the submission finishes in the background and the
+  driver then cancels the job, whatever kind of job it is. If the program exits right after the
+  cancellation, the job can keep running.
+- If a job may have been created but cannot be found, the error reports how BigQuery answered the
+  submission instead of why the search failed.
 - TLS uses aws-lc-rs in place of *ring*, which rustls deprecated, and prefers the post-quantum
   `X25519MLKEM768` key exchange. A rustls provider that a Rust program installs first is still used.
 - Patched dbt is built from dbt main at `27e9c3d174`. With `BIGQUERY_ADBC_USE_DBT_DRIVER=1` it now

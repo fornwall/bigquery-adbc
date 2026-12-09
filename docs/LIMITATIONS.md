@@ -17,8 +17,9 @@ This page lists what the driver does not do and what has not been tested against
 
 ## Known problems
 
-- **Cancelling a short query can come too late.** BigQuery can only cancel a job it has named, and
-  the name arrives with the first response. See [cancelling](QUERIES.md#cancelling).
+- **Cancelling a short query can come too late.** The driver can cancel a job only after BigQuery
+  has answered its submission, and only while the program is running. See
+  [cancelling](QUERIES.md#cancelling).
 - **A row over 20 MiB can fail a read.** This happens if the row is not on the first page and
   Storage Read is turned off or not permitted. See
   [how results are read](QUERIES.md#how-results-are-read).

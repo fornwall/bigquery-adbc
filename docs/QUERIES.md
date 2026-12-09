@@ -116,11 +116,13 @@ Cancel from another thread with `cursor.adbc_cancel()`, or with Ctrl-C while a P
 waiting. The interrupted call returns `CANCELLED`, and the driver asks BigQuery to cancel the job in
 the background.
 
-BigQuery can only cancel a job it has named. The driver learns the name of an ordinary query from
-the first response, which can take up to ten seconds, so a query that finishes before then runs to
-completion. If a stream is not being read when you cancel, it releases its work on the next read.
+The driver can only cancel a job whose submission BigQuery has answered, which takes up to ten
+seconds for an ordinary query. If you cancel before that, the submission finishes in the background,
+and the driver then cancels the job. A short query may be complete by then, and if your program
+exits right after cancelling, the job can keep running. If a stream is not being read when you
+cancel, it releases its work on the next read.
 
-Closing a reader early stops its downloads.
+Closing a reader early stops its downloads and cancels a job that is still running.
 [Parameter rows](PARAMETERS.md#running-a-query-once-per-row) that it has not reached never run.
 
 Ctrl-C during `adbc_read_partition` does not stop the read, because the Python driver manager sends

@@ -34,7 +34,7 @@ as it is, and can quote your SQL or data.
 | `TIMEOUT` | `OperationalError` | A job stopped by `job_timeout`, or a service that did not answer. Waiting for an access token is limited to about two minutes. |
 | `CANCELLED` | `OperationalError` | You, or someone else, cancelled the job |
 | `INTERNAL` | `InternalError` | A defect in the driver or the service |
-| `UNKNOWN` | `OperationalError` | A reason the driver does not recognize |
+| `UNKNOWN` | `OperationalError` | A reason the driver does not recognize, or a job whose outcome it could not determine |
 
 SQLSTATE is `42000` for invalid queries and denied access, and unset otherwise.
 
@@ -71,7 +71,9 @@ A `SELECT` can always be repeated. The question matters for DML, scripts and
 [bulk ingest](INGEST.md#when-an-ingest-fails).
 
 Setting `bigquery.location` helps the driver find a job whose response was lost. Without it, the
-driver may have to search the project's recent jobs.
+driver looks in the `US` and `EU` multi-regions, and then through your own recent jobs in the
+project. This needs no more permissions than running the job does. If the job cannot be found, the
+error reports how BigQuery answered the submission, and says that the job may still run.
 
 ## Logging
 

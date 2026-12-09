@@ -65,7 +65,7 @@ Option names that start with `adbc.bigquery.sql.`
 | Lost or failed requests | Reuses the request's ID, looks for a lost job in every location and reruns some jobs that failed for a temporary reason. | Returns duplicate or lost submissions as errors. |
 | Waiting for a job | Gives up after ten minutes in which every poll failed. | Polls until cancelled. |
 | Slow downloads | Continue for as long as data keeps arriving. A stalled stream is reopened. | Left to Google's Go library. |
-| Cancelling during submission | Lets the request finish in the background, then cancels the job it names. A query may finish first. | Aborts the request and polls for the job ID it chose. |
+| Cancelling during submission | Lets the submission finish in the background, then cancels the job. The job may finish first, or keep running if the program exits. | Aborts the request and polls for the job ID it chose. |
 | Row counts | `-1` for DDL, dry runs and destination tables. | `0` for DDL. A dry run or destination table can report bytes processed or the size of the table. The fork can report the table's size after DML. |
 | Job statistics | Left out if BigQuery did not report them. | Zero if missing. |
 | `SELECT` into a destination table | Returns the schema without rows. | Returns the table's rows. |
