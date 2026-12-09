@@ -118,25 +118,24 @@ The tests expect a dataset named `sq_scratch`, and a bucket named `<project>-adb
 few that use Cloud Storage. [tests/bigquery/support.rs](tests/bigquery/support.rs) has settings to
 change this. The regional recovery test creates a dataset in `asia-northeast1`.
 
-To run all of them, except those that need more setup:
+To run all of them, except those in [optional.rs](tests/bigquery/optional.rs):
 
 ```sh
-cargo test --locked --all-features --test bigquery -- --ignored \
-  --skip queries_with_discrete_user_oauth_credentials \
-  --skip queries_with_service_account_key_file_and_json_string \
-  --skip storage_read_permission_denied_falls_back_to_rest \
-  --skip numeric_project_identifiers_work_for_queries_metadata_and_copies \
-  --skip bulk_ingests_after_rapid_table_recreation
+cargo test --locked --all-features --test bigquery -- --ignored --skip optional::
 cargo test --locked --all-features --lib ffi::roundtrip:: -- --ignored
 ```
 
-| Test | How to run it |
+The optional tests need more setup, can fail because of BigQuery or only measure. Run them one at a
+time with `scripts/run-one-live-test.sh`:
+
+| Test | What it needs |
 | --- | --- |
-| User OAuth | `scripts/run-oauth-live-test.sh`, with user credentials as ADC |
-| Service account | `scripts/run-service-account-live-test.sh`, with `BIGQUERY_ADBC_SERVICE_ACCOUNT_KEY_FILE` set |
-| Fallback when Storage Read is denied | `scripts/run-storage-read-permission-fallback-live-test.sh`, with `BIGQUERY_ADBC_STORAGE_READ_DENIED_SERVICE_ACCOUNT` set to an account that you may impersonate and that may run queries but lacks `bigquery.readsessions.create` |
-| Numeric project IDs | `scripts/run-one-live-test.sh numeric_project_identifiers_work_for_queries_metadata_and_copies`, with `BIGQUERY_ADBC_PROJECT_NUMBER` set |
-| Recreating a table quickly | `scripts/run-one-live-test.sh bulk_ingests_after_rapid_table_recreation`. It can fail because BigQuery [remembers the old table](https://issuetracker.google.com/issues/553199047). |
+| `user_oauth` | User credentials as ADC |
+| `service_account_key` | `BIGQUERY_ADBC_SERVICE_ACCOUNT_KEY_FILE` set to the absolute path of a key. The account must be able to run queries. |
+| `storage_read_denied` | `BIGQUERY_ADBC_STORAGE_READ_DENIED_SERVICE_ACCOUNT` set to an account that you may impersonate and that may run queries but lacks `bigquery.readsessions.create` |
+| `numeric_project` | `BIGQUERY_ADBC_PROJECT_NUMBER` set to the number of the test project |
+| `rapid_table_recreation` | Nothing more. It can fail because BigQuery [remembers the old table](https://issuetracker.google.com/issues/553199047). |
+| `sequential_databases_measurement` | `--nocapture`, to see the [measurement](docs/PERFORMANCE.md) |
 
 `scripts/run-client-tests.sh` builds the driver and runs the tests of one client. It passes other
 arguments on to the test program:

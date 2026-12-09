@@ -53,25 +53,34 @@ fn reports_the_adbc_status_of_a_failing_query() {
 /// first `reason` and the HTTP status, outside the message.
 #[test]
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
-fn a_refused_query_carries_its_sqlstate_and_structured_details() {
+fn refused_query_has_sqlstate_and_details() {
     crate::backend::require_real_bigquery();
     let project = project();
     let missing_table = format!("SELECT * FROM `{project}.{SCRATCH_DATASET}.__bigquery_adbc_missing_table__`");
     // `42000` as ASCII code points, which fit `c_char` whatever its signedness.
     let syntax_error_or_access_rule_violation: [c_char; 5] = [0x34, 0x32, 0x30, 0x30, 0x30];
-    for (billing_project, sql, reason, http_status, sqlstate) in [
+    for (billing_project, sql, status, reason, http_status, sqlstate) in [
         (
             project,
             "SELECT FROM WHERE",
+            Status::InvalidArguments,
             "invalidQuery",
             400,
             syntax_error_or_access_rule_violation,
         ),
-        (project, missing_table.as_str(), "notFound", 404, [0; 5]),
+        (
+            project,
+            missing_table.as_str(),
+            Status::NotFound,
+            "notFound",
+            404,
+            [0; 5],
+        ),
         // Nobody outside Google can create jobs in `bigquery-public-data`.
         (
             "bigquery-public-data",
             "SELECT 1",
+            Status::Unauthorized,
             "accessDenied",
             403,
             syntax_error_or_access_rule_violation,
@@ -79,6 +88,7 @@ fn a_refused_query_carries_its_sqlstate_and_structured_details() {
     ] {
         let mut connection = connect(billing_project);
         let failure = outcome(prepare_query(&mut connection, sql).execute()).expect_err(sql);
+        assert_eq!(failure.status, status, "{sql}: {failure:?}");
         let details = failure.details.clone().unwrap_or_default();
         let detail = |key: &str| {
             details
@@ -147,23 +157,11 @@ fn a_query_request_over_the_size_cap_names_the_cap() {
     );
 }
 
-/// A permission failure keeps BigQuery's status. Nobody outside Google can create jobs in
-/// `bigquery-public-data`, so the denial costs nothing.
-#[test]
-#[ignore = "requires Google Cloud ADC and access to bigquery-public-data"]
-fn a_project_the_caller_cannot_run_jobs_in_reports_the_bigquery_status() {
-    crate::backend::require_real_bigquery();
-    let mut connection = connect("bigquery-public-data");
-    let (status, message) = execute_failure(&mut prepare_query(&mut connection, "SELECT 1"));
-    assert_eq!(status, Status::Unauthorized, "{message}");
-    assert!(message.contains("bigquery-public-data"), "{message}");
-}
-
 /// Static-token and anonymous credentials first fail at BigQuery's 401, so its message must name
 /// the fix. BigQuery refuses both before creating a job.
 #[test]
 #[ignore = "requires network access to BigQuery"]
-fn a_rejected_static_token_or_anonymous_request_says_what_to_change() {
+fn rejected_credentials_say_what_to_change() {
     crate::backend::require_real_bigquery();
     for (authentication, token, remedy) in [
         (

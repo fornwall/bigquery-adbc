@@ -101,7 +101,7 @@ fn public_country_code_fixtures_match_both_regions() {
 /// Only a live `tables.get` verifies these definitions survive the BASIC metadata view.
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
-fn table_metadata_describes_what_defines_each_relation() {
+fn table_metadata_describes_each_relation_kind() {
     let scratch_bucket = scratch_bucket();
     let table = scratch_table("definition_metadata");
     let view = format!("{table}_view");
@@ -298,7 +298,7 @@ fn lists_filtered_public_objects() {
 /// 400. An exact filter naming any of them still matches nothing.
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
-fn an_exact_filter_that_is_not_an_id_matches_nothing() {
+fn exact_filter_that_is_no_id_matches_nothing() {
     // A wildcard-free table name keeps GetStatistics on its exact-lookup path too.
     let table = scratch_table("exactfilter").replace('_', "");
     let _cleanup = DropTable::table(&table);
@@ -342,7 +342,7 @@ fn an_exact_filter_that_is_not_an_id_matches_nothing() {
 /// project leaves one with no schemas.
 #[test]
 #[ignore = "requires Google Cloud ADC and access to bigquery-public-data"]
-fn foreign_catalogs_are_enumerated_only_where_they_exist() {
+fn lists_foreign_catalogs_only_if_they_exist() {
     let connection = connect(project());
     let objects = |depth, catalog: &str, db_schema: Option<&str>, table: Option<&str>| {
         only_batch(
@@ -525,7 +525,7 @@ fn gets_hidden_dataset_objects_and_statistics() {
 /// scratch names contain `_`, which a pattern filter would match as a wildcard.
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project"]
-fn exact_filters_in_a_case_insensitive_dataset_report_the_resolved_names() {
+fn case_insensitive_filters_report_real_names() {
     let project = project();
     let mut connection = connect_at_location(project, "US");
     let dataset = scratch_table("case_insensitive");

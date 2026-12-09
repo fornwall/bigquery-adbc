@@ -2,21 +2,18 @@
 
 use std::sync::Arc;
 
-use adbc_core::constants::ADBC_OPTION_VALUE_DISABLED;
 use adbc_core::error::{Error, Status};
 use adbc_core::{Connection, Statement};
 use adbc_driver_bigquery::metadata;
-use adbc_driver_bigquery::options::{
-    BigQueryConnectionOption, BigQueryDatabaseOption, BigQueryStatementOption, WriteDisposition,
-};
+use adbc_driver_bigquery::options::{BigQueryStatementOption, WriteDisposition};
 use adbc_driver_bigquery::{BigQueryConnection, BigQueryStatement};
 use arrow_array::{Array, RecordBatch, RecordBatchReader};
 use arrow_schema::{ArrowError, DataType, Schema};
 
 use crate::support::{
-    DropTable, assert_harvested_job_statistics, concatenated, connect, connect_with, connect_with_dataset_at,
-    db_option, execute_failure, execute_sql, int64_column, option_string, prepare_query, project, query_string,
-    read_all, row_count, schema_without_job_metadata, scratch_fixture, scratch_table, set_option, typed,
+    DropTable, assert_harvested_job_statistics, concatenated, connect, connect_with_dataset_at, execute_failure,
+    execute_sql, int64_column, prepare_query, project, read_all, row_count, schema_without_job_metadata,
+    scratch_fixture, scratch_table, set_option, typed,
 };
 
 /// Fixture row count. With [`PADDING`], the first `jobs.query` response (about 10 MB of JSON)
@@ -146,7 +143,7 @@ pub(crate) fn storage_read_row_sequence(order_by: &str) -> String {
 }
 
 /// `1..=STORAGE_READ_ROWS`, the values of [`storage_read_row_sequence`] in ascending order.
-fn ascending() -> Vec<i64> {
+pub(crate) fn ascending() -> Vec<i64> {
     (1..=i64::try_from(STORAGE_READ_ROWS).unwrap()).collect()
 }
 
@@ -257,7 +254,7 @@ fn storage_read_matches_rest_for_every_mapped_type() {
 /// session, which must preserve `ORDER BY`.
 #[test]
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
-fn reads_ordered_results_inside_a_multi_threaded_host_runtime() {
+fn reads_in_order_inside_a_host_runtime() {
     let host = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .build()
@@ -273,45 +270,6 @@ fn reads_ordered_results_inside_a_multi_threaded_host_runtime() {
         assert_paths_match(&storage, &rest);
     }))
     .unwrap();
-}
-
-/// A missing Storage Read permission falls back to a complete REST read instead of failing, and
-/// leaves the configured opt-out unchanged. The driver exchanges ADC for a keyless service
-/// account's token, and BigQuery confirms that identity before the permission-sensitive read.
-#[test]
-#[ignore = "requires the keyless no-readsession service account in the integration project"]
-fn storage_read_permission_denied_falls_back_to_rest() {
-    crate::backend::require_real_bigquery();
-    let service_account = std::env::var("BIGQUERY_ADBC_STORAGE_READ_DENIED_SERVICE_ACCOUNT")
-        .expect("BIGQUERY_ADBC_STORAGE_READ_DENIED_SERVICE_ACCOUNT must be set");
-    let mut connection = connect_with([
-        db_option(BigQueryDatabaseOption::ProjectId, project()),
-        db_option(
-            BigQueryDatabaseOption::ImpersonationTargetPrincipal,
-            service_account.as_str(),
-        ),
-    ]);
-    assert_eq!(
-        query_string(&mut connection, "SELECT SESSION_USER()"),
-        service_account,
-        "BigQuery must execute as the impersonated service account"
-    );
-    let opt_out = BigQueryConnectionOption::UseStorageApiDisabledClient;
-    assert_eq!(option_string(&connection, opt_out), ADBC_OPTION_VALUE_DISABLED);
-
-    let mut statement = prepare_query(&mut connection, &storage_read_row_sequence(" ORDER BY n"));
-    let (schema, batches) = read_all(&mut statement);
-    assert_eq!(
-        schema.metadata().get(metadata::STATEMENT_TYPE),
-        Some(&"SELECT".to_owned())
-    );
-    assert_eq!(int64_column(&batches), ascending());
-
-    assert_eq!(
-        option_string(&connection, opt_out),
-        ADBC_OPTION_VALUE_DISABLED,
-        "automatic fallback must not change the configured opt-out"
-    );
 }
 
 /// `bigquery.query.unordered_read` trades ordering for parallel streams; the rows must not change.
@@ -365,7 +323,7 @@ fn reads_a_storage_read_sized_query_partition() {
 /// hold at most 1,024 rows where Storage Read keeps BigQuery's larger ones.
 #[test]
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
-fn a_partition_keeps_the_result_options_of_its_statement() {
+fn partitions_keep_their_result_options() {
     let mut connection = connect(project());
     let mut statement = storage_path_statement(&mut connection, &storage_read_row_sequence(" ORDER BY n"), false);
     let batches = read_only_partition(&connection, &mut statement);
@@ -381,7 +339,7 @@ fn a_partition_keeps_the_result_options_of_its_statement() {
 /// both, so a Storage Read-sized partition written to either is read over REST.
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
-fn reads_partitions_written_where_storage_read_refuses_a_session() {
+fn reads_partitions_refused_a_read_session() {
     let mut connection = connect_with_dataset_at("US");
     for (options, decorator) in [("", "$20240101"), (" OPTIONS(require_partition_filter = true)", "")] {
         let table = scratch_table("storage_read_partition");
@@ -417,7 +375,7 @@ fn reads_partitions_written_where_storage_read_refuses_a_session() {
 /// detects REST fallback if the Storage Read schema is rejected.
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
-fn storage_read_matches_rest_for_parameterized_decimals() {
+fn storage_read_matches_rest_for_sized_decimals() {
     let (table, _drop_table, mut connection) = scratch_fixture("storage_read");
 
     execute_sql(
@@ -457,7 +415,7 @@ fn storage_read_matches_rest_for_parameterized_decimals() {
 /// A table read has no order, so the values are compared sorted.
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
-fn reads_a_partition_of_required_fields_and_flexible_names_through_storage_read() {
+fn reads_a_partition_with_flexible_names() {
     let mut connection = connect_with_dataset_at("US");
     let table = scratch_table("storage_read_required");
     let _drop_table = DropTable::table(&table);
@@ -525,7 +483,7 @@ fn reads_a_partition_of_required_fields_and_flexible_names_through_storage_read(
 /// jobs append to the table and truncate it.
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
-fn partitions_read_their_destination_table_as_their_job_left_it() {
+fn partitions_read_the_table_their_job_left() {
     let rows = i64::try_from(STORAGE_READ_ROWS).unwrap();
     let mut connection = connect_with_dataset_at("US");
     let table = scratch_table("storage_read_append");
@@ -606,7 +564,7 @@ fn storage_read_results_report_the_job_statistics() {
 /// keeps the job, whose rows Storage Read returns. With Storage Read disabled the error says so.
 #[test]
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
-fn reads_a_row_too_large_for_rest_through_storage_read() {
+fn reads_a_row_too_large_for_rest() {
     const LARGE_ROWS: &str = "SELECT n, \
         (SELECT STRING_AGG(REPEAT('x', 1000000), '') FROM UNNEST(GENERATE_ARRAY(1, 21))) AS big \
         FROM UNNEST([1, 2]) AS n ORDER BY n";
@@ -629,7 +587,7 @@ fn reads_a_row_too_large_for_rest_through_storage_read() {
 /// Read before delivering the first page preserves the complete ordered result exactly once.
 #[test]
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
-fn reads_a_later_row_too_large_for_rest_through_storage_read() {
+fn reads_a_later_row_too_large_for_rest() {
     const SQL: &str = "SELECT i, CASE WHEN i = 2001 THEN \
         ARRAY(SELECT REPEAT('x', 800000) FROM UNNEST(GENERATE_ARRAY(1, 30))) \
         ELSE [REPEAT('y', 8192)] END AS payload \
@@ -685,7 +643,7 @@ fn reads_an_empty_result_through_both_read_settings() {
 /// data (a REST `ParseError` is `INVALID_DATA` through the C API).
 #[test]
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
-fn an_interval_past_arrows_time_part_is_invalid_data_on_both_paths() {
+fn interval_past_arrows_range_is_invalid_data() {
     let sql = |time: &str| {
         format!(
             "SELECT n, INTERVAL '0-0 0 {time}' YEAR TO SECOND AS i, {PADDING} \

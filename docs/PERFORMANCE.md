@@ -70,7 +70,7 @@ To repeat it, set `bigquery.query.disable_query_cache=true`, switch
 This live test writes 200 batches of 1,024 rows, prints the time and checks the contents:
 
 ```sh
-scripts/run-one-live-test.sh bulk_ingests_many_small_batches --nocapture
+scripts/run-one-live-test.sh ingests_many_small_batches --nocapture
 ```
 
 ## Sequential databases

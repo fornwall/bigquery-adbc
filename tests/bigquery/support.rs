@@ -547,40 +547,6 @@ pub(crate) fn assert_decimal_domain_result(batch: &RecordBatch) {
     );
 }
 
-/// BIGNUMERIC's largest and smallest values: `i256::MAX` and `i256::MIN` at scale 38, one
-/// significant digit more than `Decimal256(76, 38)` can declare.
-const BIGNUMERIC_MAX: &str = "578960446186580977117854925043439539266.34992332820282019728792003956564819967";
-/// See [`BIGNUMERIC_MAX`].
-const BIGNUMERIC_MIN: &str = "-578960446186580977117854925043439539266.34992332820282019728792003956564819968";
-
-/// One row holding BIGNUMERIC's extremes, as columns `largest` and `smallest`.
-pub(crate) fn bignumeric_extremes_batch() -> RecordBatch {
-    let bignumeric = |value: i256| decimal_array(Decimal256Array::from(vec![value]), 76, 38);
-    let schema = Arc::new(Schema::new(vec![
-        Field::new("largest", DataType::Decimal256(76, 38), false),
-        Field::new("smallest", DataType::Decimal256(76, 38), false),
-    ]));
-    RecordBatch::try_new(schema, vec![bignumeric(i256::MAX), bignumeric(i256::MIN)]).unwrap()
-}
-
-/// The select [`assert_bignumeric_extremes`] checks, over the expressions holding the extremes.
-pub(crate) fn bignumeric_extremes_select(largest: &str, smallest: &str) -> String {
-    format!(
-        "SELECT CAST({largest} AS STRING), CAST({smallest} AS STRING), TYPEOF({largest}), \
-         {largest} = BIGNUMERIC '{BIGNUMERIC_MAX}', {smallest} = BIGNUMERIC '{BIGNUMERIC_MIN}'"
-    )
-}
-
-#[track_caller]
-pub(crate) fn assert_bignumeric_extremes(batch: &RecordBatch) {
-    assert_eq!(str_at(batch, 0), BIGNUMERIC_MAX);
-    assert_eq!(str_at(batch, 1), BIGNUMERIC_MIN);
-    assert_eq!(str_at(batch, 2), "BIGNUMERIC");
-    // The equality checks hold even if BigQuery's STRING spelling differs from the driver's.
-    assert!(bool_at(batch, 3));
-    assert!(bool_at(batch, 4));
-}
-
 #[track_caller]
 pub(crate) fn read_all(statement: &mut impl Statement) -> (Arc<Schema>, Vec<RecordBatch>) {
     let reader = statement.execute().unwrap();

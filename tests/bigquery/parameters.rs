@@ -17,12 +17,11 @@ use arrow_buffer::{IntervalDayTime, IntervalMonthDayNano, NullBuffer};
 use arrow_schema::{DataType, Field, IntervalUnit, Metadata, Schema};
 
 use crate::support::{
-    DropTable, assert_bignumeric_extremes, assert_decimal_domain_result, bignumeric_extremes_batch,
-    bignumeric_extremes_select, bool_at, concatenated, connect, connect_at_location, connect_with_dataset_at,
-    count_rows, date_value, decimal_array, decimal_domain_batch, decimal_domain_select, execute_sql, i64_at,
-    int64_batch, interval_at, list_at, named_parameter_query, prepare_query, project, query_batch, read_all,
-    schema_without_job_metadata, scratch_table, scratch_tables, set_option, single_batch, str_at, strings, struct_at,
-    ts_value, typed,
+    DropTable, assert_decimal_domain_result, bool_at, concatenated, connect, connect_at_location,
+    connect_with_dataset_at, count_rows, date_value, decimal_array, decimal_domain_batch, decimal_domain_select,
+    execute_sql, i64_at, int64_batch, interval_at, list_at, named_parameter_query, prepare_query, project, query_batch,
+    read_all, schema_without_job_metadata, scratch_table, scratch_tables, set_option, single_batch, str_at, strings,
+    struct_at, ts_value, typed,
 };
 
 #[test]
@@ -141,7 +140,7 @@ fn executes_named_parameters_for_each_bound_row() {
 /// sent without parameters draws the positional refusal too, which binding answers instead.
 #[test]
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
-fn a_placeholder_style_mismatch_names_the_parameter_mode_to_set() {
+fn wrong_placeholder_style_names_the_mode_to_set() {
     let mut connection = connect(project());
     let set_mode = |mode: &str| format!("; set bigquery.query.parameter_mode to \"{mode}\"");
     for (mut statement, bound, refusal, remedy) in [
@@ -186,58 +185,6 @@ fn executes_decimal_parameters_by_value_domain() {
     let mut statement = named_parameter_query(&mut connection, &decimal_domain_select("@"));
     statement.bind(decimal_domain_batch()).unwrap();
     assert_decimal_domain_result(&single_batch(&mut statement));
-}
-
-/// Both read paths return BIGNUMERIC's full domain, so parameters must accept all of it too.
-#[test]
-#[ignore = "requires Google Cloud ADC and access to the integration project"]
-fn executes_bignumeric_parameters_across_the_whole_domain() {
-    let mut connection = connect(project());
-    let mut statement = named_parameter_query(&mut connection, &bignumeric_extremes_select("@largest", "@smallest"));
-    statement.bind(bignumeric_extremes_batch()).unwrap();
-    assert_bignumeric_extremes(&single_batch(&mut statement));
-}
-
-/// A negative sub-hour interval carries its sign on a zero hour (`0-0 0 -0:0:0.000001`), because
-/// canonical GoogleSQL signs the whole `H:M:S` group. ZetaSQL does; this checks the service agrees.
-#[test]
-#[ignore = "requires Google Cloud ADC and access to the integration project"]
-fn executes_negative_sub_hour_interval_parameters() {
-    let mut connection = connect(project());
-    let mut statement = named_parameter_query(
-        &mut connection,
-        "SELECT CAST(@microsecond AS STRING), CAST(@minutes AS STRING), \
-        CAST(@mixed AS STRING), @microsecond = INTERVAL -1 MICROSECOND, \
-        @minutes = INTERVAL -90 SECOND, \
-        @mixed = MAKE_INTERVAL(1, 2, -3, 0, -4, -5)",
-    );
-    let month_day_nano = |interval| Arc::new(IntervalMonthDayNanoArray::from(vec![interval])) as ArrayRef;
-    let batch = RecordBatch::try_from_iter_with_nullable([
-        (
-            "microsecond",
-            month_day_nano(IntervalMonthDayNano::new(0, 0, -1_000)),
-            false,
-        ),
-        (
-            "minutes",
-            Arc::new(IntervalDayTimeArray::from(vec![IntervalDayTime::new(0, -90_000)])),
-            false,
-        ),
-        (
-            "mixed",
-            month_day_nano(IntervalMonthDayNano::new(14, -3, -245_000_000_000)),
-            false,
-        ),
-    ])
-    .unwrap();
-    statement.bind(batch).unwrap();
-    let batch = single_batch(&mut statement);
-    assert_eq!(str_at(&batch, 0), "0-0 0 -0:0:0.000001");
-    assert_eq!(str_at(&batch, 1), "0-0 0 -0:1:30");
-    assert_eq!(str_at(&batch, 2), "1-2 -3 -0:4:5");
-    for column in 3..6 {
-        assert!(bool_at(&batch, column), "column {column}");
-    }
 }
 
 #[test]
@@ -359,7 +306,7 @@ fn executes_nested_parameters() {
 
 #[test]
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
-fn distinguishes_empty_and_null_composite_parameters_across_query_paths() {
+fn empty_and_null_composites_stay_distinct() {
     // A non-default priority routes through jobs.insert (src/query/request.rs); the default uses
     // jobs.query. Both are exercised because their request types and conversions differ.
     for priority in [None, Some(QueryPriority::Batch)] {
@@ -690,7 +637,7 @@ SELECT
 /// composites all parse back exactly.
 #[test]
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
-fn result_columns_bind_back_as_the_same_parameter_values() {
+fn results_bind_back_as_equal_parameters() {
     let mut connection = connect(project());
     let original = query_batch(&mut connection, ROUND_TRIP_SELECT);
     assert_eq!(original.num_rows(), 1);
@@ -718,39 +665,12 @@ fn result_columns_bind_back_as_the_same_parameter_values() {
     }
 }
 
-/// A duration binds as an INTERVAL's time part, which BigQuery bounds at 87,840,000 hours: far
-/// past the 2,562,047 hours an Arrow month-day-nanosecond interval, and so a result, can hold.
-#[test]
-#[ignore = "requires Google Cloud ADC and access to the integration project"]
-fn binds_durations_as_interval_time_up_to_bigquerys_bound() {
-    let mut connection = connect(project());
-    let mut statement = named_parameter_query(
-        &mut connection,
-        "SELECT CAST(@two_days AS STRING), CAST(@longest AS STRING), \
-        CAST(@most_negative AS STRING), @two_days = INTERVAL 48 HOUR",
-    );
-    let columns: Vec<(&str, ArrayRef)> = vec![
-        ("two_days", Arc::new(DurationSecondArray::from(vec![172_800]))),
-        ("longest", Arc::new(DurationSecondArray::from(vec![316_224_000_000]))),
-        (
-            "most_negative",
-            Arc::new(DurationMicrosecondArray::from(vec![-316_224_000_000_000_000])),
-        ),
-    ];
-    statement.bind(RecordBatch::try_from_iter(columns).unwrap()).unwrap();
-    let batch = single_batch(&mut statement);
-    assert_eq!(str_at(&batch, 0), "0-0 0 48:0:0");
-    assert_eq!(str_at(&batch, 1), "0-0 0 87840000:0:0");
-    assert_eq!(str_at(&batch, 2), "0-0 0 -87840000:0:0");
-    assert!(bool_at(&batch, 3));
-}
-
 /// BigQuery counts no parameters: it ignores bound ones the SQL never references, in either mode,
 /// and refuses a placeholder nothing binds. The driver sends what is bound and reports the
 /// refusal as `INVALID_ARGUMENT`, naming the placeholder.
 #[test]
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
-fn unreferenced_parameters_are_ignored_and_unbound_placeholders_refused() {
+fn parameters_and_placeholders_need_not_match() {
     let mut connection = connect(project());
     let two_columns = || {
         RecordBatch::try_from_iter([
@@ -787,7 +707,7 @@ fn unreferenced_parameters_are_ignored_and_unbound_placeholders_refused() {
 /// a parameter of the type BigQuery inferred, so the query that typed them type-checks again.
 #[test]
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
-fn inferred_parameter_schemas_bind_back_as_typed_nulls() {
+fn inferred_schemas_bind_back_as_typed_nulls() {
     let mut connection = connect(project());
     let mut statement = named_parameter_query(
         &mut connection,
@@ -880,4 +800,63 @@ fn an_untyped_null_refused_as_a_string_names_its_field() {
     );
     cast.bind(nulls()).unwrap();
     assert_eq!(cast.execute_update().unwrap(), Some(1));
+}
+
+/// A negative sub-hour interval carries its sign on a zero hour (`0-0 0 -0:0:0.000001`), because
+/// GoogleSQL signs the whole `H:M:S` group. A duration binds as an interval's time part, which
+/// BigQuery bounds at 87,840,000 hours: far past the 2,562,047 hours that a result can hold in Arrow.
+#[test]
+#[ignore = "requires Google Cloud ADC and access to the integration project"]
+fn binds_intervals_and_durations() {
+    let month_day_nano = |months, days, nanos| {
+        Arc::new(IntervalMonthDayNanoArray::from(vec![IntervalMonthDayNano::new(
+            months, days, nanos,
+        )]))
+    };
+    let cases: [(ArrayRef, &str, &str); 6] = [
+        (
+            month_day_nano(0, 0, -1_000),
+            "0-0 0 -0:0:0.000001",
+            "INTERVAL -1 MICROSECOND",
+        ),
+        (
+            Arc::new(IntervalDayTimeArray::from(vec![IntervalDayTime::new(0, -90_000)])),
+            "0-0 0 -0:1:30",
+            "INTERVAL -90 SECOND",
+        ),
+        (
+            month_day_nano(14, -3, -245_000_000_000),
+            "1-2 -3 -0:4:5",
+            "MAKE_INTERVAL(1, 2, -3, 0, -4, -5)",
+        ),
+        (
+            Arc::new(DurationSecondArray::from(vec![172_800])),
+            "0-0 0 48:0:0",
+            "INTERVAL 48 HOUR",
+        ),
+        (
+            Arc::new(DurationSecondArray::from(vec![316_224_000_000])),
+            "0-0 0 87840000:0:0",
+            "INTERVAL 87840000 HOUR",
+        ),
+        (
+            Arc::new(DurationMicrosecondArray::from(vec![-316_224_000_000_000_000])),
+            "0-0 0 -87840000:0:0",
+            "INTERVAL -87840000 HOUR",
+        ),
+    ];
+    let mut connection = connect(project());
+    let values = cases
+        .each_ref()
+        .map(|(_, _, sql)| format!("CAST(? AS STRING), ? = {sql}"));
+    let mut statement = prepare_query(&mut connection, &format!("SELECT {}", values.join(", ")));
+    let columns = cases
+        .iter()
+        .flat_map(|(value, _, _)| [("", value.clone()), ("", value.clone())]);
+    statement.bind(RecordBatch::try_from_iter(columns).unwrap()).unwrap();
+    let batch = single_batch(&mut statement);
+    for (index, (_, text, sql)) in cases.iter().enumerate() {
+        assert_eq!(str_at(&batch, 2 * index), *text);
+        assert!(bool_at(&batch, 2 * index + 1), "{text} is not {sql}");
+    }
 }

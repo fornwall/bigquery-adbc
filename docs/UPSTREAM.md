@@ -15,7 +15,7 @@ These can go when the service changes, which only a live test can show.
 | Issue | What we do |
 | --- | --- |
 | Appending Arrow day-time intervals can corrupt them ([report](https://issuetracker.google.com/issues/553218234)), and `Duration` arrays are refused. | Convert both to month-day-nanosecond intervals. |
-| A table that was just recreated can be reported as `NOT_FOUND` when a stream is created or first written to ([report](https://issuetracker.google.com/issues/553199047)). | Retry for about three minutes, which is not always enough. `scripts/run-one-live-test.sh bulk_ingests_after_rapid_table_recreation` exercises it. |
+| A table that was just recreated can be reported as `NOT_FOUND` when a stream is created or first written to ([report](https://issuetracker.google.com/issues/553199047)). | Retry for about three minutes, which is not always enough. `scripts/run-one-live-test.sh rapid_table_recreation` exercises it. |
 | `RANGE<DATETIME>` bounds must be sent in a packed format, and bounds after the year 3600 are refused ([report](https://issuetracker.google.com/issues/553218235)). | Pack the bounds before appending. |
 | Decimals in arrays are read with scale 9 (`NUMERIC`) or 38 (`BIGNUMERIC`), whatever scale was sent. | Rescale them first, also for columns with a declared scale. |
 | Appending an array of timestamps fails, even if every array is empty. | Refuse the column, and document a [staging table](INGEST.md#limits-of-storage-write). |

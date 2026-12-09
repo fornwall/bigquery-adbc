@@ -10,15 +10,15 @@ use adbc_driver_bigquery::metadata;
 use adbc_driver_bigquery::options::{BigQueryStatementOption, CreateDisposition, QueryPriority, WriteDisposition};
 use arrow_array::{
     Array, BinaryArray, BooleanArray, Decimal128Array, Decimal256Array, Float64Array, Int64Array, ListArray,
-    RecordBatchReader, StructArray, Time64MicrosecondArray,
+    RecordBatchReader, StringArray, StructArray, Time64MicrosecondArray,
 };
 use arrow_buffer::{IntervalMonthDayNano, i256};
 use arrow_schema::{DataType, IntervalUnit, TimeUnit};
 
 use crate::cancellation::CANCELLABLE_QUERY;
 use crate::support::{
-    DropTable, SCRATCH_DATASET, assert_harvested_job_statistics, assert_matches_dry_run, bool_at, connect,
-    connect_at_location, connect_with_dataset, connect_with_dataset_at, count_rows, date_at, date_value,
+    DropTable, SCRATCH_DATASET, assert_harvested_job_statistics, assert_matches_dry_run, bool_at, concatenated,
+    connect, connect_at_location, connect_with_dataset, connect_with_dataset_at, count_rows, date_at, date_value,
     execute_failure, execute_sql, i64_at, int64_column, interval_at, list_at, prepare_query, project, query_batch,
     query_i64, read_all, read_single_i64, scratch_fixture, scratch_table, set_option, str_at, str_value, struct_at,
     ts_at, ts_value, typed,
@@ -26,7 +26,7 @@ use crate::support::{
 
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
-fn configures_query_destinations_dispositions_and_dry_runs() {
+fn writes_to_a_destination_table() {
     let table = scratch_table("query_options");
     let _drop_table = DropTable::table(&table);
     let mut connection = connect_with_dataset_at("US");
@@ -106,25 +106,12 @@ fn a_batch_query_without_a_location_returns_its_rows() {
     assert!(query_id.starts_with("job_"), "{query_id}");
 }
 
-/// A destination query without a location writes its table where BigQuery infers.
-#[test]
-#[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
-fn a_destination_query_without_a_location_writes_its_table() {
-    let (table, _drop_table, mut connection) = scratch_fixture("unlocated_destination");
-    let mut statement = prepare_query(&mut connection, "SELECT 7 AS value");
-    set_option(&mut statement, BigQueryStatementOption::DestinationTable, table.clone());
-    assert!(statement.execute().unwrap().next().is_none());
-
-    let value = format!("SELECT value FROM `{table}`");
-    assert_eq!(query_i64(&mut connection, &value), 7);
-}
-
 /// A `project.catalog.namespace.table` destination names the BigLake dataset `catalog.namespace`,
 /// the dataset BigQuery's SQL resolves the same path to. No such catalog exists, and
 /// `CREATE_NEVER` keeps the job from creating anything.
 #[test]
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
-fn a_four_part_destination_names_the_dataset_sql_resolves() {
+fn four_part_destination_resolves_like_sql() {
     let project = project();
     let path = format!("{project}.adbc_missing_catalog.adbc_missing_namespace.t");
     let dataset = format!("Dataset {project}:adbc_missing_catalog.adbc_missing_namespace ");
@@ -151,7 +138,7 @@ fn a_four_part_destination_names_the_dataset_sql_resolves() {
 
 #[test]
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
-fn dry_runs_accept_missing_optional_schema_and_parameter_fields() {
+fn dry_runs_without_columns_or_parameters() {
     let project = project();
     let mut connection = connect(project);
     let mut statement = prepare_query(&mut connection, "SELECT 1 AS value");
@@ -421,35 +408,24 @@ fn result_schemas_report_the_job_statistics() {
     }
 }
 
-/// A polled query reports the statistics its response omits. A destination table forces
-/// `jobs.insert` and `jobs.getQueryResults`, whose response lacks bytes billed, slot milliseconds,
-/// and the statement type.
+/// A destination table forces `jobs.insert` and `jobs.getQueryResults`, whose response lacks bytes
+/// billed, slot milliseconds and the statement type; the result reports them all the same. Without a
+/// location, BigQuery infers where the job runs and writes its table.
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
-fn polled_results_report_the_statistics_their_response_omits() {
-    let table = scratch_table("polled_stats");
-    let _drop_table = DropTable::table(&table);
-    let mut connection = connect_with_dataset_at("US");
+fn polled_query_reports_its_statistics() {
+    let (table, _drop_table, mut connection) = scratch_fixture("polled_stats");
     // A real table, so the statistics are nonzero.
     let mut statement = prepare_query(
         &mut connection,
         "SELECT country_name FROM `bigquery-public-data.utility_us.country_code_iso` LIMIT 100",
     );
-    set_option(&mut statement, BigQueryStatementOption::DestinationTable, table);
-    set_option(
-        &mut statement,
-        BigQueryStatementOption::CreateDisposition,
-        CreateDisposition::CreateIfNeeded,
-    );
-    set_option(
-        &mut statement,
-        BigQueryStatementOption::WriteDisposition,
-        WriteDisposition::WriteTruncate,
-    );
+    set_option(&mut statement, BigQueryStatementOption::DestinationTable, table.clone());
     let metadata = statement.execute().unwrap().schema().metadata().clone();
 
     assert_eq!(metadata.get(metadata::STATEMENT_TYPE), Some(&"SELECT".to_owned()));
     assert_harvested_job_statistics(&metadata, "the polled query");
+    assert_eq!(count_rows(&mut connection, &table), 100);
 }
 
 #[test]
@@ -521,51 +497,39 @@ fn query_result_type_metadata_is_valid_googlesql() {
     set_option(&mut statement, BigQueryStatementOption::DryRun, true);
 
     let schema = statement.execute_schema().unwrap();
-    let rich_types = schema
-        .fields()
-        .iter()
-        .map(|field| {
-            field
-                .metadata()
-                .get("BIGQUERY:type")
-                .unwrap_or_else(|| panic!("field {} has no type metadata", field.name()))
-                .clone()
-        })
-        .collect::<Vec<_>>();
-    // Column for column: a valid type on the wrong column (DATE for DATETIME, say) would pass a
-    // membership check and the CAST probe below.
+    let rich_types = [
+        "INT64",
+        "FLOAT64",
+        "BOOL",
+        "STRING",
+        "BYTES",
+        "TIMESTAMP",
+        "DATE",
+        "TIME",
+        "DATETIME",
+        "NUMERIC",
+        "BIGNUMERIC",
+        "INTERVAL",
+        "GEOGRAPHY",
+        "JSON",
+        "RANGE<DATE>",
+        "ARRAY<FLOAT64>",
+        "STRUCT<`x` FLOAT64, `ys` ARRAY<INT64>>",
+    ];
     assert_eq!(
-        rich_types,
-        [
-            "INT64",
-            "FLOAT64",
-            "BOOL",
-            "STRING",
-            "BYTES",
-            "TIMESTAMP",
-            "DATE",
-            "TIME",
-            "DATETIME",
-            "NUMERIC",
-            "BIGNUMERIC",
-            "INTERVAL",
-            "GEOGRAPHY",
-            "JSON",
-            "RANGE<DATE>",
-            "ARRAY<FLOAT64>",
-            "STRUCT<`x` FLOAT64, `ys` ARRAY<INT64>>",
-        ]
+        schema
+            .fields()
+            .iter()
+            .map(|field| field.metadata()["BIGQUERY:type"].as_str())
+            .collect::<Vec<_>>(),
+        rich_types
     );
 
     // Every emitted literal must be usable as a GoogleSQL type, so that a caller can cast to it,
     // rebind it, or repeat it in DDL. BigQuery's REST spellings FLOAT and RECORD are not.
-    for rich_type in rich_types {
-        let mut probe = prepare_query(&mut connection, &format!("SELECT CAST(NULL AS {rich_type})"));
-        set_option(&mut probe, BigQueryStatementOption::DryRun, true);
-        if let Err(failure) = probe.execute_schema() {
-            panic!("BigQuery rejected type metadata {rich_type:?}: {failure}");
-        }
-    }
+    let casts = rich_types.map(|rich_type| format!("CAST(NULL AS {rich_type})"));
+    statement.set_sql_query(format!("SELECT {}", casts.join(", "))).unwrap();
+    statement.execute_schema().unwrap();
 }
 
 /// A multi-statement script, as dbt 2.0 sends, returns one result set from its last
@@ -593,7 +557,7 @@ fn executes_a_multi_statement_script() {
 /// transaction open.
 #[test]
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
-fn a_script_that_commits_ends_the_drivers_transaction() {
+fn script_commit_ends_the_transaction() {
     let mut connection = connect(project());
     set_option(&mut connection, OptionConnection::AutoCommit, false);
     let mut statement = prepare_query(&mut connection, "CREATE TEMP TABLE script_commit_values (value INT64)");
@@ -616,7 +580,7 @@ fn a_script_that_commits_ends_the_drivers_transaction() {
 
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
-fn a_script_that_commits_then_fails_blocks_further_sql() {
+fn script_failing_after_commit_blocks_further_sql() {
     let table = scratch_table("uncertain_transaction");
     let _drop = DropTable::table(&table);
     let mut observer = connect_with_dataset_at("US");
@@ -703,4 +667,33 @@ fn reads_unicode_control_characters_and_large_values() {
     assert_eq!(large.len(), 2 * LARGE_CHARS, "é is two UTF-8 bytes");
     assert!(large.chars().all(|character| character == 'é'));
     assert!(batch.column(3).is_null(0));
+}
+
+/// BigQuery's 20 MiB row limit counts a string's own bytes, but its JSON spells a control
+/// character, `<` or `>` as six (`\u0001`), so one row of 20 MB arrives as a 120 MB response.
+/// Storage Read is disabled, so REST reads that whole response.
+#[test]
+#[ignore = "requires Google Cloud ADC and access to the integration project"]
+fn reads_a_row_of_escaped_json() {
+    const SQL: &str = "SELECT ARRAY(SELECT REPEAT(CODE_POINTS_TO_STRING([1]), 1000000) \
+        FROM UNNEST(GENERATE_ARRAY(1, 20))) AS escaped";
+    let mut connection = connect(project());
+    let mut statement = prepare_query(&mut connection, SQL);
+    set_option(
+        &mut statement,
+        BigQueryStatementOption::UseStorageApiDisabledClient,
+        true,
+    );
+    let (schema, batches) = read_all(&mut statement);
+    let columns = concatenated(&schema, &batches);
+    let rows = typed::<ListArray>(&columns[0]);
+    assert_eq!(rows.len(), 1);
+    let row = rows.value(0);
+    let values = typed::<StringArray>(&row);
+    assert_eq!(values.len(), 20);
+    for value in values {
+        let value = value.unwrap();
+        assert_eq!(value.len(), 1_000_000);
+        assert!(value.bytes().all(|byte| byte == 1));
+    }
 }

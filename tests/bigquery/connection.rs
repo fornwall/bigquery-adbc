@@ -2,19 +2,17 @@
 
 use adbc_core::constants::{ADBC_OPTION_VALUE_DISABLED, ADBC_OPTION_VALUE_ENABLED};
 use adbc_core::error::Status;
-use adbc_core::options::{OptionConnection, OptionDatabase, OptionStatement, OptionValue};
+use adbc_core::options::{OptionConnection, OptionDatabase, OptionStatement};
 use adbc_core::{Connection, Database, Optionable, Statement};
 use adbc_driver_bigquery::BigQueryConnection;
-use adbc_driver_bigquery::options::{
-    AuthenticationType, BigQueryDatabaseOption, BigQueryStatementOption, CredentialsType,
-};
+use adbc_driver_bigquery::options::{BigQueryDatabaseOption, BigQueryStatementOption};
 use arrow_schema::DataType;
 
 use crate::support::{
-    COUNTRY_CODE_ROWS, SCRATCH_DATASET, TempFile, connect, connect_with, connect_with_dataset, db_option,
-    execute_failure, execute_sql, i64_at, int64_batch, open_database, option_string, prepare_query, project,
+    COUNTRY_CODE_ROWS, SCRATCH_DATASET, connect, connect_with, connect_with_dataset, db_option, execute_failure,
+    execute_sql, i64_at, int64_batch, open_database, option_string, prepare_query, project,
     project_and_dataset_options, query_i64, query_string, read_single_i64, read_single_string, scratch_fixture,
-    scratch_table, scratch_tables, set_option,
+    scratch_table, set_option,
 };
 
 /// dbt sends these scopes on every connection whose profile names none. An ordinary `gcloud auth
@@ -22,7 +20,7 @@ use crate::support::{
 /// names either; other ADC types can mint all four.
 #[test]
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
-fn dbts_default_scopes_work_with_application_default_credentials() {
+fn dbt_default_scopes_work_with_adc() {
     crate::backend::require_real_bigquery();
     let scopes = ["bigquery", "cloud-platform", "drive", "userinfo.email"]
         .map(|scope| format!("https://www.googleapis.com/auth/{scope}"))
@@ -32,189 +30,6 @@ fn dbts_default_scopes_work_with_application_default_credentials() {
         db_option(BigQueryDatabaseOption::ImpersonationScopes, scopes),
     ]);
     assert_eq!(query_i64(&mut connection, "SELECT 1"), 1);
-}
-
-/// BigQuery resolves a numeric project to its assigned ID in returned job references. Both
-/// query submission APIs and option-only jobs must keep working after that canonicalization.
-#[test]
-#[ignore = "requires Google Cloud ADC, BIGQUERY_ADBC_PROJECT_NUMBER and write access to the integration project scratch dataset"]
-fn numeric_project_identifiers_work_for_queries_metadata_and_copies() {
-    crate::backend::require_real_bigquery();
-    let project_number = std::env::var("BIGQUERY_ADBC_PROJECT_NUMBER")
-        .expect("BIGQUERY_ADBC_PROJECT_NUMBER must name the BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT project");
-    assert!(
-        !project_number.is_empty() && project_number.bytes().all(|byte| byte.is_ascii_digit()),
-        "BIGQUERY_ADBC_PROJECT_NUMBER must contain decimal digits"
-    );
-    let mut connection = connect_with([
-        db_option(BigQueryDatabaseOption::ProjectId, project_number.as_str()),
-        db_option(BigQueryDatabaseOption::DatasetId, SCRATCH_DATASET),
-    ]);
-    assert_eq!(query_string(&mut connection, "SELECT @@project_id"), project());
-
-    let ([table, copied], _drop_tables) = scratch_tables(["numeric_project", "numeric_project_copy"]);
-    let mut destination = prepare_query(&mut connection, "SELECT 42 AS answer");
-    set_option(
-        &mut destination,
-        BigQueryStatementOption::DestinationTable,
-        format!("{project_number}.{SCRATCH_DATASET}.{table}"),
-    );
-    assert!(destination.execute().unwrap().next().is_none());
-
-    for catalog in [None, Some(project_number.as_str())] {
-        let schema = connection
-            .get_table_schema(catalog, Some(SCRATCH_DATASET), &table)
-            .unwrap();
-        assert_eq!(schema.field(0).name(), "answer");
-        assert_eq!(schema.field(0).data_type(), &DataType::Int64);
-    }
-
-    // Unqualified names use the numeric current catalog. With no configured location, the copy
-    // also looks up that project's dataset location before submitting its job.
-    let mut copy = connection.new_statement().unwrap();
-    set_option(&mut copy, BigQueryStatementOption::CopyTableSource, table);
-    set_option(&mut copy, BigQueryStatementOption::CopyTableDestination, copied.clone());
-    copy.execute_update().unwrap();
-    let sql = format!("SELECT answer FROM `{copied}`");
-    assert_eq!(query_i64(&mut connection, &sql), 42);
-}
-
-/// `SESSION_USER()` on the integration project, authenticated by `authentication` and `options`.
-#[track_caller]
-fn session_user(
-    what: &str,
-    authentication: AuthenticationType,
-    options: impl IntoIterator<Item = (OptionDatabase, OptionValue)>,
-) -> String {
-    let mut connection = open_database(
-        [
-            db_option(BigQueryDatabaseOption::ProjectId, project()),
-            db_option(BigQueryDatabaseOption::AuthenticationType, authentication),
-        ]
-        .into_iter()
-        .chain(options),
-    )
-    .new_connection()
-    .unwrap_or_else(|error| panic!("{what}: {error}"));
-    query_string(&mut connection, "SELECT SESSION_USER()")
-}
-
-#[test]
-#[ignore = "requires discrete Google OAuth user credentials and access to the integration project"]
-fn queries_with_discrete_user_oauth_credentials() {
-    crate::backend::require_real_bigquery();
-    let credential = |name| std::env::var(name).unwrap_or_else(|_| panic!("{name} must be set"));
-    let client_id = credential("BIGQUERY_ADBC_OAUTH_CLIENT_ID");
-    let client_secret = credential("BIGQUERY_ADBC_OAUTH_CLIENT_SECRET");
-    let refresh_token = credential("BIGQUERY_ADBC_OAUTH_REFRESH_TOKEN");
-    let authorized_user = serde_json::json!({
-        "type": "authorized_user",
-        "client_id": client_id,
-        "client_secret": client_secret,
-        "refresh_token": refresh_token,
-    });
-
-    let expected_principal = session_user(
-        "discrete OAuth credentials",
-        AuthenticationType::UserAuthentication,
-        [
-            db_option(BigQueryDatabaseOption::AuthenticationClientId, client_id),
-            db_option(BigQueryDatabaseOption::AuthenticationClientSecret, client_secret),
-            db_option(BigQueryDatabaseOption::AuthenticationRefreshToken, refresh_token),
-        ],
-    );
-    assert!(!expected_principal.is_empty());
-
-    let document = authorized_user.to_string();
-    // The file holds a refresh token, so it is private and removed on unwind.
-    let file = TempFile::new(&format!("{}.json", scratch_table("oauth")), document.as_bytes());
-    for (credential_form, authentication_type, credentials) in [
-        (
-            "authorized-user JSON credential file",
-            AuthenticationType::JsonCredentialFile,
-            file.0.to_str().expect("temporary credential path is UTF-8"),
-        ),
-        (
-            "authorized-user JSON credential string",
-            AuthenticationType::JsonCredentialString,
-            document.as_str(),
-        ),
-    ] {
-        let principal = session_user(
-            credential_form,
-            authentication_type,
-            [
-                db_option(BigQueryDatabaseOption::AuthenticationCredentials, credentials),
-                db_option(
-                    BigQueryDatabaseOption::AuthenticationCredentialsType,
-                    CredentialsType::AuthorizedUser,
-                ),
-            ],
-        );
-        assert_eq!(principal, expected_principal, "{credential_form}");
-    }
-
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let access_token = runtime.block_on(async {
-        let credentials = google_cloud_auth::credentials::user_account::Builder::new(authorized_user)
-            .build_access_token_credentials()
-            .unwrap_or_else(|_| panic!("could not build the OAuth token provider"));
-        credentials
-            .access_token()
-            .await
-            // Upstream failures may echo credential material.
-            .unwrap_or_else(|_| panic!("could not refresh the OAuth access token"))
-            .token
-    });
-    let principal = session_user(
-        "temporary access token",
-        AuthenticationType::TemporaryAccessToken,
-        [db_option(
-            BigQueryDatabaseOption::AuthenticationAccessToken,
-            access_token,
-        )],
-    );
-    assert_eq!(principal, expected_principal);
-}
-
-#[test]
-#[ignore = "requires a service-account JSON key and access to the integration project"]
-fn queries_with_service_account_key_file_and_json_string() {
-    crate::backend::require_real_bigquery();
-    let key_path = std::env::var("BIGQUERY_ADBC_SERVICE_ACCOUNT_KEY_FILE")
-        .expect("BIGQUERY_ADBC_SERVICE_ACCOUNT_KEY_FILE must be set");
-    let key_json = std::fs::read_to_string(&key_path).unwrap();
-    let key: serde_json::Value = serde_json::from_str(&key_json).unwrap();
-    let expected_principal = key
-        .get("client_email")
-        .and_then(serde_json::Value::as_str)
-        .expect("the service-account key must contain client_email")
-        .to_owned();
-
-    for (credential_form, authentication_type, credentials) in [
-        ("JSON credential file", AuthenticationType::JsonCredentialFile, key_path),
-        (
-            "JSON credential string",
-            AuthenticationType::JsonCredentialString,
-            key_json,
-        ),
-    ] {
-        let principal = session_user(
-            credential_form,
-            authentication_type,
-            [
-                db_option(BigQueryDatabaseOption::AuthenticationCredentials, credentials),
-                db_option(
-                    BigQueryDatabaseOption::AuthenticationCredentialsType,
-                    CredentialsType::ServiceAccount,
-                ),
-            ],
-        );
-        assert_eq!(principal, expected_principal, "{credential_form}");
-    }
 }
 
 /// BigQuery uses the project and location parsed from the URI: a `US` dataset is reachable from
@@ -359,7 +174,7 @@ fn manages_transactions_in_a_bigquery_session() {
 /// `release_waits_for_its_rollback` in the offline tests.
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
-fn releasing_a_connection_rolls_back_its_open_transaction() {
+fn release_rolls_back_the_open_transaction() {
     let (table, _guard, mut setup) = scratch_fixture("released_transaction");
     execute_sql(&mut setup, &format!("CREATE TABLE `{table}` AS SELECT 1 AS value"));
     let update = |connection: &mut BigQueryConnection, value: i64| {
@@ -385,7 +200,7 @@ fn releasing_a_connection_rolls_back_its_open_transaction() {
 /// begins in a new session instead of failing.
 #[test]
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
-fn begins_the_next_transaction_in_a_new_session_once_the_last_one_ended() {
+fn an_ended_session_is_replaced() {
     const SESSION: &str = "SELECT @@session_id AS session_id";
     /// Retries `ended` once a second until it holds; BigQuery ends a session asynchronously.
     fn wait_until(mut ended: impl FnMut() -> bool) {
@@ -446,7 +261,7 @@ fn begins_the_next_transaction_in_a_new_session_once_the_last_one_ended() {
 /// query on this EU dataset fails with `Access Denied`; the session follows the default dataset.
 #[test]
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
-fn creates_the_transaction_session_where_the_default_dataset_is() {
+fn session_starts_where_the_default_dataset_is() {
     let mut connection = connect(project());
     set_option(
         &mut connection,
@@ -529,7 +344,7 @@ fn uses_current_catalog_and_schema_as_query_defaults() {
 /// default dataset shadows the connection's, which here has none.
 #[test]
 #[ignore = "requires Google Cloud ADC and access to the integration project scratch dataset"]
-fn ingest_target_follows_the_statement_default_dataset() {
+fn ingest_uses_the_statement_default_dataset() {
     let mut connection = connect(project());
     let mut ingest = connection.new_statement().unwrap();
     set_option(&mut ingest, BigQueryStatementOption::DefaultDatasetId, SCRATCH_DATASET);
