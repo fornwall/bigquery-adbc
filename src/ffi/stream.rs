@@ -18,7 +18,6 @@ use libc::{EACCES, ECANCELED, EEXIST, EINVAL, EIO, ENOENT, ENOTSUP, ETIMEDOUT};
 use super::error::export_error;
 use super::guard::{catch, required_output, write_out};
 use crate::error::{chain, driver_defect};
-use crate::runtime::process_id;
 
 /// Move a driver-produced schema into the caller's out parameter.
 ///
@@ -108,7 +107,7 @@ pub(super) fn export_reader(reader: Box<dyn RecordBatchReader + Send>) -> FFI_Ar
         error: Box::into_raw(Box::new(FFI_AdbcError::default())),
         status: ADBC_STATUS_OK,
         unusable: false,
-        process: process_id(),
+        process: std::process::id(),
     });
     // SAFETY: each callback reads `private_data` as the `PrivateData` boxed here, which only
     // `release` frees, once, after marking the stream released.
@@ -221,9 +220,11 @@ unsafe extern "C" fn release(stream: *mut FFI_ArrowArrayStream) {
     // Marks the stream released. An assignment would drop the old value, which calls this again.
     // SAFETY: `stream` is not null, as it has private data, and the caller grants exclusive access.
     unsafe { stream.write(FFI_ArrowArrayStream::empty()) };
-    if private.process != process_id() {
+    if private.process != std::process::id() {
         return;
     }
+    // A reference captured by the closure would have to outlive the call that frees its target.
+    let private: *mut PrivateData = private;
     // A reader's destructor must not unwind into the host either.
     let _ = catch(|| {
         // SAFETY: This is the box export_reader leaked, which the emptied stream no longer reaches.
