@@ -35,6 +35,9 @@ DBT_IDENTIFIER = re.compile(r"dbt \(modified with bigquery-adbc (?P<driver>\S+)\
 LIBRARY_NAME = "libadbc_driver_bigquery.so"
 # Selects dbt's own BigQuery driver in a tools/dbt-build binary, resolved as stock dbt resolves it.
 USE_DBT_DRIVER = "BIGQUERY_ADBC_USE_DBT_DRIVER"
+# dbt main resolves BigQuery to its Foundry driver unless this is 0. The upstream mode compares
+# against the canonical driver, so it sets 0 unless the caller chose a driver.
+USE_FOUNDRY = "DBT_ADBC_BIGQUERY_USE_FOUNDRY"
 # What dbt logs on resolving its canonical or Foundry driver; never bigquery_adbc or `installed`.
 DBT_DRIVER_RESOLUTION = re.compile(r"BigQuery driver resolved: bigquery(?:_foundry)? \S+$", re.MULTILINE)
 # The authorized view reads from a second dataset, removed by drop_integration_schema.
@@ -803,6 +806,7 @@ def assert_run_operation_parity(
         env["DBT_BIGQUERY_SCHEMA"] = dataset
         if mode == "upstream":
             env[USE_DBT_DRIVER] = "1"
+            env.setdefault(USE_FOUNDRY, "0")
             env["XDG_CACHE_HOME"] = str((PROJECT_DIR / ".cache" / "upstream").resolve())
         else:
             env.pop(USE_DBT_DRIVER, None)
@@ -1561,7 +1565,8 @@ def main() -> int:
     staged_driver = None
     if args.upstream_adbc:
         os.environ[USE_DBT_DRIVER] = "1"
-        note("using dbt 2.0's canonical BigQuery ADBC driver")
+        os.environ.setdefault(USE_FOUNDRY, "0")
+        note(f"using dbt 2.0's own BigQuery ADBC driver ({USE_FOUNDRY}={os.environ[USE_FOUNDRY]})")
     else:
         os.environ.pop(USE_DBT_DRIVER, None)
         staged_driver = built_driver(install, cache_home, identifier["driver"])

@@ -26,7 +26,7 @@ dbt-bigquery-adbc build
 ```
 
 For a comparison run, use `BIGQUERY_ADBC_USE_DBT_DRIVER=1 dbt-bigquery-adbc build`. This selects
-dbt's canonical BigQuery driver, or dbt's Foundry build if `DBT_ADBC_BIGQUERY_USE_FOUNDRY=1` is
+dbt's Foundry BigQuery driver, or dbt's canonical driver if `DBT_ADBC_BIGQUERY_USE_FOUNDRY=0` is
 also set. The resolution appears in `dbt.log`. See the [build tools](../tools/dbt-build/README.md)
 and [integration tests](../integration/dbt/README.md).
 

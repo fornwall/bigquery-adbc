@@ -4,6 +4,9 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 ## [Unreleased]
 
+- Patched dbt tracks dbt main at `27e9c3d174`. With `BIGQUERY_ADBC_USE_DBT_DRIVER=1` it selects
+  dbt's Foundry BigQuery driver unless `DBT_ADBC_BIGQUERY_USE_FOUNDRY=0` is set, as stock dbt now
+  does.
 - The driver uses rustls 0.23.48, which prefers P-384 over X25519 for key exchange. Its *ring*
   provider has no post-quantum key exchange; see [limitations](docs/LIMITATIONS.md).
 

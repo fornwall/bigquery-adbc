@@ -16,8 +16,9 @@ uv run --directory integration/dbt --locked run.py --compare
 ```
 
 The runner builds [patched dbt](../../tools/dbt-build/README.md) and checks which driver it loads.
-Use `--upstream-adbc` to run only the canonical driver or `--dbt-archive PATH` to test an existing
-build. Release archives exercise the first-use driver download.
+Use `--upstream-adbc` to run only the canonical driver, or dbt's Foundry driver if
+`DBT_ADBC_BIGQUERY_USE_FOUNDRY=1` is set. Use `--dbt-archive PATH` to test an existing build.
+Release archives exercise the first-use driver download.
 
 | Setting | Default |
 | --- | --- |

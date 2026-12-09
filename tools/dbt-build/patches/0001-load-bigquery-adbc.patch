@@ -6,7 +6,7 @@ loads the library in lib/bigquery-adbc/ beside the binary. Neither reads stock d
 BigQuery, so an install sharing a prefix with stock dbt cannot pick up dbt's driver, or replace it.
 
 BIGQUERY_ADBC_USE_DBT_DRIVER=1 resolves BigQuery exactly as stock dbt does, including its Foundry
-opt-in. The two drivers are cached under different names, so runs can switch back and forth.
+selection. The two drivers are cached under different names, so runs can switch back and forth.
 
 diff --git a/crates/dbt-adbc/src/driver.rs b/crates/dbt-adbc/src/driver.rs
 index 27d018d..f0eea74 100644
@@ -75,7 +75,7 @@ index 27d018d..f0eea74 100644
      fn try_load_driver_from_name(
          backend: Backend,
 diff --git a/crates/dbt-adbc/src/install.rs b/crates/dbt-adbc/src/install.rs
-index fae74be..7ded400 100644
+index 1e552bf..db9121e 100644
 --- a/crates/dbt-adbc/src/install.rs
 +++ b/crates/dbt-adbc/src/install.rs
 @@ -17,6 +17,16 @@ use sha2::digest::Output;
@@ -89,7 +89,7 @@ index fae74be..7ded400 100644
 +/// stock dbt resolves it. Read once per process: dbt caches loaded drivers by backend alone.
 +pub fn use_dbt_bigquery_driver() -> bool {
 +    static ENABLED: OnceLock<bool> = OnceLock::new();
-+    *ENABLED.get_or_init(|| env_var::env_var_bool_or_warn("BIGQUERY_ADBC_USE_DBT_DRIVER"))
++    *ENABLED.get_or_init(|| env_var::env_var_bool_or_warn("BIGQUERY_ADBC_USE_DBT_DRIVER", false))
 +}
 +
  static INSTALLABLE_DRIVERS: &[Backend; 12] = &[
