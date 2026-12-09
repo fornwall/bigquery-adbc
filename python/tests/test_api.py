@@ -67,77 +67,83 @@ def test_driver_path_rejects_invalid_override(monkeypatch: pytest.MonkeyPatch, t
         path.mkdir()
     monkeypatch.setenv("BIGQUERY_ADBC_LIBRARY", str(path))
 
-    with pytest.raises(FileNotFoundError, match="BIGQUERY_ADBC_LIBRARY is not a regular file") as caught:
+    with pytest.raises(FileNotFoundError, match="BIGQUERY_ADBC_LIBRARY is not a file") as caught:
         driver.driver_path()
     assert str(path) in str(caught.value)
 
 
-def test_driver_path_requires_exactly_one_bundled_library(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_driver_path_finds_the_bundled_library(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    library = tmp_path / driver._BUNDLED_LIBRARY.name
     monkeypatch.delenv("BIGQUERY_ADBC_LIBRARY", raising=False)
-    monkeypatch.setattr(driver, "_PACKAGE_DIR", tmp_path)
+    monkeypatch.setattr(driver, "_BUNDLED_LIBRARY", library)
 
-    with pytest.raises(FileNotFoundError, match="Install a platform wheel"):
+    with pytest.raises(FileNotFoundError, match="Install a wheel"):
         driver.driver_path()
-
-    library = tmp_path / "libadbc_driver_bigquery.so"
     library.touch()
-    assert driver.driver_path() == str(library.resolve())
-
-    (tmp_path / "libadbc_driver_bigquery.dylib").touch()
-    with pytest.raises(RuntimeError, match="exactly one"):
-        driver.driver_path()
+    assert driver.driver_path() == str(library)
 
 
 @pytest.mark.parametrize(
-    ("uri", "options", "expected_uri"),
+    ("arguments", "expected"),
     [
+        pytest.param({}, {}, id="nothing"),
         pytest.param(
-            "bigquery:///data-project",
-            {"bigquery.project_id": "billing-project"},
-            "bigquery:///data-project",
+            {"uri": "bigquery:///data", "db_kwargs": {"bigquery.project_id": "billing"}},
+            {"uri": "bigquery:///data", "bigquery.project_id": "billing"},
             id="uri-and-options",
         ),
-        pytest.param("bigquery:///project", {"uri": "bigquery:///project"}, "bigquery:///project", id="matching-uris"),
-        pytest.param(None, {"bigquery.project_id": "billing-project"}, None, id="options-only"),
-        pytest.param(None, {"uri": "bigquery:///project"}, "bigquery:///project", id="uri-in-options"),
+        pytest.param(
+            {"project": "my-project", "dataset": "my_dataset", "location": "EU", "credentials_file": Path("key.json")},
+            {
+                "bigquery.project_id": "my-project",
+                "bigquery.dataset_id": "my_dataset",
+                "bigquery.location": "EU",
+                "bigquery.auth_type": "json_credential_file",
+                "bigquery.auth.credentials": Path("key.json"),
+            },
+            id="keywords",
+        ),
     ],
 )
-def test_low_level_connect_passes_options_without_mutating_them(
-    monkeypatch: pytest.MonkeyPatch,
-    uri: str | None,
-    options: dict[str, str],
-    expected_uri: str | None,
+@pytest.mark.parametrize("connect", [driver.connect, dbapi.connect])
+def test_connect_sets_database_options(
+    monkeypatch: pytest.MonkeyPatch, connect: Any, arguments: dict[str, Any], expected: dict[str, object]
 ) -> None:
     make_database = Mock()
     monkeypatch.setattr(driver, "driver_path", lambda: "/absolute/driver.so")
     monkeypatch.setattr(driver.adbc_driver_manager, "AdbcDatabase", make_database)
-    original = options.copy()
-    expected = {"driver": "/absolute/driver.so", "entrypoint": "AdbcDriverBigqueryInit", **original}
-    if expected_uri is not None:
-        expected["uri"] = expected_uri
+    monkeypatch.setattr(dbapi.adbc_driver_manager, "AdbcConnection", Mock())
+    monkeypatch.setattr(dbapi, "Connection", Mock())
 
-    actual = driver.connect(db_kwargs=options) if uri is None else driver.connect(uri, options)
-    assert actual is make_database.return_value
-    assert options == original
-    make_database.assert_called_once_with(**expected)
+    connect(**arguments)
+    make_database.assert_called_once_with(driver="/absolute/driver.so", entrypoint="AdbcDriverBigqueryInit", **expected)
 
 
-def test_low_level_connect_rejects_conflicting_uri() -> None:
-    with pytest.raises(ValueError, match="Conflicting BigQuery URIs") as caught:
-        driver.connect(
-            "bigquery:///one?client_secret=first-secret",
-            {"uri": "bigquery:///two?refresh_token=second-secret"},
-        )
-    message = str(caught.value)
-    assert "db_kwargs['uri']" in message
-    assert "first-secret" not in message
-    assert "second-secret" not in message
-
-
-@pytest.mark.parametrize("reserved", ["driver", "entrypoint"])
-def test_low_level_connect_rejects_loading_overrides(reserved: str) -> None:
-    with pytest.raises(ValueError, match=reserved):
-        driver.connect("bigquery:///project", {reserved: "unexpected"})
+@pytest.mark.parametrize(
+    ("arguments", "db_kwargs", "conflict"),
+    [
+        ({"uri": "secret"}, {"uri": "secret"}, "uri and db_kwargs['uri']"),
+        ({"uri": "secret", "project": "secret"}, {}, "project and uri"),
+        ({"dataset": "secret"}, {"uri": "secret"}, "dataset and db_kwargs['uri']"),
+        ({"project": "secret"}, {"bigquery.project_id": "secret"}, "project and db_kwargs['bigquery.project_id']"),
+        (
+            {"location": "secret"},
+            {"ADBC.BigQuery.SQL.Location": "secret"},
+            "location and db_kwargs['ADBC.BigQuery.SQL.Location']",
+        ),
+        (
+            {"credentials_file": "secret"},
+            {driver.DatabaseOptions.AUTHENTICATION_TYPE: "secret"},
+            "credentials_file and db_kwargs['bigquery.auth_type']",
+        ),
+    ],
+)
+def test_connect_rejects_a_setting_given_twice(
+    arguments: dict[str, Any], db_kwargs: dict[str, str], conflict: str
+) -> None:
+    with pytest.raises(ValueError, match=re.escape(conflict)) as caught:
+        driver.connect(**arguments, db_kwargs=db_kwargs)
+    assert "secret" not in str(caught.value)
 
 
 def test_dbapi_reexports_manager_facade() -> None:
@@ -261,7 +267,14 @@ def test_dbapi_connect_returns_manager_objects_directly(
     assert db_options == {"bigquery.project_id": "billing"}
     assert conn_options == {"adbc.connection.catalog": "data"}
     assert factory.mock_calls == [
-        call.database(connect_options.get("uri"), db_kwargs=db_options),
+        call.database(
+            connect_options.get("uri"),
+            db_options,
+            project=None,
+            dataset=None,
+            location=None,
+            credentials_file=None,
+        ),
         call.connection(factory.database.return_value, **conn_options),
         call.dbapi(
             factory.database.return_value,

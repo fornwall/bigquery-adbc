@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import importlib.metadata
-import inspect
 import json
 import os
 import threading
@@ -38,20 +37,6 @@ def _offline_options(**options: object) -> dict[str, object]:
         driver.DatabaseOptions.AUTHENTICATION_TYPE: driver.AuthenticationType.ANONYMOUS,
         **options,
     }
-
-
-def test_public_function_signatures() -> None:
-    def defaults(function: object) -> list[tuple[str, object]]:
-        return [(name, parameter.default) for name, parameter in inspect.signature(function).parameters.items()]
-
-    assert defaults(driver.connect) == [("uri", None), ("db_kwargs", None)]
-    assert defaults(dbapi.connect) == [
-        ("uri", None),
-        ("db_kwargs", None),
-        ("conn_kwargs", None),
-        ("autocommit", False),
-        ("backend", None),
-    ]
 
 
 def test_wheel_ships_the_checked_in_option_enums() -> None:

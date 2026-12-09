@@ -16,7 +16,7 @@ def main() -> None:
         sys.exit(f"usage: {sys.argv[0]} PROJECT SQL")
     project, sql = sys.argv[1:]
 
-    with dbapi.connect(f"bigquery:///{project}", autocommit=True) as connection, connection.cursor() as cursor:
+    with dbapi.connect(project=project, autocommit=True) as connection, connection.cursor() as cursor:
         cursor.execute(sql)
         print(cursor.fetch_arrow_table())
 

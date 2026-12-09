@@ -16,18 +16,17 @@ gcloud auth application-default login
 
 Wheels cover x86-64 and ARM Linux (glibc 2.28+), Apple Silicon macOS 12+ and x86-64 Windows.
 Elsewhere pip builds from source, which needs Rust. To build a checkout, run
-`python -m pip install "./python[dbapi]"` from the [repository root](https://github.com/fornwall/bigquery-adbc).
+`python -m pip install ".[dbapi]"` from the [repository root](https://github.com/fornwall/bigquery-adbc).
 
 ## Query BigQuery
 
-Use a project where your credentials can run jobs. Set the dataset and location in the URI if
-queries need a default dataset.
+Name a project where your credentials can run jobs. `dataset` is optional, and resolves table names
+that name no dataset.
 
 ```python
 from bigquery_adbc import dbapi
 
-uri = "bigquery:///my-project?DatasetId=my_dataset&Location=US"
-with dbapi.connect(uri, autocommit=True) as conn:
+with dbapi.connect(project="my-project", dataset="my_dataset", autocommit=True) as conn:
     with conn.cursor() as cursor:
         cursor.execute("SELECT ? AS n", (7,))
         print(cursor.fetchone())  # (7,)
@@ -48,7 +47,7 @@ import pyarrow as pa
 from bigquery_adbc import dbapi
 
 data = pa.table({"id": [1, 2, 3]})
-with dbapi.connect("bigquery:///my-project", autocommit=True) as conn:
+with dbapi.connect(project="my-project", autocommit=True) as conn:
     with conn.cursor() as cursor:
         cursor.adbc_ingest("example", data, mode="create", db_schema_name="my_dataset")
 ```
@@ -58,10 +57,36 @@ empty string to restore the connection default.
 
 ## Options and low-level access
 
-`dbapi.connect()` accepts database options in `db_kwargs`, connection options in `conn_kwargs`
-and a separate `autocommit` keyword. Explicit database options override URI settings. For named
-parameters, pass a dictionary, as in `cursor.execute("SELECT @n", {"n": 7})`. Set other statement
-options with `cursor.adbc_statement.set_options(**options)`.
+`dbapi.connect()` also takes `location`, and `credentials_file` for a service account key or other
+JSON credentials. Pass other database options in `db_kwargs` and connection options in `conn_kwargs`.
+The package has enums of the option names and values:
+
+```python
+from bigquery_adbc import AuthenticationType, DatabaseOptions, dbapi
+
+conn = dbapi.connect(
+    project="my-project",
+    db_kwargs={
+        DatabaseOptions.AUTHENTICATION_TYPE: AuthenticationType.TEMPORARY_ACCESS_TOKEN,
+        DatabaseOptions.AUTHENTICATION_ACCESS_TOKEN: token,
+    },
+)
+```
+
+Instead of the keywords you can pass a connection URI, as in
+`dbapi.connect("bigquery:///my-project?DatasetId=my_dataset")`. Combining a URI with the keywords
+raises `ValueError`, and so does an option set both by a keyword and in `db_kwargs`. Options in
+`db_kwargs` override those in a URI.
+
+Set the options of a statement on its cursor, before running a query:
+
+```python
+from bigquery_adbc import QueryPriority, StatementOptions
+
+cursor.adbc_statement.set_options(**{StatementOptions.QUERY_PRIORITY: QueryPriority.BATCH})
+```
+
+For named parameters, pass a dictionary, as in `cursor.execute("SELECT @n", {"n": 7})`.
 
 The low-level `bigquery_adbc.connect()` returns an ADBC database handle. PyArrow can import
 its result streams directly.
@@ -72,7 +97,7 @@ import bigquery_adbc
 import pyarrow as pa
 
 with (
-    bigquery_adbc.connect("bigquery:///my-project") as db,
+    bigquery_adbc.connect(project="my-project") as db,
     adbc.AdbcConnection(db) as conn,
     adbc.AdbcStatement(conn) as stmt,
 ):

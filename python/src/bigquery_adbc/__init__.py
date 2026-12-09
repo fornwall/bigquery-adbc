@@ -1,8 +1,14 @@
-"""Python bindings for the BigQuery ADBC driver."""
+"""Google BigQuery for Python, exchanging data as Apache Arrow.
+
+Most programs want :mod:`bigquery_adbc.dbapi`, the DB-API 2.0 interface. :func:`connect` in this
+module opens the Arrow Database Connectivity (ADBC) handles beneath it, which do not need PyArrow.
+The enums name the options both accept.
+"""
 
 from __future__ import annotations
 
 import os
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -24,15 +30,23 @@ ENTRYPOINT = "AdbcDriverBigqueryInit"
 
 _DISTRIBUTION_NAME = "bigquery-adbc"
 _LIBRARY_ENV = "BIGQUERY_ADBC_LIBRARY"
-_LIBRARY_FILENAMES = (
-    "libadbc_driver_bigquery.so",
-    "libadbc_driver_bigquery.dylib",
-    "adbc_driver_bigquery.dll",
-)
-_PACKAGE_DIR = Path(__file__).resolve().parent
+_LIBRARY_NAMES = {"darwin": "libadbc_driver_bigquery.dylib", "win32": "adbc_driver_bigquery.dll"}
+_BUNDLED_LIBRARY = Path(__file__).resolve().parent / _LIBRARY_NAMES.get(sys.platform, "libadbc_driver_bigquery.so")
 # The option values adbc_driver_manager accepts: a bool becomes "true" or "false", an int,
 # float or bytes value sets a typed option, and a path is passed as its string.
 _OptionValue = str | bytes | int | float | Path
+# The options each keyword of connect() sets, in every spelling the driver accepts.
+_KEYWORD_OPTIONS = {
+    "project": ("bigquery.project_id", "adbc.bigquery.sql.project_id"),
+    "dataset": ("bigquery.dataset_id", "adbc.bigquery.sql.dataset_id"),
+    "location": ("bigquery.location", "adbc.bigquery.sql.location"),
+    "credentials_file": (
+        "bigquery.auth.credentials",
+        "adbc.bigquery.sql.auth_credentials",
+        "bigquery.auth_type",
+        "adbc.bigquery.sql.auth_type",
+    ),
+}
 
 
 def __getattr__(name: str) -> str:
@@ -52,72 +66,66 @@ def __getattr__(name: str) -> str:
 
 
 def driver_path() -> str:
-    """Return the absolute path of the native BigQuery ADBC driver library.
+    """Return the absolute path of the driver's shared library, to load it with another ADBC client.
 
-    ``BIGQUERY_ADBC_LIBRARY``, if set, names a development build to use instead of
-    the library bundled beside this module. It is read on every call, so a running
-    session can switch builds.
+    This is the library in the package, unless the environment variable ``BIGQUERY_ADBC_LIBRARY``
+    names another build.
     """
 
     override = os.environ.get(_LIBRARY_ENV)
     if override:
-        path = Path(override).expanduser()
-        try:
-            is_file = path.is_file()
-        except OSError as error:
-            raise FileNotFoundError(f"Could not inspect {_LIBRARY_ENV}: {path} ({error})") from error
-        if not is_file:
-            raise FileNotFoundError(f"{_LIBRARY_ENV} is not a regular file: {path}")
-        return str(path.resolve(strict=True))
-
-    candidates = [path for filename in _LIBRARY_FILENAMES if (path := _PACKAGE_DIR / filename).is_file()]
-    if not candidates:
-        expected = ", ".join(_LIBRARY_FILENAMES)
+        path = Path(override).expanduser().resolve()
+        if not path.is_file():
+            raise FileNotFoundError(f"{_LIBRARY_ENV} is not a file: {path}")
+        return str(path)
+    if not _BUNDLED_LIBRARY.is_file():
         raise FileNotFoundError(
-            "No bundled BigQuery ADBC driver library was found beside the Python "
-            f"package (expected one of: {expected}). Install a platform wheel, or "
-            f"set {_LIBRARY_ENV} to an absolute path for development."
+            f"The BigQuery driver library is missing: {_BUNDLED_LIBRARY}. Install a wheel, or set "
+            f"{_LIBRARY_ENV} to the path of a library you built."
         )
-    if len(candidates) > 1:
-        found = ", ".join(path.name for path in candidates)
-        raise RuntimeError(f"Expected exactly one bundled BigQuery ADBC driver library, but found: {found}")
-    return str(candidates[0])
+    return str(_BUNDLED_LIBRARY)
 
 
 def connect(
     uri: str | None = None,
     # Mapping keys are invariant, so enum-keyed mappings need their own member.
     db_kwargs: Mapping[str, _OptionValue] | Mapping[DatabaseOptions, _OptionValue] | None = None,
+    *,
+    project: str | None = None,
+    dataset: str | None = None,
+    location: str | None = None,
+    credentials_file: str | Path | None = None,
 ) -> adbc_driver_manager.AdbcDatabase:
-    """Create a low-level ADBC database for BigQuery.
+    """Open a low-level ADBC database, for use with :mod:`adbc_driver_manager`.
 
-    Configure the driver with ``uri``, ``db_kwargs``, or both. Explicit options
-    override URI parameters. Omitting ``uri`` leaves the native option unset.
+    ::
+
+        database = bigquery_adbc.connect(project="my-project")
+
+    The parameters are those of :func:`bigquery_adbc.dbapi.connect`.
     """
 
     options: dict[str, _OptionValue] = dict(db_kwargs.items()) if db_kwargs else {}
-    configured_uri = options.get(DatabaseOptions.URI)
-    if uri is not None and configured_uri is not None and configured_uri != uri:
-        raise ValueError(
-            "Conflicting BigQuery URIs were provided as 'uri' and db_kwargs['uri']; "
-            "provide the URI once, or use the same value in both places"
-        )
-    reserved = {"driver", "entrypoint"}.intersection(options)
-    if reserved:
-        names = ", ".join(sorted(reserved))
-        raise ValueError(
-            f"db_kwargs must not set {names}: bigquery_adbc.connect() supplies the "
-            f"bundled driver library path and the {ENTRYPOINT} entrypoint. Set "
-            f"{_LIBRARY_ENV} to load a different library."
-        )
-
+    # Where each option comes from. The driver ignores the case of option names.
+    sources = {key.lower(): f"db_kwargs['{key}']" for key in options}
     if uri is not None:
+        if "uri" in sources:
+            raise ValueError(f"uri and {sources['uri']} cannot both be set")
+        sources["uri"] = "uri"
         options[DatabaseOptions.URI] = uri
-    return adbc_driver_manager.AdbcDatabase(
-        driver=driver_path(),
-        entrypoint=ENTRYPOINT,
-        **options,
-    )
+
+    keywords = {"project": project, "dataset": dataset, "location": location, "credentials_file": credentials_file}
+    for keyword, value in keywords.items():
+        if value is None:
+            continue
+        # A URI has its own project, credentials, dataset and location.
+        for option in ("uri", *_KEYWORD_OPTIONS[keyword]):
+            if option in sources:
+                raise ValueError(f"{keyword} and {sources[option]} cannot both be set")
+        options[_KEYWORD_OPTIONS[keyword][0]] = value
+    if credentials_file is not None:
+        options[DatabaseOptions.AUTHENTICATION_TYPE] = AuthenticationType.JSON_CREDENTIAL_FILE
+    return adbc_driver_manager.AdbcDatabase(driver=driver_path(), entrypoint=ENTRYPOINT, **options)
 
 
 __all__ = [

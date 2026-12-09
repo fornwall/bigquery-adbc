@@ -1,12 +1,14 @@
-"""PEP 249 facade for the BigQuery ADBC driver.
+"""The DB-API 2.0 (PEP 249) interface to BigQuery.
 
-It requires PyArrow; the low-level :func:`bigquery_adbc.connect` API does not.
+Connections and cursors are those of :mod:`adbc_driver_manager.dbapi`, which add methods such as
+``fetch_arrow_table`` and ``adbc_ingest`` to the standard ones. This module requires PyArrow.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from contextlib import suppress
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 try:
@@ -81,7 +83,7 @@ ROWID = _TypeSet(_dbapi.ROWID)
 
 
 def Binary(value: str | bytes | bytearray | memoryview) -> bytes:
-    """Construct immutable PEP 249 binary data, encoding string input as UTF-8."""
+    """Return ``value`` as bytes to bind as a parameter. A string is encoded as UTF-8."""
 
     if isinstance(value, str):
         return value.encode("utf-8")
@@ -98,17 +100,40 @@ def connect(
     # The manager's Connection declares string connection options.
     conn_kwargs: Mapping[str, str] | Mapping[ConnectionOptions, str] | None = None,
     *,
+    project: str | None = None,
+    dataset: str | None = None,
+    location: str | None = None,
+    credentials_file: str | Path | None = None,
     autocommit: bool = False,
     backend: DbapiBackend | None = None,
 ) -> Connection:
-    """Connect to BigQuery through the ADBC DB-API facade.
+    """Connect to BigQuery.
 
-    ``uri`` and ``db_kwargs`` configure the database and ``conn_kwargs`` the
-    connection. With ``autocommit=False``, the PEP 249 default, the first query
-    that needs a transaction opens a BigQuery session; pass ``autocommit=True``
-    for independent queries. Leaving a ``with`` block closes the connection and
-    rolls back uncommitted work. ``backend`` is passed to
-    :class:`adbc_driver_manager.dbapi.Connection`, whose default converts with PyArrow.
+    ::
+
+        with dbapi.connect(project="my-project", autocommit=True) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT 1 AS n")
+                print(cursor.fetchone())
+
+    Leaving the ``with`` block closes the connection, which rolls back an open transaction.
+
+    :param project: The project that runs and pays for jobs.
+    :param dataset: The dataset unqualified table names resolve in.
+    :param location: The location queries and transactions run in, such as ``US`` or
+        ``europe-west1``. By default BigQuery infers a query's location from the datasets it reads.
+    :param credentials_file: The path of a JSON credential file, such as a service account key. By
+        default the driver uses Application Default Credentials.
+    :param uri: A connection URI, such as ``bigquery:///my-project?DatasetId=my_dataset``, instead of
+        the parameters above.
+    :param db_kwargs: Other options of the database, by :class:`~bigquery_adbc.DatabaseOptions` key.
+        They override the URI. Setting an option both here and by a parameter above raises
+        :exc:`ValueError`.
+    :param conn_kwargs: Options of the connection, by :class:`~bigquery_adbc.ConnectionOptions` key.
+    :param autocommit: Whether each statement commits on its own. By default, as PEP 249 requires,
+        statements join a transaction that lasts until ``commit()`` or ``rollback()``.
+    :param backend: How results become Python objects; see
+        :class:`adbc_driver_manager.dbapi.Connection`. The default uses PyArrow.
     """
 
     connection_options: dict[str, str] = dict(conn_kwargs.items()) if conn_kwargs else {}
@@ -120,7 +145,14 @@ def connect(
     db = None
     conn = None
     try:
-        db = _driver_connect(uri, db_kwargs=db_kwargs)
+        db = _driver_connect(
+            uri,
+            db_kwargs,
+            project=project,
+            dataset=dataset,
+            location=location,
+            credentials_file=credentials_file,
+        )
         conn = adbc_driver_manager.AdbcConnection(db, **connection_options)
         return Connection(
             db,
