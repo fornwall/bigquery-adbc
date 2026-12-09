@@ -88,3 +88,30 @@ fn a_failed_script_is_reported_rather_than_run_again() {
         assert_eq!(captured.join().unwrap().len(), 2, "{what} was submitted more than once");
     }
 }
+
+/// Only the first error, the job's `errorResult`, decides; warnings beside it change nothing.
+/// `quotaExceeded` is retried as a request's 403, not as a failed job.
+#[test]
+fn reasons_that_permit_a_rerun() {
+    let may_reissue = |reasons: &[&str]| {
+        let error = |reason: &&str| ErrorProto {
+            reason: (*reason).to_owned(),
+            ..ErrorProto::default()
+        };
+        JobFailure::new(reasons.iter().map(error).collect(), None, "INSERT").may_reissue()
+    };
+    for reason in [
+        "backendError",
+        "jobBackendError",
+        "jobInternalError",
+        "tableUnavailable",
+        "rateLimitExceeded",
+        "jobRateLimitExceeded",
+        "internalError",
+    ] {
+        assert!(may_reissue(&[reason, "stopped", ""]), "{reason}");
+        assert!(!may_reissue(&["invalidQuery", reason]), "{reason}");
+    }
+    assert!(!may_reissue(&[]));
+    assert!(!may_reissue(&["quotaExceeded"]));
+}

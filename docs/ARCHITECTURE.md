@@ -34,12 +34,13 @@ objects of a driver share runs the asynchronous part, and each call waits for it
    operation. [parameters](../src/parameters.rs) turns a row of Arrow values into query parameters.
 3. **Transaction.** With autocommit off, [transaction.rs](../src/transaction.rs) begins a
    transaction if none is open, and supplies the session that the query must run in.
-4. **Plan.** [query/plan.rs](../src/query/plan.rs) chooses between `jobs.query` and `jobs.insert`
+4. **Plan.** [query/request.rs](../src/query/request.rs) chooses between `jobs.query` and `jobs.insert`
    and assigns the ID that makes retries safe.
 5. **Submission.** [rest/jobs/submission.rs](../src/rest/jobs/submission.rs) sends the request,
    repeats it after a network failure and looks for the job if the answer was lost.
-   [query/direct.rs](../src/query/direct.rs) waits for the job to finish. It is the only place that
-   runs a query a second time.
+   [query/wait.rs](../src/query/wait.rs) waits for the job to finish.
+   [query/execute.rs](../src/query/execute.rs) drives both, and is the only place that runs a query
+   a second time.
 6. **Choosing a reader.** [query/reader.rs](../src/query/reader.rs) uses the first page if it holds
    the whole result. Otherwise it tries Storage Read, and falls back to REST pages.
 7. **Decoding.** [rows](../src/rows) converts JSON rows to Arrow.

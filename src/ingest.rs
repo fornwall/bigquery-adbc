@@ -16,7 +16,7 @@ use crate::cancellation::Operation;
 use crate::clients::ClientState;
 use crate::error::{append_remedy, error, invalid_state, not_found, with_remedy};
 use crate::identifiers::{ProjectIdentifier, write_quoted_identifier};
-use crate::query::{QueryContext, QueryDefaults, execute_driver_statement};
+use crate::query::{QueryScope, execute_driver_statement};
 use crate::rest::metadata::{MetadataClient, MetadataError, Table, TableId, TableView};
 use crate::rest::model::TableSchema;
 use crate::rest::rejection::service_error;
@@ -432,13 +432,12 @@ impl<'a> Target<'a> {
         execute_driver_statement(
             context.runtime,
             context.state,
-            context.billing_project_id,
-            QueryContext {
-                defaults: QueryDefaults::default(),
+            QueryScope {
+                billing_project_id: context.billing_project_id,
                 location: context.location,
-                session_id: None,
-                operation,
+                ..QueryScope::default()
             },
+            operation,
             statement,
             if operation.is_some() {
                 0

@@ -11,21 +11,23 @@ use crate::pipeline::spawn_result_reader;
 use crate::rest::jobs::{JobClient, JobReference};
 use crate::storage_read::{Opened, ResultTable};
 
+use super::execute::CompletedQuery;
 use super::job_metadata::{result_schema, schema_with_rest_metadata};
 use super::pager::QueryPager;
 use super::rest_buffer::{buffer_rest_query_results, empty_reader, resident_reader};
-use super::{ExecutionContext, ExecutionProgress, direct, response};
+use super::wait::fetch_job;
+use super::{ExecutionContext, ExecutionProgress, response};
 
 pub(super) fn reader_from_rest_query(
     execution: &ExecutionContext,
-    complete: direct::CompletedQuery,
+    complete: CompletedQuery,
     operation: Option<Operation>,
     progress: Option<&ExecutionProgress>,
 ) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
-    let direct::CompletedQuery {
+    let CompletedQuery {
         mut metadata,
         page,
-        completed_job,
+        mut job,
     } = complete;
     let result_options = execution.result_options;
     let rest_reference = metadata.job_reference.clone();
@@ -46,16 +48,15 @@ pub(super) fn reader_from_rest_query(
     // response supplies all of them. BigQuery omits zero-valued statistics, so a missing cost
     // statistic alone does not justify the request and stays unreported rather than published as
     // zero.
-    let fetch_job = completed_job.is_none()
+    let describe = job.is_none()
         && rest_reference.is_some()
         && (storage_read || metadata.statement_type.is_empty() || metadata.completed_by_poll);
-    let client = fetch_job
+    let client = describe
         .then(|| execution.state.rest_job_client(&execution.runtime))
         .transpose()
         .map_err(link)?;
     // The attempt that received a final `jobs.insert` response already absorbed it and published
     // its cost; only a fetched job is absorbed here.
-    let mut job = completed_job;
     let mut job_enriched_schema = false;
     if let Some(client) = client.as_ref()
         && let Some(reference) = rest_reference.as_ref()
@@ -181,7 +182,7 @@ fn describe_query_job(
 ) -> Result<Option<response::JobResponse>> {
     match execution
         .runtime
-        .block_on(direct::fetch_job(client, operation, reference, "query metadata"))
+        .block_on(fetch_job(client, operation, reference, "query metadata"))
     {
         Ok(job) => Ok(Some(job)),
         Err(source) if source.status == Status::Cancelled => Err(with_job_link(source, Some(reference))),

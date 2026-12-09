@@ -9,11 +9,9 @@ use serde_json::json;
 
 use super::*;
 use crate::cancellation::{Cancellation, OperationCancelHandle, register_job};
+use crate::query::ExecutionProgress;
 use crate::query::StatementQueryOptions;
-use crate::query::direct::QueryResponseDecoder;
-use crate::query::direct::tests::{plan, plan_at, run};
-use crate::query::response::retryable_job_errors;
-use crate::query::{ExecutionProgress, QueryResultMode};
+use crate::query::execute::tests::{plan, plan_at, run};
 use crate::rest::retry::MAX_ATTEMPTS;
 use crate::runtime::SharedRuntime;
 use crate::test_support::cancellation::{job_client, operation_at};
@@ -25,42 +23,39 @@ fn reference() -> JobReference {
     JobReference::new("project", Some("EU"), "polled-job".to_owned())
 }
 
-type Outcome = std::result::Result<QueryPage, AttemptFailure>;
+type Outcome = std::result::Result<QueryPage, QueryFailure>;
 type Polled = (Outcome, Vec<CapturedRequest>, QueryMetadata);
 
 /// Polls the fixture job to completion through `client`.
 fn poll_through(
     runtime: &SharedRuntime,
     client: &JobClient,
-    mode: QueryResultMode,
+    results: ResultMode,
     operation: Option<&Operation>,
-    progress: Option<&ExecutionProgress>,
+    progress: &ExecutionProgress,
 ) -> (Outcome, QueryMetadata) {
-    let decoder = QueryResponseDecoder::new(runtime, mode);
-    let attempt = Attempt {
+    let execution = Execution {
+        runtime,
         client,
-        decoder: &decoder,
         operation,
         progress,
-        // The production string, which is a whole sentence: a results read must never render it
-        // into a noun slot of its own message. See `JobClient::get_query_results`.
-        context: "BigQuery query execution failed",
+        what: "BigQuery query execution failed",
     };
     let mut metadata = QueryMetadata::default();
-    let outcome = runtime.block_on(poll_until_complete(attempt, &reference(), &mut metadata));
+    let outcome = runtime.block_on(execution.wait(&reference(), results, &mut metadata));
     (outcome, metadata)
 }
 
 /// Polls the fixture job for its rows. See [`poll_in`].
 fn poll(responses: Vec<(u16, serde_json::Value)>) -> Polled {
-    poll_in(QueryResultMode::Rows, responses)
+    poll_in(ResultMode::Rows, responses)
 }
 
 /// Polls the fixture job to completion, ungated, and returns the outcome and what was requested.
-fn poll_in(mode: QueryResultMode, responses: Vec<(u16, serde_json::Value)>) -> Polled {
+fn poll_in(results: ResultMode, responses: Vec<(u16, serde_json::Value)>) -> Polled {
     let (endpoint, requests) = capture_requests(responses);
     let (runtime, client) = job_client(&endpoint);
-    let (outcome, metadata) = poll_through(&runtime, &client, mode, None, None);
+    let (outcome, metadata) = poll_through(&runtime, &client, results, None, &ExecutionProgress::default());
     (outcome, requests.join().unwrap(), metadata)
 }
 
@@ -98,7 +93,7 @@ fn failed_job(reason: &str) -> (u16, serde_json::Value) {
 fn a_rejected_read_of_a_failed_job_becomes_the_terminal_failure_the_job_reports() {
     let (outcome, requests, _) = poll(after_rejected_reads(failed_job("backendError")));
 
-    let AttemptFailure::Terminal(terminal) = outcome.expect_err("the poll must fail") else {
+    let QueryFailure::Job(terminal) = outcome.expect_err("the poll must fail") else {
         panic!("a DONE job with an errorResult is a terminal query failure");
     };
     assert_eq!(terminal.errors.len(), 1);
@@ -106,7 +101,6 @@ fn a_rejected_read_of_a_failed_job_becomes_the_terminal_failure_the_job_reports(
         terminal.errors[0].reason, "backendError",
         "the job's reason is reported, not the read's"
     );
-    assert!(retryable_job_errors(&terminal.errors), "backendError is reissuable");
     assert_eq!(terminal.job.as_ref().map(|job| job.job_id.as_str()), Some("polled-job"));
     assert_eq!(requests.len(), READS + 1, "the reads and one jobs.get");
     assert!(requests[READS].line.contains("/jobs/polled-job"));
@@ -129,15 +123,14 @@ fn verified_terminal_jobs_are_not_cancelled_again() {
         let (cancellation, operation) = operation_at(&runtime, &endpoint);
         let reference = JobReference::new("project", None, "polled-job".to_owned());
         register_job(Some(&operation), &reference, false).unwrap();
-        let decoder = QueryResponseDecoder::new(&runtime, QueryResultMode::Rows);
-        let attempt = Attempt {
+        let execution = Execution {
+            runtime: &runtime,
             client: &client,
-            decoder: &decoder,
             operation: Some(&operation),
-            progress: None,
-            context: "test",
+            progress: &ExecutionProgress::default(),
+            what: "test",
         };
-        match runtime.block_on(verify_job(attempt, &reference, "SELECT")).unwrap() {
+        match runtime.block_on(execution.verify(&reference, "SELECT")).unwrap() {
             JobVerdict::Failed(terminal) => {
                 assert!(failed);
                 assert_eq!(terminal.job.unwrap().location.as_deref(), Some("EU"));
@@ -182,7 +175,7 @@ fn only_a_done_job_with_an_error_result_may_turn_a_rejection_into_a_rerun() {
     ] {
         let (outcome, requests, _) = poll(after_rejected_reads((200, job)));
 
-        let AttemptFailure::Request(failure) = outcome.expect_err("the poll must fail") else {
+        let QueryFailure::Request(failure) = outcome.expect_err("the poll must fail") else {
             panic!("{what} must not reissue the query");
         };
         assert!(
@@ -209,7 +202,7 @@ fn a_rejection_whose_job_cannot_be_fetched_reports_the_rejection() {
 
         let (outcome, requests, _) = poll(responses);
 
-        let AttemptFailure::Request(failure) = outcome.expect_err("the poll must fail") else {
+        let QueryFailure::Request(failure) = outcome.expect_err("the poll must fail") else {
             panic!("{what} may not reissue the query");
         };
         // The read names itself, not the caller's failure sentence ("BigQuery query execution
@@ -266,27 +259,27 @@ fn a_finished_job_with_nothing_left_to_read_completes_without_a_read() {
     for (what, mode, statistics) in [
         (
             "DML run for its count",
-            QueryResultMode::MetadataOnly,
+            ResultMode::Metadata,
             json!({"query": {"statementType": "UPDATE", "numDmlAffectedRows": "3"}}),
         ),
         (
             "DML run through ExecuteQuery, which asks for rows it cannot have",
-            QueryResultMode::Rows,
+            ResultMode::Rows,
             json!({"query": {"statementType": "UPDATE", "numDmlAffectedRows": "3"}}),
         ),
         (
             "a commit",
-            QueryResultMode::MetadataOnly,
+            ResultMode::Metadata,
             json!({"query": {"statementType": "COMMIT_TRANSACTION"}}),
         ),
         (
             "a SELECT whose job names its schema",
-            QueryResultMode::MetadataOnly,
+            ResultMode::Metadata,
             json!({"query": {"statementType": "SELECT", "schema": select_schema}}),
         ),
         (
             "a statement the job does not name, with no rows asked for",
-            QueryResultMode::MetadataOnly,
+            ResultMode::Metadata,
             json!({}),
         ),
     ] {
@@ -314,19 +307,19 @@ fn a_finished_job_with_nothing_left_to_read_completes_without_a_read() {
 fn a_finished_job_still_waits_for_a_read_that_supplies_what_the_caller_needs() {
     let statement = |statement_type| finished_with(&json!({"query": {"statementType": statement_type}}));
     for (what, mode, job) in [
-        ("rows of a SELECT", QueryResultMode::Rows, statement("SELECT")),
-        ("rows of a script", QueryResultMode::Rows, statement("SCRIPT")),
-        ("rows of a procedure", QueryResultMode::Rows, statement("CALL")),
+        ("rows of a SELECT", ResultMode::Rows, statement("SELECT")),
+        ("rows of a script", ResultMode::Rows, statement("SCRIPT")),
+        ("rows of a procedure", ResultMode::Rows, statement("CALL")),
         (
             "the schema of a SELECT run for its metadata",
-            QueryResultMode::MetadataOnly,
+            ResultMode::Metadata,
             statement("SELECT"),
         ),
     ] {
         let (outcome, requests, _) = poll_in(mode, after_rejected_reads(job));
 
         assert!(
-            matches!(outcome, Err(AttemptFailure::Request(_))),
+            matches!(outcome, Err(QueryFailure::Request(_))),
             "{what} was given up on"
         );
         assert_eq!(requests.len(), READS + 1, "{what}");
@@ -337,7 +330,7 @@ fn a_finished_job_still_waits_for_a_read_that_supplies_what_the_caller_needs() {
     let mut responses = vec![(403, error_body("responseTooLarge", "exceeds max row limit"))];
     responses.extend(after_rejected_reads(statement("SCRIPT")));
     let (outcome, requests, metadata) = poll(responses);
-    assert!(matches!(outcome, Err(AttemptFailure::Request(_))));
+    assert!(matches!(outcome, Err(QueryFailure::Request(_))));
     assert_eq!(requests.len(), READS + 2);
     assert!(metadata.rows_exceed_rest);
 }
@@ -350,7 +343,7 @@ fn a_finished_job_completed_without_a_read_publishes_its_cost() {
     }))));
     let (runtime, client) = job_client(&endpoint);
     let progress = ExecutionProgress::default();
-    let (outcome, _) = poll_through(&runtime, &client, QueryResultMode::MetadataOnly, None, Some(&progress));
+    let (outcome, _) = poll_through(&runtime, &client, ResultMode::Metadata, None, &progress);
 
     assert!(outcome.is_ok());
     assert_eq!((progress.current(), progress.maximum()), (42.0, 42.0));
@@ -396,7 +389,13 @@ fn a_wait_outlasts_failed_requests_and_leaves_the_job_alone() {
         let (runtime, client) = job_client(&endpoint);
         let client = client.with_wait_outage(Duration::from_secs(600));
         let (cancellation, operation) = tracked_job(&runtime, &endpoint);
-        let (outcome, _) = poll_through(&runtime, &client, QueryResultMode::Rows, Some(&operation), None);
+        let (outcome, _) = poll_through(
+            &runtime,
+            &client,
+            ResultMode::Rows,
+            Some(&operation),
+            &ExecutionProgress::default(),
+        );
 
         let Ok(page) = outcome else {
             panic!("{what} ended the wait");
@@ -443,9 +442,15 @@ fn a_wait_that_gives_up_says_the_job_may_still_be_running() {
     let (endpoint, requests) = capture_requests(responses);
     let (runtime, client) = job_client(&endpoint);
     let (_cancellation, operation) = tracked_job(&runtime, &endpoint);
-    let (outcome, _) = poll_through(&runtime, &client, QueryResultMode::Rows, Some(&operation), None);
+    let (outcome, _) = poll_through(
+        &runtime,
+        &client,
+        ResultMode::Rows,
+        Some(&operation),
+        &ExecutionProgress::default(),
+    );
 
-    let Err(AttemptFailure::Request(failure)) = outcome else {
+    let Err(QueryFailure::Request(failure)) = outcome else {
         panic!("a spent outage budget must end the wait");
     };
     assert_eq!(failure.status, Status::IO);
@@ -473,7 +478,7 @@ fn a_wait_that_gives_up_says_the_job_may_still_be_running() {
 fn a_wait_with_no_operation_does_not_claim_to_cancel_the_job() {
     let (outcome, _, _) = poll(failed_round());
 
-    let Err(AttemptFailure::Request(failure)) = outcome else {
+    let Err(QueryFailure::Request(failure)) = outcome else {
         panic!("a spent outage budget must end the wait");
     };
     assert!(
@@ -494,7 +499,7 @@ fn a_rejection_no_fresh_job_could_answer_is_reported_without_describing_the_job(
     ] {
         let (outcome, requests, _) = poll(std::iter::repeat_n((status, error_body(reason, "no")), reads).collect());
 
-        let AttemptFailure::Request(failure) = outcome.expect_err("the poll must fail") else {
+        let QueryFailure::Request(failure) = outcome.expect_err("the poll must fail") else {
             panic!("{reason} must not reissue the query");
         };
         assert!(failure.message.contains(reason), "{failure:?}");
@@ -522,10 +527,10 @@ fn a_transient_failure_of_the_verification_fetch_does_not_fail_a_successful_quer
 
     let page = match outcome {
         Ok(page) => page,
-        Err(AttemptFailure::Request(failure)) => {
+        Err(QueryFailure::Request(failure)) => {
             panic!("one 503 on the verification fetch failed a successful query: {failure:?}")
         }
-        Err(AttemptFailure::Terminal(terminal)) => {
+        Err(QueryFailure::Job(terminal)) => {
             panic!("a warning was reported as a terminal failure: {:?}", terminal.errors)
         }
     };
@@ -550,7 +555,7 @@ fn an_undecodable_verification_body_reports_the_unverified_errors() {
         ok(json!([])),
     ]);
 
-    let AttemptFailure::Request(failure) = outcome.expect_err("the poll must fail") else {
+    let QueryFailure::Request(failure) = outcome.expect_err("the poll must fail") else {
         panic!("an unverified HTTP-200 error may not reissue the query");
     };
     assert!(

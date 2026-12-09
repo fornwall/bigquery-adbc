@@ -1,4 +1,4 @@
-//! `attempt.rs`: `jobs.query`, `jobs.insert`, and the wire invariants of each.
+//! `jobs.query`, `jobs.insert`, and the wire invariants of each.
 
 use super::*;
 
@@ -31,7 +31,7 @@ fn a_replayed_jobs_query_reads_the_job_its_first_attempt_created() {
     let completed = run(&endpoint, plan(StatementQueryOptions::default())).unwrap();
 
     assert_eq!(completed.metadata.statement_type, "SELECT");
-    assert!(completed.completed_job.is_some());
+    assert!(completed.job.is_some());
     assert_eq!(
         completed.metadata.job_reference,
         Some(JobReference::new("project", Some("EU"), "job_first".to_owned()))
@@ -90,13 +90,8 @@ fn jobs_query_metadata_only_requests_no_rows_and_drops_an_unexpected_page() {
     let execute_runtime = runtime;
     let (finished, completion) = mpsc::sync_channel(0);
     let execute = thread::spawn(move || {
-        let result = complete(
-            &execute_runtime,
-            &client,
-            plan_at(StatementQueryOptions::default(), None),
-            QueryResultMode::MetadataOnly,
-            "test",
-        );
+        let plan = metadata_only(plan_at(StatementQueryOptions::default(), None));
+        let result = complete(&execute_runtime, &client, plan);
         finished.send(result).unwrap();
     });
     let completed = match completion.recv_timeout(Duration::from_secs(5)) {
@@ -125,7 +120,7 @@ fn required_job_creation_rejects_responses_without_a_job_reference() {
             json!({"jobComplete": complete_response, "queryId": "jobless-query"}),
         )]);
         let mut plan = plan(StatementQueryOptions::default());
-        plan.job_creation = QueryJobCreation::Required;
+        plan.results = ResultMode::Job;
         let failure = run(&endpoint, plan).unwrap_err();
 
         assert_failure(&failure, Status::InvalidData, &["returned without a job reference"]);
@@ -154,7 +149,7 @@ fn dry_insert_without_location_is_synchronous_and_does_not_invent_a_job() {
         "statistics":{"query":{"schema":{"fields":[]},"undeclaredQueryParameters":[]}},
         "status":{"state":"DONE"}
     }))]);
-    let completed = run_in(&endpoint, dry_run_plan(), QueryResultMode::MetadataOnly).unwrap();
+    let completed = run(&endpoint, dry_run_plan()).unwrap();
     assert!(completed.metadata.job_reference.is_none());
     assert!(completed.metadata.schema.is_some());
     assert_eq!(completed.metadata.undeclared_query_parameters, Some(Vec::new()));
@@ -176,7 +171,7 @@ fn non_dry_insert_without_location_polls_where_bigquery_ran_the_job() {
         },
         None,
     );
-    let job_id = plan.job_id().unwrap().to_owned();
+    let job_id = job_id(&plan).to_owned();
     let located = json!({"projectId":"project","jobId":job_id,"location":"asia-northeast1"});
     let (endpoint, captured) = capture_requests(vec![
         ok(json!({
@@ -219,7 +214,7 @@ fn non_dry_insert_requires_and_uses_the_exact_caller_job_id() {
         reservation: Some(Arc::from("projects/project/locations/EU/reservations/analytics")),
         ..StatementQueryOptions::default()
     });
-    let job_id = plan.job_id().unwrap().to_owned();
+    let job_id = job_id(&plan).to_owned();
     let (endpoint, captured) = capture_requests(vec![
         ok(json!({
             "jobReference":{"projectId":"project","jobId":job_id,"location":"EU"},
@@ -228,14 +223,14 @@ fn non_dry_insert_requires_and_uses_the_exact_caller_job_id() {
         })),
         ok(json!({
             "jobComplete":true,
-            "jobReference":{"projectId":"project","jobId":plan.job_id().unwrap(),"location":"EU"},
+            "jobReference":{"projectId":"project","jobId":job_id,"location":"EU"},
             "schema":{"fields":[{"name":"value","type":"INTEGER"}]},
             "rows":[{"f":[{"v":"7"}]}],
             "pageToken":"next-page"
         })),
     ]);
     let completed = run(&endpoint, plan).unwrap();
-    assert!(completed.completed_job.is_some());
+    assert!(completed.job.is_some());
     assert_eq!(completed.metadata.total_bytes_billed, Some(9));
     assert_eq!(completed.page.rows.len(), 1);
     assert_eq!(completed.page.page_token.as_deref(), Some("next-page"));
@@ -263,7 +258,7 @@ fn destination_insert_requests_no_rows_and_drops_an_unexpected_page() {
         destination_table: destination("project.dataset.destination"),
         ..StatementQueryOptions::default()
     });
-    let job_id = plan.job_id().unwrap().to_owned();
+    let job_id = job_id(&plan).to_owned();
     let (endpoint, captured) = capture_requests(vec![
         ok(json!({
             "jobReference":{"projectId":"project","jobId":job_id,"location":"EU"},
@@ -272,13 +267,13 @@ fn destination_insert_requests_no_rows_and_drops_an_unexpected_page() {
         })),
         ok(json!({
             "jobComplete":true,
-            "jobReference":{"projectId":"project","jobId":plan.job_id().unwrap(),"location":"EU"},
+            "jobReference":{"projectId":"project","jobId":job_id,"location":"EU"},
             "schema":{"fields":[{"name":"value","type":"INTEGER"}]},
             "rows":[{"f":[{"v":"7"}]}],
             "pageToken":"must-not-be-fetched"
         })),
     ]);
-    let completed = run_in(&endpoint, plan, QueryResultMode::MetadataOnly).unwrap();
+    let completed = run(&endpoint, metadata_only(plan)).unwrap();
 
     assert!(completed.metadata.schema.is_some());
     assert!(completed.page.rows.is_empty());
@@ -294,7 +289,7 @@ fn running_insert_preserves_the_session_its_result_poll_cannot_return() {
         create_session: true,
         ..StatementQueryOptions::default()
     });
-    let job_id = plan.job_id().unwrap().to_owned();
+    let job_id = job_id(&plan).to_owned();
     let (endpoint, captured) = capture_requests(vec![
         ok(json!({
             "jobReference":{"projectId":"project","jobId":job_id,"location":"EU"},
@@ -307,7 +302,7 @@ fn running_insert_preserves_the_session_its_result_poll_cannot_return() {
         })),
         ok(json!({
             "jobComplete":true,
-            "jobReference":{"projectId":"project","jobId":plan.job_id().unwrap(),"location":"EU"},
+            "jobReference":{"projectId":"project","jobId":job_id,"location":"EU"},
             "schema":{"fields":[]},
             "totalBytesProcessed":"2"
         })),
@@ -328,7 +323,7 @@ fn dry_insert_requires_a_done_status() {
     let (endpoint, captured) = capture_requests(vec![ok(
         json!({"configuration":{"dryRun":true},"status":{"state":"RUNNING"}}),
     )]);
-    let failure = run_in(&endpoint, dry_run_plan(), QueryResultMode::MetadataOnly).unwrap_err();
+    let failure = run(&endpoint, dry_run_plan()).unwrap_err();
     assert_eq!(failure.status, Status::InvalidData);
     captured.served(1);
 }

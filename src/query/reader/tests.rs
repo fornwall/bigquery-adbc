@@ -46,18 +46,18 @@ fn offline_execution() -> ExecutionContext {
 }
 
 /// A query that completed with `body` as its only response.
-fn completed(body: &[u8]) -> direct::CompletedQuery {
+fn completed(body: &[u8]) -> CompletedQuery {
     let mut response = response::QueryResponse::decode(body, "query response").unwrap();
     let mut metadata = response::QueryMetadata::default();
     metadata.absorb_query(&mut response);
-    direct::CompletedQuery {
+    CompletedQuery {
         metadata,
         page: response.page(),
-        completed_job: None,
+        job: None,
     }
 }
 
-fn integer_result(values: &[&str]) -> direct::CompletedQuery {
+fn integer_result(values: &[&str]) -> CompletedQuery {
     let body = json!({
         "jobComplete": true,
         "statementType": "SELECT",

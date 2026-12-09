@@ -7,11 +7,15 @@ use bytes::Bytes;
 
 use serde::Deserialize;
 
+use crate::cancellation::{Operation, gate};
 use crate::error::{driver_defect, invalid_data};
 use crate::rest::jobs::JobReference;
 use crate::rest::json::{decode_failure, optional_json_int};
 use crate::rest::model::{ErrorProto, JobStatus, QueryParameter, TableReference, TableSchema};
 use crate::rows::{RestRow, RestRows};
+use crate::runtime::SharedRuntime;
+
+use super::request::ResultMode;
 
 /// Small response envelopes can be decoded without handing work to the blocking pool.
 pub(super) const INLINE_RESULT_BYTES: usize = 4 * 1024;
@@ -109,9 +113,25 @@ impl QueryResponse {
         }
     }
 
+    /// Confirms the job a `jobs.query` response names, if any, against the requested project and
+    /// location, taking the location from the response or else the request. BigQuery generates the
+    /// job ID, so only the project and location are checked.
+    pub(super) fn confirm_submitted_job(&mut self, project_id: &str, location: Option<&str>) -> Result<()> {
+        const RESPONSE: &str = "the BigQuery jobs.query response";
+        let Some(returned) = self.job_reference.as_ref() else {
+            return Ok(());
+        };
+        let requested = JobReference::new(project_id, location, returned.job_id.clone());
+        let confirmed = requested
+            .confirm(Some(returned), RESPONSE)?
+            .with_location((!self.location.is_empty()).then_some(self.location.as_str()), RESPONSE)?;
+        self.job_reference = Some(confirmed);
+        Ok(())
+    }
+
     /// Validates a `getQueryResults` response against the job being polled and returns the most
     /// specific canonical reference without ever discarding a previously known location.
-    pub(super) fn canonical_polled_reference(&self, expected: &JobReference) -> Result<JobReference> {
+    pub(super) fn confirm_polled_job(&self, expected: &JobReference) -> Result<JobReference> {
         const RESPONSE: &str = "the BigQuery jobs.getQueryResults response";
         let canonical = match self.job_reference.as_ref() {
             Some(returned) => expected.confirm(Some(returned), RESPONSE)?,
@@ -119,6 +139,41 @@ impl QueryResponse {
         };
         canonical.with_location((!self.location.is_empty()).then_some(self.location.as_str()), RESPONSE)
     }
+}
+
+/// Decodes the answer to a request for `results`.
+///
+/// Only an answer that may carry rows takes a driver-wide conversion permit, and only a large one
+/// moves to the blocking pool. Cancellation interrupts both waits; abandoned blocking work holds its
+/// permit until it ends.
+pub(super) async fn decode_response(
+    runtime: &SharedRuntime,
+    results: ResultMode,
+    body: Bytes,
+    what: &'static str,
+    operation: Option<&Operation>,
+) -> Result<QueryResponse> {
+    let check = || operation.map_or(Ok(()), Operation::check);
+    let response = if results == ResultMode::Rows {
+        let permit = gate(operation, runtime.result_conversion_permits.clone().acquire_owned())
+            .await?
+            .map_err(|_| {
+                driver_defect(format_args!(
+                    "BigQuery result decoding stopped because the driver's result-work limit shut down"
+                ))
+            })?;
+        if body.len() <= INLINE_RESULT_BYTES {
+            let _permit = permit;
+            QueryResponse::decode(&body, what)?
+        } else {
+            gate(operation, QueryResponse::decode_bounded(body, what, permit)).await??
+        }
+    } else {
+        check()?;
+        QueryResponse::decode(&body, what)?
+    };
+    check()?;
+    Ok(response)
 }
 
 /// A query job's resource, as `jobs.insert` and `jobs.get` return it. Load and copy jobs read
@@ -336,17 +391,6 @@ impl QueryMetadata {
             self.session_id = Some(session.to_owned());
         }
     }
-
-    pub(super) fn absorb_polled_query(
-        &mut self,
-        response: &mut QueryResponse,
-        expected: &JobReference,
-    ) -> Result<JobReference> {
-        let canonical = response.canonical_polled_reference(expected)?;
-        self.absorb_query(response);
-        self.job_reference = Some(canonical.clone());
-        Ok(canonical)
-    }
 }
 
 fn absorb<T>(current: &mut Option<T>, update: Option<T>) {
@@ -361,42 +405,6 @@ pub(super) struct QueryPage {
     pub(super) page_token: Option<String>,
     /// The response size, which bounds whether a complete small page can use the resident reader.
     pub(super) encoded_len: usize,
-}
-
-/// Rows per REST response that carries rows: the first `jobs.query` page and every
-/// `jobs.getQueryResults` page. BigQuery also ends a page at about 10 MB.
-///
-/// A page costs a round trip plus serialization time per row, so larger pages read faster, but a
-/// first page whose rows Storage Read then reads again is wasted: uncapped, `jobs.query` returned
-/// 350,000 narrow rows in 8.4-8.5 s where 100,000 took 3.1-3.2 s (docs/PERFORMANCE.md).
-pub(crate) const RESULT_PAGE_ROWS: u32 = 100_000;
-
-/// Whether a terminal failure permits a new job. Only the first entry is authoritative:
-/// [`JobResponse::take_terminal_errors`] puts `status.errorResult` before secondary errors and
-/// warnings, including a script's `stopped` statements.
-///
-/// `quotaExceeded` is excluded: a new job cannot fix the exhausted project quota that failed this
-/// one. Request-level 403s with that reason are still retried.
-pub(super) fn retryable_job_errors(errors: &[ErrorProto]) -> bool {
-    errors.first().is_some_and(|error| {
-        matches!(
-            error.reason.as_str(),
-            "backendError"
-                | "jobBackendError"
-                | "jobInternalError"
-                | "rateLimitExceeded"
-                | "jobRateLimitExceeded"
-                | "tableUnavailable"
-                | "internalError"
-        )
-    })
-}
-
-/// Whether the whole failed job can be reissued without duplicating committed writes.
-/// Single statements fail atomically; scripts and procedures may have committed earlier
-/// statements before failing. An absent `statementType` cannot establish which case applies.
-pub(super) fn reissuable_statement(statement_type: &str) -> bool {
-    !matches!(statement_type, "" | "SCRIPT" | "CALL")
 }
 
 #[cfg(test)]

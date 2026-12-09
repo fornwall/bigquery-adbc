@@ -30,7 +30,7 @@ pub(crate) use submission::{JobRequest, QueryAnswer, existing_job, may_still_run
 ///
 /// Sent by [`JobClient::query_results_url`]. Initial `jobs.query` submission waits up to ten
 /// seconds for inline results. This completion wait must stay below the REST
-/// client's 60 s response-header timeout; `crate::query::direct::poll`'s poll floor assumes this
+/// client's 60 s response-header timeout; `crate::query::wait`'s poll floor assumes this
 /// value.
 pub(crate) const QUERY_COMPLETION_WAIT_MS: u32 = 45_000;
 

@@ -53,13 +53,14 @@ impl ExecutionContext {
     }
 }
 
-/// Execution context of a query the driver issues itself (session control, ingest DDL).
-#[derive(Clone, Copy)]
-pub(crate) struct QueryContext<'a> {
+/// Where a query runs: the project that pays for it, what its unqualified names resolve to, and
+/// its location and session.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct QueryScope<'a> {
+    pub(crate) billing_project_id: Option<&'a ProjectIdentifier>,
     pub(crate) defaults: QueryDefaults<'a>,
     pub(crate) location: Option<&'a str>,
     pub(crate) session_id: Option<&'a str>,
-    pub(crate) operation: Option<&'a Operation>,
 }
 
 /// Settings, cancellation and transaction state for a user statement.

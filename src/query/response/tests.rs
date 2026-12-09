@@ -5,13 +5,6 @@ use crate::rest::json::decode_json;
 use crate::test_support::errors::assert_message_omits;
 use serde_json::json;
 
-fn job_error(reason: &str) -> ErrorProto {
-    ErrorProto {
-        reason: reason.to_owned(),
-        ..Default::default()
-    }
-}
-
 #[test]
 fn query_response_accepts_string_and_number_int64s() {
     let mut response = QueryResponse::decode(
@@ -154,41 +147,6 @@ fn a_response_that_is_not_utf8_is_invalid_data() {
     );
 }
 
-/// Only the reasons BigQuery documents as worth another job are rerun, and only the first entry
-/// (`status.errorResult`) decides, as in `crate::error::job_error`. The rest of `status.errors`
-/// may be warnings or a script's `stopped` entries for its other statements.
-#[test]
-fn the_authoritative_first_error_alone_decides_whether_a_job_is_rerun() {
-    let retryable = [
-        "backendError",
-        "jobBackendError",
-        "jobInternalError",
-        "tableUnavailable",
-        "rateLimitExceeded",
-        "jobRateLimitExceeded",
-        "internalError",
-    ];
-    for reason in retryable {
-        assert!(retryable_job_errors(&[job_error(reason)]));
-    }
-    assert!(!retryable_job_errors(&[]));
-    assert!(!retryable_job_errors(&[job_error("invalidQuery")]));
-    // `quotaExceeded` is retryable as a 403 on a request, not as a failed job: see
-    // `retryable_job_errors`.
-    assert!(!retryable_job_errors(&[job_error("quotaExceeded")]));
-
-    // A padded or warning entry beside the authoritative reason changes nothing either way.
-    assert!(retryable_job_errors(&[
-        job_error("backendError"),
-        job_error("stopped"),
-        job_error(""),
-    ]));
-    assert!(!retryable_job_errors(&[
-        job_error("invalidQuery"),
-        job_error("backendError"),
-    ]));
-}
-
 /// Only `errorResult` marks a job failed (`errors` may hold warnings alone), and it is put first,
 /// whatever else `status.errors` holds, with its repeat there dropped.
 #[test]
@@ -235,11 +193,7 @@ fn polled_identity_keeps_location_and_rejects_replacement() {
     )
     .unwrap();
     assert_eq!(
-        sparse
-            .canonical_polled_reference(&expected)
-            .unwrap()
-            .location
-            .as_deref(),
+        sparse.confirm_polled_job(&expected).unwrap().location.as_deref(),
         Some("EU")
     );
 
@@ -249,7 +203,7 @@ fn polled_identity_keeps_location_and_rejects_replacement() {
     )
     .unwrap();
     assert_eq!(
-        mismatch.canonical_polled_reference(&expected).unwrap_err().status,
+        mismatch.confirm_polled_job(&expected).unwrap_err().status,
         Status::InvalidData
     );
 }

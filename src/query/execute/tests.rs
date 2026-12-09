@@ -6,19 +6,16 @@ use std::time::Duration;
 
 use adbc_core::CancelHandle as _;
 use adbc_core::error::Status;
-use bytes::Bytes;
 use google_cloud_auth::credentials::{CacheableResource, Credentials, CredentialsProvider, EntityTag};
 use http::HeaderMap;
 use serde_json::json;
 
-use super::attempt::{canonicalize_query_response_reference, submit_jobs_query};
 use super::*;
 use crate::cancellation::{Cancellation, OperationCancelHandle};
 use crate::clients::ClientState;
 use crate::config::ServiceEndpointKind;
 use crate::identifiers::ProjectIdentifier;
 use crate::options::QueryPriority;
-use crate::query::response::QueryResponse;
 use crate::query::{QueryDefaults, StatementQueryOptions};
 use crate::rest::client::rest_client;
 use crate::runtime::{SharedRuntime, new_runtime, new_runtime_with_result_conversion_concurrency};
@@ -39,21 +36,22 @@ mod unnamed;
     clippy::needless_pass_by_value,
     reason = "test call sites construct distinct option fixtures inline"
 )]
-pub(super) fn plan_at(options: StatementQueryOptions, location: Option<&str>) -> QueryPlan {
+pub(in crate::query) fn plan_at(options: StatementQueryOptions, location: Option<&str>) -> QueryPlan {
     QueryPlan::new(
-        Some(&ProjectIdentifier::try_new_from("test", "project").unwrap()),
-        QueryDefaults::default(),
-        location,
-        None,
+        QueryScope {
+            billing_project_id: Some(&ProjectIdentifier::try_new_from("test", "project").unwrap()),
+            location,
+            ..QueryScope::default()
+        },
         "SELECT 1".into(),
         None,
         &options,
-        QueryJobCreation::Optional,
+        ResultMode::Rows,
     )
     .unwrap()
 }
 
-pub(super) fn plan(options: StatementQueryOptions) -> QueryPlan {
+pub(in crate::query) fn plan(options: StatementQueryOptions) -> QueryPlan {
     plan_at(options, Some("EU"))
 }
 
@@ -64,44 +62,59 @@ fn client_with_one_result_worker(endpoint: &str) -> (SharedRuntime, JobClient) {
     )
 }
 
-fn complete(
+/// The ID of the job `plan` inserts.
+fn job_id(plan: &QueryPlan) -> &str {
+    match &plan.identity {
+        QueryIdentity::Job(job_id) => job_id,
+        QueryIdentity::Request(_) => panic!("the plan uses jobs.query"),
+    }
+}
+
+fn complete(runtime: &SharedRuntime, client: &JobClient, plan: QueryPlan) -> Result<CompletedQuery> {
+    complete_reporting(runtime, client, plan, None, &ExecutionProgress::default())
+}
+
+fn complete_reporting(
     runtime: &SharedRuntime,
     client: &JobClient,
     mut plan: QueryPlan,
-    result_mode: QueryResultMode,
-    context: &str,
+    operation: Option<&Operation>,
+    progress: &ExecutionProgress,
 ) -> Result<CompletedQuery> {
+    let execution = Execution {
+        runtime,
+        client,
+        operation,
+        progress,
+        what: "test",
+    };
     runtime
-        .block_on(complete_query_with_progress(
-            runtime,
-            client,
-            &mut plan,
-            result_mode,
-            None,
-            None,
-            context,
-        ))
-        .map_err(|failure| failure.into_error(context))
+        .block_on(execution.run(&mut plan))
+        .map_err(|failure| failure.into_error("test"))
 }
 
-pub(super) fn run(endpoint: &str, plan: QueryPlan) -> Result<CompletedQuery> {
-    run_in(endpoint, plan, QueryResultMode::Rows)
-}
-
-fn run_in(endpoint: &str, plan: QueryPlan, mode: QueryResultMode) -> Result<CompletedQuery> {
+pub(in crate::query) fn run(endpoint: &str, plan: QueryPlan) -> Result<CompletedQuery> {
     let (runtime, client) = job_client(endpoint);
-    complete(&runtime, &client, plan, mode, "test")
+    complete(&runtime, &client, plan)
+}
+
+/// `plan`, with no rows asked for.
+fn metadata_only(plan: QueryPlan) -> QueryPlan {
+    QueryPlan {
+        results: ResultMode::Metadata,
+        ..plan
+    }
 }
 
 /// A dry run without a location.
 fn dry_run_plan() -> QueryPlan {
-    plan_at(
+    metadata_only(plan_at(
         StatementQueryOptions {
             dry_run: true,
             ..StatementQueryOptions::default()
         },
         None,
-    )
+    ))
 }
 
 /// The job ID a `jobs.get` or `jobs.getQueryResults` request names.

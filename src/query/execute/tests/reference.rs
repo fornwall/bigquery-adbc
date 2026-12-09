@@ -1,7 +1,8 @@
-//! `reference.rs`: the job reference a response names, the location it is bound to, and the
+//! The job reference a response names, the location it is bound to, and the
 //! job link a failure carries.
 
 use super::*;
+use crate::query::response::QueryResponse;
 use crate::test_support::errors::{assert_failure, assert_message_omits};
 use crate::test_support::identifiers::project;
 
@@ -78,10 +79,10 @@ fn both_routes_keep_the_services_canonical_location_casing() {
         // Assert each priority's route rather than reading it off the plan, so a routing
         // regression cannot send both cases down the same arm.
         let inserts = priority == QueryPriority::Batch;
-        assert_eq!(plan.job_id().is_some(), inserts, "{priority:?}");
+        assert_eq!(matches!(plan.identity, QueryIdentity::Job(_)), inserts, "{priority:?}");
         // Only the insert route names its job before submitting, which is also the only route
         // that has a second request to check the canonical casing on.
-        let job_id = plan.job_id().map(ToOwned::to_owned);
+        let job_id = inserts.then(|| job_id(&plan).to_owned());
         let reference = json!({
             "projectId": "project",
             "jobId": job_id.as_deref().unwrap_or("job-1"),
@@ -135,7 +136,10 @@ fn both_query_routes_follow_a_numeric_projects_canonical_identity() {
             ..StatementQueryOptions::default()
         });
         plan.project_id = project("123456789");
-        let job_id = plan.job_id().unwrap_or("query-job").to_owned();
+        let job_id = match priority {
+            QueryPriority::Batch => job_id(&plan).to_owned(),
+            QueryPriority::Interactive => "query-job".to_owned(),
+        };
         let canonical = json!({
             "projectId": "canonical-project", "jobId": job_id, "location": "EU"
         });
@@ -198,7 +202,7 @@ fn jobs_query_reference_is_bound_to_the_request_but_default_location_is_optional
         "locationless response",
     )
     .unwrap();
-    canonicalize_query_response_reference(&mut default_location, "project", None).unwrap();
+    default_location.confirm_submitted_job("project", None).unwrap();
     assert!(default_location.job_reference.unwrap().location.is_none());
 
     let mut wrong_project = QueryResponse::decode(
@@ -207,7 +211,8 @@ fn jobs_query_reference_is_bound_to_the_request_but_default_location_is_optional
     )
     .unwrap();
     assert_eq!(
-        canonicalize_query_response_reference(&mut wrong_project, "project", Some("EU"))
+        wrong_project
+            .confirm_submitted_job("project", Some("EU"))
             .unwrap_err()
             .status,
         Status::InvalidData

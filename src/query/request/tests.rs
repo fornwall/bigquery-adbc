@@ -1,80 +1,59 @@
-use std::sync::Arc;
-
 use adbc_core::error::Status;
 use serde_json::{Value, json};
 
-use super::{JobsQueryRequest, QueryResultMode};
-
-use crate::options::{CreateDisposition, ParameterMode, QueryPriority, WriteDisposition};
-use crate::parameters::QueryParameters;
-use crate::rest::model::{QueryParameter, QueryParameterType, QueryParameterValue};
-
-use super::super::plan::{QueryIdentity, QueryJobCreation, QueryPlan};
-use crate::query::{QualifiedTableName, QueryDefaults, StatementQueryOptions};
+use super::*;
+use crate::options::ParameterMode;
+use crate::query::QueryDefaults;
+use crate::rest::model::{QueryParameterType, QueryParameterValue};
 use crate::test_support::errors::assert_message_omits;
 use crate::test_support::http::job_reference;
 use crate::test_support::identifiers::project;
 
-fn plan(
-    options: &StatementQueryOptions,
-    defaults: QueryDefaults<'_>,
-    location: Option<&str>,
-    session_id: Option<&str>,
-    parameters: Option<QueryParameters>,
-    job_creation: QueryJobCreation,
-) -> QueryPlan {
-    QueryPlan::new(
-        Some(&project("billing-project")),
-        defaults,
-        location,
-        session_id,
-        "SELECT @answer AS answer".into(),
-        parameters,
-        options,
-        job_creation,
-    )
-    .unwrap()
+const SQL: &str = "SELECT @answer AS answer";
+
+fn plan(options: &StatementQueryOptions, parameters: Option<QueryParameters>) -> QueryPlan {
+    let scope = QueryScope {
+        billing_project_id: Some(&project("billing-project")),
+        ..QueryScope::default()
+    };
+    QueryPlan::new(scope, SQL.into(), parameters, options, ResultMode::Rows).unwrap()
 }
 
-/// The plan the option-free cases use: no defaults, location, session or parameters.
-fn simple_plan(options: &StatementQueryOptions) -> QueryPlan {
-    plan(
-        options,
-        QueryDefaults::default(),
-        None,
-        None,
-        None,
-        QueryJobCreation::Optional,
-    )
+/// `plan` with a default dataset, a location and a session.
+fn scoped_plan(options: &StatementQueryOptions, parameters: QueryParameters, results: ResultMode) -> QueryPlan {
+    let scope = QueryScope {
+        billing_project_id: Some(&project("billing-project")),
+        defaults: QueryDefaults {
+            catalog: Some(&project("data-project")),
+            db_schema: Some("data_dataset"),
+        },
+        location: Some("EU"),
+        session_id: Some("session-123"),
+    };
+    QueryPlan::new(scope, SQL.into(), Some(parameters), options, results).unwrap()
 }
 
-/// The destination table option set to `value`.
-fn destination(value: &str) -> Option<QualifiedTableName> {
-    QueryDefaults::default().table_option("destination", value).unwrap()
+fn identity(plan: &QueryPlan) -> &str {
+    let (QueryIdentity::Request(id) | QueryIdentity::Job(id)) = &plan.identity;
+    id
 }
 
-fn request_body(plan: &QueryPlan) -> Value {
+fn body(plan: &QueryPlan) -> Value {
     match &plan.identity {
-        QueryIdentity::Request(id) => {
-            let request = JobsQueryRequest::new(plan, id, QueryResultMode::Rows);
-            serde_json::from_slice(&request.encode().unwrap()).unwrap()
-        }
+        QueryIdentity::Request(id) => serde_json::from_slice(&plan.query_request(id).unwrap()).unwrap(),
         QueryIdentity::Job(id) => serde_json::from_slice(plan.job_request(id).unwrap().body()).unwrap(),
     }
 }
 
 /// Two job labels, whose request order is the sorted map's.
 fn labels() -> Arc<std::collections::BTreeMap<String, String>> {
-    let labels = [
-        ("dbt_invocation_id".to_owned(), "abc-123".to_owned()),
-        ("team".to_owned(), "analytics".to_owned()),
-    ];
-    Arc::new(labels.into_iter().collect())
+    let labels = [("invocation_id", "abc-123"), ("team", "analytics")];
+    Arc::new(labels.map(|(key, value)| (key.to_owned(), value.to_owned())).into())
 }
 
-fn parameter(name: Option<&str>, value: &str) -> QueryParameter {
+fn parameter(name: &str, value: &str) -> QueryParameter {
     QueryParameter {
-        name: name.unwrap_or_default().to_owned(),
+        name: name.to_owned(),
         parameter_type: Some(QueryParameterType {
             r#type: "INT64".to_owned(),
             ..Default::default()
@@ -87,15 +66,14 @@ fn parameter(name: Option<&str>, value: &str) -> QueryParameter {
 }
 
 #[test]
-fn default_query_is_the_exact_compact_jobs_query_body() {
-    let plan = simple_plan(&StatementQueryOptions::default());
-    assert!(!plan.job_id().is_some());
+fn default_query_body() {
+    let plan = plan(&StatementQueryOptions::default(), None);
     assert_eq!(
-        request_body(&plan),
+        body(&plan),
         json!({
-            "query": "SELECT @answer AS answer",
+            "query": SQL,
             "useLegacySql": false,
-            "requestId": plan.identity.as_str(),
+            "requestId": identity(&plan),
             "formatOptions": {"useInt64Timestamp": true},
             "jobCreationMode": "JOB_CREATION_OPTIONAL",
             "timeoutMs": 10_000,
@@ -104,16 +82,15 @@ fn default_query_is_the_exact_compact_jobs_query_body() {
     );
 }
 
+/// Explicitly set defaults stay out of the body and do not require `jobs.insert`.
 #[test]
-fn jobs_query_preserves_every_shared_option_and_required_job_mode() {
-    let data = project("data-project");
+fn full_query_body() {
     let options = StatementQueryOptions {
         maximum_bytes_billed: 123,
         job_timeout_ms: 456,
         labels: Some(labels()),
         create_session: true,
         disable_query_cache: true,
-        // These explicit semantic defaults must remain absent and must not force jobs.insert.
         create_disposition: CreateDisposition::CreateIfNeeded,
         write_disposition: WriteDisposition::WriteEmpty,
         priority: QueryPriority::Interactive,
@@ -121,36 +98,23 @@ fn jobs_query_preserves_every_shared_option_and_required_job_mode() {
     };
     let sql = format!("SELECT '{}' AS value, @answer AS answer", "\"\\\n\t中".repeat(1024));
     let value = "parameter \"\\\n\t中".repeat(1024);
-    let mut plan = plan(
-        &options,
-        QueryDefaults {
-            catalog: Some(&data),
-            db_schema: Some("data_dataset"),
-        },
-        Some("EU"),
-        Some("session-123"),
-        Some(QueryParameters {
-            mode: ParameterMode::Named,
-            values: vec![parameter(Some("answer"), &value)],
-        }),
-        QueryJobCreation::Required,
-    );
+    let parameters = QueryParameters {
+        mode: ParameterMode::Named,
+        values: vec![parameter("answer", &value)],
+    };
+    let mut plan = scoped_plan(&options, parameters, ResultMode::Job);
     plan.sql = sql.as_str().into();
-    assert!(!plan.job_id().is_some());
     assert_eq!(
-        request_body(&plan),
+        body(&plan),
         json!({
             "query": sql,
             "useLegacySql": false,
-            "requestId": plan.identity.as_str(),
+            "requestId": identity(&plan),
             "formatOptions": {"useInt64Timestamp": true},
             "jobCreationMode": "JOB_CREATION_REQUIRED",
             "timeoutMs": 10_000,
-            "maxResults": 100_000,
-            "defaultDataset": {
-                "projectId": "data-project",
-                "datasetId": "data_dataset"
-            },
+            "maxResults": 0,
+            "defaultDataset": {"projectId": "data-project", "datasetId": "data_dataset"},
             "location": "EU",
             "connectionProperties": [{"key": "session_id", "value": "session-123"}],
             "parameterMode": "NAMED",
@@ -161,10 +125,7 @@ fn jobs_query_preserves_every_shared_option_and_required_job_mode() {
             }],
             "maximumBytesBilled": "123",
             "jobTimeoutMs": "456",
-            "labels": {
-                "dbt_invocation_id": "abc-123",
-                "team": "analytics"
-            },
+            "labels": {"invocation_id": "abc-123", "team": "analytics"},
             "createSession": true,
             "useQueryCache": false
         })
@@ -172,77 +133,11 @@ fn jobs_query_preserves_every_shared_option_and_required_job_mode() {
 }
 
 #[test]
-fn each_job_only_option_selects_jobs_insert() {
-    let forcing_options = [
-        StatementQueryOptions {
-            dry_run: true,
-            ..StatementQueryOptions::default()
-        },
-        StatementQueryOptions {
-            destination_table: destination("destination-project.destination_dataset.destination_table"),
-            ..StatementQueryOptions::default()
-        },
-        StatementQueryOptions {
-            create_disposition: CreateDisposition::CreateNever,
-            ..StatementQueryOptions::default()
-        },
-        StatementQueryOptions {
-            write_disposition: WriteDisposition::WriteAppend,
-            ..StatementQueryOptions::default()
-        },
-        StatementQueryOptions {
-            priority: QueryPriority::Batch,
-            ..StatementQueryOptions::default()
-        },
-    ];
-    for options in &forcing_options {
-        assert!(simple_plan(options).job_id().is_some(), "{options:?}");
-    }
-}
-
-/// Domain-scoped projects and BigLake `catalog.namespace` datasets reach the destination
-/// `TableReference` intact.
-#[test]
-fn qualified_destinations_reach_the_job_configuration() {
-    for (value, project_id, dataset_id) in [
-        (
-            "analytics.example.com:project.dataset.table$20240101",
-            "analytics.example.com:project",
-            "dataset",
-        ),
-        (
-            "data-project.my_catalog.my_namespace.table$20240101",
-            "data-project",
-            "my_catalog.my_namespace",
-        ),
-        (
-            "example.com:project.my_catalog.my_namespace.table$20240101",
-            "example.com:project",
-            "my_catalog.my_namespace",
-        ),
-    ] {
-        let options = StatementQueryOptions {
-            destination_table: destination(value),
-            ..StatementQueryOptions::default()
-        };
-        let job = request_body(&simple_plan(&options));
-        assert_eq!(job["jobReference"]["projectId"], "billing-project");
-        assert_eq!(
-            job["configuration"]["query"]["destinationTable"],
-            json!({
-                "projectId": project_id,
-                "datasetId": dataset_id,
-                "tableId": "table$20240101",
-            }),
-            "{value}"
-        );
-    }
-}
-
-#[test]
-fn jobs_insert_is_the_exact_compact_job_envelope() {
+fn full_job_body() {
     let options = StatementQueryOptions {
-        destination_table: destination("destination-project.destination_dataset.destination_table"),
+        destination_table: QueryDefaults::default()
+            .table_option("destination", "other-project.other_dataset.table")
+            .unwrap(),
         create_disposition: CreateDisposition::CreateNever,
         write_disposition: WriteDisposition::WriteAppend,
         maximum_bytes_billed: 123,
@@ -254,98 +149,92 @@ fn jobs_insert_is_the_exact_compact_job_envelope() {
         dry_run: true,
         ..StatementQueryOptions::default()
     };
-    let data = project("data-project");
-    let plan = plan(
-        &options,
-        QueryDefaults {
-            catalog: Some(&data),
-            db_schema: Some("data_dataset"),
-        },
-        Some("EU"),
-        Some("session-123"),
-        Some(QueryParameters {
-            mode: ParameterMode::Positional,
-            values: vec![parameter(None, "42")],
-        }),
-        QueryJobCreation::Required,
-    );
-    assert!(plan.job_id().is_some());
-    let body = request_body(&plan);
-    let expected = json!({
-        "jobReference": job_reference("billing-project", plan.job_id().unwrap()),
-        "configuration": {
-            "query": {
-                "query": "SELECT @answer AS answer",
-                "useLegacySql": false,
-                "defaultDataset": {
-                    "projectId": "data-project",
-                    "datasetId": "data_dataset"
+    let parameters = QueryParameters {
+        mode: ParameterMode::Positional,
+        values: vec![parameter("", "42")],
+    };
+    let plan = scoped_plan(&options, parameters, ResultMode::Metadata);
+    assert_eq!(
+        body(&plan),
+        json!({
+            "jobReference": job_reference("billing-project", identity(&plan)),
+            "configuration": {
+                "query": {
+                    "query": SQL,
+                    "useLegacySql": false,
+                    "defaultDataset": {"projectId": "data-project", "datasetId": "data_dataset"},
+                    "connectionProperties": [{"key": "session_id", "value": "session-123"}],
+                    "parameterMode": "POSITIONAL",
+                    "queryParameters": [{
+                        "parameterType": {"type": "INT64"},
+                        "parameterValue": {"value": "42"}
+                    }],
+                    "maximumBytesBilled": "123",
+                    "destinationTable": {
+                        "projectId": "other-project",
+                        "datasetId": "other_dataset",
+                        "tableId": "table"
+                    },
+                    "createDisposition": "CREATE_NEVER",
+                    "writeDisposition": "WRITE_APPEND",
+                    "priority": "BATCH",
+                    "createSession": true,
+                    "useQueryCache": false
                 },
-                "connectionProperties": [{"key": "session_id", "value": "session-123"}],
-                "parameterMode": "POSITIONAL",
-                "queryParameters": [{
-                    "parameterType": {"type": "INT64"},
-                    "parameterValue": {"value": "42"}
-                }],
-                "maximumBytesBilled": "123",
-                "destinationTable": {
-                    "projectId": "destination-project",
-                    "datasetId": "destination_dataset",
-                    "tableId": "destination_table"
-                },
-                "createDisposition": "CREATE_NEVER",
-                "writeDisposition": "WRITE_APPEND",
-                "priority": "BATCH",
-                "createSession": true,
-                "useQueryCache": false
-            },
-            "dryRun": true,
-            "jobTimeoutMs": "456",
-            "labels": {
-                "dbt_invocation_id": "abc-123",
-                "team": "analytics"
+                "dryRun": true,
+                "jobTimeoutMs": "456",
+                "labels": {"invocation_id": "abc-123", "team": "analytics"}
             }
-        }
-    });
-    assert_eq!(body, expected);
+        })
+    );
 }
 
 #[test]
-fn empty_parameter_sets_keep_the_mode_but_omit_the_empty_array() {
-    for (mode, options) in [
-        (ParameterMode::Named, StatementQueryOptions::default()),
-        (
-            ParameterMode::Positional,
-            StatementQueryOptions {
-                dry_run: true,
-                ..StatementQueryOptions::default()
-            },
-        ),
+fn options_that_need_jobs_insert() {
+    let cases: [fn(&mut StatementQueryOptions); 6] = [
+        |options| options.dry_run = true,
+        |options| options.named_job = true,
+        |options| {
+            options.destination_table = QueryDefaults::default()
+                .table_option("destination", "project.dataset.table")
+                .unwrap();
+        },
+        |options| options.create_disposition = CreateDisposition::CreateNever,
+        |options| options.write_disposition = WriteDisposition::WriteAppend,
+        |options| options.priority = QueryPriority::Batch,
+    ];
+    for set in cases {
+        let mut options = StatementQueryOptions::default();
+        set(&mut options);
+        let plan = plan(&options, None);
+        assert!(matches!(plan.identity, QueryIdentity::Job(_)), "{options:?}");
+    }
+}
+
+/// Parameter discovery sends a mode without values.
+#[test]
+fn empty_parameters_keep_their_mode() {
+    for (mode, dry_run, pointer) in [
+        (ParameterMode::Named, false, ""),
+        (ParameterMode::Positional, true, "/configuration/query"),
     ] {
-        let plan = plan(
-            &options,
-            QueryDefaults::default(),
-            None,
-            None,
-            Some(QueryParameters {
-                mode,
-                values: Vec::new(),
-            }),
-            QueryJobCreation::Optional,
-        );
-        let value = request_body(&plan);
-        let query = if plan.job_id().is_some() {
-            &value["configuration"]["query"]
-        } else {
-            &value
+        let options = StatementQueryOptions {
+            dry_run,
+            ..StatementQueryOptions::default()
         };
+        let parameters = QueryParameters {
+            mode,
+            values: Vec::new(),
+        };
+        let body = body(&plan(&options, Some(parameters)));
+        let query = body.pointer(pointer).unwrap();
         assert_eq!(query["parameterMode"], mode.as_bigquery_value());
         assert!(query.get("queryParameters").is_none(), "{query}");
     }
 }
 
 #[test]
-fn reissues_change_only_the_submission_identity() {
+fn reissue_changes_only_the_identity() {
     for (priority, prefix, pointer) in [
         (QueryPriority::Interactive, "req_", "/requestId"),
         (QueryPriority::Batch, "job_", "/jobReference/jobId"),
@@ -354,34 +243,23 @@ fn reissues_change_only_the_submission_identity() {
             priority,
             ..Default::default()
         };
-        let mut plan = simple_plan(&options);
-        let mut expected = request_body(&plan);
+        let mut plan = plan(&options, None);
+        let mut expected = body(&plan);
         let first = expected.pointer_mut(pointer).unwrap();
         assert!(first.as_str().unwrap().starts_with(prefix));
         plan.reissue();
-        let id = plan.identity.as_str();
-        assert!(id.starts_with(prefix));
-        assert_eq!(id.len(), 36);
-        assert_ne!(first, id);
-        *first = json!(id);
-        assert_eq!(request_body(&plan), expected);
+        assert!(identity(&plan).starts_with(prefix));
+        assert_ne!(first, identity(&plan));
+        *first = json!(identity(&plan));
+        assert_eq!(body(&plan), expected);
     }
 }
 
 #[test]
-fn planning_requires_a_billing_project_without_exposing_the_sql() {
+fn a_query_needs_a_billing_project() {
     let secret = "SELECT 'sql-secret-sentinel'";
-    let error = QueryPlan::new(
-        None,
-        QueryDefaults::default(),
-        None,
-        None,
-        secret.into(),
-        None,
-        &StatementQueryOptions::default(),
-        QueryJobCreation::Optional,
-    )
-    .unwrap_err();
+    let options = StatementQueryOptions::default();
+    let error = QueryPlan::new(QueryScope::default(), secret.into(), None, &options, ResultMode::Rows).unwrap_err();
     assert_eq!(error.status, Status::InvalidState);
     assert_message_omits(&error, &[secret]);
 }

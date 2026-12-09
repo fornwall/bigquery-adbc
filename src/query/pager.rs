@@ -87,7 +87,7 @@ impl QueryPager {
                 self.operation.as_ref(),
                 reference,
                 Some(&page_token),
-                super::response::RESULT_PAGE_ROWS,
+                super::request::RESULT_PAGE_ROWS,
                 QueryResultsRead::Page,
             );
             let body = tokio::select! {
@@ -112,7 +112,7 @@ impl QueryPager {
             }
             // A later page's `errors` are ignored: the job has completed, and the field also
             // carries warnings that must not fail it.
-            let canonical = response.canonical_polled_reference(reference).map_err(external)?;
+            let canonical = response.confirm_polled_job(reference).map_err(external)?;
             let page = response.page();
             if self.seen_tokens.len() == REMEMBERED_PAGE_TOKENS {
                 self.seen_tokens.pop_front();

@@ -6,7 +6,6 @@ use crate::test_support::cancellation::cancellation_at;
 use crate::test_support::http::{
     CapturedRequest, capture_requests_until_stopped, job_reference, mock_listener, ok, retire,
 };
-use crate::test_support::identifiers::project;
 
 fn assert_no_request(listener: TcpListener) {
     thread::sleep(Duration::from_millis(100));
@@ -18,20 +17,17 @@ fn assert_no_request(listener: TcpListener) {
     retire(listener);
 }
 
-/// Submits an empty `jobs.query` through `client` under `operation`, which must end cancelled.
-fn submit_empty_query(runtime: &SharedRuntime, client: JobClient, operation: &Operation) -> Error {
-    let decoder = QueryResponseDecoder::new(runtime, QueryResultMode::Rows);
-    let body = Bytes::from_static(b"{}");
-    runtime
-        .block_on(submit_jobs_query(
-            client,
-            &decoder,
-            project("project"),
-            None,
-            body,
-            Some(operation),
-        ))
-        .unwrap_err()
+/// Submits a `jobs.query` through `client` under `operation`, which must end cancelled.
+fn submit_query(runtime: &SharedRuntime, client: &JobClient, operation: &Operation) -> Error {
+    let execution = Execution {
+        runtime,
+        client,
+        operation: Some(operation),
+        progress: &ExecutionProgress::default(),
+        what: "test",
+    };
+    let plan = plan(StatementQueryOptions::default());
+    runtime.block_on(execution.submit_query(&plan, "request")).unwrap_err()
 }
 
 #[derive(Debug)]
@@ -68,7 +64,7 @@ fn cancellation_before_the_query_future_is_polled_sends_no_request() {
     let operation = cancellation.begin();
     OperationCancelHandle(cancellation).try_cancel().unwrap();
 
-    let failure = submit_empty_query(&runtime, client, &operation);
+    let failure = submit_query(&runtime, &client, &operation);
     operation.finish();
 
     assert_eq!(failure.status, Status::Cancelled);
@@ -90,7 +86,7 @@ fn cancellation_during_a_connection_that_then_fails_reports_the_cancellation() {
         release.send(()).unwrap();
     });
 
-    let failure = submit_empty_query(&runtime, client, &operation);
+    let failure = submit_query(&runtime, &client, &operation);
     canceller.join().unwrap();
     operation.finish();
 
@@ -109,7 +105,7 @@ fn cancellation_during_credentials_sends_no_request() {
         rest_client("direct query test").unwrap(),
     );
 
-    let failure = submit_empty_query(&runtime, client, &operation);
+    let failure = submit_query(&runtime, &client, &operation);
     operation.finish();
 
     assert_eq!(failure.status, Status::Cancelled);
@@ -148,18 +144,9 @@ fn cancellation_after_the_post_keeps_the_late_response_and_cancels_its_job() {
         release_response.send(()).unwrap();
     });
 
-    let failure = runtime
-        .block_on(complete_query_with_progress(
-            &runtime,
-            &client,
-            &mut plan(StatementQueryOptions::default()),
-            QueryResultMode::Rows,
-            Some(&operation),
-            None,
-            "test",
-        ))
-        .unwrap_err()
-        .into_error("test");
+    let plan = plan(StatementQueryOptions::default());
+    let failure =
+        complete_reporting(&runtime, &client, plan, Some(&operation), &ExecutionProgress::default()).unwrap_err();
     drop(decode_permit);
     operation.finish();
     cancel.join().unwrap();
@@ -186,19 +173,21 @@ fn a_partition_reader_never_cancels_the_job_it_reads() {
         (403, error_body("accessDenied", "no access to the job's results")),
         ok(json!({})),
     ]);
-    let (runtime, client) = job_client(&endpoint);
+    let runtime = new_runtime().unwrap();
+    let execution = ExecutionContext {
+        runtime: runtime.clone(),
+        state: ClientState::for_test_at(ServiceEndpointKind::BigQuery, &endpoint),
+        billing_project_id: None,
+        current_catalog: None,
+        current_schema: None,
+        location: None,
+        result_options: crate::pipeline::QueryResultOptions::default(),
+    };
     let cancellation = cancellation_at(&runtime, &endpoint);
     let operation = cancellation.begin_concurrent();
 
-    let failure = runtime
-        .block_on(complete_attached_query(
-            &runtime,
-            client,
-            JobReference::new("project", Some("EU"), "partition-job".to_owned()),
-            Some(&operation),
-            "test",
-        ))
-        .unwrap_err();
+    let reference = JobReference::new("project", Some("EU"), "partition-job".to_owned());
+    let failure = attach(&execution, &reference, &operation).unwrap_err();
     assert_eq!(failure.status, Status::Unauthorized, "{failure}");
     OperationCancelHandle(cancellation).try_cancel().unwrap();
     operation.finish();

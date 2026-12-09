@@ -13,7 +13,7 @@ use crate::clients::DatasetKey;
 use crate::diag::diag;
 use crate::error::{append_remedy, driver_defect, error, has_job_verdict, invalid_state};
 use crate::query::{
-    self, ExecutionContext, QueryContext, QueryDefaults, StatementQueryContext, execute_driver_statement,
+    self, ExecutionContext, QueryDefaults, QueryScope, StatementQueryContext, execute_driver_statement,
 };
 use crate::rest::retry::retryable_failure;
 
@@ -688,13 +688,13 @@ fn run_within(execution: &ExecutionContext, timeout: Duration, session_id: &Arc<
         let outcome = execute_driver_statement(
             &context.runtime,
             &context.state,
-            context.billing_project_id.as_ref(),
-            QueryContext {
+            QueryScope {
+                billing_project_id: context.billing_project_id.as_ref(),
                 defaults: context.defaults(),
                 location: context.location.as_deref(),
                 session_id: Some(&session_id),
-                operation: None,
             },
+            None,
             &statement,
             0,
         );

@@ -11,7 +11,7 @@ fn a_failed_insert_carries_the_authoritative_job_error_reason() {
         ..StatementQueryOptions::default()
     });
     let (endpoint, captured) = capture_requests(vec![ok(json!({
-        "jobReference": {"projectId": "project", "jobId": plan.job_id(), "location": "EU"},
+        "jobReference": {"projectId": "project", "jobId": job_id(&plan), "location": "EU"},
         "status": {
             "state": "DONE",
             "errorResult": {"reason": "backendError", "message": "primary"},
@@ -105,7 +105,7 @@ fn an_insert_error_result_before_done_is_polled_without_a_job_failure_tag() {
         });
         let (endpoint, captured) = capture_requests(vec![
             ok(json!({
-                "jobReference": {"projectId": "project", "jobId": plan.job_id(), "location": "EU"},
+                "jobReference": {"projectId": "project", "jobId": job_id(&plan), "location": "EU"},
                 "status": {"state": state, "errorResult": {"reason": "backendError"}}
             })),
             (403, error_body("accessDenied", "poll denied")),

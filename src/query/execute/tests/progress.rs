@@ -34,13 +34,8 @@ fn initial_and_polled_row_pages_wait_for_the_decode_permit() {
         let permit = (!poll).then(acquire);
         let worker = runtime.clone();
         let execute = thread::spawn(move || {
-            complete(
-                &worker,
-                &client,
-                plan_at(StatementQueryOptions::default(), poll.then_some("EU")),
-                QueryResultMode::Rows,
-                "test",
-            )
+            let plan = plan_at(StatementQueryOptions::default(), poll.then_some("EU"));
+            complete(&worker, &client, plan)
         });
         wait_for_page.recv_timeout(Duration::from_secs(5)).unwrap();
         let permit = permit.unwrap_or_else(acquire);
@@ -76,17 +71,8 @@ fn natural_query_responses_publish_progress_without_an_extra_request() {
     let progress = Arc::new(ExecutionProgress::default());
     let executing_progress = Arc::clone(&progress);
     let execute = thread::spawn(move || {
-        runtime
-            .block_on(complete_query_with_progress(
-                &runtime,
-                &client,
-                &mut plan(StatementQueryOptions::default()),
-                QueryResultMode::Rows,
-                None,
-                Some(&executing_progress),
-                "test",
-            ))
-            .map_err(|failure| failure.into_error("test"))
+        let plan = plan(StatementQueryOptions::default());
+        complete_reporting(&runtime, &client, plan, None, &executing_progress)
     });
 
     for current in [17.0, 23.0] {

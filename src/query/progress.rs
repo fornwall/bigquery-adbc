@@ -49,9 +49,10 @@ impl ExecutionProgress {
             .store(self.earlier.load(Ordering::Acquire), Ordering::Release);
     }
 
-    pub(crate) fn publish_current(&self, value: i64) {
-        // A nonnegative `f64`'s bits order exactly as its value does.
-        if value >= 0 {
+    /// Raises current to what the running job has processed so far, if a response reported it.
+    pub(crate) fn publish_current(&self, value: Option<i64>) {
+        if let Some(value) = value.filter(|value| *value >= 0) {
+            // A nonnegative `f64`'s bits order exactly as its value does.
             self.current
                 .fetch_max(self.with_earlier(value).to_bits(), Ordering::AcqRel);
         }
@@ -91,7 +92,7 @@ mod tests {
         progress.complete(Some(100));
         progress.begin_job();
         assert_eq!((progress.current(), progress.maximum()), (100.0, 0.0));
-        progress.publish_current(30);
+        progress.publish_current(Some(30));
         assert_eq!(progress.current(), 130.0);
         progress.restart_job();
         assert_eq!((progress.current(), progress.maximum()), (100.0, 0.0));

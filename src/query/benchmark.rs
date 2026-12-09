@@ -4,10 +4,10 @@ use arrow_array::RecordBatch;
 use bytes::Bytes;
 use std::sync::Arc;
 
-use super::direct::{CompletedQuery, QueryResponseDecoder};
-use super::plan::{QueryIdentity, QueryJobCreation, QueryPlan};
-use super::response::{QueryMetadata, QueryResponse};
-use super::{ExecutionContext, QueryDefaults, QueryResultMode, StatementQueryOptions, reader_from_rest_query};
+use super::execute::CompletedQuery;
+use super::request::{QueryIdentity, QueryPlan, ResultMode};
+use super::response::{QueryMetadata, QueryResponse, decode_response};
+use super::{ExecutionContext, QueryDefaults, QueryScope, StatementQueryOptions, reader_from_rest_query};
 use crate::cancellation::{Cancellation, Operation, operation_reader};
 use crate::clients::ClientState;
 use crate::config::DatabaseConfig;
@@ -45,8 +45,8 @@ impl QueryRequestFixture {
         let QueryIdentity::Request(request_id) = &self.0.identity else {
             unreachable!("the fixture uses jobs.query");
         };
-        super::request::JobsQueryRequest::new(&self.0, request_id, QueryResultMode::Rows)
-            .encode()
+        self.0
+            .query_request(request_id)
             .expect("the benchmark query serializes")
     }
 }
@@ -54,17 +54,19 @@ impl QueryRequestFixture {
 /// Plans `sql` as a dbt connection with a default dataset and a location does.
 fn dbt_plan(project: &ProjectIdentifier, sql: Arc<str>, options: &StatementQueryOptions) -> QueryPlan {
     QueryPlan::new(
-        Some(project),
-        QueryDefaults {
-            catalog: Some(project),
-            db_schema: Some("dbt_benchmark"),
+        QueryScope {
+            billing_project_id: Some(project),
+            defaults: QueryDefaults {
+                catalog: Some(project),
+                db_schema: Some("dbt_benchmark"),
+            },
+            location: Some("US"),
+            session_id: None,
         },
-        Some("US"),
-        None,
         sql,
         None,
         options,
-        QueryJobCreation::Optional,
+        ResultMode::Rows,
     )
     .expect("the benchmark query plans")
 }
@@ -137,15 +139,17 @@ impl QueryResultFixture {
 
     /// Decodes the response through the production scheduling and conversion permit.
     pub fn decode(&self) -> QueryResultInput {
-        let decoder = QueryResponseDecoder::new(&self.execution.runtime, QueryResultMode::Rows);
         let operation = self.cancellation.begin();
-        QueryResultInput(
-            self.execution
-                .runtime
-                .block_on(decoder.decode(self.body.clone(), "benchmark response", Some(&operation)))
-                .expect("the benchmark response decodes"),
-            operation,
-        )
+        let runtime = &self.execution.runtime;
+        let decode = decode_response(
+            runtime,
+            ResultMode::Rows,
+            self.body.clone(),
+            "benchmark response",
+            Some(&operation),
+        );
+        let response = runtime.block_on(decode).expect("the benchmark response decodes");
+        QueryResultInput(response, operation)
     }
 
     /// Acquires the warmed REST job client used to submit each query, without network work.
@@ -164,7 +168,7 @@ impl QueryResultFixture {
         let complete = CompletedQuery {
             metadata,
             page: response.page(),
-            completed_job: None,
+            job: None,
         };
         let reader = reader_from_rest_query(&self.execution, complete, Some(operation.clone()), None)
             .expect("the benchmark reader opens");

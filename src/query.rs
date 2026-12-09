@@ -20,54 +20,31 @@ use crate::parameters::{QueryParameters, parameter_schema};
 use crate::runtime::SharedRuntime;
 
 mod context;
-mod direct;
+mod execute;
 mod job_metadata;
 mod options;
 mod pager;
 mod partition;
-mod plan;
 mod progress;
 mod reader;
 mod request;
 mod response;
 mod rest_buffer;
 mod transaction_end;
+mod wait;
 
 #[cfg(feature = "benchmark")]
 pub(crate) mod benchmark;
 
 use job_metadata::{result_schema, schema_with_rest_metadata};
 use partition::{decode_partition, encode_partition};
-use plan::QueryJobCreation;
 use reader::reader_from_rest_query;
+use request::ResultMode;
 
-pub(crate) use context::{ExecutionContext, QueryContext, StatementQueryContext};
+pub(crate) use context::{ExecutionContext, QueryScope, StatementQueryContext};
 pub(crate) use options::{QualifiedTableName, QueryDefaults, StatementQueryOptions};
 pub(crate) use progress::ExecutionProgress;
 pub(crate) use rest_buffer::empty_reader;
-
-/// Whether the caller consumes the query's result rows.
-///
-/// `ExecuteUpdate`, partition creation, dry-run schema discovery and explicit-destination
-/// execution need only completion metadata, so they request no result page.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum QueryResultMode {
-    Rows,
-    MetadataOnly,
-}
-
-impl QueryResultMode {
-    const fn returns_rows(self) -> bool {
-        matches!(self, Self::Rows)
-    }
-
-    const fn max_results(self) -> u32 {
-        match self {
-            Self::Rows => response::RESULT_PAGE_ROWS,
-            Self::MetadataOnly => 0,
-        }
-    }
-}
 
 /// Runs a statement's query, returning its reader and the row count `AdbcStatementExecuteQuery`
 /// reports (see [`reported_rows`]). The count is `None` for DDL, a dry run, and a query that
@@ -77,20 +54,14 @@ pub(crate) fn execute_query(
     sql: &Arc<str>,
     parameters: Option<QueryParameters>,
 ) -> Result<(Box<dyn RecordBatchReader + Send + 'static>, Option<i64>)> {
-    let complete = direct::complete_statement_query(
+    let complete = execute::execute_statement(
         context,
         sql,
         parameters,
-        QueryJobCreation::Optional,
         if context.options.dry_run || context.options.destination_table.is_some() {
-            QueryResultMode::MetadataOnly
+            ResultMode::Metadata
         } else {
-            QueryResultMode::Rows
-        },
-        if context.options.dry_run {
-            "BigQuery dry run failed"
-        } else {
-            "BigQuery query execution failed"
+            ResultMode::Rows
         },
     )?;
     let rows_affected = reported_rows(&complete.metadata, context.options);
@@ -118,21 +89,12 @@ pub(crate) fn execute_query_partition_with_parameters(
     sql: &Arc<str>,
     parameters: Option<QueryParameters>,
 ) -> Result<QueryPartition> {
-    let complete = direct::complete_statement_query(
-        context,
-        sql,
-        parameters,
-        QueryJobCreation::Required,
-        QueryResultMode::MetadataOnly,
-        "BigQuery partitioned query execution failed",
-    )?;
+    let complete = execute::execute_statement(context, sql, parameters, ResultMode::Job)?;
     let metadata = &complete.metadata;
-    // `QueryJobCreation::Required` rejects a jobless `jobs.query` response, and the `jobs.insert`
-    // route reports the reference it validated, so a completed partitioned query has a job.
-    let job_reference = metadata.job_reference.as_ref().expect(
-        "a completed partitioned query requires a durable job reference and validates the one \
-         its response named",
-    );
+    let job_reference = metadata
+        .job_reference
+        .as_ref()
+        .expect("`ResultMode::Job` rejects a response that names no job");
     let descriptor = encode_partition(job_reference, context.execution.result_options)?;
     let schema = result_schema(
         metadata.schema.as_ref(),
@@ -184,15 +146,7 @@ pub(crate) fn read_query_partition(
         result_options,
         ..execution.clone()
     };
-    operation.check()?;
-    let client = execution.state.rest_job_client(&execution.runtime)?;
-    let complete = execution.runtime.block_on(direct::complete_attached_query(
-        &execution.runtime,
-        client,
-        reference,
-        Some(operation),
-        "reading BigQuery query partition failed",
-    ))?;
+    let complete = execute::attach(execution, &reference, operation)?;
     reader_from_rest_query(execution, complete, Some(operation.clone()), None)
 }
 
@@ -206,21 +160,21 @@ pub(crate) fn read_query_partition(
 pub(crate) fn execute_driver_statement(
     runtime: &SharedRuntime,
     state: &Arc<ClientState>,
-    billing_project_id: Option<&ProjectIdentifier>,
-    context: QueryContext<'_>,
+    scope: QueryScope<'_>,
+    operation: Option<&Operation>,
     sql: &str,
     job_timeout_ms: i64,
 ) -> Result<()> {
     let options = StatementQueryOptions {
         job_timeout_ms,
-        named_job: context.session_id.is_some(),
+        named_job: scope.session_id.is_some(),
         ..StatementQueryOptions::default()
     };
-    direct::complete_context_query(
+    execute::execute_driver_query(
         runtime,
         state,
-        billing_project_id,
-        context,
+        scope,
+        operation,
         sql,
         &options,
         "BigQuery query execution failed",
@@ -233,18 +187,7 @@ pub(crate) fn execute_update_with_parameters(
     sql: &Arc<str>,
     parameters: Option<QueryParameters>,
 ) -> Result<Option<i64>> {
-    let complete = direct::complete_statement_query(
-        context,
-        sql,
-        parameters,
-        QueryJobCreation::Optional,
-        QueryResultMode::MetadataOnly,
-        if context.options.dry_run {
-            "BigQuery update dry run failed"
-        } else {
-            "BigQuery query execution failed"
-        },
-    )?;
+    let complete = execute::execute_statement(context, sql, parameters, ResultMode::Metadata)?;
     Ok(complete
         .metadata
         .num_dml_affected_rows
@@ -257,7 +200,7 @@ pub(crate) fn execute_schema(
     sql: &Arc<str>,
     parameters: Option<QueryParameters>,
 ) -> Result<Schema> {
-    let metadata = describe_query(context, sql, parameters, "BigQuery dry run failed")?;
+    let metadata = describe_query(context, sql, parameters)?;
     dry_run_schema(&metadata).map(|schema| schema.as_ref().clone())
 }
 
@@ -273,7 +216,6 @@ pub(crate) fn execute_parameter_schema(
             mode,
             values: Vec::new(),
         }),
-        "BigQuery parameter schema dry run failed",
     )?;
     let parameters = metadata
         .undeclared_query_parameters
@@ -289,22 +231,19 @@ fn describe_query(
     context: StatementQueryContext<'_>,
     sql: &Arc<str>,
     parameters: Option<QueryParameters>,
-    failure_context: &str,
 ) -> Result<response::QueryMetadata> {
     let options = StatementQueryOptions {
         dry_run: true,
         ..context.options.clone()
     };
-    direct::complete_statement_query(
+    execute::execute_statement(
         StatementQueryContext {
             options: &options,
             ..context
         },
         sql,
         parameters,
-        QueryJobCreation::Optional,
-        QueryResultMode::MetadataOnly,
-        failure_context,
+        ResultMode::Metadata,
     )
     .map(|complete| complete.metadata)
 }
@@ -336,22 +275,20 @@ pub(crate) fn begin_in_new_session(
         named_job: true,
         ..StatementQueryOptions::default()
     };
-    let complete = direct::complete_context_query(
+    let metadata = execute::execute_driver_query(
         runtime,
         state,
-        billing_project_id,
-        QueryContext {
-            defaults: QueryDefaults::default(),
+        QueryScope {
+            billing_project_id,
             location,
-            session_id: None,
-            operation: None,
+            ..QueryScope::default()
         },
+        None,
         "BEGIN TRANSACTION",
         &options,
         "beginning a BigQuery transaction in a new session failed",
     )?;
-    complete
-        .metadata
+    metadata
         .session_id
         .as_deref()
         .map(Arc::from)

@@ -360,7 +360,7 @@ fn executes_nested_parameters() {
 #[test]
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
 fn distinguishes_empty_and_null_composite_parameters_across_query_paths() {
-    // A non-default priority routes through jobs.insert (src/query/plan.rs); the default uses
+    // A non-default priority routes through jobs.insert (src/query/request.rs); the default uses
     // jobs.query. Both are exercised because their request types and conversions differ.
     for priority in [None, Some(QueryPriority::Batch)] {
         let mut connection = if priority.is_some() {

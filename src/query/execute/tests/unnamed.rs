@@ -43,15 +43,7 @@ fn run_commit(endpoint: &str, options: &StatementQueryOptions, transaction: &Tra
         transaction,
         progress: None,
     };
-    complete_statement_query(
-        context,
-        &Arc::from("COMMIT TRANSACTION"),
-        None,
-        QueryJobCreation::Optional,
-        QueryResultMode::MetadataOnly,
-        "test",
-    )
-    .unwrap();
+    execute_statement(context, &Arc::from("COMMIT TRANSACTION"), None, ResultMode::Metadata).unwrap();
 }
 
 /// A lost answer, the replay's 409 naming its job, and that job's results.
