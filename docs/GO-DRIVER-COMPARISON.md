@@ -123,7 +123,6 @@ and a custom logger. Its default includes errors.
 | G96, G97 | Bounds credential file reads, redacts paths in errors and requires ASCII or Punycode URL hosts. | Reads whole files, quotes paths and converts internationalized hosts to Punycode. |
 | G98 | Accepts four explicit JSON credential types. Workforce authorized-user files require ADC. | Also accepts `external_account_authorized_user` explicitly. |
 | G135 | Rebuilds a permanently refused credential layer, rereading ADC when it can preserve the same source kind. | Retries token exchanges but reads ADC configuration once per connection. |
-| G142 | TLS uses rustls's *ring* provider, which has no post-quantum key exchange. | Go's TLS prefers `X25519MLKEM768`. |
 | G143 | Scopes in `bigquery.impersonate.scopes` do not enable impersonation. Without a target they become the base scopes, except for user credentials from ADC or a JSON document, which keep their consent grant. | Scopes alone count as impersonation and require a target principal. The fork makes them base scopes, which Go's auth library omits when it refreshes the same user credentials. |
 
 ## C interface and object lifecycle

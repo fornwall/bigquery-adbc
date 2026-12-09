@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import struct
 import subprocess
@@ -99,6 +100,7 @@ def test_wheel_uses_only_the_driver_artifact_cargo_reports(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reported: bool
 ) -> None:
     monkeypatch.delenv(_build_support.LIBRARY_ENV, raising=False)
+    monkeypatch.delenv("AWS_LC_SYS_USE_SYSTEM", raising=False)
     filename = _build_support.native_library_name()
     stale = tmp_path / "target" / "release" / filename
     stale.parent.mkdir(parents=True)
@@ -128,6 +130,8 @@ def test_wheel_uses_only_the_driver_artifact_cargo_reports(
         assert command[command.index("--crate-type") + 1] == "cdylib", "only a cdylib-only build gets LTO"
         assert "--message-format=json-render-diagnostics" in command
         assert kwargs["cwd"] == tmp_path
+        assert kwargs["env"]["AWS_LC_SYS_USE_SYSTEM"] == "0", "a package must not need an installed AWS-LC"
+        assert kwargs["env"]["PATH"] == os.environ["PATH"]
         return subprocess.CompletedProcess(command, 0, "macro output\n" + "\n".join(map(json.dumps, messages)))
 
     validated = []

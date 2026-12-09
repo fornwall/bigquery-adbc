@@ -8,9 +8,6 @@ The [driver reference](REFERENCE.md) lists supported operations and input types.
   See [query cancellation](REFERENCE.md#query-submission-and-cancellation).
 - A row over 20 MiB on a later REST page fails the read when Storage Read is disabled or
   unavailable. The reader chooses a transport before returning rows. See [result reading](REFERENCE.md#reading-large-results-through-the-storage-read-api).
-- TLS uses rustls's *ring* provider, which has no post-quantum key exchange, so connections
-  negotiate a classical group rather than `X25519MLKEM768`. Rust programs that link the crate
-  keep a rustls provider they install first, such as aws-lc-rs.
 
 ## Validation gaps
 

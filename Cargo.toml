@@ -154,8 +154,8 @@ bytes = { version = "1.12.2", default-features = false }
 # Stream trait for CSV upload bodies.
 futures-core = { version = "0.3.34", default-features = false }
 
-# Disable the default aws-lc TLS provider to avoid its CMake build and binary weight.
-# src/runtime.rs installs rustls's ring provider, which has no post-quantum key exchange.
+# Without default features, which add an ID token back end; the rustls entry below selects the TLS
+# provider that src/runtime.rs installs.
 google-cloud-auth = { version = "1.19.0", default-features = false }
 google-cloud-bigquery = { version = "0.20.0", default-features = false }
 # REST uses src/rest and its compact models; bigquery-v2 is only a transitive dependency.
@@ -175,7 +175,15 @@ percent-encoding = { version = "2.3.2", default-features = false }
 # Proxy environment variables apply to REST and OAuth; system-proxy adds Windows and macOS
 # settings. No json feature: the driver uses serde_json directly.
 reqwest = { version = "0.13.5", default-features = false, features = ["http2", "rustls-no-provider", "system-proxy"] }
-rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+# aws-lc-rs supplies the X25519MLKEM768 post-quantum key exchange, which prefer-post-quantum offers
+# first.
+rustls = { version = "0.23.48", default-features = false, features = [
+    "aws_lc_rs",
+    "logging",
+    "prefer-post-quantum",
+    "std",
+    "tls12",
+] }
 serde = { version = "1.0.230", default-features = false, features = ["derive", "std"] }
 # Borrow nested metadata bytes instead of building an intermediate Value tree.
 serde_json = { version = "1.0.157", default-features = false, features = ["std", "raw_value"] }

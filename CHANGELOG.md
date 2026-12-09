@@ -7,8 +7,9 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - Patched dbt tracks dbt main at `27e9c3d174`. With `BIGQUERY_ADBC_USE_DBT_DRIVER=1` it selects
   dbt's Foundry BigQuery driver unless `DBT_ADBC_BIGQUERY_USE_FOUNDRY=0` is set, as stock dbt now
   does.
-- The driver uses rustls 0.23.48, which prefers P-384 over X25519 for key exchange. Its *ring*
-  provider has no post-quantum key exchange; see [limitations](docs/LIMITATIONS.md).
+- TLS uses aws-lc-rs in place of *ring*, which rustls deprecated, and prefers the post-quantum
+  `X25519MLKEM768` key exchange, as the Go driver does. Rust programs that link the crate still keep
+  a rustls provider they install first.
 - User credentials from Application Default Credentials or a JSON document no longer request the
   scopes in `bigquery.impersonate.scopes`. dbt sends them on every connection, so a dbt profile
   without `scopes` failed with an ordinary `gcloud auth application-default login`. When a token

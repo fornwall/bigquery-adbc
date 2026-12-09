@@ -67,8 +67,13 @@ def _cargo_build(repository_root: Path) -> Path:
     # Cargo configuration and environment can move the target directory and add a target
     # triple, so use the artifact this invocation reports, not a guessed path.
     command.append("--message-format=json-render-diagnostics")
+    # aws-lc-sys otherwise links an AWS-LC it finds installed, which the package would then need on
+    # every machine. A packager who wants that can set the variable.
+    environment = {"AWS_LC_SYS_USE_SYSTEM": "0", **os.environ}
     try:
-        result = subprocess.run(command, cwd=repository_root, check=True, stdout=subprocess.PIPE, text=True)
+        result = subprocess.run(
+            command, cwd=repository_root, env=environment, check=True, stdout=subprocess.PIPE, text=True
+        )
     except FileNotFoundError as error:
         raise RuntimeError(
             "cargo was not found: building this package from source requires a "

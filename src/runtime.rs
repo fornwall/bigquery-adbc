@@ -163,23 +163,16 @@ pub(crate) fn new_runtime() -> Result<SharedRuntime> {
     new_runtime_with_result_conversion_concurrency(std::thread::available_parallelism().map_or(1, usize::from))
 }
 
-/// Install rustls's `ring` crypto provider as the process default.
+/// Install rustls's aws-lc-rs crypto provider as the process default.
 ///
-/// The Google clients are compiled without their default aws-lc-rs provider (see `Cargo.toml`),
+/// The Google clients and reqwest are compiled without a provider of their own (see `Cargo.toml`),
 /// so without one every TLS handshake fails. Every path (the FFI entry, Rust library users, tests)
 /// builds a [`SharedRuntime`] before any TLS use, so the provider is installed here. A provider a
-/// host process already installed is kept; any provider will do. Unlike Go's TLS, *ring* has no
-/// post-quantum key exchange (G142).
+/// host process already installed is kept; any provider will do.
 pub(crate) fn install_crypto_provider() {
     static INSTALL: std::sync::Once = std::sync::Once::new();
     INSTALL.call_once(|| {
-        #[expect(
-            deprecated,
-            reason = "rustls 0.23.48 deprecates ring for lacking post-quantum key exchange; aws-lc-rs \
-                      would add a CMake build and binary weight (see Cargo.toml)"
-        )]
-        let provider = rustls::crypto::ring::default_provider();
-        let _ = provider.install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     });
 }
 
@@ -228,6 +221,15 @@ mod tests {
         MAX_WORKER_THREADS, MIN_WORKER_THREADS, new_runtime, new_runtime_with_result_conversion_concurrency,
         orphaned_runtime, worker_threads,
     };
+
+    /// rustls offers the first group's key share up front; its `prefer-post-quantum` feature decides
+    /// the order.
+    #[test]
+    fn tls_offers_a_post_quantum_key_exchange_first() {
+        let _runtime = new_runtime().unwrap();
+        let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
+        assert_eq!(provider.kx_groups[0].name(), rustls::NamedGroup::X25519MLKEM768);
+    }
 
     /// The worker count stays inside the clamp on any machine, including a single-core one.
     #[test]

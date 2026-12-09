@@ -32,9 +32,7 @@ pub(crate) const SCRATCH_DATASET: &str = "sq_scratch";
 /// Installs the rustls provider the driver uses, for tests that reach Google APIs before creating a
 /// driver runtime.
 pub(crate) fn install_crypto_provider() {
-    #[expect(deprecated, reason = "the driver's provider; see src/runtime.rs")]
-    let provider = rustls::crypto::ring::default_provider();
-    let _ = provider.install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 /// Cloud Storage bucket for dbt 2.0 object-write tests. Each test deletes its own objects.
