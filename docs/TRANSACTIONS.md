@@ -14,8 +14,8 @@ with dbapi.connect(uri, autocommit=False) as connection, connection.cursor() as 
 ```
 
 Closing the connection without a commit rolls back. The Python DB-API starts with autocommit off, as
-its standard requires, so pass `autocommit=True` for independent queries. The C and Rust APIs start
-with it on, and `adbc.connection.autocommit` changes it.
+its standard requires, so pass `autocommit=True` for independent queries. The C API starts with it
+on, and `adbc.connection.autocommit` changes it.
 
 ## What BigQuery allows
 
@@ -68,5 +68,5 @@ returns `IO` or `TIMEOUT` and its outcome is unknown. Check the data before you 
   ends after a minute. If the job does start a session later, the driver ends it.
 - A commit, a rollback and a later `BEGIN` cannot be cancelled. They wait up to a minute for
   BigQuery, plus up to ten seconds to clean up.
-- Closing the connection rolls back and ends the session. Inside a Tokio runtime this happens in the
-  background. A statement that outlives its connection returns `INVALID_STATE`.
+- Closing the connection rolls back and ends the session. A statement that outlives its connection
+  returns `INVALID_STATE`.

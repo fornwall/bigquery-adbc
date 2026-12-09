@@ -15,7 +15,6 @@ these pages use Python. The options, rules and errors are the same from every la
 | [Errors and troubleshooting](ERRORS.md) | Understand an error, decide whether to retry, or turn on logging |
 | [Option reference](OPTIONS.md) | Look up an option |
 | [Using the C library](NATIVE.md) | Load the driver from C, C++ or another language |
-| [Rust API](#rust-api) | Use the driver as a crate |
 | [Limitations](LIMITATIONS.md) | Find out what does not work or has not been tested |
 
 There are separate pages for [dbt](DBT.md) and [DuckDB](DUCKDB.md), for people who know the

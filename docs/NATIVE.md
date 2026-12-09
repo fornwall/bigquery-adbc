@@ -74,8 +74,7 @@ Keep the library loaded until the process exits.
 
 A child process created with `fork` cannot use the parent's databases, connections or statements.
 Open a new database in the child. Calls on inherited handles return `INVALID_STATE`. Releasing one
-in the child is safe, but does not free its memory. In Rust, a blocking call on an inherited object
-panics.
+in the child is safe, but does not free its memory.
 
 ## Passing Arrow data to the driver
 

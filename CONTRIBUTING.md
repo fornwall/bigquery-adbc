@@ -24,7 +24,7 @@ These tests need no Google account. All commands on this page run from the root 
 | [tests/bigquery](tests/bigquery) | Rust tests that run against BigQuery |
 | [python](python) | The Python package and its tests |
 | [integration](integration) | Test suites that use the driver through other clients |
-| [examples](examples) | Small programs in C, Python and Rust |
+| [examples](examples) | Small programs that use the driver |
 | [fuzz](fuzz), [benches](benches) | Fuzz targets and [benchmarks](docs/PERFORMANCE.md) |
 | [tools](tools), [scripts](scripts) | Packaging, the patched dbt build and test runners |
 

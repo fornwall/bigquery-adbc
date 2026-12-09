@@ -78,8 +78,7 @@ schema.
 | [Partitioned execution](#partitioned-results) | The sum over its jobs |
 | [Bulk ingest](INGEST.md) | Rows written, or zero for a dry run |
 
-In the C and Rust APIs, executing without asking for a result (a null stream, or `execute_update`)
-reports a count only for DML.
+In the C API, executing with a null stream, which asks for no result, reports a count only for DML.
 
 ## Scripts
 

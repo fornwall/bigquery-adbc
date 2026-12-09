@@ -4,15 +4,14 @@ This page is for people who work on the driver. It follows a query and an ingest
 and then lists where to find the rest. The [documentation index](REFERENCE.md) describes the
 behavior that users rely on.
 
-The driver is one Rust crate. It implements the `Driver`, `Database`, `Connection` and `Statement`
-traits of `adbc_core`, and the same objects are exported through the ADBC C interface for Python,
-dbt, DuckDB and other clients.
+The driver is one Rust crate. Its objects implement the `Driver`, `Database`, `Connection` and
+`Statement` traits of `adbc_core`, and Python, dbt, DuckDB and other clients reach them through the
+ADBC C interface.
 
 ```mermaid
 flowchart LR
     clients["ADBC clients"] --> ffi["C interface"]
-    ffi --> objects["Rust ADBC objects"]
-    rust["Rust callers"] --> objects
+    ffi --> objects["ADBC objects"]
     objects --> query["Queries"]
     objects --> ingest["Bulk ingest"]
     objects --> dbt["dbt operations"]
