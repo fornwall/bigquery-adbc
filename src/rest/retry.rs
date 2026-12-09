@@ -111,7 +111,7 @@ impl RetryDelays {
         rate_limited: Schedule::new(Duration::from_secs(1), Duration::from_secs(8), 4.0),
     };
 
-    /// Synchronous `jobs.cancel` and ambiguous-submission reconciliation: at most 1.05 s of backoff.
+    /// Synchronous `jobs.cancel` and the search for a job whose submission was lost: at most 1.05 s of backoff.
     pub(crate) const PROMPT: Self = {
         let blocking = Schedule::new(Duration::from_millis(50), Duration::from_millis(400), 4.0);
         Self {

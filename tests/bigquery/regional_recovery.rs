@@ -79,10 +79,11 @@ fn regional_recovery_survives_lost_submission_responses() {
     let cancellation = statement.get_cancel_handle();
     let execution = thread::spawn(move || statement.execute_update());
     let reference = proxy.accepted.recv_timeout(WAIT).unwrap();
-    // The proxy drops the held submission response only after observing the first cancellation
-    // request. Recovery therefore starts with neither a response nor a known job location.
+    // The caller does not wait for the submission, whose response the proxy holds and then drops:
+    // finding the job to cancel starts with neither a response nor a location.
     cancellation.try_cancel().unwrap();
     assert_eq!(execution.join().unwrap().unwrap_err().status, Status::Cancelled);
+    proxy.release.send(()).unwrap();
     let deadline = Instant::now() + WAIT;
     loop {
         let (status, job) = api.send("GET", &job_path(&reference), None).unwrap();
@@ -99,8 +100,7 @@ fn regional_recovery_survives_lost_submission_responses() {
 }
 
 fn job_options(statement: &mut adbc_driver_bigquery::BigQueryStatement) {
-    // Batch priority selects jobs.insert without supplying a destination/default dataset hint
-    // that would let recovery avoid the cross-region listing.
+    // Batch priority selects jobs.insert.
     set_option(statement, BigQueryStatementOption::Priority, QueryPriority::Batch);
     set_option(statement, BigQueryStatementOption::JobTimeout, 120_000_i64);
     set_option(statement, BigQueryStatementOption::DisableQueryCache, true);
@@ -311,6 +311,8 @@ impl Drop for Fixture {
 struct Proxy {
     endpoint: String,
     accepted: mpsc::Receiver<Value>,
+    /// Drops the response that [`Loss::Cancel`] holds.
+    release: mpsc::Sender<()>,
     stop: Option<mpsc::Sender<()>>,
     server: Option<thread::JoinHandle<Vec<Record>>>,
 }
@@ -348,9 +350,6 @@ impl Proxy {
                     inserts += 1;
                 }
                 let first = insert && inserts == 1;
-                if path.contains("/cancel") {
-                    let _ = release.send(());
-                }
                 let api = api.clone();
                 let jobs = jobs.clone();
                 let accepted = accepted.clone();
@@ -381,6 +380,7 @@ impl Proxy {
         Self {
             endpoint,
             accepted: accepted_rx,
+            release,
             stop: Some(stop),
             server: Some(server),
         }

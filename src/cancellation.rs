@@ -1,6 +1,16 @@
-//! Thread-safe tracking and cancellation of an active BigQuery operation.
+//! Cancelling an operation and the BigQuery job it runs.
+//!
+//! Cancelling sets a flag that ends every wait made through the operation, then asks BigQuery to
+//! stop the operation's job. The job is registered once BigQuery is known to have it and stays
+//! registered until it finishes or its cancel is sent. A cancel therefore finds either a job to
+//! stop or nothing: a submission still in flight runs on ([`Operation::submit`]), and registering
+//! its job with a cancelled operation cancels the job.
+//!
+//! An operation that ends in any other way, by finishing, being superseded or being dropped, does
+//! the same, so no job is left running for a result nobody will read.
 
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -18,12 +28,15 @@ use crate::lock;
 use crate::rest::jobs::JobReference;
 use crate::runtime::{DetachedTask, INHERITED_ACROSS_FORK, SharedRuntime};
 
+/// Bounds one job's cancellation: credentials, requests and their retries together.
+const CANCEL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The cancellation scope of one ADBC connection or statement.
 #[derive(Debug)]
 pub(crate) struct Cancellation {
     runtime: SharedRuntime,
     clients: Arc<ClientState>,
     scope: &'static str,
-    cancel_timeout: Duration,
     /// Every operation still running on this object, in the order they began. A list because
     /// partition streams run concurrently on one connection; Cancel ends them all.
     active: Mutex<Vec<Weak<OperationInner>>>,
@@ -35,7 +48,6 @@ impl Cancellation {
             runtime,
             clients,
             scope,
-            cancel_timeout: Duration::from_secs(30),
             active: Mutex::new(Vec::new()),
         })
     }
@@ -69,7 +81,6 @@ impl Cancellation {
     fn start(self: &Arc<Self>, supersedes: bool) -> Operation {
         let inner = Arc::new(OperationInner {
             owner: self.clone(),
-            scope: self.scope,
             supersedable: supersedes,
             cancelled: CancelFlag::default(),
             finished: AtomicBool::new(false),
@@ -93,56 +104,24 @@ impl Cancellation {
         for previous in previous {
             if supersedes && previous.supersedable {
                 previous.cancelled.set();
-                self.cancel_job_in_background(&previous, Some(&previous));
+                self.cancel_in_background(previous.take_job());
             }
         }
         Operation { inner }
     }
 
-    fn cancel_job_in_background(self: &Arc<Self>, operation: &OperationInner, retained: Option<&Arc<OperationInner>>) {
-        let Some((reference, _)) = operation.job_to_cancel() else {
-            // If registration races with cancellation, register_job observes the local flag and
-            // performs the remote cancellation itself once the reference becomes available.
-            return;
-        };
-        let retained = retained.map(Arc::downgrade);
-        self.cancel_in_background(
-            reference,
-            Box::new(move |reference| {
-                retained
-                    .as_ref()
-                    .and_then(Weak::upgrade)
-                    .and_then(|operation| operation.retry_failed_cancel(reference))
-            }),
-        );
-    }
-
-    /// Delivers a cancellation already claimed while registering a late job reference.
-    fn cancel_claimed_in_background(self: &Arc<Self>, operation: &Arc<OperationInner>, reference: JobReference) {
-        // Retain the finite operation state until this cancel generation (and its one possible
-        // post-confirm retry) finishes. The caller can return Cancelled and drop its handle while
-        // the provisional cancel is still in flight; weak retention would lose the confirmation
-        // bit before a visibility failure could consume it.
-        let operation = operation.clone();
-        self.cancel_in_background(
-            reference,
-            Box::new(move |reference| operation.retry_failed_cancel(reference)),
-        );
-    }
-
-    /// Spawns cancellation delivery for a path with no caller waiting for its result.
-    fn cancel_in_background(self: &Arc<Self>, mut reference: JobReference, mut retry: Box<RetryCancel<'static>>) {
+    /// Asks BigQuery to cancel `job`, if there is one, with no caller to report a failure to.
+    fn cancel_in_background(self: &Arc<Self>, job: Option<JobReference>) {
+        let Some(job) = job else { return };
         let cancellation = self.clone();
         let task: DetachedTask = Box::pin(async move {
-            // Superseding, abandoning, and late registration have no caller to report a final
-            // request failure to, so their delivery is best effort.
-            if let Err(failure) = cancellation.cancel_until_settled(&mut reference, &mut *retry).await {
+            if let Err(failure) = cancellation.cancel_job(&job).await {
                 // Service error messages may contain SQL or other user data, so only the status.
                 diag!(
                     Warn,
                     "failed to cancel the BigQuery job {} of a {} operation (status {:?}); it may \
                      keep running and billing",
-                    job_name(&reference),
+                    job_name(&job),
                     cancellation.scope,
                     failure.status
                 );
@@ -151,51 +130,24 @@ impl Cancellation {
         self.runtime.spawn(task);
     }
 
-    /// Delivers a job cancellation and its one permitted post-confirmation retry.
-    ///
-    /// Background cancellation and the synchronous `Cancel` entry point differ in how they retain
-    /// state and report a final failure, but the request loop and the rule that a failed
-    /// provisional cancellation may be rearmed are the same.
-    async fn cancel_until_settled(&self, reference: &mut JobReference, retry: &mut RetryCancel<'_>) -> Result<()> {
-        // Bound credentials, HTTP requests and every retry together, independently of the
-        // operation being cancelled. A per-request timeout would multiply across retries.
-        let deadline = tokio::time::Instant::now() + self.cancel_timeout;
-        loop {
-            let result = tokio::time::timeout_at(deadline, self.cancel_job(reference))
+    async fn cancel_job(&self, job: &JobReference) -> Result<()> {
+        let cancel = async {
+            self.clients
+                .rest_job_client(&self.runtime)?
+                .cancel(job, self.scope)
                 .await
-                .unwrap_or_else(|_| {
-                    Err(error(
-                        format!(
-                            "BigQuery job cancellation deadline exceeded after {} s for job {}; \
-                             the job may still be running and billing, so stop it with \
-                             `bq cancel`",
-                            self.cancel_timeout.as_secs(),
-                            job_name(reference),
-                        ),
-                        Status::Timeout,
-                    ))
-                });
-            match result {
-                Ok(()) => return Ok(()),
-                Err(failure) => {
-                    let Some(next) = retry(reference) else {
-                        return Err(failure);
-                    };
-                    *reference = next;
-                }
-            }
-        }
-    }
-
-    fn finish(&self, operation: &OperationInner) {
-        lock(&self.active).retain(|active| active.strong_count() > 0 && !std::ptr::eq(active.as_ptr(), operation));
-    }
-
-    async fn cancel_job(&self, reference: &JobReference) -> Result<()> {
-        self.clients
-            .rest_job_client(&self.runtime)?
-            .cancel(reference, self.scope)
-            .await
+        };
+        tokio::time::timeout(CANCEL_TIMEOUT, cancel).await.unwrap_or_else(|_| {
+            Err(error(
+                format!(
+                    "BigQuery job cancellation deadline exceeded after {} s for job {}; the job may \
+                     still be running and billing, so stop it with `bq cancel`",
+                    CANCEL_TIMEOUT.as_secs(),
+                    job_name(job),
+                ),
+                Status::Timeout,
+            ))
+        })
     }
 
     fn try_cancel(self: &Arc<Self>) -> Result<()> {
@@ -208,54 +160,29 @@ impl Cancellation {
                 self.scope
             )));
         }
-
-        // Local cancellation is one phase for the whole object. A slow first remote request must
-        // never leave a later concurrent partition reader running while Cancel is already active.
-        let mut jobs = Vec::with_capacity(operations.len());
+        // Every operation stops before the first request, which can take as long as its deadline.
         for operation in &operations {
             operation.cancelled.set();
-            if let Some((reference, provisional)) = operation.job_to_cancel() {
-                jobs.push((operation.clone(), reference, provisional));
-            }
         }
-
-        // Then deliver every claimed remote cancellation. The first synchronous failure is
-        // reported after all local operations have already stopped.
         let mut result = Ok(());
-        for (operation, mut reference, mut provisional) in jobs {
-            // On a host thread (the cdylib), the cancel RPC runs here and reports its outcome.
-            // Inside a Tokio host such as dbt 2.0 it goes to the driver's runtime,
-            // unreported: a current-thread runtime cannot block, and a worker should not block for
-            // up to the cancel deadline. The claim above still delivers it exactly once.
+        for operation in operations {
+            let job = operation.take_job();
+            // A thread of a Tokio host must not block on a request, so there it is sent in the
+            // background and its outcome goes unreported.
             if tokio::runtime::Handle::try_current().is_ok() {
-                self.cancel_claimed_in_background(&operation, reference);
-            } else {
-                let outcome = self
-                    .runtime
-                    .block_on(self.cancel_until_settled(&mut reference, &mut |reference| {
-                        let retry = operation.retry_failed_cancel(reference);
-                        if retry.is_some() {
-                            provisional = false;
-                        }
-                        retry
-                    }));
-                if let Err(mut source) = outcome
-                    && result.is_ok()
-                    && !(provisional && source.status == Status::NotFound)
-                {
-                    // adbc.h requires UNKNOWN when cancellation could not be delivered.
-                    source.status = Status::Unknown;
-                    result = Err(source);
-                }
+                self.cancel_in_background(job);
+            } else if let Some(job) = job
+                && let Err(mut failure) = self.runtime.block_on(self.cancel_job(&job))
+            {
+                operation.restore_job(job);
+                // adbc.h requires UNKNOWN when cancellation could not be delivered.
+                failure.status = Status::Unknown;
+                result = result.and(Err(failure));
             }
         }
         result
     }
 }
-
-/// Answers the reference to cancel again after a failed cancellation, or `None` to give up.
-/// A trait object, so the cancellation loop is compiled once rather than per caller.
-type RetryCancel<'a> = dyn FnMut(&JobReference) -> Option<JobReference> + Send + 'a;
 
 pub(crate) struct OperationCancelHandle(pub(crate) Arc<Cancellation>);
 
@@ -282,17 +209,21 @@ pub(crate) async fn sleep(operation: Option<&Operation>, delay: Duration) -> Res
     gate(operation, tokio::time::sleep(delay)).await
 }
 
-/// Registers the job `reference` names on the caller's operation, if any: as running, or as
-/// finished when its response completed it or a stopped submission cannot have created it, so
-/// neither a cancel's retry nor the operation's end sends a `jobs.cancel` that could only answer
-/// 404.
+/// Registers the job BigQuery runs for the caller's operation, if any, replacing the one before it.
+/// A `finished` job needs no cancel. A job registered once the operation was cancelled is cancelled
+/// at once, and the cancellation returned.
 pub(crate) fn register_job(operation: Option<&Operation>, reference: &JobReference, finished: bool) -> Result<()> {
-    let state = if finished {
-        JobState::Finished
-    } else {
-        JobState::Running
+    let Some(Operation { inner }) = operation else {
+        return Ok(());
     };
-    operation.map_or(Ok(()), |operation| operation.publish_job(reference, state))
+    *lock(&inner.job) = (!finished).then(|| reference.clone());
+    // A cancel sets its flag before it takes the job, so either it finds this one or this sees the
+    // flag.
+    if inner.cancelled.is_set() {
+        inner.owner.cancel_in_background(inner.take_job());
+        return Err(inner.cancelled_error());
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -326,143 +257,80 @@ impl Operation {
         self.inner.cancelled.wait().await;
     }
 
-    /// Publishes a job identity that may not yet be visible because its mutating request is still
-    /// in flight. Once the operation is cancelled this refuses instead, and the caller must not
-    /// send the job: there is then nothing to cancel.
-    pub(crate) fn register_provisional_job(&self, reference: &JobReference) -> Result<()> {
-        self.publish_job(reference, JobState::Provisional)
-    }
-
-    /// Publishes a server-confirmed job identity.
-    ///
-    /// This also confirms that submission reached its terminal transport outcome for an already
-    /// registered provisional identity. A provisional cancel that exhausted before the job became
-    /// visible gets one newly bounded cancellation generation after this point.
-    pub(crate) fn register_job(&self, reference: &JobReference) -> Result<()> {
-        self.publish_job(reference, JobState::Running)
-    }
-
-    /// Records terminal status without ending the local operation or its result reader.
-    pub(crate) fn register_completed_job(&self, reference: &JobReference) -> Result<()> {
-        self.publish_job(reference, JobState::Finished)
-    }
-
-    fn publish_job(&self, reference: &JobReference, state: JobState) -> Result<()> {
-        let cancel = self.inner.register_job(reference, state);
-        if let Some(reference) = cancel {
-            self.inner.owner.cancel_claimed_in_background(&self.inner, reference);
+    /// Awaits `submission`, which registers the job it starts. A cancel ends only this wait: the
+    /// submission finishes in the background, where registering the job cancels it.
+    pub(crate) async fn submit<T: 'static>(
+        &self,
+        mut submission: Pin<Box<dyn Future<Output = Result<T>> + Send>>,
+    ) -> Result<T> {
+        tokio::select! {
+            biased;
+            () = self.cancelled() => {
+                let rest: DetachedTask = Box::pin(async move {
+                    let _ = submission.await;
+                });
+                tokio::spawn(rest);
+                Err(self.cancelled_error())
+            }
+            answer = &mut submission => answer,
         }
-        self.check()
     }
 
     pub(crate) fn cancelled_error(&self) -> adbc_core::error::Error {
-        error(
-            format!("BigQuery {} operation was cancelled", self.inner.scope),
-            Status::Cancelled,
-        )
+        self.inner.cancelled_error()
     }
 
+    /// Ends the operation. A call that returned, even with an error or the end of its stream, does
+    /// not prove that its job finished, so a job still registered is cancelled.
     pub(crate) fn finish(&self) {
-        // A call ending (including an error or reader EOF) does not prove its remote job
-        // finished. Terminal responses mark that separately; everything else needs cleanup.
-        if self.inner.finished.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        self.inner.cancelled.set();
-        self.inner
-            .owner
-            .cancel_job_in_background(&self.inner, Some(&self.inner));
-        self.inner.owner.finish(&self.inner);
+        self.inner.finish();
     }
 }
 
 #[derive(Debug)]
 struct OperationInner {
-    // `Cancellation::active` holds only weak pointers, so this forms no cycle. It lets a late
-    // jobs.query response register and cancel its remote job after the statement or connection
-    // is released.
+    // `Cancellation::active` holds only weak pointers, so this forms no cycle. It lets a submission
+    // that outlives its statement or connection cancel the job it started.
     owner: Arc<Cancellation>,
-    scope: &'static str,
     /// Whether a later operation on the same object supersedes this one.
     supersedable: bool,
     cancelled: CancelFlag,
     finished: AtomicBool,
-    job: Mutex<Option<RegisteredJob>>,
+    /// The job a cancel has to stop.
+    job: Mutex<Option<JobReference>>,
 }
 
 impl OperationInner {
-    /// Publishes a reference and claims its remote cancel when cancellation already won.
-    ///
-    /// A later response may add the location to an otherwise identical job. That canonical
-    /// identity needs its own cancellation request: the earlier location-less request may have
-    /// reached the wrong region. Re-registering the exact same identity remains idempotent here.
-    fn register_job(&self, reference: &JobReference, state: JobState) -> Option<JobReference> {
-        let mut job = lock(&self.job);
-        // Decided under the job lock, which a cancel takes after setting the flag: either the
-        // cancel finds this identity, or this sees the flag and leaves nothing to cancel.
-        if state == JobState::Provisional && self.cancelled.is_set() {
-            return None;
-        }
-        // Resolving a project number or location cannot make a completed job run again.
-        let state = match job.as_ref() {
-            Some(job)
-                if job.reference.matches_identity(reference)
-                    && job
-                        .reference
-                        .location
-                        .as_deref()
-                        .zip(reference.location.as_deref())
-                        .is_none_or(|(old, new)| old.eq_ignore_ascii_case(new)) =>
-            {
-                job.state.max(state)
-            }
-            _ => state,
-        };
-        match job.as_mut() {
-            Some(registered) if registered.reference == *reference => registered.state = state,
-            _ => {
-                *job = Some(RegisteredJob {
-                    reference: reference.clone(),
-                    cancel_started: false,
-                    state,
-                    confirmation_retry_started: false,
-                });
-            }
-        }
-        if !self.cancelled.is_set() {
-            return None;
-        }
-        claim_remote_cancel(&mut job)
+    /// Claims the job to cancel, so that only one caller sends the request.
+    fn take_job(&self) -> Option<JobReference> {
+        lock(&self.job).take()
     }
 
-    /// Claims at most one remote cancellation for the currently registered identity, and says
-    /// whether that identity was still provisional. Both are read under one lock: a submission
-    /// that settles as finished right after the claim must not make a provisional cancel's 404
-    /// look like a failure to cancel a confirmed job.
-    fn job_to_cancel(&self) -> Option<(JobReference, bool)> {
-        let mut job = lock(&self.job);
-        let provisional = job.as_ref().is_some_and(|job| job.state == JobState::Provisional);
-        claim_remote_cancel(&mut job).map(|reference| (reference, provisional))
+    /// Puts back a job whose cancel failed, for the next cancel or the operation's end to try again.
+    fn restore_job(&self, job: JobReference) {
+        lock(&self.job).get_or_insert(job);
     }
 
-    /// Rearms a failed provisional cancel, and claims the one post-confirmation retry when the
-    /// submission outcome became known while that first cancel was in flight.
-    fn retry_failed_cancel(&self, reference: &JobReference) -> Option<JobReference> {
-        let mut job = lock(&self.job);
-        let registered = job.as_mut()?;
-        if registered.reference != *reference || registered.state == JobState::Finished {
-            return None;
+    fn cancelled_error(&self) -> adbc_core::error::Error {
+        error(
+            format!("BigQuery {} operation was cancelled", self.owner.scope),
+            Status::Cancelled,
+        )
+    }
+
+    fn finish(&self) {
+        if self.finished.swap(true, Ordering::AcqRel) {
+            return;
         }
-        registered.cancel_started = false;
-        if !self.cancelled.is_set()
-            || registered.state == JobState::Provisional
-            || registered.confirmation_retry_started
-        {
-            return None;
-        }
-        registered.cancel_started = true;
-        registered.confirmation_retry_started = true;
-        Some(registered.reference.clone())
+        self.cancelled.set();
+        self.owner.cancel_in_background(self.take_job());
+        lock(&self.owner.active).retain(|active| active.strong_count() > 0 && !std::ptr::eq(active.as_ptr(), self));
+    }
+}
+
+impl Drop for OperationInner {
+    fn drop(&mut self) {
+        self.finish();
     }
 }
 
@@ -491,43 +359,6 @@ impl CancelFlag {
         if !self.is_set() {
             notified.await;
         }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum JobState {
-    Provisional,
-    Running,
-    Finished,
-}
-
-#[derive(Debug)]
-struct RegisteredJob {
-    reference: JobReference,
-    cancel_started: bool,
-    state: JobState,
-    confirmation_retry_started: bool,
-}
-
-fn claim_remote_cancel(job: &mut Option<RegisteredJob>) -> Option<JobReference> {
-    let registered = job.as_mut()?;
-    if registered.cancel_started || registered.state == JobState::Finished {
-        return None;
-    }
-    registered.cancel_started = true;
-    if registered.state != JobState::Provisional {
-        registered.confirmation_retry_started = true;
-    }
-    Some(registered.reference.clone())
-}
-
-impl Drop for OperationInner {
-    fn drop(&mut self) {
-        let was_finished = self.finished.swap(true, Ordering::AcqRel);
-        if !was_finished {
-            self.owner.cancel_job_in_background(self, None);
-        }
-        self.owner.finish(self);
     }
 }
 

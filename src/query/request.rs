@@ -22,32 +22,13 @@ impl QueryPlan {
     pub(super) fn job_request(&self, job_id: &str) -> Result<JobRequest> {
         let request = JobRequest::new(
             JobReference::new(self.project_id.as_str(), self.location.as_deref(), job_id.to_owned()),
-            self.options.dry_run,
             &QueryJobConfiguration::new(self),
             "BigQuery query job request",
         )?;
-        let request = match &self.options.destination_table {
+        Ok(match &self.options.destination_table {
             Some(destination) => request.writing(destination.id()),
             None => request,
-        };
-        Ok(if self.infers_job_location() {
-            // The job most likely runs with the table it writes, else with the default dataset
-            // its unqualified names read.
-            request.locatable_in(
-                self.options
-                    .destination_table
-                    .iter()
-                    .map(QualifiedTableName::dataset_key)
-                    .chain(self.default_dataset.iter().map(QueryDefaultDataset::key)),
-            )
-        } else {
-            request
         })
-    }
-
-    /// Whether this plan submits a job without a location, letting BigQuery infer it.
-    pub(super) fn infers_job_location(&self) -> bool {
-        self.inserts_job() && self.location.is_none() && !self.options.dry_run
     }
 }
 

@@ -50,37 +50,6 @@ pub(crate) type DatasetKey = (ProjectIdentifier, Arc<str>);
 /// FIFO eviction bounds retained state; lookups scan at most 32 entries.
 const DATASET_LOCATION_CACHE_ENTRIES: usize = 32;
 
-/// Cached dataset-location lookups.
-///
-/// Loads, copies and transactions resolve their location before submission. A query job submitted
-/// without a location carries this to find the job when its submission was ambiguous.
-#[derive(Clone)]
-pub(crate) struct DatasetLocations {
-    state: Arc<ClientState>,
-    metadata: MetadataClient,
-}
-
-impl DatasetLocations {
-    /// Recovery passes no operation: a cancelled submission still needs the location to find the
-    /// job it may have started. Callers add context to lookup errors.
-    pub(crate) async fn get(
-        &self,
-        operation: Option<&Operation>,
-        dataset: &DatasetKey,
-    ) -> std::result::Result<Arc<str>, MetadataError> {
-        if let Some(location) = self.state.dataset_location(dataset) {
-            return Ok(location);
-        }
-        let id = DatasetId {
-            project_id: dataset.0.as_str(),
-            dataset_id: &dataset.1,
-        };
-        let location = Arc::<str>::from(self.metadata.get_dataset_location(operation, id).await?);
-        self.state.remember_dataset_location(dataset.clone(), location.clone());
-        Ok(location)
-    }
-}
-
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct InitializedClients {
     pub(crate) configuration: bool,
@@ -224,11 +193,25 @@ impl ClientState {
         lock(&self.dataset_locations).retain(|(key, _)| key != dataset);
     }
 
-    pub(crate) fn dataset_locations(self: &Arc<Self>, runtime: &SharedRuntime) -> Result<DatasetLocations> {
-        Ok(DatasetLocations {
-            metadata: self.metadata_client(runtime)?,
-            state: self.clone(),
-        })
+    /// The location of `dataset`, read from BigQuery unless it is cached. Callers add context to
+    /// lookup errors.
+    pub(crate) async fn find_dataset_location(
+        &self,
+        runtime: &SharedRuntime,
+        operation: Option<&Operation>,
+        dataset: &DatasetKey,
+    ) -> std::result::Result<Arc<str>, MetadataError> {
+        if let Some(location) = self.dataset_location(dataset) {
+            return Ok(location);
+        }
+        let id = DatasetId {
+            project_id: dataset.0.as_str(),
+            dataset_id: &dataset.1,
+        };
+        let metadata = self.metadata_client(runtime)?;
+        let location = Arc::<str>::from(metadata.get_dataset_location(operation, id).await?);
+        self.remember_dataset_location(dataset.clone(), location.clone());
+        Ok(location)
     }
 
     pub(crate) fn initialized_clients(&self) -> InitializedClients {
@@ -332,7 +315,6 @@ mod tests {
     use google_cloud_gax::error::CredentialsError;
 
     use super::{ClientState, DATASET_LOCATION_CACHE_ENTRIES, storage_client_error};
-    use crate::cancellation::Cancellation;
     use crate::config::{ClientConfiguration, ServiceEndpointKind, ServiceEndpoints};
     use crate::runtime::new_runtime;
     use crate::test_support::cancellation::operation;
@@ -377,53 +359,25 @@ mod tests {
     }
 
     #[test]
-    fn a_job_location_resolver_does_not_keep_the_client_cache_alive() {
-        let runtime = new_runtime().unwrap();
-        let state = ClientState::for_test();
-        let weak = Arc::downgrade(&state);
-        let client = state
-            .rest_job_client(&runtime)
-            .unwrap()
-            .with_dataset_locations(state.dataset_locations(&runtime).unwrap());
-        drop(state);
-        assert!(weak.upgrade().is_some());
-        drop(client);
-        assert!(weak.upgrade().is_none());
-    }
-
-    #[test]
-    fn location_recovery_outlives_cancellation_and_shares_the_resolved_location() {
+    fn a_dataset_location_is_read_once() {
         let (endpoint, requests) = capture_requests(vec![(200, serde_json::json!({"location": "asia-northeast1"}))]);
         let runtime = new_runtime().unwrap();
         let state = ClientState::for_test_at(ServiceEndpointKind::BigQuery, &endpoint);
-        let locations = state.dataset_locations(&runtime).unwrap();
         let dataset = (project("data-project"), Arc::from("reporting"));
-        let cancellation = Cancellation::new(runtime.clone(), state.clone(), "statement");
-        let cancelled = cancellation.begin();
+        let (_cancellation, cancelled) = operation(&runtime, state.clone());
         cancelled.finish();
+        let find = |operation| {
+            runtime
+                .block_on(state.find_dataset_location(&runtime, operation, &dataset))
+                .map_err(|failure| failure.into_error("lookup"))
+        };
 
-        let failure = runtime
-            .block_on(locations.get(Some(&cancelled), &dataset))
-            .map_err(|failure| failure.into_error("lookup"))
-            .unwrap_err();
-        assert_eq!(failure.status, Status::Cancelled);
-        assert!(state.dataset_location(&dataset).is_none());
-
-        let recovered = runtime
-            .block_on(locations.get(None, &dataset))
-            .map_err(|failure| failure.into_error("recovery"))
-            .unwrap();
-        let other = state.dataset_locations(&runtime).unwrap();
-        let cached = runtime
-            .block_on(other.get(None, &dataset))
-            .map_err(|failure| failure.into_error("cached lookup"))
-            .unwrap();
-        assert_eq!(&*recovered, "asia-northeast1");
-        assert!(Arc::ptr_eq(&recovered, &cached));
-        let requests = requests.join().unwrap();
-        assert_eq!(requests.len(), 1);
+        assert_eq!(find(Some(&cancelled)).unwrap_err().status, Status::Cancelled);
+        let found = find(None).unwrap();
+        assert_eq!(&*found, "asia-northeast1");
+        assert!(Arc::ptr_eq(&found, &find(None).unwrap()));
         assert_eq!(
-            requests[0].path(),
+            requests.served(1)[0].path(),
             "/bigquery/v2/projects/data-project/datasets/reporting?fields=location"
         );
     }

@@ -127,7 +127,7 @@ fn complete_in_session(
     what: &str,
 ) -> Result<CompletedQuery> {
     let runtime = &context.execution.runtime;
-    let client = client_for(runtime, &context.execution.state, plan)?;
+    let client = context.execution.state.rest_job_client(runtime)?;
     let job_timeout_ms = plan.options.job_timeout_ms;
     context.operation.check()?;
     let outcome: std::result::Result<CompletedQuery, AttemptFailure> = runtime.block_on(async {
@@ -182,16 +182,6 @@ fn complete_in_session(
     })
 }
 
-/// The client for `plan`, which can look for a job without a location where its datasets are.
-fn client_for(runtime: &SharedRuntime, state: &Arc<ClientState>, plan: &QueryPlan) -> Result<JobClient> {
-    let client = state.rest_job_client(runtime)?;
-    Ok(if plan.infers_job_location() {
-        client.with_dataset_locations(state.dataset_locations(runtime)?)
-    } else {
-        client
-    })
-}
-
 /// Completes a query the driver issues itself (session control, ingest DDL) for its metadata
 /// alone.
 pub(super) fn complete_context_query(
@@ -213,7 +203,7 @@ pub(super) fn complete_context_query(
         options,
         QueryJobCreation::Optional,
     )?;
-    let client = client_for(runtime, state, &plan)?;
+    let client = state.rest_job_client(runtime)?;
     runtime
         .block_on(complete_query_with_progress(
             runtime,

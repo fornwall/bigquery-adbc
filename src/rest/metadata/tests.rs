@@ -2,7 +2,6 @@ use adbc_core::error::Status;
 use std::collections::BTreeMap;
 
 use super::{Dataset, DatasetId, MetadataClient, Page, Table, TableId, TableView, listing_query};
-use crate::rest::request::RequestStart;
 use crate::test_support::errors::{assert_detail, assert_message_omits};
 use crate::test_support::http::{capture_requests, capture_requests_responding, error_body, ok};
 
@@ -45,7 +44,7 @@ fn interrupted_metadata_retries_keep_diagnostics_and_the_interruption_status() {
         let failure = super::MetadataError::Rejected(
             reqwest::StatusCode::SERVICE_UNAVAILABLE,
             bytes::Bytes::from_static(br#"{"error":{"errors":[{"reason":"backendError","message":"backend unavailable","location":"table"}],"private":"do not expose"}}"#),
-        ).interrupted(interruption).into_error("get objects");
+        ).interrupted(interruption, false).into_error("get objects");
         assert_eq!(failure.status, status);
         assert_eq!(failure.sqlstate, sqlstate);
         assert_eq!(failure.vendor_code, 503);
@@ -538,7 +537,7 @@ fn a_metadata_read_retries_transient_failures_but_not_a_verdict() {
 fn a_failed_read_keeps_its_classification_under_the_callers_context() {
     let mut failure = crate::error::error("refused", Status::IO);
     crate::error::record_http_status(&mut failure, reqwest::StatusCode::SERVICE_UNAVAILABLE);
-    let converted = super::MetadataError::Failed(failure).into_error("failed to check ingest target p.d.t");
+    let converted = super::MetadataError::from(failure).into_error("failed to check ingest target p.d.t");
     assert_eq!(converted.message, "failed to check ingest target p.d.t: refused");
     assert_eq!(converted.status, Status::IO);
     assert_eq!(converted.vendor_code, 503);
@@ -616,14 +615,14 @@ fn an_unanswered_read_is_named_only_by_the_callers_context() {
 }
 
 /// `tables.insert` is resent only after a rate-limit rejection, which applied nothing: a replay
-/// after a 5xx might follow an unseen success and turn it into a 409. Only an attempt that may
-/// have created the table sets the start signal, so rate limits alone leave it unset.
+/// after a 5xx might follow an unseen success and turn it into a 409. A failure made of rate limits
+/// alone says that no table was created.
 #[test]
 fn a_table_insert_is_resent_only_after_a_rate_limit() {
     let schema = crate::rest::model::TableSchema::default();
     let limited = || (429, error_body("rateLimitExceeded", "slow down"));
     let budget = usize::try_from(crate::rest::retry::MAX_ATTEMPTS).unwrap();
-    for (responses, expected, may_exist) in [
+    for (responses, expected) in [
         (
             vec![
                 limited(),
@@ -631,30 +630,26 @@ fn a_table_insert_is_resent_only_after_a_rate_limit() {
                 ok(serde_json::json!({"etag": "e"})),
             ],
             None,
-            true,
         ),
         (
             vec![limited(), (503, error_body("backendError", "unavailable"))],
-            Some(Status::IO),
-            true,
+            Some((Status::IO, true)),
         ),
-        (vec![limited(); budget], Some(Status::IO), false),
+        (vec![limited(); budget], Some((Status::IO, false))),
         (
             vec![(409, error_body("duplicate", "Already Exists: Table p:d.t"))],
-            Some(Status::AlreadyExists),
-            true,
+            Some((Status::AlreadyExists, true)),
         ),
     ] {
         let runtime = crate::runtime::new_runtime().unwrap();
         let requests = responses.len();
         let (endpoint, captured) = capture_requests(responses);
-        let start = RequestStart::default();
-        let status = runtime
-            .block_on(client_at(&endpoint).insert_table(None, TABLE, &schema, &start))
-            .err()
-            .map(|failure| failure.into_error("failed to create p.d.t").status);
-        assert_eq!(status, expected);
-        assert_eq!(start.started(), may_exist, "{expected:?} after {requests}");
+        let answer = runtime.block_on(client_at(&endpoint).insert_table(None, TABLE, &schema));
+        let failure = answer.err().map(|failure| {
+            let may_have_applied = failure.may_have_applied();
+            (failure.into_error("failed to create p.d.t").status, may_have_applied)
+        });
+        assert_eq!(failure, expected);
         let captured = captured.join().unwrap();
         assert_eq!(captured.len(), requests, "{expected:?}");
         for request in &captured {

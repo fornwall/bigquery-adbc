@@ -15,8 +15,6 @@ use crate::error::{invalid_data, with_job_link};
 use crate::identifiers::ProjectIdentifier;
 use crate::rest::jobs::{JobClient, JobReference, QueryAnswer};
 use crate::rest::json::decode_json;
-use crate::rest::request::RequestStart;
-use crate::runtime::DetachedTask;
 
 use crate::query::plan::{QueryIdentity, QueryJobCreation, QueryPlan};
 use crate::query::request::JobsQueryRequest;
@@ -46,6 +44,7 @@ async fn execute_jobs_query(
         operation, progress, ..
     } = attempt;
     let body = JobsQueryRequest::new(plan, request_id, attempt.decoder.result_mode).encode()?;
+    // Registers the job, if the response names one.
     let mut response = submit_jobs_query(
         attempt.client.clone(),
         attempt.decoder,
@@ -57,19 +56,10 @@ async fn execute_jobs_query(
     .await?;
     let mut metadata = QueryMetadata::default();
     metadata.absorb_query(&mut response);
-    // `submit_jobs_query` already confirmed this reference against the plan.
-    if let Some(reference) = metadata.job_reference.as_ref() {
-        cancellation::register_job(operation, reference, response.job_complete)
-            .map_err(|failure| with_job_link(failure, Some(reference)))?;
-    } else {
-        // A job-backed response observes cancellation through registration above; a jobless
-        // one checks it explicitly before accepting the result.
-        operation.map_or(Ok(()), Operation::check)?;
-        if plan.job_creation == QueryJobCreation::Required {
-            return Err(AttemptFailure::Request(invalid_data(
-                "BigQuery query requiring a durable job returned without a job reference",
-            )));
-        }
+    if metadata.job_reference.is_none() && plan.job_creation == QueryJobCreation::Required {
+        return Err(AttemptFailure::Request(invalid_data(
+            "BigQuery query requiring a durable job returned without a job reference",
+        )));
     }
     if let (Some(progress), Some(value)) = (progress, metadata.total_bytes_processed) {
         progress.publish_current(value);
@@ -148,17 +138,14 @@ async fn execute_jobs_insert(
         operation, progress, ..
     } = attempt;
     let request = plan.job_request(job_id)?;
-    let body = attempt.client.insert(operation, &request, "query").await?;
-    let mut response: JobResponse = decode_json(&body, "the BigQuery jobs.insert response")?;
-    // A dry run's synchronous response may carry only a project and location in `jobReference`,
-    // with no job ID: it names no durable job, so it is neither confirmed nor published.
-    let canonical = (!plan.options.dry_run)
-        .then(|| {
-            request
-                .reference()
-                .confirm(response.job_reference.as_ref(), "the BigQuery jobs.insert response")
-        })
-        .transpose()?;
+    let (canonical, body) = if plan.options.dry_run {
+        (None, attempt.client.dry_run(operation, &request, "query").await?)
+    } else {
+        let (reference, body) = attempt.client.insert(operation, request, "query").await?;
+        (Some(reference), body)
+    };
+    let mut response: JobResponse = decode_json(&body, "the BigQuery jobs.insert response")
+        .map_err(|failure| with_job_link(failure, canonical.as_ref()))?;
     if let Some(reference) = canonical.as_ref() {
         cancellation::register_job(operation, reference, response.is_done())
             .map_err(|failure| with_job_link(failure, Some(reference)))?;
@@ -198,7 +185,7 @@ async fn execute_jobs_insert(
         }
         return Ok(completed(attempt, metadata, QueryPage::default(), Some(response)));
     }
-    let canonical = canonical.expect("a successful non-dry jobs.insert response was required to carry a job reference");
+    let canonical = canonical.expect("a real jobs.insert returns its job's reference");
     let page = poll_until_complete(attempt, &canonical, &mut metadata).await?;
     let completed_job = if response.is_done() {
         Some(response)
@@ -248,13 +235,8 @@ pub(super) fn canonicalize_query_response_reference(
     Ok(())
 }
 
-/// Sends `jobs.query` outside the operation gate so cancellation cannot discard the only response
-/// that names a server-generated job. If the caller cancels first, a detached continuation waits
-/// for that same submission and registers any returned reference; registration sees
-/// the already-cancelled operation and immediately issues the remote cancel.
-///
-/// The race is biased toward cancellation, so an operation cancelled before it never sends the
-/// request.
+/// Sends `jobs.query` and registers the job its response names. BigQuery chooses that job's ID, so
+/// a cancel leaves the submission to finish: only its answer says which job to cancel.
 pub(super) async fn submit_jobs_query(
     client: JobClient,
     decoder: &QueryResponseDecoder,
@@ -264,51 +246,23 @@ pub(super) async fn submit_jobs_query(
     operation: Option<&Operation>,
 ) -> Result<QueryResponse> {
     let decoder = decoder.clone();
-    let request_start = RequestStart::default();
-    let request_start_for_send = request_start.clone();
-    let request_operation = operation.cloned();
-    let mut request = Box::pin(async move {
-        let mut response = match client
-            .query(
-                request_operation.as_ref(),
-                project_id.as_str(),
-                body,
-                &request_start_for_send,
-            )
-            .await?
-        {
+    let registrant = operation.cloned();
+    let submission = async move {
+        let operation = registrant.as_ref();
+        let mut response = match client.query(operation, project_id.as_str(), body).await? {
             QueryAnswer::Response(body) => decoder.decode(body, "the BigQuery jobs.query response", None).await?,
             // The job an earlier attempt created, whose results the poll reads instead.
             QueryAnswer::Replayed(job) => QueryResponse::naming(job),
         };
         canonicalize_query_response_reference(&mut response, project_id.as_str(), location.as_deref())?;
-        Ok(response)
-    });
-    let Some(operation) = operation else {
-        return request.await;
-    };
-    tokio::select! {
-        biased;
-        () = operation.cancelled() => {
-            let cancelled = operation.cancelled_error();
-            if request_start.started() {
-                let operation = operation.clone();
-                let task: DetachedTask = Box::pin(async move {
-                    // The request canonicalized the reference, location included.
-                    if let Ok(response) = request.await
-                        && let Some(reference) = &response.job_reference
-                    {
-                        let _ = cancellation::register_job(
-                            Some(&operation),
-                            reference,
-                            response.job_complete,
-                        );
-                    }
-                });
-                tokio::spawn(task);
-            }
-            Err(cancelled)
+        if let Some(reference) = &response.job_reference {
+            cancellation::register_job(operation, reference, response.job_complete)
+                .map_err(|failure| with_job_link(failure, Some(reference)))?;
         }
-        result = &mut request => result,
+        Ok(response)
+    };
+    match operation {
+        Some(operation) => operation.submit(Box::pin(submission)).await,
+        None => submission.await,
     }
 }

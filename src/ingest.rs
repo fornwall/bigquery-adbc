@@ -20,7 +20,6 @@ use crate::query::{QueryContext, QueryDefaults, execute_driver_statement};
 use crate::rest::metadata::{MetadataClient, MetadataError, Table, TableId, TableView};
 use crate::rest::model::TableSchema;
 use crate::rest::rejection::service_error;
-use crate::rest::request::RequestStart;
 use crate::runtime::SharedRuntime;
 
 mod align;
@@ -468,11 +467,10 @@ impl<'a> Target<'a> {
         let Self {
             context, table, mode, ..
         } = self;
-        let start = RequestStart::default();
-        match context.runtime.block_on(
-            self.metadata
-                .insert_table(Some(context.operation), *table, schema, &start),
-        ) {
+        match context
+            .runtime
+            .block_on(self.metadata.insert_table(Some(context.operation), *table, schema))
+        {
             Ok(()) => Ok(true),
             Err(MetadataError::Rejected(status, body)) if status == reqwest::StatusCode::CONFLICT => {
                 if *mode != IngestMode::Create {
@@ -487,13 +485,14 @@ impl<'a> Target<'a> {
                 Err(failure)
             }
             Err(source) => {
+                let may_have_created = source.may_have_applied();
                 let mut failure = source.into_error(&format!("failed to create BigQuery ingest target {table}"));
                 // The insert is resent only after a refusal that created nothing (see
                 // `send_with_retry`), so a rerun is the retry, and a `create` rerun would only
                 // meet the table if this one landed. An insert that never reached BigQuery
                 // (cancelled before it was sent, or unable to connect), or that BigQuery refused
                 // on every attempt, created nothing and says nothing more.
-                if start.started() && without_verdict(failure.status) {
+                if may_have_created && without_verdict(failure.status) {
                     append_remedy(&mut failure, &format!("BigQuery may still have created {table}"));
                     if *mode == IngestMode::Create {
                         append_remedy(

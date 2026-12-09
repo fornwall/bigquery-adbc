@@ -8,7 +8,6 @@ use std::sync::Arc;
 
 use adbc_core::error::Result;
 
-use crate::clients::DatasetKey;
 use crate::error::invalid_state;
 use crate::identifiers::ProjectIdentifier;
 use crate::options::{CreateDisposition, QueryPriority, WriteDisposition};
@@ -80,11 +79,6 @@ impl QueryDefaultDataset {
             dataset_id: &self.dataset_id,
         }
     }
-
-    /// The dataset as a key for state kept per dataset. Building it allocates nothing.
-    pub(super) fn key(&self) -> DatasetKey {
-        (self.project_id.clone(), self.dataset_id.clone())
-    }
 }
 
 /// One fully resolved logical query execution, independent of an HTTP endpoint or client.
@@ -142,11 +136,6 @@ impl QueryPlan {
             job_creation,
             identity: QueryIdentity::new(options),
         })
-    }
-
-    /// Whether this plan is submitted through `jobs.insert` rather than `jobs.query`.
-    pub(super) const fn inserts_job(&self) -> bool {
-        matches!(self.identity, QueryIdentity::Job(_))
     }
 
     #[cfg(test)]

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::csv_seed::LoadConfiguration;
 use super::lro::PollBackoff;
 use super::table_copy::CopyConfiguration;
-use crate::cancellation::Operation;
+use crate::cancellation::{Operation, register_job};
 use crate::error::{invalid_data, job_error, job_name, with_job_link, with_remedy};
 use crate::options::BigQueryDatabaseOption;
 use crate::query::{ExecutionContext, QualifiedTableName, StatementQueryOptions};
@@ -60,22 +60,22 @@ fn dataset_location(
         project_id: destination.project_id().as_str(),
         dataset_id: destination.dataset_id(),
     };
-    let locations = context.state.dataset_locations(&context.runtime)?;
-    context
-        .runtime
-        .block_on(locations.get(Some(operation), &destination.dataset_key()))
-        .map_err(|failure| {
-            let failure = failure.into_error(&format!(
-                "failed to find the location of BigQuery dataset {dataset} for the {what} job"
-            ));
-            with_remedy(
-                failure,
-                &format!(
-                    "set BigQuery option {} to submit the job without this lookup",
-                    BigQueryDatabaseOption::Location.as_str()
-                ),
-            )
-        })
+    let key = destination.dataset_key();
+    let location = context
+        .state
+        .find_dataset_location(&context.runtime, Some(operation), &key);
+    context.runtime.block_on(location).map_err(|failure| {
+        let failure = failure.into_error(&format!(
+            "failed to find the location of BigQuery dataset {dataset} for the {what} job"
+        ));
+        with_remedy(
+            failure,
+            &format!(
+                "set BigQuery option {} to submit the job without this lookup",
+                BigQueryDatabaseOption::Location.as_str()
+            ),
+        )
+    })
 }
 
 /// BigQuery accepts `reservation` for both operations: loads use it; copies only record it.
@@ -169,16 +169,12 @@ pub(super) async fn wait_for_submitted(
     let (job, reference) = match decode_resolved_job(body, requested, what) {
         Ok(resolved) => resolved,
         Err(failure) => {
-            let unrecovered = |failure| may_still_run(failure, requested, false);
-            let recovered = client
-                .reconcile_submission(Some(operation), requested, what, Some(failure))
-                .await
-                .map_err(unrecovered)?;
-            decode_resolved_job(&recovered, requested, what).map_err(unrecovered)?
+            let recovered = client.recover(Some(operation), requested, what, failure).await?;
+            decode_resolved_job(&recovered, requested, what).map_err(|failure| may_still_run(failure, requested))?
         }
     };
     // Retain the canonical identity before polling or a later cancellation addresses it.
-    operation.register_job(&reference)?;
+    register_job(Some(operation), &reference, false)?;
     let mut job = Box::pin(wait_for_job(client, operation, &reference, job, what))
         .await
         .map_err(|failure| with_job_link(failure, Some(&reference)))?;
@@ -213,7 +209,7 @@ async fn wait_for_job(
     let mut outage = client.wait_outage(Some(operation));
     loop {
         if job.status.as_ref().is_some_and(JobStatus::is_done) {
-            operation.register_completed_job(reference)?;
+            register_job(Some(operation), reference, true)?;
             return Ok(job);
         }
         backoff.pause(operation, Duration::ZERO).await?;

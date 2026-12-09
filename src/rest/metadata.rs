@@ -25,11 +25,10 @@ use crate::diag::diag;
 use crate::error::{invalid_data, named};
 use crate::rest::client::RestClient;
 use crate::rest::escape_url_component;
-use crate::rest::jobs::may_have_created;
 use crate::rest::json::{JsonInt, JsonIntValue, decode_json, encode_json};
 use crate::rest::projects_prefix;
 use crate::rest::rejection::{precondition_error, service_error, service_failure};
-use crate::rest::request::{Request, RequestStart, send};
+use crate::rest::request::{Request, refused, submit};
 use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, RetryDelays, retry_class};
 
 /// The `project.dataset` pair a dataset request names, serialized as a `DatasetReference`.
@@ -144,14 +143,28 @@ const ETAG_FIELDS: &str = "etag";
 pub(crate) enum MetadataError {
     /// The request never reached an answer: cancelled, unauthenticated, a transport failure, or
     /// a response the driver could not decode. Worded without naming the request.
-    Failed(Error),
+    Failed {
+        error: Error,
+        /// See [`crate::rest::request::Submission::may_have_created`].
+        may_have_applied: bool,
+    },
     /// The service refused the request.
     Rejected(reqwest::StatusCode, bytes::Bytes),
 }
 
 impl MetadataError {
+    /// Whether the request may still have changed what it was sent to change.
+    pub(crate) fn may_have_applied(&self) -> bool {
+        match self {
+            Self::Failed { may_have_applied, .. } => *may_have_applied,
+            Self::Rejected(status, _) => !refused(*status),
+        }
+    }
+
     /// Keep the last request's diagnostics while reporting why the retry was interrupted.
-    fn interrupted(self, interruption: Error) -> Self {
+    /// `may_have_applied` is about the interrupted retry.
+    fn interrupted(self, interruption: Error, may_have_applied: bool) -> Self {
+        let may_have_applied = may_have_applied || self.may_have_applied();
         let mut failure = self.into_error("");
         failure.message = format!(
             "{}; last metadata request failed: {}",
@@ -162,7 +175,10 @@ impl MetadataError {
         if let Some(details) = interruption.details {
             failure.details.get_or_insert_default().extend(details);
         }
-        Self::Failed(failure)
+        Self::Failed {
+            error: failure,
+            may_have_applied,
+        }
     }
 
     /// Whether the service answered that the named object does not exist.
@@ -201,18 +217,22 @@ impl MetadataError {
     /// unnamed (see [`crate::error::named`]).
     pub(crate) fn into_error(self, context: &str) -> Error {
         match self {
-            Self::Failed(mut failure) => {
-                failure.message = named(context, &failure.message);
-                failure
+            Self::Failed { mut error, .. } => {
+                error.message = named(context, &error.message);
+                error
             }
             Self::Rejected(status, body) => service_error(context, status, &body),
         }
     }
 }
 
+/// A request body that could not be encoded, or a 2xx response that could not be read.
 impl From<Error> for MetadataError {
-    fn from(failure: Error) -> Self {
-        Self::Failed(failure)
+    fn from(error: Error) -> Self {
+        Self::Failed {
+            error,
+            may_have_applied: true,
+        }
     }
 }
 
@@ -227,12 +247,9 @@ enum Call<'a> {
         etag: &'a str,
         body: &'a bytes::Bytes,
     },
-    /// A `POST` of `body` that creates a resource. `start` records whether any attempt may have
-    /// created it, the only way a caller can tell an insert that created nothing, because it was
-    /// never sent or BigQuery refused it, from one whose answer was lost.
+    /// A `POST` of `body` that creates a resource.
     Create {
         body: &'a bytes::Bytes,
-        start: &'a RequestStart,
     },
 }
 
@@ -389,23 +406,14 @@ impl MetadataClient {
         let mut attempt = 1;
         let mut last_failure: Option<MetadataError> = None;
         loop {
-            // A creation's attempts each carry their own signal: one that was rate-limited reached
-            // BigQuery but created nothing, so it must not set the caller's.
-            let mut created = None;
             let request = match call {
                 Call::Get => Request::get(url, ""),
                 Call::Patch { etag, body } => Request::patch(url, etag, body.clone(), ""),
-                Call::Create { body, .. } => {
-                    Request::post_json(url, body.clone(), "").with_start_signal(created.insert(RequestStart::default()))
-                }
+                Call::Create { body } => Request::post_json(url, body.clone(), ""),
             };
-            let answer = send(operation, &self.credentials, &self.http, request).await;
-            if let (Call::Create { start, .. }, Some(created)) = (call, &created)
-                && may_have_created(created, &answer)
-            {
-                start.set();
-            }
-            let (class, failure) = match answer {
+            let submission = submit(operation, &self.credentials, &self.http, request).await;
+            let may_have_applied = submission.may_have_created();
+            let (class, failure) = match submission.answer {
                 Ok((status, body)) if status.is_success() => return Ok(body),
                 Ok((status, body)) => {
                     let (rendered, reason) = service_failure("", status, &body);
@@ -414,13 +422,21 @@ impl MetadataClient {
                         MetadataError::Rejected(status, body),
                     )
                 }
-                Err(failure) if failure.status == Status::Cancelled => {
-                    return Err(match last_failure {
-                        Some(previous) => previous.interrupted(failure),
-                        None => MetadataError::Failed(failure),
-                    });
+                Err(error) => {
+                    if error.status == Status::Cancelled
+                        && let Some(previous) = last_failure
+                    {
+                        return Err(previous.interrupted(error, may_have_applied));
+                    }
+                    let class = retry_class(None, None, error.status);
+                    (
+                        class,
+                        MetadataError::Failed {
+                            error,
+                            may_have_applied,
+                        },
+                    )
                 }
-                Err(failure) => (retry_class(None, None, failure.status), MetadataError::Failed(failure)),
             };
             let resend = match class {
                 RetryClass::Final => false,
@@ -435,7 +451,7 @@ impl MetadataClient {
                 "resending a BigQuery metadata request to {url} after attempt {attempt}"
             );
             if let Err(interruption) = cancellation::sleep(operation, self.delays.delay(class, attempt)).await {
-                return Err(failure.interrupted(interruption));
+                return Err(failure.interrupted(interruption, false));
             }
             last_failure = Some(failure);
             attempt += 1;
@@ -476,14 +492,12 @@ impl MetadataClient {
     }
 
     /// `tables.insert` of an empty table with `schema`, resent only after a rate-limit
-    /// rejection. The response is ignored. `start` is set once an attempt may have created the
-    /// table, so a failure that left it unset created nothing.
+    /// rejection. The response is ignored.
     pub(crate) async fn insert_table(
         &self,
         operation: Option<&Operation>,
         table: TableId<'_>,
         schema: &TableSchema,
-        start: &RequestStart,
     ) -> MetadataResult<()> {
         let tables = format!("{}/tables", self.dataset_url(table.dataset()));
         let url = response_fields(tables, ETAG_FIELDS);
@@ -492,7 +506,7 @@ impl MetadataClient {
             schema,
         };
         let body = encode_json(&definition, "the BigQuery table definition")?.into();
-        self.send_with_retry(operation, &url, Call::Create { body: &body, start })
+        self.send_with_retry(operation, &url, Call::Create { body: &body })
             .await
             .map(|_| ())
     }
@@ -560,7 +574,7 @@ impl MetadataClient {
                 .value::<DatasetReference>("datasetReference")?
                 .map_or_default(|reference| reference.dataset_id))
         })
-        .map_err(MetadataError::Failed)
+        .map_err(MetadataError::from)
     }
 
     /// One page of `tables.list`, continuing `page_token` when the caller has one.
@@ -578,7 +592,7 @@ impl MetadataClient {
                 table_type: entry.value_or_default("type")?,
             })
         })
-        .map_err(MetadataError::Failed)
+        .map_err(MetadataError::from)
     }
 
     /// `datasets.get`, which proves that the named dataset exists and is readable.

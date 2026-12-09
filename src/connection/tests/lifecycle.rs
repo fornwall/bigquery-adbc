@@ -683,7 +683,7 @@ fn commit_without_a_verdict() -> Vec<(u16, serde_json::Value)> {
     let mut answers = vec![(503, unavailable); crate::rest::retry::MAX_ATTEMPTS as usize];
     answers.extend(vec![
         (404, not_found_response());
-        crate::rest::jobs::MAX_RECONCILIATION_ATTEMPTS as usize
+        crate::rest::jobs::MAX_LOOKUP_ATTEMPTS as usize
     ]);
     answers
 }
@@ -1040,26 +1040,28 @@ fn a_refused_session_end_says_the_session_lives_on() {
 }
 
 /// A session placed by its default dataset's location runs its jobs there, where `jobs.get`
-/// without a location answers 404 (verified live in `asia-northeast1`). The same dataset says where
-/// to look for a commit whose answers were all lost, without needing `bigquery.jobs.list`.
+/// without a location answers 404 (verified live in `asia-northeast1`). A commit whose answers were
+/// all lost is then found among the caller's recent jobs.
 #[test]
-fn a_lost_commit_is_found_in_the_default_datasets_location() {
-    let (endpoint, requests) = bigquery_giving_no_verdict_on("COMMIT TRANSACTION", 0, 13, |request| {
+fn a_lost_regional_commit_is_found() {
+    let mut job = String::new();
+    let (endpoint, requests) = bigquery_giving_no_verdict_on("COMMIT TRANSACTION", 0, 14, move |request| {
         let path = request.path();
+        let resource = |job: &str| {
+            json!({
+                "jobReference": {"projectId": "fixture-project", "jobId": job, "location": "asia-northeast1"},
+                "status": {"state": "DONE"}
+            })
+        };
         Some(if !request.line.starts_with("GET") {
+            job = request.body["jobReference"]["jobId"].as_str().unwrap().to_owned();
             (503, error_body("backendError", "Service unavailable"))
         } else if path.contains("/datasets/analytics") {
             ok(json!({"location": "asia-northeast1"}))
-        } else if path.contains("location=asia-northeast1") {
-            let job = path.rsplit('/').next().unwrap().split('?').next().unwrap();
-            ok(json!({
-                "jobReference": {
-                    "projectId": "fixture-project",
-                    "jobId": job,
-                    "location": "asia-northeast1"
-                },
-                "status": {"state": "DONE"}
-            }))
+        } else if path.contains("/jobs?") {
+            ok(json!({"jobs": [resource(&job)]}))
+        } else if path.ends_with(&format!("/jobs/{job}?location=asia-northeast1")) {
+            ok(resource(&job))
         } else {
             (404, not_found_response())
         })

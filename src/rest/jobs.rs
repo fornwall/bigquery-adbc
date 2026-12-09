@@ -12,7 +12,6 @@ use adbc_core::error::{Result, Status};
 use google_cloud_auth::credentials::Credentials;
 
 use crate::cancellation::{self, Operation};
-use crate::clients::DatasetLocations;
 use crate::diag::diag;
 use crate::error::{failure_reason, job_name, with_remedy};
 use crate::rest::client::RestClient;
@@ -25,9 +24,7 @@ mod reference;
 mod submission;
 
 pub(crate) use reference::{JobReference, duplicate, next_identity};
-#[cfg(test)]
-pub(crate) use submission::MAX_RECONCILIATION_ATTEMPTS;
-pub(crate) use submission::{JobRequest, QueryAnswer, existing_job, may_have_created, may_still_run};
+pub(crate) use submission::{JobRequest, QueryAnswer, existing_job, may_still_run};
 
 /// The server-side wait for a query whose job reference is already registered.
 ///
@@ -69,6 +66,9 @@ const JOB_VERDICT_REASONS: [&str; 7] = [
     "stopped",
     "timeout",
 ];
+
+/// Attempts to fetch a job that may exist: one BigQuery accepted can take a moment to appear.
+pub(crate) const MAX_LOOKUP_ATTEMPTS: u32 = 3;
 
 /// How long a wait for a job outlasts consecutive retryable failures. A request's own retries span
 /// seconds, far less than a network blip, and ending the wait cancels the job. Go waits until its
@@ -144,8 +144,6 @@ pub(crate) struct JobClient {
     poll_delays: RetryDelays,
     /// See [`JOB_WAIT_OUTAGE`].
     wait_outage: Duration,
-    /// Where to look for a job submitted without a location. See [`Self::insert`].
-    dataset_locations: Option<DatasetLocations>,
 }
 
 impl JobClient {
@@ -158,15 +156,7 @@ impl JobClient {
             prompt_delays: RetryDelays::PROMPT,
             poll_delays: RetryDelays::POLL,
             wait_outage: JOB_WAIT_OUTAGE,
-            dataset_locations: None,
         }
-    }
-
-    /// Lets an ambiguous submission without a location look for its job in the locations of
-    /// [`JobRequest::locatable_in`]'s datasets.
-    pub(crate) fn with_dataset_locations(mut self, locations: DatasetLocations) -> Self {
-        self.dataset_locations = Some(locations);
-        self
     }
 
     /// An anonymous client on `endpoint` whose retries wait a millisecond.
@@ -296,23 +286,13 @@ impl JobClient {
 
     /// One bounded send/[`classify`]/retry loop, each backoff gated by `operation`.
     /// The borrowed request factory shares this async state machine across REST endpoints.
-    ///
-    /// A dry run creates no job, so it uses this loop. The loops that may create one stay
-    /// separate from it and each other, because what each does around an attempt is its purpose:
-    ///
-    /// - [`JobClient::insert`] moves the cancellation identity through every outcome, and
-    ///   reconciles a submission whose attempts end after one that may have created its job.
-    /// - [`InferredSubmission::run`] sends and sleeps ungated, so that it can outlive a cancelled
-    ///   caller, stops resubmitting once cancelled, and takes the job's location from a 409.
-    /// - [`JobClient::query`] retains ambiguous attempts after cancellation, reads a replay's
-    ///   409 as the job to read, and repeats a `responseTooLarge` once without a backoff.
+    /// For requests that start nothing; those that may are in [`submission`].
     async fn retrying<'r>(
         &self,
         operation: Option<&Operation>,
         plan: Retry<'_>,
         request: &mut (dyn FnMut() -> Request<'r> + Send),
     ) -> Result<bytes::Bytes> {
-        let mut invisible = plan.invisible;
         for attempt in 1..=plan.attempts {
             let attempted = request();
             let url = attempted.url;
@@ -323,8 +303,7 @@ impl JobClient {
             };
             // A 404 for an accepted job is propagation delay; only `existing_job` callers know
             // one was accepted.
-            let invisible_job = plan.existing_job && failure.status == Status::NotFound;
-            let class = if invisible_job {
+            let class = if plan.existing_job && failure.status == Status::NotFound {
                 RetryClass::Transient
             } else if plan.existing_job && failure.vendor_code == 400 {
                 // On an existing job, a 400 is the job's own failure mapped onto the read, so a
@@ -334,16 +313,8 @@ impl JobClient {
             } else {
                 rejected
             };
-            if class == RetryClass::Final {
+            if class == RetryClass::Final || attempt == plan.attempts {
                 return Err(failure);
-            }
-            if attempt == plan.attempts {
-                // A job that never became visible was not accepted; report the original
-                // submission failure.
-                return Err(match invisible.take() {
-                    Some(original) if invisible_job => original,
-                    _ => failure,
-                });
             }
             diag!(
                 Debug,
@@ -395,9 +366,6 @@ struct Retry<'a> {
     existing_job: bool,
     /// How a rejected attempt is reported: "failed to cancel the BigQuery copy job".
     error_context: &'a str,
-    /// The failure to report instead when every attempt found no such job. See
-    /// [`JobClient::reconcile_submission`].
-    invisible: Option<adbc_core::error::Error>,
 }
 
 impl<'a> Retry<'a> {
@@ -407,7 +375,6 @@ impl<'a> Retry<'a> {
             delays,
             existing_job: false,
             error_context,
-            invisible: None,
         }
     }
 

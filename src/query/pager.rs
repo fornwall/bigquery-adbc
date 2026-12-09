@@ -125,12 +125,7 @@ impl QueryPager {
             {
                 return Err(external(invalid_data("BigQuery repeated a query result page token")));
             }
-            if &canonical != reference {
-                if let Some(operation) = self.operation.as_ref() {
-                    operation.register_completed_job(&canonical).map_err(external)?;
-                }
-                self.reference = Some(canonical);
-            }
+            self.reference = Some(canonical);
             self.rows = page.rows.into_iter();
             self.page_token = page.page_token;
         }

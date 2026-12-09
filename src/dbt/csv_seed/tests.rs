@@ -268,13 +268,13 @@ fn cancellation_during_reconciliation_stops_after_confirming_the_one_shot_upload
 /// that does not decode, and after a fetched job that does not decode.
 #[test]
 fn an_unrecovered_upload_says_its_job_may_still_run() {
-    let attempts = crate::rest::jobs::MAX_RECONCILIATION_ATTEMPTS as usize;
+    let attempts = crate::rest::jobs::MAX_LOOKUP_ATTEMPTS as usize;
     let unavailable = || vec![(503, error_body("backendError", "reconcile")); attempts];
     let lost = (500, error_body("backendError", "ambiguous"));
     let malformed = ok(json!({"jobReference": 5}));
     for (upload, fetched, reported) in [
-        (lost.clone(), unavailable(), "backendError: reconcile (HTTP 503)"),
-        (malformed.clone(), unavailable(), "backendError: reconcile (HTTP 503)"),
+        (lost.clone(), unavailable(), "backendError: ambiguous (HTTP 500)"),
+        (malformed.clone(), unavailable(), "unexpected JSON structure"),
         // The fetched job is read like an accepted answer, which is reconciled once more.
         (lost, vec![malformed.clone(), malformed], "unexpected JSON structure"),
     ] {
@@ -382,7 +382,7 @@ fn an_upload_that_created_no_job_is_resent() {
 /// operation cancels it.
 #[test]
 fn a_resend_that_finds_its_job_reports_that_job() {
-    let attempts = crate::rest::jobs::MAX_RECONCILIATION_ATTEMPTS as usize;
+    let attempts = crate::rest::jobs::MAX_LOOKUP_ATTEMPTS as usize;
     let failed = ok(json!({
         "jobReference": job_reference("example-project", "csv-job"),
         "status": {

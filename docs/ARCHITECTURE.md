@@ -23,8 +23,9 @@ flowchart LR
 1. [Statements](../src/statement.rs) hold SQL, options and bound parameters. The
    [parameter converter](../src/parameters) maps Arrow fields and values to GoogleSQL types.
 2. The [query planner](../src/query/plan.rs) selects `jobs.query` for ordinary SQL or
-   `jobs.insert` for dry runs and job-only options. The [job client](../src/rest/jobs.rs)
-   retries submissions and recovers jobs after lost responses.
+   `jobs.insert` for dry runs and job-only options. [Submission](../src/rest/jobs/submission.rs)
+   retries under one ID and finds the job after a lost response. The
+   [job client](../src/rest/jobs.rs) waits for it.
 3. The [result reader](../src/query/reader.rs) uses REST for a complete first page. For
    paginated results it tries Storage Read before returning rows. Both paths use the schema
    derived from BigQuery's table schema. Each Storage Read result owns its connection.

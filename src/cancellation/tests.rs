@@ -16,7 +16,9 @@ use crate::test_support::http::{
     mock_listener, ok, retire,
 };
 
-use super::{Cancellation, OperationCancelHandle, buffered_operation_reader, operation_reader};
+use super::{
+    CANCEL_TIMEOUT, Cancellation, OperationCancelHandle, buffered_operation_reader, operation_reader, register_job,
+};
 use crate::test_support::errors::assert_failure;
 
 /// How long a test waits for an event that must happen: a deadlock guard, not a timing assertion,
@@ -33,13 +35,6 @@ fn cancellation_at(endpoint: &str) -> Arc<Cancellation> {
 
 fn job(id: &str) -> JobReference {
     JobReference::new("billing-project", None, id.to_owned())
-}
-
-/// Every attempt to find a job that is not visible yet, then the cancel that finds it.
-fn invisible_then_cancelled() -> Vec<(u16, serde_json::Value)> {
-    let mut responses = vec![(404, error_body("notFound", "not visible")); crate::rest::retry::MAX_ATTEMPTS as usize];
-    responses.push(ok(json!({})));
-    responses
 }
 
 /// Asserts the mock received exactly one request: the cancel of `job_id`.
@@ -97,30 +92,8 @@ fn cancellation_tracks_active_operation_lifecycle() {
     assert_status(handle.try_cancel(), Status::InvalidState);
 }
 
-/// A cancel's claim records whether the identity was still provisional. The submission it stops
-/// may settle as finished at once, before the cancel is sent; that must leave the claim
-/// provisional, so the cancel's 404 for a job that was never created is not a failure.
 #[test]
-fn a_cancel_claim_keeps_the_state_it_claimed() {
-    let cancellation = cancellation();
-    let submitting = cancellation.begin();
-    submitting.register_provisional_job(&job("never-created")).unwrap();
-    submitting.inner.cancelled.set();
-    let (claimed, provisional) = submitting.inner.job_to_cancel().unwrap();
-    assert_eq!(claimed, job("never-created"));
-    assert!(provisional);
-    assert_status(submitting.register_completed_job(&claimed), Status::Cancelled);
-    assert!(submitting.inner.job_to_cancel().is_none());
-
-    let running = cancellation.begin();
-    running.register_job(&job("running")).unwrap();
-    let (claimed, provisional) = running.inner.job_to_cancel().unwrap();
-    assert_eq!(claimed, job("running"));
-    assert!(!provisional);
-}
-
-#[test]
-fn synchronous_work_finishes_retained_operations_and_cancels_unfinished_jobs() {
+fn completed_work_cancels_its_unfinished_job() {
     for succeeds in [true, false] {
         let (endpoint, requests) = capture_requests(vec![ok(json!({}))]);
         let cancellation = cancellation_at(&endpoint);
@@ -128,7 +101,7 @@ fn synchronous_work_finishes_retained_operations_and_cancels_unfinished_jobs() {
         let mut retained = None;
         let result = cancellation.run(|operation| {
             assert!(previous.is_cancelled());
-            operation.register_job(&job("unfinished"))?;
+            register_job(Some(operation), &job("unfinished"), false)?;
             retained = Some(operation.clone());
             if succeeds {
                 Ok(42)
@@ -153,14 +126,14 @@ fn synchronous_work_finishes_retained_operations_and_cancels_unfinished_jobs() {
 /// A detached jobs.query continuation can outlive the statement that owned it. Its operation
 /// retains enough state to cancel a job whose reference only arrives after that release.
 #[test]
-fn a_late_job_reference_retains_its_released_cancellation_owner() {
+fn a_job_can_be_cancelled_after_its_statement_is_gone() {
     let (endpoint, requests) = capture_requests(vec![ok(json!({}))]);
     let cancellation = cancellation_at(&endpoint);
     let operation = cancellation.begin();
     OperationCancelHandle(cancellation.clone()).try_cancel().unwrap();
     drop(cancellation);
 
-    let error = operation.register_job(&job("query-job")).unwrap_err();
+    let error = register_job(Some(&operation), &job("query-job"), false).unwrap_err();
     assert_eq!(error.status, Status::Cancelled);
     let requests = requests.served(1);
     assert_eq!(
@@ -170,7 +143,7 @@ fn a_late_job_reference_retains_its_released_cancellation_owner() {
 }
 
 #[test]
-fn dropping_an_incomplete_reader_cancels_retained_operation_clones() {
+fn dropping_an_incomplete_reader_cancels_it() {
     let cancellation = cancellation();
     let operation = cancellation.begin();
     let retained = operation.clone();
@@ -184,7 +157,7 @@ fn dropping_an_incomplete_reader_cancels_retained_operation_clones() {
 }
 
 #[test]
-fn buffered_result_reader_remains_readable_after_cancellation() {
+fn a_buffered_reader_outlasts_cancellation() {
     let cancellation = cancellation();
     let operation = cancellation.begin();
     let schema = Arc::new(Schema::empty());
@@ -209,7 +182,7 @@ fn retained_result_batch() -> (arrow_array::RecordBatch, arrow_buffer::Buffer) {
 }
 
 #[test]
-fn terminal_operation_readers_release_retained_buffers() {
+fn an_ended_reader_releases_its_buffers() {
     for buffered in [false, true] {
         for fails in [false, true] {
             let (batch, observer) = retained_result_batch();
@@ -242,7 +215,7 @@ fn terminal_operation_readers_release_retained_buffers() {
 }
 
 #[test]
-fn cancelled_operation_readers_release_retained_buffers() {
+fn a_cancelled_reader_releases_its_buffers() {
     for during_read in [false, true] {
         let (batch, observer) = retained_result_batch();
         let schema = batch.schema();
@@ -273,54 +246,24 @@ fn cancelled_operation_readers_release_retained_buffers() {
 /// `block_on` would panic and silently drop the remote cancel. The cancel must still reach
 /// the service, delivered through the driver's runtime instead.
 #[test]
-fn cancellation_from_a_runtime_thread_still_delivers_the_remote_cancel() {
+fn a_cancel_from_a_tokio_thread_is_delivered() {
     let (endpoint, requests) = capture_requests(vec![ok(json!({}))]);
     let cancellation = cancellation_at(&endpoint);
     let operation = cancellation.begin();
     let reference = job("query-job");
-    operation.register_job(&reference).unwrap();
+    register_job(Some(&operation), &reference, false).unwrap();
 
     cancel_from_a_runtime_thread(&cancellation);
     assert_one_cancel(requests, "query-job");
 }
 
 #[test]
-fn failed_runtime_thread_cancel_rearms_the_same_confirmed_reference() {
-    let (first_seen, seen) = mpsc::channel();
-    let (endpoint, requests) = capture_requests_gated(
-        vec![(400, json!({"error":{"message":"not cancellable yet"}})), ok(json!({}))],
-        move || {
-            first_seen.send(()).unwrap();
-            true
-        },
-    );
-    let cancellation = cancellation_at(&endpoint);
-    let operation = cancellation.begin();
-    let reference = job("query-job");
-    operation.register_job(&reference).unwrap();
-
-    cancel_from_a_runtime_thread(&cancellation);
-    seen.recv_timeout(EVENT_TIMEOUT).unwrap();
-    let deadline = std::time::Instant::now() + EVENT_TIMEOUT;
-    while crate::lock(&operation.inner.job)
-        .as_ref()
-        .is_some_and(|job| job.cancel_started)
-    {
-        assert!(std::time::Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(10));
-    }
-
-    assert_status(operation.register_job(&reference), Status::Cancelled);
-    requests.served(2);
-}
-
-#[test]
-fn cancellation_sends_one_location_aware_job_request() {
+fn a_delivered_cancel_is_sent_once() {
     let (endpoint, requests) = capture_requests(vec![ok(json!({}))]);
     let cancellation = cancellation_at(&endpoint);
     let operation = cancellation.begin();
     let reference = JobReference::new("billing-project", Some("europe-north1"), "query-job".to_owned());
-    operation.register_job(&reference).unwrap();
+    register_job(Some(&operation), &reference, false).unwrap();
 
     let handle = OperationCancelHandle(cancellation);
     handle.try_cancel().unwrap();
@@ -335,7 +278,7 @@ fn cancellation_sends_one_location_aware_job_request() {
 }
 
 #[test]
-fn late_registration_returns_cancelled_before_remote_cancellation_answers() {
+fn registering_a_cancelled_job_does_not_wait() {
     let (release, released) = mpsc::channel();
     let (endpoint, requests) = capture_requests_gated(vec![ok(json!({}))], move || {
         released.recv().unwrap();
@@ -348,7 +291,9 @@ fn late_registration_returns_cancelled_before_remote_cancellation_answers() {
     let (result, completed) = mpsc::channel();
     let late = operation;
     std::thread::spawn(move || {
-        result.send(late.register_job(&job("late-query-job"))).unwrap();
+        result
+            .send(register_job(Some(&late), &job("late-query-job"), false))
+            .unwrap();
     });
     let failure = completed
         .recv_timeout(EVENT_TIMEOUT)
@@ -363,96 +308,10 @@ fn late_registration_returns_cancelled_before_remote_cancellation_answers() {
     );
 }
 
-/// A caller cancelled before its submission sends no job, so a provisional identity registered
-/// then is refused, leaving no job for this cancel or the operation's end to cancel.
-#[test]
-fn a_cancelled_operation_refuses_a_provisional_job_and_cancels_nothing() {
-    let (endpoint, requests) = capture_requests_until_stopped(vec![(404, error_body("notFound", "Not found: Job")); 2]);
-    let cancellation = cancellation_at(&endpoint);
-    let operation = cancellation.begin();
-    OperationCancelHandle(cancellation).try_cancel().unwrap();
-
-    assert_status(
-        operation.register_provisional_job(&job("never-sent")),
-        Status::Cancelled,
-    );
-    operation.finish();
-    drop(operation);
-
-    std::thread::sleep(Duration::from_millis(200));
-    assert!(requests.stop().is_empty());
-}
-
-#[test]
-fn a_more_specific_reference_rearms_an_already_cancelled_job() {
-    let (endpoint, requests) = capture_requests(vec![ok(json!({})), ok(json!({}))]);
-    let cancellation = cancellation_at(&endpoint);
-    let operation = cancellation.begin();
-    let provisional = job("query-job");
-    operation.register_provisional_job(&provisional).unwrap();
-    OperationCancelHandle(cancellation).try_cancel().unwrap();
-
-    let canonical = JobReference::new("billing-project", Some("europe-north1"), "query-job".to_owned());
-    assert_status(operation.register_job(&canonical), Status::Cancelled);
-
-    let requests = requests.served(2);
-    assert_eq!(
-        requests[0].path(),
-        "/bigquery/v2/projects/billing-project/jobs/query-job/cancel"
-    );
-    assert_eq!(
-        requests[1].path(),
-        "/bigquery/v2/projects/billing-project/jobs/query-job/cancel?location=europe-north1"
-    );
-}
-
-#[test]
-fn failed_provisional_cancel_retries_after_submission_confirmation() {
-    let responses = invisible_then_cancelled();
-    let (endpoint, requests) = capture_requests(responses);
-    let cancellation = cancellation_at(&endpoint);
-    let operation = cancellation.begin();
-    let reference = JobReference::new("billing-project", Some("EU"), "query-job".to_owned());
-    operation.register_provisional_job(&reference).unwrap();
-
-    OperationCancelHandle(cancellation).try_cancel().unwrap();
-    assert_status(operation.register_job(&reference), Status::Cancelled);
-
-    requests.served(crate::rest::retry::MAX_ATTEMPTS as usize + 1);
-}
-
-#[test]
-fn in_flight_provisional_cancel_retains_confirmation_after_the_caller_drops() {
-    let responses = invisible_then_cancelled();
-    let (first_seen, first_received) = mpsc::channel();
-    let (release, released) = mpsc::channel();
-    let (endpoint, requests) = capture_requests_gated(responses, move || {
-        first_seen.send(()).unwrap();
-        released.recv().unwrap();
-        true
-    });
-    let cancellation = cancellation_at(&endpoint);
-    let operation = cancellation.begin();
-    let reference = JobReference::new("billing-project", Some("EU"), "query-job".to_owned());
-    operation.register_provisional_job(&reference).unwrap();
-
-    // A Tokio-host Cancel hands remote delivery to the driver's runtime and returns locally.
-    cancellation.runtime.block_on(async {
-        OperationCancelHandle(cancellation.clone()).try_cancel().unwrap();
-    });
-    first_received.recv_timeout(EVENT_TIMEOUT).unwrap();
-    assert_status(operation.register_job(&reference), Status::Cancelled);
-    operation.finish();
-    drop(operation);
-    release.send(()).unwrap();
-
-    requests.served(crate::rest::retry::MAX_ATTEMPTS as usize + 1);
-}
-
 /// A concurrent operation is not superseded by anything that follows it, and it does not
 /// supersede what came before: adbc.h's partition streams run side by side.
 #[test]
-fn concurrent_operations_outlive_the_calls_that_follow_them() {
+fn only_superseding_operations_are_superseded() {
     let cancellation = cancellation();
     let superseded = cancellation.begin();
     let first = cancellation.begin_concurrent();
@@ -477,7 +336,7 @@ fn concurrent_operations_outlive_the_calls_that_follow_them() {
 }
 
 #[test]
-fn every_concurrent_operation_is_locally_cancelled_before_the_first_remote_answer() {
+fn every_operation_stops_before_the_first_request() {
     let (first_seen, seen) = mpsc::channel();
     let (release, released) = mpsc::channel();
     let (endpoint, requests) = capture_requests_gated(vec![ok(json!({})), ok(json!({}))], move || {
@@ -488,8 +347,8 @@ fn every_concurrent_operation_is_locally_cancelled_before_the_first_remote_answe
     let cancellation = cancellation_at(&endpoint);
     let first = cancellation.begin_concurrent();
     let second = cancellation.begin_concurrent();
-    first.register_job(&job("first")).unwrap();
-    second.register_job(&job("second")).unwrap();
+    register_job(Some(&first), &job("first"), false).unwrap();
+    register_job(Some(&second), &job("second"), false).unwrap();
 
     let handle = OperationCancelHandle(cancellation);
     let cancel = std::thread::spawn(move || handle.try_cancel());
@@ -505,12 +364,12 @@ fn every_concurrent_operation_is_locally_cancelled_before_the_first_remote_answe
 
 /// An operation a later one supersedes, or one dropped unfinished, cancels its job.
 #[test]
-fn a_superseded_or_abandoned_operation_cancels_its_registered_job() {
+fn a_superseded_or_dropped_operation_cancels_its_job() {
     for supersede in [true, false] {
         let (endpoint, requests) = capture_requests(vec![ok(json!({}))]);
         let cancellation = cancellation_at(&endpoint);
         let operation = cancellation.begin();
-        operation.register_job(&job("query-job")).unwrap();
+        register_job(Some(&operation), &job("query-job"), false).unwrap();
         if supersede {
             cancellation.begin().finish();
             assert_status(operation.check(), Status::Cancelled);
@@ -521,118 +380,85 @@ fn a_superseded_or_abandoned_operation_cancels_its_registered_job() {
     }
 }
 
+/// Only the job registered last can need a cancel, unless it finished. A reader of its result is
+/// cancelled either way.
 #[test]
-fn a_terminal_job_leaves_its_reader_cancellable_without_a_remote_request() {
-    // No credentials are available: an attempted remote cancel would fail this call.
-    let cancellation = cancellation();
-    let operation = cancellation.begin();
-    let reference = job("completed-job");
-    operation.register_job(&reference).unwrap();
-    operation.register_completed_job(&reference).unwrap();
-    // A repeated publication must not forget terminal status.
-    operation.register_job(&reference).unwrap();
-    let schema = Arc::new(Schema::empty());
-    let inner = Box::new(RecordBatchIterator::new(std::iter::empty(), schema));
-    let mut reader = operation_reader(inner, operation);
-    let handle = OperationCancelHandle(cancellation);
-
-    handle.try_cancel().unwrap();
-    assert_reports_cancellation(reader.next());
-    assert!(reader.next().is_none());
-    assert_status(handle.try_cancel(), Status::InvalidState);
-}
-
-#[test]
-fn canonical_references_preserve_terminal_status() {
-    for (project, location, completed) in [
-        ("billing-project", None, true),
-        ("123456789", None, true),
-        ("billing-project", Some("eu"), true),
-        ("billing-project", Some("US"), false),
+fn a_cancel_stops_the_last_unfinished_job() {
+    for (registrations, expected) in [
+        (vec![("first", false)], Some("first")),
+        (vec![("first", false), ("first", true)], None),
+        (vec![("first", false), ("second", false)], Some("second")),
+        (vec![("first", true), ("second", false)], Some("second")),
+        (vec![("first", false), ("second", true)], None),
     ] {
-        let cancellation = cancellation();
+        let (endpoint, requests) = capture_requests_until_stopped(vec![ok(json!({})); 2]);
+        let cancellation = cancellation_at(&endpoint);
         let operation = cancellation.begin();
-        let initial = JobReference::new(project, location, "job".to_owned());
-        operation.register_completed_job(&initial).unwrap();
-        let canonical = JobReference::new("billing-project", Some("EU"), "job".to_owned());
-        operation.register_job(&canonical).unwrap();
-        {
-            let job = crate::lock(&operation.inner.job);
-            let job = job.as_ref().unwrap();
-            assert_eq!(job.reference, canonical);
-            assert_eq!(job.state == super::JobState::Finished, completed);
+        for (id, finished) in registrations {
+            register_job(Some(&operation), &job(id), finished).unwrap();
         }
-        // Retire the distinct-region control without issuing an unrelated network request.
-        operation.register_completed_job(&canonical).unwrap();
-        OperationCancelHandle(cancellation).try_cancel().unwrap();
+        let inner = Box::new(RecordBatchIterator::new(std::iter::empty(), Arc::new(Schema::empty())));
+        let mut reader = operation_reader(inner, operation);
+        let handle = OperationCancelHandle(cancellation);
+
+        handle.try_cancel().unwrap();
+        assert_reports_cancellation(reader.next());
+        assert!(reader.next().is_none());
+        assert_status(handle.try_cancel(), Status::InvalidState);
+        let requests = requests.stop();
+        let paths = requests
+            .iter()
+            .map(|request| request.path().to_owned())
+            .collect::<Vec<_>>();
+        let expected = expected.map(|id| format!("/bigquery/v2/projects/billing-project/jobs/{id}/cancel"));
+        assert_eq!(paths, Vec::from_iter(expected));
     }
 }
 
+/// adbc.h: UNKNOWN is a cancel that could not be delivered. The job is still registered, so another
+/// cancel, or the operation's end, sends it again.
 #[test]
-fn cancel_failure_reports_unknown_after_stopping_local_work() {
-    let (endpoint, requests) = capture_requests(vec![(403, error_body("accessDenied", "cancel denied"))]);
+fn an_undelivered_cancel_is_unknown_and_sent_again() {
+    let denied = || (403, error_body("accessDenied", "cancel denied"));
+    let (endpoint, requests) = capture_requests(vec![denied(), denied(), ok(json!({}))]);
     let cancellation = cancellation_at(&endpoint);
     let operation = cancellation.begin();
-    operation.register_job(&job("query-job")).unwrap();
+    register_job(Some(&operation), &job("query-job"), false).unwrap();
 
-    let failure = OperationCancelHandle(cancellation).try_cancel().unwrap_err();
-    assert_failure(&failure, Status::Unknown, &["cancel denied"]);
-    assert_status(operation.check(), Status::Cancelled);
-    requests.served(1);
+    let handle = OperationCancelHandle(cancellation);
+    for _ in 0..2 {
+        let failure = handle.try_cancel().unwrap_err();
+        assert_failure(&failure, Status::Unknown, &["cancel denied"]);
+        assert_status(operation.check(), Status::Cancelled);
+    }
+    operation.finish();
+    requests.served(3);
 }
 
 #[test]
-fn cancellation_deadline_bounds_a_stalled_remote_request() {
-    // TCP may connect, but this listener never reads or responds. Cancellation can therefore
-    // interrupt any transport stage, including a write that has not sent complete HTTP headers.
+fn a_stalled_cancel_ends_at_its_deadline() {
+    // Connections are accepted by the kernel and never answered.
     let (listener, endpoint) = mock_listener();
-    let mut cancellation = cancellation_at(&endpoint);
-    Arc::get_mut(&mut cancellation).unwrap().cancel_timeout = Duration::from_millis(100);
-    let operation = cancellation.begin();
-    operation.register_job(&job("query-job")).unwrap();
-    let (done, completed) = mpsc::channel();
-    let cancel = std::thread::spawn(move || {
-        done.send(OperationCancelHandle(cancellation).try_cancel()).unwrap();
-    });
-
-    // A cancel that ignored its 100 ms deadline would wait out the stalled listener until
-    // `crate::rest::client::REQUEST_TIMEOUT` (a minute). Half a minute stays well under that
-    // while tolerating a loaded `cargo test`.
-    let result = completed.recv_timeout(Duration::from_secs(30));
-    // Retired rather than dropped: dropping `operation` sends one more background cancel, which
-    // a freed port would deliver to another test's mock.
-    retire(listener);
-    let failure = result.expect("Cancel did not respect its deadline").unwrap_err();
-    assert_failure(&failure, Status::Unknown, &["cancellation deadline exceeded"]);
-    assert!(operation.is_cancelled());
-    cancel.join().unwrap();
-}
-
-#[test]
-fn terminal_status_during_a_provisional_cancel_suppresses_confirmation_retry() {
-    let (seen, received) = mpsc::channel();
-    let (release, released) = mpsc::channel();
-    let (endpoint, requests) =
-        capture_requests_gated(vec![(400, json!({"error":{"message":"cannot cancel"}}))], move || {
-            seen.send(()).unwrap();
-            released.recv().unwrap();
-            true
-        });
     let cancellation = cancellation_at(&endpoint);
-    let operation = cancellation.begin();
-    let reference = job("query-job");
-    operation.register_provisional_job(&reference).unwrap();
-    let cancel = std::thread::spawn(move || OperationCancelHandle(cancellation).try_cancel());
-    received.recv_timeout(EVENT_TIMEOUT).unwrap();
-    assert_status(operation.register_completed_job(&reference), Status::Cancelled);
-    release.send(()).unwrap();
-    assert_eq!(cancel.join().unwrap().unwrap_err().status, Status::Unknown);
-    requests.served(1);
+    crate::test_support::block_on_paused_clock(async {
+        let reference = job("query-job");
+        let (result, ()) = tokio::join!(
+            cancellation.cancel_job(&reference),
+            tokio::time::advance(CANCEL_TIMEOUT)
+        );
+        let failure = result.unwrap_err();
+        assert_failure(
+            &failure,
+            Status::Timeout,
+            &["cancellation deadline exceeded after 30 s"],
+        );
+    });
+    retire(listener);
 }
 
 /// A cancellation landing while an operation is parked in `wait` has to wake it.
 #[test]
-fn a_cancellation_wakes_an_operation_parked_in_wait() {
+fn a_cancel_wakes_a_waiting_operation() {
     let cancellation = cancellation();
     let operation = cancellation.begin();
     let runtime = new_runtime().unwrap();
@@ -652,7 +478,7 @@ fn a_cancellation_wakes_an_operation_parked_in_wait() {
 /// No worker survives a `fork` to feed or close a buffered reader's channel, so a reader inherited
 /// with a running producer must refuse rather than wait forever.
 #[test]
-fn a_reader_inherited_across_fork_fails_instead_of_waiting_for_its_producer() {
+fn a_reader_inherited_across_fork_fails() {
     let runtime = crate::runtime::orphaned_runtime();
     let (_cancellation, operation) = crate::test_support::cancellation::operation(&runtime, ClientState::for_test());
     let schema = Arc::new(Schema::empty());

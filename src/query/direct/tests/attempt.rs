@@ -212,49 +212,6 @@ fn non_dry_insert_without_location_polls_where_bigquery_ran_the_job() {
     );
 }
 
-/// A destination query whose answer was lost is looked for in its destination dataset's location
-/// once the lookup without a location finds nothing there.
-#[test]
-fn a_lost_destination_insert_without_location_is_found_in_the_destination_dataset() {
-    let plan = plan_at(
-        StatementQueryOptions {
-            destination_table: destination("project.dataset.destination"),
-            ..StatementQueryOptions::default()
-        },
-        None,
-    );
-    let job_id = plan.job_id().unwrap().to_owned();
-    let located = json!({"projectId":"project","jobId":job_id,"location":"asia-northeast1"});
-    let attempts = crate::rest::retry::MAX_ATTEMPTS as usize;
-    let mut responses = vec![(503, error_body("backendError", "try later")); attempts];
-    // Each of the three reconciliation attempts without a location finds nothing.
-    responses.extend(vec![(404, error_body("notFound", "Not found: Job")); 3]);
-    responses.push(ok(json!({"location":"asia-northeast1"})));
-    responses.push(ok(json!({"jobReference":located,"status":{"state":"DONE"}})));
-    responses.push(ok(
-        json!({"jobComplete":true,"jobReference":located,"schema":{"fields":[]}}),
-    ));
-    let (endpoint, captured) = capture_requests(responses);
-    let (runtime, client) = job_client(&endpoint);
-    let state = ClientState::for_test_at(ServiceEndpointKind::BigQuery, &endpoint);
-    let client = client.with_dataset_locations(state.dataset_locations(&runtime).unwrap());
-    complete(&runtime, &client, plan, QueryResultMode::MetadataOnly, "test").unwrap();
-
-    let captured = captured.served(attempts + 6);
-    assert!(
-        captured[attempts + 3]
-            .path()
-            .starts_with("/bigquery/v2/projects/project/datasets/dataset?"),
-        "{}",
-        captured[attempts + 3].path()
-    );
-    assert_eq!(
-        captured[attempts + 4].path(),
-        format!("/bigquery/v2/projects/project/jobs/{job_id}?location=asia-northeast1")
-    );
-    assert!(captured[attempts + 5].path().ends_with("&location=asia-northeast1"));
-}
-
 #[test]
 fn non_dry_insert_requires_and_uses_the_exact_caller_job_id() {
     let plan = plan(StatementQueryOptions {

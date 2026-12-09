@@ -1,13 +1,12 @@
 //! One authenticated request: credential, cancellation, and the raw response.
 //!
-//! [`RequestStart`] records whether a request reached the poll that may put bytes on the network,
-//! which tells a cancelled operation whether remote work may exist. [`multipart_related`]
-//! (buffered) and [`multipart_related_file`] (streamed) build media-upload bodies.
+//! [`send`] answers with the response alone. [`submit`] also tells whether a request that creates
+//! something may have done so. [`multipart_related`] (buffered) and [`multipart_related_file`]
+//! (streamed) build media-upload bodies.
 
-use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
@@ -216,36 +215,8 @@ pub(crate) struct Request<'a> {
     etag: &'a str,
     pub(crate) context: &'a str,
     timeout: TimeoutBudget,
-    /// Set on the first poll of reqwest's network send future, never while credentials are still
-    /// being acquired or when cancellation wins before that future is polled.
-    start: Option<RequestStart>,
-}
-
-/// Whether a request reached the first poll that may put bytes on the network.
-///
-/// A caller gives each attempt a signal of its own, or shares one across a submission's attempts
-/// to tell, while one is in flight, whether remote work may exist. A shared signal is cleared after
-/// each attempt while none may have created anything (see `crate::rest::jobs::may_have_created`).
-/// An attempt whose connection could not be established sent nothing, so it clears the signal it
-/// set, but never one an earlier attempt set.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct RequestStart(Arc<AtomicBool>);
-
-impl RequestStart {
-    pub(crate) fn started(&self) -> bool {
-        self.0.load(Ordering::Acquire)
-    }
-
-    /// Sets the signal for a request that carried another, such as one per attempt.
-    pub(super) fn set(&self) {
-        self.0.store(true, Ordering::Release);
-    }
-
-    /// Clears a shared signal after attempts that created nothing, so the next attempt sets it
-    /// anew when it is sent.
-    pub(super) fn clear(&self) {
-        self.0.store(false, Ordering::Release);
-    }
+    /// See [`Self::run_to_answer`].
+    run_to_answer: bool,
 }
 
 impl<'a> Request<'a> {
@@ -259,7 +230,7 @@ impl<'a> Request<'a> {
             etag: "",
             context,
             timeout: TimeoutBudget::Request,
-            start: None,
+            run_to_answer: false,
         }
     }
 
@@ -296,10 +267,10 @@ impl<'a> Request<'a> {
         }
     }
 
-    /// Attaches the marker used when a caller must distinguish an unstarted request from an
-    /// ambiguous in-flight one after cancellation.
-    pub(crate) fn with_start_signal(mut self, start: &RequestStart) -> Self {
-        self.start = Some(start.clone());
+    /// Lets a cancel stop the request only until it is sent. Afterwards its answer is all that
+    /// names what it started, so it is awaited.
+    pub(crate) fn run_to_answer(mut self) -> Self {
+        self.run_to_answer = true;
         self
     }
 
@@ -313,14 +284,64 @@ impl<'a> Request<'a> {
 /// Sends one authenticated request and returns the response status and body uninterpreted. A
 /// rejection body may reach an error only through [`service_error`], which never echoes it.
 ///
-/// `operation` gates every await. `None` sends ungated, for the best-effort remote cancel of an
-/// already-cancelled statement, or for a job submission whose answer alone says where the job to
-/// cancel is.
+/// `operation` gates every await, up to the limit [`Request::run_to_answer`] sets. `None` sends
+/// ungated, for a request that outlives a cancelled operation.
 pub(crate) async fn send(
     operation: Option<&Operation>,
     credentials: &Credentials,
     client: &RestClient,
     request: Request<'_>,
+) -> Result<(reqwest::StatusCode, bytes::Bytes)> {
+    submit(operation, credentials, client, request).await.answer
+}
+
+/// The outcome of a request that creates something.
+pub(crate) struct Submission {
+    pub(crate) answer: Result<(reqwest::StatusCode, bytes::Bytes)>,
+    /// Whether any of the request may have reached the service. One whose token could not be
+    /// minted or whose connection could not be established sent nothing.
+    pub(crate) sent: bool,
+}
+
+impl Submission {
+    /// Whether the request may have created what it asked for. It did not if it was never sent, or
+    /// if the service refused it: a 4xx other than 409 (the resource exists) and 408 (the request
+    /// may have been read whole). A 5xx or a lost answer settles nothing.
+    pub(crate) fn may_have_created(&self) -> bool {
+        self.sent
+            && match &self.answer {
+                Ok((status, _)) => !refused(*status),
+                // `exchange` turns a 401 into an error, to add its remedy.
+                Err(failure) => failure.vendor_code != 401,
+            }
+    }
+}
+
+/// Whether `status` says the service did nothing with a request that creates something.
+pub(super) fn refused(status: reqwest::StatusCode) -> bool {
+    status.is_client_error()
+        && status != reqwest::StatusCode::CONFLICT
+        && status != reqwest::StatusCode::REQUEST_TIMEOUT
+}
+
+/// [`send`], also telling whether the request may have reached the service.
+pub(crate) async fn submit(
+    operation: Option<&Operation>,
+    credentials: &Credentials,
+    client: &RestClient,
+    request: Request<'_>,
+) -> Submission {
+    let mut sent = false;
+    let answer = exchange(operation, credentials, client, request, &mut sent).await;
+    Submission { answer, sent }
+}
+
+async fn exchange(
+    operation: Option<&Operation>,
+    credentials: &Credentials,
+    client: &RestClient,
+    request: Request<'_>,
+    sent: &mut bool,
 ) -> Result<(reqwest::StatusCode, bytes::Bytes)> {
     let Request {
         method,
@@ -329,7 +350,7 @@ pub(crate) async fn send(
         etag,
         context,
         timeout,
-        start,
+        run_to_answer,
     } = request;
     let headers = gate(operation, credentials.headers(http::Extensions::new()))
         .await?
@@ -375,27 +396,15 @@ pub(crate) async fn send(
     if !etag.is_empty() {
         builder = builder.header(reqwest::header::IF_MATCH, etag);
     }
-    let network_send = builder.send();
-    tokio::pin!(network_send);
-    // Whether this attempt set `start`, rather than finding it set by an earlier one.
-    let set_start = AtomicBool::new(false);
-    let network_send = std::future::poll_fn(|task| {
-        if let Some(start) = start.as_ref()
-            && !start.0.swap(true, Ordering::AcqRel)
-        {
-            set_start.store(true, Ordering::Relaxed);
-        }
-        network_send.as_mut().poll(task)
-    });
-    let sent = async {
-        network_send.await.map_err(|source| {
+    operation.map_or(Ok(()), Operation::check)?;
+    let operation = operation.filter(|_| !run_to_answer);
+    let network_send = async {
+        *sent = true;
+        builder.send().await.map_err(|source| {
             // reqwest reports a connect error only for a connection it could not establish
             // (DNS, TCP, TLS or a proxy tunnel), before any byte of the request was written.
-            if source.is_connect()
-                && set_start.load(Ordering::Relaxed)
-                && let Some(start) = start.as_ref()
-            {
-                start.0.store(false, Ordering::Release);
+            if source.is_connect() {
+                *sent = false;
             }
             transport_error(context, &source, timeout)
         })
@@ -403,17 +412,17 @@ pub(crate) async fn send(
     let response = gate(operation, async {
         if timeout == TimeoutBudget::QueryResult {
             let window = client.request_timeout;
-            return tokio::time::timeout(window, sent)
+            return tokio::time::timeout(window, network_send)
                 .await
                 .map_err(|_| timeout_error(context, window, "query response-header"))?;
         }
         let Some(progress) = progress else {
-            return sent.await;
+            return network_send.await;
         };
         let window = client.upload_progress_timeout;
         tokio::select! {
             biased;
-            response = sent => response,
+            response = network_send => response,
             () = progress.stalled(window) => Err(upload_stalled_error(context, window)),
         }
     })
@@ -579,41 +588,26 @@ mod tests {
     use http::header::HeaderMap;
     use http_body::Body as _;
 
-    use super::{Request, RequestStart, send};
+    use super::{Request, send, submit};
     use crate::rest::client::rest_client;
 
-    /// A request whose connection was never established reached nothing, so it leaves the start
-    /// signal unset; one that was sent sets it, and a later unconnected attempt on the same signal
-    /// cannot clear what the earlier one may have started.
+    /// A request whose connection was never established reached nothing. One that was read whole
+    /// and never answered may have been acted on.
     #[test]
-    fn only_a_request_that_may_have_left_sets_the_start_signal() {
+    fn only_a_request_that_may_have_left_counts_as_sent() {
         let runtime = crate::runtime::new_runtime().unwrap();
         let client = rest_client("test").unwrap();
         let credentials = google_cloud_auth::credentials::anonymous::Builder::new().build();
-        let unreachable = format!("{}/unused", crate::test_support::UNREACHABLE_ENDPOINT);
-        let attempt = |url: &str, start: &RequestStart| {
-            runtime
-                .block_on(send(
-                    None,
-                    &credentials,
-                    &client,
-                    Request::post_json(url, "{}", "submit it").with_start_signal(start),
-                ))
-                .unwrap_err()
-        };
-
-        let start = RequestStart::default();
-        let refused = attempt(&unreachable, &start);
-        assert_eq!(refused.status, Status::IO, "{}", refused.message);
-        assert!(!start.started(), "{}", refused.message);
-
-        // Read whole, then dropped unanswered: the request may have been acted on.
         let (endpoint, server) = crate::test_support::http::capture_requests_responding(1, |_| None);
-        attempt(&format!("{endpoint}/submitted"), &start);
+        for (endpoint, sent) in [(crate::test_support::UNREACHABLE_ENDPOINT, false), (&endpoint, true)] {
+            let url = format!("{endpoint}/submitted");
+            let request = Request::post_json(&url, "{}", "submit it");
+            let submission = runtime.block_on(submit(None, &credentials, &client, request));
+            assert_eq!(submission.sent, sent, "{endpoint}");
+            assert_eq!(submission.may_have_created(), sent, "{endpoint}");
+            assert_eq!(submission.answer.unwrap_err().status, Status::IO, "{endpoint}");
+        }
         server.served(1);
-        assert!(start.started());
-        attempt(&unreachable, &start);
-        assert!(start.started());
     }
 
     #[test]

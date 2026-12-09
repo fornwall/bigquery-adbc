@@ -78,7 +78,7 @@ fn both_routes_keep_the_services_canonical_location_casing() {
         // Assert each priority's route rather than reading it off the plan, so a routing
         // regression cannot send both cases down the same arm.
         let inserts = priority == QueryPriority::Batch;
-        assert_eq!(plan.inserts_job(), inserts, "{priority:?}");
+        assert_eq!(plan.job_id().is_some(), inserts, "{priority:?}");
         // Only the insert route names its job before submitting, which is also the only route
         // that has a second request to check the canonical casing on.
         let job_id = plan.job_id().map(ToOwned::to_owned);

@@ -49,12 +49,9 @@ impl TableCopyOptions {
             let request = self.build_job(statement.query_options, source, destination, reference)?;
             context.runtime.block_on(async {
                 let client = context.state.rest_job_client(&context.runtime)?;
-                let body = client.insert(Some(operation), &request, WHAT).await?;
-                let job = wait_for_submitted(&client, operation, request.reference(), &body, WHAT).await?;
-                Ok(OptionOnlyOutcome::job(
-                    job.copied_rows(),
-                    request.reference().job_id.clone(),
-                ))
+                let (reference, body) = client.insert(Some(operation), request, WHAT).await?;
+                let job = wait_for_submitted(&client, operation, &reference, &body, WHAT).await?;
+                Ok(OptionOnlyOutcome::job(job.copied_rows(), reference.job_id))
             })
         })
     }
@@ -75,7 +72,7 @@ impl TableCopyOptions {
                 write_disposition: self.write_disposition.as_str(),
             }),
         );
-        Ok(JobRequest::new(reference, false, &configuration, "the BigQuery table copy job")?.writing(destination.id()))
+        Ok(JobRequest::new(reference, &configuration, "the BigQuery table copy job")?.writing(destination.id()))
     }
 }
 

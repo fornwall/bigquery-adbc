@@ -337,7 +337,6 @@ fn the_response_ceilings_clear_every_documented_bigquery_response() {
 #[test]
 fn query_results_that_keep_arriving_outlast_the_request_timeout() {
     use crate::rest::jobs::{JobClient, JobReference, QueryAnswer, QueryResultsRead};
-    use crate::rest::request::RequestStart;
 
     let runtime = crate::runtime::new_runtime().unwrap();
     runtime.block_on(async {
@@ -383,10 +382,7 @@ fn query_results_that_keep_arriving_outlast_the_request_timeout() {
         };
         let jobs = JobClient::new(anonymous(), Some(&endpoint), client);
         let began = tokio::time::Instant::now();
-        let QueryAnswer::Response(first) = jobs
-            .query(None, "p", bytes::Bytes::from_static(b"{}"), &RequestStart::default())
-            .await
-            .unwrap()
+        let QueryAnswer::Response(first) = jobs.query(None, "p", bytes::Bytes::from_static(b"{}")).await.unwrap()
         else {
             panic!("unexpected replay of the initial query");
         };
@@ -408,7 +404,6 @@ fn query_results_that_keep_arriving_outlast_the_request_timeout() {
 /// result bounded, and cancellation must still interrupt a body whose progress budget remains.
 #[test]
 fn query_response_headers_and_body_stalls_remain_bounded_and_cancellable() {
-    use crate::rest::request::RequestStart;
     use adbc_core::CancelHandle as _;
     use adbc_core::error::Status;
 
@@ -442,10 +437,7 @@ fn query_response_headers_and_body_stalls_remain_bounded_and_cancellable() {
             let (cancellation, operation) =
                 crate::test_support::cancellation::operation(&runtime, crate::clients::ClientState::for_test());
             let credentials = anonymous();
-            let start = RequestStart::default();
-            let request = Request::get(&url, "read query results")
-                .with_query_result()
-                .with_start_signal(&start);
+            let request = Request::get(&url, "read query results").with_query_result();
             let sending = send(Some(&operation), &credentials, &client, request);
             let cancelling = async {
                 ready.await.unwrap();
@@ -464,7 +456,6 @@ fn query_response_headers_and_body_stalls_remain_bounded_and_cancellable() {
             let failure = result.unwrap_err();
             assert_eq!(failure.status, if cancel { Status::Cancelled } else { Status::Timeout });
             assert_message(&failure, &[expected]);
-            assert!(start.started(), "an unanswered request may have run remotely");
         }
     });
 }

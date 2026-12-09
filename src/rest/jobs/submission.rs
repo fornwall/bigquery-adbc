@@ -1,80 +1,75 @@
-//! Submitting a job, and finding it again when the answer was lost.
+//! Submitting a job without ever running it twice.
+//!
+//! BigQuery deduplicates submissions on an ID the driver chooses: a job ID for `jobs.insert`, a
+//! request ID for `jobs.query`. Every attempt at one submission sends the same bytes, so when an
+//! answer is lost, the next attempt is refused with a 409 that names the job the first created.
+//!
+//! An attempt that was sent and not refused *may have created* the job
+//! ([`may_have_created`](crate::rest::request::Submission::may_have_created)). From then on no later refusal says what became of the
+//! submission: [`JobClient::insert`] looks for the job, and a failure says that it may still run.
+//! A failed `jobs.insert` with no such attempt carries the `not_created` verdict instead.
+//!
+//! A cancel stops a submission until it is sent. After that only its answer tells whether a job
+//! runs, and where, so the submission finishes in the background and the job is cancelled then.
+//! See [`Operation::submit`].
 
 use std::fmt::Write as _;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use adbc_core::error::{Result, Status};
-use serde::Serialize;
+use adbc_core::error::{Error, Result, Status};
+use bytes::Bytes;
+use reqwest::StatusCode;
+use serde::{Deserialize, Serialize};
 
-use super::reference::{duplicate, duplicate_in, matches_project};
-use super::{JobClient, JobReference, Retry, relead};
-use crate::cancellation::{self, Operation};
-use crate::clients::DatasetKey;
+use super::reference::{duplicate, duplicate_in};
+use super::{JobClient, JobReference, MAX_LOOKUP_ATTEMPTS, Retry, relead};
+use crate::cancellation::{self, Operation, register_job};
 use crate::diag::diag;
 use crate::error::{
-    append_remedy, error, failure_reason, invalid_argument, invalid_data, job_name, with_job_link, with_job_verdict,
+    append_remedy, failure_reason, invalid_argument, invalid_data, job_name, with_job_link, with_job_verdict,
     with_remedy,
 };
 use crate::options::BigQueryDatabaseOption;
 use crate::rest::escape_url_component;
 use crate::rest::json::{decode_json, encode_json};
 use crate::rest::rejection::service_error;
-use crate::rest::request::{Request, RequestStart, send};
+use crate::rest::request::{Request, submit};
 use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, classify};
-use crate::runtime::DetachedTask;
 
-/// What [`JobClient::query`] got back.
-#[derive(Debug)]
-pub(crate) enum QueryAnswer {
-    /// The `jobs.query` response document.
-    Response(bytes::Bytes),
-    /// The job an earlier attempt created, which a replay's 409 named instead of answering.
-    Replayed(JobReference),
-}
+/// Bounds the search for a job across regions, credentials and every page included.
+const JOB_SEARCH_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Attempts to find a job after an ambiguous submission; an accepted job can take a moment to
-/// become visible to `jobs.get`.
-pub(crate) const MAX_RECONCILIATION_ATTEMPTS: u32 = 3;
+/// How far the local clock may run ahead of BigQuery's for the search to still find the job.
+const JOB_SEARCH_CLOCK_SKEW: Duration = Duration::from_secs(300);
 
-/// Bound the exceptional cross-region search, including credentials, pagination and the final
-/// job fetch. The page cap also bounds work if a service repeats pagination tokens.
-pub(super) const JOB_SEARCH_TIMEOUT: Duration = Duration::from_secs(30);
-pub(super) const MAX_JOB_SEARCH_PAGES: u32 = 100;
-pub(super) const JOB_SEARCH_CLOCK_SKEW: Duration = Duration::from_secs(300);
 /// An encoded `jobs.insert` request bound to its job ID.
 ///
 /// The body is encoded once and replayed byte for byte; private fields keep a retry from pairing
 /// the ID with another configuration.
 pub(crate) struct JobRequest {
-    pub(super) reference: JobReference,
-    dry_run: bool,
-    pub(super) body: bytes::Bytes,
+    reference: JobReference,
+    body: Bytes,
     /// The table the job writes, which its submission messages name. See [`Self::writing`].
     destination: Option<String>,
-    /// Where a job submitted without a location may be. See [`Self::locatable_in`].
-    pub(super) datasets: Vec<DatasetKey>,
 }
 
 impl JobRequest {
     /// Wraps the caller's compact configuration in the REST job envelope.
-    pub(crate) fn new<C: Serialize>(
-        reference: JobReference,
-        dry_run: bool,
-        configuration: &C,
-        what: &str,
-    ) -> Result<Self> {
+    pub(crate) fn new<C: Serialize>(reference: JobReference, configuration: &C, what: &str) -> Result<Self> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Envelope<'a, C> {
+            job_reference: &'a JobReference,
+            configuration: &'a C,
+        }
+
         if reference.project_id.is_empty() {
             return Err(invalid_argument(
                 "a BigQuery job submission requires a billing project ID",
             ));
         }
-        if reference.job_id.is_empty() {
-            return Err(invalid_argument(
-                "a BigQuery job submission requires a caller-generated job ID",
-            ));
-        }
         let body = encode_json(
-            &JobEnvelope {
+            &Envelope {
                 job_reference: &reference,
                 configuration,
             },
@@ -83,28 +78,14 @@ impl JobRequest {
         .into();
         Ok(Self {
             reference,
-            dry_run,
             body,
             destination: None,
-            datasets: Vec::new(),
         })
     }
 
     /// Names `destination`, the table the job writes, in its submission messages.
     pub(crate) fn writing(mut self, destination: impl std::fmt::Display) -> Self {
         self.destination = Some(destination.to_string());
-        self
-    }
-
-    /// Names the datasets, in order, whose locations may hold this job when it is submitted
-    /// without a location and the submission is ambiguous. BigQuery runs a job where the data it
-    /// reads or writes is, so these are where it most likely ran. See [`JobClient::insert`].
-    pub(crate) fn locatable_in(mut self, datasets: impl IntoIterator<Item = DatasetKey>) -> Self {
-        for dataset in datasets {
-            if !self.datasets.contains(&dataset) {
-                self.datasets.push(dataset);
-            }
-        }
         self
     }
 
@@ -116,209 +97,132 @@ impl JobRequest {
     pub(crate) fn body(&self) -> &[u8] {
         &self.body
     }
+
+    /// `job`, with the table it writes.
+    fn named(&self, mut job: String) -> String {
+        if let Some(destination) = &self.destination {
+            write!(job, " into {destination}").expect("writing to a String cannot fail");
+        }
+        job
+    }
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct JobEnvelope<'a, C> {
-    job_reference: &'a JobReference,
-    configuration: &'a C,
+/// A job BigQuery has, with its location, and the job resource that says so.
+pub(crate) type SubmittedJob = (JobReference, Bytes);
+
+/// What [`JobClient::query`] got back.
+#[derive(Debug)]
+pub(crate) enum QueryAnswer {
+    /// The `jobs.query` response document.
+    Response(Bytes),
+    /// The job an earlier attempt created, which a replay's 409 named instead of answering.
+    Replayed(JobReference),
 }
 
 impl JobClient {
-    /// Submits one JSON job and returns the response document for the caller's own projection.
+    /// Submits a job BigQuery only validates, and returns the job resource describing it.
     ///
-    /// A real job is registered for cancellation before the first POST. Retries resend the same
-    /// body and job ID, so a lost response cannot duplicate the job: BigQuery answers the replay
-    /// with 409, and fetching that job reconciles it as the original submission. A dry run creates
-    /// no job, so there is nothing to reconcile: its 409 is about what the job would write, such as
-    /// a `CREATE TABLE` of an existing table.
-    ///
-    /// A real job without a location runs where BigQuery infers, as `jobs.query` does, and the
-    /// answer names that location. See [`InferredSubmission`].
-    pub(crate) async fn insert(
+    /// No job is created, so nothing is registered for cancellation or looked for, and a 409 is
+    /// about what the job would write, such as a `CREATE TABLE` of an existing table.
+    pub(crate) async fn dry_run(
         &self,
         operation: Option<&Operation>,
         request: &JobRequest,
         what: &str,
-    ) -> Result<bytes::Bytes> {
-        // A dry run creates no job, so only a real submission names one.
-        let mut job = if request.dry_run {
-            format!("dry-run {what} job")
-        } else {
-            format!("{what} job {}", job_name(&request.reference))
-        };
-        if let Some(destination) = &request.destination {
-            write!(job, " into {destination}").expect("writing to a String cannot fail");
-        }
-        // `send` words transport failures from `send_context`; a rejection is the service's
-        // verdict on the job.
+    ) -> Result<Bytes> {
+        let job = request.named(format!("dry-run {what} job"));
         let send_context = format!("submit the BigQuery {job}");
         let error_context = format!("BigQuery rejected the {job}");
-        if !request.dry_run && request.reference.location.is_none() {
-            let submission = InferredSubmission {
-                client: self.clone(),
-                operation: operation.cloned(),
-                reference: request.reference.clone(),
-                body: request.body.clone(),
-                datasets: request.datasets.clone(),
-                what: what.to_owned(),
-                send_context,
-                error_context,
-                start: RequestStart::default(),
-                submitted_at: SystemTime::now(),
-            };
-            return submission.insert().await;
-        }
         let url = self.jobs_url(&request.reference);
-        if request.dry_run {
-            let plan = Retry::new(self.service_delays, &error_context);
-            return self
-                .retrying(operation, plan, &mut || {
-                    Request::post_json(&url, request.body.clone(), &send_context)
-                })
-                .await
-                .map_err(explain_oversized);
-        }
-        if let Some(operation) = operation {
-            operation.register_provisional_job(&request.reference)?;
-        }
-        // A submission that stops with no attempt that may have created the job withdraws its
-        // identity rather than confirming it. Each attempt has its own start signal, so one that
-        // cannot connect after a refusal still proves nothing was created.
-        let mut may_exist = false;
-        for attempt in 1..=MAX_ATTEMPTS {
-            let start = RequestStart::default();
-            let response = send(
-                operation,
-                &self.credentials,
-                &self.http,
-                Request::post_json(&url, request.body.clone(), &send_context).with_start_signal(&start),
-            )
-            .await;
-            may_exist |= may_have_created(&start, &response);
-            let (class, failure) = match response {
-                Ok((reqwest::StatusCode::CONFLICT, body)) => (RetryClass::Final, existing_job(&send_context, &body)),
-                Err(failure) if failure.status == Status::Cancelled => {
-                    // A cancel that raced job visibility may have received 404; confirming the
-                    // identity now that the submission has stopped gives it one more try, and the
-                    // operation suppresses a duplicate cancel.
-                    let _ = cancellation::register_job(operation, &request.reference, !may_exist);
-                    return Err(failure);
-                }
-                answer => match classify_submission(answer, &error_context) {
-                    Ok(body) => {
-                        cancellation::register_job(operation, &request.reference, false)?;
-                        return Ok(body);
-                    }
-                    Err(rejected) => rejected,
-                },
-            };
-            if class == RetryClass::Final || attempt == MAX_ATTEMPTS {
-                if !may_exist {
-                    let _ = cancellation::register_job(operation, &request.reference, true);
-                    return Err(with_job_verdict(failure, "not_created"));
-                }
-                // A 409 says the job exists. Any other answer is about the last attempt alone,
-                // not an earlier one whose answer was lost, so the job is looked for either way.
-                cancellation::register_job(operation, &request.reference, false)?;
-                return self
-                    .reconcile_submission(operation, &request.reference, what, Some(failure))
-                    .await
-                    .map_err(|mut failure| {
-                        relead(&mut failure, &error_context, &format!("failed to {send_context}"));
-                        may_still_run(failure, &request.reference, false)
-                    });
-            }
-            diag!(
-                Debug,
-                "retrying an ambiguous BigQuery job submission with the same job ID {} after \
-                 attempt {attempt} ({:?})",
-                request.reference.job_id,
-                failure.status
-            );
-            if let Err(cancelled) = cancellation::sleep(operation, self.service_delays.delay(class, attempt)).await {
-                // A POST before this backoff may have been accepted, and a visibility-raced
-                // cancel then gets its one post-confirmation generation.
-                let _ = cancellation::register_job(operation, &request.reference, !may_exist);
-                return Err(cancelled);
-            }
-        }
-        unreachable!("the bounded insert loop returns on its final attempt")
+        let plan = Retry::new(self.service_delays, &error_context);
+        self.retrying(operation, plan, &mut || {
+            Request::post_json(&url, request.body.clone(), &send_context)
+        })
+        .await
+        .map_err(explain_oversized)
     }
 
-    /// Submits one encoded `jobs.query` request, replaying the exact request ID and body after an
-    /// ambiguous transport failure.
+    /// Submits a job, which is registered with `operation` once BigQuery has it.
+    ///
+    /// A job without a location runs where the data it reads or writes is. The reference returned
+    /// names that location, which every later request about the job must carry.
+    pub(crate) async fn insert(
+        &self,
+        operation: Option<&Operation>,
+        request: JobRequest,
+        what: &'static str,
+    ) -> Result<SubmittedJob> {
+        let insertion = Insertion {
+            client: self.clone(),
+            operation: operation.cloned(),
+            request,
+            what,
+        };
+        match operation {
+            Some(operation) => operation.submit(Box::pin(insertion.run())).await,
+            None => insertion.run().await,
+        }
+    }
+
+    /// Submits one encoded `jobs.query` request.
     ///
     /// BigQuery answers a replay of a submission that created a job with 409 `duplicate` naming
     /// that job, not with its results, so a replay's 409 is the job to read instead. A first
-    /// attempt's 409 is a request ID collision and stays an error.
+    /// attempt's 409 is the statement's own failure, such as a `CREATE TABLE` of an existing table.
     ///
     /// A 403 `responseTooLarge` (a result row over 20 MiB) also comes from a query that ran and
     /// kept its job, so it is replayed once to name that job, whose rows only Storage Read can
     /// return.
     ///
-    /// Sends ungated so a cancelled caller can retain the answer and cancel its job. After a
-    /// definitive rejection, cancellation stops retries; ambiguous attempts still recover the job.
+    /// A cancel ends the attempts until one may have run the statement. Only a replay names the
+    /// job then, so the attempts continue, for a caller that uses [`Operation::submit`].
     pub(crate) async fn query(
         &self,
         operation: Option<&Operation>,
         project_id: &str,
-        body: bytes::Bytes,
-        start: &RequestStart,
+        body: Bytes,
     ) -> Result<QueryAnswer> {
         let url = format!("{}/{}/queries", self.projects, escape_url_component(project_id));
-        // A transport failure is a failure to submit; an error document is BigQuery rejecting the
-        // query.
         let send_context = "submit the BigQuery jobs.query request";
-        let error_context = "BigQuery rejected the query";
-        // A caller that resubmits uses a new request ID, so it would run the statement again if an
-        // attempt that got no verdict ran it. An answer to a replay is about the replay alone.
-        let warn_it_may_have_run = |failure: &mut adbc_core::error::Error| {
-            relead(failure, error_context, &format!("failed to {send_context}"));
-            append_remedy(
-                failure,
-                "BigQuery may still have run this statement; check before running it again",
-            );
-        };
+        let rejected = "BigQuery rejected the query";
         let mut replayed_too_large = false;
-        let mut may_exist = false;
-        for attempt in 1..=MAX_ATTEMPTS {
-            if !may_exist && let Some(operation) = operation {
-                operation.check()?;
-            }
+        let mut may_have_run = false;
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let operation = operation.filter(|_| !may_have_run);
             let request = Request::post_json(&url, body.clone(), send_context)
                 .with_query_result()
-                .with_start_signal(start);
-            let response = send(None, &self.credentials, &self.http, request).await;
-            may_exist |= may_have_created(start, &response);
+                .run_to_answer();
+            let submission = submit(operation, &self.credentials, &self.http, request).await;
+            may_have_run |= submission.may_have_created();
             if attempt > 1
-                && let Ok((reqwest::StatusCode::CONFLICT, body)) = &response
+                && let Ok((StatusCode::CONFLICT, body)) = &submission.answer
                 && let Some(job) = duplicate_in(body, project_id)
             {
                 return Ok(QueryAnswer::Replayed(job));
             }
-            let (class, mut failure) = match classify_submission(response, error_context) {
+            let (class, mut failure) = match classify(submission.answer, rejected) {
                 Ok(body) => return Ok(QueryAnswer::Response(body)),
-                Err(rejected) => rejected,
+                Err((class, failure)) => (class, explain_oversized(failure)),
             };
             if !replayed_too_large && attempt < MAX_ATTEMPTS && failure_reason(&failure) == Some("responseTooLarge") {
                 replayed_too_large = true;
-                may_exist = true;
+                may_have_run = true;
                 continue;
             }
-            // Attempts that were refused or never sent ran nothing, so a cancel now must not keep
-            // the submission going, nor a later failure warn that the statement may have run.
-            if !may_exist {
-                start.clear();
-            }
             if class == RetryClass::Final || attempt == MAX_ATTEMPTS {
-                // A stopped query (at its job timeout, for example) was accepted, not rejected.
-                // `stopped` is always final.
                 if failure_reason(&failure) == Some("stopped") {
-                    relead(&mut failure, error_context, "BigQuery stopped the query");
-                } else if attempt > 1 && may_exist {
-                    warn_it_may_have_run(&mut failure);
+                    // A query stopped at its job timeout, for example, was accepted.
+                    relead(&mut failure, rejected, "BigQuery stopped the query");
+                } else if attempt > 1 && may_have_run {
+                    // The answer to a replay is about the replay alone, and a caller that resubmits
+                    // uses a new request ID, which would run the statement again.
+                    relead(&mut failure, rejected, &format!("failed to {send_context}"));
+                    append_remedy(
+                        &mut failure,
+                        "BigQuery may still have run this statement; check before running it again",
+                    );
                 }
                 return Err(failure);
             }
@@ -328,513 +232,205 @@ impl JobClient {
                  after attempt {attempt} ({:?})",
                 failure.status
             );
-            cancellation::sleep(
-                operation.filter(|_| !may_exist),
-                self.service_delays.delay(class, attempt),
-            )
-            .await?;
+            let operation = operation.filter(|_| !may_have_run);
+            cancellation::sleep(operation, self.service_delays.delay(class, attempt)).await?;
         }
-        unreachable!("the bounded jobs.query loop returns on its final attempt")
     }
 
-    /// Fetches a job whose submission answer was ambiguous, retrying through propagation delay
-    /// and transient failures. If the job never appears, `invisible` is returned, usually the
-    /// original submission failure, or else the last `NOT_FOUND`. Any other final failure is
-    /// returned as is, since the outcome is still unknown.
-    pub(crate) async fn reconcile_submission(
+    /// Fetches `reference`, which names its location, after a submission that may have created the
+    /// job ended in `failure`. Returns that failure, saying the job may still run, if the job
+    /// cannot be fetched.
+    pub(crate) async fn recover(
         &self,
         operation: Option<&Operation>,
         reference: &JobReference,
         what: &str,
-        invisible: Option<adbc_core::error::Error>,
-    ) -> Result<bytes::Bytes> {
+        failure: Error,
+    ) -> Result<Bytes> {
+        self.find(operation, reference, what).await.map_err(|lookup| {
+            if lookup.status == Status::Cancelled {
+                return lookup;
+            }
+            may_still_run(failure, reference)
+        })
+    }
+
+    /// `jobs.get` of a job that may exist, retrying a 404 for as long as a job takes to appear.
+    async fn find(&self, operation: Option<&Operation>, reference: &JobReference, what: &str) -> Result<Bytes> {
         let url = self.job_url(reference, "");
-        let send_context = format!(
-            "reconcile the submission of BigQuery {what} job {}",
-            job_name(reference)
-        );
+        let send_context = format!("look for BigQuery {what} job {}", job_name(reference));
         let error_context = format!("failed to {send_context}");
         let plan = Retry {
-            attempts: MAX_RECONCILIATION_ATTEMPTS,
-            invisible,
+            attempts: MAX_LOOKUP_ATTEMPTS,
             ..Retry::for_job(self.prompt_delays, &error_context)
         };
         self.retrying(operation, plan, &mut || Request::get(&url, &send_context))
             .await
+            .inspect_err(|failure| {
+                diag!(
+                    Debug,
+                    "did not find BigQuery {what} job {} (status {:?})",
+                    job_name(reference),
+                    failure.status
+                );
+            })
     }
 }
 
-/// Whether the submission attempt answered by `response` may have created the job, or the table
-/// a `tables.insert` creates.
-///
-/// It did not if no attempt reached BigQuery, which one still minting its token or failing to
-/// connect has not, or if BigQuery refused it outright: a 4xx other than 409 (the job exists)
-/// and 408 (the request may have been read whole), including the 401 `send` turns into an error
-/// to add its remedy. A 5xx is ambiguous. A `start` shared across attempts must be cleared while
-/// none may have created the job, or a later attempt that never reaches BigQuery reads as one
-/// that may have.
-pub(crate) fn may_have_created(start: &RequestStart, response: &Result<(reqwest::StatusCode, bytes::Bytes)>) -> bool {
-    let refused = match response {
-        Ok((status, _)) => {
-            status.is_client_error()
-                && *status != reqwest::StatusCode::CONFLICT
-                && *status != reqwest::StatusCode::REQUEST_TIMEOUT
-        }
-        Err(failure) => failure.vendor_code == 401,
-    };
-    start.started() && !refused
+/// One `jobs.insert`, owning its state so that it can outlive a cancelled caller.
+struct Insertion {
+    client: JobClient,
+    operation: Option<Operation>,
+    request: JobRequest,
+    what: &'static str,
 }
 
-/// A submission's 409: BigQuery says the job exists, created by an earlier attempt whose answer
-/// was lost. That is no rejection, and what became of the job is unknown until it is fetched, so
-/// it reads as a failure to submit, with [`Status::Unknown`]. `send_context` names the attempt.
-pub(crate) fn existing_job(send_context: &str, body: &[u8]) -> adbc_core::error::Error {
-    let mut failure = service_error(
-        &format!("failed to {send_context}"),
-        reqwest::StatusCode::CONFLICT,
-        body,
-    );
-    failure.status = Status::Unknown;
-    failure
-}
-
-/// [`classify`] for a `jobs.query` or `jobs.insert` submission. See [`explain_oversized`].
-fn classify_submission(
-    answer: Result<(reqwest::StatusCode, bytes::Bytes)>,
-    context: &str,
-) -> std::result::Result<bytes::Bytes, (RetryClass, adbc_core::error::Error)> {
-    classify(answer, context).map_err(|(class, failure)| (class, explain_oversized(failure)))
-}
-
-/// Says what to change about a submission over BigQuery's 10 MB cap on a query request, SQL and
-/// parameter values included. Google's front end refuses a larger body with an HTML 413 before
-/// BigQuery reads it, so the rejection has no message of its own. Other requests are capped
-/// differently, or cannot come near it, and keep the plain rejection.
-fn explain_oversized(mut failure: adbc_core::error::Error) -> adbc_core::error::Error {
-    if failure.vendor_code == 413 {
-        append_remedy(
-            &mut failure,
-            "BigQuery accepts at most 10 MB per query request, SQL and parameter values \
-             included; shorten the SQL, bind smaller values, or load large values with bulk \
-             ingest",
-        );
-    }
-    failure
-}
-
-/// `failure` ended the recovery of a submitted job, which `reference` names as far as it is known
-/// and which may still run, so the failure says so and links the job. `set_location` adds that a
-/// configured location avoids the search. A cancellation is returned as is: it stopped the
-/// recovery, and the operation cancels the job.
-pub(crate) fn may_still_run(
-    failure: adbc_core::error::Error,
-    reference: &JobReference,
-    set_location: bool,
-) -> adbc_core::error::Error {
-    if failure.status == Status::Cancelled {
-        return failure;
-    }
-    let mut remedy = format!(
-        "BigQuery may still run job {}; recovery did not complete; check the job before running \
-         it again",
-        job_name(reference)
-    );
-    if set_location {
-        remedy.push_str(", or set ");
-        remedy.push_str(BigQueryDatabaseOption::Location.as_str());
-    }
-    with_job_link(with_remedy(failure, &remedy), Some(reference))
-}
-
-/// A real `jobs.insert` without a location, which BigQuery runs where the data it reads or writes
-/// is. Its answer names that location, and every later request about the job carries it.
-///
-/// When the answer is lost, the job is found without a new submission, stopping at the first
-/// step that works:
-///
-/// 1. The retries replay the identical request, whose 409 names the job as
-///    `project:location.job`. Job IDs are unique per location, and the identical request infers
-///    the same location.
-/// 2. `jobs.get` without a location, which finds a job in the `US` or `EU` multi-region.
-/// 3. `jobs.get` in the location of each [`JobRequest::locatable_in`] dataset.
-/// 4. `jobs.list` of the caller's recent jobs across regions, matching the exact job ID.
-///
-/// Otherwise BigQuery may still run the job, and the failure names it.
-///
-/// The submission owns its state and no request waits on the caller's operation, so a cancelled
-/// caller can leave it to finish in the background: only its answer can say where the job to
-/// cancel is. A cancelled submission is never sent again, since that could only start a job to
-/// cancel.
-pub(super) struct InferredSubmission {
-    pub(super) client: JobClient,
-    /// The caller's operation, which no request waits on. It stops resubmission once cancelled,
-    /// and learns the job's identity as soon as a listing finds it.
-    pub(super) operation: Option<Operation>,
-    pub(super) reference: JobReference,
-    pub(super) body: bytes::Bytes,
-    pub(super) datasets: Vec<DatasetKey>,
-    pub(super) what: String,
-    /// How [`JobClient::insert`] names a failure to send an attempt, and BigQuery refusing one.
-    pub(super) send_context: String,
-    pub(super) error_context: String,
-    /// Set while an attempt is being sent, and from the first that may have created the job.
-    pub(super) start: RequestStart,
-    /// Bounds the jobs.list search even if submission retries take a long time.
-    pub(super) submitted_at: SystemTime,
-}
-
-/// Why an [`InferredSubmission`] has no job with a known location.
-#[derive(Debug)]
-pub(super) struct Unlocated {
-    pub(super) failure: adbc_core::error::Error,
-    /// Whether BigQuery may have accepted the job, which may then still run.
-    pub(super) job_may_exist: bool,
-}
-
-impl Unlocated {
-    fn into_failure(self) -> adbc_core::error::Error {
-        if self.job_may_exist {
-            self.failure
-        } else {
-            with_job_verdict(self.failure, "not_created")
-        }
-    }
-}
-
-/// The job's identity with its location, and the job resource that named it.
-type Found = (JobReference, bytes::Bytes);
-type Located = std::result::Result<Found, Unlocated>;
-
-impl InferredSubmission {
-    /// Submits the job for a caller waiting under its operation.
-    async fn insert(self) -> Result<bytes::Bytes> {
-        let Some(operation) = self.operation.clone() else {
-            return self.run().await.map(|(_, body)| body).map_err(Unlocated::into_failure);
-        };
-        // Until the location is known, a cancel addresses the job without one, which reaches a
-        // job in the US or EU multi-region. The located identity replaces it.
-        operation.register_provisional_job(&self.reference)?;
-        let start = self.start.clone();
-        let reference = self.reference.clone();
-        let what = self.what.clone();
-        let mut running = Box::pin(self.run());
-        tokio::select! {
-            biased;
-            () = operation.cancelled() => {
-                if start.started() {
-                    let operation = operation.clone();
-                    let task: DetachedTask = Box::pin(async move {
-                        match running.await {
-                            // Registration sees the cancelled operation and cancels the job.
-                            Ok((located, _)) => {
-                                let _ = operation.register_job(&located);
-                            }
-                            // Service error messages may contain SQL, so only the status.
-                            Err(unlocated) if unlocated.job_may_exist => diag!(
-                                Warn,
-                                "the cancelled BigQuery {what} job {} may keep running and \
-                                 billing: the driver could not recover the submitted job \
-                                 (status {:?})",
-                                job_name(&reference),
-                                unlocated.failure.status
-                            ),
-                            Err(_) => {}
-                        }
-                    });
-                    tokio::spawn(task);
-                } else {
-                    let _ = operation.register_completed_job(&reference);
-                }
-                Err(operation.cancelled_error())
-            }
-            located = &mut running => {
-                let (located, body) = located.map_err(|unlocated| {
-                    if !unlocated.job_may_exist {
-                        let _ = operation.register_completed_job(&reference);
-                    }
-                    unlocated.into_failure()
-                })?;
-                operation.register_job(&located)?;
-                Ok(body)
-            }
-        }
-    }
-
-    async fn run(self) -> Located {
-        let url = self.client.jobs_url(&self.reference);
-        let mut attempt = 0;
+impl Insertion {
+    async fn run(self) -> Result<SubmittedJob> {
+        let Self {
+            client,
+            operation,
+            request,
+            what,
+        } = &self;
+        let operation = operation.as_ref();
+        let job = request.named(format!("{what} job {}", job_name(&request.reference)));
+        let send_context = format!("submit the BigQuery {job}");
+        let failed = format!("failed to {send_context}");
+        let rejected = format!("BigQuery rejected the {job}");
+        let url = client.jobs_url(&request.reference);
+        let submitted_at = SystemTime::now();
         let mut may_exist = false;
-        let failure = loop {
+        let mut attempt = 0;
+        // The failure that ended the attempts, and the job as a 409 named it.
+        let (failure, named) = loop {
             attempt += 1;
-            let request =
-                Request::post_json(&url, self.body.clone(), &self.send_context).with_start_signal(&self.start);
-            let response = send(None, &self.client.credentials, &self.client.http, request).await;
-            may_exist |= may_have_created(&self.start, &response);
-            // As in `JobClient::query`: until an attempt may have created the job, a cancel or a
-            // retry that is never sent finds nothing started.
-            if !may_exist {
-                self.start.clear();
-            }
-            let (class, failure) = match response {
-                Ok((reqwest::StatusCode::CONFLICT, body)) => {
-                    let failure = existing_job(&self.send_context, &body);
-                    let Some(located) = duplicate(&body, &self.reference) else {
-                        break failure;
-                    };
-                    // Keep the known location cancellable even if fetching the job fails.
-                    let _ = cancellation::register_job(self.operation.as_ref(), &located, false);
-                    // The job exists there, so one that never appears there is still the
-                    // original submission's failure.
-                    return self
-                        .client
-                        .reconcile_submission(None, &located, &self.what, Some(failure))
-                        .await
-                        .and_then(|body| found(&located, body))
-                        .map_err(|failure| self.unrecovered(failure, &located));
+            let sending = Request::post_json(&url, request.body.clone(), &send_context).run_to_answer();
+            let submission = submit(operation, &client.credentials, &client.http, sending).await;
+            may_exist |= submission.may_have_created();
+            let answer = match submission.answer {
+                Ok((StatusCode::CONFLICT, body)) => {
+                    break (existing_job(&send_context, &body), duplicate(&body, &request.reference));
                 }
-                answer => match classify_submission(answer, &self.error_context) {
-                    Ok(body) => {
-                        let response = "the BigQuery jobs.insert response";
-                        return match located_by(&self.reference, &body, response) {
-                            Ok(located) => Ok((located, body)),
-                            // Accepted, but the answer does not say where.
-                            Err(failure) => self.locate(failure).await,
-                        };
-                    }
-                    Err(rejected) => rejected,
-                },
+                // A refusal is no verdict on an earlier attempt that may have created the job.
+                answer => classify(answer, if may_exist { &failed } else { &rejected }),
             };
-            // A refusal is no verdict on an earlier attempt that may have created the job, so it
-            // ends the attempts as exhaustion does.
-            if class == RetryClass::Final || attempt == MAX_ATTEMPTS || self.cancelled() {
-                break failure;
+            let (class, failure) = match answer {
+                Ok(body) => match located_by(&request.reference, &body, "the BigQuery jobs.insert response") {
+                    Ok(reference) => {
+                        register_job(operation, &reference, false)?;
+                        return Ok((reference, body));
+                    }
+                    Err(failure) => break (failure, None),
+                },
+                Err((class, failure)) => (class, explain_oversized(failure)),
+            };
+            if class == RetryClass::Final || attempt == MAX_ATTEMPTS {
+                break (failure, None);
             }
             diag!(
                 Debug,
-                "retrying an ambiguous BigQuery job submission without a location, with the same \
-                 job ID {}, after attempt {attempt} ({:?})",
-                self.reference.job_id,
+                "retrying a BigQuery job submission with the same job ID {} after attempt {attempt} ({:?})",
+                request.reference.job_id,
                 failure.status
             );
-            tokio::time::sleep(self.client.service_delays.delay(class, attempt)).await;
-            if self.cancelled() {
-                break failure;
+            // A cancelled submission is not sent again: that could only start a job to cancel.
+            if let Err(cancelled) = cancellation::sleep(operation, client.service_delays.delay(class, attempt)).await {
+                break (cancelled, None);
             }
         };
         if !may_exist {
-            return Err(Unlocated {
-                failure,
-                job_may_exist: false,
-            });
+            return Err(with_job_verdict(failure, "not_created"));
         }
-        self.locate(failure).await
-    }
-
-    fn cancelled(&self) -> bool {
-        self.operation.as_ref().is_some_and(Operation::is_cancelled)
-    }
-
-    /// Finds a job that BigQuery may have accepted, at steps 2–4 of [`InferredSubmission`]. If no
-    /// step finds it, `original` is reported, and if one fails, its failure; either way the job
-    /// may still run.
-    async fn locate(&self, original: adbc_core::error::Error) -> Located {
-        self.search()
-            .await?
-            .ok_or_else(|| self.unrecovered(original, &self.reference))
-    }
-
-    /// `failure` ended recovery of the job, which `reference` names as far as it is known and
-    /// which may still run.
-    fn unrecovered(&self, mut failure: adbc_core::error::Error, reference: &JobReference) -> Unlocated {
-        // The last attempt's rejection is no verdict on the earlier ones.
-        relead(
-            &mut failure,
-            &self.error_context,
-            &format!("failed to {}", self.send_context),
-        );
-        Unlocated {
-            failure: may_still_run(failure, reference, true),
-            job_may_exist: true,
+        let mut reference = named
+            .filter(|_| request.reference.location.is_none())
+            .unwrap_or_else(|| request.reference.clone());
+        let found = self.recover(&mut reference, submitted_at).await;
+        // A job that was not found may run all the same, so it is cancelled like any other.
+        let _ = register_job(operation, &reference, false);
+        match found {
+            Some(body) => Ok((reference, body)),
+            None => Err(may_still_run(failure, &reference)),
         }
     }
 
-    /// Steps 2–4: the job with its location and resource, `None` if no step found it, or the
-    /// failure that ended the search.
-    async fn search(&self) -> std::result::Result<Option<Found>, Unlocated> {
-        let unrecovered = |failure| self.unrecovered(failure, &self.reference);
-        let job = self.fetch(&self.reference).await.map_err(unrecovered)?;
-        if job.is_some() {
-            return Ok(job);
+    /// Finds a job that an attempt may have created, completing `reference` with what BigQuery says
+    /// about it. No step waits on the operation: a cancelled one needs the job to cancel it.
+    async fn recover(&self, reference: &mut JobReference, submitted_at: SystemTime) -> Option<Bytes> {
+        // Without a location, `jobs.get` looks in the US and EU multi-regions.
+        let mut body = self.client.find(None, reference, self.what).await.ok();
+        if body.is_none() && reference.location.is_none() {
+            *reference = tokio::time::timeout(JOB_SEARCH_TIMEOUT, self.find_location(submitted_at))
+                .await
+                .ok()??;
+            body = self.client.find(None, reference, self.what).await.ok();
         }
-        if let Some(locations) = &self.client.dataset_locations {
-            let mut searched = Vec::with_capacity(self.datasets.len());
-            for dataset in &self.datasets {
-                let location = match locations.get(None, dataset).await {
-                    Ok(location) => location,
-                    Err(failure) => {
-                        diag!(
-                            Debug,
-                            "could not look for BigQuery job {} in the location of dataset {}.{} \
-                             (status {:?})",
-                            job_name(&self.reference),
-                            dataset.0,
-                            dataset.1,
-                            failure.into_error("").status
-                        );
-                        continue;
-                    }
-                };
-                // The lookup without a location already searched the multi-regions.
-                if location.eq_ignore_ascii_case("US")
-                    || location.eq_ignore_ascii_case("EU")
-                    || searched.contains(&location)
-                {
-                    continue;
-                }
-                let candidate = JobReference::new(
-                    &self.reference.project_id,
-                    Some(&location),
-                    self.reference.job_id.clone(),
-                );
-                searched.push(location);
-                let job = self.fetch(&candidate).await.map_err(unrecovered)?;
-                if job.is_some() {
-                    return Ok(job);
-                }
-            }
-        }
-        self.locate_by_listing().await
+        let body = body?;
+        *reference = located_by(reference, &body, "the BigQuery jobs.get response").ok()?;
+        Some(body)
     }
 
-    /// `jobs.get` of `candidate`: the job with the location it names, or `None` if it is not
-    /// there.
-    async fn fetch(&self, candidate: &JobReference) -> Result<Option<Found>> {
-        match self
-            .client
-            .reconcile_submission(None, candidate, &self.what, None)
-            .await
-        {
-            Ok(body) => found(candidate, body).map(Some),
-            Err(failure) if failure.status == Status::NotFound => Ok(None),
-            Err(failure) => Err(failure),
+    /// Looks for the job among the caller's recent jobs in every region, which needs no permission
+    /// beyond the one to submit them.
+    async fn find_location(&self, submitted_at: SystemTime) -> Option<JobReference> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct RecentJobs {
+            #[serde(default)]
+            jobs: Vec<NamedJob>,
+            #[serde(default)]
+            next_page_token: String,
         }
-    }
 
-    /// Step 4. A failure names the job as far as the listing identified it.
-    pub(super) async fn locate_by_listing(&self) -> std::result::Result<Option<Found>, Unlocated> {
-        let mut reference = self.reference.clone();
-        tokio::time::timeout(JOB_SEARCH_TIMEOUT, self.search_recent_jobs(&mut reference))
-            .await
-            .unwrap_or_else(|_| {
-                Err(error(
-                    format!(
-                        "BigQuery job location search deadline exceeded after {} s",
-                        JOB_SEARCH_TIMEOUT.as_secs()
-                    ),
-                    Status::Timeout,
-                ))
-            })
-            .map_err(|failure| self.unrecovered(failure, &reference))
-    }
-
-    /// Listing the caller's jobs needs no extra IAM permission or location. Keep it independent
-    /// of local cancellation: finding the reference lets us cancel remotely.
-    async fn search_recent_jobs(&self, resolved: &mut JobReference) -> Result<Option<Found>> {
-        let earliest = self
-            .submitted_at
+        let client = &self.client;
+        let requested = &self.request.reference;
+        let earliest = submitted_at
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .saturating_sub(JOB_SEARCH_CLOCK_SKEW)
             .as_millis();
         let base = format!(
             "{}?allUsers=false&projection=minimal&maxResults=100&minCreationTime={earliest}",
-            self.client.jobs_url(&self.reference)
+            client.jobs_url(requested)
         );
-        let send_context = format!("find the location of BigQuery job {}", job_name(&self.reference));
+        let send_context = format!("find the location of BigQuery job {}", job_name(requested));
         let error_context = format!("failed to {send_context}");
-        let mut pages = 0;
-        for scan in 1..=MAX_RECONCILIATION_ATTEMPTS {
-            let mut page_token = String::new();
+        // A complete listing may lack a job just created, or one in a region out of reach.
+        for scan in 1..=MAX_LOOKUP_ATTEMPTS {
+            let mut url = base.clone();
             loop {
-                if pages == MAX_JOB_SEARCH_PAGES {
-                    return Err(error(
-                        format!("{error_context}: jobs.list exceeded the page limit"),
-                        Status::IO,
-                    ));
-                }
-                pages += 1;
-                let url = if page_token.is_empty() {
-                    base.clone()
-                } else {
-                    format!("{base}&pageToken={}", escape_url_component(&page_token))
-                };
-                let plan = Retry::new(self.client.prompt_delays, &error_context);
-                let body = self
-                    .client
+                let plan = Retry::new(client.prompt_delays, &error_context);
+                let page = client
                     .retrying(None, plan, &mut || Request::get(&url, &send_context))
-                    .await?;
-                let page: RecentJobs = decode_json(&body, "the BigQuery jobs.list response")?;
-                for job in page.jobs {
-                    let Some(reference) = job.job_reference else {
-                        continue;
-                    };
-                    if reference.job_id != self.reference.job_id
-                        || !matches_project(&self.reference.project_id, &reference.project_id)
-                    {
-                        continue;
-                    }
-                    let located = self
-                        .reference
-                        .confirm(Some(&reference), "the BigQuery jobs.list response")?;
-                    if located.location.is_none() {
-                        continue;
-                    }
-                    *resolved = located;
-                    // A subsequent jobs.get failure must not prevent cancelling the job whose
-                    // identity we now know. Registration also handles an already-cancelled caller.
-                    let _ = cancellation::register_job(self.operation.as_ref(), resolved, false);
-                    let body = self
-                        .client
-                        .reconcile_submission(None, resolved, &self.what, None)
-                        .await?;
-                    return found(resolved, body).map(Some);
+                    .await
+                    .and_then(|body| decode_json::<RecentJobs>(&body, "the BigQuery jobs.list response"))
+                    .inspect_err(|failure| diag!(Debug, "{error_context} (status {:?})", failure.status))
+                    .ok()?;
+                let found = page.jobs.into_iter().filter_map(|job| job.job_reference).find(|job| {
+                    requested.matches_identity(job) && job.location.as_ref().is_some_and(|name| !name.is_empty())
+                });
+                if found.is_some() {
+                    return found;
                 }
-                page_token = page.next_page_token;
-                if page_token.is_empty() {
+                if page.next_page_token.is_empty() {
                     break;
                 }
+                url = format!("{base}&pageToken={}", escape_url_component(&page.next_page_token));
             }
-            // A just-created job, or a temporarily unreachable region, may be absent from a
-            // complete listing. Retry the scan without ever resubmitting the cancelled job.
-            if scan < MAX_RECONCILIATION_ATTEMPTS {
-                tokio::time::sleep(self.client.prompt_delays.delay(RetryClass::Transient, scan)).await;
+            if scan < MAX_LOOKUP_ATTEMPTS {
+                tokio::time::sleep(client.prompt_delays.delay(RetryClass::Transient, scan)).await;
             }
         }
-        Ok(None)
+        None
     }
 }
 
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RecentJobs {
-    #[serde(default)]
-    jobs: Vec<NamedJob>,
-    #[serde(default)]
-    next_page_token: String,
-}
-
 /// A job resource, reduced to the identity it names.
-#[derive(serde::Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct NamedJob {
     #[serde(default)]
     job_reference: Option<JobReference>,
-}
-
-/// `candidate`, which a fetched job resource `body` describes, with the location it names.
-fn found(candidate: &JobReference, body: bytes::Bytes) -> Result<Found> {
-    let located = located_by(candidate, &body, "the BigQuery jobs.get response")?;
-    Ok((located, body))
 }
 
 /// The identity `body`, a job resource for `requested`, gives the job, which must name its
@@ -850,3 +446,46 @@ fn located_by(requested: &JobReference, body: &[u8], response: &str) -> Result<J
     }
     Ok(located)
 }
+
+/// A submission's 409: BigQuery says the job exists, created by an earlier attempt whose answer
+/// was lost. That is no rejection, and what became of the job is unknown until it is fetched, so
+/// it reads as a failure to submit, with [`Status::Unknown`]. `send_context` names the attempt.
+pub(crate) fn existing_job(send_context: &str, body: &[u8]) -> Error {
+    let mut failure = service_error(&format!("failed to {send_context}"), StatusCode::CONFLICT, body);
+    failure.status = Status::Unknown;
+    failure
+}
+
+/// Says what to change about a submission over BigQuery's 10 MB cap on a query request, SQL and
+/// parameter values included. Google's front end refuses a larger body with an HTML 413 before
+/// BigQuery reads it, so the rejection has no message of its own. Other requests are capped
+/// differently, or cannot come near it, and keep the plain rejection.
+fn explain_oversized(mut failure: Error) -> Error {
+    if failure.vendor_code == 413 {
+        append_remedy(
+            &mut failure,
+            "BigQuery accepts at most 10 MB per query request, SQL and parameter values \
+             included; shorten the SQL, bind smaller values, or load large values with bulk \
+             ingest",
+        );
+    }
+    failure
+}
+
+/// `failure` ended the submission of job `reference`, which may still run and could not be found.
+/// With its location unknown, configuring one would have told where to look.
+pub(crate) fn may_still_run(failure: Error, reference: &JobReference) -> Error {
+    let mut remedy = format!(
+        "BigQuery may still run job {}; recovery did not complete; check the job before running \
+         it again",
+        job_name(reference)
+    );
+    if reference.location.is_none() {
+        write!(remedy, ", or set {}", BigQueryDatabaseOption::Location.as_str())
+            .expect("writing to a String cannot fail");
+    }
+    with_job_link(with_remedy(failure, &remedy), Some(reference))
+}
+
+#[cfg(test)]
+mod tests;

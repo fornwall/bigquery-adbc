@@ -426,14 +426,9 @@ fn googlesql_string_literal(value: &str) -> String {
 /// transaction's data. Without one, or when it cannot be read, BigQuery's default applies.
 fn dataset_location(context: &ExecutionContext, dataset: &DatasetKey) -> Option<Arc<str>> {
     context
-        .state
-        .dataset_locations(&context.runtime)
-        .and_then(|locations| {
-            context
-                .runtime
-                .block_on(locations.get(None, dataset))
-                .map_err(|failure| failure.into_error(""))
-        })
+        .runtime
+        .block_on(context.state.find_dataset_location(&context.runtime, None, dataset))
+        .map_err(|failure| failure.into_error(""))
         .inspect_err(|failure| {
             diag!(
                 Debug,

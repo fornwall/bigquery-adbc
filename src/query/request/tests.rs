@@ -89,7 +89,7 @@ fn parameter(name: Option<&str>, value: &str) -> QueryParameter {
 #[test]
 fn default_query_is_the_exact_compact_jobs_query_body() {
     let plan = simple_plan(&StatementQueryOptions::default());
-    assert!(!plan.inserts_job());
+    assert!(!plan.job_id().is_some());
     assert_eq!(
         request_body(&plan),
         json!({
@@ -136,7 +136,7 @@ fn jobs_query_preserves_every_shared_option_and_required_job_mode() {
         QueryJobCreation::Required,
     );
     plan.sql = sql.as_str().into();
-    assert!(!plan.inserts_job());
+    assert!(!plan.job_id().is_some());
     assert_eq!(
         request_body(&plan),
         json!({
@@ -196,7 +196,7 @@ fn each_job_only_option_selects_jobs_insert() {
         },
     ];
     for options in &forcing_options {
-        assert!(simple_plan(options).inserts_job(), "{options:?}");
+        assert!(simple_plan(options).job_id().is_some(), "{options:?}");
     }
 }
 
@@ -269,7 +269,7 @@ fn jobs_insert_is_the_exact_compact_job_envelope() {
         }),
         QueryJobCreation::Required,
     );
-    assert!(plan.inserts_job());
+    assert!(plan.job_id().is_some());
     let body = request_body(&plan);
     let expected = json!({
         "jobReference": job_reference("billing-project", plan.job_id().unwrap()),
@@ -334,7 +334,7 @@ fn empty_parameter_sets_keep_the_mode_but_omit_the_empty_array() {
             QueryJobCreation::Optional,
         );
         let value = request_body(&plan);
-        let query = if plan.inserts_job() {
+        let query = if plan.job_id().is_some() {
             &value["configuration"]["query"]
         } else {
             &value

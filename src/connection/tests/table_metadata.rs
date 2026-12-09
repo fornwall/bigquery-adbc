@@ -132,7 +132,7 @@ fn table_metadata_errors_keep_the_not_found_spelling_dbt_matches() {
         "p",
         "d",
         "t",
-        MetadataError::Failed(crate::error::error("the statement was cancelled", Status::Cancelled)),
+        MetadataError::from(crate::error::error("the statement was cancelled", Status::Cancelled)),
     );
     assert_eq!(converted.status, Status::Cancelled);
     assert_eq!(

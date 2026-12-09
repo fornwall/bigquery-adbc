@@ -135,3 +135,36 @@ pub(super) fn duplicate_in(body: &[u8], project_id: &str) -> Option<JobReference
 pub(crate) fn duplicate(body: &[u8], reference: &JobReference) -> Option<JobReference> {
     duplicate_in(body, &reference.project_id).filter(|job| job.job_id == reference.job_id)
 }
+
+#[cfg(test)]
+mod tests {
+    use adbc_core::error::Status;
+
+    use super::JobReference;
+
+    /// A response may resolve a project number to its ID, once.
+    #[test]
+    fn a_project_number_is_confirmed_once() {
+        let requested = JobReference::new("123456789", Some("us"), "job-a".to_owned());
+        let returned = JobReference::new("canonical-project", Some("US"), "job-a".to_owned());
+        let canonical = requested.confirm(Some(&returned), "response").unwrap();
+        assert_eq!(canonical, returned);
+
+        let unexpected = |base: &JobReference, project: &str, location: &str, job: &str| {
+            let returned = JobReference::new(project, Some(location), job.to_owned());
+            let failure = base.confirm(Some(&returned), "response").unwrap_err();
+            assert_eq!(failure.status, Status::InvalidData, "{base:?} {returned:?}");
+        };
+        unexpected(&requested, "987654321", "US", "job-a");
+        unexpected(&requested, "canonical-project", "US", "other-job");
+        unexpected(&requested, "canonical-project", "EU", "job-a");
+        unexpected(&requested, "", "US", "job-a");
+        for project in ["project/path", "project\\path", "project\n", ".", ".."] {
+            unexpected(&requested, project, "US", "job-a");
+        }
+        // Once resolved, a project must stay the same; a number is never an alias.
+        for project in ["other-project", "123456789"] {
+            unexpected(&canonical, project, "US", "job-a");
+        }
+    }
+}

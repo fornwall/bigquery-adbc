@@ -8,7 +8,7 @@ use adbc_core::CancelHandle as _;
 use serde_json::json;
 
 use super::*;
-use crate::cancellation::{Cancellation, OperationCancelHandle};
+use crate::cancellation::{Cancellation, OperationCancelHandle, register_job};
 use crate::query::StatementQueryOptions;
 use crate::query::direct::QueryResponseDecoder;
 use crate::query::direct::tests::{plan, plan_at, run};
@@ -128,7 +128,7 @@ fn verified_terminal_jobs_are_not_cancelled_again() {
         let (runtime, client) = job_client(&endpoint);
         let (cancellation, operation) = operation_at(&runtime, &endpoint);
         let reference = JobReference::new("project", None, "polled-job".to_owned());
-        operation.register_job(&reference).unwrap();
+        register_job(Some(&operation), &reference, false).unwrap();
         let decoder = QueryResponseDecoder::new(&runtime, QueryResultMode::Rows);
         let attempt = Attempt {
             client: &client,
@@ -360,7 +360,7 @@ fn a_finished_job_completed_without_a_read_publishes_its_cost() {
 /// A cancellable operation on the fixture job, whose cancellation reaches `endpoint`.
 fn tracked_job(runtime: &SharedRuntime, endpoint: &str) -> (Arc<Cancellation>, Operation) {
     let (cancellation, operation) = operation_at(runtime, endpoint);
-    operation.register_job(&reference()).unwrap();
+    register_job(Some(&operation), &reference(), false).unwrap();
     (cancellation, operation)
 }
 

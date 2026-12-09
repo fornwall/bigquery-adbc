@@ -16,7 +16,7 @@ use crate::rest::client::RestClient;
 use crate::rest::escape_resource_path;
 use crate::rest::jobs::JOB_WAIT_OUTAGE;
 use crate::rest::json::decode_json;
-use crate::rest::request::{Request, RequestStart, send};
+use crate::rest::request::{Request, Submission, send, submit};
 use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, RetryDelays, classify};
 
 #[cfg(test)]
@@ -185,16 +185,14 @@ impl<'a> LroPoller<'a> {
                 if self.backoff.expired() {
                     return Err(self.timeout());
                 }
-                let start = RequestStart::default();
-                let attempt = self.attempt(delivery, request(), &start);
-                let (class, failure) = match Box::pin(attempt).await {
+                let (sent, answer) = Box::pin(self.attempt(delivery, request())).await;
+                let (class, failure) = match answer {
                     Ok(answer) => return Ok(answer),
                     Err(rejected) => rejected,
                 };
                 failures += 1;
                 // A submission whose connection could not be established, or that never reached
                 // the network, sent nothing: it started no work, so even `Once` may resend it.
-                let sent = start.started();
                 unsettled |= class == RetryClass::Transient && sent;
                 let resend = match class {
                     RetryClass::Final => false,
@@ -224,20 +222,29 @@ impl<'a> LroPoller<'a> {
         })
     }
 
-    /// One send, with the failure classified for a retry loop. A 2xx body that does not decode
-    /// may be cut short, so it is transient; a JSON document of the wrong shape is final.
-    /// A submission sets `start` once it may have left; a read leaves it unset.
+    /// One send, with whether the request may have left and the failure classified for a retry
+    /// loop. A cancel stops a submission only until it has left: afterwards its answer alone names
+    /// the work.
     async fn attempt(
         &self,
         delivery: Delivery,
         request: Request<'_>,
-        start: &RequestStart,
-    ) -> std::result::Result<JsonValue, (RetryClass, Error)> {
+    ) -> (bool, std::result::Result<JsonValue, (RetryClass, Error)>) {
         let context = request.context;
-        let answer = match delivery {
-            Delivery::Idempotent => send(Some(self.operation), self.credentials, &self.http, request).await,
-            Delivery::Deduplicated | Delivery::Once => self.submit(request, start).await,
+        let request = match delivery {
+            Delivery::Idempotent => request,
+            Delivery::Deduplicated | Delivery::Once => request.run_to_answer(),
         };
+        let Submission { answer, sent } = submit(Some(self.operation), self.credentials, &self.http, request).await;
+        (sent, Self::decode(context, answer))
+    }
+
+    /// A 2xx body that does not decode may be cut short, so it is transient; a JSON document of the
+    /// wrong shape is final.
+    fn decode(
+        context: &str,
+        answer: Result<(reqwest::StatusCode, bytes::Bytes)>,
+    ) -> std::result::Result<JsonValue, (RetryClass, Error)> {
         let body = classify(answer, &format!("failed to {context}"))?;
         let value: JsonValue = decode_json(&body, &format!("the response to {context}"))
             .map_err(|failure| (RetryClass::Transient, failure))?;
@@ -248,28 +255,6 @@ impl<'a> LroPoller<'a> {
                 RetryClass::Final,
                 invalid_data(format!("the response to {context} is not a JSON object")),
             ))
-        }
-    }
-
-    /// Sends a submission, which a cancel stops only until it may have left: nothing exists before
-    /// that, and only its answer names the work afterwards. A connection that could not be
-    /// established clears `start`, since it sent nothing, so that failure after a cancel reports
-    /// the cancellation.
-    async fn submit(&self, request: Request<'_>, start: &RequestStart) -> Result<(reqwest::StatusCode, bytes::Bytes)> {
-        let request = request.with_start_signal(start);
-        let mut sending = Box::pin(send(None, self.credentials, &self.http, request));
-        tokio::select! {
-            biased;
-            () = self.operation.cancelled() => {
-                if !start.started() {
-                    return Err(self.operation.cancelled_error());
-                }
-                match sending.await {
-                    Err(_) if !start.started() => Err(self.operation.cancelled_error()),
-                    answer => answer,
-                }
-            }
-            answer = &mut sending => answer,
         }
     }
 
@@ -310,9 +295,8 @@ impl<'a> LroPoller<'a> {
             if !self.backoff.pause(self.operation, quota).await? {
                 return Err(self.timeout());
             }
-            let start = RequestStart::default();
-            let poll = self.attempt(Delivery::Idempotent, Request::get(url, context), &start);
-            let (class, failure) = match Box::pin(poll).await {
+            let poll = self.attempt(Delivery::Idempotent, Request::get(url, context));
+            let (class, failure) = match Box::pin(poll).await.1 {
                 Ok(polled) => return Ok(polled),
                 Err(rejected) => rejected,
             };

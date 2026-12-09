@@ -18,12 +18,10 @@ use crate::options::BigQueryStatementOption;
 use crate::query::{QualifiedTableName, StatementQueryOptions};
 use crate::rest::client::RestClient;
 use crate::rest::escape_url_component;
-use crate::rest::jobs::{
-    JobClient, JobReference, JobRequest, duplicate, existing_job, may_have_created, may_still_run,
-};
+use crate::rest::jobs::{JobClient, JobReference, JobRequest, duplicate, existing_job};
 use crate::rest::metadata::TableId;
 use crate::rest::model::TableSchema;
-use crate::rest::request::{Request, RequestStart, multipart_related_file, send};
+use crate::rest::request::{Request, multipart_related_file, submit};
 use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, RetryDelays, classify};
 use crate::statement::OptionOnlyOutcome;
 
@@ -192,9 +190,6 @@ async fn submit_csv_load<'r>(
     job: &str,
     delays: RetryDelays,
 ) -> Result<LoadOrCopyJob> {
-    // Register before the upload so cancellation can address the job if the response is lost or
-    // the caller cancels mid-upload.
-    operation.register_provisional_job(requested)?;
     let rejected = format!("BigQuery rejected the {job}");
     let mut attempt = 0;
     let (failure, may_exist) = loop {
@@ -204,8 +199,9 @@ async fn submit_csv_load<'r>(
             Err(failure) => break (failure, false),
         };
         let context = request.context;
-        let start = RequestStart::default();
-        let answer = send(Some(operation), credentials, upload, request.with_start_signal(&start)).await;
+        let submission = submit(Some(operation), credentials, upload, request).await;
+        let may_have_created = submission.may_have_created();
+        let answer = submission.answer;
         // A 409 naming this job says an earlier attempt created it. Any other creates no job:
         // BigQuery refuses a `WRITE_EMPTY` load into a table with rows with `duplicate: Already
         // Exists: Table` before creating one.
@@ -216,7 +212,7 @@ async fn submit_csv_load<'r>(
             }
             _ => (false, false),
         };
-        let may_exist = may_have_created(&start, &answer) && !refused;
+        let may_exist = may_have_created && !refused;
         // A refusal is BigQuery's verdict on the job; an answer that may come from a job it
         // created is only a failure to submit.
         let failed = format!("failed to {context}");
@@ -224,7 +220,7 @@ async fn submit_csv_load<'r>(
             Ok((_, body)) if existing => (RetryClass::Final, existing_job(context, &body)),
             answer => match classify(answer, if may_exist { &failed } else { &rejected }) {
                 Ok(body) => {
-                    operation.register_job(requested)?;
+                    cancellation::register_job(Some(operation), requested, false)?;
                     return wait_for_submitted(jobs, operation, requested, &body, WHAT).await;
                 }
                 Err(rejected) => rejected,
@@ -245,19 +241,12 @@ async fn submit_csv_load<'r>(
             break (cancelled, false);
         }
     };
-    // Either the job cannot exist and no cancel should address it, or a cancel that raced its
-    // visibility gets its post-confirm retry, during the recovery GET too.
-    let _ = cancellation::register_job(Some(operation), requested, !may_exist);
-    if failure.status == Status::Cancelled {
-        return Err(failure);
-    }
     if !may_exist {
         return Err(with_job_verdict(failure, "not_created"));
     }
-    let recovered = jobs
-        .reconcile_submission(Some(operation), requested, WHAT, Some(failure))
-        .await
-        .map_err(|failure| may_still_run(failure, requested, false))?;
+    // A cancelled upload may still have created the job, which registering it then cancels.
+    cancellation::register_job(Some(operation), requested, false)?;
+    let recovered = jobs.recover(Some(operation), requested, WHAT, failure).await?;
     wait_for_submitted(jobs, operation, requested, &recovered, WHAT).await
 }
 
@@ -282,7 +271,7 @@ fn build_load_request(
             autodetect: false,
         }),
     );
-    JobRequest::new(reference, false, &configuration, "the BigQuery CSV load job")
+    JobRequest::new(reference, &configuration, "the BigQuery CSV load job")
 }
 
 #[derive(Serialize)]
