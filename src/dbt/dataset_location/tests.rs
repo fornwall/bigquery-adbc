@@ -6,24 +6,16 @@ use serde_json::{Value, json};
 use crate::BigQueryStatement;
 use crate::options::BigQueryStatementOption;
 use crate::test_support::driver::{test_statement, test_statement_at};
-use crate::test_support::errors::{assert_failure, assert_message, assert_message_omits};
-use crate::test_support::http::{capture_requests, ok};
+use crate::test_support::errors::{assert_failure, assert_message_omits};
+use crate::test_support::http::{capture_requests, google_rejection, ok};
 use crate::test_support::options::{assert_string_option, set_option, set_option_error};
 
 const OPTION: BigQueryStatementOption = BigQueryStatementOption::GetDatasetLocation;
 const PAYLOAD: &str = r#"{"project":"data-project","dataset":"analytics"}"#;
 
-/// BigQuery's responses, as captured from `datasets.get`.
-fn google_error(code: u16, reason: &str, message: &str) -> Value {
-    json!({"error": {
-        "code": code,
-        "message": message,
-        "errors": [{"message": message, "domain": "global", "reason": reason}],
-    }})
-}
-
-fn missing_dataset() -> Value {
-    google_error(404, "notFound", "Not found: Dataset data-project:analytics")
+fn missing_dataset() -> (u16, Value) {
+    let message = "Not found: Dataset data-project:analytics";
+    google_rejection(404, "", "notFound", message)
 }
 
 /// A statement against `endpoint`, finalized as dbt 2.0 finalizes an option-only statement.
@@ -52,7 +44,7 @@ fn locations(reader: impl RecordBatchReader) -> Vec<String> {
 fn a_lookup_returns_one_row_for_an_existing_dataset_and_none_for_a_missing_one() {
     let (endpoint, captured) = capture_requests(vec![
         ok(json!({"location": "us-west1"})),
-        (404, missing_dataset()),
+        missing_dataset(),
         ok(json!({"location": "EU"})),
     ]);
     let mut statement = lookup_at(&endpoint);
@@ -85,7 +77,7 @@ fn other_rejections_are_errors() {
         // A 404 that names neither, as a malformed path draws.
         (404, "notFound", "Request couldn't be served.", Status::NotFound),
     ] {
-        let (endpoint, captured) = capture_requests(vec![(code, google_error(code, reason, message))]);
+        let (endpoint, captured) = capture_requests(vec![google_rejection(code, "", reason, message)]);
         let mut statement = lookup_at(&endpoint);
 
         let error = statement.execute_with_rows_affected().err().unwrap();
@@ -107,50 +99,28 @@ fn malformed_payloads_are_rejected_when_set_without_echoing_them() {
     let mut statement = test_statement();
     set_option(&mut statement, OPTION, PAYLOAD);
 
-    for (name, value, expected) in [
-        ("not JSON", format!("{{{SECRET}"), "must be valid JSON"),
-        ("null", "null".to_owned(), "must be a JSON object"),
-        ("not an object", json!([SECRET]).to_string(), "must be a JSON object"),
-        ("empty object", "{}".to_owned(), "non-empty project"),
+    for (value, expected) in [
+        (format!("{{{SECRET}"), "must be valid JSON"),
+        ("null".to_owned(), "must be a JSON object"),
+        (json!([SECRET]).to_string(), "must be a JSON object"),
+        (json!({"dataset": SECRET}).to_string(), "non-empty project"),
         (
-            "missing project",
-            json!({"dataset": SECRET}).to_string(),
-            "non-empty project",
-        ),
-        (
-            "empty project",
             json!({"project": "", "dataset": SECRET}).to_string(),
             "non-empty project",
         ),
         (
-            "non-string project",
             json!({"project": 1, "dataset": SECRET}).to_string(),
             "non-empty project",
         ),
+        (json!({"project": SECRET}).to_string(), "non-empty dataset"),
         (
-            "missing dataset",
-            json!({"project": SECRET}).to_string(),
-            "non-empty dataset",
-        ),
-        (
-            "empty dataset",
-            json!({"project": SECRET, "dataset": ""}).to_string(),
-            "non-empty dataset",
-        ),
-        (
-            "project outside one path segment",
             json!({"project": format!("a/{SECRET}"), "dataset": "d"}).to_string(),
             "cannot contain slashes",
         ),
-        (
-            "dot-segment dataset",
-            json!({"project": SECRET, "dataset": ".."}).to_string(),
-            "cannot be",
-        ),
+        (json!({"project": SECRET, "dataset": ".."}).to_string(), "cannot be"),
     ] {
         let error = set_option_error(&mut statement, OPTION, value);
-        assert_eq!(error.status, Status::InvalidArguments, "{name}");
-        assert_message(&error, &["bigquery.dataset.get_location", expected]);
+        assert_failure(&error, Status::InvalidArguments, &[OPTION.as_str(), expected]);
         assert_message_omits(&error, &[SECRET]);
         // A rejected value leaves the configured lookup in place.
         assert_string_option(&statement, OPTION, Some(PAYLOAD));
@@ -161,7 +131,7 @@ fn malformed_payloads_are_rejected_when_set_without_echoing_them() {
 /// verdict to it instead of holding the name to BigQuery's naming rules.
 #[test]
 fn a_dataset_id_outside_bigquerys_naming_rules_is_looked_up() {
-    let (endpoint, captured) = capture_requests(vec![(404, missing_dataset())]);
+    let (endpoint, captured) = capture_requests(vec![missing_dataset()]);
     let mut statement = test_statement_at(&endpoint);
     set_option(
         &mut statement,

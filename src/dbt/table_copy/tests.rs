@@ -2,52 +2,76 @@ use adbc_core::Statement as _;
 use adbc_core::error::Status;
 use serde_json::{Value as JsonValue, json};
 
-use super::TableCopyOptions;
 use crate::BigQueryStatement;
-use crate::options::{BigQueryStatementOption, CreateDisposition, WriteDisposition};
-use crate::query::{QualifiedTableName, StatementQueryOptions};
-use crate::rest::jobs::JobReference;
+use crate::options::BigQueryStatementOption as Key;
 use crate::test_support::driver::{execute_option_only, test_statement, test_statement_at};
 use crate::test_support::errors::assert_failure;
 use crate::test_support::http::{capture_requests_responding, ok};
 use crate::test_support::options::{assert_string_option, option_string, set_option};
 
 fn set_tables(statement: &mut BigQueryStatement, source: &str, destination: &str) {
-    set_option(statement, BigQueryStatementOption::CopyTableSource, source);
-    set_option(statement, BigQueryStatementOption::CopyTableDestination, destination);
+    set_option(statement, Key::CopyTableSource, source);
+    set_option(statement, Key::CopyTableDestination, destination);
 }
 
-/// The copy has its own write disposition: the query's belongs to the SQL path.
+/// The copy has its own write disposition, since the query's belongs to the SQL path, and takes the
+/// statement's create disposition and labels.
 #[test]
-fn copy_job_takes_its_own_write_disposition_and_the_statement_create_disposition() {
-    let table = |value| QualifiedTableName::parse_option("copy", value, None, None).unwrap();
-    let copy = TableCopyOptions {
-        source: Some(table("example-project.sq_scratch.tmp_model$20240101")),
-        destination: Some(table("example-project.sq_scratch.model$20240101")),
-        write_disposition: WriteDisposition::WriteTruncate,
-    };
-    let job = copy
-        .build_job(
-            &StatementQueryOptions {
-                create_disposition: CreateDisposition::CreateNever,
-                write_disposition: WriteDisposition::WriteAppend,
-                ..StatementQueryOptions::default()
+fn a_partition_copy_submits_one_job_and_reports_its_rows() {
+    let (endpoint, captured) = capture_requests_responding(1, |request| {
+        Some(ok(json!({
+            "jobReference": request.body["jobReference"],
+            "status": {"state": "DONE"},
+            "statistics": {"copy": {"copiedRows": "5"}}
+        })))
+    });
+    let mut statement = test_statement_at(&endpoint);
+    set_tables(
+        &mut statement,
+        "data-project.analytics.tmp_model$20240101",
+        "data-project.analytics.model$20240101",
+    );
+    for (option, value) in [
+        (Key::Labels, r#"{"dbt_invocation_id":"abc"}"#),
+        (Key::CreateDisposition, "CREATE_NEVER"),
+        (Key::WriteDisposition, "WRITE_APPEND"),
+        (Key::CopyTableWriteDisposition, "WRITE_TRUNCATE"),
+    ] {
+        set_option(&mut statement, option, value);
+    }
+    statement.set_sql_query("").unwrap();
+
+    let (rows, job) = execute_option_only(&mut statement);
+    assert_eq!(rows, 5);
+    let request = &captured.served(1)[0];
+    assert_eq!(job.as_deref(), request.body["jobReference"]["jobId"].as_str());
+    assert_eq!(request.body["jobReference"]["location"], "EU");
+    assert!(
+        request
+            .line
+            .starts_with("POST /bigquery/v2/projects/fixture-project/jobs"),
+        "{}",
+        request.line
+    );
+    let table = |table_id| json!({"projectId": "data-project", "datasetId": "analytics", "tableId": table_id});
+    assert_eq!(
+        request.body["configuration"],
+        json!({
+            "copy": {
+                "sourceTable": table("tmp_model$20240101"),
+                "destinationTable": table("model$20240101"),
+                "createDisposition": "CREATE_NEVER",
+                "writeDisposition": "WRITE_TRUNCATE",
             },
-            copy.source.as_ref().unwrap(),
-            copy.destination.as_ref().unwrap(),
-            JobReference::new("example-project", Some("EU"), "job".to_owned()),
-        )
-        .unwrap();
-    let job: JsonValue = serde_json::from_slice(job.body()).unwrap();
-    let copy = &job["configuration"]["copy"];
-    assert_eq!(copy["createDisposition"], "CREATE_NEVER");
-    assert_eq!(copy["writeDisposition"], "WRITE_TRUNCATE");
+            "labels": {"dbt_invocation_id": "abc"},
+        })
+    );
 }
 
-/// `jobs.insert` may answer without the reference it accepted; the driver then reconciles by
-/// fetching the identity it generated itself, which this server only knows from that POST.
+/// `jobs.insert` may answer without the reference it accepted; the driver then fetches the job it
+/// named itself, which this server only knows from that POST.
 #[test]
-fn a_partial_success_response_reconciles_the_exact_copy_without_resubmitting() {
+fn an_answer_that_names_no_job_is_reconciled_without_resubmitting() {
     let mut submitted = JsonValue::Null;
     let (endpoint, server) = capture_requests_responding(2, move |request| {
         if submitted.is_null() {
@@ -60,136 +84,40 @@ fn a_partial_success_response_reconciles_the_exact_copy_without_resubmitting() {
             "statistics": {"copy": {"copiedRows": "5"}}
         })))
     });
-
     let mut statement = test_statement_at(&endpoint);
-    set_tables(
-        &mut statement,
-        "data-project.analytics.source",
-        "data-project.analytics.destination",
-    );
-    statement.set_sql_query("").unwrap();
+    set_tables(&mut statement, "analytics.source", "analytics.destination");
 
     assert_eq!(statement.execute_update().unwrap(), Some(5));
     let captured = server.served(2);
-    assert!(captured[0].line.starts_with("POST "));
-    assert!(captured[1].line.starts_with("GET "));
-    assert!(
-        captured[1]
-            .path()
-            .contains(captured[0].body["jobReference"]["jobId"].as_str().unwrap())
-    );
-}
-
-/// The dbt 2.0 contract end to end: three options, an empty SQL query, one copy job.
-#[test]
-fn dbt_partition_copy_submits_one_job_and_reports_its_rows() {
-    // Echoes the caller-generated identity the way `jobs.insert` does.
-    let (endpoint, captured) = capture_requests_responding(1, |request| {
-        Some(ok(json!({
-            "jobReference": request.body["jobReference"],
-            "status": {"state": "DONE"},
-            "statistics": {"copy": {"copiedRows": "5"}}
-        })))
-    });
-    let mut statement = test_statement_at(&endpoint);
-    set_option(
-        &mut statement,
-        BigQueryStatementOption::Labels,
-        r#"{"dbt_invocation_id":"abc"}"#,
-    );
-    set_tables(
-        &mut statement,
-        "data-project.analytics.tmp_model$20240101",
-        "data-project.analytics.model$20240101",
-    );
-    set_option(
-        &mut statement,
-        BigQueryStatementOption::CopyTableWriteDisposition,
-        "WRITE_TRUNCATE",
-    );
-    // dbt 2.0 finalizes an option-only operation with an empty query, which must not discard
-    // the copy configured just before it.
-    statement.set_sql_query("").unwrap();
-
-    let (rows, job) = execute_option_only(&mut statement);
-    assert_eq!(rows, 5);
-    let request = &captured.served(1)[0];
-    assert_eq!(job.as_deref(), request.body["jobReference"]["jobId"].as_str());
-    assert!(
-        request
-            .line
-            .starts_with("POST /bigquery/v2/projects/fixture-project/jobs"),
-        "{}",
-        request.line
-    );
-    assert_eq!(
-        request.body["configuration"]["copy"],
-        json!({
-            "sourceTable": {
-                "projectId": "data-project",
-                "datasetId": "analytics",
-                "tableId": "tmp_model$20240101",
-            },
-            "destinationTable": {
-                "projectId": "data-project",
-                "datasetId": "analytics",
-                "tableId": "model$20240101",
-            },
-            "createDisposition": "CREATE_IF_NEEDED",
-            "writeDisposition": "WRITE_TRUNCATE",
-        }),
-        "the two option-named endpoints, partition decorators unchanged, and nothing else"
-    );
-    assert_eq!(request.body["configuration"]["labels"]["dbt_invocation_id"], "abc");
-    assert_eq!(request.body["jobReference"]["location"], "EU");
-    assert_eq!(request.body["configuration"].get("query"), None);
+    assert!(captured[0].line.starts_with("POST "), "{}", captured[0].line);
+    assert!(captured[1].line.starts_with("GET "), "{}", captured[1].line);
+    let job_id = captured[0].body["jobReference"]["jobId"].as_str().unwrap();
+    assert!(captured[1].path().contains(job_id), "{}", captured[1].line);
 }
 
 #[test]
-fn copy_options_round_trip_resolve_defaults_and_switch_operations_cleanly() {
+fn copy_options_resolve_defaults_and_yield_only_to_real_sql() {
     let mut statement = test_statement();
-    assert_eq!(
-        option_string(&statement, BigQueryStatementOption::CopyTableWriteDisposition),
-        "WRITE_EMPTY",
-        "an unset disposition reads back as the one BigQuery would apply"
-    );
+    assert_eq!(option_string(&statement, Key::CopyTableWriteDisposition), "WRITE_EMPTY");
 
-    // Unqualified endpoints resolve against the statement defaults, like a destination table.
-    set_option(&mut statement, BigQueryStatementOption::DefaultDatasetId, "analytics");
+    set_option(&mut statement, Key::DefaultDatasetId, "analytics");
     set_tables(&mut statement, "tmp_model$20240101", "reporting.model");
+    let destination = Some("fixture-project.reporting.model");
     assert_eq!(
-        option_string(&statement, BigQueryStatementOption::CopyTableSource),
+        option_string(&statement, Key::CopyTableSource),
         "fixture-project.analytics.tmp_model$20240101"
     );
-    assert_eq!(
-        option_string(&statement, BigQueryStatementOption::CopyTableDestination),
-        "fixture-project.reporting.model"
-    );
-
-    // dbt 2.0 asks for an empty query, but its query-comment machinery may hand the driver a
-    // comment-only statement. Like the fork, which dispatches on the copy options first, that
-    // keeps the copy.
     for query in ["", "/* bigquery-adbc: model.project.copied */", "# a hash comment"] {
         statement.set_sql_query(query).unwrap();
-        assert_string_option(
-            &statement,
-            BigQueryStatementOption::CopyTableDestination,
-            Some("fixture-project.reporting.model"),
-        );
+        assert_string_option(&statement, Key::CopyTableDestination, destination);
     }
 
-    // An empty value clears one endpoint; the other keeps the operation selected so that
-    // executing reports the missing endpoint instead of a missing query.
-    set_option(&mut statement, BigQueryStatementOption::CopyTableSource, "");
-    assert_string_option(&statement, BigQueryStatementOption::CopyTableSource, None);
-    let error = statement.execute_update().unwrap_err();
-    assert_failure(
-        &error,
-        Status::InvalidState,
-        &[BigQueryStatementOption::CopyTableSource.as_str()],
-    );
+    // One endpoint keeps the copy selected, so executing it names the other.
+    set_option(&mut statement, Key::CopyTableSource, "");
+    assert_string_option(&statement, Key::CopyTableSource, None);
+    let failure = statement.execute_update().unwrap_err();
+    assert_failure(&failure, Status::InvalidState, &[Key::CopyTableSource.as_str()]);
 
-    // Real SQL leaves the copy behind entirely.
     statement.set_sql_query("/* comment */ select 1").unwrap();
-    assert_string_option(&statement, BigQueryStatementOption::CopyTableDestination, None);
+    assert_string_option(&statement, Key::CopyTableDestination, None);
 }

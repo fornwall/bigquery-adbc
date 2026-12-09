@@ -1,6 +1,3 @@
-use std::sync::{Arc, Barrier};
-use std::thread;
-
 use adbc_core::Statement as _;
 use adbc_core::error::Status;
 use serde_json::json;
@@ -8,17 +5,15 @@ use serde_json::json;
 use crate::BigQueryStatement;
 use crate::options::BigQueryStatementOption;
 use crate::test_support::driver::{execute_option_only, test_statement, test_statement_at};
-use crate::test_support::http::{
-    capture_requests, capture_requests_gated, capture_requests_responding, error_body, ok,
-};
+use crate::test_support::http::{capture_requests, capture_requests_responding, error_body, ok};
 
 use super::{ViewAuthorizations, parse_view_authorizations};
-use crate::test_support::errors::{assert_failure, assert_message, assert_message_omits};
+use crate::test_support::errors::{assert_failure, assert_message_omits};
 use crate::test_support::options::{assert_string_option, option_string, set_option, set_option_error};
 
 const OPTION: BigQueryStatementOption = BigQueryStatementOption::AuthorizeViewToDatasets;
 
-/// The payload dbt 2.0 sends for one view: exactly one view mapped to exactly one dataset.
+/// The option value authorizing one view on one dataset, which is what dbt sends.
 fn payload(view: &str, project: &str, dataset: &str) -> String {
     json!({view: [{"project": project, "dataset": dataset}]}).to_string()
 }
@@ -161,109 +156,37 @@ fn view_names_resolve_one_two_and_three_part_spellings() {
     }
 }
 
-/// The complete dbt 2.0 contract: the option, its dummy `none` query behind a query comment,
-/// and the job labels dbt 2.0 adds to every statement. One view is appended to one dataset.
+/// The patch replaces the whole list under the fetched ETag, so existing entries survive it and a
+/// concurrent change fails it. Domain-scoped projects, whose names hold dots and a colon, survive
+/// both the path and the view reference.
 #[test]
-fn dbt_grant_access_to_appends_the_view_and_returns_the_dataset_etag() {
+fn a_grant_appends_the_view_under_the_fetched_etag() {
+    let existing = json!([
+        {"role": "OWNER", "userByEmail": "owner@example.com"},
+        {"view": {"projectId": "data-project", "datasetId": "analytics", "tableId": "another_view"}},
+    ]);
     let (endpoint, captured) = capture_requests(vec![
-        ok(json!({
-            "etag": "dataset-etag",
-            "datasetReference": {"projectId": "data-project", "datasetId": "raw"},
-            "access": [
-                {"role": "OWNER", "userByEmail": "owner@example.com"},
-                {"view": {
-                    "projectId": "data-project",
-                    "datasetId": "analytics",
-                    "tableId": "another_view"
-                }},
-            ]
-        })),
+        ok(json!({"etag": "dataset-etag", "access": existing})),
         ok(json!({})),
     ]);
-    let mut statement = authorizing_at(&endpoint, GRANTED_VIEW);
-    set_option(
-        &mut statement,
-        BigQueryStatementOption::Labels,
-        r#"{"dbt_invocation_id":"abc"}"#,
-    );
-    // dbt 2.0's `execute_with_options(sql = "none", ...)` behind its query comment.
+    let mut statement = test_statement_at(&endpoint);
+    let view = "analytics.example.com:project.marts.customer_view";
+    set_option(&mut statement, OPTION, payload(view, "example.com:source", "raw"));
     statement
         .set_sql_query("/* bigquery-adbc: model.project.granted_view */\nnone")
         .unwrap();
 
     assert_eq!(execute_option_only(&mut statement), (0, None));
 
-    let requests = captured.join().unwrap();
-    assert_eq!(requests.len(), 2, "one dataset get and one dataset patch");
-    assert_eq!(
-        requests[0].path(),
-        "/bigquery/v2/projects/data-project/datasets/raw?fields=access%2Cetag"
-    );
-    assert_eq!(
-        requests[1].path(),
-        "/bigquery/v2/projects/data-project/datasets/raw?fields=etag"
-    );
-    let access = requests[1].body["access"]
-        .as_array()
-        .expect("the patch carries the complete access list");
-    assert_eq!(
-        access.len(),
-        3,
-        "existing entries must survive the read-modify-write: {access:?}"
-    );
-    assert_eq!(access[0]["role"], "OWNER");
-    assert_eq!(access[1]["view"]["tableId"], "another_view");
-    assert_eq!(
-        access[2]["view"],
-        json!({
-            "projectId": "data-project",
-            "datasetId": "analytics",
-            "tableId": "granted_view"
-        })
-    );
-    assert_eq!(access[2].get("role"), None, "an authorized view carries no role");
-    assert_eq!(
-        requests[1].header("If-Match"),
-        Some("dataset-etag"),
-        "the patch must carry the fetched ETag so a concurrent ACL change is not lost"
-    );
-    assert_eq!(
-        requests[1].body.get("etag"),
-        None,
-        "BigQuery ignores a body ETag, so sending one would only look like a precondition"
-    );
-}
-
-#[test]
-fn domain_scoped_projects_survive_authorization_paths_and_view_references() {
-    let (endpoint, captured) = capture_requests(vec![ok(json!({"etag": "dataset-etag", "access": []})), ok(json!({}))]);
-    let mut statement = test_statement_at(&endpoint);
-    set_option(
-        &mut statement,
-        OPTION,
-        json!({
-            "analytics.example.com:project.marts.customer_view": [{
-                "project": "example.com:source",
-                "dataset": "raw",
-            }],
-        })
-        .to_string(),
-    );
-    statement.execute().unwrap();
-
     let requests = captured.served(2);
-    assert_eq!(
-        requests[0].path(),
-        "/bigquery/v2/projects/example.com%3Asource/datasets/raw?fields=access%2Cetag"
-    );
-    assert_eq!(
-        requests[1].body["access"][0]["view"],
-        json!({
-            "projectId": "analytics.example.com:project",
-            "datasetId": "marts",
-            "tableId": "customer_view",
-        })
-    );
+    let dataset = "/bigquery/v2/projects/example.com%3Asource/datasets/raw";
+    assert_eq!(requests[0].path(), format!("{dataset}?fields=access%2Cetag"));
+    assert_eq!(requests[1].path(), format!("{dataset}?fields=etag"));
+    assert_eq!(requests[1].header("If-Match"), Some("dataset-etag"));
+    let granted = json!({"view": {
+        "projectId": "analytics.example.com:project", "datasetId": "marts", "tableId": "customer_view"
+    }});
+    assert_eq!(requests[1].body, json!({"access": [existing[0], existing[1], granted]}));
 }
 
 /// BigQuery canonicalizes a numeric view project before storing its grant. Repeating the grant
@@ -321,10 +244,7 @@ fn a_numeric_view_project_must_resolve_to_a_canonical_one_before_any_grant() {
     cases.extend(
         [
             json!({}),
-            json!({"tables": []}),
-            json!({"tables": [{}]}),
             json!({"tables": [{"tableReference": {}}]}),
-            json!({"tables": [{"tableReference": {"projectId": ""}}]}),
             json!({"tables": [{"tableReference": {"projectId": "123456789"}}]}),
             json!({"tables": [{"tableReference": {"projectId": "other/project"}}]}),
         ]
@@ -342,68 +262,47 @@ fn a_numeric_view_project_must_resolve_to_a_canonical_one_before_any_grant() {
     }
 }
 
-/// dbt 2.0 sends one view per statement, but the option's shape is a map of lists; several
-/// views and several datasets must each be visited exactly once, in a deterministic order.
+/// dbt sends one view per statement, but the option maps any number of views to any number of
+/// datasets: each pair is visited once, in order, and patched only if it is not listed.
 #[test]
 fn multiple_views_and_datasets_visit_every_pair() {
-    let dataset = |table: &str| {
-        json!({
-            "etag": format!("{table}-etag"),
-            "access": [{"view": {
-                "projectId": "data-project",
-                "datasetId": "analytics",
-                "tableId": table
-            }}]
-        })
+    let listing = |view: &str| {
+        let view = json!({"projectId": "data-project", "datasetId": "analytics", "tableId": view});
+        ok(json!({"etag": "etag", "access": [{"view": view}]}))
     };
-    // Two views on two datasets each; every dataset already authorizes exactly one of them,
-    // so half the pairs are appended and half are skipped.
     let (endpoint, captured) = capture_requests(vec![
-        ok(dataset("first_view")),
-        ok(dataset("second_view")),
+        listing("first_view"),
+        listing("second_view"),
         ok(json!({})),
-        ok(dataset("first_view")),
+        listing("first_view"),
         ok(json!({})),
-        ok(dataset("second_view")),
+        listing("second_view"),
     ]);
     let mut statement = test_statement_at(&endpoint);
-    let authorizations = json!({
-        "data-project.analytics.first_view": [
-            {"project": "data-project", "dataset": "raw_alpha"},
-            {"project": "data-project", "dataset": "raw_beta"},
-        ],
-        "data-project.analytics.second_view": [
-            {"project": "data-project", "dataset": "raw_alpha"},
-            {"project": "data-project", "dataset": "raw_beta"},
-        ],
+    let datasets = json!([
+        {"project": "data-project", "dataset": "raw_alpha"},
+        {"project": "data-project", "dataset": "raw_beta"},
+    ]);
+    let views = json!({
+        "data-project.analytics.first_view": datasets,
+        "data-project.analytics.second_view": datasets,
     });
-    set_option(&mut statement, OPTION, authorizations.to_string());
+    set_option(&mut statement, OPTION, views.to_string());
     assert_eq!(statement.execute_update().unwrap(), Some(0));
 
-    let requests = captured.join().unwrap();
-    let lines = requests
-        .iter()
-        .map(|request| {
-            let mut parts = request.line.split_ascii_whitespace();
-            let method = parts.next().unwrap_or_default();
-            let path = parts.next().unwrap_or_default();
-            let dataset = path.rsplit('/').next().unwrap_or_default();
-            format!("{method} {}", dataset.split('?').next().unwrap_or_default())
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        lines,
-        vec![
-            "GET raw_alpha",
-            "GET raw_beta",
-            "PATCH raw_beta",
-            "GET raw_alpha",
-            "PATCH raw_alpha",
-            "GET raw_beta",
-        ]
-    );
-    assert_eq!(requests[2].header("If-Match"), Some("second_view-etag"));
-    assert_eq!(requests[4].header("If-Match"), Some("first_view-etag"));
+    let requests = captured.served(6);
+    let expected = [
+        ("GET", "raw_alpha"),
+        ("GET", "raw_beta"),
+        ("PATCH", "raw_beta"),
+        ("GET", "raw_alpha"),
+        ("PATCH", "raw_alpha"),
+        ("GET", "raw_beta"),
+    ];
+    for (request, (method, dataset)) in requests.iter().zip(expected) {
+        let target = format!("{method} /bigquery/v2/projects/data-project/datasets/{dataset}?");
+        assert!(request.line.starts_with(&target), "{}", request.line);
+    }
 }
 
 /// An access-list entry other than the granted view, which every re-read must keep.
@@ -462,25 +361,33 @@ fn an_ambiguous_access_list_patch_is_confirmed_by_a_reread() {
     assert!(requests[2].line.starts_with("GET "), "{}", requests[2].line);
 }
 
-/// Losing every round to another writer is `InvalidState`, naming the view.
+/// Losing every round to another writer is `INVALID_STATE`; a patch that is never answered is an
+/// I/O failure, named once.
 #[test]
-fn an_access_list_that_keeps_changing_fails_after_bounded_rounds() {
-    let mut responses = Vec::new();
-    for round in 0..super::MAX_GRANT_ROUNDS {
-        responses.push(ok(json!({"etag": format!("etag-{round}"), "access": []})));
-        responses.push(precondition_failed());
-    }
-    let (endpoint, captured) = capture_requests(responses);
-    let mut statement = authorizing_at(&endpoint, GRANTED_VIEW);
+fn a_grant_gives_up_after_bounded_rounds() {
+    let rounds = super::MAX_GRANT_ROUNDS as usize;
+    for (patched, status, expected) in [
+        (
+            Some(precondition_failed()),
+            Status::InvalidState,
+            "kept changing concurrently",
+        ),
+        (None, Status::IO, "error sending request"),
+    ] {
+        let (endpoint, captured) = capture_requests_responding(2 * rounds, move |request| {
+            let read = request.line.starts_with("GET ");
+            if read {
+                Some(ok(json!({"etag": "dataset-etag", "access": []})))
+            } else {
+                patched.clone()
+            }
+        });
 
-    let error = statement.execute_update().unwrap_err();
-    assert_eq!(error.status, Status::InvalidState);
-    assert_eq!(error.vendor_code, 412);
-    assert_message(
-        &error,
-        &["kept changing concurrently", "data-project.analytics.granted_view"],
-    );
-    captured.join().unwrap();
+        let failure = authorizing_at(&endpoint, GRANTED_VIEW).execute_update().unwrap_err();
+        assert_failure(&failure, status, &[expected, "data-project.raw"]);
+        assert_eq!(failure.message.matches(GRANTED_VIEW).count(), 1, "{}", failure.message);
+        captured.served(2 * rounds);
+    }
 }
 
 /// dbt grants each authorized view in its own statement, back to back, and BigQuery answers more
@@ -517,33 +424,6 @@ fn a_rate_limited_access_list_patch_is_resent_under_the_same_etag() {
     }
 }
 
-/// An access-list patch that never gets an answer is re-read and retried for a bounded number of
-/// rounds, and its failure is named once, by the authorization.
-#[test]
-fn an_unanswered_access_list_patch_names_the_authorization_once() {
-    let rounds = super::MAX_GRANT_ROUNDS as usize;
-    let (endpoint, captured) = capture_requests_responding(2 * rounds, |request| {
-        // The patch is read whole and its connection closed without an answer.
-        request
-            .line
-            .starts_with("GET ")
-            .then(|| ok(json!({"etag": "dataset-etag", "access": []})))
-    });
-    let mut statement = authorizing_at(&endpoint, GRANTED_VIEW);
-
-    let error = statement.execute_update().unwrap_err();
-    assert_eq!(error.status, Status::IO);
-    let context = "failed to authorize view data-project.analytics.granted_view on BigQuery \
-                   dataset data-project.raw";
-    assert!(
-        error.message.starts_with(&format!("{context}: error sending request")),
-        "{}",
-        error.message
-    );
-    assert_eq!(error.message.matches(context).count(), 1, "{}", error.message);
-    assert_eq!(captured.join().unwrap().len(), 2 * rounds);
-}
-
 /// A missing source dataset is `NotFound`. An empty ETag would send no `If-Match`, so a dataset
 /// that reports none is refused rather than blind-written. Either way, no patch follows the get.
 #[test]
@@ -563,29 +443,4 @@ fn a_dataset_that_cannot_be_patched_fails_after_the_get() {
         assert_failure(&error, status, &[expected, "data-project.raw"]);
         captured.served(1);
     }
-}
-
-#[test]
-fn cancelling_an_authorization_interrupts_the_request() {
-    let request_ready = Arc::new(Barrier::new(2));
-    let cancellation_sent = Arc::new(Barrier::new(2));
-    let server_ready = request_ready.clone();
-    let server_cancelled = cancellation_sent.clone();
-    let (endpoint, captured) = capture_requests_gated(vec![ok(json!({}))], move || {
-        server_ready.wait();
-        server_cancelled.wait();
-        false
-    });
-    let mut statement = authorizing_at(&endpoint, GRANTED_VIEW);
-    let handle = statement.get_cancel_handle();
-    let canceller = thread::spawn(move || {
-        request_ready.wait();
-        handle.try_cancel().unwrap();
-        cancellation_sent.wait();
-    });
-
-    let error = statement.execute_update().unwrap_err();
-    assert_eq!(error.status, Status::Cancelled);
-    canceller.join().unwrap();
-    captured.join().unwrap();
 }

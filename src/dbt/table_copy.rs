@@ -12,12 +12,12 @@ use super::missing_option;
 use super::statement::DbtExecution;
 use crate::cancellation::Operation;
 use crate::options::{BigQueryStatementOption, WriteDisposition};
-use crate::query::{QualifiedTableName, StatementQueryOptions};
-use crate::rest::jobs::{JobReference, JobRequest};
+use crate::query::QualifiedTableName;
+use crate::rest::jobs::JobRequest;
 use crate::rest::metadata::TableId;
 use crate::statement::OptionOnlyOutcome;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub(crate) struct TableCopyOptions {
     pub(crate) source: Option<QualifiedTableName>,
     pub(crate) destination: Option<QualifiedTableName>,
@@ -46,7 +46,17 @@ impl TableCopyOptions {
         // The copy runs where its destination is; a source elsewhere fails with BigQuery's own
         // error.
         in_job_location(context, operation, destination, "copy", WHAT, |reference| {
-            let request = self.build_job(statement.query_options, source, destination, reference)?;
+            let configuration = JobConfiguration::new(
+                statement.query_options,
+                JobOperation::Copy(CopyConfiguration {
+                    source_table: source.id(),
+                    destination_table: destination.id(),
+                    create_disposition: statement.query_options.create_disposition.as_str(),
+                    write_disposition: self.write_disposition.as_str(),
+                }),
+            );
+            let request =
+                JobRequest::new(reference, &configuration, "the BigQuery table copy job")?.writing(destination.id());
             context.runtime.block_on(async {
                 let client = context.state.rest_job_client(&context.runtime)?;
                 let (reference, body) = client.insert(Some(operation), request, WHAT).await?;
@@ -54,25 +64,6 @@ impl TableCopyOptions {
                 Ok(OptionOnlyOutcome::job(job.copied_rows(), reference.job_id))
             })
         })
-    }
-
-    fn build_job(
-        &self,
-        options: &StatementQueryOptions,
-        source: &QualifiedTableName,
-        destination: &QualifiedTableName,
-        reference: JobReference,
-    ) -> Result<JobRequest> {
-        let configuration = JobConfiguration::new(
-            options,
-            JobOperation::Copy(CopyConfiguration {
-                source_table: source.id(),
-                destination_table: destination.id(),
-                create_disposition: options.create_disposition.as_str(),
-                write_disposition: self.write_disposition.as_str(),
-            }),
-        );
-        Ok(JobRequest::new(reference, &configuration, "the BigQuery table copy job")?.writing(destination.id()))
     }
 }
 

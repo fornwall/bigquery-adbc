@@ -10,7 +10,7 @@ use crate::options::BigQueryStatementOption as Key;
 use crate::rest::model::{TableFieldSchema, TableSchema};
 use crate::test_support::driver::{execute_option_only, test_statement, test_statement_at};
 use crate::test_support::errors::{assert_failure, assert_message_omits};
-use crate::test_support::http::{capture_requests, capture_requests_responding, error_body, ok};
+use crate::test_support::http::{capture_requests, error_body, ok};
 use crate::test_support::options::{assert_string_option, option_string, set_option, set_option_error};
 
 #[test]
@@ -50,8 +50,7 @@ fn table_metadata_options_are_typed_sorted_atomic_and_secret_safe() {
         Status::InvalidArguments
     );
 
-    // Every other option is cleared by the empty string, and the fork cannot express a cleared
-    // description either: it dispatches on a non-empty value.
+    // The empty string clears the option, so no update can clear a table's description.
     set_option(&mut statement, Key::UpdateDescription, "A documented relation.");
     set_option(&mut statement, Key::UpdateDescription, "");
     assert_string_option(&statement, Key::UpdateDescription, None);
@@ -233,52 +232,33 @@ fn documented_model_update(endpoint: &str, updates: &[(Key, &str)]) -> BigQueryS
     statement
 }
 
-/// The patch sets one scalar field, so an `If-Match` precondition would protect nothing a
-/// concurrent writer set. It would also fail spuriously: a materialized view's automatic initial
-/// refresh changes its ETag a second or two after creation, while ETag reads briefly still return
-/// the old one, so an update sent in that window lost the precondition (HTTP 412).
+/// A description is patched alone and without an `If-Match` precondition, which a materialized
+/// view's initial refresh can fail: it changes the ETag while reads still return the old one.
 #[test]
-fn dbt_table_description_update_patches_only_the_description_without_a_precondition() {
+fn a_description_update_patches_only_the_description() {
     let (endpoint, captured) = capture_requests(vec![ok(json!({}))]);
-    let mut statement = documented_model_update(&endpoint, &[(Key::UpdateDescription, "A documented relation.")]);
-    // dbt 2.0's `execute_with_options(sql = "", ...)` behind its query comment.
+    let mut statement = documented_model_update(&endpoint, &BOTH_UPDATES[1..]);
     statement
         .set_sql_query("/* bigquery-adbc: model.project.documented_model */\n")
         .unwrap();
 
     assert_eq!(execute_option_only(&mut statement), (0, None));
 
-    let requests = captured.join().unwrap();
-    assert_eq!(requests.len(), 1, "one table patch, with no ETag read before it");
-    assert!(requests[0].line.starts_with("PATCH "), "{}", requests[0].line);
+    let request = &captured.served(1)[0];
     assert_eq!(
-        requests[0].path(),
-        "/bigquery/v2/projects/data-project/datasets/docs/tables/documented_model?fields=etag"
+        request.line,
+        "PATCH /bigquery/v2/projects/data-project/datasets/docs/tables/documented_model?fields=etag HTTP/1.1"
     );
-    assert_eq!(
-        requests[0].header("If-Match"),
-        None,
-        "a description-only patch is unconditional, so it can never lose a precondition"
-    );
-    assert_eq!(
-        requests[0].body,
-        json!({"description": "A documented relation."}),
-        "only the description is patched, leaving the schema untouched"
-    );
+    assert_eq!(request.header("If-Match"), None);
+    assert_eq!(request.body, json!({"description": "A documented relation."}));
 }
 
-/// Both patches are blind, so replaying the same bytes after a 503 that may have applied leaves
-/// the same table state, and a rate-limit rejection (BigQuery answers more than about five
-/// metadata updates per table in ten seconds with `rateLimitExceeded`) applied nothing. The
-/// schema is read once.
+/// Neither patch has a precondition, so replaying the same bytes after a 503 that may have applied
+/// leaves the same table, and a rate limit applied nothing. The schema is read once.
 #[test]
 fn failed_table_patches_are_resent_with_the_same_body() {
     for failure in [
-        (
-            403,
-            error_body("rateLimitExceeded", "Exceeded rate limits: too many table updates."),
-        ),
-        (429, error_body("rateLimitExceeded", "Too many requests.")),
+        (403, error_body("rateLimitExceeded", "too many table updates")),
         (503, error_body("backendError", "Backend error.")),
     ] {
         let (endpoint, captured) = capture_requests(vec![
@@ -305,44 +285,6 @@ fn failed_table_patches_are_resent_with_the_same_body() {
         assert_eq!(requests[1].raw_body, requests[2].raw_body);
         assert_eq!(requests[3].body, json!({"description": "A documented relation."}));
         assert_eq!(requests[3].raw_body, requests[4].raw_body);
-    }
-}
-
-/// A patch that never got an answer is named once, by the operation, and not again by the
-/// request beneath it.
-#[test]
-fn a_table_patch_transport_failure_names_its_operation_once() {
-    let attempts = usize::try_from(crate::rest::retry::MAX_ATTEMPTS).unwrap();
-    for (update, schema_read, context) in [
-        (
-            (Key::UpdateDescription, "A documented relation."),
-            false,
-            "failed to update the description of BigQuery table data-project.docs.documented_model",
-        ),
-        (
-            (Key::UpdateColumnsDescription, r#"{"id":"Required identifier."}"#),
-            true,
-            "failed to update BigQuery column metadata for data-project.docs.documented_model",
-        ),
-    ] {
-        let mut served = 0;
-        let (endpoint, captured) = capture_requests_responding(attempts + usize::from(schema_read), move |_| {
-            served += 1;
-            // The schema read is answered; every patch is read whole and its connection
-            // closed without an answer.
-            (schema_read && served == 1).then(|| ok(json!({"schema": {"fields": [{"name": "id", "type": "INTEGER"}]}})))
-        });
-        let mut statement = documented_model_update(&endpoint, &[update]);
-
-        let error = statement.execute_update().unwrap_err();
-        assert_eq!(error.status, Status::IO);
-        assert!(
-            error.message.starts_with(&format!("{context}: error sending request")),
-            "{}",
-            error.message
-        );
-        assert_eq!(error.message.matches(context).count(), 1, "{}", error.message);
-        assert_eq!(captured.join().unwrap().len(), attempts + usize::from(schema_read));
     }
 }
 

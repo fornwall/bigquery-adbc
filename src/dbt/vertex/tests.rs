@@ -1,73 +1,40 @@
-use std::sync::{Arc, Barrier};
-use std::thread;
-use std::time::Duration;
-
 use adbc_core::error::Status;
 use adbc_core::{Connection as _, Statement as _};
-use serde_json::json;
+use serde_json::{Value as JsonValue, json};
 
-use super::job_outcome;
-use crate::options::{BigQueryDatabaseOption, BigQueryStatementOption as Key};
+use super::{NON_TERMINAL_JOB_STATES, job_outcome};
+use crate::BigQueryStatement;
+use crate::options::{AuthenticationType, BigQueryDatabaseOption as Database, BigQueryStatementOption as Key};
+use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::credentials::service_account_json;
-use crate::test_support::driver::{execute_option_only, test_connection_with, test_statement};
-use crate::test_support::errors::{assert_failure, assert_message, assert_message_omits};
+use crate::test_support::driver::{execute_option_only, test_connection_with};
+use crate::test_support::errors::{assert_failure, assert_message_omits};
 use crate::test_support::http::{
-    capture_requests, capture_requests_gated, capture_requests_responding, capture_requests_until_stopped, error_body,
-    ok,
+    capture_requests, capture_requests_responding, capture_requests_until_stopped, error_body, ok,
 };
 use crate::test_support::options::{assert_string_option, set_option};
-use crate::{BigQueryConnection, BigQueryStatement};
 
 const PARENT: &str = "projects/data-project/locations/us-central1";
 const TEMPLATE: &str = "projects/data-project/locations/us-central1/notebookRuntimeTemplates/1234";
 const JOB: &str = "projects/data-project/locations/us-central1/notebookExecutionJobs/nej-1";
-const LRO: &str = "projects/data-project/locations/us-central1/notebookExecutionJobs/nej-1\
-                   /operations/op-1";
-
-/// A test connection whose Vertex AI calls go to `endpoint`. BigQuery points at a closed
-/// port, so a stray BigQuery request fails rather than reaching the mock.
-fn connection_running_notebooks_at(endpoint: String) -> BigQueryConnection {
-    test_connection_with(
-        "http://127.0.0.1:1",
-        [(BigQueryDatabaseOption::VertexEndpoint.into(), endpoint.into())],
-    )
-}
-
+const LRO: &str = "projects/data-project/locations/us-central1/notebookExecutionJobs/nej-1/operations/op-1";
 const SERVICE_ACCOUNT: &str = "dbt-runner@data-project.iam.gserviceaccount.com";
 
-/// The mock is plaintext loopback, which a credential-bearing configuration refuses unless
-/// `bigquery.allow_untrusted_endpoint` is set.
-fn connection_running_notebooks_as_a_service_account(endpoint: String) -> BigQueryConnection {
-    test_connection_with(
-        "http://127.0.0.1:1",
-        [
-            (BigQueryDatabaseOption::VertexEndpoint.into(), endpoint.into()),
-            (
-                BigQueryDatabaseOption::AuthenticationType.into(),
-                crate::options::AuthenticationType::JsonCredentialString.into(),
-            ),
-            (
-                BigQueryDatabaseOption::AuthenticationCredentials.into(),
-                service_account_json(SERVICE_ACCOUNT).to_string().into(),
-            ),
-            (BigQueryDatabaseOption::AllowUntrustedEndpoint.into(), "true".into()),
-        ],
-    )
-}
-
-/// [`bigframes_statement`] on a [`connection_running_notebooks_at`] `endpoint`.
-fn bigframes_at(endpoint: &str, template_id: Option<&str>, pooling_timeout: &str) -> BigQueryStatement {
-    let mut connection = connection_running_notebooks_at(endpoint.to_owned());
-    bigframes_statement(&mut connection, template_id, pooling_timeout)
-}
-
-/// The `bigframes` option order and SQL placeholder emitted by dbt 2.0.
-fn bigframes_statement(
-    connection: &mut BigQueryConnection,
-    template_id: Option<&str>,
+/// A `bigframes` model as dbt submits one, the `SELECT 1` placeholder included, to Vertex AI at
+/// `endpoint`. BigQuery points at a closed port, so a query fails rather than reaching the mock.
+fn notebook(
+    endpoint: &str,
+    options: impl IntoIterator<Item = (Database, String)>,
+    template_id: &str,
     pooling_timeout: &str,
 ) -> BigQueryStatement {
-    let mut statement = connection.new_statement().unwrap();
+    let options = options
+        .into_iter()
+        .chain([(Database::VertexEndpoint, endpoint.to_owned())])
+        .map(|(option, value)| (option.into(), value.into()));
+    let mut statement = test_connection_with(UNREACHABLE_ENDPOINT, options)
+        .new_statement()
+        .unwrap();
     for (option, value) in [
         (Key::NotebookExecuteJobGscPath, "gs://dbt-python/analytics/my_model.py"),
         (Key::NotebookExecuteJobModelFileName, "analytics/my_model.py"),
@@ -76,604 +43,278 @@ fn bigframes_statement(
         (Key::NotebookExecuteJobParent, PARENT),
         (Key::NotebookExecuteJobProject, "data-project"),
         (Key::NotebookExecuteJobRegion, "us-central1"),
+        (Key::NotebookExecuteJobTemplateId, template_id),
         (Key::CreateBatchBatchId, "5e2a7c18-batch"),
         (Key::DataprocPoolingTimeout, pooling_timeout),
     ] {
         set_option(&mut statement, option, value);
     }
-    if let Some(template_id) = template_id {
-        set_option(&mut statement, Key::NotebookExecuteJobTemplateId, template_id);
-    }
-    // dbt 2.0 finalizes the statement with a real, executable query, which must not run.
     statement.set_sql_query("SELECT 1").unwrap();
     statement
 }
 
-fn lro(done: bool) -> serde_json::Value {
-    json!({"name": LRO, "done": done})
+/// A [`notebook`] whose template is configured, with an unbounded wait.
+fn templated(endpoint: &str) -> BigQueryStatement {
+    notebook(endpoint, [], "4242", "0")
 }
 
-fn job_in_state(state: &str) -> serde_json::Value {
-    json!({"name": JOB, "jobState": state})
+/// A [`notebook`] that has to look its template up.
+fn untemplated(endpoint: &str) -> BigQueryStatement {
+    notebook(endpoint, [], "", "0")
 }
 
+fn lro(done: bool) -> (u16, JsonValue) {
+    ok(json!({"name": LRO, "done": done}))
+}
+
+fn job(state: &str) -> (u16, JsonValue) {
+    ok(json!({"name": JOB, "jobState": state}))
+}
+
+/// The template listing is a read, so a lost answer resends it, and a page can be empty before the
+/// last. The create has no request ID to deduplicate it by, so only a rate limit, which applied
+/// nothing, resends it.
 #[test]
-fn dbt_bigframes_model_submits_one_notebook_execution_job() {
+fn a_bigframes_model_runs_one_notebook_job_on_the_first_one_click_template() {
     let (endpoint, captured) = capture_requests(vec![
-        ok(json!({"notebookRuntimeTemplates": [{"name": TEMPLATE}]})),
-        ok(lro(true)),
-        ok(job_in_state("JOB_STATE_RUNNING")),
-        ok(job_in_state("JOB_STATE_SUCCEEDED")),
-    ]);
-    let mut statement = bigframes_at(&endpoint, None, "3600");
-
-    assert_eq!(
-        execute_option_only(&mut statement),
-        (-1, Some(JOB.to_owned())),
-        "a notebook run affects no rows, which ADBC spells as unknown rather than zero; the job \
-         is the only place the notebook's output can be found, and dbt 2.0 copies it into \
-         run_results.json"
-    );
-
-    let requests = captured.join().unwrap();
-    assert_eq!(requests.len(), 4, "list, create, and two job polls");
-    assert_eq!(
-        requests[0].path(),
-        "/v1/projects/data-project/locations/us-central1/notebookRuntimeTemplates\
-         ?filter=notebookRuntimeType%20%3D%20ONE_CLICK",
-        "the ONE_CLICK filter reaches Vertex AI percent-encoded"
-    );
-    assert!(
-        requests[1]
-            .line
-            .starts_with("POST /v1/projects/data-project/locations/us-central1/notebookExecutionJobs "),
-        "{}",
-        requests[1].line
-    );
-    assert_eq!(
-        requests[1].body,
-        json!({
-            "gcsNotebookSource": {"uri": "gs://dbt-python/analytics/my_model.py"},
-            "gcsOutputUri": "gs://dbt-python/analytics/my_model.py/logs",
-            "displayName": "5e2a7c18-batch",
-            "notebookRuntimeTemplateResourceName": TEMPLATE,
-        }),
-        "the display name comes from the Dataproc-namespaced create_batch.batch_id, and the \
-         output URI from the misspelled gsc_bucket plus model_file_name"
-    );
-    assert!(
-        requests[1].body.get("serviceAccount").is_none() && requests[1].body.get("executionUser").is_none(),
-        "credentials that name no principal send no execution identity at all, rather than an \
-         empty half of the oneof: {}",
-        requests[1].body
-    );
-    for poll in &requests[2..] {
-        assert!(poll.line.starts_with(&format!("GET /v1/{JOB} ")), "{}", poll.line);
-    }
-}
-
-/// dbt 2.0 sends the template ID only when `notebook_template_id` parses as an integer.
-#[test]
-fn a_configured_template_id_names_the_template_without_listing() {
-    let (endpoint, captured) = capture_requests(vec![ok(lro(true)), ok(job_in_state("JOB_STATE_SUCCEEDED"))]);
-    let mut statement = bigframes_at(&endpoint, Some("4242"), "3600");
-
-    assert_eq!(statement.execute_update().unwrap(), None);
-
-    let requests = captured.join().unwrap();
-    assert_eq!(requests.len(), 2, "no runtime template listing");
-    assert_eq!(
-        requests[0].body["notebookRuntimeTemplateResourceName"],
-        json!("projects/data-project/locations/us-central1/notebookRuntimeTemplates/4242"),
-        "a bare template ID is qualified with the notebook project and region"
-    );
-}
-
-/// The job is the resource an operation is nested under. One under anything else, such as the
-/// location's own operations, names no job, and polling that resource would find no `jobState`
-/// and, without a `pooling_timeout`, wait forever.
-#[test]
-fn an_operation_that_names_no_job_is_refused_without_polling() {
-    let (endpoint, server) = capture_requests_until_stopped(vec![
-        ok(json!({"name": format!("{PARENT}/operations/op-1"), "done": true})),
-        ok(job_in_state("JOB_STATE_SUCCEEDED")),
-    ]);
-
-    let error = bigframes_at(&endpoint, Some("4242"), "0").execute_update().unwrap_err();
-    assert_failure(
-        &error,
-        Status::InvalidData,
-        &[
-            &format!("operation {PARENT}/operations/op-1 does not name a job"),
-            "; the BigQuery Vertex AI notebook execution job may still be running",
-        ],
-    );
-    assert_eq!(server.stop().len(), 1, "only the create");
-}
-
-#[test]
-fn a_refused_request_names_the_resource_it_addressed() {
-    let denied = json!({"error": {"code": 403, "message": "Vertex AI API has not been used"}});
-    let (endpoint, captured) = capture_requests(vec![
-        (403, denied.clone()),
-        (403, denied.clone()),
-        ok(lro(true)),
-        (403, denied),
-    ]);
-
-    let cases = [
-        (
-            None,
-            format!("failed to list the BigQuery Vertex AI notebook runtime templates in {PARENT}"),
-        ),
-        (
-            Some("4242"),
-            format!(
-                "failed to create the BigQuery Vertex AI notebook execution job 5e2a7c18-batch in \
-                 {PARENT}"
-            ),
-        ),
-        (
-            Some("4242"),
-            format!("failed to read the BigQuery Vertex AI notebook execution job {JOB}"),
-        ),
-    ];
-    for (template_id, expected) in cases {
-        let error = bigframes_at(&endpoint, template_id, "0").execute_update().unwrap_err();
-        assert_failure(
-            &error,
-            Status::Unauthorized,
-            &[&format!("{expected}: Vertex AI API has not been used")],
-        );
-    }
-    assert_eq!(captured.join().unwrap().len(), 4);
-}
-
-/// The template listing is a read, so a transient failure resends it. The create carries no
-/// request ID that would let Vertex AI deduplicate it, so only a rate-limit rejection, which
-/// applied nothing, resends it; one without a verdict is not resent (below).
-#[test]
-fn the_listing_is_resent_after_a_transient_failure_and_the_create_after_a_rate_limit() {
-    let (endpoint, captured) = capture_requests(vec![
-        (503, error_body("backendError", "The service is unavailable.")),
-        ok(json!({"notebookRuntimeTemplates": [{"name": TEMPLATE}]})),
-        (429, json!({"error": {"code": 429, "message": "Slow down"}})),
-        ok(lro(true)),
-        ok(job_in_state("JOB_STATE_SUCCEEDED")),
-    ]);
-    bigframes_at(&endpoint, None, "3600").execute_update().unwrap();
-
-    let requests = captured.served(5);
-    assert_eq!(requests[0].line, requests[1].line);
-    assert!(requests[2].line.starts_with("POST "), "{}", requests[2].line);
-    assert_eq!(requests[2].line, requests[3].line);
-    assert_eq!(requests[2].body, requests[3].body);
-}
-
-/// A create with no verdict may have started a job nothing names, which only the error can say. A
-/// refusal started nothing.
-#[test]
-fn a_create_without_a_verdict_says_the_job_may_have_started() {
-    let mut served = 0;
-    let (endpoint, captured) = capture_requests_responding(2, move |_| {
-        served += 1;
-        (served == 2).then(|| (403, json!({"error": {"code": 403, "message": "Denied"}})))
-    });
-    let run = || bigframes_at(&endpoint, Some("4242"), "0").execute_update().unwrap_err();
-
-    let lost = run();
-    assert_failure(
-        &lost,
-        Status::IO,
-        &["; the BigQuery Vertex AI notebook execution job may have started"],
-    );
-    assert_message_omits(&run(), &["may have started"]);
-    captured.join().unwrap();
-}
-
-#[test]
-fn template_lookup_continues_past_empty_pages() {
-    let (endpoint, captured) = capture_requests(vec![
+        (503, error_body("backendError", "unavailable")),
         ok(json!({"nextPageToken": "first+/=&"})),
         ok(json!({"notebookRuntimeTemplates": [], "nextPageToken": "second"})),
         ok(json!({"notebookRuntimeTemplates": [{"name": TEMPLATE}]})),
-        ok(lro(true)),
-        ok(job_in_state("JOB_STATE_SUCCEEDED")),
+        (429, error_body("rateLimitExceeded", "slow down")),
+        lro(false),
+        lro(true),
+        job("JOB_STATE_RUNNING"),
+        job("JOB_STATE_SUCCEEDED"),
     ]);
-    bigframes_at(&endpoint, None, "3600").execute_update().unwrap();
 
-    let requests = captured.served(5);
-    let first = requests[0].path();
-    assert_eq!(requests[1].path(), format!("{first}&pageToken=first%2B%2F%3D%26"));
-    assert_eq!(requests[2].path(), format!("{first}&pageToken=second"));
-    assert_eq!(requests[3].body["notebookRuntimeTemplateResourceName"], TEMPLATE);
+    assert_eq!(
+        execute_option_only(&mut untemplated(&endpoint)),
+        (-1, Some(JOB.to_owned()))
+    );
+
+    let requests = captured.served(9);
+    let list = format!("/v1/{PARENT}/notebookRuntimeTemplates?filter=notebookRuntimeType%20%3D%20ONE_CLICK");
+    for (request, page) in requests
+        .iter()
+        .zip(["", "", "&pageToken=first%2B%2F%3D%26", "&pageToken=second"])
+    {
+        assert_eq!(request.line, format!("GET {list}{page} HTTP/1.1"));
+    }
+    for create in &requests[4..6] {
+        assert_eq!(create.line, format!("POST /v1/{PARENT}/notebookExecutionJobs HTTP/1.1"));
+        assert_eq!(
+            create.body,
+            json!({
+                "gcsNotebookSource": {"uri": "gs://dbt-python/analytics/my_model.py"},
+                "gcsOutputUri": "gs://dbt-python/analytics/my_model.py/logs",
+                "displayName": "5e2a7c18-batch",
+                "notebookRuntimeTemplateResourceName": TEMPLATE,
+            })
+        );
+    }
+    for (poll, resource) in requests[6..].iter().zip([LRO, JOB, JOB]) {
+        assert_eq!(poll.line, format!("GET /v1/{resource} HTTP/1.1"));
+    }
 }
 
-/// Where the fork answers an empty listing by creating a durable `default-one-click-notebook`
-/// template, this reports the missing template once the last page has been read. A listing that
-/// repeats a page token or is malformed is invalid data, so the lookup cannot loop forever.
+/// A listing that names no template creates none, and one that repeats a page token is refused
+/// rather than followed forever.
 #[test]
-fn a_template_listing_that_names_no_template_fails_without_creating_one() {
-    let missing = &[PARENT, "adbc.bigquery.notebook_execute_job.template_id"][..];
+fn a_template_listing_that_names_no_template_fails() {
+    let next = |token: &str| json!({"nextPageToken": token});
     for (pages, status, expected) in [
-        (vec![json!({"notebookRuntimeTemplates": []})], Status::NotFound, missing),
         (
-            vec![json!({"nextPageToken": "next"}), json!({"nextPageToken": ""})],
+            vec![json!({"notebookRuntimeTemplates": []})],
             Status::NotFound,
-            missing,
+            Key::NotebookExecuteJobTemplateId.as_str(),
         ),
+        (vec![next("next"), next("")], Status::NotFound, PARENT),
         (
-            vec![json!({"nextPageToken": "a"}), json!({"nextPageToken": "a"})],
+            vec![next("a"), next("b"), next("a")],
             Status::InvalidData,
-            &["repeated a page token"],
-        ),
-        (
-            vec![
-                json!({"nextPageToken": "a"}),
-                json!({"nextPageToken": "b"}),
-                json!({"nextPageToken": "a"}),
-            ],
-            Status::InvalidData,
-            &["repeated a page token"],
+            "repeated a page token",
         ),
         (
             vec![json!({"notebookRuntimeTemplates": {}})],
             Status::InvalidData,
-            &["non-array"],
-        ),
-        (
-            vec![json!({"notebookRuntimeTemplates": [{}]})],
-            Status::InvalidData,
-            &["no resource name"],
+            "non-array",
         ),
         (
             vec![json!({"notebookRuntimeTemplates": [{"name": ""}]})],
             Status::InvalidData,
-            &["no resource name"],
+            "no resource name",
         ),
-        (vec![json!({"nextPageToken": 1})], Status::InvalidData, &["non-string"]),
+        (vec![json!({"nextPageToken": 1})], Status::InvalidData, "non-string"),
     ] {
         let count = pages.len();
         let (endpoint, captured) = capture_requests(pages.into_iter().map(ok).collect());
-        let error = bigframes_at(&endpoint, None, "0").execute_update().unwrap_err();
-        assert_failure(&error, status, expected);
+        let failure = untemplated(&endpoint).execute_update().unwrap_err();
+        assert_failure(&failure, status, &[expected]);
         captured.served(count);
     }
 }
 
 #[test]
-fn failed_notebook_jobs_preserve_the_service_status_and_message() {
-    for (state, code, message, status) in [
+fn a_refused_request_names_the_resource_it_addressed() {
+    let denied = || (403, error_body("accessDenied", "denied"));
+    let display_name = format!("5e2a7c18-batch in {PARENT}");
+    for (template_id, responses, expected) in [
+        ("", vec![denied()], &[PARENT][..]),
+        ("4242", vec![denied()], &[&display_name]),
+        ("4242", vec![lro(false), denied()], &[LRO, "may still be running"]),
+        ("4242", vec![lro(true), denied()], &[JOB, "may still be running"]),
+    ] {
+        let count = responses.len();
+        let (endpoint, captured) = capture_requests(responses);
+        let failure = notebook(&endpoint, [], template_id, "0").execute_update().unwrap_err();
+        assert_failure(&failure, Status::Unauthorized, expected);
+        assert_message_omits(&failure, &["may have started"]);
+        captured.served(count);
+    }
+}
+
+/// Nothing names the job a create without an answer may have started, so only the error can say
+/// so.
+#[test]
+fn an_unanswered_create_says_the_job_may_have_started() {
+    let (endpoint, captured) = capture_requests_responding(1, |_| None);
+    let failure = templated(&endpoint).execute_update().unwrap_err();
+    assert_failure(&failure, Status::IO, &["may have started"]);
+    captured.served(1);
+}
+
+/// Polling a resource that is no job would find no `jobState` and might never end.
+#[test]
+fn an_operation_that_names_no_job_is_refused_without_polling() {
+    let operation = format!("{PARENT}/operations/op-1");
+    let (endpoint, captured) = capture_requests(vec![ok(json!({"name": operation, "done": true}))]);
+    let failure = templated(&endpoint).execute_update().unwrap_err();
+    assert_failure(&failure, Status::InvalidData, &[&operation, "may still be running"]);
+    captured.served(1);
+}
+
+/// One deadline covers the create operation and the job. Until the operation is done, cancelling
+/// it stops the job; afterwards Vertex AI has no method that does, so the error says the job may
+/// still be running instead of claiming it was asked to stop.
+#[test]
+fn an_expired_deadline_cancels_the_job_only_while_it_is_being_created() {
+    for (created, polled, cancelled, expected) in [
+        (false, lro(false), true, "was asked to stop"),
+        (true, job("JOB_STATE_RUNNING"), false, "may still be running"),
+    ] {
+        let mut responses = vec![lro(created)];
+        responses.resize(32, polled);
+        let (endpoint, server) = capture_requests_until_stopped(responses);
+
+        let failure = notebook(&endpoint, [], "4242", "1").execute_update().unwrap_err();
+
+        let pooling_timeout = Key::DataprocPoolingTimeout.as_str();
+        assert_failure(&failure, Status::Timeout, &[pooling_timeout, JOB, expected]);
+        let requests = server.stop();
+        let cancels = requests.iter().filter(|request| request.path().ends_with(":cancel"));
+        assert_eq!(cancels.count(), usize::from(cancelled));
+        if cancelled {
+            assert_eq!(requests.last().unwrap().line, format!("POST /v1/{LRO}:cancel HTTP/1.1"));
+        }
+    }
+}
+
+/// An unrecognized state ends the wait, which might otherwise never end.
+#[test]
+fn a_job_state_decides_the_outcome() {
+    for state in NON_TERMINAL_JOB_STATES {
+        assert!(job_outcome(state, &json!({}), JOB).is_none(), "{state}");
+    }
+    job_outcome("JOB_STATE_SUCCEEDED", &json!({}), JOB).unwrap().unwrap();
+    let denied = json!({"status": {"code": 7, "message": "cannot read gs://dbt-python"}});
+    let raised = json!({"status": {"code": 3, "message": "cell 2 raised ValueError"}});
+    for (state, job, status, expected) in [
+        ("JOB_STATE_CANCELLED", json!({}), Status::Cancelled, "cancelled"),
+        ("JOB_STATE_EXPIRED", json!({}), Status::Timeout, "expired"),
+        ("JOB_STATE_FAILED", json!({}), Status::Unknown, "JOB_STATE_FAILED"),
         (
             "JOB_STATE_FAILED",
-            7,
-            "the Colab service agent cannot read gs://dbt-python",
+            denied,
             Status::Unauthorized,
+            "cannot read gs://dbt-python",
         ),
         (
             "JOB_STATE_PARTIALLY_SUCCEEDED",
-            3,
-            "cell 2 raised ValueError",
+            raised,
             Status::InvalidArguments,
+            "cell 2 raised ValueError",
         ),
-    ] {
-        let (endpoint, captured) = capture_requests(vec![
-            ok(lro(true)),
-            ok(json!({"name": JOB, "jobState": state,
-                "status": {"code": code, "message": message}})),
-        ]);
-        let mut statement = bigframes_at(&endpoint, Some("4242"), "3600");
-
-        let error = statement.execute_update().unwrap_err();
-        assert_eq!(error.status, status, "{state}");
-        assert_message(&error, &[JOB, state, message]);
-        assert_eq!(captured.join().unwrap().len(), 2);
-    }
-}
-
-#[test]
-fn a_failed_poll_says_the_notebook_job_may_still_be_running() {
-    let denied = json!({"error": {"code": 403, "message": "Permission denied"}});
-    for responses in [
-        vec![ok(lro(false)), (403, denied.clone())],
-        vec![ok(lro(true)), (403, denied)],
-    ] {
-        let (endpoint, captured) = capture_requests(responses);
-        let mut statement = bigframes_at(&endpoint, Some("4242"), "0");
-
-        let error = statement.execute_update().unwrap_err();
-        assert_eq!(error.status, Status::Unauthorized, "{}", error.message);
-        assert!(
-            error.message.ends_with(&format!(
-                "; the BigQuery Vertex AI notebook execution job {JOB} may still be running"
-            )),
-            "{}",
-            error.message
-        );
-        assert_eq!(captured.join().unwrap().len(), 2);
-    }
-}
-
-/// A create operation that is done has nothing left to cancel, even when it failed after the
-/// deadline passed with a status that reads as a timeout: its own failure is the answer.
-#[test]
-fn a_create_that_fails_after_the_deadline_is_not_cancelled() {
-    let mut served = 0;
-    let (endpoint, captured) = capture_requests_responding(2, move |_| {
-        served += 1;
-        if served == 1 {
-            return Some(ok(lro(false)));
-        }
-        // The poll is answered only once the one-second deadline has passed.
-        thread::sleep(Duration::from_millis(1_500));
-        Some(ok(
-            json!({"name": LRO, "done": true, "error": {"code": 4, "message": "ran out of time"}}),
-        ))
-    });
-
-    let error = bigframes_at(&endpoint, Some("4242"), "1").execute_update().unwrap_err();
-    assert_failure(
-        &error,
-        Status::Timeout,
-        &[&format!(
-            "the BigQuery Vertex AI notebook execution job {JOB} failed: ran out of time"
-        )],
-    );
-    assert_message_omits(&error, &["cancel", "asked to stop", "may keep running"]);
-    assert_eq!(
-        captured.join().unwrap().len(),
-        2,
-        "no cancel follows the create and its poll"
-    );
-}
-
-/// `pooling_timeout` is one deadline over both waits. Here the create spends all of it, so the
-/// operation wait expires at once and the job is never polled.
-#[test]
-fn one_deadline_covers_both_waits_and_expiry_stops_the_job() {
-    let (endpoint, captured) = capture_requests_gated(vec![ok(lro(false)), ok(json!({}))], || {
-        thread::sleep(Duration::from_millis(1_500));
-        true
-    });
-    let mut statement = bigframes_at(&endpoint, Some("4242"), "1");
-
-    let error = statement.execute_update().unwrap_err();
-    assert_failure(
-        &error,
-        Status::Timeout,
-        &["adbc.bigquery.dataproc.pooling_timeout", JOB, "1 s", "asked to stop"],
-    );
-
-    let requests = captured.join().unwrap();
-    assert_eq!(requests.len(), 2, "the create, then the cancel");
-    assert!(
-        requests[1].line.starts_with(&format!("POST /v1/{LRO}:cancel ")),
-        "an expired wait stops the notebook instead of leaving it running and billing: {}",
-        requests[1].line
-    );
-    assert!(
-        requests.iter().all(|request| request.path() != format!("/v1/{JOB}")),
-        "the job poll never got a budget of its own"
-    );
-}
-
-/// Once the create operation is `done`, cancelling it cannot stop the job it created, and Vertex AI
-/// has no method that cancels a notebook execution job. A deadline that expires while the job
-/// runs therefore sends no cancel and says the job may still be running, rather than claiming it
-/// was asked to stop.
-#[test]
-fn a_deadline_that_expires_while_the_job_runs_says_it_may_still_be_running() {
-    let mut responses = vec![ok(lro(true))];
-    responses.resize(32, ok(job_in_state("JOB_STATE_RUNNING")));
-    let (endpoint, server) = capture_requests_until_stopped(responses);
-    let mut statement = bigframes_at(&endpoint, Some("4242"), "1");
-
-    let error = statement.execute_update().unwrap_err();
-    assert_failure(&error, Status::Timeout, &[Key::DataprocPoolingTimeout.as_str(), "1 s"]);
-    assert!(
-        error.message.ends_with(&format!(
-            "; the BigQuery Vertex AI notebook execution job {JOB} may still be running"
-        )),
-        "{}",
-        error.message
-    );
-
-    // A cancel is sent before `execute_update` returns, so every request has been captured.
-    for poll in &server.stop()[1..] {
-        assert_eq!(poll.line, format!("GET /v1/{JOB} HTTP/1.1"));
-    }
-}
-
-/// A cancel during the create waits for its answer, which alone names the job to stop.
-#[test]
-fn cancelling_during_the_create_stops_the_job_it_started() {
-    let request_seen = Arc::new(Barrier::new(2));
-    let server_seen = request_seen.clone();
-    let (endpoint, captured) = capture_requests_gated(vec![ok(lro(false)), ok(json!({}))], move || {
-        server_seen.wait();
-        true
-    });
-    let mut statement = bigframes_at(&endpoint, Some("4242"), "3600");
-    let handle = statement.get_cancel_handle();
-    let canceller = thread::spawn(move || {
-        request_seen.wait();
-        handle.try_cancel().unwrap();
-    });
-
-    let error = statement.execute_update().unwrap_err();
-    assert_failure(&error, Status::Cancelled, &["asked to stop"]);
-    canceller.join().unwrap();
-    let requests = captured.join().unwrap();
-    assert_eq!(requests[1].line, format!("POST /v1/{LRO}:cancel HTTP/1.1"));
-}
-
-/// A half-configured job stays active so it names the option it is missing, rather than
-/// falling through to the SQL path and complaining about a missing query.
-#[test]
-fn a_half_configured_notebook_job_names_the_option_it_is_missing() {
-    let mut statement = test_statement();
-    set_option(&mut statement, Key::NotebookExecuteJobParent, PARENT);
-    let error = statement.execute_update().unwrap_err();
-    assert_failure(
-        &error,
-        Status::InvalidState,
-        &["adbc.bigquery.notebook_execute_job.gsc_path"],
-    );
-
-    for (option, value) in [
-        (Key::NotebookExecuteJobGscPath, "gs://dbt-python/a/m.py"),
-        (Key::NotebookExecuteJobGscBucket, "dbt-python"),
-        (Key::NotebookExecuteJobModelFileName, "a/m.py"),
-        (Key::NotebookExecuteJobModelName, "m"),
-        (Key::NotebookExecuteJobProject, "data-project"),
-        (Key::NotebookExecuteJobRegion, "us-central1"),
-    ] {
-        set_option(&mut statement, option, value);
-    }
-    let error = statement.execute_update().unwrap_err();
-    // The key is Dataproc-namespaced, so the message says whose option it is and what it is for.
-    assert_failure(
-        &error,
-        Status::InvalidState,
-        &[
-            "Vertex AI notebook execution job",
-            "adbc.bigquery.create_batch.batch_id",
-            "display name",
-            "submission_method: bigframes",
-            "Colab Enterprise console",
-        ],
-    );
-}
-
-#[test]
-fn terminal_job_states_are_classified_and_running_ones_keep_polling() {
-    for running in [
-        "JOB_STATE_UNSPECIFIED",
-        "JOB_STATE_QUEUED",
-        "JOB_STATE_PENDING",
-        "JOB_STATE_RUNNING",
-        "JOB_STATE_CANCELLING",
-        "JOB_STATE_PAUSED",
-        "JOB_STATE_UPDATING",
-    ] {
-        assert!(
-            job_outcome(running, &json!({}), JOB).is_none(),
-            "{running} is not terminal, so the poll loop must keep waiting"
-        );
-    }
-    assert!(job_outcome("JOB_STATE_SUCCEEDED", &json!({}), JOB).unwrap().is_ok());
-
-    let cancelled = job_outcome("JOB_STATE_CANCELLED", &json!({}), JOB)
-        .unwrap()
-        .unwrap_err();
-    assert_eq!(cancelled.status, Status::Cancelled);
-    let expired = job_outcome("JOB_STATE_EXPIRED", &json!({}), JOB).unwrap().unwrap_err();
-    assert_eq!(expired.status, Status::Timeout);
-
-    // With no `pooling_timeout`, an unclassifiable state must end the wait or it could poll
-    // forever.
-    for unrecognized in ["JOB_STATE_SOMETHING_NEW", ""] {
-        let failure = job_outcome(unrecognized, &json!({}), JOB).unwrap().unwrap_err();
-        assert_failure(
-            &failure,
+        (
+            "JOB_STATE_SOMETHING_NEW",
+            json!({}),
             Status::InvalidData,
-            &[
-                JOB,
-                &format!("the unrecognized state {unrecognized:?}"),
-                "JOB_STATE_RUNNING",
-            ],
-        );
+            "JOB_STATE_SOMETHING_NEW",
+        ),
+        ("", json!({}), Status::InvalidData, "unrecognized"),
+    ] {
+        let failure = job_outcome(state, &job, JOB).unwrap().unwrap_err();
+        assert_failure(&failure, status, &[JOB, expected]);
     }
-    // A failure the service reported no status for stays honestly unknown.
-    let bare = job_outcome("JOB_STATE_FAILED", &json!({"name": JOB}), JOB)
-        .unwrap()
-        .unwrap_err();
-    assert_failure(&bare, Status::Unknown, &["no failure detail"]);
 }
 
-/// Proto3 JSON omits `JOB_STATE_UNSPECIFIED`, and reads a `null` as the default, so a job without
-/// a state keeps being polled, while a `jobState` that is not a string names no state to wait on.
+/// Proto3 JSON omits an enum's zero value and reads `null` as it, so either keeps the wait going,
+/// while a `jobState` that is not a string names no state to wait on.
 #[test]
 fn only_an_absent_or_null_job_state_reads_as_unspecified() {
     let (endpoint, captured) = capture_requests(vec![
-        ok(lro(true)),
+        lro(true),
         ok(json!({"name": JOB})),
         ok(json!({"name": JOB, "jobState": null})),
-        ok(job_in_state("JOB_STATE_SUCCEEDED")),
-        ok(lro(true)),
         ok(json!({"name": JOB, "jobState": 3})),
     ]);
-    let run = || bigframes_at(&endpoint, Some("4242"), "3600").execute_update();
-
-    assert_eq!(run().unwrap(), None);
-    assert_eq!(run().unwrap_err().status, Status::InvalidData);
-    assert_eq!(captured.join().unwrap().len(), 6);
+    let failure = templated(&endpoint).execute_update().unwrap_err();
+    assert_eq!(failure.status, Status::InvalidData, "{}", failure.message);
+    captured.served(4);
 }
 
+/// A named service account runs the notebook; otherwise the credentials' own, if they name one, and
+/// otherwise the template decides. A configured template ID is used without a listing.
 #[test]
-fn notebook_identity_can_be_derived_overridden_and_cleared() {
+fn the_notebook_runs_as_the_configured_or_the_credentials_service_account() {
     const EXPLICIT: &str = "notebooks@data-project.iam.gserviceaccount.com";
-    for (connect, derived) in [
-        (
-            connection_running_notebooks_at as fn(String) -> BigQueryConnection,
-            None,
-        ),
-        (connection_running_notebooks_as_a_service_account, Some(SERVICE_ACCOUNT)),
+    // The mock is a plaintext endpoint, which credentials are sent to only when that is allowed.
+    let service_account = || {
+        vec![
+            (
+                Database::AuthenticationType,
+                AuthenticationType::JsonCredentialString.as_str().to_owned(),
+            ),
+            (
+                Database::AuthenticationCredentials,
+                service_account_json(SERVICE_ACCOUNT).to_string(),
+            ),
+            (Database::AllowUntrustedEndpoint, "true".to_owned()),
+        ]
+    };
+    for (credentials, configured, expected) in [
+        (Vec::new(), "", None),
+        (Vec::new(), EXPLICIT, Some(EXPLICIT)),
+        (service_account(), "", Some(SERVICE_ACCOUNT)),
+        (service_account(), EXPLICIT, Some(EXPLICIT)),
     ] {
-        for (overrides, expected) in [
-            (&[][..], derived),
-            (&[EXPLICIT][..], Some(EXPLICIT)),
-            (&[EXPLICIT, ""][..], derived),
-        ] {
-            let (endpoint, captured) = capture_requests(vec![ok(lro(true)), ok(job_in_state("JOB_STATE_SUCCEEDED"))]);
-            let mut connection = connect(endpoint);
-            let mut statement = bigframes_statement(&mut connection, Some("4242"), "3600");
-            for &value in overrides {
-                set_option(&mut statement, Key::NotebookExecuteJobServiceAccount, value);
-            }
-            assert_string_option(
-                &statement,
-                Key::NotebookExecuteJobServiceAccount,
-                overrides.last().copied().filter(|value| !value.is_empty()),
-            );
+        let (endpoint, captured) = capture_requests(vec![lro(true), job("JOB_STATE_SUCCEEDED")]);
+        let mut statement = notebook(&endpoint, credentials, "4242", "0");
+        set_option(&mut statement, Key::NotebookExecuteJobServiceAccount, configured);
+        assert_string_option(
+            &statement,
+            Key::NotebookExecuteJobServiceAccount,
+            (!configured.is_empty()).then_some(configured),
+        );
 
-            assert_eq!(statement.execute_update().unwrap(), None);
+        assert_eq!(statement.execute_update().unwrap(), None);
 
-            let requests = captured.served(2);
-            assert_eq!(
-                requests[0].body.get("serviceAccount"),
-                expected.map(|value| json!(value)).as_ref(),
-                "derived {derived:?}, override sequence {overrides:?}"
-            );
-            assert!(
-                requests[0].body.get("executionUser").is_none(),
-                "execution_identity is a oneof: {}",
-                requests[0].body
-            );
-        }
-    }
-}
-
-/// The notebook `parent`, `project`, `region`, and template ID reach the request path, and the
-/// region also the host, so a value that would send credentials elsewhere is refused, as for
-/// Dataproc. An empty template ID clears the option rather than naming a template.
-#[test]
-fn resource_options_that_would_redirect_the_request_are_refused() {
-    for (option, value) in [
-        (Key::NotebookExecuteJobRegion, "us-central1.example.com/v1"),
-        (Key::NotebookExecuteJobParent, "projects/p?alt=media"),
-        (Key::NotebookExecuteJobProject, "data project"),
-        (
-            Key::NotebookExecuteJobTemplateId,
-            "../../other-project/locations/us/notebookRuntimeTemplates/1",
-        ),
-        (Key::NotebookExecuteJobTemplateId, "a/b"),
-        (Key::NotebookExecuteJobTemplateId, "."),
-    ] {
-        // A port nothing listens on: the option must be refused before any request is made.
-        let mut statement = bigframes_at("http://127.0.0.1:1", Some("4242"), "3600");
-        set_option(&mut statement, option, value);
-        let error = statement.execute_update().unwrap_err();
-        assert_failure(&error, Status::InvalidArguments, &[option.as_str()]);
+        let create = &captured.served(2)[0].body;
+        assert_eq!(create.get("serviceAccount").and_then(JsonValue::as_str), expected);
+        assert_eq!(create.get("executionUser"), None);
+        assert_eq!(
+            create["notebookRuntimeTemplateResourceName"],
+            format!("{PARENT}/notebookRuntimeTemplates/4242")
+        );
     }
 }

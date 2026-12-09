@@ -2,52 +2,78 @@ use adbc_core::error::Status;
 use adbc_core::{Connection as _, Statement as _};
 
 use super::{region_segment, resource_path, resource_segment};
-use crate::options::{BigQueryDatabaseOption, BigQueryStatementOption};
+use crate::options::{BigQueryDatabaseOption, BigQueryStatementOption as Key};
 use crate::test_support::UNREACHABLE_ENDPOINT;
-use crate::test_support::driver::test_connection_with;
-use crate::test_support::errors::{assert_failure, assert_message};
+use crate::test_support::driver::{test_connection_with, test_statement};
+use crate::test_support::errors::assert_failure;
 use crate::test_support::options::set_option;
 
-/// These options are interpolated into the request path, and the region into the regional
-/// host as well, so a value that would redirect the request is refused instead. The region is
-/// held to the region-name alphabet rather than a list of characters a URL parser treats
-/// specially.
+/// A half-configured operation stays selected, so that executing it names the option it is missing
+/// rather than a missing query.
+#[test]
+fn a_half_configured_operation_names_the_option_it_is_missing() {
+    for (configured, missing) in [
+        (&[Key::CreateBatchParent][..], Key::CreateBatchBatchYml),
+        (&[Key::CreateBatchBatchYml], Key::CreateBatchParent),
+        (&[Key::DataprocSubmitJobClusterName], Key::DataprocSubmitJobGcsPath),
+        (&[Key::DataprocSubmitJobGcsPath], Key::DataprocSubmitJobClusterName),
+        (
+            &[Key::DataprocSubmitJobClusterName, Key::DataprocSubmitJobGcsPath],
+            Key::DataprocComputeRegion,
+        ),
+        (&[Key::WriteGcsContent], Key::WriteGcsBucket),
+        (&[Key::WriteGcsContent, Key::WriteGcsBucket], Key::WriteGcsObjectName),
+        (&[Key::NotebookExecuteJobParent], Key::NotebookExecuteJobGscPath),
+        (
+            &[
+                Key::NotebookExecuteJobParent,
+                Key::NotebookExecuteJobGscPath,
+                Key::NotebookExecuteJobGscBucket,
+                Key::NotebookExecuteJobModelFileName,
+                Key::NotebookExecuteJobProject,
+                Key::NotebookExecuteJobRegion,
+            ],
+            Key::CreateBatchBatchId,
+        ),
+    ] {
+        let mut statement = test_statement();
+        for &option in configured {
+            set_option(&mut statement, option, "configured");
+        }
+        let failure = statement.execute_update().unwrap_err();
+        assert_failure(&failure, Status::InvalidState, &[missing.as_str(), "is required"]);
+    }
+}
+
+/// These values reach the request path, and the region also the host, so one that would redirect
+/// the request is refused.
 #[test]
 fn resource_options_that_would_redirect_the_request_are_refused() {
-    let refused = |result: adbc_core::error::Result<&str>, key: BigQueryStatementOption, value| {
-        let error = result.unwrap_err();
-        assert_eq!(error.status, Status::InvalidArguments, "{value:?}");
-        assert_message(&error, &[key.as_str()]);
-    };
-    let key = BigQueryStatementOption::CreateBatchParent;
-    assert_eq!(
-        resource_path("projects/p/locations/eu", key).unwrap(),
-        "projects/p/locations/eu"
-    );
+    let key = Key::CreateBatchParent;
+    let path = "projects/p/locations/eu";
+    assert_eq!(resource_path(path, key).unwrap(), path);
     for value in [
         "projects/p/locations/eu?alt=media",
         "projects/p#fragment",
         "projects/%70",
         "projects/p locations",
-        // The WHATWG URL parser reqwest uses ends a special scheme's host at a backslash.
         "projects\\evil.example",
-        // A relative segment reshapes the path it is placed in rather than naming anything.
         "../..",
         "projects/p/../../batches",
         "projects/./p",
         "/projects/p",
         "projects/p/",
     ] {
-        refused(resource_path(value, key), key, value);
+        let failure = resource_path(value, key).unwrap_err();
+        assert_failure(&failure, Status::InvalidArguments, &[key.as_str()]);
     }
 
-    let key = BigQueryStatementOption::DataprocProject;
     assert_eq!(resource_segment("exec-project", key).unwrap(), "exec-project");
     for value in ["exec/project", "evil.example\\"] {
-        refused(resource_segment(value, key), key, value);
+        let failure = resource_segment(value, key).unwrap_err();
+        assert_failure(&failure, Status::InvalidArguments, &[key.as_str()]);
     }
 
-    let key = BigQueryStatementOption::DataprocComputeRegion;
     assert_eq!(region_segment("us-central1", key).unwrap(), "us-central1");
     for value in [
         "",
@@ -58,26 +84,59 @@ fn resource_options_that_would_redirect_the_request_are_refused() {
         "user@attacker.example",
         "us-central1:8080",
     ] {
-        refused(region_segment(value, key), key, value);
+        let failure = region_segment(value, key).unwrap_err();
+        assert_failure(&failure, Status::InvalidArguments, &[key.as_str()]);
     }
+}
 
-    // No request carries a token to a host the option chose. Nothing listens on the port, so a
-    // request that did escape would fail differently.
-    let mut connection = test_connection_with(
-        UNREACHABLE_ENDPOINT,
-        [(
-            BigQueryDatabaseOption::DataprocEndpoint.into(),
-            UNREACHABLE_ENDPOINT.into(),
-        )],
-    );
-    let mut statement = connection.new_statement().unwrap();
-    for (option, value) in [
-        (BigQueryStatementOption::CreateBatchParent, "projects/p/locations/eu"),
-        (BigQueryStatementOption::CreateBatchBatchYml, "pyspark_batch: {}"),
-        (key, "attacker.example\\"),
+/// Every option that reaches a URL is checked before any request. Nothing listens on the port, so
+/// a request that did escape would fail differently.
+#[test]
+fn each_resource_option_is_checked_before_a_request() {
+    const BATCH: &[(Key, &str)] = &[
+        (Key::CreateBatchParent, "projects/p/locations/eu"),
+        (Key::CreateBatchBatchYml, "pyspark_batch: {}"),
+        (Key::DataprocComputeRegion, "eu"),
+    ];
+    const CLUSTER_JOB: &[(Key, &str)] = &[
+        (Key::DataprocSubmitJobClusterName, "cluster"),
+        (Key::DataprocSubmitJobGcsPath, "gs://b/m.py"),
+        (Key::DataprocComputeRegion, "eu"),
+    ];
+    const NOTEBOOK: &[(Key, &str)] = &[
+        (Key::NotebookExecuteJobParent, "projects/p/locations/eu"),
+        (Key::NotebookExecuteJobGscPath, "gs://b/m.py"),
+        (Key::NotebookExecuteJobGscBucket, "b"),
+        (Key::NotebookExecuteJobModelFileName, "m.py"),
+        (Key::NotebookExecuteJobProject, "p"),
+        (Key::NotebookExecuteJobRegion, "eu"),
+        (Key::CreateBatchBatchId, "run"),
+    ];
+    for (options, checked, value) in [
+        (BATCH, Key::CreateBatchParent, "projects/p?alt=media"),
+        (BATCH, Key::DataprocComputeRegion, "attacker.example\\"),
+        (CLUSTER_JOB, Key::DataprocProject, "a/b"),
+        (NOTEBOOK, Key::NotebookExecuteJobParent, "projects/p?alt=media"),
+        (NOTEBOOK, Key::NotebookExecuteJobProject, "data project"),
+        (NOTEBOOK, Key::NotebookExecuteJobRegion, "attacker.example\\"),
+        (NOTEBOOK, Key::NotebookExecuteJobTemplateId, "../../other"),
+        (&[(Key::WriteGcsObjectName, "m.py")], Key::WriteGcsBucket, ".."),
+        (&[(Key::WriteGcsObjectName, "m.py")], Key::WriteGcsBucket, "a/b"),
     ] {
-        set_option(&mut statement, option, value);
+        let services = [
+            BigQueryDatabaseOption::GcsEndpoint,
+            BigQueryDatabaseOption::DataprocEndpoint,
+            BigQueryDatabaseOption::VertexEndpoint,
+        ];
+        let mut connection = test_connection_with(
+            UNREACHABLE_ENDPOINT,
+            services.map(|service| (service.into(), UNREACHABLE_ENDPOINT.into())),
+        );
+        let mut statement = connection.new_statement().unwrap();
+        for &(option, value) in options.iter().chain(&[(checked, value)]) {
+            set_option(&mut statement, option, value);
+        }
+        let failure = statement.execute_update().unwrap_err();
+        assert_failure(&failure, Status::InvalidArguments, &[checked.as_str()]);
     }
-    let error = statement.execute_update().unwrap_err();
-    assert_failure(&error, Status::InvalidArguments, &[key.as_str()]);
 }

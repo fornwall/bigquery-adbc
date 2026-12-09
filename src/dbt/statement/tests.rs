@@ -1,5 +1,5 @@
 use adbc_core::error::Status;
-use adbc_core::options::OptionStatement;
+use adbc_core::options::{OptionConnection, OptionStatement};
 use adbc_core::{Connection as _, Optionable as _, Statement as _};
 
 use crate::options::{BigQueryDatabaseOption as Database, BigQueryStatementOption as Key};
@@ -85,13 +85,13 @@ fn dbt_dataset_operations_discard_placeholders_and_yield_to_real_sql() {
     }
 }
 
-/// A dry run validates without executing, so no dbt operation that changes something may run
-/// under one: each is refused before it sends a request.
+/// A dry run validates without executing, and a transaction's rollback would appear to undo the
+/// change. Each operation that changes something is refused under either, before it sends a request.
 #[test]
-fn a_dry_run_never_runs_an_operation_that_changes_something() {
+fn an_operation_that_changes_something_refuses_dry_runs_and_transactions() {
     const REGION: (Key, &str) = (Key::DataprocComputeRegion, "us-central1");
     const PARENT: &str = "projects/exec-project/locations/us-central1";
-    let operations: [(&str, &[(Key, &str)]); 7] = [
+    let operations: [(&str, &[(Key, &str)]); 8] = [
         (
             "table copy",
             &[
@@ -147,8 +147,16 @@ fn a_dry_run_never_runs_an_operation_that_changes_something() {
                 (Key::NotebookExecuteJobTemplateId, "1234"),
             ],
         ),
+        ("CSV seed", &[(Key::CsvFilepath, "/tmp/seed.csv")]),
     ];
-    for (subject, options) in operations {
+    for ((subject, options), dry_run) in operations
+        .into_iter()
+        .flat_map(|operation| [(operation, true), (operation, false)])
+    {
+        // A seed's dry run checks its schema instead.
+        if dry_run && subject == "CSV seed" {
+            continue;
+        }
         // Every service is the mock, which expects no request at all.
         let (endpoint, server) = capture_requests(Vec::new());
         let services = [
@@ -160,20 +168,24 @@ fn a_dry_run_never_runs_an_operation_that_changes_something() {
             &endpoint,
             services.map(|service| (service.into(), endpoint.clone().into())),
         );
+        if !dry_run {
+            set_option(&mut connection, OptionConnection::AutoCommit, "false");
+        }
         let mut statement = connection.new_statement().unwrap();
         for (option, value) in options {
             set_option(&mut statement, *option, *value);
         }
-        set_option(&mut statement, Key::DryRun, "true");
-        // dbt 2.0's statement finalization, which every one of these keeps.
+        set_option(&mut statement, Key::DryRun, dry_run);
+        // dbt's statement finalization, which every one of these keeps.
         statement.set_sql_query("").unwrap();
 
         let refused = statement.execute_update().unwrap_err();
-        assert_failure(
-            &refused,
-            Status::NotImplemented,
-            &[subject, "cannot be dry-run", Key::DryRun.as_str()],
-        );
+        let (status, option) = if dry_run {
+            (Status::NotImplemented, Key::DryRun.as_str())
+        } else {
+            (Status::InvalidState, "adbc.connection.autocommit")
+        };
+        assert_failure(&refused, status, &[subject, option]);
         assert!(server.join().unwrap().is_empty(), "{subject}");
     }
 }
