@@ -158,7 +158,6 @@ impl RestClient {
 
 /// Adds the timeout's kind and duration, which reqwest's error omits.
 #[cold]
-#[inline(never)]
 fn timeout_detail(budget: TimeoutBudget, connecting: bool) -> String {
     if connecting {
         return format!(
@@ -178,7 +177,6 @@ fn timeout_detail(budget: TimeoutBudget, connecting: bool) -> String {
 }
 
 #[cold]
-#[inline(never)]
 fn upload_progress_detail(timeout: Duration) -> String {
     format!(
         "the driver's fixed {} s HTTP upload progress timeout elapsed; the upload sent \
@@ -188,14 +186,12 @@ fn upload_progress_detail(timeout: Duration) -> String {
 }
 
 #[cold]
-#[inline(never)]
 pub(super) fn upload_stalled_error(context: &str, timeout: Duration) -> Error {
     error(failed_to(context, upload_progress_detail(timeout)), Status::Timeout)
 }
 
 /// `declared` is an oversized `Content-Length`, or `None` if the body exceeded the limit while read.
 #[cold]
-#[inline(never)]
 pub(super) fn oversized_response_error(context: &str, declared: Option<u64>, budget: TimeoutBudget) -> Error {
     let detail = match declared {
         Some(declared) => format!("the service announced a {declared}-byte response body"),
@@ -212,7 +208,6 @@ pub(super) fn oversized_response_error(context: &str, declared: Option<u64>, bud
 
 /// The driver's fixed `timeout` for `what` ("response-body", "query response-header", ...) elapsed.
 #[cold]
-#[inline(never)]
 pub(super) fn timeout_error(context: &str, timeout: Duration, what: &str) -> Error {
     error(
         failed_to(
@@ -225,7 +220,6 @@ pub(super) fn timeout_error(context: &str, timeout: Duration, what: &str) -> Err
 
 /// Classifies a transport failure and names any elapsed timeout.
 #[cold]
-#[inline(never)]
 pub(super) fn transport_error(context: &str, source: &reqwest::Error, budget: TimeoutBudget) -> Error {
     if !source.is_timeout() {
         return request_error(context, source);

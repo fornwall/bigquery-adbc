@@ -106,7 +106,6 @@ pub(crate) fn canonical_schema() -> arrow_schema::SchemaRef {
 }
 
 #[cold]
-#[inline(never)]
 fn ipc_error(message: impl Into<String>) -> ArrowError {
     ArrowError::IpcError(message.into())
 }

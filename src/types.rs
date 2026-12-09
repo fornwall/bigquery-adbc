@@ -288,10 +288,6 @@ impl BigQueryType {
 
     /// Parses a GoogleSQL type name: the only spelling the driver emits, and therefore the only
     /// one it accepts in caller-supplied `BIGQUERY:type` metadata.
-    ///
-    /// Never inlined: the search unrolls into ~800 bytes of comparisons, and its callers resolve
-    /// schemas, not rows.
-    #[inline(never)]
     pub(crate) fn from_sql(name: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|kind| kind.sql() == name)
     }

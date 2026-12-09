@@ -137,7 +137,6 @@ impl<H: Handle> Exported<H> {
 // The generic code above and below is instantiated per handle type; its messages are not.
 
 #[cold]
-#[inline(never)]
 fn uninitialized(kind: &str) -> Error {
     invalid_state(format!(
         "{kind} is uninitialized or already released; create it with its New function, call its \
@@ -146,7 +145,6 @@ fn uninitialized(kind: &str) -> Error {
 }
 
 #[cold]
-#[inline(never)]
 fn poisoned(kind: &str) -> Error {
     Error::with_message_and_status(
         format!(

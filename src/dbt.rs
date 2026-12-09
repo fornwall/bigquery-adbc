@@ -28,7 +28,6 @@ use crate::options::BigQueryStatementOption;
 /// `operation` ("Dataproc batch", "table copy") must be named because operations share option
 /// keys: the key alone would tell a bigframes model to set a Dataproc option.
 #[cold]
-#[inline(never)]
 fn missing_option(operation: &str, key: BigQueryStatementOption) -> Error {
     invalid_state(format!(
         "BigQuery option {} is required by the BigQuery {operation}",

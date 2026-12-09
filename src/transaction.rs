@@ -134,7 +134,6 @@ impl TransactionState {
     /// Rejects `subject` in manual-transaction mode: every caller runs outside the transaction's
     /// BigQuery session, so a later commit or rollback would appear to cover work that was
     /// already committed.
-    #[inline(never)]
     pub(crate) fn require_autocommit(&self, subject: &str) -> Result<()> {
         if self.is_autocommit()? {
             return Ok(());

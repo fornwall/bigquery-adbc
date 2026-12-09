@@ -15,7 +15,6 @@ pub(crate) fn encode_json<T: Serialize + ?Sized>(value: &T, what: &str) -> Resul
 
 /// What a failed encode of `what` reports: a driver defect, since every body is one it built.
 #[cold]
-#[inline(never)]
 pub(crate) fn encode_failure(what: &str, source: &serde_json::Error) -> Error {
     driver_defect(format_args!("failed to encode {what}: {source}"))
 }
@@ -28,7 +27,6 @@ pub(crate) fn decode_json<'a, T: Deserialize<'a>>(body: &'a [u8], what: &str) ->
 
 /// Keep the error category and location, since serde's diagnostic can quote response values.
 #[cold]
-#[inline(never)]
 pub(crate) fn decode_failure(what: &str, source: &serde_json::Error) -> Error {
     let detail = match source.classify() {
         serde_json::error::Category::Io => "JSON input failure",

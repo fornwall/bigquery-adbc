@@ -152,7 +152,6 @@ impl BigQueryStatement {
     /// the transaction's session. BigQuery rejects a job that names a session and asks for a new
     /// one, but only after the driver has begun the transaction. Query entry points check this
     /// before consuming bound parameters.
-    #[inline(never)]
     fn refuse_session_creation(&self) -> Result<()> {
         if self.query_options.create_session && !self.transaction.is_autocommit()? {
             let option = BigQueryStatementOption::CreateSession.as_str();

@@ -645,7 +645,6 @@ impl std::fmt::Display for ColumnAt<'_> {
 /// A `ParseError` source contributes its bare message, so the result's own `Parser error: `
 /// prefix is not repeated mid-message.
 #[cold]
-#[inline(never)]
 fn value_error(at: &ValueAt<'_>, source: &ArrowError) -> ArrowError {
     match source {
         ArrowError::ParseError(message) => ArrowError::ParseError(format!("{at}: {message}")),
@@ -657,7 +656,6 @@ fn value_error(at: &ValueAt<'_>, source: &ArrowError) -> ArrowError {
 /// only: the value is server-supplied and unbounded (one ARRAY cell can be megabytes), and the
 /// kind is the whole diagnosis of a schema/row disagreement.
 #[cold]
-#[inline(never)]
 fn type_mismatch(expected: &str, value: &RestValue) -> ArrowError {
     ArrowError::ParseError(format!(
         "BigQuery result value is {}, but its column is decoded from a JSON {expected}",

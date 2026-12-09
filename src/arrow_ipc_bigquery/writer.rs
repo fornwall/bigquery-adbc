@@ -578,7 +578,6 @@ fn offset_range(
 }
 
 #[cold]
-#[inline(never)]
 fn invalid_layout(data: &ArrayData, detail: impl std::fmt::Display) -> ArrowError {
     ArrowError::InvalidArgumentError(format!(
         "invalid {} array layout for BigQuery Arrow IPC: {detail}",

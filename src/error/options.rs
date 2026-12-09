@@ -266,7 +266,6 @@ pub(crate) fn option_not_set(key: &str) -> Error {
 /// `requested` is the getter's spelling of its own type: "a string", "bytes", "an integer",
 /// or "a double".
 #[cold]
-#[inline(never)]
 pub(crate) fn wrong_option_type(key: &str, actual: OptionKind, requested: &str) -> Error {
     not_found(format!(
         "BigQuery option {key} has type {}, but was requested as {requested}",
@@ -277,7 +276,6 @@ pub(crate) fn wrong_option_type(key: &str, actual: OptionKind, requested: &str) 
 /// The fallback for a typed option accessor: a known option accessed through the wrong type
 /// reports its actual type and the type it was requested as, anything else is an unknown option.
 #[cold]
-#[inline(never)]
 pub(crate) fn unknown_or_wrong_type(scope: &str, key: &str, kind: Option<OptionKind>, requested: &str) -> Error {
     match kind {
         Some(actual) => wrong_option_type(key, actual, requested),

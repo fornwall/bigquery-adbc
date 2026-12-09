@@ -74,19 +74,16 @@ pub(super) enum FormatError {
 
 impl FormatError {
     #[cold]
-    #[inline(never)]
     fn invalid(message: impl Into<String>) -> Self {
         Self::Invalid(message.into())
     }
 
     #[cold]
-    #[inline(never)]
     fn missing(name: &str) -> Self {
         Self::Invalid(format!("Arrow IPC metadata is missing required {name}"))
     }
 
     #[cold]
-    #[inline(never)]
     fn unsupported(what: &str, value: impl fmt::Display) -> Self {
         Self::Unsupported(format!("unsupported Arrow IPC {what} {value}"))
     }

@@ -155,7 +155,6 @@ fn civil_date_days(value: &[u8]) -> Option<i32> {
 /// Refuses a scalar the result schema says should have parsed, naming the type and not the
 /// server-supplied, unbounded value; the caller attaches the column.
 #[cold]
-#[inline(never)]
 pub(super) fn invalid_scalar(kind: &str) -> ArrowError {
     ArrowError::ParseError(format!("BigQuery result value is not a valid {kind}"))
 }

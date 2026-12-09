@@ -368,7 +368,6 @@ fn invalid_value(message: String) -> Error {
 /// An Arrow array whose layout is not the one its own `DataType` or its planned parameter type
 /// promises: a driver defect, reported rather than panicking.
 #[cold]
-#[inline(never)]
 fn mismatched_array(array: &dyn Array) -> Error {
     driver_defect(format_args!(
         "Arrow parameter array of type {} does not have the layout its type promises",

@@ -117,7 +117,6 @@ pub(crate) trait StringEnum: Copy + 'static {
 }
 
 // Outside the trait, so that the enums share one copy of the scan.
-#[inline(never)]
 fn spelling_index(value: &str, names: &[&str], aliases: &[&[&str]]) -> Option<usize> {
     names.iter().zip(aliases).position(|(name, aliases)| {
         name.eq_ignore_ascii_case(value) || aliases.iter().any(|alias| alias.eq_ignore_ascii_case(value))
@@ -149,7 +148,6 @@ pub(crate) fn valid_enum_values<T: StringEnum>() -> String {
 
 // Share one formatter across option enums and keep rejection formatting off success paths.
 #[cold]
-#[inline(never)]
 fn quoted_values(values: &[&str]) -> String {
     let mut result = String::new();
     for value in values {

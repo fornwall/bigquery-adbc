@@ -36,7 +36,6 @@ pub(super) fn catch<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
 }
 
 #[cold]
-#[inline(never)]
 fn caught_panic(cause: &(dyn Any + Send)) -> Error {
     let message = cause
         .downcast_ref::<&str>()
@@ -62,7 +61,6 @@ pub(super) fn sanitized_cstring(text: &str) -> CString {
 /// # Safety
 /// `ptr` must be null or point to a NUL-terminated string. Its bytes through the terminator must
 /// be readable within one allocation, span at most `isize::MAX` bytes, and stay unmodified for `'a`.
-#[inline(never)]
 pub(super) unsafe fn required_str<'a>(ptr: *const c_char, name: &str) -> Result<&'a str> {
     if ptr.is_null() {
         return Err(missing_argument(name));
@@ -77,7 +75,6 @@ pub(super) unsafe fn required_str<'a>(ptr: *const c_char, name: &str) -> Result<
 ///
 /// # Safety
 /// `ptr` must satisfy [`required_str`]'s allocation and borrowing contract for `'a`.
-#[inline(never)]
 pub(super) unsafe fn optional_str<'a>(ptr: *const c_char, name: &str) -> Result<Option<&'a str>> {
     if ptr.is_null() {
         return Ok(None);
@@ -183,7 +180,6 @@ pub(super) fn required_output<T>(dst: *mut T, name: &str) -> Result<()> {
 
 /// The error for a required pointer argument that is null, shared by every generic caller.
 #[cold]
-#[inline(never)]
 pub(super) fn missing_argument(name: &str) -> Error {
     invalid_argument(format!("{name} must not be null"))
 }

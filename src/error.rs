@@ -27,7 +27,7 @@ pub(crate) use status::{
 
 use status::bigquery_reason_status;
 
-// Out of line to keep construction off callers' success paths, even under fat LTO.
+// Inlining this into its callers would add 11 KB to the shipped library.
 #[cold]
 #[inline(never)]
 pub(crate) fn error(message: impl Into<String>, status: Status) -> Error {
@@ -41,7 +41,6 @@ pub(crate) const DRIVER_DEFECT: &str =
 /// A broken invariant of the driver's own, reported rather than panicking: `what` failed, and no
 /// caller action can fix it.
 #[cold]
-#[inline(never)]
 pub(crate) fn driver_defect(what: std::fmt::Arguments<'_>) -> Error {
     error(format!("{what}; {DRIVER_DEFECT}"), Status::Internal)
 }
@@ -155,7 +154,6 @@ pub(crate) fn bigquery_errors(context: &str, errors: &[ErrorProto], status: Stat
 
 /// The full name of a BigQuery job, `project:location.job_id`, as the job resource's `id`, the
 /// console and `bq show -j` spell it. A reference without a location omits it.
-#[inline(never)]
 pub(crate) fn job_name(reference: &JobReference) -> String {
     match reference.location.as_deref().filter(|location| !location.is_empty()) {
         Some(location) => format!("{}:{location}.{}", reference.project_id, reference.job_id),
@@ -414,7 +412,6 @@ pub(crate) fn summarize_errors(mut entries: impl ExactSizeIterator<Item = String
 }
 
 #[cold]
-#[inline(never)]
 fn summarize_error_entries(entries: &mut dyn ExactSizeIterator<Item = String>) -> String {
     let total = entries.len();
     let mut reported = entries.next().unwrap_or_default();

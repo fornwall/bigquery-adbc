@@ -138,7 +138,6 @@ fn unsupported() -> String {
 }
 
 #[cold]
-#[inline(never)]
 fn out_of_range() -> String {
     "value is out of range".to_owned()
 }
@@ -241,7 +240,6 @@ fn resolve_indices(
 }
 
 #[cold]
-#[inline(never)]
 fn key_out_of_bounds(key: &dyn std::fmt::Display, value_count: usize) -> String {
     format!("dictionary key {key} is out of bounds for {value_count} dictionary values")
 }
