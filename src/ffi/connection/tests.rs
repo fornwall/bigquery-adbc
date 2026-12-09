@@ -405,7 +405,7 @@ fn pre_init_recognition_uses_the_live_connection_classifier() {
     ]
     .into_iter()
     .chain(
-        crate::BigQueryConnectionOption::ALL
+        crate::options::BigQueryConnectionOption::ALL
             .iter()
             .map(|option| OptionConnection::from(option.as_str())),
     );

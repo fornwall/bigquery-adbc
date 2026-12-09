@@ -18,9 +18,9 @@ mod vertex;
 use adbc_core::error::{Error, Result};
 use serde_json::{Map, Value as JsonValue};
 
-use crate::BigQueryStatementOption;
 use crate::error::{invalid_argument, invalid_state};
 use crate::identifiers::ProjectIdentifier;
+use crate::options::BigQueryStatementOption;
 
 /// Reports the option a half-configured operation is missing.
 ///

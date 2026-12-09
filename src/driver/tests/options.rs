@@ -37,7 +37,7 @@ fn database_options_round_trip_and_redact_credentials() {
     set_option(
         &mut database,
         "adbc.bigquery.sql.auth_type",
-        BigQueryAuthenticationType::Anonymous,
+        AuthenticationType::Anonymous,
     );
     assert_eq!(option_string(&database, Key::AuthenticationType), "anonymous");
     let original_clients = database.clients().clone();
@@ -62,8 +62,8 @@ fn database_options_round_trip_and_redact_credentials() {
         (Key::AuthenticationCredentials, AUTHORIZED_USER_JSON, None),
         (
             Key::AuthenticationCredentialsType,
-            BigQueryCredentialsType::AuthorizedUser.as_str(),
-            Some(BigQueryCredentialsType::AuthorizedUser.as_str()),
+            CredentialsType::AuthorizedUser.as_str(),
+            Some(CredentialsType::AuthorizedUser.as_str()),
         ),
         (
             Key::AuthenticationQuotaProject,
@@ -173,7 +173,7 @@ fn database_option_errors_do_not_disclose_payloads() {
     assert_eq!(option_string(&database, Key::AllowUntrustedEndpoint), "false");
     assert_eq!(
         option_string(&database, Key::AuthenticationType),
-        BigQueryAuthenticationType::Default.as_str()
+        AuthenticationType::Default.as_str()
     );
 }
 

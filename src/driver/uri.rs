@@ -9,14 +9,12 @@ use std::collections::BTreeMap;
 use adbc_core::error::Result;
 use percent_encoding::percent_decode_str;
 
-use crate::BigQueryAuthenticationType;
-use crate::BigQueryDatabaseOption as O;
 use crate::config::endpoints::{
     AuthorityProblem, default_endpoint_host, parse_endpoint_authority, parse_endpoint_port,
 };
 use crate::error::invalid_argument;
 use crate::identifiers::ProjectIdentifier;
-use crate::options::or_list;
+use crate::options::{AuthenticationType, BigQueryDatabaseOption as O, or_list};
 
 const URI_PREFIX: &str = "bigquery://";
 const DEFAULT_ENDPOINT_AUTHORITY: &str = concat!(default_endpoint_host!(), ":443");
@@ -362,8 +360,8 @@ fn decode_percent_encoded(value: &str) -> std::result::Result<String, DecodingPr
 
 /// The authentication type `OAuthType` selects, which also gates which credential parameters may
 /// appear at all.
-fn authentication_type(parameters: &QueryParameters) -> Result<BigQueryAuthenticationType> {
-    use BigQueryAuthenticationType as A;
+fn authentication_type(parameters: &QueryParameters) -> Result<AuthenticationType> {
+    use AuthenticationType as A;
     const USER: [&str; 3] = ["AuthClientId", "AuthClientSecret", "AuthRefreshToken"];
 
     let selected = parameters.get("OAuthType").map_or("", String::as_str);

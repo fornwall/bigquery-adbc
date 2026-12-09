@@ -6,8 +6,9 @@ use adbc_core::error::Result;
 use arrow_schema::{DataType, Field, Metadata, Schema};
 
 use crate::error::{invalid_data, not_implemented};
+use crate::metadata;
 use crate::rest::model::{QueryParameter, QueryParameterType};
-use crate::types::{BIGQUERY_TYPE_METADATA_KEY, BigQueryType, RangeElement, insert_extension_metadata};
+use crate::types::{BigQueryType, RangeElement, insert_extension_metadata};
 
 /// Convert BigQuery's server-inferred query parameters to the ADBC parameter schema.
 pub(crate) fn parameter_schema(parameters: &[QueryParameter]) -> Result<Schema> {
@@ -27,8 +28,8 @@ fn parameter_field(name: &str, parameter_type: Option<&QueryParameterType>) -> R
         "" => DataType::Null,
         "ARRAY" => {
             let item = parameter_field("item", parameter_type.array_type.as_deref())?;
-            if let Some(item_type) = item.metadata().get(BIGQUERY_TYPE_METADATA_KEY) {
-                metadata.insert(BIGQUERY_TYPE_METADATA_KEY.to_owned(), format!("ARRAY<{item_type}>"));
+            if let Some(item_type) = item.metadata().get(metadata::TYPE) {
+                metadata.insert(metadata::TYPE.to_owned(), format!("ARRAY<{item_type}>"));
             }
             DataType::List(Arc::new(item))
         }
@@ -58,10 +59,7 @@ fn parameter_field(name: &str, parameter_type: Option<&QueryParameterType>) -> R
             // TIMESTAMP parameter of that precision is.
             let start = parameter_field("start", Some(element_type))?;
             let end = parameter_field("end", Some(element_type))?;
-            metadata.insert(
-                BIGQUERY_TYPE_METADATA_KEY.to_owned(),
-                format!("RANGE<{}>", element.sql()),
-            );
+            metadata.insert(metadata::TYPE.to_owned(), format!("RANGE<{}>", element.sql()));
             DataType::Struct(vec![Arc::new(start), Arc::new(end)].into())
         }
         type_name => {
@@ -84,7 +82,7 @@ fn parameter_field(name: &str, parameter_type: Option<&QueryParameterType>) -> R
                 )));
             }
             if matches!(kind, BigQueryType::Geography | BigQueryType::Json) {
-                metadata.insert(BIGQUERY_TYPE_METADATA_KEY.to_owned(), kind.sql().to_owned());
+                metadata.insert(metadata::TYPE.to_owned(), kind.sql().to_owned());
                 insert_extension_metadata(kind, &mut metadata);
             }
             // Every composite spelling is matched above, so this resolves; a BigQuery type that

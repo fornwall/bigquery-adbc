@@ -7,7 +7,6 @@ use adbc_core::error::Status;
 /// const must fail here rather than pass every test that uses the const on both sides.
 #[test]
 fn metadata_contract_strings_are_pinned() {
-    assert_eq!(BIGQUERY_TYPE_METADATA_KEY, "BIGQUERY:type");
     assert_eq!(ARROW_EXTENSION_NAME_KEY, "ARROW:extension:name");
     assert_eq!(ARROW_EXTENSION_METADATA_KEY, "ARROW:extension:metadata");
 

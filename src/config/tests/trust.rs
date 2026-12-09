@@ -17,7 +17,7 @@ fn a_custom_rest_endpoint_does_not_authorize_other_services_to_receive_credentia
             continue;
         }
         let settings = settings(|config| {
-            config.authentication_type = BigQueryAuthenticationType::ApplicationDefault;
+            config.authentication_type = AuthenticationType::ApplicationDefault;
             config
                 .endpoints
                 .set(ServiceEndpointKind::BigQuery, Some("https://private.example"));
@@ -38,9 +38,9 @@ fn a_custom_rest_endpoint_does_not_authorize_other_services_to_receive_credentia
         assert_message(
             &error,
             &[
-                BigQueryAuthenticationType::ApplicationDefault.as_str(),
+                AuthenticationType::ApplicationDefault.as_str(),
                 "bigquery.allow_untrusted_endpoint",
-                BigQueryAuthenticationType::Anonymous.as_str(),
+                AuthenticationType::Anonymous.as_str(),
             ],
         );
     }
@@ -61,7 +61,7 @@ fn look_alike_hosts_and_plaintext_schemes_do_not_pass_as_google_api_endpoints() 
         ("http", "bigquery.googleapis.com", false),
     ] {
         let settings = settings(|config| {
-            config.authentication_type = BigQueryAuthenticationType::ApplicationDefault;
+            config.authentication_type = AuthenticationType::ApplicationDefault;
             config
                 .endpoints
                 .set(ServiceEndpointKind::Storage, Some(format!("{scheme}://{host}")));
@@ -151,7 +151,7 @@ fn an_oauth_token_endpoint_outside_googleapis_com_is_refused() {
 
     // Unset stays unset: the option is optional and Google's default is used.
     settings(|config| {
-        config.authentication_type = BigQueryAuthenticationType::UserAuthentication;
+        config.authentication_type = AuthenticationType::UserAuthentication;
     })
     .validate_endpoints()
     .unwrap();
@@ -195,7 +195,7 @@ fn the_legacy_google_oauth_token_endpoint_is_trusted_for_the_token_exchange_alon
     // The Security Token Service has no endpoint on the accounts host, so the option that posts
     // the subject token there is not widened, and its refusal does not advertise the host.
     let sts = settings(|config| {
-        config.authentication_type = BigQueryAuthenticationType::ExternalAccount;
+        config.authentication_type = AuthenticationType::ExternalAccount;
         config
             .endpoints
             .set(ServiceEndpointKind::BigQuery, Some("https://private.example"));
@@ -218,7 +218,7 @@ fn the_legacy_google_oauth_token_endpoint_is_trusted_for_the_token_exchange_alon
 fn trusted_or_opted_in_endpoints_are_accepted() {
     let accepted = |label: &str, configure: &dyn Fn(&mut DatabaseConfig)| {
         let settings = settings(|config| {
-            config.authentication_type = BigQueryAuthenticationType::ApplicationDefault;
+            config.authentication_type = AuthenticationType::ApplicationDefault;
             configure(config);
         });
         settings
@@ -242,7 +242,7 @@ fn trusted_or_opted_in_endpoints_are_accepted() {
     // An anonymous credential mints no token, so an emulator needs no opt-in.
     for kind in ServiceEndpointKind::ALL {
         accepted(&format!("{kind:?}: anonymous emulator"), &|config| {
-            config.authentication_type = BigQueryAuthenticationType::Anonymous;
+            config.authentication_type = AuthenticationType::Anonymous;
             config.endpoints.set(kind, Some("http://127.0.0.1:9050"));
         });
     }
@@ -270,7 +270,7 @@ fn trusted_or_opted_in_endpoints_are_accepted() {
 fn an_endpoint_from_a_uri_must_be_https_on_a_google_api_host() {
     let endpoint_from = |endpoint: &str, endpoint_from_uri: bool| {
         settings(|config| {
-            config.authentication_type = BigQueryAuthenticationType::ApplicationDefault;
+            config.authentication_type = AuthenticationType::ApplicationDefault;
             config.endpoints.set(ServiceEndpointKind::BigQuery, Some(endpoint));
             config.endpoint_from_uri = endpoint_from_uri;
         })
@@ -354,7 +354,7 @@ fn custom_rest_endpoint_options_send_credentials_without_an_extra_opt_in() {
 #[test]
 fn a_custom_rest_endpoint_does_not_allow_plaintext_identity_provider_requests() {
     let settings = settings(|config| {
-        config.authentication_type = BigQueryAuthenticationType::ExternalAccount;
+        config.authentication_type = AuthenticationType::ExternalAccount;
         config
             .endpoints
             .set(ServiceEndpointKind::BigQuery, Some("http://127.0.0.1:9050"));
@@ -378,7 +378,7 @@ fn a_custom_rest_endpoint_does_not_allow_plaintext_identity_provider_requests() 
 #[test]
 fn every_endpoint_is_copied_into_the_client_configuration() {
     let settings = settings(|config| {
-        config.authentication_type = BigQueryAuthenticationType::Anonymous;
+        config.authentication_type = AuthenticationType::Anonymous;
         for (index, kind) in ServiceEndpointKind::ALL.into_iter().enumerate() {
             config
                 .endpoints
@@ -528,7 +528,7 @@ fn the_untrusted_endpoint_option_still_requires_ascii_url_hosts() {
     let _guard = runtime.enter();
     let mut refused = vec![user_authentication_via(PANICKING_HOST, true)];
     let mut external = settings(|config| {
-        config.authentication_type = BigQueryAuthenticationType::ExternalAccount;
+        config.authentication_type = AuthenticationType::ExternalAccount;
         config.external_account.audience = Some(Arc::from(
             "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/p/providers/p",
         ));
@@ -872,7 +872,7 @@ fn ambient_application_default_credentials_are_not_checked_as_documents() {
         let runtime = crate::runtime::new_runtime().unwrap();
         let _guard = runtime.enter();
         let settings = settings(|config| {
-            config.authentication_type = BigQueryAuthenticationType::ApplicationDefault;
+            config.authentication_type = AuthenticationType::ApplicationDefault;
         });
         ClientConfiguration::build(&settings).unwrap();
         return;

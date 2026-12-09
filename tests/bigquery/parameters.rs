@@ -4,9 +4,8 @@ use std::sync::Arc;
 
 use adbc_core::error::Status;
 use adbc_core::{Connection, Statement};
-use adbc_driver_bigquery::{
-    BIGQUERY_SCHEMA_METADATA_QUERY_ID, BigQueryQueryPriority, BigQueryStatementOption, BigQueryWriteDisposition,
-};
+use adbc_driver_bigquery::metadata;
+use adbc_driver_bigquery::options::{BigQueryStatementOption, QueryPriority, WriteDisposition};
 use arrow_array::types::{Int8Type, Int64Type};
 use arrow_array::{
     Array, ArrayRef, BinaryArray, BooleanArray, Date32Array, Decimal128Array, DictionaryArray,
@@ -74,7 +73,7 @@ fn executes_every_bound_row_before_execute_returns() {
     set_option(
         &mut select,
         BigQueryStatementOption::WriteDisposition,
-        BigQueryWriteDisposition::WriteAppend,
+        WriteDisposition::WriteAppend,
     );
     for (mut statement, table) in [(insert, &target), (select, &destination)] {
         statement.bind(int64_batch("", vec![1, 2, 3])).unwrap();
@@ -363,7 +362,7 @@ fn executes_nested_parameters() {
 fn distinguishes_empty_and_null_composite_parameters_across_query_paths() {
     // A non-default priority routes through jobs.insert (src/query/plan.rs); the default uses
     // jobs.query. Both are exercised because their request types and conversions differ.
-    for priority in [None, Some(BigQueryQueryPriority::Batch)] {
+    for priority in [None, Some(QueryPriority::Batch)] {
         let mut connection = if priority.is_some() {
             connect_at_location(project(), "US")
         } else {
@@ -429,7 +428,7 @@ fn distinguishes_empty_and_null_composite_parameters_across_query_paths() {
         // Only jobs.insert runs under the driver's `job_<32 lowercase hex digits>` ID, which
         // proves the batch half did not fall back to jobs.query.
         if priority.is_some() {
-            let query_id = &metadata[BIGQUERY_SCHEMA_METADATA_QUERY_ID];
+            let query_id = &metadata[metadata::QUERY_ID];
             let hex = query_id.strip_prefix("job_").unwrap_or_default();
             assert!(
                 hex.len() == 32 && hex.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
@@ -859,7 +858,7 @@ fn an_untyped_null_refused_as_a_string_names_its_field() {
     let hint = "; bound parameters 0 \"0\", 1 \"1\" are Arrow Null fields, which bind as STRING \
                 NULLs";
     // A batch query is a job, so its failure carries the job's console link.
-    for priority in [BigQueryQueryPriority::Interactive, BigQueryQueryPriority::Batch] {
+    for priority in [QueryPriority::Interactive, QueryPriority::Batch] {
         let mut insert = prepare_query(&mut connection, &format!("INSERT INTO `{table}` (s, n) VALUES (?, ?)"));
         set_option(&mut insert, BigQueryStatementOption::Priority, priority);
         insert.bind(nulls()).unwrap();
@@ -870,7 +869,7 @@ fn an_untyped_null_refused_as_a_string_names_its_field() {
             message.contains("Value has type STRING which cannot be inserted into column n") && message.contains(hint),
             "{priority:?}: {message}"
         );
-        if priority == BigQueryQueryPriority::Batch {
+        if priority == QueryPriority::Batch {
             assert!(message.ends_with("&page=queryresults)"), "{message}");
         }
     }

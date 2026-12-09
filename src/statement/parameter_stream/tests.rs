@@ -6,8 +6,8 @@ use arrow_schema::{DataType, Field, Metadata, TimeUnit};
 use adbc_core::error::Status;
 
 use super::*;
-use crate::BIGQUERY_SCHEMA_METADATA_QUERY_ID;
 use crate::cancellation::operation_reader;
+use crate::metadata;
 use crate::query::empty_reader;
 use crate::test_support::driver::test_statement;
 
@@ -196,9 +196,7 @@ fn result_stream_failures_identify_prior_parameter_executions_and_keep_details()
 
 #[test]
 fn replacing_per_job_metadata_preserves_zero_column_rows() {
-    let schema = |job: &str| {
-        Arc::new(Schema::empty().with_metadata(Metadata::from_iter([(BIGQUERY_SCHEMA_METADATA_QUERY_ID, job)])))
-    };
+    let schema = |job: &str| Arc::new(Schema::empty().with_metadata(Metadata::from_iter([(metadata::QUERY_ID, job)])));
     let first = schema("first");
     let later = schema("later");
     let batch = RecordBatch::try_new_with_options(
@@ -224,7 +222,7 @@ fn replacing_per_job_metadata_preserves_zero_column_rows() {
 fn result_schemas_are_compared_by_their_fields_alone() {
     let field = Field::new("value", DataType::Int64, true);
     let schema = |field: &Field| Schema::new(vec![field.clone()]);
-    let job = Metadata::from_iter([(BIGQUERY_SCHEMA_METADATA_QUERY_ID, "first")]);
+    let job = Metadata::from_iter([(metadata::QUERY_ID, "first")]);
     let with_job = schema(&field).with_metadata(job.clone());
     require_same_result_schema(&schema(&field), &with_job).unwrap();
     require_same_result_schema(&with_job, &schema(&field)).unwrap();

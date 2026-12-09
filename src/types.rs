@@ -20,6 +20,7 @@ use adbc_core::error::{Error, Result};
 use arrow_schema::{DataType, Field, Fields, IntervalUnit, Metadata, TimeUnit};
 
 use crate::error::{invalid_argument, not_implemented};
+use crate::metadata;
 
 pub(crate) mod cast;
 pub(crate) mod decimal;
@@ -153,10 +154,6 @@ impl std::fmt::Display for ValueAt<'_> {
     }
 }
 
-/// The field-metadata key that carries a field's GoogleSQL type literal, on every field the
-/// driver emits and on caller-supplied fields that override the inferred type.
-pub(crate) const BIGQUERY_TYPE_METADATA_KEY: &str = "BIGQUERY:type";
-
 /// The Arrow extension-type metadata keys defined by the Arrow specification.
 pub(crate) const ARROW_EXTENSION_NAME_KEY: &str = "ARROW:extension:name";
 /// See [`ARROW_EXTENSION_NAME_KEY`].
@@ -186,7 +183,7 @@ pub(crate) fn extension_overridden_by_metadata(field: &Field) -> bool {
     extension_type(field).is_some_and(|kind| {
         field
             .metadata()
-            .get(BIGQUERY_TYPE_METADATA_KEY)
+            .get(metadata::TYPE)
             .is_some_and(|name| BigQueryType::from_sql(name) != Some(kind))
     })
 }
@@ -364,7 +361,7 @@ pub(crate) fn is_composite_literal(name: &str) -> bool {
 /// A `STRUCT<...>` element is not carried: nothing parses a struct's field list out of metadata,
 /// so the item's Arrow type describes it. List metadata other than `ARRAY<...>` is refused.
 pub(crate) fn array_item_field(list: &Field, item: &Field) -> Result<Field> {
-    let element = match list.metadata().get(BIGQUERY_TYPE_METADATA_KEY) {
+    let element = match list.metadata().get(metadata::TYPE) {
         Some(rich_type) => Some(
             rich_type
                 .strip_prefix("ARRAY<")
@@ -375,10 +372,10 @@ pub(crate) fn array_item_field(list: &Field, item: &Field) -> Result<Field> {
     };
     let mut item = item.clone().with_name(list.name());
     if let Some(element) = element.filter(|element| !element.starts_with("STRUCT<"))
-        && !item.metadata().contains_key(BIGQUERY_TYPE_METADATA_KEY)
+        && !item.metadata().contains_key(metadata::TYPE)
     {
         item.metadata_mut()
-            .insert(BIGQUERY_TYPE_METADATA_KEY.to_owned(), element.to_owned());
+            .insert(metadata::TYPE.to_owned(), element.to_owned());
     }
     Ok(item)
 }
@@ -443,7 +440,7 @@ impl RangeElement {
 pub(crate) fn range_metadata(field: &Field) -> Option<&str> {
     field
         .metadata()
-        .get(BIGQUERY_TYPE_METADATA_KEY)
+        .get(metadata::TYPE)
         .map(String::as_str)
         .filter(|rich_type| rich_type.starts_with("RANGE<"))
 }
@@ -456,7 +453,7 @@ pub(crate) fn range_metadata(field: &Field) -> Option<&str> {
 /// type is left to the caller.
 pub(crate) fn range_field_element(field: &Field, fields: &Fields, subject: &str) -> Result<Option<RangeElement>> {
     let Some(element) = range_element_from_metadata(field, subject)? else {
-        return match field.metadata().get(BIGQUERY_TYPE_METADATA_KEY) {
+        return match field.metadata().get(metadata::TYPE) {
             Some(rich_type) if !rich_type.starts_with("STRUCT<") => Err(incompatible_metadata_error(field, rich_type)),
             _ => Ok(None),
         };
@@ -489,7 +486,7 @@ pub(crate) fn range_field_element(field: &Field, fields: &Fields, subject: &str)
 /// type BigQuery ranges do not support. The element is checked before the struct shape, so an
 /// unsupported element is never reported as a shape problem.
 fn range_element_from_metadata(field: &Field, subject: &str) -> Result<Option<RangeElement>> {
-    let Some(rich_type) = field.metadata().get(BIGQUERY_TYPE_METADATA_KEY) else {
+    let Some(rich_type) = field.metadata().get(metadata::TYPE) else {
         return Ok(None);
     };
     // Looser than [`range_metadata`], so malformed range metadata such as `RANGE` or `RANGE<DATE`
@@ -541,12 +538,12 @@ pub(crate) fn scalar_arrow_field_type(
     // Only an Arrow string can carry a BigQuery type its physical type does not imply, and only
     // when no `BIGQUERY:type` metadata already says what it is.
     if inferred == BigQueryType::String
-        && !field.metadata().contains_key(BIGQUERY_TYPE_METADATA_KEY)
+        && !field.metadata().contains_key(metadata::TYPE)
         && let Some(kind) = extension_type(field)
     {
         return Ok(Some(kind));
     }
-    match field.metadata().get(BIGQUERY_TYPE_METADATA_KEY) {
+    match field.metadata().get(metadata::TYPE) {
         Some(name) => metadata_type(field, name, Some(inferred), subject).map(Some),
         None => Ok(Some(inferred)),
     }
@@ -616,7 +613,7 @@ pub(crate) fn decimal_metadata_type_hint(
 ) -> Result<Option<BigQueryDecimalType>> {
     decimal_type_hint(
         data_type,
-        field.metadata().get(BIGQUERY_TYPE_METADATA_KEY).map(String::as_str),
+        field.metadata().get(metadata::TYPE).map(String::as_str),
         inherited,
     )
     .map_err(|reason| {

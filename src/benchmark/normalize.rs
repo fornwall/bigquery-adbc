@@ -142,14 +142,8 @@ fn decimal_normalize_column(index: usize, row_count: usize, kind: NormalizeKind)
     };
     let field = Field::new(format!("column_{index}"), column.data_type().clone(), true).with_metadata(
         std::collections::HashMap::from([
-            (
-                crate::BIGQUERY_FIELD_METADATA_PRECISION.to_owned(),
-                (declared_scale + 3).to_string(),
-            ),
-            (
-                crate::BIGQUERY_FIELD_METADATA_SCALE.to_owned(),
-                declared_scale.to_string(),
-            ),
+            (crate::metadata::PRECISION.to_owned(), (declared_scale + 3).to_string()),
+            (crate::metadata::SCALE.to_owned(), declared_scale.to_string()),
         ]),
     );
     (column, field)

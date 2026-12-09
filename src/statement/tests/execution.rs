@@ -334,7 +334,7 @@ fn an_explicit_destination_requests_no_rows_and_runs_every_bound_row_up_front() 
     set_option(
         &mut statement,
         BqOption::WriteDisposition,
-        BigQueryWriteDisposition::WriteAppend,
+        WriteDisposition::WriteAppend,
     );
     statement.set_sql_query("SELECT 7 AS value").unwrap();
     let (mut reader, affected) = statement.execute_with_rows_affected().unwrap();
@@ -383,11 +383,7 @@ fn a_batch_query_without_a_location_reads_its_rows_where_bigquery_ran_it() {
         })))
     });
     let mut statement = unlocated_connection_at(&endpoint).new_statement().unwrap();
-    set_option(
-        &mut statement,
-        "adbc.bigquery.sql.query.priority",
-        BigQueryQueryPriority::Batch,
-    );
+    set_option(&mut statement, "adbc.bigquery.sql.query.priority", QueryPriority::Batch);
     statement.set_sql_query("SELECT 7 AS value").unwrap();
 
     assert_eq!(row_count(statement.execute().unwrap()), 1);

@@ -6,7 +6,7 @@ use adbc_core::options::OptionValue;
 use serde_json::json;
 
 use crate::BigQueryStatement;
-use crate::BigQueryStatementOption as Key;
+use crate::options::BigQueryStatementOption as Key;
 use crate::rest::model::{TableFieldSchema, TableSchema};
 use crate::test_support::driver::{execute_option_only, test_statement, test_statement_at};
 use crate::test_support::errors::{assert_failure, assert_message_omits};

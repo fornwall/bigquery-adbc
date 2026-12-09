@@ -162,7 +162,7 @@ fn rows_exceed_rest_error(storage_read_failure: Option<adbc_core::error::Error>)
         None => invalid_argument(format!(
             "{CONTEXT}; it can only be read through the Storage Read API: set {} to false and \
              grant bigquery.readsessions.create",
-            crate::BigQueryStatementOption::UseStorageApiDisabledClient.as_str()
+            crate::options::BigQueryStatementOption::UseStorageApiDisabledClient.as_str()
         )),
     }
 }

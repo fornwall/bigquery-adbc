@@ -3,7 +3,8 @@
 use adbc_core::error::{Error, Status};
 use adbc_core::options::{OptionConnection, OptionDatabase, OptionValue};
 use adbc_core::{Connection, Database, Driver, Optionable, Statement};
-use adbc_driver_bigquery::{BigQueryDatabase, BigQueryDatabaseOption, BigQueryDriver};
+use adbc_driver_bigquery::options::BigQueryDatabaseOption;
+use adbc_driver_bigquery::{BigQueryDatabase, BigQueryDriver};
 use arrow_array::{Array, StringArray};
 
 use crate::project_config::project;

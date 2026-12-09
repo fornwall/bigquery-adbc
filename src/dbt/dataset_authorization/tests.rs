@@ -5,11 +5,12 @@ use adbc_core::Statement as _;
 use adbc_core::error::Status;
 use serde_json::json;
 
+use crate::BigQueryStatement;
+use crate::options::BigQueryStatementOption;
 use crate::test_support::driver::{execute_option_only, test_statement, test_statement_at};
 use crate::test_support::http::{
     capture_requests, capture_requests_gated, capture_requests_responding, error_body, ok,
 };
-use crate::{BigQueryStatement, BigQueryStatementOption};
 
 use super::{ViewAuthorizations, parse_view_authorizations};
 use crate::test_support::errors::{assert_failure, assert_message, assert_message_omits};

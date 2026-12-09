@@ -198,7 +198,8 @@ class ConnectionOptions(enum.StrEnum):
     #: `adbc.connection.transaction.isolation.snapshot`; always reports the latter.
     ISOLATION_LEVEL = "adbc.connection.transaction.isolation_level"
 
-    #: The bulk-ingest implementation: a `BulkIngestMethod` value.
+    #: How bulk ingest writes rows. Only `storage_write`, the Storage Write API, is supported;
+    #: `load` returns `NOT_IMPLEMENTED`.
     BULK_INGEST_METHOD = "bigquery.bulk_ingest.method"
 
     #: Boolean string, default `true`: list tables without fetching their constraints. Setting
@@ -273,7 +274,8 @@ class StatementOptions(enum.StrEnum):
     #: `get_option_float(member.value)`.
     MAX_PROGRESS = "adbc.statement.exec.max_progress"
 
-    #: The bulk-ingest implementation: a `BulkIngestMethod` value.
+    #: How bulk ingest writes rows. Only `storage_write`, the Storage Write API, is supported;
+    #: `load` returns `NOT_IMPLEMENTED`.
     BULK_INGEST_METHOD = "bigquery.bulk_ingest.method"
 
     #: Whether the query may create its destination table: a `CreateDisposition` value.
@@ -363,14 +365,6 @@ class ParameterMode(enum.StrEnum):
     NAMED = "named"
 
 
-class BulkIngestMethod(enum.StrEnum):
-    """Supported BigQuery bulk-ingest implementations."""
-
-    #: Append rows through the BigQuery Storage Write API. The default, and the only implemented
-    #: method.
-    STORAGE_WRITE = "storage_write"
-
-
 class AuthenticationType(enum.StrEnum):
     """Supported Google Cloud authentication modes."""
 
@@ -455,7 +449,6 @@ class WriteDisposition(enum.StrEnum):
 
 __all__ = [
     "AuthenticationType",
-    "BulkIngestMethod",
     "ConnectionOptions",
     "CreateDisposition",
     "CredentialsType",

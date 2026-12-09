@@ -256,7 +256,7 @@ def test_invalid_database_option_has_a_useful_error() -> None:
 
 def test_native_ingest_method_option_is_storage_write_only() -> None:
     key = driver.ConnectionOptions.BULK_INGEST_METHOD
-    value = driver.BulkIngestMethod.STORAGE_WRITE
+    value = "storage_write"
     with (
         adbc_driver_manager.AdbcDatabase(**_offline_options()) as database,
         adbc_driver_manager.AdbcConnection(database) as connection,

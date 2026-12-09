@@ -171,7 +171,7 @@ fn dry_insert_without_location_is_synchronous_and_does_not_invent_a_job() {
 fn non_dry_insert_without_location_polls_where_bigquery_ran_the_job() {
     let plan = plan_at(
         StatementQueryOptions {
-            priority: BigQueryQueryPriority::Batch,
+            priority: QueryPriority::Batch,
             ..StatementQueryOptions::default()
         },
         None,
@@ -258,7 +258,7 @@ fn a_lost_destination_insert_without_location_is_found_in_the_destination_datase
 #[test]
 fn non_dry_insert_requires_and_uses_the_exact_caller_job_id() {
     let plan = plan(StatementQueryOptions {
-        priority: BigQueryQueryPriority::Batch,
+        priority: QueryPriority::Batch,
         reservation: Some(Arc::from("projects/project/locations/EU/reservations/analytics")),
         ..StatementQueryOptions::default()
     });
@@ -333,7 +333,7 @@ fn destination_insert_requests_no_rows_and_drops_an_unexpected_page() {
 #[test]
 fn running_insert_preserves_the_session_its_result_poll_cannot_return() {
     let plan = plan(StatementQueryOptions {
-        priority: BigQueryQueryPriority::Batch,
+        priority: QueryPriority::Batch,
         create_session: true,
         ..StatementQueryOptions::default()
     });

@@ -19,8 +19,8 @@ use arrow_schema::{DataType, Field, IntervalUnit, TimeUnit};
 
 use super::site::ValueSite;
 use super::{downcast_array, normalized_array_type_error};
-use crate::BIGQUERY_FIELD_METADATA_MAX_LENGTH;
 use crate::error::invalid_data;
+use crate::metadata;
 use crate::types::decimal::spans_full_physical_domain;
 use crate::types::temporal::{
     IntervalOutOfRange, MICROSECONDS_PER_DAY, MILLISECONDS_PER_DAY, NANOSECONDS_PER_DAY, SECONDS_PER_DAY,
@@ -280,7 +280,7 @@ where
 /// The `BIGQUERY:max_length` a normalized field declares. Schema conversion has already refused
 /// one that is not a positive integer, before any batch is normalized.
 pub(super) fn declared_max_length(field: &Field) -> Option<usize> {
-    field.metadata().get(BIGQUERY_FIELD_METADATA_MAX_LENGTH)?.parse().ok()
+    field.metadata().get(metadata::MAX_LENGTH)?.parse().ok()
 }
 
 /// Checks each value of a normalized `Utf8` or `Binary` column against the maximum length its

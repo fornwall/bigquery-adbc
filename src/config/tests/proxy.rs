@@ -89,7 +89,7 @@ fn user_oauth_token_exchange_honors_https_proxy_and_no_proxy() {
         let runtime = crate::runtime::new_runtime().unwrap();
         let _guard = runtime.enter();
         let settings = settings(|config| {
-            config.authentication_type = BigQueryAuthenticationType::UserAuthentication;
+            config.authentication_type = AuthenticationType::UserAuthentication;
             config.user_authentication.client_id = Some(Arc::from("test-client-id"));
             config.user_authentication.client_secret = Some(Secret::from("test-client-secret"));
             config.user_authentication.refresh_token = Some(Secret::from("test-refresh-token"));

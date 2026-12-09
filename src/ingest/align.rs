@@ -11,11 +11,11 @@ use adbc_core::error::Result;
 use arrow_schema::{DataType, Field, Fields, Schema};
 
 use crate::error::{invalid_argument, invalid_data};
+use crate::metadata;
 use crate::rest::model::{TableFieldSchema, TableSchema};
 use crate::types::decimal::{BigQueryDecimalType, bigquery_decimal_data_type};
 use crate::types::schema::convert_field;
-use crate::types::{BIGQUERY_TYPE_METADATA_KEY, BigQueryType, extension_type};
-use crate::{BIGQUERY_FIELD_METADATA_MAX_LENGTH, BIGQUERY_FIELD_METADATA_PRECISION, BIGQUERY_FIELD_METADATA_SCALE};
+use crate::types::{BigQueryType, extension_type};
 
 use super::schema::{canonical_mode, resolve_column};
 
@@ -142,11 +142,8 @@ fn with_column_decimal(values: &Field, column: &TableFieldSchema) -> Result<Fiel
     })?;
     let mut values = values.clone().with_data_type(data_type);
     let metadata = values.metadata_mut();
-    metadata.insert(BIGQUERY_TYPE_METADATA_KEY.to_owned(), family.name().to_owned());
-    for (key, value) in [
-        (BIGQUERY_FIELD_METADATA_PRECISION, column.precision),
-        (BIGQUERY_FIELD_METADATA_SCALE, column.scale),
-    ] {
+    metadata.insert(metadata::TYPE.to_owned(), family.name().to_owned());
+    for (key, value) in [(metadata::PRECISION, column.precision), (metadata::SCALE, column.scale)] {
         if column.precision == 0 {
             metadata.remove(key);
         } else {
@@ -163,22 +160,21 @@ fn with_column_length(values: &Field, field: &Field, column: &TableFieldSchema) 
         extension_type(field).is_some()
             || field
                 .metadata()
-                .get(BIGQUERY_TYPE_METADATA_KEY)
+                .get(metadata::TYPE)
                 .is_some_and(|name| !matches!(name.as_str(), "STRING" | "BYTES" | "ARRAY<STRING>" | "ARRAY<BYTES>"))
     };
     if column.max_length == 0
         || !matches!(values.data_type(), DataType::Utf8 | DataType::Binary)
-        || values.metadata().contains_key(BIGQUERY_FIELD_METADATA_MAX_LENGTH)
+        || values.metadata().contains_key(metadata::MAX_LENGTH)
         || typed(field)
         || typed(values)
     {
         return values.clone();
     }
     let mut values = values.clone();
-    values.metadata_mut().insert(
-        BIGQUERY_FIELD_METADATA_MAX_LENGTH.to_owned(),
-        column.max_length.to_string(),
-    );
+    values
+        .metadata_mut()
+        .insert(metadata::MAX_LENGTH.to_owned(), column.max_length.to_string());
     values
 }
 

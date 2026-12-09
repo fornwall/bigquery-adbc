@@ -6,9 +6,9 @@ use google_cloud_gax::retry_policy::NeverRetry;
 use http::Extensions;
 use serde_json::json;
 
-use crate::BigQueryAuthenticationType;
 use crate::config::redaction::redacted_credentials;
 use crate::error::CredentialLayer;
+use crate::options::AuthenticationType;
 
 use crate::test_support::errors::{assert_failure, assert_message_omits};
 use crate::test_support::http::{
@@ -22,7 +22,7 @@ const REQUEST_DATA: &str =
 
 fn settings(endpoint: &str) -> DatabaseConfig {
     DatabaseConfig {
-        authentication_type: BigQueryAuthenticationType::ExternalAccount,
+        authentication_type: AuthenticationType::ExternalAccount,
         allow_untrusted_endpoint: true,
         external_account: ExternalAccountConfig {
             audience: Some(Arc::from(AUDIENCE)),
@@ -43,7 +43,7 @@ fn credentials(settings: &DatabaseConfig, endpoint: &str) -> Credentials {
             .with_retry_policy(NeverRetry)
             .build()
             .unwrap(),
-        CredentialLayer::Authentication(BigQueryAuthenticationType::ExternalAccount),
+        CredentialLayer::Authentication(AuthenticationType::ExternalAccount),
         &[],
     )
 }

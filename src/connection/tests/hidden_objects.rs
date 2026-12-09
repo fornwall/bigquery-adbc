@@ -2,8 +2,8 @@
 //! of the metadata walks, which requests it saves, and how a database seeds its connections.
 
 use super::*;
-use crate::BigQueryConnectionOption;
 use crate::connection::HiddenObjects;
+use crate::options::BigQueryConnectionOption;
 use crate::test_support::options::{option_string, set_option, set_option_error};
 
 /// A dataset named as BigQuery names the hidden datasets holding cached query results.
@@ -193,7 +193,7 @@ fn a_database_value_seeds_each_connection_and_a_connection_can_override_it() {
     let mut database = driver
         .new_database_with_opts([(
             BigQueryDatabaseOption::AuthenticationType.into(),
-            BigQueryAuthenticationType::Anonymous.into(),
+            AuthenticationType::Anonymous.into(),
         )])
         .unwrap();
     for option in [

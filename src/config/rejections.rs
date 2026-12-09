@@ -8,8 +8,7 @@ use adbc_core::error::{Result, Status};
 
 use super::endpoints::GOOGLE_OAUTH_HOST;
 use crate::error::{error, invalid_argument, unreadable_file};
-use crate::options::{or_list, valid_enum_values};
-use crate::{BigQueryAuthenticationType, BigQueryCredentialsType, BigQueryDatabaseOption};
+use crate::options::{AuthenticationType, BigQueryDatabaseOption, CredentialsType, or_list, valid_enum_values};
 
 /// Reports a `bigquery.auth.credentials` path the driver could not read, with the status
 /// [`unreadable_file`] assigns.
@@ -25,7 +24,7 @@ pub(super) fn unreadable_credential_file(source: &std::io::Error) -> adbc_core::
              the document itself",
             BigQueryDatabaseOption::AuthenticationCredentials.as_str(),
             BigQueryDatabaseOption::AuthenticationType.as_str(),
-            BigQueryAuthenticationType::JsonCredentialString.as_str(),
+            AuthenticationType::JsonCredentialString.as_str(),
         ),
         source,
     )
@@ -71,13 +70,13 @@ pub(super) fn credential_file_path(value: &str) -> Result<&str> {
          but the value (not echoed) {}; set bigquery.auth_type to {:?} to pass the document \
          itself, or set the option to the document's file path",
         BigQueryDatabaseOption::AuthenticationCredentials.as_str(),
-        BigQueryAuthenticationType::JsonCredentialFile.as_str(),
+        AuthenticationType::JsonCredentialFile.as_str(),
         if json_document {
             "begins with a JSON object"
         } else {
             "cannot be a path"
         },
-        BigQueryAuthenticationType::JsonCredentialString.as_str(),
+        AuthenticationType::JsonCredentialString.as_str(),
     )))
 }
 
@@ -98,7 +97,7 @@ pub(super) fn application_default_credentials_failure(named: Option<&std::ffi::O
     );
     let usable = format!(
         "a usable credential document is JSON whose type field is one of {}",
-        valid_enum_values::<BigQueryCredentialsType>()
+        valid_enum_values::<CredentialsType>()
     );
     let message = match named.filter(|value| !value.is_empty()) {
         None => format!(
@@ -136,7 +135,7 @@ pub(super) fn application_default_credentials_failure(named: Option<&std::ffi::O
 /// undiagnosable.
 pub(super) fn untrusted_endpoint(
     option: BigQueryDatabaseOption,
-    authentication_type: BigQueryAuthenticationType,
+    authentication_type: AuthenticationType,
     scheme: &str,
     host: &str,
 ) -> adbc_core::error::Error {
@@ -149,7 +148,7 @@ pub(super) fn untrusted_endpoint(
         option.as_str(),
         authentication_type.as_str(),
         BigQueryDatabaseOption::AllowUntrustedEndpoint.as_str(),
-        BigQueryAuthenticationType::Anonymous.as_str(),
+        AuthenticationType::Anonymous.as_str(),
     ))
 }
 
@@ -158,7 +157,7 @@ pub(super) fn untrusted_endpoint(
 /// The host is quoted for the reason [`untrusted_endpoint`] gives; the URI parser refuses user
 /// information first. Worded for a caller who may have set only a URI and no `bigquery.endpoint`.
 pub(super) fn untrusted_uri_endpoint(
-    authentication_type: BigQueryAuthenticationType,
+    authentication_type: AuthenticationType,
     scheme: &str,
     host: &str,
 ) -> adbc_core::error::Error {
@@ -172,7 +171,7 @@ pub(super) fn untrusted_uri_endpoint(
         authentication_type.as_str(),
         BigQueryDatabaseOption::Endpoint.as_str(),
         BigQueryDatabaseOption::AllowUntrustedEndpoint.as_str(),
-        BigQueryAuthenticationType::Anonymous.as_str(),
+        AuthenticationType::Anonymous.as_str(),
     ))
 }
 
@@ -281,7 +280,7 @@ pub(super) fn malformed_document_destination(field: &str, google: &str) -> adbc_
 pub(super) fn required_option(
     value: Option<&str>,
     option: BigQueryDatabaseOption,
-    authentication_type: BigQueryAuthenticationType,
+    authentication_type: AuthenticationType,
 ) -> Result<&str> {
     value.ok_or_else(|| {
         invalid_argument(format!(
@@ -296,8 +295,8 @@ pub(super) fn required_option(
 /// Reject ignored credentials instead of inferring an authentication type from their presence.
 pub(super) fn reject_unused_credential(
     option: BigQueryDatabaseOption,
-    authentication_type: BigQueryAuthenticationType,
-    required: &[BigQueryAuthenticationType],
+    authentication_type: AuthenticationType,
+    required: &[AuthenticationType],
 ) -> adbc_core::error::Error {
     let auth_type = BigQueryDatabaseOption::AuthenticationType.as_str();
     let required: Vec<String> = required.iter().map(|value| format!("{:?}", value.as_str())).collect();

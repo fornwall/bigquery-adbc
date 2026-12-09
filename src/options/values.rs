@@ -8,24 +8,9 @@ use adbc_core::options::OptionValue;
 use super::string_enum;
 
 string_enum! {
-    /// BigQuery bulk-ingest implementation.
-    ///
-    /// Storage Write is the only supported implementation. The Go driver's `load` value is
-    /// recognized by the option setters but returns `NOT_IMPLEMENTED`.
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-    pub enum BigQueryBulkIngestMethod {
-        /// Append rows through the BigQuery Storage Write API. The default, and the only
-        /// implemented method.
-        #[default]
-        StorageWrite => ("storage_write", []),
-    }
-    into OptionValue::String;
-}
-
-string_enum! {
     /// BigQuery destination-table creation behavior.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-    pub enum BigQueryCreateDisposition {
+    pub enum CreateDisposition {
         /// Create the destination table if it does not exist. The default.
         #[default]
         CreateIfNeeded => ("CREATE_IF_NEEDED", []),
@@ -38,7 +23,7 @@ string_enum! {
 string_enum! {
     /// BigQuery destination-table write behavior.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-    pub enum BigQueryWriteDisposition {
+    pub enum WriteDisposition {
         /// Append the rows to the destination table's existing data.
         WriteAppend => ("WRITE_APPEND", []),
         /// Replace the destination table's existing data with the rows written.
@@ -53,7 +38,7 @@ string_enum! {
 string_enum! {
     /// BigQuery query scheduling priorities.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-    pub enum BigQueryQueryPriority {
+    pub enum QueryPriority {
         /// Queue the query until BigQuery has idle resources for it, outside the concurrent-rate
         /// limit interactive queries share.
         Batch => ("BATCH", []),
@@ -75,7 +60,7 @@ string_enum! {
     /// (`app_default_credentials`) both resolve Application Default Credentials; the Go driver
     /// accepts both spellings.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-    pub enum BigQueryAuthenticationType {
+    pub enum AuthenticationType {
         /// Application Default Credentials, under the Go driver's `auth_bigquery` spelling. What
         /// an unconfigured database uses.
         #[default]
@@ -116,7 +101,7 @@ string_enum! {
     into OptionValue::String;
 }
 
-impl BigQueryAuthenticationType {
+impl AuthenticationType {
     /// Whether this resolves Application Default Credentials, under either spelling.
     pub(crate) const fn is_application_default(self) -> bool {
         matches!(self, Self::Default | Self::ApplicationDefault)
@@ -133,7 +118,7 @@ string_enum! {
     /// document: a mismatch with the detected type is rejected, so a swapped key fails as a
     /// configuration error rather than authenticating as an unintended identity.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum BigQueryCredentialsType {
+    pub enum CredentialsType {
         /// A service-account key.
         ServiceAccount => ("service_account", []),
         /// OAuth user credentials, as `gcloud auth application-default login` writes them.
@@ -142,6 +127,23 @@ string_enum! {
         ImpersonatedServiceAccount => ("impersonated_service_account", []),
         /// A Workload or Workforce Identity Federation configuration.
         ExternalAccount => ("external_account", []),
+    }
+    into OptionValue::String;
+}
+
+string_enum! {
+    /// How a statement matches bound parameters to the placeholders in its SQL.
+    ///
+    /// The value of `bigquery.query.parameter_mode`.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub enum ParameterMode {
+        /// Send bound parameters in field order, for SQL that spells its placeholders `?`. The
+        /// default.
+        #[default]
+        Positional => ("positional", ["adbc.bigquery.sql.query.parameter_mode_positional"]),
+        /// Send each bound parameter under the name of the field it came from, for SQL that spells
+        /// its placeholders `@name`.
+        Named => ("named", ["adbc.bigquery.sql.query.parameter_mode_named"]),
     }
     into OptionValue::String;
 }

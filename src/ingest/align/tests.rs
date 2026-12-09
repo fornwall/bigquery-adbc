@@ -13,7 +13,7 @@ use crate::rest::metadata::TableId;
 use crate::test_support::arrow::bigquery_typed;
 use crate::test_support::errors::assert_message;
 use crate::test_support::schema::{decimal, field, field_mode, record, table_schema};
-use crate::types::{ARROW_EXTENSION_NAME_KEY, BIGQUERY_TYPE_METADATA_KEY};
+use crate::types::ARROW_EXTENSION_NAME_KEY;
 
 const TARGET: TableId<'static> = TableId {
     project_id: "p",
@@ -22,10 +22,7 @@ const TARGET: TableId<'static> = TableId {
 };
 
 fn max_length(field: &Field) -> Option<&str> {
-    field
-        .metadata()
-        .get(BIGQUERY_FIELD_METADATA_MAX_LENGTH)
-        .map(String::as_str)
+    field.metadata().get(metadata::MAX_LENGTH).map(String::as_str)
 }
 
 fn with_max_length(column: TableFieldSchema, length: i64) -> TableFieldSchema {
@@ -152,14 +149,10 @@ fn plain_strings_take_the_columns_maximum_length() {
         with_max_length(field("geo", "STRING"), 5),
         field("free", "STRING"),
     ]);
-    let declared = Field::new("declared", DataType::Utf8, true).with_metadata(HashMap::from([(
-        BIGQUERY_FIELD_METADATA_MAX_LENGTH.to_owned(),
-        "2".to_owned(),
-    )]));
-    let geography = Field::new("geo", DataType::Utf8, true).with_metadata(HashMap::from([(
-        BIGQUERY_TYPE_METADATA_KEY.to_owned(),
-        "GEOGRAPHY".to_owned(),
-    )]));
+    let declared = Field::new("declared", DataType::Utf8, true)
+        .with_metadata(HashMap::from([(metadata::MAX_LENGTH.to_owned(), "2".to_owned())]));
+    let geography = Field::new("geo", DataType::Utf8, true)
+        .with_metadata(HashMap::from([(metadata::TYPE.to_owned(), "GEOGRAPHY".to_owned())]));
     let bound = Schema::new(vec![
         Field::new("name", DataType::Utf8, true),
         Field::new("code", DataType::Binary, true),
@@ -245,9 +238,9 @@ fn a_decimal_takes_the_shape_of_the_column_it_fills() {
         let metadata = |key: &str| field.metadata().get(key).cloned();
         (
             field.data_type().clone(),
-            metadata(BIGQUERY_TYPE_METADATA_KEY),
-            metadata(BIGQUERY_FIELD_METADATA_PRECISION),
-            metadata(BIGQUERY_FIELD_METADATA_SCALE),
+            metadata(metadata::TYPE),
+            metadata(metadata::PRECISION),
+            metadata(metadata::SCALE),
         )
     };
     let declared = |data_type, kind: &str, shape: Option<(&str, &str)>| {

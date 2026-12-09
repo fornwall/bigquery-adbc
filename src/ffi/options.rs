@@ -20,8 +20,7 @@ use super::stream::export_reader;
 use crate::connection::{connection_option_kind, connection_set_refusal};
 use crate::driver::database_option_kind;
 use crate::error::{not_found, option_get_refusal, option_set_refusal};
-use crate::options::{OptionKind, expected_type};
-use crate::{BigQueryConnectionOption, BigQueryDatabaseOption};
+use crate::options::{BigQueryConnectionOption, BigQueryDatabaseOption, OptionKind, expected_type};
 
 /// Access to the driver object behind an exported ABI struct.
 ///

@@ -37,7 +37,7 @@ fn a_forked_child_opens_databases_on_a_runtime_of_its_own() {
 #[test]
 fn anonymous_mock_configuration_builds_every_client_and_invalidates_atomically() {
     let mut database = new_database();
-    database.config.authentication_type = BigQueryAuthenticationType::Anonymous;
+    database.config.authentication_type = AuthenticationType::Anonymous;
     let endpoints = &mut database.config.endpoints;
     endpoints.set(ServiceEndpointKind::BigQuery, Some("http://127.0.0.1:1"));
     endpoints.set(ServiceEndpointKind::Storage, Some("http://127.0.0.1:2"));
@@ -49,7 +49,7 @@ fn anonymous_mock_configuration_builds_every_client_and_invalidates_atomically()
     set_option(
         &mut database,
         Key::AuthenticationType,
-        BigQueryAuthenticationType::ApplicationDefault,
+        AuthenticationType::ApplicationDefault,
     );
     assert!(!Arc::ptr_eq(&original, database.clients()));
     assert_eq!(
@@ -105,11 +105,7 @@ fn a_database_reuses_the_connections_a_closed_one_left_idle() {
     let mut driver = BigQueryDriver::try_new().unwrap();
     let mut open = || {
         let mut database = driver.new_database().unwrap();
-        set_option(
-            &mut database,
-            Key::AuthenticationType,
-            BigQueryAuthenticationType::Anonymous,
-        );
+        set_option(&mut database, Key::AuthenticationType, AuthenticationType::Anonymous);
         database
     };
     let get = |database: &BigQueryDatabase| {
@@ -149,11 +145,7 @@ fn sequential_databases_measurement() {
     let mut driver = BigQueryDriver::try_new().unwrap();
     for _ in 0..50 {
         let mut database = driver.new_database().unwrap();
-        set_option(
-            &mut database,
-            Key::AuthenticationType,
-            BigQueryAuthenticationType::Anonymous,
-        );
+        set_option(&mut database, Key::AuthenticationType, AuthenticationType::Anonymous);
         let connection = database.new_connection().unwrap();
         let state = database.clients();
         let configuration = state.configuration(&database.runtime).unwrap();

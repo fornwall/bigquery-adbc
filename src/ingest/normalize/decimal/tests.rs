@@ -18,8 +18,8 @@ fn decimal128(values: Vec<Option<i128>>, precision: u8, scale: i8) -> ArrayRef {
 /// A field of `data_type` declaring `(precision, scale)` in its metadata.
 fn declaring(data_type: DataType, precision: u8, scale: i8) -> Field {
     Field::new("amount", data_type, true).with_metadata(HashMap::from([
-        (BIGQUERY_FIELD_METADATA_PRECISION.to_owned(), precision.to_string()),
-        (BIGQUERY_FIELD_METADATA_SCALE.to_owned(), scale.to_string()),
+        (metadata::PRECISION.to_owned(), precision.to_string()),
+        (metadata::SCALE.to_owned(), scale.to_string()),
     ]))
 }
 

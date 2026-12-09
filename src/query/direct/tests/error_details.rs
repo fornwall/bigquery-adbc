@@ -7,7 +7,7 @@ use crate::test_support::errors::unique_detail;
 #[test]
 fn a_failed_insert_carries_the_authoritative_job_error_reason() {
     let plan = plan(StatementQueryOptions {
-        priority: BigQueryQueryPriority::Batch,
+        priority: QueryPriority::Batch,
         ..StatementQueryOptions::default()
     });
     let (endpoint, captured) = capture_requests(vec![ok(json!({
@@ -36,7 +36,7 @@ fn a_failed_insert_carries_the_authoritative_job_error_reason() {
 
 #[test]
 fn request_errors_never_carry_a_job_error_reason() {
-    for priority in [BigQueryQueryPriority::Interactive, BigQueryQueryPriority::Batch] {
+    for priority in [QueryPriority::Interactive, QueryPriority::Batch] {
         for (status, reason, attempts) in [
             (403, "accessDenied", 1),
             (503, "backendError", crate::rest::retry::MAX_ATTEMPTS as usize),
@@ -100,7 +100,7 @@ fn query_results_need_a_done_and_failed_job_to_carry_a_job_error_reason() {
 fn an_insert_error_result_before_done_is_polled_without_a_job_failure_tag() {
     for state in ["PENDING", "RUNNING", ""] {
         let plan = plan(StatementQueryOptions {
-            priority: BigQueryQueryPriority::Batch,
+            priority: QueryPriority::Batch,
             ..StatementQueryOptions::default()
         });
         let (endpoint, captured) = capture_requests(vec![

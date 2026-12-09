@@ -87,7 +87,7 @@ mod tests {
         const TOKEN: &str = "ya29.credential-that-must-not-leak";
         let runtime = crate::runtime::new_runtime().unwrap();
         let config = DatabaseConfig {
-            authentication_type: crate::BigQueryAuthenticationType::TemporaryAccessToken,
+            authentication_type: crate::options::AuthenticationType::TemporaryAccessToken,
             access_token: Some(TOKEN.into()),
             ..DatabaseConfig::default()
         };

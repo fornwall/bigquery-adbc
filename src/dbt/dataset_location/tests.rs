@@ -3,11 +3,12 @@ use adbc_core::error::Status;
 use arrow_array::{Array as _, RecordBatchReader, StringArray};
 use serde_json::{Value, json};
 
+use crate::BigQueryStatement;
+use crate::options::BigQueryStatementOption;
 use crate::test_support::driver::{test_statement, test_statement_at};
 use crate::test_support::errors::{assert_failure, assert_message, assert_message_omits};
 use crate::test_support::http::{capture_requests, ok};
 use crate::test_support::options::{assert_string_option, set_option, set_option_error};
-use crate::{BigQueryStatement, BigQueryStatementOption};
 
 const OPTION: BigQueryStatementOption = BigQueryStatementOption::GetDatasetLocation;
 const PAYLOAD: &str = r#"{"project":"data-project","dataset":"analytics"}"#;

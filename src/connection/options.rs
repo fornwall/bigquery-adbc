@@ -12,10 +12,10 @@ use crate::error::{
     not_implemented, option_get_refusal, option_not_set, option_set_refusal, unknown_or_wrong_type, wrong_option_type,
 };
 use crate::options::{
-    OptionKind, boolean_option, boolean_value, integer_value, refuse_enabling, string_value, validate_ingest_method,
+    BigQueryConnectionOption, BigQueryDatabaseOption, OptionKind, STORAGE_WRITE, boolean_option, boolean_value,
+    integer_value, refuse_enabling, string_value, validate_ingest_method,
 };
 use crate::transaction::FinishAction;
-use crate::{BigQueryBulkIngestMethod, BigQueryConnectionOption, BigQueryDatabaseOption};
 
 impl Optionable for BigQueryConnection {
     type Option = OptionConnection;
@@ -110,9 +110,7 @@ impl Optionable for BigQueryConnection {
                 BigQueryConnectionOption::SkipQueryResultTables => {
                     Ok(boolean_option(self.hidden_objects.skip_query_result_tables))
                 }
-                BigQueryConnectionOption::BulkIngestMethod => {
-                    Ok(BigQueryBulkIngestMethod::StorageWrite.as_str().to_owned())
-                }
+                BigQueryConnectionOption::BulkIngestMethod => Ok(STORAGE_WRITE.to_owned()),
                 BigQueryConnectionOption::PrefetchConcurrency => {
                     Err(wrong_option_type(key.as_ref(), OptionKind::Int, "a string"))
                 }
@@ -218,7 +216,7 @@ fn connection_option_key(key: &OptionConnection) -> Option<BigQueryConnectionOpt
 
 #[cfg(test)]
 mod tests {
-    use crate::{BigQueryConnectionOption, BigQueryStatementOption};
+    use crate::options::{BigQueryConnectionOption, BigQueryStatementOption};
 
     /// Query and ingest options have statement overrides; metadata options do not.
     #[test]

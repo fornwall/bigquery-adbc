@@ -12,6 +12,7 @@ use arrow_schema::{DataType, Field, Fields, IntervalUnit, Schema};
 
 use crate::error::{error, invalid_argument, not_implemented, summarize_errors};
 use crate::identifiers::write_quoted_identifier;
+use crate::metadata;
 use crate::rest::metadata::TableId;
 use crate::rest::model::{FieldElementType, TableFieldSchema, TableSchema};
 use crate::types::decimal::{
@@ -19,12 +20,11 @@ use crate::types::decimal::{
     bigquery_decimal_data_type, decimal_mapping, is_decimal_type,
 };
 use crate::types::{
-    ARROW_EXTENSION_METADATA_KEY, ARROW_EXTENSION_NAME_KEY, BIGQUERY_TYPE_METADATA_KEY, BigQueryType, INGEST_FIELD,
-    RangeElement, array_item_field, canonical_scalar_data_type, case_duplicate, decimal_metadata_type_hint,
-    extension_overridden_by_metadata, extension_type, folded_name, nested_array_error, range_field_element,
-    scalar_arrow_field_type, validate_schema_nesting,
+    ARROW_EXTENSION_METADATA_KEY, ARROW_EXTENSION_NAME_KEY, BigQueryType, INGEST_FIELD, RangeElement, array_item_field,
+    canonical_scalar_data_type, case_duplicate, decimal_metadata_type_hint, extension_overridden_by_metadata,
+    extension_type, folded_name, nested_array_error, range_field_element, scalar_arrow_field_type,
+    validate_schema_nesting,
 };
-use crate::{BIGQUERY_FIELD_METADATA_MAX_LENGTH, BIGQUERY_FIELD_METADATA_PRECISION, BIGQUERY_FIELD_METADATA_SCALE};
 
 pub(super) fn normalize_schema(schema: &Schema) -> Result<Schema> {
     validate_schema_nesting(schema.fields(), "BigQuery ingest")?;
@@ -82,8 +82,8 @@ fn normalize_field_with_decimal_type(
     let data_type = match declared_decimal_type(field, decimal_type)? {
         // The family goes on the field, since the declared shape alone can select the other.
         Some((family, data_type)) => {
-            if !metadata.contains_key(BIGQUERY_TYPE_METADATA_KEY) {
-                metadata.insert(BIGQUERY_TYPE_METADATA_KEY.to_owned(), family.name().to_owned());
+            if !metadata.contains_key(metadata::TYPE) {
+                metadata.insert(metadata::TYPE.to_owned(), family.name().to_owned());
             }
             data_type
         }
@@ -109,7 +109,7 @@ fn declared_decimal_type(
     requested: Option<BigQueryDecimalType>,
 ) -> Result<Option<(BigQueryDecimalType, DataType)>> {
     let metadata = field.metadata();
-    let Some(precision) = metadata.get(BIGQUERY_FIELD_METADATA_PRECISION) else {
+    let Some(precision) = metadata.get(metadata::PRECISION) else {
         return Ok(None);
     };
     if !is_decimal_type(field.data_type()) {
@@ -117,12 +117,12 @@ fn declared_decimal_type(
     }
     let invalid = |reason: &str| {
         invalid_argument(format!(
-            "Arrow ingest field {:?} has invalid {BIGQUERY_FIELD_METADATA_PRECISION} and \
-             {BIGQUERY_FIELD_METADATA_SCALE} metadata: {reason}",
+            "Arrow ingest field {:?} has invalid BIGQUERY:precision and BIGQUERY:scale \
+             metadata: {reason}",
             field.name()
         ))
     };
-    let scale = metadata.get(BIGQUERY_FIELD_METADATA_SCALE).map_or("0", String::as_str);
+    let scale = metadata.get(metadata::SCALE).map_or("0", String::as_str);
     let (Ok(precision), Ok(scale)) = (precision.parse::<i64>(), scale.parse::<i64>()) else {
         return Err(invalid("both must be integers"));
     };
@@ -148,8 +148,8 @@ fn declared_decimal_type(
 fn normalize_array_item(item: &Field, decimal_type: Option<BigQueryDecimalType>, list: &Field) -> Result<Field> {
     let mut element = array_item_field(list, item)?;
     // `GetTableSchema` declares a decimal array's shape on the array column.
-    if is_decimal_type(item.data_type()) && !item.metadata().contains_key(BIGQUERY_FIELD_METADATA_PRECISION) {
-        for key in [BIGQUERY_FIELD_METADATA_PRECISION, BIGQUERY_FIELD_METADATA_SCALE] {
+    if is_decimal_type(item.data_type()) && !item.metadata().contains_key(metadata::PRECISION) {
+        for key in [metadata::PRECISION, metadata::SCALE] {
             if let Some(value) = list.metadata().get(key) {
                 element.metadata_mut().insert(key.to_owned(), value.clone());
             }
@@ -158,12 +158,12 @@ fn normalize_array_item(item: &Field, decimal_type: Option<BigQueryDecimalType>,
     let mut normalized = normalize_field_with_decimal_type(&element, decimal_type)?.with_name(item.name());
     // Only onto an element that can carry a length: on any other the list-level metadata is
     // rejected by `apply_max_length`, which names the list field rather than its `item`.
-    if let Some(max_length) = list.metadata().get(BIGQUERY_FIELD_METADATA_MAX_LENGTH)
+    if let Some(max_length) = list.metadata().get(metadata::MAX_LENGTH)
         && matches!(normalized.data_type(), DataType::Utf8 | DataType::Binary)
     {
         let metadata = normalized.metadata_mut();
-        if !metadata.contains_key(BIGQUERY_FIELD_METADATA_MAX_LENGTH) {
-            metadata.insert(BIGQUERY_FIELD_METADATA_MAX_LENGTH, max_length.clone());
+        if !metadata.contains_key(metadata::MAX_LENGTH) {
+            metadata.insert(metadata::MAX_LENGTH, max_length.clone());
         }
     }
     Ok(normalized)
@@ -440,9 +440,7 @@ fn arrow_field_to_bigquery(field: &Field) -> Result<TableFieldSchema> {
                 result.r#type = mapping.bigquery_type.name().to_owned();
                 // Plain BIGNUMERIC carries the full i256 domain, including a partial 77th digit,
                 // so its Arrow type declares (76, 38) only when its metadata says so.
-                if !mapping.narrows_its_arrow_domain()
-                    || field.metadata().contains_key(BIGQUERY_FIELD_METADATA_PRECISION)
-                {
+                if !mapping.narrows_its_arrow_domain() || field.metadata().contains_key(metadata::PRECISION) {
                     result.precision = i64::from(mapping.precision);
                     result.scale = i64::from(mapping.scale);
                 }
@@ -514,13 +512,12 @@ fn uint64_not_implemented(name: &str) -> adbc_core::error::Error {
 }
 
 fn apply_max_length(field: &Field, mut result: TableFieldSchema) -> Result<TableFieldSchema> {
-    let Some(value) = field.metadata().get(BIGQUERY_FIELD_METADATA_MAX_LENGTH) else {
+    let Some(value) = field.metadata().get(metadata::MAX_LENGTH) else {
         return Ok(result);
     };
     let max_length = value.parse::<i64>().ok().filter(|value| *value > 0).ok_or_else(|| {
         invalid_argument(format!(
-            "{BIGQUERY_FIELD_METADATA_MAX_LENGTH} metadata {value:?} on Arrow field {:?} must \
-                 be a positive integer",
+            "BIGQUERY:max_length metadata {value:?} on Arrow field {:?} must be a positive integer",
             field.name()
         ))
     })?;
@@ -529,16 +526,15 @@ fn apply_max_length(field: &Field, mut result: TableFieldSchema) -> Result<Table
         Some(BigQueryType::String | BigQueryType::Bytes)
     ) {
         return Err(invalid_argument(format!(
-            "{BIGQUERY_FIELD_METADATA_MAX_LENGTH} metadata applies only to STRING and BYTES \
-             columns, not Arrow field {:?} of type {}",
+            "BIGQUERY:max_length metadata applies only to STRING and BYTES columns, not \
+             Arrow field {:?} of type {}",
             field.name(),
             field.data_type()
         )));
     }
     if result.max_length != 0 && result.max_length != max_length {
         return Err(invalid_argument(format!(
-            "{BIGQUERY_FIELD_METADATA_MAX_LENGTH} metadata on list field {:?} differs from its \
-             item's",
+            "BIGQUERY:max_length metadata on list field {:?} differs from its item's",
             field.name()
         )));
     }

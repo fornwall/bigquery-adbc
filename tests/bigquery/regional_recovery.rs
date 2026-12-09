@@ -8,9 +8,8 @@ use std::time::{Duration, Instant};
 
 use adbc_core::Statement as _;
 use adbc_core::error::Status;
-use adbc_driver_bigquery::{
-    BigQueryConnection, BigQueryDatabaseOption, BigQueryQueryPriority, BigQueryStatementOption,
-};
+use adbc_driver_bigquery::BigQueryConnection;
+use adbc_driver_bigquery::options::{BigQueryDatabaseOption, BigQueryStatementOption, QueryPriority};
 use google_cloud_auth::credentials::{Builder, CacheableResource, Credentials};
 use serde_json::{Value, json};
 
@@ -102,11 +101,7 @@ fn regional_recovery_survives_lost_submission_responses() {
 fn job_options(statement: &mut adbc_driver_bigquery::BigQueryStatement) {
     // Batch priority selects jobs.insert without supplying a destination/default dataset hint
     // that would let recovery avoid the cross-region listing.
-    set_option(
-        statement,
-        BigQueryStatementOption::Priority,
-        BigQueryQueryPriority::Batch,
-    );
+    set_option(statement, BigQueryStatementOption::Priority, QueryPriority::Batch);
     set_option(statement, BigQueryStatementOption::JobTimeout, 120_000_i64);
     set_option(statement, BigQueryStatementOption::DisableQueryCache, true);
 }

@@ -1,4 +1,4 @@
-use crate::BigQueryDatabaseOption as O;
+use crate::options::BigQueryDatabaseOption as O;
 
 use super::parse_bigquery_uri;
 use crate::test_support::errors::assert_message_omits;

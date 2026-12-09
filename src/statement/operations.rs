@@ -6,10 +6,10 @@ use adbc_core::error::Result;
 use arrow_array::{RecordBatch, RecordBatchIterator, RecordBatchReader};
 use arrow_schema::{Fields, Metadata, Schema};
 
-use crate::BIGQUERY_SCHEMA_METADATA_QUERY_ID;
 use crate::dbt::statement::{DbtExecution, DbtMode, OptionOnlyOperation};
 use crate::error::invalid_state;
 use crate::ingest::{execute_ingest, validate_ingest};
+use crate::metadata;
 use crate::query::empty_reader;
 
 use super::BigQueryStatement;
@@ -63,7 +63,7 @@ impl OptionOnlyOutcome {
         let metadata = self
             .job
             .as_ref()
-            .map_or_default(|job| Metadata::new().with(BIGQUERY_SCHEMA_METADATA_QUERY_ID, job.clone()));
+            .map_or_default(|job| Metadata::new().with(metadata::QUERY_ID, job.clone()));
         Schema::new_with_metadata(Fields::empty(), metadata)
     }
 }

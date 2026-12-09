@@ -20,7 +20,6 @@ def test_public_low_level_api() -> None:
     assert driver.__version__
     assert set(driver.__all__) == {
         "AuthenticationType",
-        "BulkIngestMethod",
         "ConnectionOptions",
         "CreateDisposition",
         "CredentialsType",

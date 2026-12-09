@@ -15,7 +15,7 @@ string_enum! {
     /// Converts into [`adbc_core::options::OptionDatabase`].
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum BigQueryDatabaseOption {
-        /// How the driver authenticates: a `BigQueryAuthenticationType` value. Unset resolves
+        /// How the driver authenticates: a `AuthenticationType` value. Unset resolves
         /// Application Default Credentials.
         AuthenticationType => ("bigquery.auth_type", ["adbc.bigquery.sql.auth_type"], String),
         /// The JSON credential file path or credential document selected by `bigquery.auth_type`.
@@ -26,7 +26,7 @@ string_enum! {
             ["adbc.bigquery.sql.auth_credentials"],
             String
         ),
-        /// An optional `BigQueryCredentialsType` value the JSON credential's `type` field must
+        /// An optional `CredentialsType` value the JSON credential's `type` field must
         /// match; a mismatch is rejected. It does not change how the document is parsed.
         AuthenticationCredentialsType => ("bigquery.auth.credentials_type", [], String),
         /// The OAuth client ID required by `user_authentication`.
@@ -255,7 +255,8 @@ string_enum! {
     /// override, and the hidden-object filters take their defaults from the database.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum BigQueryConnectionOption {
-        /// The bulk-ingest implementation: a `BigQueryBulkIngestMethod` value.
+        /// How bulk ingest writes rows. Only `storage_write`, the Storage Write API, is supported;
+        /// `load` returns `NOT_IMPLEMENTED`.
         BulkIngestMethod => ("bigquery.bulk_ingest.method", [], String),
         /// Boolean string, default `true`: list tables without fetching their constraints.
         /// Setting `false` includes constraints at tables depth. Column/all depth is unaffected.
@@ -310,7 +311,8 @@ string_enum! {
         /// A JSON object mapping each view to the datasets it is granted read access to, which
         /// is how dbt spells the `grant_access_to` model config.
         AuthorizeViewToDatasets => ("adbc.bigquery.dataset.authorize_view_to_datasets", [], String),
-        /// The bulk-ingest implementation: a `BigQueryBulkIngestMethod` value.
+        /// How bulk ingest writes rows. Only `storage_write`, the Storage Write API, is supported;
+        /// `load` returns `NOT_IMPLEMENTED`.
         BulkIngestMethod => ("bigquery.bulk_ingest.method", [], String),
         /// The destination of a copy-table job, as `[[project.]dataset.]table` or
         /// `project.catalog.namespace.table`.
@@ -322,7 +324,7 @@ string_enum! {
         /// partition decorator survives.
         CopyTableSource => ("adbc.bigquery.copy_table.source", [], String),
         /// How a copy-table job writes to an existing destination: a
-        /// [`BigQueryWriteDisposition`](crate::BigQueryWriteDisposition) value.
+        /// [`WriteDisposition`](crate::options::WriteDisposition) value.
         CopyTableWriteDisposition => ("adbc.bigquery.copy_table.write_disposition", [], String),
         /// The ID of the Dataproc Serverless batch to create; unset lets Dataproc name it.
         ///
@@ -359,7 +361,7 @@ string_enum! {
         /// A JSON object `{"project": ..., "dataset": ...}` naming the dataset whose location the
         /// statement returns in a `location` column: one row, or none when the dataset is missing.
         GetDatasetLocation => ("bigquery.dataset.get_location", [], String),
-        /// Whether the query may create its destination table: a `BigQueryCreateDisposition`
+        /// Whether the query may create its destination table: a `CreateDisposition`
         /// value.
         CreateDisposition => (
             "bigquery.query.create_disposition",
@@ -512,7 +514,7 @@ string_enum! {
             ["adbc.bigquery.sql.query.prefetch_concurrency"],
             Int
         ),
-        /// The query's scheduling priority: a `BigQueryQueryPriority` value.
+        /// The query's scheduling priority: a `QueryPriority` value.
         Priority => ("bigquery.query.priority", ["adbc.bigquery.sql.query.priority"], String),
         /// Overrides the connection's `bigquery.query.unordered_read` for one statement.
         UnorderedRead => ("bigquery.query.unordered_read", [], String),
@@ -523,7 +525,7 @@ string_enum! {
             ["adbc.bigquery.sql.query.use_storage_api_disabled_client"],
             String
         ),
-        /// How the query writes to an existing destination table: a `BigQueryWriteDisposition`
+        /// How the query writes to an existing destination table: a `WriteDisposition`
         /// value.
         WriteDisposition => (
             "bigquery.query.write_disposition",

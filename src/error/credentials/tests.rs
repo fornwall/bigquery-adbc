@@ -52,7 +52,7 @@ fn google_error_reports_a_missing_credential_with_its_remedy() {
 /// so they cannot reach here.
 #[test]
 fn a_failed_token_mint_is_answered_with_the_remedy_for_the_credential_that_failed() {
-    use BigQueryAuthenticationType as Type;
+    use AuthenticationType as Type;
     use CredentialLayer::{Authentication, Impersonation};
 
     let json = "the JSON credentials in bigquery.auth.credentials could not mint an access token; \
@@ -101,9 +101,7 @@ fn a_failed_token_mint_is_answered_with_the_remedy_for_the_credential_that_faile
 /// and keeps its own remedy.
 #[test]
 fn a_source_credential_failure_outranks_the_impersonation_layer_wrapped_around_it() {
-    let source = attributed(CredentialLayer::Authentication(
-        BigQueryAuthenticationType::UserAuthentication,
-    ));
+    let source = attributed(CredentialLayer::Authentication(AuthenticationType::UserAuthentication));
     let nested = CredentialFailure::new(CredentialLayer::Impersonation, Some(Box::new(source)), None);
     assert_message(
         &converted(nested),
@@ -115,7 +113,7 @@ fn a_source_credential_failure_outranks_the_impersonation_layer_wrapped_around_i
 /// layer's, because no credential option fixes it; the body carrying it still never appears.
 #[test]
 fn a_reauthentication_demand_is_answered_with_its_own_remedy() {
-    let layer = CredentialLayer::Authentication(BigQueryAuthenticationType::UserAuthentication);
+    let layer = CredentialLayer::Authentication(AuthenticationType::UserAuthentication);
     let redacted = CredentialsError::new(
         false,
         "failed to refresh user access token, body=<{\"error\": \"invalid_grant\", \

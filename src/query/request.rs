@@ -7,11 +7,11 @@
 use adbc_core::error::Result;
 use serde::Serialize;
 
+use crate::options::{CreateDisposition, QueryPriority, WriteDisposition};
 use crate::rest::jobs::{JobReference, JobRequest};
 use crate::rest::json::JsonInt;
 use crate::rest::metadata::{DatasetId, TableId};
 use crate::rest::model::{JobOptions, QueryParameter};
-use crate::{BigQueryCreateDisposition, BigQueryQueryPriority, BigQueryWriteDisposition};
 
 use super::QualifiedTableName;
 use super::QueryResultMode;
@@ -147,11 +147,11 @@ impl<'a> QueryJob<'a> {
         Self {
             query: QueryFields::new(plan),
             destination_table: options.destination_table.as_ref().map(QualifiedTableName::id),
-            create_disposition: (options.create_disposition != BigQueryCreateDisposition::default())
+            create_disposition: (options.create_disposition != CreateDisposition::default())
                 .then_some(options.create_disposition.as_str()),
-            write_disposition: (options.write_disposition != BigQueryWriteDisposition::default())
+            write_disposition: (options.write_disposition != WriteDisposition::default())
                 .then_some(options.write_disposition.as_str()),
-            priority: (options.priority != BigQueryQueryPriority::default()).then_some(options.priority.as_str()),
+            priority: (options.priority != QueryPriority::default()).then_some(options.priority.as_str()),
         }
     }
 }

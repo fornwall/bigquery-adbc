@@ -4,7 +4,8 @@ use adbc_core::error::Status;
 use adbc_core::options::{ObjectDepth, Statistics};
 use adbc_core::schemas;
 use adbc_core::{Connection, Statement};
-use adbc_driver_bigquery::{BigQueryConnection, BigQueryConnectionOption, BigQueryStatement};
+use adbc_driver_bigquery::options::BigQueryConnectionOption;
+use adbc_driver_bigquery::{BigQueryConnection, BigQueryStatement};
 use arrow_array::{
     Array, BooleanArray, Int16Array, Int64Array, ListArray, RecordBatch, RecordBatchReader, StringArray, StructArray,
     UnionArray,

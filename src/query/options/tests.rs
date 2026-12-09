@@ -1,9 +1,9 @@
 use adbc_core::error::Status;
 
 use super::QualifiedTableName;
+use crate::options::{BigQueryDatabaseOption, BigQueryStatementOption};
 use crate::test_support::errors::{assert_message, assert_message_omits};
 use crate::test_support::identifiers::project;
-use crate::{BigQueryDatabaseOption, BigQueryStatementOption};
 
 /// Parses `value` as the destination table option.
 fn parse(

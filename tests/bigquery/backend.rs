@@ -2,7 +2,7 @@
 
 use adbc_core::error::{Error, Status};
 use adbc_core::options::{OptionDatabase, OptionValue};
-use adbc_driver_bigquery::{BigQueryAuthenticationType, BigQueryDatabaseOption};
+use adbc_driver_bigquery::options::{AuthenticationType, BigQueryDatabaseOption};
 
 const REST_ENV: &str = "ADBC_BIGQUERY_EMULATOR_REST_ENDPOINT";
 const STORAGE_ENV: &str = "ADBC_BIGQUERY_EMULATOR_STORAGE_ENDPOINT";
@@ -55,7 +55,7 @@ fn emulator_options(rest: Option<&str>, storage: Option<&str>) -> Result<Vec<(Op
     Ok(vec![
         (
             BigQueryDatabaseOption::AuthenticationType.into(),
-            BigQueryAuthenticationType::Anonymous.into(),
+            AuthenticationType::Anonymous.into(),
         ),
         (BigQueryDatabaseOption::Endpoint.into(), rest.into()),
         (BigQueryDatabaseOption::StorageEndpoint.into(), storage.into()),

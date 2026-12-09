@@ -5,9 +5,9 @@ use serde_json::{Value, json};
 
 use super::{JobsQueryRequest, QueryResultMode};
 
-use crate::parameters::{ParameterMode, QueryParameters};
+use crate::options::{CreateDisposition, ParameterMode, QueryPriority, WriteDisposition};
+use crate::parameters::QueryParameters;
 use crate::rest::model::{QueryParameter, QueryParameterType, QueryParameterValue};
-use crate::{BigQueryCreateDisposition, BigQueryQueryPriority, BigQueryWriteDisposition};
 
 use super::super::plan::{QueryIdentity, QueryJobCreation, QueryPlan};
 use crate::query::{QualifiedTableName, QueryDefaults, StatementQueryOptions};
@@ -114,9 +114,9 @@ fn jobs_query_preserves_every_shared_option_and_required_job_mode() {
         create_session: true,
         disable_query_cache: true,
         // These explicit semantic defaults must remain absent and must not force jobs.insert.
-        create_disposition: BigQueryCreateDisposition::CreateIfNeeded,
-        write_disposition: BigQueryWriteDisposition::WriteEmpty,
-        priority: BigQueryQueryPriority::Interactive,
+        create_disposition: CreateDisposition::CreateIfNeeded,
+        write_disposition: WriteDisposition::WriteEmpty,
+        priority: QueryPriority::Interactive,
         ..StatementQueryOptions::default()
     };
     let sql = format!("SELECT '{}' AS value, @answer AS answer", "\"\\\n\t中".repeat(1024));
@@ -183,15 +183,15 @@ fn each_job_only_option_selects_jobs_insert() {
             ..StatementQueryOptions::default()
         },
         StatementQueryOptions {
-            create_disposition: BigQueryCreateDisposition::CreateNever,
+            create_disposition: CreateDisposition::CreateNever,
             ..StatementQueryOptions::default()
         },
         StatementQueryOptions {
-            write_disposition: BigQueryWriteDisposition::WriteAppend,
+            write_disposition: WriteDisposition::WriteAppend,
             ..StatementQueryOptions::default()
         },
         StatementQueryOptions {
-            priority: BigQueryQueryPriority::Batch,
+            priority: QueryPriority::Batch,
             ..StatementQueryOptions::default()
         },
     ];
@@ -243,12 +243,12 @@ fn qualified_destinations_reach_the_job_configuration() {
 fn jobs_insert_is_the_exact_compact_job_envelope() {
     let options = StatementQueryOptions {
         destination_table: destination("destination-project.destination_dataset.destination_table"),
-        create_disposition: BigQueryCreateDisposition::CreateNever,
-        write_disposition: BigQueryWriteDisposition::WriteAppend,
+        create_disposition: CreateDisposition::CreateNever,
+        write_disposition: WriteDisposition::WriteAppend,
         maximum_bytes_billed: 123,
         job_timeout_ms: 456,
         labels: Some(labels()),
-        priority: BigQueryQueryPriority::Batch,
+        priority: QueryPriority::Batch,
         create_session: true,
         disable_query_cache: true,
         dry_run: true,
@@ -347,8 +347,8 @@ fn empty_parameter_sets_keep_the_mode_but_omit_the_empty_array() {
 #[test]
 fn reissues_change_only_the_submission_identity() {
     for (priority, prefix, pointer) in [
-        (BigQueryQueryPriority::Interactive, "req_", "/requestId"),
-        (BigQueryQueryPriority::Batch, "job_", "/jobReference/jobId"),
+        (QueryPriority::Interactive, "req_", "/requestId"),
+        (QueryPriority::Batch, "job_", "/jobReference/jobId"),
     ] {
         let options = StatementQueryOptions {
             priority,

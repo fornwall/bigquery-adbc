@@ -2,8 +2,7 @@ use adbc_core::error::Status;
 use adbc_core::options::OptionStatement;
 use adbc_core::{Connection as _, Optionable as _, Statement as _};
 
-use crate::BigQueryDatabaseOption as Database;
-use crate::BigQueryStatementOption as Key;
+use crate::options::{BigQueryDatabaseOption as Database, BigQueryStatementOption as Key};
 use crate::test_support::driver::{test_connection_with, test_statement};
 use crate::test_support::errors::assert_failure;
 use crate::test_support::http::capture_requests;

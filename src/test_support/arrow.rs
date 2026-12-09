@@ -8,7 +8,7 @@ use arrow_array::types::DecimalType;
 use arrow_array::{Array, ArrayRef, ListArray, PrimitiveArray, StringArray, StructArray};
 use arrow_schema::{DataType, Field, Fields};
 
-use crate::types::BIGQUERY_TYPE_METADATA_KEY;
+use crate::metadata;
 
 /// Downcasts an array to the concrete type it is known to hold in the test.
 ///
@@ -64,10 +64,7 @@ pub(crate) fn range_bounds(data_type: DataType) -> Fields {
 
 /// `field` carrying the `BIGQUERY:type` annotation that names its GoogleSQL type.
 pub(crate) fn bigquery_typed(field: Field, rich_type: impl Into<String>) -> Field {
-    field.with_metadata(HashMap::from([(
-        BIGQUERY_TYPE_METADATA_KEY.to_owned(),
-        rich_type.into(),
-    )]))
+    field.with_metadata(HashMap::from([(metadata::TYPE.to_owned(), rich_type.into())]))
 }
 
 #[test]

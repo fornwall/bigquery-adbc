@@ -1,12 +1,22 @@
-//! BigQuery option [`keys`], enumerated [`values`], and ADBC value decoders.
+//! BigQuery's own option keys, in addition to the standard ADBC ones, and the values of those that
+//! take one of a fixed set.
 //!
-//! Errors must not include option values: credentials can arrive under any key. JSON parse
-//! errors report only line and column, since serde's error messages can quote the input.
+//! A key enum converts into the matching `adbc_core` key type, and a value enum into
+//! [`OptionValue`].
 
-pub(crate) mod keys;
+// Errors must not include option values: credentials can arrive under any key. JSON parse errors
+// report only line and column, since serde's error messages can quote the input.
+
+mod keys;
 #[cfg(test)]
 mod tests;
-pub(crate) mod values;
+mod values;
+
+pub(crate) use keys::OPTION_BIND_BY_NAME;
+pub use keys::{BigQueryConnectionOption, BigQueryDatabaseOption, BigQueryStatementOption};
+pub use values::{
+    AuthenticationType, CreateDisposition, CredentialsType, ParameterMode, QueryPriority, WriteDisposition,
+};
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -295,14 +305,22 @@ pub(crate) fn parse_enum<T: StringEnum>(key: &str, value: &str) -> Result<T> {
     T::from_name(value).ok_or_else(|| invalid_enum_value::<T>(key))
 }
 
+/// The only value `bigquery.bulk_ingest.method` accepts, and the one it reads back as.
+pub(crate) const STORAGE_WRITE: &str = "storage_write";
+
 pub(crate) fn validate_ingest_method(key: &str, value: OptionValue) -> Result<()> {
     let value = string_value(key, value)?;
-    if value.eq_ignore_ascii_case("load") {
-        return Err(not_implemented(
+    if value.eq_ignore_ascii_case(STORAGE_WRITE) {
+        Ok(())
+    } else if value.eq_ignore_ascii_case("load") {
+        Err(not_implemented(
             "BigQuery load-job bulk ingestion is not implemented; use storage_write",
-        ));
+        ))
+    } else {
+        Err(invalid_argument(format!(
+            "BigQuery option {key} must be {STORAGE_WRITE:?}"
+        )))
     }
-    parse_enum::<values::BigQueryBulkIngestMethod>(key, &value).map(|_| ())
 }
 
 /// Decode an ADBC boolean string, ignoring ASCII case.

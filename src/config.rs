@@ -20,7 +20,7 @@ use crate::config::rejections::{
 use crate::config::secret::Secret;
 use crate::error::invalid_argument;
 use crate::identifiers::ProjectIdentifier;
-use crate::{BigQueryAuthenticationType, BigQueryCredentialsType, BigQueryDatabaseOption};
+use crate::options::{AuthenticationType, BigQueryDatabaseOption, CredentialsType};
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct UserAuthenticationConfig {
@@ -71,17 +71,17 @@ impl ImpersonationConfig {
 pub(crate) struct DatabaseConfig {
     pub(crate) project_id: Option<ProjectIdentifier>,
     pub(crate) dataset_id: Option<Arc<str>>,
-    pub(crate) authentication_type: BigQueryAuthenticationType,
+    pub(crate) authentication_type: AuthenticationType,
     pub(crate) credentials: Option<Secret>,
     /// Whether `credentials` is a `bigquery://` URI's `AuthCredentials` rather than an explicit
     /// option. A URI is often assembled from input the application does not control, so the
     /// document it supplies, inline or by path, may not have the auth library run a command or
     /// read an unbounded file; see [`Self::endpoint_from_uri`] for the same rule about hosts.
     pub(crate) credentials_from_uri: bool,
-    pub(crate) credentials_type: Option<BigQueryCredentialsType>,
+    pub(crate) credentials_type: Option<CredentialsType>,
     pub(crate) user_authentication: UserAuthenticationConfig,
     pub(crate) external_account: ExternalAccountConfig,
-    /// Static OAuth access token for [`BigQueryAuthenticationType::TemporaryAccessToken`].
+    /// Static OAuth access token for [`AuthenticationType::TemporaryAccessToken`].
     pub(crate) access_token: Option<Secret>,
     pub(crate) quota_project: Option<ProjectIdentifier>,
     /// OAuth scopes the credential the authentication type selects is minted with.
@@ -143,7 +143,7 @@ impl DatabaseConfig {
     ///
     /// Ignoring a credential could fall back to a more privileged ambient identity.
     fn validate_authentication(&self) -> Result<()> {
-        use BigQueryAuthenticationType as A;
+        use AuthenticationType as A;
         use BigQueryDatabaseOption as O;
         const JSON: &[A] = &[A::JsonCredentialFile, A::JsonCredentialString];
         const USER: &[A] = &[A::UserAuthentication];
@@ -237,7 +237,7 @@ impl DatabaseConfig {
     /// other service require HTTPS to a Google API host or `bigquery.allow_untrusted_endpoint`.
     fn validate_endpoints(&self) -> Result<()> {
         // An anonymous credential mints no token, so there is nothing an endpoint can capture.
-        if self.authentication_type != BigQueryAuthenticationType::Anonymous && !self.allow_untrusted_endpoint {
+        if self.authentication_type != AuthenticationType::Anonymous && !self.allow_untrusted_endpoint {
             self.validate_service_endpoints()?;
         }
         self.validate_credential_urls()

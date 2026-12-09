@@ -3,13 +3,14 @@ use adbc_core::error::Status;
 use serde_json::{Value as JsonValue, json};
 
 use super::TableCopyOptions;
+use crate::BigQueryStatement;
+use crate::options::{BigQueryStatementOption, CreateDisposition, WriteDisposition};
 use crate::query::{QualifiedTableName, StatementQueryOptions};
 use crate::rest::jobs::JobReference;
 use crate::test_support::driver::{execute_option_only, test_statement, test_statement_at};
 use crate::test_support::errors::assert_failure;
 use crate::test_support::http::{capture_requests_responding, ok};
 use crate::test_support::options::{assert_string_option, option_string, set_option};
-use crate::{BigQueryCreateDisposition, BigQueryStatement, BigQueryStatementOption, BigQueryWriteDisposition};
 
 fn set_tables(statement: &mut BigQueryStatement, source: &str, destination: &str) {
     set_option(statement, BigQueryStatementOption::CopyTableSource, source);
@@ -23,13 +24,13 @@ fn copy_job_takes_its_own_write_disposition_and_the_statement_create_disposition
     let copy = TableCopyOptions {
         source: Some(table("example-project.sq_scratch.tmp_model$20240101")),
         destination: Some(table("example-project.sq_scratch.model$20240101")),
-        write_disposition: BigQueryWriteDisposition::WriteTruncate,
+        write_disposition: WriteDisposition::WriteTruncate,
     };
     let job = copy
         .build_job(
             &StatementQueryOptions {
-                create_disposition: BigQueryCreateDisposition::CreateNever,
-                write_disposition: BigQueryWriteDisposition::WriteAppend,
+                create_disposition: CreateDisposition::CreateNever,
+                write_disposition: WriteDisposition::WriteAppend,
                 ..StatementQueryOptions::default()
             },
             copy.source.as_ref().unwrap(),

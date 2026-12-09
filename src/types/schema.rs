@@ -10,13 +10,13 @@ use arrow_schema::{DataType, Field, Fields, Metadata, Schema, SchemaRef};
 
 use crate::error::{invalid_data, not_implemented};
 use crate::identifiers::write_quoted_identifier;
+use crate::metadata;
 use crate::rest::model::{TableFieldSchema, TableSchema};
 use crate::types::decimal::{BigQueryDecimalType, bigquery_decimal_data_type};
 use crate::types::{
-    ARROW_EXTENSION_METADATA_KEY, ARROW_EXTENSION_NAME_KEY, BIGQUERY_TYPE_METADATA_KEY, BigQueryType,
-    MAX_SCHEMA_NESTING_DEPTH, RangeElement, insert_extension_metadata,
+    ARROW_EXTENSION_METADATA_KEY, ARROW_EXTENSION_NAME_KEY, BigQueryType, MAX_SCHEMA_NESTING_DEPTH, RangeElement,
+    insert_extension_metadata,
 };
-use crate::{BIGQUERY_FIELD_METADATA_MAX_LENGTH, BIGQUERY_FIELD_METADATA_PRECISION, BIGQUERY_FIELD_METADATA_SCALE};
 
 pub(crate) fn convert_schema(table_schema: &TableSchema) -> Result<SchemaRef> {
     let fields = table_schema
@@ -142,13 +142,13 @@ fn convert_field_inner(field: &TableFieldSchema, depth: usize) -> Result<Field> 
     let mut metadata = field_metadata(field, kind, &rich_type)?;
 
     let data_type = if field.mode == "REPEATED" {
-        let mut item_metadata = Metadata::new().with(BIGQUERY_TYPE_METADATA_KEY, &rich_type);
+        let mut item_metadata = Metadata::new().with(metadata::TYPE, &rich_type);
         for key in [ARROW_EXTENSION_NAME_KEY, ARROW_EXTENSION_METADATA_KEY] {
             if let Some(value) = metadata.remove(key) {
                 item_metadata.insert(key.to_owned(), value);
             }
         }
-        metadata.insert(BIGQUERY_TYPE_METADATA_KEY.to_owned(), format!("ARRAY<{rich_type}>"));
+        metadata.insert(metadata::TYPE.to_owned(), format!("ARRAY<{rich_type}>"));
         metadata.insert("Repeated".to_owned(), "true".to_owned());
         DataType::List(Arc::new(
             Field::new("item", data_type, true).with_metadata(item_metadata),
@@ -214,7 +214,7 @@ fn field_metadata(field: &TableFieldSchema, kind: BigQueryType, rich_type: &str)
     }
 
     let mut metadata = Metadata::new()
-        .with(BIGQUERY_TYPE_METADATA_KEY, rich_type)
+        .with(metadata::TYPE, rich_type)
         // The Go driver's legacy spelling: the REST type name exactly as BigQuery reported it
         // (`INTEGER`, `FLOAT`, `BOOLEAN`, `RECORD`, ...). dbt 2.0 parses `Type`, `Repeated`,
         // and `Description` to reconstruct composite type strings and column comments.
@@ -227,11 +227,11 @@ fn field_metadata(field: &TableFieldSchema, kind: BigQueryType, rich_type: &str)
         let max_length = field.max_length.to_string();
         // `MaxLength` is the Go driver's key for the same value.
         metadata.insert("MaxLength".to_owned(), max_length.clone());
-        metadata.insert(BIGQUERY_FIELD_METADATA_MAX_LENGTH.to_owned(), max_length);
+        metadata.insert(metadata::MAX_LENGTH.to_owned(), max_length);
     }
     if let Some((precision, scale)) = declared_decimal_shape(field, kind)? {
-        metadata.insert(BIGQUERY_FIELD_METADATA_PRECISION.to_owned(), precision);
-        metadata.insert(BIGQUERY_FIELD_METADATA_SCALE.to_owned(), scale);
+        metadata.insert(metadata::PRECISION.to_owned(), precision);
+        metadata.insert(metadata::SCALE.to_owned(), scale);
     }
     if let Some(collation) = field
         .collation

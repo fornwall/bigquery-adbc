@@ -268,7 +268,7 @@ fn canonical_decimal_lists_retain_inherited_item_metadata_without_copying_values
         let DataType::List(item) = list.data_type() else {
             panic!("expected list");
         };
-        assert_eq!(item.metadata()[BIGQUERY_TYPE_METADATA_KEY], element_type);
+        assert_eq!(item.metadata()[crate::metadata::TYPE], element_type);
         assert!(Arc::ptr_eq(list.values(), &values));
     }
 }
@@ -307,7 +307,7 @@ fn normalizes_batches_without_copying_canonical_columns() {
 fn rejects_values_longer_than_their_declared_maximum_length() {
     let limited = |name: &str, data_type: DataType, max_length: &str| {
         Field::new(name, data_type, true).with_metadata(HashMap::from([(
-            BIGQUERY_FIELD_METADATA_MAX_LENGTH.to_owned(),
+            crate::metadata::MAX_LENGTH.to_owned(),
             max_length.to_owned(),
         )]))
     };

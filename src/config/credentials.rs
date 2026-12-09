@@ -16,8 +16,7 @@ use http::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use serde_json::Value;
 
 use crate::error::invalid_argument;
-use crate::options::valid_enum_values;
-use crate::{BigQueryAuthenticationType, BigQueryCredentialsType, BigQueryDatabaseOption};
+use crate::options::{AuthenticationType, BigQueryDatabaseOption, CredentialsType, valid_enum_values};
 
 use super::DatabaseConfig;
 use super::endpoints::{is_trusted_credential_url, parse_credential_url, unsafe_url_authority};
@@ -163,7 +162,7 @@ pub(super) fn build_static_access_token_credentials(token: &str, quota_project: 
 pub(super) fn build_user_authentication_credentials(settings: &DatabaseConfig) -> Result<Credentials> {
     use BigQueryDatabaseOption as O;
 
-    const USER: BigQueryAuthenticationType = BigQueryAuthenticationType::UserAuthentication;
+    const USER: AuthenticationType = AuthenticationType::UserAuthentication;
     let user = &settings.user_authentication;
     let client_id = required_option(user.client_id.as_deref(), O::AuthenticationClientId, USER)?;
     let client_secret = required_option(user.client_secret.as_deref(), O::AuthenticationClientSecret, USER)?;
@@ -204,8 +203,8 @@ pub(super) fn require_credentials(settings: &DatabaseConfig) -> Result<&str> {
             BigQueryDatabaseOption::AuthenticationCredentials.as_str(),
             BigQueryDatabaseOption::AuthenticationType.as_str(),
             settings.authentication_type.as_str(),
-            BigQueryAuthenticationType::JsonCredentialFile.as_str(),
-            BigQueryAuthenticationType::JsonCredentialString.as_str(),
+            AuthenticationType::JsonCredentialFile.as_str(),
+            AuthenticationType::JsonCredentialString.as_str(),
         ))
     })
 }
@@ -419,13 +418,13 @@ pub(super) fn build_json_credentials(settings: &DatabaseConfig, json: &str) -> R
     let value: Value = serde_json::from_slice(json.as_bytes()).map_err(|source| {
         // An inline value that does not even open an object is most likely a file path, the
         // converse of the mistake `credential_file_path` answers.
-        let remedy = if settings.authentication_type == BigQueryAuthenticationType::JsonCredentialString
+        let remedy = if settings.authentication_type == AuthenticationType::JsonCredentialString
             && !json.trim_start().starts_with('{')
         {
             format!(
                 "; to name a credential file instead, set {} to {:?}",
                 BigQueryDatabaseOption::AuthenticationType.as_str(),
-                BigQueryAuthenticationType::JsonCredentialFile.as_str(),
+                AuthenticationType::JsonCredentialFile.as_str(),
             )
         } else {
             String::new()
@@ -440,7 +439,7 @@ pub(super) fn build_json_credentials(settings: &DatabaseConfig, json: &str) -> R
     })?;
     let declared = value.get("type").and_then(Value::as_str);
     let detected = declared
-        .and_then(BigQueryCredentialsType::from_name)
+        .and_then(CredentialsType::from_name)
         // Google matches `type` exactly, while `from_name` is case-insensitive (right for an
         // option value), so `"Service_Account"` must fail here rather than inside the builder.
         .filter(|detected| declared == Some(detected.as_str()))
@@ -449,7 +448,7 @@ pub(super) fn build_json_credentials(settings: &DatabaseConfig, json: &str) -> R
                 "the JSON credential document in BigQuery option {} has a missing or \
                  unsupported type; its type field must be exactly one of {}",
                 BigQueryDatabaseOption::AuthenticationCredentials.as_str(),
-                valid_enum_values::<BigQueryCredentialsType>()
+                valid_enum_values::<CredentialsType>()
             ))
         })?;
     if let Some(configured) = settings.credentials_type.filter(|configured| *configured != detected) {
@@ -470,39 +469,39 @@ pub(super) fn build_json_credentials(settings: &DatabaseConfig, json: &str) -> R
     // Read before a builder consumes the value. Only a standard IAM URL identifies a target we
     // can infer locally; a custom credential endpoint still works, but names no known principal.
     let principal = match detected {
-        BigQueryCredentialsType::ServiceAccount => value
+        CredentialsType::ServiceAccount => value
             .get("client_email")
             .and_then(Value::as_str)
             .filter(|email| !email.is_empty())
             .map(Arc::from),
-        BigQueryCredentialsType::ImpersonatedServiceAccount | BigQueryCredentialsType::ExternalAccount => value
+        CredentialsType::ImpersonatedServiceAccount | CredentialsType::ExternalAccount => value
             .get("service_account_impersonation_url")
             .and_then(Value::as_str)
             .and_then(super::external_account::impersonation_principal)
             .map(|(_, principal)| Arc::from(principal.as_ref())),
-        BigQueryCredentialsType::AuthorizedUser => None,
+        CredentialsType::AuthorizedUser => None,
     };
 
     let credentials = match detected {
-        BigQueryCredentialsType::ServiceAccount => json_credentials!(
+        CredentialsType::ServiceAccount => json_credentials!(
             ServiceAccountCredentialsBuilder,
             value,
             settings.configured_scopes(),
             with_access_specifier(AccessSpecifier::from_scopes)
         ),
-        BigQueryCredentialsType::AuthorizedUser => json_credentials!(
+        CredentialsType::AuthorizedUser => json_credentials!(
             UserAccountCredentialsBuilder,
             value,
             settings.user_document_scopes(),
             with_scopes
         ),
-        BigQueryCredentialsType::ImpersonatedServiceAccount => json_credentials!(
+        CredentialsType::ImpersonatedServiceAccount => json_credentials!(
             ImpersonatedCredentialsBuilder,
             value,
             settings.configured_scopes(),
             with_scopes
         ),
-        BigQueryCredentialsType::ExternalAccount => json_credentials!(
+        CredentialsType::ExternalAccount => json_credentials!(
             ExternalAccountCredentialsBuilder,
             value,
             settings.configured_scopes(),
@@ -512,12 +511,10 @@ pub(super) fn build_json_credentials(settings: &DatabaseConfig, json: &str) -> R
     // In place of the dropped builder error, the fields the library requires of each type.
     let credentials = credentials.map_err(|_| {
         let required = match detected {
-            BigQueryCredentialsType::ServiceAccount => "client_email, private_key_id, private_key and project_id",
-            BigQueryCredentialsType::AuthorizedUser => "client_id, client_secret and refresh_token",
-            BigQueryCredentialsType::ImpersonatedServiceAccount => {
-                "service_account_impersonation_url and source_credentials"
-            }
-            BigQueryCredentialsType::ExternalAccount => "audience, subject_token_type, token_url and credential_source",
+            CredentialsType::ServiceAccount => "client_email, private_key_id, private_key and project_id",
+            CredentialsType::AuthorizedUser => "client_id, client_secret and refresh_token",
+            CredentialsType::ImpersonatedServiceAccount => "service_account_impersonation_url and source_credentials",
+            CredentialsType::ExternalAccount => "audience, subject_token_type, token_url and credential_source",
         };
         invalid_argument(format!(
             "the Google auth library could not use the {:?} credentials in BigQuery option \

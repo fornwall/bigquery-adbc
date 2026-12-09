@@ -67,7 +67,7 @@ fn polling_failures_link_to_the_known_job_but_submission_rejections_do_not() {
 /// the configured one (`us`).
 #[test]
 fn both_routes_keep_the_services_canonical_location_casing() {
-    for priority in [BigQueryQueryPriority::Interactive, BigQueryQueryPriority::Batch] {
+    for priority in [QueryPriority::Interactive, QueryPriority::Batch] {
         let plan = plan_at(
             StatementQueryOptions {
                 priority,
@@ -77,7 +77,7 @@ fn both_routes_keep_the_services_canonical_location_casing() {
         );
         // Assert each priority's route rather than reading it off the plan, so a routing
         // regression cannot send both cases down the same arm.
-        let inserts = priority == BigQueryQueryPriority::Batch;
+        let inserts = priority == QueryPriority::Batch;
         assert_eq!(plan.inserts_job(), inserts, "{priority:?}");
         // Only the insert route names its job before submitting, which is also the only route
         // that has a second request to check the canonical casing on.
@@ -129,7 +129,7 @@ fn both_routes_keep_the_services_canonical_location_casing() {
 /// it to the project ID. Once resolved, later polls must address and verify that canonical ID.
 #[test]
 fn both_query_routes_follow_a_numeric_projects_canonical_identity() {
-    for priority in [BigQueryQueryPriority::Interactive, BigQueryQueryPriority::Batch] {
+    for priority in [QueryPriority::Interactive, QueryPriority::Batch] {
         let mut plan = plan(StatementQueryOptions {
             priority,
             ..StatementQueryOptions::default()
@@ -140,7 +140,7 @@ fn both_query_routes_follow_a_numeric_projects_canonical_identity() {
             "projectId": "canonical-project", "jobId": job_id, "location": "EU"
         });
         let mut responses = Vec::new();
-        if priority == BigQueryQueryPriority::Batch {
+        if priority == QueryPriority::Batch {
             responses.push(ok(json!({
                 "jobReference": {"projectId": "123456789", "jobId": job_id, "location": "EU"},
                 "status": {"state": "RUNNING"},
@@ -165,7 +165,7 @@ fn both_query_routes_follow_a_numeric_projects_canonical_identity() {
         );
 
         let captured = captured.join().unwrap();
-        let first_route = if priority == BigQueryQueryPriority::Batch {
+        let first_route = if priority == QueryPriority::Batch {
             assert_eq!(captured.len(), 3);
             assert_eq!(
                 captured[1].path(),

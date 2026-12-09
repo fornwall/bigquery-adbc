@@ -113,7 +113,7 @@ fn an_inserted_commit_ends_the_transaction_from_its_running_answer() {
     });
     let transaction = active_transaction();
     let options = StatementQueryOptions {
-        priority: BigQueryQueryPriority::Batch,
+        priority: QueryPriority::Batch,
         ..StatementQueryOptions::default()
     };
     run_commit(&endpoint, &options, &transaction);

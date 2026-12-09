@@ -3,8 +3,9 @@
 
 use adbc_core::error::Error;
 
-use crate::options::{OptionKind, StringEnum};
-use crate::{BigQueryConnectionOption, BigQueryDatabaseOption, BigQueryStatementOption};
+use crate::options::{
+    BigQueryConnectionOption, BigQueryDatabaseOption, BigQueryStatementOption, OptionKind, StringEnum,
+};
 
 use super::{not_found, not_implemented};
 
@@ -121,7 +122,7 @@ const ADBC_OPTION_SCOPES: [(&str, &str); 13] = {
         (ADBC_INGEST_OPTION_TEMPORARY, "statement"),
         (ADBC_INGEST_OPTION_MODE, "statement"),
         (ADBC_STATEMENT_OPTION_INCREMENTAL, "statement"),
-        (crate::options::keys::OPTION_BIND_BY_NAME, "statement"),
+        (crate::options::OPTION_BIND_BY_NAME, "statement"),
     ]
 };
 

@@ -10,6 +10,7 @@ use super::{build_load_request, submit_csv_load};
 use crate::cancellation::{Cancellation, Operation, OperationCancelHandle};
 use crate::dbt::jobs::LoadOrCopyJob;
 use crate::error::{DETAIL_JOB_ID, DETAIL_JOB_VERDICT};
+use crate::options::{CreateDisposition, WriteDisposition};
 use crate::query::{QualifiedTableName, StatementQueryOptions};
 use crate::rest::client::rest_client;
 use crate::rest::jobs::{JobClient, JobReference};
@@ -22,11 +23,10 @@ use crate::test_support::errors::{assert_detail, assert_failure, assert_message,
 use crate::test_support::http::{
     capture_requests, capture_requests_gated, capture_requests_until_stopped, error_body, job_reference, ok,
 };
-use crate::{BigQueryCreateDisposition, BigQueryWriteDisposition};
 
 fn destination() -> QualifiedTableName {
     QualifiedTableName::parse_option(
-        crate::BigQueryStatementOption::DestinationTable.as_str(),
+        crate::options::BigQueryStatementOption::DestinationTable.as_str(),
         "example-project.sq_scratch.seed",
         None,
         None,
@@ -109,8 +109,8 @@ fn load_metadata_is_compact_explicit_and_keeps_job_options() {
         ..TableSchema::default()
     };
     let options = StatementQueryOptions {
-        create_disposition: BigQueryCreateDisposition::CreateNever,
-        write_disposition: BigQueryWriteDisposition::WriteTruncate,
+        create_disposition: CreateDisposition::CreateNever,
+        write_disposition: WriteDisposition::WriteTruncate,
         job_timeout_ms: 12_345,
         labels: Some(Arc::new(BTreeMap::from([("dbt_node".to_owned(), "seed".to_owned())]))),
         reservation: Some(Arc::from("projects/p/locations/EU/reservations/r")),

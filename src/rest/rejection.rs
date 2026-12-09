@@ -60,7 +60,7 @@ pub(crate) fn service_failure(context: &str, status: reqwest::StatusCode, body: 
             failure.message,
             "; the response is not a Google API error, so the URL may not be a Google API; \
              check {} and the other endpoint options",
-            crate::BigQueryDatabaseOption::Endpoint.as_str()
+            crate::options::BigQueryDatabaseOption::Endpoint.as_str()
         )
         .expect("writing to a String cannot fail");
     }

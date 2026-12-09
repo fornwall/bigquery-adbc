@@ -7,7 +7,7 @@ use std::sync::Arc;
 use adbc_core::error::Result;
 
 use crate::error::invalid_argument;
-use crate::{BigQueryDatabaseOption, BigQueryStatementOption};
+use crate::options::{BigQueryDatabaseOption, BigQueryStatementOption};
 
 /// One authenticated Google service whose endpoint the database may override.
 /// Discriminants are contiguous indices into [`ServiceEndpoints`].
@@ -340,7 +340,7 @@ mod tests {
 
     use super::{is_trusted_credential_url, normalize_endpoint, parse_credential_url};
     use crate::config::{ServiceEndpointKind, ServiceEndpoints};
-    use crate::{BigQueryDatabaseOption, BigQueryStatementOption};
+    use crate::options::{BigQueryDatabaseOption, BigQueryStatementOption};
 
     const KEY: &str = BigQueryDatabaseOption::Endpoint.as_str();
 

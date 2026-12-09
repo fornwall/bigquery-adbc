@@ -5,11 +5,12 @@ use adbc_core::error::Status;
 use adbc_core::{Connection as _, Statement as _};
 use serde_json::json;
 
+use crate::BigQueryStatement;
+use crate::options::{BigQueryDatabaseOption, BigQueryStatementOption};
 use crate::test_support::driver::{execute_option_only, test_connection_with};
 use crate::test_support::http::{
     capture_requests, capture_requests_gated, capture_requests_until_stopped, error_body, ok,
 };
-use crate::{BigQueryDatabaseOption, BigQueryStatement, BigQueryStatementOption};
 
 use super::{RunningOperation, Submission, batch_resource, finished};
 use crate::dbt::{region_segment, resource_path, resource_segment};
@@ -154,10 +155,7 @@ fn dbt_cluster_python_model_submits_one_pyspark_job_and_waits_for_it() {
     let partitioned = statement.execute_partitions().unwrap();
     assert_eq!(partitioned.rows_affected, -1);
     assert_eq!(
-        partitioned
-            .schema
-            .metadata()
-            .get(crate::BIGQUERY_SCHEMA_METADATA_QUERY_ID),
+        partitioned.schema.metadata().get(crate::metadata::QUERY_ID),
         Some(&"job-7".to_owned()),
         "a cluster job is reported by the ID Dataproc assigned it"
     );

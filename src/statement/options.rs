@@ -13,15 +13,12 @@ use crate::error::{
     unknown_or_wrong_type, wrong_option_type,
 };
 use crate::identifiers::{ProjectIdentifier, validate_dataset_id, validate_table_id};
-use crate::options::OptionKind;
-use crate::options::keys::OPTION_BIND_BY_NAME;
 use crate::options::{
-    boolean_option, boolean_value, dataset_needs_a_project, enum_value, ingest_mode_value, integer_value,
-    json_object_value, refuse_enabling, string_value, validate_ingest_method,
+    BigQueryStatementOption as BqOption, OPTION_BIND_BY_NAME, OptionKind, ParameterMode, STORAGE_WRITE, boolean_option,
+    boolean_value, dataset_needs_a_project, enum_value, ingest_mode_value, integer_value, json_object_value,
+    refuse_enabling, string_value, validate_ingest_method,
 };
-use crate::parameters::ParameterMode;
 use crate::query::QualifiedTableName;
-use crate::{BigQueryBulkIngestMethod, BigQueryStatementOption as BqOption};
 
 use super::BigQueryStatement;
 use super::operations::StatementMode;
@@ -230,7 +227,7 @@ impl BigQueryStatement {
         let results = &self.context.result_options;
         Ok(match option {
             dbt_statement_option!() => return self.dbt.option_string(option, name),
-            BqOption::BulkIngestMethod => Some(BigQueryBulkIngestMethod::StorageWrite.as_str().to_owned()),
+            BqOption::BulkIngestMethod => Some(STORAGE_WRITE.to_owned()),
             BqOption::ParameterMode => Some(self.parameter_mode.as_str().to_owned()),
             BqOption::DestinationTable => query
                 .destination_table

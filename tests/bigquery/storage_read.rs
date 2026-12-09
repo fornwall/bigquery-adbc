@@ -5,10 +5,11 @@ use std::sync::Arc;
 use adbc_core::constants::ADBC_OPTION_VALUE_DISABLED;
 use adbc_core::error::{Error, Status};
 use adbc_core::{Connection, Statement};
-use adbc_driver_bigquery::{
-    BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE, BigQueryConnection, BigQueryConnectionOption, BigQueryDatabaseOption,
-    BigQueryStatement, BigQueryStatementOption, BigQueryWriteDisposition,
+use adbc_driver_bigquery::metadata;
+use adbc_driver_bigquery::options::{
+    BigQueryConnectionOption, BigQueryDatabaseOption, BigQueryStatementOption, WriteDisposition,
 };
+use adbc_driver_bigquery::{BigQueryConnection, BigQueryStatement};
 use arrow_array::{Array, RecordBatch, RecordBatchReader};
 use arrow_schema::{ArrowError, DataType, Schema};
 
@@ -216,7 +217,7 @@ fn assert_paths_match(storage: &(Arc<Schema>, Vec<RecordBatch>), rest: &(Arc<Sch
     assert_eq!(row_count(storage_batches), STORAGE_READ_ROWS);
     for (path, schema) in [("Storage Read", storage_schema), ("REST", rest_schema)] {
         assert_eq!(
-            schema.metadata().get(BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE),
+            schema.metadata().get(metadata::STATEMENT_TYPE),
             Some(&"SELECT".to_owned()),
             "{path} lost the statement type"
         );
@@ -301,7 +302,7 @@ fn storage_read_permission_denied_falls_back_to_rest() {
     let mut statement = prepare_query(&mut connection, &storage_read_row_sequence(" ORDER BY n"));
     let (schema, batches) = read_all(&mut statement);
     assert_eq!(
-        schema.metadata().get(BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE),
+        schema.metadata().get(metadata::STATEMENT_TYPE),
         Some(&"SELECT".to_owned())
     );
     assert_eq!(int64_column(&batches), ascending());
@@ -404,7 +405,7 @@ fn reads_partitions_written_where_storage_read_refuses_a_session() {
         set_option(
             &mut statement,
             BigQueryStatementOption::WriteDisposition,
-            BigQueryWriteDisposition::WriteTruncate,
+            WriteDisposition::WriteTruncate,
         );
         let batches = read_only_partition(&connection, &mut statement);
         assert_eq!(row_count(&batches), STORAGE_READ_ROWS, "{options}{decorator}");
@@ -487,7 +488,7 @@ fn reads_a_partition_of_required_fields_and_flexible_names_through_storage_read(
     set_option(
         &mut statement,
         BigQueryStatementOption::WriteDisposition,
-        BigQueryWriteDisposition::WriteAppend,
+        WriteDisposition::WriteAppend,
     );
     let batches = read_only_partition(&connection, &mut statement);
 
@@ -551,10 +552,10 @@ fn partitions_read_their_destination_table_as_their_job_left_it() {
         assert_eq!(result.partitions.len(), 1);
         result.partitions.pop().unwrap()
     };
-    let storage_read = write(1, rows, BigQueryWriteDisposition::WriteAppend, true);
-    let rest_pages = write(rows + 1, 2 * rows, BigQueryWriteDisposition::WriteAppend, false);
-    let complete_page = write(-1, -1, BigQueryWriteDisposition::WriteTruncate, true);
-    write(-2, -2, BigQueryWriteDisposition::WriteAppend, true);
+    let storage_read = write(1, rows, WriteDisposition::WriteAppend, true);
+    let rest_pages = write(rows + 1, 2 * rows, WriteDisposition::WriteAppend, false);
+    let complete_page = write(-1, -1, WriteDisposition::WriteTruncate, true);
+    write(-2, -2, WriteDisposition::WriteAppend, true);
 
     for (what, partition, expected, through_storage_read) in [
         ("Storage Read", storage_read, (1..=rows).collect(), true),

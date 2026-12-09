@@ -3,8 +3,9 @@
 mod support;
 
 use adbc_core::{Connection as _, Database as _, Driver as _, Optionable as _};
+use adbc_driver_bigquery::BigQueryDriver;
 use adbc_driver_bigquery::benchmark::{QueryRequestFixture, QueryResultFixture};
-use adbc_driver_bigquery::{BigQueryDatabaseOption, BigQueryDriver, BigQueryStatementOption};
+use adbc_driver_bigquery::options::{BigQueryDatabaseOption, BigQueryStatementOption};
 use support::{print_header, run_case};
 
 fn main() {

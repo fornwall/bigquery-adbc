@@ -9,9 +9,9 @@ use std::sync::Arc;
 
 use adbc_core::error::Result;
 
-use crate::BigQueryStatementOption;
 use crate::cancellation::Operation;
 use crate::error::invalid_data;
+use crate::options::BigQueryStatementOption;
 use crate::query::{ExecutionContext, QualifiedTableName};
 use crate::rest::metadata::TableView;
 use crate::rest::model::{PolicyTagList, TableFieldSchema, TableSchema};

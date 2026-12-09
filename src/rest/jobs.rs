@@ -15,7 +15,6 @@ use adbc_core::error::{Result, Status};
 use google_cloud_auth::credentials::Credentials;
 use serde::Serialize;
 
-use crate::BigQueryDatabaseOption;
 use crate::cancellation::{self, Operation};
 use crate::clients::{DatasetKey, DatasetLocations};
 use crate::diag::diag;
@@ -24,6 +23,7 @@ use crate::error::{
     with_remedy,
 };
 use crate::identifiers::ProjectIdentifier;
+use crate::options::BigQueryDatabaseOption;
 use crate::rest::client::RestClient;
 use crate::rest::escape_url_component;
 use crate::rest::json::{decode_json, encode_json};

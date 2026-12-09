@@ -7,9 +7,8 @@ use adbc_core::error::{Error, Status};
 use google_cloud_gax::error::CredentialsError;
 use google_cloud_gax::error::Error as GoogleError;
 
-use crate::BigQueryAuthenticationType;
-use crate::BigQueryDatabaseOption;
 use crate::config::ADC_SOURCES;
+use crate::options::{AuthenticationType, BigQueryDatabaseOption};
 
 use super::error;
 
@@ -21,7 +20,7 @@ use super::error;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CredentialLayer {
     /// The credential `bigquery.auth_type` selects.
-    Authentication(BigQueryAuthenticationType),
+    Authentication(AuthenticationType),
     /// The impersonation exchange layered on top, which mints the request token once
     /// `bigquery.impersonate.target_principal` is set.
     Impersonation,
@@ -189,14 +188,14 @@ fn credential_remedy(layer: Option<CredentialLayer>) -> String {
             BigQueryDatabaseOption::ImpersonationLifetime.as_str(),
         ),
         Some(CredentialLayer::Authentication(
-            BigQueryAuthenticationType::JsonCredentialFile | BigQueryAuthenticationType::JsonCredentialString,
+            AuthenticationType::JsonCredentialFile | AuthenticationType::JsonCredentialString,
         )) => format!(
             "the JSON credentials in {} could not mint an access token; check that the \
              identity still exists, that its key or refresh token is not disabled or revoked, \
              and that the document is as Google issued it",
             BigQueryDatabaseOption::AuthenticationCredentials.as_str(),
         ),
-        Some(CredentialLayer::Authentication(BigQueryAuthenticationType::UserAuthentication)) => {
+        Some(CredentialLayer::Authentication(AuthenticationType::UserAuthentication)) => {
             format!(
                 "the refresh token in {} could not be redeemed at the OAuth token endpoint ({}, \
                  or Google's when unset); it may be revoked or expired, or issued to a different \
@@ -206,7 +205,7 @@ fn credential_remedy(layer: Option<CredentialLayer>) -> String {
                 BigQueryDatabaseOption::AuthenticationClientId.as_str(),
             )
         }
-        Some(CredentialLayer::Authentication(BigQueryAuthenticationType::ExternalAccount)) => {
+        Some(CredentialLayer::Authentication(AuthenticationType::ExternalAccount)) => {
             format!(
                 "the external-account token exchange could not mint an access token; check {}, \
                  {} and {}, and that the workload identity pool provider accepts the token {} \
@@ -233,9 +232,9 @@ fn credential_remedy(layer: Option<CredentialLayer>) -> String {
 pub(crate) fn credential_sources() -> String {
     crate::options::or_list(
         &[
-            BigQueryAuthenticationType::JsonCredentialFile,
-            BigQueryAuthenticationType::JsonCredentialString,
-            BigQueryAuthenticationType::TemporaryAccessToken,
+            AuthenticationType::JsonCredentialFile,
+            AuthenticationType::JsonCredentialString,
+            AuthenticationType::TemporaryAccessToken,
         ]
         .map(|candidate| format!("{:?}", candidate.as_str())),
     )

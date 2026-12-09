@@ -228,10 +228,7 @@ fn a_transient_failure_describing_the_job_is_retried() {
 
     let reader = reader_from_rest_query(&execution, complete, None, None).unwrap();
 
-    assert_eq!(
-        reader.schema().metadata()[crate::BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE],
-        "SELECT"
-    );
+    assert_eq!(reader.schema().metadata()[crate::metadata::STATEMENT_TYPE], "SELECT");
     assert_eq!(server.stop().len(), 2);
 }
 
@@ -257,10 +254,7 @@ fn empty_results_keep_metadata_and_empty_pages_follow_their_token() {
         let complete = completed(&serde_json::to_vec(&body).unwrap());
         let mut reader = reader_from_rest_query(&execution, complete, None, None).unwrap();
         assert_eq!(reader.schema().field(0).data_type(), &DataType::Int64);
-        assert_eq!(
-            reader.schema().metadata()[crate::BIGQUERY_SCHEMA_METADATA_QUERY_ID],
-            "job"
-        );
+        assert_eq!(reader.schema().metadata()[crate::metadata::QUERY_ID], "job");
         assert_eq!(
             reader.next().map(|batch| batch.unwrap().num_rows()),
             paginated.then_some(1)
@@ -308,15 +302,12 @@ fn query_response_statistics_avoid_fetching_a_job_unless_the_statement_type_is_m
         }
         let complete = completed(&serde_json::to_vec(&body).unwrap());
         let mut reader = reader_from_rest_query(&execution, complete, None, None).unwrap();
-        assert_eq!(
-            reader.schema().metadata()[crate::BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE],
-            "SELECT"
-        );
+        assert_eq!(reader.schema().metadata()[crate::metadata::STATEMENT_TYPE], "SELECT");
         assert_eq!(
             reader
                 .schema()
                 .metadata()
-                .get(crate::BIGQUERY_SCHEMA_METADATA_TOTAL_BYTES_BILLED)
+                .get(crate::metadata::TOTAL_BYTES_BILLED)
                 .map(String::as_str),
             (omitted != Some("totalBytesBilled")).then_some("0"),
             "has_job={has_job}, omitted={omitted:?}"
@@ -325,7 +316,7 @@ fn query_response_statistics_avoid_fetching_a_job_unless_the_statement_type_is_m
             reader
                 .schema()
                 .metadata()
-                .get(crate::BIGQUERY_SCHEMA_METADATA_SLOT_MILLIS)
+                .get(crate::metadata::SLOT_MILLIS)
                 .map(String::as_str),
             (omitted != Some("totalSlotMs")).then_some("0"),
             "has_job={has_job}, omitted={omitted:?}"
@@ -470,10 +461,7 @@ fn a_select_identified_by_job_metadata_requires_a_result_schema() {
             };
             assert_eq!(schema.field(0).name(), name);
             assert_eq!(schema.field(0).data_type(), &data_type);
-            assert_eq!(
-                schema.metadata()[crate::BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE],
-                "SELECT"
-            );
+            assert_eq!(schema.metadata()[crate::metadata::STATEMENT_TYPE], "SELECT");
             assert!(reader.next().is_none());
         }
     }

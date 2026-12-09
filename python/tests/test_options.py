@@ -7,7 +7,6 @@ _ENUMS = (
     bigquery_adbc.ConnectionOptions,
     bigquery_adbc.StatementOptions,
     bigquery_adbc.AuthenticationType,
-    bigquery_adbc.BulkIngestMethod,
     bigquery_adbc.CreateDisposition,
     bigquery_adbc.CredentialsType,
     bigquery_adbc.ParameterMode,

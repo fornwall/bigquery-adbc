@@ -4,9 +4,9 @@ use adbc_core::constants::{ADBC_OPTION_VALUE_DISABLED, ADBC_OPTION_VALUE_ENABLED
 use adbc_core::error::Status;
 use adbc_core::options::{OptionConnection, OptionDatabase, OptionStatement, OptionValue};
 use adbc_core::{Connection, Database, Optionable, Statement};
-use adbc_driver_bigquery::{
-    BigQueryAuthenticationType, BigQueryConnection, BigQueryCredentialsType, BigQueryDatabaseOption,
-    BigQueryStatementOption,
+use adbc_driver_bigquery::BigQueryConnection;
+use adbc_driver_bigquery::options::{
+    AuthenticationType, BigQueryDatabaseOption, BigQueryStatementOption, CredentialsType,
 };
 use arrow_schema::DataType;
 
@@ -83,7 +83,7 @@ fn numeric_project_identifiers_work_for_queries_metadata_and_copies() {
 #[track_caller]
 fn session_user(
     what: &str,
-    authentication: BigQueryAuthenticationType,
+    authentication: AuthenticationType,
     options: impl IntoIterator<Item = (OptionDatabase, OptionValue)>,
 ) -> String {
     let mut connection = open_database(
@@ -116,7 +116,7 @@ fn queries_with_discrete_user_oauth_credentials() {
 
     let expected_principal = session_user(
         "discrete OAuth credentials",
-        BigQueryAuthenticationType::UserAuthentication,
+        AuthenticationType::UserAuthentication,
         [
             db_option(BigQueryDatabaseOption::AuthenticationClientId, client_id),
             db_option(BigQueryDatabaseOption::AuthenticationClientSecret, client_secret),
@@ -131,12 +131,12 @@ fn queries_with_discrete_user_oauth_credentials() {
     for (credential_form, authentication_type, credentials) in [
         (
             "authorized-user JSON credential file",
-            BigQueryAuthenticationType::JsonCredentialFile,
+            AuthenticationType::JsonCredentialFile,
             file.0.to_str().expect("temporary credential path is UTF-8"),
         ),
         (
             "authorized-user JSON credential string",
-            BigQueryAuthenticationType::JsonCredentialString,
+            AuthenticationType::JsonCredentialString,
             document.as_str(),
         ),
     ] {
@@ -147,7 +147,7 @@ fn queries_with_discrete_user_oauth_credentials() {
                 db_option(BigQueryDatabaseOption::AuthenticationCredentials, credentials),
                 db_option(
                     BigQueryDatabaseOption::AuthenticationCredentialsType,
-                    BigQueryCredentialsType::AuthorizedUser,
+                    CredentialsType::AuthorizedUser,
                 ),
             ],
         );
@@ -171,7 +171,7 @@ fn queries_with_discrete_user_oauth_credentials() {
     });
     let principal = session_user(
         "temporary access token",
-        BigQueryAuthenticationType::TemporaryAccessToken,
+        AuthenticationType::TemporaryAccessToken,
         [db_option(
             BigQueryDatabaseOption::AuthenticationAccessToken,
             access_token,
@@ -195,14 +195,10 @@ fn queries_with_service_account_key_file_and_json_string() {
         .to_owned();
 
     for (credential_form, authentication_type, credentials) in [
-        (
-            "JSON credential file",
-            BigQueryAuthenticationType::JsonCredentialFile,
-            key_path,
-        ),
+        ("JSON credential file", AuthenticationType::JsonCredentialFile, key_path),
         (
             "JSON credential string",
-            BigQueryAuthenticationType::JsonCredentialString,
+            AuthenticationType::JsonCredentialString,
             key_json,
         ),
     ] {
@@ -213,7 +209,7 @@ fn queries_with_service_account_key_file_and_json_string() {
                 db_option(BigQueryDatabaseOption::AuthenticationCredentials, credentials),
                 db_option(
                     BigQueryDatabaseOption::AuthenticationCredentialsType,
-                    BigQueryCredentialsType::ServiceAccount,
+                    CredentialsType::ServiceAccount,
                 ),
             ],
         );

@@ -2,10 +2,7 @@
 //! one `jobs.get` to find out.
 
 use super::*;
-use crate::{
-    BIGQUERY_SCHEMA_METADATA_QUERY_ID, BIGQUERY_SCHEMA_METADATA_SLOT_MILLIS, BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE,
-    BIGQUERY_SCHEMA_METADATA_TOTAL_BYTES_BILLED,
-};
+use crate::metadata;
 
 const SELECT: &str = "SELECT 21 + 21 AS answer";
 const MERGE: &str = "MERGE t USING s ON FALSE WHEN NOT MATCHED THEN INSERT ROW";
@@ -63,10 +60,7 @@ fn result_schema_reports_the_query_job_id_and_field_metadata() {
     let mut statement = test_query_at(&endpoint, SELECT);
     let reader = statement.execute().unwrap();
     let schema = reader.schema();
-    assert_eq!(
-        schema_metadata(&schema, BIGQUERY_SCHEMA_METADATA_QUERY_ID),
-        Some("job_dbt_123")
-    );
+    assert_eq!(schema_metadata(&schema, metadata::QUERY_ID), Some("job_dbt_123"));
     let field = schema.field(0);
     assert_eq!(field.data_type(), &DataType::Int64);
     assert_eq!(field.metadata().get("BIGQUERY:type").map(String::as_str), Some("INT64"));
@@ -90,12 +84,9 @@ fn result_schema_reports_the_durable_job_id_instead_of_the_query_id() {
     ]);
     let mut statement = test_query_at(&endpoint, SELECT);
     let mut reader = statement.execute().unwrap();
+    assert_eq!(schema_metadata(&reader.schema(), metadata::QUERY_ID), Some("job_abc"));
     assert_eq!(
-        schema_metadata(&reader.schema(), BIGQUERY_SCHEMA_METADATA_QUERY_ID),
-        Some("job_abc")
-    );
-    assert_eq!(
-        schema_metadata(&reader.schema(), BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE),
+        schema_metadata(&reader.schema(), metadata::STATEMENT_TYPE),
         Some("SELECT")
     );
     assert!(reader.next().is_none(), "an empty result stays empty");
@@ -121,10 +112,10 @@ fn a_jobless_result_reports_its_query_id_and_statistics_without_follow_up_reques
     let mut reader = statement.execute().unwrap();
     let schema = reader.schema();
     for (key, value) in [
-        (BIGQUERY_SCHEMA_METADATA_QUERY_ID, "query_inline"),
-        (BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE, "SELECT"),
-        (BIGQUERY_SCHEMA_METADATA_SLOT_MILLIS, "1"),
-        (BIGQUERY_SCHEMA_METADATA_TOTAL_BYTES_BILLED, "0"),
+        (metadata::QUERY_ID, "query_inline"),
+        (metadata::STATEMENT_TYPE, "SELECT"),
+        (metadata::SLOT_MILLIS, "1"),
+        (metadata::TOTAL_BYTES_BILLED, "0"),
         ("BIGQUERY:Statistics:Query:StatementType", "SELECT"),
     ] {
         assert_eq!(schema_metadata(&schema, key), Some(value));

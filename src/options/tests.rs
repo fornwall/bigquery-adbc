@@ -1,19 +1,15 @@
 use super::*;
-use crate::test_support::errors::assert_message_omits;
-use crate::{
-    BigQueryAuthenticationType, BigQueryBulkIngestMethod, BigQueryConnectionOption, BigQueryCreateDisposition,
-    BigQueryCredentialsType, BigQueryDatabaseOption, BigQueryQueryPriority, BigQueryStatementOption,
-    BigQueryWriteDisposition,
+use crate::options::{
+    AuthenticationType, BigQueryConnectionOption, BigQueryDatabaseOption, BigQueryStatementOption, CreateDisposition,
+    CredentialsType, QueryPriority, WriteDisposition,
 };
+use crate::test_support::errors::assert_message_omits;
 
 const SECRET: &str = "option-payload-secret-sentinel";
 
 #[test]
 fn enum_alternatives_keep_declaration_order_and_quote_each_spelling() {
-    assert_eq!(
-        valid_enum_values::<BigQueryQueryPriority>(),
-        "\"BATCH\", \"INTERACTIVE\""
-    );
+    assert_eq!(valid_enum_values::<QueryPriority>(), "\"BATCH\", \"INTERACTIVE\"");
     assert_eq!(quoted_values(&[]), "");
     assert_eq!(quoted_values(&[""]), "\"\"");
     assert_eq!(
@@ -118,18 +114,17 @@ macro_rules! assert_spellings_are_distinct_ignoring_case {
 #[test]
 fn every_enum_spells_its_values_distinctly_ignoring_case() {
     assert_spellings_are_distinct_ignoring_case!(
-        BigQueryAuthenticationType,
-        BigQueryBulkIngestMethod,
+        AuthenticationType,
         BigQueryConnectionOption,
-        BigQueryCreateDisposition,
-        BigQueryCredentialsType,
+        CreateDisposition,
+        CredentialsType,
         BigQueryDatabaseOption,
-        BigQueryQueryPriority,
+        QueryPriority,
         BigQueryStatementOption,
-        BigQueryWriteDisposition,
-        crate::parameters::ParameterMode,
+        WriteDisposition,
+        ParameterMode,
     );
-    assert_eq!(BigQueryAuthenticationType::from_name("Service_Account"), None);
+    assert_eq!(AuthenticationType::from_name("Service_Account"), None);
 }
 
 /// Assert a literal list of Go names under its legacy and canonical prefixes.
@@ -200,7 +195,7 @@ fn every_go_option_remapping_key_resolves() {
             "write_disposition",
         ],
     );
-    let authentication = assert_remappings::<BigQueryAuthenticationType>(
+    let authentication = assert_remappings::<AuthenticationType>(
         "adbc.bigquery.sql.auth_type.",
         "",
         &[
@@ -212,11 +207,8 @@ fn every_go_option_remapping_key_resolves() {
             "user_authentication",
         ],
     );
-    let parameters = assert_remappings::<crate::parameters::ParameterMode>(
-        "adbc.bigquery.sql.query.parameter_mode_",
-        "",
-        &["named", "positional"],
-    );
+    let parameters =
+        assert_remappings::<ParameterMode>("adbc.bigquery.sql.query.parameter_mode_", "", &["named", "positional"]);
     for &key in UNSUPPORTED {
         assert_eq!(BigQueryDatabaseOption::from_name(key), None, "{key}");
         assert_eq!(BigQueryConnectionOption::from_name(key), None, "{key}");
@@ -254,7 +246,7 @@ fn aliases_outside_the_go_remapping_are_accounted_for() {
             "external_account.impersonation_url",
         ],
     );
-    assert_remappings::<BigQueryAuthenticationType>(
+    assert_remappings::<AuthenticationType>(
         "adbc.bigquery.sql.auth_type.",
         "",
         &["temporary_access_token", "external_account"],

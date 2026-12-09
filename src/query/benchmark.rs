@@ -114,7 +114,7 @@ impl QueryResultFixture {
         .expect("the benchmark response serializes");
         let runtime = crate::runtime::new_runtime().expect("the benchmark runtime starts");
         let state = ClientState::new(&DatabaseConfig {
-            authentication_type: crate::BigQueryAuthenticationType::Anonymous,
+            authentication_type: crate::options::AuthenticationType::Anonymous,
             ..Default::default()
         });
         state

@@ -26,12 +26,12 @@ fn uri_replaces_the_complete_database_configuration() {
         (Key::DatasetId, "old_dataset"),
         (
             Key::AuthenticationType,
-            BigQueryAuthenticationType::JsonCredentialString.as_str(),
+            AuthenticationType::JsonCredentialString.as_str(),
         ),
         (Key::AuthenticationCredentials, AUTHORIZED_USER_JSON),
         (
             Key::AuthenticationCredentialsType,
-            BigQueryCredentialsType::AuthorizedUser.as_str(),
+            CredentialsType::AuthorizedUser.as_str(),
         ),
         (Key::AuthenticationClientId, "old-client"),
         (Key::AuthenticationClientSecret, "old-secret"),
@@ -82,10 +82,7 @@ fn rich_uri_applies_every_supported_parameter_and_redacts_secrets() {
         (Key::Location, "EU"),
         (Key::Endpoint, "https://example.com:8443"),
         (Key::AuthenticationQuotaProject, "quota-project"),
-        (
-            Key::AuthenticationType,
-            BigQueryAuthenticationType::UserAuthentication.as_str(),
-        ),
+        (Key::AuthenticationType, AuthenticationType::UserAuthentication.as_str()),
         (Key::AuthenticationClientId, "client-id"),
         (
             Key::ImpersonationTargetPrincipal,

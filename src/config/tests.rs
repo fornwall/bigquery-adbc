@@ -5,10 +5,7 @@ use adbc_core::error::Status;
 use adbc_core::options::OptionDatabase;
 use adbc_core::{Connection as _, Database as _, Driver as _, Optionable as _};
 
-use super::{
-    BigQueryAuthenticationType, BigQueryCredentialsType, ClientConfiguration, DatabaseConfig, Secret,
-    ServiceEndpointKind,
-};
+use super::{AuthenticationType, ClientConfiguration, CredentialsType, DatabaseConfig, Secret, ServiceEndpointKind};
 use crate::identifiers::ProjectIdentifier;
 use crate::test_support::credentials::{
     IMPERSONATION_URL, external_account_document, impersonated_document, service_account_json,
@@ -61,7 +58,7 @@ fn with_field(mut document: serde_json::Value, field: &str, value: impl Into<ser
 /// Settings passing `document` itself as the JSON credential.
 fn json_credentials(document: impl std::fmt::Display) -> DatabaseConfig {
     settings(|config| {
-        config.authentication_type = BigQueryAuthenticationType::JsonCredentialString;
+        config.authentication_type = AuthenticationType::JsonCredentialString;
         config.credentials = Some(Secret::from(document.to_string()));
     })
 }
@@ -69,7 +66,7 @@ fn json_credentials(document: impl std::fmt::Display) -> DatabaseConfig {
 /// Settings reading the JSON credential file at `path`.
 fn json_credential_file(path: &str) -> DatabaseConfig {
     let mut config = json_credentials(path);
-    config.authentication_type = BigQueryAuthenticationType::JsonCredentialFile;
+    config.authentication_type = AuthenticationType::JsonCredentialFile;
     config
 }
 
@@ -83,7 +80,7 @@ fn in_both_credential_modes(label: &str, document: &serde_json::Value) -> (Tempo
 
 fn user_authentication_via(token_endpoint: &str, opt_in: bool) -> DatabaseConfig {
     settings(|config| {
-        config.authentication_type = BigQueryAuthenticationType::UserAuthentication;
+        config.authentication_type = AuthenticationType::UserAuthentication;
         config.user_authentication.client_id = Some(Arc::from("client-id"));
         config.user_authentication.client_secret = Some(Secret::from("client-secret"));
         config.user_authentication.refresh_token = Some(Secret::from("refresh-token"));
@@ -94,7 +91,7 @@ fn user_authentication_via(token_endpoint: &str, opt_in: bool) -> DatabaseConfig
 
 fn temporary_access_token(token: &str) -> DatabaseConfig {
     settings(|config| {
-        config.authentication_type = BigQueryAuthenticationType::TemporaryAccessToken;
+        config.authentication_type = AuthenticationType::TemporaryAccessToken;
         config.access_token = Some(Secret::from(token));
     })
 }

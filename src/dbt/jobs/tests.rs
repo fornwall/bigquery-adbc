@@ -10,6 +10,7 @@ use serde_json::{Value as JsonValue, json};
 use super::{LoadOrCopyJob, decode_polled_job, decode_resolved_job, wait_for_submitted};
 use crate::cancellation::{Operation, OperationCancelHandle};
 use crate::error::{DETAIL_JOB_ERROR_REASON, DETAIL_JOB_ID};
+use crate::options::BigQueryStatementOption;
 use crate::rest::jobs::{JobClient, JobReference};
 use crate::rest::retry::MAX_ATTEMPTS;
 use crate::runtime::SharedRuntime;
@@ -22,7 +23,7 @@ use crate::test_support::http::{
     error_body, ok,
 };
 use crate::test_support::options::set_option;
-use crate::{BigQueryConnection, BigQueryStatement, BigQueryStatementOption};
+use crate::{BigQueryConnection, BigQueryStatement};
 
 const WHAT: &str = "table copy";
 
@@ -296,11 +297,7 @@ fn csv_file(name: &str) -> PathBuf {
 fn run(mut statement: BigQueryStatement) -> Result<(i64, Option<String>)> {
     statement.set_sql_query("").unwrap();
     let result = statement.execute_partitions()?;
-    let query_id = result
-        .schema
-        .metadata()
-        .get(crate::BIGQUERY_SCHEMA_METADATA_QUERY_ID)
-        .cloned();
+    let query_id = result.schema.metadata().get(crate::metadata::QUERY_ID).cloned();
     Ok((result.rows_affected, query_id))
 }
 

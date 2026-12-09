@@ -4,8 +4,8 @@ use std::ffi::c_char;
 
 use adbc_core::Statement as _;
 use adbc_core::error::Status;
-use adbc_driver_bigquery::{
-    BigQueryAuthenticationType, BigQueryDatabaseOption, BigQueryQueryPriority, BigQueryStatementOption,
+use adbc_driver_bigquery::options::{
+    AuthenticationType, BigQueryDatabaseOption, BigQueryStatementOption, QueryPriority,
 };
 
 use crate::support::{
@@ -115,11 +115,7 @@ fn a_failed_query_job_includes_its_console_link() {
     let mut statement = prepare_query(&mut connection, "SELECT 1 / 0");
     // Batch priority uses jobs.insert, so the failure has a durable job. The default
     // jobs.query fast path can reject this SQL without returning any job reference.
-    set_option(
-        &mut statement,
-        BigQueryStatementOption::Priority,
-        BigQueryQueryPriority::Batch,
-    );
+    set_option(&mut statement, BigQueryStatementOption::Priority, QueryPriority::Batch);
     let (status, message) = execute_failure(&mut statement);
     assert_eq!(status, Status::InvalidArguments, "{message}");
     assert!(message.contains("division by zero"), "{message}");
@@ -171,12 +167,12 @@ fn a_rejected_static_token_or_anonymous_request_says_what_to_change() {
     crate::backend::require_real_bigquery();
     for (authentication, token, remedy) in [
         (
-            BigQueryAuthenticationType::TemporaryAccessToken,
+            AuthenticationType::TemporaryAccessToken,
             Some("ya29.not-a-real-token"),
             "the token set as bigquery.auth.access_token was rejected",
         ),
         (
-            BigQueryAuthenticationType::Anonymous,
+            AuthenticationType::Anonymous,
             None,
             "bigquery.auth_type is \"anonymous\", which sends no credentials",
         ),

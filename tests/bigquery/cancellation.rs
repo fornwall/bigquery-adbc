@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use adbc_core::error::{Error, Status};
 use adbc_core::options::{ObjectDepth, OptionStatement};
 use adbc_core::{CancelHandle, Connection, Statement};
-use adbc_driver_bigquery::{BigQueryConnection, BigQueryStatementOption};
+use adbc_driver_bigquery::BigQueryConnection;
+use adbc_driver_bigquery::options::BigQueryStatementOption;
 use arrow_array::{Int64Array, RecordBatch, RecordBatchReader};
 use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef};
 

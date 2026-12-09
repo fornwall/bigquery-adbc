@@ -5,11 +5,9 @@ use std::collections::BTreeMap;
 use adbc_core::error::Status;
 use adbc_core::options::OptionConnection;
 use adbc_core::{Connection, Statement};
-use adbc_driver_bigquery::{
-    BIGQUERY_SCHEMA_METADATA_NUM_DML_AFFECTED_ROWS, BIGQUERY_SCHEMA_METADATA_QUERY_ID,
-    BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE, BigQueryConnection, BigQueryCreateDisposition, BigQueryQueryPriority,
-    BigQueryStatementOption, BigQueryWriteDisposition,
-};
+use adbc_driver_bigquery::BigQueryConnection;
+use adbc_driver_bigquery::metadata;
+use adbc_driver_bigquery::options::{BigQueryStatementOption, CreateDisposition, QueryPriority, WriteDisposition};
 use arrow_array::{
     Array, BinaryArray, BooleanArray, Decimal128Array, Decimal256Array, Float64Array, Int64Array, ListArray,
     RecordBatchReader, StructArray, Time64MicrosecondArray,
@@ -48,12 +46,12 @@ fn configures_query_destinations_dispositions_and_dry_runs() {
     set_option(
         &mut destination,
         BigQueryStatementOption::CreateDisposition,
-        BigQueryCreateDisposition::CreateIfNeeded,
+        CreateDisposition::CreateIfNeeded,
     );
     set_option(
         &mut destination,
         BigQueryStatementOption::WriteDisposition,
-        BigQueryWriteDisposition::WriteTruncate,
+        WriteDisposition::WriteTruncate,
     );
     assert!(destination.execute().unwrap().next().is_none());
 
@@ -63,12 +61,12 @@ fn configures_query_destinations_dispositions_and_dry_runs() {
     set_option(
         &mut destination,
         BigQueryStatementOption::CreateDisposition,
-        BigQueryCreateDisposition::CreateNever,
+        CreateDisposition::CreateNever,
     );
     set_option(
         &mut destination,
         BigQueryStatementOption::WriteDisposition,
-        BigQueryWriteDisposition::WriteAppend,
+        WriteDisposition::WriteAppend,
     );
     destination.set_sql_query("SELECT 8 AS value").unwrap();
     assert!(destination.execute().unwrap().next().is_none());
@@ -94,11 +92,7 @@ const BATCH_JOB_TIMEOUT_MS: i64 = 10 * 60 * 1000;
 fn a_batch_query_without_a_location_returns_its_rows() {
     let mut connection = connect(project());
     let mut statement = prepare_query(&mut connection, "SELECT 7 AS value");
-    set_option(
-        &mut statement,
-        BigQueryStatementOption::Priority,
-        BigQueryQueryPriority::Batch,
-    );
+    set_option(&mut statement, BigQueryStatementOption::Priority, QueryPriority::Batch);
     set_option(
         &mut statement,
         BigQueryStatementOption::JobTimeout,
@@ -108,7 +102,7 @@ fn a_batch_query_without_a_location_returns_its_rows() {
     assert_eq!(batches.len(), 1);
     assert_eq!(i64_at(&batches[0], 0), 7);
     // `jobs.insert` names its job with the driver's prefix; `jobs.query` would not.
-    let query_id = &schema.metadata()[BIGQUERY_SCHEMA_METADATA_QUERY_ID];
+    let query_id = &schema.metadata()[metadata::QUERY_ID];
     assert!(query_id.starts_with("job_"), "{query_id}");
 }
 
@@ -145,7 +139,7 @@ fn a_four_part_destination_names_the_dataset_sql_resolves() {
     set_option(
         &mut destination,
         BigQueryStatementOption::CreateDisposition,
-        BigQueryCreateDisposition::CreateNever,
+        CreateDisposition::CreateNever,
     );
     let mut read = prepare_query(&mut connection, &format!("SELECT * FROM `{path}`"));
     for (what, statement) in [("the destination", &mut destination), ("SQL", &mut read)] {
@@ -316,7 +310,7 @@ fn result_schemas_report_the_job_statistics() {
             .iter()
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
-        let query_id = statistics.remove(BIGQUERY_SCHEMA_METADATA_QUERY_ID);
+        let query_id = statistics.remove(metadata::QUERY_ID);
         assert!(
             query_id.is_some_and(|query_id| !query_id.is_empty()),
             "result schema is missing BIGQUERY:query_id"
@@ -360,7 +354,7 @@ fn result_schemas_report_the_job_statistics() {
             "BIGQUERY:statistics:total_bytes_processed",
         ]
     );
-    assert_eq!(select[BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE], "SELECT");
+    assert_eq!(select[metadata::STATEMENT_TYPE], "SELECT");
     assert!(integer(&select, "BIGQUERY:Statistics:Query:TotalBytesProcessed") > 0);
     assert_eq!(
         integer(&select, "BIGQUERY:Statistics:TotalBytesProcessed"),
@@ -394,8 +388,8 @@ fn result_schemas_report_the_job_statistics() {
             "BIGQUERY:statistics:total_bytes_processed",
         ]
     );
-    assert_eq!(update[BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE], "UPDATE");
-    assert_eq!(integer(&update, BIGQUERY_SCHEMA_METADATA_NUM_DML_AFFECTED_ROWS), 3);
+    assert_eq!(update[metadata::STATEMENT_TYPE], "UPDATE");
+    assert_eq!(integer(&update, metadata::NUM_DML_AFFECTED_ROWS), 3);
 
     for (sql, statement_type, affected_rows) in [
         (
@@ -418,14 +412,9 @@ fn result_schemas_report_the_job_statistics() {
         (format!("DROP VIEW `{view}`"), "DROP_VIEW", None),
     ] {
         let statistics = statistics(&mut connection, &sql);
+        assert_eq!(statistics[metadata::STATEMENT_TYPE], statement_type, "{sql}");
         assert_eq!(
-            statistics[BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE], statement_type,
-            "{sql}"
-        );
-        assert_eq!(
-            statistics
-                .get(BIGQUERY_SCHEMA_METADATA_NUM_DML_AFFECTED_ROWS)
-                .map(String::as_str),
+            statistics.get(metadata::NUM_DML_AFFECTED_ROWS).map(String::as_str),
             affected_rows,
             "{sql}"
         );
@@ -450,19 +439,16 @@ fn polled_results_report_the_statistics_their_response_omits() {
     set_option(
         &mut statement,
         BigQueryStatementOption::CreateDisposition,
-        BigQueryCreateDisposition::CreateIfNeeded,
+        CreateDisposition::CreateIfNeeded,
     );
     set_option(
         &mut statement,
         BigQueryStatementOption::WriteDisposition,
-        BigQueryWriteDisposition::WriteTruncate,
+        WriteDisposition::WriteTruncate,
     );
     let metadata = statement.execute().unwrap().schema().metadata().clone();
 
-    assert_eq!(
-        metadata.get(BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE),
-        Some(&"SELECT".to_owned())
-    );
+    assert_eq!(metadata.get(metadata::STATEMENT_TYPE), Some(&"SELECT".to_owned()));
     assert_harvested_job_statistics(&metadata, "the polled query");
 }
 
@@ -596,7 +582,7 @@ fn executes_a_multi_statement_script() {
     );
 
     let (schema, batches) = read_all(&mut statement);
-    assert_eq!(schema.metadata()[BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE], "SCRIPT");
+    assert_eq!(schema.metadata()[metadata::STATEMENT_TYPE], "SCRIPT");
     assert_eq!(schema.field(0).name(), "total");
     // A script returns the one result its last statement did.
     assert_eq!(int64_column(&batches), [55]);

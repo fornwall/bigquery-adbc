@@ -21,6 +21,10 @@
 //! fits together.
 //!
 //! [`OptionDatabase::Uri`]: adbc_core::options::OptionDatabase::Uri
+//! [`BigQueryDatabaseOption::ProjectId`]: options::BigQueryDatabaseOption::ProjectId
+//! [`BigQueryDatabaseOption::DatasetId`]: options::BigQueryDatabaseOption::DatasetId
+//! [`BigQueryDatabaseOption::AuthenticationType`]: options::BigQueryDatabaseOption::AuthenticationType
+//! [`BigQueryStatementOption`]: options::BigQueryStatementOption
 
 // Proving the Storage Read pipeline's outermost spawned future `Send` overflows the default
 // 128-step limit, which is a `future_incompatible` warning slated to become an error
@@ -45,7 +49,7 @@ mod config;
 mod diag;
 mod duration;
 mod error;
-mod options;
+pub mod options;
 
 // Service transport and wire codecs.
 mod arrow_ipc_bigquery;
@@ -66,7 +70,7 @@ mod ingest;
 
 // BigQuery types and metadata.
 mod identifiers;
-mod schema_metadata;
+pub mod metadata;
 mod types;
 
 // dbt operations.
@@ -85,19 +89,10 @@ mod test_support;
 
 pub use connection::BigQueryConnection;
 pub use driver::{BigQueryDatabase, BigQueryDriver};
-pub use options::keys::{BigQueryConnectionOption, BigQueryDatabaseOption, BigQueryStatementOption};
-pub use options::values::{
-    BigQueryAuthenticationType, BigQueryBulkIngestMethod, BigQueryCreateDisposition, BigQueryCredentialsType,
-    BigQueryQueryPriority, BigQueryWriteDisposition,
-};
-pub use schema_metadata::{
-    BIGQUERY_FIELD_METADATA_MAX_LENGTH, BIGQUERY_FIELD_METADATA_PRECISION, BIGQUERY_FIELD_METADATA_SCALE,
-    BIGQUERY_SCHEMA_METADATA_JOB_KEYS, BIGQUERY_SCHEMA_METADATA_JOB_TOTAL_BYTES_PROCESSED,
-    BIGQUERY_SCHEMA_METADATA_NUM_DML_AFFECTED_ROWS, BIGQUERY_SCHEMA_METADATA_QUERY_ID,
-    BIGQUERY_SCHEMA_METADATA_QUERY_TOTAL_BYTES_PROCESSED, BIGQUERY_SCHEMA_METADATA_SLOT_MILLIS,
-    BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE, BIGQUERY_SCHEMA_METADATA_TOTAL_BYTES_BILLED,
-};
 pub use statement::BigQueryStatement;
+
+// The crates whose types appear in this API, so that callers use the versions it was built with.
+pub use {adbc_core, arrow_array, arrow_schema};
 
 /// Locks `mutex`, recovering the guard a panicking holder poisoned. Only for state that every
 /// critical section leaves whole, so a panic cannot have exposed a half-made update.

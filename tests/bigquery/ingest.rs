@@ -6,10 +6,9 @@ use std::sync::Arc;
 use adbc_core::error::Status;
 use adbc_core::options::{IngestMode, OptionStatement};
 use adbc_core::{CancelHandle, Connection, Statement};
-use adbc_driver_bigquery::{
-    BIGQUERY_FIELD_METADATA_MAX_LENGTH, BIGQUERY_FIELD_METADATA_PRECISION, BIGQUERY_FIELD_METADATA_SCALE,
-    BigQueryBulkIngestMethod, BigQueryConnection, BigQueryConnectionOption, BigQueryStatementOption,
-};
+use adbc_driver_bigquery::BigQueryConnection;
+use adbc_driver_bigquery::metadata;
+use adbc_driver_bigquery::options::{BigQueryConnectionOption, BigQueryStatementOption};
 use arrow_array::types::Int8Type;
 use arrow_array::{
     Array, ArrayRef, Date32Array, Decimal32Array, Decimal128Array, Decimal256Array, DictionaryArray,
@@ -31,8 +30,7 @@ use crate::support::{
 
 /// The precision and scale metadata a decimal column declares.
 fn declared_decimal(field: &Field) -> [Option<&str>; 2] {
-    [BIGQUERY_FIELD_METADATA_PRECISION, BIGQUERY_FIELD_METADATA_SCALE]
-        .map(|key| field.metadata().get(key).map(String::as_str))
+    [metadata::PRECISION, metadata::SCALE].map(|key| field.metadata().get(key).map(String::as_str))
 }
 
 #[test]
@@ -44,12 +42,12 @@ fn bulk_ingests_arrow_with_standard_lifecycle_modes() {
     set_option(
         &mut connection,
         BigQueryConnectionOption::BulkIngestMethod,
-        BigQueryBulkIngestMethod::StorageWrite,
+        "storage_write",
     );
 
     let constrained = |name: &str, data_type: DataType, max_length: &str| {
         Field::new(name, data_type, true).with_metadata(HashMap::from([(
-            BIGQUERY_FIELD_METADATA_MAX_LENGTH.to_owned(),
+            metadata::MAX_LENGTH.to_owned(),
             max_length.to_owned(),
         )]))
     };
@@ -80,13 +78,9 @@ fn bulk_ingests_arrow_with_standard_lifecycle_modes() {
     let mut ingest = connection.new_statement().unwrap();
     assert_eq!(
         option_string(&ingest, BigQueryStatementOption::BulkIngestMethod),
-        BigQueryBulkIngestMethod::StorageWrite.as_str()
+        "storage_write"
     );
-    set_option(
-        &mut ingest,
-        BigQueryStatementOption::BulkIngestMethod,
-        BigQueryBulkIngestMethod::StorageWrite,
-    );
+    set_option(&mut ingest, BigQueryStatementOption::BulkIngestMethod, "storage_write");
     set_option(&mut ingest, OptionStatement::TargetTable, table.clone());
     assert_eq!(
         option_string(&ingest, OptionStatement::IngestMode),
@@ -111,7 +105,7 @@ fn bulk_ingests_arrow_with_standard_lifecycle_modes() {
         table_schema
             .field(index)
             .metadata()
-            .get(BIGQUERY_FIELD_METADATA_MAX_LENGTH)
+            .get(metadata::MAX_LENGTH)
             .map(String::as_str)
     };
     assert_eq!([max_length(1), max_length(2)], [Some("16"), Some("8")]);

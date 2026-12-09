@@ -21,7 +21,9 @@ use crate::connection::{CurrentNamespace, Namespace};
 use crate::dbt::statement::{DbtStatementState, OptionOnlyOperation, SqlDisposition};
 use crate::error::{invalid_state, not_implemented};
 use crate::ingest::{IngestContext, IngestOptions};
-use crate::parameters::{ParameterMode, QueryParameters, explain_untyped_null, parameters_for_schema};
+use crate::metadata;
+use crate::options::{BigQueryStatementOption, ParameterMode};
+use crate::parameters::{QueryParameters, explain_untyped_null, parameters_for_schema};
 use crate::query::{
     ExecutionContext, ExecutionProgress, QueryDefaults, StatementQueryContext, StatementQueryOptions, empty_reader,
     execute_parameter_schema, execute_query, execute_query_partition_with_parameters, execute_schema,
@@ -30,9 +32,6 @@ use crate::query::{
 use crate::rest::model::QueryParameter;
 use crate::transaction::{TransactionState, execution_session};
 use crate::types::validate_schema_nesting;
-use crate::{
-    BIGQUERY_SCHEMA_METADATA_NUM_DML_AFFECTED_ROWS, BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE, BigQueryStatementOption,
-};
 
 pub(crate) use operations::OptionOnlyOutcome;
 use operations::StatementMode;
@@ -565,9 +564,9 @@ impl Statement for BigQueryStatement {
 fn returns_rows(schema: &Schema) -> bool {
     let metadata = schema.metadata();
     !schema.fields().is_empty()
-        && match metadata.get(BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE) {
+        && match metadata.get(metadata::STATEMENT_TYPE) {
             Some(statement_type) => matches!(statement_type.as_str(), "SELECT" | "SCRIPT" | "CALL"),
-            None => !metadata.contains_key(BIGQUERY_SCHEMA_METADATA_NUM_DML_AFFECTED_ROWS),
+            None => !metadata.contains_key(metadata::NUM_DML_AFFECTED_ROWS),
         }
 }
 

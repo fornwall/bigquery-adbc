@@ -46,7 +46,7 @@ fn converts_supported_bigquery_scalar_schema() {
     assert!(schema.field(1).is_nullable());
     for (field, (kind, data_type, extension)) in schema.fields().iter().zip(&types) {
         assert_eq!(field.data_type(), data_type, "{kind}");
-        assert_eq!(meta(field, BIGQUERY_TYPE_METADATA_KEY), Some(*kind));
+        assert_eq!(meta(field, metadata::TYPE), Some(*kind));
         assert_eq!(meta(field, "ARROW:extension:name"), *extension, "{kind}");
     }
 }
@@ -61,7 +61,7 @@ fn maps_rest_type_names_to_googlesql_type_metadata() {
         field_mode("fs", "FLOAT", "REPEATED"),
     ]);
     let schema = convert_schema(&table).unwrap();
-    let rich_type = |index: usize| meta(schema.field(index), BIGQUERY_TYPE_METADATA_KEY).unwrap();
+    let rich_type = |index: usize| meta(schema.field(index), metadata::TYPE).unwrap();
     assert_eq!(rich_type(0), "INT64");
     assert_eq!(rich_type(1), "FLOAT64");
     assert_eq!(rich_type(2), "BOOL");
@@ -82,7 +82,7 @@ fn escapes_backslashes_and_backticks_in_struct_child_names() {
     )]);
     let schema = convert_schema(&table).unwrap();
     assert_eq!(
-        meta(schema.field(0), BIGQUERY_TYPE_METADATA_KEY),
+        meta(schema.field(0), metadata::TYPE),
         Some("STRUCT<`a\\\\` INT64, `b\\`c` INT64, `d\\\\\\`e` INT64>")
     );
 }
@@ -111,7 +111,7 @@ fn preserves_constrained_bigquery_string_types() {
     };
     // `MaxLength` is the Go driver's key for the same value, on the same field, including the
     // outer field of a repeated column, where Go puts it too.
-    for key in [BIGQUERY_FIELD_METADATA_MAX_LENGTH, "MaxLength"] {
+    for key in [metadata::MAX_LENGTH, "MaxLength"] {
         for (field, expected) in [
             (schema.field(0), Some("32")),
             (schema.field(1), Some("64")),
@@ -130,12 +130,7 @@ fn preserves_constrained_bigquery_string_types() {
 #[test]
 fn unconstrained_columns_carry_no_length_collation_or_policy_tags() {
     let schema = convert_schema(&table_schema([field("text", "STRING")])).unwrap();
-    for key in [
-        BIGQUERY_FIELD_METADATA_MAX_LENGTH,
-        "MaxLength",
-        "Collation",
-        "PolicyTags",
-    ] {
+    for key in [metadata::MAX_LENGTH, "MaxLength", "Collation", "PolicyTags"] {
         assert_eq!(meta(schema.field(0), key), None, "{key}");
     }
 }
@@ -198,7 +193,7 @@ fn a_declared_decimal_shape_is_metadata_on_the_type_query_results_use() {
     ] {
         let field = schema.field(index);
         assert_eq!(field.data_type(), data_type, "{}", field.name());
-        let declared = meta(field, BIGQUERY_FIELD_METADATA_PRECISION).zip(meta(field, BIGQUERY_FIELD_METADATA_SCALE));
+        let declared = meta(field, metadata::PRECISION).zip(meta(field, metadata::SCALE));
         assert_eq!(declared, shape, "{}", field.name());
     }
 }
@@ -260,7 +255,7 @@ fn fields_carry_legacy_rest_metadata_for_dbt() {
     let tags = schema.field(0);
     assert_eq!(meta(tags, "Type"), Some("INTEGER"));
     assert_eq!(meta(tags, "Repeated"), Some("true"));
-    assert_eq!(meta(tags, BIGQUERY_TYPE_METADATA_KEY), Some("ARRAY<INT64>"));
+    assert_eq!(meta(tags, metadata::TYPE), Some("ARRAY<INT64>"));
 
     let payload = schema.field(1);
     assert_eq!(meta(payload, "Type"), Some("RECORD"));
@@ -295,7 +290,7 @@ fn converts_bigquery_range_schema() {
     .enumerate()
     {
         let field = schema.field(index);
-        assert_eq!(meta(field, BIGQUERY_TYPE_METADATA_KEY), Some(rich_type));
+        assert_eq!(meta(field, metadata::TYPE), Some(rich_type));
         assert_eq!(field.data_type(), &DataType::Struct(range_bounds(element_type)));
     }
 }
@@ -316,14 +311,14 @@ fn converts_nested_and_repeated_schema() {
     assert_eq!(schema.fields().len(), 2);
 
     let locations = schema.field(0);
-    assert_eq!(meta(locations, BIGQUERY_TYPE_METADATA_KEY), Some("ARRAY<GEOGRAPHY>"));
+    assert_eq!(meta(locations, metadata::TYPE), Some("ARRAY<GEOGRAPHY>"));
     assert!(!locations.metadata().contains_key("ARROW:extension:name"));
     assert!(!locations.metadata().contains_key("ARROW:extension:metadata"));
     let DataType::List(location_item) = locations.data_type() else {
         panic!("expected a list field");
     };
     assert_eq!(location_item.data_type(), &DataType::Utf8);
-    assert_eq!(meta(location_item, BIGQUERY_TYPE_METADATA_KEY), Some("GEOGRAPHY"));
+    assert_eq!(meta(location_item, metadata::TYPE), Some("GEOGRAPHY"));
     assert_eq!(meta(location_item, "ARROW:extension:name"), Some("geoarrow.wkt"));
 
     // The CRS must travel with the extension name onto the item (Go driver PR #313).
@@ -340,7 +335,7 @@ fn converts_nested_and_repeated_schema() {
 
     let record = schema.field(1);
     assert_eq!(
-        meta(record, BIGQUERY_TYPE_METADATA_KEY),
+        meta(record, metadata::TYPE),
         Some("STRUCT<`required` INT64, `jsons` ARRAY<JSON>>")
     );
     let DataType::Struct(fields) = record.data_type() else {
@@ -351,7 +346,7 @@ fn converts_nested_and_repeated_schema() {
         panic!("expected a nested list field");
     };
     assert_eq!(meta(json_item, "ARROW:extension:name"), Some("arrow.json"));
-    assert_eq!(meta(json_item, BIGQUERY_TYPE_METADATA_KEY), Some("JSON"));
+    assert_eq!(meta(json_item, metadata::TYPE), Some("JSON"));
 }
 
 /// `get_objects` spells a column's type without converting it; the literal must be the one the
@@ -376,7 +371,7 @@ fn a_type_literal_matches_the_converted_fields_metadata() {
     for (column, converted) in columns.iter().zip(schema.fields()) {
         assert_eq!(
             googlesql_type_literal(column).as_deref(),
-            meta(converted, BIGQUERY_TYPE_METADATA_KEY),
+            meta(converted, metadata::TYPE),
             "{}",
             column.name
         );

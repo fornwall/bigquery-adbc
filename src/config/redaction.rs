@@ -222,11 +222,11 @@ mod tests {
     use google_cloud_gax::error::Error as GoogleError;
 
     use super::*;
-    use crate::BigQueryAuthenticationType;
+    use crate::options::AuthenticationType;
 
     #[test]
     fn transient_transport_failures_preserve_only_the_missing_adc_exception() {
-        use BigQueryAuthenticationType as A;
+        use AuthenticationType as A;
         use adbc_core::error::Status;
 
         for (layer, expected) in [
@@ -289,7 +289,7 @@ mod tests {
         let recovered = Arc::new(AtomicBool::new(false));
         let credentials = redacted_credentials(
             Credentials::from(Stalled(recovered.clone())),
-            CredentialLayer::Authentication(BigQueryAuthenticationType::Default),
+            CredentialLayer::Authentication(AuthenticationType::Default),
             &[],
         );
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -337,7 +337,7 @@ mod tests {
         );
         let redacted = redact(
             source,
-            CredentialLayer::Authentication(BigQueryAuthenticationType::UserAuthentication),
+            CredentialLayer::Authentication(AuthenticationType::UserAuthentication),
             &[],
         );
         let message = crate::error::google_error("query failed", GoogleError::authentication(redacted)).message;

@@ -9,10 +9,10 @@ use arrow_array::{RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
 
 use super::{dataset_reference, parse_json_object};
-use crate::BigQueryStatementOption;
 use crate::cancellation::Operation;
 use crate::error::invalid_argument;
 use crate::identifiers::{ProjectIdentifier, is_dot_segment};
+use crate::options::BigQueryStatementOption;
 use crate::query::ExecutionContext;
 use crate::rest::metadata::DatasetId;
 

@@ -15,7 +15,8 @@ use crate::cancellation::Operation;
 use crate::clients::ClientState;
 use crate::error::invalid_data;
 use crate::identifiers::ProjectIdentifier;
-use crate::parameters::{ParameterMode, QueryParameters, parameter_schema};
+use crate::options::ParameterMode;
+use crate::parameters::{QueryParameters, parameter_schema};
 use crate::runtime::SharedRuntime;
 
 mod context;

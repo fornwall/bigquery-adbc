@@ -7,7 +7,7 @@ use adbc_core::{Connection as _, Statement as _};
 use serde_json::json;
 
 use super::job_outcome;
-use crate::BigQueryStatementOption as Key;
+use crate::options::{BigQueryDatabaseOption, BigQueryStatementOption as Key};
 use crate::test_support::credentials::service_account_json;
 use crate::test_support::driver::{execute_option_only, test_connection_with, test_statement};
 use crate::test_support::errors::{assert_failure, assert_message, assert_message_omits};
@@ -16,7 +16,7 @@ use crate::test_support::http::{
     ok,
 };
 use crate::test_support::options::{assert_string_option, set_option};
-use crate::{BigQueryConnection, BigQueryDatabaseOption, BigQueryStatement};
+use crate::{BigQueryConnection, BigQueryStatement};
 
 const PARENT: &str = "projects/data-project/locations/us-central1";
 const TEMPLATE: &str = "projects/data-project/locations/us-central1/notebookRuntimeTemplates/1234";
@@ -44,7 +44,7 @@ fn connection_running_notebooks_as_a_service_account(endpoint: String) -> BigQue
             (BigQueryDatabaseOption::VertexEndpoint.into(), endpoint.into()),
             (
                 BigQueryDatabaseOption::AuthenticationType.into(),
-                crate::BigQueryAuthenticationType::JsonCredentialString.into(),
+                crate::options::AuthenticationType::JsonCredentialString.into(),
             ),
             (
                 BigQueryDatabaseOption::AuthenticationCredentials.into(),

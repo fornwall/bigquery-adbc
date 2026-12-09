@@ -4,10 +4,9 @@
 use adbc_core::error::Status;
 use adbc_core::options::OptionValue;
 use adbc_core::{Connection, Statement};
-use adbc_driver_bigquery::{
-    BIGQUERY_SCHEMA_METADATA_QUERY_ID, BigQueryConnection, BigQueryDatabaseOption, BigQueryStatement,
-    BigQueryStatementOption, BigQueryWriteDisposition,
-};
+use adbc_driver_bigquery::metadata;
+use adbc_driver_bigquery::options::{BigQueryDatabaseOption, BigQueryStatementOption, WriteDisposition};
+use adbc_driver_bigquery::{BigQueryConnection, BigQueryStatement};
 use arrow_array::{Int64Array, StringArray};
 use base64::Engine;
 
@@ -169,7 +168,7 @@ fn loads_dbt_csv_seeds_atomically_with_bigquery_csv_semantics() {
     let mut seed = seed_statement(&mut connection, &table, &csv, None);
     let loaded = seed.execute_partitions().unwrap();
     assert_eq!(loaded.rows_affected, 2);
-    let job_id = &loaded.schema.metadata()[BIGQUERY_SCHEMA_METADATA_QUERY_ID];
+    let job_id = &loaded.schema.metadata()[metadata::QUERY_ID];
     assert!(job_id.starts_with("adbc_csv_"), "{job_id}");
 
     let batch = query_batch(
@@ -210,7 +209,7 @@ fn loads_dbt_csv_seeds_atomically_with_bigquery_csv_semantics() {
     set_option(
         &mut seed,
         BigQueryStatementOption::WriteDisposition,
-        BigQueryWriteDisposition::WriteTruncate,
+        WriteDisposition::WriteTruncate,
     );
     set_option(
         &mut seed,
@@ -256,7 +255,7 @@ fn seeds_bigquery_reads_without_rows_or_with_a_byte_order_mark() {
         set_option(
             &mut seed,
             BigQueryStatementOption::WriteDisposition,
-            BigQueryWriteDisposition::WriteTruncate,
+            WriteDisposition::WriteTruncate,
         );
         assert_eq!(seed.execute_update().unwrap(), Some(rows), "{case}");
         assert_eq!(count_rows(&mut connection, &table), rows, "{case}");
@@ -323,7 +322,7 @@ fn copy_table(
     connection: &mut BigQueryConnection,
     source: &str,
     destination: &str,
-    write_disposition: BigQueryWriteDisposition,
+    write_disposition: WriteDisposition,
 ) -> Result<Option<i64>, adbc_core::error::Error> {
     let mut statement = connection.new_statement().unwrap();
     set_option(&mut statement, BigQueryStatementOption::CopyTableSource, source);
@@ -340,7 +339,7 @@ fn copy_table(
     // dbt 2.0 finalizes the operation with an empty query, never SQL.
     statement.set_sql_query("").unwrap();
     let copied = statement.execute_partitions()?;
-    let job_id = &copied.schema.metadata()[BIGQUERY_SCHEMA_METADATA_QUERY_ID];
+    let job_id = &copied.schema.metadata()[metadata::QUERY_ID];
     assert!(job_id.starts_with("adbc_copy_"), "{job_id}");
     Ok((copied.rows_affected >= 0).then_some(copied.rows_affected))
 }
@@ -371,9 +370,9 @@ fn copies_partitions_and_tables_without_running_a_query() {
     // source's 3. Repeating it truncates rather than accumulating; appending then adds to the
     // same partition.
     for (disposition, rows) in [
-        (BigQueryWriteDisposition::WriteTruncate, 2),
-        (BigQueryWriteDisposition::WriteTruncate, 2),
-        (BigQueryWriteDisposition::WriteAppend, 4),
+        (WriteDisposition::WriteTruncate, 2),
+        (WriteDisposition::WriteTruncate, 2),
+        (WriteDisposition::WriteAppend, 4),
     ] {
         assert_eq!(
             copy_table(
@@ -390,13 +389,7 @@ fn copies_partitions_and_tables_without_running_a_query() {
 
     // A whole-table copy creates the destination and keeps the physical layout a CTAS would drop.
     assert_eq!(
-        copy_table(
-            &mut connection,
-            &source,
-            &created,
-            BigQueryWriteDisposition::WriteTruncate,
-        )
-        .unwrap(),
+        copy_table(&mut connection, &source, &created, WriteDisposition::WriteTruncate,).unwrap(),
         Some(3)
     );
     let layout = format!(
@@ -408,19 +401,13 @@ fn copies_partitions_and_tables_without_running_a_query() {
     assert_eq!(query_string(&mut connection, &layout), "day,id");
 
     // WRITE_EMPTY is the default, so an unconfigured disposition refuses to overwrite data.
-    let error = copy_table(&mut connection, &source, &created, BigQueryWriteDisposition::WriteEmpty).unwrap_err();
+    let error = copy_table(&mut connection, &source, &created, WriteDisposition::WriteEmpty).unwrap_err();
     assert_eq!(error.status, Status::AlreadyExists);
 
     // BigQuery rejects a missing source at submission, so the error carries the HTTP status
     // rather than a failed job's `{reason}: {message}`.
     let missing = scratch_table("copy_missing");
-    let error = copy_table(
-        &mut connection,
-        &missing,
-        &created,
-        BigQueryWriteDisposition::WriteTruncate,
-    )
-    .unwrap_err();
+    let error = copy_table(&mut connection, &missing, &created, WriteDisposition::WriteTruncate).unwrap_err();
     assert_eq!(error.status, Status::NotFound);
     assert!(error.message.contains(&missing), "{}", error.message);
 }
@@ -483,13 +470,7 @@ fn seeds_and_copies_without_a_location_run_where_the_dataset_is() {
     let mut seed = seed_statement(&mut connection, &seeded, &csv, None);
     assert_eq!(seed.execute_update().unwrap(), Some(2));
     assert_eq!(
-        copy_table(
-            &mut connection,
-            &seeded,
-            &copied,
-            BigQueryWriteDisposition::WriteTruncate,
-        )
-        .unwrap(),
+        copy_table(&mut connection, &seeded, &copied, WriteDisposition::WriteTruncate,).unwrap(),
         Some(2)
     );
     assert_eq!(count_rows(&mut connection, &copied), 2);

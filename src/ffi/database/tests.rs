@@ -180,7 +180,7 @@ fn recognition_matches_the_live_database_across_init() {
     ]
     .into_iter()
     .chain(
-        crate::BigQueryDatabaseOption::ALL
+        crate::options::BigQueryDatabaseOption::ALL
             .iter()
             .map(|option| OptionDatabase::from(option.as_str())),
     );

@@ -10,11 +10,11 @@ use serde::Serialize;
 use super::jobs::{JobConfiguration, JobOperation, in_job_location, wait_for_submitted};
 use super::missing_option;
 use crate::cancellation::Operation;
+use crate::options::{BigQueryStatementOption, WriteDisposition};
 use crate::query::{ExecutionContext, QualifiedTableName, StatementQueryOptions};
 use crate::rest::jobs::{JobReference, JobRequest};
 use crate::rest::metadata::TableId;
 use crate::statement::OptionOnlyOutcome;
-use crate::{BigQueryStatementOption, BigQueryWriteDisposition};
 
 /// A table copy configured on an ADBC statement by dbt 2.0.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -22,7 +22,7 @@ pub(crate) struct TableCopyOptions {
     pub(crate) source: Option<QualifiedTableName>,
     pub(crate) destination: Option<QualifiedTableName>,
     /// Defaults to `WRITE_EMPTY`, independently of the SQL query's write disposition.
-    pub(crate) write_disposition: BigQueryWriteDisposition,
+    pub(crate) write_disposition: WriteDisposition,
 }
 
 impl TableCopyOptions {

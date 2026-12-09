@@ -9,7 +9,8 @@ use arrow_schema::{ArrowError, Schema, SchemaRef};
 
 use crate::cancellation::Operation;
 use crate::error::{invalid_data, invalid_state};
-use crate::parameters::{ParameterMode, ParameterPlan, QueryParameters, explain_untyped_null};
+use crate::options::ParameterMode;
+use crate::parameters::{ParameterPlan, QueryParameters, explain_untyped_null};
 use crate::query::{ExecutionContext, StatementQueryContext, StatementQueryOptions, execute_query};
 use crate::rest::model::QueryParameter;
 use crate::transaction::{TransactionState, execution_session};

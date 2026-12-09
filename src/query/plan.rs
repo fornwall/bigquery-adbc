@@ -11,10 +11,10 @@ use adbc_core::error::Result;
 use crate::clients::DatasetKey;
 use crate::error::invalid_state;
 use crate::identifiers::ProjectIdentifier;
+use crate::options::{CreateDisposition, QueryPriority, WriteDisposition};
 use crate::parameters::QueryParameters;
 use crate::rest::jobs::next_identity;
 use crate::rest::metadata::DatasetId;
-use crate::{BigQueryCreateDisposition, BigQueryQueryPriority, BigQueryWriteDisposition};
 
 use super::{QueryDefaults, StatementQueryOptions};
 
@@ -170,7 +170,7 @@ fn needs_job_insert(options: &StatementQueryOptions) -> bool {
     options.dry_run
         || options.named_job
         || options.destination_table.is_some()
-        || options.create_disposition != BigQueryCreateDisposition::default()
-        || options.write_disposition != BigQueryWriteDisposition::default()
-        || options.priority != BigQueryQueryPriority::default()
+        || options.create_disposition != CreateDisposition::default()
+        || options.write_disposition != WriteDisposition::default()
+        || options.priority != QueryPriority::default()
 }

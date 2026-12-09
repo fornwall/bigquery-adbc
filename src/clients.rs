@@ -270,7 +270,7 @@ fn cached<T: Clone>(cell: &OnceLock<T>, build: impl FnOnce() -> Result<T>) -> Re
 /// The remedy for an HTTP 401 under the two credential types that never mint a token, where the
 /// rejection is the only sign of a bad credential.
 fn unauthenticated_remedy(settings: &DatabaseConfig) -> Option<String> {
-    use crate::{BigQueryAuthenticationType as Type, BigQueryDatabaseOption as O};
+    use crate::options::{AuthenticationType as Type, BigQueryDatabaseOption as O};
 
     match settings.authentication_type {
         Type::TemporaryAccessToken => Some(format!(
@@ -291,7 +291,7 @@ fn unauthenticated_remedy(settings: &DatabaseConfig) -> Option<String> {
 #[cfg(test)]
 pub(crate) fn test_config() -> DatabaseConfig {
     let mut config = DatabaseConfig {
-        authentication_type: crate::BigQueryAuthenticationType::Anonymous,
+        authentication_type: crate::options::AuthenticationType::Anonymous,
         ..DatabaseConfig::default()
     };
     for kind in ServiceEndpointKind::ALL {

@@ -6,8 +6,8 @@ use adbc_core::error::Result;
 use arrow_schema::SchemaRef;
 
 use crate::error::invalid_data;
+use crate::metadata::{self, legacy};
 use crate::rest::model::TableSchema;
-use crate::schema_metadata::legacy;
 use crate::types::schema::convert_schema;
 
 use super::response::QueryMetadata;
@@ -31,39 +31,35 @@ pub(super) fn schema_with_rest_metadata(mut schema: SchemaRef, metadata: &QueryM
         }
         entries.insert(key, value);
     };
+    fill(metadata::QUERY_ID, None, query_id.map(ToOwned::to_owned));
     fill(
-        crate::BIGQUERY_SCHEMA_METADATA_QUERY_ID,
-        None,
-        query_id.map(ToOwned::to_owned),
-    );
-    fill(
-        crate::BIGQUERY_SCHEMA_METADATA_STATEMENT_TYPE,
+        metadata::STATEMENT_TYPE,
         Some(legacy::STATEMENT_TYPE),
         (!metadata.statement_type.is_empty()).then(|| metadata.statement_type.clone()),
     );
     fill(
-        crate::BIGQUERY_SCHEMA_METADATA_TOTAL_BYTES_BILLED,
+        metadata::TOTAL_BYTES_BILLED,
         Some(legacy::TOTAL_BYTES_BILLED),
         metadata.total_bytes_billed.map(|value| value.to_string()),
     );
     let processed = metadata.total_bytes_processed.map(|value| value.to_string());
     fill(
-        crate::BIGQUERY_SCHEMA_METADATA_QUERY_TOTAL_BYTES_PROCESSED,
-        Some(legacy::QUERY_TOTAL_BYTES_PROCESSED),
+        metadata::TOTAL_BYTES_PROCESSED,
+        Some(legacy::TOTAL_BYTES_PROCESSED),
         processed.clone(),
     );
     fill(
-        crate::BIGQUERY_SCHEMA_METADATA_JOB_TOTAL_BYTES_PROCESSED,
+        metadata::JOB_TOTAL_BYTES_PROCESSED,
         Some(legacy::JOB_TOTAL_BYTES_PROCESSED),
         processed,
     );
     fill(
-        crate::BIGQUERY_SCHEMA_METADATA_SLOT_MILLIS,
+        metadata::SLOT_MILLIS,
         Some(legacy::SLOT_MILLIS),
         metadata.total_slot_ms.map(|value| value.to_string()),
     );
     fill(
-        crate::BIGQUERY_SCHEMA_METADATA_NUM_DML_AFFECTED_ROWS,
+        metadata::NUM_DML_AFFECTED_ROWS,
         Some(legacy::NUM_DML_AFFECTED_ROWS),
         metadata.num_dml_affected_rows.map(|value| value.to_string()),
     );
@@ -115,8 +111,8 @@ mod tests {
         ] {
             assert_eq!(schema.metadata()[key], expected, "{key}");
         }
-        assert_eq!(schema.metadata().len(), crate::BIGQUERY_SCHEMA_METADATA_JOB_KEYS.len());
-        for key in crate::BIGQUERY_SCHEMA_METADATA_JOB_KEYS {
+        assert_eq!(schema.metadata().len(), metadata::JOB_KEYS.len());
+        for key in metadata::JOB_KEYS {
             assert!(schema.metadata().contains_key(key), "missing {key}");
         }
     }

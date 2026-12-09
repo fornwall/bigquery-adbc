@@ -6,7 +6,7 @@ use crate::test_support::options::{assert_string_option, option_string, set_opti
 
 #[test]
 fn metadata_options_are_connection_only_and_reject_invalid_values_without_changing_state() {
-    use crate::BigQueryConnectionOption;
+    use crate::options::BigQueryConnectionOption;
     use adbc_core::options::{OptionStatement, OptionValue};
 
     for (key, default) in [
@@ -234,7 +234,7 @@ fn a_namespace_change_reaches_existing_statements() {
     statement.get_parameter_schema().unwrap();
     set_option(&mut connection, OptionConnection::CurrentSchema, "new_dataset");
     assert_eq!(
-        option_string(&statement, crate::BigQueryStatementOption::DefaultDatasetId),
+        option_string(&statement, crate::options::BigQueryStatementOption::DefaultDatasetId),
         "new_dataset"
     );
     // The memoized parameter schema resolved names in the old dataset, so it is derived again.
@@ -317,7 +317,7 @@ fn a_catalog_supplied_with_a_schema_at_creation_qualifies_it_whatever_the_order(
         .new_database_with_opts([
             (
                 BigQueryDatabaseOption::AuthenticationType.into(),
-                BigQueryAuthenticationType::Anonymous.into(),
+                AuthenticationType::Anonymous.into(),
             ),
             (BigQueryDatabaseOption::Endpoint.into(), endpoint.into()),
         ])
@@ -391,7 +391,7 @@ fn a_statement_scoped_storage_read_option_does_not_reach_a_sibling_connection() 
             (BigQueryDatabaseOption::ProjectId.into(), "fixture-project".into()),
             (
                 BigQueryDatabaseOption::AuthenticationType.into(),
-                BigQueryAuthenticationType::Anonymous.into(),
+                AuthenticationType::Anonymous.into(),
             ),
             (
                 BigQueryDatabaseOption::Endpoint.into(),
@@ -401,8 +401,8 @@ fn a_statement_scoped_storage_read_option_does_not_reach_a_sibling_connection() 
         .unwrap();
     let mut connection = database.new_connection().unwrap();
     let sibling = database.new_connection().unwrap();
-    let key = crate::BigQueryConnectionOption::UseStorageApiDisabledClient;
-    let statement_key = crate::BigQueryStatementOption::UseStorageApiDisabledClient;
+    let key = crate::options::BigQueryConnectionOption::UseStorageApiDisabledClient;
+    let statement_key = crate::options::BigQueryStatementOption::UseStorageApiDisabledClient;
 
     connection.context.state.disable_storage_read("fixture-project");
     assert_eq!(option_string(&sibling, key), ADBC_OPTION_VALUE_DISABLED);

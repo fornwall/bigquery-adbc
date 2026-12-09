@@ -6,7 +6,7 @@ use super::*;
 /// The option changes constraint discovery only at table depth, including exact lookups.
 #[test]
 fn table_metadata_option_controls_describes_and_constraints_without_exposing_columns() {
-    use crate::BigQueryConnectionOption;
+    use crate::options::BigQueryConnectionOption;
     use crate::test_support::options::set_option;
 
     for skip in [true, false] {
@@ -177,7 +177,7 @@ fn names(dataset: &str, tables: &[&str]) -> Vec<(String, Vec<String>)> {
 /// the filter's spelling.
 #[test]
 fn an_exact_lookup_reports_the_names_bigquery_resolved_it_to() {
-    use crate::BigQueryConnectionOption;
+    use crate::options::BigQueryConnectionOption;
     use crate::test_support::options::set_option;
 
     let (endpoint, requests) = case_insensitive_dataset(1);
@@ -1056,7 +1056,7 @@ fn xdbc_type_names_are_the_googlesql_types_get_table_schema_reports() {
     let arrow = connection.get_table_schema(None, Some("dataset"), "events").unwrap();
     for (index, field) in arrow.fields().iter().enumerate() {
         assert_eq!(
-            field.metadata().get(crate::types::BIGQUERY_TYPE_METADATA_KEY),
+            field.metadata().get(crate::metadata::TYPE),
             Some(&reported[index].to_owned()),
             "{} disagrees between get_objects and get_table_schema",
             field.name()

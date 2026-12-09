@@ -8,10 +8,10 @@ use google_cloud_auth::credentials::Credentials;
 use serde_json::Value as JsonValue;
 use tokio::time::Instant;
 
-use crate::BigQueryStatementOption;
 use crate::cancellation::Operation;
 use crate::diag::diag;
 use crate::error::{error, invalid_data, record_json_status_details, record_rpc_code, rpc_code_status};
+use crate::options::BigQueryStatementOption;
 use crate::rest::client::RestClient;
 use crate::rest::escape_resource_path;
 use crate::rest::jobs::JOB_WAIT_OUTAGE;

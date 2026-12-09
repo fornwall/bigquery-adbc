@@ -3,7 +3,8 @@
 use std::time::{Duration, Instant};
 
 use adbc_core::{Database as _, Driver as _};
-use adbc_driver_bigquery::{BigQueryDatabaseOption, BigQueryDriver, BigQueryStatementOption};
+use adbc_driver_bigquery::BigQueryDriver;
+use adbc_driver_bigquery::options::{BigQueryDatabaseOption, BigQueryStatementOption};
 use arrow_array::Array as _;
 
 use crate::support::{

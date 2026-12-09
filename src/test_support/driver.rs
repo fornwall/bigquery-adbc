@@ -3,9 +3,8 @@
 
 use adbc_core::{Connection as _, Database as _, Driver as _, Statement as _};
 
-use crate::{
-    BigQueryAuthenticationType, BigQueryConnection, BigQueryDatabaseOption, BigQueryDriver, BigQueryStatement,
-};
+use crate::options::{AuthenticationType, BigQueryDatabaseOption};
+use crate::{BigQueryConnection, BigQueryDriver, BigQueryStatement};
 
 pub(crate) fn test_connection() -> BigQueryConnection {
     test_connection_at(super::UNREACHABLE_ENDPOINT)
@@ -27,7 +26,7 @@ pub(crate) fn test_connection_with(
                 (BigQueryDatabaseOption::ProjectId.into(), "fixture-project".into()),
                 (
                     BigQueryDatabaseOption::AuthenticationType.into(),
-                    BigQueryAuthenticationType::Anonymous.into(),
+                    AuthenticationType::Anonymous.into(),
                 ),
                 (BigQueryDatabaseOption::Endpoint.into(), endpoint.to_owned().into()),
                 (BigQueryDatabaseOption::Location.into(), "EU".into()),
@@ -61,7 +60,7 @@ pub(crate) fn execute_option_only(statement: &mut BigQueryStatement) -> (i64, Op
     let schema = reader.schema();
     assert!(schema.fields().is_empty(), "{schema:?}");
     assert!(reader.next().is_none());
-    let job = schema.metadata().get(crate::BIGQUERY_SCHEMA_METADATA_QUERY_ID);
+    let job = schema.metadata().get(crate::metadata::QUERY_ID);
     (rows_affected, job.cloned())
 }
 

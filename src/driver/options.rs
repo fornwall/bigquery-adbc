@@ -20,8 +20,9 @@ use crate::error::{
     invalid_argument, not_found, option_get_refusal, option_not_set, option_set_refusal, unknown_or_wrong_type,
 };
 use crate::identifiers::{ProjectIdentifier, validate_dataset_id};
-use crate::options::{OptionKind, boolean_option, parse_boolean, parse_enum, string_value};
-use crate::{BigQueryAuthenticationType, BigQueryDatabaseOption};
+use crate::options::{
+    AuthenticationType, BigQueryDatabaseOption, OptionKind, boolean_option, parse_boolean, parse_enum, string_value,
+};
 
 impl BigQueryDatabase {
     /// Validate URI options before replacing the configuration; a rejected URI changes nothing.
@@ -134,7 +135,7 @@ fn apply_option(config: &mut DatabaseConfig, option: BigQueryDatabaseOption, key
                     SUBJECT_TOKEN_TYPES[0],
                     SUBJECT_TOKEN_TYPES[1],
                     O::AuthenticationCredentials.as_str(),
-                    BigQueryAuthenticationType::JsonCredentialString.as_str(),
+                    AuthenticationType::JsonCredentialString.as_str(),
                 )));
             }
             config.external_account.subject_token_type = nonempty(value);

@@ -13,11 +13,11 @@ use serde_json::json;
 
 use super::attempt::{canonicalize_query_response_reference, submit_jobs_query};
 use super::*;
-use crate::BigQueryQueryPriority;
 use crate::cancellation::{Cancellation, OperationCancelHandle};
 use crate::clients::ClientState;
 use crate::config::ServiceEndpointKind;
 use crate::identifiers::ProjectIdentifier;
+use crate::options::QueryPriority;
 use crate::query::response::QueryResponse;
 use crate::query::{QueryDefaults, StatementQueryOptions};
 use crate::rest::client::rest_client;

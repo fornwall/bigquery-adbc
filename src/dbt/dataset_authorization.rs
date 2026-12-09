@@ -9,11 +9,11 @@ use adbc_core::error::{Result, Status};
 use serde::ser::SerializeStruct as _;
 
 use super::{dataset_reference, parse_json_object};
-use crate::BigQueryStatementOption;
 use crate::cancellation::Operation;
 use crate::diag::diag;
 use crate::error::{invalid_argument, invalid_data, option_value_json};
 use crate::identifiers::{ProjectIdentifier, validate_dataset_id};
+use crate::options::BigQueryStatementOption;
 use crate::query::{ExecutionContext, QualifiedTableName};
 use crate::rest::json::{encode_failure, encode_json};
 use crate::rest::metadata::{DatasetId, MetadataClient, TableId};

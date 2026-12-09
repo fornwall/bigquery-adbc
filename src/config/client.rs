@@ -22,7 +22,7 @@ use super::rejections::{application_default_credentials_failure, credential_file
 use super::secret::Secret;
 use super::{ClientConfiguration, DatabaseConfig};
 use crate::error::{CredentialLayer, driver_defect, invalid_argument};
-use crate::{BigQueryAuthenticationType, BigQueryCredentialsType, BigQueryDatabaseOption};
+use crate::options::{AuthenticationType, BigQueryDatabaseOption, CredentialsType};
 
 impl ClientConfiguration {
     pub(crate) fn build(settings: &DatabaseConfig) -> Result<Self> {
@@ -31,11 +31,11 @@ impl ClientConfiguration {
         // Read once, so a rebuild reproduces the document validated here instead of reopening
         // a path that may have changed since, or never stop blocking.
         let document = match settings.authentication_type {
-            BigQueryAuthenticationType::JsonCredentialFile => {
+            AuthenticationType::JsonCredentialFile => {
                 let path = credential_file_path(require_credentials(settings)?)?;
                 Some(Secret::from(read_credential_file(path, settings.credentials_from_uri)?))
             }
-            BigQueryAuthenticationType::JsonCredentialString => Some(Secret::from(require_credentials(settings)?)),
+            AuthenticationType::JsonCredentialString => Some(Secret::from(require_credentials(settings)?)),
             _ => None,
         };
         let (mut credentials, mut execution_principal) = base_layer(settings, document.as_deref())?;
@@ -80,7 +80,7 @@ impl ClientConfiguration {
 /// if known. `document` is the JSON credential document of the two types that take one.
 fn base_layer(settings: &DatabaseConfig, document: Option<&str>) -> Result<(Credentials, Option<Arc<str>>)> {
     let (mut credentials, execution_principal) = match settings.authentication_type {
-        BigQueryAuthenticationType::Default | BigQueryAuthenticationType::ApplicationDefault => {
+        AuthenticationType::Default | AuthenticationType::ApplicationDefault => {
             let mut scopes = settings.configured_scopes();
             // Read the file only when its type decides the scopes.
             if !scopes.is_empty() && settings.scopes.is_empty() && application_default_credentials_are_a_users() {
@@ -96,21 +96,21 @@ fn base_layer(settings: &DatabaseConfig, document: Option<&str>) -> Result<(Cred
             };
             (credentials, None)
         }
-        BigQueryAuthenticationType::JsonCredentialFile | BigQueryAuthenticationType::JsonCredentialString => {
+        AuthenticationType::JsonCredentialFile | AuthenticationType::JsonCredentialString => {
             let document = document
                 .ok_or_else(|| driver_defect(format_args!("a JSON credential type was built without its document")))?;
             build_json_credentials(settings, document)?
         }
-        BigQueryAuthenticationType::UserAuthentication => (build_user_authentication_credentials(settings)?, None),
-        BigQueryAuthenticationType::ExternalAccount => build_external_account_credentials(settings)?,
-        BigQueryAuthenticationType::TemporaryAccessToken => {
+        AuthenticationType::UserAuthentication => (build_user_authentication_credentials(settings)?, None),
+        AuthenticationType::ExternalAccount => build_external_account_credentials(settings)?,
+        AuthenticationType::TemporaryAccessToken => {
             let token = settings.access_token.as_deref().ok_or_else(|| {
                 invalid_argument(format!(
                     "BigQuery option {} is required for bigquery.auth_type {:?}; set it to an \
                      OAuth 2.0 access token with the BigQuery scope, which the driver sends \
                      unchanged and never refreshes",
                     BigQueryDatabaseOption::AuthenticationAccessToken.as_str(),
-                    BigQueryAuthenticationType::TemporaryAccessToken.as_str(),
+                    AuthenticationType::TemporaryAccessToken.as_str(),
                 ))
             })?;
             (
@@ -118,7 +118,7 @@ fn base_layer(settings: &DatabaseConfig, document: Option<&str>) -> Result<(Cred
                 None,
             )
         }
-        BigQueryAuthenticationType::Anonymous => (AnonymousCredentialsBuilder::new().build(), None),
+        AuthenticationType::Anonymous => (AnonymousCredentialsBuilder::new().build(), None),
     };
     // Token-exchange errors can contain secrets.
     if exchanges_tokens(settings.authentication_type) {
@@ -183,7 +183,7 @@ fn application_default_credentials_are_a_users() -> bool {
         .filter(|path| path.is_file())
         .and_then(|path| read_credential_file(path.to_str()?, false).ok())
         .and_then(|document| serde_json::from_str::<Document>(&document).ok())
-        .is_some_and(|document| document.r#type == BigQueryCredentialsType::AuthorizedUser.as_str())
+        .is_some_and(|document| document.r#type == CredentialsType::AuthorizedUser.as_str())
 }
 
 /// Why a refused ADC credential is kept rather than rebuilt from another source.
@@ -201,10 +201,10 @@ fn application_default_credentials_moved(file: bool) -> adbc_core::error::Error 
 
 /// Whether the authentication type obtains its token from an exchange; a static token and
 /// anonymous credentials perform none.
-fn exchanges_tokens(authentication_type: BigQueryAuthenticationType) -> bool {
+fn exchanges_tokens(authentication_type: AuthenticationType) -> bool {
     !matches!(
         authentication_type,
-        BigQueryAuthenticationType::TemporaryAccessToken | BigQueryAuthenticationType::Anonymous
+        AuthenticationType::TemporaryAccessToken | AuthenticationType::Anonymous
     )
 }
 

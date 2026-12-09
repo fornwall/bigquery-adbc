@@ -24,11 +24,11 @@ fn user_refresh_requests_send_the_configured_scope_subset() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
     for authentication_type in [
-        BigQueryAuthenticationType::UserAuthentication,
-        BigQueryAuthenticationType::JsonCredentialString,
-        BigQueryAuthenticationType::JsonCredentialFile,
+        AuthenticationType::UserAuthentication,
+        AuthenticationType::JsonCredentialString,
+        AuthenticationType::JsonCredentialFile,
     ] {
-        let options = authentication_type == BigQueryAuthenticationType::UserAuthentication;
+        let options = authentication_type == AuthenticationType::UserAuthentication;
         for (fallback, explicit, expected) in [
             ("", "", None),
             (DBT_SCOPES, "", options.then_some(DBT_SCOPES)),
@@ -39,8 +39,8 @@ fn user_refresh_requests_send_the_configured_scope_subset() {
             document["token_uri"] = json!(endpoint);
             let (_file, [string, file]) = in_both_credential_modes("user-refresh-scopes", &document);
             let mut config = match authentication_type {
-                BigQueryAuthenticationType::UserAuthentication => user_authentication_via(&endpoint, true),
-                BigQueryAuthenticationType::JsonCredentialString => string,
+                AuthenticationType::UserAuthentication => user_authentication_via(&endpoint, true),
+                AuthenticationType::JsonCredentialString => string,
                 _ => file,
             };
             config.allow_untrusted_endpoint = true;

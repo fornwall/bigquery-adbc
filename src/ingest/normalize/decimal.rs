@@ -12,8 +12,8 @@ use arrow_schema::{DataType, Field};
 use super::downcast_array;
 use super::site::ValueSite;
 use crate::error::invalid_data;
+use crate::metadata;
 use crate::types::decimal::{BigQueryDecimalType, DecimalMapping, spans_full_physical_domain};
-use crate::{BIGQUERY_FIELD_METADATA_PRECISION, BIGQUERY_FIELD_METADATA_SCALE};
 
 #[derive(Clone, Copy)]
 pub(super) struct Target {
@@ -34,11 +34,11 @@ impl Target {
         };
         let metadata = field.metadata();
         let declared = metadata
-            .get(BIGQUERY_FIELD_METADATA_PRECISION)
+            .get(metadata::PRECISION)
             .and_then(|value| value.parse().ok())
             .map(|precision| {
                 let scale = metadata
-                    .get(BIGQUERY_FIELD_METADATA_SCALE)
+                    .get(metadata::SCALE)
                     .and_then(|value| value.parse().ok())
                     .unwrap_or(0);
                 (precision, scale)

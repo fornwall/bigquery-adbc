@@ -13,11 +13,11 @@ use std::time::Duration;
 
 use adbc_core::error::{Error, Result, Status};
 
-use crate::BigQueryStatementOption;
 use crate::cancellation::{self, Operation, gate};
 use crate::clients::ClientState;
 use crate::error::{append_remedy, driver_defect, failure_reason, job_error, with_job_link};
 use crate::identifiers::ProjectIdentifier;
+use crate::options::BigQueryStatementOption;
 use crate::parameters::QueryParameters;
 use crate::query::ExecutionProgress;
 use crate::rest::jobs::{JobClient, JobReference};

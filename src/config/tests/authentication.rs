@@ -13,7 +13,7 @@ fn credential_options_without_their_authentication_type_are_rejected() {
             "bigquery.auth.credentials",
             "\"json_credential_file\" or \"json_credential_string\"",
             (|config: &mut DatabaseConfig| {
-                config.authentication_type = BigQueryAuthenticationType::Anonymous;
+                config.authentication_type = AuthenticationType::Anonymous;
                 config.credentials = Some(Secret::from(r#"{"type":"service_account"}"#));
             }) as fn(&mut DatabaseConfig),
         ),
@@ -21,7 +21,7 @@ fn credential_options_without_their_authentication_type_are_rejected() {
             "bigquery.auth.credentials_type",
             "\"json_credential_file\" or \"json_credential_string\"",
             |config| {
-                config.credentials_type = Some(BigQueryCredentialsType::ServiceAccount);
+                config.credentials_type = Some(CredentialsType::ServiceAccount);
             },
         ),
         ("bigquery.auth.client_id", "\"user_authentication\"", |config| {
@@ -50,7 +50,7 @@ fn credential_options_without_their_authentication_type_are_rejected() {
 #[test]
 fn anonymous_authentication_still_rejects_quota_project_and_impersonation() {
     let quota = settings(|config| {
-        config.authentication_type = BigQueryAuthenticationType::Anonymous;
+        config.authentication_type = AuthenticationType::Anonymous;
         config.quota_project = Some(ProjectIdentifier::try_new("project").unwrap());
     });
     assert_eq!(
@@ -85,7 +85,7 @@ fn anonymous_authentication_still_rejects_quota_project_and_impersonation() {
         }),
     ] {
         let impersonation = settings(|config| {
-            config.authentication_type = BigQueryAuthenticationType::Anonymous;
+            config.authentication_type = AuthenticationType::Anonymous;
             configure(config);
         });
         let message = ClientConfiguration::build(&impersonation).unwrap_err().message;
@@ -117,12 +117,12 @@ fn a_missing_impersonation_target_is_refused_before_the_source_is_read() {
 fn credential_scopes_are_refused_by_the_types_that_mint_no_token() {
     for (authentication_type, configure) in [
         (
-            BigQueryAuthenticationType::TemporaryAccessToken,
+            AuthenticationType::TemporaryAccessToken,
             &(|config: &mut DatabaseConfig| {
                 config.access_token = Some(Secret::from("token"));
             }) as &dyn Fn(&mut DatabaseConfig),
         ),
-        (BigQueryAuthenticationType::Anonymous, &|_| ()),
+        (AuthenticationType::Anonymous, &|_| ()),
     ] {
         let settings = settings(|config| {
             config.authentication_type = authentication_type;
@@ -158,7 +158,7 @@ fn credential_scopes_are_refused_by_the_types_that_mint_no_token() {
 #[test]
 fn configuration_rejections_name_the_option_the_way_every_other_one_does() {
     let unparseable = settings(|config| {
-        config.authentication_type = BigQueryAuthenticationType::ApplicationDefault;
+        config.authentication_type = AuthenticationType::ApplicationDefault;
         config
             .endpoints
             .set(ServiceEndpointKind::BigQuery, Some("bigquery.googleapis.com"));
@@ -169,11 +169,11 @@ fn configuration_rejections_name_the_option_the_way_every_other_one_does() {
     );
 
     let mut unused = temporary_access_token("token");
-    unused.authentication_type = BigQueryAuthenticationType::ApplicationDefault;
+    unused.authentication_type = AuthenticationType::ApplicationDefault;
     let mut json_only = json_credentials("{}");
-    json_only.authentication_type = BigQueryAuthenticationType::UserAuthentication;
+    json_only.authentication_type = AuthenticationType::UserAuthentication;
     let missing = settings(|config| {
-        config.authentication_type = BigQueryAuthenticationType::JsonCredentialFile;
+        config.authentication_type = AuthenticationType::JsonCredentialFile;
     });
     for (settings, expected) in [
         (

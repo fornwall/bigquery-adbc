@@ -268,7 +268,7 @@ fn normalization_drops_extensions_that_bigquery_type_metadata_overrides() {
             ("ARROW:extension:metadata".to_owned(), String::new()),
         ]);
         if let Some(kind) = kind {
-            metadata.insert(BIGQUERY_TYPE_METADATA_KEY.to_owned(), kind.to_owned());
+            metadata.insert(crate::metadata::TYPE.to_owned(), kind.to_owned());
         }
         Field::new(name, DataType::Utf8, true).with_metadata(metadata)
     };
@@ -469,7 +469,7 @@ fn converts_interval_and_duration_ingest_schemas() {
 fn string_length_metadata_constrains_strings_and_bytes_alone() {
     let constrained = |name: &str, data_type: DataType, max_length: &str| {
         Field::new(name, data_type, true).with_metadata(HashMap::from([(
-            BIGQUERY_FIELD_METADATA_MAX_LENGTH.to_owned(),
+            crate::metadata::MAX_LENGTH.to_owned(),
             max_length.to_owned(),
         )]))
     };

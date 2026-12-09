@@ -2,11 +2,11 @@ use adbc_core::error::Status;
 use adbc_core::{Connection as _, Statement as _};
 use serde_json::json;
 
+use crate::options::{BigQueryDatabaseOption, BigQueryStatementOption};
 use crate::test_support::driver::{execute_option_only, test_connection_with, test_statement};
 use crate::test_support::errors::assert_failure;
 use crate::test_support::http::{capture_requests, ok};
 use crate::test_support::options::set_option;
-use crate::{BigQueryDatabaseOption, BigQueryStatementOption};
 
 /// The object write dbt 2.0 configures for a python model: the bucket, the object name, and
 /// the source when it is non-empty. dbt finalizes the statement with a real, executable query,

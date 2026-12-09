@@ -115,7 +115,7 @@ fn a_failed_session_creating_begin_fails_the_statement_before_its_query() {
 /// mode, where the failure comes from the `BEGIN` that would create the session, as in autocommit.
 #[test]
 fn a_manual_commit_statement_without_a_project_fails_as_in_autocommit() {
-    let project = (crate::BigQueryDatabaseOption::ProjectId.into(), "".into());
+    let project = (crate::options::BigQueryDatabaseOption::ProjectId.into(), "".into());
     let mut connection =
         crate::test_support::driver::test_connection_with(crate::test_support::UNREACHABLE_ENDPOINT, [project]);
     for autocommit in [true, false] {

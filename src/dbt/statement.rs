@@ -6,10 +6,11 @@ use adbc_core::error::Result;
 use adbc_core::options::OptionValue;
 use arrow_schema::Schema;
 
-use crate::BigQueryStatementOption;
 use crate::cancellation::Cancellation;
 use crate::error::{invalid_argument, invalid_state, not_implemented, option_value_json, wrong_option_type};
-use crate::options::{bytes_value, enum_value, integer_value, json_object_value, string_value};
+use crate::options::{
+    BigQueryStatementOption, bytes_value, enum_value, integer_value, json_object_value, string_value,
+};
 use crate::query::{ExecutionContext, QualifiedTableName, QueryDefaults, StatementQueryOptions};
 use crate::statement::OptionOnlyOutcome;
 use crate::statement::sql_text::{has_no_statement, skip_comments};
@@ -29,37 +30,37 @@ use super::table_mutation::TableMutationOptions;
 /// option dispatch route them without naming them and still match exhaustively.
 macro_rules! dbt_statement_option {
     () => {
-        $crate::BigQueryStatementOption::AuthorizeViewToDatasets
-            | $crate::BigQueryStatementOption::GetDatasetLocation
-            | $crate::BigQueryStatementOption::CsvDelimiter
-            | $crate::BigQueryStatementOption::CsvFilepath
-            | $crate::BigQueryStatementOption::CsvSchema
-            | $crate::BigQueryStatementOption::CopyTableSource
-            | $crate::BigQueryStatementOption::CopyTableDestination
-            | $crate::BigQueryStatementOption::CopyTableWriteDisposition
-            | $crate::BigQueryStatementOption::UpdateColumnsDescription
-            | $crate::BigQueryStatementOption::UpdateColumnsPolicyTags
-            | $crate::BigQueryStatementOption::UpdateDescription
-            | $crate::BigQueryStatementOption::DataprocPoolingTimeout
-            | $crate::BigQueryStatementOption::WriteGcsBucket
-            | $crate::BigQueryStatementOption::WriteGcsObjectName
-            | $crate::BigQueryStatementOption::WriteGcsContent
-            | $crate::BigQueryStatementOption::DataprocComputeRegion
-            | $crate::BigQueryStatementOption::DataprocProject
-            | $crate::BigQueryStatementOption::DataprocSubmitJobClusterName
-            | $crate::BigQueryStatementOption::DataprocSubmitJobGcsPath
-            | $crate::BigQueryStatementOption::CreateBatchParent
-            | $crate::BigQueryStatementOption::CreateBatchBatchYml
-            | $crate::BigQueryStatementOption::CreateBatchBatchId
-            | $crate::BigQueryStatementOption::NotebookExecuteJobGscPath
-            | $crate::BigQueryStatementOption::NotebookExecuteJobGscBucket
-            | $crate::BigQueryStatementOption::NotebookExecuteJobModelFileName
-            | $crate::BigQueryStatementOption::NotebookExecuteJobModelName
-            | $crate::BigQueryStatementOption::NotebookExecuteJobParent
-            | $crate::BigQueryStatementOption::NotebookExecuteJobProject
-            | $crate::BigQueryStatementOption::NotebookExecuteJobRegion
-            | $crate::BigQueryStatementOption::NotebookExecuteJobServiceAccount
-            | $crate::BigQueryStatementOption::NotebookExecuteJobTemplateId
+        $crate::options::BigQueryStatementOption::AuthorizeViewToDatasets
+            | $crate::options::BigQueryStatementOption::GetDatasetLocation
+            | $crate::options::BigQueryStatementOption::CsvDelimiter
+            | $crate::options::BigQueryStatementOption::CsvFilepath
+            | $crate::options::BigQueryStatementOption::CsvSchema
+            | $crate::options::BigQueryStatementOption::CopyTableSource
+            | $crate::options::BigQueryStatementOption::CopyTableDestination
+            | $crate::options::BigQueryStatementOption::CopyTableWriteDisposition
+            | $crate::options::BigQueryStatementOption::UpdateColumnsDescription
+            | $crate::options::BigQueryStatementOption::UpdateColumnsPolicyTags
+            | $crate::options::BigQueryStatementOption::UpdateDescription
+            | $crate::options::BigQueryStatementOption::DataprocPoolingTimeout
+            | $crate::options::BigQueryStatementOption::WriteGcsBucket
+            | $crate::options::BigQueryStatementOption::WriteGcsObjectName
+            | $crate::options::BigQueryStatementOption::WriteGcsContent
+            | $crate::options::BigQueryStatementOption::DataprocComputeRegion
+            | $crate::options::BigQueryStatementOption::DataprocProject
+            | $crate::options::BigQueryStatementOption::DataprocSubmitJobClusterName
+            | $crate::options::BigQueryStatementOption::DataprocSubmitJobGcsPath
+            | $crate::options::BigQueryStatementOption::CreateBatchParent
+            | $crate::options::BigQueryStatementOption::CreateBatchBatchYml
+            | $crate::options::BigQueryStatementOption::CreateBatchBatchId
+            | $crate::options::BigQueryStatementOption::NotebookExecuteJobGscPath
+            | $crate::options::BigQueryStatementOption::NotebookExecuteJobGscBucket
+            | $crate::options::BigQueryStatementOption::NotebookExecuteJobModelFileName
+            | $crate::options::BigQueryStatementOption::NotebookExecuteJobModelName
+            | $crate::options::BigQueryStatementOption::NotebookExecuteJobParent
+            | $crate::options::BigQueryStatementOption::NotebookExecuteJobProject
+            | $crate::options::BigQueryStatementOption::NotebookExecuteJobRegion
+            | $crate::options::BigQueryStatementOption::NotebookExecuteJobServiceAccount
+            | $crate::options::BigQueryStatementOption::NotebookExecuteJobTemplateId
     };
 }
 

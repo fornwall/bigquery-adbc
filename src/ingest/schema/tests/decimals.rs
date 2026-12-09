@@ -73,7 +73,7 @@ fn preserves_explicit_decimal_ingest_types() {
     };
     assert_eq!(item.data_type(), &DataType::Decimal256(38, 9));
     assert_eq!(
-        item.metadata().get(BIGQUERY_TYPE_METADATA_KEY).map(String::as_str),
+        item.metadata().get(crate::metadata::TYPE).map(String::as_str),
         Some("BIGNUMERIC")
     );
 
@@ -217,11 +217,8 @@ fn array_element_decimals_are_written_at_their_type_s_full_scale() {
 /// `GetTableSchema` reports a parameterized decimal column.
 fn declaring(field: Field, precision: &str, scale: &str) -> Field {
     let mut metadata = field.metadata().clone();
-    metadata.insert(
-        crate::BIGQUERY_FIELD_METADATA_PRECISION.to_owned(),
-        precision.to_owned(),
-    );
-    metadata.insert(crate::BIGQUERY_FIELD_METADATA_SCALE.to_owned(), scale.to_owned());
+    metadata.insert(crate::metadata::PRECISION.to_owned(), precision.to_owned());
+    metadata.insert(crate::metadata::SCALE.to_owned(), scale.to_owned());
     field.with_metadata(metadata)
 }
 

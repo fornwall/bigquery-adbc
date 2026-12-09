@@ -46,11 +46,11 @@ fn anonymous_database_at(endpoint: &str) -> impl Database {
         .new_database_with_opts([
             (OptionDatabase::Uri, "bigquery:///fixture-project".into()),
             (
-                crate::BigQueryDatabaseOption::AuthenticationType.into(),
-                crate::BigQueryAuthenticationType::Anonymous.into(),
+                crate::options::BigQueryDatabaseOption::AuthenticationType.into(),
+                crate::options::AuthenticationType::Anonymous.into(),
             ),
             (
-                crate::BigQueryDatabaseOption::Endpoint.into(),
+                crate::options::BigQueryDatabaseOption::Endpoint.into(),
                 endpoint.to_owned().into(),
             ),
         ])
@@ -105,7 +105,7 @@ fn exported_query_error_keeps_the_confirmed_job_error_reason() {
 fn exported_get_objects_accepts_disable_wildcards_before_and_after_init() {
     let (endpoint, requests) = capture_requests(vec![(400, error_body("invalid", "Invalid project ID supplied"))]);
     let database = anonymous_database_at(&endpoint);
-    let key = crate::BigQueryConnectionOption::GetObjectsDisableWildcards;
+    let key = crate::options::BigQueryConnectionOption::GetObjectsDisableWildcards;
     let mut connection = database
         .new_connection_with_opts([(key.into(), "true".into())])
         .unwrap();
@@ -237,7 +237,7 @@ fn exported_driver_database_options_round_trip() {
     let database = anonymous_database();
     assert_eq!(
         database
-            .get_option_string(crate::BigQueryDatabaseOption::Endpoint.into())
+            .get_option_string(crate::options::BigQueryDatabaseOption::Endpoint.into())
             .unwrap(),
         crate::test_support::UNREACHABLE_ENDPOINT
     );
@@ -252,16 +252,16 @@ fn exported_driver_option_getters_report_type_mismatches_as_not_found() {
     let database = anonymous_database();
     let mut statement = database.new_connection().unwrap().new_statement().unwrap();
 
-    let string_key: OptionStatement = crate::BigQueryStatementOption::Priority.into();
+    let string_key: OptionStatement = crate::options::BigQueryStatementOption::Priority.into();
     statement
-        .set_option(string_key.clone(), crate::BigQueryQueryPriority::Batch.into())
+        .set_option(string_key.clone(), crate::options::QueryPriority::Batch.into())
         .unwrap();
     assert_eq!(
         statement.get_option_string(string_key.clone()).unwrap(),
-        crate::BigQueryQueryPriority::Batch.as_str()
+        crate::options::QueryPriority::Batch.as_str()
     );
 
-    let integer_key: OptionStatement = crate::BigQueryStatementOption::MaximumBytesBilled.into();
+    let integer_key: OptionStatement = crate::options::BigQueryStatementOption::MaximumBytesBilled.into();
     statement
         .set_option(integer_key.clone(), OptionValue::Int(1_000_000))
         .unwrap();
@@ -291,7 +291,7 @@ fn exported_driver_cancels_connection_stream() {
     let mut driver = load_driver();
     let database = driver
         .new_database_with_opts([(
-            crate::BigQueryDatabaseOption::ProjectId.into(),
+            crate::options::BigQueryDatabaseOption::ProjectId.into(),
             project_config::project().into(),
         )])
         .unwrap();

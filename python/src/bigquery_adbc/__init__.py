@@ -10,7 +10,6 @@ import adbc_driver_manager
 
 from ._options import (
     AuthenticationType,
-    BulkIngestMethod,
     ConnectionOptions,
     CreateDisposition,
     CredentialsType,
@@ -124,7 +123,6 @@ def connect(
 __all__ = [
     "ENTRYPOINT",
     "AuthenticationType",
-    "BulkIngestMethod",
     "ConnectionOptions",
     "CreateDisposition",
     "CredentialsType",

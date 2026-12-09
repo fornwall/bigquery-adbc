@@ -1,7 +1,7 @@
 //! The dbt fork's opt-in literal GetObjects filters and their direct metadata lookups.
 
 use super::*;
-use crate::BigQueryConnectionOption;
+use crate::options::BigQueryConnectionOption;
 use crate::test_support::options::set_option;
 
 const OPTION: BigQueryConnectionOption = BigQueryConnectionOption::GetObjectsDisableWildcards;

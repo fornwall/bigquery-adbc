@@ -7,12 +7,9 @@ use std::sync::{Arc, OnceLock};
 use adbc_core::error::{Error, Status};
 use adbc_core::options::{IngestMode, OptionDatabase, OptionStatement, OptionValue};
 use adbc_core::{Connection, Database, Driver, Optionable, Statement};
-use adbc_driver_bigquery::{
-    BIGQUERY_SCHEMA_METADATA_JOB_KEYS, BIGQUERY_SCHEMA_METADATA_QUERY_ID,
-    BIGQUERY_SCHEMA_METADATA_QUERY_TOTAL_BYTES_PROCESSED, BIGQUERY_SCHEMA_METADATA_SLOT_MILLIS,
-    BIGQUERY_SCHEMA_METADATA_TOTAL_BYTES_BILLED, BigQueryConnection, BigQueryDatabase, BigQueryDatabaseOption,
-    BigQueryDriver, BigQueryStatement, BigQueryStatementOption,
-};
+use adbc_driver_bigquery::metadata;
+use adbc_driver_bigquery::options::{BigQueryDatabaseOption, BigQueryStatementOption};
+use adbc_driver_bigquery::{BigQueryConnection, BigQueryDatabase, BigQueryDriver, BigQueryStatement};
 use arrow_array::types::DecimalType;
 use arrow_array::{
     Array, ArrayRef, BooleanArray, Date32Array, Decimal32Array, Decimal64Array, Decimal128Array, Decimal256Array,
@@ -408,9 +405,7 @@ pub(crate) fn read_single_i64(statement: &mut impl Statement) -> i64 {
 #[track_caller]
 pub(crate) fn assert_matches_dry_run(dry_run_schema: &Schema, executed: &Schema) {
     assert!(
-        dry_run_schema
-            .metadata()
-            .contains_key(BIGQUERY_SCHEMA_METADATA_QUERY_TOTAL_BYTES_PROCESSED),
+        dry_run_schema.metadata().contains_key(metadata::TOTAL_BYTES_PROCESSED),
         "a dry run must report the bytes the query would process"
     );
     assert_eq!(
@@ -424,10 +419,7 @@ pub(crate) fn assert_matches_dry_run(dry_run_schema: &Schema, executed: &Schema)
 /// Callers query stored tables, so zero would indicate missing usage statistics.
 #[track_caller]
 pub(crate) fn assert_harvested_job_statistics(metadata: &arrow_schema::Metadata, what: &str) {
-    for key in [
-        BIGQUERY_SCHEMA_METADATA_TOTAL_BYTES_BILLED,
-        BIGQUERY_SCHEMA_METADATA_SLOT_MILLIS,
-    ] {
+    for key in [metadata::TOTAL_BYTES_BILLED, metadata::SLOT_MILLIS] {
         let value = metadata
             .get(key)
             .unwrap_or_else(|| panic!("{what}: result schema is missing {key}"));
@@ -610,7 +602,7 @@ pub(crate) fn concatenated(schema: &Arc<Schema>, batches: &[RecordBatch]) -> Vec
 pub(crate) fn schema_without_job_metadata(schema: &Schema) -> Schema {
     let query_id = schema
         .metadata()
-        .get(BIGQUERY_SCHEMA_METADATA_QUERY_ID)
+        .get(metadata::QUERY_ID)
         .expect("result schema is missing BIGQUERY:query_id");
     assert!(!query_id.is_empty(), "BIGQUERY:query_id is empty");
     schema_fields_only(schema)
@@ -619,7 +611,7 @@ pub(crate) fn schema_without_job_metadata(schema: &Schema) -> Schema {
 /// `schema` with every per-job metadata key removed.
 fn schema_fields_only(schema: &Schema) -> Schema {
     let mut metadata = schema.metadata().clone();
-    for key in BIGQUERY_SCHEMA_METADATA_JOB_KEYS {
+    for key in metadata::JOB_KEYS {
         metadata.remove(key);
     }
     Schema::new_with_metadata(schema.fields().clone(), metadata)

@@ -13,32 +13,14 @@ use arrow_array::RecordBatch;
 use arrow_schema::{DataType, Field, Fields, Schema};
 
 use crate::error::{append_remedy, invalid_argument, with_remedy};
-use crate::options::string_enum;
+use crate::metadata;
+use crate::options::ParameterMode;
 use crate::rest::model::{QueryParameter, QueryParameterType, QueryParameterValue};
-use crate::types::{BIGQUERY_TYPE_METADATA_KEY, ValueAt, case_duplicate, validate_schema_nesting};
+use crate::types::{ValueAt, case_duplicate, validate_schema_nesting};
 
 pub(crate) use inferred::parameter_schema;
 use types::parameter_type;
 use values::parameter_value;
-
-string_enum! {
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-    pub(crate) enum ParameterMode {
-        /// Send bound parameters in field order, for SQL that spells its placeholders `?`. The
-        /// default.
-        #[default]
-        Positional => (
-            "positional",
-            ["adbc.bigquery.sql.query.parameter_mode_positional"]
-        ),
-        /// Send each bound parameter under the name of the field it came from, for SQL that spells
-        /// its placeholders `@name`.
-        Named => (
-            "named",
-            ["adbc.bigquery.sql.query.parameter_mode_named"]
-        ),
-    }
-}
 
 #[derive(Debug)]
 pub(crate) struct QueryParameters {
@@ -79,7 +61,7 @@ impl ParameterMode {
             let remedy = match remedy {
                 Some(remedy) => format!(
                     "set {} to \"{}\"",
-                    crate::BigQueryStatementOption::ParameterMode.as_str(),
+                    crate::options::BigQueryStatementOption::ParameterMode.as_str(),
                     remedy.as_str()
                 ),
                 None => "no parameters are bound to the statement: bind a value for each ? \
@@ -180,9 +162,7 @@ pub(crate) fn explain_untyped_null(schema: &Schema, failure: Error) -> Error {
         .fields()
         .iter()
         .enumerate()
-        .filter(|(_, field)| {
-            field.data_type() == &DataType::Null && !field.metadata().contains_key(BIGQUERY_TYPE_METADATA_KEY)
-        })
+        .filter(|(_, field)| field.data_type() == &DataType::Null && !field.metadata().contains_key(metadata::TYPE))
         .map(|(index, field)| format!("{index} {:?}", field.name()))
         .collect();
     let remedy = match untyped.as_slice() {
@@ -190,12 +170,12 @@ pub(crate) fn explain_untyped_null(schema: &Schema, failure: Error) -> Error {
         [field] => format!(
             "bound parameter {field} is an Arrow Null field, which binds as a STRING NULL: where \
              the query needs another type, CAST its placeholder to that type or give the field \
-             {BIGQUERY_TYPE_METADATA_KEY} metadata"
+             BIGQUERY:type metadata"
         ),
         fields => format!(
             "bound parameters {} are Arrow Null fields, which bind as STRING NULLs: where the \
              query needs another type, CAST their placeholders to that type or give the fields \
-             {BIGQUERY_TYPE_METADATA_KEY} metadata",
+             BIGQUERY:type metadata",
             fields.join(", ")
         ),
     };

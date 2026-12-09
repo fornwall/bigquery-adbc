@@ -13,13 +13,14 @@ use serde_json::json;
 use super::objects::object_table;
 use super::table_metadata::{ScannedTable, bigquery_table_type};
 use super::{SqlPattern, resolve_table_reference, table_metadata_error, table_schema_metadata};
+use crate::BigQueryDriver;
+use crate::options::{AuthenticationType, BigQueryDatabaseOption};
 use crate::rest::metadata::{MetadataError, Table};
 use crate::test_support::arrow::{child_structs, list, string_at, strings, typed};
 use crate::test_support::driver::test_connection_at;
 use crate::test_support::errors::{assert_failure, assert_message};
 use crate::test_support::http::{CapturedRequest, CapturedServer, capture_requests, error_body, ok};
 use crate::test_support::identifiers::project;
-use crate::{BigQueryAuthenticationType, BigQueryDatabaseOption, BigQueryDriver};
 
 mod disable_wildcards;
 mod hidden_objects;
@@ -43,7 +44,7 @@ fn anonymous_connection_at_with_defaults(
     let mut options = vec![
         (
             BigQueryDatabaseOption::AuthenticationType.into(),
-            BigQueryAuthenticationType::Anonymous.into(),
+            AuthenticationType::Anonymous.into(),
         ),
         (BigQueryDatabaseOption::Endpoint.into(), endpoint.into()),
     ];

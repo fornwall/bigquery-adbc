@@ -131,7 +131,7 @@ fn a_standard_option_at_another_scope_is_answered_with_the_scope_it_belongs_to()
         ("connection", "adbc.ingest.mode", "statement"),
         ("connection", "uri", "database"),
         ("statement", "adbc.connection.autocommit", "connection"),
-        ("connection", crate::options::keys::OPTION_BIND_BY_NAME, "statement"),
+        ("connection", crate::options::OPTION_BIND_BY_NAME, "statement"),
     ] {
         let unsupported = format!("unsupported BigQuery {kind} option {key:?}");
         assert_eq!(

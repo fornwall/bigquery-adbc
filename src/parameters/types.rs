@@ -4,12 +4,12 @@ use adbc_core::error::Result;
 use arrow_schema::{DataType, Field, Fields};
 
 use crate::error::{invalid_argument, not_implemented};
+use crate::metadata;
 use crate::rest::model::{QueryParameterStructType, QueryParameterType};
 use crate::types::decimal::{BigQueryDecimalType, decimal_mapping};
 use crate::types::{
-    BIGQUERY_TYPE_METADATA_KEY, BigQueryType, PARAMETER_FIELD, array_item_field, case_duplicate,
-    decimal_metadata_type_hint, folded_name, is_composite_literal, metadata_type, nested_array_error,
-    range_field_element, scalar_arrow_field_type,
+    BigQueryType, PARAMETER_FIELD, array_item_field, case_duplicate, decimal_metadata_type_hint, folded_name,
+    is_composite_literal, metadata_type, nested_array_error, range_field_element, scalar_arrow_field_type,
 };
 
 pub(super) fn parameter_type(field: &Field) -> Result<QueryParameterType> {
@@ -30,7 +30,7 @@ fn named(name: &str) -> QueryParameterType {
 /// A `Null` array holds only NULLs, which every scalar type has, so its metadata may name any
 /// scalar type: a typed NULL needs no typed array. Unannotated, it binds as a `STRING` NULL.
 fn implied_scalar_type(field: &Field, data_type: &DataType, implied: BigQueryType) -> Result<BigQueryType> {
-    let Some(name) = field.metadata().get(BIGQUERY_TYPE_METADATA_KEY) else {
+    let Some(name) = field.metadata().get(metadata::TYPE) else {
         return Ok(implied);
     };
     // BigQuery takes a NULL of a composite type, but nothing parses one out of metadata; a null

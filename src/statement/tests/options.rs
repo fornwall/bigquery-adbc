@@ -212,10 +212,10 @@ fn option_sample(option: BqOption) -> OptionValue {
         BqOption::AuthorizeViewToDatasets => {
             r#"{"fixture-project.analytics.model":[{"project":"fixture-project","dataset":"raw"}]}"#.into()
         }
-        BqOption::BulkIngestMethod => BigQueryBulkIngestMethod::StorageWrite.into(),
+        BqOption::BulkIngestMethod => "storage_write".into(),
         BqOption::CopyTableDestination => "data_set.copy_out".into(),
         BqOption::CopyTableSource => "data_set.copy_in".into(),
-        BqOption::CopyTableWriteDisposition => BigQueryWriteDisposition::WriteTruncate.into(),
+        BqOption::CopyTableWriteDisposition => WriteDisposition::WriteTruncate.into(),
         BqOption::CreateBatchBatchId => "batch-id".into(),
         BqOption::CreateBatchBatchYml => "runtimeConfig: {}".into(),
         BqOption::CreateBatchParent => "projects/fixture-project/locations/eu".into(),
@@ -230,7 +230,7 @@ fn option_sample(option: BqOption) -> OptionValue {
         BqOption::DataprocProject => "dataproc-project".into(),
         BqOption::DataprocSubmitJobClusterName => "cluster".into(),
         BqOption::DataprocSubmitJobGcsPath => "gs://bucket/job.py".into(),
-        BqOption::CreateDisposition => BigQueryCreateDisposition::CreateNever.into(),
+        BqOption::CreateDisposition => CreateDisposition::CreateNever.into(),
         BqOption::CreateSession
         | BqOption::DisableQueryCache
         | BqOption::DryRun
@@ -258,8 +258,8 @@ fn option_sample(option: BqOption) -> OptionValue {
         BqOption::UpdateColumnsPolicyTags => r#"{"a":["projects/p/locations/eu/taxonomies/t/policyTags/x"]}"#.into(),
         BqOption::UpdateDescription => "the model table".into(),
         BqOption::PrefetchConcurrency => 4.into(),
-        BqOption::Priority => BigQueryQueryPriority::Batch.into(),
-        BqOption::WriteDisposition => BigQueryWriteDisposition::WriteAppend.into(),
+        BqOption::Priority => QueryPriority::Batch.into(),
+        BqOption::WriteDisposition => WriteDisposition::WriteAppend.into(),
         BqOption::WriteGcsBucket => "dbt-python".into(),
         BqOption::WriteGcsContent => "print(1)".into(),
         BqOption::WriteGcsObjectName => "models/model.py".into(),
@@ -321,15 +321,12 @@ fn statement_options_report_their_defaults_and_clear_back_to_them() {
     for (option, default) in [
         (BqOption::DisableQueryCache, Some("false")),
         (BqOption::UnorderedRead, Some("false")),
-        (BqOption::Priority, Some(BigQueryQueryPriority::Interactive.as_str())),
+        (BqOption::Priority, Some(QueryPriority::Interactive.as_str())),
         (
             BqOption::CreateDisposition,
-            Some(BigQueryCreateDisposition::CreateIfNeeded.as_str()),
+            Some(CreateDisposition::CreateIfNeeded.as_str()),
         ),
-        (
-            BqOption::WriteDisposition,
-            Some(BigQueryWriteDisposition::WriteEmpty.as_str()),
-        ),
+        (BqOption::WriteDisposition, Some(WriteDisposition::WriteEmpty.as_str())),
         (BqOption::CreateSession, Some("false")),
         (BqOption::DryRun, Some("false")),
         (BqOption::DefaultProjectId, Some("fixture-project")),
@@ -684,7 +681,7 @@ fn option_refusals_name_the_key_the_caller_used() {
 /// A statement with no project anywhere: no database `bigquery.project_id` and no connection
 /// catalog, so nothing can qualify a dataset name.
 fn statement_without_a_project() -> BigQueryStatement {
-    let project = (crate::BigQueryDatabaseOption::ProjectId.into(), "".into());
+    let project = (crate::options::BigQueryDatabaseOption::ProjectId.into(), "".into());
     crate::test_support::driver::test_connection_with("http://127.0.0.1:1", [project])
         .new_statement()
         .unwrap()

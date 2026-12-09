@@ -9,12 +9,9 @@ use std::path::{Path, PathBuf};
 
 use adbc_core::options::{OptionConnection, OptionDatabase, OptionStatement};
 
-use crate::options::keys::OPTION_BIND_BY_NAME;
-use crate::parameters::ParameterMode;
-use crate::{
-    BigQueryAuthenticationType, BigQueryBulkIngestMethod, BigQueryConnectionOption, BigQueryCreateDisposition,
-    BigQueryCredentialsType, BigQueryDatabaseOption, BigQueryQueryPriority, BigQueryStatementOption,
-    BigQueryWriteDisposition,
+use crate::options::{
+    AuthenticationType, BigQueryConnectionOption, BigQueryDatabaseOption, BigQueryStatementOption, CreateDisposition,
+    CredentialsType, OPTION_BIND_BY_NAME, ParameterMode, QueryPriority, WriteDisposition,
 };
 
 const GENERATED_PATH: &str = "python/src/bigquery_adbc/_options.py";
@@ -50,9 +47,8 @@ fn screaming_snake(variant: &str) -> String {
     name
 }
 
-/// Python's enums drop the Rust types' `BigQuery` prefix, so their documentation does too.
 fn member(name: String, doc: &str, value: &str) -> Member {
-    (name, doc.replace("`BigQuery", "`"), value.to_owned())
+    (name, doc.to_owned(), value.to_owned())
 }
 
 /// An enum of standard ADBC options followed by the exposed driver options. Only dbt 2.0 sets
@@ -217,39 +213,33 @@ fn python_enums() -> Vec<PythonEnum> {
             "",
         ),
         values(
-            "BulkIngestMethod",
-            "Supported BigQuery bulk-ingest implementations.",
-            BigQueryBulkIngestMethod::DECLARED,
-            "",
-        ),
-        values(
             "AuthenticationType",
             "Supported Google Cloud authentication modes.",
-            BigQueryAuthenticationType::DECLARED,
+            AuthenticationType::DECLARED,
             "",
         ),
         values(
             "CredentialsType",
             "Supported Google Cloud JSON credential document types.",
-            BigQueryCredentialsType::DECLARED,
+            CredentialsType::DECLARED,
             "",
         ),
         values(
             "QueryPriority",
             "BigQuery query scheduling priorities.",
-            BigQueryQueryPriority::DECLARED,
+            QueryPriority::DECLARED,
             "",
         ),
         values(
             "CreateDisposition",
             "BigQuery destination-table creation behavior.",
-            BigQueryCreateDisposition::DECLARED,
+            CreateDisposition::DECLARED,
             "CREATE_",
         ),
         values(
             "WriteDisposition",
             "BigQuery destination-table write behavior.",
-            BigQueryWriteDisposition::DECLARED,
+            WriteDisposition::DECLARED,
             "WRITE_",
         ),
     ]

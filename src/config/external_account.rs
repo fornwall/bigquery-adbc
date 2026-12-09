@@ -24,7 +24,7 @@ use super::endpoints::{parse_credential_url, parse_url};
 use super::rejections::required_option;
 use super::{DatabaseConfig, Secret};
 use crate::error::{driver_defect, invalid_argument};
-use crate::{BigQueryAuthenticationType, BigQueryDatabaseOption};
+use crate::options::{AuthenticationType, BigQueryDatabaseOption};
 
 /// The two subject-token types the form-POST supplier can produce, the first being the default:
 /// a JWT, or the opaque access token an identity provider such as Okta returns for a
@@ -84,7 +84,7 @@ pub(crate) fn reject_workforce_pool_audience(key: &str, audience: &str) -> Resul
          workforce_pool_user_project that no bigquery.auth.external_account option sets; supply \
          the complete external-account credential document as {} with bigquery.auth_type {:?}",
         BigQueryDatabaseOption::AuthenticationCredentials.as_str(),
-        BigQueryAuthenticationType::JsonCredentialString.as_str(),
+        AuthenticationType::JsonCredentialString.as_str(),
     )))
 }
 
@@ -122,8 +122,7 @@ fn external_account_builder<'a>(settings: &'a DatabaseConfig) -> Result<(Program
     use BigQueryDatabaseOption as O;
 
     let config = &settings.external_account;
-    let require =
-        |value: Option<&'a str>, option| required_option(value, option, BigQueryAuthenticationType::ExternalAccount);
+    let require = |value: Option<&'a str>, option| required_option(value, option, AuthenticationType::ExternalAccount);
     let audience = require(config.audience.as_deref(), O::AuthenticationExternalAccountAudience)?;
     let request_url = require(
         config.request_url.as_deref(),

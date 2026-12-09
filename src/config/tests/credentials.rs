@@ -23,7 +23,7 @@ fn the_execution_principal_is_derived_only_where_the_credentials_name_one() {
     // An authorized-user credential does not identify a service-account principal. Its asserted
     // type matches, so it is accepted.
     let mut authorized_user = json_credentials(crate::test_support::credentials::authorized_user_json());
-    authorized_user.credentials_type = Some(BigQueryCredentialsType::AuthorizedUser);
+    authorized_user.credentials_type = Some(CredentialsType::AuthorizedUser);
     let mut impersonating = json_credentials(service_account_json(EMAIL));
     impersonating.impersonation.target_principal = Some(Arc::from(TARGET));
     for (label, expected, settings) in [
@@ -58,7 +58,7 @@ fn the_execution_principal_is_derived_only_where_the_credentials_name_one() {
             "anonymous authentication",
             None,
             settings(|config| {
-                config.authentication_type = BigQueryAuthenticationType::Anonymous;
+                config.authentication_type = AuthenticationType::Anonymous;
             }),
         ),
         ("an impersonation target", Some(TARGET), impersonating),
@@ -501,7 +501,7 @@ fn a_uri_document_may_read_only_a_small_regular_subject_token_file() {
 #[test]
 fn credential_type_rejections_name_the_types_involved() {
     let mut mismatched = json_credentials(service_account_json("sa@example.com"));
-    mismatched.credentials_type = Some(BigQueryCredentialsType::AuthorizedUser);
+    mismatched.credentials_type = Some(CredentialsType::AuthorizedUser);
     for (settings, expected) in [
         (
             mismatched,

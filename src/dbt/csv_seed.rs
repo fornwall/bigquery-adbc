@@ -5,12 +5,13 @@ use arrow_schema::Field;
 
 use super::missing_option;
 use super::statement::OptionOnlyOperation;
-use crate::BigQueryStatementOption;
 use crate::arrow_ipc_bigquery::reader::decode_schema as decode_ipc_schema;
 use crate::error::{invalid_argument, not_implemented, unreadable_file};
+use crate::metadata;
+use crate::options::BigQueryStatementOption;
 use crate::rest::model::{TableFieldSchema, TableSchema};
 use crate::types::decimal::{BigQueryDecimalType, DecimalMapping, bigquery_decimal_data_type, decimal_mapping};
-use crate::types::{BIGQUERY_TYPE_METADATA_KEY, BigQueryType, scalar_arrow_field_type};
+use crate::types::{BigQueryType, scalar_arrow_field_type};
 
 const DEFAULT_DELIMITER: char = ',';
 
@@ -147,7 +148,7 @@ enum SeedType {
 }
 
 fn load_field(field: &Field) -> Result<TableFieldSchema> {
-    let logical_name = field.metadata().get(BIGQUERY_TYPE_METADATA_KEY);
+    let logical_name = field.metadata().get(metadata::TYPE);
     let seed_type = match logical_name {
         Some(logical_name) => parse_logical_type(logical_name).ok_or_else(|| {
             not_implemented(format!(

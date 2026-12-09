@@ -7,9 +7,10 @@ use adbc_core::error::Result;
 use crate::clients::DatasetKey;
 use crate::error::invalid_argument;
 use crate::identifiers::{ProjectIdentifier, validate_catalog_component, validate_dataset_id, validate_table_id};
+use crate::options::{
+    BigQueryDatabaseOption, BigQueryStatementOption, CreateDisposition, QueryPriority, WriteDisposition,
+};
 use crate::rest::metadata::TableId;
-use crate::{BigQueryCreateDisposition, BigQueryQueryPriority, BigQueryWriteDisposition};
-use crate::{BigQueryDatabaseOption, BigQueryStatementOption};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct QueryDefaults<'a> {
@@ -35,16 +36,16 @@ pub(crate) struct StatementQueryOptions {
     pub(crate) destination_table: Option<QualifiedTableName>,
     /// Effective creation behavior, omitted from query requests at its default so it does not
     /// select the `jobs.insert` path.
-    pub(crate) create_disposition: BigQueryCreateDisposition,
+    pub(crate) create_disposition: CreateDisposition,
     /// Effective write behavior, likewise omitted from query requests at its default.
-    pub(crate) write_disposition: BigQueryWriteDisposition,
+    pub(crate) write_disposition: WriteDisposition,
     pub(crate) maximum_bytes_billed: i64,
     pub(crate) job_timeout_ms: i64,
     pub(crate) reservation: Option<Arc<str>>,
     /// Job labels, kept sorted so `get_option` and the request body are deterministic.
     pub(crate) labels: Option<Arc<std::collections::BTreeMap<String, String>>>,
     /// Effective scheduling priority, omitted from query requests at its default.
-    pub(crate) priority: BigQueryQueryPriority,
+    pub(crate) priority: QueryPriority,
     pub(crate) create_session: bool,
     pub(crate) disable_query_cache: bool,
     pub(crate) dry_run: bool,
