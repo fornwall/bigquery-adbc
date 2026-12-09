@@ -52,8 +52,9 @@ objects of a driver share runs the asynchronous part, and each call waits for it
    is first read. Releasing the reader stops the work behind it.
 
 [cancellation.rs](../src/cancellation.rs) accompanies all of this. Each call registers an operation,
-which learns the job's ID as soon as there is one. A cancellation stops local work through it and
-asks BigQuery to cancel the job.
+which learns of the job once BigQuery is known to have it. A cancellation stops local work through
+the operation and asks BigQuery to cancel the job. A submission that is already on its way finishes
+in the background first.
 
 ## The life of an ingest
 
