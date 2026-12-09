@@ -16,10 +16,6 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 ### Added
 
-- Rust: `BigQueryDatabase::open(uri)?.connect()?` opens a connection, and
-  `BigQueryDatabase::builder()` does so from named settings. `BigQueryConnection` has the methods
-  `query`, `query_with`, `execute`, `execute_with`, `ingest`, `set_autocommit`, `commit` and
-  `rollback`. The ADBC traits remain for everything else.
 - Rust: the crate re-exports `adbc_core`, `arrow_array` and `arrow_schema`, so a program no longer
   has to depend on matching versions itself.
 
