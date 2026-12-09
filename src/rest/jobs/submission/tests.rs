@@ -666,11 +666,11 @@ fn minting_client(
 
 /// The failure of a token service that is unavailable, which is worth a retry.
 fn no_token() -> CredentialsError {
-    let unavailable = crate::error::CredentialFailure::new(
-        crate::error::CredentialLayer::Impersonation,
-        None,
-        Some(crate::error::TokenServiceFailure::Http(503)),
-    );
+    let unavailable = crate::error::CredentialFailure {
+        layer: crate::error::CredentialLayer::Impersonation,
+        failure: crate::error::TokenFailure::Unavailable(Some(503)),
+        detail: None,
+    };
     CredentialsError::from_source(true, unavailable)
 }
 

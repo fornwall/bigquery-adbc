@@ -367,9 +367,8 @@ impl std::fmt::Debug for ClientConfiguration {
 mod client;
 pub(crate) mod credentials;
 pub(crate) mod endpoints;
+mod exchange;
 pub(crate) mod external_account;
-mod recovery;
-mod redaction;
 mod rejections;
 pub(crate) mod secret;
 

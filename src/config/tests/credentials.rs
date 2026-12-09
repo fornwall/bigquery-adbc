@@ -616,7 +616,7 @@ fn temporary_access_token_authentication_builds_static_credentials() {
 #[test]
 fn application_default_credentials_that_cannot_be_loaded_report_the_cause_and_the_ways_out() {
     let alternatives = "or set bigquery.auth_type to \"json_credential_file\", \
-                        \"json_credential_string\", or \"temporary_access_token\"";
+                        \"json_credential_string\" or \"temporary_access_token\"";
 
     let absent = "/nonexistent/adc.json";
     // The operating system words the cause, and differently on each platform.

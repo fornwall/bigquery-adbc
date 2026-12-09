@@ -6,7 +6,7 @@ use google_cloud_gax::retry_policy::NeverRetry;
 use http::Extensions;
 use serde_json::json;
 
-use crate::config::redaction::redacted_credentials;
+use crate::config::exchange::token_exchange;
 use crate::error::CredentialLayer;
 use crate::options::AuthenticationType;
 
@@ -35,7 +35,7 @@ fn settings(endpoint: &str) -> DatabaseConfig {
 }
 
 fn credentials(settings: &DatabaseConfig, endpoint: &str) -> Credentials {
-    redacted_credentials(
+    token_exchange(
         external_account_builder(settings)
             .unwrap()
             .0
@@ -45,6 +45,7 @@ fn credentials(settings: &DatabaseConfig, endpoint: &str) -> Credentials {
             .unwrap(),
         CredentialLayer::Authentication(AuthenticationType::ExternalAccount),
         &[],
+        || Err(invalid_argument("not rebuilt")),
     )
 }
 
@@ -391,8 +392,8 @@ fn external_account_rejects_oversized_identity_provider_response() {
     let (endpoint, server) = capture_requests(vec![ok(json!({"access_token":"x".repeat(1024 * 1024)}))]);
     crate::runtime::new_runtime().unwrap().block_on(async {
         let error = mint_failure(&endpoint).await;
-        assert!(crate::error::chain(&error).any(|cause| cause.to_string().contains("exceeds 1 MiB")));
         assert!(!error.is_transient());
+        assert_failure(&reported(error), Status::Unauthenticated, &["exceeds 1 MiB"]);
     });
     server.join().unwrap();
 }
@@ -402,8 +403,8 @@ fn external_account_does_not_follow_identity_provider_redirects() {
     let (redirect, target) = capture_requests_until_stopped(vec![ok(json!({}))]);
     let (endpoint, server) = redirect_once(307, format!("{redirect}/capture-secret"));
     crate::runtime::new_runtime().unwrap().block_on(async {
-        let error = mint_failure(&endpoint).await;
-        assert!(crate::error::chain(&error).any(|cause| cause.to_string().contains("HTTP 307")));
+        let error = reported(mint_failure(&endpoint).await);
+        assert_failure(&error, Status::Unauthenticated, &["HTTP 307"]);
     });
     assert_eq!(server.join().unwrap().raw_body, REQUEST_DATA.as_bytes());
     assert!(target.stop().is_empty());

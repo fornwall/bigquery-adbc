@@ -7,7 +7,7 @@
 use adbc_core::error::{Result, Status};
 
 use super::endpoints::GOOGLE_OAUTH_HOST;
-use crate::error::{error, invalid_argument, unreadable_file};
+use crate::error::{CREDENTIAL_TYPES, error, invalid_argument, unreadable_file};
 use crate::options::{AuthenticationType, BigQueryDatabaseOption, CredentialsType, or_list, valid_enum_values};
 
 /// Reports a `bigquery.auth.credentials` path the driver could not read, with the status
@@ -91,9 +91,8 @@ pub(super) fn credential_file_path(value: &str) -> Result<&str> {
 pub(super) fn application_default_credentials_failure(named: Option<&std::ffi::OsStr>) -> adbc_core::error::Error {
     const VARIABLE: &str = "GOOGLE_APPLICATION_CREDENTIALS";
     let alternatives = format!(
-        "or set {} to {}",
+        "or set {} to {CREDENTIAL_TYPES}",
         BigQueryDatabaseOption::AuthenticationType.as_str(),
-        crate::error::credential_sources(),
     );
     let usable = format!(
         "a usable credential document is JSON whose type field is one of {}",

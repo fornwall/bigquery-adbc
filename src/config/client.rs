@@ -15,9 +15,8 @@ use super::credentials::{
     build_json_credentials, build_static_access_token_credentials, build_user_authentication_credentials,
     override_quota_project, read_credential_file, require_credentials, with_quota_and_scopes,
 };
+use super::exchange::token_exchange;
 use super::external_account::build_external_account_credentials;
-use super::recovery::recovering_credentials;
-use super::redaction::redacted_credentials;
 use super::rejections::{application_default_credentials_failure, credential_file_path};
 use super::secret::Secret;
 use super::{ClientConfiguration, DatabaseConfig};
@@ -47,7 +46,8 @@ impl ClientConfiguration {
                 .authentication_type
                 .is_application_default()
                 .then(|| application_default_credentials_file().is_some());
-            credentials = recovering_credentials(credentials, move || {
+            let layer = CredentialLayer::Authentication(settings.authentication_type);
+            credentials = token_exchange(credentials, layer, settings.configured_scopes(), move || {
                 if let Some(file) = adc_file
                     && application_default_credentials_file().is_some() != file
                 {
@@ -62,7 +62,7 @@ impl ClientConfiguration {
             let layer = impersonation_layer(source.clone(), settings, &target)?;
             let rebuilt = settings.clone();
             let rebuilt_target = target.clone();
-            credentials = recovering_credentials(layer, move || {
+            credentials = token_exchange(layer, CredentialLayer::Impersonation, &[], move || {
                 impersonation_layer(source.clone(), &rebuilt, &rebuilt_target)
             });
             // Impersonation overrides the source key's principal.
@@ -79,7 +79,7 @@ impl ClientConfiguration {
 /// The credentials `settings` select, with their redaction layer, and the principal they act as,
 /// if known. `document` is the JSON credential document of the two types that take one.
 fn base_layer(settings: &DatabaseConfig, document: Option<&str>) -> Result<(Credentials, Option<Arc<str>>)> {
-    let (mut credentials, execution_principal) = match settings.authentication_type {
+    let credentials = match settings.authentication_type {
         AuthenticationType::Default | AuthenticationType::ApplicationDefault => {
             let mut scopes = settings.configured_scopes();
             // Read the file only when its type decides the scopes.
@@ -120,15 +120,7 @@ fn base_layer(settings: &DatabaseConfig, document: Option<&str>) -> Result<(Cred
         }
         AuthenticationType::Anonymous => (AnonymousCredentialsBuilder::new().build(), None),
     };
-    // Token-exchange errors can contain secrets.
-    if exchanges_tokens(settings.authentication_type) {
-        credentials = redacted_credentials(
-            credentials,
-            CredentialLayer::Authentication(settings.authentication_type),
-            settings.configured_scopes(),
-        );
-    }
-    Ok((credentials, execution_principal))
+    Ok(credentials)
 }
 
 /// Impersonation of `target` over `source`, with its redaction layer.
@@ -136,15 +128,11 @@ fn impersonation_layer(source: Credentials, settings: &DatabaseConfig, target: &
     let builder = ImpersonatedCredentialsBuilder::from_source_credentials(source).with_target_principal(target);
     // The builder error describes the impersonation settings (target principal, delegates,
     // scopes, lifetime), not the source credentials, so it is safe to include.
-    let layer = configure_impersonation(builder, settings).build().map_err(|source| {
+    configure_impersonation(builder, settings).build().map_err(|source| {
         invalid_argument(format!(
             "failed to initialize configured impersonated credentials: {source}"
         ))
-    })?;
-    // Wrapped for every source: upstream puts the `generateAccessToken` response body into its
-    // error, and a refused grant or lifetime is impersonation's failure. A source failure keeps
-    // its own attribution.
-    Ok(redacted_credentials(layer, CredentialLayer::Impersonation, &[]))
+    })
 }
 
 /// The file Application Default Credentials come from, or `None` for the metadata server, as the

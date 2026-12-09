@@ -16,7 +16,7 @@ mod credentials;
 mod options;
 mod status;
 
-pub(crate) use credentials::{CredentialFailure, CredentialLayer, TokenServiceFailure, chain, credential_sources};
+pub(crate) use credentials::{CREDENTIAL_TYPES, CredentialFailure, CredentialLayer, TokenFailure, chain};
 pub(crate) use options::{
     option_get_refusal, option_not_set, option_set_refusal, unknown_or_wrong_type, wrong_option_type,
 };
@@ -332,7 +332,7 @@ fn record_google_error_code(failure: &mut Error, source: &GoogleError) {
 /// (<https://github.com/googleapis/google-cloud-rust/issues/6127>).
 ///
 /// Only the outermost error's status is read. A credential failure's chain may hold the token
-/// endpoint's status, which `crate::config::redaction` scrubs, so it is never forwarded.
+/// endpoint's status, which `crate::config::exchange` scrubs, so it is never forwarded.
 fn record_status_details(failure: &mut Error, source: &GoogleError) {
     if let Some(status) = source.status() {
         extend_details(failure, status.details.iter().filter_map(status_detail));
