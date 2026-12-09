@@ -38,8 +38,7 @@ fn option_rejection(kind: &str, key: &str, getter: bool) -> String {
 /// of the connection's project or dataset key; the scope the key really belongs to; why a
 /// knowingly refused key is refused.
 fn recognized_key_guidance(kind: &str, key: &str, getter: bool) -> Option<String> {
-    // The Go driver also reads these two on a statement. Here the statement's effective default
-    // has its own key.
+    // A statement's effective default has a key of its own.
     if getter && kind == "statement" {
         let default = match BigQueryDatabaseOption::from_name(key) {
             Some(BigQueryDatabaseOption::ProjectId) => Some((BigQueryStatementOption::DefaultProjectId, "project")),
@@ -55,9 +54,7 @@ fn recognized_key_guidance(kind: &str, key: &str, getter: bool) -> Option<String
         }
     }
     let access = if getter { "read it from" } else { "set it on" };
-    // A real key at the wrong scope is not a typo, so check scope first. This answers
-    // `bigquery.query.priority` on a database and `bigquery.auth_type` on a connection (the Go
-    // driver takes both per connection) with where they go.
+    // A real key at the wrong scope is not a typo, so check scope first.
     let scopes = other_option_scopes(kind, key);
     if let [scope] = scopes[..] {
         return Some(format!("; that is a BigQuery {scope} option, so {access} the {scope}"));
@@ -69,7 +66,7 @@ fn recognized_key_guidance(kind: &str, key: &str, getter: bool) -> Option<String
         ));
     }
     refused_standard_option(key)
-        .or_else(|| refused_go_option(key).map(str::to_owned))
+        .or_else(|| refused_driver_option(key).map(str::to_owned))
         .or_else(|| {
             let &(_, scope) = ADBC_OPTION_SCOPES
                 .iter()
@@ -155,10 +152,8 @@ fn refused_standard_option(key: &str) -> Option<String> {
     }
 }
 
-/// Why this driver refuses one of the Go driver's options, under its canonical or legacy spelling.
-///
-/// The fallback would claim no such option exists.
-fn refused_go_option(key: &str) -> Option<&'static str> {
+/// Why this driver refuses an option that other BigQuery ADBC drivers take.
+fn refused_driver_option(key: &str) -> Option<&'static str> {
     let name = ["bigquery.", "adbc.bigquery.sql."]
         .iter()
         .find_map(|prefix| strip_ascii_prefix(key, prefix))?;

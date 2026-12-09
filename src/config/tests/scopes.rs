@@ -17,10 +17,10 @@ const DRIVE_SCOPE: &str = "https://www.googleapis.com/auth/drive";
 const ADC_CHILD: &str = "BIGQUERY_ADBC_SCOPE_TEST_CHILD";
 
 /// Google refuses a refresh that names an ungranted scope, and dbt sends its scopes unasked, so a
-/// user's credential document gets only explicit ones. dbt's fork of the Go driver does send dbt's
-/// scopes with a refresh token configured through options, and so does this driver.
+/// user's credential document gets only explicit ones. With a refresh token set through options they
+/// are sent, as dbt's own driver sends them.
 #[test]
-fn user_refresh_requests_send_the_configured_scope_subset() {
+fn user_refreshes_send_the_configured_scopes() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
     for authentication_type in [
@@ -63,7 +63,7 @@ fn user_refresh_requests_send_the_configured_scope_subset() {
 /// Both places an ADC file can be, each in a child process because ADC is
 /// process-wide.
 #[test]
-fn user_adc_refresh_requests_send_only_explicit_scopes() {
+fn adc_user_refreshes_send_only_explicit_scopes() {
     if let Some(path) = std::env::var_os(ADC_CHILD) {
         for (explicit, expected) in [("", None), (DRIVE_SCOPE, Some(DRIVE_SCOPE))] {
             let (endpoint, server) = capture_requests(vec![token_grant("user-token"), table_resource()]);
@@ -100,7 +100,7 @@ fn user_adc_refresh_requests_send_only_explicit_scopes() {
         child
             .args([
                 "--exact",
-                "config::tests::scopes::user_adc_refresh_requests_send_only_explicit_scopes",
+                "config::tests::scopes::adc_user_refreshes_send_only_explicit_scopes",
             ])
             .env(ADC_CHILD, &path)
             .env_remove("GOOGLE_APPLICATION_CREDENTIALS")
@@ -126,7 +126,7 @@ fn user_adc_refresh_requests_send_only_explicit_scopes() {
 /// Google's answer to an ungranted scope names neither the scope nor the option it came from, and
 /// its body is redacted, so the error lists what was requested instead of faulting the credential.
 #[test]
-fn refused_scopes_are_named_in_place_of_the_credential_remedy() {
+fn refused_scopes_are_named() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
     let failure = |scopes: &str| {
@@ -208,7 +208,7 @@ fn assert_database_scopes(authentication_type: &str, credential: &str) {
 }
 
 #[test]
-fn dbt_scopes_reach_service_account_file_and_string_tokens() {
+fn service_account_tokens_have_the_configured_scopes() {
     let document = signing_key();
     let file = TemporaryFile::new("dbt-service-account-scopes", &document);
     for (authentication_type, credential) in [
@@ -222,7 +222,7 @@ fn dbt_scopes_reach_service_account_file_and_string_tokens() {
 /// The source credential needs IAM access, even when the impersonated target only needs Drive.
 /// Explicit base scopes can override the source default independently of the target's scopes.
 #[test]
-fn impersonation_target_scopes_do_not_restrict_source_tokens() {
+fn target_scopes_do_not_restrict_the_source_token() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
     for explicit in [None, Some("https://www.googleapis.com/auth/iam")] {
@@ -243,7 +243,7 @@ fn impersonation_target_scopes_do_not_restrict_source_tokens() {
 }
 
 #[test]
-fn dbt_scopes_do_not_modify_a_temporary_access_token() {
+fn scopes_do_not_change_a_temporary_access_token() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
     let mut settings = temporary_access_token("already-scoped-token");

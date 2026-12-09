@@ -130,7 +130,7 @@ fn the_path_is_the_project() {
 
 /// The options set beside a URI can complete it, so this is checked when a connection is opened.
 #[test]
-fn incomplete_or_unused_uri_credentials_name_the_parameter() {
+fn missing_and_unused_uri_credentials_are_named() {
     for (query, facts) in [
         ("OAuthType=1", &["AuthCredentials in a URI) is required"][..]),
         ("OAuthType=2", &["AuthCredentials in a URI) is required"]),

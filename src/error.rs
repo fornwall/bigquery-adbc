@@ -429,11 +429,10 @@ fn summarize_error_entries(entries: &mut dyn ExactSizeIterator<Item = String>) -
     reported
 }
 
-/// Render one job error as `{reason}: {message}`, the dbt-labs Go fork's spelling.
+/// Render one job error as `{reason}: {message}`.
 ///
-/// dbt 2.0 detects missing relations by searching the message for `notFound:`
-/// (`is_bigquery_not_found_error` in `crates/dbt-adapter/src/metadata/bigquery/mod.rs`), not by
-/// the ADBC status, so the prefix must keep this spelling.
+/// dbt 2.0 recognizes a missing relation by `notFound:` in the message, not by the ADBC status, so
+/// the prefix must keep this spelling.
 fn format_error_proto(source: &ErrorProto) -> String {
     // REST rejections render their entries here too, so the fallback must not say "job".
     let message = if source.message.is_empty() {

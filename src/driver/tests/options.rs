@@ -7,7 +7,7 @@ use crate::test_support::http::ok;
 use crate::test_support::options::{assert_string_option, option_string, set_option, set_option_error};
 
 #[test]
-fn project_options_accept_opaque_identifiers_and_reject_unsafe_resource_segments() {
+fn project_options_take_one_resource_segment() {
     let mut database = new_database();
     for option in [Key::ProjectId, Key::AuthenticationQuotaProject] {
         set_option(&mut database, option, "example.com:project");
@@ -21,7 +21,7 @@ fn project_options_accept_opaque_identifiers_and_reject_unsafe_resource_segments
 }
 
 #[test]
-fn unreadable_database_options_are_reported_by_their_own_key() {
+fn unreadable_options_are_reported_by_their_key() {
     let database = new_database();
     for &option in Key::ALL {
         let Err(error) = database.get_option_string(option.into()) else {
@@ -122,7 +122,7 @@ fn database_options_round_trip_and_redact_credentials() {
 }
 
 #[test]
-fn every_service_endpoint_option_round_trips_through_its_canonical_slot() {
+fn every_endpoint_option_has_its_own_slot() {
     let mut database = new_database();
     let expected = ServiceEndpointKind::ALL.map(|kind| {
         format!(
@@ -179,7 +179,7 @@ fn database_option_errors_do_not_disclose_payloads() {
 }
 
 #[test]
-fn rejected_option_values_name_their_key_and_the_accepted_form() {
+fn rejected_values_name_their_key_and_accepted_form() {
     const SECRET: &str = "option-payload-secret-sentinel";
     let mut database = new_database();
     for (option, value, accepted_form) in [

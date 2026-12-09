@@ -53,7 +53,7 @@ fn run_proxy_test_child(endpoint: &str, proxy: &str, no_proxy: Option<&str>) {
     command
         .args([
             "--exact",
-            "config::tests::proxy::user_oauth_token_exchange_honors_https_proxy_and_no_proxy",
+            "config::tests::proxy::token_exchanges_honor_the_proxy_environment",
         ])
         .env(PROXY_TEST_CHILD, "1")
         .env(PROXY_TEST_ENDPOINT, endpoint);
@@ -84,7 +84,7 @@ fn run_proxy_test_child(endpoint: &str, proxy: &str, no_proxy: Option<&str>) {
 /// The token endpoints are not Google hosts, so the child sets
 /// `bigquery.allow_untrusted_endpoint`, as any caller using a test server must.
 #[test]
-fn user_oauth_token_exchange_honors_https_proxy_and_no_proxy() {
+fn token_exchanges_honor_the_proxy_environment() {
     if std::env::var_os(PROXY_TEST_CHILD).is_some() {
         let runtime = crate::runtime::new_runtime().unwrap();
         let _guard = runtime.enter();

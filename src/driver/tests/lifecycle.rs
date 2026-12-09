@@ -17,7 +17,7 @@ fn driver_propagates_one_runtime_to_databases() {
 /// runtime with workers, through either constructor, and must not disturb the inherited one or
 /// reuse its connection pools.
 #[test]
-fn a_forked_child_opens_databases_on_a_runtime_of_its_own() {
+fn a_forked_child_gets_its_own_runtime() {
     let mut driver = BigQueryDriver::try_new().unwrap();
     for options in [None, Some(Vec::new())] {
         let inherited = crate::runtime::orphaned_runtime();
@@ -35,7 +35,7 @@ fn a_forked_child_opens_databases_on_a_runtime_of_its_own() {
 }
 
 #[test]
-fn anonymous_mock_configuration_builds_every_client_and_invalidates_atomically() {
+fn changing_an_option_replaces_every_client() {
     let mut database = new_database();
     database.config.authentication_type = AuthenticationType::Anonymous;
     let endpoints = &mut database.config.endpoints;
@@ -60,7 +60,7 @@ fn anonymous_mock_configuration_builds_every_client_and_invalidates_atomically()
 }
 
 #[test]
-fn warmed_job_clients_keep_their_configuration_after_database_changes() {
+fn existing_clients_keep_their_configuration() {
     use crate::rest::jobs::JobReference;
     use crate::test_support::http::{capture_requests, ok};
 
@@ -95,7 +95,7 @@ fn warmed_job_clients_keep_their_configuration_after_database_changes() {
 /// A database opened after another closed reuses the connection its REST pool left idle, as one
 /// per Python DB-API `connect()` does, while two open together keep connections of their own.
 #[test]
-fn a_database_reuses_the_connections_a_closed_one_left_idle() {
+fn a_database_reuses_a_closed_ones_connections() {
     use crate::rest::request::{Request, send};
     use crate::test_support::http::{SerialRuntime, keep_alive_server};
 

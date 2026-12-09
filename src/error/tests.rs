@@ -71,7 +71,7 @@ fn job_error_caps_the_service_supplied_error_list() {
 /// `stopped` covers both a requested cancel and a `jobTimeoutMs` expiry, told apart only by the
 /// message. Timeout wording under any other reason changes nothing.
 #[test]
-fn job_error_reads_a_stopped_job_that_timed_out_as_a_timeout() {
+fn a_stopped_job_that_timed_out_is_a_timeout() {
     let timed_out = "Job execution was cancelled: Job timed out after 2 sec";
     let cancelled = "Job execution was cancelled: User requested cancellation";
     for (reason, message, expected) in [
@@ -90,7 +90,7 @@ fn job_error_reads_a_stopped_job_that_timed_out_as_a_timeout() {
 /// load's bad data, which is no syntax error, and other reasons keep the all-NUL the header asks
 /// for.
 #[test]
-fn structured_fields_and_sqlstate_follow_what_the_service_sent() {
+fn details_and_sqlstate_follow_the_first_error() {
     let class_42 = SQLSTATE_SYNTAX_ERROR_OR_ACCESS_RULE_VIOLATION;
     for (entry, location, sqlstate) in [
         (proto("invalidQuery", "query", "no such name"), true, class_42),
@@ -111,7 +111,7 @@ fn structured_fields_and_sqlstate_follow_what_the_service_sent() {
 
 /// Only what trying again could fix is `IO`.
 #[test]
-fn an_unreadable_file_is_the_callers_mistake_unless_a_retry_could_help() {
+fn an_unreadable_file_is_io_if_a_retry_could_help() {
     use std::io::ErrorKind as Kind;
 
     for (kind, expected) in [
@@ -133,7 +133,7 @@ fn an_unreadable_file_is_the_callers_mistake_unless_a_retry_could_help() {
 /// An entry without a message keeps its `reason:` prefix, which dbt 2.0 matches on, and
 /// does not claim a job failed: REST rejections render their entries the same way.
 #[test]
-fn an_entry_without_a_message_keeps_its_reason_prefix() {
+fn an_error_without_a_message_keeps_its_reason() {
     assert_eq!(
         format_error_proto(&proto("notFound", "", "")),
         "notFound: BigQuery gave no message"
@@ -142,7 +142,7 @@ fn an_entry_without_a_message_keeps_its_reason_prefix() {
 
 /// The job name appears in the message and as a detail beside the reason and location.
 #[test]
-fn a_failed_job_names_itself_in_the_message_and_the_details() {
+fn a_failed_job_is_named_in_message_and_details() {
     let reference = JobReference::new("billing-project", Some("US"), "adbc_job_1".to_owned());
     let errors = [proto("invalidQuery", "query", "Unrecognized name: colum")];
 
@@ -170,7 +170,7 @@ fn a_failed_job_names_itself_in_the_message_and_the_details() {
 /// query BigQuery answered without creating a job has none to name, and both map like an
 /// unrecognized reason.
 #[test]
-fn a_failure_without_error_entries_keeps_what_identity_it_has() {
+fn a_job_failure_without_errors_names_the_job() {
     let reference = JobReference::new("billing-project", None, "adbc_job_1".to_owned());
     let converted = job_error(CONTEXT, Some(&reference), &[]);
     assert_eq!(
@@ -192,7 +192,7 @@ fn a_failure_without_error_entries_keeps_what_identity_it_has() {
 }
 
 #[test]
-fn a_job_link_preserves_adbc_fields_and_is_only_appended_once() {
+fn a_job_link_is_added_once() {
     let reference = JobReference::new("billing-project", Some("europe-west1"), "job_1".to_owned());
     let mut source = error("polling failed", Status::IO);
     source.vendor_code = 123;
@@ -237,7 +237,7 @@ fn a_remedy_is_appended_ahead_of_the_console_link() {
 }
 
 #[test]
-fn job_links_require_a_complete_reference_and_escape_url_components() {
+fn job_links_need_a_whole_reference() {
     for reference in [
         None,
         Some(JobReference::new("project", None, "job".to_owned())),

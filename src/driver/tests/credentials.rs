@@ -43,7 +43,7 @@ fn a_connection_keeps_its_credential_out_of_debug_output() {
 /// An empty credential option clears it, so it must not trip the unused-credential rejection or
 /// authenticate as anybody.
 #[test]
-fn empty_credential_options_are_not_treated_as_configured() {
+fn empty_credential_options_are_unset() {
     let database = database_with(&[
         (Key::AuthenticationType, "anonymous"),
         (Key::AuthenticationCredentials, ""),
@@ -65,7 +65,7 @@ fn empty_credential_options_are_not_treated_as_configured() {
 }
 
 #[test]
-fn user_authentication_builds_shared_clients_and_redacts_secrets() {
+fn user_authentication_redacts_its_secrets() {
     let mut database = database_with(&[
         (Key::ProjectId, "oauth-project"),
         (Key::AuthenticationType, "user_authentication"),
@@ -147,7 +147,7 @@ fn impersonation_requires_a_target_and_valid_duration() {
 /// A static access token is a secret: settable through the dbt 2.0 alias, never readable, and
 /// used exactly as configured, never replaced by the ambient identity.
 #[test]
-fn temporary_access_token_is_write_only_and_opens_connections() {
+fn a_temporary_access_token_is_write_only() {
     const SECRET: &str = "temporary-access-token-secret-sentinel";
 
     let mut database = database_with(&[
@@ -173,7 +173,7 @@ fn temporary_access_token_is_write_only_and_opens_connections() {
 }
 
 #[test]
-fn external_account_accepts_dbt_profile_options_and_preserves_execution_principal() {
+fn external_account_options_have_dbt_aliases() {
     let mut database = database_with(&[("adbc.bigquery.sql.project_id", "wif-project")]);
     let runtime = database.runtime.clone();
     let _guard = runtime.enter();

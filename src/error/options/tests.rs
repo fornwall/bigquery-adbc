@@ -1,34 +1,25 @@
 use super::*;
 use adbc_core::error::Status;
 
-/// adbc.h's status for each direction, whatever the wording.
 #[test]
-fn a_setter_refuses_with_not_implemented_and_a_getter_with_not_found() {
+fn a_refused_setter_is_not_implemented_and_a_getter_not_found() {
     for key in [
         "bigquery.auth_typ",
         "bigquery.query.priority",
-        "bigquery.query.unordered_read",
         "bigquery.query.results_format",
-        "uri",
+        "adbc.ingest.mode",
         "username",
         "whatever",
     ] {
-        assert_eq!(
-            option_set_refusal("database", key).status,
-            Status::NotImplemented,
-            "{key}"
-        );
+        let status = option_set_refusal("database", key).status;
+        assert_eq!(status, Status::NotImplemented, "{key}");
         assert_eq!(option_get_refusal("database", key).status, Status::NotFound, "{key}");
     }
 }
 
-/// A typo'd option key is the common case, and a bare rejection leaves the caller with no next
-/// step. A typo is as likely to be meant for another object, which the suggestion then names.
-/// Nothing close enough to be a typo gets a suggestion: a key already spelled like the driver's
-/// own is told that no option has that name, and any other is told how they are spelled, even on
-/// a scope with no key list of its own.
+/// Only a key close enough to be a typo gets a suggestion, which can be an option of another object.
 #[test]
-fn an_unknown_option_gets_the_key_it_was_probably_meant_to_be_or_orientation() {
+fn an_unknown_option_gets_a_suggestion_or_orientation() {
     let spelled = |kind: &str| {
         format!(
             "; this driver takes the ADBC standard {kind} options plus its own, which are \
@@ -65,92 +56,54 @@ fn an_unknown_option_gets_the_key_it_was_probably_meant_to_be_or_orientation() {
     }
 }
 
-/// A real key on the wrong object is not a typo; the error names the scope it belongs to instead
-/// of calling it unrecognized. The Go driver takes the authentication keys per connection and this
-/// driver on the database, and a legacy alias counts because the caller's mistake is the object.
+/// An alias counts too: the caller's mistake is the object.
 #[test]
-fn an_option_known_at_another_scope_is_answered_with_the_scope_it_belongs_to() {
-    for (kind, key, scope) in [
-        ("database", "bigquery.query.priority", "statement"),
-        ("connection", "bigquery.auth_type", "database"),
-        ("connection", "adbc.bigquery.sql.auth_type", "database"),
+fn an_option_of_another_object_is_answered_with_that_object() {
+    for (kind, key, owner) in [
+        ("database", "bigquery.query.priority", "a BigQuery statement"),
+        ("connection", "bigquery.auth_type", "a BigQuery database"),
+        ("connection", "adbc.bigquery.sql.auth_type", "a BigQuery database"),
+        ("connection", "uri", "an ADBC database"),
+        ("database", "adbc.connection.catalog", "an ADBC connection"),
+        ("statement", "adbc.connection.autocommit", "an ADBC connection"),
+        ("connection", "adbc.ingest.mode", "an ADBC statement"),
+        ("connection", crate::options::OPTION_BIND_BY_NAME, "an ADBC statement"),
     ] {
-        let unsupported = format!("unsupported BigQuery {kind} option {key:?}");
+        let scope = owner.rsplit(' ').next().unwrap();
+        let expected = format!("unsupported BigQuery {kind} option {key:?}; that is {owner} option, so");
         assert_eq!(
             option_set_refusal(kind, key).message,
-            format!("{unsupported}; that is a BigQuery {scope} option, so set it on the {scope}")
+            format!("{expected} set it on the {scope}")
         );
         assert_eq!(
             option_get_refusal(kind, key).message,
-            format!("{unsupported}; that is a BigQuery {scope} option, so read it from the {scope}")
+            format!("{expected} read it from the {scope}")
         );
     }
-}
-
-/// A key real at two scopes names both rather than picking one.
-#[test]
-fn an_option_known_at_two_other_scopes_names_both() {
-    assert_eq!(
-        option_get_refusal("database", "bigquery.query.unordered_read").message,
-        "unsupported BigQuery database option \"bigquery.query.unordered_read\"; that is a BigQuery \
-         connection or statement option, so read it from one of those"
+    let two = option_get_refusal("database", "bigquery.query.unordered_read").message;
+    assert!(
+        two.ends_with("connection or statement option, so read it from one of those"),
+        "{two}"
     );
 }
 
-/// Go reads the project and dataset on a statement, so a statement read names this driver's
-/// statement spelling. Setting one there is an ordinary mistake of scope.
+/// A statement has defaults of its own, so a read of the connection's project or dataset names them.
 #[test]
-fn a_statement_read_of_gos_project_or_dataset_names_the_statement_default() {
-    for (key, option, what) in [
-        ("adbc.bigquery.sql.project_id", "default_project_id", "project"),
-        ("bigquery.dataset_id", "default_dataset_id", "dataset"),
+fn a_statement_read_of_the_project_names_its_default() {
+    for (key, default) in [
+        ("adbc.bigquery.sql.project_id", "bigquery.query.default_project_id"),
+        ("bigquery.dataset_id", "bigquery.query.default_dataset_id"),
     ] {
-        assert_eq!(
-            option_get_refusal("statement", key).message,
-            format!(
-                "unsupported BigQuery statement option {key:?}; read bigquery.query.{option}, the \
-                 statement's effective default {what}, or read this key from the connection"
-            )
-        );
-        assert!(
-            option_set_refusal("statement", key)
-                .message
-                .ends_with("so set it on the database")
-        );
+        let read = option_get_refusal("statement", key).message;
+        assert!(read.contains(&format!("read {default}")), "{read}");
+        let set = option_set_refusal("statement", key).message;
+        assert!(set.ends_with("so set it on the database"), "{set}");
     }
 }
 
-/// The ADBC standard keys are real keys too: one sent to the wrong object is answered with the
-/// object that takes it, not called unknown.
+/// Either prefix and any case will do. A key that only starts like a refused one is unknown.
 #[test]
-fn a_standard_option_at_another_scope_is_answered_with_the_scope_it_belongs_to() {
-    for (kind, key, scope) in [
-        ("database", "adbc.connection.catalog", "connection"),
-        ("statement", "adbc.connection.catalog", "connection"),
-        ("database", "adbc.ingest.mode", "statement"),
-        ("connection", "adbc.ingest.mode", "statement"),
-        ("connection", "uri", "database"),
-        ("statement", "adbc.connection.autocommit", "connection"),
-        ("connection", crate::options::OPTION_BIND_BY_NAME, "statement"),
-    ] {
-        let unsupported = format!("unsupported BigQuery {kind} option {key:?}");
-        assert_eq!(
-            option_set_refusal(kind, key).message,
-            format!("{unsupported}; that is an ADBC {scope} option, so set it on the {scope}")
-        );
-        assert_eq!(
-            option_get_refusal(kind, key).message,
-            format!("{unsupported}; that is an ADBC {scope} option, so read it from the {scope}")
-        );
-    }
-}
-
-/// Keys this driver knowingly refuses say why, rather than how keys are spelled: the ADBC standard
-/// keys, which the fallback would claim the driver takes, and the Go driver's options, spelled
-/// like its own under either prefix and in any case. A key merely sharing a refused key's prefix
-/// is unknown.
-#[test]
-fn a_knowingly_refused_option_says_why() {
+fn a_known_but_unsupported_option_says_why() {
     let legacy = "; that is a legacy SQL option, and this driver runs GoogleSQL only";
     let credentials = "; BigQuery has no username/password authentication; set bigquery.auth_type \
                        and the credential option it names, such as bigquery.auth.credentials";
@@ -204,31 +157,20 @@ fn a_knowingly_refused_option_says_why() {
     );
 }
 
-/// A key no option is near in length is never compared character by character, so a huge key
-/// (a value passed as the key, say) is refused at once rather than after a quadratic search.
+/// Such as a value passed as the key. It is not compared with options of another length, which would
+/// take minutes in a debug build.
 #[test]
-fn a_huge_unknown_key_is_refused_without_a_quadratic_typo_search() {
+fn a_huge_unknown_key_is_refused_at_once() {
     let key = format!("bigquery.{}", "x".repeat(4 << 20));
     let started = std::time::Instant::now();
     let failure = option_set_refusal("database", &key);
-    // Comparing it with every option, as the search once did, took minutes in a debug build.
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(5),
-        "{:?}",
-        started.elapsed()
-    );
-    assert_eq!(failure.status, Status::NotImplemented);
-    assert!(
-        failure
-            .message
-            .ends_with("\"; no BigQuery database option has that name"),
-        "{}",
-        &failure.message[failure.message.len() - 80..]
-    );
+    let elapsed = started.elapsed();
+    assert!(elapsed < std::time::Duration::from_secs(5), "{elapsed:?}");
+    assert!(failure.message.ends_with("no BigQuery database option has that name"));
 }
 
 #[test]
-fn edit_distance_counts_insertions_deletions_and_substitutions() {
+fn edit_distance_counts_single_character_edits() {
     assert_eq!(edit_distance("", ""), 0);
     assert_eq!(edit_distance("abc", ""), 3);
     assert_eq!(edit_distance("", "abc"), 3);

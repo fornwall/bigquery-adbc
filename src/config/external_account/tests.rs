@@ -89,7 +89,7 @@ fn sts_response() -> serde_json::Value {
 }
 
 #[test]
-fn external_account_posts_opaque_form_exchanges_jwt_and_shares_cached_headers() {
+fn the_form_is_posted_and_the_token_shared() {
     let (endpoint, server) = capture_requests(vec![
         ok(json!({"access_token":"idp.jwt-token", "id_token":"wrong-token"})),
         (200, sts_response()),
@@ -143,7 +143,7 @@ fn external_account_posts_opaque_form_exchanges_jwt_and_shares_cached_headers() 
 }
 
 #[test]
-fn external_account_validates_urls_without_echoing_credentials() {
+fn malformed_urls_are_refused_but_not_echoed() {
     for value in [
         "not-a-url-secret",
         "http://idp.example/token",
@@ -183,7 +183,7 @@ fn external_account_validates_urls_without_echoing_credentials() {
 }
 
 #[test]
-fn external_account_rejects_bad_idp_responses_without_exposing_body_or_url() {
+fn bad_responses_are_refused_but_not_echoed() {
     let runtime = crate::runtime::new_runtime().unwrap();
     for (status, response) in [
         (401, json!({"error_description":REQUEST_DATA})),
@@ -215,7 +215,7 @@ fn external_account_rejects_bad_idp_responses_without_exposing_body_or_url() {
 /// which credential could not mint, so the remedy names this authentication type's options rather
 /// than Application Default Credentials.
 #[test]
-fn a_refused_sts_exchange_is_redacted_and_keeps_the_external_account_remedy() {
+fn a_refused_exchange_is_explained_but_not_echoed() {
     let (endpoint, server) = capture_requests(vec![
         ok(json!({"access_token":"secret-subject-token"})),
         (
@@ -258,7 +258,7 @@ fn an_unavailable_identity_provider_is_an_io_failure() {
 }
 
 #[test]
-fn an_unreachable_identity_provider_is_an_io_failure_without_exposing_the_url() {
+fn an_unreachable_identity_provider_is_an_io_failure() {
     crate::runtime::new_runtime().unwrap().block_on(async {
         let source = mint_failure("http://127.0.0.1:1").await;
         assert!(source.is_transient());
@@ -279,7 +279,7 @@ fn an_unreachable_identity_provider_is_an_io_failure_without_exposing_the_url() 
 /// `is_connect`. A permanent verdict would end upstream's token cache refresh loop, so one dropped
 /// connection would fail every later query in the process.
 #[test]
-fn external_account_identity_provider_errors_classify_retryability() {
+fn outages_are_transient_and_refusals_permanent() {
     let runtime = crate::runtime::new_runtime().unwrap();
     for (status, transient) in [
         (Some(408), true),
@@ -304,7 +304,7 @@ fn external_account_identity_provider_errors_classify_retryability() {
 }
 
 #[test]
-fn external_account_retries_transient_identity_provider_failure() {
+fn a_transient_provider_failure_is_retried() {
     let (endpoint, server) = capture_requests(vec![
         (503, json!({"error_description": "temporary provider failure"})),
         ok(json!({"access_token": "recovered-subject-token"})),
@@ -333,7 +333,7 @@ fn external_account_retries_transient_identity_provider_failure() {
 }
 
 #[test]
-fn external_account_rejects_oversized_identity_provider_response() {
+fn an_oversized_provider_response_is_refused() {
     let (endpoint, server) = capture_requests(vec![ok(json!({"access_token":"x".repeat(1024 * 1024)}))]);
     crate::runtime::new_runtime().unwrap().block_on(async {
         let error = mint_failure(&endpoint).await;
@@ -344,7 +344,7 @@ fn external_account_rejects_oversized_identity_provider_response() {
 }
 
 #[test]
-fn external_account_does_not_follow_identity_provider_redirects() {
+fn provider_redirects_are_not_followed() {
     let (redirect, target) = capture_requests_until_stopped(vec![ok(json!({}))]);
     let (endpoint, server) = redirect_once(307, format!("{redirect}/capture-secret"));
     crate::runtime::new_runtime().unwrap().block_on(async {
@@ -360,7 +360,7 @@ fn external_account_does_not_follow_identity_provider_redirects() {
 /// auto-advance, which would otherwise jump to the IdP client's connect and request timeouts
 /// while a mock response is in flight; the clock therefore moves only when the test says so.
 #[test]
-fn external_account_refreshes_subject_and_google_tokens_without_rebuilding_credentials() {
+fn a_refresh_requests_both_tokens_again() {
     let mut short_lived = sts_response();
     short_lived["expires_in"] = json!(5);
     let mut refreshed = sts_response();

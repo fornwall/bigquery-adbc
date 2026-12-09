@@ -77,7 +77,7 @@ fn assert_adc_quota_projects() {
 
 /// A subprocess isolates both ADC discovery and the environment variable from parallel tests.
 #[test]
-fn explicit_adc_quota_project_overrides_environment_on_requests() {
+fn a_configured_quota_project_overrides_adc() {
     if std::env::var_os(ADC_CHILD).is_some() {
         assert_adc_quota_projects();
         return;
@@ -88,7 +88,7 @@ fn explicit_adc_quota_project_overrides_environment_on_requests() {
         child
             .args([
                 "--exact",
-                "config::tests::quota_project::explicit_adc_quota_project_overrides_environment_on_requests",
+                "config::tests::quota_project::a_configured_quota_project_overrides_adc",
             ])
             .env(ADC_CHILD, "1")
             .env("GOOGLE_APPLICATION_CREDENTIALS", file.path());

@@ -9,7 +9,7 @@ use crate::test_support::http::ok;
 /// configuration refreshes three times: as it is built, when the impersonation layer first asks
 /// for the source token, and for the request; the last two from a rebuilt source.
 #[test]
-fn impersonation_uses_the_configured_source_and_preserves_its_failure() {
+fn a_refused_source_does_not_fall_back_to_adc() {
     use crate::test_support::errors::{assert_failure, assert_message_omits};
 
     let (endpoint, server) = crate::test_support::http::capture_requests(vec![
@@ -93,7 +93,7 @@ fn impersonated_document(endpoint: &str) -> serde_json::Value {
 /// built, and asks for its first token, as a connection opens: a grant that lands before the
 /// first request must let that request through, with the source token minted again.
 #[test]
-fn an_impersonation_refused_when_the_connection_opened_succeeds_once_granted() {
+fn impersonation_succeeds_once_it_is_granted() {
     let (endpoint, server) = crate::test_support::http::capture_requests(vec![
         token_grant("source-token"),
         crate::test_support::http::google_rejection(
@@ -131,7 +131,7 @@ fn an_impersonation_refused_when_the_connection_opened_succeeds_once_granted() {
 /// `generateAccessToken` takes each delegate as `projects/-/serviceAccounts/{email}` and IAM
 /// refuses a bare email, which is what the option carries; upstream sends delegates verbatim.
 #[test]
-fn impersonation_delegates_are_sent_as_iam_resource_names() {
+fn delegates_are_sent_as_resource_names() {
     let (endpoint, server) = crate::test_support::http::capture_requests(vec![
         token_grant("source-token"),
         ok(serde_json::json!({"accessToken": "target-token", "expireTime": "2099-01-01T00:00:00Z"})),
@@ -159,11 +159,9 @@ fn impersonation_delegates_are_sent_as_iam_resource_names() {
     );
 }
 
-/// An impersonated credential refreshes with both the default and an explicit lifetime, without
-/// being rebuilt, rather than becoming a static one-hour token (the Go driver's 41c8703). The
-/// server's expiry, rather than the requested lifetime, determines when to refresh.
+/// The expiry that the server returns decides when to refresh, not the lifetime requested.
 #[test]
-fn impersonation_refreshes_with_default_and_explicit_lifetimes() {
+fn impersonated_tokens_refresh_for_any_lifetime() {
     use google_cloud_auth::credentials::CacheableResource;
     use serde_json::json;
 
