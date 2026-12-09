@@ -44,6 +44,7 @@ fn credentials(settings: &DatabaseConfig, endpoint: &str) -> Credentials {
             .build()
             .unwrap(),
         CredentialLayer::Authentication(BigQueryAuthenticationType::ExternalAccount),
+        &[],
     )
 }
 

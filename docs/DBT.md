@@ -54,7 +54,9 @@ Profile methods `oauth`, `service-account`, `service-account-json`, `oauth-secre
 `external-oauth-wif` select ADC, JSON key file, inline JSON, OAuth tokens and external-account
 credentials respectively. Discrete WIF treats the identity provider's access token as a JWT by
 default. The impersonated identity uses the configured quota project and may need permission to
-consume services there. See [authentication scopes](REFERENCE.md#authentication-scopes) and
+consume services there. Without `scopes` in the profile, dbt sends BigQuery and Drive scopes that
+`gcloud auth application-default login` does not grant by default; the driver leaves them out for
+user credentials. See [authentication scopes](REFERENCE.md#authentication-scopes) and
 [endpoint overrides](REFERENCE.md#endpoint-overrides).
 
 ## Statement operations

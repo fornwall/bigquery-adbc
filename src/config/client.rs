@@ -1,6 +1,7 @@
 //! Build shared credentials with error redaction, optional impersonation and recovery from a
 //! refused token exchange.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,7 +22,7 @@ use super::rejections::{application_default_credentials_failure, credential_file
 use super::secret::Secret;
 use super::{ClientConfiguration, DatabaseConfig};
 use crate::error::{CredentialLayer, driver_defect, invalid_argument};
-use crate::{BigQueryAuthenticationType, BigQueryDatabaseOption};
+use crate::{BigQueryAuthenticationType, BigQueryCredentialsType, BigQueryDatabaseOption};
 
 impl ClientConfiguration {
     pub(crate) fn build(settings: &DatabaseConfig) -> Result<Self> {
@@ -45,10 +46,10 @@ impl ClientConfiguration {
             let adc_file = settings
                 .authentication_type
                 .is_application_default()
-                .then(application_default_credentials_file);
+                .then(|| application_default_credentials_file().is_some());
             credentials = recovering_credentials(credentials, move || {
                 if let Some(file) = adc_file
-                    && application_default_credentials_file() != file
+                    && application_default_credentials_file().is_some() != file
                 {
                     return Err(application_default_credentials_moved(file));
                 }
@@ -80,11 +81,12 @@ impl ClientConfiguration {
 fn base_layer(settings: &DatabaseConfig, document: Option<&str>) -> Result<(Credentials, Option<Arc<str>>)> {
     let (mut credentials, execution_principal) = match settings.authentication_type {
         BigQueryAuthenticationType::Default | BigQueryAuthenticationType::ApplicationDefault => {
-            let builder = with_quota_and_scopes!(
-                DefaultCredentialsBuilder::default(),
-                settings,
-                with_scopes(settings.configured_scopes())
-            );
+            let mut scopes = settings.configured_scopes();
+            // Read the file only when its type decides the scopes.
+            if !scopes.is_empty() && settings.scopes.is_empty() && application_default_credentials_are_a_users() {
+                scopes = settings.user_document_scopes();
+            }
+            let builder = with_quota_and_scopes!(DefaultCredentialsBuilder::default(), settings, scopes, with_scopes);
             let credentials = builder.build().map_err(|_| {
                 application_default_credentials_failure(std::env::var_os("GOOGLE_APPLICATION_CREDENTIALS").as_deref())
             })?;
@@ -123,6 +125,7 @@ fn base_layer(settings: &DatabaseConfig, document: Option<&str>) -> Result<(Cred
         credentials = redacted_credentials(
             credentials,
             CredentialLayer::Authentication(settings.authentication_type),
+            settings.configured_scopes(),
         );
     }
     Ok((credentials, execution_principal))
@@ -141,20 +144,20 @@ fn impersonation_layer(source: Credentials, settings: &DatabaseConfig, target: &
     // Wrapped for every source: upstream puts the `generateAccessToken` response body into its
     // error, and a refused grant or lifetime is impersonation's failure. A source failure keeps
     // its own attribution.
-    Ok(redacted_credentials(layer, CredentialLayer::Impersonation))
+    Ok(redacted_credentials(layer, CredentialLayer::Impersonation, &[]))
 }
 
-/// Whether Application Default Credentials come from a file rather than the metadata server, as
-/// the auth library decides: `GOOGLE_APPLICATION_CREDENTIALS` names one whether or not it exists,
-/// and otherwise only the file `gcloud` writes counts if it exists.
+/// The file Application Default Credentials come from, or `None` for the metadata server, as the
+/// auth library decides: `GOOGLE_APPLICATION_CREDENTIALS` names one whether or not it exists, and
+/// otherwise only the file `gcloud` writes counts if it exists.
 ///
 /// A rebuild after a refusal discovers ADC again, so a new `gcloud auth application-default
 /// login` takes effect, but it must not switch source: once `gcloud auth application-default
 /// revoke` removes the file, the metadata server would answer off Google Cloud with a transient
 /// failure the token cache retries for the database's life, in place of the refusal.
-fn application_default_credentials_file() -> bool {
-    if std::env::var_os("GOOGLE_APPLICATION_CREDENTIALS").is_some() {
-        return true;
+fn application_default_credentials_file() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("GOOGLE_APPLICATION_CREDENTIALS") {
+        return Some(path.into());
     }
     let root = if cfg!(windows) { "APPDATA" } else { "HOME" };
     let file = if cfg!(windows) {
@@ -162,7 +165,25 @@ fn application_default_credentials_file() -> bool {
     } else {
         ".config/gcloud/application_default_credentials.json"
     };
-    std::env::var_os(root).is_some_and(|root| std::path::Path::new(&root).join(file).exists())
+    let path = PathBuf::from(std::env::var_os(root)?).join(file);
+    path.exists().then_some(path)
+}
+
+/// Whether Application Default Credentials are a user's sign-in, an `authorized_user` document.
+///
+/// The auth library picks the credential type itself and does not report it, so this reads the
+/// file separately. It reads only a regular file: reading a pipe would leave the library nothing.
+/// Anything unreadable is left for the library to report.
+fn application_default_credentials_are_a_users() -> bool {
+    #[derive(serde::Deserialize)]
+    struct Document {
+        r#type: String,
+    }
+    application_default_credentials_file()
+        .filter(|path| path.is_file())
+        .and_then(|path| read_credential_file(path.to_str()?, false).ok())
+        .and_then(|document| serde_json::from_str::<Document>(&document).ok())
+        .is_some_and(|document| document.r#type == BigQueryCredentialsType::AuthorizedUser.as_str())
 }
 
 /// Why a refused ADC credential is kept rather than rebuilt from another source.

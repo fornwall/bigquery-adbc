@@ -27,18 +27,21 @@ use super::rejections::{
     unsuitable_subject_token_file_from_uri, untrusted_document_destination,
 };
 
-/// Applies the quota project and effective base scopes to a credential builder.
+/// Applies the quota project and `$scopes`, unless empty, to a credential builder.
 ///
-/// A macro because the builder types share no trait. The scope setter is an argument because a
-/// service-account key spells scopes as an access specifier and every other builder as a list.
+/// A macro because the builder types share no trait. A service-account key spells scopes as an
+/// access specifier and every other builder as a list, so `$setter` optionally names a conversion.
 macro_rules! with_quota_and_scopes {
-    ($builder:expr, $settings:expr, $scopes:ident($argument:expr)) => {{
+    ($builder:expr, $settings:expr, $scopes:expr, $setter:ident $(($convert:path))?) => {{
         let mut builder = $builder;
         if let Some(project) = $settings.quota_project.as_deref() {
             builder = builder.with_quota_project_id(project);
         }
-        if $settings.configured_scopes().next().is_some() {
-            builder = builder.$scopes($argument);
+        let scopes: &[std::sync::Arc<str>] = $scopes;
+        if !scopes.is_empty() {
+            let scopes = scopes.iter().map(AsRef::<str>::as_ref);
+            $(let scopes = $convert(scopes);)?
+            builder = builder.$setter(scopes);
         }
         builder
     }};
@@ -174,7 +177,8 @@ pub(super) fn build_user_authentication_credentials(settings: &DatabaseConfig) -
     let mut builder = with_quota_and_scopes!(
         UserAccountCredentialsBuilder::new(authorized_user),
         settings,
-        with_scopes(settings.configured_scopes())
+        settings.configured_scopes(),
+        with_scopes
     );
     if let Some(token_uri) = user.access_token_endpoint.as_deref() {
         builder = builder.with_token_uri(token_uri);
@@ -408,8 +412,8 @@ fn check_credential_sources(settings: &DatabaseConfig, document: &Value) -> Resu
 pub(super) fn build_json_credentials(settings: &DatabaseConfig, json: &str) -> Result<(Credentials, Option<Arc<str>>)> {
     /// Builds `$builder` from the parsed JSON, configured like every other credential builder.
     macro_rules! json_credentials {
-        ($builder:ty, $value:expr, $scopes:ident($argument:expr)) => {
-            with_quota_and_scopes!(<$builder>::new($value), settings, $scopes($argument)).build()
+        ($builder:ty, $value:expr, $scopes:expr, $($setter:tt)+) => {
+            with_quota_and_scopes!(<$builder>::new($value), settings, $scopes, $($setter)+).build()
         };
     }
     // Only the error's position is reported: the full serde message quotes what it choked on.
@@ -484,22 +488,26 @@ pub(super) fn build_json_credentials(settings: &DatabaseConfig, json: &str) -> R
         BigQueryCredentialsType::ServiceAccount => json_credentials!(
             ServiceAccountCredentialsBuilder,
             value,
-            with_access_specifier(AccessSpecifier::from_scopes(settings.configured_scopes()))
+            settings.configured_scopes(),
+            with_access_specifier(AccessSpecifier::from_scopes)
         ),
         BigQueryCredentialsType::AuthorizedUser => json_credentials!(
             UserAccountCredentialsBuilder,
             value,
-            with_scopes(settings.configured_scopes())
+            settings.user_document_scopes(),
+            with_scopes
         ),
         BigQueryCredentialsType::ImpersonatedServiceAccount => json_credentials!(
             ImpersonatedCredentialsBuilder,
             value,
-            with_scopes(settings.configured_scopes())
+            settings.configured_scopes(),
+            with_scopes
         ),
         BigQueryCredentialsType::ExternalAccount => json_credentials!(
             ExternalAccountCredentialsBuilder,
             value,
-            with_scopes(settings.configured_scopes())
+            settings.configured_scopes(),
+            with_scopes
         ),
     };
     // In place of the dropped builder error, the fields the library requires of each type.

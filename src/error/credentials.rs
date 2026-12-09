@@ -1,6 +1,8 @@
 //! Why a Google Cloud credential could not mint an access token, and what the caller has to
 //! change about the credential they configured.
 
+use std::sync::Arc;
+
 use adbc_core::error::{Error, Status};
 use google_cloud_gax::error::CredentialsError;
 use google_cloud_gax::error::Error as GoogleError;
@@ -44,6 +46,8 @@ pub(crate) struct CredentialFailure {
     source: Option<Box<dyn std::error::Error + Send + Sync + 'static>>,
     /// Whether the redacted failure was a Google Workspace reauthentication demand.
     reauthentication: bool,
+    /// The configured scopes, when the redacted failure was the token service refusing them.
+    refused_scopes: Option<String>,
     /// An unavailable token service is not a verdict on the credential.
     unavailable: Option<TokenServiceFailure>,
 }
@@ -58,6 +62,7 @@ impl CredentialFailure {
             layer,
             source,
             reauthentication: false,
+            refused_scopes: None,
             unavailable,
         }
     }
@@ -67,6 +72,19 @@ impl CredentialFailure {
     /// and needs its own remedy since no credential setting fixes it.
     pub(crate) fn noting_reauthentication(mut self, redacted: &(dyn std::error::Error + 'static)) -> Self {
         self.reauthentication = chain(redacted).any(|error| error.to_string().contains("invalid_rapt"));
+        self
+    }
+
+    /// Record `scopes` if `redacted`, the failure this replaces, is the token service refusing them
+    /// (`invalid_scope`). Google does not say which one it refused, and the credential itself works.
+    pub(crate) fn noting_refused_scopes(
+        mut self,
+        redacted: &(dyn std::error::Error + 'static),
+        scopes: &[Arc<str>],
+    ) -> Self {
+        if !scopes.is_empty() && chain(redacted).any(|error| error.to_string().contains("invalid_scope")) {
+            self.refused_scopes = Some(scopes.join(", "));
+        }
         self
     }
 }
@@ -130,6 +148,10 @@ pub(super) fn credentials_failure(context: &str, source: &GoogleError) -> Option
     }
     let remedy = match failure {
         Some(failure) if failure.reauthentication => REAUTHENTICATION_REMEDY.to_owned(),
+        Some(CredentialFailure {
+            refused_scopes: Some(scopes),
+            ..
+        }) => refused_scopes_remedy(scopes),
         failure => credential_remedy(failure.map(|failure| failure.layer)),
     };
     Some(error(format!("{context}: {remedy}{detail}"), Status::Unauthenticated))
@@ -140,6 +162,17 @@ const REAUTHENTICATION_REMEDY: &str = "Google Workspace requires the credentials
      sign in again (invalid_rapt); obtain fresh user credentials, such as with `gcloud auth \
      application-default login`, or use a service account, which reauthentication policies do \
      not cover (https://support.google.com/a/answer/9368756)";
+
+/// The credential works, but not with every scope in `scopes`.
+fn refused_scopes_remedy(scopes: &str) -> String {
+    format!(
+        "the token service refused the requested OAuth scopes (invalid_scope): {scopes}; set {}, or \
+         {} when that is unset, to scopes the credentials were granted, or sign in again granting \
+         these",
+        BigQueryDatabaseOption::AuthenticationScopes.as_str(),
+        BigQueryDatabaseOption::ImpersonationScopes.as_str(),
+    )
+}
 
 /// What to check for a credential that could not mint an access token, naming the options the
 /// caller set. `temporary_access_token` and `anonymous` never mint, so they cannot reach here.

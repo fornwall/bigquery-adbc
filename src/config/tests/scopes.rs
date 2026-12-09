@@ -16,6 +16,9 @@ const CLOUD_SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
 const DRIVE_SCOPE: &str = "https://www.googleapis.com/auth/drive";
 const ADC_CHILD: &str = "BIGQUERY_ADBC_SCOPE_TEST_CHILD";
 
+/// Google refuses a refresh that names an ungranted scope, and dbt sends its scopes unasked, so a
+/// user's credential document gets only explicit ones. dbt's fork of the Go driver does send dbt's
+/// scopes with a refresh token configured through options, and so does this driver.
 #[test]
 fn user_refresh_requests_send_the_configured_scope_subset() {
     let runtime = crate::runtime::new_runtime().unwrap();
@@ -25,9 +28,10 @@ fn user_refresh_requests_send_the_configured_scope_subset() {
         BigQueryAuthenticationType::JsonCredentialString,
         BigQueryAuthenticationType::JsonCredentialFile,
     ] {
+        let options = authentication_type == BigQueryAuthenticationType::UserAuthentication;
         for (fallback, explicit, expected) in [
             ("", "", None),
-            (DBT_SCOPES, "", Some(DBT_SCOPES)),
+            (DBT_SCOPES, "", options.then_some(DBT_SCOPES)),
             (DBT_SCOPES, DRIVE_SCOPE, Some(DRIVE_SCOPE)),
         ] {
             let (endpoint, server) = capture_requests(vec![token_grant("user-token")]);
@@ -54,6 +58,110 @@ fn user_refresh_requests_send_the_configured_scope_subset() {
             assert!(requests[0].body.get("scopes").is_none());
         }
     }
+}
+
+/// Both places the auth library looks for an ADC file, each in a child process because ADC is
+/// process-wide.
+#[test]
+fn user_adc_refresh_requests_send_only_explicit_scopes() {
+    if let Some(path) = std::env::var_os(ADC_CHILD) {
+        for (explicit, expected) in [("", None), (DRIVE_SCOPE, Some(DRIVE_SCOPE))] {
+            let (endpoint, server) = capture_requests(vec![token_grant("user-token"), table_resource()]);
+            let mut document = authorized_user_json();
+            document["token_uri"] = json!(format!("{endpoint}/token"));
+            std::fs::write(&path, document.to_string()).unwrap();
+            read_table_schema(&[
+                (
+                    "adbc.bigquery.sql.auth_type",
+                    "adbc.bigquery.sql.auth_type.auth_bigquery",
+                ),
+                ("adbc.bigquery.sql.project_id", "data-project"),
+                ("adbc.bigquery.sql.api_endpoint", endpoint.as_str()),
+                ("bigquery.allow_untrusted_endpoint", "true"),
+                ("adbc.bigquery.sql.impersonate.scopes", DBT_SCOPES),
+                ("bigquery.auth.scopes", explicit),
+            ]);
+            let requests = server.served(2);
+            assert_eq!(requests[0].body.get("scope").and_then(Value::as_str), expected);
+            assert_eq!(requests[1].header("authorization"), Some("Bearer user-token"));
+        }
+        return;
+    }
+    let (root, directory) = if cfg!(windows) {
+        ("APPDATA", "gcloud")
+    } else {
+        ("HOME", ".config/gcloud")
+    };
+    let home = std::env::temp_dir().join(format!("bigquery-adbc-scope-home-{}", std::process::id()));
+    let path = home.join(directory).join("application_default_credentials.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let outputs = [false, true].map(|from_variable| {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "config::tests::scopes::user_adc_refresh_requests_send_only_explicit_scopes",
+            ])
+            .env(ADC_CHILD, &path)
+            .env_remove("GOOGLE_APPLICATION_CREDENTIALS")
+            .env_remove("GOOGLE_CLOUD_QUOTA_PROJECT");
+        if from_variable {
+            child.env("GOOGLE_APPLICATION_CREDENTIALS", &path);
+        } else {
+            child.env(root, &home);
+        }
+        child.output().unwrap()
+    });
+    let _ = std::fs::remove_dir_all(&home);
+    for output in outputs {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+/// Google's answer to an ungranted scope names neither the scope nor the option it came from, and
+/// its body is redacted, so the error lists what was requested instead of faulting the credential.
+#[test]
+fn refused_scopes_are_named_in_place_of_the_credential_remedy() {
+    let runtime = crate::runtime::new_runtime().unwrap();
+    let _guard = runtime.enter();
+    let failure = |scopes: &str| {
+        // The refused credential is rebuilt once, which is refused again.
+        let refusal = json!({"error": "invalid_scope", "error_description": "sentinel"});
+        let (endpoint, server) = capture_requests(vec![(400, refusal); 2]);
+        let mut config = user_authentication_via(&endpoint, true);
+        config.impersonation.scopes = scopes.split(',').filter(|s| !s.is_empty()).map(Arc::from).collect();
+        let credentials = ClientConfiguration::build(&config).unwrap().credentials;
+        let source = runtime
+            .block_on(credentials.headers(http::Extensions::new()))
+            .unwrap_err();
+        server.served(2);
+        crate::error::google_error("query failed", google_cloud_gax::error::Error::authentication(source))
+    };
+
+    let refused = failure(DBT_SCOPES);
+    assert_eq!(refused.status, Status::Unauthenticated);
+    assert_eq!(
+        refused.message,
+        format!(
+            "query failed: the token service refused the requested OAuth scopes (invalid_scope): {}; \
+             set bigquery.auth.scopes, or bigquery.impersonate.scopes when that is unset, to scopes \
+             the credentials were granted, or sign in again granting these",
+            DBT_SCOPES.replace(',', ", ")
+        )
+    );
+
+    // Without configured scopes there are none to name, so the credential's own remedy stands.
+    let unscoped = failure("").message;
+    assert!(
+        unscoped.contains("the refresh token in bigquery.auth.refresh_token"),
+        "{unscoped}"
+    );
+    assert!(!unscoped.contains("sentinel"), "{unscoped}");
 }
 
 fn signing_key() -> String {

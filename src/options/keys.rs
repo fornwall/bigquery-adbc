@@ -119,9 +119,10 @@ string_enum! {
         ),
         /// Comma-separated OAuth scopes the configured credentials are minted with. When unset
         /// and no impersonation layer is configured, `bigquery.impersonate.scopes` supplies the
-        /// base scopes; otherwise the credential's default applies: `cloud-platform` for service
-        /// accounts, or the original consent grant for user credentials, which can request a
-        /// subset of their consented scopes.
+        /// base scopes, except for a user's Application Default Credentials or JSON document;
+        /// otherwise the credential's default applies: `cloud-platform` for service accounts, or
+        /// the original consent grant for user credentials, which can request a subset of their
+        /// consented scopes.
         ///
         /// Shapes the credential `bigquery.auth_type` builds, including Application Default
         /// Credentials and every JSON credential type. With an impersonation layer, this configures
@@ -205,7 +206,9 @@ string_enum! {
             String
         ),
         /// Comma-separated OAuth scopes for the impersonated token. Without an impersonation
-        /// layer, also the base credential's fallback when `bigquery.auth.scopes` is unset.
+        /// layer, also the base credential's fallback when `bigquery.auth.scopes` is unset, except
+        /// for a user's Application Default Credentials or JSON document, whose refresh Google
+        /// refuses if it names a scope outside the consent grant.
         ///
         /// Discrete external-account credentials use this fallback even with an impersonation
         /// layer. Scopes alone do not turn impersonation on, because dbt 2.0 sets them on

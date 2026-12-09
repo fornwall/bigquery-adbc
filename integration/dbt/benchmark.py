@@ -117,9 +117,6 @@ query-comment: "bigquery-adbc performance {{ env_var('DBT_PERF_RUN_ID') }}"
     performance:
       type: bigquery
       method: oauth
-      # dbt's default scopes include BigQuery and Drive, which gcloud's ordinary ADC grant lacks,
-      # and this driver requests them when refreshing user credentials.
-      scopes: ["https://www.googleapis.com/auth/cloud-platform"]
       project: "{{ env_var('BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT') }}"
       dataset: "{{ env_var('DBT_BIGQUERY_SCHEMA') }}"
       location: "{{ env_var('DBT_BIGQUERY_LOCATION') }}"

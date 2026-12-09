@@ -100,7 +100,9 @@ their consent grant and can request a subset. Drive-backed external tables also 
 `https://www.googleapis.com/auth/drive`.
 
 Without impersonation, base credentials use `bigquery.auth.scopes`, then
-`bigquery.impersonate.scopes`, then their defaults. With an impersonation target, auth scopes
+`bigquery.impersonate.scopes`, then their defaults. User credentials from ADC or a JSON document
+skip `bigquery.impersonate.scopes`, which dbt always sends: Google refuses a token refresh that
+names a scope outside the consent grant. With an impersonation target, auth scopes
 apply to the source and impersonation scopes to the final token. The source keeps its default
 when auth scopes are unset, except discrete external-account credentials also fall back to
 impersonation scopes.

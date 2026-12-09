@@ -17,6 +17,23 @@ use crate::support::{
     scratch_table, scratch_tables, set_option,
 };
 
+/// dbt sends these scopes on every connection whose profile names none. An ordinary `gcloud auth
+/// application-default login` grants neither BigQuery nor Drive, and Google refuses a refresh that
+/// names either; other ADC types can mint all four.
+#[test]
+#[ignore = "requires Google Cloud ADC and access to the integration project"]
+fn dbts_default_scopes_work_with_application_default_credentials() {
+    crate::backend::require_real_bigquery();
+    let scopes = ["bigquery", "cloud-platform", "drive", "userinfo.email"]
+        .map(|scope| format!("https://www.googleapis.com/auth/{scope}"))
+        .join(",");
+    let mut connection = connect_with([
+        db_option(BigQueryDatabaseOption::ProjectId, project()),
+        db_option(BigQueryDatabaseOption::ImpersonationScopes, scopes),
+    ]);
+    assert_eq!(query_i64(&mut connection, "SELECT 1"), 1);
+}
+
 /// BigQuery resolves a numeric project to its assigned ID in returned job references. Both
 /// query submission APIs and option-only jobs must keep working after that canonicalization.
 #[test]

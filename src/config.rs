@@ -87,7 +87,8 @@ pub(crate) struct DatabaseConfig {
     /// OAuth scopes the credential the authentication type selects is minted with.
     ///
     /// When empty and no impersonation layer is configured, [`ImpersonationConfig::scopes`]
-    /// supplies dbt's base scopes. Otherwise an empty list leaves the credential builder's default.
+    /// supplies dbt's base scopes, except to a user's credential document. Otherwise an empty list
+    /// leaves the credential builder's default.
     pub(crate) scopes: Vec<Arc<str>>,
     pub(crate) impersonation: ImpersonationConfig,
     pub(crate) location: Option<Arc<str>>,
@@ -119,13 +120,24 @@ pub(crate) struct ClientConfiguration {
 impl DatabaseConfig {
     /// Explicit base scopes win. Without an impersonation layer, dbt's scope option also applies
     /// to the base credential; a target's scopes must not restrict the source token used for IAM.
-    fn configured_scopes(&self) -> impl Iterator<Item = &str> {
-        let scopes = if self.scopes.is_empty() && !self.impersonation.is_configured() {
+    fn configured_scopes(&self) -> &[Arc<str>] {
+        if self.scopes.is_empty() && !self.impersonation.is_configured() {
             &self.impersonation.scopes
         } else {
             &self.scopes
-        };
-        scopes.iter().map(|scope| scope.as_ref())
+        }
+    }
+
+    /// The scopes for an `authorized_user` document, from ADC or a JSON credential: only explicit
+    /// base scopes.
+    ///
+    /// dbt sends its scope option on every connection, by default with BigQuery and Drive, which an
+    /// ordinary `gcloud auth application-default login` does not grant. The token endpoint refuses
+    /// a refresh that names any ungranted scope, while one without scopes returns the whole grant,
+    /// so the fallback could only fail or narrow the token. Go's auth library never sends scopes
+    /// on this refresh (G143).
+    fn user_document_scopes(&self) -> &[Arc<str>] {
+        &self.scopes
     }
 
     /// Reject combinations where a configured credential would be silently ignored.

@@ -2,6 +2,7 @@
 //! that records which of the database's credentials the failure belongs to.
 
 use std::fmt;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -27,11 +28,17 @@ const TOKEN_TIMEOUT: Duration = Duration::from_secs(120);
 /// does IAM's structured refusal of an impersonation exchange ([`iam_refusal`]).
 ///
 /// The wrapper also records `layer`, which `crate::error` uses to choose a remedy, so a failed
-/// service-account key is not answered with ADC advice.
-pub(crate) fn redacted_credentials(credentials: Credentials, layer: CredentialLayer) -> Credentials {
+/// service-account key is not answered with ADC advice. `scopes` are the configured ones to name
+/// if the token service refuses them.
+pub(crate) fn redacted_credentials(
+    credentials: Credentials,
+    layer: CredentialLayer,
+    scopes: &[Arc<str>],
+) -> Credentials {
     Credentials::from(RedactedTokenExchangeCredentials {
         credentials,
         layer,
+        scopes: scopes.into(),
         stalled: AtomicBool::new(false),
     })
 }
@@ -39,6 +46,7 @@ pub(crate) fn redacted_credentials(credentials: Credentials, layer: CredentialLa
 struct RedactedTokenExchangeCredentials {
     credentials: Credentials,
     layer: CredentialLayer,
+    scopes: Box<[Arc<str>]>,
     /// Whether the last request timed out. Retries would only rejoin the same blocked refresh, so
     /// until one succeeds they look once for a token instead of waiting.
     stalled: AtomicBool,
@@ -64,7 +72,7 @@ impl CredentialsProvider for RedactedTokenExchangeCredentials {
         let headers = tokio::time::timeout(limit, self.credentials.headers(extensions)).await;
         self.stalled.store(headers.is_err(), Ordering::Relaxed);
         match headers {
-            Ok(headers) => headers.map_err(|source| redact(source, self.layer)),
+            Ok(headers) => headers.map_err(|source| redact(source, self.layer, &self.scopes)),
             Err(_) => Err(CredentialsError::from_source(
                 true,
                 CredentialFailure::new(
@@ -91,7 +99,7 @@ impl CredentialsProvider for RedactedTokenExchangeCredentials {
 /// A failure already carrying a [`CredentialFailure`] came through an inner wrapper, from the
 /// source credential beneath impersonation. It is already redacted and correctly attributed, so it
 /// is returned untouched.
-fn redact(source: CredentialsError, layer: CredentialLayer) -> CredentialsError {
+fn redact(source: CredentialsError, layer: CredentialLayer, scopes: &[Arc<str>]) -> CredentialsError {
     if crate::error::chain(&source).any(|candidate| candidate.is::<CredentialFailure>()) {
         return source;
     }
@@ -122,7 +130,9 @@ fn redact(source: CredentialsError, layer: CredentialLayer) -> CredentialsError 
     };
     CredentialsError::from_source(
         transient,
-        CredentialFailure::new(layer, safe, unavailable).noting_reauthentication(&source),
+        CredentialFailure::new(layer, safe, unavailable)
+            .noting_reauthentication(&source)
+            .noting_refused_scopes(&source, scopes),
     )
 }
 
@@ -232,10 +242,10 @@ mod tests {
             (CredentialLayer::Impersonation, Status::IO),
         ] {
             let source = CredentialsError::from_source(true, std::io::Error::other("secret-url"));
-            let redacted = redact(source, layer);
+            let redacted = redact(source, layer, &[]);
             assert!(redacted.is_transient());
             // A source failure must keep its classification through an outer impersonation layer.
-            let redacted = redact(redacted, CredentialLayer::Impersonation);
+            let redacted = redact(redacted, CredentialLayer::Impersonation, &[]);
             for cause in crate::error::chain(&redacted) {
                 assert!(!format!("{cause:?} {cause}").contains("secret-url"));
             }
@@ -280,6 +290,7 @@ mod tests {
         let credentials = redacted_credentials(
             Credentials::from(Stalled(recovered.clone())),
             CredentialLayer::Authentication(BigQueryAuthenticationType::Default),
+            &[],
         );
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
@@ -327,6 +338,7 @@ mod tests {
         let redacted = redact(
             source,
             CredentialLayer::Authentication(BigQueryAuthenticationType::UserAuthentication),
+            &[],
         );
         let message = crate::error::google_error("query failed", GoogleError::authentication(redacted)).message;
         assert!(message.contains("sign in again (invalid_rapt)"), "{message}");
@@ -348,7 +360,7 @@ mod tests {
             "failed to fetch token",
             GoogleError::http(403, HeaderMap::new(), payload),
         );
-        let redacted = redact(source, CredentialLayer::Impersonation);
+        let redacted = redact(source, CredentialLayer::Impersonation, &[]);
         let failure = crate::error::google_error("query failed", GoogleError::authentication(redacted));
         // The refusal's `google.rpc.Status` sits on the scrubbed chain, not on the failure the
         // client reported, so none of its details are forwarded; the message is its one channel.

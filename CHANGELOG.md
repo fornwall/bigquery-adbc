@@ -9,6 +9,10 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   does.
 - The driver uses rustls 0.23.48, which prefers P-384 over X25519 for key exchange. Its *ring*
   provider has no post-quantum key exchange; see [limitations](docs/LIMITATIONS.md).
+- User credentials from Application Default Credentials or a JSON document no longer request the
+  scopes in `bigquery.impersonate.scopes`. dbt sends them on every connection, so a dbt profile
+  without `scopes` failed with an ordinary `gcloud auth application-default login`. When a token
+  service refuses configured scopes, the error lists them.
 
 ## [0.8.0] - 2026-11-30
 
