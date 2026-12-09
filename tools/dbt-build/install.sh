@@ -5,17 +5,13 @@
 #
 # Adapted from dbt's installer, crates/dbt-common/assets/install.sh at dbt-labs/dbt commit
 # 327f5269737bfec2440f10e07702f8280dfec1e9, Copyright 2026 dbt Labs, Inc., licensed under the
-# Apache License, Version 2.0. Changes: it downloads from bigquery-adbc's releases and checks them
-# against dbt-SHA256SUMS; it names the binary dbt-bigquery-adbc, so that it does not replace dbt;
-# it reads the latest version from GitHub instead of with jq; it drops dbt-db-runner, dbt-lsp, the
-# dbt logo and the dbtf alias; --to is not deprecated, because `system update` uses it; a shell it
-# cannot configure no longer fails an installation that succeeded; it reads no option or temporary
-# path from the environment; and its code is restructured and condensed.
+# Apache License, Version 2.0. Changed to install bigquery-adbc's releases, checked against their
+# dbt-SHA256SUMS, as dbt-bigquery-adbc beside dbt, and restructured.
 set -eu
 
 # sh imports the environment as variables, so an inherited td would be what cleanup removes, and an
 # inherited prefix or version would choose the installation.
-version="" package=dbt target="" prefix="" dest="" update=false td="" tmp_file=""
+version="" target="" prefix="" dest="" update=false td="" tmp_file=""
 
 cleanup() {
     [ -z "$td" ] || rm -rf "$td"
@@ -54,7 +50,6 @@ Options:
   --prefix PREFIX    Install under PREFIX: $BINARY in PREFIX/bin, its driver in PREFIX/lib/bigquery-adbc
                      (default: \$HOME/.local)
   --to DEST          Install $BINARY into DEST, without its drivers
-  --package PACKAGE  Select package set [dbt]
   --help, -h         Show this help text
 EOF
 }
@@ -66,13 +61,12 @@ while [ $# -gt 0 ]; do
         help
         exit 0
         ;;
-    --version | --package | -p | --target | --prefix | --to)
+    --version | --target | --prefix | --to)
         case ${2:-} in
         '' | --*) err_and_exit "$1 requires a value" ;;
         esac
         case $1 in
         --version) version=$2 ;;
-        --package | -p) package=$2 ;;
         --target) target=$2 ;;
         --prefix) prefix=$2 ;;
         --to) dest=$2 ;;
@@ -84,9 +78,6 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-if [ "$package" != dbt ]; then
-    err_and_exit "Invalid package name: $package - bigquery-adbc publishes only dbt"
-fi
 if [ -n "$prefix" ] && [ -n "$dest" ]; then
     err_and_exit "--prefix and --to cannot be combined"
 fi
@@ -182,11 +173,7 @@ fi
 tar -C "$td" -xzf "$td/$name.tar.gz" ||
     err_and_exit "Failed to extract package. The downloaded archive appears to be invalid."
 
-# 0.4.0 named the binary dbt.
 binary=$td/$name/$BINARY
-if [ ! -f "$binary" ]; then
-    binary=$td/$name/dbt
-fi
 [ -f "$binary" ] || err_and_exit "Binary $BINARY missing from archive"
 
 # Copies a file beside its destination, then renames it into place, so that a failure leaves the
@@ -220,15 +207,8 @@ if [ -n "$current_version" ]; then
 fi
 
 show_path_instructions() {
-    log_grey ""
-    log_grey "NOTE: $dest may not be in your PATH."
-    log_grey "To add it permanently, run one of these commands depending on your shell:"
-    log_grey "  For bash/zsh: echo 'export PATH=\"\$PATH:$dest\"' >> ~/.bashrc  # or ~/.zshrc"
-    log_grey ""
-    log_grey "To use $BINARY in this session immediately, run:"
-    log_grey "    export PATH=\"\$PATH:$dest\""
-    log_grey ""
-    log_grey "Then restart your terminal or run 'source ~/.bashrc' (or equivalent) for permanent changes"
+    log "NOTE: $1. To run $BINARY by name, add $dest to your PATH, as with:"
+    log "    export PATH=\"\$PATH:$dest\""
 }
 
 # Adds dest to PATH in the shell's startup file, with the line dbt's installer adds, unless the file
@@ -239,15 +219,13 @@ setup_shell_config() {
     bash) config_file=$HOME/.bashrc line="export PATH=\"\$PATH:$dest\"" ;;
     fish) config_file=$HOME/.config/fish/config.fish line="fish_add_path $dest" ;;
     *)
-        log_grey "NOTE: Failed to identify config file."
-        show_path_instructions
+        show_path_instructions "Failed to identify your shell's startup file"
         return
         ;;
     esac
     if ! grep -F -q "$line" "$config_file" 2>/dev/null; then
         if ! printf '\n# Added by the bigquery-adbc dbt installer\n%s\n' "$line" >>"$config_file"; then
-            log_grey "NOTE: Failed to modify $config_file."
-            show_path_instructions
+            show_path_instructions "Failed to modify $config_file"
             return
         fi
         log_grey "Added $dest to PATH in $config_file"
@@ -255,10 +233,8 @@ setup_shell_config() {
     case ":$PATH:" in
     *":$dest:"*) ;;
     *)
-        log "To use $BINARY in this session, run:"
+        log "New terminal sessions find $BINARY. To use it in this one, run:"
         log "    source $config_file"
-        log ""
-        log "The PATH change will be permanent for new terminal sessions."
         ;;
     esac
 }

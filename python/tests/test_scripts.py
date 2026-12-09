@@ -688,7 +688,6 @@ def test_dbt_installer_verifies_download_before_installing(
         ["--version"],
         ["--target"],
         ["--to"],
-        ["--package"],
     ],
 )
 def test_dbt_installer_rejects_invalid_arguments_before_network_access(tmp_path: Path, args: list[str]) -> None:
@@ -711,7 +710,6 @@ def test_dbt_installer_ignores_variables_from_the_environment(tmp_path: Path, db
         "prefix": str(tmp_path / "inherited-prefix"),
         "version": "9.9.9",
         "target": "unsupported-target",
-        "package": "unsupported-package",
     }
     binary = tmp_path / ".local/bin/dbt-bigquery-adbc"
     for expected in ("Successfully installed", "already installed"):
