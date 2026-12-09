@@ -39,20 +39,21 @@ itself, see [contributing](../CONTRIBUTING.md) and the [architecture](ARCHITECTU
 
 ## Rust API
 
-Releases from 0.8.0 publish the Rust crate to [crates.io](https://crates.io/crates/bigquery-adbc).
-Its API is unstable, and a minor release may break it. Use the `adbc_core` version from
-[Cargo.toml](../Cargo.toml) so the trait types match, and lock the dependencies.
+Releases from 0.8.0 publish the crate to [crates.io](https://crates.io/crates/bigquery-adbc). Its
+API is unstable, and a minor release may break it. The
+[crate documentation](https://docs.rs/bigquery-adbc) describes it with examples.
 
-```toml
-bigquery-adbc = { version = "0.8", default-features = false }
-adbc_core = "0.25.0"
-```
+`BigQueryDatabase::open` and `BigQueryDatabase::builder` open a database, and the methods of
+`BigQueryConnection` run SQL, bind named parameters, ingest batches and control transactions. They
+use the same implementation as the `adbc_core` traits, so the other pages apply to them too. Use the
+traits for statement options, listings and cancellation. The option keys and values are enums in the
+`options` module, and the schema metadata keys constants in `metadata`. The crate re-exports
+`adbc_core`, `arrow_array` and `arrow_schema` in the versions it uses.
 
-Disabling default features omits the C ABI. Cargo feature unification also applies the driver's
-`release_max_level_off` logging settings and ASCII-only `idna_adapter` pin to the host application.
+Rust programs should disable the default features, which add the C ABI and, through Cargo's feature
+unification, compile `log` and `tracing` events out of the whole program's release builds. The
+ASCII-only `idna_adapter` pin applies to the whole program either way.
 
 The API is synchronous. From async code use `spawn_blocking` or a multithreaded Tokio runtime.
 A blocking call in a current-thread runtime panics. When called within Tokio, remote cancellation
-runs in the background and failures appear in diagnostics. The [Rust example](../examples/query.rs)
-opens a database and reads Arrow batches. The option key enums are `BigQueryDatabaseOption`,
-`BigQueryConnectionOption` and `BigQueryStatementOption`.
+runs in the background and its failures appear only in the [log](ERRORS.md#logging).

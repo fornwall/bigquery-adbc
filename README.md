@@ -36,29 +36,22 @@ Python 3.11 or newer is required. `fetch_arrow_table()` returns the result as Ar
 ```toml
 [dependencies]
 bigquery-adbc = { version = "0.8", default-features = false }
-adbc_core = "0.25.0"
 ```
 
 The library is named `adbc_driver_bigquery`. Its default features add the C ABI, which Rust
-callers don't need. Use the driver's `adbc_core` version so the trait types match.
+programs don't need.
 
 ```rust
-use adbc_core::options::{OptionDatabase, OptionValue};
-use adbc_core::{Connection, Database, Driver, Statement};
-use adbc_driver_bigquery::BigQueryDriver;
+use adbc_driver_bigquery::BigQueryDatabase;
 
-let mut driver = BigQueryDriver::try_new()?;
-let database = driver.new_database_with_opts([(
-    OptionDatabase::Uri,
-    OptionValue::String("bigquery:///my-project".into()),
-)])?;
-let mut connection = database.new_connection()?;
-let mut statement = connection.new_statement()?;
-statement.set_sql_query("SELECT 1 AS n")?;
-for batch in statement.execute()? {
-    println!("{} rows", batch?.num_rows());
+let connection = BigQueryDatabase::open("bigquery:///my-project")?.connect()?;
+for batch in connection.query("SELECT 1 AS n")? {
+    println!("{:?}", batch?.columns());
 }
 ```
+
+The [crate documentation](https://docs.rs/bigquery-adbc) covers authentication, parameters,
+ingestion, transactions and use from async code.
 
 ## C and other languages
 

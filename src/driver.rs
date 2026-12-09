@@ -2,6 +2,7 @@
 //!
 //! The option surface lives in [`options`] and URI parsing in [`uri`].
 
+mod builder;
 mod options;
 mod uri;
 
@@ -18,16 +19,15 @@ use crate::connection::BigQueryConnection;
 use crate::rest::client::IdlePools;
 use crate::runtime::{SharedRuntime, new_runtime};
 
+pub use builder::BigQueryDatabaseBuilder;
 #[cfg(feature = "ffi")]
 pub(crate) use options::database_option_kind;
 
-/// The entry point for the BigQuery ADBC driver.
+/// The ADBC driver object, which opens databases through the [`Driver`] trait.
 ///
-/// Each driver owns one Tokio multi-thread runtime, shared by every object descended from it, so
-/// the C entry points keep a single driver for the whole process.
-///
-/// There is no `Default`: building the runtime can fail, and [`try_new`](Self::try_new) reports
-/// that instead of panicking across the C ABI. A clone shares the runtime.
+/// [`BigQueryDatabase::open`] and [`BigQueryDatabase::builder`] create a driver themselves. Create
+/// one to open several databases that share its worker threads, or for code written against the ADBC
+/// traits. A clone shares the threads too.
 #[derive(Clone, Debug)]
 pub struct BigQueryDriver {
     runtime: SharedRuntime,
@@ -36,7 +36,8 @@ pub struct BigQueryDriver {
 }
 
 impl BigQueryDriver {
-    /// Create a driver and its shared Tokio runtime.
+    /// Creates a driver and starts its worker threads, which stop once the driver and everything
+    /// opened from it are dropped.
     pub fn try_new() -> Result<Self> {
         crate::diag::init();
         Ok(Self {
@@ -74,16 +75,17 @@ impl Driver for BigQueryDriver {
     }
 }
 
-/// An ADBC database: BigQuery configuration and one generation of lazily-created clients.
+/// The configuration of the BigQuery project to use, which opens connections.
 ///
-/// Connections share the generation's clients and connection pools. A client-affecting option
-/// discards the generation, and the next connection builds a new one from the configuration;
-/// connections already opened keep their internally consistent prior generation.
+/// Connections share the database's credentials and network connections. Changing an option through
+/// the [`Optionable`] trait affects connections opened afterwards.
 #[derive(Debug)]
 pub struct BigQueryDatabase {
     runtime: SharedRuntime,
     idle_pools: Arc<IdlePools>,
     config: DatabaseConfig,
+    /// Built from `config` for the first connection. An option that affects the clients clears this,
+    /// so the next connection builds new ones and connections already open keep theirs.
     clients: OnceLock<Arc<ClientState>>,
     /// The last `uri` the caller set, with its credential values redacted so the standard option
     /// can be read back. Still a [`Secret`], so a parameter that escaped redaction cannot reach a

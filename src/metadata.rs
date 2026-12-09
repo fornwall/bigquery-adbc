@@ -7,21 +7,6 @@
 //! **Schema metadata** on a query result describes the job that produced it: [`QUERY_ID`] and the
 //! statistics BigQuery reported. Values are strings, counts in decimal, and a statistic BigQuery
 //! did not report has no key.
-//!
-//! ```no_run
-//! use adbc_driver_bigquery::adbc_core::{Connection, Statement};
-//! use adbc_driver_bigquery::{BigQueryConnection, metadata};
-//!
-//! # fn run(connection: &mut BigQueryConnection) -> adbc_driver_bigquery::adbc_core::error::Result<()> {
-//! let mut statement = connection.new_statement()?;
-//! statement.set_sql_query("SELECT * FROM my_dataset.my_table")?;
-//! let reader = statement.execute()?;
-//! let schema = reader.schema();
-//! println!("job {:?}", schema.metadata().get(metadata::QUERY_ID));
-//! println!("{:?} bytes billed", schema.metadata().get(metadata::TOTAL_BYTES_BILLED));
-//! # Ok(())
-//! # }
-//! ```
 
 /// Field metadata: the column's GoogleSQL type, such as `INT64`, `JSON` or `ARRAY<STRING>`.
 ///

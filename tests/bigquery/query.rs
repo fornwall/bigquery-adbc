@@ -2,15 +2,15 @@
 
 use std::collections::BTreeMap;
 
+use adbc_core::Statement;
 use adbc_core::error::Status;
-use adbc_core::options::OptionConnection;
-use adbc_core::{Connection, Statement};
+use adbc_core::options::{IngestMode, OptionConnection};
 use adbc_driver_bigquery::BigQueryConnection;
 use adbc_driver_bigquery::metadata;
 use adbc_driver_bigquery::options::{BigQueryStatementOption, CreateDisposition, QueryPriority, WriteDisposition};
 use arrow_array::{
     Array, BinaryArray, BooleanArray, Decimal128Array, Decimal256Array, Float64Array, Int64Array, ListArray,
-    RecordBatchReader, StructArray, Time64MicrosecondArray,
+    RecordBatchIterator, RecordBatchReader, StructArray, Time64MicrosecondArray, record_batch,
 };
 use arrow_buffer::{IntervalMonthDayNano, i256};
 use arrow_schema::{DataType, IntervalUnit, TimeUnit};
@@ -19,10 +19,39 @@ use crate::cancellation::CANCELLABLE_QUERY;
 use crate::support::{
     DropTable, SCRATCH_DATASET, assert_harvested_job_statistics, assert_matches_dry_run, bool_at, connect,
     connect_at_location, connect_with_dataset, connect_with_dataset_at, count_rows, date_at, date_value,
-    execute_failure, execute_sql, i64_at, int64_column, interval_at, list_at, prepare_query, project, query_batch,
-    query_i64, read_all, read_single_i64, scratch_fixture, scratch_table, set_option, str_at, str_value, struct_at,
-    ts_at, ts_value, typed,
+    execute_failure, execute_sql, i64_at, int64_column, interval_at, list_at, only_batch, prepare_query, project,
+    query_batch, query_i64, read_all, read_single_i64, scratch_fixture, scratch_table, scratch_tables, set_option,
+    str_at, str_value, struct_at, ts_at, ts_value, typed,
 };
+
+/// The methods that need no ADBC trait: ingest, parameters, row counts, and a query result as the
+/// source of another ingest.
+#[test]
+#[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
+fn connection_methods_ingest_query_and_copy() {
+    let ([people, adults], _drop_tables) = scratch_tables(["methods", "methods_copy"]);
+    let connection = connect_with_dataset();
+    let batch = record_batch!(("name", Utf8, ["Ada", "Alan", "Tim"]), ("age", Int64, [36, 41, 9])).unwrap();
+    let schema = batch.schema();
+    let batches = RecordBatchIterator::new([Ok(batch)], schema);
+    assert_eq!(connection.ingest(&people, batches, IngestMode::Create).unwrap(), 3);
+
+    let parameters = record_batch!(("age", Int64, [18])).unwrap();
+    let result = connection
+        .query_with(&format!("SELECT * FROM {people} WHERE age >= @age"), parameters.clone())
+        .unwrap();
+    let qualified = format!("{SCRATCH_DATASET}.{adults}");
+    assert_eq!(
+        connection.ingest(&qualified, result, IngestMode::CreateAppend).unwrap(),
+        2
+    );
+
+    let update = format!("UPDATE {adults} SET age = age + 1 WHERE age > @age");
+    assert_eq!(connection.execute_with(&update, parameters).unwrap(), Some(2));
+    let total = connection.query(&format!("SELECT SUM(age) FROM {adults}")).unwrap();
+    assert_eq!(i64_at(&only_batch(total), 0), 79);
+    assert_eq!(connection.execute(&format!("DROP TABLE {people}")).unwrap(), None);
+}
 
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]

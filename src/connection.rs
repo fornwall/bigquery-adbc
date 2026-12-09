@@ -2,6 +2,7 @@
 //! partition reads.
 
 mod arrow;
+mod execute;
 mod info;
 mod namespace;
 mod objects;
@@ -49,9 +50,11 @@ use crate::types::schema::convert_schema;
 use table_metadata::{DatasetScan, ScannedTable, TableScan, table_metadata_error};
 use table_schema::{resolve_table_reference, table_schema_metadata};
 
-/// An ADBC connection: a current catalog and schema, transaction state, and the metadata calls.
+/// A connection, which runs SQL and ingests data.
 ///
-/// Connections from one [`BigQueryDatabase`](crate::BigQueryDatabase) share its clients.
+/// Threads can share a connection and run statements at the same time. While autocommit is disabled
+/// they also share its transaction. The [`Connection`] trait lists datasets, tables and columns, and
+/// creates statements with options of their own.
 #[derive(Debug)]
 pub struct BigQueryConnection {
     /// The connection-scoped execution state each new statement snapshots at creation, except for
@@ -282,11 +285,7 @@ impl Connection for BigQueryConnection {
     type StatementType = BigQueryStatement;
 
     fn new_statement(&mut self) -> Result<Self::StatementType> {
-        Ok(BigQueryStatement::new(
-            self.context.clone(),
-            self.namespace.clone(),
-            self.transaction.clone(),
-        ))
+        Ok(self.empty_statement())
     }
 
     fn get_cancel_handle(&self) -> Box<dyn CancelHandle> {
