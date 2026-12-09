@@ -1,7 +1,5 @@
-//! dbt 2.0's option-only BigQuery authorized-view operation.
-//!
-//! A view that reads another dataset must be listed in that dataset's access control list. dbt's
-//! `grant_access_to` model config sets this option. See `DBT.md`.
+//! The authorized-view update behind dbt's `grant_access_to` model config: a view that reads
+//! another dataset must be listed in that dataset's access control list.
 
 use std::collections::BTreeMap;
 
@@ -19,6 +17,7 @@ use crate::rest::json::{encode_failure, encode_json};
 use crate::rest::metadata::{DatasetId, MetadataClient, TableId};
 use crate::rest::model::TableReference;
 use crate::rest::retry::retryable_failure;
+use crate::statement::OptionOnlyOutcome;
 
 /// The datasets each resolved view is authorized on.
 ///
@@ -61,7 +60,7 @@ pub(crate) fn authorize_views(
     views: &[(QualifiedTableName, Vec<SourceDataset>)],
     context: &ExecutionContext,
     operation: &Operation,
-) -> Result<()> {
+) -> Result<OptionOnlyOutcome> {
     let client = context.state.metadata_client(&context.runtime)?;
     context.runtime.block_on(async {
         for (view, datasets) in views {
@@ -78,7 +77,7 @@ pub(crate) fn authorize_views(
                 Box::pin(authorize(&client, operation, view, dataset)).await?;
             }
         }
-        Ok(())
+        Ok(OptionOnlyOutcome::rows(Some(0)))
     })
 }
 

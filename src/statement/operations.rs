@@ -6,7 +6,7 @@ use adbc_core::error::Result;
 use arrow_array::{RecordBatch, RecordBatchIterator, RecordBatchReader};
 use arrow_schema::{Fields, Metadata, Schema};
 
-use crate::dbt::statement::{DbtExecution, DbtMode, OptionOnlyOperation};
+use crate::dbt::statement::{DbtExecution, DbtOperation};
 use crate::error::invalid_state;
 use crate::ingest::{execute_ingest, validate_ingest};
 use crate::metadata;
@@ -14,15 +14,38 @@ use crate::query::empty_reader;
 
 use super::BigQueryStatement;
 
-/// Mutually exclusive execution modes, selected by [`BigQueryStatement::enter_mode`].
+/// What a statement runs instead of a SQL query.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum StatementMode {
+pub(super) enum OptionOnlyOperation {
     /// An ADBC bulk ingest into `adbc.ingest.target_table`.
     Ingest,
-    /// A dbt operation.
-    Dbt(DbtMode),
-    /// A SQL query.
-    SqlQuery,
+    Dbt(DbtOperation),
+}
+
+impl OptionOnlyOperation {
+    /// The operation's name in error messages.
+    pub(super) fn subject(self) -> &'static str {
+        match self {
+            Self::Ingest => "bulk ingest",
+            Self::Dbt(operation) => operation.subject(),
+        }
+    }
+
+    /// The options that select the operation.
+    pub(super) fn options(self) -> &'static str {
+        match self {
+            Self::Ingest => "adbc.ingest.*",
+            Self::Dbt(operation) => operation.options(),
+        }
+    }
+
+    /// The schema of the rows this operation returns; `None` when it returns none.
+    pub(super) fn result_schema(self) -> Option<Schema> {
+        match self {
+            Self::Ingest => None,
+            Self::Dbt(operation) => operation.result_schema(),
+        }
+    }
 }
 
 pub(crate) struct OptionOnlyOutcome {
@@ -40,6 +63,14 @@ impl OptionOnlyOutcome {
         Self {
             rows_affected,
             job: None,
+            rows: None,
+        }
+    }
+
+    pub(crate) fn job(rows_affected: Option<i64>, job: String) -> Self {
+        Self {
+            rows_affected,
+            job: Some(job),
             rows: None,
         }
     }
@@ -70,7 +101,8 @@ impl OptionOnlyOutcome {
 
 impl BigQueryStatement {
     fn execute_ingest(&mut self) -> Result<i64> {
-        self.dbt.reject_pending_table_mutation("adbc.ingest.*")?;
+        self.dbt
+            .reject_pending_table_mutation(OptionOnlyOperation::Ingest.options())?;
         // Storage Write has no session, and BigQuery rejects the table DDL inside a transaction.
         // A dry run is refused too: it could only report this same failure.
         self.transaction.require_autocommit("bulk ingest")?;
@@ -94,7 +126,7 @@ impl BigQueryStatement {
         if self.ingest.target_table.is_some() {
             Some(OptionOnlyOperation::Ingest)
         } else {
-            self.dbt.active_operation()
+            self.dbt.active_operation().map(OptionOnlyOperation::Dbt)
         }
     }
 
@@ -102,38 +134,41 @@ impl BigQueryStatement {
         &mut self,
         operation: OptionOnlyOperation,
     ) -> Result<OptionOnlyOutcome> {
-        if operation == OptionOnlyOperation::Ingest {
-            let rows_affected = self.execute_ingest()?;
-            return Ok(OptionOnlyOutcome::rows(Some(rows_affected)));
+        match operation {
+            OptionOnlyOperation::Ingest => {
+                let rows_affected = self.execute_ingest()?;
+                Ok(OptionOnlyOutcome::rows(Some(rows_affected)))
+            }
+            OptionOnlyOperation::Dbt(operation) => self.dbt.execute(
+                operation,
+                &DbtExecution {
+                    context: &self.context,
+                    query_options: &self.query_options,
+                    transaction: &self.transaction,
+                    cancellation: &self.cancellation,
+                    sql: self.sql.as_deref(),
+                },
+            ),
         }
-        self.dbt.execute(
-            operation,
-            &DbtExecution {
-                context: &self.context,
-                query_options: &self.query_options,
-                transaction: &self.transaction,
-                cancellation: &self.cancellation,
-                sql: self.sql.as_deref(),
-            },
-        )
     }
 
-    /// Enters `mode`, clearing the options of every other execution mode.
+    /// Makes `selected` the statement's one execution mode, `None` being a SQL query, by clearing
+    /// the options and the query of every other.
     ///
-    /// Entering [`StatementMode::Ingest`] keeps the ingest target's catalog and schema, which the
-    /// caller is about to complete with a table name; every other mode clears the whole target
-    /// rather than leaving a stale catalog or schema behind for a later ingest.
-    pub(super) fn enter_mode(&mut self, mode: StatementMode) {
-        if mode != StatementMode::Ingest {
+    /// Selecting an ingest keeps its target's catalog and schema, which the caller is about to
+    /// complete with a table name; every other mode clears the whole target rather than leaving a
+    /// stale catalog or schema behind for a later ingest.
+    pub(super) fn enter_mode(&mut self, selected: Option<OptionOnlyOperation>) {
+        if selected != Some(OptionOnlyOperation::Ingest) {
             self.ingest.target_table = None;
             self.ingest.target_catalog = None;
             self.ingest.target_db_schema = None;
         }
-        self.dbt.enter_mode(match mode {
-            StatementMode::Dbt(mode) => Some(mode),
-            StatementMode::Ingest | StatementMode::SqlQuery => None,
+        self.dbt.keep_only(match selected {
+            Some(OptionOnlyOperation::Dbt(operation)) => Some(operation),
+            Some(OptionOnlyOperation::Ingest) | None => None,
         });
-        if mode != StatementMode::SqlQuery {
+        if selected.is_some() {
             self.sql = None;
         }
     }

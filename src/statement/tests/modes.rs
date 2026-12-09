@@ -36,9 +36,8 @@ fn setting_a_sql_query_clears_the_whole_ingest_target() {
     assert!(statement.ingest.target_db_schema.is_none());
 }
 
-/// `submit_python_job` finalizes its statements with a placeholder `SELECT 1`, since dbt
-/// 2.0 asserts a statement carries SQL or options. Only that exact statement is discarded; the
-/// dbt-labs fork dispatches on the options first and so silently drops any query.
+/// dbt finalizes a python-model statement with a placeholder `SELECT 1`. Only that exact
+/// statement is discarded; any other replaces the operation.
 #[test]
 fn the_select_one_placeholder_finalizes_a_python_model_while_real_sql_replaces_it() {
     let bucket = BqOption::WriteGcsBucket;

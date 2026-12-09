@@ -1,60 +1,36 @@
-//! dbt 2.0's option-only CSV seed ingestion adapter.
+//! The CSV seed load: one `jobs.insert` media upload of the file `adbc.bigquery.ingest.csv_filepath`
+//! names, with the schema `adbc.bigquery.ingest.csv_schema` declares.
+//!
+//! The upload has no whole-request deadline; reconciliation, polling, and cancellation use the
+//! normal JSON deadline.
 
-use adbc_core::error::Result;
-use arrow_schema::Field;
+use adbc_core::error::{Result, Status};
+use serde::Serialize;
 
+use super::csv_schema::load_schema;
+use super::jobs::{JobConfiguration, JobOperation, LoadOrCopyJob, in_job_location, wait_for_submitted};
 use super::missing_option;
-use super::statement::OptionOnlyOperation;
-use crate::arrow_ipc_bigquery::reader::decode_schema as decode_ipc_schema;
-use crate::error::{invalid_argument, not_implemented, unreadable_file};
-use crate::metadata;
+use super::statement::{DbtExecution, DbtOperation};
+use crate::cancellation::{self, Operation};
+use crate::diag::diag;
+use crate::error::{invalid_argument, job_name, unreadable_file, with_job_verdict};
 use crate::options::BigQueryStatementOption;
-use crate::rest::model::{TableFieldSchema, TableSchema};
-use crate::types::decimal::{BigQueryDecimalType, DecimalMapping, bigquery_decimal_data_type, decimal_mapping};
-use crate::types::{BigQueryType, scalar_arrow_field_type};
+use crate::query::{QualifiedTableName, StatementQueryOptions};
+use crate::rest::client::RestClient;
+use crate::rest::escape_url_component;
+use crate::rest::jobs::{
+    JobClient, JobReference, JobRequest, duplicate, existing_job, may_have_created, may_still_run,
+};
+use crate::rest::metadata::TableId;
+use crate::rest::model::TableSchema;
+use crate::rest::request::{Request, RequestStart, multipart_related_file, send};
+use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, RetryDelays, classify};
+use crate::statement::OptionOnlyOutcome;
+
+/// The job's name in error messages.
+const WHAT: &str = "CSV load";
 
 const DEFAULT_DELIMITER: char = ',';
-
-/// An opened seed and the length snapshotted for its streamed multipart framing.
-#[derive(Debug)]
-pub(crate) struct CsvSeedFile<'a> {
-    pub(super) file: std::fs::File,
-    pub(super) length: u64,
-    /// Where it was opened, so that a resent upload reads it from the start through a file
-    /// description of its own.
-    pub(super) path: &'a str,
-}
-
-impl<'a> CsvSeedFile<'a> {
-    /// Opens the seed at `path` without reading it, recording the length that frames the streamed
-    /// upload. The bytes are sent unmodified; BigQuery owns CSV parsing (quoting, nulls, numbers,
-    /// temporals, malformed rows). A path naming something other than a regular file is refused
-    /// here rather than failing mid-upload.
-    pub(super) fn open(path: &'a str) -> Result<Self> {
-        let unreadable = |source: std::io::Error| {
-            unreadable_file(
-                format!("failed to read BigQuery CSV seed file {path:?}: {source}"),
-                &source,
-            )
-        };
-        let mut options = std::fs::File::options();
-        // Opening a FIFO must not wait for a writer before the regular-file check.
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
-        let file = options.read(true).open(path).map_err(unreadable)?;
-        let metadata = file.metadata().map_err(unreadable)?;
-        if !metadata.is_file() {
-            return Err(invalid_argument(format!(
-                "BigQuery CSV seed file {path:?} is not a regular file"
-            )));
-        }
-        Ok(Self {
-            file,
-            length: metadata.len(),
-            path,
-        })
-    }
-}
 
 #[derive(Debug)]
 pub(crate) struct CsvSeedOptions {
@@ -75,7 +51,7 @@ impl Default for CsvSeedOptions {
 }
 
 impl CsvSeedOptions {
-    pub(crate) fn set_delimiter(&mut self, value: &str) -> Result<()> {
+    pub(super) fn set_delimiter(&mut self, value: &str) -> Result<()> {
         self.delimiter = match value.as_bytes() {
             [] => DEFAULT_DELIMITER,
             [byte] if byte.is_ascii() => char::from(*byte),
@@ -90,7 +66,7 @@ impl CsvSeedOptions {
     }
 
     /// Empty bytes clear the schema, as an empty string clears the other dbt options.
-    pub(crate) fn set_schema(&mut self, encoded: Vec<u8>) -> Result<()> {
+    pub(super) fn set_schema(&mut self, encoded: Vec<u8>) -> Result<()> {
         self.schema = if encoded.is_empty() {
             None
         } else {
@@ -104,10 +80,11 @@ impl CsvSeedOptions {
         self.schema.as_ref().map(|(encoded, _)| encoded.as_slice())
     }
 
-    /// Opens the seed (see [`CsvSeedFile::open`]) and answers it with the load job's schema.
-    pub(crate) fn open_seed(&self) -> Result<(CsvSeedFile<'_>, &TableSchema)> {
-        let missing = |option| missing_option(OptionOnlyOperation::CsvSeed.subject(), option);
-        let filepath = self
+    /// Uploads the seed as one load job and waits for it, answering the rows it loaded and the job.
+    pub(super) fn execute(&self, statement: &DbtExecution<'_>, operation: &Operation) -> Result<OptionOnlyOutcome> {
+        let destination = statement.destination_table(DbtOperation::CsvSeed)?;
+        let missing = |option| missing_option(DbtOperation::CsvSeed.subject(), option);
+        let path = self
             .filepath
             .as_deref()
             .ok_or_else(|| missing(BigQueryStatementOption::CsvFilepath))?;
@@ -115,149 +92,211 @@ impl CsvSeedOptions {
             .schema
             .as_ref()
             .ok_or_else(|| missing(BigQueryStatementOption::CsvSchema))?;
-        Ok((CsvSeedFile::open(filepath)?, schema))
-    }
-}
+        // Report an unusable file before any request. Each upload opens it again, so that a resend
+        // reads it from the start.
+        open_seed(path)?;
+        // A dry run stops here, reading and sending nothing. Nothing is loaded, so the count is
+        // unknown rather than 0.
+        if statement.query_options.dry_run {
+            return Ok(OptionOnlyOutcome::rows(None));
+        }
+        let execution = statement.context;
+        in_job_location(execution, operation, destination, "csv", WHAT, |reference| {
+            let request = build_load_request(statement.query_options, destination, schema, self.delimiter, reference)?;
+            let configuration = execution.state.configuration(&execution.runtime)?;
+            let endpoint = configuration.endpoints.bigquery();
+            let url = format!(
+                "{endpoint}/upload/bigquery/v2/projects/{}/jobs?uploadType=multipart",
+                escape_url_component(&request.reference().project_id)
+            );
+            let boundary = format!("adbc_csv_boundary_{}", request.reference().job_id);
+            let content_type = format!("multipart/related; boundary={boundary}");
+            let job = format!(
+                "CSV load job {} into {}",
+                job_name(request.reference()),
+                destination.id()
+            );
+            let context = format!("submit the BigQuery {job}");
+            let mut upload_request = || {
+                let (file, length) = open_seed(path)?;
+                let body = multipart_related_file(&boundary, request.body(), file, length, "text/csv")?;
+                Ok(Request::post_media(&url, &content_type, body, &context))
+            };
 
-/// dbt's explicit column type overrides the Arrow type because BigQuery parses the CSV text.
-fn load_schema(encoded: &[u8]) -> Result<TableSchema> {
-    let schema = decode_ipc_schema(encoded).map_err(|source| {
-        invalid_argument(format!(
-            "failed to decode the BigQuery CSV seed Arrow IPC schema: {source}"
-        ))
-    })?;
-    if schema.fields().is_empty() {
-        return Err(invalid_argument(
-            "the BigQuery CSV seed Arrow IPC schema has no columns",
-        ));
-    }
-    Ok(TableSchema {
-        fields: schema
-            .fields()
-            .iter()
-            .map(|field| load_field(field))
-            .collect::<Result<_>>()?,
-        ..TableSchema::default()
-    })
-}
-
-enum SeedType {
-    Plain(BigQueryType),
-    Decimal(DecimalMapping),
-    Limited(BigQueryType, i64),
-}
-
-fn load_field(field: &Field) -> Result<TableFieldSchema> {
-    let logical_name = field.metadata().get(metadata::TYPE);
-    let seed_type = match logical_name {
-        Some(logical_name) => parse_logical_type(logical_name).ok_or_else(|| {
-            not_implemented(format!(
-                "BigQuery CSV seed field {:?} has unsupported GoogleSQL type {logical_name:?}",
-                field.name()
+            let upload = execution.state.rest_client()?;
+            let jobs = execution.state.rest_job_client(&execution.runtime)?;
+            let loaded = execution.runtime.block_on(submit_csv_load(
+                operation,
+                &configuration.credentials,
+                &upload,
+                &jobs,
+                &mut upload_request,
+                request.reference(),
+                &job,
+                RetryDelays::SERVICE,
+            ))?;
+            Ok(OptionOnlyOutcome::job(
+                loaded.output_rows(),
+                request.reference().job_id.clone(),
             ))
-        })?,
-        None => logical_type_from_physical(field)?,
+        })
+    }
+}
+
+/// Opens the seed at `path` without reading it, with the length that frames the streamed upload.
+/// The bytes are sent unmodified; BigQuery owns CSV parsing (quoting, nulls, numbers, temporals,
+/// malformed rows). A path naming something other than a regular file is refused here rather than
+/// failing mid-upload.
+fn open_seed(path: &str) -> Result<(std::fs::File, u64)> {
+    let unreadable = |source: std::io::Error| {
+        unreadable_file(
+            format!("failed to read BigQuery CSV seed file {path:?}: {source}"),
+            &source,
+        )
     };
-    let mut result = TableFieldSchema {
-        name: field.name().clone(),
-        mode: if field.is_nullable() { "NULLABLE" } else { "REQUIRED" }.to_owned(),
-        ..TableFieldSchema::default()
-    };
-    let kind = match seed_type {
-        SeedType::Plain(kind) => kind,
-        SeedType::Limited(kind, length) => {
-            result.max_length = length;
-            kind
-        }
-        SeedType::Decimal(mapping) => {
-            // Zero precision would read as the parameter-free type.
-            if mapping.precision == 0 {
-                return Err(invalid_decimal(field, "precision must be at least 1"));
-            }
-            result.precision = i64::from(mapping.precision);
-            result.scale = i64::from(mapping.scale);
-            bigquery_decimal_data_type(mapping.bigquery_type, result.precision, result.scale)
-                .map_err(|reason| invalid_decimal(field, &reason))?;
-            mapping.bigquery_type.bigquery_type()
-        }
-    };
-    if !kind.is_scalar() {
-        return Err(not_implemented(format!(
-            "BigQuery CSV seed field {:?} has unsupported composite GoogleSQL type",
-            field.name(),
+    let mut options = std::fs::File::options();
+    // Opening a FIFO must not wait for a writer before the regular-file check.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let file = options.read(true).open(path).map_err(unreadable)?;
+    let metadata = file.metadata().map_err(unreadable)?;
+    if !metadata.is_file() {
+        return Err(invalid_argument(format!(
+            "BigQuery CSV seed file {path:?} is not a regular file"
         )));
     }
-    result.r#type = kind.rest().to_owned();
-    Ok(result)
+    Ok((file, metadata.len()))
 }
 
-#[cold]
-fn invalid_decimal(field: &Field, reason: &str) -> adbc_core::error::Error {
-    invalid_argument(format!(
-        "BigQuery CSV seed field {:?} has invalid decimal parameters: {reason}",
-        field.name()
-    ))
+/// Sends the media `jobs.insert` and waits for the load it submitted.
+///
+/// A replay resends the whole seed, so `requested` carries a regional identity from
+/// [`in_job_location`], and an outcome that may have created the job (a transport failure after
+/// sending, a 5xx or a 408) is reconciled by fetching it. As `jobs.insert` does, an upload that
+/// sent nothing (it could not connect or mint a token) or that BigQuery refused with a retryable
+/// reason (a rate limit, or a 400 such as `jobInternalError`) is sent again under the same job
+/// ID, each time from a fresh `upload_request`. A 400 job failure may come from a job it created,
+/// which the resend's 409 then names. `job` names the job in a refusal's message, as `jobs.insert`
+/// names it.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "tests substitute the clients, the uploads and the backoff"
+)]
+async fn submit_csv_load<'r>(
+    operation: &Operation,
+    credentials: &google_cloud_auth::credentials::Credentials,
+    upload: &RestClient,
+    jobs: &JobClient,
+    upload_request: &mut dyn FnMut() -> Result<Request<'r>>,
+    requested: &JobReference,
+    job: &str,
+    delays: RetryDelays,
+) -> Result<LoadOrCopyJob> {
+    // Register before the upload so cancellation can address the job if the response is lost or
+    // the caller cancels mid-upload.
+    operation.register_provisional_job(requested)?;
+    let rejected = format!("BigQuery rejected the {job}");
+    let mut attempt = 0;
+    let (failure, may_exist) = loop {
+        attempt += 1;
+        let request = match upload_request() {
+            Ok(request) => request,
+            Err(failure) => break (failure, false),
+        };
+        let context = request.context;
+        let start = RequestStart::default();
+        let answer = send(Some(operation), credentials, upload, request.with_start_signal(&start)).await;
+        // A 409 naming this job says an earlier attempt created it. Any other creates no job:
+        // BigQuery refuses a `WRITE_EMPTY` load into a table with rows with `duplicate: Already
+        // Exists: Table` before creating one.
+        let (existing, refused) = match &answer {
+            Ok((reqwest::StatusCode::CONFLICT, body)) => {
+                let existing = duplicate(body, requested).is_some();
+                (existing, !existing)
+            }
+            _ => (false, false),
+        };
+        let may_exist = may_have_created(&start, &answer) && !refused;
+        // A refusal is BigQuery's verdict on the job; an answer that may come from a job it
+        // created is only a failure to submit.
+        let failed = format!("failed to {context}");
+        let (class, failure) = match answer {
+            Ok((_, body)) if existing => (RetryClass::Final, existing_job(context, &body)),
+            answer => match classify(answer, if may_exist { &failed } else { &rejected }) {
+                Ok(body) => {
+                    operation.register_job(requested)?;
+                    return wait_for_submitted(jobs, operation, requested, &body, WHAT).await;
+                }
+                Err(rejected) => rejected,
+            },
+        };
+        let resend =
+            !may_exist && class != RetryClass::Final && failure.status != Status::Cancelled && attempt < MAX_ATTEMPTS;
+        if !resend {
+            break (failure, may_exist);
+        }
+        diag!(
+            Debug,
+            "resending a BigQuery CSV load upload that created no job after attempt {attempt} \
+             ({:?})",
+            failure.status
+        );
+        if let Err(cancelled) = cancellation::sleep(Some(operation), delays.delay(class, attempt)).await {
+            break (cancelled, false);
+        }
+    };
+    // Either the job cannot exist and no cancel should address it, or a cancel that raced its
+    // visibility gets its post-confirm retry, during the recovery GET too.
+    let _ = cancellation::register_job(Some(operation), requested, !may_exist);
+    if failure.status == Status::Cancelled {
+        return Err(failure);
+    }
+    if !may_exist {
+        return Err(with_job_verdict(failure, "not_created"));
+    }
+    let recovered = jobs
+        .reconcile_submission(Some(operation), requested, WHAT, Some(failure))
+        .await
+        .map_err(|failure| may_still_run(failure, requested, false))?;
+    wait_for_submitted(jobs, operation, requested, &recovered, WHAT).await
 }
 
-fn parse_logical_type(value: &str) -> Option<SeedType> {
-    let upper = value.trim().to_ascii_uppercase();
-    let (name, parameters) = match upper.split_once('(') {
-        Some((name, tail)) => (name.trim_end(), Some(tail.strip_suffix(')')?)),
-        None => (upper.as_str(), None),
-    };
-    let name = match name {
-        "TEXT" => "STRING",
-        "INTEGER" => "INT64",
-        "FLOAT" => "FLOAT64",
-        "BOOLEAN" => "BOOL",
-        "DECIMAL" => "NUMERIC",
-        "BIGDECIMAL" => "BIGNUMERIC",
-        name => name,
-    };
-    let logical_type = BigQueryType::from_sql(name)?;
-    let Some(parameters) = parameters else {
-        return Some(SeedType::Plain(logical_type));
-    };
-    match logical_type {
-        BigQueryType::Numeric | BigQueryType::BigNumeric => {
-            let (precision, scale) = parameters.split_once(',').unwrap_or((parameters, "0"));
-            Some(SeedType::Decimal(DecimalMapping {
-                bigquery_type: BigQueryDecimalType::from_name(logical_type.sql())?,
-                precision: precision.trim().parse().ok()?,
-                scale: scale.trim().parse().ok()?,
-            }))
-        }
-        BigQueryType::String | BigQueryType::Bytes => {
-            let length = parameters.trim().parse().ok()?;
-            (length > 0).then_some(SeedType::Limited(logical_type, length))
-        }
-        _ => None,
-    }
+fn build_load_request(
+    options: &StatementQueryOptions,
+    destination: &QualifiedTableName,
+    schema: &TableSchema,
+    delimiter: char,
+    reference: JobReference,
+) -> Result<JobRequest> {
+    let configuration = JobConfiguration::new(
+        options,
+        JobOperation::Load(LoadConfiguration {
+            schema,
+            destination_table: destination.id(),
+            create_disposition: options.create_disposition.as_str(),
+            write_disposition: options.write_disposition.as_str(),
+            field_delimiter: delimiter,
+            skip_leading_rows: 1,
+            allow_quoted_newlines: true,
+            source_format: "CSV",
+            autodetect: false,
+        }),
+    );
+    JobRequest::new(reference, false, &configuration, "the BigQuery CSV load job")
 }
 
-fn logical_type_from_physical(field: &Field) -> Result<SeedType> {
-    if let Some(logical_type) = scalar_arrow_field_type(field.data_type(), field, "BigQuery CSV seed field")? {
-        return Ok(SeedType::Plain(logical_type));
-    }
-    match field.data_type() {
-        data_type if data_type.is_decimal() => {
-            let mapping = decimal_mapping(data_type, None).map_err(|source| {
-                invalid_argument(format!(
-                    "BigQuery CSV seed field {:?} has invalid Arrow decimal type: {source}",
-                    field.name()
-                ))
-            })?;
-            Ok(if mapping.narrows_its_arrow_domain() {
-                SeedType::Plain(mapping.bigquery_type.bigquery_type())
-            } else {
-                SeedType::Decimal(mapping)
-            })
-        }
-        data_type => Err(not_implemented(format!(
-            "BigQuery CSV seed field {:?} has unsupported Arrow type {data_type}",
-            field.name()
-        ))),
-    }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct LoadConfiguration<'a> {
+    schema: &'a TableSchema,
+    destination_table: TableId<'a>,
+    create_disposition: &'static str,
+    write_disposition: &'static str,
+    field_delimiter: char,
+    skip_leading_rows: i32,
+    allow_quoted_newlines: bool,
+    source_format: &'static str,
+    autodetect: bool,
 }
 
 #[cfg(test)]

@@ -1,22 +1,22 @@
-//! dbt 2.0's option-only BigQuery table copy operation.
+//! The table copy: one copy job from `adbc.bigquery.copy_table.source` to `.destination`.
 //!
 //! A copy job bills no bytes, keeps the source's partitioning, clustering, and column metadata,
 //! and can address one partition with a `table$20240101` decorator, which GoogleSQL cannot name.
-//! dbt's `bq_copy_partitions` macro relies on that. See `DBT.md`.
+//! dbt's `bq_copy_partitions` macro relies on that.
 
 use adbc_core::error::Result;
 use serde::Serialize;
 
 use super::jobs::{JobConfiguration, JobOperation, in_job_location, wait_for_submitted};
 use super::missing_option;
+use super::statement::DbtExecution;
 use crate::cancellation::Operation;
 use crate::options::{BigQueryStatementOption, WriteDisposition};
-use crate::query::{ExecutionContext, QualifiedTableName, StatementQueryOptions};
+use crate::query::{QualifiedTableName, StatementQueryOptions};
 use crate::rest::jobs::{JobReference, JobRequest};
 use crate::rest::metadata::TableId;
 use crate::statement::OptionOnlyOutcome;
 
-/// A table copy configured on an ADBC statement by dbt 2.0.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TableCopyOptions {
     pub(crate) source: Option<QualifiedTableName>,
@@ -33,12 +33,8 @@ impl TableCopyOptions {
 
     /// Submits the copy job and waits for it, answering the rows BigQuery reports copying, if
     /// any, and the job.
-    pub(crate) fn execute(
-        &self,
-        context: &ExecutionContext,
-        options: &StatementQueryOptions,
-        operation: &Operation,
-    ) -> Result<OptionOnlyOutcome> {
+    pub(crate) fn execute(&self, statement: &DbtExecution<'_>, operation: &Operation) -> Result<OptionOnlyOutcome> {
+        let context = statement.context;
         let source = self
             .source
             .as_ref()
@@ -50,16 +46,15 @@ impl TableCopyOptions {
         // The copy runs where its destination is; a source elsewhere fails with BigQuery's own
         // error.
         in_job_location(context, operation, destination, "copy", WHAT, |reference| {
-            let request = self.build_job(options, source, destination, reference)?;
+            let request = self.build_job(statement.query_options, source, destination, reference)?;
             context.runtime.block_on(async {
                 let client = context.state.rest_job_client(&context.runtime)?;
                 let body = client.insert(Some(operation), &request, WHAT).await?;
                 let job = wait_for_submitted(&client, operation, request.reference(), &body, WHAT).await?;
-                Ok(OptionOnlyOutcome {
-                    rows_affected: job.copied_rows(),
-                    job: Some(request.reference().job_id.clone()),
-                    rows: None,
-                })
+                Ok(OptionOnlyOutcome::job(
+                    job.copied_rows(),
+                    request.reference().job_id.clone(),
+                ))
             })
         })
     }

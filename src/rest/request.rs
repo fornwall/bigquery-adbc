@@ -528,7 +528,7 @@ pub(crate) fn multipart_related(boundary: &str, metadata: &[u8], media: &[u8], m
 }
 
 /// The bytes before and after the media part, shared by the buffered and streamed builders.
-/// `src/dbt/csv_load/tests.rs` checks that the two agree byte for byte.
+/// `src/dbt/csv_seed/tests.rs` checks that the two agree byte for byte.
 fn multipart_framing(boundary: &str, metadata: &[u8], media_content_type: &str) -> (bytes::Bytes, bytes::Bytes) {
     let opening = format!("--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n");
     let separator = format!("\r\n--{boundary}\r\nContent-Type: {media_content_type}\r\n\r\n");

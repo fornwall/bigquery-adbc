@@ -18,7 +18,7 @@ use arrow_schema::Schema;
 
 use crate::cancellation::{Cancellation, Operation, OperationCancelHandle, operation_reader};
 use crate::connection::{CurrentNamespace, Namespace};
-use crate::dbt::statement::{DbtStatementState, OptionOnlyOperation, SqlDisposition};
+use crate::dbt::statement::DbtStatementState;
 use crate::error::{invalid_state, not_implemented};
 use crate::ingest::{IngestContext, IngestOptions};
 use crate::metadata;
@@ -33,8 +33,8 @@ use crate::rest::model::QueryParameter;
 use crate::transaction::{TransactionState, execution_session};
 use crate::types::validate_schema_nesting;
 
+use operations::OptionOnlyOperation;
 pub(crate) use operations::OptionOnlyOutcome;
-use operations::StatementMode;
 use parameter_stream::{
     BoundStream, ParameterBinding, ParameterRows, ParameterizedRecordBatchReader, add_rows_affected,
     require_same_result_schema,
@@ -71,8 +71,7 @@ pub struct BigQueryStatement {
     /// Shared with the export layer, which reads it without taking the statement's state lock.
     pub(crate) progress: Arc<ExecutionProgress>,
     /// Stored and read back but inert: a failed job's error carries its console link regardless.
-    /// It cannot be refused, because dbt 2.0 sets it on every BigQuery statement it executes;
-    /// see `DBT.md`.
+    /// It cannot be refused, because dbt 2.0 sets it on every BigQuery statement it executes.
     link_failed_job: bool,
 }
 
@@ -393,7 +392,7 @@ impl Statement for BigQueryStatement {
                     "a BigQuery {} statement returns no rows, so it has no result schema; clear \
                      {} to describe a SQL query instead",
                     operation.subject(),
-                    operation.selecting_options(),
+                    operation.options(),
                 ))
             })?;
             self.cancellation.begin().finish();
@@ -417,7 +416,7 @@ impl Statement for BigQueryStatement {
                     "a BigQuery {} creates no job to partition; clear {} or use \
                      AdbcStatementExecuteQuery",
                     operation.subject(),
-                    operation.selecting_options(),
+                    operation.options(),
                 )));
             }
             let outcome = self.execute_option_only_operation(operation)?;
@@ -532,13 +531,13 @@ impl Statement for BigQueryStatement {
         *self.parameter_schema.get_mut() = None;
         // A previous execute's consumed binding does not apply to new SQL.
         self.parameters.reset_consumed();
-        match self.dbt.sql_disposition(query) {
-            SqlDisposition::Drop => self.sql = None,
-            SqlDisposition::Store => self.sql = Some(Arc::from(query)),
-            SqlDisposition::Replace => {
-                self.enter_mode(StatementMode::SqlQuery);
-                self.sql = Some(Arc::from(query));
-            }
+        if self.dbt.is_placeholder(query) {
+            // Not stored: were the operation's options cleared, executing must report a missing
+            // query rather than send the placeholder to BigQuery.
+            self.sql = None;
+        } else {
+            self.enter_mode(None);
+            self.sql = Some(Arc::from(query));
         }
         Ok(())
     }

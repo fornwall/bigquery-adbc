@@ -1,6 +1,6 @@
 //! The `bigquery.dataset.get_location` lookup behind dbt's `adapter.get_dataset_location`.
 //!
-//! It reads the dataset with `datasets.get`, so it runs no job. See `DBT.md`.
+//! It reads the dataset with `datasets.get`, so it runs no job.
 
 use std::sync::Arc;
 
@@ -15,6 +15,7 @@ use crate::identifiers::{ProjectIdentifier, is_dot_segment};
 use crate::options::BigQueryStatementOption;
 use crate::query::ExecutionContext;
 use crate::rest::metadata::DatasetId;
+use crate::statement::OptionOnlyOutcome;
 
 const OPTION: BigQueryStatementOption = BigQueryStatementOption::GetDatasetLocation;
 
@@ -60,7 +61,7 @@ impl DatasetLookup {
 
     /// One `location` row for an existing dataset, none for a missing one. Any other failure,
     /// including a missing project, is an error: it says nothing about the dataset.
-    pub(crate) fn execute(&self, context: &ExecutionContext, operation: &Operation) -> Result<RecordBatch> {
+    pub(crate) fn execute(&self, context: &ExecutionContext, operation: &Operation) -> Result<OptionOnlyOutcome> {
         let dataset = DatasetId {
             project_id: self.project_id.as_str(),
             dataset_id: &self.dataset_id,
@@ -71,25 +72,28 @@ impl DatasetLookup {
         let location = context
             .runtime
             .block_on(Box::pin(client.get_dataset_location(Some(operation), dataset)));
-        match location {
-            Ok(location) => location_batch(Some(&location)),
-            Err(source) if source.is_missing_dataset() => location_batch(None),
-            Err(source) => Err(source.into_error(&format!("failed to get the location of BigQuery dataset {dataset}"))),
-        }
+        let location = match location {
+            Ok(location) => Some(location),
+            Err(source) if source.is_missing_dataset() => None,
+            Err(source) => {
+                return Err(source.into_error(&format!("failed to get the location of BigQuery dataset {dataset}")));
+            }
+        };
+        let rows = RecordBatch::try_new(
+            Arc::new(location_schema()),
+            vec![Arc::new(StringArray::from_iter_values(location))],
+        )?;
+        Ok(OptionOnlyOutcome {
+            rows_affected: None,
+            job: None,
+            rows: Some(rows),
+        })
     }
 }
 
 /// The result schema of the lookup, known without a request.
 pub(crate) fn location_schema() -> Schema {
     Schema::new(vec![Field::new("location", DataType::Utf8, false)])
-}
-
-fn location_batch(location: Option<&str>) -> Result<RecordBatch> {
-    RecordBatch::try_new(
-        Arc::new(location_schema()),
-        vec![Arc::new(StringArray::from_iter_values(location))],
-    )
-    .map_err(Into::into)
 }
 
 #[cfg(test)]

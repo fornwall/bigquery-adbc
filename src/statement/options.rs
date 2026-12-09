@@ -21,7 +21,7 @@ use crate::options::{
 use crate::query::QualifiedTableName;
 
 use super::BigQueryStatement;
-use super::operations::StatementMode;
+use super::operations::OptionOnlyOperation;
 
 impl Optionable for BigQueryStatement {
     type Option = OptionStatement;
@@ -55,7 +55,7 @@ impl Optionable for BigQueryStatement {
                     // Checked before the statement enters ingest mode, so a name that cannot
                     // work leaves the statement exactly as it was.
                     validate_table_id(&format!("BigQuery option {name}"), &value)?;
-                    self.enter_mode(StatementMode::Ingest);
+                    self.enter_mode(Some(OptionOnlyOperation::Ingest));
                     self.ingest.target_table = Some(value);
                 }
             }
@@ -141,8 +141,8 @@ impl BigQueryStatement {
         match option {
             dbt_statement_option!() => {
                 let defaults = self.context.statement_defaults(&self.query_options);
-                if let Some(mode) = self.dbt.set_option(option, name, value, defaults)? {
-                    self.enter_mode(StatementMode::Dbt(mode));
+                if let Some(selected) = self.dbt.set_option(option, name, value, defaults)? {
+                    self.enter_mode(Some(OptionOnlyOperation::Dbt(selected)));
                 }
             }
             BqOption::BulkIngestMethod => validate_ingest_method(name, value)?,

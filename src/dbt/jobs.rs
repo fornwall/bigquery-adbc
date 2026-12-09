@@ -6,7 +6,7 @@ use std::time::Duration;
 use adbc_core::error::Result;
 use serde::{Deserialize, Serialize};
 
-use super::csv_load::LoadConfiguration;
+use super::csv_seed::LoadConfiguration;
 use super::lro::PollBackoff;
 use super::table_copy::CopyConfiguration;
 use crate::cancellation::Operation;

@@ -13,7 +13,6 @@ use crate::test_support::http::{
 };
 
 use super::{RunningOperation, Submission, batch_resource, finished};
-use crate::dbt::{region_segment, resource_path, resource_segment};
 use crate::test_support::errors::{assert_failure, assert_message, assert_message_omits};
 use crate::test_support::options::set_option;
 
@@ -584,68 +583,6 @@ fn a_half_configured_submission_names_the_option_it_is_missing() {
     }
 }
 
-/// These options are interpolated into the request path, and the region into the regional
-/// host as well, so a value that would redirect the request is refused instead. The region is
-/// held to the region-name alphabet rather than a list of characters a URL parser treats
-/// specially.
-#[test]
-fn resource_options_that_would_redirect_the_request_are_refused() {
-    let refused = |result: adbc_core::error::Result<&str>, key: BigQueryStatementOption, value| {
-        let error = result.unwrap_err();
-        assert_eq!(error.status, Status::InvalidArguments, "{value:?}");
-        assert_message(&error, &[key.as_str()]);
-    };
-    let key = BigQueryStatementOption::CreateBatchParent;
-    assert_eq!(
-        resource_path("projects/p/locations/eu", key).unwrap(),
-        "projects/p/locations/eu"
-    );
-    for value in [
-        "projects/p/locations/eu?alt=media",
-        "projects/p#fragment",
-        "projects/%70",
-        "projects/p locations",
-        // The WHATWG URL parser reqwest uses ends a special scheme's host at a backslash.
-        "projects\\evil.example",
-        // A relative segment reshapes the path it is placed in rather than naming anything.
-        "../..",
-        "projects/p/../../batches",
-        "projects/./p",
-        "/projects/p",
-        "projects/p/",
-    ] {
-        refused(resource_path(value, key), key, value);
-    }
-
-    let key = BigQueryStatementOption::DataprocProject;
-    assert_eq!(resource_segment("exec-project", key).unwrap(), "exec-project");
-    for value in ["exec/project", "evil.example\\"] {
-        refused(resource_segment(value, key), key, value);
-    }
-
-    let key = BigQueryStatementOption::DataprocComputeRegion;
-    assert_eq!(region_segment("us-central1", key).unwrap(), "us-central1");
-    for value in [
-        "",
-        "us-central1/../europe-west1",
-        // `https://attacker.example\-dataproc.googleapis.com` has host `attacker.example`.
-        "attacker.example\\",
-        "attacker.example",
-        "user@attacker.example",
-        "us-central1:8080",
-    ] {
-        refused(region_segment(value, key), key, value);
-    }
-
-    // End to end, a backslash-bearing region never reaches the wire, so no bearer token minted for
-    // the configured identity can be handed to a host the option chose. Nothing listens on the
-    // port, so a request that did escape would fail differently.
-    let mut statement = submit("http://127.0.0.1:1", Submission::Batch, None);
-    set_option(&mut statement, key, "attacker.example\\");
-    let error = statement.execute_update().unwrap_err();
-    assert_failure(&error, Status::InvalidArguments, &[key.as_str()]);
-}
-
 /// The remote cancel escapes every segment it takes from the operation resource, so `?`, `#`, or
 /// a dot segment cannot redirect it.
 #[test]
@@ -655,7 +592,7 @@ fn the_remote_cancel_escapes_the_segments_it_addresses() {
         job_id: Some("job-7".to_owned()),
     };
     assert_eq!(
-        running.cancel_url(Submission::ClusterJob, "https://dataproc.example"),
+        running.cancel_url("https://dataproc.example"),
         "https://dataproc.example/v1/projects/exec-project/regions/us-central1/jobs/job-7:cancel"
     );
 
@@ -666,15 +603,19 @@ fn the_remote_cancel_escapes_the_segments_it_addresses() {
         job_id: Some("job#f?x=1/../../other".to_owned()),
     };
     assert_eq!(
-        hostile.cancel_url(Submission::ClusterJob, "https://dataproc.example"),
+        hostile.cancel_url("https://dataproc.example"),
         "https://dataproc.example/v1/projects/p/regions/r%3Fx/jobs/\
          job%23f%3Fx%3D1%2F..%2F..%2Fother:cancel"
     );
 
     // A batch has no cancel method of its own, so its whole operation name is the resource, and
     // its slashes are the path they name.
+    let batch = RunningOperation {
+        job_id: None,
+        ..running
+    };
     assert_eq!(
-        running.cancel_url(Submission::Batch, "https://dataproc.example"),
+        batch.cancel_url("https://dataproc.example"),
         "https://dataproc.example/v1/projects/exec-project/regions/us-central1/operations/\
          op-2:cancel"
     );

@@ -1,6 +1,4 @@
-//! dbt 2.0's option-only Dataproc python-model submissions.
-//!
-//! The Spark submission methods share region, project and timeout options:
+//! The Dataproc python-model submissions, which share region, project and timeout options:
 //!
 //! * `serverless` creates a Dataproc batch, selected by `adbc.bigquery.create_batch.parent`
 //!   or `.batch_yml`.
@@ -11,7 +9,7 @@
 //! read by the Vertex AI notebook job in `src/dbt/vertex.rs`, so they select nothing on their own.
 //!
 //! Both are long-running operations polled until `done`, which only means Dataproc stopped
-//! working; the batch's or job's own terminal state decides success. See `DBT.md`.
+//! working; the batch's or job's own terminal state decides success.
 
 use std::time::Duration;
 
@@ -19,8 +17,7 @@ use adbc_core::error::{Result, Status};
 use serde_json::Value as JsonValue;
 
 use super::lro::{Delivery, LroPoller, PollBackoff, operation_failure, resource_name, resource_url};
-use super::statement::PythonModelOptions;
-use super::{region_segment, resource_path, resource_segment};
+use super::python_model::{PythonModelOptions, region_segment, resource_path, resource_segment};
 use crate::cancellation::Operation;
 use crate::error::{error, invalid_argument, invalid_data};
 use crate::options::BigQueryStatementOption;
@@ -29,6 +26,7 @@ use crate::rest::jobs::next_identity;
 use crate::rest::json::encode_json;
 use crate::rest::request::Request;
 use crate::rest::{escape_resource_path, escape_url_component};
+use crate::statement::OptionOnlyOutcome;
 
 /// A `requestId` allows letters, digits, `_` and `-`, at most 40 characters, which this prefix and
 /// [`next_identity`]'s 32 hex digits keep to.
@@ -50,7 +48,7 @@ impl PythonModelOptions {
 
     /// Creates a Dataproc batch from the configured `batch_yml` and waits for it, answering the
     /// batch's resource name. `batch_id` is optional: Dataproc names the batch when it is unset.
-    pub(crate) fn execute_batch(&self, context: &ExecutionContext, operation: &Operation) -> Result<String> {
+    pub(crate) fn execute_batch(&self, context: &ExecutionContext, operation: &Operation) -> Result<OptionOnlyOutcome> {
         let what = Submission::Batch.what();
         let parent = self.required(what, BigQueryStatementOption::CreateBatchParent)?;
         let batch_yml = self.required(what, BigQueryStatementOption::CreateBatchBatchYml)?;
@@ -79,9 +77,12 @@ impl PythonModelOptions {
     }
 
     /// Submits a PySpark job to an existing Dataproc cluster and waits for it, answering the job
-    /// ID. Only the cluster and the main python file are configured, as in the fork: dbt 2.0
-    /// sends no jars, arguments, properties or labels.
-    pub(crate) fn execute_cluster_job(&self, context: &ExecutionContext, operation: &Operation) -> Result<String> {
+    /// ID. No option sets jars, arguments, properties or labels.
+    pub(crate) fn execute_cluster_job(
+        &self,
+        context: &ExecutionContext,
+        operation: &Operation,
+    ) -> Result<OptionOnlyOutcome> {
         let what = Submission::ClusterJob.what();
         let cluster_name = self.required(what, BigQueryStatementOption::DataprocSubmitJobClusterName)?;
         let gcs_path = self.required(what, BigQueryStatementOption::DataprocSubmitJobGcsPath)?;
@@ -125,7 +126,7 @@ impl PythonModelOptions {
         target: &str,
         path: &str,
         body: Vec<u8>,
-    ) -> Result<String> {
+    ) -> Result<OptionOnlyOutcome> {
         let what = submission.what();
         let region = self.region(what)?;
         let configuration = context.state.configuration(&context.runtime)?;
@@ -155,17 +156,18 @@ impl PythonModelOptions {
             poller.name = Some(running.name.clone());
             let poll_url = poller.resource_url(&running.name, "");
             let poll_context = format!("poll the BigQuery {what} {}", running.name);
-            let cancel_url = running.cancel_url(submission, &poller.endpoint);
+            let cancel_url = running.cancel_url(&poller.endpoint);
             // The first poll checks whether submission exhausted the timeout.
             let wait = poller.wait_until_done(&poll_url, &poll_context, submitted, &cancel_url);
             let completed = Box::pin(wait).await?;
             finished(submission, &completed, &running.name)?;
-            Ok(running.remote_job(&completed))
+            // The model's own writes are not reported, so the row count is unknown.
+            Ok(OptionOnlyOutcome::job(None, running.remote_job(&completed)))
         }))
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Submission {
     Batch,
     ClusterJob,
@@ -216,13 +218,12 @@ impl RunningOperation {
     /// `jobs.cancel` for a cluster job (by the job ID in the operation metadata), or
     /// `operations.cancel` for a batch, which has no cancel method of its own (`gcloud dataproc
     /// batches cancel` uses it).
-    fn cancel_url(&self, submission: Submission, endpoint: &str) -> String {
+    fn cancel_url(&self, endpoint: &str) -> String {
         // `jobs.cancel` needs the project and region the operation name carries, in the shape
         // `projects/{project}/regions/{region}/operations/{id}`; anything else falls back to
         // cancelling the operation itself.
         let segments: Vec<&str> = self.name.split('/').collect();
-        if submission == Submission::ClusterJob
-            && let Some(job_id) = self.job_id.as_deref()
+        if let Some(job_id) = self.job_id.as_deref()
             && let ["projects", project, "regions", region, ..] = segments.as_slice()
         {
             // Each is one URL segment, so `/` is escaped too: a job ID with `?`, `#`, or a dot
@@ -264,7 +265,7 @@ fn batch_resource(batch_yml: &str) -> Result<JsonValue> {
 }
 
 /// Checks the terminal state of a finished batch or job. Every state but the success state
-/// fails, including `CANCELLED` and a job's `ATTEMPT_FAILURE`, which the fork reports as success.
+/// fails, including `CANCELLED` and a job's `ATTEMPT_FAILURE`.
 fn finished(submission: Submission, completed: &JsonValue, name: &str) -> Result<()> {
     let what = submission.what();
     let (state, message, succeeded) = match submission {

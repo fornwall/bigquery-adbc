@@ -1,20 +1,19 @@
-//! dbt 2.0's option-only BigQuery table metadata operations.
-//!
-//! Two operations against one relation, both naming it with `bigquery.query.destination_table`:
-//! the column metadata update behind `persist_docs: {columns: true}`, and the table description
-//! update behind `persist_docs: {relation: true}`. See `DBT.md`.
+//! The table metadata update of `bigquery.query.destination_table`: the column descriptions and
+//! policy tags behind dbt's `persist_docs: {columns: true}`, and the table description behind
+//! `persist_docs: {relation: true}`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use adbc_core::error::Result;
 
+use super::statement::{DbtExecution, DbtOperation};
 use crate::cancellation::Operation;
 use crate::error::invalid_data;
 use crate::options::BigQueryStatementOption;
-use crate::query::{ExecutionContext, QualifiedTableName};
 use crate::rest::metadata::TableView;
 use crate::rest::model::{PolicyTagList, TableFieldSchema, TableSchema};
+use crate::statement::OptionOnlyOutcome;
 use crate::types::{BigQueryType, folded_name};
 
 type ColumnDescriptions = BTreeMap<String, String>;
@@ -49,14 +48,10 @@ impl TableMutationOptions {
     }
 
     /// Applies column metadata before the table description, as dbt's `persist_docs` does.
-    pub(crate) fn execute(
-        &self,
-        context: &ExecutionContext,
-        table: &QualifiedTableName,
-        operation: &Operation,
-    ) -> Result<()> {
+    pub(crate) fn execute(&self, statement: &DbtExecution<'_>, operation: &Operation) -> Result<OptionOnlyOutcome> {
+        let table = statement.destination_table(DbtOperation::TableMutation)?.id();
+        let context = statement.context;
         let client = context.state.metadata_client(&context.runtime)?;
-        let table = table.id();
         context.runtime.block_on(async {
             if self.descriptions.is_some() || self.policy_tags.is_some() {
                 let metadata = client
@@ -72,8 +67,8 @@ impl TableMutationOptions {
                     invalid_data(format!("BigQuery returned table metadata without a schema for {table}"))
                 })?;
                 apply_column_metadata(&mut schema, self.descriptions.as_deref(), self.policy_tags.as_deref());
-                // Preserve the complete schema, including REPEATED modes. Like dbt Core, write
-                // it without an ETag precondition.
+                // The patch replaces the schema, so it carries every field as fetched, REPEATED
+                // modes included. There is no ETag precondition: the last writer wins.
                 client
                     .patch_table_schema(Some(operation), table, &schema)
                     .await
@@ -91,7 +86,7 @@ impl TableMutationOptions {
                         source.into_error(&format!("failed to update the description of BigQuery table {table}"))
                     })?;
             }
-            Ok(())
+            Ok(OptionOnlyOutcome::rows(Some(0)))
         })
     }
 }
@@ -144,13 +139,10 @@ fn apply_field_metadata(fields: &mut [TableFieldSchema], path: &mut String, inde
         path.push_str(&folded_name(&field.name));
         let (description, policy_tags) = index.get(path.as_str()).copied().unwrap_or_default();
         if let Some(description) = description {
-            // The patch replaces the whole schema, and BigQuery clears the description of a
-            // field that omits it, so an empty description is omitted (as the fork's Go client
-            // serializes it).
+            // BigQuery clears the description of a field that omits it.
             field.description = (!description.is_empty()).then(|| description.to_owned());
         }
-        // Match dbt Core and dbt 2.0's bundled driver: policy tags belong to leaf columns,
-        // not to the RECORDs containing them.
+        // Policy tags belong to leaf columns, not to the RECORDs containing them.
         if !is_record(field)
             && let Some(names) = policy_tags
         {

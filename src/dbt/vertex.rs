@@ -1,16 +1,13 @@
-//! dbt 2.0's option-only Vertex AI notebook execution job.
-//!
-//! A dbt python model with `submission_method: bigframes` is compiled to a notebook in Cloud
-//! Storage and executed by Vertex AI. Any `adbc.bigquery.notebook_execute_job.*` option selects
+//! The Vertex AI notebook execution job: a dbt python model with `submission_method: bigframes`
+//! is compiled to a notebook in Cloud Storage and executed by Vertex AI. Any `adbc.bigquery.notebook_execute_job.*` option selects
 //! the operation. Two inputs arrive under Dataproc keys (`src/dbt/dataproc.rs`):
 //! `adbc.bigquery.create_batch.batch_id` is the display name and
 //! `adbc.bigquery.dataproc.pooling_timeout` bounds the wait. The `gsc` misspellings are part of
-//! the dbt 2.0 option contract. `model_name` is accepted but unused: the fork reads it only to
-//! find the notebook output it logs.
+//! the dbt 2.0 option contract. `model_name` is accepted but unused: no request carries it.
 //!
 //! The create returns a long-running operation, polled until `done`; the job is then polled until
 //! a terminal `JOB_STATE_*`, because the operation reports only that the create finished. One
-//! client-side deadline covers all of it. See `DBT.md`.
+//! client-side deadline covers all of it.
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -20,8 +17,7 @@ use adbc_core::error::{Result, Status};
 use serde_json::Value as JsonValue;
 
 use super::lro::{Delivery, LroPoller, PollBackoff, operation_failure, resource_name, rpc_status_error};
-use super::statement::PythonModelOptions;
-use super::{region_segment, resource_path, resource_segment};
+use super::python_model::{PythonModelOptions, region_segment, resource_path, resource_segment};
 use crate::cancellation::Operation;
 use crate::error::{error, invalid_data, invalid_state, not_found};
 use crate::options::BigQueryStatementOption;
@@ -29,6 +25,7 @@ use crate::query::ExecutionContext;
 use crate::rest::escape_url_component;
 use crate::rest::json::encode_json;
 use crate::rest::request::Request;
+use crate::statement::OptionOnlyOutcome;
 
 const OPERATION: &str = "Vertex AI notebook execution job";
 
@@ -39,15 +36,18 @@ const MAX_POLL_DELAY: Duration = Duration::from_secs(10);
 
 const NO_FAILURE_DETAIL: &str = "the service reported no failure detail";
 
-/// The `ListNotebookRuntimeTemplates` filter the fork sends, percent-encoded for the query
-/// string: `notebookRuntimeType = ONE_CLICK`.
+/// The template filter `notebookRuntimeType = ONE_CLICK`, percent-encoded for the query string.
 const ONE_CLICK_FILTER: &str = "notebookRuntimeType%20%3D%20ONE_CLICK";
 
 impl PythonModelOptions {
     /// Returns the job resource name for `BIGQUERY:query_id` and the Colab Enterprise console.
     /// `pooling_timeout` covers template resolution, creation and job polling. Requests already
     /// in flight may overrun it; no further submission or poll starts after expiry.
-    pub(crate) fn execute_notebook(&self, context: &ExecutionContext, operation: &Operation) -> Result<String> {
+    pub(crate) fn execute_notebook(
+        &self,
+        context: &ExecutionContext,
+        operation: &Operation,
+    ) -> Result<OptionOnlyOutcome> {
         use BigQueryStatementOption as Key;
         let required = |key| self.required(OPERATION, key);
         let parent = required(Key::NotebookExecuteJobParent)?;
@@ -61,9 +61,8 @@ impl PythonModelOptions {
         let parent = resource_path(parent, Key::NotebookExecuteJobParent)?;
         let project = resource_segment(project, Key::NotebookExecuteJobProject)?;
         let region = region_segment(region, Key::NotebookExecuteJobRegion)?;
-        // The display name arrives under a Dataproc key, so the error explains its role here.
-        // Unlike in the fork it is required: without it the job cannot be found in the Colab
-        // Enterprise console.
+        // The display name arrives under a Dataproc key, so the error explains its role here. It
+        // is required because it is how the job is found in the Colab Enterprise console.
         let display_name = self.get(Key::CreateBatchBatchId).ok_or_else(|| {
             invalid_state(format!(
                 "BigQuery option {} is required for submission_method: bigframes, as the \
@@ -97,7 +96,9 @@ impl PythonModelOptions {
             OPERATION,
             PollBackoff::new(INITIAL_POLL_DELAY, MAX_POLL_DELAY, self.pooling_timeout_seconds),
         );
-        context.runtime.block_on(Box::pin(run(&mut poller, &request)))
+        let job = context.runtime.block_on(Box::pin(run(&mut poller, &request)))?;
+        // The model's own writes are not reported, so the row count is unknown.
+        Ok(OptionOnlyOutcome::job(None, job))
     }
 }
 
@@ -117,8 +118,8 @@ async fn run(poller: &mut LroPoller<'_>, request: &NotebookExecutionJob<'_>) -> 
     let template = Box::pin(runtime_template(poller, request)).await?;
     let submitted = Box::pin(create(poller, request, &template)).await?;
     let operation_name = resource_name(&submitted, "Vertex AI notebook execution operation")?;
-    // The operation is nested under the job it created, as dbt-bigquery also assumes. Under any
-    // other resource, polling that resource would find no `jobState` and might never end.
+    // The operation is nested under the job it created. Under any other resource, polling that
+    // resource would find no `jobState` and might never end.
     let job_name = operation_name
         .split_once("/operations/")
         .map(|(job, _)| job)
@@ -179,8 +180,8 @@ async fn wait_for_job(poller: &mut LroPoller<'_>, job_name: &str) -> Result<()> 
 /// The runtime template the job runs on: the configured one, or the first `ONE_CLICK`
 /// template the project already has.
 ///
-/// Where the fork silently creates a durable `default-one-click-notebook` template on the
-/// project's default VPC (with no timeout and no cleanup), this reports the missing template.
+/// A project without one fails rather than being given one: a template outlives the job and
+/// decides the network it runs on.
 async fn runtime_template(poller: &LroPoller<'_>, request: &NotebookExecutionJob<'_>) -> Result<String> {
     if let Some(template_id) = request.template_id {
         // Interpolated into a resource name, so a `/` would name a different resource.
@@ -241,8 +242,7 @@ async fn runtime_template(poller: &LroPoller<'_>, request: &NotebookExecutionJob
 }
 
 async fn create(poller: &LroPoller<'_>, request: &NotebookExecutionJob<'_>, template: &str) -> Result<JsonValue> {
-    // The fork's own request shape and `gs://{bucket}/{model_file_name}/logs` output URI. No
-    // `executionTimeout` is set: `pooling_timeout` is a client-side deadline.
+    // No `executionTimeout` is set: `pooling_timeout` is a client-side deadline.
     let mut body = serde_json::json!({
         "gcsNotebookSource": {"uri": request.gcs_notebook_uri},
         "gcsOutputUri": request.gcs_output_uri,
@@ -250,8 +250,8 @@ async fn create(poller: &LroPoller<'_>, request: &NotebookExecutionJob<'_>, temp
         "notebookRuntimeTemplateResourceName": template,
     });
     // One half of the `execution_identity` oneof, sent only when a principal is named; otherwise
-    // the runtime template decides. `executionUser` is never sent: the fork guesses it from a
-    // userinfo lookup, and the driver does not guess the execution principal.
+    // the runtime template decides. `executionUser` is never sent: no option names one, and the
+    // driver does not guess the execution principal.
     if let Some(service_account) = request.service_account
         && let Some(fields) = body.as_object_mut()
     {
@@ -282,7 +282,7 @@ const NON_TERMINAL_JOB_STATES: [&str; 7] = [
 /// The outcome of a terminal `JobState`, or `None` while the job is still running.
 ///
 /// `JOB_STATE_PARTIALLY_SUCCEEDED` is a failure: some cells raised, so the relation is not what
-/// the model describes. The fork also fails it, through an "unexpected state" error.
+/// the model describes.
 fn job_outcome(state: &str, job: &JsonValue, job_name: &str) -> Option<Result<()>> {
     let context = || format!("the BigQuery {OPERATION} {job_name}");
     match state {

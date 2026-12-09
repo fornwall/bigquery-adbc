@@ -59,7 +59,7 @@ fn dbt_write_gcs_uploads_the_model_source_in_one_multipart_insert() {
     assert_eq!(
         request.path(),
         "/upload/storage/v1/b/dbt-python/o?uploadType=multipart\
-         &name=analytics%2Fmy%20model.py&projection=full&alt=json",
+         &name=analytics%2Fmy%20model.py",
         "the object name is percent-encoded into the query string"
     );
 

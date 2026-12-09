@@ -1,4 +1,4 @@
-//! The dbt state of one statement, which `BigQueryStatement` holds as a single field.
+//! Which operation a statement's options select, and running it.
 
 use std::sync::Arc;
 
@@ -6,25 +6,22 @@ use adbc_core::error::Result;
 use adbc_core::options::OptionValue;
 use arrow_schema::Schema;
 
-use crate::cancellation::Cancellation;
-use crate::error::{invalid_argument, invalid_state, not_implemented, option_value_json, wrong_option_type};
-use crate::options::{
-    BigQueryStatementOption, bytes_value, enum_value, integer_value, json_object_value, string_value,
-};
-use crate::query::{ExecutionContext, QualifiedTableName, QueryDefaults, StatementQueryOptions};
-use crate::statement::OptionOnlyOutcome;
-use crate::statement::sql_text::{has_no_statement, skip_comments};
-use crate::transaction::TransactionState;
-
-use super::csv_load::execute_csv_load;
 use super::csv_seed::CsvSeedOptions;
 use super::dataset_authorization::{
     ViewAuthorizations, authorize_views, parse_view_authorizations, view_authorizations_value,
 };
 use super::dataset_location::{DatasetLookup, location_schema};
 use super::missing_option;
+use super::python_model::PythonModelOptions;
 use super::table_copy::TableCopyOptions;
 use super::table_mutation::TableMutationOptions;
+use crate::cancellation::Cancellation;
+use crate::error::{invalid_state, not_implemented, option_value_json, wrong_option_type};
+use crate::options::{BigQueryStatementOption, bytes_value, enum_value, json_object_value, string_value};
+use crate::query::{ExecutionContext, QualifiedTableName, QueryDefaults, StatementQueryOptions};
+use crate::statement::OptionOnlyOutcome;
+use crate::statement::sql_text::{has_no_statement, skip_comments};
+use crate::transaction::TransactionState;
 
 /// A pattern matching every statement option [`DbtStatementState`] serves, which lets the generic
 /// option dispatch route them without naming them and still match exhaustively.
@@ -66,59 +63,52 @@ macro_rules! dbt_statement_option {
 
 pub(crate) use dbt_statement_option;
 
-/// Mutually exclusive dbt execution modes, which also exclude ingest and a SQL query.
-///
-/// A table metadata update is not one of these: it names the statement's own destination table,
-/// so combining it with another operation is rejected at execution instead; see `DBT.md`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DbtMode {
-    CsvSeed,
+/// An operation that options alone configure. Several python-model operations can be configured at
+/// once; the first in this order runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum DbtOperation {
     DatasetAuthorization,
     DatasetLocation,
+    CsvSeed,
     TableCopy,
-    /// Any python-model operation.
-    PythonModel,
-}
-
-/// Operations a statement runs without SQL, in execution precedence order: an ADBC bulk ingest,
-/// then the dbt operations.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OptionOnlyOperation {
-    Ingest,
-    DatasetAuthorization,
-    DatasetLocation,
-    CsvSeed,
+    DataprocBatch,
+    DataprocJob,
+    Notebook,
+    GcsWrite,
+    /// Unlike the others it is not exclusive: no option or query clears it, because it shares
+    /// `bigquery.query.destination_table` with queries. Executing it beside another operation or a
+    /// query is refused instead.
     TableMutation,
-    TableCopy,
-    PythonModel(PythonModelOperation),
 }
 
-impl OptionOnlyOperation {
+impl DbtOperation {
+    /// The operation's name in error messages.
     pub(crate) fn subject(self) -> &'static str {
         match self {
-            Self::Ingest => "bulk ingest",
             Self::DatasetAuthorization => "authorized-view update",
             Self::DatasetLocation => "dataset location lookup",
             Self::CsvSeed => "CSV seed load",
-            Self::TableMutation => "table metadata update",
             Self::TableCopy => "table copy",
-            Self::PythonModel(_) => "python model",
+            Self::DataprocBatch => "Dataproc batch submission",
+            Self::DataprocJob => "Dataproc job submission",
+            Self::Notebook => "Vertex AI notebook execution",
+            Self::GcsWrite => "Cloud Storage object write",
+            Self::TableMutation => "table metadata update",
         }
     }
 
-    /// Options to clear when an operation conflicts with another setting.
-    pub(crate) fn selecting_options(self) -> &'static str {
+    /// The options that select the operation, and that clearing deselects it.
+    pub(crate) fn options(self) -> &'static str {
         match self {
-            Self::Ingest => "adbc.ingest.target_table",
-            Self::DatasetAuthorization => "adbc.bigquery.dataset.authorize_view_to_datasets",
-            Self::DatasetLocation => "bigquery.dataset.get_location",
-            Self::CsvSeed => "adbc.bigquery.ingest.csv_filepath",
-            Self::TableMutation => "the adbc.bigquery.table.update_* options",
-            Self::TableCopy => "adbc.bigquery.copy_table.source or .destination",
-            Self::PythonModel(_) => {
-                "the adbc.bigquery.write_gcs.*, adbc.bigquery.dataproc.* and \
-                 adbc.bigquery.notebook_execute_job.* options"
-            }
+            Self::DatasetAuthorization => BigQueryStatementOption::AuthorizeViewToDatasets.as_str(),
+            Self::DatasetLocation => BigQueryStatementOption::GetDatasetLocation.as_str(),
+            Self::CsvSeed => "adbc.bigquery.ingest.csv_*",
+            Self::TableCopy => "adbc.bigquery.copy_table.*",
+            Self::DataprocBatch => "adbc.bigquery.create_batch.*",
+            Self::DataprocJob => "adbc.bigquery.dataproc.submit_job.*",
+            Self::Notebook => "adbc.bigquery.notebook_execute_job.*",
+            Self::GcsWrite => "adbc.bigquery.write_gcs.*",
+            Self::TableMutation => "adbc.bigquery.table.update_*",
         }
     }
 
@@ -128,111 +118,7 @@ impl OptionOnlyOperation {
     }
 }
 
-/// What setting a SQL query does, given the dbt operation configured on the statement.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SqlDisposition {
-    /// A dbt placeholder, dropped rather than stored: were the option cleared afterwards,
-    /// executing must report a missing query, not send the placeholder to BigQuery.
-    Drop,
-    /// Stored without leaving the configured operation.
-    Store,
-    /// Real SQL, which leaves every other execution mode.
-    Replace,
-}
-
-/// The selected Python-model operation, shared by execution and conflict diagnostics, declared in
-/// execution precedence order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum PythonModelOperation {
-    DataprocBatch,
-    DataprocClusterJob,
-    Notebook,
-    GcsWrite,
-}
-
-impl PythonModelOperation {
-    /// The operation `option` selects. The Dataproc region and project select none, since both
-    /// Dataproc submissions read them (see [`crate::dbt::dataproc`]), nor does the batch ID,
-    /// which the notebook job reads too.
-    fn selected_by(option: BigQueryStatementOption) -> Option<Self> {
-        use BigQueryStatementOption as Key;
-        Some(match option {
-            Key::CreateBatchParent | Key::CreateBatchBatchYml => Self::DataprocBatch,
-            Key::DataprocSubmitJobClusterName | Key::DataprocSubmitJobGcsPath => Self::DataprocClusterJob,
-            Key::NotebookExecuteJobGscPath
-            | Key::NotebookExecuteJobGscBucket
-            | Key::NotebookExecuteJobModelFileName
-            | Key::NotebookExecuteJobModelName
-            | Key::NotebookExecuteJobParent
-            | Key::NotebookExecuteJobProject
-            | Key::NotebookExecuteJobRegion
-            | Key::NotebookExecuteJobServiceAccount
-            | Key::NotebookExecuteJobTemplateId => Self::Notebook,
-            Key::WriteGcsBucket | Key::WriteGcsObjectName | Key::WriteGcsContent => Self::GcsWrite,
-            _ => return None,
-        })
-    }
-
-    fn subject(self) -> &'static str {
-        match self {
-            Self::DataprocBatch => "Dataproc batch submission",
-            Self::DataprocClusterJob => "Dataproc job submission",
-            Self::Notebook => "Vertex AI notebook execution",
-            Self::GcsWrite => "Cloud Storage object write",
-        }
-    }
-
-    fn option_family(self) -> &'static str {
-        match self {
-            Self::DataprocBatch => "adbc.bigquery.create_batch.*",
-            Self::DataprocClusterJob => "adbc.bigquery.dataproc.submit_job.*",
-            Self::Notebook => "adbc.bigquery.notebook_execute_job.*",
-            Self::GcsWrite => "adbc.bigquery.write_gcs.*",
-        }
-    }
-}
-
-/// The text options of every python-model operation, whose families share keys, and the
-/// `adbc.bigquery.dataproc.pooling_timeout` that bounds them.
-#[derive(Debug, Default)]
-pub(crate) struct PythonModelOptions {
-    /// The options set, each to a non-empty value: an empty one clears it.
-    text: Vec<(BigQueryStatementOption, String)>,
-    /// Zero disables the client-side deadline.
-    pub(crate) pooling_timeout_seconds: i64,
-}
-
-impl PythonModelOptions {
-    pub(super) fn get(&self, option: BigQueryStatementOption) -> Option<&str> {
-        self.text
-            .iter()
-            .find_map(|(set, value)| (*set == option).then_some(value.as_str()))
-    }
-
-    fn set(&mut self, option: BigQueryStatementOption, value: String) {
-        self.text.retain(|(set, _)| *set != option);
-        if !value.is_empty() {
-            self.text.push((option, value));
-        }
-    }
-
-    /// A required option's value, or the [`missing_option`] error naming it.
-    pub(super) fn required(&self, operation: &str, option: BigQueryStatementOption) -> Result<&str> {
-        self.get(option).ok_or_else(|| missing_option(operation, option))
-    }
-
-    /// The operation of highest precedence that any option set selects. A half-configured one
-    /// stays selected, so that it fails naming the missing option rather than falling through to
-    /// the SQL path.
-    fn operation(&self) -> Option<PythonModelOperation> {
-        self.text
-            .iter()
-            .filter_map(|(option, _)| PythonModelOperation::selected_by(*option))
-            .min()
-    }
-}
-
-/// What a dbt operation needs of the statement running it.
+/// What an operation needs of the statement running it.
 pub(crate) struct DbtExecution<'a> {
     pub(crate) context: &'a ExecutionContext,
     pub(crate) query_options: &'a StatementQueryOptions,
@@ -241,400 +127,270 @@ pub(crate) struct DbtExecution<'a> {
     pub(crate) sql: Option<&'a str>,
 }
 
-/// The configuration of every dbt operation a statement can run.
+impl<'a> DbtExecution<'a> {
+    /// The `bigquery.query.destination_table` that `operation` writes.
+    pub(super) fn destination_table(&self, operation: DbtOperation) -> Result<&'a QualifiedTableName> {
+        self.query_options
+            .destination_table
+            .as_ref()
+            .ok_or_else(|| missing_option(operation.subject(), BigQueryStatementOption::DestinationTable))
+    }
+}
+
+/// The options of every operation.
 #[derive(Debug, Default)]
 pub(crate) struct DbtStatementState {
-    pub(crate) csv_seed: CsvSeedOptions,
     dataset_authorization: Option<ViewAuthorizations>,
     dataset_location: Option<DatasetLookup>,
-    table_mutation: TableMutationOptions,
+    pub(crate) csv_seed: CsvSeedOptions,
     table_copy: TableCopyOptions,
-    /// The python-model operations share one mode because their option families overlap.
     pub(crate) python_model: PythonModelOptions,
+    table_mutation: TableMutationOptions,
 }
 
 impl DbtStatementState {
-    /// Applies one of the [`dbt_statement_option`] options, answering the mode the statement must
-    /// now enter, if any. A failure leaves the statement's mode as it was.
+    /// Applies one of the [`dbt_statement_option`] options, answering the exclusive operation it
+    /// leaves selected, if any, which the statement must then enter with [`Self::keep_only`]. A
+    /// failure changes nothing.
     pub(crate) fn set_option(
         &mut self,
         option: BigQueryStatementOption,
         key: &str,
         value: OptionValue,
         defaults: QueryDefaults<'_>,
-    ) -> Result<Option<DbtMode>> {
-        Ok(match option {
-            BigQueryStatementOption::AuthorizeViewToDatasets => {
+    ) -> Result<Option<DbtOperation>> {
+        use BigQueryStatementOption as Key;
+        match option {
+            Key::AuthorizeViewToDatasets => {
                 let value = string_value(key, value)?;
                 self.dataset_authorization = parse_view_authorizations(&value, defaults.catalog, defaults.db_schema)?;
-                self.dataset_authorization
+                Ok(self
+                    .dataset_authorization
                     .is_some()
-                    .then_some(DbtMode::DatasetAuthorization)
+                    .then_some(DbtOperation::DatasetAuthorization))
             }
-            BigQueryStatementOption::GetDatasetLocation => {
+            Key::GetDatasetLocation => {
                 self.dataset_location = DatasetLookup::parse(string_value(key, value)?)?;
-                self.dataset_location.is_some().then_some(DbtMode::DatasetLocation)
+                Ok(self.dataset_location.is_some().then_some(DbtOperation::DatasetLocation))
             }
-            BigQueryStatementOption::CsvDelimiter => {
+            Key::CsvDelimiter => {
                 self.csv_seed.set_delimiter(&string_value(key, value)?)?;
-                None
+                Ok(None)
             }
-            BigQueryStatementOption::CsvFilepath => {
+            Key::CsvFilepath => {
                 let value = string_value(key, value)?;
                 self.csv_seed.filepath = (!value.is_empty()).then_some(value);
-                self.csv_seed.filepath.is_some().then_some(DbtMode::CsvSeed)
+                Ok(self.csv_seed.filepath.is_some().then_some(DbtOperation::CsvSeed))
             }
-            BigQueryStatementOption::CsvSchema => {
+            Key::CsvSchema => {
                 self.csv_seed.set_schema(bytes_value(key, value)?)?;
-                None
+                Ok(None)
             }
-            BigQueryStatementOption::CopyTableSource => {
+            Key::CopyTableSource => {
                 self.table_copy.source = defaults.table_option(key, &string_value(key, value)?)?;
-                self.table_copy_mode()
+                Ok(self.table_copy.is_active().then_some(DbtOperation::TableCopy))
             }
-            BigQueryStatementOption::CopyTableDestination => {
+            Key::CopyTableDestination => {
                 self.table_copy.destination = defaults.table_option(key, &string_value(key, value)?)?;
-                self.table_copy_mode()
+                Ok(self.table_copy.is_active().then_some(DbtOperation::TableCopy))
             }
-            BigQueryStatementOption::CopyTableWriteDisposition => {
+            Key::CopyTableWriteDisposition => {
                 self.table_copy.write_disposition = enum_value(key, value)?;
-                None
+                Ok(None)
             }
-            BigQueryStatementOption::UpdateColumnsDescription => {
+            Key::UpdateColumnsDescription => {
                 self.table_mutation.descriptions = json_object_value(
                     key,
                     &string_value(key, value)?,
                     "a JSON object mapping column paths to string descriptions",
                 )?;
-                None
+                Ok(None)
             }
-            BigQueryStatementOption::UpdateColumnsPolicyTags => {
+            Key::UpdateColumnsPolicyTags => {
                 self.table_mutation.policy_tags = json_object_value(
                     key,
                     &string_value(key, value)?,
                     "a JSON object mapping column paths to arrays of policy tag names",
                 )?;
-                None
+                Ok(None)
             }
-            BigQueryStatementOption::UpdateDescription => {
+            Key::UpdateDescription => {
                 let value = string_value(key, value)?;
                 self.table_mutation.description = (!value.is_empty()).then_some(value);
-                None
+                Ok(None)
             }
-            BigQueryStatementOption::DataprocPoolingTimeout => {
-                self.python_model.pooling_timeout_seconds = parse_pooling_timeout(key, value)?;
-                self.python_model_mode()
+            Key::DataprocPoolingTimeout => {
+                self.python_model.set_pooling_timeout(key, value)?;
+                Ok(self.python_model.operation())
             }
             // The python-model text options.
             _ => {
                 self.python_model.set(option, string_value(key, value)?);
-                self.python_model_mode()
+                Ok(self.python_model.operation())
             }
-        })
+        }
     }
 
     /// Reads one of the [`dbt_statement_option`] options as a string: `None` while it is unset,
     /// the effective value when it has a default.
     pub(crate) fn option_string(&self, option: BigQueryStatementOption, key: &str) -> Result<Option<String>> {
+        use BigQueryStatementOption as Key;
+        let table_name = |table: &Option<QualifiedTableName>| table.as_ref().map(QualifiedTableName::as_option_value);
         Ok(match option {
-            BigQueryStatementOption::AuthorizeViewToDatasets => self
+            Key::AuthorizeViewToDatasets => self
                 .dataset_authorization
                 .as_ref()
                 .map(view_authorizations_value)
                 .transpose()?,
-            BigQueryStatementOption::GetDatasetLocation => {
-                self.dataset_location.as_ref().map(|lookup| lookup.payload.clone())
-            }
-            BigQueryStatementOption::CsvDelimiter => Some(self.csv_seed.delimiter.to_string()),
-            BigQueryStatementOption::CsvFilepath => self.csv_seed.filepath.clone(),
-            BigQueryStatementOption::CopyTableSource => {
-                self.table_copy.source.as_ref().map(QualifiedTableName::as_option_value)
-            }
-            BigQueryStatementOption::CopyTableDestination => self
-                .table_copy
-                .destination
-                .as_ref()
-                .map(QualifiedTableName::as_option_value),
-            BigQueryStatementOption::CopyTableWriteDisposition => {
-                Some(self.table_copy.write_disposition.as_str().to_owned())
-            }
-            BigQueryStatementOption::UpdateColumnsDescription => self
+            Key::GetDatasetLocation => self.dataset_location.as_ref().map(|lookup| lookup.payload.clone()),
+            Key::CsvDelimiter => Some(self.csv_seed.delimiter.to_string()),
+            Key::CsvFilepath => self.csv_seed.filepath.clone(),
+            Key::CopyTableSource => table_name(&self.table_copy.source),
+            Key::CopyTableDestination => table_name(&self.table_copy.destination),
+            Key::CopyTableWriteDisposition => Some(self.table_copy.write_disposition.as_str().to_owned()),
+            Key::UpdateColumnsDescription => self
                 .table_mutation
                 .descriptions
                 .as_deref()
                 .map(|value| option_value_json(value, "column descriptions"))
                 .transpose()?,
-            BigQueryStatementOption::UpdateColumnsPolicyTags => self
+            Key::UpdateColumnsPolicyTags => self
                 .table_mutation
                 .policy_tags
                 .as_deref()
                 .map(|value| option_value_json(value, "column policy tags"))
                 .transpose()?,
-            BigQueryStatementOption::UpdateDescription => self.table_mutation.description.clone(),
-            // These read back through `option_bytes` and `option_int`.
-            BigQueryStatementOption::CsvSchema | BigQueryStatementOption::DataprocPoolingTimeout => {
+            Key::UpdateDescription => self.table_mutation.description.clone(),
+            // These read back as bytes and as an integer.
+            Key::CsvSchema | Key::DataprocPoolingTimeout => {
                 return Err(wrong_option_type(key, option.option_kind(), "a string"));
             }
             _ => self.python_model.get(option).map(str::to_owned),
         })
     }
 
-    /// Enters `mode`, clearing the options of every other dbt mode; `None` clears them all. A
-    /// table metadata update is no mode, so it is kept.
-    pub(crate) fn enter_mode(&mut self, mode: Option<DbtMode>) {
+    /// Clears the options of every exclusive operation but `selected`. The python-model operations
+    /// share options, so they are kept or cleared together.
+    pub(crate) fn keep_only(&mut self, selected: Option<DbtOperation>) {
         let previous = std::mem::take(self);
         self.table_mutation = previous.table_mutation;
-        match mode {
-            Some(DbtMode::CsvSeed) => self.csv_seed = previous.csv_seed,
-            Some(DbtMode::DatasetAuthorization) => {
-                self.dataset_authorization = previous.dataset_authorization;
-            }
-            Some(DbtMode::DatasetLocation) => self.dataset_location = previous.dataset_location,
-            Some(DbtMode::TableCopy) => self.table_copy = previous.table_copy,
-            Some(DbtMode::PythonModel) => self.python_model = previous.python_model,
-            None => {}
+        match selected {
+            Some(DbtOperation::DatasetAuthorization) => self.dataset_authorization = previous.dataset_authorization,
+            Some(DbtOperation::DatasetLocation) => self.dataset_location = previous.dataset_location,
+            Some(DbtOperation::CsvSeed) => self.csv_seed = previous.csv_seed,
+            Some(DbtOperation::TableCopy) => self.table_copy = previous.table_copy,
+            Some(
+                DbtOperation::DataprocBatch
+                | DbtOperation::DataprocJob
+                | DbtOperation::Notebook
+                | DbtOperation::GcsWrite,
+            ) => self.python_model = previous.python_model,
+            Some(DbtOperation::TableMutation) | None => {}
         }
     }
 
-    /// A configured copy endpoint leaves every other execution mode, exactly as a CSV seed does.
-    fn table_copy_mode(&self) -> Option<DbtMode> {
-        self.table_copy.is_active().then_some(DbtMode::TableCopy)
-    }
-
-    /// A configured python-model operation leaves every other execution mode. The python-model
-    /// families do not clear one another: execution precedence picks between them.
-    fn python_model_mode(&self) -> Option<DbtMode> {
-        self.python_model.operation().is_some().then_some(DbtMode::PythonModel)
-    }
-
-    /// Classifies a query set while this state is configured.
-    pub(crate) fn sql_disposition(&self, query: &str) -> SqlDisposition {
-        if (self.dataset_authorization.is_some() || self.dataset_location.is_some())
-            && (has_no_statement(query) || matches_placeholder(query, &["none"]))
-        {
-            return SqlDisposition::Drop;
-        }
-        let python_model = self.python_model.operation().is_some();
-        if python_model && matches_placeholder(query, &["select", "1"]) {
-            return SqlDisposition::Drop;
-        }
-        // dbt 2.0 finalizes option-only operations with empty SQL, which its query-comment
-        // machinery may turn into a lone comment. Neither may discard the CSV seed, table copy or
-        // python-model state configured before it; otherwise, setting SQL still exits ingest.
-        if has_no_statement(query) && (self.csv_seed.filepath.is_some() || self.table_copy.is_active() || python_model)
-        {
-            return SqlDisposition::Store;
-        }
-        SqlDisposition::Replace
-    }
-
-    /// The dbt operation this statement runs, if any. The one place their precedence is written.
-    pub(crate) fn active_operation(&self) -> Option<OptionOnlyOperation> {
+    /// The selected exclusive operation. [`Self::keep_only`] leaves at most one of these set.
+    fn exclusive_operation(&self) -> Option<DbtOperation> {
         if self.dataset_authorization.is_some() {
-            Some(OptionOnlyOperation::DatasetAuthorization)
+            Some(DbtOperation::DatasetAuthorization)
         } else if self.dataset_location.is_some() {
-            Some(OptionOnlyOperation::DatasetLocation)
+            Some(DbtOperation::DatasetLocation)
         } else if self.csv_seed.filepath.is_some() {
-            Some(OptionOnlyOperation::CsvSeed)
-        } else if self.table_mutation.is_active() {
-            Some(OptionOnlyOperation::TableMutation)
+            Some(DbtOperation::CsvSeed)
         } else if self.table_copy.is_active() {
-            Some(OptionOnlyOperation::TableCopy)
+            Some(DbtOperation::TableCopy)
         } else {
-            self.python_model.operation().map(OptionOnlyOperation::PythonModel)
+            self.python_model.operation()
         }
+    }
+
+    /// The operation this statement runs instead of a SQL query, if any.
+    pub(crate) fn active_operation(&self) -> Option<DbtOperation> {
+        self.exclusive_operation()
+            .or_else(|| self.table_mutation.is_active().then_some(DbtOperation::TableMutation))
+    }
+
+    /// Whether `query` is the placeholder that dbt sets on a statement whose options select an
+    /// exclusive operation, rather than a query that replaces the operation: nothing, a comment,
+    /// `none` for the dataset operations, or `select 1` for the python-model ones.
+    pub(crate) fn is_placeholder(&self, query: &str) -> bool {
+        let words: &[&str] = match self.exclusive_operation() {
+            None => return false,
+            Some(DbtOperation::DatasetAuthorization | DbtOperation::DatasetLocation) => &["none"],
+            Some(DbtOperation::CsvSeed | DbtOperation::TableCopy | DbtOperation::TableMutation) => &[],
+            Some(
+                DbtOperation::DataprocBatch
+                | DbtOperation::DataprocJob
+                | DbtOperation::Notebook
+                | DbtOperation::GcsWrite,
+            ) => &["select", "1"],
+        };
+        has_no_statement(query) || consists_of(query, words)
     }
 
     /// Runs `operation`, which [`Self::active_operation`] selected.
-    pub(crate) fn execute(
-        &self,
-        operation: OptionOnlyOperation,
-        statement: &DbtExecution<'_>,
-    ) -> Result<OptionOnlyOutcome> {
-        match operation {
-            OptionOnlyOperation::Ingest => unreachable!("the statement runs its bulk ingest itself"),
-            OptionOnlyOperation::DatasetAuthorization => self.execute_dataset_authorization(statement),
-            OptionOnlyOperation::TableMutation => self.execute_table_mutation(statement),
-            OptionOnlyOperation::DatasetLocation => self.execute_dataset_location(statement),
-            OptionOnlyOperation::CsvSeed => self.execute_csv_seed(statement),
-            OptionOnlyOperation::TableCopy => self.execute_table_copy(statement),
-            OptionOnlyOperation::PythonModel(selected) => self.execute_python_model(selected, statement),
+    pub(crate) fn execute(&self, operation: DbtOperation, statement: &DbtExecution<'_>) -> Result<OptionOnlyOutcome> {
+        if operation != DbtOperation::TableMutation {
+            self.reject_pending_table_mutation(operation.options())?;
+        } else if statement.sql.is_some_and(|sql| !has_no_statement(sql)) {
+            return Err(invalid_state(format!(
+                "a SQL query cannot be combined with {} on one BigQuery statement; clear the query or the option",
+                self.table_mutation.active_option_keys().join(" or "),
+            )));
         }
+        // A read has nothing for a later commit or rollback to appear to cover.
+        if operation != DbtOperation::DatasetLocation {
+            statement.transaction.require_autocommit(operation.subject())?;
+        }
+        // A dry run validates without executing, and none of these services can validate such a
+        // change without making it. A seed has its file and schema to check locally.
+        if statement.query_options.dry_run
+            && !matches!(operation, DbtOperation::DatasetLocation | DbtOperation::CsvSeed)
+        {
+            return Err(not_implemented(format!(
+                "a BigQuery {} cannot be dry-run, since only running it can validate it; clear \
+                 BigQuery option {} to run it",
+                operation.subject(),
+                BigQueryStatementOption::DryRun.as_str()
+            )));
+        }
+        let context = statement.context;
+        statement.cancellation.run(|cancel| match operation {
+            DbtOperation::DatasetAuthorization => {
+                let views = self.dataset_authorization.as_deref().unwrap_or_default();
+                authorize_views(views, context, cancel)
+            }
+            DbtOperation::DatasetLocation => self
+                .dataset_location
+                .as_ref()
+                .ok_or_else(|| missing_option(operation.subject(), BigQueryStatementOption::GetDatasetLocation))?
+                .execute(context, cancel),
+            DbtOperation::CsvSeed => self.csv_seed.execute(statement, cancel),
+            DbtOperation::TableCopy => self.table_copy.execute(statement, cancel),
+            DbtOperation::DataprocBatch => self.python_model.execute_batch(context, cancel),
+            DbtOperation::DataprocJob => self.python_model.execute_cluster_job(context, cancel),
+            DbtOperation::Notebook => self.python_model.execute_notebook(context, cancel),
+            DbtOperation::GcsWrite => self.python_model.write_gcs_object(context, cancel),
+            DbtOperation::TableMutation => self.table_mutation.execute(statement, cancel),
+        })
     }
 
-    /// Rejects the `family` operation while a table metadata update is also configured: no setter
-    /// clears one for the other, and running one would silently drop the other.
-    pub(crate) fn reject_pending_table_mutation(&self, family: &str) -> Result<()> {
+    /// Rejects the operation that `options` select while a table metadata update is also
+    /// configured: no setter clears one for the other, and running one would silently drop the
+    /// other.
+    pub(crate) fn reject_pending_table_mutation(&self, options: &str) -> Result<()> {
         if self.table_mutation.is_active() {
             return Err(invalid_state(format!(
-                "the {family} options cannot be combined with {} on one BigQuery statement",
+                "the {options} options cannot be combined with {} on one BigQuery statement",
                 self.table_mutation.active_option_keys().join(" or "),
             )));
         }
         Ok(())
     }
-
-    fn execute_csv_seed(&self, statement: &DbtExecution<'_>) -> Result<OptionOnlyOutcome> {
-        self.reject_pending_table_mutation("adbc.bigquery.ingest.csv_*")?;
-        statement.transaction.require_autocommit("CSV seed ingest")?;
-        let destination = destination_table(statement, OptionOnlyOperation::CsvSeed)?;
-        let (csv, schema) = self.csv_seed.open_seed()?;
-        // A dry run stops at the seed's schema, reading and sending nothing; nothing is loaded, so
-        // the count is unknown rather than 0.
-        if statement.query_options.dry_run {
-            return Ok(OptionOnlyOutcome::rows(None));
-        }
-        statement.cancellation.run(|operation| {
-            execute_csv_load(
-                statement.context,
-                statement.query_options,
-                destination,
-                operation,
-                csv,
-                schema,
-                self.csv_seed.delimiter,
-            )
-        })
-    }
-
-    fn execute_dataset_authorization(&self, statement: &DbtExecution<'_>) -> Result<OptionOnlyOutcome> {
-        self.reject_pending_table_mutation(BigQueryStatementOption::AuthorizeViewToDatasets.as_str())?;
-        statement.transaction.require_autocommit("view authorization")?;
-        refuse_dry_run(statement, OptionOnlyOperation::DatasetAuthorization.subject())?;
-        let views = self.dataset_authorization.as_deref().unwrap_or_default();
-        statement
-            .cancellation
-            .run(|operation| authorize_views(views, statement.context, operation))
-            .map(|()| OptionOnlyOutcome::rows(Some(0)))
-    }
-
-    /// Reads the configured dataset's location. Unlike the operations that change something it
-    /// needs no autocommit: a read has nothing for a later commit or rollback to appear to cover.
-    fn execute_dataset_location(&self, statement: &DbtExecution<'_>) -> Result<OptionOnlyOutcome> {
-        self.reject_pending_table_mutation(BigQueryStatementOption::GetDatasetLocation.as_str())?;
-        let lookup = self.dataset_location.as_ref().ok_or_else(|| {
-            missing_option(
-                OptionOnlyOperation::DatasetLocation.subject(),
-                BigQueryStatementOption::GetDatasetLocation,
-            )
-        })?;
-        let rows = statement
-            .cancellation
-            .run(|operation| lookup.execute(statement.context, operation))?;
-        Ok(OptionOnlyOutcome {
-            rows_affected: None,
-            job: None,
-            rows: Some(rows),
-        })
-    }
-
-    /// Updates the configured table's metadata, refusing a configured python model, table copy
-    /// or SQL query rather than silently dropping it. Operations of higher precedence refuse
-    /// through [`Self::reject_pending_table_mutation`].
-    fn execute_table_mutation(&self, statement: &DbtExecution<'_>) -> Result<OptionOnlyOutcome> {
-        let competing = self
-            .python_model
-            .operation()
-            .map(PythonModelOperation::option_family)
-            .or_else(|| self.table_copy.is_active().then_some("adbc.bigquery.copy_table.*"));
-        if let Some(family) = competing {
-            self.reject_pending_table_mutation(family)?;
-        }
-        // dbt 2.0 finalizes an option-only statement with a comment-only placeholder.
-        if statement.sql.is_some_and(|sql| !has_no_statement(sql)) {
-            return Err(invalid_state(format!(
-                "a SQL query cannot be combined with {} on one BigQuery statement; clear the \
-                 query or the option",
-                self.table_mutation.active_option_keys().join(" or "),
-            )));
-        }
-        statement.transaction.require_autocommit("table metadata updates")?;
-        refuse_dry_run(statement, OptionOnlyOperation::TableMutation.subject())?;
-        let table = destination_table(statement, OptionOnlyOperation::TableMutation)?;
-        statement
-            .cancellation
-            .run(|operation| self.table_mutation.execute(statement.context, table, operation))
-            .map(|()| OptionOnlyOutcome::rows(Some(0)))
-    }
-
-    fn execute_table_copy(&self, statement: &DbtExecution<'_>) -> Result<OptionOnlyOutcome> {
-        statement.transaction.require_autocommit("table copy")?;
-        // BigQuery answers `dryRun` on a copy job with `400 Dry run not supported for copy job`.
-        refuse_dry_run(statement, OptionOnlyOperation::TableCopy.subject())?;
-        statement.cancellation.run(|operation| {
-            self.table_copy
-                .execute(statement.context, statement.query_options, operation)
-        })
-    }
-
-    /// Runs the selected Python-model operation, answering its remote job; a Cloud Storage
-    /// write runs no job. None of them touches a table, so the row count is unknown.
-    fn execute_python_model(
-        &self,
-        selected: PythonModelOperation,
-        statement: &DbtExecution<'_>,
-    ) -> Result<OptionOnlyOutcome> {
-        statement.transaction.require_autocommit(selected.subject())?;
-        refuse_dry_run(statement, selected.subject())?;
-        let options = &self.python_model;
-        let context = statement.context;
-        let job = statement.cancellation.run(|operation| match selected {
-            PythonModelOperation::DataprocBatch => options.execute_batch(context, operation).map(Some),
-            PythonModelOperation::DataprocClusterJob => options.execute_cluster_job(context, operation).map(Some),
-            PythonModelOperation::Notebook => options.execute_notebook(context, operation).map(Some),
-            PythonModelOperation::GcsWrite => options.write_gcs_object(context, operation).map(|()| None),
-        })?;
-        Ok(OptionOnlyOutcome {
-            rows_affected: None,
-            job,
-            rows: None,
-        })
-    }
 }
 
-/// dbt 2.0 releases send the timeout as a string and dbt main as an integer. Empty and zero both
-/// disable the deadline.
-fn parse_pooling_timeout(key: &str, value: OptionValue) -> Result<i64> {
-    if matches!(&value, OptionValue::String(value) if value.trim().is_empty()) {
-        return Ok(0);
-    }
-    let seconds = integer_value(key, value)?;
-    if seconds < 0 {
-        return Err(invalid_argument(format!(
-            "BigQuery option {key} must not be a negative number of seconds; zero and the empty string clear it"
-        )));
-    }
-    Ok(seconds)
-}
-
-/// Refuses an operation that changes something under `bigquery.query.dry_run`, before any
-/// request: a dry run validates without executing, and none of these services can validate such
-/// a change without making it. A CSV seed validates locally instead.
-fn refuse_dry_run(statement: &DbtExecution<'_>, subject: &str) -> Result<()> {
-    if statement.query_options.dry_run {
-        return Err(not_implemented(format!(
-            "a BigQuery {subject} cannot be dry-run, since only running it can validate it; clear \
-             BigQuery option {} to run it",
-            BigQueryStatementOption::DryRun.as_str()
-        )));
-    }
-    Ok(())
-}
-
-/// The `bigquery.query.destination_table` that `operation` writes.
-fn destination_table<'a>(
-    statement: &DbtExecution<'a>,
-    operation: OptionOnlyOperation,
-) -> Result<&'a QualifiedTableName> {
-    statement
-        .query_options
-        .destination_table
-        .as_ref()
-        .ok_or_else(|| missing_option(operation.subject(), BigQueryStatementOption::DestinationTable))
-}
-
-/// Accept dbt's placeholder tokens with comments and an optional final semicolon.
-fn matches_placeholder(mut query: &str, words: &[&str]) -> bool {
+/// Whether `query` is exactly `words` in any case, with comments and an optional final semicolon.
+fn consists_of(mut query: &str, words: &[&str]) -> bool {
     for word in words {
         let Some((token, tail)) = skip_comments(query).split_at_checked(word.len()) else {
             return false;
