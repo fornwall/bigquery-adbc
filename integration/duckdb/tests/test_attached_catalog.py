@@ -143,7 +143,7 @@ def test_projection_is_pruned_after_decoding(attached: duckdb.DuckDBPyConnection
 
 
 def test_aggregates_run_over_the_scanned_rows(attached: duckdb.DuckDBPyConnection, people: str) -> None:
-    """The extension reads only float64 statistics, so the driver's int64 numRows is unused."""
+    """The driver's row count is only a planner estimate, which can trail the table's rows."""
     assert _rows(attached, f"SELECT COUNT(*), SUM(id), MAX(score) FROM {people}") == [(4, 10, 4.5)]
     assert _rows(attached, f"SELECT active, COUNT(*) FROM {people} GROUP BY active ORDER BY active") == [
         (False, 2),

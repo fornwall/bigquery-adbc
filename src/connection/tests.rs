@@ -7,7 +7,7 @@ use adbc_core::constants::{
 use adbc_core::error::Status;
 use adbc_core::options::{ObjectDepth, OptionConnection, Statistics};
 use adbc_core::{Connection as _, Database as _, Driver as _, Optionable as _, Statement as _};
-use arrow_array::{Array, BooleanArray, Int16Array, Int64Array, RecordBatchReader, UnionArray};
+use arrow_array::{Array, BooleanArray, Float64Array, Int16Array, Int64Array, RecordBatchReader, UnionArray};
 use serde_json::json;
 
 use super::objects::object_table;
@@ -76,8 +76,7 @@ fn described_table() -> serde_json::Value {
     })
 }
 
-/// More tables than `TABLE_METADATA_CONCURRENCY`, so the fan-out must drain a finished
-/// `tables.get` before spawning the next.
+/// More tables than `TABLE_METADATA_CONCURRENCY`, so some wait for an earlier `tables.get`.
 const TABLES: usize = 17;
 
 fn crowded_dataset_responses(described: usize) -> Vec<(u16, serde_json::Value)> {

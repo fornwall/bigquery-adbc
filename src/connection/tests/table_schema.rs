@@ -268,9 +268,12 @@ fn table_schema_and_statistics_request_the_metadata_each_consumes() {
         i16::from(Statistics::RowCount)
     );
     let values = typed::<UnionArray>(statistics.column(3));
-    assert_eq!(values.type_id(0), 0);
-    assert_eq!(typed::<Int64Array>(values.child(0)).value(values.value_offset(0)), 42);
-    assert!(!typed::<BooleanArray>(statistics.column(4)).value(0));
+    assert_eq!(values.type_id(0), 2);
+    assert_eq!(
+        typed::<Float64Array>(values.child(2)).value(values.value_offset(0)),
+        42.0
+    );
+    assert!(typed::<BooleanArray>(statistics.column(4)).value(0));
 
     let requests = requests.served(2);
     assert!(requests[0].path().contains("view=BASIC"));

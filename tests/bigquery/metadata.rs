@@ -7,8 +7,7 @@ use adbc_core::{Connection, Statement};
 use adbc_driver_bigquery::options::BigQueryConnectionOption;
 use adbc_driver_bigquery::{BigQueryConnection, BigQueryStatement};
 use arrow_array::{
-    Array, BooleanArray, Int16Array, Int64Array, ListArray, RecordBatch, RecordBatchReader, StringArray, StructArray,
-    UnionArray,
+    Array, Float64Array, Int16Array, ListArray, RecordBatch, RecordBatchReader, StringArray, StructArray, UnionArray,
 };
 use arrow_schema::{DataType, Metadata};
 
@@ -411,10 +410,10 @@ fn foreign_catalogs_are_enumerated_only_where_they_exist() {
     }
 }
 
-/// The table name, value and approximation flag of the row-count statistic in a
-/// `get_statistics` batch with one catalog and schema.
+/// The table name and value of the row-count statistic in a `get_statistics` batch with one
+/// catalog and schema.
 #[track_caller]
-fn row_count_statistic(batch: &RecordBatch) -> (String, i64, bool) {
+fn row_count_statistic(batch: &RecordBatch) -> (String, f64) {
     let db_schemas = all_struct_values(batch.column(1));
     assert_eq!(db_schemas.len(), 1);
     let statistics = all_struct_values(db_schemas.column(1));
@@ -425,11 +424,10 @@ fn row_count_statistic(batch: &RecordBatch) -> (String, i64, bool) {
         .unwrap();
     // The union layout is tested offline in `src/connection/statistics.rs`.
     let values = typed::<UnionArray>(statistics.column(3));
-    assert_eq!(values.type_id(row), 0);
+    assert_eq!(values.type_id(row), 2);
     (
         typed::<StringArray>(statistics.column(0)).value(row).to_owned(),
-        typed::<Int64Array>(values.child(0)).value(values.value_offset(row)),
-        typed::<BooleanArray>(statistics.column(4)).value(row),
+        typed::<Float64Array>(values.child(2)).value(values.value_offset(row)),
     )
 }
 
@@ -447,8 +445,8 @@ fn gets_public_table_statistics() {
         )
         .unwrap();
     assert_eq!(reader.schema(), schemas::GET_STATISTICS_SCHEMA.clone());
-    let (table, rows, _) = row_count_statistic(&only_batch(reader));
-    assert_eq!((table.as_str(), rows), ("country_code_iso", COUNTRY_CODE_ROWS));
+    let (table, rows) = row_count_statistic(&only_batch(reader));
+    assert_eq!((table.as_str(), rows), ("country_code_iso", COUNTRY_CODE_ROWS as f64));
 }
 
 /// Drops a dataset a test created, including during unwinding.
@@ -515,7 +513,7 @@ fn gets_hidden_dataset_objects_and_statistics() {
         assert_eq!(str_value(all_struct_values(batch.column(1)).column(0)), dataset);
         assert_eq!(
             row_count_statistic(&batch),
-            ("events".to_owned(), 1, false),
+            ("events".to_owned(), 1.0),
             "approximate: {approximate}"
         );
     }

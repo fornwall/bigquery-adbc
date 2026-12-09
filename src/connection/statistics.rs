@@ -11,7 +11,6 @@ use super::arrow::{
     boolean_column, dense_union, int16_column, nested_struct, single_batch_reader, string_column, struct_fields,
     union_offset,
 };
-use super::info::MATERIALIZED_VIEW;
 use crate::rest::metadata::Table;
 
 const TOTAL_LOGICAL_BYTES_KEY: i16 = 1024;
@@ -51,19 +50,24 @@ pub(crate) struct StatisticDbSchema {
     pub(crate) statistics: Vec<TableStatistic>,
 }
 
+/// One statistic of a whole table, always reported as approximate.
+///
+/// BigQuery's table metadata trails its writes. For several seconds after a Storage Write commit
+/// `numRows` leaves out the new rows with no streaming buffer reported, and `lastModifiedTime`
+/// moves only once the buffer is flushed (verified live). Nothing in the response tells such a
+/// value from a current one.
 #[derive(Debug)]
 pub(crate) struct TableStatistic {
     pub(crate) table_name: Arc<str>,
     pub(crate) key: i16,
     pub(crate) value: StatisticValue,
-    pub(crate) is_approximate: bool,
 }
 
 /// The statistic value union members the driver fills.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum StatisticValue {
     Int64(i64),
-    /// An approximate row count, which adbc.h types as float64.
+    /// A row count, which adbc.h types as float64 when it is approximate.
     Float64(f64),
 }
 
@@ -92,30 +96,17 @@ pub(crate) fn statistics_reader(catalogs: &[StatisticCatalog]) -> Result<Box<dyn
 /// Appends the statistics BigQuery reported for one table, in ascending key order.
 pub(crate) fn table_statistics(table_name: String, metadata: &Table, statistics: &mut Vec<TableStatistic>) {
     let table_name = Arc::<str>::from(table_name);
-    let statistic = |key: i16, value, is_approximate| TableStatistic {
+    let statistic = |key: i16, value| TableStatistic {
         table_name: table_name.clone(),
         key,
         value,
-        is_approximate,
     };
-    // adbc.h types an exact row count as int64 and an approximate one as float64. `numRows` is
-    // exact but excludes streaming-buffer rows, which BigQuery only estimates. A materialized
-    // view's `numRows` counts what its last refresh stored, while queries also read later
-    // base-table changes.
-    let row_count = match (metadata.num_rows, metadata.streaming_buffer_rows) {
-        (Some(rows), None) if metadata.table_type != MATERIALIZED_VIEW => i64::try_from(rows)
-            .ok()
-            .map(|rows| statistic(Statistics::RowCount.into(), StatisticValue::Int64(rows), false)),
+    // `numRows` excludes the rows in a streaming buffer, which BigQuery estimates.
+    let row_count = metadata.num_rows.map(|rows| {
+        let rows = rows.saturating_add(metadata.streaming_buffer_rows.unwrap_or(0));
         #[allow(clippy::cast_precision_loss, reason = "an approximate count is what float64 is for")]
-        (Some(rows), buffered) => Some(statistic(
-            Statistics::RowCount.into(),
-            StatisticValue::Float64(rows.saturating_add(buffered.unwrap_or(0)) as f64),
-            true,
-        )),
-        (None, _) => None,
-    };
-    // Storage estimates BigQuery recomputes in the background: the REST reference documents
-    // `numPartitions` as delayed by seconds to minutes, too.
+        statistic(Statistics::RowCount.into(), StatisticValue::Float64(rows as f64))
+    });
     let storage = [
         (
             TOTAL_LOGICAL_BYTES_KEY,
@@ -134,22 +125,16 @@ pub(crate) fn table_statistics(table_name: String, metadata: &Table, statistics:
         (PARTITION_COUNT_KEY, metadata.num_partitions),
     ]
     .into_iter()
-    .filter_map(|(key, value)| Some(statistic(key, StatisticValue::Int64(value?), true)));
+    .filter_map(|(key, value)| Some(statistic(key, StatisticValue::Int64(value?))));
     let first = statistics.len();
     statistics.extend(row_count.into_iter().chain(storage));
 
-    // Reported only beside a storage statistic, as with Go's PARTITIONS-derived time, since alone
-    // it describes no stored data. Kept as int64 epoch milliseconds so consumers compare it
-    // without parsing text.
+    // Reported only beside a storage statistic, since alone it describes no stored data.
     if statistics.len() > first
         && metadata.last_modified_time != 0
         && let Ok(milliseconds) = i64::try_from(metadata.last_modified_time)
     {
-        statistics.push(statistic(
-            LAST_MODIFIED_TIME_KEY,
-            StatisticValue::Int64(milliseconds),
-            false,
-        ));
+        statistics.push(statistic(LAST_MODIFIED_TIME_KEY, StatisticValue::Int64(milliseconds)));
     }
 }
 
@@ -168,7 +153,7 @@ fn build_statistics(statistics: &[&TableStatistic]) -> Result<StructArray> {
     // Every statistic describes a whole table: the table resource carries no per-column ones.
     let column_names = StringArray::new_null(statistics.len());
     let keys = int16_column(&mut statistics.iter().map(|statistic| statistic.key));
-    let approximate = boolean_column(&mut statistics.iter().map(|statistic| statistic.is_approximate));
+    let approximate = boolean_column(&mut std::iter::repeat_n(true, statistics.len()));
 
     let mut int64_values = Vec::with_capacity(statistics.len());
     let mut float64_values = Vec::new();
@@ -213,14 +198,16 @@ mod tests {
 
     use adbc_core::options::Statistics;
     use adbc_core::schemas;
-    use arrow_array::{Array, BinaryArray, Float64Array, Int16Array, Int64Array, StringArray, UInt64Array, UnionArray};
+    use arrow_array::{
+        Array, BinaryArray, BooleanArray, Float64Array, Int16Array, Int64Array, StringArray, UInt64Array, UnionArray,
+    };
 
     use crate::rest::metadata::Table;
     use crate::test_support::arrow::{child_structs, typed};
 
     use super::{
-        LAST_MODIFIED_TIME_KEY, PARTITION_COUNT_KEY, StatisticCatalog, StatisticDbSchema, StatisticValue,
-        TOTAL_LOGICAL_BYTES_KEY, TableStatistic, statistic_names_reader, statistics_reader, table_statistics,
+        LAST_MODIFIED_TIME_KEY, StatisticCatalog, StatisticDbSchema, StatisticValue, TableStatistic,
+        statistic_names_reader, statistics_reader, table_statistics,
     };
 
     #[test]
@@ -249,13 +236,11 @@ mod tests {
                         table_name: "records".into(),
                         key: Statistics::RowCount.into(),
                         value: StatisticValue::Float64(42.5),
-                        is_approximate: true,
                     },
                     TableStatistic {
                         table_name: "records".into(),
                         key: LAST_MODIFIED_TIME_KEY,
                         value: StatisticValue::Int64(1_756_382_400_123),
-                        is_approximate: false,
                     },
                 ],
             }],
@@ -281,63 +266,51 @@ mod tests {
             typed::<Int64Array>(values.child(0)).value(values.value_offset(1)),
             1_756_382_400_123
         );
+        assert_eq!(typed::<BooleanArray>(statistics.column(4)).true_count(), 2);
         assert!(reader.next().is_none());
     }
 
+    /// BigQuery renders these int64 counters as JSON strings. A row count adds the streaming
+    /// buffer's estimate, and `lastModifiedTime` alone reports nothing.
     #[test]
     fn converts_bigquery_storage_metadata() {
-        // BigQuery renders every one of these int64 counters as a JSON *string*; a decoder that
-        // took them for numbers would silently report no statistics at all.
-        let metadata = Table::decode(
-            br#"{
-                "numRows": "42",
-                "numTotalLogicalBytes": "1024",
-                "numTotalPhysicalBytes": "512",
-                "numActiveLogicalBytes": "768",
-                "numLongTermLogicalBytes": "256",
-                "numTimeTravelPhysicalBytes": "64",
-                "numPartitions": "3",
-                "lastModifiedTime": "1756382400123"
-            }"#,
-        )
-        .unwrap();
-        let mut statistics = Vec::new();
-        table_statistics("records".to_owned(), &metadata, &mut statistics);
-        assert_eq!(statistics.len(), 8);
-        // numRows is exact, so it is int64.
-        assert_eq!(statistics[0].key, i16::from(Statistics::RowCount));
-        assert_eq!(statistics[0].value, StatisticValue::Int64(42));
-        assert!(!statistics[0].is_approximate);
-        assert_eq!(statistics[1].key, TOTAL_LOGICAL_BYTES_KEY);
-        assert!(statistics[1].is_approximate);
-        // BigQuery documents `numPartitions` as delayed, like the byte counters.
-        assert_eq!(statistics[6].key, PARTITION_COUNT_KEY);
-        assert!(statistics[6].is_approximate);
-        // Epoch milliseconds as int64, as BigQuery reports them.
-        assert_eq!(statistics[7].key, LAST_MODIFIED_TIME_KEY);
-        assert_eq!(statistics[7].value, StatisticValue::Int64(1_756_382_400_123));
-        assert!(!statistics[7].is_approximate);
-    }
-
-    /// `numRows` excludes the rows still in a streaming buffer, so a table with one reports the
-    /// sum with BigQuery's estimate. A materialized view's `numRows` is what its last refresh
-    /// stored, not what a query of it returns. Either is approximate, typed float64 as adbc.h
-    /// requires.
-    #[test]
-    fn buffered_and_materialized_row_counts_are_approximate() {
-        for (metadata, rows) in [
+        use StatisticValue::{Float64, Int64};
+        for (metadata, expected) in [
             (
-                &br#"{"numRows": "42", "streamingBuffer": {"estimatedRows": "5", "estimatedBytes": "587"}}"#[..],
-                47.0,
+                &br#"{
+                    "numRows": "42",
+                    "numTotalLogicalBytes": "1024",
+                    "numTotalPhysicalBytes": "512",
+                    "numActiveLogicalBytes": "768",
+                    "numLongTermLogicalBytes": "256",
+                    "numTimeTravelPhysicalBytes": "64",
+                    "numPartitions": "3",
+                    "lastModifiedTime": "1756382400123"
+                }"#[..],
+                &[
+                    (6, Float64(42.0)),
+                    (1024, Int64(1024)),
+                    (1026, Int64(512)),
+                    (1027, Int64(768)),
+                    (1028, Int64(256)),
+                    (1029, Int64(64)),
+                    (1030, Int64(3)),
+                    (1031, Int64(1_756_382_400_123)),
+                ][..],
             ),
-            (br#"{"type": "MATERIALIZED_VIEW", "numRows": "42"}"#, 42.0),
+            (
+                br#"{"numRows": "42", "streamingBuffer": {"estimatedRows": "5", "estimatedBytes": "587"}}"#,
+                &[(6, Float64(47.0))],
+            ),
+            (br#"{"lastModifiedTime": "1756382400123"}"#, &[]),
         ] {
-            let metadata = Table::decode(metadata).unwrap();
             let mut statistics = Vec::new();
-            table_statistics("records".to_owned(), &metadata, &mut statistics);
-            assert_eq!(statistics[0].key, i16::from(Statistics::RowCount));
-            assert_eq!(statistics[0].value, StatisticValue::Float64(rows));
-            assert!(statistics[0].is_approximate);
+            table_statistics("records".to_owned(), &Table::decode(metadata).unwrap(), &mut statistics);
+            let statistics = statistics
+                .iter()
+                .map(|statistic| (statistic.key, statistic.value))
+                .collect::<Vec<_>>();
+            assert_eq!(statistics, expected);
         }
     }
 }
