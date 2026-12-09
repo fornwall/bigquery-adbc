@@ -50,6 +50,7 @@ unsafe extern "C" fn release_error(error: *mut FFI_AdbcError) {
                 drop(Box::from_raw(details.cast::<ErrorDetails>()));
             }
         }
+        (*error).sqlstate = [0; 5];
         (*error).release = None;
     }
 }

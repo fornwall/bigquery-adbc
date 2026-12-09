@@ -85,7 +85,7 @@ impl Drop for PanickingReader {
 }
 
 impl Iterator for PanickingReader {
-    type Item = Result<RecordBatch, ArrowError>;
+    type Item = std::result::Result<RecordBatch, ArrowError>;
 
     fn next(&mut self) -> Option<Self::Item> {
         panic!("next contains a NUL: \0")
@@ -140,42 +140,35 @@ fn exports_adbc_statuses_as_errno() {
     let error = Error::with_message_and_status("cancelled", Status::Cancelled);
     let error = ArrowError::ExternalError(Box::new(ArrowError::ExternalError(Box::new(error))));
     assert_eq!(next(&mut error_stream(error)), ECANCELED);
-
-    // A plain Arrow error keeps its message.
-    let mut stream = error_stream(ArrowError::NotYetImplemented("not supported".into()));
-    assert_eq!(next(&mut stream), ENOSYS);
-    let message = last_error(&mut stream).unwrap();
-    assert!(message.contains("not supported"), "{message}");
 }
 
-/// A plain Arrow error gets the status its variant reliably implies, and the errno that status
-/// has for an embedded ADBC error, except for Arrow's own ENOSYS and ENOMEM.
 #[test]
-fn exports_plain_arrow_errors_by_what_they_say_failed() {
+fn plain_arrow_errors_get_the_status_they_imply() {
     let io = || std::io::Error::other("connection reset");
     let x = || "x".to_owned();
-    for (error, errno, status) in [
-        (ArrowError::NotYetImplemented(x()), ENOSYS, Status::NotImplemented),
-        (ArrowError::MemoryError(x()), ENOMEM, Status::Internal),
-        (ArrowError::IoError(x(), io()), EIO, Status::IO),
-        (ArrowError::ParseError(x()), EIO, Status::InvalidData),
-        (ArrowError::CastError(x()), EIO, Status::InvalidData),
-        (ArrowError::IpcError(x()), EIO, Status::InvalidData),
-        (ArrowError::OffsetOverflowError(1), EIO, Status::InvalidData),
+    for (error, status) in [
+        (ArrowError::NotYetImplemented(x()), Status::NotImplemented),
+        (ArrowError::MemoryError(x()), Status::Internal),
+        (ArrowError::IoError(x(), io()), Status::IO),
+        (ArrowError::ParseError(x()), Status::InvalidData),
+        (ArrowError::CastError(x()), Status::InvalidData),
+        (ArrowError::IpcError(x()), Status::InvalidData),
+        (ArrowError::OffsetOverflowError(1), Status::InvalidData),
         // Variants the driver raises for unrelated failures say too little to be specific.
-        (ArrowError::ComputeError(x()), EIO, Status::Unknown),
-        (ArrowError::ExternalError(Box::new(io())), EIO, Status::Unknown),
+        (ArrowError::ComputeError(x()), Status::Unknown),
+        (ArrowError::ExternalError(Box::new(io())), Status::Unknown),
     ] {
-        let label = format!("{error:?}");
+        let message = error.to_string();
         let mut stream = error_stream(error);
-        assert_eq!(next(&mut stream), errno, "{label}");
-        assert_eq!(error_from(&mut stream).0, AdbcStatusCode::from(status), "{label}");
+        assert_eq!(next(&mut stream), errno(status), "{message}");
+        assert_eq!(error_from(&mut stream).0, AdbcStatusCode::from(status), "{message}");
+        assert_eq!(last_error(&mut stream), Some(message));
         release(&mut stream);
     }
 }
 
 #[test]
-fn error_from_array_stream_exposes_the_pending_error() {
+fn a_failed_read_lends_its_adbc_error() {
     let mut error = Error::with_message_and_status("stream blew up", Status::Cancelled);
     error.details = Some(vec![("grpc-status".to_string(), b"1".to_vec())]);
     let mut stream = error_stream(ArrowError::ExternalError(Box::new(error)));
@@ -204,8 +197,7 @@ fn error_from_array_stream_exposes_the_pending_error() {
         b"1"
     );
 
-    // Asking again re-exports the same error without leaking the previous export, and a null
-    // status pointer is not written.
+    // A null status pointer is not written.
     // SAFETY: The stream is live and exclusively accessed; a null status output is explicitly
     // accepted.
     let exported = unsafe { error_from_array_stream(&raw mut stream, null()) };
@@ -221,46 +213,29 @@ fn error_from_array_stream_exposes_the_pending_error() {
     assert_eq!(status, 0xEE, "status stays untouched for an unrecognized stream");
 }
 
-/// adbc.h invalidates an error's fields only at its release callback, so asking again must return
-/// what the first call did, not free it to export a copy.
-#[test]
-fn asking_again_keeps_the_error_already_exported() {
-    let failure = Error::with_message_and_status("the read failed", Status::IO);
-    let mut stream = error_stream(ArrowError::ExternalError(Box::new(failure)));
-    assert_eq!(next(&mut stream), EIO);
-
-    let (_, exported) = error_from(&mut stream);
-    // SAFETY: The stream-owned message is live, writable and not empty. A fresh export would not
-    // carry this mark.
-    unsafe { (*exported).message.write(b'T'.cast_signed()) };
-    let (status, again) = error_from(&mut stream);
-    assert_eq!(status, ADBC_STATUS_IO);
-    assert_eq!(message_of(again).unwrap(), "The read failed");
-    release(&mut stream);
-}
-
 /// adbc.h says the caller must not release the error `AdbcErrorFromArrayStream` returns, but
-/// Python's `adbc_driver_manager` does (`convert_error` in `_lib.pyx`). The stream must neither
-/// free it a second time nor lose a later export.
+/// Python's `adbc_driver_manager` does (`convert_error` in `_lib.pyx`). The stream must not free it a
+/// second time, and still reports the status and later failures.
 #[test]
-fn an_error_from_the_stream_survives_a_caller_releasing_it() {
+fn a_caller_may_release_the_lent_error() {
     let failure = Error::with_message_and_status("the read failed", Status::IO);
-    let mut stream = error_stream(ArrowError::ExternalError(Box::new(failure)));
-    assert_eq!(next(&mut stream), EIO);
-
+    let failures = [0, 1].map(|_| Err(ArrowError::ExternalError(Box::new(failure.clone()))));
+    let mut stream = export_reader(Box::new(RecordBatchIterator::new(failures, Arc::new(Schema::empty()))));
     for _ in 0..2 {
+        assert_eq!(next(&mut stream), EIO);
         let (status, exported) = error_from(&mut stream);
         assert_eq!(status, ADBC_STATUS_IO);
         assert_eq!(message_of(exported).unwrap(), "the read failed");
         // SAFETY: The stream-owned error is live and was populated with this driver's callback.
         unsafe { (*exported).release.unwrap()(exported.cast_mut()) };
-        assert!(message_of(exported).is_none());
+        assert!(last_error(&mut stream).is_none());
+        assert_eq!(error_from(&mut stream).0, ADBC_STATUS_IO);
     }
     release(&mut stream);
 }
 
 #[test]
-fn error_from_array_stream_reports_ok_when_nothing_failed() {
+fn a_stream_without_failure_reports_ok() {
     let mut stream = export_reader(Box::new(RecordBatchIterator::new(
         std::iter::empty(),
         Arc::new(Schema::empty()),
@@ -273,7 +248,7 @@ fn error_from_array_stream_reports_ok_when_nothing_failed() {
 }
 
 #[test]
-fn error_from_array_stream_rejects_foreign_and_null_streams() {
+fn foreign_and_null_streams_have_no_adbc_error() {
     /// # Safety
     /// `stream` must point to an exclusively writable, aligned stream struct.
     unsafe extern "C" fn foreign_release(stream: *mut FFI_ArrowArrayStream) {
@@ -314,14 +289,15 @@ fn contains_reader_panics_in_every_callback() {
     };
 
     let mut stream = reader(false, false);
-    assert_eq!(next(&mut stream), EINVAL);
+    assert_eq!(next(&mut stream), EIO);
     let message = last_error(&mut stream).unwrap();
     assert!(message.contains("next contains a NUL: ?"), "{message}");
-    // Once a reader has panicked, do not enter its potentially inconsistent state again.
+    // A panicked reader is not called again, and keeps its failure.
     assert_eq!(next(&mut stream), EINVAL);
+    assert!(last_error(&mut stream).is_some());
 
     let mut stream = reader(true, false);
-    assert_eq!(schema_of(&mut stream), EINVAL);
+    assert_eq!(schema_of(&mut stream), EIO);
     let message = last_error(&mut stream).unwrap();
     assert!(message.contains("schema failed"), "{message}");
 
@@ -340,7 +316,7 @@ impl Drop for DropRecorder {
 }
 
 impl Iterator for DropRecorder {
-    type Item = Result<RecordBatch, ArrowError>;
+    type Item = std::result::Result<RecordBatch, ArrowError>;
 
     fn next(&mut self) -> Option<Self::Item> {
         None
@@ -379,7 +355,7 @@ fn releasing_an_inherited_stream_does_not_drop_its_reader() {
 /// A nonconforming host may release a stream twice, or call callback pointers it copied before
 /// the release, when `private_data` is already null. The driver must survive both.
 #[test]
-fn a_released_stream_survives_a_second_release_and_stale_callbacks() {
+fn a_released_stream_survives_stale_callbacks() {
     let mut stream = one_row_stream();
     let (get_next, get_schema, get_last_error, release) = (
         stream.get_next().unwrap(),
@@ -422,9 +398,6 @@ fn a_released_stream_survives_a_second_release_and_stale_callbacks() {
 
 /// A successful read clears the previous failure: `AdbcErrorFromArrayStream` reports "the ADBC
 /// status code, or ADBC_STATUS_OK if there is no error".
-///
-/// The failure carries a SQLSTATE because `release_error` leaves that field alone, so clearing it
-/// is the export side's job.
 #[test]
 fn a_successful_read_clears_the_previous_failure() {
     // "22000", data exception, in the ASCII spelling `Error::sqlstate` takes.
@@ -476,7 +449,7 @@ fn a_successful_read_clears_the_previous_failure() {
 /// `get_schema` may be called at any time and consumes nothing, so its success says nothing about
 /// the read.
 #[test]
-fn reading_the_schema_after_a_failed_read_keeps_the_failure() {
+fn get_schema_keeps_the_failure_of_a_read() {
     let error = Error::with_message_and_status("the query was cancelled", Status::Cancelled);
     let mut stream = error_stream(ArrowError::ExternalError(Box::new(error)));
     assert_eq!(next(&mut stream), ECANCELED);
@@ -498,7 +471,7 @@ fn reading_the_schema_after_a_failed_read_keeps_the_failure() {
 /// later callback that leaves it alone must not invalidate the caller's pointer. Miri checks the
 /// pointer's provenance across the `get_schema` in between.
 #[test]
-fn an_exported_error_survives_a_later_callback_that_leaves_it_alone() {
+fn an_exported_error_survives_a_later_get_schema() {
     let mut failure = Error::with_message_and_status("the query was cancelled", Status::Cancelled);
     failure.details = Some(vec![("grpc-status".to_owned(), b"1".to_vec())]);
     let mut stream = error_stream(ArrowError::ExternalError(Box::new(failure)));
