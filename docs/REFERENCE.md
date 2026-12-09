@@ -18,7 +18,7 @@ these pages use Python. The options, rules and errors are the same from every la
 | [Rust API](#rust-api) | Use the driver as a crate |
 | [Limitations](LIMITATIONS.md) | Find out what does not work or has not been tested |
 
-There are separate pages for [dbt](DBT.md), for people who know the
+There are separate pages for [dbt](DBT.md) and [DuckDB](DUCKDB.md), for people who know the
 [Go driver](GO-DRIVER-COMPARISON.md), and about [performance](PERFORMANCE.md). To work on the driver
 itself, see [contributing](../CONTRIBUTING.md) and the [architecture](ARCHITECTURE.md).
 
