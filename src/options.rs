@@ -7,17 +7,6 @@
 // Errors must not include option values: credentials can arrive under any key. JSON parse errors
 // report only line and column, since serde's error messages can quote the input.
 
-mod keys;
-#[cfg(test)]
-mod tests;
-mod values;
-
-pub(crate) use keys::OPTION_BIND_BY_NAME;
-pub use keys::{BigQueryConnectionOption, BigQueryDatabaseOption, BigQueryStatementOption};
-pub use values::{
-    AuthenticationType, CreateDisposition, CredentialsType, ParameterMode, QueryPriority, WriteDisposition,
-};
-
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::num::{IntErrorKind, ParseIntError};
@@ -28,54 +17,28 @@ use adbc_core::constants::{
     ADBC_INGEST_OPTION_MODE_REPLACE, ADBC_OPTION_VALUE_DISABLED, ADBC_OPTION_VALUE_ENABLED,
 };
 use adbc_core::error::Result;
-use adbc_core::options::{IngestMode, OptionValue};
+pub use adbc_core::options::IngestMode;
+use adbc_core::options::OptionValue;
 use serde::de::DeserializeOwned;
 use serde_json::error::Category;
 
 use crate::error::{invalid_argument, invalid_state, not_implemented};
 
+/// Declares an enum whose values are option strings: each variant's canonical spelling, which the
+/// driver reads an option back as, then the aliases it also accepts.
 macro_rules! string_enum {
     (
         $(#[$enum_meta:meta])*
-        $visibility:vis enum $name:ident {
+        pub enum $name:ident {
             $(
                 $(#[$($variant_meta:tt)*])*
-                $variant:ident => ($value:literal, [$($alias:literal),*], $kind:ident)
+                $variant:ident => $value:literal $(| $alias:literal)*
             ),+ $(,)?
         }
-        $(into $target:ident::$constructor:ident;)?)
-    => {
-        $crate::options::string_enum! {
-            $(#[$enum_meta])*
-            $visibility enum $name {
-                $(
-                    $(#[$($variant_meta)*])*
-                    $variant => ($value, [$($alias),*])
-                ),+
-            }
-            $(into $target::$constructor;)?
-        }
-
-        impl $name {
-            pub(crate) const fn option_kind(self) -> $crate::options::OptionKind {
-                match self {
-                    $(Self::$variant => $crate::options::OptionKind::$kind),+
-                }
-            }
-        }
-    };
-    (
-        $(#[$enum_meta:meta])*
-        $visibility:vis enum $name:ident {
-            $(
-                $(#[$($variant_meta:tt)*])*
-                $variant:ident => ($value:literal, [$($alias:literal),*])
-            ),+ $(,)?
-        }
-        $(into $target:ident::$constructor:ident;)?)
-    => {
+        into $target:ident::$constructor:ident;
+    ) => {
         $(#[$enum_meta])*
-        $visibility enum $name {
+        pub enum $name {
             $(
                 $(#[$($variant_meta)*])*
                 #[doc = ""]
@@ -85,70 +48,35 @@ macro_rules! string_enum {
         }
 
         impl $name {
-            /// Every value, in declaration order.
-            pub(crate) const ALL: &'static [Self] = &[$(Self::$variant),+];
+            /// The option string, as the driver reads it back.
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $value),+
+                }
+            }
 
             /// Each value's Rust name, canonical spelling and documentation.
             #[cfg(any(test, feature = "python-option-codegen"))]
             pub(crate) const DECLARED: &'static [(&'static str, &'static str, &'static str)] = &[$((
                 stringify!($variant),
                 $value,
-                concat!($($crate::options::doc_text!($($variant_meta)*)),*),
+                concat!($(doc_text!($($variant_meta)*)),*),
             )),+];
-
-            /// The canonical spelling, which is what the driver reads an option back as.
-            $visibility const fn as_str(self) -> &'static str {
-                match self {
-                    $(Self::$variant => $value),+
-                }
-            }
-
-            /// The non-canonical spellings the driver also accepts, in declaration order.
-            pub(crate) const fn legacy_aliases(self) -> &'static [&'static str] {
-                match self {
-                    $(Self::$variant => &[$($alias),*]),+
-                }
-            }
-
-            /// Match a canonical spelling or legacy alias, ignoring ASCII case.
-            ///
-            /// Enum spellings must be distinct up to case, including aliases.
-            $visibility fn from_name(value: &str) -> Option<Self> {
-                $crate::options::enum_name_index(
-                    value,
-                    <Self as $crate::options::StringEnum>::NAMES,
-                )
-                .and_then(|index| Self::ALL.get(index).copied())
-                .or_else(|| {
-                    Self::ALL.iter().copied().find(|candidate| {
-                        candidate
-                            .legacy_aliases()
-                            .iter()
-                            .any(|alias| alias.eq_ignore_ascii_case(value))
-                    })
-                })
-            }
         }
 
-        impl $crate::options::StringEnum for $name {
+        impl StringEnum for $name {
+            const ALL: &'static [Self] = &[$(Self::$variant),+];
             const NAMES: &'static [&'static str] = &[$($value),+];
-
-            fn from_name(value: &str) -> Option<Self> {
-                $name::from_name(value)
-            }
+            const ALIASES: &'static [&'static [&'static str]] = &[$(&[$($alias),*]),+];
         }
 
-        $(
-            impl From<$name> for $target {
-                fn from(value: $name) -> Self {
-                    Self::$constructor(value.as_str().to_owned())
-                }
+        impl From<$name> for $target {
+            fn from(value: $name) -> Self {
+                Self::$constructor(value.as_str().to_owned())
             }
-        )?
+        }
     };
 }
-
-pub(crate) use string_enum;
 
 /// The text of one `string_enum!` attribute: a doc comment's, and nothing for any other.
 #[cfg(any(test, feature = "python-option-codegen"))]
@@ -161,14 +89,40 @@ macro_rules! doc_text {
     };
 }
 
-#[cfg(any(test, feature = "python-option-codegen"))]
-pub(crate) use doc_text;
+mod keys;
+#[cfg(test)]
+mod tests;
+mod values;
 
-// Canonical names and enum values have the same declaration order. Share their scan across
-// enums without inlining a separate case-insensitive matcher into each option entry point.
+pub(crate) use keys::OPTION_BIND_BY_NAME;
+pub use keys::{BigQueryConnectionOption, BigQueryDatabaseOption, BigQueryStatementOption};
+pub use values::{
+    AuthenticationType, CreateDisposition, CredentialsType, ParameterMode, QueryPriority, WriteDisposition,
+};
+
+/// The spellings of a `string_enum!`, which are distinct ignoring ASCII case, aliases included.
+pub(crate) trait StringEnum: Copy + 'static {
+    /// Every value, in declaration order.
+    const ALL: &'static [Self];
+    /// The canonical spelling of each value in [`Self::ALL`].
+    const NAMES: &'static [&'static str];
+    /// The aliases of each value in [`Self::ALL`].
+    const ALIASES: &'static [&'static [&'static str]];
+
+    /// Matches a canonical spelling or alias, ignoring ASCII case.
+    fn from_name(value: &str) -> Option<Self> {
+        Self::ALL
+            .get(spelling_index(value, Self::NAMES, Self::ALIASES)?)
+            .copied()
+    }
+}
+
+// Outside the trait, so that the enums share one copy of the scan.
 #[inline(never)]
-pub(crate) fn enum_name_index(value: &str, names: &[&str]) -> Option<usize> {
-    names.iter().position(|name| name.eq_ignore_ascii_case(value))
+fn spelling_index(value: &str, names: &[&str], aliases: &[&[&str]]) -> Option<usize> {
+    names.iter().zip(aliases).position(|(name, aliases)| {
+        name.eq_ignore_ascii_case(value) || aliases.iter().any(|alias| alias.eq_ignore_ascii_case(value))
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,12 +142,6 @@ impl OptionKind {
             Self::Double => "double",
         }
     }
-}
-
-pub(crate) trait StringEnum: Copy + PartialEq + std::fmt::Debug + 'static {
-    const NAMES: &'static [&'static str];
-
-    fn from_name(value: &str) -> Option<Self>;
 }
 
 pub(crate) fn valid_enum_values<T: StringEnum>() -> String {

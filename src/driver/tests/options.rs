@@ -1,6 +1,7 @@
 //! Database option read-back, client invalidation and credential redaction.
 
 use super::*;
+use crate::options::StringEnum as _;
 use crate::test_support::errors::{assert_failure, assert_message_omits};
 use crate::test_support::http::ok;
 use crate::test_support::options::{assert_string_option, option_string, set_option, set_option_error};

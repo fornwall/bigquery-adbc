@@ -1,4 +1,4 @@
-//! Write the Python option enums generated from the compiled Rust declarations.
+//! Writes the Python option enums generated from the Rust definitions.
 
 #![allow(
     clippy::exit,
@@ -12,8 +12,6 @@ use std::fs;
 use adbc_driver_bigquery::python_options::{generated_path, render};
 
 fn main() {
-    // Staleness is checked by the `checked_python_options_match_compiled_rust_metadata` unit
-    // test, which `cargo test --all-features` already runs; this binary only writes.
     if let Some(argument) = env::args().nth(1) {
         eprintln!("unexpected argument {argument:?}; this command takes none");
         std::process::exit(2);

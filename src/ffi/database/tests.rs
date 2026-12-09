@@ -6,6 +6,7 @@ use adbc_core::constants::{
 use super::*;
 use crate::ffi::options::{get_option_int, new_handle, release_handle, set_option_int};
 use crate::ffi::test_support::{allocated, assert_refused, call, get, initialized_database, null, release, set};
+use crate::options::{BigQueryDatabaseOption, StringEnum as _};
 
 fn init(database: &mut AdbcDatabase) -> AdbcStatusCode {
     // SAFETY: The handle is exclusively borrowed; the error output is optional.
@@ -180,7 +181,7 @@ fn recognition_matches_the_live_database_across_init() {
     ]
     .into_iter()
     .chain(
-        crate::options::BigQueryDatabaseOption::ALL
+        BigQueryDatabaseOption::ALL
             .iter()
             .map(|option| OptionDatabase::from(option.as_str())),
     );

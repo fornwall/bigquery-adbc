@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::dbt::statement::DbtOperation;
+use crate::options::StringEnum as _;
 
 #[test]
 fn reservation_has_no_legacy_alias() {
@@ -158,7 +159,7 @@ fn query_prefetch_concurrency_validates_round_trips_and_snapshots_connection_def
 
     set_option(
         &mut connection,
-        OptionConnection::Other(connection_option.legacy_aliases()[0].to_owned()),
+        "adbc.bigquery.sql.query.prefetch_concurrency",
         OptionValue::Int(3),
     );
     let mut statement = connection.new_statement().unwrap();
@@ -461,7 +462,7 @@ fn python_model_options_clear_under_the_dbt_key_spellings() {
     for key in keys {
         let option = BqOption::from_name(key).unwrap();
         assert_eq!(option.as_str(), key);
-        assert!(option.legacy_aliases().is_empty(), "{key}");
+        assert!(BqOption::ALIASES[option as usize].is_empty(), "{key}");
         assert_string_option(&statement, option, None);
         set_option(&mut statement, option, option_sample(option));
     }

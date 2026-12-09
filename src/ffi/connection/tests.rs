@@ -19,6 +19,7 @@ use crate::ffi::options::{
 use crate::ffi::test_support::{
     allocated, assert_refused, call, database_at, get, hold_the_dispatch_turn, initialized_database, null, release, set,
 };
+use crate::options::{BigQueryConnectionOption, StringEnum as _};
 use crate::test_support::http::{CapturedRequest, CapturedServer, capture_requests_gated};
 
 /// A handle as `AdbcConnectionNew` leaves it: allocated and not yet initialized. Argument
@@ -405,7 +406,7 @@ fn pre_init_recognition_uses_the_live_connection_classifier() {
     ]
     .into_iter()
     .chain(
-        crate::options::BigQueryConnectionOption::ALL
+        BigQueryConnectionOption::ALL
             .iter()
             .map(|option| OptionConnection::from(option.as_str())),
     );

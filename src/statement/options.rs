@@ -14,9 +14,9 @@ use crate::error::{
 };
 use crate::identifiers::{ProjectIdentifier, validate_dataset_id, validate_table_id};
 use crate::options::{
-    BigQueryStatementOption as BqOption, OPTION_BIND_BY_NAME, OptionKind, ParameterMode, STORAGE_WRITE, boolean_option,
-    boolean_value, dataset_needs_a_project, enum_value, ingest_mode_value, integer_value, json_object_value,
-    refuse_enabling, string_value, validate_ingest_method,
+    BigQueryStatementOption as BqOption, OPTION_BIND_BY_NAME, OptionKind, ParameterMode, STORAGE_WRITE,
+    StringEnum as _, boolean_option, boolean_value, dataset_needs_a_project, enum_value, ingest_mode_value,
+    integer_value, json_object_value, refuse_enabling, string_value, validate_ingest_method,
 };
 use crate::query::QualifiedTableName;
 

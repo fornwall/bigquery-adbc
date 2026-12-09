@@ -21,7 +21,8 @@ use crate::error::{
 };
 use crate::identifiers::{ProjectIdentifier, validate_dataset_id};
 use crate::options::{
-    AuthenticationType, BigQueryDatabaseOption, OptionKind, boolean_option, parse_boolean, parse_enum, string_value,
+    AuthenticationType, BigQueryDatabaseOption, OptionKind, StringEnum as _, boolean_option, parse_boolean, parse_enum,
+    string_value,
 };
 
 impl BigQueryDatabase {
@@ -296,7 +297,7 @@ pub(crate) fn database_option_kind(key: &OptionDatabase) -> Option<OptionKind> {
     if key == &OptionDatabase::Uri {
         Some(OptionKind::String)
     } else {
-        database_option_key(key).map(BigQueryDatabaseOption::option_kind)
+        database_option_key(key).map(|_| OptionKind::String)
     }
 }
 

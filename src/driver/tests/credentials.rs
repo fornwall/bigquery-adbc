@@ -2,6 +2,7 @@
 //! external accounts) and what they keep out of readable output.
 
 use super::*;
+use crate::options::StringEnum as _;
 use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::errors::{assert_failure, assert_message, assert_message_omits};
 use crate::test_support::options::{option_string, set_option, set_option_error};
@@ -96,7 +97,7 @@ fn user_authentication_builds_shared_clients_and_redacts_secrets() {
         ),
     ] {
         let previous_clients = database.clients().clone();
-        let key = option.legacy_aliases().first().copied();
+        let key = Key::ALIASES[option as usize].first().copied();
         set_option(&mut database, key.unwrap_or(option.as_str()), value);
         assert!(!Arc::ptr_eq(&previous_clients, database.clients()));
     }
@@ -316,7 +317,7 @@ fn external_account_option_values_are_rejected_where_they_are_set() {
              account",
         ),
     ] {
-        for key in [option.as_str(), option.legacy_aliases()[0]] {
+        for key in [option.as_str(), Key::ALIASES[option as usize][0]] {
             let error = set_option_error(&mut database, key, value);
             assert_eq!(error.status, Status::InvalidArguments, "{key}");
             assert_eq!(error.message, format!("BigQuery option {key} {requirement}"));

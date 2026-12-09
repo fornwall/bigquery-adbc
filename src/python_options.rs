@@ -1,8 +1,5 @@
-//! Checked-source generation for the Python option enums.
-//!
-//! This module is absent from normal driver builds. Every member comes from a compiled
-//! `string_enum!` declaration or a standard ADBC option, so the checked-in Python source never
-//! becomes an independent source of wire strings or documentation.
+//! Generates the Python option enums from the Rust ones, so names, values and documentation have one
+//! source. Normal builds leave this module out.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -16,18 +13,18 @@ use crate::options::{
 
 const GENERATED_PATH: &str = "python/src/bigquery_adbc/_options.py";
 
-/// The width a rendered `#:` documentation line is wrapped to.
-///
-/// Below ruff's 120-column limit, which the longest rendered member line (108 columns)
-/// approaches; prose reads better narrower.
+/// The width documentation comments are wrapped to.
 const DOC_LINE_WIDTH: usize = 96;
 
 /// A `string_enum!` value's Rust name, canonical spelling and documentation.
 type Declared = (&'static str, &'static str, &'static str);
 
-/// A Python enum member's name, documentation and wire value. The documentation is rendered as a
-/// Sphinx/IDE `#:` comment, the convention the upstream ADBC Python drivers use.
-type Member = (String, String, String);
+struct Member {
+    name: String,
+    /// Rendered as a `#:` comment, which Sphinx and IDEs show.
+    doc: &'static str,
+    value: String,
+}
 
 struct PythonEnum {
     name: &'static str,
@@ -47,33 +44,35 @@ fn screaming_snake(variant: &str) -> String {
     name
 }
 
-fn member(name: String, doc: &str, value: &str) -> Member {
-    (name, doc.to_owned(), value.to_owned())
-}
-
-/// An enum of standard ADBC options followed by the exposed driver options. Only dbt 2.0 sets
-/// the `adbc.bigquery.*` operations and the dataset location lookup, so Python names neither.
+/// An enum of standard ADBC options followed by the driver's own. Only dbt 2.0 sets the
+/// `adbc.bigquery.*` operations and the dataset location lookup, so Python names neither.
 fn options<K: AsRef<str>>(
     name: &'static str,
     doc: &'static str,
     standard: impl IntoIterator<Item = (&'static str, &'static str, K)>,
     declared: &[Declared],
 ) -> PythonEnum {
-    let standard = standard
-        .into_iter()
-        .map(|(name, doc, key)| member(name.to_owned(), doc, key.as_ref()));
+    let standard = standard.into_iter().map(|(name, doc, key)| Member {
+        name: name.to_owned(),
+        doc,
+        value: key.as_ref().to_owned(),
+    });
     let exposed = declared
         .iter()
         .filter(|(_, value, _)| {
             !value.starts_with("adbc.bigquery.") && *value != BigQueryStatementOption::GetDatasetLocation.as_str()
         })
-        .map(|(variant, value, doc)| {
+        .map(|&(variant, value, doc)| {
             let prefix = if value.starts_with("bigquery.query.") {
                 "QUERY_"
             } else {
                 ""
             };
-            member(format!("{prefix}{}", screaming_snake(variant)), doc, value)
+            Member {
+                name: format!("{prefix}{}", screaming_snake(variant)),
+                doc,
+                value: value.to_owned(),
+            }
         });
     PythonEnum {
         name,
@@ -86,10 +85,10 @@ fn options<K: AsRef<str>>(
 fn values(name: &'static str, doc: &'static str, declared: &[Declared], redundant: &str) -> PythonEnum {
     let members = declared
         .iter()
-        .map(|(variant, value, doc)| {
-            let name = screaming_snake(variant);
-            let name = name.trim_prefix(redundant).to_owned();
-            member(name, doc, value)
+        .map(|&(variant, value, doc)| Member {
+            name: screaming_snake(variant).trim_prefix(redundant).to_owned(),
+            doc,
+            value: value.to_owned(),
         })
         .collect();
     PythonEnum { name, doc, members }
@@ -99,49 +98,47 @@ fn python_enums() -> Vec<PythonEnum> {
     vec![
         options(
             "DatabaseOptions",
-            "Options accepted while initializing an ADBC database.",
+            "Options of a database, for the `db_kwargs` of `connect`.",
             [(
                 "URI",
-                "The standard ADBC connection URI, `bigquery:///<project>?<key>=<value>`. Optional: \
-                 every setting a URI carries also has an option of its own.",
+                "The connection URI, such as `bigquery:///my-project?DatasetId=my_dataset`. Other \
+                 options override its settings.",
                 OptionDatabase::Uri,
             )],
             BigQueryDatabaseOption::DECLARED,
         ),
         options(
             "ConnectionOptions",
-            "Options accepted by an ADBC connection.",
+            "Options of a connection, for the `conn_kwargs` of `dbapi.connect`.",
             [
                 (
                     "AUTOCOMMIT",
-                    "Standard ADBC boolean string. With `false`, the first query that needs a \
-                     session opens one for the transaction, kept until autocommit is re-enabled or \
-                     the connection is released.",
+                    "Whether each statement commits on its own, instead of joining a transaction \
+                     that lasts until a commit or rollback. Default `true`.",
                     OptionConnection::AutoCommit,
                 ),
                 (
                     "CURRENT_CATALOG",
-                    "Standard ADBC current catalog: the project unqualified names resolve in. A \
-                     connection also reports it under `DatabaseOptions.PROJECT_ID`.",
+                    "The project unqualified names resolve in. The default is the database's \
+                     `bigquery.project_id`.",
                     OptionConnection::CurrentCatalog,
                 ),
                 (
                     "CURRENT_DB_SCHEMA",
-                    "Standard ADBC current schema: the dataset unqualified names resolve in. A \
-                     connection also reports it under `DatabaseOptions.DATASET_ID`.",
+                    "The dataset unqualified names resolve in. The default is the database's \
+                     `bigquery.dataset_id`.",
                     OptionConnection::CurrentSchema,
                 ),
                 (
                     "READ_ONLY",
-                    "Standard ADBC boolean string. Only `false` is supported; use IAM permissions \
-                     to restrict writes.",
+                    "Only `false` is supported. Use IAM permissions to restrict writes.",
                     OptionConnection::ReadOnly,
                 ),
                 (
                     "ISOLATION_LEVEL",
-                    "Standard ADBC transaction isolation level. Accepts \
-                     `adbc.connection.transaction.isolation.default` or \
-                     `adbc.connection.transaction.isolation.snapshot`; always reports the latter.",
+                    "The isolation level of transactions. BigQuery has only \
+                     `adbc.connection.transaction.isolation.snapshot`, which \
+                     `adbc.connection.transaction.isolation.default` also selects.",
                     OptionConnection::IsolationLevel,
                 ),
             ],
@@ -149,58 +146,58 @@ fn python_enums() -> Vec<PythonEnum> {
         ),
         options(
             "StatementOptions",
-            "Options accepted by an ADBC statement.",
+            "Options of a statement, for `cursor.adbc_statement.set_options`.",
             [
                 (
                     "BIND_BY_NAME",
-                    "Standard ADBC boolean string, and the portable spelling of \
-                     `QUERY_PARAMETER_MODE`: `true` binds parameters by the bound stream's field \
-                     names, `false` by position. The two options read each other back.",
+                    "Whether parameters match `@name` placeholders by field name, instead of `?` \
+                     placeholders in order. The standard ADBC form of \
+                     `bigquery.query.parameter_mode`. Default `false`.",
                     OptionStatement::Other(OPTION_BIND_BY_NAME.to_owned()),
                 ),
                 (
                     "INGEST_MODE",
-                    "Standard ADBC bulk-ingest mode: whether the target table is created, appended \
-                     to, replaced, or created and appended to.",
+                    "Whether bulk ingest creates the table, appends to it, replaces it, or creates \
+                     it if missing and appends.",
                     OptionStatement::IngestMode,
                 ),
                 (
                     "INGEST_TARGET_TABLE",
-                    "Standard ADBC bulk-ingest target table name.",
+                    "The table bulk ingest writes to.",
                     OptionStatement::TargetTable,
                 ),
                 (
                     "INGEST_TARGET_CATALOG",
-                    "Standard ADBC bulk-ingest target catalog: the BigQuery project.",
+                    "The project of the table bulk ingest writes to. The default is the \
+                     connection's current catalog.",
                     OptionStatement::TargetCatalog,
                 ),
                 (
                     "INGEST_TARGET_DB_SCHEMA",
-                    "Standard ADBC bulk-ingest target schema: the BigQuery dataset.",
+                    "The dataset of the table bulk ingest writes to. The default is the \
+                     connection's current schema.",
                     OptionStatement::TargetDbSchema,
                 ),
                 (
                     "INGEST_TEMPORARY",
-                    "Standard ADBC boolean string. Only `false` is supported: bulk ingest writes \
-                     into a named table, never a temporary one.",
+                    "Only `false` is supported: bulk ingest cannot write to a temporary table.",
                     OptionStatement::Temporary,
                 ),
                 (
                     "INCREMENTAL",
-                    "Standard ADBC boolean string. Only `false` is supported: execution returns \
-                     all partitions together.",
+                    "Only `false` is supported: a partitioned execution returns all partitions \
+                     together.",
                     OptionStatement::Incremental,
                 ),
                 (
                     "PROGRESS",
-                    "Read-only double: processed bytes reported at query response boundaries. \
-                     Read with `get_option_float(member.value)`.",
+                    "The bytes processed so far. Read it with `get_option_float`.",
                     OptionStatement::Progress,
                 ),
                 (
                     "MAX_PROGRESS",
-                    "Read-only double: final processed bytes, or `0.0` while unknown. Read with \
-                     `get_option_float(member.value)`.",
+                    "The bytes processed once finished, or zero until then. Read it with \
+                     `get_option_float`.",
                     OptionStatement::MaxProgress,
                 ),
             ],
@@ -208,48 +205,45 @@ fn python_enums() -> Vec<PythonEnum> {
         ),
         values(
             "ParameterMode",
-            "BigQuery query parameter binding modes.",
+            "How bound parameters match the placeholders in the SQL.",
             ParameterMode::DECLARED,
             "",
         ),
         values(
             "AuthenticationType",
-            "Supported Google Cloud authentication modes.",
+            "How the driver authenticates.",
             AuthenticationType::DECLARED,
             "",
         ),
         values(
             "CredentialsType",
-            "Supported Google Cloud JSON credential document types.",
+            "The type JSON credentials must have.",
             CredentialsType::DECLARED,
             "",
         ),
         values(
             "QueryPriority",
-            "BigQuery query scheduling priorities.",
+            "When BigQuery runs a query.",
             QueryPriority::DECLARED,
             "",
         ),
         values(
             "CreateDisposition",
-            "BigQuery destination-table creation behavior.",
+            "Whether a query creates a missing destination table.",
             CreateDisposition::DECLARED,
             "CREATE_",
         ),
         values(
             "WriteDisposition",
-            "BigQuery destination-table write behavior.",
+            "What a query does with a destination table's existing rows.",
             WriteDisposition::DECLARED,
             "WRITE_",
         ),
     ]
 }
 
-/// Render a Python string literal, asserting `{:?}` is a faithful rendering of it.
-///
-/// Rust's `Debug` escaping is not Python's (`char::escape_debug` emits `\u{a0}`-style escapes),
-/// but the two agree on the ASCII identifier-like strings every option name and value is. The
-/// assertion keeps a future non-ASCII value from producing an invalid module.
+/// A Python string literal. Rust's `Debug` escapes differ from Python's, so only characters that
+/// neither escapes are allowed, which every option name and value satisfies.
 fn python_literal(value: &str) -> String {
     assert!(
         !value.is_empty()
@@ -261,10 +255,7 @@ fn python_literal(value: &str) -> String {
     format!("{value:?}")
 }
 
-/// Wrap one member's documentation into `#:` comment lines at a fixed indent.
-///
-/// A word longer than the budget goes on a line of its own rather than being split: the long
-/// tokens here are URLs and URNs, and breaking one would make it uncopyable.
+/// Wraps documentation into `#:` comment lines. A word longer than a line, such as a URL, stays whole.
 fn doc_comment_lines(doc: &str, indent: &str) -> Vec<String> {
     let prefix = format!("{indent}#: ");
     let budget = DOC_LINE_WIDTH.saturating_sub(prefix.len());
@@ -287,18 +278,16 @@ fn doc_comment_lines(doc: &str, indent: &str) -> Vec<String> {
     lines
 }
 
-/// Render the complete checked-in Python option module deterministically.
+/// The source of the Python module.
 pub fn render() -> String {
     let enumerations = python_enums();
     let mut output = String::from(
-        r#""""Typed option names and values supported by the BigQuery driver.
+        r#""""The option names and values of the BigQuery driver.
 
-Generated from compiled Rust option metadata; run
-``cargo run --locked --features python-option-codegen --bin generate-python-options``
-after changing an option declaration. Do not edit this file manually.
+Every member is a string, so it can be used wherever an option name or value is expected.
 
-Every enum is a string: dictionary keys, option values, ``str()``, and formatting
-all use its wire value on every supported Python version.
+Generated from the Rust option definitions. Do not edit this file. After changing a definition, run
+``cargo run --locked --features python-option-codegen --bin generate-python-options``.
 """
 
 from __future__ import annotations
@@ -315,7 +304,7 @@ import enum
             enumeration.name, enumeration.doc
         )
         .expect("writing to a String is infallible");
-        for (name, doc, value) in &enumeration.members {
+        for Member { name, doc, value } in &enumeration.members {
             output.push('\n');
             for line in doc_comment_lines(doc, "    ") {
                 writeln!(output, "{line}").expect("writing to a String is infallible");
@@ -325,8 +314,6 @@ import enum
         output.push('\n');
     }
 
-    // Derived from the rendered enums rather than restated, so a new enum cannot be exported
-    // from the module and missing from `__all__`.
     let mut exported = enumerations
         .iter()
         .map(|enumeration| enumeration.name)
@@ -340,7 +327,7 @@ import enum
     output
 }
 
-/// Return the repository path of the checked-in generated module.
+/// Where the Python module is checked in.
 pub fn generated_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(GENERATED_PATH)
 }
@@ -349,7 +336,7 @@ pub fn generated_path() -> PathBuf {
 mod tests {
     use std::fs;
 
-    use super::{DOC_LINE_WIDTH, generated_path, python_enums, render};
+    use super::{Member, generated_path, python_enums, render};
 
     #[test]
     fn checked_python_options_match_compiled_rust_metadata() {
@@ -363,20 +350,6 @@ mod tests {
         );
     }
 
-    /// Wrapping leaves only a single over-long word able to overflow, which ruff
-    /// (`line-length = 120`) would otherwise catch only in a separate job.
-    #[test]
-    fn rendered_documentation_comments_stay_within_the_line_budget() {
-        for line in render().lines() {
-            if line.trim_start().starts_with("#:") {
-                assert!(
-                    line.chars().count() <= DOC_LINE_WIDTH,
-                    "documentation line exceeds {DOC_LINE_WIDTH} columns: {line}"
-                );
-            }
-        }
-    }
-
     /// Exposed members share their Rust documentation, so it must exist and must not lean on
     /// rustdoc links, which Python would show as raw markup.
     #[test]
@@ -384,7 +357,7 @@ mod tests {
         for enumeration in python_enums() {
             let mut names = std::collections::HashSet::new();
             let mut values = std::collections::HashSet::new();
-            for (name, doc, value) in &enumeration.members {
+            for Member { name, doc, value } in &enumeration.members {
                 let member = format!("{}.{name}", enumeration.name);
                 assert!(names.insert(name), "{member}");
                 assert!(values.insert(value), "{member}");

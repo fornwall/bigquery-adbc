@@ -12,8 +12,8 @@ use crate::error::{
     not_implemented, option_get_refusal, option_not_set, option_set_refusal, unknown_or_wrong_type, wrong_option_type,
 };
 use crate::options::{
-    BigQueryConnectionOption, BigQueryDatabaseOption, OptionKind, STORAGE_WRITE, boolean_option, boolean_value,
-    integer_value, refuse_enabling, string_value, validate_ingest_method,
+    BigQueryConnectionOption, BigQueryDatabaseOption, OptionKind, STORAGE_WRITE, StringEnum as _, boolean_option,
+    boolean_value, integer_value, refuse_enabling, string_value, validate_ingest_method,
 };
 use crate::transaction::FinishAction;
 
@@ -216,7 +216,7 @@ fn connection_option_key(key: &OptionConnection) -> Option<BigQueryConnectionOpt
 
 #[cfg(test)]
 mod tests {
-    use crate::options::{BigQueryConnectionOption, BigQueryStatementOption};
+    use crate::options::{BigQueryConnectionOption, BigQueryStatementOption, StringEnum as _};
 
     /// Query and ingest options have statement overrides; metadata options do not.
     #[test]

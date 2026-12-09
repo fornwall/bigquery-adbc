@@ -16,7 +16,7 @@ use http::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use serde_json::Value;
 
 use crate::error::invalid_argument;
-use crate::options::{AuthenticationType, BigQueryDatabaseOption, CredentialsType, valid_enum_values};
+use crate::options::{AuthenticationType, BigQueryDatabaseOption, CredentialsType, StringEnum as _, valid_enum_values};
 
 use super::DatabaseConfig;
 use super::endpoints::{is_trusted_credential_url, parse_credential_url, unsafe_url_authority};

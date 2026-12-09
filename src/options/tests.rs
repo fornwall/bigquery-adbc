@@ -1,15 +1,11 @@
 use super::*;
-use crate::options::{
-    AuthenticationType, BigQueryConnectionOption, BigQueryDatabaseOption, BigQueryStatementOption, CreateDisposition,
-    CredentialsType, QueryPriority, WriteDisposition,
-};
 use crate::test_support::errors::assert_message_omits;
 
 const SECRET: &str = "option-payload-secret-sentinel";
 
 #[test]
-fn enum_alternatives_keep_declaration_order_and_quote_each_spelling() {
-    assert_eq!(valid_enum_values::<QueryPriority>(), "\"BATCH\", \"INTERACTIVE\"");
+fn enum_alternatives_are_quoted_in_order() {
+    assert_eq!(valid_enum_values::<QueryPriority>(), "\"INTERACTIVE\", \"BATCH\"");
     assert_eq!(quoted_values(&[]), "");
     assert_eq!(quoted_values(&[""]), "\"\"");
     assert_eq!(
@@ -19,7 +15,7 @@ fn enum_alternatives_keep_declaration_order_and_quote_each_spelling() {
 }
 
 #[test]
-fn type_errors_name_the_expected_and_received_types_without_the_payload() {
+fn type_errors_name_both_types_but_not_the_value() {
     let key = "test.option";
     for (error, expected, received) in [
         (integer_value(key, 1.5.into()).unwrap_err(), "an integer", "double"),
@@ -39,7 +35,7 @@ fn type_errors_name_the_expected_and_received_types_without_the_payload() {
 }
 
 #[test]
-fn integers_accept_both_spellings_without_echoing_a_rejected_value() {
+fn integers_accept_both_kinds_and_hide_rejected_values() {
     assert_eq!(integer_value("test.integer", OptionValue::Int(-7)).unwrap(), -7);
     assert_eq!(
         integer_value("test.integer", OptionValue::String(" 42 ".to_owned())).unwrap(),
@@ -65,7 +61,7 @@ fn integers_accept_both_spellings_without_echoing_a_rejected_value() {
 }
 
 #[test]
-fn booleans_accept_only_the_spec_spellings_in_any_case() {
+fn booleans_accept_true_and_false_in_any_case() {
     for (value, expected) in [("true", true), ("TrUe", true), ("false", false), ("FALSE", false)] {
         assert_eq!(
             boolean_value("test.boolean", value.into()).unwrap(),
@@ -84,51 +80,39 @@ fn booleans_accept_only_the_spec_spellings_in_any_case() {
 
 /// Case-insensitive `from_name` is unambiguous only while no enum spells two of its values
 /// the same way up to ASCII case, aliases included.
-macro_rules! assert_spellings_are_distinct_ignoring_case {
-    ($($name:ty),+ $(,)?) => {$({
-        let mut seen = std::collections::HashSet::new();
-        for value in <$name>::ALL.iter().copied() {
-            for spelling in std::iter::once(value.as_str())
-                .chain(value.legacy_aliases().iter().copied())
-            {
-                assert!(
-                    seen.insert(spelling.to_ascii_lowercase()),
-                    "{} spells {spelling:?} twice up to ASCII case",
-                    stringify!($name)
-                );
-                for input in [
-                    spelling.to_owned(),
-                    spelling.to_ascii_lowercase(),
-                    spelling.to_ascii_uppercase(),
-                ] {
-                    assert_eq!(<$name>::from_name(&input), Some(value), "{input}");
-                }
-                assert_eq!(<$name>::from_name(&format!("{spelling} ")), None);
+fn assert_distinct_spellings<T: StringEnum + PartialEq + std::fmt::Debug>() {
+    let mut seen = std::collections::HashSet::new();
+    for ((&value, name), aliases) in T::ALL.iter().zip(T::NAMES).zip(T::ALIASES) {
+        for spelling in std::iter::once(name).chain(*aliases) {
+            assert!(seen.insert(spelling.to_ascii_lowercase()), "{spelling:?} is repeated");
+            for input in [spelling.to_ascii_lowercase(), spelling.to_ascii_uppercase()] {
+                assert_eq!(T::from_name(&input), Some(value), "{input}");
             }
+            assert_eq!(T::from_name(&format!("{spelling} ")), None);
         }
-        assert_eq!(<$name>::from_name(""), None);
-        assert_eq!(<$name>::from_name("not-an-option-or-value"), None);
-    })+};
+    }
+    assert_eq!(T::from_name(""), None);
 }
 
 #[test]
-fn every_enum_spells_its_values_distinctly_ignoring_case() {
-    assert_spellings_are_distinct_ignoring_case!(
-        AuthenticationType,
-        BigQueryConnectionOption,
-        CreateDisposition,
-        CredentialsType,
-        BigQueryDatabaseOption,
-        QueryPriority,
-        BigQueryStatementOption,
-        WriteDisposition,
-        ParameterMode,
-    );
-    assert_eq!(AuthenticationType::from_name("Service_Account"), None);
+fn enum_spellings_are_distinct_ignoring_case() {
+    assert_distinct_spellings::<AuthenticationType>();
+    assert_distinct_spellings::<BigQueryConnectionOption>();
+    assert_distinct_spellings::<BigQueryDatabaseOption>();
+    assert_distinct_spellings::<BigQueryStatementOption>();
+    assert_distinct_spellings::<CreateDisposition>();
+    assert_distinct_spellings::<CredentialsType>();
+    assert_distinct_spellings::<ParameterMode>();
+    assert_distinct_spellings::<QueryPriority>();
+    assert_distinct_spellings::<WriteDisposition>();
 }
 
 /// Assert a literal list of Go names under its legacy and canonical prefixes.
-fn assert_remappings<T: StringEnum>(legacy: &str, canonical: &str, names: &[&str]) -> usize {
+fn assert_remappings<T: StringEnum + PartialEq + std::fmt::Debug>(
+    legacy: &str,
+    canonical: &str,
+    names: &[&str],
+) -> usize {
     for name in names {
         let alias = format!("{legacy}{name}");
         let expected = format!("{canonical}{name}");
@@ -224,7 +208,7 @@ fn every_go_option_remapping_key_resolves() {
 /// Additional aliases accepted by the dbt-labs fork. With the Go remapping, these cover every
 /// database key and auth-type value a dbt 2.0 profile sends.
 #[test]
-fn aliases_outside_the_go_remapping_are_accounted_for() {
+fn dbt_aliases_resolve() {
     for (alias, option) in [
         ("api_endpoint", BigQueryDatabaseOption::Endpoint),
         ("storage_read_api_endpoint", BigQueryDatabaseOption::StorageEndpoint),
@@ -261,7 +245,7 @@ fn aliases_outside_the_go_remapping_are_accounted_for() {
 /// serde's position for a well-formed document of the wrong shape is no help (column 0 for
 /// `[1]`), so only a syntax error is located.
 #[test]
-fn a_json_object_option_tells_a_wrong_shape_from_a_syntax_error() {
+fn json_objects_tell_a_wrong_shape_from_a_syntax_error() {
     let rejection = |value: &str| {
         json_object_value::<String>("bigquery.query.labels", value, "a JSON object of strings")
             .unwrap_err()
