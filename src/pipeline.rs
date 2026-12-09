@@ -87,38 +87,23 @@ pub(crate) struct ResultSink {
 }
 
 impl ResultSink {
-    /// A sink with real bounds but no reader behind it, for testing a producer stage that
-    /// acquires permits and observes cancellation without delivering anything.
-    #[cfg(test)]
-    pub(crate) fn for_test() -> Self {
-        Self::for_test_reading(Arc::new(arrow_schema::Schema::empty())).0
-    }
-
-    /// A sink with real bounds and a real reader behind it, for driving a producer stage end to
-    /// end without a [`BufferedBigQueryRecordBatchReader`] to drain it.
-    #[cfg(test)]
-    pub(crate) fn for_test_reading(schema: SchemaRef) -> (Self, DeliveredBatches) {
-        let (sink, receiver) = Self::with_limits(schema, QUERY_RESULT_BUFFER_SIZE, QUERY_RESULT_BUFFER_BYTES, 1);
-        (sink, DeliveredBatches(receiver))
-    }
-
-    /// A sink with a `capacity`-batch channel, a `bytes` budget, and `slots` delivery slots and
-    /// conversion permits.
-    #[cfg(test)]
-    fn with_limits(
+    /// A sink and the receiving end of its channel. At most `buffer_bytes` of batches wait for the
+    /// reader, and at most `delivery_slots` more wait to be charged to them.
+    fn new(
         schema: SchemaRef,
-        capacity: usize,
-        bytes: usize,
-        slots: usize,
+        operation: Option<Operation>,
+        buffer_bytes: usize,
+        delivery_slots: usize,
+        conversion_permits: Arc<Semaphore>,
     ) -> (Self, mpsc::Receiver<BufferedBatch>) {
-        let (sender, receiver) = mpsc::channel(capacity);
+        let (sender, receiver) = mpsc::channel(QUERY_RESULT_BUFFER_SIZE);
         let sink = Self {
             schema,
-            cancellation: ResultPipelineCancellation::new(None),
+            cancellation: ResultPipelineCancellation::new(operation),
             sender,
-            buffer_budget: Arc::new(Semaphore::new(bytes)),
-            delivery_slots: Arc::new(Semaphore::new(slots)),
-            conversion_permits: Arc::new(Semaphore::new(slots)),
+            buffer_budget: Arc::new(Semaphore::new(buffer_bytes)),
+            delivery_slots: Arc::new(Semaphore::new(delivery_slots)),
+            conversion_permits,
         };
         (sink, receiver)
     }
@@ -190,17 +175,16 @@ pub(crate) fn spawn_result_reader<Fut>(
 where
     Fut: Future<Output = Result<(), ArrowError>> + Send + 'static,
 {
-    let (sender, receiver) = mpsc::channel(QUERY_RESULT_BUFFER_SIZE);
-    let cancellation = ResultPipelineCancellation::new(operation);
-    let producer: ProducerTask = Box::pin(produce(ResultSink {
-        schema: schema.clone(),
-        cancellation: cancellation.clone(),
-        sender,
-        buffer_budget: Arc::new(Semaphore::new(QUERY_RESULT_BUFFER_BYTES)),
+    let (sink, receiver) = ResultSink::new(
+        schema.clone(),
+        operation,
+        QUERY_RESULT_BUFFER_BYTES,
         // Match conversion concurrency to bound uncharged batches without throttling decoding.
-        delivery_slots: Arc::new(Semaphore::new(runtime.result_conversion_concurrency)),
-        conversion_permits: runtime.result_conversion_permits.clone(),
-    }));
+        runtime.result_conversion_concurrency,
+        runtime.result_conversion_permits.clone(),
+    );
+    let cancellation = sink.cancellation.clone();
+    let producer: ProducerTask = Box::pin(produce(sink));
     let producer = runtime.spawn(producer);
     Box::new(BufferedBigQueryRecordBatchReader {
         receiver,
@@ -232,19 +216,6 @@ impl Iterator for BufferedBigQueryRecordBatchReader {
                 }
             }
         }
-    }
-}
-
-/// What a [`ResultSink::for_test_reading`] sink delivered, in delivery order.
-#[cfg(test)]
-#[derive(Debug)]
-pub(crate) struct DeliveredBatches(mpsc::Receiver<BufferedBatch>);
-
-#[cfg(test)]
-impl DeliveredBatches {
-    /// The next delivered batch, releasing the bytes it held in the budget.
-    pub(crate) async fn next(&mut self) -> Option<RecordBatch> {
-        self.0.recv().await.map(|buffered| buffered.batch)
     }
 }
 

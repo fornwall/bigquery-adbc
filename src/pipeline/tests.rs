@@ -3,10 +3,38 @@ use std::time::Duration;
 
 use arrow_array::{ArrayRef, Int64Array, RecordBatch, RecordBatchReader, StructArray, UInt8Array};
 use arrow_buffer::{BooleanBuffer, Buffer, NullBuffer, ScalarBuffer};
-use arrow_schema::ArrowError;
-use tokio::sync::Semaphore;
+use arrow_schema::{ArrowError, Schema, SchemaRef};
+use tokio::sync::{Semaphore, mpsc};
 
-use super::{QUERY_RESULT_BUFFER_BYTES, ResultSink, buffer_batch, buffered_batch_size};
+use super::{BufferedBatch, QUERY_RESULT_BUFFER_BYTES, ResultSink, buffer_batch, buffered_batch_size};
+
+impl ResultSink {
+    /// A sink whose batches no one reads, for a producer stage that delivers none.
+    pub(crate) fn for_test() -> Self {
+        Self::for_test_reading(Arc::new(Schema::empty())).0
+    }
+
+    /// A sink and what it delivers, for driving a producer stage without the reader.
+    pub(crate) fn for_test_reading(schema: SchemaRef) -> (Self, DeliveredBatches) {
+        let (sink, receiver) = limited_sink(schema, QUERY_RESULT_BUFFER_BYTES, 1);
+        (sink, DeliveredBatches(receiver))
+    }
+}
+
+/// The batches a sink delivered, in order.
+pub(crate) struct DeliveredBatches(mpsc::Receiver<BufferedBatch>);
+
+impl DeliveredBatches {
+    /// The next delivered batch, releasing the bytes it held in the budget.
+    pub(crate) async fn next(&mut self) -> Option<RecordBatch> {
+        self.0.recv().await.map(|buffered| buffered.batch)
+    }
+}
+
+/// A sink with a budget of `bytes`, and `slots` delivery slots and conversion permits.
+fn limited_sink(schema: SchemaRef, bytes: usize, slots: usize) -> (ResultSink, mpsc::Receiver<BufferedBatch>) {
+    ResultSink::new(schema, None, bytes, slots, Arc::new(Semaphore::new(slots)))
+}
 
 fn value_batch() -> RecordBatch {
     RecordBatch::try_from_iter([("value", Arc::new(Int64Array::from(vec![42])) as ArrayRef)]).unwrap()
@@ -39,7 +67,7 @@ fn test_buffered_reader(outcome: TestProducerOutcome) -> (RecordBatch, Box<dyn R
 fn cloned_sinks_share_the_channel_budget_and_cancellation() {
     let batch = value_batch();
     let runtime = crate::runtime::new_runtime().unwrap();
-    let (sink, mut receiver) = ResultSink::with_limits(batch.schema(), 4, QUERY_RESULT_BUFFER_BYTES, 1);
+    let (sink, mut receiver) = limited_sink(batch.schema(), QUERY_RESULT_BUFFER_BYTES, 1);
     let clone = sink.clone();
 
     assert!(runtime.block_on(sink.deliver(batch.clone())));
@@ -71,7 +99,7 @@ fn the_delivery_slot_bounds_the_batches_outside_the_byte_budget() {
     let runtime = crate::runtime::new_runtime().unwrap();
     // Room for exactly one batch, so no delivery after the first can be charged until the reader
     // has taken one.
-    let (sink, mut receiver) = ResultSink::with_limits(batch.schema(), slots + 1, buffered_batch_size(&batch), slots);
+    let (sink, mut receiver) = limited_sink(batch.schema(), buffered_batch_size(&batch), slots);
     let waiting = sink.clone();
 
     runtime.block_on(async move {
@@ -156,15 +184,10 @@ fn a_batch_larger_than_the_budget_is_charged_the_whole_budget() {
 fn a_pipelines_delivery_slots_match_its_runtimes_conversion_concurrency() {
     let runtime = crate::runtime::new_runtime_with_result_conversion_concurrency(3).unwrap();
     assert_eq!(runtime.result_conversion_concurrency, 3);
-    let mut reader = super::spawn_result_reader(
-        runtime,
-        Arc::new(arrow_schema::Schema::empty()),
-        None,
-        |sink| async move {
-            assert_eq!(sink.delivery_slots.available_permits(), 3);
-            Ok(())
-        },
-    );
+    let mut reader = super::spawn_result_reader(runtime, Arc::new(Schema::empty()), None, |sink| async move {
+        assert_eq!(sink.delivery_slots.available_permits(), 3);
+        Ok(())
+    });
     // Draining joins the producer, so a failed assertion inside it surfaces here as its panic.
     assert!(reader.next().is_none());
 }
