@@ -107,6 +107,7 @@ jobs:
           cargo miri test --locked --lib ffi:: --
           --skip ffi::roundtrip --skip a_connection_validating_its_catalog
 
+      # Pushes to main also fuzz each target for longer in fuzz.yml.
       - name: Fuzz
         if: matrix.check == 'fuzz'
         run: |

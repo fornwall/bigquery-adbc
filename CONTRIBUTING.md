@@ -105,6 +105,10 @@ MIRIFLAGS="-Zmiri-disable-isolation -Zmiri-ignore-leaks" cargo +"$nightly" miri 
 The Miri filter skips foreign code and socket tests. The shared runtime outlives the tests, so
 this invocation ignores leaks. Test ownership changes with assertions that the inputs are released.
 
+CI fuzzes each target for a minute. Each push to main also runs the
+[deep fuzz](.github/workflows/fuzz.yml): 15 minutes per target on every core, continuing from the
+corpus the previous run grew. Crashing inputs are uploaded as workflow artifacts.
+
 ## Live tests
 
 Live tests create resources and run billable queries. Configure Application Default Credentials

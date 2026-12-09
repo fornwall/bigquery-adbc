@@ -1,0 +1,105 @@
+name: Deep fuzz
+
+# CI fuzzes each target for a minute on every run. Each push to main also fuzzes every target for
+# 15 minutes on all of the runner's cores, starting from the corpus the previous run grew.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time, so each starts from the corpus the last one saved. A newer push replaces a
+# pending run instead of cancelling the running one, whose corpus would be lost.
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  targets:
+    name: List targets
+    runs-on: ubuntu-26.04
+    outputs:
+      targets: ${{ steps.list.outputs.targets }}
+
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The [[bin]] entries are what `cargo fuzz list` reports, so a new target is fuzzed here too.
+      - id: list
+        run: |
+          targets=$(python3 -c 'import json, tomllib; print(json.dumps([b["name"] for b in tomllib.load(open("fuzz/Cargo.toml", "rb"))["bin"]]))')
+          test "$targets" != "[]"
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+
+  fuzz:
+    name: ${{ matrix.target }}
+    needs: targets
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.targets.outputs.targets) }}
+    env:
+      TARGET: ${{ matrix.target }}
+      CORPUS: fuzz/corpus/${{ matrix.target }}
+      # Unique per attempt: cache entries cannot be overwritten.
+      CORPUS_KEY: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+    steps:
+      - *checkout
+
+      # Reads CI's pin, so the two runs cannot fuzz with different nightlies.
+      - name: Install CI's pinned nightly
+        run: |
+          toolchain=$(sed -n 's/^ *RUSTUP_TOOLCHAIN: *//p' .github/workflows/ci.yml)
+          [[ $toolchain =~ ^nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]
+          echo "RUSTUP_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
+          rustup toolchain install "$toolchain" --profile minimal
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz -> target
+
+      # The newest corpus saved for this target, on top of the checked-in seeds.
+      - name: Restore the corpus
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CORPUS }}
+          key: ${{ env.CORPUS_KEY }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+
+      # libFuzzer's fork mode runs one worker per core and merges what they find into the corpus.
+      - name: Fuzz for 15 minutes
+        run: |
+          cargo install cargo-fuzz --version 0.13.2 --locked
+          # cargo-fuzz has no --locked flag; validate the lockfile before building and check for drift.
+          cargo fetch --locked --manifest-path fuzz/Cargo.toml
+          echo "corpus before: $(find "$CORPUS" -type f | wc -l) inputs"
+          cargo fuzz run "$TARGET" -- -max_total_time=900 -fork="$(nproc)"
+          echo "corpus after: $(find "$CORPUS" -type f | wc -l) inputs"
+          git diff --exit-code -- fuzz/Cargo.lock
+
+      # Also after a crash, so the next run keeps the coverage this one reached.
+      - name: Save the corpus
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CORPUS }}
+          key: ${{ env.CORPUS_KEY }}
+
+      - name: Upload fuzz failures
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts/
+          if-no-files-found: ignore
