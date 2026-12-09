@@ -40,6 +40,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - Patched dbt is built from dbt main at `27e9c3d174`. With `BIGQUERY_ADBC_USE_DBT_DRIVER=1` it now
   selects dbt's Foundry BigQuery driver, as stock dbt does, unless `DBT_ADBC_BIGQUERY_USE_FOUNDRY=0`
   is also set.
+- The dbt installer no longer takes `--package`, which accepted only `dbt`, and cannot install
+  release 0.4.0, whose program had another name.
 
 ## [0.8.0] - 2026-11-30
 

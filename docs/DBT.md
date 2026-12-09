@@ -12,8 +12,8 @@ curl -fsSL https://raw.githubusercontent.com/fornwall/bigquery-adbc/main/tools/d
 ```
 
 This installs the latest release in `~/.local/bin`, after checking the archive's checksum, and adds
-the directory to your shell's `PATH`. `--prefix PATH` selects another directory and
-`--version X.Y.Z` another release. To update later, run `dbt-bigquery-adbc system update`.
+the directory to your shell's `PATH`. `--prefix DIR` installs in `DIR/bin` instead, and
+`--version X.Y.Z` selects another release. To update later, run `dbt-bigquery-adbc system update`.
 
 On Windows, extract the x86-64 ZIP from the
 [releases page](https://github.com/fornwall/bigquery-adbc/releases).
