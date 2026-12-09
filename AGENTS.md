@@ -5,6 +5,9 @@ bigquery-adbc implements a Rust ADBC driver for Google BigQuery, with a C ABI an
 ## Implementation
 
 - Prioritize correctness and ADBC conformance. Backward compatibility is optional.
+- This is strictly an ADBC driver, used through driver managers and clients such as Python, dbt and
+  DuckDB. It does not target direct Rust users: the Rust interface is the `adbc_core` traits and the
+  names of options and metadata. Do not add convenience APIs beside them.
 - Keep APIs simple and minimize allocations, overhead and copying.
 - Support GoogleSQL only. Reject Legacy SQL and its exclusive options. Bulk ingest uses Storage
   Write only. Return `NOT_IMPLEMENTED` for `bigquery.bulk_ingest.method=load`.
