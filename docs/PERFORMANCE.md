@@ -75,7 +75,7 @@ overlaps across jobs.
 
 ## Reading and writing batches
 
-In two alternating live runs with caching disabled, the [read path](REFERENCE.md#reading-large-results-through-the-storage-read-api)
+In two alternating live runs with caching disabled, the [read path](QUERIES.md#how-results-are-read)
 made the following difference for ordered rows from
 `SELECT n FROM UNNEST(GENERATE_ARRAY(1, N)) AS n ORDER BY n`:
 

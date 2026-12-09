@@ -63,7 +63,7 @@ for batch in statement.execute()? {
 ## C and other languages
 
 [Releases](https://github.com/fornwall/bigquery-adbc/releases) include the shared library and an
-ADBC driver manifest for each platform. [Native library](CONTRIBUTING.md#native-library) covers
+ADBC driver manifest for each platform. [Native library](docs/NATIVE.md) covers
 building it and loading it through an ADBC driver manager.
 
 ## Documentation

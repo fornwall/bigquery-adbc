@@ -12,7 +12,7 @@ and the integration suites. See the [Go comparison](GO-DRIVER-COMPARISON.md) for
 | UP-26 | A recreated table can still return `NOT_FOUND` during stream creation or the first append. | Retry for a bounded period. The race can outlast it. Run `scripts/run-one-live-test.sh bulk_ingests_after_rapid_table_recreation`. [Service report](https://issuetracker.google.com/issues/553199047) |
 | UP-30 | `RANGE<DATETIME>` bounds need packed civil-time encoding. The service rejects packed bounds beyond year 3600. | Encode the bounds before append. [Service report](https://issuetracker.google.com/issues/553218235) |
 | UP-89 | Repeated decimal elements are read at scale 9 (NUMERIC) or 38 (BIGNUMERIC). | Rescale before sending, including parameterized columns. |
-| UP-90 | Appending a repeated TIMESTAMP field fails even for empty arrays. | Refuse the field before writing. See the [staging workaround](REFERENCE.md#bulk-ingest). |
+| UP-90 | Appending a repeated TIMESTAMP field fails even for empty arrays. | Refuse the field before writing. See the [staging workaround](INGEST.md#limits-of-storage-write). |
 | UP-96 | Arrow appends fail for tables with flexible column names, even if the append omits the column. | Restrict ingest targets to supported ASCII column names at every nesting level. |
 
 ## Google Cloud Rust SDK and transport
@@ -20,7 +20,7 @@ and the integration suites. See the [Go comparison](GO-DRIVER-COMPARISON.md) for
 | ID | Behavior | Effect on this driver |
 | --- | --- | --- |
 | UP-41 | Storage Write drops structured `StorageError` details. | Check schema compatibility before append. A concurrent schema change can still lose the specific status. [SDK issue](https://github.com/googleapis/google-cloud-rust/issues/6127) |
-| UP-43 | Overridden endpoints can receive credentials outside the expected host. | Validate destinations and impersonation domains before constructing clients. See [endpoint overrides](REFERENCE.md#endpoint-overrides). |
+| UP-43 | Overridden endpoints can receive credentials outside the expected host. | Validate destinations and impersonation domains before constructing clients. See [endpoint overrides](AUTHENTICATION.md#where-credentials-may-be-sent). |
 | UP-56, UP-68 | Generated clients include unused Storage RPCs and the BigQuery query surface has no separate feature gate. | The release library links code for unused operations. |
 | UP-61, UP-66 | Pending-stream appends have no deadline or reconnect on their own. | Bound the wait, reopen the stream and replay at the original offset. [Timeout issue](https://github.com/googleapis/google-cloud-rust/issues/6781), [reconnection issue](https://github.com/googleapis/google-cloud-rust/issues/6851) |
 | UP-69 | AWS SigV4 date formatting brings in the `jiff` dependency. | Included in the native build through `google-cloud-auth`. |
@@ -29,16 +29,16 @@ and the integration suites. See the [Go comparison](GO-DRIVER-COMPARISON.md) for
 | UP-88, UP-140 | The token cache can serve a transient failure for ten seconds or a permanent one for the credential's lifetime. | A transient failure can outlast the request's retry budget. On a permanent refusal the driver rebuilds the refused layer. |
 | UP-93 | The writer exposes no user-agent setting. | Storage Write keeps the SDK user agent. |
 | UP-153 | Generated gRPC clients copy resource names into `x-goog-request-params` without percent-encoding. `http` 1.6 rejects the non-ASCII bytes a table name can contain. | `http` stays below 1.6 until a release carries the [encoding fix](https://github.com/googleapis/google-cloud-rust/issues/7470). |
-| UP-101, UP-102 | SDK token exchanges and gRPC streams can stall indefinitely. | Bound token and stream waits locally. A background token refresh can remain blocked. See [Storage Read timeouts](REFERENCE.md#reading-large-results-through-the-storage-read-api). |
+| UP-101, UP-102 | SDK token exchanges and gRPC streams can stall indefinitely. | Bound token and stream waits locally. A background token refresh can remain blocked. See [Storage Read timeouts](QUERIES.md#stalled-streams). |
 | UP-103 | The pinned IDNA stub can panic on mixed-case non-ASCII hosts in debug builds. | Require ASCII hosts for URLs the driver validates. SDK-parsed ADC files are outside that check. |
 | UP-104 | External-account file and URL subject-token sources have unbounded reads. | Limit URI-supplied files to regular files of at most 1 MiB. Explicit credentials, ADC and URL responses still rely on the SDK. |
 | UP-141 | OAuth, STS and IAM token exchanges each construct an HTTP client. | Each exchange opens a connection and reloads system roots. [SDK discussion](https://github.com/googleapis/google-cloud-rust/pull/7459) |
 
-### UP-100: SDK token exchanges follow redirects
+### Token exchanges follow redirects
 
 The auth SDK follows redirects during user OAuth refresh and STS exchanges. A 307 or 308 can
 forward the credential-bearing POST body beyond the initially validated host. The driver's own
-REST and external identity-provider clients refuse redirects. See the [endpoint rules](REFERENCE.md#endpoint-overrides).
+REST and external identity-provider clients refuse redirects. See the [endpoint rules](AUTHENTICATION.md#where-credentials-may-be-sent).
 
 ## Apache Arrow ADBC and Driver Foundry
 

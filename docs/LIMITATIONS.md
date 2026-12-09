@@ -5,9 +5,9 @@ The [driver reference](REFERENCE.md) lists supported operations and input types.
 
 - A query may finish before its initial `jobs.query` response arrives. Remote cancellation
   needs a job reference, which is also unavailable if submission retries end without one.
-  See [query cancellation](REFERENCE.md#query-submission-and-cancellation).
+  See [query cancellation](QUERIES.md#cancelling).
 - A row over 20 MiB on a later REST page fails the read when Storage Read is disabled or
-  unavailable. The reader chooses a transport before returning rows. See [result reading](REFERENCE.md#reading-large-results-through-the-storage-read-api).
+  unavailable. The reader chooses a transport before returning rows. See [result reading](QUERIES.md#how-results-are-read).
 
 ## Validation gaps
 

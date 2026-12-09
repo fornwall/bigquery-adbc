@@ -226,7 +226,7 @@ fn a_silent_read_stream_resumes_and_then_exhausts_its_allowance() {
     }
 }
 
-/// The totals `docs/REFERENCE.md` states. Only a stream's limit grows, because a slow link slows a
+/// The totals `docs/QUERIES.md` states. Only a stream's limit grows, because a slow link slows a
 /// response body and not its headers, so a dead connection, whose reopens are never answered, fails
 /// after five flat limits. A stream that opens and then stays silent takes 1+2+4+8+16 of them.
 #[test]

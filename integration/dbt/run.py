@@ -70,7 +70,7 @@ NESTED_COLUMN_DESCRIPTIONS = {
 }
 NODE_PREFIX = "model.bigquery_adbc_integration."
 REFRESHED_VIEW = "exotic_refreshed_materialized_view"
-# The driver writes diagnostics to standard error when this is set (REFERENCE.md, "Diagnostics").
+# The driver writes diagnostics to standard error when this is set (docs/ERRORS.md, "Logging").
 # A warning marks a degraded path that still succeeds, such as a Storage Read fallback to REST.
 DRIVER_LOG_LEVEL = "ADBC_DRIVER_BIGQUERY_LOG_LEVEL"
 # The debug events naming the read path a result took, which the adapter-surface phase must show

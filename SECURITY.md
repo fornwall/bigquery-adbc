@@ -11,7 +11,7 @@ Include the driver revision, impact and steps to reproduce. Remove credentials a
 ## Scope
 
 - Credentials exposed through errors, logs, option getters or requests to a destination outside
-  the [endpoint rules](docs/REFERENCE.md#endpoint-overrides).
+  the [endpoint rules](docs/AUTHENTICATION.md#where-credentials-may-be-sent).
 - Memory safety errors or panics crossing the C boundary during calls that meet the ADBC contract.
 - Crashes, memory safety errors or unbounded resource use while decoding malformed server responses.
 

@@ -56,8 +56,8 @@ credentials respectively. Discrete WIF treats the identity provider's access tok
 default. The impersonated identity uses the configured quota project and may need permission to
 consume services there. Without `scopes` in the profile, dbt sends BigQuery and Drive scopes that
 `gcloud auth application-default login` does not grant by default; the driver leaves them out for
-user credentials. See [authentication scopes](REFERENCE.md#authentication-scopes) and
-[endpoint overrides](REFERENCE.md#endpoint-overrides).
+user credentials. See [authentication scopes](AUTHENTICATION.md#authentication-scopes) and
+[endpoint overrides](AUTHENTICATION.md#where-credentials-may-be-sent).
 
 ## Statement operations
 
@@ -121,7 +121,7 @@ schema-only execution. Partitioned execution is unsupported.
 ### Result metadata
 
 dbt reads `BIGQUERY:query_id` as both query and job ID, and uses the PascalCase
-[statistics keys](REFERENCE.md#result-schema-metadata) for processed and billed bytes, slot
+[statistics keys](QUERIES.md#result-metadata) for processed and billed bytes, slot
 milliseconds, DML rows and statement type. Python-model results name the remote job.
 
 ### Metadata

@@ -54,7 +54,7 @@ specified. dbt uses a [Go fork](https://github.com/dbt-labs/bigquery-adbc) with 
 **G51.** Rust supplies structured error details, SQLSTATE `42000` for invalid queries and access
 denials, and dbt's `adbc.bigquery.job.error_reason` for confirmed failed jobs, including copies
 and seeds. Go supplies status and message. Both link to a failed job in the BigQuery console.
-See the [error contract](REFERENCE.md#errors).
+See the [error contract](ERRORS.md).
 
 | Condition | Rust | Go |
 | --- | --- | --- |
@@ -90,7 +90,7 @@ and a custom logger. Its default includes errors.
 | G39, G55 | A view with no usable schema fails `GetTableSchema`. Table-depth listings skip per-table describes by default and return null constraints. Describes run 16 at a time. | Reports an empty schema for that view and describes every listed table, 8 at a time. |
 | G56, G69, G74 | Matches patterns case-sensitively. An empty type list matches nothing. Direct lookup requires a literal name. The fork's `disable_wildcards` makes underscores literal. | Matches patterns case-insensitively, treats an empty type list as any type and enumerates datasets. |
 | G62, G72 | Skips entries lost to deletion, access denial or a reasonless 403 during a walk. Propagates other service restrictions. | Fails a table's reasonless 403 and can fail the entire walk for a lost dataset. |
-| G65, G66 | Uses BASIC table-definition metadata and dbt keys. Fields carry explicit decimal/length parameters, policy tags and element types. Omits absent values. | Includes storage accounting and different aliases, defaults and policy-tag spelling. See [field metadata](REFERENCE.md#supported-types). |
+| G65, G66 | Uses BASIC table-definition metadata and dbt keys. Fields carry explicit decimal/length parameters, policy tags and element types. Omits absent values. | Includes storage accounting and different aliases, defaults and policy-tag spelling. See [field metadata](TYPES.md#field-metadata). |
 | G141 | `bigquery.skip_hidden_datasets` and `bigquery.skip_query_result_tables` also apply to `GetStatistics`. | Applies them to `GetObjects` only. Its `GetStatistics` always omits hidden datasets. |
 | G73 | Reports unrecognized table types as TABLE. | Passes the value through, which fails dbt's relation listing or panics a dbt release. |
 | G82 | Bounds transient retries, retries table creation only after definite rejection and rereads the ACL after an ETag conflict. | The SDK retries selected failures until the context ends. |
@@ -109,7 +109,7 @@ and a custom logger. Its default includes errors.
 | --- | --- | --- |
 | G5, G6, G83 | Validates catalog and schema before changing them. Existing statements inherit changes unless overridden. Clearing the catalog restores the configured project. | Assigns the catalog unchecked, assigns the schema before validation finishes and copies defaults at statement creation. |
 | G12, G28 | Supports GoogleSQL only. Rejects legacy SQL options and the deprecated billing tier. | Accepts them. |
-| G13, G44 | Accepts the fork's endpoint aliases. A bare host uses HTTPS. Authenticated non-REST endpoints generally require trusted Google HTTPS hosts or explicit opt-in. Explicit REST overrides are trusted. | Accepts arbitrary endpoints, rejects the fork's aliases and uses plaintext for a bare Storage host. See [endpoint overrides](REFERENCE.md#endpoint-overrides). |
+| G13, G44 | Accepts the fork's endpoint aliases. A bare host uses HTTPS. Authenticated non-REST endpoints generally require trusted Google HTTPS hosts or explicit opt-in. Explicit REST overrides are trusted. | Accepts arbitrary endpoints, rejects the fork's aliases and uses plaintext for a bare Storage host. See [endpoint overrides](AUTHENTICATION.md#where-credentials-may-be-sent). |
 | G15 | Uses a retained-byte budget and refuses `bigquery.query.result_buffer_size`. | Exposes a batch-count buffer size, default 200. |
 | G19, G68 | Setting a URI resets database configuration. Rejects duplicate, conflicting and unused parameters, preserves bracketed IPv6, decodes credentials once and restricts URI-supplied credential sources. | Preserves some previous settings, tolerates extra path segments and unused parameters, double-decodes credentials and delegates file and executable sources to its auth library. |
 | G20 | Validates resource-name segments and parses domain-scoped projects and four-part Iceberg targets. | Splits qualified names at every dot and accepts four-part destination tables, so `example.com:p.d.t` reads as project `example`. The fork supports domain-scoped projects but rejects four-part targets. |
