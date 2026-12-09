@@ -8,12 +8,12 @@
 use std::ffi::{c_char, c_void};
 
 use adbc_core::Optionable;
-use adbc_core::error::{Error, Result};
+use adbc_core::error::{AdbcStatusCode, Error, Result};
 use adbc_core::options::{OptionConnection, OptionDatabase, OptionValue};
+use adbc_ffi::FFI_AdbcError;
 use arrow_array::RecordBatchReader;
 use arrow_array::ffi_stream::FFI_ArrowArrayStream;
 
-use super::abi::{AdbcError, AdbcStatusCode};
 use super::guard::{byte_slice, required_output, required_str, write_bytes, write_out, write_string};
 use super::handle::{Exported, Staged, dispatch, finish, install, with_locked};
 use super::stream::export_reader;
@@ -175,7 +175,7 @@ pub(super) fn slot_of<H: FfiHandle>(handle: *mut H) -> *mut *mut c_void {
 ///
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
-pub(super) unsafe fn with_state<H, F>(handle: *mut H, error: *mut AdbcError, f: F) -> AdbcStatusCode
+pub(super) unsafe fn with_state<H, F>(handle: *mut H, error: *mut FFI_AdbcError, f: F) -> AdbcStatusCode
 where
     H: FfiHandle,
     F: FnOnce(&mut H::State) -> Result<()>,
@@ -195,7 +195,7 @@ where
 pub(super) unsafe fn with_stream<H, F>(
     handle: *mut H,
     out: *mut FFI_ArrowArrayStream,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
     f: F,
 ) -> AdbcStatusCode
 where
@@ -217,7 +217,7 @@ where
 /// The [shared FFI safety contracts](super) apply.
 // Guard-exempt: nothing here can unwind. The default state allocates nothing, `Exported`
 // allocation failure aborts, and the rest is pointer writes.
-pub(super) unsafe extern "C" fn new_handle<H>(handle: *mut H, error: *mut AdbcError) -> AdbcStatusCode
+pub(super) unsafe extern "C" fn new_handle<H>(handle: *mut H, error: *mut FFI_AdbcError) -> AdbcStatusCode
 where
     H: FfiHandle<State: Default>,
 {
@@ -230,7 +230,10 @@ where
 ///
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
-pub(super) unsafe extern "C" fn release_handle<H: FfiHandle>(handle: *mut H, error: *mut AdbcError) -> AdbcStatusCode {
+pub(super) unsafe extern "C" fn release_handle<H: FfiHandle>(
+    handle: *mut H,
+    error: *mut FFI_AdbcError,
+) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe { super::handle::release::<H::State>(slot_of(handle), H::KIND, error) }
 }
@@ -241,7 +244,10 @@ pub(super) unsafe extern "C" fn release_handle<H: FfiHandle>(handle: *mut H, err
 ///
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
-pub(super) unsafe extern "C" fn cancel_handle<H: FfiHandle>(handle: *mut H, error: *mut AdbcError) -> AdbcStatusCode {
+pub(super) unsafe extern "C" fn cancel_handle<H: FfiHandle>(
+    handle: *mut H,
+    error: *mut FFI_AdbcError,
+) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe { super::handle::cancel::<H::State>(slot_of(handle), H::KIND, error) }
 }
@@ -275,7 +281,7 @@ unsafe fn apply_option<H: FfiHandle>(
     handle: *mut H,
     key: *const c_char,
     value: Result<OptionValue>,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // A malformed value is a bad argument whatever state the handle is in.
     let value = match value {
@@ -295,7 +301,7 @@ pub(super) unsafe extern "C" fn set_option<H: FfiHandle>(
     handle: *mut H,
     key: *const c_char,
     value: *const c_char,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
@@ -313,7 +319,7 @@ pub(super) unsafe extern "C" fn set_option_bytes<H: FfiHandle>(
     key: *const c_char,
     value: *const u8,
     length: usize,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
@@ -330,7 +336,7 @@ pub(super) unsafe extern "C" fn set_option_int<H: FfiHandle>(
     handle: *mut H,
     key: *const c_char,
     value: i64,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe { apply_option(handle, key, Ok(value.into()), error) }
@@ -344,7 +350,7 @@ pub(super) unsafe extern "C" fn set_option_double<H: FfiHandle>(
     handle: *mut H,
     key: *const c_char,
     value: f64,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe { apply_option(handle, key, Ok(value.into()), error) }
@@ -359,7 +365,7 @@ pub(super) unsafe extern "C" fn get_option<H: FfiHandle>(
     key: *const c_char,
     value: *mut c_char,
     length: *mut usize,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
@@ -380,7 +386,7 @@ pub(super) unsafe extern "C" fn get_option_bytes<H: FfiHandle>(
     key: *const c_char,
     value: *mut u8,
     length: *mut usize,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
@@ -400,7 +406,7 @@ pub(super) unsafe extern "C" fn get_option_int<H: FfiHandle>(
     handle: *mut H,
     key: *const c_char,
     value: *mut i64,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
@@ -420,7 +426,7 @@ pub(super) unsafe extern "C" fn get_option_double<H: FfiHandle>(
     handle: *mut H,
     key: *const c_char,
     value: *mut f64,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {

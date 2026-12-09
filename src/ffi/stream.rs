@@ -6,7 +6,9 @@
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use adbc_core::error::{Error, Status};
+use adbc_core::constants::ADBC_STATUS_OK;
+use adbc_core::error::{AdbcStatusCode, Error, Status};
+use adbc_ffi::FFI_AdbcError;
 use arrow_array::ffi::{FFI_ArrowArray, FFI_ArrowSchema};
 use arrow_array::ffi_stream::FFI_ArrowArrayStream;
 use arrow_array::{Array, RecordBatchReader, StructArray};
@@ -14,7 +16,6 @@ use arrow_schema::{ArrowError, Schema};
 
 use libc::{EACCES, ECANCELED, EEXIST, EINVAL, EIO, ENOENT, ENOMEM, ENOSYS, ENOTSUP, ETIMEDOUT};
 
-use super::abi::{ADBC_ERROR_INIT, ADBC_STATUS_OK, AdbcError, AdbcStatusCode};
 use super::error::export_error;
 use super::guard::{panic_message, sanitized_cstring};
 use crate::error::{chain, driver_defect, invalid_argument};
@@ -54,12 +55,12 @@ static RELEASE: unsafe extern "C" fn(*mut FFI_ArrowArrayStream) = release;
 struct PrivateData {
     reader: Box<dyn RecordBatchReader + Send>,
     last_error: Option<LastError>,
-    /// The boxed `AdbcError` that [`error_from_array_stream`] returns, which must stay valid until
+    /// The boxed `FFI_AdbcError` that [`error_from_array_stream`] returns, which must stay valid until
     /// the stream is released. Callers keep that pointer and write through it (the C driver
     /// manager sets `private_driver`, Python releases the error) while later callbacks borrow
     /// this struct mutably, so the error lives outside it and is reached only through this
     /// pointer: a field would share the borrow and invalidate the caller's pointer.
-    exported_error: *mut AdbcError,
+    exported_error: *mut FFI_AdbcError,
     panicked: bool,
     /// The process that exported the stream. A `fork` child that releases it leaks this struct,
     /// as `handle::release` does an inherited object.
@@ -68,14 +69,9 @@ struct PrivateData {
 
 impl Drop for PrivateData {
     fn drop(&mut self) {
-        // SAFETY: export_reader boxed this error and only this drop frees it, after releasing any
-        // payload once through its own callback. Callers' pointers to it end with the stream.
-        unsafe {
-            if let Some(release) = (*self.exported_error).release {
-                release(self.exported_error);
-            }
-            drop(Box::from_raw(self.exported_error));
-        }
+        // SAFETY: export_reader boxed this error and only this drop frees it, which releases any
+        // payload. Callers' pointers to it end with the stream.
+        drop(unsafe { Box::from_raw(self.exported_error) });
     }
 }
 
@@ -84,7 +80,7 @@ pub(super) fn export_reader(reader: Box<dyn RecordBatchReader + Send>) -> FFI_Ar
     let private_data = Box::new(PrivateData {
         reader,
         last_error: None,
-        exported_error: Box::into_raw(Box::new(ADBC_ERROR_INIT)),
+        exported_error: Box::into_raw(Box::new(FFI_AdbcError::default())),
         panicked: false,
         process: process_id(),
     });
@@ -185,7 +181,7 @@ unsafe extern "C" fn get_last_error(stream: *mut FFI_ArrowArrayStream) -> *const
 pub(super) unsafe extern "C" fn error_from_array_stream(
     stream: *mut FFI_ArrowArrayStream,
     status: *mut AdbcStatusCode,
-) -> *const AdbcError {
+) -> *const FFI_AdbcError {
     // SAFETY: The caller keeps the initialized stream struct readable; as_ref handles null.
     let Some(stream_ref) = (unsafe { stream.as_ref() }) else {
         return std::ptr::null();

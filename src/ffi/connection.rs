@@ -3,12 +3,13 @@
 use std::collections::HashSet;
 use std::ffi::{c_char, c_int};
 
+use adbc_core::error::AdbcStatusCode;
 use adbc_core::options::{InfoCode, ObjectDepth, OptionConnection};
 use adbc_core::{Connection, Database};
+use adbc_ffi::{FFI_AdbcConnection, FFI_AdbcDatabase, FFI_AdbcError};
 use arrow_array::ffi::FFI_ArrowSchema;
 use arrow_array::ffi_stream::FFI_ArrowArrayStream;
 
-use super::abi::{AdbcConnection, AdbcDatabase, AdbcError, AdbcStatusCode};
 use super::guard::{byte_slice, optional_str, optional_str_list, required_output, required_str};
 use super::handle::{Staged, dispatch_init};
 use super::options::{FfiHandle, slot_of, with_handle, with_state, with_stream};
@@ -20,8 +21,8 @@ pub(super) const KIND: &str = "connection";
 
 pub(super) type State = Staged<OptionConnection, BigQueryConnection>;
 
-// SAFETY: `AdbcConnection` is repr(C) with `private_data` first, and only `State` is installed there.
-unsafe impl FfiHandle for AdbcConnection {
+// SAFETY: `FFI_AdbcConnection` is repr(C) with `private_data` first, and only `State` is installed there.
+unsafe impl FfiHandle for FFI_AdbcConnection {
     type State = State;
     const KIND: &'static str = KIND;
 }
@@ -29,9 +30,9 @@ unsafe impl FfiHandle for AdbcConnection {
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
 pub(super) unsafe extern "C" fn connection_init(
-    connection: *mut AdbcConnection,
-    database: *mut AdbcDatabase,
-    error: *mut AdbcError,
+    connection: *mut FFI_AdbcConnection,
+    database: *mut FFI_AdbcDatabase,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
@@ -56,8 +57,8 @@ pub(super) unsafe extern "C" fn connection_init(
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
 pub(super) unsafe extern "C" fn connection_commit(
-    connection: *mut AdbcConnection,
-    error: *mut AdbcError,
+    connection: *mut FFI_AdbcConnection,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe { with_state(connection, error, |state| state.ready(KIND)?.commit()) }
@@ -66,8 +67,8 @@ pub(super) unsafe extern "C" fn connection_commit(
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
 pub(super) unsafe extern "C" fn connection_rollback(
-    connection: *mut AdbcConnection,
-    error: *mut AdbcError,
+    connection: *mut FFI_AdbcConnection,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe { with_state(connection, error, |state| state.ready(KIND)?.rollback()) }
@@ -76,11 +77,11 @@ pub(super) unsafe extern "C" fn connection_rollback(
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
 pub(super) unsafe extern "C" fn connection_get_info(
-    connection: *mut AdbcConnection,
+    connection: *mut FFI_AdbcConnection,
     info_codes: *const u32,
     info_codes_length: usize,
     out: *mut FFI_ArrowArrayStream,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
@@ -106,7 +107,7 @@ pub(super) unsafe extern "C" fn connection_get_info(
 /// The [shared FFI safety contracts](super) apply.
 /// `table_type` must be null or a NULL-terminated array of C strings.
 pub(super) unsafe extern "C" fn connection_get_objects(
-    connection: *mut AdbcConnection,
+    connection: *mut FFI_AdbcConnection,
     depth: c_int,
     catalog: *const c_char,
     db_schema: *const c_char,
@@ -114,7 +115,7 @@ pub(super) unsafe extern "C" fn connection_get_objects(
     table_type: *const *const c_char,
     column_name: *const c_char,
     out: *mut FFI_ArrowArrayStream,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
@@ -143,12 +144,12 @@ pub(super) unsafe extern "C" fn connection_get_objects(
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
 pub(super) unsafe extern "C" fn connection_get_table_schema(
-    connection: *mut AdbcConnection,
+    connection: *mut FFI_AdbcConnection,
     catalog: *const c_char,
     db_schema: *const c_char,
     table_name: *const c_char,
     schema: *mut FFI_ArrowSchema,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
@@ -168,9 +169,9 @@ pub(super) unsafe extern "C" fn connection_get_table_schema(
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
 pub(super) unsafe extern "C" fn connection_get_table_types(
-    connection: *mut AdbcConnection,
+    connection: *mut FFI_AdbcConnection,
     out: *mut FFI_ArrowArrayStream,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe { with_stream(connection, out, error, |state| state.ready(KIND)?.get_table_types()) }
@@ -179,13 +180,13 @@ pub(super) unsafe extern "C" fn connection_get_table_types(
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
 pub(super) unsafe extern "C" fn connection_get_statistics(
-    connection: *mut AdbcConnection,
+    connection: *mut FFI_AdbcConnection,
     catalog: *const c_char,
     db_schema: *const c_char,
     table_name: *const c_char,
     approximate: c_char,
     out: *mut FFI_ArrowArrayStream,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
@@ -208,9 +209,9 @@ pub(super) unsafe extern "C" fn connection_get_statistics(
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
 pub(super) unsafe extern "C" fn connection_get_statistic_names(
-    connection: *mut AdbcConnection,
+    connection: *mut FFI_AdbcConnection,
     out: *mut FFI_ArrowArrayStream,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe { with_stream(connection, out, error, |state| state.ready(KIND)?.get_statistic_names()) }
@@ -219,11 +220,11 @@ pub(super) unsafe extern "C" fn connection_get_statistic_names(
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
 pub(super) unsafe extern "C" fn connection_read_partition(
-    connection: *mut AdbcConnection,
+    connection: *mut FFI_AdbcConnection,
     serialized_partition: *const u8,
     serialized_length: usize,
     out: *mut FFI_ArrowArrayStream,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {

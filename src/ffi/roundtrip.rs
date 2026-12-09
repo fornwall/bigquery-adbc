@@ -4,7 +4,6 @@
 //! would, exercising vtable wiring, option plumbing and stream export together.
 
 use std::collections::HashSet;
-use std::ffi::{c_int, c_void};
 
 use adbc_core::error::Status;
 use adbc_core::options::{
@@ -18,22 +17,13 @@ use serde_json::json;
 
 use crate::test_support::http::{capture_requests, completed_job, error_body};
 
-use super::abi::{AdbcError, AdbcStatusCode};
-
 fn live_project() -> String {
     std::env::var("BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT")
         .expect("set BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT to the project to test in")
 }
 
 fn load_driver() -> ManagedDriver {
-    // `load_static` wants `adbc_ffi`'s spelling of the init function. Ours differs only in the
-    // nominal type of the error pointer, and the two structs are the same `#[repr(C)]` layout, so
-    // the pointers are interchangeable at the ABI level.
-    type OurInit = unsafe extern "C" fn(c_int, *mut c_void, *mut AdbcError) -> AdbcStatusCode;
-    let ours: OurInit = super::AdbcDriverBigqueryInit;
-    // SAFETY: Both function types use the same C ABI, and their error types have identical repr(C)
-    // layouts.
-    let init: adbc_ffi::FFI_AdbcDriverInitFunc = unsafe { std::mem::transmute(ours) };
+    let init: adbc_ffi::FFI_AdbcDriverInitFunc = super::AdbcDriverBigqueryInit;
     ManagedDriver::load_static(&init, AdbcVersion::V110).unwrap()
 }
 

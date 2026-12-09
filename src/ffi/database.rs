@@ -3,10 +3,10 @@
 use std::sync::OnceLock;
 
 use adbc_core::Driver;
-use adbc_core::error::Result;
+use adbc_core::error::{AdbcStatusCode, Result};
 use adbc_core::options::OptionDatabase;
+use adbc_ffi::{FFI_AdbcDatabase, FFI_AdbcError};
 
-use super::abi::{AdbcDatabase, AdbcError, AdbcStatusCode};
 use super::handle::Staged;
 use super::options::{FfiHandle, with_state};
 use crate::driver::{BigQueryDatabase, BigQueryDriver};
@@ -15,8 +15,8 @@ pub(super) const KIND: &str = "database";
 
 pub(super) type State = Staged<OptionDatabase, BigQueryDatabase>;
 
-// SAFETY: `AdbcDatabase` is repr(C) with `private_data` first, and only `State` is installed there.
-unsafe impl FfiHandle for AdbcDatabase {
+// SAFETY: `FFI_AdbcDatabase` is repr(C) with `private_data` first, and only `State` is installed there.
+unsafe impl FfiHandle for FFI_AdbcDatabase {
     type State = State;
     const KIND: &'static str = KIND;
 }
@@ -41,7 +41,10 @@ fn shared_driver() -> Result<&'static BigQueryDriver> {
 
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
-pub(super) unsafe extern "C" fn database_init(database: *mut AdbcDatabase, error: *mut AdbcError) -> AdbcStatusCode {
+pub(super) unsafe extern "C" fn database_init(
+    database: *mut FFI_AdbcDatabase,
+    error: *mut FFI_AdbcError,
+) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
         with_state(database, error, |state| {

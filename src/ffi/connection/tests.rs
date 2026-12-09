@@ -7,11 +7,11 @@ use adbc_core::constants::{
 };
 use adbc_core::error::Status;
 use adbc_core::options::OptionValue;
+use adbc_ffi::FFI_AdbcStatement;
 
 use super::super::handle::with_locked;
 use super::super::options::with_handle;
 use super::*;
-use crate::ffi::abi::AdbcStatement;
 use crate::ffi::options::{
     cancel_handle, get_option, get_option_bytes, get_option_double, get_option_int, new_handle, release_handle,
     set_option, set_option_bytes, set_option_double, set_option_int,
@@ -24,17 +24,17 @@ use crate::test_support::http::{CapturedRequest, CapturedServer, capture_request
 
 /// A handle as `AdbcConnectionNew` leaves it: allocated and not yet initialized. Argument
 /// validation and the initialization check run first, so tests need no network.
-fn pending() -> AdbcConnection {
+fn pending() -> FFI_AdbcConnection {
     allocated()
 }
 
-fn set_int(connection: &mut AdbcConnection, key: &str, value: i64) -> AdbcStatusCode {
+fn set_int(connection: &mut FFI_AdbcConnection, key: &str, value: i64) -> AdbcStatusCode {
     let key = CString::new(key).unwrap();
     // SAFETY: The handle is exclusively borrowed and the key outlives the call.
     unsafe { set_option_int(connection, key.as_ptr(), value, null()) }
 }
 
-fn init(connection: &mut AdbcConnection, database: *mut AdbcDatabase) -> AdbcStatusCode {
+fn init(connection: &mut FFI_AdbcConnection, database: *mut FFI_AdbcDatabase) -> AdbcStatusCode {
     // SAFETY: The connection is exclusively borrowed; the database is null or a live handle the
     // test keeps for the connection's lifetime.
     unsafe { connection_init(connection, database, null()) }
@@ -42,7 +42,7 @@ fn init(connection: &mut AdbcConnection, database: *mut AdbcDatabase) -> AdbcSta
 
 /// Copy the buffered options out of a not-yet-initialized handle, to assert on what the
 /// setters recorded.
-fn buffered(connection: &AdbcConnection) -> Vec<(OptionConnection, OptionValue)> {
+fn buffered(connection: &FFI_AdbcConnection) -> Vec<(OptionConnection, OptionValue)> {
     // SAFETY: Test callers supply a live handle with a `State` installed.
     unsafe {
         with_locked::<State, _>(&raw const connection.private_data, KIND, |state| match state {
@@ -58,8 +58,8 @@ fn a_null_handle_is_a_bad_argument_not_a_crash() {
     // SAFETY: Both entry points explicitly reject a null handle; the error output is optional.
     let statuses = unsafe {
         [
-            new_handle::<AdbcConnection>(null(), null()),
-            release_handle::<AdbcConnection>(null(), null()),
+            new_handle::<FFI_AdbcConnection>(null(), null()),
+            release_handle::<FFI_AdbcConnection>(null(), null()),
             connection_commit(null(), null()),
         ]
     };
@@ -461,11 +461,11 @@ fn the_namespace_aliases_answer_the_same_way_before_and_after_init() {
 /// dereference.
 #[test]
 fn every_entry_point_refuses_a_released_handle() {
-    let mut handle = AdbcConnection::default();
+    let mut handle = FFI_AdbcConnection::default();
     let c = &raw mut handle;
     let name = c"adbc.connection.autocommit".as_ptr();
     let (mut length, mut integer, mut double) = (0_usize, 0_i64, 0.0_f64);
-    let mut database = AdbcDatabase::default();
+    let mut database = FFI_AdbcDatabase::default();
 
     // SAFETY: `c` points to a live handle struct whose null private data every entry point checks
     // before dispatch. The other arguments are live locals, static strings or literals covering
@@ -501,7 +501,7 @@ fn every_entry_point_refuses_a_released_handle() {
 #[test]
 fn creating_a_statement_needs_an_initialized_connection() {
     let mut connection = pending();
-    let mut statement = AdbcStatement::default();
+    let mut statement = FFI_AdbcStatement::default();
     let refusal = call(|error| {
         // SAFETY: The connection, empty statement destination, and error are live writable
         // locals.
@@ -517,7 +517,7 @@ fn creating_a_statement_needs_an_initialized_connection() {
 #[test]
 fn init_against_an_allocated_but_uninitialized_database_is_refused() {
     let mut connection = pending();
-    let mut database: AdbcDatabase = allocated();
+    let mut database: FFI_AdbcDatabase = allocated();
     let refusal = call(|error| {
         // SAFETY: Both handles own live driver allocations; the error destination is writable.
         unsafe { connection_init(&raw mut connection, &raw mut database, error) }
@@ -534,8 +534,8 @@ fn init_against_an_allocated_but_uninitialized_database_is_refused() {
 /// `ConnectionInit` on a worker, parked inside the catalog validation request it sends to a mock.
 /// The handles are boxed so the addresses the worker uses survive moving this struct.
 struct ParkedInit {
-    database: Box<AdbcDatabase>,
-    connection: Box<AdbcConnection>,
+    database: Box<FFI_AdbcDatabase>,
+    connection: Box<FFI_AdbcConnection>,
     database_address: usize,
     connection_address: usize,
     opening: std::thread::JoinHandle<AdbcStatusCode>,
@@ -580,7 +580,7 @@ impl ParkedInit {
     }
 
     /// Let the request finish and check that `Init` succeeded.
-    fn finish(self) -> (Box<AdbcDatabase>, Box<AdbcConnection>, Vec<CapturedRequest>) {
+    fn finish(self) -> (Box<FFI_AdbcDatabase>, Box<FFI_AdbcConnection>, Vec<CapturedRequest>) {
         self.resume.send(()).expect("test channel");
         assert_eq!(self.opening.join().unwrap(), ADBC_STATUS_OK);
         (self.database, self.connection, self.requests.served(1))
@@ -594,7 +594,7 @@ impl ParkedInit {
 #[cfg_attr(miri, ignore = "socket mocks can hang under Miri")]
 fn init_installs_cancellation_on_its_own_object_when_the_slot_is_refilled() {
     let parked = ParkedInit::start();
-    let connection = std::ptr::with_exposed_provenance_mut::<AdbcConnection>(parked.connection_address);
+    let connection = std::ptr::with_exposed_provenance_mut::<FFI_AdbcConnection>(parked.connection_address);
     // SAFETY: The struct stays allocated; the slot functions order these calls with the `Init`
     // in flight, which keeps its own reference to the object it is initializing.
     unsafe {
@@ -624,7 +624,7 @@ fn a_connection_validating_its_catalog_leaves_the_database_available() {
         // SAFETY: The parent keeps the database alive until this thread joins; a null buffer with
         // a zero length is a size query.
         let status = unsafe {
-            get_option::<AdbcDatabase>(
+            get_option::<FFI_AdbcDatabase>(
                 std::ptr::with_exposed_provenance_mut(database),
                 c"adbc.bigquery.sql.api_endpoint".as_ptr(),
                 null(),

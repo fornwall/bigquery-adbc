@@ -13,10 +13,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use adbc_core::CancelHandle;
-use adbc_core::error::{Error, Result, Status};
+use adbc_core::constants::ADBC_STATUS_OK;
+use adbc_core::error::{AdbcStatusCode, Error, Result, Status};
 use adbc_core::options::OptionValue;
+use adbc_ffi::FFI_AdbcError;
 
-use super::abi::{ADBC_STATUS_OK, AdbcError, AdbcStatusCode};
 use super::error::export_error;
 use super::guard::{catch, missing_argument};
 use crate::error::invalid_state;
@@ -346,7 +347,7 @@ unsafe fn acquire<S>(slot: *const *mut c_void, kind: &str) -> Result<Arc<Exporte
 pub(crate) unsafe fn dispatch<S, F>(
     slot: *const *mut c_void,
     kind: &'static str,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
     f: F,
 ) -> AdbcStatusCode
 where
@@ -368,7 +369,7 @@ where
 unsafe fn dispatch_erased<S>(
     slot: *const *mut c_void,
     kind: &'static str,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
     f: &mut dyn FnMut(&mut S) -> Result<()>,
 ) -> AdbcStatusCode {
     // SAFETY: the caller supplies the slot's contract for this call.
@@ -400,7 +401,11 @@ pub(crate) unsafe fn with_locked<S, R>(
 ///
 /// # Safety
 /// `slot` must satisfy [`acquire`]'s contract, and `error` [`finish`]'s.
-pub(crate) unsafe fn cancel<S>(slot: *const *mut c_void, kind: &'static str, error: *mut AdbcError) -> AdbcStatusCode {
+pub(crate) unsafe fn cancel<S>(
+    slot: *const *mut c_void,
+    kind: &'static str,
+    error: *mut FFI_AdbcError,
+) -> AdbcStatusCode {
     let outcome = catch(|| {
         // SAFETY: the caller supplies the slot's contract.
         let exported = unsafe { acquire::<S>(slot, kind) }?;
@@ -438,7 +443,7 @@ pub(crate) unsafe fn published_progress<S>(
 pub(crate) unsafe fn dispatch_init<S>(
     slot: *const *mut c_void,
     kind: &'static str,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
     f: impl FnOnce(&mut S) -> Result<Box<dyn CancelHandle>>,
 ) -> AdbcStatusCode {
     let outcome = catch(|| {
@@ -461,7 +466,11 @@ pub(crate) unsafe fn dispatch_init<S>(
 /// # Safety
 /// `slot` must satisfy [`acquire`]'s contract and permit writes under the slot lock; `error` must
 /// satisfy [`finish`]'s contract.
-pub(crate) unsafe fn release<S>(slot: *mut *mut c_void, kind: &'static str, error: *mut AdbcError) -> AdbcStatusCode {
+pub(crate) unsafe fn release<S>(
+    slot: *mut *mut c_void,
+    kind: &'static str,
+    error: *mut FFI_AdbcError,
+) -> AdbcStatusCode {
     // Dropping driver state can run arbitrary code (closing clients, joining tasks), so it is
     // contained like any other call.
     let outcome = catch(|| {
@@ -500,7 +509,7 @@ pub(crate) unsafe fn release<S>(slot: *mut *mut c_void, kind: &'static str, erro
 ///
 /// # Safety
 /// `error` must be null or an exclusively accessible error output satisfying [`export_error`].
-pub(crate) unsafe fn finish(result: Result<()>, error: *mut AdbcError) -> AdbcStatusCode {
+pub(crate) unsafe fn finish(result: Result<()>, error: *mut FFI_AdbcError) -> AdbcStatusCode {
     match result {
         Ok(()) => ADBC_STATUS_OK,
         Err(failure) => {

@@ -6,29 +6,21 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 
 use adbc_core::CancelHandle;
-use adbc_core::error::Result;
+use adbc_core::constants::ADBC_STATUS_OK;
+use adbc_core::error::{AdbcStatusCode, Result};
+use adbc_ffi::{FFI_AdbcDatabase, FFI_AdbcError};
 use arrow_array::ffi::FFI_ArrowSchema;
 use arrow_array::ffi_stream::FFI_ArrowArrayStream;
 use arrow_array::{ArrayRef, Int64Array, StructArray};
 use arrow_schema::Field;
 
-use super::abi::{ADBC_ERROR_INIT, ADBC_STATUS_OK, AdbcDatabase, AdbcError, AdbcStatusCode};
 use super::database::database_init;
 use super::handle::dispatch;
 use super::import::BoundStreamReader;
 use super::options::{FfiHandle, get_option, new_handle, release_handle, set_option};
 
-/// Run the driver's release callback on an out parameter, when one was set.
-pub(super) fn release_error(error: &mut AdbcError) {
-    if let Some(release) = error.release {
-        // SAFETY: Test callers pass live driver-produced errors; the callback owns this error and
-        // receives exclusive access to its full allocation.
-        unsafe { release(&raw mut *error) };
-    }
-}
-
 /// The message the driver exported into an out parameter, or `None` when it set none.
-pub(super) fn error_message(error: &AdbcError) -> Option<String> {
+pub(super) fn error_message(error: &FFI_AdbcError) -> Option<String> {
     // SAFETY: Test callers retain the unreleased driver error, which owns any message it holds.
     unsafe { c_string(error.message) }
 }
@@ -44,12 +36,12 @@ pub(super) fn allocated<H: Default + FfiHandle<State: Default>>() -> H {
 
 /// A database authenticating anonymously against an endpoint nothing listens on: initialized
 /// without credentials or network access.
-pub(super) fn initialized_database() -> AdbcDatabase {
+pub(super) fn initialized_database() -> FFI_AdbcDatabase {
     database_at(crate::test_support::UNREACHABLE_ENDPOINT)
 }
 
 /// An initialized database authenticating anonymously against `endpoint`, such as a mock.
-pub(super) fn database_at(endpoint: &str) -> AdbcDatabase {
+pub(super) fn database_at(endpoint: &str) -> FFI_AdbcDatabase {
     let mut database = allocated();
     for (key, value) in [
         ("uri", "bigquery:///a-project"),
@@ -65,12 +57,10 @@ pub(super) fn database_at(endpoint: &str) -> AdbcDatabase {
 }
 
 /// Call an entry point with a fresh 1.1.0 error, returning its status and the message it exported.
-pub(super) fn call(entry_point: impl FnOnce(*mut AdbcError) -> AdbcStatusCode) -> (AdbcStatusCode, Option<String>) {
-    let mut error = ADBC_ERROR_INIT;
+pub(super) fn call(entry_point: impl FnOnce(*mut FFI_AdbcError) -> AdbcStatusCode) -> (AdbcStatusCode, Option<String>) {
+    let mut error = FFI_AdbcError::default();
     let status = entry_point(&raw mut error);
-    let message = error_message(&error);
-    release_error(&mut error);
-    (status, message)
+    (status, error_message(&error))
 }
 
 /// Assert that a [`call`] failed with `status` and a message containing `fragment`.

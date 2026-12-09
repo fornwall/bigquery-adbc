@@ -8,7 +8,7 @@ use crate::ffi::options::{get_option_int, new_handle, release_handle, set_option
 use crate::ffi::test_support::{allocated, assert_refused, call, get, initialized_database, null, release, set};
 use crate::options::{BigQueryDatabaseOption, StringEnum as _};
 
-fn init(database: &mut AdbcDatabase) -> AdbcStatusCode {
+fn init(database: &mut FFI_AdbcDatabase) -> AdbcStatusCode {
     // SAFETY: The handle is exclusively borrowed; the error output is optional.
     unsafe { database_init(database, null()) }
 }
@@ -17,7 +17,7 @@ fn init(database: &mut AdbcDatabase) -> AdbcStatusCode {
 /// could not hand it back, so `Init` refuses it as a bad argument.
 #[test]
 fn a_uri_value_decoding_to_a_nul_fails_init() {
-    let mut database: AdbcDatabase = allocated();
+    let mut database: FFI_AdbcDatabase = allocated();
     let uri = "bigquery:///a-project?Location=EU%00";
     assert_eq!(set(&mut database, "uri", uri).0, ADBC_STATUS_OK);
     assert_eq!(init(&mut database), ADBC_STATUS_INVALID_ARGUMENT);
@@ -32,7 +32,7 @@ fn a_uri_value_decoding_to_a_nul_fails_init() {
 /// would leak its object; refusing leaves it reachable for release.
 #[test]
 fn a_second_new_on_a_populated_handle_is_refused() {
-    let mut database: AdbcDatabase = allocated();
+    let mut database: FFI_AdbcDatabase = allocated();
     let first = database.private_data;
     let refusal = call(|error| {
         // SAFETY: The handle is a writable local; new_handle checks the already-populated slot.
@@ -49,7 +49,7 @@ fn pre_init_aliases_share_the_last_value_and_can_correct_a_failed_init() {
         ("bigquery.auth_type", "adbc.bigquery.sql.auth_type"),
         ("adbc.bigquery.sql.auth_type", "bigquery.auth_type"),
     ] {
-        let mut database: AdbcDatabase = allocated();
+        let mut database: FFI_AdbcDatabase = allocated();
         assert_eq!(set(&mut database, "uri", "bigquery:///a-project").0, ADBC_STATUS_OK);
         assert_eq!(set(&mut database, first, "no-such-auth").0, ADBC_STATUS_OK);
         assert_eq!(init(&mut database), ADBC_STATUS_INVALID_ARGUMENT);
@@ -64,7 +64,7 @@ fn pre_init_aliases_share_the_last_value_and_can_correct_a_failed_init() {
         assert_eq!(get(&mut database, "adbc.bigquery.sql.project_id").unwrap(), "a-project");
         release(&mut database);
 
-        let mut database: AdbcDatabase = allocated();
+        let mut database: FFI_AdbcDatabase = allocated();
         for (key, value) in [
             (first, "default"),
             (second, "application_default"),
@@ -127,7 +127,7 @@ fn typed_getters_reject_string_options() {
 /// for `Init`, because they depend on the `adbc.uri` ordering it applies.
 #[test]
 fn a_typed_set_before_init_is_type_checked_and_then_validated_by_the_live_database() {
-    let mut database: AdbcDatabase = allocated();
+    let mut database: FFI_AdbcDatabase = allocated();
     let (status, message) = call(|error| {
         // SAFETY: The handle and static key remain live; the error output is writable.
         unsafe { set_option_int(&raw mut database, c"uri".as_ptr(), 1, error) }
@@ -151,7 +151,7 @@ fn a_typed_set_before_init_is_type_checked_and_then_validated_by_the_live_databa
 /// options may be set before `Init`, so that error belongs to the `SetOption` call, not `Init`.
 #[test]
 fn a_typo_before_init_is_reported_at_the_call_that_made_it() {
-    let mut database: AdbcDatabase = allocated();
+    let mut database: FFI_AdbcDatabase = allocated();
     assert_eq!(
         set(&mut database, "adbc.bigquery.sql.projct_id", "a-project").0,
         ADBC_STATUS_NOT_IMPLEMENTED
@@ -186,7 +186,7 @@ fn recognition_matches_the_live_database_across_init() {
             .map(|option| OptionDatabase::from(option.as_str())),
     );
     for key in keys {
-        let mut pending: AdbcDatabase = allocated();
+        let mut pending: FFI_AdbcDatabase = allocated();
         let (before, _) = set(&mut pending, key.as_ref(), "");
         release(&mut pending);
         let (after, _) = set(&mut live, key.as_ref(), "");

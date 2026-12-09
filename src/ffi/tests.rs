@@ -6,25 +6,25 @@ use crate::ffi::test_support::{call, null};
 /// Every function slot in the vtable, in header order: the words after `private_data`,
 /// `private_manager` and `release`. A null slot is a null pointer the host will call, so the
 /// whole table is swept.
-fn slots(table: &AdbcDriver) -> &[*const c_void] {
+fn slots(table: &FFI_AdbcDriver) -> &[*const c_void] {
     // SAFETY: Every field is pointer-sized, so the repr(C) table is an array of pointers, and a
     // `None` function pointer reads as null.
     let words = unsafe {
         std::slice::from_raw_parts(
             std::ptr::from_ref(table).cast::<*const c_void>(),
-            size_of::<AdbcDriver>() / size_of::<*const c_void>(),
+            size_of::<FFI_AdbcDriver>() / size_of::<*const c_void>(),
         )
     };
     &words[3..]
 }
 
 /// How many of [`slots`] a 1.0.0 caller's allocation covers.
-const PREFIX_SLOTS: usize = ADBC_DRIVER_1_0_0_SIZE / size_of::<*const c_void>() - 3;
+const PREFIX_SLOTS: usize = DRIVER_1_0_0_SIZE / size_of::<*const c_void>() - 3;
 
 /// Initialize a zeroed, full-size vtable at `version`, returning the status, the table and the
 /// message of any error exported.
-fn init_zeroed(version: c_int) -> (AdbcStatusCode, AdbcDriver, Option<String>) {
-    let mut table = std::mem::MaybeUninit::<AdbcDriver>::zeroed();
+fn init_zeroed(version: c_int) -> (AdbcStatusCode, FFI_AdbcDriver, Option<String>) {
+    let mut table = std::mem::MaybeUninit::<FFI_AdbcDriver>::zeroed();
     let (status, message) = call(|error| {
         // SAFETY: The table allocation covers every ABI version, and `error` is fresh.
         unsafe { AdbcDriverBigqueryInit(version, table.as_mut_ptr().cast(), error) }
@@ -60,7 +60,7 @@ fn populates_every_slot_a_1_0_0_caller_can_see() {
 #[test]
 fn the_lifecycle_slots_do_what_their_names_say() {
     let (_, table, _) = init_zeroed(ADBC_VERSION_1_1_0);
-    let mut database = abi::AdbcDatabase::default();
+    let mut database = adbc_ffi::FFI_AdbcDatabase::default();
     // SAFETY: The callback comes from the initialized table and receives a writable, empty
     // database handle.
     let status = unsafe { table.DatabaseNew.unwrap()(&raw mut database, null()) };
@@ -98,10 +98,10 @@ fn the_lifecycle_slots_do_what_their_names_say() {
 /// `release` that assumes the 1.1.0 tail exists.
 #[test]
 fn a_1_0_0_caller_can_init_and_release_a_prefix_sized_vtable() {
-    let layout = std::alloc::Layout::from_size_align(ADBC_DRIVER_1_0_0_SIZE, align_of::<AdbcDriver>()).unwrap();
+    let layout = std::alloc::Layout::from_size_align(DRIVER_1_0_0_SIZE, align_of::<FFI_AdbcDriver>()).unwrap();
     // SAFETY: The nonzero layout describes the exact size and alignment required for the ABI
     // prefix.
-    let driver = unsafe { std::alloc::alloc_zeroed(layout) }.cast::<AdbcDriver>();
+    let driver = unsafe { std::alloc::alloc_zeroed(layout) }.cast::<FFI_AdbcDriver>();
     assert!(!driver.is_null());
     // SAFETY: `driver` is non-null, aligned, and writable for the entire requested 1.0 prefix.
     let status = unsafe { AdbcDriverBigqueryInit(ADBC_VERSION_1_0_0, driver.cast(), null()) };

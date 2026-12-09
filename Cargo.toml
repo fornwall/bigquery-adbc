@@ -103,7 +103,7 @@ default = ["ffi"]
 # The C ABI. Also compiles dependency logging out of release builds: the driver's own diagnostics use
 # src/diag.rs. Cargo would apply that to a whole Rust program, so it is not done without the C ABI.
 # Both crates need it; see docs/BINARY-SIZE.md.
-ffi = ["log/release_max_level_off", "tracing/release_max_level_off"]
+ffi = ["dep:adbc_ffi", "log/release_max_level_off", "tracing/release_max_level_off"]
 # Developer-only generation of the checked-in Python option constants.
 python-option-codegen = []
 # Synthetic fixtures for native benchmarks; excluded from shipped drivers.
@@ -139,6 +139,8 @@ required-features = ["benchmark"]
 [dependencies]
 # Keep all ADBC crates on one release; integration/adbc-validation derives its tag from adbc_core.
 adbc_core = "0.25.0"
+# The C ABI's struct definitions; src/ffi.rs says why not its exporter.
+adbc_ffi = { version = "0.25.0", optional = true }
 arrow-array = { version = "60.2.0", default-features = false, features = ["ffi"] }
 arrow-buffer = { version = "60.2.0", default-features = false }
 # Type-erased gathers avoid linking arrow-select's per-type kernels; see docs/BINARY-SIZE.md.
@@ -209,8 +211,6 @@ arrow-select = { version = "60.2.0", default-features = false }
 arrow-ipc = { version = "60.2.0", default-features = false, features = ["lz4"] }
 # Frame encoding for the LZ4 decoder's tests.
 lz4_flex = { version = "0.14.2", default-features = false, features = ["frame"] }
-# Entry-point type for ManagedDriver::load_static tests.
-adbc_ffi = "0.25.0"
 # Cleartext HTTP/2 server for multiplexing tests.
 h2 = { version = "0.4.21", default-features = false }
 # Paused-clock tests reach upstream's token-cache refresh without waiting it out.

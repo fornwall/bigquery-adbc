@@ -3,17 +3,17 @@
 //! Statements are initialized by `AdbcStatementNew`, so options apply directly to
 //! [`BigQueryStatement`] without the staging used by databases and connections.
 
-use std::ffi::{c_char, c_void};
+use std::ffi::c_char;
 
-use adbc_core::error::Result;
+use adbc_core::error::{AdbcStatusCode, Result};
 use adbc_core::options::{OptionStatement, OptionValue};
 use adbc_core::{Connection, Optionable, Statement};
+use adbc_ffi::{FFI_AdbcConnection, FFI_AdbcError, FFI_AdbcPartitions, FFI_AdbcStatement};
 use arrow_array::RecordBatch;
 use arrow_array::ffi::{FFI_ArrowArray, FFI_ArrowSchema};
 use arrow_array::ffi_stream::FFI_ArrowArrayStream;
 use arrow_schema::DataType;
 
-use super::abi::{AdbcConnection, AdbcError, AdbcPartitions, AdbcStatement, AdbcStatusCode};
 use super::guard::{byte_slice, catch, required_output, required_str, write_out};
 use super::handle::{Exported, check_empty, finish, install, published_progress};
 use super::import::{BoundStreamReader, check_schema, import_struct, take};
@@ -27,8 +27,8 @@ pub(super) const KIND: &str = "statement";
 
 pub(super) type State = BigQueryStatement;
 
-// SAFETY: `AdbcStatement` is repr(C) with `private_data` first, and only `State` is installed there.
-unsafe impl FfiHandle for AdbcStatement {
+// SAFETY: `FFI_AdbcStatement` is repr(C) with `private_data` first, and only `State` is installed there.
+unsafe impl FfiHandle for FFI_AdbcStatement {
     type State = State;
     const KIND: &'static str = KIND;
 }
@@ -49,9 +49,9 @@ impl super::options::OptionTarget for BigQueryStatement {
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
 pub(super) unsafe extern "C" fn statement_new(
-    connection: *mut AdbcConnection,
-    statement: *mut AdbcStatement,
-    error: *mut AdbcError,
+    connection: *mut FFI_AdbcConnection,
+    statement: *mut FFI_AdbcStatement,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // A panic here precedes the statement handle, so the connection guard is held inside `catch`
     // to poison the connection instead.
@@ -82,10 +82,10 @@ pub(super) unsafe extern "C" fn statement_new(
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
 pub(super) unsafe extern "C" fn statement_get_option_double(
-    statement: *mut AdbcStatement,
+    statement: *mut FFI_AdbcStatement,
     key: *const c_char,
     value: *mut f64,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // Parsing the key cannot panic, so only the progress read is contained.
     // SAFETY: The caller keeps the NUL-terminated key readable for this call, or null is rejected.
@@ -110,9 +110,9 @@ pub(super) unsafe extern "C" fn statement_get_option_double(
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
 pub(super) unsafe extern "C" fn statement_set_sql_query(
-    statement: *mut AdbcStatement,
+    statement: *mut FFI_AdbcStatement,
     query: *const c_char,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
@@ -125,10 +125,10 @@ pub(super) unsafe extern "C" fn statement_set_sql_query(
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
 pub(super) unsafe extern "C" fn statement_set_substrait_plan(
-    statement: *mut AdbcStatement,
+    statement: *mut FFI_AdbcStatement,
     plan: *const u8,
     length: usize,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
@@ -141,8 +141,8 @@ pub(super) unsafe extern "C" fn statement_set_substrait_plan(
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
 pub(super) unsafe extern "C" fn statement_prepare(
-    statement: *mut AdbcStatement,
-    error: *mut AdbcError,
+    statement: *mut FFI_AdbcStatement,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe { with_state(statement, error, State::prepare) }
@@ -153,10 +153,10 @@ pub(super) unsafe extern "C" fn statement_prepare(
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
 pub(super) unsafe extern "C" fn statement_bind(
-    statement: *mut AdbcStatement,
+    statement: *mut FFI_AdbcStatement,
     values: *mut FFI_ArrowArray,
     schema: *mut FFI_ArrowSchema,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller transfers both inputs exclusively, with their producers' contracts.
     let (values, schema) = unsafe {
@@ -187,9 +187,9 @@ pub(super) unsafe extern "C" fn statement_bind(
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
 pub(super) unsafe extern "C" fn statement_bind_stream(
-    statement: *mut AdbcStatement,
+    statement: *mut FFI_AdbcStatement,
     stream: *mut FFI_ArrowArrayStream,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller transfers a live stream exclusively, retaining the producer
     // callback/buffer contract.
@@ -213,10 +213,10 @@ pub(super) unsafe extern "C" fn statement_bind_stream(
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
 pub(super) unsafe extern "C" fn statement_execute_query(
-    statement: *mut AdbcStatement,
+    statement: *mut FFI_AdbcStatement,
     out: *mut FFI_ArrowArrayStream,
     rows_affected: *mut i64,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
@@ -238,9 +238,9 @@ pub(super) unsafe extern "C" fn statement_execute_query(
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
 pub(super) unsafe extern "C" fn statement_execute_schema(
-    statement: *mut AdbcStatement,
+    statement: *mut FFI_AdbcStatement,
     schema: *mut FFI_ArrowSchema,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
@@ -254,9 +254,9 @@ pub(super) unsafe extern "C" fn statement_execute_schema(
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
 pub(super) unsafe extern "C" fn statement_get_parameter_schema(
-    statement: *mut AdbcStatement,
+    statement: *mut FFI_AdbcStatement,
     schema: *mut FFI_ArrowSchema,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
@@ -270,11 +270,11 @@ pub(super) unsafe extern "C" fn statement_get_parameter_schema(
 /// # Safety
 /// The [shared FFI safety contracts](super) apply.
 pub(super) unsafe extern "C" fn statement_execute_partitions(
-    statement: *mut AdbcStatement,
+    statement: *mut FFI_AdbcStatement,
     schema: *mut FFI_ArrowSchema,
-    partitions: *mut AdbcPartitions,
+    partitions: *mut FFI_AdbcPartitions,
     rows_affected: *mut i64,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
@@ -287,7 +287,7 @@ pub(super) unsafe extern "C" fn statement_execute_partitions(
             // Export the schema first: it is the last fallible step, and failing after writing
             // the partitions would leave the caller a struct to release from a failed call.
             write_schema(schema, &result.schema)?;
-            std::ptr::write_unaligned(partitions, export_partitions(result.partitions));
+            std::ptr::write_unaligned(partitions, FFI_AdbcPartitions::from(result.partitions));
             write_rows_affected(rows_affected, result.rows_affected);
             Ok(())
         })
@@ -303,63 +303,6 @@ unsafe fn write_rows_affected(dst: *mut i64, value: i64) {
         // SAFETY: Null was excluded and the caller grants writable storage for one i64.
         unsafe { std::ptr::write_unaligned(dst, value) };
     }
-}
-
-/// Own the payloads and parallel arrays until [`AdbcPartitions::release`] runs.
-/// Retaining the vectors preserves their capacities for deallocation.
-struct PartitionsOwner {
-    /// Backs `pointers`; never read.
-    #[allow(dead_code, reason = "held only to keep the pointed-at payload bytes alive")]
-    payloads: Vec<Vec<u8>>,
-    pointers: Vec<*const u8>,
-    lengths: Vec<usize>,
-}
-
-fn export_partitions(payloads: Vec<Vec<u8>>) -> AdbcPartitions {
-    let num_partitions = payloads.len();
-    let pointers: Vec<*const u8> = payloads.iter().map(|payload| payload.as_ptr()).collect();
-    let lengths: Vec<usize> = payloads.iter().map(Vec::len).collect();
-    let mut owner = Box::new(PartitionsOwner {
-        payloads,
-        pointers,
-        lengths,
-    });
-    // Export null for empty arrays instead of Vec's dangling pointer.
-    let (partitions, partition_lengths) = if num_partitions == 0 {
-        (std::ptr::null_mut(), std::ptr::null_mut())
-    } else {
-        (owner.pointers.as_mut_ptr(), owner.lengths.as_mut_ptr())
-    };
-    AdbcPartitions {
-        num_partitions,
-        partitions,
-        partition_lengths,
-        private_data: Box::into_raw(owner).cast::<c_void>(),
-        release: Some(release_partitions),
-    }
-}
-
-/// # Safety
-/// `partitions` must be null or point to an `AdbcPartitions` produced by [`export_partitions`].
-// Guard-exempt: dropping the owner box frees plain memory and cannot panic; the rest is pointer
-// writes.
-unsafe extern "C" fn release_partitions(partitions: *mut AdbcPartitions) {
-    // SAFETY: The caller grants exclusive access to the partitions struct exported by this module.
-    let Some(partitions) = (unsafe { partitions.as_mut() }) else {
-        return;
-    };
-    if !partitions.private_data.is_null() {
-        // SAFETY: export_partitions stored this box; this callback consumes it once and clears
-        // private_data.
-        drop(unsafe { Box::from_raw(partitions.private_data.cast::<PartitionsOwner>()) });
-        partitions.private_data = std::ptr::null_mut();
-    }
-    // The arrays pointed into the freed box.
-    partitions.num_partitions = 0;
-    partitions.partitions = std::ptr::null_mut();
-    partitions.partition_lengths = std::ptr::null_mut();
-    // Callers test `release` to see whether partitions still need releasing.
-    partitions.release = None;
 }
 
 #[cfg(test)]

@@ -52,7 +52,7 @@ fn last_error(stream: &mut FFI_ArrowArrayStream) -> Option<String> {
 }
 
 /// `AdbcErrorFromArrayStream`'s status (`0xEE` if it wrote none) and error.
-fn error_from(stream: &mut FFI_ArrowArrayStream) -> (AdbcStatusCode, *const AdbcError) {
+fn error_from(stream: &mut FFI_ArrowArrayStream) -> (AdbcStatusCode, *const FFI_AdbcError) {
     let mut status: AdbcStatusCode = 0xEE;
     // SAFETY: The stream struct is live and exclusively borrowed; `status` is a writable local.
     let error = unsafe { error_from_array_stream(stream, &raw mut status) };
@@ -60,7 +60,7 @@ fn error_from(stream: &mut FFI_ArrowArrayStream) -> (AdbcStatusCode, *const Adbc
 }
 
 /// The message of an error `error_from` returned, which the stream still owns.
-fn message_of(error: *const AdbcError) -> Option<String> {
+fn message_of(error: *const FFI_AdbcError) -> Option<String> {
     // SAFETY: Callers pass a non-null error owned by a stream that is still live, whose message
     // is null or a NUL-terminated string it owns.
     unsafe { c_string((*error).message) }

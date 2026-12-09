@@ -1,4 +1,4 @@
-use std::ffi::CStr;
+use std::ffi::{CStr, c_void};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -26,14 +26,14 @@ const TARGET_TABLE: &str = "adbc.ingest.target_table";
 const PROGRESS: &CStr = c"adbc.statement.exec.progress";
 const MAX_PROGRESS: &CStr = c"adbc.statement.exec.max_progress";
 
-fn live_handle() -> AdbcStatement {
+fn live_handle() -> FFI_AdbcStatement {
     handle_for(test_statement())
 }
 
 /// A handle as `statement_new` builds it, with the statement's cancel handle and progress cell
 /// shared with the export layer, so cancellation and the double getter work without the state
 /// lock.
-fn handle_for(state: State) -> AdbcStatement {
+fn handle_for(state: State) -> FFI_AdbcStatement {
     let cancel = state.get_cancel_handle();
     let progress = state.progress.clone();
     installed(Exported::new(state, Some(cancel), Some(progress)))
@@ -41,7 +41,7 @@ fn handle_for(state: State) -> AdbcStatement {
 
 /// `AdbcStatementCancel` on an idle statement, which must reach the statement's own cancel handle
 /// and get its refusal, not the export layer's for a handle without one.
-fn assert_nothing_to_cancel(handle: &mut AdbcStatement) {
+fn assert_nothing_to_cancel(handle: &mut FFI_AdbcStatement) {
     let (status, message) = call(|error| {
         // SAFETY: The handle is a live local; the error output is fresh.
         unsafe { cancel_handle(handle, error) }
@@ -53,15 +53,15 @@ fn assert_nothing_to_cancel(handle: &mut AdbcStatement) {
     );
 }
 
-fn installed(exported: Exported<State>) -> AdbcStatement {
-    let mut handle = AdbcStatement::default();
+fn installed(exported: Exported<State>) -> FFI_AdbcStatement {
+    let mut handle = FFI_AdbcStatement::default();
     // SAFETY: The handle is a live local whose slot is empty.
     unsafe { install(&raw mut handle.private_data, KIND, exported) }.unwrap();
     handle
 }
 
 /// Read a progress key through the exported double getter, which must succeed.
-fn progress_through_the_abi(handle: &mut AdbcStatement, key: &CStr) -> f64 {
+fn progress_through_the_abi(handle: &mut FFI_AdbcStatement, key: &CStr) -> f64 {
     let mut value = -1.0_f64;
     // SAFETY: The handle is exclusively borrowed, and the key and scalar output are live.
     let status = unsafe { statement_get_option_double(handle, key.as_ptr(), &raw mut value, null()) };
@@ -69,12 +69,12 @@ fn progress_through_the_abi(handle: &mut AdbcStatement, key: &CStr) -> f64 {
     value
 }
 
-fn set_sql(handle: &mut AdbcStatement, query: &CStr) -> AdbcStatusCode {
+fn set_sql(handle: &mut FFI_AdbcStatement, query: &CStr) -> AdbcStatusCode {
     // SAFETY: The handle is exclusively borrowed and the query outlives the call.
     unsafe { statement_set_sql_query(handle, query.as_ptr(), null()) }
 }
 
-fn prepare(handle: &mut AdbcStatement) -> (AdbcStatusCode, Option<String>) {
+fn prepare(handle: &mut FFI_AdbcStatement) -> (AdbcStatusCode, Option<String>) {
     // SAFETY: The handle is exclusively borrowed; the error output is fresh.
     call(|error| unsafe { statement_prepare(handle, error) })
 }
@@ -83,7 +83,7 @@ fn prepare(handle: &mut AdbcStatement) -> (AdbcStatusCode, Option<String>) {
 /// callers free neither, so a struct left populated would leak once per bind.
 #[track_caller]
 fn bind(
-    handle: &mut AdbcStatement,
+    handle: &mut FFI_AdbcStatement,
     values: &mut FFI_ArrowArray,
     schema: &mut FFI_ArrowSchema,
 ) -> (AdbcStatusCode, Option<String>) {
@@ -103,7 +103,7 @@ fn bind(
 /// `AdbcStatementBindStream`, which must consume the stream whatever it returns
 /// (adbc.h:2114-2116).
 #[track_caller]
-fn bind_stream(handle: &mut AdbcStatement, stream: &mut FFI_ArrowArrayStream) -> (AdbcStatusCode, Option<String>) {
+fn bind_stream(handle: &mut FFI_AdbcStatement, stream: &mut FFI_ArrowArrayStream) -> (AdbcStatusCode, Option<String>) {
     let outcome = call(|error| {
         // SAFETY: The handle is exclusively borrowed and the stream is live, with callbacks that
         // match its private data or that the driver rejects before calling them.
@@ -117,7 +117,7 @@ fn bind_stream(handle: &mut AdbcStatement, stream: &mut FFI_ArrowArrayStream) ->
 }
 
 /// A well-formed bind on `handle`, which a statement that was not poisoned accepts.
-fn bind_fresh(handle: &mut AdbcStatement) -> AdbcStatusCode {
+fn bind_fresh(handle: &mut FFI_AdbcStatement) -> AdbcStatusCode {
     let (mut values, mut schema) = fresh_bind_arguments();
     bind(handle, &mut values, &mut schema).0
 }
@@ -125,7 +125,7 @@ fn bind_fresh(handle: &mut AdbcStatement) -> AdbcStatusCode {
 /// Check that a refused bind left `handle` usable, then release it: a poisoned statement refuses
 /// a well-formed bind.
 #[track_caller]
-fn finish_usable(mut handle: AdbcStatement) {
+fn finish_usable(mut handle: FFI_AdbcStatement) {
     assert_eq!(bind_fresh(&mut handle), ADBC_STATUS_OK);
     release(&mut handle);
 }
@@ -156,9 +156,9 @@ fn rejects_a_null_statement_handle() {
     let statuses = unsafe {
         [
             statement_new(null(), null(), null()),
-            release_handle::<AdbcStatement>(null(), null()),
+            release_handle::<FFI_AdbcStatement>(null(), null()),
             statement_prepare(null(), null()),
-            cancel_handle::<AdbcStatement>(null(), null()),
+            cancel_handle::<FFI_AdbcStatement>(null(), null()),
         ]
     };
     assert_eq!(statuses, [ADBC_STATUS_INVALID_ARGUMENT; 4]);
@@ -182,7 +182,7 @@ fn a_second_new_on_a_populated_handle_is_refused() {
 
 #[test]
 fn every_entry_point_refuses_a_released_handle() {
-    let mut handle = AdbcStatement::default();
+    let mut handle = FFI_AdbcStatement::default();
     let s = &raw mut handle;
     let name = c"adbc.ingest.target_table".as_ptr();
     let progress = PROGRESS.as_ptr();
@@ -367,7 +367,7 @@ fn a_bind_missing_an_input_is_refused_and_consumes_the_other() {
 /// The same holds when the handle, not an argument, is refused.
 #[test]
 fn binding_to_a_released_handle_still_releases_what_it_was_handed() {
-    let mut handle = AdbcStatement::default();
+    let mut handle = FFI_AdbcStatement::default();
     let (mut values, mut schema) = fresh_bind_arguments();
     let (status, _) = bind(&mut handle, &mut values, &mut schema);
     assert_eq!(status, ADBC_STATUS_INVALID_STATE);
@@ -585,48 +585,6 @@ fn null_schema_outputs_leave_statement_progress_unchanged() {
     assert_eq!(set_sql(&mut handle, c"SELECT 1"), ADBC_STATUS_OK);
     assert_eq!(prepare(&mut handle).0, ADBC_STATUS_OK);
     release(&mut handle);
-}
-
-#[test]
-fn exported_partitions_expose_their_payloads_and_release_idempotently() {
-    let some = vec![b"first".to_vec(), Vec::new(), b"third-partition".to_vec()];
-    for payloads in [some, Vec::new()] {
-        let mut exported = export_partitions(payloads.clone());
-        assert_eq!(exported.num_partitions, payloads.len());
-        assert!(!exported.private_data.is_null());
-        // An empty `Vec`'s pointer dangles; an empty export has null arrays instead.
-        assert_eq!(exported.partitions.is_null(), payloads.is_empty());
-        assert_eq!(exported.partition_lengths.is_null(), payloads.is_empty());
-        for (index, expected) in payloads.iter().enumerate() {
-            // SAFETY: The export owns pointer and length arrays of num_partitions elements, and
-            // index is in that range.
-            let (pointer, length) =
-                unsafe { (*exported.partitions.add(index), *exported.partition_lengths.add(index)) };
-            assert_eq!(length, expected.len(), "partition {index}");
-            // An empty payload's pointer may dangle; its zero length is enough.
-            if !expected.is_empty() {
-                // SAFETY: The nonempty payload has exactly length initialized bytes owned by the
-                // unreleased export.
-                let payload = unsafe { std::slice::from_raw_parts(pointer, length) };
-                assert_eq!(payload, expected.as_slice(), "partition {index}");
-            }
-        }
-
-        let release = exported.release.unwrap();
-        // A second release, and a release of null, must be no-ops, not double frees.
-        // SAFETY: The export owns its callback and payloads. The first release clears ownership
-        // fields, and this callback explicitly handles a released export and a null pointer.
-        unsafe {
-            release(&raw mut exported);
-            release(&raw mut exported);
-            release(null());
-        }
-        assert!(exported.private_data.is_null());
-        assert!(exported.partitions.is_null());
-        assert!(exported.partition_lengths.is_null());
-        assert_eq!(exported.num_partitions, 0);
-        assert!(exported.release.is_none());
-    }
 }
 
 /// Why `Cargo.toml` keeps `panic = "unwind"`: a driver panic must reach the caller as

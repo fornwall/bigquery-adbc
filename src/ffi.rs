@@ -1,6 +1,5 @@
 //! The ADBC C ABI export layer.
 //!
-//! * [`abi`]: the C header declarations.
 //! * [`error`]: writes driver errors into the caller's `AdbcError` at its ABI revision.
 //! * [`guard`]: panic containment and pointer/string conversions.
 //! * [`handle`]: what lives behind `private_data`, and how calls reach it and survive a racing
@@ -14,17 +13,19 @@
 //!
 //! Nothing outside this module knows the driver is exported over C.
 //!
-//! # Why not `adbc_ffi`
+//! # Why not `adbc_ffi`'s exporter
 //!
-//! The ABI is hand-written because `adbc_ffi`'s generic exporter makes lifecycle decisions this
-//! driver cannot override. It keeps one process-wide panic flag, so a single panic fails every
-//! later call on every object, `Release` and cancellation included; here a panic poisons only the
-//! objects whose state locks the call held. It requires `Default` and constructs a driver in each
-//! `AdbcDatabaseInit`, which would mean a Tokio runtime per database and no way to report a failed
-//! build; here every database shares one driver, and a failed build returns
-//! `ADBC_STATUS_INTERNAL`. It also refuses every ADBC version but 1.1.0, while [`init`] serves
-//! 1.0.0 callers too. `adbc_ffi` stays a dev-dependency only because the round-trip tests'
-//! `ManagedDriver::load_static` takes its init function type.
+//! `adbc_ffi` supplies the C struct definitions, but its `export_driver!` does not suit this driver:
+//!
+//! * One panic fails every later call in the process, `Release` and `Cancel` included. Here it
+//!   poisons only the objects the call had locked. Its streams are Arrow's, where a panicking
+//!   reader aborts the host.
+//! * It has no `ErrorFromArrayStream`, so a failed result read loses its ADBC status and details.
+//! * Each `AdbcDatabaseInit` builds a driver through `Default`. That is a Tokio runtime per
+//!   database, with no way to report that one could not start.
+//! * Progress getters wait for the execution they report on, and a `Release` racing another call
+//!   frees the object under it.
+//! * `GetOption` panics when asked only for a size, and ADBC 1.0.0 callers are refused.
 //!
 //! # Shared FFI safety contracts
 //!
@@ -43,7 +44,6 @@
 //! their producer's allocation, callback and lifetime contracts even when their shape or values
 //! are checked here; non-null pointers alone never establish readable buffer capacity.
 
-mod abi;
 mod connection;
 mod database;
 mod error;
@@ -61,83 +61,85 @@ mod test_support;
 mod tests;
 
 use std::ffi::{c_int, c_void};
+use std::mem::offset_of;
 
-use abi::{
-    ADBC_DRIVER_1_0_0_SIZE, ADBC_STATUS_OK, ADBC_VERSION_1_0_0, ADBC_VERSION_1_1_0, AdbcDriver, AdbcError,
-    AdbcStatusCode,
-};
+use adbc_core::constants::{ADBC_STATUS_OK, ADBC_VERSION_1_0_0, ADBC_VERSION_1_1_0};
+use adbc_core::error::AdbcStatusCode;
+use adbc_ffi::{FFI_AdbcDriver, FFI_AdbcError};
 use handle::finish;
 
 use crate::error::{invalid_state, not_implemented};
 
-/// Build the vtable. A `None` slot reads as "not implemented" under the ABI. The generic
-/// [`options`] entry points take their handle type from the slot's signature.
-fn vtable() -> AdbcDriver {
-    AdbcDriver {
-        private_data: std::ptr::null_mut(),
-        private_manager: std::ptr::null(),
-        release: Some(release_driver),
+/// The bytes of [`FFI_AdbcDriver`] an ADBC 1.0.0 caller allocates: the fields before the first one
+/// that 1.1.0 added.
+const DRIVER_1_0_0_SIZE: usize = offset_of!(FFI_AdbcDriver, ErrorGetDetailCount);
 
-        // --- ADBC 1.0.0 ---
-        DatabaseInit: Some(database::database_init),
-        DatabaseNew: Some(options::new_handle),
-        DatabaseSetOption: Some(options::set_option),
-        DatabaseRelease: Some(options::release_handle),
-        ConnectionCommit: Some(connection::connection_commit),
-        ConnectionGetInfo: Some(connection::connection_get_info),
-        ConnectionGetObjects: Some(connection::connection_get_objects),
-        ConnectionGetTableSchema: Some(connection::connection_get_table_schema),
-        ConnectionGetTableTypes: Some(connection::connection_get_table_types),
-        ConnectionInit: Some(connection::connection_init),
-        ConnectionNew: Some(options::new_handle),
-        ConnectionSetOption: Some(options::set_option),
-        ConnectionReadPartition: Some(connection::connection_read_partition),
-        ConnectionRelease: Some(options::release_handle),
-        ConnectionRollback: Some(connection::connection_rollback),
-        StatementBind: Some(statement::statement_bind),
-        StatementBindStream: Some(statement::statement_bind_stream),
-        StatementExecuteQuery: Some(statement::statement_execute_query),
-        StatementExecutePartitions: Some(statement::statement_execute_partitions),
-        StatementGetParameterSchema: Some(statement::statement_get_parameter_schema),
-        StatementNew: Some(statement::statement_new),
-        StatementPrepare: Some(statement::statement_prepare),
-        StatementRelease: Some(options::release_handle),
-        StatementSetOption: Some(options::set_option),
-        StatementSetSqlQuery: Some(statement::statement_set_sql_query),
-        StatementSetSubstraitPlan: Some(statement::statement_set_substrait_plan),
+/// The vtable [`init`] copies to the caller. The generic [`options`] entry points take their handle
+/// type from the slot's signature.
+static VTABLE: FFI_AdbcDriver = FFI_AdbcDriver {
+    private_data: std::ptr::null_mut(),
+    private_manager: std::ptr::null(),
+    release: Some(release_driver),
 
-        // --- ADBC 1.1.0 ---
-        ErrorGetDetailCount: Some(error::error_get_detail_count),
-        ErrorGetDetail: Some(error::error_get_detail),
-        ErrorFromArrayStream: Some(stream::error_from_array_stream),
-        DatabaseGetOption: Some(options::get_option),
-        DatabaseGetOptionBytes: Some(options::get_option_bytes),
-        DatabaseGetOptionDouble: Some(options::get_option_double),
-        DatabaseGetOptionInt: Some(options::get_option_int),
-        DatabaseSetOptionBytes: Some(options::set_option_bytes),
-        DatabaseSetOptionDouble: Some(options::set_option_double),
-        DatabaseSetOptionInt: Some(options::set_option_int),
-        ConnectionCancel: Some(options::cancel_handle),
-        ConnectionGetOption: Some(options::get_option),
-        ConnectionGetOptionBytes: Some(options::get_option_bytes),
-        ConnectionGetOptionDouble: Some(options::get_option_double),
-        ConnectionGetOptionInt: Some(options::get_option_int),
-        ConnectionGetStatistics: Some(connection::connection_get_statistics),
-        ConnectionGetStatisticNames: Some(connection::connection_get_statistic_names),
-        ConnectionSetOptionBytes: Some(options::set_option_bytes),
-        ConnectionSetOptionDouble: Some(options::set_option_double),
-        ConnectionSetOptionInt: Some(options::set_option_int),
-        StatementCancel: Some(options::cancel_handle),
-        StatementExecuteSchema: Some(statement::statement_execute_schema),
-        StatementGetOption: Some(options::get_option),
-        StatementGetOptionBytes: Some(options::get_option_bytes),
-        StatementGetOptionDouble: Some(statement::statement_get_option_double),
-        StatementGetOptionInt: Some(options::get_option_int),
-        StatementSetOptionBytes: Some(options::set_option_bytes),
-        StatementSetOptionDouble: Some(options::set_option_double),
-        StatementSetOptionInt: Some(options::set_option_int),
-    }
-}
+    // --- ADBC 1.0.0 ---
+    DatabaseInit: Some(database::database_init),
+    DatabaseNew: Some(options::new_handle),
+    DatabaseSetOption: Some(options::set_option),
+    DatabaseRelease: Some(options::release_handle),
+    ConnectionCommit: Some(connection::connection_commit),
+    ConnectionGetInfo: Some(connection::connection_get_info),
+    ConnectionGetObjects: Some(connection::connection_get_objects),
+    ConnectionGetTableSchema: Some(connection::connection_get_table_schema),
+    ConnectionGetTableTypes: Some(connection::connection_get_table_types),
+    ConnectionInit: Some(connection::connection_init),
+    ConnectionNew: Some(options::new_handle),
+    ConnectionSetOption: Some(options::set_option),
+    ConnectionReadPartition: Some(connection::connection_read_partition),
+    ConnectionRelease: Some(options::release_handle),
+    ConnectionRollback: Some(connection::connection_rollback),
+    StatementBind: Some(statement::statement_bind),
+    StatementBindStream: Some(statement::statement_bind_stream),
+    StatementExecuteQuery: Some(statement::statement_execute_query),
+    StatementExecutePartitions: Some(statement::statement_execute_partitions),
+    StatementGetParameterSchema: Some(statement::statement_get_parameter_schema),
+    StatementNew: Some(statement::statement_new),
+    StatementPrepare: Some(statement::statement_prepare),
+    StatementRelease: Some(options::release_handle),
+    StatementSetOption: Some(options::set_option),
+    StatementSetSqlQuery: Some(statement::statement_set_sql_query),
+    StatementSetSubstraitPlan: Some(statement::statement_set_substrait_plan),
+
+    // --- ADBC 1.1.0 ---
+    ErrorGetDetailCount: Some(error::error_get_detail_count),
+    ErrorGetDetail: Some(error::error_get_detail),
+    ErrorFromArrayStream: Some(stream::error_from_array_stream),
+    DatabaseGetOption: Some(options::get_option),
+    DatabaseGetOptionBytes: Some(options::get_option_bytes),
+    DatabaseGetOptionDouble: Some(options::get_option_double),
+    DatabaseGetOptionInt: Some(options::get_option_int),
+    DatabaseSetOptionBytes: Some(options::set_option_bytes),
+    DatabaseSetOptionDouble: Some(options::set_option_double),
+    DatabaseSetOptionInt: Some(options::set_option_int),
+    ConnectionCancel: Some(options::cancel_handle),
+    ConnectionGetOption: Some(options::get_option),
+    ConnectionGetOptionBytes: Some(options::get_option_bytes),
+    ConnectionGetOptionDouble: Some(options::get_option_double),
+    ConnectionGetOptionInt: Some(options::get_option_int),
+    ConnectionGetStatistics: Some(connection::connection_get_statistics),
+    ConnectionGetStatisticNames: Some(connection::connection_get_statistic_names),
+    ConnectionSetOptionBytes: Some(options::set_option_bytes),
+    ConnectionSetOptionDouble: Some(options::set_option_double),
+    ConnectionSetOptionInt: Some(options::set_option_int),
+    StatementCancel: Some(options::cancel_handle),
+    StatementExecuteSchema: Some(statement::statement_execute_schema),
+    StatementGetOption: Some(options::get_option),
+    StatementGetOptionBytes: Some(options::get_option_bytes),
+    StatementGetOptionDouble: Some(statement::statement_get_option_double),
+    StatementGetOptionInt: Some(options::get_option_int),
+    StatementSetOptionBytes: Some(options::set_option_bytes),
+    StatementSetOptionDouble: Some(options::set_option_double),
+    StatementSetOptionInt: Some(options::set_option_int),
+};
 
 /// Release the driver by clearing the `release` slot, so a second release reports `INVALID_STATE`.
 ///
@@ -150,7 +152,7 @@ fn vtable() -> AdbcDriver {
 /// `driver` must be null or point to an `AdbcDriver` this driver initialized, at either revision.
 // Guard-exempt: touches only the caller's own struct with non-panicking pointer operations; the
 // error path is contained inside `finish`.
-unsafe extern "C" fn release_driver(driver: *mut AdbcDriver, error: *mut AdbcError) -> AdbcStatusCode {
+unsafe extern "C" fn release_driver(driver: *mut FFI_AdbcDriver, error: *mut FFI_AdbcError) -> AdbcStatusCode {
     if driver.is_null() {
         return ADBC_STATUS_OK;
     }
@@ -174,15 +176,15 @@ unsafe extern "C" fn release_driver(driver: *mut AdbcDriver, error: *mut AdbcErr
 // Guard-exempt (also covers the two exported wrappers below): registers a fork handler and builds
 // a vtable of plain function pointers, copying it with non-panicking pointer operations; the error
 // paths are contained inside `finish`.
-unsafe fn init(version: c_int, driver: *mut c_void, error: *mut AdbcError) -> AdbcStatusCode {
+unsafe fn init(version: c_int, driver: *mut c_void, error: *mut FFI_AdbcError) -> AdbcStatusCode {
     if driver.is_null() {
         // SAFETY: the caller provides initialized, exclusively writable error storage or null.
         return unsafe { finish(Err(guard::missing_argument("driver")), error) };
     }
 
     let size = match version {
-        ADBC_VERSION_1_1_0 => size_of::<AdbcDriver>(),
-        ADBC_VERSION_1_0_0 => ADBC_DRIVER_1_0_0_SIZE,
+        ADBC_VERSION_1_1_0 => size_of::<FFI_AdbcDriver>(),
+        ADBC_VERSION_1_0_0 => DRIVER_1_0_0_SIZE,
         // The header tells callers to retry at a lower revision on NOT_IMPLEMENTED, so an
         // unsupported version must not be reported as a bad argument.
         _ => {
@@ -196,10 +198,9 @@ unsafe fn init(version: c_int, driver: *mut c_void, error: *mut AdbcError) -> Ad
     };
     // Before the caller can create any handle.
     handle::track_forks();
-    let table = vtable();
-    // SAFETY: the caller advertises `size` writable bytes for this revision, disjoint from our
-    // local table. A 1.0.0 copy omits function pointers, which own no resources.
-    unsafe { std::ptr::copy_nonoverlapping((&raw const table).cast::<u8>(), driver.cast(), size) };
+    // SAFETY: the caller advertises `size` writable bytes for this revision, and the table, at
+    // least as large, holds only null and function pointers, which may be duplicated.
+    unsafe { std::ptr::copy_nonoverlapping((&raw const VTABLE).cast::<u8>(), driver.cast(), size) };
     ADBC_STATUS_OK
 }
 
@@ -219,7 +220,7 @@ unsafe fn init(version: c_int, driver: *mut c_void, error: *mut AdbcError) -> Ad
 pub(crate) unsafe extern "C" fn AdbcDriverBigqueryInit(
     version: c_int,
     driver: *mut c_void,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: this entry point forwards the caller's vtable size, output ownership and error
     // contract.
@@ -234,7 +235,7 @@ pub(crate) unsafe extern "C" fn AdbcDriverBigqueryInit(
 pub(crate) unsafe extern "C" fn AdbcDriverInit(
     version: c_int,
     driver: *mut c_void,
-    error: *mut AdbcError,
+    error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: this entry point forwards the caller's vtable size, output ownership and error
     // contract.
