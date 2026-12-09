@@ -105,7 +105,7 @@ fn rejects_empty_and_reversed_ranges_after_normalization() {
         ] {
             let batch = range_batch(kind, start, end, None);
             let schema = Arc::new(normalize_schema(batch.schema_ref()).unwrap());
-            let failure = normalize_batch(batch, schema).unwrap_err();
+            let failure = normalize_rows(batch, schema, 0).unwrap_err();
             assert_failure(
                 &failure,
                 Status::InvalidData,
@@ -136,7 +136,7 @@ fn ranges_allow_unbounded_ends_and_ignore_bounds_of_null_ranges() {
         Some(NullBuffer::from(vec![true, true, true, true, false])),
     );
     let schema = batch.schema();
-    let normalized = normalize_batch(batch, schema).unwrap();
+    let normalized = normalize_rows(batch, schema, 0).unwrap();
     assert_eq!(normalized.num_rows(), 5);
     assert!(normalized.column(0).is_null(4));
 
@@ -152,7 +152,7 @@ fn ranges_allow_unbounded_ends_and_ignore_bounds_of_null_ranges() {
         batch.column(0).data_type().clone(),
         true,
     )]));
-    normalize_batch(batch, schema).unwrap();
+    normalize_rows(batch, schema, 0).unwrap();
 }
 
 #[test]
@@ -179,6 +179,6 @@ fn invalid_repeated_ranges_report_the_sliced_input_row() {
     let schema = Arc::new(Schema::new(vec![field]));
     let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(list)]).unwrap();
     let normalized_schema = Arc::new(normalize_schema(&schema).unwrap());
-    let failure = crate::ingest::normalize::normalize_rows(batch.slice(1, 2), normalized_schema, 20).unwrap_err();
+    let failure = normalize_rows(batch.slice(1, 2), normalized_schema, 20).unwrap_err();
     assert_failure(&failure, Status::InvalidData, &["periods", "row 21", "lower bound"]);
 }

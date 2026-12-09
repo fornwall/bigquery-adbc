@@ -10,8 +10,8 @@ use adbc_core::error::{Error, Result};
 use arrow_array::types::ByteArrayType;
 use arrow_array::types::{
     ArrowPrimitiveType, Date32Type, Date64Type, Decimal32Type, Decimal64Type, Decimal128Type, Decimal256Type,
-    DecimalType, IntervalDayTimeType, IntervalYearMonthType, Time32MillisecondType, Time32SecondType,
-    Time64MicrosecondType, Time64NanosecondType, TimestampMicrosecondType, TimestampMillisecondType,
+    DecimalType, IntervalDayTimeType, IntervalMonthDayNanoType, IntervalYearMonthType, Time32MillisecondType,
+    Time32SecondType, Time64MicrosecondType, Time64NanosecondType, TimestampMicrosecondType, TimestampMillisecondType,
     TimestampSecondType,
 };
 use arrow_array::{Array, ArrayRef, BinaryArray, GenericByteArray, PrimitiveArray, StringArray};
@@ -23,8 +23,7 @@ use crate::error::invalid_data;
 use crate::metadata;
 use crate::types::decimal::spans_full_physical_domain;
 use crate::types::temporal::{
-    IntervalOutOfRange, MICROSECONDS_PER_DAY, MILLISECONDS_PER_DAY, NANOSECONDS_PER_DAY, SECONDS_PER_DAY,
-    check_interval_months_days,
+    MICROSECONDS_PER_DAY, MILLISECONDS_PER_DAY, NANOSECONDS_PER_DAY, SECONDS_PER_DAY, check_interval_months_days,
 };
 
 /// Checks normalized RANGE bounds. Null bounds are unbounded; null parent structs have already
@@ -97,8 +96,15 @@ pub(super) fn validate_scalar_values(column: &ArrayRef, site: &ValueSite<'_>) ->
         DataType::Decimal64(_, _) => validate_decimal_values::<Decimal64Type>(column, site),
         DataType::Decimal128(_, _) => validate_decimal_values::<Decimal128Type>(column, site),
         DataType::Decimal256(_, _) => validate_decimal_values::<Decimal256Type>(column, site),
-        DataType::Interval(IntervalUnit::YearMonth) => validate_interval_year_month_values(column, site),
-        DataType::Interval(IntervalUnit::DayTime) => validate_interval_day_time_values(column, site),
+        DataType::Interval(IntervalUnit::YearMonth) => {
+            validate_interval_values::<IntervalYearMonthType>(column, site, |&months| (months, 0))
+        }
+        DataType::Interval(IntervalUnit::DayTime) => {
+            validate_interval_values::<IntervalDayTimeType>(column, site, |value| (0, value.days))
+        }
+        DataType::Interval(IntervalUnit::MonthDayNano) => {
+            validate_interval_values::<IntervalMonthDayNanoType>(column, site, |value| (value.months, value.days))
+        }
         _ => Ok(()),
     }
 }
@@ -231,31 +237,28 @@ where
     )
 }
 
-fn validate_interval_year_month_values(column: &ArrayRef, site: &ValueSite<'_>) -> Result<()> {
-    let array = downcast_array::<PrimitiveArray<IntervalYearMonthType>>(column, site.name())?;
+/// Checks the months and days of an interval column; no interval's time component can exceed
+/// BigQuery's bound (see [`check_interval_months_days`]).
+fn validate_interval_values<T: ArrowPrimitiveType>(
+    column: &ArrayRef,
+    site: &ValueSite<'_>,
+    months_and_days: impl Fn(&T::Native) -> (i32, i32),
+) -> Result<()> {
+    let array = downcast_array::<PrimitiveArray<T>>(column, site.name())?;
     validate_primitive_values(
         array,
-        |&months| check_interval_months_days(months, 0).err(),
-        |index, component| interval_out_of_range(component, site, index),
+        |value| {
+            let (months, days) = months_and_days(value);
+            check_interval_months_days(months, days).err()
+        },
+        |index, component| {
+            let (name, row) = (site.name(), site.row(index));
+            invalid_data(format!(
+                "Arrow interval ingest field {name:?} has a {component} at row {row}, outside \
+                 BigQuery's supported range"
+            ))
+        },
     )
-}
-
-fn validate_interval_day_time_values(column: &ArrayRef, site: &ValueSite<'_>) -> Result<()> {
-    let array = downcast_array::<PrimitiveArray<IntervalDayTimeType>>(column, site.name())?;
-    validate_primitive_values(
-        array,
-        |value| check_interval_months_days(0, value.days).err(),
-        |index, component| interval_out_of_range(component, site, index),
-    )
-}
-
-/// Reports the INTERVAL component a validating scan found outside BigQuery's range.
-pub(super) fn interval_out_of_range(component: IntervalOutOfRange, site: &ValueSite<'_>, index: usize) -> Error {
-    let (name, row) = (site.name(), site.row(index));
-    invalid_data(format!(
-        "Arrow interval ingest field {name:?} has a {component} at row {row}, outside \
-         BigQuery's supported range"
-    ))
 }
 
 fn validate_time_values<T>(column: &ArrayRef, site: &ValueSite<'_>, upper_bound: T::Native) -> Result<()>

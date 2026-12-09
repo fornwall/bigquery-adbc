@@ -48,7 +48,7 @@ fn normalizes_every_arrow_decimal_width_by_value_domain() {
         ]
     );
 
-    let normalized = normalize_batch(RecordBatch::try_new(schema, columns).unwrap(), normalized_schema).unwrap();
+    let normalized = normalize_rows(RecordBatch::try_new(schema, columns).unwrap(), normalized_schema, 0).unwrap();
     assert_eq!(column_as::<Decimal128Array>(&normalized, 0).value(0), 123);
     assert_eq!(column_as::<Decimal128Array>(&normalized, 1).value(0), -12_000);
     assert_eq!(
@@ -187,7 +187,7 @@ fn array_element_decimals_are_written_at_their_type_s_full_scale() {
          `scalar` NUMERIC(10, 2) NOT NULL)"
     );
 
-    let written = normalize_batch(batch, Arc::new(storage_write_schema(&normalized))).unwrap();
+    let written = normalize_rows(batch, Arc::new(storage_write_schema(&normalized)), 0).unwrap();
     let elements = |column: &ArrayRef| array_as::<ListArray>(column).values().clone();
     let numeric = elements(written.column(0));
     assert_eq!(numeric.data_type(), &DataType::Decimal128(38, 9));
@@ -281,7 +281,7 @@ fn a_declared_decimal_shape_survives_a_read_and_an_ingest_back() {
     .unwrap();
     // Each value has at most the two fractional digits its column declares.
     let wire = Arc::new(storage_write_schema(&normalized));
-    let written = normalize_batch(batch, wire).unwrap();
+    let written = normalize_rows(batch, wire, 0).unwrap();
     assert_eq!(column_as::<Decimal128Array>(&written, 0).value(0), 123);
     assert_eq!(column_as::<Decimal256Array>(&written, 1).value(0), i256::from_i128(45));
     // An element travels at NUMERIC's full scale, where Storage Write reads it.

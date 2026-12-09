@@ -220,7 +220,7 @@ fn preserves_canonical_list_values_without_copying() {
     let original_values = list.values().clone();
     let schema = one_column_schema("values", list.data_type(), true);
     let batch = RecordBatch::try_new(schema.clone(), vec![list]).unwrap();
-    let normalized = normalize_batch(batch, schema).unwrap();
+    let normalized = normalize_rows(batch, schema, 0).unwrap();
     let list = column_as::<ListArray>(&normalized, 0);
     assert_eq!(list.value_length(0), 0);
     assert!(Arc::ptr_eq(list.values(), &original_values));
@@ -262,7 +262,7 @@ fn canonical_decimal_lists_retain_inherited_item_metadata_without_copying_values
         let normalized_schema = Arc::new(normalize_schema(&schema).unwrap());
         let batch = RecordBatch::try_new(schema, vec![list]).unwrap();
 
-        let normalized = normalize_batch(batch, normalized_schema.clone()).unwrap();
+        let normalized = normalize_rows(batch, normalized_schema.clone(), 0).unwrap();
         let list = column_as::<ListArray>(&normalized, 0);
         assert_eq!(list.data_type(), normalized_schema.field(0).data_type());
         let DataType::List(item) = list.data_type() else {
@@ -315,7 +315,11 @@ fn rejects_values_longer_than_their_declared_maximum_length() {
         let schema = Arc::new(Schema::new(vec![field]));
         let normalized_schema = Arc::new(normalize_schema(&schema).unwrap());
         arrow_schema_to_bigquery(&normalized_schema).unwrap();
-        normalize_batch(RecordBatch::try_new(schema, vec![column]).unwrap(), normalized_schema)
+        normalize_rows(
+            RecordBatch::try_new(schema, vec![column]).unwrap(),
+            normalized_schema,
+            0,
+        )
     };
 
     // Three characters fit a limit of three however many bytes they take.

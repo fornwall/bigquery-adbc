@@ -202,7 +202,7 @@ fn packs_datetime_bounds_inside_repeated_ranges() {
     assert_eq!(bigquery.fields[0].r#type, "RANGE");
     assert_eq!(bigquery.fields[0].mode, "REPEATED");
 
-    let normalized = normalize_batch(batch, schema).unwrap();
+    let normalized = normalize_rows(batch, schema, 0).unwrap();
     let elements = array_as::<StructArray>(column_as::<ListArray>(&normalized, 0).values()).clone();
     assert_eq!(
         array_as::<TimestampMicrosecondArray>(elements.column(0)).value(0),

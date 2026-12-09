@@ -7,7 +7,7 @@ use arrow_array::{Array, ArrayRef, ListArray, NullArray, RecordBatch, StringArra
 use arrow_schema::{DataType, Field, Fields, Schema, TimeUnit};
 
 use super::*;
-use crate::ingest::normalize::normalize_batch;
+use crate::ingest::normalize::normalize_rows;
 use crate::ingest::schema::{arrow_schema_to_bigquery, normalize_schema, validate_existing_schema};
 use crate::rest::metadata::TableId;
 use crate::test_support::arrow::bigquery_typed;
@@ -79,7 +79,7 @@ fn a_null_field_takes_the_type_of_the_column_it_fills() {
         ],
     )
     .unwrap();
-    let normalized = normalize_batch(batch, Arc::new(aligned)).unwrap();
+    let normalized = normalize_rows(batch, Arc::new(aligned), 0).unwrap();
     assert_eq!(normalized.column(0).null_count(), 2);
     let tags = normalized.column(1).as_list::<i32>();
     assert_eq!(tags.null_count(), 0);
@@ -176,7 +176,7 @@ fn plain_strings_take_the_columns_maximum_length() {
         vec![Arc::new(StringArray::from(vec!["short", "longer"])) as ArrayRef],
     )
     .unwrap();
-    let failure = normalize_batch(batch, Arc::new(Schema::new(vec![aligned.field(0).clone()]))).unwrap_err();
+    let failure = normalize_rows(batch, Arc::new(Schema::new(vec![aligned.field(0).clone()])), 0).unwrap_err();
     assert_eq!(failure.status, Status::InvalidData);
     assert_eq!(
         failure.message,

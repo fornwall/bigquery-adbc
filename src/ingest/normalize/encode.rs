@@ -8,21 +8,19 @@
 use std::sync::Arc;
 
 use adbc_core::error::Result;
-use arrow_array::builder::{IntervalMonthDayNanoBuilder, TimestampMicrosecondBuilder};
+use arrow_array::builder::IntervalMonthDayNanoBuilder;
 use arrow_array::types::{
     ArrowPrimitiveType, DurationMicrosecondType, DurationMillisecondType, DurationNanosecondType, DurationSecondType,
-    IntervalMonthDayNanoType,
+    IntervalMonthDayNanoType, TimestampMicrosecondType,
 };
-use arrow_array::{Array, ArrayRef, PrimitiveArray, TimestampMicrosecondArray};
+use arrow_array::{ArrayRef, PrimitiveArray, TimestampMicrosecondArray};
 use arrow_schema::TimeUnit;
 
 use super::downcast_array;
 use super::site::ValueSite;
-use super::validate::interval_out_of_range;
 use crate::error::invalid_data;
 use crate::types::temporal::{
-    MICROSECONDS_PER_DAY, check_interval_micros, check_interval_months_days, civil_from_days,
-    truncate_to_microsecond_precision,
+    MICROSECONDS_PER_DAY, check_interval_micros, civil_from_days, truncate_to_microsecond_precision,
 };
 
 pub(super) fn encode_duration_column(column: &ArrayRef, unit: TimeUnit, site: &ValueSite<'_>) -> Result<ArrayRef> {
@@ -82,26 +80,12 @@ fn duration_interval_nanoseconds(nanoseconds: i128) -> Option<i64> {
 
 pub(super) fn truncate_interval_precision(column: &ArrayRef, site: &ValueSite<'_>) -> Result<ArrayRef> {
     let array = downcast_array::<PrimitiveArray<IntervalMonthDayNanoType>>(column, site.name())?;
-    // Both facts are folded over the whole column with no early exit, so the scan vectorizes; a
-    // rejection's row is recovered by re-scanning the failing batch.
-    //
-    // Null slots join the alignment fold. At worst they cost an unneeded truncation pass: `unary`
-    // rewrites values under the same null buffer, so no logical value changes.
-    let mut aligned = true;
-    let mut out_of_range = false;
-    for value in array.values() {
-        out_of_range |= check_interval_months_days(value.months, value.days).is_err();
-        aligned &= value.nanoseconds % 1_000 == 0;
-    }
-    if out_of_range {
-        for (index, value) in array.values().iter().enumerate() {
-            if let Err(component) = check_interval_months_days(value.months, value.days)
-                && array.is_valid(index)
-            {
-                return Err(interval_out_of_range(component, site, index));
-            }
-        }
-    }
+    // Folded over the whole column with no early exit, so the scan vectorizes. Null slots join it:
+    // at worst they cost an unneeded pass, which changes no logical value.
+    let aligned = array
+        .values()
+        .iter()
+        .fold(true, |aligned, value| aligned & (value.nanoseconds % 1_000 == 0));
     if aligned {
         return Ok(column.clone());
     }
@@ -114,41 +98,26 @@ pub(super) fn truncate_interval_precision(column: &ArrayRef, site: &ValueSite<'_
     })))
 }
 
-pub(super) fn encode_range_datetime_column(column: &ArrayRef, site: &ValueSite<'_>) -> Result<ArrayRef> {
+/// Encodes the normalized bounds of a `RANGE<DATETIME>`, whose values are within BigQuery's
+/// calendar. The arithmetic is total, so the arbitrary payload of a null slot is packed too.
+pub(super) fn encode_datetime_bounds(column: &ArrayRef, site: &ValueSite<'_>) -> Result<ArrayRef> {
     let array = downcast_array::<TimestampMicrosecondArray>(column, site.name())?;
-    let mut builder = TimestampMicrosecondBuilder::with_capacity(array.len());
-    for (index, value) in array.iter().enumerate() {
-        match value {
-            Some(value) => builder.append_value(pack_civil_datetime_micros(value, site, index)?),
-            None => builder.append_null(),
-        }
-    }
-    Ok(Arc::new(builder.finish()))
+    Ok(Arc::new(
+        array.unary::<_, TimestampMicrosecondType>(pack_civil_datetime),
+    ))
 }
 
-fn pack_civil_datetime_micros(value: i64, site: &ValueSite<'_>, index: usize) -> Result<i64> {
+/// BigQuery's packed DATETIME: year, month, day, hour, minute, second and microsecond, from the
+/// most significant bits down, in 4, 5, 5, 6, 6 and 20 bits below the year.
+fn pack_civil_datetime(micros: i64) -> i64 {
     const MICROS_PER_SECOND: i64 = 1_000_000;
-    const MICROS_PER_MINUTE: i64 = 60 * MICROS_PER_SECOND;
-    const MICROS_PER_HOUR: i64 = 60 * MICROS_PER_MINUTE;
-    let days = value.div_euclid(MICROSECONDS_PER_DAY);
-    let time = value.rem_euclid(MICROSECONDS_PER_DAY);
-    let (year, month, day) = civil_from_days(days);
-    if !(1..=9_999).contains(&year) {
-        let (name, row) = (site.name(), site.row(index));
-        return Err(invalid_data(format!(
-            "BigQuery RANGE<DATETIME> ingest field {name:?} contains an out-of-range value \
-             at row {row}; BigQuery supports years 1 to 9999"
-        )));
-    }
-    let hours = time / MICROS_PER_HOUR;
-    let time = time % MICROS_PER_HOUR;
-    let minutes = time / MICROS_PER_MINUTE;
-    let time = time % MICROS_PER_MINUTE;
-    let seconds = time / MICROS_PER_SECOND;
-    let micros = time % MICROS_PER_SECOND;
-    let packed_time = (((hours << 6) | minutes) << 6 | seconds) << 20 | micros;
-    let packed_date = (((year << 4) | month) << 5) | day;
-    Ok((packed_date << 37) | packed_time)
+    let (year, month, day) = civil_from_days(micros.div_euclid(MICROSECONDS_PER_DAY));
+    let time = micros.rem_euclid(MICROSECONDS_PER_DAY);
+    let (seconds, micros) = (time / MICROS_PER_SECOND, time % MICROS_PER_SECOND);
+    let (minutes, second) = (seconds / 60, seconds % 60);
+    let (hour, minute) = (minutes / 60, minutes % 60);
+    let date = (((year << 4) | month) << 5) | day;
+    (((((date << 5) | hour) << 6 | minute) << 6) | second) << 20 | micros
 }
 
 #[cfg(test)]
@@ -184,15 +153,17 @@ mod tests {
         );
     }
 
+    /// A null bound's payload is arbitrary, so packing must accept any integer.
     #[test]
-    fn range_datetime_errors_do_not_reveal_bound_values() {
-        let column: ArrayRef = Arc::new(TimestampMicrosecondArray::from(vec![0, 876_543_210_987_654_321]));
-        let failure = encode_range_datetime_column(&column, &ValueSite::column("window", 0)).unwrap_err();
-        assert_eq!(failure.status, Status::InvalidData);
-        crate::test_support::errors::assert_message(
-            &failure,
-            &["RANGE<DATETIME>", "\"window\"", "row 1", "years 1 to 9999"],
+    fn null_datetime_bounds_pack_any_payload() {
+        let values = vec![i64::MIN, 1_000_001, i64::MAX];
+        let nulls = arrow_buffer::NullBuffer::from(vec![false, true, false]);
+        let column: ArrayRef = Arc::new(TimestampMicrosecondArray::new(values.into(), Some(nulls)));
+        let packed = encode_datetime_bounds(&column, &ValueSite::column("start", 0)).unwrap();
+        let packed = packed.as_primitive::<TimestampMicrosecondType>();
+        assert_eq!(
+            packed.iter().collect::<Vec<_>>(),
+            [None, Some(138_630_961_516_511_233), None]
         );
-        crate::test_support::errors::assert_message_omits(&failure, &["876543210987654321"]);
     }
 }

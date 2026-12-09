@@ -8,6 +8,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use adbc_core::error::Result;
+use arrow_array::cast::AsArray as _;
 use arrow_array::{
     Array, ArrayRef, FixedSizeListArray, LargeListArray, LargeListViewArray, ListArray, ListViewArray, RecordBatch,
     StructArray, new_null_array,
@@ -25,7 +26,7 @@ mod list;
 mod site;
 mod validate;
 
-use encode::{encode_duration_column, encode_range_datetime_column, truncate_interval_precision};
+use encode::{encode_datetime_bounds, encode_duration_column, truncate_interval_precision};
 use list::{normalize_list_column, normalize_list_view_column, normalize_noncanonical_list_column, offset_value_range};
 use site::ValueSite;
 use validate::{declared_max_length, validate_max_length, validate_range_values, validate_scalar_values};
@@ -41,26 +42,9 @@ fn downcast_array<'a, A: Array + 'static>(column: &'a ArrayRef, name: &str) -> R
         .ok_or_else(|| normalized_array_type_error(name, column.data_type()))
 }
 
-/// Normalizes a whole batch; ingest normalizes windows of one with [`normalize_rows`].
-#[cfg(any(test, feature = "benchmark"))]
-pub(crate) fn normalize_batch(batch: RecordBatch, schema: SchemaRef) -> Result<RecordBatch> {
-    normalize_rows(batch, schema, 0)
-}
-
-/// [`normalize_batch`] for a window of the bound stream whose first row is stream row
-/// `first_row`, which a rejection counts from.
+/// Converts a window of the bound stream to `schema`, the one Storage Write receives. A refused
+/// value is reported by its row in the stream, where the window starts at `first_row`.
 pub(crate) fn normalize_rows(batch: RecordBatch, schema: SchemaRef, first_row: usize) -> Result<RecordBatch> {
-    let schema_matches = batch.schema_ref() == &schema;
-    if schema_matches
-        && !batch
-            .columns()
-            .iter()
-            .zip(schema.fields())
-            .any(|(column, field)| requires_same_type_value_normalization(column, field))
-    {
-        return Ok(batch);
-    }
-
     let mut columns = Cow::Borrowed(batch.columns());
     for (index, (column, field)) in batch.columns().iter().zip(schema.fields()).enumerate() {
         let normalized = normalize_column(column, field, &ValueSite::column(field.name(), first_row))?;
@@ -71,7 +55,7 @@ pub(crate) fn normalize_rows(batch: RecordBatch, schema: SchemaRef, first_row: u
                 .expect("index enumerates the original batch columns") = normalized;
         }
     }
-    if schema_matches && matches!(columns, Cow::Borrowed(_)) {
+    if batch.schema_ref() == &schema && matches!(columns, Cow::Borrowed(_)) {
         return Ok(batch);
     }
     // Keep every source column so a narrower schema cannot silently discard input data.
@@ -79,10 +63,10 @@ pub(crate) fn normalize_rows(batch: RecordBatch, schema: SchemaRef, first_row: u
         .map_err(|source| invalid_data(format!("failed to normalize BigQuery ingest batch: {source}")))
 }
 
-fn requires_same_type_value_normalization(column: &ArrayRef, field: &Field) -> bool {
+/// Whether [`normalize_column`] can refuse or change a value of `column`, which already has its
+/// field's type.
+fn depends_on_values(column: &ArrayRef, field: &Field) -> bool {
     match field.data_type() {
-        // `Date32` and `Timestamp` need no rewriting, but their values must be checked against
-        // BigQuery's calendar range before Storage Write, which may create or replace the table.
         DataType::Date32
         | DataType::Timestamp(_, _)
         | DataType::Time32(_)
@@ -91,25 +75,17 @@ fn requires_same_type_value_normalization(column: &ArrayRef, field: &Field) -> b
         | DataType::Decimal256(_, _)
         | DataType::Interval(_) => true,
         DataType::Utf8 | DataType::Binary => declared_max_length(field).is_some(),
-        DataType::Struct(fields) => {
-            range_metadata(field).is_some_and(|value| value == "RANGE<DATETIME>")
-                || column.as_any().downcast_ref::<StructArray>().is_none_or(|array| {
-                    array
-                        .columns()
-                        .iter()
-                        .zip(fields)
-                        .any(|(column, field)| requires_same_type_value_normalization(column, field))
-                })
-        }
-        // A canonical list is rewritten when it has NULL entries, which become empty arrays; when
-        // its child has NULLs, which BigQuery arrays cannot hold and have to be found; and when
-        // its elements need value checks of their own. Its offsets are trusted: a `ListArray` is
-        // only built with valid ones by safe code, and the C data interface validates every
-        // imported batch in full (`src/ffi/import.rs`).
-        DataType::List(item) => column.as_any().downcast_ref::<ListArray>().is_none_or(|list| {
-            list.null_count() != 0
-                || list.values().null_count() != 0
-                || requires_same_type_value_normalization(list.values(), item)
+        // The bounds of a RANGE are temporal types.
+        DataType::Struct(fields) => column.as_struct_opt().is_none_or(|array| {
+            array
+                .columns()
+                .iter()
+                .zip(fields)
+                .any(|(column, field)| depends_on_values(column, field))
+        }),
+        // NULL entries become empty arrays, and NULL elements are refused.
+        DataType::List(item) => column.as_list_opt::<i32>().is_none_or(|list| {
+            list.null_count() != 0 || list.values().null_count() != 0 || depends_on_values(list.values(), item)
         }),
         _ => false,
     }
@@ -120,7 +96,7 @@ fn mask_struct_child(column: &ArrayRef, field: &Field, parent_nulls: &NullBuffer
     // to itself unchecked has nothing to hide, and rebuilding it would revalidate every value,
     // such as all of a string's UTF-8.
     if column.data_type() == &DataType::Null
-        || (column.data_type() == field.data_type() && !requires_same_type_value_normalization(column, field))
+        || (column.data_type() == field.data_type() && !depends_on_values(column, field))
         || column.nulls().is_some_and(|nulls| nulls.contains(parent_nulls))
     {
         return Ok(column.clone());
@@ -165,7 +141,7 @@ fn normalize_column(column: &ArrayRef, field: &Field, site: &ValueSite<'_>) -> R
                     .transpose()?;
                 let mut normalized = normalize_column(masked.as_ref().unwrap_or(column), field, &site)?;
                 if encode_datetime_range {
-                    normalized = encode_range_datetime_column(&normalized, &site)?;
+                    normalized = encode_datetime_bounds(&normalized, &site)?;
                 }
                 if !Arc::ptr_eq(column, &normalized) {
                     *columns
@@ -220,11 +196,12 @@ fn normalize_column(column: &ArrayRef, field: &Field, site: &ValueSite<'_>) -> R
             encode_duration_column(column, *unit, site)
         }
         (DataType::Interval(IntervalUnit::MonthDayNano), DataType::Interval(IntervalUnit::MonthDayNano)) => {
+            validate_scalar_values(column, site)?;
             truncate_interval_precision(column, site)
         }
         (source, _) if let Some(target) = decimal::Target::for_rescale(source, field) => {
             validate_scalar_values(column, site)?;
-            target.rescale(column, site)
+            target.rescale(column, field.data_type(), site)
         }
         _ => {
             validate_scalar_values(column, site)?;

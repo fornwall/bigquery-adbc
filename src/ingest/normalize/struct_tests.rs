@@ -10,7 +10,7 @@ use arrow_array::{
 use arrow_buffer::{Buffer, NullBuffer};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 
-use super::normalize_batch;
+use super::normalize_rows;
 use crate::arrow_ipc_bigquery::{reader::decode_record_batch_message, writer::Writer};
 
 fn nullable_record(column: ArrayRef) -> StructArray {
@@ -44,7 +44,7 @@ fn normalize_record(record: StructArray, child_type: DataType) -> RecordBatch {
         true,
     )]));
     let batch = RecordBatch::try_new(source, vec![Arc::new(record)]).unwrap();
-    let normalized = normalize_batch(batch, target).unwrap();
+    let normalized = normalize_rows(batch, target, 0).unwrap();
     let encoded = Writer::new().encode_batch(&normalized).unwrap();
     let decoded = decode_record_batch_message(&Buffer::from(encoded), normalized.schema()).unwrap();
     assert_eq!(decoded, normalized);
@@ -118,7 +118,7 @@ fn visible_struct_child_errors_keep_the_batch_row() {
     let column = Arc::new(Date32Array::from(vec![i32::MAX, 0, i32::MIN, i32::MAX]));
     let record = nullable_record(column).slice(1, 3);
     let (batch, schema) = record_batch(record);
-    let error = normalize_batch(batch, schema).unwrap_err();
+    let error = normalize_rows(batch, schema, 0).unwrap_err();
     assert_eq!(error.status, Status::InvalidData);
     assert_eq!(
         error.message,
@@ -137,7 +137,7 @@ fn struct_mask_preserves_child_nulls_and_reuses_an_existing_combined_mask() {
             Some(NullBuffer::from(vec![false, true, true])),
         );
         let (batch, schema) = record_batch(record);
-        let normalized = normalize_batch(batch, schema).unwrap();
+        let normalized = normalize_rows(batch, schema, 0).unwrap();
         let record = normalized.column(0).as_struct();
         assert_eq!(record.column(0).as_ref(), &Date32Array::from(vec![None, None, Some(0)]));
         if first.is_none() {
@@ -165,7 +165,7 @@ fn unchanged_nested_structs_preserve_array_identity_after_validation() {
         ));
         let schema = Arc::new(Schema::new(vec![Field::new("outer", column.data_type().clone(), true)]));
         let batch = RecordBatch::try_new(schema.clone(), vec![column.clone()]).unwrap();
-        let normalized = normalize_batch(batch, schema).unwrap();
+        let normalized = normalize_rows(batch, schema, 0).unwrap();
         assert!(Arc::ptr_eq(normalized.column(0), &column));
     }
 }
@@ -194,7 +194,7 @@ fn changed_struct_field_metadata_rebuilds_the_struct_and_reuses_values() {
         false,
     )]));
     let batch = RecordBatch::try_new(source, vec![column.clone()]).unwrap();
-    let normalized = normalize_batch(batch, target.clone()).unwrap();
+    let normalized = normalize_rows(batch, target.clone(), 0).unwrap();
     assert!(!Arc::ptr_eq(normalized.column(0), &column));
     assert_eq!(normalized.schema_ref(), &target);
     assert_eq!(normalized.column(0).data_type(), target.field(0).data_type());

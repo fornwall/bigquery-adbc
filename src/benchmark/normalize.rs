@@ -104,7 +104,7 @@ impl NormalizeFixture {
 
     /// Normalizes one prepared input batch.
     pub fn normalize(&self, batch: RecordBatch) -> adbc_core::error::Result<RecordBatch> {
-        crate::ingest::normalize::normalize_batch(batch, self.schema.clone())
+        crate::ingest::normalize::normalize_rows(batch, self.schema.clone(), 0)
     }
 
     /// Encodes one prepared input batch into Storage Write requests: sizes each request's window

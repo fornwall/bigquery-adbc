@@ -19,8 +19,8 @@ use arrow_buffer::{ArrowNativeType, OffsetBuffer};
 use arrow_data::transform::MutableArrayData;
 use arrow_schema::{DataType, Field};
 
+use super::normalize_column;
 use super::site::ValueSite;
-use super::{downcast_array, normalize_column};
 use crate::error::{driver_defect, invalid_data};
 
 pub(super) fn normalize_list_column(
@@ -29,7 +29,6 @@ pub(super) fn normalize_list_column(
     item: &Arc<Field>,
     site: &ValueSite<'_>,
 ) -> Result<ArrayRef> {
-    let field_name = site.name();
     // Gather before validation so NULL entries can hide invalid values. Use the original child
     // coordinates: compaction already builds fresh offsets and needs no intermediate window.
     if array.offsets().has_non_empty_nulls(array.nulls()) {
@@ -40,56 +39,52 @@ pub(super) fn normalize_list_column(
     let (start, child) = list_value_window(array);
     // The child holds every entry's values end to end, so a rejection below this point is
     // located by the offsets that address them rather than by an index into the child.
-    let values = normalize_column(&child, item, &site.list_elements(array.value_offsets(), start))?;
+    let values = normalize_elements(&child, item, &site.list_elements(array.value_offsets(), start))?;
     // NULL lists become empty arrays. Reuse unchanged lists, but compare the item field too:
-    // normalization may attach decimal metadata without changing its physical values.
-    let normalized = if array.null_count() == 0 && Arc::ptr_eq(&child, &values) && array.value_field() == item {
-        column.clone()
-    } else {
-        let offsets = array.offsets().clone().subtract(array.offsets().first());
-        Arc::new(
-            ListArray::try_new(item.clone(), offsets, values, None).map_err(|source| {
-                invalid_data(format!(
-                    "BigQuery ingest list field {field_name:?} is invalid: {source}"
-                ))
-            })?,
-        )
-    };
-    reject_null_list_elements(&normalized, site)?;
-    Ok(normalized)
+    // normalization may attach metadata without changing its physical values.
+    if array.null_count() == 0 && Arc::ptr_eq(&child, &values) && array.value_field() == item {
+        return Ok(column.clone());
+    }
+    let offsets = array.offsets().clone().subtract(array.offsets().first());
+    list_of(item, offsets, values, site)
+}
+
+fn list_of(item: &Arc<Field>, offsets: OffsetBuffer<i32>, values: ArrayRef, site: &ValueSite<'_>) -> Result<ArrayRef> {
+    ListArray::try_new(item.clone(), offsets, values, None)
+        .map(|array| Arc::new(array) as ArrayRef)
+        .map_err(|source| {
+            invalid_data(format!(
+                "BigQuery ingest list field {:?} is invalid: {source}",
+                site.name()
+            ))
+        })
 }
 
 /// A sliced list retains its entire child. Only the addressed window belongs to this batch.
 fn list_value_window(array: &ListArray) -> (usize, ArrayRef) {
-    let (start, end) = addressed_range(array);
+    let offsets = array.offsets();
+    let (start, end) = (offsets.first().as_usize(), offsets.last().as_usize());
     if start == 0 && end == array.values().len() {
         return (start, array.values().clone());
     }
     (start, array.values().slice(start, end - start))
 }
 
-fn addressed_range(array: &ListArray) -> (usize, usize) {
-    let offsets = array.offsets();
-    (offsets.first().as_usize(), offsets.last().as_usize())
-}
-
-/// BigQuery REPEATED fields cannot represent NULL elements.
-fn reject_null_list_elements(column: &ArrayRef, site: &ValueSite<'_>) -> Result<()> {
-    let field_name = site.name();
-    let list = downcast_array::<ListArray>(column, field_name)?;
-    let values = list.values();
-    if values.null_count() == 0 {
-        return Ok(());
+/// Normalizes the elements of a list, refusing a NULL one, which a BigQuery array cannot hold. A
+/// dictionary can hide NULLs among its values, so they are looked for once it is unpacked.
+fn normalize_elements(values: &ArrayRef, item: &Field, site: &ValueSite<'_>) -> Result<ArrayRef> {
+    let values = normalize_column(values, item, site)?;
+    if let Some(element) = values
+        .nulls()
+        .and_then(|nulls| nulls.iter().position(|is_valid| !is_valid))
+    {
+        let (name, row) = (site.name(), site.row(element));
+        return Err(invalid_data(format!(
+            "BigQuery ingest list field {name:?} contains a NULL array element at row {row}; a \
+             BigQuery array cannot contain NULL"
+        )));
     }
-    let (start, end) = addressed_range(list);
-    let Some(element) = (start..end).find(|&index| values.is_null(index)) else {
-        return Ok(());
-    };
-    let row = site.list_elements(list.value_offsets(), 0).row(element);
-    Err(invalid_data(format!(
-        "BigQuery ingest list field {field_name:?} contains a NULL array element at row \
-         {row}; a BigQuery array cannot contain NULL"
-    )))
+    Ok(values)
 }
 
 /// The compacted i32 offsets of a normalized list plus the retained child value ranges.
@@ -176,18 +171,9 @@ pub(super) fn normalize_noncanonical_list_column(
     } else {
         // The gathered child no longer addresses anything the caller handed over, so only the
         // offsets built alongside it can put an element back on its row.
-        normalize_column(&values, item, &site.list_elements(&normalized_offsets, 0))?
+        normalize_elements(&values, item, &site.list_elements(&normalized_offsets, 0))?
     };
-
-    let normalized = ListArray::try_new(item.clone(), OffsetBuffer::new(normalized_offsets.into()), values, None)
-        .map(|array| Arc::new(array) as ArrayRef)
-        .map_err(|source| {
-            invalid_data(format!(
-                "failed to build normalized BigQuery ingest list field {field_name:?}: {source}"
-            ))
-        })?;
-    reject_null_list_elements(&normalized, site)?;
-    Ok(normalized)
+    list_of(item, OffsetBuffer::new(normalized_offsets.into()), values, site)
 }
 
 /// Canonicalizes either Arrow list-view layout while preserving its row order and ranges.

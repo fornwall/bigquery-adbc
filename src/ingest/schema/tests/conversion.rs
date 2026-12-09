@@ -232,7 +232,10 @@ fn normalization_drops_extensions_whose_storage_type_it_changed() {
     )
     .unwrap();
     let normalized = Arc::new(normalized);
-    assert_eq!(normalize_batch(batch, normalized.clone()).unwrap().schema(), normalized);
+    assert_eq!(
+        normalize_rows(batch, normalized.clone(), 0).unwrap().schema(),
+        normalized
+    );
 }
 
 /// `BIGQUERY:type` metadata decides the column type over an `arrow.json` or `geoarrow.wkt`

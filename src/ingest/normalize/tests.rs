@@ -11,7 +11,7 @@ use arrow_array::{
 use arrow_buffer::{IntervalMonthDayNano, OffsetBuffer, i256};
 use arrow_schema::{DataType as ArrowDataType, Field as ArrowField, Schema, SchemaRef, TimeUnit};
 
-use super::normalize_batch;
+use super::normalize_rows;
 use crate::test_support::arrow::decimal_array;
 use crate::test_support::errors::assert_failure;
 
@@ -43,7 +43,7 @@ fn normalization_replaces_only_the_columns_it_rewrites() {
     ));
     let batch = RecordBatch::try_new(schema.clone(), columns.clone()).unwrap();
 
-    let normalized = normalize_batch(batch, schema.clone()).unwrap();
+    let normalized = normalize_rows(batch, schema.clone(), 0).unwrap();
 
     assert!(Arc::ptr_eq(normalized.schema_ref(), &schema));
     for (index, (normalized, original)) in normalized.columns().iter().zip(&columns).enumerate() {
@@ -65,7 +65,7 @@ fn changed_target_schema_is_attached_to_unchanged_columns() {
     ]));
     let batch = RecordBatch::try_new(input_schema, vec![column.clone()]).unwrap();
 
-    let normalized = normalize_batch(batch, target_schema.clone()).unwrap();
+    let normalized = normalize_rows(batch, target_schema.clone(), 0).unwrap();
 
     assert!(Arc::ptr_eq(normalized.schema_ref(), &target_schema));
     assert!(Arc::ptr_eq(normalized.column(0), &column));
@@ -91,7 +91,7 @@ fn bignumeric_ingest_uses_its_physical_domain_only_for_its_canonical_shape() {
     let one_e38 = i256::from_string(&format!("1{}", "0".repeat(76))).unwrap();
     let column = decimal_array(Decimal256Array::from(vec![i256::MIN, one_e38, i256::MAX]), 76, 38);
     let (batch, schema) = single_column_batch("value", column);
-    let normalized = normalize_batch(batch, schema).unwrap();
+    let normalized = normalize_rows(batch, schema, 0).unwrap();
     let values = normalized.column(0).as_primitive::<Decimal256Type>();
     assert_eq!(values.values(), &[i256::MIN, one_e38, i256::MAX]);
 
@@ -99,7 +99,7 @@ fn bignumeric_ingest_uses_its_physical_domain_only_for_its_canonical_shape() {
     let outside_precision = i256::from_string(&format!("1{}", "0".repeat(75))).unwrap();
     let column = decimal_array(Decimal256Array::from(vec![outside_precision]), 75, 38);
     let (batch, schema) = single_column_batch("ordinary", column);
-    let error = normalize_batch(batch, schema).unwrap_err();
+    let error = normalize_rows(batch, schema, 0).unwrap_err();
     assert_failure(&error, Status::InvalidData, &["declared precision"]);
 }
 
@@ -126,7 +126,7 @@ fn rejects_null_elements_inside_ingested_arrays() {
     // The layouts that have to be rebuilt are held to the same rule as one passed through.
     for (column, row) in [(canonical, 1), (large, 0), (view, 0)] {
         let (batch, _) = single_column_batch("values", column);
-        let error = normalize_batch(batch, schema.clone()).unwrap_err();
+        let error = normalize_rows(batch, schema.clone(), 0).unwrap_err();
         assert_eq!(error.status, Status::InvalidData);
         assert_eq!(
             error.message,
@@ -155,7 +155,7 @@ fn mismatched_batch_column_counts_are_rejected() {
                 .collect(),
         )
         .unwrap();
-        let failure = normalize_batch(batch, schema(target_count)).unwrap_err();
+        let failure = normalize_rows(batch, schema(target_count), 0).unwrap_err();
         assert_failure(
             &failure,
             Status::InvalidData,
@@ -183,7 +183,7 @@ fn mismatched_struct_child_counts_are_rejected() {
         )) as ArrayRef;
         let (batch, _) = single_column_batch("record", record);
         let schema = one_field("record", ArrowDataType::Struct(fields(target_count)), false);
-        let error = normalize_batch(batch, schema).unwrap_err();
+        let error = normalize_rows(batch, schema, 0).unwrap_err();
         assert_failure(
             &error,
             Status::InvalidData,
@@ -224,7 +224,7 @@ fn value_domain_rejections_name_the_offending_row() {
         ),
     ] {
         let (batch, schema) = single_column_batch(name, column);
-        assert_eq!(normalize_batch(batch, schema).unwrap_err().message, message);
+        assert_eq!(normalize_rows(batch, schema, 0).unwrap_err().message, message);
     }
 }
 
@@ -235,7 +235,7 @@ fn rejects_date64_values_outside_the_bigquery_calendar() {
     for value in [253_402_300_800_000_i64, -62_167_219_200_000 - 86_400_000] {
         let (batch, _) = single_column_batch("day", Arc::new(Date64Array::from(vec![value])));
         let schema = one_field("day", ArrowDataType::Date32, false);
-        let error = normalize_batch(batch, schema).unwrap_err();
+        let error = normalize_rows(batch, schema, 0).unwrap_err();
         assert_eq!(error.status, Status::InvalidData, "{value}");
         assert_eq!(
             error.message,
@@ -250,7 +250,7 @@ fn rejects_date64_values_outside_the_bigquery_calendar() {
         Arc::new(Date64Array::from(vec![-62_135_596_800_000, 253_402_214_400_000])),
     );
     let schema = one_field("day", ArrowDataType::Date32, false);
-    let normalized = normalize_batch(batch, schema).unwrap();
+    let normalized = normalize_rows(batch, schema, 0).unwrap();
     assert_eq!(
         normalized.column(0).as_primitive::<Date32Type>().values(),
         &[-719_162, 2_932_896]
@@ -264,7 +264,7 @@ fn a_date64_that_is_not_a_whole_day_is_refused_by_row() {
     let days = Date64Array::from(vec![Some(86_400_000), None, Some(-86_400_000 + 1)]);
     let batch = RecordBatch::try_new(one_field("day", ArrowDataType::Date64, true), vec![Arc::new(days)]).unwrap();
     let schema = one_field("day", ArrowDataType::Date32, true);
-    let error = super::normalize_rows(batch, schema, 40).unwrap_err();
+    let error = normalize_rows(batch, schema, 40).unwrap_err();
     assert_failure(
         &error,
         Status::InvalidData,
@@ -286,7 +286,7 @@ fn a_sliced_list_is_judged_only_by_the_values_its_offsets_address() {
     );
     let sliced = Arc::new(list.slice(1, 1)) as ArrayRef;
     let (batch, schema) = single_column_batch("days", sliced.clone());
-    let normalized = normalize_batch(batch, schema).unwrap();
+    let normalized = normalize_rows(batch, schema, 0).unwrap();
     assert!(Arc::ptr_eq(normalized.column(0), &sliced));
 }
 
@@ -313,7 +313,7 @@ fn nested_sliced_list_validation_preserves_batch_row_locations() {
         None,
     );
     let (batch, schema) = single_column_batch("records", Arc::new(outer.slice(1, 3)));
-    let error = super::normalize_rows(batch, schema, 100).unwrap_err();
+    let error = normalize_rows(batch, schema, 100).unwrap_err();
     assert_eq!(error.status, Status::InvalidData);
     assert_eq!(
         error.message,
@@ -348,7 +348,7 @@ fn values_behind_a_null_list_entry_are_never_validated() {
     let normalize = |column: ArrayRef| {
         let source = one_field("days", column.data_type().clone(), true);
         let batch = RecordBatch::try_new(source, vec![column]).unwrap();
-        let normalized = normalize_batch(batch, schema.clone()).unwrap();
+        let normalized = normalize_rows(batch, schema.clone(), 0).unwrap();
         normalized.column(0).clone()
     };
     let canonical = normalize(canonical);
@@ -375,7 +375,7 @@ fn sliced_lists_gather_visible_ranges_before_validating() {
         );
         let schema = one_field("days", list.data_type().clone(), true);
         let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(list.slice(1, 3))]).unwrap();
-        let normalized = normalize_batch(batch, schema);
+        let normalized = normalize_rows(batch, schema, 0);
         if visible == Some(2) {
             let normalized = normalized.unwrap();
             let list = normalized.column(0).as_list::<i32>();
@@ -409,7 +409,7 @@ fn value_domain_rejections_inside_a_list_name_the_batch_row() {
     let normalize = |column: ArrayRef| {
         let source = one_field("clock", column.data_type().clone(), false);
         let batch = RecordBatch::try_new(source, vec![column]).unwrap();
-        normalize_batch(batch, schema.clone()).unwrap_err()
+        normalize_rows(batch, schema.clone(), 0).unwrap_err()
     };
 
     // A canonical list passes its child through untouched, so an element index addresses the

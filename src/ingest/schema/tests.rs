@@ -14,7 +14,7 @@ use arrow_array::{
 use arrow_buffer::{IntervalDayTime, IntervalMonthDayNano, NullBuffer, OffsetBuffer, ScalarBuffer, i256};
 use arrow_schema::{DataType, Field, Fields, IntervalUnit, Schema, TimeUnit};
 
-use crate::ingest::normalize::normalize_batch;
+use crate::ingest::normalize::normalize_rows;
 use crate::rest::metadata::{Table, TableId};
 use crate::rest::model::{FieldElementType, TableFieldSchema, TableSchema};
 use crate::test_support::arrow::{bigquery_typed, decimal_array, range_bounds, typed as array_as};
@@ -48,7 +48,7 @@ fn created_table(schema: &Schema) -> adbc_core::error::Result<TableSchema> {
 /// `batch` normalized to the schema [`normalize_schema`] makes of its own.
 fn normalize_own(batch: RecordBatch) -> adbc_core::error::Result<RecordBatch> {
     let schema = Arc::new(normalize_schema(batch.schema_ref()).unwrap());
-    normalize_batch(batch, schema)
+    normalize_rows(batch, schema, 0)
 }
 
 fn column_as<T: Array + 'static>(batch: &RecordBatch, index: usize) -> &T {
