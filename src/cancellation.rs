@@ -306,7 +306,10 @@ impl OperationInner {
         lock(&self.job).take()
     }
 
-    /// Puts back a job whose cancel failed, for the next cancel or the operation's end to try again.
+    /// Puts back a job whose cancel failed, so that another cancel sends it again instead of finding
+    /// nothing to do and reporting success. The operation's end sends it too if it is yet to come.
+    /// Often it has come already, since the cancel released the thread that was executing: then
+    /// nothing is sent again, and the failure returned is all the caller learns.
     fn restore_job(&self, job: JobReference) {
         lock(&self.job).get_or_insert(job);
     }
