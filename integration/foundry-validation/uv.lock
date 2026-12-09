@@ -28,7 +28,7 @@ wheels = [
 [[package]]
 name = "adbc-drivers-validation"
 version = "0.1"
-source = { git = "https://github.com/adbc-drivers/validation.git?rev=11329243036669962f5cde215b2294223a6d5f44#11329243036669962f5cde215b2294223a6d5f44" }
+source = { git = "https://github.com/adbc-drivers/validation.git?rev=be81844a613410ef4497b1c9149a790382478d43#be81844a613410ef4497b1c9149a790382478d43" }
 dependencies = [
     { name = "adbc-driver-manager" },
     { name = "bidict" },
@@ -72,7 +72,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "adbc-driver-manager", specifier = "==1.13.0" },
-    { name = "adbc-drivers-validation", git = "https://github.com/adbc-drivers/validation.git?rev=11329243036669962f5cde215b2294223a6d5f44" },
+    { name = "adbc-drivers-validation", git = "https://github.com/adbc-drivers/validation.git?rev=be81844a613410ef4497b1c9149a790382478d43" },
 ]
 
 [[package]]
@@ -295,11 +295,11 @@ wheels = [
 
 [[package]]
 name = "sqlglot"
-version = "30.35.0"
+version = "30.39.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/e2/4d/4d544c0ecc71c6decd643297c9ca8150aaa3477e285ccc50bc7549b1eb04/sqlglot-30.35.0.tar.gz", hash = "sha256:cca0d94bd12026184b0ba9f0f9c78a34a932d730a598de7893de448debb0149d", size = 6295274, upload-time = "2026-11-24T20:15:24.424Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/71/cb/49c57a508972890775b2445c63c54ff485f62b220796a4fc2d2f47f4b058/sqlglot-30.39.0.tar.gz", hash = "sha256:75c0708eb7778fbbf0ea9c5f5d84fe91481f4d4426a79dc8722803e5b94726dd", size = 6353582, upload-time = "2026-12-08T17:53:39.061Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/13/4e/71e145862b2925aea5020d19fcf47a4a2683cf6a3ff5cdd1e296aad7e552/sqlglot-30.35.0-py3-none-any.whl", hash = "sha256:136757a9845f4225f25613b26fc4e778e679c7a40b15bcc9b84e61bfc50c6dd8", size = 846417, upload-time = "2026-11-24T20:15:22.11Z" },
+    { url = "https://files.pythonhosted.org/packages/31/5b/48126d2fbeaa541ee9717200ad991feccb489b656b83ce28e4a44b01a914/sqlglot-30.39.0-py3-none-any.whl", hash = "sha256:e64ceb1c7d7dc14958961bc36d307fbf1c645348701eac5287f395a0b2d5b894", size = 876706, upload-time = "2026-12-08T17:53:37.153Z" },
 ]
 
 [[package]]

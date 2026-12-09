@@ -151,6 +151,7 @@ and a custom logger. Its default includes errors.
 | Unfiltered `GetObjects` or `GetStatistics` | The current catalog, else `bigquery.project_id` | The project the client was built with |
 | `AdbcConnectionCancel` with nothing running | `INVALID_STATE`, as adbc.h specifies | `OK` |
 | `GetInfo` with a non-NULL, zero-length `info_codes` | No rows | Every code |
+| `GetInfo` schema and catalog terms (529, 531) | `dataset`, `project` | `Dataset`, `Project` |
 
 ### G85. Statement lifecycle and ingest options
 
