@@ -228,9 +228,9 @@ fn write_element_type(sql: &mut String, field: &TableFieldSchema, ddl: bool) -> 
     Some(())
 }
 
-/// The Arrow metadata one converted BigQuery field carries: this driver's `BIGQUERY:*` keys, the
-/// Go driver's legacy spellings of the same values, and the column properties BigQuery reported.
-/// Each property key is present only where BigQuery reported a value.
+/// The Arrow metadata one converted BigQuery field carries: the `BIGQUERY:*` keys, unprefixed keys
+/// that other clients already read, and the column properties BigQuery reported. Each property key
+/// is present only where BigQuery reported a value.
 fn field_metadata(field: &TableFieldSchema, kind: BigQueryType, rich_type: &str) -> Result<Metadata> {
     if field.max_length < 0 || (field.max_length > 0 && !matches!(kind, BigQueryType::String | BigQueryType::Bytes)) {
         return Err(invalid_data(format!(
@@ -241,9 +241,9 @@ fn field_metadata(field: &TableFieldSchema, kind: BigQueryType, rich_type: &str)
 
     let mut metadata = Metadata::new()
         .with(metadata::TYPE, rich_type)
-        // The Go driver's legacy spelling: the REST type name exactly as BigQuery reported it
-        // (`INTEGER`, `FLOAT`, `BOOLEAN`, `RECORD`, ...). dbt 2.0 parses `Type`, `Repeated`,
-        // and `Description` to reconstruct composite type strings and column comments.
+        // The REST type name exactly as BigQuery reported it (`INTEGER`, `FLOAT`, `BOOLEAN`,
+        // `RECORD`, ...). dbt 2.0 parses `Type`, `Repeated`, and `Description` to reconstruct
+        // composite type strings and column comments.
         .with("Type", field.r#type.clone());
     if let Some(description) = field.description.as_ref().filter(|description| !description.is_empty()) {
         metadata.insert("Description".to_owned(), description.clone());
@@ -251,7 +251,6 @@ fn field_metadata(field: &TableFieldSchema, kind: BigQueryType, rich_type: &str)
     insert_extension_metadata(kind, &mut metadata);
     if field.max_length > 0 {
         let max_length = field.max_length.to_string();
-        // `MaxLength` is the Go driver's key for the same value.
         metadata.insert("MaxLength".to_owned(), max_length.clone());
         metadata.insert(metadata::MAX_LENGTH.to_owned(), max_length);
     }
@@ -267,7 +266,7 @@ fn field_metadata(field: &TableFieldSchema, kind: BigQueryType, rich_type: &str)
     {
         metadata.insert("Collation".to_owned(), collation.to_owned());
     }
-    // BigQuery's own `{"names":[...]}`, where Go writes its client struct's `{"Names":[...]}`.
+    // As BigQuery spells them: `{"names":[...]}`.
     if let Some(policy_tags) = field
         .policy_tags
         .as_ref()

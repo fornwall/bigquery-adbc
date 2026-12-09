@@ -220,7 +220,7 @@ mod tests {
 
     /// Query and ingest options have statement overrides; metadata options do not.
     #[test]
-    fn connection_options_have_statement_overrides_except_for_metadata() {
+    fn only_metadata_options_lack_statement_overrides() {
         for &option in BigQueryConnectionOption::ALL {
             assert_eq!(
                 BigQueryStatementOption::from_name(option.as_str()).map(BigQueryStatementOption::as_str),

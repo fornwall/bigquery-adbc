@@ -28,7 +28,7 @@ fn rescale(column: &ArrayRef, field: &Field) -> Result<ArrayRef> {
 }
 
 #[test]
-fn a_wider_decimal_narrows_exactly_into_its_columns_shape() {
+fn a_wider_decimal_narrows_exactly() {
     let column = decimal128(vec![Some(1_230_000_000), None, Some(-99_999_999_990_000_000)], 38, 9);
     let narrowed = rescale(&column, &Field::new("amount", DataType::Decimal128(10, 2), true)).unwrap();
     let narrowed = narrowed.as_primitive::<Decimal128Type>();
@@ -40,7 +40,7 @@ fn a_wider_decimal_narrows_exactly_into_its_columns_shape() {
 }
 
 #[test]
-fn a_value_that_does_not_fit_its_columns_shape_is_refused_by_row() {
+fn a_misfit_decimal_is_refused_by_row() {
     let field = Field::new("amount", DataType::Decimal128(10, 2), true);
     for (value, reason) in [
         (
@@ -64,7 +64,7 @@ fn a_value_that_does_not_fit_its_columns_shape_is_refused_by_row() {
 }
 
 #[test]
-fn an_element_keeps_its_declared_shape_on_its_full_scale_wire_type() {
+fn a_list_element_keeps_its_declared_shape() {
     let wire = declaring(DataType::Decimal128(38, 9), 10, 2);
     let column = decimal128(vec![Some(123)], 10, 2);
     let widened = rescale(&column, &wire).unwrap();
@@ -99,7 +99,7 @@ fn decimals_cross_widths_both_ways() {
 }
 
 #[test]
-fn a_declared_bignumeric_76_38_is_bounded_by_its_precision() {
+fn a_declared_bignumeric_76_38_is_bounded() {
     let ten = i256::from_i128(10);
     // A value with `digits` integer digits, 2 followed by zeroes.
     let column = |digits: u32| -> ArrayRef {
@@ -126,7 +126,7 @@ fn a_declared_bignumeric_76_38_is_bounded_by_its_precision() {
 }
 
 #[test]
-fn unchanged_decimal_scales_share_values_and_preserve_sliced_nulls() {
+fn unchanged_decimal_scales_share_values() {
     let numeric = decimal128(vec![Some(0), Some(123), None, Some(-456)], 38, 2).slice(1, 3);
     let bignumeric = decimal_array(
         Decimal256Array::from(vec![
@@ -156,7 +156,7 @@ fn unchanged_decimal_scales_share_values_and_preserve_sliced_nulls() {
 }
 
 #[test]
-fn narrower_decimal_metadata_retains_the_wire_array_after_validation() {
+fn narrower_decimal_metadata_reuses_the_array() {
     let values = arrow_buffer::ScalarBuffer::from(vec![0, 1_230_000_000, i128::MAX, -4_560_000_000]);
     let column = decimal_array(
         Decimal128Array::new(

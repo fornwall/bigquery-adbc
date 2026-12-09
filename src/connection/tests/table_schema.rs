@@ -1,5 +1,5 @@
-//! `table_schema.rs`: `get_table_schema`, the Go-driver metadata keys it populates, and the
-//! table reference its three components resolve to.
+//! `table_schema.rs`: `get_table_schema`, the metadata keys it populates, and the table reference
+//! its three components resolve to.
 
 use super::*;
 use arrow_schema::Metadata;
@@ -8,7 +8,7 @@ use arrow_schema::Metadata;
 /// types, including inside STRUCTs and arrays. Pin the units and zones independently as well:
 /// agreement alone would miss all three paths returning the same incorrect type.
 #[test]
-fn temporal_schemas_agree_across_table_description_and_execution() {
+fn described_and_executed_temporals_agree() {
     use arrow_array::{ListArray, StructArray, TimestampMicrosecondArray};
     use arrow_schema::{DataType, FieldRef, TimeUnit};
 
@@ -113,10 +113,10 @@ fn temporal_schemas_agree_across_table_description_and_execution() {
 
 /// The dbt 2.0 contract: a missing table is NOT_FOUND, never a generic error, and dbt 2.0 matches
 /// its `404 Not Found:` text. Only BigQuery's `invalid` reason says the name cannot be a table ID
-/// (see `table_metadata_errors_keep_the_not_found_spelling_dbt_matches`); any other 400 is a
+/// (see `missing_table_errors_say_404_not_found`); any other 400 is a
 /// request the driver got wrong, which must not read as a missing table.
 #[test]
-fn get_table_schema_reports_only_a_missing_table_as_not_found() {
+fn only_a_missing_table_is_not_found() {
     for (code, reason, status) in [
         (404, "notFound", Status::NotFound),
         (400, "invalidParameter", Status::InvalidArguments),
@@ -136,7 +136,7 @@ fn get_table_schema_reports_only_a_missing_table_as_not_found() {
 /// `tables.get` omits `schema` for a table created without columns, which has an empty schema. A
 /// view omits it when its SQL no longer compiles, which is reported rather than hidden.
 #[test]
-fn a_table_without_columns_has_an_empty_schema_and_a_broken_view_is_an_error() {
+fn only_a_broken_view_lacks_a_schema() {
     let (endpoint, requests) = capture_requests(vec![(200, json!({"type": "TABLE"})), (200, json!({"type": "VIEW"}))]);
     let connection = anonymous_connection_at(&endpoint);
     let schema = connection.get_table_schema(None, Some("dataset"), "empty").unwrap();
@@ -153,7 +153,7 @@ fn a_table_without_columns_has_an_empty_schema_and_a_broken_view_is_an_error() {
 /// Fields and the schema itself carry the metadata dbt 2.0 reconstructs table
 /// configuration from, in the exact key spellings and value formats it parses.
 #[test]
-fn get_table_schema_populates_go_driver_metadata() {
+fn get_table_schema_describes_the_table() {
     let (endpoint, request) = capture_requests(vec![(
         200,
         json!({
@@ -226,7 +226,7 @@ fn get_table_schema_populates_go_driver_metadata() {
 /// Describing a relation needs its configuration, while statistics need a separate storage
 /// accounting lookup. Using BASIC for the former must not change the latter's reported values.
 #[test]
-fn table_schema_and_statistics_request_the_metadata_each_consumes() {
+fn schema_and_statistics_request_their_own_fields() {
     let (endpoint, requests) = capture_requests(vec![
         (
             200,
@@ -283,7 +283,7 @@ fn table_schema_and_statistics_request_the_metadata_each_consumes() {
 }
 
 #[test]
-fn view_and_external_table_metadata_use_the_go_driver_keys() {
+fn view_and_external_table_metadata_keys() {
     let view =
         Table::decode(br#"{"type": "VIEW", "view": {"query": "SELECT 1 AS x", "useLegacySql": false}}"#).unwrap();
     assert_eq!(
@@ -357,7 +357,7 @@ fn view_and_external_table_metadata_use_the_go_driver_keys() {
 /// `get_table_schema`'s three components each come from the argument when it is given and from
 /// the connection or database default when it is not.
 #[test]
-fn table_reference_uses_explicit_or_configured_components() {
+fn table_references_take_configured_components() {
     let configured = project("configured");
     for (catalog, db_schema, expected) in [
         (Some("explicit"), Some("dataset"), ("explicit", "dataset", "table")),
@@ -401,7 +401,7 @@ fn table_reference_uses_explicit_or_configured_components() {
 /// A bad argument is `INVALID_ARGUMENTS`; an absent component is `INVALID_STATE`, as an unset
 /// ingest target or query project is, and the message names the options that would supply it.
 #[test]
-fn table_reference_refusals_name_the_options_that_would_supply_the_component() {
+fn an_unqualified_table_names_the_missing_option() {
     let configured = project("project");
     for (configured_project, catalog, db_schema, table_name, expected) in [
         (

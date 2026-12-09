@@ -156,7 +156,7 @@ mod tests {
 
     /// A matcher that reconsidered every `%` would take exponential time on these inputs.
     #[test]
-    fn a_pathological_pattern_does_not_backtrack_exponentially() {
+    fn patterns_do_not_backtrack_exponentially() {
         let value = "a".repeat(50_000);
         assert!(!SqlPattern::new("%a%a%a%a%a%a%b").matches(&value));
         assert!(SqlPattern::new("%a%a%a%a%a%a%a").matches(&value));
@@ -164,7 +164,7 @@ mod tests {
     }
 
     #[test]
-    fn greedy_matching_agrees_with_exhaustive_backtracking() {
+    fn greedy_matching_agrees_with_backtracking() {
         fn exhaustive(pattern: &[char], value: &[char]) -> bool {
             match (pattern, value) {
                 ([], []) => true,

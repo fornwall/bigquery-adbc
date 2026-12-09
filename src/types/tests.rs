@@ -77,7 +77,7 @@ fn range_metadata_names_its_element_type() {
 /// Parameters and ingest share one RANGE shape rule: exactly `start` and `end`, each of an Arrow
 /// type that maps to the element type, in any unit or zone the value conversion accepts.
 #[test]
-fn range_fields_need_start_and_end_bounds_of_the_element_type() {
+fn range_bounds_have_the_element_type() {
     use crate::test_support::arrow::range_bounds;
 
     let range = |rich_type: &str, fields: Fields| {
@@ -142,7 +142,7 @@ fn every_spelling_round_trips_to_its_own_type() {
 }
 
 #[test]
-fn rest_only_spellings_are_not_googlesql_and_name_their_replacement() {
+fn rest_spellings_name_their_googlesql_type() {
     for (rest, googlesql) in [
         ("INTEGER", "INT64"),
         ("FLOAT", "FLOAT64"),
@@ -174,7 +174,7 @@ fn string_typed_metadata_annotates_json_and_geography() {
 /// A name the driver has no type for is unimplemented; a known type this field cannot be is a
 /// mismatch. A composite on a scalar Arrow field, bare or parameterized, is the latter.
 #[test]
-fn composite_metadata_on_a_scalar_field_is_a_mismatch_not_a_missing_type() {
+fn composite_metadata_on_a_scalar_is_a_mismatch() {
     let resolve = |rich_type: &str| {
         let field = bigquery_typed(Field::new("value", DataType::Int64, true), rich_type);
         scalar_arrow_field_type(&DataType::Int64, &field, PARAMETER_FIELD).unwrap_err()
@@ -197,7 +197,7 @@ fn composite_metadata_on_a_scalar_field_is_a_mismatch_not_a_missing_type() {
 
 /// Ingest normalization and query result decoding must reach the same Arrow layout for a type.
 #[test]
-fn the_canonical_scalar_table_answers_for_every_physical_scalar_type() {
+fn every_physical_scalar_has_a_canonical_type() {
     for (data_type, expected) in [
         (DataType::Utf8View, DataType::Utf8),
         (DataType::LargeBinary, DataType::Binary),
@@ -275,7 +275,7 @@ fn decimal_metadata_chooses_the_type() {
 }
 
 #[test]
-fn canonical_arrow_types_cover_every_scalar_type_and_range_element() {
+fn canonical_arrow_types_cover_every_scalar() {
     for kind in BigQueryType::ALL {
         assert_eq!(kind.canonical_data_type().is_some(), kind.is_scalar(), "{kind:?}");
     }
@@ -302,7 +302,7 @@ fn an_empty_arrow_timezone_is_unzoned() {
 
 /// The location chain renders the root, then each element and field descended into, in order.
 #[test]
-fn a_value_location_renders_its_root_and_every_step_below_it() {
+fn a_value_location_renders_every_step() {
     let root = ValueAt::Root(&"bound BigQuery parameter 0 \"orders\" at row 7");
     assert_eq!(root.to_string(), "bound BigQuery parameter 0 \"orders\" at row 7");
     let element = root.element(3);

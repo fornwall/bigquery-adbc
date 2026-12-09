@@ -128,7 +128,7 @@ fn info_filters_and_ignores_unknown_codes() {
 }
 
 // That `get_objects` reports only these types is tested on returned rows by
-// `objects_report_only_the_table_types_get_table_types_advertises`, since a `tables.get`
+// `objects_report_advertised_table_types`, since a `tables.get`
 // description carries its own un-normalized `type`.
 
 #[test]

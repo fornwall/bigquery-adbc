@@ -1,4 +1,4 @@
-//! The dbt fork's opt-in literal GetObjects filters and their direct metadata lookups.
+//! `bigquery.get_objects.disable_wildcards`: literal GetObjects filters and their direct lookups.
 
 use super::*;
 use crate::options::BigQueryConnectionOption;
@@ -7,9 +7,9 @@ use crate::test_support::options::set_option;
 const OPTION: BigQueryConnectionOption = BigQueryConnectionOption::GetObjectsDisableWildcards;
 
 /// Changing the option on an existing connection switches between the ADBC pattern walk and
-/// a single dataset lookup, including for the underscores used in dbt dataset names.
+/// a single dataset lookup, including for names with underscores.
 #[test]
-fn disabling_wildcards_switches_schema_discovery_to_exact_lookups() {
+fn literal_schema_filters_use_exact_lookups() {
     let (endpoint, requests) = capture_requests(vec![
         (200, json!({})),
         (
@@ -47,7 +47,7 @@ fn disabling_wildcards_switches_schema_discovery_to_exact_lookups() {
 /// The literal mode reaches all levels and preserves depth and skip-table-metadata semantics.
 /// An exact table proves its dataset exists, so neither a dataset nor a table listing is needed.
 #[test]
-fn literal_table_and_column_filters_preserve_depth_and_metadata_options() {
+fn literal_filters_work_at_every_depth() {
     for depth in [ObjectDepth::Tables, ObjectDepth::Columns, ObjectDepth::All] {
         for skip in ["true", "false"] {
             for column_filter in [Some("column_%"), Some(r"column\_%"), None] {
@@ -145,7 +145,7 @@ fn literal_catalog_filters_do_not_expand_wildcards() {
 }
 
 #[test]
-fn disabling_wildcards_keeps_unfiltered_dataset_and_table_listings() {
+fn literal_filters_keep_unfiltered_listings() {
     for schema_filter in [None, Some("a_b")] {
         let mut responses = Vec::new();
         if schema_filter.is_none() {
@@ -181,7 +181,7 @@ fn disabling_wildcards_keeps_unfiltered_dataset_and_table_listings() {
 /// Literal misses retain discovery's empty-result semantics, while permission failures remain
 /// errors. Percent signs in direct request paths must be encoded rather than reinterpreted.
 #[test]
-fn literal_dataset_filters_preserve_empty_and_missing_results_and_permission_errors() {
+fn literal_dataset_filters_keep_each_outcome() {
     for (name, code) in [("", 200), ("a_b%", 404), ("a_b", 403)] {
         let responses = if name.is_empty() {
             Vec::new()
@@ -209,7 +209,7 @@ fn literal_dataset_filters_preserve_empty_and_missing_results_and_permission_err
 
 /// Statistics shares the catalog, dataset and table walkers, but does not opt into this option.
 #[test]
-fn disabling_object_wildcards_does_not_change_statistics_filters() {
+fn statistics_filters_stay_patterns() {
     let (endpoint, requests) = capture_requests(vec![
         ok(json!({"datasets": [{"datasetReference": {"datasetId": "axb"}}]})),
         (200, json!({"tables": [listed_table("t123")]})),

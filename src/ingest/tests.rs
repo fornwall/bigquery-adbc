@@ -239,7 +239,7 @@ fn refusing_commit() -> MockPlan {
 }
 
 #[test]
-fn a_failed_create_retains_the_table_and_reports_how_to_retry() {
+fn a_failed_create_says_how_to_retry() {
     // The source fails after the first batch was written. A DROP job would receive a valid
     // answer too, so the request count detects accidental cleanup.
     let (outcome, requests, storage) = ingest_against_mocks(
@@ -288,7 +288,7 @@ fn a_failed_create_retains_the_table_and_reports_how_to_retry() {
 /// A `create` whose commit ended without BigQuery's verdict may have committed every row, so
 /// it names the table it kept but suggests no append, which could write each row twice.
 #[test]
-fn a_create_whose_commit_outcome_is_unknown_suggests_no_append() {
+fn an_unknown_create_outcome_suggests_no_append() {
     let (outcome, _requests, storage) = ingest_against_mocks(
         vec![ok(json!({})), ddl_answer()],
         MockPlan {
@@ -315,7 +315,7 @@ fn a_create_whose_commit_outcome_is_unknown_suggests_no_append() {
 /// A `replace` whose schema differs recreates the target before uploading, so a failure after
 /// that, while uploading or at the commit, has to say the old table and its rows are gone.
 #[test]
-fn a_replace_that_fails_after_recreating_the_target_says_its_old_rows_are_gone() {
+fn a_failed_replace_says_the_old_rows_are_gone() {
     let differing = table(&json!([{"name": "other", "type": "STRING", "mode": "NULLABLE"}]));
     for (plan, reader, status, cause) in [
         (
@@ -352,7 +352,7 @@ fn a_replace_that_fails_after_recreating_the_target_says_its_old_rows_are_gone()
 /// first chunk of the first batch, which is normalized a chunk at a time, and a schema that
 /// leaves no room for rows. The staged answers would let a premature mutation through.
 #[test]
-fn data_too_large_to_append_is_refused_before_the_target_changes() {
+fn oversized_data_is_refused_before_table_changes() {
     let differing = table(&json!([{"name": "other", "type": "STRING", "mode": "NULLABLE"}]));
     let oversized_row = {
         let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Utf8, false)]));
@@ -416,7 +416,7 @@ fn data_too_large_to_append_is_refused_before_the_target_changes() {
 /// ingest it validates would. Only an append reads its target first, since the target's columns
 /// can settle the schema it writes under.
 #[test]
-fn a_dry_run_refuses_a_schema_too_large_for_any_append() {
+fn a_dry_run_refuses_an_oversized_schema() {
     let schema = Schema::new_with_metadata(
         vec![Field::new("id", DataType::Int64, false)],
         HashMap::from([("pandas".to_owned(), "x".repeat(10_000_000))]),
@@ -444,7 +444,7 @@ fn a_dry_run_refuses_a_schema_too_large_for_any_append() {
 /// cancel, a rejected insert or a lost process destroys it. This is the dbt full-refresh path
 /// for changed columns.
 #[test]
-fn replacing_a_mismatched_table_never_deletes_it_first() {
+fn a_mismatched_replace_never_deletes_first() {
     let existing = table(&json!([{"name": "id", "type": "STRING", "mode": "NULLABLE"}]));
     let bound = table_schema([
         field_mode("id", "INTEGER", "REQUIRED"),
@@ -466,7 +466,7 @@ fn replacing_a_mismatched_table_never_deletes_it_first() {
 
 /// A refused replace names the target, and leaves it standing.
 #[test]
-fn a_refused_replace_names_the_target_it_could_not_replace() {
+fn a_refused_replace_names_the_target() {
     let existing = table(&json!([{"name": "id", "type": "STRING", "mode": "NULLABLE"}]));
     let bound = table_schema([field_mode("id", "INTEGER", "REQUIRED")]);
     let refusal = json!({"error": {"code": 403, "message": "Permission denied on table"}});
@@ -486,7 +486,7 @@ fn a_refused_replace_names_the_target_it_could_not_replace() {
 /// to cancel. A cancel that came before the statement was sent changed nothing, and its
 /// failure says nothing more.
 #[test]
-fn a_replace_cancelled_once_its_statement_was_sent_warns_that_the_old_rows_may_be_gone() {
+fn a_cancelled_replace_warns_about_the_old_rows() {
     type Statement = fn(&IngestContext<'_>) -> adbc_core::error::Result<()>;
     let recreate: Statement = |context| {
         target(context, IngestMode::Replace).recreate(&table_schema([field_mode("id", "INTEGER", "REQUIRED")]))
@@ -547,7 +547,7 @@ fn a_replace_cancelled_once_its_statement_was_sent_warns_that_the_old_rows_may_b
 /// a `replace` whose `TRUNCATE` went unanswered, with its new rows still uncommitted, cannot
 /// let the caller believe the old rows stand.
 #[test]
-fn a_truncate_without_an_answer_warns_that_the_old_rows_may_be_gone() {
+fn a_lost_truncate_warns_about_the_old_rows() {
     let (endpoint, captured) = capture_requests_gated(vec![ddl_answer()], || false);
     let failure = at_bigquery(&endpoint, |context| target(context, IngestMode::Replace).truncate(None)).unwrap_err();
     captured.join().unwrap();
@@ -568,7 +568,7 @@ fn a_truncate_without_an_answer_warns_that_the_old_rows_may_be_gone() {
 /// and the failure says the new rows went uncommitted, ahead of the job's console link once the
 /// job is known.
 #[test]
-fn a_truncate_bigquery_stops_leaves_the_replace_uncommitted() {
+fn a_stopped_truncate_commits_nothing() {
     let matching = table(&json!([{"name": "id", "type": "INTEGER", "mode": "REQUIRED"}]));
     let stopped = json!({
         "reason": "stopped",
@@ -622,7 +622,7 @@ fn a_truncate_bigquery_stops_leaves_the_replace_uncommitted() {
 /// accepts it and creates a table with no schema, which no query can read and no later
 /// ingest can append to.
 #[test]
-fn an_ingest_with_no_columns_is_refused_before_any_request() {
+fn an_ingest_without_columns_is_refused() {
     let schema = Arc::new(Schema::empty());
     for mode in MODES {
         let options = target_options(mode);
@@ -647,7 +647,7 @@ fn an_ingest_with_no_columns_is_refused_before_any_request() {
 /// Write fails every append carrying one, after `create` has made the table. Repeated
 /// DATE, DATETIME and TIME, and timestamps inside an array of structs, are not refused.
 #[test]
-fn an_array_of_timestamps_is_refused_before_any_request() {
+fn an_array_of_timestamps_sends_no_request() {
     let timestamp = DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()));
     let list = |item: DataType| DataType::new_list(item, true);
     let record =
@@ -728,7 +728,7 @@ fn an_array_of_timestamps_is_refused_before_any_request() {
 /// Cancel reaches the table setup an ingest runs before its first append: a cancelled ingest
 /// sends none of `get_table`, `insert_table` or the DDL a `replace` runs.
 #[test]
-fn cancelling_an_ingest_stops_its_table_setup_requests() {
+fn cancelling_an_ingest_stops_its_table_setup() {
     for mode in [IngestMode::Create, IngestMode::Append, IngestMode::Replace] {
         let (endpoint, captured) = capture_requests(Vec::new());
         let runtime = new_runtime().unwrap();
@@ -769,7 +769,7 @@ fn a_target_created_concurrently_is_planned_again() {
 /// An append of a column pandas typed `Null` (it holds only nulls) fills the table's column of
 /// that name with NULLs, reading the table once, both to type the column and to plan.
 #[test]
-fn an_all_null_column_is_appended_as_the_tables_column() {
+fn a_null_column_is_appended_as_the_tables_type() {
     let existing = table(&json!([
         {"name": "id", "type": "INTEGER", "mode": "REQUIRED"},
         {"name": "note", "type": "STRING", "mode": "NULLABLE"},
@@ -794,7 +794,7 @@ fn an_all_null_column_is_appended_as_the_tables_column() {
 /// target's absence as `NOT_FOUND`, and a column it lacks as the `ALREADY_EXISTS` of a
 /// schema mismatch, not as an untypable `Null`. A dry run reports the same.
 #[test]
-fn an_all_null_column_without_a_column_to_fill_reports_the_target() {
+fn a_null_column_needs_a_table_column() {
     let lacking = table(&json!([{"name": "id", "type": "INTEGER", "mode": "NULLABLE"}]));
     let batch = RecordBatch::try_from_iter([
         ("id", Arc::new(Int64Array::from(vec![1])) as ArrayRef),
@@ -859,7 +859,7 @@ fn an_all_null_column_creates_no_table() {
 /// A target that is not a table is the refusal an append reports, before its columns are used to
 /// type the bound data, which a snapshot's REQUIRED column would refuse for an all-null field.
 #[test]
-fn an_append_into_a_snapshot_names_the_target_before_its_columns() {
+fn an_append_into_a_snapshot_is_refused() {
     let mut snapshot = table(&json!([{"name": "id", "type": "INTEGER", "mode": "REQUIRED"}]));
     snapshot["type"] = json!("SNAPSHOT");
     let batch = RecordBatch::try_from_iter([("id", Arc::new(NullArray::new(1)) as ArrayRef)]).unwrap();
@@ -902,7 +902,7 @@ fn an_append_into_a_mismatched_table_reads_no_rows() {
 /// preparing the target. An append into an existing table changes nothing before its commit, so
 /// it normalizes each row once, as it is sent.
 #[test]
-fn only_an_ingest_that_changes_its_target_checks_its_first_batch_first() {
+fn first_batches_are_checked_before_table_changes() {
     let existing = table(&json!([{"name": "id", "type": "INTEGER", "mode": "REQUIRED"}]));
     for (mode, responses, normalized_rows) in [
         (IngestMode::Append, vec![ok(existing.clone())], 1),
@@ -922,7 +922,7 @@ fn only_an_ingest_that_changes_its_target_checks_its_first_batch_first() {
 /// An append finds a refused value as it sends the row, after the rows before it are on the
 /// stream, and abandons the stream without committing or touching the table.
 #[test]
-fn an_append_refuses_a_value_past_its_first_request_without_committing() {
+fn a_later_bad_value_commits_nothing() {
     let existing = table(&json!([
         {"name": "label", "type": "STRING", "mode": "NULLABLE"},
         {"name": "day", "type": "DATE", "mode": "NULLABLE"},
@@ -954,7 +954,7 @@ fn an_append_refuses_a_value_past_its_first_request_without_committing() {
 /// Create mode skips the preflight read, so the insert's conflict has to give the remedy the
 /// preflight would have, while keeping the service's reason and HTTP status as details.
 #[test]
-fn a_create_over_an_existing_table_names_the_modes_that_write_into_it() {
+fn a_create_over_a_table_names_the_other_modes() {
     let conflict = json!({"error": {
         "code": 409,
         "message": "Already Exists: Table project:dataset.events",
@@ -991,7 +991,7 @@ fn a_create_over_an_existing_table_names_the_modes_that_write_into_it() {
 /// have created the target, after which a `create` retry would only meet it: the failure says so
 /// and names the mode that writes either way. A refusal created nothing and says nothing more.
 #[test]
-fn a_create_without_a_verdict_says_the_table_may_exist() {
+fn a_lost_create_says_the_table_may_exist() {
     let schema = table_schema([field_mode("id", "INTEGER", "NULLABLE")]);
     let create = |context: &IngestContext<'_>, mode| target(context, mode).prepare(&schema, TablePlan::Create);
     for (mode, answer, remedies) in [
@@ -1121,7 +1121,7 @@ fn ingest_from(
 }
 
 #[test]
-fn the_first_ingest_batch_is_released_before_reading_more_input() {
+fn the_first_batch_is_released_early() {
     let schema = ingest_schema();
     let array = Arc::new(Int64Array::from(vec![1; 1024 * 1024]).slice(0, 2));
     assert_eq!(array.get_buffer_memory_size(), 8 * 1024 * 1024);
@@ -1162,7 +1162,7 @@ fn the_first_ingest_batch_is_released_before_reading_more_input() {
 /// replay it and its queued successors at their original offsets, and absorb the `ALREADY_EXISTS`
 /// for the landed one. The mock's row count at finalize catches any double write.
 #[test]
-fn a_torn_append_stream_reattaches_and_finalizes_the_appended_rows() {
+fn a_torn_append_stream_reattaches() {
     let (outcome, mock) = ingest(MockPlan {
         tear_append_after: Some(3),
         ..MockPlan::default()
@@ -1185,7 +1185,7 @@ fn a_torn_append_stream_reattaches_and_finalizes_the_appended_rows() {
 /// driver with nothing to drop. The mock holds the refusal until a successor arrives (see
 /// `MockPlan::reject_at`), so that record is complete when the driver returns.
 #[test]
-fn a_rejected_append_is_reported_rather_than_its_successors_rejections() {
+fn the_first_rejected_append_is_the_one_reported() {
     let (outcome, mock) = ingest(MockPlan {
         reject_at: Some((ROWS_PER_BATCH, INVALID_ARGUMENT)),
         ..MockPlan::default()
@@ -1206,7 +1206,7 @@ fn a_rejected_append_is_reported_rather_than_its_successors_rejections() {
 /// An append refused with a transient status is replayed at its own offset, together with
 /// the successors the refusal pushed past the stream's cursor, and every row lands once.
 #[test]
-fn a_transiently_refused_append_is_replayed_exactly_once() {
+fn a_transient_refusal_is_replayed_once() {
     let (outcome, mock) = ingest(MockPlan {
         reject_at: Some((ROWS_PER_BATCH, ABORTED)),
         ..MockPlan::default()
@@ -1219,7 +1219,7 @@ fn a_transiently_refused_append_is_replayed_exactly_once() {
 }
 
 #[test]
-fn initial_and_pipelined_appends_stop_after_three_retries() {
+fn appends_stop_after_three_retries() {
     for offset in [0, ROWS_PER_BATCH] {
         let (outcome, mock) = ingest(MockPlan {
             repeat_append_refusal: Some((offset, UNAVAILABLE)),
@@ -1248,7 +1248,7 @@ fn already_exists_on_a_first_send_is_reported() {
 }
 
 #[test]
-fn a_reader_failure_does_not_wait_for_a_stalled_append() {
+fn a_reader_failure_ends_a_stalled_append() {
     let runtime = new_runtime().unwrap();
     let schema = ingest_schema();
     let gate = Arc::new((Notify::new(), Notify::new()));
@@ -1285,7 +1285,7 @@ fn a_reader_failure_does_not_wait_for_a_stalled_append() {
 }
 
 #[test]
-fn failed_finalize_attempts_cleanup_and_preserves_the_original_error() {
+fn a_failed_finalize_keeps_the_original_error() {
     for cleanup_fails in [false, true] {
         let mut finalize_refusals = vec![INVALID_ARGUMENT];
         if cleanup_fails {
@@ -1309,7 +1309,7 @@ fn failed_finalize_attempts_cleanup_and_preserves_the_original_error() {
 /// The stream's first append is sent alone, so it carries about 1 MB rather than a full
 /// request; the rest of the batch then fills requests of their usual size.
 #[test]
-fn the_first_append_is_small_and_later_ones_fill_their_requests() {
+fn appends_grow_after_the_first() {
     const ROWS: i64 = 300_000;
 
     let schema = ingest_schema();
@@ -1334,7 +1334,7 @@ fn the_first_append_is_small_and_later_ones_fill_their_requests() {
 }
 
 #[test]
-fn rejected_rows_keep_the_input_offset_and_are_never_replayed() {
+fn rejected_rows_are_never_replayed() {
     let (outcome, mock) = ingest(MockPlan {
         reject_at: Some((ROWS_PER_BATCH, INVALID_ARGUMENT)),
         rejected_rows: vec![
@@ -1357,7 +1357,7 @@ fn rejected_rows_keep_the_input_offset_and_are_never_replayed() {
 /// A row the driver refuses in a later batch is named by its row in the whole bound stream, as
 /// BigQuery's own row errors are, not by its row in that batch.
 #[test]
-fn a_row_refused_in_a_later_batch_is_named_by_its_stream_row() {
+fn a_refused_row_is_named_by_its_stream_row() {
     let day = Arc::new(Date32Array::from(vec![0, 3_000_000])) as ArrayRef;
     let label = Arc::new(StringArray::from(vec!["x".to_owned(), "x".repeat(10_000_000)]));
     for (column, cause) in [
@@ -1376,7 +1376,7 @@ fn a_row_refused_in_a_later_batch_is_named_by_its_stream_row() {
 }
 
 #[test]
-fn a_lost_commit_response_is_retried_without_duplicating_rows() {
+fn a_lost_commit_response_duplicates_no_rows() {
     let (outcome, mock) = ingest(MockPlan {
         lose_commit_response: true,
         commit_errors: Some(vec![
@@ -1391,7 +1391,7 @@ fn a_lost_commit_response_is_retried_without_duplicating_rows() {
 }
 
 #[test]
-fn ingest_options_name_the_target_over_the_statement_defaults() {
+fn ingest_options_override_statement_defaults() {
     let default_project = ProjectIdentifier::try_new("default-project").unwrap();
     let explicit_project = ProjectIdentifier::try_new("explicit-project").unwrap();
     let mut options = IngestOptions {

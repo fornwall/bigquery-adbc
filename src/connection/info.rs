@@ -21,8 +21,8 @@ pub(super) const MATERIALIZED_VIEW: &str = "MATERIALIZED_VIEW";
 pub(super) const SNAPSHOT: &str = "SNAPSHOT";
 pub(super) const TABLE_TYPES: [&str; 5] = [TABLE, VIEW, EXTERNAL, MATERIALIZED_VIEW, SNAPSHOT];
 
-/// The BigQuery client library release the driver is built against, reported as the vendor
-/// version like the Go driver reports its `cloud.google.com/go/bigquery` dependency.
+/// The vendor version: BigQuery publishes none of its own, so this is the client library release
+/// the driver is built against.
 ///
 /// Kept in lockstep with the `google-cloud-bigquery` pin in `Cargo.toml` by hand;
 /// `vendor_version_matches_the_pinned_client_library` fails when the pin moves without this.
@@ -30,8 +30,8 @@ const VENDOR_VERSION: &str = "google-cloud-bigquery 0.20.0";
 
 enum InfoValue {
     String(&'static str),
-    /// The linked Arrow crate's version with a `v` prefix, the module-version form Go drivers
-    /// report and Driver Foundry's `test_get_info_arrow_version` requires.
+    /// The linked Arrow crate's version with a `v` prefix, the form the ADBC Driver Foundry's
+    /// validation suite requires.
     DriverArrowVersion,
     Bool(bool),
     Int64(i64),

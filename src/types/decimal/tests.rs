@@ -6,7 +6,7 @@ use super::{BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE, BigQueryDecimalType, bigquer
 /// BigQuery column below the Arrow values it carries, so it is the only one ingest declares
 /// without them.
 #[test]
-fn only_the_widest_bignumeric_mapping_narrows_its_arrow_domain() {
+fn only_the_widest_bignumeric_is_bounded() {
     let mapping = |data_type| decimal_mapping(&data_type, None).unwrap();
     assert!(mapping(DataType::Decimal256(BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE)).narrows_its_arrow_domain());
     for data_type in [
@@ -60,7 +60,7 @@ fn classifies_arrow_decimals_by_precision_and_scale() {
 }
 
 #[test]
-fn rejects_unrepresentable_and_malformed_arrow_decimals() {
+fn rejects_malformed_arrow_decimals() {
     for data_type in [
         DataType::Decimal128(0, 0),
         DataType::Decimal32(10, 0),
@@ -89,7 +89,7 @@ fn honors_compatible_explicit_bigquery_type() {
 }
 
 #[test]
-fn validates_bigquery_decimal_shapes_including_all_fractional_values() {
+fn validates_bigquery_decimal_shapes() {
     assert_eq!(
         bigquery_decimal_data_type(BigQueryDecimalType::Numeric, 9, 9).unwrap(),
         DataType::Decimal128(9, 9)
@@ -105,7 +105,7 @@ fn validates_bigquery_decimal_shapes_including_all_fractional_values() {
 /// A precision or scale outside what BigQuery can express reports BigQuery's limit, not the
 /// Rust type the driver happens to store it in.
 #[test]
-fn out_of_range_decimal_parameters_report_the_bigquery_limits() {
+fn decimal_parameter_errors_name_the_limits() {
     assert_eq!(
         bigquery_decimal_data_type(BigQueryDecimalType::BigNumeric, 300, 1).unwrap_err(),
         "precision must be between 1 and 76"

@@ -34,7 +34,7 @@ fn check_timestamp_boundaries<T: ArrowPrimitiveType<Native = i64>>(per_second: i
 }
 
 #[test]
-fn timestamp_calendar_boundaries_cover_each_unit_and_ignore_null_values() {
+fn timestamp_calendar_boundaries_cover_each_unit() {
     check_timestamp_boundaries::<TimestampSecondType>(1);
     check_timestamp_boundaries::<TimestampMillisecondType>(1_000);
     check_timestamp_boundaries::<TimestampMicrosecondType>(1_000_000);

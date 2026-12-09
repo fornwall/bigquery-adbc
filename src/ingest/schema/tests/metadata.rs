@@ -4,7 +4,7 @@
 use super::*;
 
 #[test]
-fn ingest_metadata_must_use_the_googlesql_names_the_driver_emits() {
+fn ingest_metadata_uses_googlesql_names() {
     let schema_of = |data_type: DataType, rich_type: &str| {
         Schema::new(vec![bigquery_typed(Field::new("value", data_type, true), rich_type)])
     };
@@ -35,7 +35,7 @@ fn ingest_metadata_must_use_the_googlesql_names_the_driver_emits() {
 }
 
 #[test]
-fn ingest_rejects_scalar_metadata_that_contradicts_its_arrow_type() {
+fn contradictory_scalar_metadata_is_refused() {
     let mislabelled = Schema::new(vec![bigquery_typed(
         Field::new("value", DataType::Float64, true),
         "STRING",
@@ -68,7 +68,7 @@ fn ingest_rejects_scalar_metadata_that_contradicts_its_arrow_type() {
 }
 
 #[test]
-fn ingest_array_element_metadata_must_use_googlesql_names() {
+fn array_element_metadata_uses_googlesql_names() {
     let list = |rich_type: &str| {
         Schema::new(vec![bigquery_typed(
             Field::new("values", DataType::new_list(DataType::Float64, true), true),

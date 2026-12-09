@@ -90,7 +90,7 @@ fn a_null_field_takes_the_type_of_the_column_it_fills() {
 /// A `Null` in a field the table lacks, or in one whose column has another shape, is the schema
 /// mismatch adbc.h asks for; and a REQUIRED column cannot be filled with NULLs.
 #[test]
-fn a_null_field_is_refused_where_the_table_cannot_take_nulls() {
+fn a_null_field_needs_a_nullable_column() {
     let typed_null = |name: &str| bigquery_typed(Field::new(name, DataType::Null, true), "INT64");
     let bound = Schema::new(vec![
         typed_null("extra"),
@@ -186,7 +186,7 @@ fn plain_strings_take_the_columns_maximum_length() {
 }
 
 #[test]
-fn unknown_extensions_do_not_hide_column_length_limits() {
+fn unknown_extensions_keep_column_lengths() {
     for (data_type, kind) in [(DataType::Utf8, "STRING"), (DataType::Binary, "BYTES")] {
         for repeated in [false, true] {
             let mut value = Field::new("value", data_type.clone(), true)
@@ -256,7 +256,7 @@ fn a_decimal_takes_the_shape_of_its_column() {
 /// A `Null` field takes its decimal column's declared shape, not just the full type reading the
 /// column returns, which the comparison would find a different shape.
 #[test]
-fn a_null_field_takes_its_decimal_columns_declared_shape() {
+fn a_null_field_takes_its_columns_decimal_shape() {
     let table = table_schema([
         decimal(field("amount", "NUMERIC"), 10, 2),
         TableFieldSchema {

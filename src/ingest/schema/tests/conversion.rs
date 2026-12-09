@@ -4,7 +4,7 @@
 use super::*;
 
 #[test]
-fn a_query_result_schema_ingests_back_into_the_same_bigquery_types() {
+fn a_query_schema_ingests_into_the_same_types() {
     let original = table_schema([
         field("i", "INTEGER"),
         field("f", "FLOAT"),
@@ -171,7 +171,7 @@ fn list_item_names_are_not_checked_as_column_names() {
 /// normalizes to fails every append (verified live). So a field whose type normalization changes
 /// loses its annotation, except the JSON and GEOGRAPHY ones that select its BigQuery type.
 #[test]
-fn normalization_drops_extensions_whose_storage_type_it_changed() {
+fn a_changed_storage_type_drops_its_extension() {
     let extension = |field: Field, name: &str| {
         field.with_metadata(HashMap::from([
             ("ARROW:extension:name".to_owned(), name.to_owned()),
@@ -243,7 +243,7 @@ fn normalization_drops_extensions_whose_storage_type_it_changed() {
 /// creates, so normalization drops an annotation the metadata overrides, nested ones included,
 /// and an item's annotation that its list's `ARRAY<...>` element type overrides.
 #[test]
-fn normalization_drops_extensions_that_bigquery_type_metadata_overrides() {
+fn type_metadata_overrides_an_extension() {
     fn extension(field: &Field) -> Option<&str> {
         field.metadata().get("ARROW:extension:name").map(String::as_str)
     }
@@ -335,7 +335,7 @@ fn rejects_lists_of_lists() {
 
 /// Field types no column can hold are refused by the field that carries them.
 #[test]
-fn normalization_refuses_shapes_bigquery_has_no_column_for() {
+fn shapes_without_a_bigquery_column_are_refused() {
     let map = DataType::Map(
         Arc::new(Field::new(
             "entries",
@@ -451,7 +451,7 @@ fn converts_interval_and_duration_ingest_schemas() {
 }
 
 #[test]
-fn string_length_metadata_constrains_strings_and_bytes_alone() {
+fn only_strings_and_bytes_take_a_length() {
     let constrained = |name: &str, data_type: DataType, max_length: &str| {
         Field::new(name, data_type, true).with_metadata(HashMap::from([(
             crate::metadata::MAX_LENGTH.to_owned(),

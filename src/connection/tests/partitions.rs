@@ -37,7 +37,7 @@ fn concurrent_partition_readers_both_complete() {
 /// consuming an ArrowArrayStream returned from such". With several partition streams live at
 /// once, it ends all of them rather than only the most recent.
 #[test]
-fn cancelling_a_connection_ends_every_partition_reader() {
+fn cancelling_ends_every_partition_reader() {
     let (connection, requests, mut first, mut second) = two_partition_readers();
     let requests = requests.join().unwrap();
     connection.get_cancel_handle().try_cancel().unwrap();

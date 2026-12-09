@@ -66,7 +66,7 @@ fn civil_conversions_are_inverses() {
 /// No caller reaches these extremes, but the signatures take any `i64` and release builds panic on
 /// overflow. An out-of-calendar argument yields an out-of-calendar year, which callers reject.
 #[test]
-fn civil_conversions_are_total_over_the_whole_integer_domain() {
+fn civil_conversions_accept_any_integer() {
     for days in [i64::MIN, i64::MIN + 1, i64::MAX - 1, i64::MAX] {
         let (year, _, _) = civil_from_days(days);
         assert!(!(1..=9_999).contains(&year), "{days} answered year {year}");

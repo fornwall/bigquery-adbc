@@ -74,7 +74,7 @@ fn maps_rest_type_names_to_googlesql_type_metadata() {
 /// or a name ending in a backslash would escape the closing backtick. BigQuery's flexible column
 /// names admit neither character, so this checks the escaping, not a reachable decode.
 #[test]
-fn escapes_backslashes_and_backticks_in_struct_child_names() {
+fn escapes_struct_child_names() {
     let table = table_schema([record(
         "r",
         "RECORD",
@@ -109,8 +109,7 @@ fn preserves_constrained_bigquery_string_types() {
     let DataType::Struct(children) = schema.field(3).data_type() else {
         panic!("expected RECORD to be represented as an Arrow struct");
     };
-    // `MaxLength` is the Go driver's key for the same value, on the same field, including the
-    // outer field of a repeated column, where Go puts it too.
+    // Both keys describe a repeated column on its outer field.
     for key in [metadata::MAX_LENGTH, "MaxLength"] {
         for (field, expected) in [
             (schema.field(0), Some("32")),
@@ -124,20 +123,16 @@ fn preserves_constrained_bigquery_string_types() {
     }
 }
 
-/// A column BigQuery reports no length, collation or policy tags for carries none of those keys,
-/// like every other optional key. The Go driver instead writes `MaxLength` as `"0"` and
-/// `Collation` as `""` on every STRING.
+/// A column BigQuery reports no length, collation or policy tags for carries none of those keys.
 #[test]
-fn unconstrained_columns_carry_no_length_collation_or_policy_tags() {
+fn unconstrained_columns_carry_no_constraint_metadata() {
     let schema = convert_schema(&table_schema([field("text", "STRING")])).unwrap();
     for key in [metadata::MAX_LENGTH, "MaxLength", "Collation", "PolicyTags"] {
         assert_eq!(meta(schema.field(0), key), None, "{key}");
     }
 }
 
-/// A column's collation and policy tags are decoded for schema patches either way, and the Go
-/// driver publishes both. Policy tags are emitted as BigQuery spells them, `{"names":[...]}`,
-/// rather than as the Go client struct's `{"Names":[...]}`.
+/// Policy tags are published as BigQuery spells them, `{"names":[...]}`.
 #[test]
 fn a_column_publishes_its_collation_and_policy_tags() {
     let table = table_schema([
@@ -175,7 +170,7 @@ fn a_column_publishes_its_collation_and_policy_tags() {
 /// clients that bind a scan from `GetTableSchema` and check the stream against it agree. The
 /// declared shape moves to metadata; BigQuery omits a zero scale (`NUMERIC(10)`).
 #[test]
-fn a_declared_decimal_shape_is_metadata_on_the_type_query_results_use() {
+fn a_declared_decimal_shape_is_metadata() {
     let schema = convert_schema(&table_schema([
         decimal(field("numeric", "NUMERIC"), 10, 2),
         decimal(field("integral", "NUMERIC"), 10, 0),
@@ -239,10 +234,10 @@ fn rejects_invalid_bigquery_string_constraints() {
     }
 }
 
-/// The Go driver's legacy field metadata dbt 2.0 parses: `Type` carries the REST spelling
-/// exactly as BigQuery reported it, `Repeated` marks arrays, `Description` carries comments.
+/// The field metadata dbt 2.0 parses: `Type` carries the REST spelling exactly as BigQuery
+/// reported it, `Repeated` marks arrays, `Description` carries comments.
 #[test]
-fn fields_carry_legacy_rest_metadata_for_dbt() {
+fn fields_carry_the_metadata_dbt_parses() {
     let table = table_schema([
         field_mode("tags", "INTEGER", "REPEATED"),
         TableFieldSchema {
@@ -321,7 +316,7 @@ fn converts_nested_and_repeated_schema() {
     assert_eq!(meta(location_item, metadata::TYPE), Some("GEOGRAPHY"));
     assert_eq!(meta(location_item, "ARROW:extension:name"), Some("geoarrow.wkt"));
 
-    // The CRS must travel with the extension name onto the item (Go driver PR #313).
+    // The CRS must travel with the extension name onto the item.
     let geography_metadata: serde_json::Value =
         serde_json::from_str(meta(location_item, "ARROW:extension:metadata").unwrap()).unwrap();
     assert_eq!(
@@ -352,7 +347,7 @@ fn converts_nested_and_repeated_schema() {
 /// `get_objects` spells a column's type without converting it; the literal must be the one the
 /// converted field carries, and `None` once any nested type is unimplemented.
 #[test]
-fn a_type_literal_matches_the_converted_fields_metadata() {
+fn a_type_literal_matches_the_field_metadata() {
     let nested = TableFieldSchema {
         fields: vec![
             field_mode("ids", "INTEGER", "REPEATED"),
@@ -452,7 +447,7 @@ fn rejects_unknown_field_modes() {
 /// decode wrongly, so it is refused, as on the parameter path, with an error naming the CAST that
 /// makes it readable.
 #[test]
-fn a_temporal_column_finer_than_microseconds_is_refused_rather_than_decoded() {
+fn sub_microsecond_temporal_columns_are_refused() {
     let precise = |kind: &str, precision: serde_json::Value| TableFieldSchema {
         timestamp_precision: Some(precision),
         ..field(format!("{}_column", kind.to_lowercase()), kind)
@@ -492,7 +487,7 @@ fn a_temporal_column_finer_than_microseconds_is_refused_rather_than_decoded() {
 /// the host process rather than unwind through the FFI guard, so conversion checks depth before
 /// visiting children.
 #[test]
-fn a_result_schema_nested_past_the_supported_depth_is_refused_rather_than_recursed_into() {
+fn a_schema_nested_too_deeply_is_refused() {
     let nested = |depth: usize| {
         let mut field = field("leaf", "STRING");
         for level in (1..depth).rev() {

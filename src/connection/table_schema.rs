@@ -1,5 +1,5 @@
-//! The table description `get_table_schema` reports: the dbt 2.0 schema metadata built from a
-//! `tables.get` response, and the resolution of a table reference from its arguments.
+//! The table description `get_table_schema` reports: schema metadata built from a `tables.get`
+//! response, and the resolution of a table reference from its arguments.
 
 use adbc_core::error::Result;
 use arrow_schema::Metadata;
@@ -10,7 +10,7 @@ use crate::identifiers::{ProjectIdentifier, is_dot_segment};
 use crate::rest::metadata::Table;
 use crate::types::temporal::format_epoch_millis;
 
-/// Schema-level metadata mirroring the dbt-labs Go driver's `GetTableSchema` contract.
+/// The schema-level metadata that describes a table's configuration, under the keys dbt 2.0 reads.
 ///
 /// Moves text from the consumed response, including potentially large view definitions.
 /// Missing values are omitted except `Type`, which dbt 2.0 requires.
@@ -112,8 +112,8 @@ pub(super) fn table_schema_metadata(table: Table) -> Metadata {
     {
         insert_text(&mut metadata, "EncryptionConfig.KMSKeyName", kms_key);
     }
-    // `max_staleness` is a table-level field, but the Go driver publishes it under the
-    // `MaterializedView.` prefix, and only for a materialized view.
+    // `max_staleness` is a table-level field, but its key has the `MaterializedView.` prefix and is
+    // published only for a materialized view.
     if let Some(view) = table.materialized_view {
         for (key, value) in [
             ("MaterializedView.Query", view.query),
@@ -167,8 +167,7 @@ fn insert_duration(metadata: &mut Metadata, key: &str, millis: Option<u64>) {
     }
 }
 
-/// Serializes a list, or a `BTreeMap` of labels or tags in sorted key order, as JSON, as the Go
-/// driver does.
+/// Serializes a list, or a `BTreeMap` of labels or tags in sorted key order, as JSON.
 fn to_json(value: &impl serde::Serialize) -> String {
     serde_json::to_string(value).expect("strings serialize to JSON")
 }

@@ -21,7 +21,7 @@ fn one_field(name: &str, data_type: ArrowDataType, nullable: bool) -> SchemaRef 
 
 /// Canonical columns pass through by identity; only a column that needs rewriting is replaced.
 #[test]
-fn normalization_replaces_only_the_columns_it_rewrites() {
+fn only_rewritten_columns_are_replaced() {
     let interval = Arc::new(IntervalMonthDayNanoArray::from(vec![IntervalMonthDayNano::new(
         1, 2, 3_999,
     )])) as ArrayRef;
@@ -56,7 +56,7 @@ fn normalization_replaces_only_the_columns_it_rewrites() {
 }
 
 #[test]
-fn changed_target_schema_is_attached_to_unchanged_columns() {
+fn a_changed_schema_reuses_unchanged_columns() {
     let column = Arc::new(Int64Array::from(vec![1, 2, 3])) as ArrayRef;
     let input_schema = one_field("value", ArrowDataType::Int64, false);
     let target_schema = Arc::new(Schema::new(vec![
@@ -87,7 +87,7 @@ fn single_column_batch(name: &str, column: ArrayRef) -> (RecordBatch, SchemaRef)
 }
 
 #[test]
-fn bignumeric_ingest_uses_its_physical_domain_only_for_its_canonical_shape() {
+fn only_plain_bignumeric_spans_the_full_domain() {
     let one_e38 = i256::from_string(&format!("1{}", "0".repeat(76))).unwrap();
     let column = decimal_array(Decimal256Array::from(vec![i256::MIN, one_e38, i256::MAX]), 76, 38);
     let (batch, schema) = single_column_batch("value", column);
@@ -231,7 +231,7 @@ fn value_domain_rejections_name_the_offending_row() {
 /// A `Date64` outside the BigQuery calendar is rejected before the cast that would let it
 /// through, so nothing reaches Storage Write after a create or replace has mutated the target.
 #[test]
-fn rejects_date64_values_outside_the_bigquery_calendar() {
+fn rejects_date64_outside_the_calendar() {
     for value in [253_402_300_800_000_i64, -62_167_219_200_000 - 86_400_000] {
         let (batch, _) = single_column_batch("day", Arc::new(Date64Array::from(vec![value])));
         let schema = one_field("day", ArrowDataType::Date32, false);
@@ -275,7 +275,7 @@ fn a_date64_that_is_not_a_whole_day_is_refused_by_row() {
 /// A sliced canonical list is judged only by the child values its offsets address, and passes
 /// through unchanged when those are valid.
 #[test]
-fn a_sliced_list_is_judged_only_by_the_values_its_offsets_address() {
+fn a_sliced_list_checks_only_its_own_values() {
     let dates = Date32Array::from(vec![3_000_000, 0, 1]);
     let item = Arc::new(ArrowField::new("item", ArrowDataType::Date32, true));
     let list = ListArray::new(
@@ -291,7 +291,7 @@ fn a_sliced_list_is_judged_only_by_the_values_its_offsets_address() {
 }
 
 #[test]
-fn nested_sliced_list_validation_preserves_batch_row_locations() {
+fn nested_sliced_lists_report_batch_rows() {
     // Empty entries repeat offsets at both levels. Only the final date is invalid within the
     // selected outer window; the earlier invalid date belongs to a different batch window.
     let dates: ArrayRef = Arc::new(Date32Array::from(vec![3_000_000, 0, 3_000_000]));
@@ -325,7 +325,7 @@ fn nested_sliced_list_validation_preserves_batch_row_locations() {
 /// Values only a NULL list entry addresses are gathered away before validation, in the
 /// canonical layout as in the non-canonical ones.
 #[test]
-fn values_behind_a_null_list_entry_are_never_validated() {
+fn values_behind_a_null_list_are_not_checked() {
     let item = Arc::new(ArrowField::new("item", ArrowDataType::Date32, true));
     // The second date is year 10186, outside the BigQuery calendar, and addressed only by the
     // NULL entry.
@@ -362,7 +362,7 @@ fn values_behind_a_null_list_entry_are_never_validated() {
 }
 
 #[test]
-fn sliced_lists_gather_visible_ranges_before_validating() {
+fn sliced_lists_gather_only_visible_ranges() {
     let item = Arc::new(ArrowField::new("item", ArrowDataType::Date32, true));
     for visible in [Some(2), None, Some(3_000_000)] {
         // Exclude the outer rows and the NULL middle row, even though their children are invalid.
@@ -395,7 +395,7 @@ fn sliced_lists_gather_visible_ranges_before_validating() {
 /// entry holds the offending element, not the synthetic `"item"` field and a position in the
 /// flattened child array.
 #[test]
-fn value_domain_rejections_inside_a_list_name_the_batch_row() {
+fn a_bad_list_element_names_the_batch_row() {
     const MIDNIGHT: i64 = 86_400_000_000;
     let expected = "Arrow time ingest field \"clock\" contains an out-of-range value at row 1; \
                     a time must be within one day";

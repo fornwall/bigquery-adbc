@@ -16,7 +16,7 @@ fn forbidden_response(reason: Option<&str>) -> serde_json::Value {
 /// never manufactures a dataset. `tables.get` answers a name that cannot be a table ID with 400
 /// `invalid` rather than 404 (verified live: `a*b` and `a ?b#`), which matches no table either.
 #[test]
-fn an_unavailable_exact_table_falls_back_to_checking_its_dataset() {
+fn an_unavailable_table_has_its_dataset_checked() {
     for depth in [Some(ObjectDepth::Tables), Some(ObjectDepth::Columns), None] {
         for table in [
             (403, forbidden_response(Some("accessDenied"))),
@@ -47,11 +47,10 @@ fn an_unavailable_exact_table_falls_back_to_checking_its_dataset() {
     }
 }
 
-/// Unlike the Go driver, which skips every HTTP 403: quota, billing and service-restriction
-/// failures, and a disabled API reported only in `ErrorInfo`, do not mean a table is invisible,
-/// and still fail both discovery paths.
+/// Quota, billing and service-restriction failures, and a disabled API reported only in
+/// `ErrorInfo`, do not mean a table is invisible, so they fail both discovery paths.
 #[test]
-fn discovery_propagates_403_reasons_other_than_access_denied() {
+fn discovery_reports_other_403_reasons() {
     for depth in [Some(ObjectDepth::Columns), None] {
         for table_name in [None, Some("secret")] {
             let disabled = json!({"error": {
@@ -106,7 +105,7 @@ fn discovery_propagates_403_reasons_other_than_access_denied() {
 /// `db_schema` filter (`datasets.get` for an exact name after a denied `tables.list`, or the
 /// `datasets.list` walk for a pattern) and an explicit schema request still report the refusal.
 #[test]
-fn discovery_does_not_hide_dataset_denials_or_direct_schema_errors() {
+fn dataset_and_schema_denials_are_reported() {
     for depth in [Some(ObjectDepth::Columns), None] {
         for (db_schema, expected_requests) in [("dataset", 2), ("%", 1)] {
             let (endpoint, requests) =
@@ -134,7 +133,7 @@ fn discovery_does_not_hide_dataset_denials_or_direct_schema_errors() {
 /// `bigquery.tables.list` cannot enumerate. It drops out and every other dataset still arrives;
 /// a quota or billing 403 still fails the call.
 #[test]
-fn a_dataset_whose_tables_cannot_be_listed_drops_out_of_the_enumeration() {
+fn an_unlistable_dataset_is_left_out() {
     for depth in [Some(ObjectDepth::Tables), Some(ObjectDepth::Columns), None] {
         for reason in [Some("accessDenied"), None] {
             // The two datasets' listings run concurrently, so each request is answered by path.
@@ -186,7 +185,7 @@ fn a_dataset_whose_tables_cannot_be_listed_drops_out_of_the_enumeration() {
 /// dataset the principal may get but not list drops out, as from a pattern. A 404 needs no
 /// second request.
 #[test]
-fn an_exact_dataset_is_checked_only_when_its_tables_cannot_be_listed() {
+fn an_unlistable_exact_dataset_is_checked() {
     for depth in [Some(ObjectDepth::Tables), Some(ObjectDepth::Columns), None] {
         for (listing, expected_requests) in [
             ((403, forbidden_response(Some("accessDenied"))), 2),

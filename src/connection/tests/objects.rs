@@ -5,7 +5,7 @@ use super::*;
 
 /// The option changes constraint discovery only at table depth, including exact lookups.
 #[test]
-fn table_metadata_option_controls_describes_and_constraints_without_exposing_columns() {
+fn table_depth_describes_tables_only_on_request() {
     use crate::options::BigQueryConnectionOption;
     use crate::test_support::options::set_option;
 
@@ -176,7 +176,7 @@ fn names(dataset: &str, tables: &[&str]) -> Vec<(String, Vec<String>)> {
 /// names, and each lookup asks for the reference that carries them. A response without one leaves
 /// the filter's spelling.
 #[test]
-fn an_exact_lookup_reports_the_names_bigquery_resolved_it_to() {
+fn an_exact_lookup_reports_resolved_names() {
     use crate::options::BigQueryConnectionOption;
     use crate::test_support::options::set_option;
 
@@ -250,7 +250,7 @@ fn an_exact_lookup_reports_the_names_bigquery_resolved_it_to() {
 /// An exact table filter is looked up in each listed dataset, and reports the name BigQuery
 /// resolved it to there.
 #[test]
-fn an_exact_table_in_a_listed_dataset_reports_the_name_bigquery_resolved_it_to() {
+fn an_exact_table_in_a_listed_dataset_is_resolved() {
     for depth in [Some(ObjectDepth::Tables), Some(ObjectDepth::Columns), None] {
         let (endpoint, requests) = case_insensitive_dataset(2);
         let connection = anonymous_connection_at(&endpoint);
@@ -273,7 +273,7 @@ fn an_exact_table_in_a_listed_dataset_reports_the_name_bigquery_resolved_it_to()
 /// name the dataset as BigQuery resolved it. When no table answers, because the dataset is empty
 /// or the exact table is missing, `datasets.get` names it instead.
 #[test]
-fn an_exact_dataset_reports_the_name_its_tables_or_its_lookup_give() {
+fn an_exact_dataset_reports_its_resolved_name() {
     for depth in [Some(ObjectDepth::Tables), None] {
         for (case, (table_name, mut responses, tables)) in [
             ("ev%", vec![(200, resolved_listing())], &["events"][..]),
@@ -327,7 +327,7 @@ fn an_exact_dataset_reports_the_name_its_tables_or_its_lookup_give() {
 /// URL parsing resolves `.` and `..` segments away, so `tables.get` for `..` would describe the
 /// dataset as a table. Such a name takes the listing path, where it matches nothing.
 #[test]
-fn a_dot_segment_name_is_answered_by_a_listing_rather_than_a_direct_lookup() {
+fn a_dot_segment_name_is_looked_up_by_listing() {
     // A dataset named outright is listed for tables directly, and the dot-segment table filter
     // matches nothing listed; a dot-segment dataset falls back to the dataset listing, which
     // cannot report it, and the walk ends there.
@@ -382,7 +382,7 @@ fn get_table_schema_rejects_a_dot_segment_name() {
 /// Only BigQuery's `invalid` reason says a name cannot be a table ID. Any other 400 is a request
 /// the driver got wrong, which must not read as a missing table.
 #[test]
-fn an_exact_table_lookup_keeps_other_bad_requests_as_errors() {
+fn other_bad_requests_stay_errors() {
     let malformed = error_body("invalidParameter", "Invalid field selection nonsense");
     let (endpoint, requests) = capture_requests(vec![(400, malformed)]);
     let connection = anonymous_connection_at(&endpoint);
@@ -399,7 +399,7 @@ fn an_exact_table_lookup_keeps_other_bad_requests_as_errors() {
 /// so an exact filter carrying one matches no table, as the listing would. Only the dataset is
 /// looked up.
 #[test]
-fn an_exact_filter_with_a_table_decorator_matches_no_table() {
+fn a_table_decorator_matches_no_table() {
     for depth in [Some(ObjectDepth::Tables), None] {
         for name in ["events$20260101", "events$2026", "events@0", "events@-3600000"] {
             let (endpoint, requests) = crate::test_support::http::capture_requests_responding(1, |request| {
@@ -430,7 +430,7 @@ fn an_exact_filter_with_a_table_decorator_matches_no_table() {
 /// `a b` and `sq_scratch@0`), where `datasets.get` answers 404. An exact dataset filter naming one
 /// matches no dataset at table depth, as it does at schema depth and with a wildcard appended.
 #[test]
-fn an_exact_dataset_filter_that_is_not_a_dataset_id_matches_no_dataset() {
+fn an_invalid_dataset_id_matches_no_dataset() {
     let invalid = error_body("invalid", "Invalid dataset ID \"a b\".");
     for depth in [Some(ObjectDepth::Tables), None] {
         let (endpoint, requests) = capture_requests(vec![(400, invalid.clone())]);
@@ -451,7 +451,7 @@ fn an_exact_dataset_filter_that_is_not_a_dataset_id_matches_no_dataset() {
 /// filter matches nothing. A wildcard table pattern cannot be resolved by name, so it lists, and
 /// an empty listing leaves the `datasets.get` to name the dataset.
 #[test]
-fn get_objects_preserves_non_table_fast_path_boundaries() {
+fn unmatched_filters_send_few_requests() {
     /// What the one listed dataset carries, when there is one at all.
     #[derive(Debug, PartialEq)]
     enum Expected {
@@ -525,7 +525,7 @@ fn get_objects_preserves_non_table_fast_path_boundaries() {
 /// above, and no request goes out for an unreported level. At table depth both table children,
 /// columns and constraints, are null, as in the C++ driver framework.
 #[test]
-fn each_object_depth_truncates_below_itself_and_keeps_the_levels_above() {
+fn each_object_depth_stops_at_its_level() {
     for (depth, requests) in [
         (ObjectDepth::Catalogs, 0),
         (ObjectDepth::Schemas, 1),
@@ -577,7 +577,7 @@ fn each_object_depth_truncates_below_itself_and_keeps_the_levels_above() {
 /// so a column filter must not renumber the columns it keeps. A view whose SQL no longer compiles
 /// is described without a schema; get_objects has no per-object failure, so it lists no columns.
 #[test]
-fn column_ordinals_number_the_table_rather_than_the_filtered_result() {
+fn column_ordinals_count_filtered_out_columns() {
     let listed = |metadata: &[u8], column_name| {
         let table = ScannedTable {
             name: "events".to_owned(),
@@ -616,7 +616,7 @@ fn column_ordinals_number_the_table_rather_than_the_filtered_result() {
 /// a wildcard filter that does not match it, the listing is empty rather than an error, and no
 /// request is sent. A filter naming one project is the next test's case.
 #[test]
-fn metadata_listings_answer_an_unmatched_catalog_with_an_empty_result() {
+fn an_unmatched_catalog_lists_nothing() {
     for (configured_project, catalog) in [(None, None), (Some("test-project"), Some("other%project"))] {
         let (endpoint, requests) = capture_requests(Vec::new());
         let connection = anonymous_connection_at_with_defaults(&endpoint, configured_project, None);
@@ -635,7 +635,7 @@ fn metadata_listings_answer_an_unmatched_catalog_with_an_empty_result() {
 /// `INFORMATION_SCHEMA.TABLES` query per schema. The connection's own project need not exist.
 /// The listing itself proves that the project exists, so no probe precedes it.
 #[test]
-fn an_exactly_named_catalog_is_enumerated_even_when_it_is_not_the_current_one() {
+fn an_exactly_named_foreign_catalog_is_listed() {
     for configured_project in [Some("test-project"), None] {
         for (catalog, encoded_catalog) in [
             ("other-project", "other-project"),
@@ -675,7 +675,7 @@ fn an_exactly_named_catalog_is_enumerated_even_when_it_is_not_the_current_one() 
 /// any dataset it finds does, so an exact dataset or table costs its own lookups alone. Each case
 /// is answered as an existing dataset with one table.
 #[test]
-fn a_foreign_catalog_whose_lookups_find_something_is_not_probed() {
+fn a_foreign_catalog_with_results_is_not_probed() {
     let table = json!({
         "type": "TABLE",
         "tableReference": {"datasetId": "dataset", "tableId": "events"},
@@ -732,7 +732,7 @@ const FOREIGN: Option<&str> = Some("other-project");
 /// ends with the probe that tells a missing project from an empty one: after the dataset listing
 /// or lookup, or after an exact table's `tables.get` and the `datasets.get` it falls back to.
 #[test]
-fn an_absent_foreign_catalog_leaves_no_metadata_at_any_depth() {
+fn an_absent_foreign_catalog_lists_nothing() {
     for configured_project in [Some("test-project"), None] {
         for depth in [
             Some(ObjectDepth::Catalogs),
@@ -764,7 +764,7 @@ fn an_absent_foreign_catalog_leaves_no_metadata_at_any_depth() {
 }
 
 #[test]
-fn a_foreign_catalog_can_exist_without_any_matching_schemas() {
+fn a_foreign_catalog_can_match_no_schemas() {
     for depth in [Some(ObjectDepth::Catalogs), Some(ObjectDepth::Schemas), None] {
         // The missing dataset's `datasets.get` or `tables.list`, then the probe.
         let mut responses = Vec::new();
@@ -794,7 +794,7 @@ fn a_foreign_catalog_can_exist_without_any_matching_schemas() {
 /// runs once the walk found nothing (here a missing dataset), and the walk's own failures that
 /// cannot mean a missing project (403, 5xx) are reported without one.
 #[test]
-fn foreign_catalog_validation_preserves_permission_quota_and_service_errors() {
+fn a_foreign_catalog_probe_reports_service_errors() {
     let refusals = [
         (400, "invalid", Status::InvalidArguments),
         (403, "accessDenied", Status::Unauthorized),
@@ -863,7 +863,7 @@ fn foreign_catalog_validation_preserves_permission_quota_and_service_errors() {
 }
 
 #[test]
-fn catalog_discovery_does_not_probe_the_current_project() {
+fn the_current_project_is_not_probed() {
     let (endpoint, requests) = capture_requests(Vec::new());
     let connection = anonymous_connection_at(&endpoint);
     for filter in [None, Some("test-project"), Some("test-%")] {
@@ -875,7 +875,7 @@ fn catalog_discovery_does_not_probe_the_current_project() {
 }
 
 #[test]
-fn foreign_catalog_validation_can_be_cancelled_while_waiting_for_the_service() {
+fn a_foreign_catalog_probe_can_be_cancelled() {
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -915,7 +915,7 @@ fn foreign_catalog_validation_can_be_cancelled_while_waiting_for_the_service() {
 /// BigQuery rejects malformed project spellings with 400. An exact catalog filter still matches
 /// nothing, as the ADBC validation suite requires for "this catalog does not exist".
 #[test]
-fn a_catalog_filter_that_is_not_a_project_id_lists_nothing() {
+fn an_invalid_project_id_lists_nothing() {
     for (catalog, encoded_catalog) in [
         ("Nope", "Nope"),
         ("this catalog does not exist", "this%20catalog%20does%20not%20exist"),
@@ -955,7 +955,7 @@ fn a_catalog_filter_that_is_not_a_project_id_lists_nothing() {
 /// and the `tables.get` description each carry their own `type`. The type filter is checked too,
 /// since it runs on the normalized type.
 #[test]
-fn objects_report_only_the_table_types_get_table_types_advertises() {
+fn objects_report_advertised_table_types() {
     use crate::connection::info::TABLE_TYPES;
 
     for depth in [ObjectDepth::Tables, ObjectDepth::Columns, ObjectDepth::All] {
@@ -1021,7 +1021,7 @@ fn objects_report_only_the_table_types_get_table_types_advertises() {
 /// REST spelling (`INTEGER`, `FLOAT`, `BOOLEAN`, `RECORD`) is not GoogleSQL and drops
 /// repeatedness, which no other `COLUMN_SCHEMA` field carries.
 #[test]
-fn xdbc_type_names_are_the_googlesql_types_get_table_schema_reports() {
+fn xdbc_type_names_match_get_table_schema() {
     let schema = json!({"fields": [
         {"name": "count", "type": "INTEGER"},
         {"name": "ratio", "type": "FLOAT"},
@@ -1069,7 +1069,7 @@ fn xdbc_type_names_are_the_googlesql_types_get_table_schema_reports() {
 /// listing, since `get_objects` has no per-object failure; `get_table_schema` refuses the table.
 /// The table's other columns keep their GoogleSQL spellings.
 #[test]
-fn an_unconvertible_column_type_falls_back_to_the_rest_spelling() {
+fn an_unknown_column_type_keeps_its_rest_name() {
     let described = json!({
         "type": "TABLE",
         "schema": {"fields": [

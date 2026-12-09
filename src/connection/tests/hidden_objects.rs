@@ -64,7 +64,7 @@ fn connection_with(
 /// `all=true` for hidden datasets, and no `tables.get` for a cached query result. A user's own
 /// hidden dataset keeps its `anon…` table.
 #[test]
-fn each_option_leaves_out_its_objects_without_requesting_them() {
+fn hidden_objects_are_never_requested() {
     let both = |tables: &[&str]| -> Vec<String> { tables.iter().map(|table| (*table).to_owned()).collect() };
     for (skip_hidden_datasets, skip_query_result_tables) in [(false, false), (true, false), (false, true), (true, true)]
     {
@@ -163,7 +163,7 @@ fn exact_names_are_left_out_without_a_lookup() {
 /// Only the exact query-result shape is skipped: `_` and 40 lowercase hex digits, and a table
 /// name starting with `anon`.
 #[test]
-fn query_result_tables_are_recognized_by_their_exact_names() {
+fn query_result_tables_are_matched_exactly() {
     let hidden = HiddenObjects {
         skip_hidden_datasets: false,
         skip_query_result_tables: true,
@@ -188,7 +188,7 @@ fn query_result_tables_are_recognized_by_their_exact_names() {
 /// A database value is each new connection's default, which a connection overrides for itself
 /// alone. Both read back, and only the two boolean spellings are accepted.
 #[test]
-fn a_database_value_seeds_each_connection_and_a_connection_can_override_it() {
+fn connections_inherit_and_override_hidden_objects() {
     let mut driver = BigQueryDriver::try_new().unwrap();
     let mut database = driver
         .new_database_with_opts([(

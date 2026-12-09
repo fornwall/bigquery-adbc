@@ -6,7 +6,7 @@ use crate::test_support::errors::assert_message_omits;
 
 /// Cancellation must reach a waiting table request, retaining the most recent rejection.
 #[test]
-fn cancelled_table_discovery_keeps_the_last_retry_diagnostics() {
+fn cancelled_discovery_keeps_the_last_rejection() {
     use crate::test_support::http::capture_requests_responding;
     use std::sync::mpsc;
     use std::time::Duration;
@@ -73,7 +73,7 @@ fn cancelled_table_discovery_keeps_the_last_retry_diagnostics() {
 /// the message (`is_bigquery_not_found_error`), ignoring the ADBC status, so both
 /// missing-table shapes must contain that exact spelling.
 #[test]
-fn table_metadata_errors_keep_the_not_found_spelling_dbt_matches() {
+fn missing_table_errors_say_404_not_found() {
     // A missing table, and a table or dataset ID BigQuery rejects, which ADBC GetTableSchema
     // also reports as missing. All keep the rejection's structured details.
     for (status, body, reason, message) in [
@@ -144,7 +144,7 @@ fn table_metadata_errors_keep_the_not_found_spelling_dbt_matches() {
 /// dbt 2.0 panics on an unknown BigQuery table type, so only the five `GetTableTypes`
 /// spellings pass through; anything else, including an omitted type, is `TABLE`.
 #[test]
-fn a_table_type_outside_the_advertised_set_is_reported_as_table() {
+fn an_unknown_table_type_is_reported_as_table() {
     for advertised in ["TABLE", "VIEW", "EXTERNAL", "MATERIALIZED_VIEW", "SNAPSHOT"] {
         assert_eq!(bigquery_table_type(advertised), advertised);
     }
@@ -158,7 +158,7 @@ fn a_table_type_outside_the_advertised_set_is_reported_as_table() {
 /// Both walks keep every page's rows, send the previous page's token, and stop only at an empty
 /// token. Every dataset page sends `all=true`, so hidden datasets reach GetObjects too.
 #[test]
-fn the_dataset_and_table_walks_follow_every_page_token() {
+fn listings_follow_every_page_token() {
     let dataset: fn(&str) -> serde_json::Value = |dataset_id| json!({"datasetReference": {"datasetId": dataset_id}});
     for (depth, db_schema, key, entry, path, fields) in [
         (

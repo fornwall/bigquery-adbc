@@ -106,7 +106,7 @@ fn assert_job_link_last(failure: &adbc_core::error::Error) {
 /// BigQuery's session timeout. dbt 2.0 links the driver as an rlib inside its own Tokio runtime,
 /// so a release can land on a worker thread where `block_on` panics; the cleanup still runs.
 #[test]
-fn releasing_a_connection_rolls_back_and_aborts_its_open_transaction() {
+fn release_rolls_back_an_open_transaction() {
     for in_tokio_host in [false, true] {
         let (connection, requests) = connection_with_open_transaction();
         if in_tokio_host {
@@ -126,7 +126,7 @@ fn releasing_a_connection_rolls_back_and_aborts_its_open_transaction() {
 /// transaction can change the rows at once. A rollback left running in the background would race
 /// that transaction and fail it with a concurrent-update conflict.
 #[test]
-fn releasing_a_connection_on_a_host_thread_waits_for_its_rollback() {
+fn release_waits_for_its_rollback() {
     let (endpoint, requests, held) = holding("ROLLBACK TRANSACTION", 4);
     let mut connection = test_connection_at(&endpoint);
     open_transaction(&mut connection);
@@ -152,7 +152,7 @@ fn releasing_a_connection_on_a_host_thread_waits_for_its_rollback() {
 /// A committed transaction leaves its session for the next one, so release still ends it, with
 /// nothing to roll back.
 #[test]
-fn releasing_a_connection_aborts_an_idle_session_without_a_rollback() {
+fn release_ends_an_idle_session() {
     let (mut connection, requests) = connection_with_open_transaction();
     connection.commit().unwrap();
     drop(connection);
@@ -162,7 +162,7 @@ fn releasing_a_connection_aborts_an_idle_session_without_a_rollback() {
 /// A `fork` child inherits the connection but not the session, which the parent may still be
 /// using, so a release there issues nothing.
 #[test]
-fn releasing_a_connection_in_a_forked_child_leaves_the_session_to_the_parent() {
+fn a_forked_child_leaves_the_session_alone() {
     let (mut connection, requests) = connection_with_open_transaction_then(Vec::new());
     connection.context.runtime = crate::runtime::orphaned_runtime();
     drop(connection);
@@ -171,7 +171,7 @@ fn releasing_a_connection_in_a_forked_child_leaves_the_session_to_the_parent() {
 
 /// An autocommit connection opened no session, so releasing it must issue nothing at all.
 #[test]
-fn releasing_an_autocommit_connection_issues_no_cleanup() {
+fn release_in_autocommit_sends_nothing() {
     let (endpoint, requests) = capture_requests(Vec::new());
     drop(test_connection_at(&endpoint));
     assert!(requests.join().unwrap().is_empty());
@@ -206,7 +206,7 @@ fn a_fresh_session() -> Vec<(u16, serde_json::Value)> {
 /// it. The connection stays in manual mode with nothing to roll back, and the next statement opens
 /// a fresh session with its own transaction.
 #[test]
-fn finding_the_transaction_gone_ends_the_session_and_the_next_statement_starts_afresh() {
+fn a_lost_transaction_ends_the_session() {
     for (finish, failure, fragments) in [
         (
             "ROLLBACK",
@@ -270,7 +270,7 @@ fn finding_the_transaction_gone_ends_the_session_and_the_next_statement_starts_a
 /// forgotten, so the next statement opens a new one without first sending `BEGIN` to the ended
 /// session.
 #[test]
-fn a_dry_run_in_an_expired_idle_session_describes_outside_it() {
+fn a_dry_run_leaves_an_expired_session() {
     let described = json!({
         "statistics": {"query": {"statementType": "INSERT"}},
         "status": {"state": "DONE"}
@@ -315,7 +315,7 @@ fn a_dry_run_in_an_expired_idle_session_describes_outside_it() {
 /// before then (after 24 idle hours). Nothing of the transaction is lost with it, so the next
 /// statement begins its transaction in a new session instead of failing.
 #[test]
-fn a_transaction_begins_in_a_new_session_when_the_previous_one_expired() {
+fn an_expired_session_is_replaced_at_begin() {
     let (mut connection, requests) = connection_with_open_transaction_then(
         [vec![(200, complete()), (400, session_expired())], a_fresh_session()].concat(),
     );
@@ -341,7 +341,7 @@ fn a_transaction_begins_in_a_new_session_when_the_previous_one_expired() {
 /// session it is ending and then refuse the statement that sent it. That transaction held nothing,
 /// so the statement begins it again in a new session and runs there, once, as a new request.
 #[test]
-fn a_statement_refused_right_after_its_begin_runs_again_in_a_new_session() {
+fn a_first_statement_moves_to_a_new_session() {
     let (mut connection, requests) = connection_with_open_transaction_then(
         [
             vec![(200, complete()), (200, complete()), (400, session_expired())],
@@ -378,7 +378,7 @@ fn a_statement_refused_right_after_its_begin_runs_again_in_a_new_session() {
 /// A statement after the one that began the transaction may follow work BigQuery ended with the
 /// session, so its refusal reports the lost transaction instead of running again.
 #[test]
-fn a_later_statement_refused_in_an_ended_session_is_not_run_again() {
+fn a_later_statement_is_not_run_again() {
     let (mut connection, requests) =
         connection_with_open_transaction_then(vec![(400, session_expired()), (200, complete()), (200, complete())]);
     let failure = execute(&mut connection, "INSERT dataset.table VALUES (43)").unwrap_err();
@@ -429,7 +429,7 @@ fn first_statement_refused(
 /// reported rather than run again: a statement's later row, and a script the session's end
 /// stopped partway, which BigQuery reports as `invalidQuery` after its earlier statements ran.
 #[test]
-fn work_refused_after_earlier_work_in_an_ended_session_is_not_run_again() {
+fn work_after_earlier_work_is_not_run_again() {
     let script = "INSERT dataset.table VALUES (43); COMMIT TRANSACTION";
     let row = "INSERT dataset.table VALUES (?)";
     for (sql, parameters, refusal, ran) in [
@@ -456,27 +456,10 @@ fn work_refused_after_earlier_work_in_an_ended_session_is_not_run_again() {
     }
 }
 
-/// Re-enabling autocommit commits the open transaction; when that finds the transaction gone,
-/// the caller learns it, and autocommit is still enabled with the session ended.
-#[test]
-fn enabling_autocommit_over_a_lost_transaction_reports_it_and_enables_autocommit() {
-    let (mut connection, requests) =
-        connection_with_open_transaction_then(vec![(400, transaction_lost()), (200, complete())]);
-
-    let failure = set_option_error(&mut connection, OptionConnection::AutoCommit, "true");
-    assert_failure(&failure, Status::InvalidState, &["autocommit is now enabled"]);
-    assert_eq!(
-        option_string(&connection, OptionConnection::AutoCommit),
-        ADBC_OPTION_VALUE_ENABLED
-    );
-    drop(connection);
-    assert_transaction_cleanup(requests, "COMMIT TRANSACTION");
-}
-
 /// Releasing a manual-commit connection rolls its transaction back, so a statement that outlives
 /// it must refuse to run rather than silently autocommit what its caller meant for a transaction.
 #[test]
-fn a_statement_outliving_a_manual_commit_connection_refuses_to_run() {
+fn a_statement_outliving_manual_commit_is_refused() {
     let (endpoint, requests) = capture_requests(Vec::new());
     let mut connection = test_connection_at(&endpoint);
     set_option(&mut connection, OptionConnection::AutoCommit, false);
@@ -493,61 +476,59 @@ fn a_statement_outliving_a_manual_commit_connection_refuses_to_run() {
     assert!(requests.join().unwrap().is_empty());
 }
 
-/// Runs one statement in manual-commit mode on a connection without `bigquery.location` whose
-/// default dataset is `analytics`, after `dataset` answers the lookup of that dataset's location,
-/// and returns every request: the lookup, the `BEGIN` that creates the session, the statement, and
-/// the release's rollback and abort.
-fn first_transaction_without_a_location(dataset: (u16, serde_json::Value)) -> Vec<CapturedRequest> {
-    let mut responses = vec![dataset, (200, session_created("mock-session"))];
-    responses.extend(std::iter::repeat_n((200, complete()), 3));
-    let (endpoint, requests) = capture_statements(responses);
-    let mut connection = crate::test_support::driver::test_connection_with(
-        &endpoint,
+/// Without `bigquery.location`, BigQuery creates a session in the US, and every query in it then
+/// fails on data elsewhere with `Access Denied` (verified live with an EU dataset). The session
+/// is created in the default dataset's location instead; the queries in it need none. A dataset
+/// that cannot be read leaves the location to BigQuery, and its failure to the queries that use it.
+#[test]
+fn a_session_starts_in_the_default_datasets_location() {
+    for (dataset, location) in [
+        ((200, json!({"location": "europe-west4"})), Some("europe-west4")),
+        ((404, not_found_response()), None),
+    ] {
+        let mut responses = vec![dataset, (200, session_created("mock-session"))];
+        responses.extend(std::iter::repeat_n((200, complete()), 3));
+        let (endpoint, requests) = capture_statements(responses);
+        let mut connection = unlocated_connection_with_dataset(&endpoint);
+        open_transaction(&mut connection);
+        drop(connection);
+
+        let requests = requests.join().unwrap();
+        assert!(
+            requests[0]
+                .path()
+                .contains("/projects/fixture-project/datasets/analytics?fields=location"),
+            "{}",
+            requests[0].path()
+        );
+        assert_eq!(
+            statements(&requests),
+            [
+                PREAMBLE[0],
+                PREAMBLE[1],
+                "ROLLBACK TRANSACTION",
+                "CALL BQ.ABORT_SESSION('mock-session')",
+            ]
+        );
+        assert!(creates_a_session(&requests[1]));
+        assert_eq!(requests[1].body["jobReference"]["location"].as_str(), location);
+        for request in &requests[2..] {
+            for body in [&request.body, &request.body["jobReference"]] {
+                assert!(body.get("location").is_none(), "{}", request.sql());
+            }
+        }
+    }
+}
+
+/// A connection without `bigquery.location` whose default dataset is `analytics`.
+fn unlocated_connection_with_dataset(endpoint: &str) -> crate::BigQueryConnection {
+    crate::test_support::driver::test_connection_with(
+        endpoint,
         [
             (BigQueryDatabaseOption::Location.into(), "".into()),
             (BigQueryDatabaseOption::DatasetId.into(), "analytics".into()),
         ],
-    );
-    set_option(&mut connection, OptionConnection::AutoCommit, false);
-    execute(&mut connection, "INSERT events VALUES (42)").unwrap();
-    drop(connection);
-
-    let requests = requests.join().unwrap();
-    assert!(
-        requests[0]
-            .path()
-            .contains("/projects/fixture-project/datasets/analytics?fields=location"),
-        "{}",
-        requests[0].path()
-    );
-    assert_eq!(
-        statements(&requests[1..]),
-        [
-            "BEGIN TRANSACTION",
-            "INSERT events VALUES (42)",
-            "ROLLBACK TRANSACTION",
-            "CALL BQ.ABORT_SESSION('mock-session')",
-        ]
-    );
-    assert!(creates_a_session(&requests[1]));
-    requests
-}
-
-/// Without `bigquery.location`, BigQuery creates a session in the US, and every query in it then
-/// fails on data elsewhere with `Access Denied` (verified live with an EU dataset). The session
-/// is created in the default dataset's location instead; the queries in it need none.
-#[test]
-fn a_session_without_a_configured_location_is_created_where_the_default_dataset_is() {
-    let requests = first_transaction_without_a_location((200, json!({"location": "europe-west4"})));
-    assert_eq!(requests[1].body["jobReference"]["location"], "europe-west4");
-    for request in &requests[2..] {
-        assert!(request.body.get("location").is_none(), "{}", request.sql());
-        assert!(
-            request.body["jobReference"].get("location").is_none(),
-            "{}",
-            request.sql()
-        );
-    }
+    )
 }
 
 /// The two ends of a request a [`holding`] mock is sitting on.
@@ -616,7 +597,7 @@ fn a_cancel_during_commit_waits_for_its_outcome() {
 /// started, so the session, with its temporary tables and variables, stays for the next
 /// statement instead of being ended.
 #[test]
-fn a_refused_begin_keeps_the_session_for_the_next_statement() {
+fn a_refused_begin_keeps_the_session() {
     let (mut connection, requests) = connection_with_open_transaction_then(
         [
             vec![(200, complete()), (400, error_body("invalidQuery", "mock refusal"))],
@@ -648,7 +629,7 @@ fn a_refused_begin_keeps_the_session_for_the_next_statement() {
 /// The statement reports the cancel, and the next one runs in the transaction that began. (A
 /// `BEGIN` that creates its session can be cancelled, since the driver then ends that session.)
 #[test]
-fn a_cancel_during_begin_keeps_the_transaction_it_began() {
+fn a_cancel_during_begin_keeps_its_transaction() {
     let (endpoint, requests, held) = holding("BEGIN TRANSACTION", 7);
     let mut connection = test_connection_at(&endpoint);
     open_transaction(&mut connection);
@@ -688,40 +669,43 @@ fn commit_without_a_verdict() -> Vec<(u16, serde_json::Value)> {
     answers
 }
 
-/// Re-enabling autocommit commits the open transaction; when that commit gets no verdict, the
-/// session is ended as after a lost transaction, and the caller learns the outcome is unknown.
+/// Re-enabling autocommit commits the open transaction. When that finds the transaction gone, or
+/// gets no verdict, the caller learns it, the session is ended, and autocommit is still enabled.
 #[test]
-fn enabling_autocommit_over_a_commit_without_a_verdict_says_the_outcome_is_unknown() {
-    let mut then = commit_without_a_verdict();
-    then.push((200, complete()));
-    let (mut connection, requests) = connection_with_open_transaction_then(then);
-
-    let failure = set_option_error(&mut connection, OptionConnection::AutoCommit, "true");
-    assert_failure(
-        &failure,
-        Status::IO,
-        &[
+fn enabling_autocommit_reports_a_failed_commit() {
+    for (commit, status, problem) in [
+        (
+            vec![(400, transaction_lost())],
+            Status::InvalidState,
+            "No active transaction found",
+        ),
+        (
+            commit_without_a_verdict(),
+            Status::IO,
             "did not say whether the transaction was committed",
-            "autocommit is now enabled",
-        ],
-    );
-    assert_eq!(
-        option_string(&connection, OptionConnection::AutoCommit),
-        ADBC_OPTION_VALUE_ENABLED
-    );
-    drop(connection);
-    let requests = requests.join().unwrap();
-    assert_eq!(
-        requests.last().map(CapturedRequest::sql),
-        Some("CALL BQ.ABORT_SESSION('mock-session')")
-    );
+        ),
+    ] {
+        let (mut connection, requests) =
+            connection_with_open_transaction_then([commit, vec![(200, complete())]].concat());
+        let failure = set_option_error(&mut connection, OptionConnection::AutoCommit, "true");
+        assert_failure(&failure, status, &[problem, "autocommit is now enabled"]);
+        assert_eq!(
+            option_string(&connection, OptionConnection::AutoCommit),
+            ADBC_OPTION_VALUE_ENABLED
+        );
+        drop(connection);
+        assert_eq!(
+            statements(&requests.join().unwrap()).last(),
+            Some(&"CALL BQ.ABORT_SESSION('mock-session')")
+        );
+    }
 }
 
 /// A `COMMIT` that only ever met server errors may still have landed. Keeping the transaction
 /// active would let later statements autocommit unseen if it did, so the session is ended, the
 /// caller is told the outcome is unknown, and the next statement begins in a fresh session.
 #[test]
-fn a_commit_without_a_verdict_ends_the_session_and_says_the_outcome_is_unknown() {
+fn a_commit_without_a_verdict_ends_the_session() {
     let responses = [
         vec![(200, session_created("mock-session")), (200, complete())],
         commit_without_a_verdict(),
@@ -776,7 +760,7 @@ fn bigquery_losing_the_answer_to(lost: &'static str, count: usize) -> (String, C
 /// A lost answer leaves the statement run exactly once, under one job, and reports what it did:
 /// the caller sees neither a transaction it committed as lost nor one it began as refused.
 #[test]
-fn a_control_statement_whose_answer_is_lost_reports_what_it_did() {
+fn a_lost_control_answer_is_recovered() {
     for (lost, rollback) in [
         ("BEGIN TRANSACTION", false),
         ("COMMIT TRANSACTION", false),
@@ -911,7 +895,7 @@ fn a_refused_search_for_a_commit_is_no_verdict() {
 /// Kept, a session whose `BEGIN` landed would hold an open transaction the driver does not know
 /// of, and every later `BEGIN` there would be refused with "Only one transaction at a time".
 #[test]
-fn a_begin_without_a_verdict_ends_the_session_rather_than_wedging_it() {
+fn a_begin_without_a_verdict_ends_the_session() {
     let (endpoint, requests) =
         bigquery_giving_no_verdict_on("BEGIN TRANSACTION", 0, 13, a_lost_answer_and_an_invisible_job());
     let mut connection = test_connection_at(&endpoint);
@@ -968,7 +952,7 @@ fn a_commit_bigquery_refused_keeps_the_transaction() {
 /// nothing of the lost attempt, which may have committed: a host that took it for a refusal and
 /// ran the transaction again would duplicate its writes.
 #[test]
-fn a_statement_told_no_transaction_is_active_makes_the_next_one_begin_again() {
+fn a_lost_transaction_makes_the_next_statement_begin() {
     let (endpoint, requests) = bigquery_losing_the_answer_to("COMMIT TRANSACTION", 8);
     let mut connection = test_connection_at(&endpoint);
     open_transaction(&mut connection);
@@ -1000,7 +984,7 @@ fn a_statement_told_no_transaction_is_active_makes_the_next_one_begin_again() {
 /// it, so the caller stops waiting for it. The job keeps running, so the session may yet end, and
 /// the caller claims neither outcome.
 #[test]
-fn a_session_end_that_gets_no_answer_does_not_hold_the_caller_or_read_as_done() {
+fn an_unanswered_session_end_does_not_block() {
     let (release, released) = std::sync::mpsc::channel();
     let (endpoint, requests) = capture_statements_responding(4, move |request| {
         if creates_a_session(request) {
@@ -1066,13 +1050,7 @@ fn a_lost_regional_commit_is_found() {
             (404, not_found_response())
         })
     });
-    let mut connection = crate::test_support::driver::test_connection_with(
-        &endpoint,
-        [
-            (BigQueryDatabaseOption::Location.into(), "".into()),
-            (BigQueryDatabaseOption::DatasetId.into(), "analytics".into()),
-        ],
-    );
+    let mut connection = unlocated_connection_with_dataset(&endpoint);
     open_transaction(&mut connection);
     connection.commit().unwrap();
     drop(connection);
@@ -1083,18 +1061,10 @@ fn a_lost_regional_commit_is_found() {
     assert_sql(requests, &expected);
 }
 
-/// The location is a placement hint: a default dataset that cannot be read leaves the session
-/// where BigQuery puts it, and the dataset's own failure to the queries that use it.
-#[test]
-fn a_default_dataset_whose_location_is_unknown_leaves_the_session_location_to_bigquery() {
-    let requests = first_transaction_without_a_location((404, not_found_response()));
-    assert!(requests[1].body["jobReference"].get("location").is_none());
-}
-
 /// A `COMMIT TRANSACTION` statement in the caller's SQL ends BigQuery's transaction, so the next
 /// statement must begin a new one in the same session rather than autocommit there unseen.
 #[test]
-fn a_commit_statement_in_the_callers_sql_makes_the_next_statement_begin_again() {
+fn a_commit_statement_makes_the_next_one_begin() {
     let mut then = vec![(200, complete()); 5];
     then[0].1["statementType"] = json!("COMMIT_TRANSACTION");
     let (mut connection, requests) = connection_with_open_transaction_then(then);
@@ -1115,7 +1085,7 @@ fn a_commit_statement_in_the_callers_sql_makes_the_next_statement_begin_again() 
 }
 
 #[test]
-fn an_uninspectable_script_blocks_sql_until_an_explicit_boundary() {
+fn an_uninspectable_script_blocks_further_sql() {
     let script = "COMMIT TRANSACTION; SELECT 1";
     let mut completed = complete();
     completed["statementType"] = json!("SCRIPT");

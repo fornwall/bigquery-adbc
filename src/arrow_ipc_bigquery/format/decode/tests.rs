@@ -70,7 +70,7 @@ fn only_the_lz4_frame_compression_codec_is_accepted() {
 /// nesting level of a server- or caller-supplied schema, and a stack overflow aborts the host
 /// process instead of unwinding through the FFI guard. This pins where `MAX_SCHEMA_NESTING_DEPTH`
 /// cuts off on both sides. The REST counterpart is
-/// `types::schema::tests::a_result_schema_nested_past_the_supported_depth_is_refused_rather_than_recursed_into`.
+/// `types::schema::tests::a_schema_nested_too_deeply_is_refused`.
 #[test]
 fn a_schema_nested_past_the_driver_limit_is_refused_rather_than_recursed_into() {
     use crate::arrow_ipc_bigquery::format::{encode_schema, encode_schema_fixture};

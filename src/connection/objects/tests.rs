@@ -83,7 +83,7 @@ fn builds_complete_get_objects_hierarchy() {
 }
 
 #[test]
-fn column_nullability_distinguishes_repeated_from_nullable() {
+fn repeated_columns_are_not_nullable() {
     let columns = ["", "NULLABLE", "REQUIRED", "REPEATED"]
         .into_iter()
         .map(|mode| ObjectColumn {
@@ -104,7 +104,7 @@ fn column_nullability_distinguishes_repeated_from_nullable() {
 /// An empty `fk_catalog` or `fk_db_schema` would make a consumer resolve `""."dataset"."table"`
 /// instead of falling back to the current catalog or schema.
 #[test]
-fn an_unnamed_foreign_key_component_is_null_rather_than_empty() {
+fn an_unnamed_foreign_key_component_is_null() {
     let usage = |catalog: Option<&str>, db_schema: Option<&str>| ObjectColumnUsage {
         catalog: catalog.map(str::to_owned),
         db_schema: db_schema.map(str::to_owned),
@@ -138,7 +138,7 @@ fn an_unnamed_foreign_key_component_is_null_rather_than_empty() {
 /// `BYTES(L)` length counts bytes, so it is the octet length too; a `STRING(L)` length counts
 /// characters, and an undeclared length is unknown.
 #[test]
-fn column_sizes_are_reported_only_where_bigquery_declares_them() {
+fn only_declared_column_sizes_are_reported() {
     let column = |r#type: &str, precision: i64, scale: i64, max_length: i64| ObjectColumn {
         field: TableFieldSchema {
             max_length,

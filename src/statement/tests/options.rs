@@ -690,7 +690,7 @@ fn statement_without_a_project() -> BigQueryStatement {
 
 /// A dataset without a project gets the same status and message at both scopes; the connection
 /// counterpart is
-/// `connection::tests::options::naming_a_schema_without_a_project_reports_the_options_that_supply_one`.
+/// `connection::tests::options::a_schema_without_a_project_names_the_options`.
 #[test]
 fn naming_a_default_dataset_without_a_project_reports_the_options_that_supply_one() {
     let mut statement = statement_without_a_project();

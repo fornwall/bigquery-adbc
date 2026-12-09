@@ -106,7 +106,7 @@ fn floats_widen_to_float64() {
 }
 
 #[test]
-fn large_byte_offset_narrowing_preserves_slices_at_vector_boundaries() {
+fn narrowing_large_offsets_preserves_slices() {
     let strings = LargeStringArray::from_iter((0..65_560).map(|row| match row % 4 {
         0 => Some("large offset benchmark"),
         1 => None,
@@ -176,7 +176,7 @@ fn views_and_fixed_size_binaries_materialize() {
 }
 
 #[test]
-fn repeated_views_reject_offset_overflow_before_allocating() {
+fn repeated_views_reject_offset_overflow() {
     let source = BinaryViewArray::from_iter_values([vec![b'x'; 65_536]]);
     let repeated = BinaryViewArray::new(
         vec![source.views()[0]; 32_768].into(),
@@ -188,7 +188,7 @@ fn repeated_views_reject_offset_overflow_before_allocating() {
 }
 
 #[test]
-fn view_materialization_does_not_reserve_null_payloads() {
+fn views_reserve_nothing_for_null_payloads() {
     let source = StringViewArray::from_iter_values(["x".repeat(65_536)]);
     let mut validity = vec![false; 1_024];
     validity[0] = true;
@@ -204,7 +204,7 @@ fn view_materialization_does_not_reserve_null_payloads() {
 }
 
 #[test]
-fn date64_requires_exact_days_and_rejects_out_of_range_days() {
+fn date64_requires_exact_days_in_range() {
     assert_casts(
         Date64Array::from(vec![Some(0), None, Some(86_400_000), Some(-86_400_000)]),
         &DataType::Date32,
@@ -230,7 +230,7 @@ fn date64_requires_exact_days_and_rejects_out_of_range_days() {
 }
 
 #[test]
-fn decimals_widen_to_a_wider_physical_type_and_a_larger_scale() {
+fn decimals_widen_in_type_and_scale() {
     let decimal128 = decimal_array(Decimal128Array::from(vec![Some(123), None]), 38, 20);
     let decimal256 = cast(decimal128, &DataType::Decimal256(38, 20));
     let decimal256 = typed::<Decimal256Array>(&decimal256);
@@ -246,7 +246,7 @@ fn decimals_widen_to_a_wider_physical_type_and_a_larger_scale() {
 /// Widening a decimal's precision at an unchanged scale keeps the buffers, so its validation must
 /// skip null slots like the rescaling kernels do.
 #[test]
-fn decimal_relabelling_ignores_the_payload_under_a_null_slot() {
+fn decimal_relabelling_ignores_null_payloads() {
     let with_garbage_null = Decimal128Array::new(
         vec![123_i128, i128::MAX].into(),
         Some(NullBuffer::from(vec![true, false])),
@@ -339,7 +339,7 @@ fn times_rescale_to_microseconds() {
 }
 
 #[test]
-fn timestamps_rescale_and_relabel_without_shifting_the_instant() {
+fn timestamp_rescaling_keeps_the_instant() {
     let utc = DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()));
     let naive = DataType::Timestamp(TimeUnit::Microsecond, None);
 
@@ -487,7 +487,7 @@ fn dictionary_expansion_matches_arrow_select_take() {
 }
 
 #[test]
-fn contiguous_dictionary_keys_reuse_the_values_buffers() {
+fn contiguous_dictionary_keys_reuse_buffers() {
     let values: ArrayRef = Arc::new(StringArray::from(vec![
         Some("outside"),
         Some("first"),
@@ -524,7 +524,7 @@ fn noncontiguous_dictionary_keys_match_arrow_take() {
 }
 
 #[test]
-fn nullable_dictionary_runs_match_arrow_take_across_slices() {
+fn nullable_dictionary_runs_match_arrow_take() {
     // Five values make ascending key runs too short for `MutableArrayData`, so they are copied row
     // by row; sixty-four make them long enough for it. A NULL value inside a run ends it.
     let text = |count: usize| -> ArrayRef {
@@ -578,7 +578,7 @@ fn nullable_dictionary_runs_match_arrow_take_across_slices() {
 /// Repeating one value can expand a small dictionary past 32-bit offsets. That is refused from the
 /// keys alone, before gigabytes are copied into a buffer that could never be an array.
 #[test]
-fn dictionary_expansion_past_32_bit_offsets_is_refused_before_copying() {
+fn oversized_dictionary_expansion_is_refused() {
     let values: ArrayRef = Arc::new(StringArray::from(vec!["x".repeat(1 << 20)]));
     let keys = Int32Array::from(vec![0; 2048]);
     let message = super::expand_dictionary(&values, &keys).unwrap_err();
@@ -589,7 +589,7 @@ fn dictionary_expansion_past_32_bit_offsets_is_refused_before_copying() {
 }
 
 #[test]
-fn dictionary_with_out_of_bounds_keys_is_rejected_not_expanded() {
+fn out_of_bounds_dictionary_keys_are_rejected() {
     let values: ArrayRef = Arc::new(StringArray::from(vec!["a"]));
     for key in [5, -1] {
         // Invalid live keys cannot be hidden by an earlier null run or a coalesced valid run.

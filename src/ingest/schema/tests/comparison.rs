@@ -69,7 +69,7 @@ fn append_differences(actual: &TableSchema, expected: &TableSchema) -> Vec<Strin
 }
 
 #[test]
-fn incompatible_existing_schema_names_every_offending_column() {
+fn a_schema_mismatch_names_every_column() {
     let actual = table_schema([
         field("order_id", "INT64"),
         field_mode("shipped_at", "TIMESTAMP", "REQUIRED"),
@@ -135,7 +135,7 @@ fn incompatible_existing_schema_names_every_offending_column() {
 /// ignoring case and order, at every struct level; omitted NULLABLE and REPEATED columns are
 /// allowed.
 #[test]
-fn appending_resolves_columns_by_name_like_storage_write() {
+fn appending_resolves_columns_by_name() {
     let actual = table_schema([
         field_mode("id", "INT64", "REQUIRED"),
         record("customer", "RECORD", [field("id", "INT64"), field("name", "STRING")]),
@@ -182,7 +182,7 @@ fn a_schemaless_target_is_not_a_table() {
 /// whether or not the append binds it, and only after its retries, as `INTERNAL`. The append is
 /// refused up front instead, naming the column.
 #[test]
-fn a_target_with_a_column_storage_write_cannot_write_is_refused() {
+fn an_unwritable_target_column_is_refused() {
     let bound = table_schema([field("id", "INTEGER")]);
     for (table, path, reason) in [
         (
@@ -219,7 +219,7 @@ fn a_target_with_a_column_storage_write_cannot_write_is_refused() {
 /// comparison and fail inside Storage Write, while `replace` would run `CREATE OR REPLACE TABLE`
 /// over it. Only `TABLE` is admitted.
 #[test]
-fn a_target_that_is_not_a_table_is_refused_by_its_type() {
+fn a_target_that_is_not_a_table_is_refused() {
     validate_ingestible_target(ORDERS, "TABLE").unwrap();
     // BigQuery declining to say is left to the schema check, which has its own account of it.
     validate_ingestible_target(ORDERS, "").unwrap();
@@ -240,7 +240,7 @@ fn a_target_that_is_not_a_table_is_refused_by_its_type() {
 /// An append is admitted only when the bound column's declared domain fits the table's (see
 /// `FieldShape::accepts`).
 #[test]
-fn appending_admits_parameterized_data_whose_domain_fits_the_column() {
+fn appending_admits_parameters_that_fit_the_column() {
     let numeric = |precision, scale| decimal(field("amount", "NUMERIC"), precision, scale);
     let string = |max_length| TableFieldSchema {
         max_length,
@@ -272,7 +272,7 @@ fn appending_admits_parameterized_data_whose_domain_fits_the_column() {
 /// exactly as it parses one annotated `arrow.json` or `geoarrow.wkt`, and stores a `geoarrow.wkt`
 /// string in a STRING column as it is; it refuses an `arrow.json` field for a STRING column.
 #[test]
-fn appending_admits_strings_that_storage_write_parses_or_keeps_unchanged() {
+fn appending_admits_strings_storage_write_parses() {
     for kind in ["JSON", "GEOGRAPHY"] {
         assert!(admits(field("value", kind), field("value", "STRING")), "{kind}");
         assert!(
@@ -308,7 +308,7 @@ fn appending_admits_strings_that_storage_write_parses_or_keeps_unchanged() {
 }
 
 #[test]
-fn plain_bignumeric_is_wider_than_every_parameterized_bignumeric() {
+fn plain_bignumeric_is_the_widest() {
     let plain = table_schema([field("amount", "BIGNUMERIC")]);
     let bounded = table_schema([decimal(field("amount", "BIGNUMERIC"), 76, 38)]);
     assert!(!schemas_match(&plain, &bounded));

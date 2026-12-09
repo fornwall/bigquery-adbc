@@ -132,7 +132,7 @@ mod tests {
     /// Sub-microsecond nanoseconds are truncated towards zero, the same policy every other
     /// temporal ingest column applies.
     #[test]
-    fn duration_nanoseconds_below_a_microsecond_are_truncated_towards_zero() {
+    fn duration_nanoseconds_truncate_towards_zero() {
         let column: ArrayRef = Arc::new(DurationNanosecondArray::from(vec![1_500, -1_500]));
         let encoded = encode_duration_column(&column, TimeUnit::Nanosecond, &ValueSite::column("span", 0)).unwrap();
         let values = encoded.as_primitive::<IntervalMonthDayNanoType>();
@@ -142,7 +142,7 @@ mod tests {
 
     /// A duration no INTERVAL can carry names the field and row without exposing the value.
     #[test]
-    fn a_duration_beyond_the_interval_range_is_refused_by_field_and_row() {
+    fn an_out_of_range_duration_is_refused_by_row() {
         let column: ArrayRef = Arc::new(DurationSecondArray::from(vec![0, i64::MAX]));
         let failure = encode_duration_column(&column, TimeUnit::Second, &ValueSite::column("span", 0)).unwrap_err();
         assert_eq!(failure.status, Status::InvalidData);

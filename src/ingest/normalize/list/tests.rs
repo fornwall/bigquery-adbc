@@ -11,7 +11,7 @@ use arrow_select::concat::concat;
 use super::{checked_list_length_add, compact_list_ranges, gather_retained_values};
 
 #[test]
-fn contiguous_and_empty_lists_keep_range_scratch_small() {
+fn contiguous_lists_keep_range_scratch_small() {
     let length = 16_384;
     let (offsets, ranges) = compact_list_ranges(length, "values", |row| Some((row, row + 1))).unwrap();
     assert_eq!(offsets.len(), length + 1);
@@ -88,7 +88,7 @@ fn rejects_canonical_list_offset_overflow() {
 }
 
 #[test]
-fn rewriting_null_list_windows_rebases_only_the_addressed_values() {
+fn null_list_windows_rebase_addressed_values() {
     let item = Arc::new(Field::new("item", DataType::Int64, false));
     let list = ListArray::new(
         item.clone(),

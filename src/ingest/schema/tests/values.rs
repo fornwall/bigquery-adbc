@@ -243,7 +243,7 @@ fn preserves_canonical_list_values_without_copying() {
 }
 
 #[test]
-fn canonical_decimal_lists_retain_inherited_item_metadata_without_copying_values() {
+fn canonical_decimal_lists_share_their_values() {
     let numeric = decimal_array(Decimal128Array::from(vec![1, 2]), 38, 9);
     let bignumeric = decimal_array(Decimal256Array::from(vec![i256::ONE, i256::MINUS_ONE]), 76, 38);
 
@@ -274,7 +274,7 @@ fn canonical_decimal_lists_retain_inherited_item_metadata_without_copying_values
 }
 
 #[test]
-fn normalizes_batches_without_copying_canonical_columns() {
+fn canonical_columns_are_not_copied() {
     let categories: DictionaryArray<Int8Type> = vec![Some("first"), None].into_iter().collect();
     let schema = Arc::new(Schema::new(vec![
         Field::new("id", DataType::Int32, false),
@@ -304,7 +304,7 @@ fn normalizes_batches_without_copying_canonical_columns() {
 /// A declared maximum length is enforced during normalization: characters for strings, bytes for
 /// binary, per element for lists.
 #[test]
-fn rejects_values_longer_than_their_declared_maximum_length() {
+fn rejects_values_over_their_declared_length() {
     let limited = |name: &str, data_type: DataType, max_length: &str| {
         Field::new(name, data_type, true).with_metadata(HashMap::from([(
             crate::metadata::MAX_LENGTH.to_owned(),

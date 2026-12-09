@@ -52,7 +52,7 @@ fn normalize_record(record: StructArray, child_type: DataType) -> RecordBatch {
 }
 
 #[test]
-fn null_structs_mask_invalid_child_values_before_validation_and_casts() {
+fn null_structs_hide_invalid_child_values() {
     let cases: Vec<(ArrayRef, ArrayRef)> = vec![
         (
             Arc::new(Date32Array::from(vec![i32::MAX, 0, i32::MIN, 1])),
@@ -128,7 +128,7 @@ fn visible_struct_child_errors_keep_the_batch_row() {
 }
 
 #[test]
-fn struct_mask_preserves_child_nulls_and_reuses_an_existing_combined_mask() {
+fn struct_masks_combine_with_child_nulls() {
     for first in [Some(i32::MAX), None] {
         let child = Arc::new(Date32Array::from(vec![first, None, Some(0)])) as ArrayRef;
         let record = StructArray::new(
@@ -147,7 +147,7 @@ fn struct_mask_preserves_child_nulls_and_reuses_an_existing_combined_mask() {
 }
 
 #[test]
-fn unchanged_nested_structs_preserve_array_identity_after_validation() {
+fn unchanged_nested_structs_are_reused() {
     for nulls in [None, Some(NullBuffer::from(vec![true, false, true]))] {
         let day = Arc::new(Date32Array::from(vec![Some(0), None, Some(1)])) as ArrayRef;
         // Needs no check, so it is not masked (which would rebuild and revalidate it) though a
@@ -171,7 +171,7 @@ fn unchanged_nested_structs_preserve_array_identity_after_validation() {
 }
 
 #[test]
-fn changed_struct_field_metadata_rebuilds_the_struct_and_reuses_values() {
+fn changed_struct_metadata_reuses_the_values() {
     let child = Arc::new(Date32Array::from(vec![0, 1])) as ArrayRef;
     let field = Field::new("day", DataType::Date32, false);
     let column = Arc::new(StructArray::new(

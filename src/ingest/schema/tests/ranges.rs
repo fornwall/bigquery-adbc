@@ -84,7 +84,7 @@ fn range_batch(kind: &str, start: ArrayRef, end: ArrayRef, nulls: Option<NullBuf
 }
 
 #[test]
-fn rejects_empty_and_reversed_ranges_after_normalization() {
+fn rejects_empty_and_reversed_ranges() {
     for end in [0, -1] {
         for (kind, start, end) in [
             (
@@ -128,7 +128,7 @@ fn rejects_empty_and_reversed_ranges_after_normalization() {
 }
 
 #[test]
-fn ranges_allow_unbounded_ends_and_ignore_bounds_of_null_ranges() {
+fn ranges_allow_unbounded_ends() {
     let batch = range_batch(
         "DATE",
         Arc::new(Date32Array::from(vec![Some(0), None, Some(0), None, Some(9)])),
@@ -156,7 +156,7 @@ fn ranges_allow_unbounded_ends_and_ignore_bounds_of_null_ranges() {
 }
 
 #[test]
-fn invalid_repeated_ranges_report_the_sliced_input_row() {
+fn invalid_repeated_ranges_report_the_input_row() {
     let batch = range_batch(
         "DATE",
         Arc::new(Date32Array::from(vec![0, 0, 3])),

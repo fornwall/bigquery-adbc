@@ -4,7 +4,7 @@
 use super::*;
 
 #[test]
-fn normalizes_every_arrow_decimal_width_by_value_domain() {
+fn normalizes_every_arrow_decimal_width() {
     let columns: Vec<ArrayRef> = vec![
         decimal_array(Decimal32Array::from(vec![123]), 3, 2),
         decimal_array(Decimal64Array::from(vec![-12]), 2, -3),
@@ -98,7 +98,7 @@ fn preserves_explicit_decimal_ingest_types() {
 /// BIGNUMERIC reads into spans the whole `i256` domain (~5.79e38), so declaring the parameters
 /// would refuse values the same query returned.
 #[test]
-fn the_widest_bignumeric_ingests_back_as_a_parameter_free_column() {
+fn the_widest_bignumeric_has_no_parameters() {
     let normalized = normalize_schema(&Schema::new(vec![
         Field::new("widest", DataType::Decimal256(76, 38), false),
         Field::new(
@@ -143,7 +143,7 @@ fn the_widest_bignumeric_ingests_back_as_a_parameter_free_column() {
 /// so array elements are sent rescaled to it, while the table keeps the declared parameters and
 /// scalar and STRUCT decimals keep their declared scale.
 #[test]
-fn array_element_decimals_are_written_at_their_type_s_full_scale() {
+fn array_decimals_are_written_at_full_scale() {
     let list_of = |values: ArrayRef| -> ArrayRef {
         let item = Arc::new(Field::new("item", values.data_type().clone(), true));
         Arc::new(ListArray::new(
@@ -226,7 +226,7 @@ fn declaring(field: Field, precision: &str, scale: &str) -> Field {
 /// shape in metadata, so ingesting that schema creates the same column, and its values are
 /// narrowed to it exactly, never rounded.
 #[test]
-fn a_declared_decimal_shape_survives_a_read_and_an_ingest_back() {
+fn a_declared_decimal_shape_round_trips() {
     let numeric = declaring(
         bigquery_typed(Field::new("amount", DataType::Decimal128(38, 9), true), "NUMERIC"),
         "10",
@@ -315,7 +315,7 @@ fn an_invalid_declared_decimal_shape_names_its_field() {
 }
 
 #[test]
-fn declared_decimal_shapes_accept_zero_at_extreme_source_scales() {
+fn zero_fits_at_extreme_source_scales() {
     for value in [0, 1, -1] {
         let column = decimal_array(Decimal128Array::from(vec![Some(value), None]), 1, i8::MIN);
         let schema = Arc::new(Schema::new(vec![declaring(
@@ -336,7 +336,7 @@ fn declared_decimal_shapes_accept_zero_at_extreme_source_scales() {
 }
 
 #[test]
-fn declared_decimal_shapes_do_not_bypass_source_precision() {
+fn declared_decimals_still_check_their_precision() {
     let columns: Vec<ArrayRef> = vec![
         decimal_array(Decimal32Array::from(vec![Some(0), None, Some(10)]), 1, 0),
         decimal_array(Decimal64Array::from(vec![Some(0), None, Some(10)]), 1, 0),

@@ -19,8 +19,7 @@ pub(crate) const fn nanoseconds_to_microseconds(nanoseconds: i64) -> i64 {
 }
 
 /// Narrows a nanosecond instant to BigQuery microseconds, rounding down: truncating towards zero
-/// would move a pre-1970 instant into a later microsecond, and -500 ns into 1970. Go's
-/// `time.Time` formatting rounds down too.
+/// would move a pre-1970 instant into a later microsecond, and -500 ns into 1970.
 #[inline]
 pub(crate) const fn instant_nanoseconds_to_microseconds(nanoseconds: i64) -> i64 {
     nanoseconds.div_euclid(NANOSECONDS_PER_MICROSECOND)

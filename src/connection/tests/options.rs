@@ -5,7 +5,7 @@ use super::*;
 use crate::test_support::options::{assert_string_option, option_string, set_option, set_option_error};
 
 #[test]
-fn metadata_options_are_connection_only_and_reject_invalid_values_without_changing_state() {
+fn a_refused_metadata_option_changes_nothing() {
     use crate::options::BigQueryConnectionOption;
     use adbc_core::options::{OptionStatement, OptionValue};
 
@@ -51,7 +51,7 @@ fn metadata_options_are_connection_only_and_reject_invalid_values_without_changi
 /// A refused namespace validation keeps BigQuery's status (not found, permission denied and a
 /// transport failure differ) under a message naming the object that could not be read.
 #[test]
-fn a_refused_current_namespace_keeps_its_status_and_names_the_object() {
+fn a_refused_namespace_names_the_object() {
     for (option, value, context) in [
         (
             OptionConnection::CurrentCatalog,
@@ -86,7 +86,7 @@ fn a_refused_current_namespace_keeps_its_status_and_names_the_object() {
 /// Setting the current catalog or schema to its current value builds no client and sends no
 /// request.
 #[test]
-fn setting_a_current_namespace_to_its_existing_value_issues_nothing() {
+fn an_unchanged_namespace_sends_no_request() {
     for (option, project, dataset, value) in [
         (OptionConnection::CurrentCatalog, None, None, ""),
         (
@@ -145,12 +145,11 @@ fn a_changed_current_namespace_is_validated_once() {
     }
 }
 
-/// As in the Go driver (`go/connection.go` `GetOption`), `bigquery.project_id` and
-/// `bigquery.dataset_id` on a connection alias the current catalog and schema. With no project
-/// or no dataset configured there is no current one, which reads as `NOT_FOUND`, as every unset
-/// option does, where Go returns the empty string.
+/// On a connection, `bigquery.project_id` and `bigquery.dataset_id` alias the current catalog and
+/// schema. With none configured there is no current one, which reads as `NOT_FOUND`, as every
+/// unset option does.
 #[test]
-fn the_bigquery_namespace_aliases_read_the_current_namespace() {
+fn namespace_aliases_read_the_current_namespace() {
     for (project, dataset) in [
         (None, None),
         (Some("test-project"), None),
@@ -184,7 +183,7 @@ fn the_bigquery_namespace_aliases_read_the_current_namespace() {
 /// BigQuery spelling reports afterwards, including a change back to unset, which the standard
 /// keys accept as the empty string and report as `NOT_FOUND`.
 #[test]
-fn the_bigquery_namespace_aliases_follow_the_standard_keys() {
+fn namespace_aliases_follow_the_standard_keys() {
     let (endpoint, requests) = capture_requests(vec![(200, json!({})), (200, json!({}))]);
     let mut connection =
         anonymous_connection_at_with_defaults(&endpoint, Some("test-project"), Some("existing_dataset"));
@@ -252,8 +251,8 @@ fn a_namespace_change_reaches_existing_statements() {
     assert_eq!(default_dataset(&requests[3]), "new_dataset");
 }
 
-/// As in Go, setting either alias is NOT_IMPLEMENTED; the message names the standard key. The
-/// int, bytes and double getters are not aliased and answer NOT_FOUND, as Go's driverbase does.
+/// Setting either alias is refused with a message that names the standard key, and only the
+/// string getter answers for it.
 #[test]
 fn the_bigquery_namespace_aliases_are_read_only() {
     for (name, standard, kept) in [
@@ -270,18 +269,12 @@ fn the_bigquery_namespace_aliases_are_read_only() {
         assert_message(&error, &[name, standard]);
         assert_eq!(option_string(&connection, key.clone()), kept);
 
-        // NOT_FOUND as in Go, with this driver's usual wrong-type message.
         for (failure, requested) in [
             (connection.get_option_int(key.clone()).unwrap_err(), "an integer"),
             (connection.get_option_bytes(key.clone()).unwrap_err(), "bytes"),
             (connection.get_option_double(key).unwrap_err(), "a double"),
         ] {
-            assert_eq!(failure.status, Status::NotFound, "{name}");
-            assert_eq!(
-                failure.message,
-                format!("BigQuery option {name} has type string, but was requested as {requested}"),
-                "{name}"
-            );
+            assert_failure(&failure, Status::NotFound, &[name, "type string", requested]);
         }
         assert!(requests.join().unwrap().is_empty(), "{name}");
     }
@@ -292,16 +285,18 @@ fn the_bigquery_namespace_aliases_are_read_only() {
 /// statement counterpart is
 /// `statement::tests::options::naming_a_default_dataset_without_a_project_reports_the_options_that_supply_one`.
 #[test]
-fn naming_a_schema_without_a_project_reports_the_options_that_supply_one() {
+fn a_schema_without_a_project_names_the_options() {
     let (endpoint, requests) = capture_requests(Vec::new());
     let mut connection = anonymous_connection_at_with_defaults(&endpoint, None, None);
     let error = set_option_error(&mut connection, OptionConnection::CurrentSchema, "some_dataset");
-    assert_eq!(error.status, Status::InvalidState);
-    assert_eq!(
-        error.message,
-        "a BigQuery project must be available before setting the connection option \
-         adbc.connection.db_schema; set the connection option adbc.connection.catalog or the \
-         database option bigquery.project_id"
+    assert_failure(
+        &error,
+        Status::InvalidState,
+        &[
+            "adbc.connection.db_schema",
+            "adbc.connection.catalog",
+            "bigquery.project_id",
+        ],
     );
     assert!(requests.join().unwrap().is_empty());
 }
@@ -310,7 +305,7 @@ fn naming_a_schema_without_a_project_reports_the_options_that_supply_one() {
 /// together at creation apply catalog first whatever their order: the C driver manager replays
 /// pre-Init connection options in hash-map order.
 #[test]
-fn a_catalog_supplied_with_a_schema_at_creation_qualifies_it_whatever_the_order() {
+fn catalog_and_schema_options_apply_in_any_order() {
     let (endpoint, requests) = capture_requests(vec![(200, json!({})), (200, json!({}))]);
     let mut driver = BigQueryDriver::try_new().unwrap();
     let database = driver
@@ -351,7 +346,7 @@ fn a_catalog_supplied_with_a_schema_at_creation_qualifies_it_whatever_the_order(
 /// BigQuery transactions are snapshot-isolated, so the snapshot level is accepted. A rejection
 /// names the key and both accepted values.
 #[test]
-fn isolation_level_accepts_the_default_and_snapshot_spellings() {
+fn isolation_level_accepts_default_and_snapshot() {
     let mut connection = crate::test_support::driver::test_connection();
     for level in [
         ADBC_OPTION_ISOLATION_LEVEL_DEFAULT,
@@ -384,7 +379,7 @@ fn isolation_level_accepts_the_default_and_snapshot_spellings() {
 /// statement. The recorded per-project refusal is shared by every connection of the database, so
 /// only the connection setter clears it.
 #[test]
-fn a_statement_scoped_storage_read_option_does_not_reach_a_sibling_connection() {
+fn a_statement_option_stays_out_of_its_siblings() {
     let mut driver = BigQueryDriver::try_new().unwrap();
     let database = driver
         .new_database_with_opts([
@@ -430,7 +425,7 @@ fn a_statement_scoped_storage_read_option_does_not_reach_a_sibling_connection() 
 /// statement's query defaults and an ingest target do, rather than being refused with a message
 /// that asks for the option already set.
 #[test]
-fn a_cleared_current_catalog_resolves_names_in_the_billing_project() {
+fn a_cleared_catalog_uses_the_billing_project() {
     let (endpoint, requests) = capture_requests(vec![
         (200, json!({"type": "TABLE", "schema": {"fields": []}})),
         (200, json!({})),
@@ -461,7 +456,7 @@ fn a_cleared_current_catalog_resolves_names_in_the_billing_project() {
 /// current catalog cleared they list the billing project, by any filter that matches it, rather
 /// than nothing.
 #[test]
-fn metadata_listings_follow_a_cleared_catalog_to_the_billing_project() {
+fn a_cleared_catalog_lists_the_billing_project() {
     let (endpoint, requests) = capture_requests(vec![ok(
         json!({"datasets": [{"datasetReference": {"datasetId": "dataset"}}]}),
     )]);
@@ -489,7 +484,7 @@ fn metadata_listings_follow_a_cleared_catalog_to_the_billing_project() {
 /// A schema is validated in the catalog it is set under, so naming the current schema again after
 /// a catalog change proves it exists in the new catalog rather than being skipped as unchanged.
 #[test]
-fn an_unchanged_schema_set_after_a_catalog_change_is_validated_in_the_new_catalog() {
+fn a_schema_is_validated_again_in_a_new_catalog() {
     let (endpoint, requests) = capture_requests(vec![(200, json!({})), (404, not_found_response()), (200, json!({}))]);
     let mut connection =
         anonymous_connection_at_with_defaults(&endpoint, Some("test-project"), Some("existing_dataset"));
