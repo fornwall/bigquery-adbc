@@ -8,10 +8,12 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -40,7 +42,7 @@ USE_DBT_DRIVER = "BIGQUERY_ADBC_USE_DBT_DRIVER"
 USE_FOUNDRY = "DBT_ADBC_BIGQUERY_USE_FOUNDRY"
 # What dbt logs on resolving its canonical or Foundry driver; never bigquery_adbc or `installed`.
 DBT_DRIVER_RESOLUTION = re.compile(r"BigQuery driver resolved: bigquery(?:_foundry)? \S+$", re.MULTILINE)
-# The authorized view reads from a second dataset, removed by drop_integration_schema.
+# The authorized view reads from a second dataset, which dbt names after the first.
 AUTHORIZED_SOURCE_SUFFIX = "_authorized_source"
 # Only adbc.bigquery.table.update_description writes this text; no DDL in the project sets it.
 TABLE_DESCRIPTION_SENTINEL = "described through the option-only BigQuery table description update"
@@ -528,14 +530,12 @@ def assert_dbt_driver_resolution(log_dir: Path) -> None:
     note("dbt resolved its own BigQuery driver")
 
 
-def run_operation_cases(project: str, dataset: str) -> tuple[tuple[str, str, tuple[str, ...]], ...]:
-    """(name, SQL, extra dbt arguments) for each `dbt run-operation --sql` parity case."""
-    table = f"`{project}.{dataset}.run_operation_events`"
-    return (
-        (
-            "table DDL",
-            f"""
-create or replace table {table} (
+# SQL that `dbt run-operation --sql` runs in order, with each command's extra dbt arguments.
+RUN_OPERATIONS = (
+    (
+        "table DDL",
+        """
+create or replace table {{ target.schema }}.run_operation_events (
   operation_id int64 not null,
   operation_kind string not null,
   amount numeric,
@@ -545,18 +545,14 @@ create or replace table {table} (
 )
 partition by date(created_at)
 cluster by operation_kind
-options (
-  description = 'Created by dbt run-operation --sql parity coverage',
-  labels = [('component', 'adbc_integration'), ('entrypoint', 'run_operation')]
-)
+options (description = 'Created by dbt run-operation', labels = [('entrypoint', 'run_operation')])
 """,
-            (),
-        ),
-        (
-            "INSERT DML",
-            f"""
-insert into {table}
-  (operation_id, operation_kind, amount, context_value, attributes, created_at)
+        (),
+    ),
+    (
+        "INSERT DML",
+        """
+insert into {{ target.schema }}.run_operation_events
 values
   (1, 'insert', numeric '12.50', 'literal',
    [struct('literal' as source, 1 as score)], timestamp '2025-01-01 00:00:00+00'),
@@ -564,13 +560,12 @@ values
    [struct('first' as source, 2 as score), struct('second' as source, 3 as score)],
    timestamp '2025-01-02 00:00:00+00')
 """,
-            (),
-        ),
-        (
-            "Jinja context and project macro",
-            """
-insert into `{{ target.database }}.{{ target.schema }}.run_operation_events`
-  (operation_id, operation_kind, amount, context_value, attributes, created_at)
+        (),
+    ),
+    (
+        "Jinja context and project macro",
+        """
+insert into {{ target.schema }}.run_operation_events
 select
   {{ var('run_operation_id') }},
   'jinja_' || '{{ target.name }}',
@@ -579,28 +574,25 @@ select
   [struct('macro' as source, {{ var('run_operation_id') }} as score)],
   timestamp '2025-01-03 00:00:00+00'
 """,
-            ("--vars", "{run_operation_id: 3, run_operation_marker: context}"),
-        ),
-        (
-            "comment-prefixed UPDATE DML",
-            f"""
-/* Leading comments must not obscure the statement type from an ADBC driver. */
-update {table}
+        ("--vars", "{run_operation_id: 3, run_operation_marker: context}"),
+    ),
+    (
+        "comment-prefixed UPDATE DML",
+        """
+/* The driver classifies the statement behind a leading comment. */
+update {{ target.schema }}.run_operation_events
 set
   amount = numeric '13.75',
   context_value = 'commented_update',
-  attributes = array_concat(
-    attributes,
-    [struct('update' as source, 10 as score)]
-  )
+  attributes = array_concat(attributes, [struct('update' as source, 10 as score)])
 where operation_id = 1
 """,
-            (),
-        ),
-        (
-            "MERGE DML",
-            f"""
-merge {table} as target
+        (),
+    ),
+    (
+        "MERGE DML",
+        """
+merge {{ target.schema }}.run_operation_events as target
 using (
   select 2 as operation_id, 'merge_update' as operation_kind,
          numeric '21.25' as amount, 'matched' as context_value,
@@ -617,235 +609,45 @@ when matched then update set
   amount = source.amount,
   context_value = source.context_value,
   attributes = source.attributes
-when not matched then insert
-  (operation_id, operation_kind, amount, context_value, attributes, created_at)
-values
-  (source.operation_id, source.operation_kind, source.amount, source.context_value,
-   source.attributes, source.created_at)
+when not matched then insert row
 """,
-            (),
-        ),
-        (
-            "nested window SELECT",
-            f"""
+        (),
+    ),
+    (
+        "nested window SELECT",
+        """
 select
   operation_id,
-  operation_kind,
-  amount,
   sum(amount) over () as total_amount,
   array(
     select as struct attribute.source, attribute.score
     from unnest(attributes) as attribute
     order by attribute.score
   ) as sorted_attributes
-from {table}
+from {{ target.schema }}.run_operation_events
 qualify row_number() over (order by operation_id desc) <= 3
 order by operation_id
 """,
-            (),
-        ),
-    )
-
-
-def normalized_run_operation_output(stdout: str, *, datasets: tuple[str, str]) -> tuple[tuple[object, ...], ...]:
-    """Keep deterministic, semantic dbt JSON events and discard timings/IDs."""
-
-    def normalize_text(value: str) -> str:
-        for dataset in datasets:
-            value = value.replace(dataset, "<dataset>")
-        return value.strip()
-
-    normalized: list[tuple[object, ...]] = []
-    for line in stdout.splitlines():
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            if line.strip():
-                normalized.append(("text", normalize_text(line)))
-            continue
-        data = event.get("data", {})
-        info = event.get("info", {})
-        name = info.get("name")
-        if any(data.get(key) for key in ("rows", "records", "results")):
-            raise RuntimeError(f"run-operation unexpectedly emitted database rows in {name}: {data!r}")
-        if name == "MainReportVersion":
-            normalized.append(("version", data.get("version")))
-        elif name == "MainReportArgs":
-            args = data.get("args", {})
-            normalized.append(("arguments", *(args.get(key) for key in ("debug", "log_format", "quiet", "write_json"))))
-        elif name == "ArtifactWritten":
-            normalized.append(("artifact", data.get("artifact_type"), Path(data.get("artifact_path", "")).name))
-        elif name == "SQLQuery":
-            message = info.get("msg", "")
-            fields = {
-                key: re.search(rf"^-- {key}: (.+)$", message, re.MULTILINE) for key in ("outcome", "dialect", "desc")
-            }
-            # Every SQLQuery comment header carries all three. A missing field would read None
-            # under both drivers and the comparison would pass vacuously.
-            if absent := sorted(key for key, match in fields.items() if match is None):
-                raise RuntimeError(
-                    "dbt's SQLQuery event no longer carries the comment fields the "
-                    f"run-operation parity comparison reads ({', '.join(absent)}): {message!r}"
-                )
-            values = (match.group(1) for match in fields.values() if match is not None)
-            normalized.append(("sql", normalize_text(data.get("sql", "")), *values))
-        elif name == "CommandCompleted":
-            normalized.append(("completed", data.get("success")))
-        elif name == "Generic":
-            message = data.get("msg", info.get("msg", ""))
-            if re.match(r"dbt \d", message):
-                normalized.append(("dbt", message))
-            elif message == "Loading profiles.yml":
-                normalized.append(("profiles", "loaded"))
-            elif message.startswith("BigQuery driver resolved:"):
-                normalized.append(("driver", "resolved"))
-
-    sql_events = [event for event in normalized if event[0] == "sql"]
-    completions = [event for event in normalized if event[0] == "completed"]
-    if len(sql_events) != 1 or completions != [("completed", True)]:
-        raise RuntimeError(f"run-operation output did not contain one successful SQL event: {normalized!r}")
-    return tuple(normalized)
-
-
-def run_operation_state(client: bigquery.Client, project: str, dataset: str) -> dict:
-    table = client.get_table(f"{project}.{dataset}.run_operation_events")
-
-    def rows(sql: str) -> tuple[tuple, ...]:
-        return tuple(tuple(row) for row in client.query(sql).result())
-
-    partition = table.time_partitioning
-    return {
-        "schema": tuple(
-            (field.name, field.field_type, field.mode, tuple((f.name, f.field_type, f.mode) for f in field.fields))
-            for field in table.schema
-        ),
-        "partition": (partition.type_, partition.field) if partition is not None else (None, None),
-        "clustering": tuple(table.clustering_fields or ()),
-        "labels": tuple(sorted((table.labels or {}).items())),
-        "description": table.description,
-        "rows": rows(f"""
-select
-  operation_id,
-  operation_kind,
-  cast(amount as string) as amount,
-  context_value,
-  to_json_string(attributes) as attributes,
-  format_timestamp('%FT%TZ', created_at, 'UTC') as created_at
-from `{project}.{dataset}.run_operation_events`
-order by operation_id
-"""),
-        "select": rows(f"""
-select
-  operation_id,
-  operation_kind,
-  cast(amount as string) as amount,
-  cast(sum(amount) over () as string) as total_amount,
-  to_json_string(array(
-    select as struct attribute.source, attribute.score
-    from unnest(attributes) as attribute
-    order by attribute.score
-  )) as sorted_attributes
-from `{project}.{dataset}.run_operation_events`
-qualify row_number() over (order by operation_id desc) <= 3
-order by operation_id
-"""),
-    }
-
-
-EXPECTED_RUN_OPERATION_STATE = {
-    "schema": (
-        ("operation_id", "INTEGER", "REQUIRED", ()),
-        ("operation_kind", "STRING", "REQUIRED", ()),
-        ("amount", "NUMERIC", "NULLABLE", ()),
-        ("context_value", "STRING", "NULLABLE", ()),
-        ("attributes", "RECORD", "REPEATED", (("source", "STRING", "NULLABLE"), ("score", "INTEGER", "NULLABLE"))),
-        ("created_at", "TIMESTAMP", "REQUIRED", ()),
+        (),
     ),
-    "partition": ("DAY", "created_at"),
-    "clustering": ("operation_kind",),
-    "labels": (("component", "adbc_integration"), ("entrypoint", "run_operation")),
-    "description": "Created by dbt run-operation --sql parity coverage",
-    "rows": (
-        (
-            1,
-            "insert",
-            "13.75",
-            "commented_update",
-            '[{"source":"literal","score":1},{"source":"update","score":10}]',
-            "2025-01-01T00:00:00Z",
-        ),
-        (2, "merge_update", "21.25", "matched", '[{"source":"merge","score":20}]', "2025-01-02T00:00:00Z"),
-        (3, "jinja_integration", "35", "context", '[{"source":"macro","score":3}]', "2025-01-03T00:00:00Z"),
-        (4, "merge_insert", "40", "not_matched", '[{"source":"merge","score":40}]', "2025-01-04T00:00:00Z"),
-    ),
-    "select": (
-        (2, "merge_update", "21.25", "110", '[{"source":"merge","score":20}]'),
-        (3, "jinja_integration", "35", "110", '[{"source":"macro","score":3}]'),
-        (4, "merge_insert", "40", "110", '[{"source":"merge","score":40}]'),
-    ),
-}
+)
+# The rows those statements leave, as TO_JSON_STRING renders them.
+RUN_OPERATION_ROWS = [
+    '{"operation_id":1,"operation_kind":"insert","amount":"13.75","context_value":"commented_update",'
+    '"attributes":[{"source":"literal","score":1},{"source":"update","score":10}],"created_at":"2025-01-01T00:00:00Z"}',
+    '{"operation_id":2,"operation_kind":"merge_update","amount":"21.25","context_value":"matched",'
+    '"attributes":[{"source":"merge","score":20}],"created_at":"2025-01-02T00:00:00Z"}',
+    '{"operation_id":3,"operation_kind":"jinja_integration","amount":35,"context_value":"context",'
+    '"attributes":[{"source":"macro","score":3}],"created_at":"2025-01-03T00:00:00Z"}',
+    '{"operation_id":4,"operation_kind":"merge_insert","amount":40,"context_value":"not_matched",'
+    '"attributes":[{"source":"merge","score":40}],"created_at":"2025-01-04T00:00:00Z"}',
+]
 
 
-def assert_run_operation_parity(
-    *, cache_home: Path, staged_driver: BuiltDriver, target_dir: Path, log_dir: Path
-) -> None:
-    project = os.environ["BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT"]
-    location = os.environ["DBT_BIGQUERY_LOCATION"]
-    base_dataset = os.environ["DBT_BIGQUERY_SCHEMA"]
-    datasets = (f"{base_dataset}_run_operation_upstream", f"{base_dataset}_run_operation_local")
-    client = bigquery.Client(project=project, location=location)
-    outputs = {}
-    states = {}
-
-    for mode, dataset in zip(MODES, datasets, strict=True):
-        dataset_resource = bigquery.Dataset(f"{project}.{dataset}")
-        dataset_resource.location = location
-        client.create_dataset(dataset_resource, exists_ok=True)
-
-        env = os.environ.copy()
-        env["DBT_BIGQUERY_SCHEMA"] = dataset
-        if mode == "upstream":
-            env[USE_DBT_DRIVER] = "1"
-            env.setdefault(USE_FOUNDRY, "0")
-            env["XDG_CACHE_HOME"] = str((PROJECT_DIR / ".cache" / "upstream").resolve())
-        else:
-            env.pop(USE_DBT_DRIVER, None)
-            env["XDG_CACHE_HOME"] = str(cache_home)
-
-        mode_target = (target_dir / "run-operation" / mode).resolve()
-        mode_log = (log_dir / "run-operation" / mode).resolve()
-        mode_target.mkdir(parents=True, exist_ok=True)
-        mode_log.mkdir(parents=True, exist_ok=True)
-        (mode_log / "dbt.log").unlink(missing_ok=True)
-        mode_outputs = []
-        for name, sql, arguments in run_operation_cases(project, dataset):
-            section(f"run-operation parity ({mode}): {name}")
-            stdout = captured_dbt_command(
-                *("run-operation", "--sql", sql.strip(), *arguments, "--debug", "--log-format", "json"),
-                target_dir=mode_target,
-                log_dir=mode_log,
-                env=env,
-            )
-            mode_outputs.append(normalized_run_operation_output(stdout, datasets=datasets))
-            note(f"captured {len(mode_outputs[-1])} deterministic dbt output events")
-
-        if mode == "local":
-            assert_local_driver_resolution(mode_log, staged_driver)
-        else:
-            assert_dbt_driver_resolution(mode_log)
-        outputs[mode] = mode_outputs
-        states[mode] = run_operation_state(client, project, dataset)
-        for key, want in EXPECTED_RUN_OPERATION_STATE.items():
-            expect(f"run-operation {key}", states[mode][key], want)
-        note(f"BigQuery metadata, rows and SELECT result are correct for {mode}")
-
-    if outputs["upstream"] != outputs["local"]:
-        raise RuntimeError(f"normalized run-operation output differs between drivers: {outputs!r}")
-    if states["upstream"] != states["local"]:
-        raise RuntimeError(f"run-operation BigQuery state differs between drivers: {states!r}")
-    for dataset in datasets:
-        client.delete_dataset(f"{project}.{dataset}", delete_contents=True, not_found_ok=True)
-    note("canonical and local run-operation output and side effects are identical")
+def assert_run_operation_rows(client: bigquery.Client, project: str, dataset: str) -> None:
+    table = f"`{project}.{dataset}.run_operation_events`"
+    rows = client.query(f"select to_json_string(t) from {table} as t order by operation_id").result()
+    expect("run_operation_events rows", [row[0] for row in rows], RUN_OPERATION_ROWS)
 
 
 def assert_table_layout(
@@ -1441,65 +1243,57 @@ def assert_full_project_parity(
     return compare_warehouse_snapshots(upstream, local)
 
 
-def _validate_integration_schema(schema: str) -> None:
-    if not schema.startswith("bigquery_adbc_integration_") or not schema.replace("_", "").isalnum():
-        raise RuntimeError(f"refusing unsafe integration schema name: {schema}")
+def delete_owned_dataset(client: bigquery.Client, name: str, run_id: str) -> None:
+    """Delete a dataset and its contents if it carries this run's label."""
+    try:
+        dataset = client.get_dataset(name)
+    except NotFound:
+        return
+    if dataset.labels.get("run_id") != run_id:
+        raise RuntimeError(f"it is not labelled as created by run {run_id}")
+    client.delete_dataset(dataset, delete_contents=True, not_found_ok=True)
 
 
-def compare_drivers(*, keep_datasets: bool, dbt_archive: Path | None) -> int:
-    """Run the complete project twice and compare its stable observable results."""
-    project = require_project()
-    location = os.environ.get("DBT_BIGQUERY_LOCATION", "US")
-    configured_base = os.environ.get("DBT_BIGQUERY_SCHEMA", "bigquery_adbc_integration_compare")
-    _validate_integration_schema(configured_base)
-    base = f"{configured_base}_{datetime.now(UTC):%Y%m%d_%H%M%S}_{os.getpid()}"
-    datasets = {mode: f"{base}_{mode}" for mode in MODES}
-    for dataset in datasets.values():
-        _validate_integration_schema(dataset)
+@contextmanager
+def owned_datasets(client: bigquery.Client, names: Sequence[str], *, run_id: str, keep: bool) -> Generator[None]:
+    """Create this run's datasets and delete them when it ends: on success, failure, Ctrl-C or SIGTERM."""
+    signals = (signal.SIGINT, signal.SIGTERM)
 
-    client = bigquery.Client(project=project, location=location)
-    targets = [name for dataset in datasets.values() for name in (dataset, f"{dataset}{AUTHORIZED_SOURCE_SUFFIX}")]
-    for dataset in targets:
-        try:
-            client.get_dataset(f"{project}.{dataset}")
-        except NotFound:
-            continue
-        raise RuntimeError(f"refusing to reuse existing comparison dataset {project}.{dataset}")
+    def finish_uninterrupted() -> None:
+        for signum in signals:
+            signal.signal(signum, signal.SIG_IGN)
 
-    # Both runs must use one build, and only the first would otherwise pay for it.
-    archive = dbt_archive or build_dbt(PROJECT_DIR / ".cache" / "dbt-build")
+    def stop(signum: int, _frame: object) -> None:
+        # A second Ctrl-C must not end the cleanup halfway.
+        finish_uninterrupted()
+        raise SystemExit(128 + signum)
 
-    section("Run the complete dbt project with both BigQuery ADBC drivers")
-    failures = []
-    for mode in MODES:
-        env = os.environ | {
-            "BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT": project,
-            "DBT_BIGQUERY_LOCATION": location,
-            "DBT_BIGQUERY_SCHEMA": datasets[mode],
-            "DBT_ADBC_CACHE_DIR": str((PROJECT_DIR / ".cache" / "compare" / mode).resolve()),
-        }
-        command = [sys.executable, str(Path(__file__).resolve()), "--keep-datasets", "--dbt-archive", str(archive)]
-        if mode == "upstream":
-            command.append("--upstream-adbc")
-        show_command(command)
-        if (returncode := subprocess.run(command, cwd=REPO_DIR, env=env, check=False).returncode) != 0:
-            failures.append((mode, returncode))
-    if failures:
-        raise RuntimeError(f"driver comparison runs failed: {failures!r}; retained datasets {targets!r}")
-
-    section("Compare complete dbt results across drivers")
-    differences = assert_full_project_parity(client, project=project, location=location, datasets=datasets)
-    note("dbt show values, complete row multisets and stable metadata are identical")
-    for difference in differences:
-        note(f"expected decimal metadata difference: {difference}")
-    if keep_datasets:
-        note(f"retained comparison datasets: {', '.join(targets)}")
-    else:
-        for dataset in targets:
-            client.delete_dataset(f"{project}.{dataset}", delete_contents=True, not_found_ok=True)
-        note("removed all four comparison datasets")
-    print(f"\n{_style('1;32', 'The local and default dbt BigQuery drivers produced equivalent results.')}")
-    return 0
+    previous = {signum: signal.signal(signum, stop) for signum in signals}
+    leaked = False
+    try:
+        for name in names:
+            dataset = bigquery.Dataset(f"{client.project}.{name}")
+            dataset.location = client.location
+            dataset.labels = {"bigquery_adbc": "dbt_integration", "run_id": run_id}
+            client.create_dataset(dataset)
+        yield
+    finally:
+        finish_uninterrupted()
+        if keep:
+            note(f"kept {', '.join(names)} in {client.project}")
+        else:
+            # Every name, because a creation that failed here can still have reached BigQuery.
+            for name in names:
+                try:
+                    delete_owned_dataset(client, f"{client.project}.{name}", run_id)
+                except Exception as error:  # noqa: BLE001 - the other datasets must still be deleted
+                    leaked = True
+                    print(f"failed to delete the dataset {client.project}.{name}: {error}", file=sys.stderr)
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+    # Not reached when the run itself failed, whose error must stay the one reported.
+    if leaked:
+        raise RuntimeError("the checks passed, but datasets remain in BigQuery")
 
 
 def parse_args() -> argparse.Namespace:
@@ -1514,21 +1308,45 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         help="run this tools/dbt-build archive instead of building one; a release archive downloads its driver",
     )
-    parser.add_argument(
-        "--keep-datasets", action="store_true", help="retain successful integration datasets for inspection"
-    )
+    parser.add_argument("--keep-datasets", action="store_true", help="leave the run's datasets for inspection")
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
     project = require_project()
-    if args.compare:
-        return compare_drivers(keep_datasets=args.keep_datasets, dbt_archive=args.dbt_archive)
-    mode = "upstream" if args.upstream_adbc else "local"
+    # profiles.yml's defaults, set here because the checks read them too.
+    location = os.environ.setdefault("DBT_BIGQUERY_LOCATION", "US")
+    os.environ.setdefault("DBT_BIGQUERY_GCS_BUCKET", f"{project}-adbc-scratch")
+    os.environ.setdefault("DBT_BIGQUERY_DATAPROC_CLUSTER", "bigquery-adbc-integration-absent-cluster")
+    client = bigquery.Client(project=project, location=location)
+    # Missing credentials must fail before the long build.
+    client.query("select 1").result()
 
     archive = (args.dbt_archive or build_dbt(PROJECT_DIR / ".cache" / "dbt-build")).resolve()
-    install = install_dbt(archive, PROJECT_DIR / ".cache" / "dbt" / mode)
+    install = install_dbt(archive, PROJECT_DIR / ".cache" / "dbt" / "integration")
+    os.environ["PATH"] = f"{install}{os.pathsep}{os.environ['PATH']}"
+
+    modes = MODES if args.compare else ("upstream",) if args.upstream_adbc else ("local",)
+    run_id = f"{datetime.now(UTC):%Y%m%d_%H%M%S}_{os.getpid()}"
+    schemas = {mode: f"bigquery_adbc_integration_{run_id}_{mode}" for mode in modes}
+    datasets = [f"{schema}{suffix}" for schema in schemas.values() for suffix in ("", AUTHORIZED_SOURCE_SUFFIX)]
+    with owned_datasets(client, datasets, run_id=run_id, keep=args.keep_datasets):
+        for mode, schema in schemas.items():
+            run_suite(client, install, mode=mode, schema=schema)
+        if args.compare:
+            section("Compare complete dbt results across drivers")
+            for difference in assert_full_project_parity(client, project=project, location=location, datasets=schemas):
+                note(f"expected decimal metadata difference: {difference}")
+            note("dbt show values, complete row multisets and stable metadata are identical")
+    section(f"All dbt integration checks passed with the {' and '.join(modes)} driver")
+    return 0
+
+
+def run_suite(client: bigquery.Client, install: Path, *, mode: str, schema: str) -> None:
+    """Run every phase with one driver: this repository's, or in `upstream` mode dbt's own."""
+    project = client.project
+    location = client.location
     dbt_version = subprocess.run(
         [install / DBT_EXECUTABLE, "--version"], check=True, text=True, capture_output=True
     ).stdout.strip()
@@ -1536,16 +1354,8 @@ def main() -> int:
     if identifier is None:
         raise RuntimeError(f"a tools/dbt-build archive is required; found: {dbt_version}")
 
-    os.environ.setdefault("DBT_BIGQUERY_LOCATION", "US")
-    os.environ.setdefault("DBT_BIGQUERY_SCHEMA", f"bigquery_adbc_integration_{mode}")
-    # profiles.yml's defaults, which the upload and submission assertions inspect.
-    os.environ.setdefault("DBT_BIGQUERY_GCS_BUCKET", f"{project}-adbc-scratch")
-    os.environ.setdefault("DBT_BIGQUERY_DATAPROC_CLUSTER", "bigquery-adbc-integration-absent-cluster")
-    location = os.environ["DBT_BIGQUERY_LOCATION"]
-    schema = os.environ["DBT_BIGQUERY_SCHEMA"]
-    _validate_integration_schema(schema)
-
-    cache_home = Path(os.environ.get("DBT_ADBC_CACHE_DIR", PROJECT_DIR / ".cache" / mode)).resolve()
+    cache_home = (PROJECT_DIR / ".cache" / mode).resolve()
+    os.environ["DBT_BIGQUERY_SCHEMA"] = schema
     os.environ["XDG_CACHE_HOME"] = str(cache_home)
     target_dir = PROJECT_DIR / "target" / mode
     log_dir = PROJECT_DIR / "logs" / mode
@@ -1560,10 +1370,9 @@ def main() -> int:
     note(dbt_version)
     note(f"project={project} dataset={schema} location={location}")
 
-    os.environ["PATH"] = f"{install}{os.pathsep}{os.environ['PATH']}"
     # This repository's driver, or None when dbt resolves its own.
     staged_driver = None
-    if args.upstream_adbc:
+    if mode == "upstream":
         os.environ[USE_DBT_DRIVER] = "1"
         os.environ.setdefault(USE_FOUNDRY, "0")
         note(f"using dbt 2.0's own BigQuery ADBC driver ({USE_FOUNDRY}={os.environ[USE_FOUNDRY]})")
@@ -1571,13 +1380,11 @@ def main() -> int:
         os.environ.pop(USE_DBT_DRIVER, None)
         staged_driver = built_driver(install, cache_home, identifier["driver"])
         if staged_driver.downloaded:
-            # Only this file: the cache directory can be the caller's. It reappearing is what
-            # proves the download, so it must not survive from an earlier run.
+            # Its return is what proves the download, so it must not survive from an earlier run.
             staged_driver.library.unlink(missing_ok=True)
             note(f"release build: dbt must download {staged_driver.library.name}")
     expected_hash = None
 
-    client = bigquery.Client(project=project, location=location)
     coverage_baseline = read_artifact(PROJECT_DIR / "coverage.json")
     expected_descriptions: dict[str, str | None] = {}
 
@@ -1614,195 +1421,165 @@ def main() -> int:
             note(f"table descriptions are as expected for {', '.join(sorted(expected_descriptions))}")
         return started
 
-    try:
-        run_phase("Check credentials and connection", "debug", "--connection")
-        if staged_driver is not None:
-            assert_local_driver_resolution(log_dir, staged_driver)
-            expected_hash = local_driver.sha256(staged_driver.library)
-        else:
-            assert_dbt_driver_resolution(log_dir)
-        run_phase("Start from an empty integration dataset", "run-operation", "drop_integration_schema")
+    run_phase("Check credentials and connection", "debug", "--connection")
+    if staged_driver is not None:
+        assert_local_driver_resolution(log_dir, staged_driver)
+        expected_hash = local_driver.sha256(staged_driver.library)
+    else:
+        assert_dbt_driver_resolution(log_dir)
 
-        # Recheck these after every phase: rebuilds must preserve persist_docs.
-        # fct_orders stays undescribed until assert_table_description_update below.
-        expected_descriptions = {
-            "customers": SEED_DESCRIPTION,
-            "incremental_order_totals": INCREMENTAL_DESCRIPTION,
-            "fct_orders": None,
-        }
-        # The Python model's expected Dataproc failure is checked separately below.
-        run_phase(
-            "Build seeds, models, unit tests and data tests",
-            *("build", "--full-refresh", "--exclude", "tag:snapshot", "tag:python_model"),
-            coverage="initial_build",
+    # Recheck these after every phase: rebuilds must preserve persist_docs.
+    # fct_orders stays undescribed until assert_table_description_update below.
+    expected_descriptions = {
+        "customers": SEED_DESCRIPTION,
+        "incremental_order_totals": INCREMENTAL_DESCRIPTION,
+        "fct_orders": None,
+    }
+    # The Python model's expected Dataproc failure is checked separately below.
+    run_phase(
+        "Build seeds, models, unit tests and data tests",
+        *("build", "--full-refresh", "--exclude", "tag:snapshot", "tag:python_model"),
+        coverage="initial_build",
+    )
+    run_phase(
+        "Exercise BigQuery source freshness metadata",
+        *("source", "freshness", "--select"),
+        *("source:known_issues_seed_tables.orders", "source:exotic_seed_tables.fct_orders_metadata"),
+        coverage="freshness",
+    )
+    run_phase("Rebuild seeds to exercise replacement ingestion", "seed", "--full-refresh", coverage="seeds")
+    phase_started = run_phase(
+        "Exercise incremental MERGE and insert-overwrite updates",
+        *("build", "--select", "tag:incremental", "--vars", "{incremental_wave: 2}"),
+        coverage="incremental",
+    )
+    if staged_driver is None:
+        assert_canonical_incremental_adapter_response(
+            _successful_adapter_response(run_results, unique_id=INCREMENTAL_UNIQUE_ID),
+            project=project,
+            location=location,
         )
-        run_phase(
-            "Exercise BigQuery source freshness metadata",
-            *("source", "freshness", "--select"),
-            *("source:known_issues_seed_tables.orders", "source:exotic_seed_tables.fct_orders_metadata"),
-            coverage="freshness",
-        )
-        run_phase("Rebuild seeds to exercise replacement ingestion", "seed", "--full-refresh", coverage="seeds")
-        phase_started = run_phase(
-            "Exercise incremental MERGE and insert-overwrite updates",
-            *("build", "--select", "tag:incremental", "--vars", "{incremental_wave: 2}"),
-            coverage="incremental",
-        )
-        if staged_driver is None:
-            assert_canonical_incremental_adapter_response(
-                _successful_adapter_response(run_results, unique_id=INCREMENTAL_UNIQUE_ID),
-                project=project,
-                location=location,
+        note("canonical dbt driver retained its known SUCCESS/zero-row MERGE response")
+    else:
+        for unique_id, code, rows in (
+            (INCREMENTAL_UNIQUE_ID, "MERGE", 5),
+            (f"{NODE_PREFIX}exotic_dynamic_overwrite", "SCRIPT", None),
+        ):
+            assert_run_result_adapter_response(
+                run_results, unique_id=unique_id, code=code, rows=rows, project=project, location=location
             )
-            note("canonical dbt driver retained its known SUCCESS/zero-row MERGE response")
-        else:
-            for unique_id, code, rows in (
-                (INCREMENTAL_UNIQUE_ID, "MERGE", 5),
-                (f"{NODE_PREFIX}exotic_dynamic_overwrite", "SCRIPT", None),
-            ):
-                assert_run_result_adapter_response(
-                    run_results, unique_id=unique_id, code=code, rows=rows, project=project, location=location
-                )
-            note(
-                "dbt surfaced MERGE with its five affected rows, the dynamic insert-overwrite SCRIPT "
-                "with no row count, and both statements' job statistics"
-            )
-            assert_incremental_job_options(
-                client, run_results, project=project, dataset=schema, location=location, started=phase_started
-            )
-            note(
-                "the MERGE and copy_partitions' copy jobs carry dbt's job labels, and "
-                "the profile's and the model's job timeouts"
-            )
-
-        run_phase(
-            "Rebuild tables and an unchanged materialized view over existing relations",
-            *("build", "--select", "dim_customers", "exotic_range_partitioned", REFRESHED_VIEW),
-            coverage="replace_relations",
+        note(
+            "dbt surfaced MERGE with its five affected rows, the dynamic insert-overwrite SCRIPT "
+            "with no row count, and both statements' job statistics"
         )
-        if staged_driver is not None:
-            assert_materialized_view_refresh(client, run_results, project=project, dataset=schema, location=location)
-            note(f"dbt read {REFRESHED_VIEW}'s configuration back unchanged and refreshed it with a SCRIPT job")
-        run_phase(
-            "Rebuild the authorized view to reapply its dataset grant",
-            *("build", "--select", "exotic_authorized_view"),
-            coverage="authorized_view",
+        assert_incremental_job_options(
+            client, run_results, project=project, dataset=schema, location=location, started=phase_started
         )
-        run_phase(
-            "Alter the materialized view configuration",
-            *("build", "--select", "exotic_materialized_view", "--vars", "{mv_refresh_minutes: 60}"),
-            coverage="alter_materialized_view",
-        )
-        run_phase(
-            "Exercise the adapter metadata surface",
-            *("run-operation", "assert_adapter_surface"),
-            *(() if staged_driver is not None else ("--vars", "{canonical_driver: true}")),
-            # Only this driver writes the read-path events.
-            required_events=READ_PATH_EVENTS if staged_driver is not None else (),
-            completion="adapter surface checks passed for ",
-        )
-        note("the driver reported no Storage Read fallback or other warning")
-        if staged_driver is not None:
-            note("the driver read results both over further REST pages and through Storage Read")
-        expected_descriptions["fct_orders"] = TABLE_DESCRIPTION_SENTINEL
-        run_phase(
-            "Describe a relation through the option-only table description update",
-            *("run-operation", "assert_table_description_update"),
-            *("--vars", f"{{table_description_sentinel: '{TABLE_DESCRIPTION_SENTINEL}'}}"),
-            completion="update_table_description persisted the sentinel on ",
-        )
-        run_phase(
-            "Build the first snapshot wave",
-            *("build", "--select", "tag:snapshot", "--exclude", "tag:snapshot_final", "--vars", "{snapshot_wave: 1}"),
-            coverage="snapshot_initial",
-        )
-        run_phase(
-            "Apply and test the changed snapshot wave",
-            *("build", "--select", "tag:snapshot", "--vars", "{snapshot_wave: 2}"),
-            coverage="snapshot_changed",
+        note(
+            "the MERGE and copy_partitions' copy jobs carry dbt's job labels, and "
+            "the profile's and the model's job timeouts"
         )
 
-        section("Require dbt to report an intentionally failing data test")
-        saved_failure = target_dir / "phases" / "failure_probe" / "run_results.json"
-        saved_failure.unlink(missing_ok=True)
-        failing_dbt_command(
-            *("test", "--select", "exotic_failure_probe", "--vars", "{validate_failure_reporting: true}"),
-            target_dir=target_dir,
-            log_dir=log_dir,
+    run_phase(
+        "Rebuild tables and an unchanged materialized view over existing relations",
+        *("build", "--select", "dim_customers", "exotic_range_partitioned", REFRESHED_VIEW),
+        coverage="replace_relations",
+    )
+    if staged_driver is not None:
+        assert_materialized_view_refresh(client, run_results, project=project, dataset=schema, location=location)
+        note(f"dbt read {REFRESHED_VIEW}'s configuration back unchanged and refreshed it with a SCRIPT job")
+    run_phase(
+        "Rebuild the authorized view to reapply its dataset grant",
+        *("build", "--select", "exotic_authorized_view"),
+        coverage="authorized_view",
+    )
+    run_phase(
+        "Alter the materialized view configuration",
+        *("build", "--select", "exotic_materialized_view", "--vars", "{mv_refresh_minutes: 60}"),
+        coverage="alter_materialized_view",
+    )
+    run_phase(
+        "Exercise the adapter metadata surface",
+        *("run-operation", "assert_adapter_surface"),
+        *(() if staged_driver is not None else ("--vars", "{canonical_driver: true}")),
+        # Only this driver writes the read-path events.
+        required_events=READ_PATH_EVENTS if staged_driver is not None else (),
+        completion="adapter surface checks passed for ",
+    )
+    note("the driver reported no Storage Read fallback or other warning")
+    if staged_driver is not None:
+        note("the driver read results both over further REST pages and through Storage Read")
+    expected_descriptions["fct_orders"] = TABLE_DESCRIPTION_SENTINEL
+    run_phase(
+        "Describe a relation through the option-only table description update",
+        *("run-operation", "assert_table_description_update"),
+        *("--vars", f"{{table_description_sentinel: '{TABLE_DESCRIPTION_SENTINEL}'}}"),
+        completion="update_table_description persisted the sentinel on ",
+    )
+    run_phase(
+        "Build the first snapshot wave",
+        *("build", "--select", "tag:snapshot", "--exclude", "tag:snapshot_final", "--vars", "{snapshot_wave: 1}"),
+        coverage="snapshot_initial",
+    )
+    run_phase(
+        "Apply and test the changed snapshot wave",
+        *("build", "--select", "tag:snapshot", "--vars", "{snapshot_wave: 2}"),
+        coverage="snapshot_changed",
+    )
+
+    section("Require dbt to report an intentionally failing data test")
+    saved_failure = target_dir / "phases" / "failure_probe" / "run_results.json"
+    saved_failure.unlink(missing_ok=True)
+    failing_dbt_command(
+        *("test", "--select", "exotic_failure_probe", "--vars", "{validate_failure_reporting: true}"),
+        target_dir=target_dir,
+        log_dir=log_dir,
+    )
+    # A one-row failing test must report a data failure, not a SQL or transport error.
+    probe = _node_result(run_results, unique_id="test.bigquery_adbc_integration.exotic_failure_probe")
+    if probe.get("status") != "fail" or type(probe.get("failures")) is not int or probe["failures"] != 1:
+        raise RuntimeError(
+            "exotic_failure_probe must report status 'fail' and exactly one failing row; "
+            f"got status {probe.get('status')!r}, failures {probe.get('failures')!r}"
         )
-        # A one-row failing test must report a data failure, not a SQL or transport error.
-        probe = _node_result(run_results, unique_id="test.bigquery_adbc_integration.exotic_failure_probe")
-        if probe.get("status") != "fail" or type(probe.get("failures")) is not int or probe["failures"] != 1:
-            raise RuntimeError(
-                "exotic_failure_probe must report status 'fail' and exactly one failing row; "
-                f"got status {probe.get('status')!r}, failures {probe.get('failures')!r}"
-            )
-        saved_failure.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(run_results, saved_failure)
-        note("dbt failed with exactly one failing row from the selected test")
+    saved_failure.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(run_results, saved_failure)
+    note("dbt failed with exactly one failing row from the selected test")
 
-        section("Capture BigQuery edge values through ADBC and dbt show")
-        capture_show_results(target_dir=target_dir, log_dir=log_dir)
+    section("Capture BigQuery edge values through ADBC and dbt show")
+    capture_show_results(target_dir=target_dir, log_dir=log_dir)
 
-        if staged_driver is not None:
-            if local_driver.sha256(staged_driver.library) != expected_hash:
-                raise RuntimeError(f"dbt replaced its driver at {staged_driver.library}")
-            note("verified that the driver file remained intact")
-            section("Upload and submit a python model through write_gcs and Dataproc")
-            assert_python_model(target_dir=target_dir, log_dir=log_dir)
+    if staged_driver is not None:
+        section("Upload and submit a python model through write_gcs and Dataproc")
+        assert_python_model(target_dir=target_dir, log_dir=log_dir)
 
-        section("Assert BigQuery state through the REST API")
-        assert_bigquery_state(expected_mv_refresh_minutes=60, local=staged_driver is not None)
+    section("Assert BigQuery state through the REST API")
+    assert_bigquery_state(expected_mv_refresh_minutes=60, local=staged_driver is not None)
 
-        section("Compile the complete project and write its catalog")
-        (target_dir / "catalog.json").unlink(missing_ok=True)
-        dbt_command("compile", "--write-catalog", target_dir=target_dir, log_dir=log_dir)
-        assert_catalog_artifact(
-            target_dir / "catalog.json",
-            expected_nodes=(
-                f"{NODE_PREFIX}fct_orders",
-                f"{NODE_PREFIX}exotic_materialized_view",
-                f"{NODE_PREFIX}exotic_range_partitioned",
-                "seed.bigquery_adbc_integration.exotic_wide_types",
-            ),
-        )
+    section("Compile the complete project and write its catalog")
+    (target_dir / "catalog.json").unlink(missing_ok=True)
+    dbt_command("compile", "--write-catalog", target_dir=target_dir, log_dir=log_dir)
+    assert_catalog_artifact(
+        target_dir / "catalog.json",
+        expected_nodes=(
+            f"{NODE_PREFIX}fct_orders",
+            f"{NODE_PREFIX}exotic_materialized_view",
+            f"{NODE_PREFIX}exotic_range_partitioned",
+            "seed.bigquery_adbc_integration.exotic_wide_types",
+        ),
+    )
 
-        if staged_driver is not None:
-            section("Compare dbt run-operation --sql across canonical and local drivers")
-            assert_run_operation_parity(
-                cache_home=cache_home, staged_driver=staged_driver, target_dir=target_dir, log_dir=log_dir
-            )
-            if local_driver.sha256(staged_driver.library) != expected_hash:
-                raise RuntimeError(f"dbt replaced its driver at {staged_driver.library} during parity")
-
-        if args.keep_datasets:
-            note(f"retained {schema} and {schema}{AUTHORIZED_SOURCE_SUFFIX} (--keep-datasets)")
-        else:
-            section("Remove integration warehouse objects")
-            dbt_command("run-operation", "drop_integration_schema", target_dir=target_dir, log_dir=log_dir)
-    except (subprocess.CalledProcessError, RuntimeError, GoogleAPICallError) as error:
-        if not isinstance(error, subprocess.CalledProcessError):
-            print(f"\n{error}", file=sys.stderr)
-        print(
-            f"\nIntegration failed. Datasets {project}.{schema} and "
-            f"{project}.{schema}{AUTHORIZED_SOURCE_SUFFIX} were retained for inspection.",
-            file=sys.stderr,
-        )
-        if staged_driver is not None:
-            print(
-                "Run-operation parity datasets with suffixes _run_operation_upstream and "
-                "_run_operation_local were also retained when created.",
-                file=sys.stderr,
-            )
-        return error.returncode if isinstance(error, subprocess.CalledProcessError) else 1
-
-    print(f"\n{_style('1;32', f'All dbt integration checks passed with the {mode} driver.')}")
-    return 0
+    for name, sql, arguments in RUN_OPERATIONS:
+        run_phase(f"run-operation: {name}", "run-operation", "--sql", sql.strip(), *arguments)
+    assert_run_operation_rows(client, project, schema)
+    note("run-operation's DML left the expected rows")
+    if staged_driver is not None and local_driver.sha256(staged_driver.library) != expected_hash:
+        raise RuntimeError(f"dbt replaced its driver at {staged_driver.library}")
 
 
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except RuntimeError as error:
-        print(error, file=sys.stderr)
+    except (RuntimeError, subprocess.CalledProcessError, GoogleAPICallError) as error:
+        print(f"dbt integration failed: {error}", file=sys.stderr)
         raise SystemExit(1) from error

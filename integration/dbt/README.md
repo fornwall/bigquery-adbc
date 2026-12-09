@@ -11,11 +11,12 @@ Credentials with dataset and job access and read, write and delete access to the
 
 ```sh
 export BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT=my-test-project
-cargo test --locked --test clients dbt -- --ignored
+uv run --directory integration/dbt --locked run.py
 uv run --directory integration/dbt --locked run.py --compare
 ```
 
-The runner builds [patched dbt](../../tools/dbt-build/README.md) and checks which driver it loads.
+The runner builds the driver and [patched dbt](../../tools/dbt-build/README.md), and checks which
+driver dbt loads. `--compare` runs the project with both drivers.
 Use `--upstream-adbc` to run only the canonical driver, or dbt's Foundry driver if
 `DBT_ADBC_BIGQUERY_USE_FOUNDRY=1` is set. Use `--dbt-archive PATH` to test an existing build.
 Release archives exercise the first-use driver download.
@@ -23,14 +24,14 @@ Release archives exercise the first-use driver download.
 | Setting | Default |
 | --- | --- |
 | `DBT_BIGQUERY_LOCATION` | `US` |
-| `DBT_BIGQUERY_SCHEMA` | Starts with `bigquery_adbc_integration_`, suffixed by run mode. Overrides must keep the prefix. |
 | `DBT_BIGQUERY_GCS_BUCKET` | `<project>-adbc-scratch` |
 | `DBT_BIGQUERY_COMPUTE_REGION` | `us-central1` |
 | `DBT_BIGQUERY_DATAPROC_CLUSTER` | `bigquery-adbc-integration-absent-cluster`. Use a nonexistent cluster to exercise submission failure. |
 
-Successful runs delete their datasets unless given `--keep-datasets`. Failed or interrupted
-runs keep them for inspection. The next run can drop them. Logs are in `integration/dbt/logs/`
-and phase artifacts in `integration/dbt/target/<mode>/phases/`.
+Each run creates its own datasets, named `bigquery_adbc_integration_<run>_<mode>` and labelled with
+the run, and deletes them when it succeeds, fails or is interrupted. Pass `--keep-datasets` to
+inspect them, then delete them yourself. Logs are in `integration/dbt/logs/` and phase artifacts in
+`integration/dbt/target/<mode>/phases/`.
 
 ## Coverage
 
@@ -50,8 +51,7 @@ decimal seed column. Two fixtures also account for canonical-driver behavior:
 For offline runner tests, use:
 
 ```sh
-uv run --directory integration/dbt --locked \
-  python -m unittest discover -s ../../tests/harness -p test_dbt_runner.py -q -b
+uv run --directory integration/dbt --locked python -m unittest -q -b test_run
 ```
 
 ## Benchmarks

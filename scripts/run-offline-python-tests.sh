@@ -42,9 +42,7 @@ uv run --quiet --project integration/duckdb --locked \
   integration/duckdb/tests/test_sql.py \
   integration/duckdb/tests/test_profiles.py
 
-echo ">> tests/harness: dbt runner unit tests"
-# Use the runner's locked dependencies and import its modules from its directory.
-uv run --quiet --directory integration/dbt --locked \
-  python -m unittest discover -s ../../tests/harness -p test_dbt_runner.py -q -b
+echo ">> integration/dbt: runner tests"
+uv run --quiet --directory integration/dbt --locked python -m unittest -q -b test_run
 
 echo ">> offline Python tests OK"

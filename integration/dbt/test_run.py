@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import ClassVar
 from unittest import mock
 
+from google.api_core.exceptions import NotFound, ServiceUnavailable
 from run import (
     DBT_EXECUTABLE,
     DBT_IDENTIFIER,
@@ -34,9 +37,80 @@ from run import (
     driver_warnings,
     failing_dbt_command,
     install_dbt,
+    owned_datasets,
 )
 
 import benchmark
+
+
+class FakeBigQuery:
+    """Datasets by name, as the few client methods `owned_datasets` calls see them."""
+
+    project = "project"
+    location = "US"
+
+    def __init__(self) -> None:
+        self.datasets: dict[str, mock.Mock] = {}
+        self.undeletable: set[str] = set()
+
+    def create_dataset(self, dataset: mock.Mock) -> None:
+        self.datasets[f"project.{dataset.dataset_id}"] = dataset
+
+    def get_dataset(self, name: str) -> mock.Mock:
+        if name not in self.datasets:
+            raise NotFound(name)
+        return self.datasets[name]
+
+    def delete_dataset(self, dataset: mock.Mock, **_options: object) -> None:
+        # A second Ctrl-C that arrives during the cleanup.
+        signal.raise_signal(signal.SIGINT)
+        if dataset.dataset_id in self.undeletable:
+            raise ServiceUnavailable("try later")
+        del self.datasets[f"project.{dataset.dataset_id}"]
+
+
+class OwnedDatasetsTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.client = FakeBigQuery()
+        handlers = {signum: signal.getsignal(signum) for signum in (signal.SIGINT, signal.SIGTERM)}
+        self.addCleanup(lambda: self.assertEqual({s: signal.getsignal(s) for s in handlers}, handlers))
+
+    def owned(self, *, keep: bool = False) -> AbstractContextManager[None]:
+        return owned_datasets(self.client, ["first", "second"], run_id="run", keep=keep)
+
+    def test_datasets_are_labelled_and_deleted_however_the_run_ends(self) -> None:
+        def fail() -> None:
+            raise RuntimeError("a check failed")
+
+        for end, raised, message in (
+            (lambda: None, None, ""),
+            (fail, RuntimeError, "a check failed"),
+            (lambda: signal.raise_signal(signal.SIGINT), SystemExit, "130"),
+            (lambda: signal.raise_signal(signal.SIGTERM), SystemExit, "143"),
+        ):
+            with self.subTest(message=message):
+                outcome = self.assertRaisesRegex(raised, message) if raised else nullcontext()
+                with outcome, self.owned():
+                    labels = [dataset.labels["run_id"] for dataset in self.client.datasets.values()]
+                    self.assertEqual(labels, ["run", "run"])
+                    end()
+                self.assertEqual(self.client.datasets, {})
+
+    def test_keep_leaves_the_datasets(self) -> None:
+        with self.owned(keep=True):
+            pass
+        self.assertEqual(len(self.client.datasets), 2)
+
+    def test_a_leaked_dataset_fails_the_run_after_the_others_are_deleted(self) -> None:
+        self.client.undeletable = {"first"}
+        with self.assertRaisesRegex(RuntimeError, "datasets remain"), self.owned():
+            pass
+        self.assertEqual(list(self.client.datasets), ["project.first"])
+
+    def test_another_runs_dataset_is_not_deleted(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "datasets remain"), self.owned():
+            self.client.datasets["project.second"].labels = {"run_id": "another"}
+        self.assertEqual(list(self.client.datasets), ["project.second"])
 
 
 class NestedPersistDocsTest(unittest.TestCase):
