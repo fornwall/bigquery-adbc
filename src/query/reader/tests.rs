@@ -467,10 +467,9 @@ fn a_select_identified_by_job_metadata_requires_a_result_schema() {
     }
 }
 
-/// The read path is a `debug` event, once per result however many pages follow, so an operator
-/// (or the dbt suite) can see which one a result took.
+/// `crate::diag`'s tests run this one for the event it writes.
 #[test]
-fn a_result_read_over_further_rest_pages_reports_it_once() {
+fn a_result_is_read_over_further_rest_pages() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let page = |value: &str, token: Option<&str>| {
         let mut page = json!({"jobComplete":true,"rows":[{"f":[{"v":value}]}]});
@@ -486,22 +485,12 @@ fn a_result_read_over_further_rest_pages_reports_it_once() {
         br#"{"jobComplete":true,"jobReference":{"projectId":"project","jobId":"paged-diag","location":"US"},"statementType":"SELECT","schema":{"fields":[{"name":"value","type":"INTEGER"}]},"rows":[{"f":[{"v":"7"}]}],"totalRows":"3","pageToken":"second"}"#,
     );
 
-    let (rows, events) = crate::diag::capture(|| {
-        reader_from_rest_query(&execution, complete, None, None)
-            .unwrap()
-            .map(|batch| batch.unwrap().num_rows())
-            .sum::<usize>()
-    });
+    let rows: usize = reader_from_rest_query(&execution, complete, None, None)
+        .unwrap()
+        .map(|batch| batch.unwrap().num_rows())
+        .sum();
     assert_eq!(rows, 3);
     assert_eq!(server.stop().len(), 2, "two further pages were fetched");
-    let reported = events
-        .iter()
-        .filter(|event| event.contains("project:US.paged-diag"))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        reported,
-        ["DEBUG fetching further REST pages of BigQuery job project:US.paged-diag"]
-    );
 }
 
 /// A narrow first page cannot predict a later row's width. The entire result must come from
@@ -573,11 +562,9 @@ fn a_paginated_result_uses_storage_read_before_emitting_any_rest_rows() {
 }
 
 /// Reads a paginated result through a scripted read session serving three rows, after a job
-/// lookup that answers with `statistics`. Returns the rows read, the diagnostics, and the server
-/// that recorded the session request.
-fn read_through_storage_read(
-    statistics: &serde_json::Value,
-) -> (usize, Vec<String>, crate::test_support::grpc::StorageMock) {
+/// lookup that answers with `statistics`. Returns the rows read and the server that recorded the
+/// session request.
+fn read_through_storage_read(statistics: &serde_json::Value) -> (usize, crate::test_support::grpc::StorageMock) {
     use arrow_array::{Int64Array, RecordBatch};
 
     use crate::test_support::grpc::{MockPlan, StorageMock, ipc_messages};
@@ -608,34 +595,26 @@ fn read_through_storage_read(
         br#"{"jobComplete":true,"jobReference":{"projectId":"project","jobId":"storage-diag","location":"US"},"statementType":"SELECT","schema":{"fields":[{"name":"value","type":"INTEGER"}]},"rows":[{"f":[{"v":"1"}]}],"totalRows":"100001","pageToken":"next"}"#,
     );
 
-    let (rows, events) = crate::diag::capture(|| {
-        reader_from_rest_query(&execution, complete, None, None)
-            .unwrap()
-            .map(|batch| batch.unwrap().num_rows())
-            .sum::<usize>()
-    });
+    let rows = reader_from_rest_query(&execution, complete, None, None)
+        .unwrap()
+        .map(|batch| batch.unwrap().num_rows())
+        .sum();
     server.stop();
-    (rows, events, storage)
+    (rows, storage)
 }
 
 /// `jobs.getQueryResults` returns a destination table as its job left it, even after a later job
 /// appends to it or truncates it (verified live), so the read session reads the table as of the
-/// job's end. A job reporting no end reads the table as it is. Either way the read path is
-/// reported as a `debug` event.
+/// job's end. A job reporting no end reads the table as it is. `crate::diag`'s tests run this one
+/// for the event it writes.
 #[test]
 fn a_storage_read_reads_the_result_table_as_of_the_jobs_end() {
     for (statistics, snapshot) in [
         (json!({"endTime": "1794392829005"}), Some((1_794_392_829, 5_000_000))),
         (json!({}), None),
     ] {
-        let (rows, events, storage) = read_through_storage_read(&statistics);
+        let (rows, storage) = read_through_storage_read(&statistics);
         assert_eq!(rows, 3, "the rows came from the read session");
         assert_eq!(storage.session_snapshot_times(), [snapshot]);
-        assert!(
-            events
-                .iter()
-                .any(|event| event == "DEBUG reading BigQuery job project:US.storage-diag through Storage Read"),
-            "{events:?}"
-        );
     }
 }

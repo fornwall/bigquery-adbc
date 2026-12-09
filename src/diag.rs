@@ -13,11 +13,7 @@
 
 use std::fmt::Arguments;
 use std::io::Write as _;
-#[cfg(test)]
-use std::sync::Mutex;
 use std::sync::OnceLock;
-#[cfg(test)]
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::types::temporal::format_epoch_millis;
@@ -81,44 +77,12 @@ fn parse(value: &str) -> Option<Level> {
 
 /// Whether events at `level` are written: one atomic load once the variable has been read.
 pub(crate) fn enabled(level: Level) -> bool {
-    #[cfg(test)]
-    if CAPTURES.load(Ordering::SeqCst) > 0 {
-        return true;
-    }
     configured().is_some_and(|configured| level <= configured)
 }
 
 /// Writes one event line. Call through [`diag!`], which checks [`enabled`] first.
 pub(crate) fn write(level: Level, message: Arguments<'_>) {
-    #[cfg(test)]
-    if CAPTURES.load(Ordering::SeqCst) > 0 {
-        crate::lock(&CAPTURED).push(format!("{} {message}", level.name()));
-        return;
-    }
     write_line(format_args!("{} {message}", level.name()));
-}
-
-/// The number of [`capture`] calls in progress.
-#[cfg(test)]
-static CAPTURES: AtomicUsize = AtomicUsize::new(0);
-
-/// Every event written during a [`capture`].
-#[cfg(test)]
-static CAPTURED: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-/// Runs `run` with every level enabled and returns its result with the events written meanwhile,
-/// as `LEVEL message` lines, instead of writing them. Tests run in parallel, so the events of
-/// others are among them: match on text only your own events contain, such as a job ID.
-#[cfg(test)]
-pub(crate) fn capture<R>(run: impl FnOnce() -> R) -> (R, Vec<String>) {
-    CAPTURES.fetch_add(1, Ordering::SeqCst);
-    // End the capture even when `run` panics.
-    let _active = std::mem::DropGuard::new((), |()| {
-        CAPTURES.fetch_sub(1, Ordering::SeqCst);
-    });
-    let start = crate::lock(&CAPTURED).len();
-    let result = run();
-    (result, crate::lock(&CAPTURED)[start..].to_vec())
 }
 
 /// Format the whole line first so one write keeps it intact among other threads' output. Write
@@ -151,7 +115,44 @@ pub(crate) use diag;
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
-    use super::{Level, format_line, parse};
+    use super::{LOG_LEVEL, Level, format_line, parse};
+
+    /// The variable is read once per process, so two tests that read a result each way run in a
+    /// process of their own per value. The dbt suite looks for both events.
+    #[test]
+    fn the_variable_selects_the_events_written() {
+        const PAGES: &str = "DEBUG fetching further REST pages of BigQuery job project:US.paged-diag";
+        const STORAGE: &str = "DEBUG reading BigQuery job project:US.storage-diag through Storage Read";
+        const IGNORED: &str = "WARN ignoring ADBC_DRIVER_BIGQUERY_LOG_LEVEL=loud: expected debug, info, warn or error";
+        for (value, expected) in [
+            // Once per result, however many pages follow. The other test reads two results.
+            (Some("debug"), &[PAGES, STORAGE, STORAGE][..]),
+            (Some("info"), &[]),
+            (Some("loud"), &[IGNORED]),
+            (Some(""), &[]),
+            (None, &[]),
+        ] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.env_remove(LOG_LEVEL).args([
+                "--exact",
+                "query::reader::tests::a_result_is_read_over_further_rest_pages",
+                "query::reader::tests::a_storage_read_reads_the_result_table_as_of_the_jobs_end",
+            ]);
+            if let Some(value) = value {
+                child.env(LOG_LEVEL, value);
+            }
+            let output = child.output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("2 passed"), "{stdout}");
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            let mut events: Vec<_> = stderr
+                .lines()
+                .filter_map(|line| Some(line.split_once(" [bigquery-adbc] ")?.1))
+                .collect();
+            events.sort_unstable();
+            assert_eq!(events, expected, "{value:?}");
+        }
+    }
 
     #[test]
     fn event_lines_include_utc_milliseconds_and_the_driver_name() {
