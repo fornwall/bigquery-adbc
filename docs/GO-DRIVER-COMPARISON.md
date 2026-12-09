@@ -1,171 +1,220 @@
-# BigQuery ADBC driver differences
+# Differences from the Go driver
 
-bigquery-adbc is the Rust implementation. The [Go driver](https://github.com/adbc-drivers/bigquery/tree/main/go)
-is the reference implementation. The comparisons below use Go's default required-job mode unless
-specified. dbt uses a [Go fork](https://github.com/dbt-labs/bigquery-adbc) with additional
-[dbt operations](DBT.md). IDs identify differences cited in the source.
+The [Go driver](https://github.com/adbc-drivers/bigquery/tree/main/go) from ADBC Driver Foundry is
+the other ADBC driver for BigQuery. Both run GoogleSQL, return Arrow data and accept mostly the same
+options. This page is for choosing between them, or for moving a program from the Go driver to this
+one.
 
-## Bulk ingestion
+dbt uses [its own fork](https://github.com/dbt-labs/bigquery-adbc) of the Go driver, with extra
+operations that this driver [also implements](DBT.md). The fork is mentioned below where it differs.
+Unless stated otherwise, the Go driver is described in its default mode, in which every query
+creates a job.
 
-| ID | Rust | Go |
+## Choosing
+
+Reasons to choose the Go driver:
+
+- It is the reference implementation. This driver is [experimental](../README.md).
+- It can load data with Parquet load jobs. This driver only uses Storage Write.
+- It supports Legacy SQL and has a release for Windows on ARM.
+- It can return small results as Arrow without creating a job, and read large ones without
+  permission to create read sessions.
+
+Reasons to choose this driver:
+
+- A short query takes a single request and needs no job.
+- It supports partitioned results, dry runs of an ingest, parameter type discovery and progress.
+- It has options for job labels, reservations, access tokens and workload identity federation.
+- It binds and ingests more Arrow types, such as intervals, small integers and all decimal widths.
+- Errors have structured details, and transient failures are retried with protection against running
+  a statement twice.
+
+## What to change when migrating
+
+| If you | Then |
+| --- | --- |
+| Ingest inside a transaction | Turn autocommit on first, or the ingest returns `INVALID_STATE`. The Go driver writes outside the transaction, so a rollback leaves the rows in place. |
+| Choose an ingest method or compression | Remove `bigquery.bulk_ingest.compression` and the method `load`. Both are refused. |
+| Ingest `UInt64` | Cast to `Int64` or a decimal first. |
+| Use Legacy SQL, or `max_billing_tier` | Port the query to GoogleSQL and use `max_bytes_billed`. |
+| Set `result_buffer_size`, a job creation mode, a result format or Arrow compression | Remove them. This driver limits its buffer by bytes and chooses the rest itself. |
+| Set credentials or a user agent on a connection | Set them on the database. |
+| Write booleans as `1`, `0`, `t` or `f` | Write `true` or `false`. |
+| Read credentials back from options | Keep them elsewhere. They are write-only here, and an option that is not set returns `NOT_FOUND` instead of an empty string. |
+| Use a Storage, OAuth or other endpoint outside Google | Set `bigquery.allow_untrusted_endpoint=true`. See [where credentials may be sent](AUTHENTICATION.md#where-credentials-may-be-sent). |
+| Use an emulator over HTTP | Write `http://` in the endpoint. A bare host means HTTPS here. The Go driver uses plaintext for a bare Storage host. |
+| Branch on error statuses | Check the [table below](#errors). Quota and rate limit errors are `IO` here and `INTERNAL` there. |
+| Rely on case-insensitive metadata filters | Match the case. Filters are case-sensitive here. |
+| Expect constraints when listing tables | Set `bigquery.get_objects.skip_table_metadata=false`. They are null by default. |
+| Run statements again with the same parameters | Bind them again. An execution uses up its binding. |
+
+Option names that start with `adbc.bigquery.sql.` [keep
+working](OPTIONS.md#names-from-other-drivers).
+
+## Queries and results
+
+| Topic | This driver | Go driver |
 | --- | --- | --- |
-| G1 | Requires autocommit. A manual transaction returns `INVALID_STATE` before consuming input. | Ingests outside the transaction, so rollback leaves the rows in place. |
-| G2, G29 | Storage Write only, uncompressed. Rejects the load method and compression option. | Defaults to Parquet load jobs. Storage Write uses ZSTD regardless of the compression option. |
-| G7 | Checks append schemas before opening the stream. Incompatibility returns `ALREADY_EXISTS`. Checks decimal precision and length limits. | Detects mismatches from service errors. Status depends on the method and error reason. |
-| G11, G24 | Converts all Arrow interval layouts and accepts whole-day Date64 values. | Cannot create either type of column. Storage Write sends the values unconverted. The load path can truncate a Date64 on append. |
-| G22, G78 | Splits batches into bounded requests. Retries transient stream operations, replays appends at their offsets and checks commit errors. | Sends each batch in one request, retries limited not-found cases and discards the commit response. |
-| G23, G79 | Validates the first nonempty batch before creating or replacing a table. Refuses views, external tables and snapshots as ingest targets. | Prepares the target first. A failed ingest may have changed it, and replace can delete a non-table object. |
-| G30 | A dry run checks target and schema, returns zero and keeps the binding. | Writes the data. |
-| G38 | Reports rejected row positions in the input stream and append. | Reports the RPC status only. |
-| G53 | Widens small integer and floating-point types on ingest. Rejects UInt64 ingestion. | Cannot create columns from these small Arrow types. |
-| G63 | Storage Write uses configured credentials, quota project, impersonation and endpoint. | Uses ambient credentials and the public Storage endpoint. |
-| G71 | Replaces a changed schema with one DDL statement. With a matching schema, truncates after upload and before commit. Requires permission to run jobs. | Deletes the table and recreates it. Failure between requests leaves no table. |
-| G92, G93 | Rescales array decimals and rejects bound repeated TIMESTAMP fields before writing. | Storage Write can silently change an array decimal's value or fail the timestamp append after table creation. |
+| Submission | `jobs.query`, which needs no job for a short query. A result that fits the first REST page stays on REST. | `jobs.insert`, then Storage Read for every result. |
+| Optional-job mode | Not an option. Results without a job use REST, and long ones Storage Read on the result table. Both have the same schema, with collation. | Offers inline Arrow and streams that need no session permission. An inline schema can be inferred from the batches, has other job metadata and fails on columns with a collation. |
+| Order of rows | One ordered stream unless you ask for [parallel reading](QUERIES.md#order-and-parallelism). | Searches the SQL for `ORDER BY` to decide, which can miss valid clauses. |
+| Storage Read not permitted or not applicable | Falls back to REST. | Returns the error. |
+| Storage Read connections | One for each result, shared by its streams. | One client shared by all results of a connection, including paused ones. |
+| Scripts | Returns the script's own result. | Follows child jobs. Some scripts that end in DML, DDL or `ASSERT` can hang. The fork returns an empty result for them. |
+| Partitioned execution | Supported, and partitions can be read repeatedly. | `NOT_IMPLEMENTED` |
+| Lost or failed requests | Reuses the request's ID, looks for a lost job in every location and reruns some jobs that failed for a temporary reason. | Returns duplicate or lost submissions as errors. |
+| Waiting for a job | Gives up after ten minutes in which every poll failed. | Polls until cancelled. |
+| Slow downloads | Continue for as long as data keeps arriving. A stalled stream is reopened. | Left to Google's Go library. |
+| Cancelling during submission | Lets the request finish in the background, then cancels the job it names. A query may finish first. | Aborts the request and polls for the job ID it chose. |
+| Row counts | `-1` for DDL, dry runs and destination tables. | `0` for DDL. A dry run or destination table can report bytes processed or the size of the table. The fork can report the table's size after DML. |
+| Job statistics | Left out if BigQuery did not report them. | Zero if missing. |
+| `SELECT` into a destination table | Returns the schema without rows. | Returns the table's rows. |
+| Progress | Reports bytes processed. | `NOT_FOUND` |
+| Arrow decoding | Its own decoder for BigQuery's streams. Types it cannot read can fall back to REST. | Arrow Go. Some errors while opening a reader leak memory, which the fork fixes. |
 
-## Query parameters
+## Parameters
 
-| ID | Rust | Go |
+| Topic | This driver | Go driver |
 | --- | --- | --- |
-| G9, G10 | Binds annotated JSON, GEOGRAPHY, RANGE and typed scalar NULLs. Supports Arrow intervals and durations. | Binds strings as STRING, structs as STRUCT and NULLs as STRING. Refuses intervals and durations. |
-| G17, G21 | Validates declared precision and chooses NUMERIC or BIGNUMERIC from the value domain. Supports all four decimal widths and negative scales. | Selects the parameter type by Arrow width and uses NUMERIC for ingestion. A parameter value may be rounded. |
-| G18 | Supports empty arrays and structs. Refuses null array elements and directly nested arrays locally. | Empty composites fail. Nested arrays and null elements reach the service. |
-| G53 | Rejects UInt64 parameters above INT64 range locally. Widens Float16/32 to their exact value. | Sends UInt64 to the service and uses shortest-decimal float formatting. |
-| G50 | Streams row-returning queries in parameter order. DML, DDL and destination queries finish every parameter row before returning. | Buffers results before returning the reader. Results can arrive out of order or fill the channel and block execution. |
-| G61, G70 | Infers parameter schemas by dry run and accepts `adbc.statement.bind_by_name`. | Returns `NOT_IMPLEMENTED` for both. |
+| `JSON`, `GEOGRAPHY`, `RANGE` and typed NULL | Bound as annotated with [`BIGQUERY:type`](TYPES.md#choosing-a-bigquery-type). | Bound as `STRING`, `STRUCT` and `STRING` NULL. |
+| Intervals and durations | Supported | Refused |
+| Decimals | All four widths and negative scales. Precision and scale decide between `NUMERIC` and `BIGNUMERIC`. | The width in bits decides, and a value may be rounded. |
+| Arrays and structs | Empty ones work. NULL elements and arrays of arrays are refused before sending. | Empty ones fail. The others are left to BigQuery. |
+| `UInt64` above the `INT64` range | Refused before sending | Left to BigQuery |
+| `Float16`, `Float32` | Converted to the exact value | Converted through the shortest decimal text |
+| Several parameter rows | Results stream in order. DML, DDL and destination queries finish every row first. | Results are buffered first. They can arrive out of order, or block when the buffer is full. |
+| Parameter types | Can be [discovered](PARAMETERS.md#binding-again). `adbc.statement.bind_by_name` is supported. | `NOT_IMPLEMENTED` for both |
+| Executing again without binding | `INVALID_STATE` | Uses the last row again after a bound `ExecuteUpdate` |
+| Dry run with parameters | Keeps the binding | Uses it up |
+| `ExecuteSchema` with `?` and no binding | Works, by asking BigQuery for the types | BigQuery refuses it |
+| Executing `?` without a binding | BigQuery's error, with a hint to bind | BigQuery's error alone |
 
-## Query execution and results
+## Bulk ingest
 
-| ID | Rust | Go |
+| Topic | This driver | Go driver |
 | --- | --- | --- |
-| G8 | Executes partitioned queries as jobs and supports repeatable partition reads. | Returns `NOT_IMPLEMENTED`. |
-| G25, G46 | Ordinary queries use `jobs.query` with optional job creation. A complete REST page stays on REST. Conversion is cancellable and bounded by available CPUs and an input byte budget. Downloads can exceed 60 seconds while data arrives. | Defaults to `jobs.insert` and Storage Read for every result. |
-| G26, G27 | Uses one ordered read stream by default. Parallelism is opt-in. Checks batch counts, resumes stalled streams, and reuses the query schema after fetching the job. | Chooses parallelism by scanning SQL for ORDER BY, which can miss valid clauses. Fetches job and table metadata. |
-| G31, G32 | Reports available job statistics. Returns unknown row counts for DDL, dry runs and destination queries. Destination queries return schema only. | Emits zero for missing statistics. Returns zero for DDL and may return bytes processed or table size for dry runs or destination queries. The fork can report target size after DML. |
-| G45 | Reads the script's own result. A denied or inapplicable Storage Read session can fall back to REST. | Follows child query tables. Some scripts ending in DML, DDL or ASSERT can hang. The fork returns an empty result for these. Go propagates Storage Read failures. |
-| G47, G48 | Reuses submission IDs, recovers ambiguous named jobs across locations and can rerun an eligible confirmed transient job failure. Gives up after ten minutes of consecutive polling failures. A dbt seed or copy resolves its destination location. | The SDK surfaces duplicate or lost submissions and polls until context cancellation. The fork lets BigQuery infer seed and copy locations. |
-| G49 | Stops local work on cancellation. Pending submissions finish in the background so the driver can cancel the job once identified. A jobless or unidentified execution may finish first. | Aborts the pending submission and polls for its chosen job ID. |
-| G52 | Exposes processed bytes and maximum progress from existing responses. | Returns `NOT_FOUND` for progress getters. |
-| G58, G91 | Uses a BigQuery-specific Arrow IPC codec. Unsupported read schemas can fall back to REST. A reader-construction error releases resources. | Uses Arrow Go. Some construction errors leak an IPC reader. The fork fixes the leak. |
-| G87, G88 | Jobless results use REST. Paginated jobs use table-backed Storage Read. Both use the REST table schema and return collation metadata. Refuses Go's job mode, result format and Arrow compression options. | Optional-job mode supports inline Arrow and job-default streams without session-create permission. Inline schemas can be inferred from batches, have different job metadata and fail on collated columns. |
-| G137 | Each result owns a Storage Read connection, shared by its own streams. | The connection shares a client across results, including paused readers. |
+| Method | Storage Write, uncompressed | Parquet load jobs by default. Its Storage Write mode always compresses with ZSTD, whatever the option says. |
+| Batches | Split to fit BigQuery's request limit | One request for each batch |
+| Failures | Retries temporary failures without duplicating rows, and checks whether the commit succeeded | Retries some not-found errors and ignores the commit's response |
+| Schema mismatch on append | `ALREADY_EXISTS`, before anything is sent. Also checks decimal precision and text length. | Depends on the error the service returns |
+| Order of work | Checks the first rows before touching the table | Prepares the table first, so a failed ingest may have changed it |
+| `replace` | One DDL statement, or a truncation after the upload if the schema matches. Needs permission to run jobs. | Deletes the table, then creates it. A failure in between leaves no table. |
+| `create_append` or `replace` while another writer creates the table | Uses that table | Fails with the conflict |
+| Views, external tables and snapshots | Refused | `replace` can delete them |
+| Intervals and `Date64` | Converted. `Date64` values must be whole days. | Cannot create such columns. Storage Write sends the values unconverted, and a load can truncate `Date64`. |
+| Small integers and floats | Widened | Cannot create columns from them |
+| Arrays of decimals | Correct | Storage Write can silently change the values |
+| Arrays of timestamps | Refused before writing | Storage Write fails after creating the table |
+| Rejected rows | Reports their positions | Reports the status only |
+| Dry run | Checks target and schema, and writes nothing | Writes the data |
+| Credentials | Uses the configured ones, with quota project, impersonation and endpoint | Storage Write uses ambient credentials and the public endpoint |
+| Ingest target options | Can be read back, and invalid names are refused when set. Setting a SQL query clears them all. | Cannot be read. Invalid names fail when writing. A query clears only the table. |
+| `ExecutePartitions` on an ingest | Runs the ingest and returns no partitions | `NOT_IMPLEMENTED` |
 
-## Errors and diagnostics
+## Transactions
 
-**G51.** Rust supplies structured error details, SQLSTATE `42000` for invalid queries and access
-denials, and dbt's `adbc.bigquery.job.error_reason` for confirmed failed jobs, including copies
-and seeds. Go supplies status and message. Both link to a failed job in the BigQuery console.
-See the [error contract](ERRORS.md).
-
-| Condition | Rust | Go |
+| Topic | This driver | Go driver |
 | --- | --- | --- |
-| Backend, rate limit or quota | `IO` | `INTERNAL` |
-| `tableUnavailable` / `resourceInUse` | `IO` / `INVALID_STATE` | `NOT_FOUND` / `INTERNAL` |
+| Start | With the first statement that needs it | Immediately after the previous commit or rollback |
+| Session | Created with the first `BEGIN`, in the default dataset's location if known | Created separately |
+| `COMMIT` or `ROLLBACK` in SQL | Recognized. If the outcome is unclear, SQL is blocked [until you commit or roll back](TRANSACTIONS.md#when-something-fails). | Undefined when mixed with ADBC's calls |
+| Isolation level | Accepts default and snapshot | Refuses the option |
+| Closing a connection | Rolls back and ends the session. Remaining statements fail. | Leaves the session to expire |
+| `create_session` with autocommit off | `INVALID_STATE` before any request | HTTP 400 from BigQuery |
+| Setting autocommit to its current value | Does nothing | `INVALID_STATE` |
+
+## Errors
+
+This driver adds [structured details](ERRORS.md#details), and SQLSTATE `42000` for invalid queries
+and denied access. The Go driver has a status and a message. Both link to a failed job in the
+console.
+
+| Condition | This driver | Go driver |
+| --- | --- | --- |
+| Backend error, rate limit or quota | `IO` | `INTERNAL` |
+| `tableUnavailable` | `IO` | `NOT_FOUND` |
+| `resourceInUse` | `INVALID_STATE` | `INTERNAL` |
 | Job stopped at its timeout | `TIMEOUT` | `CANCELLED` |
-| HTTP 401 / unclassified HTTP 403 | `UNAUTHENTICATED` / `UNAUTHORIZED` | `UNAUTHORIZED` / call-site default |
-| Transient transport or token exchange failure | `IO` | Call-site default, except discrete OAuth transport failures |
+| HTTP 401 | `UNAUTHENTICATED` | `UNAUTHORIZED` |
+| HTTP 403 without a known reason | `UNAUTHORIZED` | Depends on the call |
+| Temporary network or token failure | `IO` | Depends on the call, except for user OAuth network failures |
 | gRPC `OUT_OF_RANGE` | `INVALID_STATE`, or `INVALID_DATA` for an unreadable value | `INVALID_ARGUMENT` |
 
-**G86.** Rust reads the log level once per process and writes timestamped text to stderr when
-enabled. Go reads it at each database initialization and supports JSON logs, a temporary file sink
-and a custom logger. Its default includes errors.
-
-## Transactions and sessions
-
-- **G16.** Rust begins the next transaction lazily, creates a new session with the BEGIN job and
-  uses the default dataset's location when available. An uncertain SQL transaction ending blocks
-  further SQL until an ADBC transaction boundary. Go begins immediately after commit or rollback,
-  creates sessions separately and leaves mixed SQL and ADBC transaction control undefined.
-- **G40.** Rust accepts default or snapshot isolation and reports snapshot. Go refuses the option.
-- **G64.** Closing a Rust connection rolls back its open transaction and ends the session.
-  Statements that outlive it fail. Go leaves the session to expire.
+[Logging](ERRORS.md#logging) is off by default here, is configured once per process and writes text
+to standard error. The Go driver logs errors by default, reads the level for each database, and can
+also write JSON, log to a temporary file or use a custom logger.
 
 ## Metadata
 
-| ID | Rust | Go |
+| Topic | This driver | Go driver |
 | --- | --- | --- |
-| G33, G77 | Uses null for inapplicable XDBC fields, reports repeated columns as non-nullable and emits GoogleSQL type names including ARRAY. | Supplies placeholder sizes, Arrow type IDs or self-referencing scopes. Uses REST names and reports repeated columns as nullable. |
-| G34, G75 | Can open without a project. A literal catalog filter enumerates the named project. An unfiltered listing uses the current catalog. | Requires a project at open and enumerates the original project. |
-| G35, G60 | Uses table metadata for row counts, including hidden datasets. Ordinary counts are exact unless a streaming buffer is present. Materialized-view counts are approximate. | Uses approximate partition statistics. Adds total billable bytes and omits hidden dataset statistics. |
-| G36 | Answers XDBC info codes, omits unrecognized codes and reports an unknown vendor Arrow version as null. | Supports fewer codes, returns null rows for unknown codes and a placeholder Arrow version. |
-| G39, G55 | A view with no usable schema fails `GetTableSchema`. Table-depth listings skip per-table describes by default and return null constraints. Describes run 16 at a time. | Reports an empty schema for that view and describes every listed table, 8 at a time. |
-| G56, G69, G74 | Matches patterns case-sensitively. An empty type list matches nothing. Direct lookup requires a literal name. The fork's `disable_wildcards` makes underscores literal. | Matches patterns case-insensitively, treats an empty type list as any type and enumerates datasets. |
-| G62, G72 | Skips entries lost to deletion, access denial or a reasonless 403 during a walk. Propagates other service restrictions. | Fails a table's reasonless 403 and can fail the entire walk for a lost dataset. |
-| G65, G66 | Uses BASIC table-definition metadata and dbt keys. Fields carry explicit decimal/length parameters, policy tags and element types. Omits absent values. | Includes storage accounting and different aliases, defaults and policy-tag spelling. See [field metadata](TYPES.md#field-metadata). |
-| G141 | `bigquery.skip_hidden_datasets` and `bigquery.skip_query_result_tables` also apply to `GetStatistics`. | Applies them to `GetObjects` only. Its `GetStatistics` always omits hidden datasets. |
-| G73 | Reports unrecognized table types as TABLE. | Passes the value through, which fails dbt's relation listing or panics a dbt release. |
-| G82 | Bounds transient retries, retries table creation only after definite rejection and rereads the ACL after an ETag conflict. | The SDK retries selected failures until the context ends. |
-| G136 | Resolves a numeric view project before granting access. | Upstream Go has no authorized-view operation. The fork compares project spellings literally and may duplicate a grant. |
-
-## dbt operations
-
-| ID | Rust | Go |
-| --- | --- | --- |
-| G138 | One `pooling_timeout` deadline covers a Python model's submission and polling, and zero disables it. Statement cancellation or an expired deadline asks Dataproc or Vertex AI to cancel the abandoned work. A notebook operation must be nested under its execution job. | Upstream Go has no Python-model operations. In the fork a zero timeout fails at once, the notebook job wait restarts the budget after creation and sleeps through cancellation, and nothing cancels remote work. It polls whatever precedes `/operations/` as the job. |
-| G139 | Empty bytes clear `adbc.bigquery.ingest.csv_schema`, as an empty value clears the other dbt options. | The fork fails to decode empty bytes with `UNKNOWN` and keeps the previous schema. |
+| Project | Optional when connecting. A catalog filter can name another project. | Required. Lists that project only. |
+| Filters | Case-sensitive. An empty list of table types matches nothing. An exact name is looked up directly. | Case-insensitive. An empty list means any type. Lists all datasets. |
+| `disable_wildcards` | Supported, as in the fork | Not supported |
+| Constraints at table depth | Null by default, which saves a request for each table | Always fetched |
+| Parallel table requests | 16 | 8 |
+| Objects deleted or denied during a listing | Skipped. Other refusals fail the call. | A table refused with an unexplained 403 fails, and a lost dataset can fail the whole call |
+| View without a usable schema | `GetTableSchema` returns an error | Returns an empty schema |
+| Column types | GoogleSQL names, with `ARRAY`. Repeated columns are not nullable. XDBC fields that do not apply are null. | REST names. Repeated columns are nullable. XDBC fields have placeholders. |
+| Unknown table types | Reported as `TABLE` | Passed through, which dbt cannot handle |
+| Table metadata | The table's definition, under dbt's keys. Fields have sizes, policy tags and element types, and absent values are left out. | Also storage sizes, with other names, defaults and policy tag spelling |
+| Row counts | From table metadata, usually exact, hidden datasets included | Approximate, from partition statistics, without hidden datasets. Adds total billable bytes. |
+| `skip_hidden_datasets`, `skip_query_result_tables` | Apply to `GetObjects` and `GetStatistics` | Apply to `GetObjects` only |
+| Retries | Limited. A table creation is retried only if it was certainly refused. | Some failures are retried until cancelled |
+| `GetInfo` | Answers XDBC codes and leaves unknown codes out. An empty list of codes returns no rows. The terms for schema and catalog are `dataset` and `project`. The vendor's Arrow version is null. | Answers fewer codes, with null rows for unknown ones. An empty list returns every code. The terms are `Dataset` and `Project`. The Arrow version is a placeholder. |
 
 ## Configuration and authentication
 
-| ID | Rust | Go |
+| Topic | This driver | Go driver |
 | --- | --- | --- |
-| G5, G6, G83 | Validates catalog and schema before changing them. Existing statements inherit changes unless overridden. Clearing the catalog restores the configured project. | Assigns the catalog unchecked, assigns the schema before validation finishes and copies defaults at statement creation. |
-| G12, G28 | Supports GoogleSQL only. Rejects legacy SQL options and the deprecated billing tier. | Accepts them. |
-| G13, G44 | Accepts the fork's endpoint aliases. A bare host uses HTTPS. Authenticated non-REST endpoints generally require trusted Google HTTPS hosts or explicit opt-in. Explicit REST overrides are trusted. | Accepts arbitrary endpoints, rejects the fork's aliases and uses plaintext for a bare Storage host. See [endpoint overrides](AUTHENTICATION.md#where-credentials-may-be-sent). |
-| G15 | Uses a retained-byte budget and refuses `bigquery.query.result_buffer_size`. | Exposes a batch-count buffer size, default 200. |
-| G19, G68 | Setting a URI resets database configuration. Rejects duplicate, conflicting and unused parameters, preserves bracketed IPv6, decodes credentials once and restricts URI-supplied credential sources. | Preserves some previous settings, tolerates extra path segments and unused parameters, double-decodes credentials and delegates file and executable sources to its auth library. |
-| G20 | Validates resource-name segments and parses domain-scoped projects and four-part Iceberg targets. | Splits qualified names at every dot and accepts four-part destination tables, so `example.com:p.d.t` reads as project `example`. The fork supports domain-scoped projects but rejects four-part targets. |
-| G41, G42 | Auth and impersonation settings are database-scoped. Driver keys and enum values ignore ASCII case. Boolean strings are `true` and `false`. | Allows connection-level credentials, matches keys and enums exactly and accepts single-letter and numeric booleans. |
-| G43, G57 | Accepts false for temporary ingestion, read-only and incremental execution. Statement getters for project and dataset direct callers to the statement defaults. | Refuses those boolean options and delegates the getters to the connection. |
-| G54 | Formats durations with ASCII units and whole subsecond components. | Can emit fractional microseconds and the micro sign. |
-| G76, G89 | Supports scopes on base credentials. Impersonated tokens refresh even with an explicit lifetime. | Uses fixed base scopes and a static token when an impersonation lifetime is set. |
-| G80, G81 | Rejects a null C option key or value. Credentials are write-only, the URI is redacted, unset getters return `NOT_FOUND` and impersonation settings are readable. | Treats null as empty, returns credential values and empty strings, and hides some impersonation settings. |
-| G90 | Uses the configured impersonation source and quota project. Rejects unused credentials and anonymous impersonation. | Can silently use ambient credentials and drop the quota project. The fork uses the configured source. |
-| G94 | Adds the custom user agent to REST and Storage Read requests. | Also accepts it per connection and sends it to Storage Write. |
-| G96, G97 | Bounds credential file reads, redacts paths in errors and requires ASCII or Punycode URL hosts. | Reads whole files, quotes paths and converts internationalized hosts to Punycode. |
-| G98 | Accepts four explicit JSON credential types. Workforce authorized-user files require ADC. | Also accepts `external_account_authorized_user` explicitly. |
-| G135 | Rebuilds a permanently refused credential layer, rereading ADC when it can preserve the same source kind. | Retries token exchanges but reads ADC configuration once per connection. |
-| G143 | Scopes in `bigquery.impersonate.scopes` do not enable impersonation. Without a target they become the base scopes, except for user credentials from ADC or a JSON document, which keep their consent grant. | Scopes alone count as impersonation and require a target principal. The fork makes them base scopes, which Go's auth library omits when it refreshes the same user credentials. |
+| Changing catalog or schema | Checks that it exists first. Existing statements follow, unless they set their own. Clearing the catalog restores the configured project. | The catalog is not checked, the schema is changed before its check ends, and statements keep the values they started with |
+| URI | Resets earlier configuration. Refuses repeated, conflicting and unused parameters. Restricts credential sources that a URI names. | Keeps some earlier settings, tolerates unused parameters and extra path segments, and decodes credentials twice |
+| Option keys and values | Ignore ASCII case | Must match exactly |
+| Domain-scoped projects and four-part names | Both work | `example.com:p.d.t` is read as project `example`. The fork handles the domain but refuses four-part names. |
+| The fork's endpoint names | Accepted | Refused |
+| OAuth scopes | Can be set for the credentials themselves | Fixed |
+| Scopes without a target principal | Do not turn impersonation on. They apply to the credentials, except user credentials from ADC or JSON. | Count as impersonation and need a target. The fork applies them to the credentials, and Go's library drops them when it refreshes those user credentials. |
+| Impersonated tokens | Always refreshed | Not refreshed if a lifetime is set |
+| Impersonation source and quota project | As configured. Unused credentials and anonymous impersonation are refused. | Can silently use ambient credentials and drop the quota project. The fork uses the configured source. |
+| Permanently refused credentials | Rebuilt, rereading ADC if it is still the same kind | ADC is read once for each connection |
+| JSON credential types | Four. Workforce user files work only through ADC. | Also `external_account_authorized_user` |
+| Credential files | At most 1 MiB, and errors leave out the path | Read whole, and errors quote the path |
+| Internationalized host names | Must be written in Punycode | Converted |
+| User agent | Added to REST and Storage Read requests | Also added to Storage Write requests |
+| `temporary`, `readonly` and `incremental` set to `false` | Accepted | Refused |
+| Reading project or dataset from a statement | Points to the statement's default options | Returns the connection's values |
+| Reading a duration | Whole units, in ASCII | Can contain fractions and the sign for micro |
 
-## C interface and object lifecycle
+## C interface
 
-- **G14.** Rust exports `AdbcDriverBigqueryInit` and `AdbcDriverInit` for driver managers.
-  Go also exports the direct C API and `AdbcDriverBigQueryInit`.
-- **G140.** Both release Linux x86-64 and ARM, Apple Silicon macOS and Windows x86-64 builds. Go
-  also releases Windows ARM.
-- **G59.** Rust validates Arrow descriptors and callbacks before import, checks a bound stream's
-  callbacks before each read and releases rejected inputs. Null handles return `INVALID_ARGUMENT`.
-  A panic poisons the affected handles. Go returns `INVALID_STATE` for null handles, can discard
-  the top-level validity bitmap and calls into a stream its producer released, crashing on a
-  cleared `get_next`. Both require valid producer-owned memory.
-- **G95.** For a stream with no pending error, Rust returns an empty error with status `OK` from
-  `AdbcErrorFromArrayStream`. Go returns NULL.
+Both drivers work with a driver manager. The Go library can also be linked directly, through the
+ADBC functions and `AdbcDriverBigQueryInit`. This one exports only `AdbcDriverBigqueryInit` and
+`AdbcDriverInit`.
 
-### G84. Connection option, cancel and `GetInfo`
-
-| Case | This driver | Go driver |
+| Topic | This driver | Go driver |
 | --- | --- | --- |
-| Unknown key set before `AdbcConnectionInit` | `NOT_IMPLEMENTED` from `SetOption` | Accepts the option, then fails at `Init` |
-| Order buffered options apply at `Init` | Catalog before schema, otherwise as set. The last value wins across aliases | Random, so `db_schema` can be validated against the wrong project |
-| A buffered option fails at `Init` | `Init` fails and can be retried | A retry returns `INVALID_STATE` |
+| Invalid Arrow input | Structures and callbacks are checked, and refused input is released | Can ignore the validity of top-level rows, and crashes if a stream's `get_next` was cleared |
+| Null handle | `INVALID_ARGUMENT` | `INVALID_STATE` |
+| Null option key or value | Refused | Treated as empty |
+| Releasing a statement while its result is open | The result stays readable | The result fails |
+| Releasing an object during a call on another thread | The call finishes or returns `INVALID_STATE` | Can panic, after which every call returns `INTERNAL` |
+| Internal panic | Disables the affected handles | Disables the driver |
+| Unknown key before `AdbcConnectionInit` | `NOT_IMPLEMENTED` at once | Accepted, then `Init` fails |
+| Order of options applied by `Init` | Catalog before schema, the others as set | Random, so a schema can be checked in the wrong project |
+| `Init` after a failed `Init` | Can be retried | `INVALID_STATE` |
 | `GetOption` before `Init` | `NOT_FOUND` | `INVALID_STATE` |
-| Setting autocommit to its current value | No-op | `INVALID_STATE` |
-| Unfiltered `GetObjects` or `GetStatistics` | The current catalog, else `bigquery.project_id` | The project the client was built with |
-| `AdbcConnectionCancel` with nothing running | `INVALID_STATE`, as adbc.h specifies | `OK` |
-| `GetInfo` with a non-NULL, zero-length `info_codes` | No rows | Every code |
-| `GetInfo` schema and catalog terms (529, 531) | `dataset`, `project` | `Dataset`, `Project` |
+| `AdbcConnectionCancel` with nothing running | `INVALID_STATE`, as ADBC specifies | `OK` |
+| `AdbcErrorFromArrayStream` without an error | An empty error with status `OK` | NULL |
 
-### G85. Statement lifecycle and ingest options
+## dbt operations
 
-| Case | This driver | Go driver |
+The Go driver has none of these. The comparison is with dbt's fork.
+
+| Topic | This driver | dbt's fork |
 | --- | --- | --- |
-| `AdbcStatementRelease` with a result stream open | Stream stays readable | Stream fails |
-| `Release` racing another call on another thread | The other call completes, or reports `INVALID_STATE` | Can panic, after which every call returns `INTERNAL` |
-| Executing again after the binding was consumed | `INVALID_STATE` until rebound | Reuses the last row's parameters after a bound `ExecuteUpdate` |
-| A dry run with bound parameters | Types them from the bound schema and keeps the binding | Consumes the binding |
-| `ExecuteSchema` without a binding | Dry run that types `?` placeholders | BigQuery refuses `?` |
-| Executing `?` without a binding | BigQuery's "Positional parameters are not supported", plus a hint to bind | BigQuery's message alone |
-| `SetSqlQuery` | Clears the `adbc.ingest.target_*` options | Clears only `target_table` |
-| Reading `adbc.ingest.target_*` and `mode` | The value set (`NOT_FOUND` while unset). `mode` defaults to `create` | `NOT_FOUND` |
-| Invalid `adbc.ingest.target_*` value | `INVALID_ARGUMENT` from `SetOption` | Fails when writing |
-| `ExecutePartitions` on an ingest statement | Runs the ingest and returns no partitions | `NOT_IMPLEMENTED` (G8) |
-| `bigquery.query.create_session=true` with autocommit disabled | `INVALID_STATE` before any request | HTTP 400 from BigQuery |
-| `create_append` or `replace` when another writer creates the target first | Appends to, truncates or recreates it | Fails with the `tables.insert` conflict |
+| Python model timeout | One deadline covers submission and waiting. Zero means no limit. | Zero fails at once. For notebooks, the time starts again after creation. |
+| Cancelling a Python model | Asks Dataproc or Vertex AI to cancel the work | Leaves the work running, and a notebook wait does not react |
+| Notebook operations | Must belong to their execution job | Polls whatever precedes `/operations/` |
+| Location of seeds and table copies | The destination dataset's | Left to BigQuery |
+| Authorized views | A numeric project is resolved first, and a conflicting change is merged | Compares the project as written, so a grant may be duplicated |
+| Clearing `csv_schema` with empty bytes | Clears it | Fails with `UNKNOWN` and keeps the old schema |
