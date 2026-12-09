@@ -1,7 +1,7 @@
 # Bulk ingest
 
-Bulk ingest writes Arrow data to a table without SQL. It uses BigQuery's Storage Write API, and all
-rows of one ingest become visible together.
+Bulk ingest writes Arrow data to a table through BigQuery's Storage Write API. All rows of one
+ingest become visible together.
 
 ```python
 import pyarrow as pa
@@ -41,18 +41,17 @@ Views, external tables and snapshots cannot be ingested into, in any mode.
 
 ## Choosing the target
 
-Python's `catalog_name` and `db_schema_name` arguments select the project and dataset. Without them,
-the current project and dataset apply. In the ADBC API these are the options
-`adbc.ingest.target_table`, `adbc.ingest.target_catalog`, `adbc.ingest.target_db_schema` and
-`adbc.ingest.mode`. Setting a SQL query on a statement clears the targets.
+Python's `catalog_name` and `db_schema_name` arguments select the project and dataset, instead of
+the current ones. A cursor remembers them. Pass an empty string to return to the defaults, or use a
+new cursor.
 
-A cursor remembers the last `catalog_name` and `db_schema_name` you passed. Pass an empty string to
-return to the defaults, or use a new cursor.
+In the ADBC API, [options](OPTIONS.md#bulk-ingest) name the target and the mode. Setting a SQL query
+on the statement clears the target.
 
 ## When an ingest fails
 
-The rows of one ingest are committed together or not at all. Creating, truncating or recreating the
-table is a separate step, so a failed ingest can still leave its mark:
+The rows are committed together or not at all, but creating, truncating or recreating the table is a
+separate step:
 
 | Mode | What a failure can leave behind |
 | --- | --- |
@@ -64,14 +63,13 @@ table is a separate step, so a failed ingest can still leave its mark:
 The driver checks the first batch that has rows before it touches the table, so most mistakes in the
 data fail without side effects.
 
-If the connection breaks during the commit itself, the driver cannot tell whether the rows were
-written. The error then says that the outcome is unknown. Check the table before retrying, or you
-may write every row twice.
+If the connection breaks during the commit itself, the error can say that the outcome is unknown.
+Check the table before retrying, or you may write every row twice.
 
-Temporary failures are retried without duplicating rows. Every request carries its position in the
-stream, and one that is not answered within five minutes is sent again at the same position. Other
-Storage Write calls give up after a minute. A table that was just created can take a while to become
-visible to Storage Write, and the driver waits for up to about three minutes.
+Temporary failures are retried without duplicating rows. A request that is not answered within five
+minutes is sent again at the same position in the stream. Other Storage Write calls give up after a
+minute. The driver waits up to about three minutes for a new table to become visible to Storage
+Write.
 
 ## Appending to an existing table
 
@@ -114,9 +112,8 @@ Arrow maps have no BigQuery type. Ingest them as a list of key and value structs
 ## Limits of Storage Write
 
 - **Column names** must start with an ASCII letter or underscore, contain only ASCII letters, digits
-  and underscores, and be at most 300 characters long. BigQuery tables can have more flexible names,
-  but Storage Write refuses to append to a table that has one at any level, so the driver returns
-  `NOT_IMPLEMENTED` for such a table.
+  and underscores, and be at most 300 characters long. Storage Write cannot append to a table that
+  has a more flexible name at any level, so such a table returns `NOT_IMPLEMENTED`.
 - **A row** must fit in one request, together with the schema. Requests are limited to 10 MB.
 - **Arrays** cannot contain NULL, and a NULL array is stored as an empty one.
 - **`RANGE` values** need a start before their end at microsecond precision. A NULL bound is

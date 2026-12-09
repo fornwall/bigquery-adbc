@@ -1,7 +1,7 @@
 # Using the C library
 
-The driver is a shared library with the standard ADBC C interface. Any ADBC driver manager can load
-it, from C, C++, Go, R, Ruby or another language. The Python package contains the library already.
+The driver is a shared library that any ADBC driver manager can load, from C, C++, Go, R, Ruby or
+another language. The Python package already contains it.
 
 ## Getting the library
 
@@ -64,9 +64,8 @@ The `driver` option can also be the path of a manifest.
 
 ## Threads
 
-Calls on the same handle run one at a time. Reading an option can therefore wait for a running
-query. The exceptions are cancellation and the two [progress options](OPTIONS.md#progress), which
-are meant to be used from another thread.
+Calls on the same handle run one at a time, so reading an option can wait for a running query.
+Cancellation and the two [progress options](OPTIONS.md#progress) do not wait.
 
 Keep the library loaded until the process exits.
 

@@ -1,6 +1,6 @@
 # Queries and results
 
-Execute GoogleSQL and read the result as Arrow or as rows.
+Run GoogleSQL and read the result as Arrow data or as rows.
 
 ```python
 from bigquery_adbc import dbapi
@@ -18,9 +18,8 @@ with dbapi.connect("bigquery:///my-project", autocommit=True) as connection:
 | `fetch_df()` | A pandas `DataFrame`. Needs pandas. |
 | `fetchone()`, `fetchmany()`, `fetchall()` | Rows as Python tuples. |
 
-The driver supports GoogleSQL only. Legacy SQL and Substrait plans return `NOT_IMPLEMENTED`. See
-[types](TYPES.md) for how BigQuery types map to Arrow and [parameters](PARAMETERS.md) for passing
-values into a query.
+Legacy SQL and Substrait plans return `NOT_IMPLEMENTED`. See also [types](TYPES.md) and
+[parameters](PARAMETERS.md).
 
 ## Limiting cost and time
 
@@ -39,20 +38,17 @@ cursor.adbc_statement.set_options(
 )
 ```
 
-- `bigquery.query.max_bytes_billed` makes BigQuery refuse a query that would bill more, before it
-  runs.
-- `bigquery.query.job_timeout` stops a job that runs longer, which returns `TIMEOUT`. The driver
-  sets no limit by default.
-- `bigquery.query.labels` attaches labels that appear in billing exports and job listings.
-- `bigquery.query.priority=BATCH` queues the query until BigQuery has idle capacity.
-- `bigquery.query.reservation` selects the reservation that runs the query, or `none` for on-demand
-  billing, where your organization permits the override.
-- `bigquery.query.disable_query_cache=true` runs the query even if BigQuery has its result cached.
+BigQuery refuses a query that would bill more than the maximum, before it runs. A job that exceeds
+the timeout returns `TIMEOUT`. Labels appear in billing exports and job listings.
+
+[Other options](OPTIONS.md#queries) turn off the query cache, queue the query until BigQuery has
+idle capacity (`bigquery.query.priority=BATCH`) or, where your organization permits it, select a
+reservation.
 
 ## Checking a query without running it
 
-A dry run validates the SQL and reports the result's schema and how many bytes the query would
-process. It costs nothing.
+A dry run validates the SQL and reports the result's schema and the bytes it would process. It is
+free.
 
 ```python
 cursor.adbc_statement.set_options(**{StatementOptions.QUERY_DRY_RUN: "true"})
@@ -61,9 +57,8 @@ schema = cursor.fetch_record_batch().schema
 print(schema.metadata[b"BIGQUERY:statistics:query:total_bytes_processed"])  # b'43726110'
 ```
 
-`cursor.adbc_execute_schema(sql)` returns the schema alone. Both keep any bound parameters, so a
-real execution can follow. A dry run of [bulk ingest](INGEST.md#dry-run) checks the target and the
-schema.
+`cursor.adbc_execute_schema(sql)` returns the schema alone. Both keep bound parameters for a real
+execution. [Bulk ingest](INGEST.md#dry-run) has a dry run too.
 
 ## Row counts
 
@@ -115,21 +110,19 @@ Cancel from another thread with `cursor.adbc_cancel()`, or with Ctrl-C while a P
 waiting. The interrupted call returns `CANCELLED`, and the driver asks BigQuery to cancel the job in
 the background.
 
-The driver can only cancel a job whose submission BigQuery has answered, which takes up to ten
-seconds for an ordinary query. If you cancel before that, the submission finishes in the background,
-and the driver then cancels the job. A short query may be complete by then, and if your program
-exits right after cancelling, the job can keep running. If a stream is not being read when you
-cancel, it releases its work on the next read.
+The driver can only cancel a job once BigQuery has answered its submission, which takes up to ten
+seconds for an ordinary query. If you cancel earlier, the submission first finishes in the
+background. A short query may be complete by then, and if your program exits in the meantime, the
+job keeps running. A stream that is not being read when you cancel releases its work on the next
+read.
 
 Closing a reader early stops its downloads and cancels a job that is still running.
 [Parameter rows](PARAMETERS.md#running-a-query-once-per-row) that it has not reached never run.
 
-Ctrl-C during `adbc_read_partition` does not stop the read, because the Python driver manager sends
-the request to the wrong object. Call `connection.adbc_cancel()` from another thread.
+Ctrl-C does not stop `adbc_read_partition`, because the Python driver manager cancels the wrong
+object. Call `connection.adbc_cancel()` from another thread.
 
 ## Retries and timeouts
-
-The driver hides short failures and reports lasting ones.
 
 - A failed request is retried with the same request or job ID, so that BigQuery runs the query once.
   BigQuery may ignore the ID for queries that only read and for transaction control in SQL.
@@ -137,9 +130,8 @@ The driver hides short failures and reports lasting ones.
   `rateLimitExceeded` or `tableUnavailable`, the driver runs the statement again up to three times,
   each after a short, random wait. It never reruns scripts or `CALL`, because their earlier
   statements may have taken effect, nor a job that failed with `quotaExceeded`.
-- While waiting for a job, the driver gives up after ten minutes in which every poll failed. Any
-  successful poll restarts the ten minutes, so a long query is not limited by this.
-- If it gives up, the job may still be running. The error names the job. See
+- While waiting for a job, the driver gives up after ten minutes in which every poll failed. The
+  job, which the error names, may still be running. See
   [when the outcome is unknown](ERRORS.md#when-the-outcome-is-unknown) before running it again.
 
 Individual requests have fixed limits: 30 seconds to connect, 60 seconds for an ordinary request,
@@ -149,22 +141,20 @@ one request, and a larger one returns `INVALID_ARGUMENT`.
 
 ## How results are read
 
-BigQuery offers two ways to fetch rows. Its REST API returns JSON pages and suits small results. The
-Storage Read API streams Arrow data over gRPC and suits large ones. The driver picks between them,
-and both give the same schema and values.
+BigQuery's REST API returns rows as JSON pages, which suits small results. Its Storage Read API
+streams Arrow data over gRPC, which suits large ones. The driver picks one, and both give the same
+schema and values.
 
 1. A query starts as a REST request (`jobs.query`), which waits up to ten seconds and returns the
    first page of rows. BigQuery can answer a short query without creating a job. Dry runs and the
    options for destination tables and batch priority exist only on jobs, so they are submitted with
    `jobs.insert` instead.
-2. If the first page holds the whole result, reading ends there.
-3. Otherwise the driver switches to Storage Read, before it returns any row.
-
-Once a reader has returned rows it stays on the same path.
+2. If the first page does not hold the whole result, the driver switches to Storage Read before it
+   returns any row.
 
 ### When Storage Read is not available
 
-The driver continues over REST when Storage Read cannot serve a result:
+The driver continues over REST if:
 
 - The identity lacks `bigquery.readsessions.create`, or the service does not implement the call. The
   driver remembers this for the billing project for as long as the database is open. After fixing
@@ -207,8 +197,8 @@ on one that stays open without sending data.
 
 ## Partitioned results
 
-Partitioned execution runs the query and returns descriptors instead of rows. Another connection,
-process or machine can then read each part.
+Partitioned execution runs the query and returns descriptors, with which other connections,
+processes or machines can each read a part of the result.
 
 ```python
 partitions, schema = cursor.adbc_execute_partitions("SELECT * FROM my_dataset.events")
@@ -219,17 +209,16 @@ for partition in partitions:
 
 - Pass descriptors on unchanged. They carry the read options of the statement that made them.
 - All jobs finish before the call returns, and a descriptor can be read more than once.
-- Each partition's stream has its own job's [metadata](#result-metadata). The common schema leaves
-  it out.
-- A dry run cannot be partitioned and returns `INVALID_STATE`.
+- Each partition has its own job's [metadata](#result-metadata), which the common schema leaves out.
+- A dry run returns `INVALID_STATE`.
 - Reading an ordinary result is free. Reading a permanent destination table can incur BigQuery's
   charges for extracting data. After the table's time-travel window has passed, the driver reads it
   over REST.
 
 ## Result metadata
 
-The schema of a result carries metadata about the query. Values are strings, and a statistic that
-BigQuery did not report has no key.
+The schema of a result describes the query. Values are strings, and a statistic that BigQuery did
+not report has no key.
 
 | Key | Value |
 | --- | --- |
@@ -243,10 +232,9 @@ BigQuery did not report has no key.
 dbt reads the same statistics under PascalCase names such as
 `BIGQUERY:Statistics:Query:StatementType`.
 
-`adbc.statement.exec.progress` and `adbc.statement.exec.max_progress` report bytes processed while a
-statement runs, as floating-point options that can be read from another thread. They use the
-responses the driver receives anyway. The maximum is zero until the final count is known. When
-parameter rows run as you read the result, they cover the first row only.
+While a statement runs, another thread can read the [progress options](OPTIONS.md#progress), which
+cost no extra requests. When parameter rows run as you read the result, they cover the first row
+only.
 
 ## Sessions
 

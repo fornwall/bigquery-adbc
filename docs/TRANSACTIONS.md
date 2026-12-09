@@ -1,7 +1,6 @@
 # Transactions
 
-With autocommit on, every statement takes effect by itself. Turn it off to commit or roll back
-several statements together.
+Turn autocommit off to commit or roll back several statements together.
 
 ```python
 from bigquery_adbc import dbapi
@@ -24,8 +23,7 @@ permanent tables. [Bulk ingest](INGEST.md) and dbt's
 [mutating operations](DBT.md#statement-operations) do not go through SQL and return `INVALID_STATE`
 unless autocommit is on.
 
-Isolation is always snapshot isolation. `adbc.connection.transaction.isolation_level` accepts the
-default and snapshot levels, and others return `NOT_IMPLEMENTED`.
+Isolation is always snapshot isolation. Setting another level returns `NOT_IMPLEMENTED`.
 
 ## How it works
 

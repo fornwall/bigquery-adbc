@@ -1,7 +1,6 @@
 # Query parameters
 
-Parameters pass values to a query without building SQL from strings. Write `?` for each value and
-pass a tuple, or write `@name` and pass a dictionary.
+Write `?` for each value and pass a tuple, or write `@name` and pass a dictionary.
 
 ```python
 cursor.execute("SELECT * FROM my_dataset.users WHERE age > ? AND country = ?", (30, "SE"))
@@ -12,7 +11,7 @@ cursor.execute("SELECT * FROM my_dataset.users WHERE age > @age", {"age": 30})
 cursor.execute("SELECT * FROM my_dataset.users WHERE id IN UNNEST(?)", ([1, 2, 3],))
 ```
 
-Parameters stand for values. BigQuery does not accept them in place of table or column names.
+BigQuery does not accept parameters in place of table or column names.
 
 ## Running a query once per row
 
@@ -33,14 +32,13 @@ print(cursor.fetchall())  # [(1, 'a'), (2, 'b')]
   undone, unless you run them in a [transaction](TRANSACTIONS.md) and roll back.
 - Data without rows runs nothing. It returns an empty result and a count of zero.
 
-Each row is a separate query, so this suits a handful of rows. To load data, use
-[bulk ingest](INGEST.md).
+Each row is a separate query. To load data, use [bulk ingest](INGEST.md).
 
 ## Choosing between `?` and `@name`
 
-A statement uses one style at a time. Positional is the default, and `bigquery.query.parameter_mode`
-selects `positional` or `named`. The portable ADBC option `adbc.statement.bind_by_name` is the same
-setting as a boolean.
+A statement uses one style at a time. `bigquery.query.parameter_mode` selects `positional`, the
+default, or `named`. The portable option `adbc.statement.bind_by_name` is the same setting as a
+boolean.
 
 Python's DB-API switches to named mode when you pass a dictionary and back when you pass a tuple. It
 does not switch for Arrow data, which uses whatever mode the cursor is in. Use a new cursor, or set
@@ -58,17 +56,17 @@ bound parameter that the query does not use.
 
 ## Binding again
 
-An execution uses up its binding. To run the same statement again through the low-level API, bind
-again first, or the driver returns `INVALID_STATE`. A dry run and schema discovery keep the binding.
-Python's `cursor.execute(sql, values)` binds each time.
+An execution uses up its binding, except a dry run or schema discovery. Python's
+`cursor.execute(sql, values)` binds each time. In the low-level API, executing again without binding
+returns `INVALID_STATE`.
 
 `AdbcStatementGetParameterSchema`, which is `cursor.adbc_prepare(sql)` in Python, asks BigQuery what
 types it infers for the placeholders.
 
 ## NULL
 
-Python's `None` carries no type, so it binds as a `STRING` NULL. BigQuery rejects that where it
-needs another type. Say which type you mean in SQL or on the Arrow field:
+Python's `None` binds as a `STRING` NULL, which BigQuery rejects where it needs another type. Say
+which type you mean in SQL or on the Arrow field:
 
 ```python
 cursor.execute("SELECT CAST(? AS INT64) AS n", (None,))

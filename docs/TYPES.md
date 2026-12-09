@@ -2,7 +2,7 @@
 
 ## Reading
 
-Query results and table schemas use these Arrow types.
+
 
 | BigQuery type | Arrow type |
 | --- | --- |
@@ -42,8 +42,8 @@ down, also before 1970. Nanosecond times and intervals are truncated towards zer
 
 ### Choosing a BigQuery type
 
-Several BigQuery types share one Arrow type. A plain Arrow string is a `STRING`, for example, and
-not `JSON`. Field metadata named `BIGQUERY:type` selects another type:
+A plain Arrow string becomes a `STRING`. Field metadata named `BIGQUERY:type` selects another type
+that fits, such as `JSON`:
 
 ```python
 import pyarrow as pa
