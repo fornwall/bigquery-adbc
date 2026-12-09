@@ -1,9 +1,9 @@
 # bigquery-adbc
 
-A driver for Google BigQuery that returns query results as [Apache Arrow](https://arrow.apache.org/)
-data and loads Arrow data into tables. It implements [ADBC](https://arrow.apache.org/adbc/) (Arrow
-Database Connectivity), so it works from Python, Rust, C and any other language with an ADBC driver
-manager.
+An [ADBC](https://arrow.apache.org/adbc/) (Arrow Database Connectivity) driver for Google BigQuery.
+Python, dbt, DuckDB and other ADBC clients use it to run queries, which return
+[Apache Arrow](https://arrow.apache.org/) data, and to load Arrow data into tables. C and any other
+language with an ADBC driver manager can load it too.
 
 ```sh
 gcloud auth application-default login
@@ -26,8 +26,8 @@ Replace `my-project` with a Google Cloud project where you may run BigQuery jobs
 with a dataset in it.
 
 **The driver is experimental and AI-generated, with no reported production use.** Its interfaces can
-change between minor versions. The [Go
-driver](https://github.com/adbc-drivers/bigquery/tree/main/go) is an established alternative, and
+change between minor versions. The
+[Go driver](https://github.com/adbc-drivers/bigquery/tree/main/go) is an established alternative, and
 [this comparison](docs/GO-DRIVER-COMPARISON.md) describes the differences.
 [Limitations](docs/LIMITATIONS.md) lists what is missing or has not been tested.
 
@@ -40,6 +40,18 @@ ARM), macOS 12 or newer on Apple Silicon, and Windows on x86-64.
 [transaction](docs/TRANSACTIONS.md) that you have to commit. The [Python guide](python/README.md)
 has more.
 
+## dbt and DuckDB
+
+[`dbt-bigquery-adbc`](docs/DBT.md) is a build of dbt that uses this driver. It runs existing dbt
+projects and can be installed beside the standard dbt.
+
+[DuckDB](docs/DUCKDB.md) can query BigQuery tables and write to them through the driver.
+
+## C and other languages
+
+[Releases](https://github.com/fornwall/bigquery-adbc/releases) include the shared library and a
+driver manifest for each platform. [Using the C library](docs/NATIVE.md) explains how to load it.
+
 ## Rust
 
 This project is strictly an ADBC driver. It is also published as a crate, whose Rust interface is the
@@ -50,18 +62,6 @@ use Google's own [client library](https://docs.rs/google-cloud-bigquery) instead
 bigquery-adbc = { version = "0.8", default-features = false }
 ```
 
-## C and other languages
-
-[Releases](https://github.com/fornwall/bigquery-adbc/releases) include the shared library and a
-driver manifest for each platform. [Using the C library](docs/NATIVE.md) explains how to load it.
-
-## dbt and DuckDB
-
-[`dbt-bigquery-adbc`](docs/DBT.md) is a build of dbt that uses this driver. It runs existing dbt
-projects and can be installed beside the standard dbt.
-
-[DuckDB](docs/DUCKDB.md) can query BigQuery tables and write to them through the driver.
-
 ## Documentation
 
 - [Connecting and authenticating](docs/AUTHENTICATION.md)
@@ -69,7 +69,7 @@ projects and can be installed beside the standard dbt.
 - [Bulk ingest](docs/INGEST.md)
 - [Errors and troubleshooting](docs/ERRORS.md)
 - [Everything else](docs/REFERENCE.md), including types, metadata, transactions and all options
-- [Example programs](examples) in C, Python and Rust
+- [Example programs](examples)
 - [Changelog](CHANGELOG.md)
 
 To work on the driver, start with [contributing](CONTRIBUTING.md). Report vulnerabilities through
