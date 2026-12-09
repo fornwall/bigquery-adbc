@@ -27,7 +27,9 @@ BUILD_COMMAND = (
 
 
 def version() -> str:
-    return os.environ.get("DBT_FOUNDRY_DRIVER_VERSION", "0.21.0.dev+dbt0.1.11")
+    """The Foundry driver version the installed stock dbt loads, whose cache entry the local driver
+    takes over. dbt 2.0.14 logs `BigQuery driver resolved: bigquery_foundry 0.21.0.dev+dbt0.1.13`."""
+    return os.environ.get("DBT_FOUNDRY_DRIVER_VERSION", "0.21.0.dev+dbt0.1.13")
 
 
 def cache_directory(cache_home: Path) -> Path:
