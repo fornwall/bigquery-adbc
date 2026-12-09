@@ -58,10 +58,7 @@ impl Execution<'_> {
                         metadata.rows_exceed_rest = true;
                         continue;
                     }
-                    // A fresh job cannot fix a denial, a malformed request or a missing job, so
-                    // these are not worth verifying. Nor is cancellation, which is not retryable
-                    // either.
-                    Err(failure) if !retryable_failure(failure.status) => return Err(failure.into()),
+                    Err(failure) if failure.status == Status::Cancelled => return Err(failure.into()),
                     // BigQuery maps a failed job's `status.errorResult.reason` onto the HTTP status
                     // of reads of its results, so most job failures arrive here rather than as the
                     // HTTP-200 `errors` that `check_errors` handles (`stopped` is the only reason
@@ -72,10 +69,8 @@ impl Execution<'_> {
                     // The rejection's own reason is not trusted, since a `rateLimitExceeded` may
                     // concern the read itself. Only `verify` decides.
                     Err(failure) => {
-                        match self.verify(&reference, &metadata.statement_type).await? {
+                        let running = match self.verify(&reference, &metadata.statement_type).await? {
                             JobVerdict::Failed(failed) => return Err(QueryFailure::Job(failed)),
-                            // The job's end bounds this wait.
-                            JobVerdict::Running => outage.end(),
                             JobVerdict::Succeeded(mut job) => {
                                 metadata.absorb_job(&mut job);
                                 if read_adds_nothing(metadata, max_results) {
@@ -83,9 +78,20 @@ impl Execution<'_> {
                                     self.progress.complete(metadata.total_bytes_processed);
                                     return Ok(QueryPage::default());
                                 }
-                                outage.outlast(failure, &reference, started)?;
+                                false
                             }
-                            JobVerdict::Unverified => outage.outlast(failure, &reference, started)?,
+                            JobVerdict::Running => true,
+                            JobVerdict::Unverified => false,
+                        };
+                        // Waiting cannot fix a denial, a malformed request or a missing job.
+                        if !retryable_failure(failure.status) {
+                            return Err(failure.into());
+                        }
+                        if running {
+                            // The job's end bounds this wait.
+                            outage.end();
+                        } else {
+                            outage.outlast(failure, &reference, started)?;
                         }
                         self.pace(started).await?;
                         continue;

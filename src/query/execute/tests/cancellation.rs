@@ -172,6 +172,10 @@ fn cancellation_after_the_post_keeps_the_late_response_and_cancels_its_job() {
 fn a_partition_reader_never_cancels_the_job_it_reads() {
     let (endpoint, server) = capture_requests_until_stopped(vec![
         (403, error_body("accessDenied", "no access to the job's results")),
+        ok(json!({
+            "jobReference": {"projectId": "project", "jobId": "partition-job", "location": "EU"},
+            "status": {"state": "DONE"}
+        })),
         ok(json!({})),
     ]);
     let runtime = new_runtime().unwrap();
@@ -195,6 +199,7 @@ fn a_partition_reader_never_cancels_the_job_it_reads() {
 
     let requests = server.stop();
     let paths = requests.iter().map(CapturedRequest::path).collect::<Vec<_>>();
-    assert_eq!(paths.len(), 1, "only the results read: {paths:?}");
-    assert!(paths[0].contains("/queries/partition-job"), "{paths:?}");
+    assert_eq!(paths.len(), 2, "only the results read and the job lookup: {paths:?}");
+    assert!(paths[0].contains("/queries/partition-job?"), "{paths:?}");
+    assert!(paths[1].contains("/jobs/partition-job?"), "{paths:?}");
 }

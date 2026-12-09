@@ -488,23 +488,41 @@ fn a_wait_with_no_operation_does_not_claim_to_cancel_the_job() {
     );
 }
 
-/// A rejection a fresh job could not fix (a denial, a malformed request, a missing job) costs no
-/// verification request. The first two are final on the first read; the transport loop retries a
-/// 404 as propagation delay until its budget is spent.
+/// Waiting longer cannot fix a denial, a malformed request or a missing job. Such a rejection stands
+/// unless the job shows that it failed, or that it succeeded with nothing left to read. A 404 is
+/// retried first, since a new job can take a moment to appear.
 #[test]
-fn a_rejection_no_fresh_job_could_answer_is_reported_without_describing_the_job() {
+fn a_final_rejection_ends_the_wait() {
+    let finished = |statement_type| finished_with(&json!({"query": {"statementType": statement_type}}));
     for (status, reason, reads) in [
         (403, "accessDenied", 1),
         (400, "invalidQuery", 1),
         (404, "notFound", READS),
     ] {
-        let (outcome, requests, _) = poll(std::iter::repeat_n((status, error_body(reason, "no")), reads).collect());
-
-        let QueryFailure::Request(failure) = outcome.expect_err("the poll must fail") else {
-            panic!("{reason} must not reissue the query");
-        };
-        assert!(failure.message.contains(reason), "{failure:?}");
-        assert_eq!(requests.len(), reads, "{reason} spent a verification read");
+        for (job, expected) in [
+            (failed_job("invalidQuery"), "job failed"),
+            (finished("UPDATE"), "succeeded"),
+            (finished("SELECT"), "rejected"),
+            (job_in("RUNNING"), "rejected"),
+            ((403, error_body("accessDenied", "no jobs.get")), "rejected"),
+        ] {
+            let mut responses = vec![(status, error_body(reason, "no results")); reads];
+            responses.push(job);
+            let (outcome, requests, _) = poll(responses);
+            assert_eq!(requests.len(), reads + 1, "{reason}");
+            let ended = match outcome {
+                Ok(_) => "succeeded",
+                Err(QueryFailure::Job(failed)) => {
+                    assert!(!failed.may_reissue(), "{failed:?}");
+                    "job failed"
+                }
+                Err(QueryFailure::Request(failure)) => {
+                    assert!(failure.message.contains("no results"), "{failure:?}");
+                    "rejected"
+                }
+            };
+            assert_eq!(ended, expected, "{reason}");
+        }
     }
 }
 
@@ -526,15 +544,7 @@ fn a_transient_failure_of_the_verification_fetch_does_not_fail_a_successful_quer
         job_in("DONE"),
     ]);
 
-    let page = match outcome {
-        Ok(page) => page,
-        Err(QueryFailure::Request(failure)) => {
-            panic!("one 503 on the verification fetch failed a successful query: {failure:?}")
-        }
-        Err(QueryFailure::Job(terminal)) => {
-            panic!("a warning was reported as a terminal failure: {:?}", terminal.errors)
-        }
-    };
+    let page = outcome.unwrap();
     assert_eq!(page.rows.len(), 1);
     assert_eq!(metadata.total_rows, Some(1));
     assert_eq!(requests.len(), 3, "the results read and two job fetches");

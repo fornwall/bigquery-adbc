@@ -424,6 +424,7 @@ impl Execution<'_> {
     }
 }
 
+#[derive(Debug)]
 pub(super) enum QueryFailure {
     /// A request failed or was refused, which proves nothing about the job.
     Request(Error),
@@ -456,6 +457,7 @@ impl From<Error> for QueryFailure {
 }
 
 /// A failed job, and what decides whether its SQL may run again.
+#[derive(Debug)]
 pub(super) struct JobFailure {
     /// The job's `status.errorResult`, then its secondary errors and warnings.
     pub(super) errors: Vec<ErrorProto>,

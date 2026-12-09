@@ -78,15 +78,16 @@ fn failed_update_poll_cancels_the_unfinished_remote_job() {
     let (endpoint, requests) = capture_requests(vec![
         running_job("running-job"),
         (403, error_body("accessDenied", "poll denied")),
+        (403, error_body("accessDenied", "lookup denied")),
         ok(json!({})),
     ]);
     let mut statement = test_query_at(&endpoint, "DELETE FROM dataset.table WHERE true");
 
     let failure = statement.execute_update().unwrap_err();
     assert_failure(&failure, Status::Unauthorized, &["poll denied"]);
-    let requests = requests.served(3);
+    let requests = requests.served(4);
     assert_eq!(
-        requests[2].path(),
+        requests[3].path(),
         "/bigquery/v2/projects/fixture-project/jobs/running-job/cancel?location=EU"
     );
 }
