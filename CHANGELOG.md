@@ -12,7 +12,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   processed byte count is gone, though results still carry its key.
 - Rust and Python: the `BulkIngestMethod` enum, which had a single value, is removed. The
   `bigquery.bulk_ingest.method` option still accepts `storage_write`.
-- Rust: `from_name` on the option enums is no longer public.
+- Rust: `from_name` and `as_str` on the option enums are no longer public. Convert a key or value to
+  its `adbc_core` type with `.into()`.
 
 ### Added
 
