@@ -263,17 +263,20 @@ fn a_submission_without_a_readable_answer_is_resent_under_its_request_id() {
 /// A cancel during the submission waits for its answer, which names the job to cancel.
 #[test]
 fn cancelling_the_statement_cancels_the_job() {
-    let request_seen = Arc::new(Barrier::new(2));
-    let server_seen = request_seen.clone();
+    // Reached when the server has the request, and again once the cancel is made, before the answer.
+    let step = Arc::new(Barrier::new(2));
+    let server_step = step.clone();
     let (endpoint, captured) = capture_requests_gated(vec![running(JOB_OPERATION), ok(json!({}))], move || {
-        server_seen.wait();
+        server_step.wait();
+        server_step.wait();
         true
     });
     let mut statement = submit(&endpoint, Submission::ClusterJob, "0");
     let handle = statement.get_cancel_handle();
     let canceller = thread::spawn(move || {
-        request_seen.wait();
+        step.wait();
         handle.try_cancel().unwrap();
+        step.wait();
     });
 
     let failure = statement.execute_update().unwrap_err();
