@@ -13,8 +13,7 @@ use crate::storage_read::{Opened, ResultTable};
 
 use super::execute::CompletedQuery;
 use super::job_metadata::{result_schema, schema_with_rest_metadata};
-use super::pager::QueryPager;
-use super::rest_buffer::{buffer_rest_query_results, empty_reader, resident_reader};
+use super::rest_reader::{Pager, deliver_pages, empty_reader, resident_reader};
 use super::wait::fetch_job;
 use super::{ExecutionContext, ExecutionProgress, response};
 
@@ -141,12 +140,27 @@ pub(super) fn reader_from_rest_query(
     let client = client
         .map_or_else(|| execution.state.rest_job_client(&execution.runtime), Ok)
         .map_err(link)?;
-    let pager = QueryPager::new(client, rest_reference, operation.clone(), page.rows, page.page_token);
+    if page.page_token.is_some()
+        && let Some(reference) = &rest_reference
+    {
+        diag!(
+            Debug,
+            "fetching further REST pages of BigQuery job {}",
+            job_name(reference)
+        );
+    }
+    let pager = Pager {
+        client,
+        reference: rest_reference,
+        operation: operation.clone(),
+        rows: page.rows.into_iter(),
+        page_token: page.page_token,
+    };
     Ok(spawn_result_reader(
         execution.runtime.clone(),
         schema,
         operation,
-        |sink| buffer_rest_query_results(pager, sink, result_options),
+        |sink| deliver_pages(pager, sink, result_options),
     ))
 }
 

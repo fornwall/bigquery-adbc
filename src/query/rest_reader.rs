@@ -1,4 +1,5 @@
-//! REST rows delivered through the result pipeline, or directly by a small resident reader.
+//! Reads a completed query's rows over REST: a small complete page directly, anything else through
+//! the result pipeline.
 
 use std::collections::VecDeque;
 
@@ -7,11 +8,14 @@ use arrow_schema::{ArrowError, SchemaRef};
 use tokio::task::JoinHandle;
 
 use crate::cancellation::Operation;
-use crate::pipeline::{QueryResultOptions, ResultPipelineCancellation, ResultSink, task_failure};
+use crate::error::{invalid_data, with_job_link};
+use crate::pipeline::{BATCH_SIZE, QueryResultOptions, ResultPipelineCancellation, ResultSink, task_failure};
+use crate::rest::jobs::{JobClient, JobReference, QueryResultsRead};
 use crate::rows::{RestRow, rest_rows_to_record_batch};
 use crate::runtime::SharedRuntime;
 
-use super::pager::QueryPager;
+use super::request::RESULT_PAGE_ROWS;
+use super::response::QueryResponse;
 
 /// Retained input bytes allowed in pending conversions, which the pipeline's completed-batch
 /// budget does not cover. A row can be megabytes wide, so prefetch concurrency alone is insufficient.
@@ -81,9 +85,89 @@ impl RecordBatchReader for ResidentReader {
     }
 }
 
+/// Yields a result's rows in batches: those of the first page, then those of each further page.
+///
+/// A page token is a sequential cursor, so pages are fetched one at a time.
+pub(super) struct Pager {
+    pub(super) client: JobClient,
+    pub(super) reference: Option<JobReference>,
+    pub(super) operation: Option<Operation>,
+    pub(super) rows: std::vec::IntoIter<RestRow>,
+    pub(super) page_token: Option<String>,
+}
+
+impl Pager {
+    /// Takes at most [`BATCH_SIZE`] rows from the current page, fetching only when it is empty.
+    /// Short pages must be delivered before waiting for another network response. An empty batch
+    /// ends the result, and `None` means cancellation.
+    ///
+    /// `sink` supplies the cancellation and the driver-wide conversion permit for page decoding;
+    /// the pager delivers nothing itself.
+    async fn next_batch(&mut self, sink: &ResultSink) -> Result<Option<Vec<RestRow>>, ArrowError> {
+        loop {
+            if self.rows.len() != 0 {
+                return Ok(Some(if self.rows.len() <= BATCH_SIZE {
+                    // An intact short page reuses its allocation, avoiding a second row vector
+                    // and space for a full-sized batch.
+                    std::mem::take(&mut self.rows).collect()
+                } else {
+                    self.rows.by_ref().take(BATCH_SIZE).collect()
+                }));
+            }
+
+            let Some(page_token) = self.page_token.take() else {
+                return Ok(Some(Vec::new()));
+            };
+            let external = |source| ArrowError::ExternalError(Box::new(with_job_link(source, self.reference.as_ref())));
+            let Some(reference) = self.reference.as_ref() else {
+                return Err(external(invalid_data(
+                    "BigQuery returned a result page token without a durable job reference",
+                )));
+            };
+            let fetch = self.client.get_query_results(
+                self.operation.as_ref(),
+                reference,
+                Some(&page_token),
+                RESULT_PAGE_ROWS,
+                QueryResultsRead::Page,
+            );
+            let body = tokio::select! {
+                biased;
+                () = sink.cancellation.cancelled() => return Ok(None),
+                result = fetch => result.map_err(external)?,
+            };
+            // Decoding a full page takes milliseconds of CPU, more than its Arrow conversion, so
+            // it runs on the blocking pool under the conversion permit instead of holding a
+            // runtime worker.
+            let Some(decode_permit) = sink.conversion_permit().await? else {
+                return Ok(None);
+            };
+            let mut response =
+                QueryResponse::decode_bounded(body, "the BigQuery jobs.getQueryResults page response", decode_permit)
+                    .await
+                    .map_err(external)?;
+            if !response.job_complete {
+                return Err(external(invalid_data(
+                    "a BigQuery result pagination response unexpectedly reports an incomplete job",
+                )));
+            }
+            // A later page's `errors` are ignored: the job has completed, and the field also
+            // carries warnings that must not fail it.
+            let canonical = response.confirm_polled_job(reference).map_err(external)?;
+            let page = response.page();
+            if page.page_token.as_ref() == Some(&page_token) {
+                return Err(external(invalid_data("BigQuery repeated a query result page token")));
+            }
+            self.reference = Some(canonical);
+            self.rows = page.rows.into_iter();
+            self.page_token = page.page_token;
+        }
+    }
+}
+
 /// Converts the pager's rows in parallel and delivers the batches to `sink` in result order.
-pub(super) async fn buffer_rest_query_results(
-    mut pager: QueryPager,
+pub(super) async fn deliver_pages(
+    mut pager: Pager,
     sink: ResultSink,
     options: QueryResultOptions,
 ) -> Result<(), ArrowError> {

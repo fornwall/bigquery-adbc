@@ -8,20 +8,44 @@ use arrow_schema::{DataType, Field, Schema};
 use serde_json::json;
 
 use super::*;
-use crate::pipeline::{BATCH_SIZE, QUERY_RESULT_BUFFER_SIZE};
-use crate::query::response::QueryResponse;
-use crate::rest::jobs::{JobClient, JobReference};
+use crate::pipeline::QUERY_RESULT_BUFFER_SIZE;
 use crate::rows::RestValue;
 use crate::runtime::new_runtime;
 use crate::test_support::UNREACHABLE_ENDPOINT;
+use crate::test_support::cancellation::job_client;
 use crate::test_support::http::{
-    accept, capture_requests_gated, mock_listener, ok, read_captured_request, retire, write_response,
+    accept, capture_requests, capture_requests_gated, mock_listener, ok, read_captured_request, retire, write_response,
 };
 
-fn row(value: usize) -> RestRow {
+fn row(value: impl Copy + ToString) -> RestRow {
     RestRow {
         cells: vec![RestValue::String(value.to_string())],
     }
+}
+
+fn values(rows: Vec<RestRow>) -> Vec<String> {
+    rows.into_iter()
+        .map(|row| row.cells.into_iter().next().unwrap().as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// A pager over `rows` and, with a token, further pages of job `project:EU.job`.
+fn pager(client: JobClient, rows: Vec<RestRow>, page_token: Option<&str>) -> Pager {
+    Pager {
+        client,
+        reference: page_token.map(|_| JobReference::new("project", Some("EU"), "job".to_owned())),
+        operation: None,
+        rows: rows.into_iter(),
+        page_token: page_token.map(ToOwned::to_owned),
+    }
+}
+
+/// The driver error inside a failed read.
+fn driver_error(failure: &ArrowError) -> &adbc_core::error::Error {
+    let ArrowError::ExternalError(source) = failure else {
+        panic!("expected an embedded driver error, got {failure:?}");
+    };
+    source.downcast_ref().unwrap()
 }
 
 fn integer_schema() -> Arc<Schema> {
@@ -29,7 +53,127 @@ fn integer_schema() -> Arc<Schema> {
 }
 
 #[test]
-fn delivers_resident_rows_while_the_next_page_is_waiting() {
+fn a_short_page_reuses_its_row_allocation() {
+    let (runtime, client) = job_client(UNREACHABLE_ENDPOINT);
+    let rows = vec![row("first"), row("second")];
+    let allocation = rows.as_ptr();
+    let mut pager = pager(client, rows, None);
+    let sink = ResultSink::for_test();
+    let batch = runtime.block_on(pager.next_batch(&sink)).unwrap().unwrap();
+    assert_eq!(batch.as_ptr(), allocation);
+    assert_eq!(values(batch), ["first", "second"]);
+}
+
+#[test]
+fn a_page_splits_into_batches_in_order() {
+    for row_count in [BATCH_SIZE - 1, BATCH_SIZE, BATCH_SIZE + 1, 2 * BATCH_SIZE + 1] {
+        let (runtime, client) = job_client(UNREACHABLE_ENDPOINT);
+        let mut pager = pager(client, (0..row_count).map(row).collect(), None);
+        let sink = ResultSink::for_test();
+        let mut actual = Vec::new();
+        loop {
+            let batch = runtime.block_on(pager.next_batch(&sink)).unwrap().unwrap();
+            if batch.is_empty() {
+                assert_eq!(batch.capacity(), 0);
+                break;
+            }
+            assert!(batch.len() <= BATCH_SIZE);
+            actual.extend(values(batch));
+        }
+        let expected = (0..row_count).map(|index| index.to_string());
+        assert_eq!(actual, expected.collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn further_pages_follow_their_tokens() {
+    let (endpoint, captured) = capture_requests(vec![
+        ok(json!({
+            "jobComplete":true,
+            "jobReference":{"projectId":"project","jobId":"job","location":"EU"},
+            "rows":[{"f":[{"v":"second"}]}],
+            "pageToken":"next +/token"
+        })),
+        ok(json!({
+            "jobComplete":true,
+            "jobReference":{"projectId":"project","jobId":"job"},
+            "rows":[],
+            "pageToken":"last/token"
+        })),
+        ok(json!({
+            "jobComplete":true,
+            "rows":[{"f":[{"v":"third"}]}],
+            "errors":[{"reason":"warning","message":"successful page warning"}]
+        })),
+    ]);
+    let (runtime, client) = job_client(&endpoint);
+    let mut pager = pager(client, vec![row("first")], Some("first/token ?"));
+    let sink = ResultSink::for_test();
+    for expected in ["first", "second", "third"] {
+        let rows = runtime.block_on(pager.next_batch(&sink)).unwrap().unwrap();
+        assert_eq!(values(rows), [expected]);
+    }
+    let rows = runtime.block_on(pager.next_batch(&sink)).unwrap().unwrap();
+    assert!(rows.is_empty(), "the last page has no token to follow");
+
+    let captured = captured.served(3);
+    let expected_prefix = "/bigquery/v2/projects/project/queries/job?maxResults=100000&timeoutMs=45000&formatOptions.useInt64Timestamp=true&location=EU&pageToken=";
+    assert_eq!(captured[0].path(), format!("{expected_prefix}first%2Ftoken%20%3F"));
+    assert_eq!(captured[1].path(), format!("{expected_prefix}next%20%2B%2Ftoken"));
+    assert_eq!(captured[2].path(), format!("{expected_prefix}last%2Ftoken"));
+}
+
+#[test]
+fn a_repeated_page_token_is_rejected() {
+    let (endpoint, captured) = capture_requests(vec![ok(json!({
+        "jobComplete":true,
+        "rows":[{"f":[{"v":"duplicate"}]}],
+        "pageToken":"same"
+    }))]);
+    let (runtime, client) = job_client(&endpoint);
+    let mut pager = pager(client, vec![row("first")], Some("same"));
+    let sink = ResultSink::for_test();
+    let rows = runtime.block_on(pager.next_batch(&sink)).unwrap().unwrap();
+    assert_eq!(values(rows), ["first"]);
+    let failure = runtime.block_on(pager.next_batch(&sink)).unwrap_err();
+    assert!(failure.to_string().contains("repeated a query result page token"));
+    let failure = driver_error(&failure);
+    assert_eq!(failure.status, adbc_core::error::Status::InvalidData);
+    assert!(failure.message.ends_with(
+        " (Query: https://console.cloud.google.com/bigquery?project=project&j=bq:EU:job&page=queryresults)"
+    ));
+    captured.served(1);
+}
+
+#[test]
+fn a_page_of_another_job_is_rejected() {
+    let (endpoint, captured) = capture_requests(vec![ok(json!({
+        "jobComplete":true,
+        "jobReference":{"projectId":"project","jobId":"other","location":"EU"},
+        "rows":[{"f":[{"v":"poisoned"}]}]
+    }))]);
+    let (runtime, client) = job_client(&endpoint);
+    let mut pager = pager(client, Vec::new(), Some("next"));
+    let sink = ResultSink::for_test();
+    let failure = runtime.block_on(pager.next_batch(&sink)).unwrap_err();
+    assert!(
+        failure
+            .to_string()
+            .contains("names job project:EU.other, but the request was for job project:EU.job"),
+        "{failure}"
+    );
+    let failure = driver_error(&failure);
+    assert_eq!(failure.status, adbc_core::error::Status::InvalidData);
+
+    // The refusal comes before the page is handed on: the rejected page's rows are dropped
+    // rather than buffered, so the pager has nothing left to deliver and no token to follow.
+    let rows = runtime.block_on(pager.next_batch(&sink)).unwrap().unwrap();
+    assert!(rows.is_empty(), "a rejected page delivered its rows");
+    captured.served(1);
+}
+
+#[test]
+fn rows_at_hand_do_not_wait_for_the_next_page() {
     for concurrency in [1, 10] {
         for row_count in [1, BATCH_SIZE, 10_000] {
             let (requested, request_received) = tokio::sync::oneshot::channel();
@@ -45,19 +189,13 @@ fn delivers_resident_rows_while_the_next_page_is_waiting() {
                 },
             );
             let runtime = new_runtime().unwrap();
-            let client = JobClient::for_test(&endpoint);
-            let pager = QueryPager::new(
-                client,
-                Some(JobReference::new("project", Some("EU"), "job".to_owned())),
-                None,
-                (0..row_count).map(row).collect(),
-                Some("next".to_owned()),
-            );
+            let rows = (0..row_count).map(row).collect();
+            let pager = pager(JobClient::for_test(&endpoint), rows, Some("next"));
             let schema = integer_schema();
             let (sink, mut batches) = ResultSink::for_test_reading(schema);
             let mut options = QueryResultOptions::default();
             options.set_prefetch_concurrency("prefetch", concurrency).unwrap();
-            let producer = runtime.spawn(buffer_rest_query_results(pager, sink, options));
+            let producer = runtime.spawn(deliver_pages(pager, sink, options));
             runtime.block_on(async {
                 tokio::time::timeout(Duration::from_secs(5), request_received)
                     .await
@@ -90,7 +228,7 @@ fn delivers_resident_rows_while_the_next_page_is_waiting() {
 /// A started blocking conversion stops cooperatively when its tasks are dropped or its operation
 /// is cancelled, and a cancelled one reports no batch.
 #[test]
-fn started_result_conversion_stops_on_drop_or_operation_cancellation() {
+fn a_started_conversion_stops_on_drop_or_cancel() {
     let runtime = new_runtime().unwrap();
     for drop_tasks in [true, false] {
         let operation_cancellation = crate::cancellation::Cancellation::new(
@@ -132,7 +270,7 @@ fn started_result_conversion_stops_on_drop_or_operation_cancellation() {
 /// One conversion always proceeds; beyond it, neither the prefetch width nor the byte window may
 /// be exceeded, and delivering a conversion returns its bytes to the window.
 #[test]
-fn the_conversion_window_bounds_in_flight_rows_by_bytes_as_well_as_count() {
+fn the_conversion_window_bounds_count_and_bytes() {
     let runtime = new_runtime().unwrap();
     let spawn = || runtime.spawn(async { Ok(None) });
     let mut conversions = ConversionTasks::new(ResultPipelineCancellation::new(None));
@@ -154,7 +292,7 @@ fn the_conversion_window_bounds_in_flight_rows_by_bytes_as_well_as_count() {
 }
 
 #[test]
-fn a_skewed_page_charges_the_wide_batch_its_retained_allocation() {
+fn a_skewed_page_charges_its_wide_batch() {
     const PAYLOAD_BYTES: usize = 8 * 1024 * 1024;
     const ROWS: usize = 16 * BATCH_SIZE;
     let body = format!(
@@ -165,13 +303,7 @@ fn a_skewed_page_charges_the_wide_batch_its_retained_allocation() {
     let page = QueryResponse::decode(body.as_bytes(), "skewed fixture").unwrap().page();
     let previous_charge = (page.encoded_len / page.rows.len()) * BATCH_SIZE;
     let runtime = new_runtime().unwrap();
-    let mut pager = QueryPager::new(
-        JobClient::for_test(UNREACHABLE_ENDPOINT),
-        None,
-        None,
-        page.rows,
-        page.page_token,
-    );
+    let mut pager = pager(JobClient::for_test(UNREACHABLE_ENDPOINT), page.rows, None);
     let batch = runtime
         .block_on(pager.next_batch(&ResultSink::for_test()))
         .unwrap()
@@ -196,7 +328,7 @@ fn a_skewed_page_charges_the_wide_batch_its_retained_allocation() {
 /// A conversion that panicked reaches the reader as the driver defect it is, not as a bare
 /// `JoinError` without a status.
 #[test]
-fn a_panicked_conversion_is_reported_as_an_internal_driver_defect() {
+fn a_panicked_conversion_is_a_driver_defect() {
     let runtime = new_runtime().unwrap();
     let (sink, _batches) = ResultSink::for_test_reading(Arc::new(Schema::empty()));
     let mut conversions = ConversionTasks::new(sink.cancellation.clone());
@@ -208,10 +340,7 @@ fn a_panicked_conversion_is_reported_as_an_internal_driver_defect() {
     let failure = runtime
         .block_on(async { deliver_conversion(conversions.next().await, &sink).await })
         .unwrap_err();
-    let ArrowError::ExternalError(source) = failure else {
-        panic!("expected an embedded driver error, got {failure:?}");
-    };
-    let error = source.downcast_ref::<adbc_core::error::Error>().unwrap();
+    let error = driver_error(&failure);
     assert_eq!(error.status, adbc_core::error::Status::Internal);
     assert!(
         error.message.contains("conversion exploded")
@@ -231,7 +360,7 @@ fn a_panicked_conversion_is_reported_as_an_internal_driver_defect() {
 /// runs on the blocking pool, and a paused `sleep` returns only once the runtime is idle, here
 /// with the producer parked on delivery.
 #[test]
-fn a_reader_pausing_past_the_request_timeout_does_not_repeat_a_page_request() {
+fn a_paused_reader_does_not_repeat_a_page_request() {
     const EVENT_TIMEOUT: Duration = Duration::from_secs(30);
     let (listener, endpoint) = mock_listener();
     let (stop, stopped) = mpsc::channel::<()>();
@@ -270,13 +399,8 @@ fn a_reader_pausing_past_the_request_timeout_does_not_repeat_a_page_request() {
         .start_paused(true)
         .build()
         .unwrap();
-    let pager = QueryPager::new(
-        JobClient::for_test(&endpoint).with_flat_delays(Duration::ZERO),
-        Some(JobReference::new("project", Some("EU"), "job".to_owned())),
-        None,
-        vec![row(1)],
-        Some("next".to_owned()),
-    );
+    let client = JobClient::for_test(&endpoint).with_flat_delays(Duration::ZERO);
+    let pager = pager(client, vec![row(1)], Some("next"));
     let schema = integer_schema();
     let filler = RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(vec![0]))]).unwrap();
     let (sink, mut batches) = ResultSink::for_test_reading(schema);
@@ -285,7 +409,7 @@ fn a_reader_pausing_past_the_request_timeout_does_not_repeat_a_page_request() {
         for _ in 0..QUERY_RESULT_BUFFER_SIZE {
             assert!(sink.deliver(filler.clone()).await);
         }
-        let producer = tokio::spawn(buffer_rest_query_results(pager, sink, QueryResultOptions::default()));
+        let producer = tokio::spawn(deliver_pages(pager, sink, QueryResultOptions::default()));
         tokio::task::spawn_blocking(move || received.recv_timeout(EVENT_TIMEOUT))
             .await
             .unwrap()

@@ -23,13 +23,12 @@ mod context;
 mod execute;
 mod job_metadata;
 mod options;
-mod pager;
 mod partition;
 mod progress;
 mod reader;
 mod request;
 mod response;
-mod rest_buffer;
+mod rest_reader;
 mod transaction_end;
 mod wait;
 
@@ -44,7 +43,7 @@ use request::ResultMode;
 pub(crate) use context::{ExecutionContext, QueryScope, StatementQueryContext};
 pub(crate) use options::{QualifiedTableName, QueryDefaults, StatementQueryOptions};
 pub(crate) use progress::ExecutionProgress;
-pub(crate) use rest_buffer::empty_reader;
+pub(crate) use rest_reader::empty_reader;
 
 /// Runs a statement's query, returning its reader and the row count `AdbcStatementExecuteQuery`
 /// reports (see [`reported_rows`]). The count is `None` for DDL, a dry run, and a query that

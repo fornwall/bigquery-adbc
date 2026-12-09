@@ -217,7 +217,7 @@ impl Iterator for BufferedBigQueryRecordBatchReader {
     // A cancelled producer returns `Ok(())`, so a cancel reaches here as end of stream;
     // `crate::cancellation::operation_reader`, which wraps every reader handed out, turns the next
     // item into the `ECANCELED` adbc.h requires. The pipeline's own cancellation flag cannot stand
-    // in, since `rest_buffer`'s `ConversionTasks::drop` also sets it when a REST producer finishes
+    // in, since `rest_reader`'s `ConversionTasks::drop` also sets it when a REST producer finishes
     // normally.
     fn next(&mut self) -> Option<Self::Item> {
         self.producer.as_ref()?;
