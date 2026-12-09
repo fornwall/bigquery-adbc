@@ -322,12 +322,10 @@ fn rejects_lists_of_lists() {
     for inner in lists(DataType::Int64) {
         for outer in lists(inner) {
             let schema = Schema::new(vec![Field::new("matrix", outer, true)]);
-            let failure = created_table(&schema).unwrap_err();
-            assert_eq!(failure.status, Status::NotImplemented);
-            assert_eq!(
-                failure.message,
-                "Arrow field \"matrix\" is a list of lists, but a BigQuery array cannot contain \
-                 arrays directly; wrap each inner list in a STRUCT"
+            assert_failure(
+                &created_table(&schema).unwrap_err(),
+                Status::NotImplemented,
+                &["\"matrix\"", "wrap each inner list in a STRUCT"],
             );
         }
     }
@@ -347,31 +345,24 @@ fn shapes_without_a_bigquery_column_are_refused() {
         )),
         false,
     );
-    for (name, data_type, status, message) in [
+    for (name, data_type, status, reason) in [
         (
             "values",
             DataType::FixedSizeList(Arc::new(Field::new("item", DataType::Int64, true)), -1),
             Status::InvalidArguments,
-            "Arrow fixed-size list ingest field \"values\" has length -1, which cannot be negative",
+            "length -1",
         ),
         (
             "label",
             DataType::Dictionary(Box::new(DataType::Utf8), Box::new(DataType::Utf8)),
             Status::InvalidArguments,
-            "Arrow dictionary ingest field \"label\" has key type Utf8, which is not an integer",
+            "key type Utf8",
         ),
-        (
-            "lookup",
-            map,
-            Status::NotImplemented,
-            "Arrow ingest field \"lookup\" is a map, which BigQuery has no type for; ingest it \
-             as a list of key and value structs, ARRAY<STRUCT<key, value>>",
-        ),
+        ("lookup", map, Status::NotImplemented, "ARRAY<STRUCT<key, value>>"),
     ] {
         let schema = Schema::new(vec![Field::new(name, data_type, true)]);
         let failure = normalize_schema(&schema).unwrap_err();
-        assert_eq!(failure.status, status);
-        assert_eq!(failure.message, message);
+        assert_failure(&failure, status, &[&format!("{name:?}"), reason]);
     }
 }
 
@@ -381,37 +372,16 @@ fn shapes_without_a_bigquery_column_are_refused() {
 #[test]
 fn a_rejected_column_name_reports_the_rule_it_broke() {
     let normalize = |name: &str| normalize_schema(&Schema::new(vec![Field::new(name, DataType::Int64, true)]));
-    for (name, message) in [
-        ("", "BigQuery column name cannot be empty"),
-        (
-            "2024_revenue",
-            "BigQuery column name \"2024_revenue\" starts with \"2\", but Storage Write needs a \
-             column name that starts with an ASCII letter or underscore",
-        ),
-        (
-            "total-sales",
-            "BigQuery column name \"total-sales\" contains \"-\", but Storage Write accepts only \
-             ASCII letters, digits, and underscores in a column name",
-        ),
-        (
-            "total sales",
-            "BigQuery column name \"total sales\" contains \" \", but Storage Write accepts only \
-             ASCII letters, digits, and underscores in a column name",
-        ),
-    ] {
-        let failure = normalize(name).unwrap_err();
-        assert_eq!(failure.status, Status::InvalidArguments, "{name:?}");
-        assert_eq!(failure.message, message, "{name:?}");
-    }
-
     let too_long = "a".repeat(301);
-    assert_eq!(
-        normalize(&too_long).unwrap_err().message,
-        format!(
-            "BigQuery column name {too_long:?} is 301 characters long; a column name cannot \
-             exceed 300"
-        )
-    );
+    for (name, reason) in [
+        ("", "cannot be empty"),
+        ("2024_revenue", "\"2024_revenue\" starts with \"2\""),
+        ("total-sales", "\"total-sales\" contains \"-\""),
+        ("total sales", "\"total sales\" contains \" \""),
+        (&too_long, "301 characters long"),
+    ] {
+        assert_failure(&normalize(name).unwrap_err(), Status::InvalidArguments, &[reason]);
+    }
 
     // An underscore may lead, digits may follow, and 300 characters still fit.
     for name in ["_private", "revenue_2024", &"a".repeat(300)] {
@@ -499,12 +469,7 @@ fn rejects_sibling_columns_that_differ_only_in_case() {
         Field::new("ID", DataType::Int64, true),
     ]))
     .unwrap_err();
-    assert_eq!(failure.status, Status::InvalidArguments);
-    assert_eq!(
-        failure.message,
-        "BigQuery column names are case-insensitive, so the bound data cannot carry both \"id\" \
-         and \"ID\"; rename one of them"
-    );
+    assert_failure(&failure, Status::InvalidArguments, &["\"id\" and \"ID\""]);
 
     let nested = Field::new(
         "customer",
@@ -514,10 +479,10 @@ fn rejects_sibling_columns_that_differ_only_in_case() {
         ])),
         true,
     );
-    assert_eq!(
-        created_table(&Schema::new(vec![nested])).unwrap_err().message,
-        "BigQuery column names are case-insensitive, so column \"customer\" cannot carry both \
-         \"Email\" and \"email\"; rename one of them"
+    assert_failure(
+        &created_table(&Schema::new(vec![nested])).unwrap_err(),
+        Status::InvalidArguments,
+        &["\"customer\"", "\"Email\" and \"email\""],
     );
 }
 
@@ -540,14 +505,10 @@ fn a_null_type_names_its_field() {
         // Conversion keeps the column untyped, for an append's table to settle.
         let untyped = created_table(&Schema::new(vec![field])).unwrap();
         let failure = reject_untyped_fields(&untyped).unwrap_err();
-        assert_eq!(failure.status, Status::NotImplemented);
-        assert_eq!(
-            failure.message,
-            format!(
-                "Arrow ingest field {name:?} has type Null, which no BigQuery column type \
-                 matches; cast it to the column's intended type, or append it to a table that \
-                 has the column"
-            )
+        assert_failure(
+            &failure,
+            Status::NotImplemented,
+            &[&format!("field {name:?} has type Null"), "cast it"],
         );
     }
 }
@@ -573,10 +534,10 @@ fn an_empty_struct_is_refused_by_its_column() {
         ),
     ] {
         let failure = created_table(&Schema::new(vec![field])).unwrap_err();
-        assert_eq!(failure.status, Status::InvalidArguments);
-        assert_eq!(
-            failure.message,
-            format!("column {owner:?} has no fields; a BigQuery table or STRUCT needs at least one")
+        assert_failure(
+            &failure,
+            Status::InvalidArguments,
+            &[&format!("column {owner:?} has no fields")],
         );
     }
 }

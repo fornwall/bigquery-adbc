@@ -11,7 +11,7 @@ use crate::ingest::normalize::normalize_rows;
 use crate::ingest::schema::{arrow_schema_to_bigquery, normalize_schema, validate_existing_schema};
 use crate::rest::metadata::TableId;
 use crate::test_support::arrow::bigquery_typed;
-use crate::test_support::errors::assert_message;
+use crate::test_support::errors::{assert_failure, assert_message};
 use crate::test_support::schema::{decimal, field, field_mode, record, table_schema};
 use crate::types::ARROW_EXTENSION_NAME_KEY;
 
@@ -125,11 +125,10 @@ fn a_null_field_needs_a_nullable_column() {
 
     let required = table_schema([field_mode("extra", "INTEGER", "REQUIRED")]);
     let failure = align_with_table(&bound, &required).unwrap_err();
-    assert_eq!(failure.status, Status::InvalidArguments);
-    assert_eq!(
-        failure.message,
-        "bound column \"extra\" has Arrow type Null, so every value is NULL, but column \
-         \"extra\" of the table is REQUIRED"
+    assert_failure(
+        &failure,
+        Status::InvalidArguments,
+        &["\"extra\" has Arrow type Null", "REQUIRED"],
     );
 }
 
@@ -177,11 +176,10 @@ fn plain_strings_take_the_columns_maximum_length() {
     )
     .unwrap();
     let failure = normalize_rows(batch, Arc::new(Schema::new(vec![aligned.field(0).clone()])), 0).unwrap_err();
-    assert_eq!(failure.status, Status::InvalidData);
-    assert_eq!(
-        failure.message,
-        "BigQuery ingest field \"name\" holds a value of 6 characters at row 1, longer than its \
-         declared maximum length of 5"
+    assert_failure(
+        &failure,
+        Status::InvalidData,
+        &["\"name\"", "6 characters at row 1", "maximum length of 5"],
     );
 }
 

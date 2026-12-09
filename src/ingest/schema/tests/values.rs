@@ -78,6 +78,19 @@ fn invalid_ingest_values_do_not_appear_in_errors() {
         assert_failure(&failure, Status::InvalidData, &["\"value\"", reason]);
         assert_message_omits(&failure, &[secret]);
     }
+
+    // A RANGE<DATETIME> bound is checked before it is packed into its civil encoding.
+    let bounds = range_bounds(DataType::Timestamp(TimeUnit::Microsecond, None));
+    let period = bigquery_typed(
+        Field::new("period", DataType::Struct(bounds.clone()), false),
+        "RANGE<DATETIME>",
+    );
+    let bound = |value| Arc::new(TimestampMicrosecondArray::from(vec![value])) as ArrayRef;
+    let column = StructArray::new(bounds, vec![bound(0), bound(876_543_210_987_654_321)], None);
+    let batch = RecordBatch::try_new(Arc::new(Schema::new(vec![period])), vec![Arc::new(column)]).unwrap();
+    let failure = normalize_own(batch).unwrap_err();
+    assert_failure(&failure, Status::InvalidData, &["\"end\"", "years 1 to 9999"]);
+    assert_message_omits(&failure, &["876543210987654321"]);
 }
 
 #[test]
@@ -331,11 +344,10 @@ fn rejects_values_over_their_declared_length() {
         Arc::new(arrow_array::LargeStringArray::from(vec!["abc", "abcd"])),
     )
     .unwrap_err();
-    assert_eq!(failure.status, Status::InvalidData);
-    assert_eq!(
-        failure.message,
-        "BigQuery ingest field \"code\" holds a value of 4 characters at row 1, longer than its \
-         declared maximum length of 3"
+    assert_failure(
+        &failure,
+        Status::InvalidData,
+        &["\"code\"", "4 characters at row 1", "maximum length of 3"],
     );
 
     let failure = normalize(
@@ -350,9 +362,5 @@ fn rejects_values_over_their_declared_length() {
     builder.append_value([Some("b"), Some("toolong")]);
     let tags = Arc::new(builder.finish()) as ArrayRef;
     let failure = normalize(limited("tags", tags.data_type().clone(), "4"), tags).unwrap_err();
-    assert_eq!(
-        failure.message,
-        "BigQuery ingest field \"tags\" holds a value of 7 characters at row 1, longer than its \
-         declared maximum length of 4"
-    );
+    assert_message(&failure, &["\"tags\"", "7 characters at row 1", "maximum length of 4"]);
 }

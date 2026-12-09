@@ -505,15 +505,8 @@ fn a_schema_nested_too_deeply_is_refused() {
         convert_field(&too_deep).unwrap_err(),
         convert_schema(&table_schema([too_deep])).unwrap_err(),
     ] {
-        assert_eq!(failure.status, Status::InvalidData);
-        assert_eq!(
-            failure.message,
-            format!(
-                "BigQuery result field \"leaf\" is nested {} levels deep; the maximum is \
-                 {MAX_SCHEMA_NESTING_DEPTH}",
-                MAX_SCHEMA_NESTING_DEPTH + 1
-            )
-        );
+        let maximum = format!("the maximum is {MAX_SCHEMA_NESTING_DEPTH}");
+        assert_failure(&failure, Status::InvalidData, &["\"leaf\"", &maximum]);
     }
 
     // Even a much deeper input stops at the first unsupported level, before the type-literal

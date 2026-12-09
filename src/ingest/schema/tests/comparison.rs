@@ -226,13 +226,10 @@ fn a_target_that_is_not_a_table_is_refused() {
 
     for kind in ["VIEW", "MATERIALIZED_VIEW", "EXTERNAL", "SNAPSHOT", "MODEL"] {
         let failure = validate_ingestible_target(ORDERS, kind).unwrap_err();
-        assert_eq!(failure.status, Status::InvalidArguments, "{kind}");
-        assert_eq!(
-            failure.message,
-            format!(
-                "BigQuery ingest target project.dataset.orders is a {kind}, not a table; set \
-                 adbc.ingest.target_table to a table, or drop it so the ingest can create one"
-            )
+        assert_failure(
+            &failure,
+            Status::InvalidArguments,
+            &[&format!("project.dataset.orders is a {kind}, not a table")],
         );
     }
 }

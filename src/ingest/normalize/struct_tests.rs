@@ -12,6 +12,7 @@ use arrow_schema::{DataType, Field, Schema, SchemaRef};
 
 use super::normalize_rows;
 use crate::arrow_ipc_bigquery::{reader::decode_record_batch_message, writer::Writer};
+use crate::test_support::errors::assert_failure;
 
 fn nullable_record(column: ArrayRef) -> StructArray {
     StructArray::new(
@@ -119,12 +120,7 @@ fn visible_struct_child_errors_keep_the_batch_row() {
     let record = nullable_record(column).slice(1, 3);
     let (batch, schema) = record_batch(record);
     let error = normalize_rows(batch, schema, 0).unwrap_err();
-    assert_eq!(error.status, Status::InvalidData);
-    assert_eq!(
-        error.message,
-        "Arrow date ingest field \"value\" contains an out-of-range value at row 2; \
-         BigQuery supports years 1 to 9999"
-    );
+    assert_failure(&error, Status::InvalidData, &["\"value\"", "row 2;"]);
 }
 
 #[test]

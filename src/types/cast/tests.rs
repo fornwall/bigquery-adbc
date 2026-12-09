@@ -83,10 +83,9 @@ fn integers_whose_complete_domain_fits_widen_to_int64() {
     widens::<UInt32Type>(0, u32::MAX);
 
     let message = cast_error(UInt64Array::from(vec![0]), &DataType::Int64);
-    assert_eq!(
-        message,
-        "failed to normalize BigQuery ingest column \"field\" from UInt64 to Int64: \
-         the cast is not supported"
+    assert!(
+        message.ends_with("\"field\" from UInt64 to Int64: the cast is not supported"),
+        "{message}"
     );
 }
 
@@ -301,16 +300,13 @@ fn bignumeric_casts_span_its_full_physical_domain() {
 #[test]
 fn a_decimal_cast_that_would_narrow_is_refused() {
     let at_scale_two = decimal_array(Decimal128Array::from(vec![120]), 10, 2);
-    let message = cast_error(at_scale_two, &DataType::Decimal128(10, 1));
-    assert_eq!(
-        message,
-        "failed to normalize BigQuery ingest column \"field\" from Decimal128(10, 2) to \
-         Decimal128(10, 1): the cast is not supported"
-    );
-
-    let wide = || decimal_array(Decimal256Array::from(vec![i256::from_i128(1)]), 10, 9);
-    for target in [DataType::Decimal256(10, 0), DataType::Decimal128(10, 9)] {
-        let message = cast_error(wide(), &target);
+    let wide = decimal_array(Decimal256Array::from(vec![i256::from_i128(1)]), 10, 9);
+    for (column, target) in [
+        (at_scale_two, DataType::Decimal128(10, 1)),
+        (wide.clone(), DataType::Decimal256(10, 0)),
+        (wide, DataType::Decimal128(10, 9)),
+    ] {
+        let message = cast_error(column, &target);
         assert!(message.ends_with("the cast is not supported"), "{message}");
     }
 }

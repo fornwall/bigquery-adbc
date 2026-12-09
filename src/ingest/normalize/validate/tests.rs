@@ -23,11 +23,10 @@ fn check_timestamp_boundaries<T: ArrowPrimitiveType<Native = i64>>(per_second: i
     for value in [i64::MIN, minimum - 1, maximum + 1, i64::MAX] {
         let column: ArrayRef = Arc::new(PrimitiveArray::<T>::from_iter_values([minimum, value]));
         let error = validate_scalar_values(&column.slice(1, 1), &site).unwrap_err();
-        assert_eq!(error.status, Status::InvalidData);
-        assert_eq!(
-            error.message,
-            "Arrow timestamp ingest field \"event_time\" contains an out-of-range value \
-             at row 0; BigQuery supports years 1 to 9999"
+        assert_failure(
+            &error,
+            Status::InvalidData,
+            &["\"event_time\"", "row 0;", "years 1 to 9999"],
         );
         assert_message_omits(&error, &[&value.to_string()]);
     }

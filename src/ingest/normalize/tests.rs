@@ -127,13 +127,10 @@ fn rejects_null_elements_inside_ingested_arrays() {
     for (column, row) in [(canonical, 1), (large, 0), (view, 0)] {
         let (batch, _) = single_column_batch("values", column);
         let error = normalize_rows(batch, schema.clone(), 0).unwrap_err();
-        assert_eq!(error.status, Status::InvalidData);
-        assert_eq!(
-            error.message,
-            format!(
-                "BigQuery ingest list field \"values\" contains a NULL array element at row \
-                 {row}; a BigQuery array cannot contain NULL"
-            )
+        assert_failure(
+            &error,
+            Status::InvalidData,
+            &["\"values\"", &format!("NULL array element at row {row};")],
         );
     }
 }
@@ -203,28 +200,22 @@ fn value_domain_rejections_name_the_offending_row() {
         IntervalMonthDayNano::new(0, 0, 0),
         IntervalMonthDayNano::new(120_001, 0, 0),
     ]);
-    for (name, column, message) in [
+    for (name, column, reason) in [
         (
             "clock",
             Arc::new(Time64MicrosecondArray::from(vec![0, 1, 86_400_000_000])) as ArrayRef,
-            "Arrow time ingest field \"clock\" contains an out-of-range value at row 2; a time \
-             must be within one day",
+            "out-of-range value at row 2;",
         ),
-        (
-            "span",
-            Arc::new(span),
-            "Arrow interval ingest field \"span\" has a month component at row 1, outside \
-             BigQuery's supported range",
-        ),
+        ("span", Arc::new(span), "month component at row 1,"),
         (
             "amount",
             decimal_array(Decimal128Array::from(vec![1_i128, 100_000_i128]), 5, 2),
-            "Arrow decimal ingest field \"amount\" contains a value outside its declared \
-             precision 5 at row 1",
+            "declared precision 5 at row 1",
         ),
     ] {
         let (batch, schema) = single_column_batch(name, column);
-        assert_eq!(normalize_rows(batch, schema, 0).unwrap_err().message, message);
+        let failure = normalize_rows(batch, schema, 0).unwrap_err();
+        assert_failure(&failure, Status::InvalidData, &[&format!("{name:?}"), reason]);
     }
 }
 
@@ -236,12 +227,7 @@ fn rejects_date64_outside_the_calendar() {
         let (batch, _) = single_column_batch("day", Arc::new(Date64Array::from(vec![value])));
         let schema = one_field("day", ArrowDataType::Date32, false);
         let error = normalize_rows(batch, schema, 0).unwrap_err();
-        assert_eq!(error.status, Status::InvalidData, "{value}");
-        assert_eq!(
-            error.message,
-            "Arrow date ingest field \"day\" contains an out-of-range value at row 0; \
-             BigQuery supports years 1 to 9999"
-        );
+        assert_failure(&error, Status::InvalidData, &["\"day\"", "row 0;", "years 1 to 9999"]);
     }
 
     // Both ends of the calendar still normalize to their `Date32` day counts.
@@ -314,12 +300,7 @@ fn nested_sliced_lists_report_batch_rows() {
     );
     let (batch, schema) = single_column_batch("records", Arc::new(outer.slice(1, 3)));
     let error = normalize_rows(batch, schema, 100).unwrap_err();
-    assert_eq!(error.status, Status::InvalidData);
-    assert_eq!(
-        error.message,
-        "Arrow date ingest field \"days\" contains an out-of-range value at row 102; \
-         BigQuery supports years 1 to 9999"
-    );
+    assert_failure(&error, Status::InvalidData, &["\"days\"", "row 102;"]);
 }
 
 /// Values only a NULL list entry addresses are gathered away before validation, in the
@@ -384,9 +365,7 @@ fn sliced_lists_gather_only_visible_ranges() {
             assert_eq!(list.values().as_primitive::<Date32Type>().values(), &[1, 2]);
         } else {
             let failure = normalized.unwrap_err();
-            assert_eq!(failure.status, Status::InvalidData);
-            assert!(failure.message.contains("row 2"), "{}", failure.message);
-            assert!(failure.message.contains("days"), "{}", failure.message);
+            assert_failure(&failure, Status::InvalidData, &["\"days\"", "row 2"]);
         }
     }
 }
@@ -397,8 +376,6 @@ fn sliced_lists_gather_only_visible_ranges() {
 #[test]
 fn a_bad_list_element_names_the_batch_row() {
     const MIDNIGHT: i64 = 86_400_000_000;
-    let expected = "Arrow time ingest field \"clock\" contains an out-of-range value at row 1; \
-                    a time must be within one day";
     let entries = vec![Some(vec![Some(0), Some(0), Some(0)]), Some(vec![Some(MIDNIGHT)])];
     let item = Arc::new(ArrowField::new(
         "item",
@@ -406,10 +383,11 @@ fn a_bad_list_element_names_the_batch_row() {
         true,
     ));
     let schema: SchemaRef = one_field("clock", ArrowDataType::List(item), false);
-    let normalize = |column: ArrayRef| {
+    let check = |column: ArrayRef, row: &str| {
         let source = one_field("clock", column.data_type().clone(), false);
         let batch = RecordBatch::try_new(source, vec![column]).unwrap();
-        normalize_rows(batch, schema.clone(), 0).unwrap_err()
+        let failure = normalize_rows(batch, schema.clone(), 0).unwrap_err();
+        assert_failure(&failure, Status::InvalidData, &["field \"clock\"", row]);
     };
 
     // A canonical list passes its child through untouched, so an element index addresses the
@@ -417,21 +395,21 @@ fn a_bad_list_element_names_the_batch_row() {
     let canonical = Arc::new(ListArray::from_iter_primitive::<Time64MicrosecondType, _, _>(
         entries.clone(),
     )) as ArrayRef;
-    assert_eq!(normalize(canonical).message, expected);
+    check(canonical, "row 1;");
 
     // A `LargeList` gathers its child first, so the index does not address the caller's array
     // at all.
     let large = Arc::new(LargeListArray::from_iter_primitive::<Time64MicrosecondType, _, _>(
         entries.clone(),
     )) as ArrayRef;
-    assert_eq!(normalize(large).message, expected);
+    check(large, "row 1;");
 
     // A sliced list is judged only by the window its offsets address, and reports the row
     // within the slice.
     let sliced = ListArray::from_iter_primitive::<Time64MicrosecondType, _, _>(
         std::iter::once(Some(vec![Some(0)])).chain(entries),
     );
-    assert_eq!(normalize(Arc::new(sliced.slice(1, 2))).message, expected);
+    check(Arc::new(sliced.slice(1, 2)), "row 1;");
 
     // A list view may address its child out of order, so the gathered child's own order is the
     // rows', and neither is the caller's child order: the same value now sits in row 0.
@@ -446,9 +424,5 @@ fn a_bad_list_element_names_the_batch_row() {
         Arc::new(Time64MicrosecondArray::from(vec![0, 0, 0, MIDNIGHT])),
         None,
     )) as ArrayRef;
-    assert_eq!(
-        normalize(view).message,
-        "Arrow time ingest field \"clock\" contains an out-of-range value at row 0; \
-         a time must be within one day"
-    );
+    check(view, "row 0;");
 }

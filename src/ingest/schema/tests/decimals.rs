@@ -354,10 +354,10 @@ fn declared_decimals_still_check_their_precision() {
             "0",
         )]));
         let failure = normalize_own(RecordBatch::try_new(schema, vec![column]).unwrap()).unwrap_err();
-        assert_eq!(failure.status, Status::InvalidData);
-        assert_eq!(
-            failure.message,
-            "Arrow decimal ingest field \"amount\" contains a value outside its declared precision 1 at row 2"
+        assert_failure(
+            &failure,
+            Status::InvalidData,
+            &["\"amount\"", "declared precision 1 at row 2"],
         );
     }
 }

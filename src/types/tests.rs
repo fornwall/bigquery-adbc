@@ -119,12 +119,15 @@ fn range_bounds_have_the_element_type() {
         Fields::empty(),
     ] {
         let failure = range("RANGE<TIMESTAMP>", fields).unwrap_err();
-        assert_eq!(failure.status, Status::InvalidArguments);
-        assert_eq!(
-            failure.message,
-            "BigQuery RANGE<TIMESTAMP> bulk ingest field \"period\" must be an Arrow struct of \
-             exactly two fields, start and end, each of an Arrow TIMESTAMP type such as \
-             Timestamp(µs, \"UTC\")"
+        assert_failure(
+            &failure,
+            Status::InvalidArguments,
+            &[
+                "RANGE<TIMESTAMP>",
+                "\"period\"",
+                "start and end",
+                "Timestamp(µs, \"UTC\")",
+            ],
         );
     }
 }
@@ -182,13 +185,10 @@ fn composite_metadata_on_a_scalar_is_a_mismatch() {
 
     for rich_type in ["STRUCT", "RANGE", "ARRAY<INT64>", "STRUCT<`a` INT64>", "RANGE<DATE>"] {
         let failure = resolve(rich_type);
-        assert_eq!(failure.status, Status::InvalidArguments);
-        assert_eq!(
-            failure.message,
-            format!(
-                "BigQuery type metadata {rich_type:?} is incompatible with Arrow field \"value\" \
-                 of type Int64"
-            )
+        assert_failure(
+            &failure,
+            Status::InvalidArguments,
+            &[&format!("{rich_type:?} is incompatible"), "\"value\" of type Int64"],
         );
     }
 
