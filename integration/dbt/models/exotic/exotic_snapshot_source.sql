@@ -1,4 +1,4 @@
-{{ config(materialized='table', tags=['snapshot', 'known_dbt_issue']) }}
+{{ config(materialized='table', tags=['snapshot']) }}
 
 {% set wave = var('snapshot_wave', 1) | int %}
 

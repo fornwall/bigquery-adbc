@@ -10,4 +10,5 @@ select
     json '{"state":"ready","scores":[1,2,3],"nested":{"active":true}}' as document,
     st_geogfromtext('POINT(-122.4194 37.7749)') as location,
     datetime '2026-08-28 14:30:45.123456' as local_datetime,
-    time '14:30:45.123456' as local_time
+    time '14:30:45.123456' as local_time,
+    cast('1-2 3 10:20:30.456' as interval) as duration

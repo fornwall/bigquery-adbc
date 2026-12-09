@@ -4,9 +4,8 @@ This dbt project tests the driver with models, seeds, snapshots, tests and adapt
 run against BigQuery. `run.py` builds [dbt with this driver](../../tools/dbt-build/README.md), runs
 the project and checks the resulting tables.
 
-It can also run the project with dbt's own driver and compare the results. dbt has two: one from
-ADBC Driver Foundry, which it uses by default, and one that it calls canonical. The comparison uses
-the canonical driver unless `DBT_ADBC_BIGQUERY_USE_FOUNDRY=1` is set.
+It can also run the project with a driver of dbt's own and compare the results. dbt has two: one from
+ADBC Driver Foundry, which it uses by default, and one that it calls canonical.
 
 ## Running
 
@@ -21,8 +20,8 @@ uv run --directory integration/dbt --locked run.py
 
 | Option | Meaning |
 | --- | --- |
-| `--compare` | Run the project with this driver and with dbt's, and compare tables and metadata |
-| `--upstream-adbc` | Run the project with dbt's driver only |
+| `--compare` | Run the project with this driver and with dbt's canonical one, and compare tables, metadata and what `dbt show` prints. `--compare foundry` compares with the Foundry driver. |
+| `--driver NAME` | Run the project only with dbt's `canonical` or `foundry` driver |
 | `--dbt-archive PATH` | Use this build of dbt instead of making one. A release build also tests the download of the driver. |
 | `--keep-datasets` | Keep the datasets for inspection. Delete them yourself afterwards. |
 
@@ -33,9 +32,9 @@ uv run --directory integration/dbt --locked run.py
 | `DBT_BIGQUERY_COMPUTE_REGION` | Dataproc region | `us-central1` |
 | `DBT_BIGQUERY_DATAPROC_CLUSTER` | A cluster that does not exist, to test a refused submission | `bigquery-adbc-integration-absent-cluster` |
 
-Each run creates its own datasets, named `bigquery_adbc_integration_<run>_<mode>`, and deletes them
-when it ends, also after a failure or Ctrl-C. Logs are in `integration/dbt/logs/`, and dbt's
-artifacts for each phase in `integration/dbt/target/<mode>/phases/`.
+Each run creates its own datasets, named `bigquery_adbc_integration_<run>_<driver>`, and deletes them
+when it ends, also after a failure or Ctrl-C. Each phase is one dbt command, which leaves its log and
+artifacts in `integration/dbt/target/<driver>/<phase>/`.
 
 The tests of the runner itself need no credentials:
 
@@ -45,19 +44,19 @@ uv run --directory integration/dbt --locked python -m unittest -q -b test_run
 
 ## Coverage
 
-[coverage.json](coverage.json) lists the nodes that are expected to run. The suite checks compiled
-SQL, table contents, types, partitioning, labels and adapter responses, and reads results both as
-REST pages and with Storage Read. It covers authorized views, partition copies, an upload to Cloud
-Storage and a refused Dataproc submission. It does not run a Python model to completion. Only mock
-tests cover that.
+The project holds what reaches the driver: seeds, incremental models, snapshots, contracts,
+descriptions, materialized views, authorized views and partition copies. It leaves SQL that the driver
+only passes on to dbt's own tests.
 
-The comparison accepts three differences of the canonical driver:
+[run.py](run.py) lists the phases and how many nodes each must run. [checks.py](checks.py) reads the
+results back without the tested driver: column types, row counts, descriptions, grants, and the
+labels, timeouts and statistics of the jobs. The suite reads results both as REST pages and with
+Storage Read, uploads a Python model to Cloud Storage and has Dataproc refuse to run it. Only mock
+tests cover a Python model that runs.
 
-- It loses the precision and scale of the seed column with a parameterized decimal type.
-- It can show a RANGE value but cannot build a model with a RANGE column, so the
-  [shared model](models/known_issues/known_issues_current_range.sql) casts the value to STRING.
-- dbt exits when that driver converts a non-null STRING from a REST page, so the
-  [adapter macro](macros/exotic/adapter_surface.sql) skips the pagination check for it.
+[compare.py](compare.py) accepts one difference: dbt's drivers lose the precision and scale of a seed's
+decimal column. The [adapter macro](macros/adapter_surface.sql) skips its REST pagination check with
+dbt's drivers, because dbt exits when the canonical one converts a non-null STRING from a REST page.
 
 ## Benchmarks
 

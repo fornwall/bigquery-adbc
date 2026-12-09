@@ -1,8 +1,7 @@
 {{ config(
     materialized='table',
     contract={'enforced': true},
-    persist_docs={'relation': true, 'columns': true},
-    tags=['known_dbt_issue']
+    persist_docs={'relation': true, 'columns': true}
 ) }}
 
 select

@@ -11,9 +11,6 @@ import json
 import os
 import statistics
 import time
-import uuid
-from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
@@ -21,9 +18,9 @@ import google.auth
 from google.auth.transport.requests import AuthorizedSession
 from google.cloud import bigquery
 
-from config import require_project
+from common import PROJECT_DIR, new_run_id, owned_datasets, require_project
 
-RESULTS_DIR = Path(__file__).resolve().parent / "logs" / "performance"
+RESULTS_DIR = PROJECT_DIR / "logs" / "performance"
 FIELDS = (
     "clustering,description,encryptionConfiguration,expirationTime,"
     "externalDataConfiguration,labels,materializedView,maxStaleness,"
@@ -97,37 +94,18 @@ def main() -> None:
     args = parser.parse_args()
     if args.pairs < 20:
         parser.error("--pairs must be at least 20")
-    project = require_project()
-    location = os.environ.get("DBT_BIGQUERY_LOCATION", "US")
-    run_id = f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}_{uuid.uuid4().hex[:10]}"
-    dataset_id = f"bigquery_adbc_metadata_perf_{run_id}"
-    dataset = bigquery.Dataset(f"{project}.{dataset_id}")
-    dataset.location = location
-    dataset.default_table_expiration_ms = 3_600_000
-    dataset.labels = {"purpose": "adbc-metadata-benchmark"}
-    prefix = (
-        f"https://bigquery.googleapis.com/bigquery/v2/projects/{quote(project, safe='')}"
-        f"/datasets/{quote(dataset_id, safe='')}"
-    )
     credentials, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/bigquery"])
-    session = AuthorizedSession(credentials)
-    client = bigquery.Client(project=project, credentials=credentials)
+    location = os.environ.get("DBT_BIGQUERY_LOCATION", "US")
+    client = bigquery.Client(project=require_project(), credentials=credentials, location=location)
+    run_id = new_run_id()
+    dataset = f"bigquery_adbc_metadata_perf_{run_id}"
+    prefix = f"https://bigquery.googleapis.com/bigquery/v2/projects/{quote(client.project, safe='')}/datasets/{dataset}"
     samples: list[dict[str, Any]] = []
-    result: dict[str, Any] = {
-        "run_id": run_id,
-        "project": project,
-        "location": location,
-        "dataset": dataset_id,
-        "fields": FIELDS,
-        "samples": samples,
-        "projected_responses_equal": False,
-        "cleanup_complete": False,
-    }
-    created = False
-    try:
-        client.create_dataset(dataset)
-        created = True
-        relations = create_relations(client, f"{project}.{dataset_id}", args.include_materialized_view)
+    with (
+        AuthorizedSession(credentials) as session,
+        owned_datasets(client, [dataset], run_id=run_id, keep=False),
+    ):
+        relations = create_relations(client, f"{client.project}.{dataset}", args.include_materialized_view)
         # Warm credentials and the shared connection outside the recorded samples.
         for relation in relations:
             for _ in range(3):
@@ -138,40 +116,23 @@ def main() -> None:
             offset = pair % len(relations)
             for relation in relations[offset:] + relations[:offset]:
                 responses = {}
-                for position, view in enumerate(order):
-                    response, elapsed, size = fetch(session, prefix, relation, view)
-                    responses[view] = response
+                for view in order:
+                    responses[view], elapsed, size = fetch(session, prefix, relation, view)
                     samples.append(
-                        {
-                            "relation": relation,
-                            "pair": pair,
-                            "position": position,
-                            "view": view,
-                            "seconds": elapsed,
-                            "bytes": size,
-                        }
+                        {"relation": relation, "pair": pair, "view": view, "seconds": elapsed, "bytes": size}
                     )
                 if responses["BASIC"] != responses["FULL"]:
-                    raise AssertionError(f"Projected responses differ for {relation}, pair {pair}")
+                    raise RuntimeError(f"projected responses differ for {relation}, pair {pair}")
             print(f"Completed {pair + 1}/{args.pairs} pairs per relation", flush=True)
-        result["projected_responses_equal"] = True
-        result["summary"] = {
-            relation: summarize([sample for sample in samples if sample["relation"] == relation])
-            for relation in relations
-        }
-        print(json.dumps(result["summary"], indent=2))
-    finally:
-        try:
-            if created:
-                client.delete_dataset(dataset, delete_contents=True, not_found_ok=True)
-                result["cleanup_complete"] = True
-        finally:
-            RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-            output = RESULTS_DIR / f"metadata-{run_id}.json"
-            output.write_text(json.dumps(result, indent=2) + "\n")
-            session.close()
-            client.close()
-            print(f"Saved {output}; cleanup={result['cleanup_complete']}", flush=True)
+    summary = {
+        relation: summarize([sample for sample in samples if sample["relation"] == relation]) for relation in relations
+    }
+    print(json.dumps(summary, indent=2))
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    output = RESULTS_DIR / f"metadata-{run_id}.json"
+    result = {"project": client.project, "location": location, "fields": FIELDS, "summary": summary, "samples": samples}
+    output.write_text(json.dumps(result, indent=2) + "\n")
+    print(f"Saved {output}")
 
 
 if __name__ == "__main__":

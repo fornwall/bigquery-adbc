@@ -31,7 +31,7 @@ creating the datasets, and the script checks the jobs, cache hits and results.
 | Option | Meaning |
 | --- | --- |
 | `--existing` | Create the tables before timing |
-| `--mode` | Drivers to compare. `upstream` is dbt's canonical driver. |
+| `--mode` | Drivers to time: `both` (Foundry's and this one), `local`, `foundry` or `canonical` |
 | `--rounds`, `--models`, `--rows`, `--threads` | Size of the workload |
 | `--dbt-archive` | Use a dbt that is already built |
 | `--local-library` | Use another build of this driver |

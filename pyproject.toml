@@ -104,10 +104,12 @@ project-includes = [
     "integration/duckdb/extension.py",
     "integration/duckdb/profiles.py",
     "integration/duckdb/sql.py",
-    "integration/dbt/run.py",
     "integration/dbt/benchmark.py",
     "integration/dbt/benchmark_metadata.py",
-    "integration/dbt/local_driver.py",
+    "integration/dbt/checks.py",
+    "integration/dbt/common.py",
+    "integration/dbt/compare.py",
+    "integration/dbt/run.py",
 ]
 # The default excludes would skip every file of a worktree below an ignored directory.
 disable-project-excludes-heuristics = true

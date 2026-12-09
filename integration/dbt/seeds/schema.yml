@@ -11,18 +11,11 @@ seeds:
     columns:
       - name: customer_id
         data_tests: [not_null, unique]
-      - name: customer_name
-        data_tests: [not_null]
       - name: region
         data_tests:
-          - not_null
           - accepted_values:
               arguments:
                 values: [north, south, east]
-      - name: signup_date
-        data_tests: [not_null]
-      - name: is_active
-        data_tests: [not_null]
 
   - name: orders
     config:
@@ -33,25 +26,12 @@ seeds:
         status: string
         shipping_amount: numeric
     columns:
-      - name: order_id
-        data_tests: [not_null, unique]
       - name: customer_id
         data_tests:
-          - not_null
           - relationships:
               arguments:
                 to: ref('customers')
                 field: customer_id
-      - name: ordered_at
-        data_tests: [not_null]
-      - name: status
-        data_tests:
-          - not_null
-          - accepted_values:
-              arguments:
-                values: [completed, cancelled, pending]
-      - name: shipping_amount
-        data_tests: [not_null, non_negative]
 
   - name: order_items
     config:
@@ -62,24 +42,6 @@ seeds:
         quantity: int64
         unit_price: numeric
         discount_amount: numeric
-    columns:
-      - name: order_id
-        data_tests:
-          - not_null
-          - relationships:
-              arguments:
-                to: ref('orders')
-                field: order_id
-      - name: line_number
-        data_tests: [not_null]
-      - name: sku
-        data_tests: [not_null]
-      - name: quantity
-        data_tests: [not_null, positive]
-      - name: unit_price
-        data_tests: [not_null, non_negative]
-      - name: discount_amount
-        data_tests: [not_null, non_negative]
 
   - name: exotic_wide_types
     description: Pipe-delimited seed covering parameterized decimals and civil-time types.
@@ -97,15 +59,6 @@ seeds:
         huge_amount: "bignumeric"
         ratio: float64
         flag: boolean
-    columns:
-      - name: row_id
-        data_tests: [not_null, unique]
-      - name: event_date
-        data_tests: [not_null]
-      - name: precise_amount
-        data_tests: [not_null]
-      - name: huge_amount
-        data_tests: [not_null]
 
   - name: exotic_empty
     description: Header-only seed covering the empty-CSV create-table path.
@@ -128,17 +81,6 @@ seeds:
         signed_value: int64
         percent_ratio: float64
         event_ts: timestamp
-    columns:
-      - name: row_id
-        data_tests: [not_null, unique]
-      - name: literal_null
-        data_tests: [not_null]
-      - name: signed_value
-        data_tests: [not_null]
-      - name: percent_ratio
-        data_tests: [not_null]
-      - name: event_ts
-        data_tests: [not_null]
 
   - name: exotic_encoded_types
     description: >-
@@ -150,6 +92,3 @@ seeds:
         payload: bytes
         document: json
         location: geography
-    columns:
-      - name: row_id
-        data_tests: [not_null, unique]

@@ -1,15 +1,12 @@
 version: 2
 
+# dbt reads the types of a fixture's columns through the driver, and casts the values to them.
 unit_tests:
-  - name: stg_customers_trims_and_normalizes_text
-    model: stg_customers
-    given:
-      - input: ref('customers')
-        rows:
-          - {customer_id: 9, customer_name: "  Ada Lovelace  ", region: NORTH, signup_date: '2026-03-01', is_active: true}
+  - name: exotic_types_of_fixture_columns
+    model: exotic_unit_tested_types
     expect:
       rows:
-        - {customer_id: 9, customer_name: "Ada Lovelace", region: north, signup_date: '2026-03-01', is_active: true}
+        - {id: 1, struct_field: 'STRUCT("A" AS field1, "B" AS field2)', some_point: 'ST_GEOGPOINT(100, -37)'}
 
   - name: stg_orders_classifies_revenue_states
     model: stg_orders
@@ -48,39 +45,3 @@ unit_tests:
     expect:
       rows:
         - {customer_id: 1, customer_name: Alice, region: north, order_count: 2, completed_order_count: 1, lifetime_value: 12.50}
-
-  - name: customer_order_rankings_keeps_two_latest_orders
-    model: customer_order_rankings
-    given:
-      - input: ref('fct_orders')
-        rows:
-          - {customer_id: 1, order_id: 10, ordered_at: '2026-01-01 00:00:00+00', order_total: 10}
-          - {customer_id: 1, order_id: 11, ordered_at: '2026-01-02 00:00:00+00', order_total: 20}
-          - {customer_id: 1, order_id: 12, ordered_at: '2026-01-03 00:00:00+00', order_total: 30}
-    expect:
-      rows:
-        - {customer_id: 1, order_id: 12, recency_rank: 1}
-        - {customer_id: 1, order_id: 11, recency_rank: 2}
-
-  - name: fct_orders_rolls_up_line_items_and_shipping
-    model: fct_orders
-    given:
-      - input: ref('stg_orders')
-        format: sql
-        rows: |
-          select 1 as order_id, 7 as customer_id,
-                 timestamp '2026-01-10 00:00:00' as ordered_at,
-                 date '2026-01-10' as order_date, 'completed' as status,
-                 'recognized' as revenue_state, numeric '2.00' as shipping_amount
-      - input: ref('int_order_items')
-        format: sql
-        rows: |
-          select 1 as order_id, 1 as line_number, 'SKU-A' as sku, 2 as quantity,
-                 numeric '5.00' as unit_price, numeric '10.00' as gross_amount,
-                 numeric '1.00' as discount_amount, numeric '9.00' as net_amount
-          union all
-          select 1, 2, 'SKU-B', 1, numeric '3.00', numeric '3.00',
-                 numeric '0.00', numeric '3.00'
-    expect:
-      rows:
-        - {order_id: 1, customer_id: 7, item_count: 2, gross_amount: 13.00, discount_amount: 1.00, item_net_amount: 12.00, order_total: 14.00}

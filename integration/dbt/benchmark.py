@@ -8,14 +8,13 @@ driver as stock dbt resolves them.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import platform
-import re
 import shutil
 import statistics
 import subprocess
-import sys
 import time
 from collections import Counter
 from dataclasses import asdict, dataclass
@@ -26,20 +25,21 @@ from typing import Any
 from google.api_core.exceptions import GoogleAPICallError
 from google.cloud import bigquery
 
-import local_driver
-from config import require_project
-from run import (
-    DBT_EXECUTABLE,
-    DBT_IDENTIFIER,
-    USE_DBT_DRIVER,
-    USE_FOUNDRY,
-    BuiltDriver,
-    build_dbt,
-    built_driver,
+from common import (
+    PROJECT_DIR,
+    REPO_DIR,
+    Dbt,
+    driver_environment,
     install_dbt,
+    loaded_driver,
+    new_run_id,
+    note,
+    owned_datasets,
+    require_project,
+    run_command,
+    section,
 )
 
-PROJECT_DIR = Path(__file__).resolve().parent
 GENERATED_DIR = PROJECT_DIR / "target" / "performance" / "workload"
 RESULTS_DIR = PROJECT_DIR / "logs" / "performance"
 _JOB_METRIC_POLLS = 8
@@ -68,10 +68,8 @@ class DriverArtifact:
 class Sample:
     round: int
     mode: str
-    dataset: str
     wall_seconds: float
     jobs: JobMetrics
-    signature: dict[str, int]
 
     @property
     def jobs_per_second(self) -> float:
@@ -81,15 +79,6 @@ class Sample:
     def client_envelope_seconds(self) -> float:
         """Time outside the span from the first job start to the last job end."""
         return max(0.0, self.wall_seconds - self.jobs.warehouse_span_seconds)
-
-
-def log(message: str) -> None:
-    print(message, flush=True)
-
-
-def command(arguments: list[str], *, cwd: Path, env: dict[str, str]) -> None:
-    log(f"  $ {' '.join(arguments)}")
-    subprocess.run(arguments, cwd=cwd, env=env, check=True)
 
 
 def write_workload(model_count: int, row_count: int) -> None:
@@ -169,98 +158,35 @@ group by group_id, event_date
     )
 
 
-def dbt_arguments(dbt: Path, *arguments: str, target_dir: Path, log_dir: Path) -> list[str]:
-    return [
-        str(dbt),
-        *arguments,
-        *("--project-dir", str(GENERATED_DIR), "--profiles-dir", str(GENERATED_DIR)),
-        *("--target-path", str(target_dir), "--log-path", str(log_dir), "--no-version-check"),
-    ]
+def benchmark_environment(driver: str) -> dict[str, str]:
+    return driver_environment(driver, PROJECT_DIR / ".cache" / "performance" / driver)
 
 
-def performance_cache(mode: str) -> Path:
-    return PROJECT_DIR / ".cache" / "performance" / mode
+def run_dbt(dbt: Dbt, *arguments: str, output: Path, env: dict[str, str]) -> None:
+    output.mkdir(parents=True)
+    command = dbt.command(*arguments, project=GENERATED_DIR, target=output / "target", logs=output)
+    run_command(command, cwd=GENERATED_DIR, env=env, check=True)
 
 
-def mode_environment(
-    mode: str, *, project: str, location: str, dataset: str, threads: int, run_id: str
-) -> dict[str, str]:
-    env = os.environ | {
-        "BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT": project,
-        "DBT_BIGQUERY_LOCATION": location,
-        "DBT_BIGQUERY_SCHEMA": dataset,
-        "DBT_PERF_THREADS": str(threads),
-        "DBT_PERF_RUN_ID": run_id,
-        "XDG_CACHE_HOME": str(performance_cache(mode).resolve()),
-    }
-    # The local driver is the build's own; the other modes resolve dbt's, as stock dbt does.
-    if mode == "local":
-        env.pop(USE_DBT_DRIVER, None)
-        env.pop(USE_FOUNDRY, None)
-    else:
-        env[USE_DBT_DRIVER] = "1"
-        env[USE_FOUNDRY] = "1" if mode == "foundry" else "0"
-    return env
-
-
-def logged_resolution(mode: str, log_path: Path) -> str:
-    resolutions = {match.strip() for match in re.findall(r"BigQuery driver resolved: (.+)", log_path.read_text())}
-    if len(resolutions) != 1:
-        raise RuntimeError(f"expected one {mode} driver resolution, found {resolutions}")
-    return resolutions.pop()
-
-
-def resolved_driver(mode: str, log_path: Path, cache_home: Path, local: BuiltDriver) -> DriverArtifact:
-    resolution = logged_resolution(mode, log_path)
-    if mode == "local":
-        if f"BigQuery driver resolved: {resolution}" != local.resolution:
-            raise RuntimeError(f"unexpected {mode} driver resolution: {resolution}")
-        path = local.library
-    else:
-        name, _, version = resolution.partition(" ")
-        if name != ("bigquery" if mode == "upstream" else "bigquery_foundry"):
-            raise RuntimeError(f"unexpected {mode} driver resolution: {resolution}")
-        libraries = list(cache_home.rglob(f"libadbc_driver_{name}-{version}.so"))
-        if len(libraries) != 1:
-            raise RuntimeError(f"expected one cached {mode} driver, found {libraries}")
-        path = libraries[0].resolve()
-    return DriverArtifact(resolution, str(path), local_driver.sha256(path))
-
-
-def assert_driver_unchanged(mode: str, log_path: Path, artifact: DriverArtifact) -> None:
-    if (
-        logged_resolution(mode, log_path) != artifact.resolution
-        or local_driver.sha256(Path(artifact.path)) != artifact.sha256
-    ):
-        raise RuntimeError(f"dbt changed the {mode} driver during the benchmark")
-
-
-def warm_driver(mode: str, env: dict[str, str], dbt: Path, local: BuiltDriver) -> DriverArtifact:
-    log(f"\n==> Warm {mode} driver and verify the connection (not timed)")
-    target_dir = GENERATED_DIR / "target" / f"warm-{mode}"
-    log_dir = RESULTS_DIR / env["DBT_PERF_RUN_ID"] / f"warm-{mode}"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    arguments = dbt_arguments(dbt, "debug", "--connection", target_dir=target_dir, log_dir=log_dir)
-    command(arguments, cwd=GENERATED_DIR, env=env)
-    artifact = resolved_driver(mode, log_dir / "dbt.log", performance_cache(mode), local)
-    log(f"  -> {artifact.resolution} ({artifact.sha256[:12]})")
-    return artifact
+def find_driver(driver: str, output: Path, env: dict[str, str]) -> DriverArtifact:
+    """The driver that the dbt invocation in `output` loaded."""
+    resolution, path = loaded_driver(driver, [output / "dbt.log"], env)
+    with path.open("rb") as library:
+        return DriverArtifact(resolution, str(path), hashlib.file_digest(library, "sha256").hexdigest())
 
 
 def collect_job_metrics(
     client: bigquery.Client,
     *,
-    project: str,
-    location: str,
     dataset: str,
-    run_id: str,
+    sample_id: str,
     expected_statements: dict[str, int],
     started: datetime,
     finished: datetime,
 ) -> JobMetrics:
     sql = f"""
         select start_time, end_time, total_slot_ms, statement_type, cache_hit
-        from `region-{location}`.INFORMATION_SCHEMA.JOBS_BY_PROJECT
+        from `region-{client.location}`.INFORMATION_SCHEMA.JOBS_BY_PROJECT
         where project_id = @project
           and creation_time between @started and @finished
           and (
@@ -273,9 +199,9 @@ def collect_job_metrics(
     """
     config = bigquery.QueryJobConfig(
         query_parameters=[
-            bigquery.ScalarQueryParameter("project", "STRING", project),
+            bigquery.ScalarQueryParameter("project", "STRING", client.project),
             bigquery.ScalarQueryParameter("dataset", "STRING", dataset),
-            bigquery.ScalarQueryParameter("query_comment", "STRING", f"/* bigquery-adbc performance {run_id} */"),
+            bigquery.ScalarQueryParameter("query_comment", "STRING", f"/* bigquery-adbc performance {sample_id} */"),
             bigquery.ScalarQueryParameter("started", "TIMESTAMP", started - timedelta(seconds=2)),
             # Unpadded: the signature query runs right after dbt returns and must not be counted.
             bigquery.ScalarQueryParameter("finished", "TIMESTAMP", finished),
@@ -288,7 +214,7 @@ def collect_job_metrics(
     statement_types: Counter[str] = Counter()
     incomplete = 0
     for attempt in range(_JOB_METRIC_POLLS):
-        rows = list(client.query(sql, job_config=config, location=location).result())
+        rows = list(client.query(sql, job_config=config).result())
         statement_types = Counter(row.statement_type or "UNKNOWN" for row in rows)
         incomplete = sum(row.start_time is None or row.end_time is None or row.total_slot_ms is None for row in rows)
         if statement_types == expected_statements and not incomplete:
@@ -314,25 +240,23 @@ def collect_job_metrics(
     )
 
 
-def warehouse_signature(
-    client: bigquery.Client, *, project: str, dataset: str, model_count: int, location: str
-) -> dict[str, int]:
+def warehouse_signature(client: bigquery.Client, *, dataset: str, model_count: int) -> dict[str, int]:
+    path = f"{client.project}.{dataset}"
     metric_parts = [
-        f"select row_count, weighted_sum from `{project}.{dataset}.metric_{index:03d}`"
-        for index in range(1, model_count + 1)
+        f"select row_count, weighted_sum from `{path}.metric_{index:03d}`" for index in range(1, model_count + 1)
     ]
     sql = f"""
         with metrics as (
           {" union all ".join(metric_parts)}
         )
         select
-          (select count(*) from `{project}.{dataset}.base_events`) as base_rows,
-          (select sum(event_id) from `{project}.{dataset}.base_events`) as base_id_sum,
+          (select count(*) from `{path}.base_events`) as base_rows,
+          (select sum(event_id) from `{path}.base_events`) as base_id_sum,
           (select count(*) from metrics) as metric_rows,
           (select sum(row_count) from metrics) as represented_rows,
           (select sum(weighted_sum) from metrics) as weighted_sum
     """
-    row = next(iter(client.query(sql, location=location).result()))
+    row = next(iter(client.query(sql).result()))
     # Row.items() provides field names; iterating a BigQuery Row yields values alone.
     return {key: int(value) for key, value in row.items()}
 
@@ -340,105 +264,72 @@ def warehouse_signature(
 def run_sample(
     *,
     client: bigquery.Client,
-    dbt: Path,
+    dbt: Dbt,
     mode: str,
-    round_index: int,
-    project: str,
-    location: str,
+    round_number: int,
     dataset: str,
-    threads: int,
-    model_count: int,
-    row_count: int,
     run_id: str,
-    keep_datasets: bool,
+    args: argparse.Namespace,
     artifact: DriverArtifact,
-    existing: bool,
 ) -> Sample:
-    sample_run_id = f"{run_id}-r{round_index + 1}-{mode}"
-    env = mode_environment(
-        mode, project=project, location=location, dataset=dataset, threads=threads, run_id=f"{sample_run_id}-build"
-    )
-    log_dir = RESULTS_DIR / run_id / f"round-{round_index}-{mode}"
-    target_dir = log_dir / "target"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    arguments = dbt_arguments(dbt, "build", "--full-refresh", target_dir=target_dir, log_dir=log_dir)
-    log(f"\n==> Round {round_index + 1}: {mode} driver ({dataset})")
-    dataset_ref = bigquery.Dataset(f"{project}.{dataset}")
-    dataset_ref.location = location
-    # Created right before the guarded run, so any failure that leaves it behind says so, and a
-    # failed creation claims no dataset.
-    client.create_dataset(dataset_ref)
-    try:
-        if existing:
-            preparation_dir = log_dir / "prepare"
-            preparation_dir.mkdir(parents=True, exist_ok=True)
-            log("  -> create existing relations (not timed)")
-            command(
-                dbt_arguments(
-                    dbt, "run", "--full-refresh", target_dir=preparation_dir / "target", log_dir=preparation_dir
-                ),
-                cwd=GENERATED_DIR,
-                env=env | {"DBT_PERF_RUN_ID": f"{sample_run_id}-prepare"},
-            )
-            assert_driver_unchanged(mode, preparation_dir / "dbt.log", artifact)
+    sample_id = f"{run_id}-r{round_number}-{mode}"
+    env = benchmark_environment(mode) | {
+        "DBT_BIGQUERY_LOCATION": client.location,
+        "DBT_BIGQUERY_SCHEMA": dataset,
+        "DBT_PERF_THREADS": str(args.threads),
+        "DBT_PERF_RUN_ID": sample_id,
+    }
+    output = RESULTS_DIR / run_id / f"round-{round_number}-{mode}"
+    section(f"Round {round_number}: {mode} driver ({dataset})")
+    with owned_datasets(client, [dataset], run_id=run_id, keep=args.keep_datasets):
+        if args.existing:
+            note("create existing relations (not timed)")
+            prepare = env | {"DBT_PERF_RUN_ID": f"{sample_id}-prepare"}
+            run_dbt(dbt, "run", "--full-refresh", output=output / "prepare", env=prepare)
 
         started = datetime.now(UTC)
         start_clock = time.perf_counter()
-        command(arguments, cwd=GENERATED_DIR, env=env)
+        run_dbt(dbt, "build", "--full-refresh", output=output / "build", env=env)
         wall_seconds = time.perf_counter() - start_clock
         finished = datetime.now(UTC)
-
-        assert_driver_unchanged(mode, log_dir / "dbt.log", artifact)
+        if find_driver(mode, output / "build", env) != artifact:
+            raise RuntimeError(f"dbt changed the {mode} driver during the benchmark")
 
         jobs = collect_job_metrics(
             client,
-            project=project,
-            location=location,
             dataset=dataset,
-            run_id=env["DBT_PERF_RUN_ID"],
-            expected_statements={"CREATE_TABLE_AS_SELECT": model_count + 1, "SELECT": 2 * (model_count + 1)},
+            sample_id=sample_id,
+            expected_statements={"CREATE_TABLE_AS_SELECT": args.models + 1, "SELECT": 2 * (args.models + 1)},
             started=started,
             finished=finished,
         )
         if jobs.cache_hits:
             raise RuntimeError(f"benchmark jobs include {jobs.cache_hits} cache hits; expected none")
-        signature = warehouse_signature(
-            client, project=project, dataset=dataset, model_count=model_count, location=location
-        )
-        base_sum = row_count * (row_count + 1) // 2
-        expected_signature = {
-            "base_rows": row_count,
-            "base_id_sum": base_sum,
-            "metric_rows": model_count * min(row_count, 97 * 31),
-            "represented_rows": model_count * row_count,
-            "weighted_sum": base_sum * model_count * (model_count + 1) // 2,
-        }
-        if signature != expected_signature:
-            raise RuntimeError(f"unexpected warehouse result for {mode}: {signature!r} != {expected_signature!r}")
-        sample = Sample(
-            round=round_index + 1, mode=mode, dataset=dataset, wall_seconds=wall_seconds, jobs=jobs, signature=signature
-        )
-        log(
-            f"  -> {wall_seconds:.2f}s wall, {jobs.count} jobs, "
-            f"{jobs.warehouse_span_seconds:.2f}s warehouse span, "
-            f"{sample.jobs_per_second:.2f} jobs/s"
-        )
-    except BaseException:
-        # Also on Ctrl-C, which leaves the dataset behind just the same.
-        log(f"  !! retained failed dataset {project}.{dataset}")
-        raise
-    else:
-        if keep_datasets:
-            log(f"  -> retained {project}.{dataset} (--keep-datasets)")
-        else:
-            client.delete_dataset(dataset_ref, delete_contents=True, not_found_ok=True)
-        return sample
+        signature = warehouse_signature(client, dataset=dataset, model_count=args.models)
+    base_sum = args.rows * (args.rows + 1) // 2
+    expected_signature = {
+        "base_rows": args.rows,
+        "base_id_sum": base_sum,
+        "metric_rows": args.models * min(args.rows, 97 * 31),
+        "represented_rows": args.models * args.rows,
+        "weighted_sum": base_sum * args.models * (args.models + 1) // 2,
+    }
+    if signature != expected_signature:
+        raise RuntimeError(f"unexpected warehouse result for {mode}: {signature!r} != {expected_signature!r}")
+    sample = Sample(round=round_number, mode=mode, wall_seconds=wall_seconds, jobs=jobs)
+    note(
+        f"{wall_seconds:.2f}s wall, {jobs.count} jobs, {jobs.warehouse_span_seconds:.2f}s warehouse span, "
+        f"{sample.jobs_per_second:.2f} jobs/s"
+    )
+    return sample
 
 
 def summarize(samples: list[Sample]) -> None:
-    log("\n==> Effective dbt performance")
-    log("driver    median wall   range             jobs/s   warehouse span   client envelope")
-    by_mode = {mode: [sample for sample in samples if sample.mode == mode] for mode in ("foundry", "upstream", "local")}
+    section("Effective dbt performance")
+    print("driver    median wall   range             jobs/s   warehouse span   client envelope")
+    by_mode = {
+        mode: [sample for sample in samples if sample.mode == mode] for mode in ("foundry", "canonical", "local")
+    }
     for mode, mode_samples in by_mode.items():
         if not mode_samples:
             continue
@@ -446,7 +337,7 @@ def summarize(samples: list[Sample]) -> None:
         rates = [sample.jobs_per_second for sample in mode_samples]
         spans = [sample.jobs.warehouse_span_seconds for sample in mode_samples]
         envelopes = [sample.client_envelope_seconds for sample in mode_samples]
-        log(
+        print(
             f"{mode:<10}{statistics.median(walls):>10.2f}s   "
             f"{min(walls):>6.2f}-{max(walls):<6.2f}s   "
             f"{statistics.median(rates):>6.2f}   "
@@ -455,7 +346,7 @@ def summarize(samples: list[Sample]) -> None:
         )
 
     local = {sample.round: sample for sample in by_mode["local"]}
-    for reference in ("foundry", "upstream"):
+    for reference in ("foundry", "canonical"):
         reference_samples = {sample.round: sample for sample in by_mode[reference]}
         paired = [
             local[index].wall_seconds / reference_samples[index].wall_seconds
@@ -465,19 +356,25 @@ def summarize(samples: list[Sample]) -> None:
             ratio = statistics.median(paired)
             direction = "lower" if ratio < 1 else "higher"
             percent = abs(1 - ratio) * 100
-            log(f"\n  local/{reference} paired median: {ratio:.3f} ({percent:.1f}% {direction} wall time)")
-    log("  Lower wall time and higher jobs/s are better; no performance threshold is enforced.")
+            note(f"local/{reference} paired median: {ratio:.3f} ({percent:.1f}% {direction} wall time)")
+    note("Lower wall time and higher jobs/s are better; no performance threshold is enforced.")
+
+
+def positive(value: str) -> int:
+    if (number := int(value)) < 1:
+        raise argparse.ArgumentTypeError("must be positive")
+    return number
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--rounds", type=int, default=3)
-    parser.add_argument("--models", type=int, default=12)
-    parser.add_argument("--rows", type=int, default=50_000)
-    parser.add_argument("--threads", type=int, default=8)
+    parser.add_argument("--rounds", type=positive, default=3)
+    parser.add_argument("--models", type=positive, default=12)
+    parser.add_argument("--rows", type=positive, default=50_000)
+    parser.add_argument("--threads", type=positive, default=8)
     parser.add_argument(
         "--mode",
-        choices=("both", "foundry", "upstream", "local"),
+        choices=("both", "canonical", "foundry", "local"),
         default="both",
         help="both compares dbt's Foundry driver with this repository's",
     )
@@ -495,148 +392,95 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         help="replace the dbt build's driver library with a saved release shared library",
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.local_library is not None and args.mode not in ("both", "local"):
+        parser.error("--local-library requires --mode both or --mode local")
+    return args
 
 
-def main() -> int:
+def main() -> None:
     args = parse_args()
-    project = require_project()
-    if args.rounds < 1 or args.models < 1 or args.rows < 1 or args.threads < 1:
-        raise RuntimeError("rounds, models, rows, and threads must all be positive")
+    client = bigquery.Client(project=require_project(), location=os.environ.get("DBT_BIGQUERY_LOCATION", "US"))
+    dbt = install_dbt(args.dbt_archive, PROJECT_DIR / ".cache" / "dbt" / "performance")
     if args.local_library is not None:
-        args.local_library = args.local_library.resolve(strict=True)
-        if args.mode not in ("both", "local"):
-            raise RuntimeError("--local-library requires --mode both or --mode local")
+        # A release build downloads its driver instead.
+        if not dbt.bundled_driver.is_file():
+            raise RuntimeError("--local-library requires a dbt build that loads its packaged library")
+        shutil.copy2(args.local_library, dbt.bundled_driver)
 
-    archive = (args.dbt_archive or build_dbt(PROJECT_DIR / ".cache" / "dbt-build")).resolve()
-    install = install_dbt(archive, PROJECT_DIR / ".cache" / "dbt" / "performance")
-    dbt = install / DBT_EXECUTABLE
-    dbt_version = subprocess.run([dbt, "--version"], check=True, text=True, capture_output=True).stdout.strip()
-    identifier = DBT_IDENTIFIER.fullmatch(dbt_version)
-    if identifier is None:
-        raise RuntimeError(f"a tools/dbt-build archive is required; found: {dbt_version}")
-    local = built_driver(install, performance_cache("local").resolve(), identifier["driver"])
-    if args.local_library is not None:
-        # A release build downloads its driver and never reads lib/bigquery-adbc/.
-        if local.downloaded:
-            raise RuntimeError("--local-library requires a non-release dbt build, which loads its packaged library")
-        shutil.copy2(args.local_library, local.library)
-
-    def git(*arguments: str) -> str:
-        return subprocess.run(
-            ["git", *arguments], cwd=local_driver.REPO_DIR, check=True, text=True, capture_output=True
-        ).stdout
-
-    environment = {
-        "platform": platform.platform(),
-        "python": platform.python_version(),
-        "dbt_archive": str(archive),
-        "git_revision": git("rev-parse", "HEAD").strip(),
-        "git_status": git("status", "--short").splitlines(),
-    }
-
-    location = os.environ.get("DBT_BIGQUERY_LOCATION", "US")
-    run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    if not location.replace("-", "").isalnum():
-        raise RuntimeError(f"unsafe BigQuery location: {location!r}")
-    timestamp = run_id.lower().replace("t", "_").replace("z", "")
-    dataset_prefix = f"bigquery_adbc_perf_{timestamp}_{os.getpid()}"
+    run_id = new_run_id()
     modes = ["foundry", "local"] if args.mode == "both" else [args.mode]
-
-    log("==> dbt BigQuery driver benchmark")
-    log(f"  -> {dbt_version}")
-    log(
-        f"  -> {args.models + 1} models, {2 * (args.models + 1)} data tests, "
+    section("dbt BigQuery driver benchmark")
+    note(dbt.version)
+    note(
+        f"{args.models + 1} models, {2 * (args.models + 1)} data tests, "
         f"{args.rows:,} generated base rows, {args.threads} threads, {args.rounds} rounds"
     )
-    log(f"  -> {'existing relations' if args.existing else 'empty dataset'} before each timed build")
+    note(f"{'existing relations' if args.existing else 'empty dataset'} before each timed build")
     write_workload(args.models, args.rows)
-    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
-    artifacts = {
-        mode: warm_driver(
-            mode,
-            mode_environment(
-                mode,
-                project=project,
-                location=location,
-                dataset=f"{dataset_prefix}_warm_{mode}",
-                threads=args.threads,
-                run_id=run_id,
-            ),
-            dbt,
-            local,
+    artifacts = {}
+    for mode in modes:
+        section(f"Warm the {mode} driver and verify the connection (not timed)")
+        output = RESULTS_DIR / run_id / f"warm-{mode}"
+        env = benchmark_environment(mode) | {
+            "DBT_BIGQUERY_LOCATION": client.location,
+            "DBT_BIGQUERY_SCHEMA": "unused",
+            "DBT_PERF_THREADS": str(args.threads),
+            "DBT_PERF_RUN_ID": run_id,
+        }
+        run_dbt(dbt, "debug", "--connection", output=output, env=env)
+        artifacts[mode] = find_driver(mode, output, env)
+        note(f"{artifacts[mode].resolution} ({artifacts[mode].sha256[:12]})")
+
+    samples = [
+        run_sample(
+            client=client,
+            dbt=dbt,
+            mode=mode,
+            round_number=index + 1,
+            dataset=f"bigquery_adbc_perf_{run_id}_r{index + 1}_{mode}",
+            run_id=run_id,
+            args=args,
+            artifact=artifacts[mode],
         )
-        for mode in modes
-    }
-    if "foundry" in artifacts and "local" in artifacts and artifacts["foundry"].sha256 == artifacts["local"].sha256:
-        raise RuntimeError("Foundry and local caches contain the same driver binary")
-
-    client = bigquery.Client(project=project, location=location)
-    samples: list[Sample] = []
-    for round_index in range(args.rounds):
+        for index in range(args.rounds)
         # Alternate which driver goes first.
-        for mode in reversed(modes) if round_index % 2 else modes:
-            sample = run_sample(
-                client=client,
-                dbt=dbt,
-                mode=mode,
-                round_index=round_index,
-                project=project,
-                location=location,
-                dataset=f"{dataset_prefix}_r{round_index + 1}_{mode}",
-                threads=args.threads,
-                model_count=args.models,
-                row_count=args.rows,
-                run_id=run_id,
-                keep_datasets=args.keep_datasets,
-                artifact=artifacts[mode],
-                existing=args.existing,
-            )
-            samples.append(sample)
+        for mode in (reversed(modes) if index % 2 else modes)
+    ]
 
+    def git(*arguments: str) -> str:
+        return subprocess.run(["git", *arguments], cwd=REPO_DIR, check=True, text=True, capture_output=True).stdout
+
+    results = {
+        "dbt_version": dbt.version,
+        "drivers": {mode: asdict(artifact) for mode, artifact in artifacts.items()},
+        "environment": {
+            "platform": platform.platform(),
+            "python": platform.python_version(),
+            "git_revision": git("rev-parse", "HEAD").strip(),
+            "git_status": git("status", "--short").splitlines(),
+            "project": client.project,
+            "location": client.location,
+        },
+        "configuration": vars(args),
+        "samples": [
+            asdict(sample)
+            | {
+                "jobs_per_second": sample.jobs_per_second,
+                "client_envelope_seconds": sample.client_envelope_seconds,
+            }
+            for sample in samples
+        ],
+    }
     output = RESULTS_DIR / run_id / "results.json"
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(
-        json.dumps(
-            {
-                "dbt_version": dbt_version,
-                "drivers": {mode: asdict(artifact) for mode, artifact in artifacts.items()},
-                "environment": environment,
-                "configuration": {
-                    "rounds": args.rounds,
-                    "models": args.models,
-                    "rows": args.rows,
-                    "threads": args.threads,
-                    "project": project,
-                    "location": location,
-                    "modes": modes,
-                    "local_library": str(args.local_library) if args.local_library else None,
-                    "existing": args.existing,
-                },
-                "samples": [
-                    {
-                        **asdict(sample),
-                        "jobs_per_second": sample.jobs_per_second,
-                        "client_envelope_seconds": sample.client_envelope_seconds,
-                    }
-                    for sample in samples
-                ],
-            },
-            indent=2,
-            sort_keys=True,
-        )
-        + "\n"
-    )
+    output.write_text(json.dumps(results, indent=2, sort_keys=True, default=str) + "\n")
     summarize(samples)
-    log(f"\n  -> raw results: {output}")
-    log(f"  -> warehouse signature: {samples[0].signature}")
-    return 0
+    note(f"raw results: {output}")
 
 
 if __name__ == "__main__":
     try:
-        raise SystemExit(main())
+        main()
     except (RuntimeError, subprocess.CalledProcessError, GoogleAPICallError) as error:
-        print(f"benchmark failed: {error}", file=sys.stderr)
-        raise SystemExit(1) from error
+        raise SystemExit(f"benchmark failed: {error}") from error

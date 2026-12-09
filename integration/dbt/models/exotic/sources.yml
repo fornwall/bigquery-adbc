@@ -6,7 +6,13 @@ sources:
     schema: "{{ target.schema }}"
     tables:
       - name: orders
-        identifier: orders
+        description: Source with a loaded_at_field, so freshness queries max() of it.
+        config:
+          loaded_at_field: ordered_at
+          freshness:
+            warn_after: {count: 730, period: day}
+            error_after: {count: 1095, period: day}
+            filter: "ordered_at >= timestamp '2026-01-01 00:00:00+00'"
       - name: fct_orders_metadata
         identifier: fct_orders
         description: >-

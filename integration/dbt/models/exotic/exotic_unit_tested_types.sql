@@ -1,5 +1,3 @@
-{{ config(materialized='view', tags=['known_dbt_issue']) }}
-
 select
     1 as id,
     struct('A' as field1, 'B' as field2) as struct_field,
