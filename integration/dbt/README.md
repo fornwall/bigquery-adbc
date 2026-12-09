@@ -1,63 +1,66 @@
-# dbt BigQuery integration tests
+# dbt integration tests
 
-This dbt project exercises the BigQuery driver with real models, seeds, snapshots, tests and adapter
-operations. dbt has two BigQuery drivers of its own, one from ADBC Driver Foundry and one that it
-calls canonical. The runner can also execute the project with the canonical driver and compare the
-resulting tables and metadata.
+This dbt project tests the driver with models, seeds, snapshots, tests and adapter operations that
+run against BigQuery. `run.py` builds [dbt with this driver](../../tools/dbt-build/README.md), runs
+the project and checks the resulting tables.
 
-## Run the suite
+It can also run the project with dbt's own driver and compare the results. dbt has two: one from
+ADBC Driver Foundry, which it uses by default, and one that it calls canonical. The comparison uses
+the canonical driver unless `DBT_ADBC_BIGQUERY_USE_FOUNDRY=1` is set.
 
-From the repository root, install Rust, uv and `protoc`. Configure Application Default Credentials
-with dataset and job access and read, write and delete access to the scratch bucket.
+## Running
+
+You need Rust, uv and `protoc`, and [Application Default Credentials](../../docs/AUTHENTICATION.md)
+that may create datasets, run jobs, and read, write and delete objects in a Cloud Storage bucket.
+The first run builds dbt, which takes a while. From the repository root:
 
 ```sh
 export BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT=my-test-project
 uv run --directory integration/dbt --locked run.py
-uv run --directory integration/dbt --locked run.py --compare
 ```
 
-The runner builds the driver and [patched dbt](../../tools/dbt-build/README.md), and checks which
-driver dbt loads. `--compare` runs the project with both drivers. Use `--upstream-adbc` to run only
-the canonical driver, or dbt's Foundry driver if `DBT_ADBC_BIGQUERY_USE_FOUNDRY=1` is set. Use
-`--dbt-archive PATH` to test an existing build. Release archives exercise the first-use driver
-download.
-
-| Setting | Default |
+| Option | Meaning |
 | --- | --- |
-| `DBT_BIGQUERY_LOCATION` | `US` |
-| `DBT_BIGQUERY_GCS_BUCKET` | `<project>-adbc-scratch` |
-| `DBT_BIGQUERY_COMPUTE_REGION` | `us-central1` |
-| `DBT_BIGQUERY_DATAPROC_CLUSTER` | `bigquery-adbc-integration-absent-cluster`. Use a nonexistent cluster to exercise submission failure. |
+| `--compare` | Run the project with this driver and with dbt's, and compare tables and metadata |
+| `--upstream-adbc` | Run the project with dbt's driver only |
+| `--dbt-archive PATH` | Use this build of dbt instead of making one. A release build also tests the download of the driver. |
+| `--keep-datasets` | Keep the datasets for inspection. Delete them yourself afterwards. |
 
-Each run creates its own datasets, named `bigquery_adbc_integration_<run>_<mode>` and labelled with
-the run, and deletes them when it succeeds, fails or is interrupted. Pass `--keep-datasets` to
-inspect them, then delete them yourself. Logs are in `integration/dbt/logs/` and phase artifacts in
-`integration/dbt/target/<mode>/phases/`.
+| Environment variable | Meaning | Default |
+| --- | --- | --- |
+| `DBT_BIGQUERY_LOCATION` | Location of the datasets | `US` |
+| `DBT_BIGQUERY_GCS_BUCKET` | Bucket for the Python model's source | `<project>-adbc-scratch` |
+| `DBT_BIGQUERY_COMPUTE_REGION` | Dataproc region | `us-central1` |
+| `DBT_BIGQUERY_DATAPROC_CLUSTER` | A cluster that does not exist, to test a refused submission | `bigquery-adbc-integration-absent-cluster` |
 
-## Coverage
+Each run creates its own datasets, named `bigquery_adbc_integration_<run>_<mode>`, and deletes them
+when it ends, also after a failure or Ctrl-C. Logs are in `integration/dbt/logs/`, and dbt's
+artifacts for each phase in `integration/dbt/target/<mode>/phases/`.
 
-[coverage.json](coverage.json) lists the expected nodes. The suite checks compiled artifacts,
-warehouse contents, types, partitioning, labels and adapter responses. It exercises forced REST
-pagination, Storage Read, authorized views, partition copies, a Cloud Storage upload and a rejected
-Dataproc submission. Successful Python models have mock coverage only.
-
-The comparison allows the canonical driver to lose precision and scale on the parameterized decimal
-seed column. Two fixtures also account for canonical-driver behavior:
-
-- The canonical driver can show a RANGE value but cannot build a model with a RANGE column. The
-  [shared model](models/known_issues/known_issues_current_range.sql) casts it to STRING.
-- Forced REST conversion of a non-null STRING exits the canonical dbt process. The
-  [adapter macro](macros/exotic/adapter_surface.sql) skips that pagination check in canonical mode.
-
-For offline runner tests, use:
+The tests of the runner itself need no credentials:
 
 ```sh
 uv run --directory integration/dbt --locked python -m unittest -q -b test_run
 ```
 
+## Coverage
+
+[coverage.json](coverage.json) lists the nodes that are expected to run. The suite checks compiled
+SQL, table contents, types, partitioning, labels and adapter responses, and reads results both as
+REST pages and with Storage Read. It covers authorized views, partition copies, an upload to Cloud
+Storage and a refused Dataproc submission. It does not run a Python model to completion. Only mock
+tests cover that.
+
+The comparison accepts three differences of the canonical driver:
+
+- It loses the precision and scale of the seed column with a parameterized decimal type.
+- It can show a RANGE value but cannot build a model with a RANGE column, so the
+  [shared model](models/known_issues/known_issues_current_range.sql) casts the value to STRING.
+- dbt exits when that driver converts a non-null STRING from a REST page, so the
+  [adapter macro](macros/exotic/adapter_surface.sql) skips the pagination check for it.
+
 ## Benchmarks
 
-[benchmark.py](benchmark.py) times builds with alternating drivers on generated datasets, all on the
-patched dbt build this suite uses. [benchmark_metadata.py](benchmark_metadata.py) compares BigQuery
-metadata views. Commands, workload settings and recorded results are in the
-[performance guide](../../docs/PERFORMANCE.md#dbt-builds).
+[benchmark.py](benchmark.py) compares the build times of the drivers, and
+[benchmark_metadata.py](benchmark_metadata.py) the speed of BigQuery's metadata views. Commands and
+results are in the [performance guide](../../docs/PERFORMANCE.md#dbt-builds).

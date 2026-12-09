@@ -1,55 +1,59 @@
-# dbt-bigquery-adbc build tools
+# Building dbt-bigquery-adbc
 
-`build.sh` builds dbt at a pinned revision with bigquery-adbc as its BigQuery driver. The
-executable is named `dbt-bigquery-adbc` and can share an installation prefix with stock dbt.
-For release installation and profile setup, see the [dbt guide](../../docs/DBT.md#installing).
+`build.sh` downloads the source of dbt at a fixed commit, applies the [patches](patches) that make
+it use this repository's driver for BigQuery, and builds an archive with the program
+`dbt-bigquery-adbc`. To install a released build, see the [dbt guide](../../docs/DBT.md#installing).
 
 ## Building
 
-Install rustup, uv, `protoc` and a C toolchain. Windows builds need Git Bash and Visual Studio's
-C++ tools. From the repository root:
+You need rustup, uv, curl, `protoc` and a C toolchain. From the repository root:
 
 ```sh
 tools/dbt-build/build.sh
 ```
 
-The script works in `target/dbt-build/` and writes a platform archive to `dist/`. It runs
-`dbt debug` with the [smoke profile](smoke/profiles.yml) to verify driver selection.
+The last line of the output is the path of the archive, which is in `dist/`. Before packing it, the
+script runs `dbt debug` with a [profile that cannot connect](smoke/profiles.yml) and checks that the
+error comes from this driver.
 
-| Build | Driver resolution |
-| --- | --- |
-| Clean release tag | Embeds the published driver asset's SHA-256. The first BigQuery connection downloads the library from that release and verifies it. Publish the driver asset before building dbt. |
-| Other commits | Packages the library under `lib/bigquery-adbc/`. Keep that directory with the installed executable. |
+Where the built program finds the driver depends on the commit you build:
 
-Use `--driver-archive PATH` to supply a native archive for a non-release build (required on
-Windows). `--driver-url URL` exercises the release download using another location. Set
-`--work-dir DIR` and `--output-dir DIR` to change the build and archive directories.
+- **An unmodified release tag**, such as `v0.8.0`: the script downloads the driver that this release
+  published and records its SHA-256 in the program. The program downloads the same file on its first
+  connection to BigQuery and verifies it. The driver must therefore be published before dbt is
+  built.
+- **Any other commit**: the script builds the driver and puts it in the archive, under
+  `lib/bigquery-adbc/`. Keep that directory beside the program.
 
-## Switching to dbt's driver
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--driver-archive PATH` | Take the driver and its license notices from this [native archive](../../docs/MAINTAINING.md#packaging). A release build takes only the notices. | Builds the driver |
+| `--driver-url URL` | Build as for a release, with the driver at this address | The release's address, for a release tag |
+| `--output-dir DIR` | Where to put the archive | `dist/` |
+| `--work-dir DIR` | Where to build. Keep it to make the next build faster. | `target/dbt-build/` |
 
-Set `BIGQUERY_ADBC_USE_DBT_DRIVER=1` for one process to use stock dbt's driver selection,
-including `DBT_ADBC_BIGQUERY_USE_FOUNDRY`. The two libraries have separate cache entries.
-Look for `BigQuery driver resolved:` in `dbt.log` to confirm which loaded.
+On Windows, run the script in Git Bash with Visual Studio's C++ tools installed. A build of a commit
+that is not a release needs `--driver-archive` there.
 
-```sh
-dbt-bigquery-adbc build
-BIGQUERY_ADBC_USE_DBT_DRIVER=1 dbt-bigquery-adbc build
-```
+## Testing a build
 
-## Testing and updating dbt
-
-Pass the built archive to the [live integration suite](../../integration/dbt/README.md):
+The [dbt test suite](../../integration/dbt/README.md) runs a project against BigQuery. Give it the
+archive to test exactly what you built:
 
 ```sh
 uv run --directory integration/dbt --locked run.py --dbt-archive /absolute/path/to/archive
 ```
 
-To update the dbt pin, change `DBT_COMMIT` in [build.sh](build.sh), rebase the [patches](patches)
-and refresh [Cargo.lock](Cargo.lock) from the fetched dbt checkout. Rerun the integration suite
-to check the options the new revision sends.
+## Moving to a newer dbt
 
-```sh
-cd target/dbt-build/dbt
-cargo update
-cp Cargo.lock ../../../tools/dbt-build/Cargo.lock
-```
+1. Set `DBT_COMMIT` in [build.sh](build.sh) and run the script. It stops if a patch no longer
+   applies or `Cargo.lock` is out of date. Update the [patches](patches) until they apply.
+2. dbt commits a `Cargo.lock` only for its releases, so this directory has its own. Refresh it from
+   the checkout that the script made:
+
+   ```sh
+   (cd target/dbt-build/dbt && cargo update)
+   cp target/dbt-build/dbt/Cargo.lock tools/dbt-build/Cargo.lock
+   ```
+
+3. Build again, and run the test suite to check the options that the new dbt sends to the driver.
