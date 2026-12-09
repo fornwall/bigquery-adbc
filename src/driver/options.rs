@@ -7,29 +7,25 @@ use adbc_core::error::Result;
 use adbc_core::options::{OptionDatabase, OptionValue};
 
 use super::BigQueryDatabase;
-use crate::config::endpoints::normalize_endpoint;
-use crate::config::external_account::{
-    SUBJECT_TOKEN_TYPES, impersonation_principal, invalid_impersonation_url, reject_malformed_request_url,
-    reject_workforce_pool_audience,
-};
+use crate::config::endpoints::{normalize_endpoint, parse_url};
+use crate::config::external_account::{SUBJECT_TOKEN_TYPES, impersonation_principal, reject_workforce_pool_audience};
 use crate::config::secret::Secret;
 use crate::config::{DatabaseConfig, ServiceEndpointKind, valid_service_account_principal};
-use crate::driver::uri::{parse_bigquery_uri, redact_uri};
+use crate::driver::uri::{parse_uri, redact_uri};
 use crate::duration::{format_go_duration, parse_impersonation_lifetime};
 use crate::error::{
     invalid_argument, not_found, option_get_refusal, option_not_set, option_set_refusal, unknown_or_wrong_type,
 };
 use crate::identifiers::{ProjectIdentifier, validate_dataset_id};
 use crate::options::{
-    AuthenticationType, BigQueryDatabaseOption, OptionKind, StringEnum as _, boolean_option, parse_boolean, parse_enum,
-    string_value,
+    BigQueryDatabaseOption, OptionKind, StringEnum as _, boolean_option, parse_boolean, parse_enum, string_value,
 };
 
 impl BigQueryDatabase {
     /// Validate URI options before replacing the configuration; a rejected URI changes nothing.
     fn set_uri(&mut self, uri: &str) -> Result<()> {
         let mut staged = DatabaseConfig::default();
-        for (option, value) in parse_bigquery_uri(uri)? {
+        for (option, value) in parse_uri(uri)? {
             apply_option(&mut staged, option, option.as_str(), value)
                 // The rejection names the option, which a caller who only set a URI never set.
                 .map_err(|mut error| {
@@ -39,52 +35,50 @@ impl BigQueryDatabase {
         }
         staged.endpoint_from_uri = true;
         staged.credentials_from_uri = staged.credentials.is_some();
+        // A value that its own option does not give back must not be in the URI either.
+        let uri = redact_uri(uri, |option| read_option(&staged, option).is_ok());
+        self.uri = Some(Secret::from(uri));
         self.config = staged;
-        // Never retain credentials in the read-back URI.
-        self.uri = Some(Secret::from(redact_uri(uri)));
         self.clients.take();
         Ok(())
     }
 }
 
-/// Apply one BigQuery database option to `config`, returning whether clients built from the
-/// previous configuration are now stale.
+/// Whether clients built before `option` was set keep serving new connections.
+fn keeps_clients(option: BigQueryDatabaseOption) -> bool {
+    use BigQueryDatabaseOption as O;
+    matches!(
+        option,
+        O::ProjectId | O::DatasetId | O::Location | O::SkipHiddenDatasets | O::SkipQueryResultTables
+    )
+}
+
+/// Apply one BigQuery database option to `config`.
 ///
 /// An option set to the empty string clears its value, so `config` never holds an empty string.
-fn apply_option(config: &mut DatabaseConfig, option: BigQueryDatabaseOption, key: &str, value: String) -> Result<bool> {
+fn apply_option(config: &mut DatabaseConfig, option: BigQueryDatabaseOption, key: &str, value: String) -> Result<()> {
     use BigQueryDatabaseOption as O;
+    use ServiceEndpointKind as Service;
     match option {
-        O::Endpoint | O::StorageEndpoint | O::GcsEndpoint | O::DataprocEndpoint | O::VertexEndpoint => {
-            let kind = service_endpoint(option);
-            config.endpoints.set(kind, normalize_endpoint(value, key)?);
-            if kind == ServiceEndpointKind::BigQuery {
-                config.endpoint_from_uri = false;
-            }
+        O::Endpoint => {
+            config.endpoints.set(Service::BigQuery, endpoint(key, &value)?);
+            config.endpoint_from_uri = false;
         }
-        // Project, dataset, location and the hidden-object filters affect new connections, not
-        // cached clients.
-        O::ProjectId => {
-            config.project_id = ProjectIdentifier::from_option(key, value)?;
-            return Ok(false);
-        }
+        O::StorageEndpoint => config.endpoints.set(Service::Storage, endpoint(key, &value)?),
+        O::GcsEndpoint => config.endpoints.set(Service::Gcs, endpoint(key, &value)?),
+        O::DataprocEndpoint => config.endpoints.set(Service::Dataproc, endpoint(key, &value)?),
+        O::VertexEndpoint => config.endpoints.set(Service::Vertex, endpoint(key, &value)?),
+        O::ProjectId => config.project_id = ProjectIdentifier::from_option(key, value)?,
         O::DatasetId => {
             validate_dataset_id(&format!("BigQuery option {key}"), &value)?;
             config.dataset_id = nonempty(value);
-            return Ok(false);
         }
         O::Location => {
             reject_whitespace(key, &value, "a location name such as US, EU, or us-central1")?;
             config.location = nonempty(value);
-            return Ok(false);
         }
-        O::SkipHiddenDatasets => {
-            config.hidden_objects.skip_hidden_datasets = parse_boolean(key, &value)?;
-            return Ok(false);
-        }
-        O::SkipQueryResultTables => {
-            config.hidden_objects.skip_query_result_tables = parse_boolean(key, &value)?;
-            return Ok(false);
-        }
+        O::SkipHiddenDatasets => config.hidden_objects.skip_hidden_datasets = parse_boolean(key, &value)?,
+        O::SkipQueryResultTables => config.hidden_objects.skip_query_result_tables = parse_boolean(key, &value)?,
         O::AllowUntrustedEndpoint => config.allow_untrusted_endpoint = parse_boolean(key, &value)?,
         O::AuthenticationType => config.authentication_type = parse_enum(key, &value)?,
         O::AuthenticationCredentials => {
@@ -99,50 +93,43 @@ fn apply_option(config: &mut DatabaseConfig, option: BigQueryDatabaseOption, key
         O::AuthenticationRefreshToken => config.user_authentication.refresh_token = nonempty(value),
         O::AuthenticationAccessToken => config.access_token = nonempty(value),
         O::AuthenticationAccessTokenEndpoint => {
-            reject_whitespace(key, &value, "a token endpoint URL")?;
+            reject_malformed_url(key, &value)?;
             config.user_authentication.access_token_endpoint = nonempty(value);
         }
-        O::AuthenticationQuotaProject => {
-            config.quota_project = ProjectIdentifier::from_option(key, value)?;
-        }
-        O::AuthenticationScopes => {
-            config.scopes = parse_comma_separated(key, &value, "OAuth scope URLs")?;
-        }
+        O::AuthenticationQuotaProject => config.quota_project = ProjectIdentifier::from_option(key, value)?,
+        O::AuthenticationScopes => config.scopes = parse_comma_separated(key, &value, "OAuth scope URLs")?,
         O::AuthenticationExternalAccountAudience => {
             reject_whitespace(key, &value, "a workload identity pool provider resource")?;
             reject_workforce_pool_audience(key, &value)?;
             config.external_account.audience = nonempty(value);
         }
         O::AuthenticationExternalAccountRequestUrl => {
-            reject_malformed_request_url(key, &value)?;
+            reject_malformed_url(key, &value)?;
             config.external_account.request_url = nonempty(value);
         }
-        O::AuthenticationExternalAccountRequestData => {
-            config.external_account.request_data = nonempty(value);
-        }
+        O::AuthenticationExternalAccountRequestData => config.external_account.request_data = nonempty(value),
         O::AuthenticationExternalAccountImpersonationUrl => {
             if !value.is_empty() && impersonation_principal(&value).is_none() {
-                return Err(invalid_impersonation_url(key));
+                return Err(invalid_argument(format!(
+                    "BigQuery option {key} must be the standard HTTPS IAM Credentials generateAccessToken URL for a \
+                     service account"
+                )));
             }
             config.external_account.impersonation_url = nonempty(value);
         }
         O::AuthenticationExternalAccountSubjectTokenType => {
             if !value.is_empty() && !SUBJECT_TOKEN_TYPES.contains(&value.as_str()) {
-                // Complete external-account documents support additional STS token types.
+                let [default, other] = SUBJECT_TOKEN_TYPES;
                 return Err(invalid_argument(format!(
-                    "BigQuery option {key} must be {:?} or {:?}; for another subject-token \
-                     type, set a complete external-account credential document as {} with \
-                     bigquery.auth_type {:?}",
-                    SUBJECT_TOKEN_TYPES[0],
-                    SUBJECT_TOKEN_TYPES[1],
-                    O::AuthenticationCredentials.as_str(),
-                    AuthenticationType::JsonCredentialString.as_str(),
+                    "BigQuery option {key} must be {default:?} or {other:?}; for another subject-token type, set a \
+                     complete external-account credential document as bigquery.auth.credentials with \
+                     bigquery.auth_type \"json_credential_string\""
                 )));
             }
             config.external_account.subject_token_type = nonempty(value);
         }
         O::AuthenticationExternalAccountTokenUrl => {
-            reject_whitespace(key, &value, "a token endpoint URL")?;
+            reject_malformed_url(key, &value)?;
             config.external_account.token_url = nonempty(value);
         }
         O::ImpersonationTargetPrincipal => {
@@ -180,20 +167,23 @@ fn apply_option(config: &mut DatabaseConfig, option: BigQueryDatabaseOption, key
             config.user_agent = nonempty(value);
         }
     }
-    Ok(true)
+    Ok(())
 }
 
 /// Report one BigQuery database option. An unset option is reported by its key, which is all a
 /// caller behind a driver manager has.
 fn read_option(config: &DatabaseConfig, option: BigQueryDatabaseOption) -> Result<String> {
     use BigQueryDatabaseOption as O;
+    use ServiceEndpointKind as Service;
     let user = &config.user_authentication;
     let external = &config.external_account;
     let impersonation = &config.impersonation;
     let value = match option {
-        O::Endpoint | O::StorageEndpoint | O::GcsEndpoint | O::DataprocEndpoint | O::VertexEndpoint => {
-            config.endpoints.get(service_endpoint(option))
-        }
+        O::Endpoint => config.endpoints.get(Service::BigQuery),
+        O::StorageEndpoint => config.endpoints.get(Service::Storage),
+        O::GcsEndpoint => config.endpoints.get(Service::Gcs),
+        O::DataprocEndpoint => config.endpoints.get(Service::Dataproc),
+        O::VertexEndpoint => config.endpoints.get(Service::Vertex),
         O::AuthenticationCredentials
         | O::AuthenticationClientSecret
         | O::AuthenticationRefreshToken
@@ -244,7 +234,8 @@ impl Optionable for BigQueryDatabase {
         match database_option_key(&key) {
             Some(option) => {
                 let value = string_value(key.as_ref(), value)?;
-                if apply_option(&mut self.config, option, key.as_ref(), value)? {
+                apply_option(&mut self.config, option, key.as_ref(), value)?;
+                if !keeps_clients(option) {
                     self.clients.take();
                 }
                 Ok(())
@@ -301,12 +292,29 @@ pub(crate) fn database_option_kind(key: &OptionDatabase) -> Option<OptionKind> {
     }
 }
 
-/// The service an endpoint option configures, for callers matching on the endpoint options.
-fn service_endpoint(option: BigQueryDatabaseOption) -> ServiceEndpointKind {
-    ServiceEndpointKind::ALL
-        .into_iter()
-        .find(|kind| kind.option() == option)
-        .expect("the caller matched an endpoint option")
+fn endpoint(key: &str, value: &str) -> Result<Option<String>> {
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let endpoint = normalize_endpoint(value).ok_or_else(|| {
+        invalid_argument(format!(
+            "BigQuery option {key} must be an HTTP or HTTPS endpoint with no path, such as \
+             https://bigquery.googleapis.com or localhost:9050 (value not echoed)"
+        ))
+    })?;
+    Ok(Some(endpoint))
+}
+
+/// Whether a URL may receive a credential depends on other options, and is checked when a
+/// connection is opened.
+fn reject_malformed_url(key: &str, value: &str) -> Result<()> {
+    if value.is_empty() || parse_url(value).is_some() {
+        return Ok(());
+    }
+    Err(invalid_argument(format!(
+        "BigQuery option {key} must be an absolute HTTP or HTTPS URL without user information, whitespace or a \
+         fragment (value not echoed)"
+    )))
 }
 
 /// A comma-separated list option, which is unset when empty.

@@ -141,7 +141,7 @@ fn impersonation_delegates_are_sent_as_iam_resource_names() {
     });
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
-    let credentials = crate::config::client::configure_impersonation(
+    let credentials = crate::config::credentials::configure_impersonation(
         google_cloud_auth::credentials::impersonated::Builder::new(impersonated_document(&endpoint)),
         &settings,
     )
@@ -196,7 +196,7 @@ fn impersonation_refreshes_with_default_and_explicit_lifetimes() {
             config.impersonation.lifetime = lifetime.map(Duration::from_secs);
         });
         crate::test_support::block_on_paused_clock(async {
-            let credentials = crate::config::client::configure_impersonation(
+            let credentials = crate::config::credentials::configure_impersonation(
                 google_cloud_auth::credentials::impersonated::Builder::new(impersonated_document(&endpoint)),
                 &settings,
             )

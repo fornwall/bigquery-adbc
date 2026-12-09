@@ -60,7 +60,7 @@ fn user_refresh_requests_send_the_configured_scope_subset() {
     }
 }
 
-/// Both places the auth library looks for an ADC file, each in a child process because ADC is
+/// Both places an ADC file can be, each in a child process because ADC is
 /// process-wide.
 #[test]
 fn user_adc_refresh_requests_send_only_explicit_scopes() {
@@ -186,23 +186,22 @@ fn assert_jwt_scopes(authorization: &str, expected: &str) {
     assert_eq!(actual, expected);
 }
 
-fn assert_database_scopes(authentication_type: &str, credential: Option<&str>) {
+fn assert_database_scopes(authentication_type: &str, credential: &str) {
     for (dbt_scopes, explicit_scopes, expected) in [
         ("", "", CLOUD_SCOPE),
         (DBT_SCOPES, "", DBT_SCOPES),
         (DBT_SCOPES, DRIVE_SCOPE, DRIVE_SCOPE),
     ] {
         let (endpoint, server) = capture_requests(vec![table_resource()]);
-        let mut options = vec![
+        read_table_schema(&[
             ("adbc.bigquery.sql.auth_type", authentication_type),
             ("adbc.bigquery.sql.project_id", "data-project"),
             ("adbc.bigquery.sql.api_endpoint", endpoint.as_str()),
             ("bigquery.allow_untrusted_endpoint", "true"),
             ("adbc.bigquery.sql.impersonate.scopes", dbt_scopes),
             ("bigquery.auth.scopes", explicit_scopes),
-        ];
-        options.extend(credential.map(|credential| ("adbc.bigquery.sql.auth_credentials", credential)));
-        read_table_schema(&options);
+            ("adbc.bigquery.sql.auth_credentials", credential),
+        ]);
         let requests = server.served(1);
         assert_jwt_scopes(requests[0].header("authorization").unwrap(), expected);
     }
@@ -216,29 +215,8 @@ fn dbt_scopes_reach_service_account_file_and_string_tokens() {
         ("adbc.bigquery.sql.auth_type.json_credential_string", document.as_str()),
         ("adbc.bigquery.sql.auth_type.json_credential_file", file.path()),
     ] {
-        assert_database_scopes(authentication_type, Some(credential));
+        assert_database_scopes(authentication_type, credential);
     }
-}
-
-/// ADC is process-wide, so only a child process receives the synthetic credential environment.
-#[test]
-fn dbt_scopes_reach_service_account_adc_tokens() {
-    if std::env::var_os(ADC_CHILD).is_some() {
-        assert_database_scopes("adbc.bigquery.sql.auth_type.auth_bigquery", None);
-        return;
-    }
-    let file = TemporaryFile::new("dbt-adc-scopes", signing_key());
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "config::tests::scopes::dbt_scopes_reach_service_account_adc_tokens",
-        ])
-        .env(ADC_CHILD, "1")
-        .env("GOOGLE_APPLICATION_CREDENTIALS", file.path())
-        .env_remove("GOOGLE_CLOUD_QUOTA_PROJECT")
-        .status()
-        .unwrap();
-    assert!(status.success());
 }
 
 /// The source credential needs IAM access, even when the impersonated target only needs Drive.
@@ -252,9 +230,7 @@ fn impersonation_target_scopes_do_not_restrict_source_tokens() {
         settings.impersonation.target_principal = Some(Arc::from("target@example.com"));
         settings.impersonation.scopes = vec![Arc::from(DRIVE_SCOPE)];
         settings.scopes = explicit.into_iter().map(Arc::from).collect();
-        let (source, _) =
-            crate::config::credentials::build_json_credentials(&settings, settings.credentials.as_deref().unwrap())
-                .unwrap();
+        let (source, _) = crate::config::credentials::base_credentials(&settings).unwrap();
         let CacheableResource::New { data, .. } = runtime.block_on(source.headers(http::Extensions::new())).unwrap()
         else {
             panic!("expected fresh source headers")

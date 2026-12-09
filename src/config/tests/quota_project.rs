@@ -1,7 +1,5 @@
 //! Explicit quota-project precedence at the authenticated HTTP request boundary.
 
-use google_cloud_auth::credentials::CacheableResource;
-use http::Extensions;
 use serde_json::json;
 
 use super::*;
@@ -43,7 +41,7 @@ fn assert_adc_quota_projects() {
                     }),
                 };
                 // Only this isolated child uses the fixture ADC file, so each connection can
-                // exercise SDK discovery with a different credential type and mock endpoint.
+                // exercise discovery with a different credential type and mock endpoint.
                 std::fs::write(&path, document.to_string()).unwrap();
                 let mut options = vec![
                     ("adbc.bigquery.sql.project_id", "data-project"),
@@ -100,43 +98,4 @@ fn explicit_adc_quota_project_overrides_environment_on_requests() {
         };
         assert!(child.status().unwrap().success(), "ambient={ambient:?}");
     }
-}
-
-/// Rewriting a header must leave SDK token refresh and cache validation intact.
-#[test]
-fn quota_override_preserves_refresh_cache_tags_and_universe() {
-    let (endpoint, server) = capture_requests(["first-token", "refreshed-token"].map(token_grant).into());
-    crate::test_support::block_on_paused_clock(async {
-        let mut document = authorized_user_json();
-        document["quota_project_id"] = json!("ambient-quota");
-        let source = google_cloud_auth::credentials::user_account::Builder::new(document)
-            .with_token_uri(format!("{endpoint}/token"))
-            .build()
-            .unwrap();
-        let credentials = crate::config::credentials::override_quota_project(source, "profile-quota").unwrap();
-        assert_eq!(credentials.universe_domain().await.as_deref(), Some("googleapis.com"));
-        let CacheableResource::New { entity_tag, data } = credentials.headers(Extensions::new()).await.unwrap() else {
-            panic!("expected initial headers")
-        };
-        assert_eq!(data["x-goog-user-project"], "profile-quota");
-        assert_eq!(data[http::header::AUTHORIZATION], "Bearer first-token");
-        let mut extensions = Extensions::new();
-        extensions.insert(entity_tag.clone());
-        assert!(matches!(
-            credentials.headers(extensions.clone()).await.unwrap(),
-            CacheableResource::NotModified
-        ));
-        tokio::time::advance(Duration::from_secs(3_601)).await;
-        let CacheableResource::New {
-            entity_tag: refreshed,
-            data,
-        } = credentials.headers(extensions).await.unwrap()
-        else {
-            panic!("expected refreshed headers")
-        };
-        assert_ne!(entity_tag, refreshed);
-        assert_eq!(data["x-goog-user-project"], "profile-quota");
-        assert_eq!(data[http::header::AUTHORIZATION], "Bearer refreshed-token");
-    });
-    server.served(2);
 }

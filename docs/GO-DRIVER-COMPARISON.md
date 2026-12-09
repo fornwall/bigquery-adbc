@@ -173,7 +173,7 @@ temporary file or to a custom logger.
 | Scopes without a target principal | [Apply to the credentials](AUTHENTICATION.md#authentication-scopes), except user credentials from ADC or JSON | Need a target. The fork applies them to the credentials, and Go's library drops them when it refreshes those user credentials. |
 | Impersonated tokens | Always refreshed | Not refreshed if a lifetime is set |
 | Impersonation source and quota project | As configured. Unused credentials and anonymous impersonation are refused. | Can silently use ambient credentials, except in the fork, and drop the quota project |
-| Permanently refused credentials | Rebuilt, rereading ADC if it is still the same kind | ADC is read once for each connection |
+| Permanently refused credentials | Rebuilt, rereading an ADC file but never changing to another source | ADC is read once for each connection |
 | JSON credential types | Four. Workforce user files work only through ADC. | Also `external_account_authorized_user` |
 | Credential files | At most 1 MiB, and errors leave out the path | Read whole, and errors quote the path |
 | Internationalized host names | Must be written in Punycode | Converted |

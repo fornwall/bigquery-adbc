@@ -70,6 +70,9 @@ The driver looks in this order:
    `%APPDATA%\gcloud\application_default_credentials.json` on Windows.
 3. The metadata server of the Google Cloud machine, container or function it runs on.
 
+Connecting fails if the variable names a missing file, or if the file found cannot be used. The
+driver does not go on to the next source, which could be another identity.
+
 ### JSON credentials
 
 A service account key is the usual JSON credential.
@@ -88,7 +91,7 @@ connection = dbapi.connect(
 
 The document's `type` must be `service_account`, `authorized_user`, `impersonated_service_account`
 or `external_account`. Set `bigquery.auth.credentials_type` to refuse any type but the one you
-expect. A file can be at most 1 MiB and its path at most 4,096 bytes.
+expect. A file can be at most 1 MiB.
 
 ### User OAuth
 
@@ -183,8 +186,7 @@ the impersonated token. When only `bigquery.impersonate.scopes` is set:
 - Without a target principal, it also applies to the credentials themselves. Scopes alone do not
   turn impersonation on. User credentials from ADC or a JSON document are the exception. They ignore
   it and keep the scopes the user consented to.
-- With a target principal, the credentials keep their default scopes. The exception is
-  `external_account` configured through options, which uses the impersonation scopes for both.
+- With a target principal, the credentials keep their default scopes.
 
 `temporary_access_token` and `anonymous` request no token and reject `bigquery.auth.scopes`.
 
@@ -209,10 +211,11 @@ REST endpoint, always over HTTPS.
 
 - Parameter names are case-sensitive. Percent-encode values: `&` is `%26`, and a literal `+` is
   `%2B` because `+` means a space.
-- An unknown, repeated or conflicting parameter returns `INVALID_ARGUMENT`. So do user information
-  (`user@host`), a fragment and extra path segments.
-- Options set alongside a URI override it. Setting the `uri` option again discards the earlier
-  configuration.
+- An unknown or repeated parameter returns `INVALID_ARGUMENT`. So do user information
+  (`user@host`), a fragment and extra path segments. An empty parameter counts as unset.
+- Options set alongside a URI override it, and can supply a secret that the URI leaves out. Whether
+  the credentials are complete is checked when a connection opens.
+- Setting the `uri` option again discards the earlier configuration.
 - Reading the `uri` option back returns it with its credentials redacted.
 
 ## Emulators and other endpoints

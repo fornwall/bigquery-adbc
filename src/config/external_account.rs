@@ -20,11 +20,10 @@ use google_cloud_auth::credentials::subject_token::{
 use google_cloud_auth::errors::SubjectTokenProviderError;
 use google_cloud_gax::retry_policy::{AlwaysRetry, RetryPolicyExt};
 
-use super::endpoints::{parse_credential_url, parse_url};
-use super::rejections::required_option;
+use super::credentials::{base_exchange, scope_list, with};
+use super::endpoints::parse_url;
 use super::{DatabaseConfig, Secret};
 use crate::error::{driver_defect, invalid_argument};
-use crate::options::{AuthenticationType, BigQueryDatabaseOption};
 
 /// The two subject-token types the form-POST supplier can produce, the first being the default:
 /// a JWT, or the opaque access token an identity provider such as Okta returns for a
@@ -48,29 +47,6 @@ pub(crate) struct ExternalAccountConfig {
     pub(crate) token_url: Option<Arc<str>>,
 }
 
-impl ExternalAccountConfig {
-    pub(super) fn values(&self) -> [(Option<&str>, BigQueryDatabaseOption); 6] {
-        use BigQueryDatabaseOption as O;
-        [
-            (self.audience.as_deref(), O::AuthenticationExternalAccountAudience),
-            (self.request_url.as_deref(), O::AuthenticationExternalAccountRequestUrl),
-            (
-                self.request_data.as_deref(),
-                O::AuthenticationExternalAccountRequestData,
-            ),
-            (
-                self.impersonation_url.as_deref(),
-                O::AuthenticationExternalAccountImpersonationUrl,
-            ),
-            (
-                self.subject_token_type.as_deref(),
-                O::AuthenticationExternalAccountSubjectTokenType,
-            ),
-            (self.token_url.as_deref(), O::AuthenticationExternalAccountTokenUrl),
-        ]
-    }
-}
-
 /// Refuses a workforce-pool audience, which this option family cannot complete an exchange for:
 /// STS requires the workforce pool user project, and no `bigquery.auth.external_account.*` option
 /// carries it. Matched as upstream's `is_valid_workforce_pool_audience` matches it, by the
@@ -82,55 +58,42 @@ pub(crate) fn reject_workforce_pool_audience(key: &str, audience: &str) -> Resul
     Err(invalid_argument(format!(
         "BigQuery option {key} names a workforce pool, whose token exchange needs a \
          workforce_pool_user_project that no bigquery.auth.external_account option sets; supply \
-         the complete external-account credential document as {} with bigquery.auth_type {:?}",
-        BigQueryDatabaseOption::AuthenticationCredentials.as_str(),
-        AuthenticationType::JsonCredentialString.as_str(),
+         the complete external-account credential document as bigquery.auth.credentials with \
+         bigquery.auth_type \"json_credential_string\""
     )))
 }
 
-/// Refuses a `request_url` that is not a URL at all, where the option is set, without echoing it.
-///
-/// Only the shape: whether HTTP is permitted depends on `bigquery.allow_untrusted_endpoint`,
-/// which may be set later, so [`parse_request_url`] checks that when credentials are built.
-pub(crate) fn reject_malformed_request_url(key: &str, value: &str) -> Result<()> {
-    if value.is_empty() || parse_credential_url(value).is_some() {
-        return Ok(());
-    }
-    Err(invalid_argument(format!(
-        "BigQuery option {key} must be an absolute HTTP or HTTPS URL without user information \
-         or a fragment"
-    )))
-}
-
-pub(super) fn build_external_account_credentials(settings: &DatabaseConfig) -> Result<(Credentials, Option<Arc<str>>)> {
+/// The credentials of `bigquery.auth.external_account.*`, and the service account they act as, if
+/// any.
+pub(super) fn external_account_credentials(settings: &DatabaseConfig) -> Result<(Credentials, Option<Arc<str>>)> {
     let (builder, principal) = external_account_builder(settings)?;
-    let credentials = builder.build().map_err(|_| {
-        use BigQueryDatabaseOption as O;
-        invalid_argument(format!(
-            "the Google auth library could not build BigQuery external-account credentials from \
-             {}, {} and {}; check their values",
-            O::AuthenticationExternalAccountAudience.as_str(),
-            O::AuthenticationExternalAccountSubjectTokenType.as_str(),
-            O::AuthenticationExternalAccountTokenUrl.as_str(),
-        ))
-    })?;
-    Ok((credentials, principal))
+    let build = |builder: ProgrammaticBuilder| {
+        builder.build().map_err(|_| {
+            invalid_argument(
+                "the Google auth library could not build external-account credentials from BigQuery options \
+                 bigquery.auth.external_account.audience, bigquery.auth.external_account.subject_token_type and \
+                 bigquery.auth.external_account.token_url; check their values",
+            )
+        })
+    };
+    let rebuilt = settings.clone();
+    let rebuild = move || build(external_account_builder(&rebuilt)?.0);
+    Ok((base_exchange(settings, build(builder)?, rebuild), principal))
 }
 
-/// The configured builder, and the principal its impersonation URL names.
-fn external_account_builder<'a>(settings: &'a DatabaseConfig) -> Result<(ProgrammaticBuilder, Option<Arc<str>>)> {
-    use BigQueryDatabaseOption as O;
+/// The configured builder, and the service account its impersonation URL names.
+fn external_account_builder(settings: &DatabaseConfig) -> Result<(ProgrammaticBuilder, Option<Arc<str>>)> {
+    use ProgrammaticBuilder as Builder;
 
     let config = &settings.external_account;
-    let require = |value: Option<&'a str>, option| required_option(value, option, AuthenticationType::ExternalAccount);
-    let audience = require(config.audience.as_deref(), O::AuthenticationExternalAccountAudience)?;
-    let request_url = require(
+    let audience = settings.required(config.audience.as_deref(), "bigquery.auth.external_account.audience")?;
+    let request_url = settings.required(
         config.request_url.as_deref(),
-        O::AuthenticationExternalAccountRequestUrl,
+        "bigquery.auth.external_account.request_url",
     )?;
-    let request_data = require(
+    let request_data = settings.required(
         config.request_data.as_deref(),
-        O::AuthenticationExternalAccountRequestData,
+        "bigquery.auth.external_account.request_data",
     )?;
     let request_url = parse_request_url(request_url, settings.allow_untrusted_endpoint)?;
     let client = reqwest::Client::builder()
@@ -150,7 +113,7 @@ fn external_account_builder<'a>(settings: &'a DatabaseConfig) -> Result<(Program
         request_url,
         request_data: Bytes::copy_from_slice(request_data.as_bytes()),
     };
-    let mut builder = ProgrammaticBuilder::new(Arc::new(provider))
+    let builder = Builder::new(Arc::new(provider))
         .with_audience(audience)
         .with_subject_token_type(config.subject_token_type.as_deref().unwrap_or(SUBJECT_TOKEN_TYPES[0]))
         // The SDK filters permanent credential errors before applying this policy. Its default
@@ -160,43 +123,29 @@ fn external_account_builder<'a>(settings: &'a DatabaseConfig) -> Result<(Program
                 .with_attempt_limit(3)
                 .with_time_limit(Duration::from_secs(30)),
         );
-    // Only when configured: upstream's default substitutes the credential's universe domain.
-    if let Some(token_url) = config.token_url.as_deref() {
-        builder = builder.with_token_url(token_url);
-    }
-    if let Some(project) = settings.quota_project.as_deref() {
-        builder = builder.with_quota_project_id(project);
-    }
-    // `bigquery.auth.scopes` wins; `bigquery.impersonate.scopes` is the fallback dbt 2.0
-    // WIF profiles set.
-    let scopes = if settings.scopes.is_empty() {
-        &settings.impersonation.scopes
-    } else {
-        &settings.scopes
+    let builder = with(builder, config.token_url.as_deref(), Builder::with_token_url);
+    let builder = with(
+        builder,
+        settings.quota_project.as_deref(),
+        Builder::with_quota_project_id,
+    );
+    let builder = with(builder, scope_list(settings.configured_scopes()), Builder::with_scopes);
+    let Some(url) = config.impersonation_url.as_deref() else {
+        return Ok((builder, None));
     };
-    if !scopes.is_empty() {
-        builder = builder.with_scopes(scopes.iter().map(AsRef::<str>::as_ref));
-    }
-    let mut principal = None;
-    if let Some(url) = config.impersonation_url.as_deref() {
-        let (encoded, decoded) = impersonation_principal(url)
-            .ok_or_else(|| invalid_impersonation_url(O::AuthenticationExternalAccountImpersonationUrl.as_str()))?;
-        builder = builder.with_target_principal(encoded);
-        principal = Some(Arc::from(decoded.as_ref()));
-    }
-    Ok((builder, principal))
+    let (encoded, decoded) = impersonation_principal(url)
+        .ok_or_else(|| driver_defect(format_args!("an external-account impersonation URL was not validated")))?;
+    Ok((builder.with_target_principal(encoded), Some(decoded.into())))
 }
 
 fn parse_request_url(value: &str, allow_untrusted: bool) -> Result<reqwest::Url> {
-    parse_credential_url(value)
+    parse_url(value)
         .filter(|url| url.scheme() == "https" || allow_untrusted)
         .ok_or_else(|| {
-            invalid_argument(format!(
-                "BigQuery option {} must be an absolute HTTPS URL without user information or a \
-                 fragment; HTTP requires {}=true",
-                BigQueryDatabaseOption::AuthenticationExternalAccountRequestUrl.as_str(),
-                BigQueryDatabaseOption::AllowUntrustedEndpoint.as_str(),
-            ))
+            invalid_argument(
+                "BigQuery option bigquery.auth.external_account.request_url must be an absolute HTTPS URL without \
+                 user information or a fragment; HTTP requires bigquery.allow_untrusted_endpoint=true",
+            )
         })
 }
 
@@ -211,14 +160,6 @@ pub(crate) fn impersonation_principal(value: &str) -> Option<(&str, Cow<'_, str>
     let principal = value.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?;
     let decoded = percent_encoding::percent_decode_str(principal).decode_utf8().ok()?;
     super::valid_service_account_principal(&decoded).then_some((principal, decoded))
-}
-
-/// Refuses an `impersonation_url` [`impersonation_principal`] cannot read, naming `key`.
-pub(crate) fn invalid_impersonation_url(key: &str) -> adbc_core::error::Error {
-    invalid_argument(format!(
-        "BigQuery option {key} must be the standard HTTPS IAM Credentials generateAccessToken URL \
-         for a service account"
-    ))
 }
 
 struct IdentityProvider {

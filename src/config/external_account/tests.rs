@@ -143,61 +143,6 @@ fn external_account_posts_opaque_form_exchanges_jwt_and_shares_cached_headers() 
 }
 
 #[test]
-fn external_account_requires_discrete_inputs_and_rejects_unused_ones() {
-    use BigQueryDatabaseOption as O;
-    for option in [
-        O::AuthenticationExternalAccountAudience,
-        O::AuthenticationExternalAccountRequestUrl,
-        O::AuthenticationExternalAccountRequestData,
-    ] {
-        let mut settings = settings("https://idp.example");
-        match option {
-            O::AuthenticationExternalAccountAudience => settings.external_account.audience = None,
-            O::AuthenticationExternalAccountRequestUrl => {
-                settings.external_account.request_url = None;
-            }
-            O::AuthenticationExternalAccountRequestData => {
-                settings.external_account.request_data = None;
-            }
-            _ => unreachable!("only the three required options are dropped above"),
-        }
-        let error = external_account_builder(&settings).err().unwrap();
-        assert_failure(&error, Status::InvalidArguments, &[option.as_str()]);
-    }
-    for (value, option) in settings("https://idp.example").external_account.values() {
-        let mut config = DatabaseConfig::default();
-        match option {
-            O::AuthenticationExternalAccountAudience => {
-                config.external_account.audience = value.map(Arc::from);
-            }
-            O::AuthenticationExternalAccountRequestUrl => {
-                config.external_account.request_url = value.map(Secret::from);
-            }
-            O::AuthenticationExternalAccountRequestData => {
-                config.external_account.request_data = value.map(Secret::from);
-            }
-            O::AuthenticationExternalAccountImpersonationUrl => {
-                config.external_account.impersonation_url = Some(Arc::from(
-                    "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/test@example.iam.gserviceaccount.com:generateAccessToken",
-                ));
-            }
-            // The two STS options are unset in `settings`, so each gets a value here: every
-            // external-account option must be refused under another authentication type.
-            O::AuthenticationExternalAccountSubjectTokenType => {
-                config.external_account.subject_token_type = Some(Arc::from(SUBJECT_TOKEN_TYPES[1]));
-            }
-            O::AuthenticationExternalAccountTokenUrl => {
-                config.external_account.token_url = Some(Arc::from("https://sts.googleapis.com/v1/token"));
-            }
-            _ => unreachable!("every external-account option is covered above"),
-        }
-        let error = config.validate_authentication().unwrap_err();
-        assert_failure(&error, Status::InvalidArguments, &[option.as_str()]);
-        assert_message_omits(&error, &[REQUEST_DATA]);
-    }
-}
-
-#[test]
 fn external_account_validates_urls_without_echoing_credentials() {
     for value in [
         "not-a-url-secret",
@@ -447,37 +392,39 @@ fn external_account_refreshes_subject_and_google_tokens_without_rebuilding_crede
     assert_eq!(form_fields(&requests[3])["subject_token"], "refreshed-subject");
 }
 
-/// The subject-token type and the STS endpoint are defaults rather than constants: an identity
-/// provider answering a client-credentials grant (Okta, PingFederate) returns an opaque access
-/// token, not a JWT, and upstream's STS default substitutes the credential's universe domain.
+/// Some identity providers return an opaque access token rather than a JWT. The scopes are those of
+/// any other credential: with a service account to impersonate, `bigquery.impersonate.scopes` are that
+/// account's, and would leave this token unable to impersonate it.
 #[test]
-fn an_opaque_subject_token_type_and_a_scope_list_reach_the_token_exchange() {
-    let (endpoint, server) = capture_requests(vec![
-        ok(json!({"access_token":"idp.opaque-token"})),
-        (200, sts_response()),
-    ]);
+fn the_token_exchange_names_the_token_type_and_scopes() {
+    const DRIVE: &str = "https://www.googleapis.com/auth/drive";
+    const BIGQUERY: &str = "https://www.googleapis.com/auth/bigquery";
     let runtime = crate::runtime::new_runtime().unwrap();
-    runtime.block_on(async {
+    for (scopes, target, expected) in [
+        (None, None, BIGQUERY),
+        (Some(DRIVE), None, DRIVE),
+        (Some(DRIVE), Some("target@example.com"), DRIVE),
+        (
+            None,
+            Some("target@example.com"),
+            "https://www.googleapis.com/auth/cloud-platform",
+        ),
+    ] {
+        let idp = ok(json!({"access_token": "idp.opaque-token"}));
+        let (endpoint, server) = capture_requests(vec![idp, (200, sts_response())]);
         let mut settings = settings(&endpoint);
         settings.external_account.subject_token_type = Some(Arc::from(SUBJECT_TOKEN_TYPES[1]));
-        // `bigquery.impersonate.scopes` is the fallback for a dbt 2.0 profile that sets only
-        // it; `bigquery.auth.scopes` wins when both are set.
-        settings.impersonation.scopes = vec![Arc::from("https://www.googleapis.com/auth/bigquery")];
-        settings.scopes = vec![Arc::from("https://www.googleapis.com/auth/drive")];
-        credentials(&settings, &endpoint)
-            .headers(Extensions::new())
-            .await
-            .unwrap();
-    });
-    let requests = server.join().unwrap();
-    let [_, sts] = requests.as_slice() else {
-        panic!("expected IdP and STS requests")
-    };
-    let fields = form_fields(sts);
-    assert_eq!(fields["subject_token"], "idp.opaque-token");
-    assert_eq!(
-        fields["subject_token_type"],
-        "urn:ietf:params:oauth:token-type:access_token"
-    );
-    assert_eq!(fields["scope"], "https://www.googleapis.com/auth/drive");
+        settings.scopes = scopes.into_iter().map(Arc::from).collect();
+        settings.impersonation.scopes = vec![Arc::from(BIGQUERY)];
+        settings.impersonation.target_principal = target.map(Arc::from);
+        runtime.block_on(async {
+            let credentials = credentials(&settings, &endpoint);
+            credentials.headers(Extensions::new()).await.unwrap();
+        });
+        let requests = server.served(2);
+        let fields = form_fields(&requests[1]);
+        assert_eq!(fields["subject_token"], "idp.opaque-token");
+        assert_eq!(fields["subject_token_type"], SUBJECT_TOKEN_TYPES[1]);
+        assert_eq!(fields["scope"], expected, "{scopes:?} {target:?}");
+    }
 }

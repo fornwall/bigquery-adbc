@@ -196,7 +196,7 @@ fn rejected_option_values_name_their_key_and_the_accepted_form() {
         (
             Key::AuthenticationAccessTokenEndpoint,
             format!("https://example.com/ {SECRET}"),
-            "a token endpoint URL",
+            "an absolute HTTP or HTTPS URL",
         ),
         (
             Key::DatasetId,

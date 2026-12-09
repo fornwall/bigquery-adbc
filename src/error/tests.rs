@@ -109,6 +109,27 @@ fn structured_fields_and_sqlstate_follow_what_the_service_sent() {
     }
 }
 
+/// Only what trying again could fix is `IO`.
+#[test]
+fn an_unreadable_file_is_the_callers_mistake_unless_a_retry_could_help() {
+    use std::io::ErrorKind as Kind;
+
+    for (kind, expected) in [
+        (Kind::NotFound, Status::InvalidArguments),
+        (Kind::PermissionDenied, Status::InvalidArguments),
+        (Kind::IsADirectory, Status::InvalidArguments),
+        (Kind::NotADirectory, Status::InvalidArguments),
+        (Kind::InvalidFilename, Status::InvalidArguments),
+        (Kind::InvalidInput, Status::InvalidArguments),
+        (Kind::InvalidData, Status::InvalidArguments),
+        (Kind::Interrupted, Status::IO),
+        (Kind::TimedOut, Status::IO),
+    ] {
+        let failure = unreadable_file("unreadable".to_owned(), &kind.into());
+        assert_eq!(failure.status, expected, "{kind:?}");
+    }
+}
+
 /// An entry without a message keeps its `reason:` prefix, which dbt 2.0 matches on, and
 /// does not claim a job failed: REST rejections render their entries the same way.
 #[test]

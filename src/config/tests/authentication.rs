@@ -1,202 +1,136 @@
-//! Which options each authentication type accepts, and the refusals of the rest.
+//! Which options each `bigquery.auth_type` requires, accepts and refuses.
 
 use super::*;
+use crate::options::StringEnum as _;
+use crate::test_support::errors::{assert_failure, assert_message_omits};
 
-/// A JSON key configured without its authentication type must not fall through to Application
-/// Default Credentials and connect as the ambient identity. The credentials row also carries a
-/// non-default authentication type, so the assertion that the configured type is named in the
-/// refusal is exercised against one.
+fn connect(options: &[(&str, &str)]) -> adbc_core::error::Result<()> {
+    let options = options
+        .iter()
+        .map(|&(key, value)| (OptionDatabase::from(key), value.into()));
+    let database = crate::BigQueryDriver::try_new()
+        .unwrap()
+        .new_database_with_opts(options)
+        .unwrap();
+    database.new_connection().map(drop)
+}
+
+/// Ignoring a credential would connect as another identity than the caller configured.
 #[test]
-fn credential_options_without_their_authentication_type_are_rejected() {
-    for (option, required, apply) in [
+fn options_the_authentication_type_ignores_are_refused() {
+    const JSON: &[&str] = &["json_credential_file", "json_credential_string"];
+    const USER: &[&str] = &["user_authentication"];
+    const EXTERNAL: &[&str] = &["external_account"];
+    const TOKEN: &[&str] = &["temporary_access_token"];
+
+    let every_type: Vec<&str> = AuthenticationType::ALL.iter().map(|value| value.as_str()).collect();
+    let except = |refused: &[&str]| -> Vec<&str> {
+        let accepting = every_type.iter().copied().filter(|name| !refused.contains(name));
+        accepting.collect()
+    };
+    let exchanges = except(&["temporary_access_token", "anonymous"]);
+    let credentials = except(&["anonymous"]);
+    let account = "sa@project.iam.gserviceaccount.com";
+    let impersonation_url = IMPERSONATION_URL;
+    for (key, value, accepting) in [
+        ("bigquery.auth.credentials", "hunter2", JSON),
+        ("bigquery.auth.credentials_type", "service_account", JSON),
+        ("bigquery.auth.client_id", "hunter2", USER),
+        ("bigquery.auth.client_secret", "hunter2", USER),
+        ("bigquery.auth.refresh_token", "hunter2", USER),
+        ("bigquery.auth.access_token_endpoint", "https://hunter2.example", USER),
+        ("bigquery.auth.external_account.audience", "hunter2", EXTERNAL),
         (
-            "bigquery.auth.credentials",
-            "\"json_credential_file\" or \"json_credential_string\"",
-            (|config: &mut DatabaseConfig| {
-                config.authentication_type = AuthenticationType::Anonymous;
-                config.credentials = Some(Secret::from(r#"{"type":"service_account"}"#));
-            }) as fn(&mut DatabaseConfig),
+            "bigquery.auth.external_account.request_url",
+            "https://hunter2.example",
+            EXTERNAL,
+        ),
+        ("bigquery.auth.external_account.request_data", "hunter2", EXTERNAL),
+        (
+            "bigquery.auth.external_account.impersonation_url",
+            impersonation_url,
+            EXTERNAL,
         ),
         (
-            "bigquery.auth.credentials_type",
-            "\"json_credential_file\" or \"json_credential_string\"",
-            |config| {
-                config.credentials_type = Some(CredentialsType::ServiceAccount);
-            },
+            "bigquery.auth.external_account.subject_token_type",
+            "urn:ietf:params:oauth:token-type:jwt",
+            EXTERNAL,
         ),
-        ("bigquery.auth.client_id", "\"user_authentication\"", |config| {
-            config.user_authentication.client_id = Some(Arc::from("id"));
-        }),
-        ("bigquery.auth.client_secret", "\"user_authentication\"", |config| {
-            config.user_authentication.client_secret = Some(Secret::from("secret"));
-        }),
-        ("bigquery.auth.refresh_token", "\"user_authentication\"", |config| {
-            config.user_authentication.refresh_token = Some(Secret::from("token"));
-        }),
+        (
+            "bigquery.auth.external_account.token_url",
+            "https://hunter2.example",
+            EXTERNAL,
+        ),
+        ("bigquery.auth.access_token", "hunter2", TOKEN),
+        ("bigquery.auth.scopes", "hunter2", &exchanges),
+        ("bigquery.auth.quota_project", "hunter2", &credentials),
+        ("bigquery.impersonate.target_principal", account, &credentials),
+        ("bigquery.impersonate.delegates", account, &credentials),
+        ("bigquery.impersonate.scopes", "hunter2", &credentials),
+        ("bigquery.impersonate.lifetime", "30m", &credentials),
     ] {
-        let settings = settings(apply);
-        let error = ClientConfiguration::build(&settings).unwrap_err();
-        assert_eq!(error.status, Status::InvalidArguments, "{option}");
-        assert!(
-            error.message.contains(&format!("{option} is set"))
-                && error.message.contains(required)
-                && error.message.contains(settings.authentication_type.as_str()),
-            "{option}: {}",
-            error.message
-        );
+        for authentication_type in except(accepting) {
+            let error = connect(&[("bigquery.auth_type", authentication_type), (key, value)]).unwrap_err();
+            let selected = format!("has no effect with bigquery.auth_type {authentication_type:?}");
+            assert_failure(&error, Status::InvalidArguments, &[key, &selected]);
+            for name in accepting {
+                assert_failure(&error, Status::InvalidArguments, &[&format!("{name:?}")]);
+            }
+            assert_message_omits(&error, &["hunter2"]);
+        }
     }
 }
 
 #[test]
-fn anonymous_authentication_still_rejects_quota_project_and_impersonation() {
-    let quota = settings(|config| {
-        config.authentication_type = AuthenticationType::Anonymous;
-        config.quota_project = Some(ProjectIdentifier::try_new("project").unwrap());
-    });
-    assert_eq!(
-        ClientConfiguration::build(&quota).unwrap_err().message,
-        "BigQuery option bigquery.auth.quota_project cannot be used with bigquery.auth_type \
-         \"anonymous\", which mints no token to attribute quota to; unset the option, or use an \
-         authentication type that mints tokens"
-    );
-
-    // The rejection names the impersonation option that was set, not the feature.
-    for (option, configure) in [
+fn a_missing_credential_option_is_named() {
+    for (authentication_type, required) in [
         (
-            "bigquery.impersonate.lifetime",
-            &(|config: &mut DatabaseConfig| {
-                config.impersonation.lifetime = Some(Duration::from_secs(60));
-            }) as &dyn Fn(&mut DatabaseConfig),
+            "json_credential_file",
+            &[("bigquery.auth.credentials", "/nonexistent")][..],
         ),
-        ("bigquery.impersonate.delegates", &|config: &mut DatabaseConfig| {
-            config.impersonation.delegates = vec![Arc::from("first@example.com")];
-        }),
+        ("json_credential_string", &[("bigquery.auth.credentials", "{}")]),
         (
-            "bigquery.impersonate.target_principal",
-            &|config: &mut DatabaseConfig| {
-                config.impersonation.target_principal = Some(Arc::from("sa@example.com"));
-            },
+            "user_authentication",
+            &[
+                ("bigquery.auth.client_id", "hunter2"),
+                ("bigquery.auth.client_secret", "hunter2"),
+                ("bigquery.auth.refresh_token", "hunter2"),
+            ],
         ),
-        // Scopes do not turn impersonation on (dbt 2.0 sets them on every connection), but
-        // under `anonymous` they can shape nothing, so they are refused rather than dropped, like
-        // `bigquery.auth.scopes`.
-        ("bigquery.impersonate.scopes", &|config: &mut DatabaseConfig| {
-            config.impersonation.scopes = vec![Arc::from("https://www.googleapis.com/auth/bigquery")];
-        }),
+        (
+            "external_account",
+            &[
+                ("bigquery.auth.external_account.audience", "hunter2"),
+                ("bigquery.auth.external_account.request_url", "https://hunter2.example"),
+                ("bigquery.auth.external_account.request_data", "hunter2"),
+            ],
+        ),
+        ("temporary_access_token", &[("bigquery.auth.access_token", "hunter2")]),
     ] {
-        let impersonation = settings(|config| {
-            config.authentication_type = AuthenticationType::Anonymous;
-            configure(config);
-        });
-        let message = ClientConfiguration::build(&impersonation).unwrap_err().message;
-        assert!(
-            message.starts_with(&format!(
-                "BigQuery option {option} cannot be used with bigquery.auth_type \"anonymous\""
-            )),
-            "{message}"
-        );
+        for (missing, _) in required {
+            let mut options = vec![("bigquery.auth_type", authentication_type)];
+            options.extend(required.iter().filter(|(key, _)| key != missing));
+            let error = connect(&options).unwrap_err();
+            let required = format!("{missing} is required for bigquery.auth_type {authentication_type:?}");
+            assert_failure(&error, Status::InvalidArguments, &[&required]);
+            assert_message_omits(&error, &["hunter2"]);
+        }
     }
 }
 
-/// A missing impersonation target is a configuration mistake, reported before the source
-/// credential file is read.
 #[test]
-fn a_missing_impersonation_target_is_refused_before_the_source_is_read() {
-    let mut missing_target = json_credential_file("/nonexistent/bigquery-adbc-key.json");
-    missing_target.impersonation.lifetime = Some(Duration::from_secs(60));
-    let message = ClientConfiguration::build(&missing_target).unwrap_err().message;
-    assert!(
-        message.starts_with("BigQuery option bigquery.impersonate.target_principal is required once any of"),
-        "{message}"
-    );
-}
-
-/// Scopes reach the credential the authentication type builds, except for the two types that
-/// mint no token, which refuse them rather than dropping them.
-#[test]
-fn credential_scopes_are_refused_by_the_types_that_mint_no_token() {
-    for (authentication_type, configure) in [
-        (
-            AuthenticationType::TemporaryAccessToken,
-            &(|config: &mut DatabaseConfig| {
-                config.access_token = Some(Secret::from("token"));
-            }) as &dyn Fn(&mut DatabaseConfig),
-        ),
-        (AuthenticationType::Anonymous, &|_| ()),
+fn impersonation_options_require_a_target() {
+    for (key, value) in [
+        ("bigquery.impersonate.delegates", "sa@project.iam.gserviceaccount.com"),
+        ("bigquery.impersonate.lifetime", "30m"),
     ] {
-        let settings = settings(|config| {
-            config.authentication_type = authentication_type;
-            config.scopes = vec![Arc::from("https://www.googleapis.com/auth/drive")];
-            configure(config);
-        });
-        let error = ClientConfiguration::build(&settings).unwrap_err();
-        assert_eq!(error.status, Status::InvalidArguments);
-        assert!(
-            error.message.starts_with(&format!(
-                "BigQuery option bigquery.auth.scopes cannot be used with bigquery.auth_type \
-                 {:?}",
-                authentication_type.as_str()
-            )),
-            "{}",
-            error.message
-        );
-    }
-
-    // A JSON service-account key takes them, for example `.../auth/drive` to read a Google
-    // Sheets external table.
-    let runtime = crate::runtime::new_runtime().unwrap();
-    let _guard = runtime.enter();
-    let mut scoped = json_credentials(service_account_json("sa@example.com"));
-    scoped.scopes = vec![
-        Arc::from("https://www.googleapis.com/auth/bigquery"),
-        Arc::from("https://www.googleapis.com/auth/drive"),
-    ];
-    ClientConfiguration::build(&scoped).unwrap();
-}
-
-/// Every configuration rejection uses the "BigQuery option {key} must ..." form.
-#[test]
-fn configuration_rejections_name_the_option_the_way_every_other_one_does() {
-    let unparseable = settings(|config| {
-        config.authentication_type = AuthenticationType::ApplicationDefault;
-        config
-            .endpoints
-            .set(ServiceEndpointKind::BigQuery, Some("bigquery.googleapis.com"));
-    });
-    assert_eq!(
-        unparseable.validate_endpoints().unwrap_err().message,
-        "BigQuery option bigquery.endpoint must be a valid HTTP or HTTPS endpoint"
-    );
-
-    let mut unused = temporary_access_token("token");
-    unused.authentication_type = AuthenticationType::ApplicationDefault;
-    let mut json_only = json_credentials("{}");
-    json_only.authentication_type = AuthenticationType::UserAuthentication;
-    let missing = settings(|config| {
-        config.authentication_type = AuthenticationType::JsonCredentialFile;
-    });
-    for (settings, expected) in [
-        (
-            unused,
-            "BigQuery option bigquery.auth.access_token is set but bigquery.auth_type is \
-             \"app_default_credentials\"; it requires bigquery.auth_type \"temporary_access_token\"",
-        ),
-        // The required types come from the enum rather than a prose list, and are quoted the
-        // same way the configured one is.
-        (
-            json_only,
-            "BigQuery option bigquery.auth.credentials is set but bigquery.auth_type is \
-             \"user_authentication\"; it requires bigquery.auth_type \"json_credential_file\" or \
-             \"json_credential_string\"",
-        ),
-        // A required option names the type that requires it, not the feature.
-        (
-            missing,
-            "BigQuery option bigquery.auth.credentials is required for bigquery.auth_type \
-             \"json_credential_file\"; set it to the path of a Google Cloud JSON credential file \
-             for \"json_credential_file\", or to the document itself for \"json_credential_string\"",
-        ),
-    ] {
-        assert_eq!(ClientConfiguration::build(&settings).unwrap_err().message, expected);
+        let error = connect(&[
+            ("bigquery.auth_type", "json_credential_file"),
+            ("bigquery.auth.credentials", "/nonexistent"),
+            (key, value),
+        ])
+        .unwrap_err();
+        let facts = [key, "require bigquery.impersonate.target_principal"];
+        assert_failure(&error, Status::InvalidArguments, &facts);
     }
 }

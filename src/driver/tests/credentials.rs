@@ -4,7 +4,7 @@
 use super::*;
 use crate::options::StringEnum as _;
 use crate::test_support::UNREACHABLE_ENDPOINT;
-use crate::test_support::errors::{assert_failure, assert_message, assert_message_omits};
+use crate::test_support::errors::{assert_failure, assert_message_omits};
 use crate::test_support::options::{option_string, set_option, set_option_error};
 
 /// A connection's derived `Debug` reaches the shared `ClientState` through `ExecutionContext` and
@@ -65,18 +65,6 @@ fn empty_credential_options_are_not_treated_as_configured() {
 }
 
 #[test]
-fn json_credentials_validate_type_without_disclosing_the_document() {
-    let database = database_with(&[
-        (Key::AuthenticationType, "json_credential_string"),
-        (Key::AuthenticationCredentials, AUTHORIZED_USER_JSON),
-        (Key::AuthenticationCredentialsType, "service_account"),
-    ]);
-    let error = database.new_connection().unwrap_err();
-    assert_eq!(error.status, Status::InvalidArguments);
-    assert_message_omits(&error, &["fixture-client-secret", "fixture-refresh-token"]);
-}
-
-#[test]
 fn user_authentication_builds_shared_clients_and_redacts_secrets() {
     let mut database = database_with(&[
         (Key::ProjectId, "oauth-project"),
@@ -116,23 +104,6 @@ fn user_authentication_builds_shared_clients_and_redacts_secrets() {
     assert!(!debug.contains("oauth-refresh-token"));
 
     assert_all_clients_build(&database);
-}
-
-#[test]
-fn user_authentication_requires_all_discrete_inputs() {
-    let inputs = [
-        (Key::AuthenticationType, "user_authentication"),
-        (Key::AuthenticationClientId, "oauth-client-id"),
-        (Key::AuthenticationClientSecret, "oauth-client-secret"),
-        (Key::AuthenticationRefreshToken, "oauth-refresh-token"),
-    ];
-    for missing in 1..inputs.len() {
-        let mut options = inputs.to_vec();
-        let (missing_option, _) = options.remove(missing);
-        let error = database_with(&options).new_connection().unwrap_err();
-        assert_failure(&error, Status::InvalidArguments, &[missing_option.as_str()]);
-        assert_message_omits(&error, &["oauth-client-secret", "oauth-refresh-token"]);
-    }
 }
 
 #[test]
@@ -201,30 +172,6 @@ fn temporary_access_token_is_write_only_and_opens_connections() {
     assert_failure(&missing, Status::InvalidArguments, &["bigquery.auth.access_token"]);
 }
 
-/// The access token and its endpoint are refused when the authentication type would silently
-/// ignore them, mirroring the treatment of every other credential option.
-#[test]
-fn access_token_options_reject_mismatched_authentication_types() {
-    let error = database_with(&[(Key::AuthenticationAccessToken, "token")])
-        .new_connection()
-        .unwrap_err();
-    assert_failure(
-        &error,
-        Status::InvalidArguments,
-        &["bigquery.auth.access_token", "temporary_access_token"],
-    );
-
-    let error = database_with(&[(Key::AuthenticationAccessTokenEndpoint, "https://oauth2.example/token")])
-        .new_connection()
-        .unwrap_err();
-    assert_eq!(error.status, Status::InvalidArguments);
-    assert!(
-        error.message.contains("bigquery.auth.access_token_endpoint") && error.message.contains("user_authentication"),
-        "{}",
-        error.message
-    );
-}
-
 #[test]
 fn external_account_accepts_dbt_profile_options_and_preserves_execution_principal() {
     let mut database = database_with(&[("adbc.bigquery.sql.project_id", "wif-project")]);
@@ -291,171 +238,47 @@ fn external_account_accepts_dbt_profile_options_and_preserves_execution_principa
     assert_failure(&error, Status::InvalidArguments, &["request_data"]);
 }
 
-/// External-account option values are rejected by the call that sets them, not later by
-/// `new_connection`, under the key the caller spelled. No rejection echoes the value:
-/// `request_url` carries identity-provider credentials in its query, and the others follow the
-/// same rule.
+/// Such values are refused when they are set. The last two need a setting that these options do not
+/// have, but a complete external-account document does.
 #[test]
-fn external_account_option_values_are_rejected_where_they_are_set() {
+fn external_account_option_values_are_checked_when_set() {
     let mut database = new_database();
     for (option, value, requirement) in [
         (
             Key::AuthenticationExternalAccountAudience,
-            "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/my pool",
-            "must be a workload identity pool provider resource, without whitespace",
+            "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/my secret",
+            "workload identity pool provider",
         ),
         (
             Key::AuthenticationExternalAccountRequestUrl,
-            "idp.example/token?api_key=url-secret",
-            "must be an absolute HTTP or HTTPS URL without user information or a fragment",
+            "idp.example/token?api_key=secret",
+            "absolute HTTP or HTTPS URL",
+        ),
+        (
+            Key::AuthenticationExternalAccountTokenUrl,
+            "https://user:secret@sts.googleapis.com/v1/token",
+            "absolute HTTP or HTTPS URL",
         ),
         (
             Key::AuthenticationExternalAccountImpersonationUrl,
-            "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/sa@example.com\
-             :generateIdToken",
-            "must be the standard HTTPS IAM Credentials generateAccessToken URL for a service \
-             account",
+            "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/secret@example.com:generateIdToken",
+            "generateAccessToken URL",
+        ),
+        (
+            Key::AuthenticationExternalAccountAudience,
+            "//iam.googleapis.com/locations/global/workforcePools/secret/providers/provider",
+            "bigquery.auth.credentials",
+        ),
+        (
+            Key::AuthenticationExternalAccountSubjectTokenType,
+            "urn:ietf:params:oauth:token-type:secret",
+            "bigquery.auth.credentials",
         ),
     ] {
-        for key in [option.as_str(), Key::ALIASES[option as usize][0]] {
-            let error = set_option_error(&mut database, key, value);
-            assert_eq!(error.status, Status::InvalidArguments, "{key}");
-            assert_eq!(error.message, format!("BigQuery option {key} {requirement}"));
-            assert_message_omits(&error, &["url-secret"]);
+        for key in [option.as_str()].iter().chain(Key::ALIASES[option as usize]) {
+            let error = set_option_error(&mut database, *key, value);
+            assert_failure(&error, Status::InvalidArguments, &[key, requirement]);
+            assert_message_omits(&error, &["secret"]);
         }
-    }
-}
-
-/// Google requires the workforce pool user project in the token exchange, and no
-/// `bigquery.auth.external_account` option carries it (upstream sends it only from
-/// `with_workforce_pool_user_project`). STS would refuse the exchange naming a field the operator
-/// cannot set here, so the driver refuses the audience itself and names what does work.
-#[test]
-fn a_workforce_pool_audience_is_refused_with_the_configuration_that_supports_it() {
-    let mut database = new_database();
-    let error = set_option_error(
-        &mut database,
-        Key::AuthenticationExternalAccountAudience,
-        "//iam.googleapis.com/locations/global/workforcePools/pool/providers/provider",
-    );
-    assert_eq!(error.status, Status::InvalidArguments);
-    assert_eq!(
-        error.message,
-        "BigQuery option bigquery.auth.external_account.audience names a workforce pool, whose \
-         token exchange needs a workforce_pool_user_project that no \
-         bigquery.auth.external_account option sets; supply the complete external-account \
-         credential document as bigquery.auth.credentials with bigquery.auth_type \
-         \"json_credential_string\""
-    );
-
-    // A workload identity pool audience, which this option family is for, still passes.
-    set_option(
-        &mut database,
-        Key::AuthenticationExternalAccountAudience,
-        "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/pool/providers/provider".to_owned(),
-    );
-}
-
-/// The driver exchanges two subject-token types; Google's STS also documents `id_token`, `saml2`,
-/// `aws4_request` and `mtls`. The refusal names the two and where the rest are reachable.
-#[test]
-fn the_subject_token_type_refusal_does_not_claim_to_be_googles_whole_set() {
-    let mut database = new_database();
-    let error = set_option_error(
-        &mut database,
-        Key::AuthenticationExternalAccountSubjectTokenType,
-        "urn:ietf:params:oauth:token-type:id_token",
-    );
-    assert_eq!(error.status, Status::InvalidArguments);
-    assert_eq!(
-        error.message,
-        "BigQuery option bigquery.auth.external_account.subject_token_type must be \
-         \"urn:ietf:params:oauth:token-type:jwt\" or \
-         \"urn:ietf:params:oauth:token-type:access_token\"; for another subject-token type, set \
-         a complete external-account credential document as bigquery.auth.credentials with \
-         bigquery.auth_type \"json_credential_string\""
-    );
-}
-
-/// Values no shape check can tell from a credential file path, each one line of ordinary
-/// characters under the path length limit: a `base64 -w0` service-account key, its `/`-free
-/// variant that overflows a file name rather than naming a missing directory, and a bare access
-/// token.
-fn misplaced_credentials() -> [String; 3] {
-    let base64 = format!(
-        "{}==",
-        "eyJ0eXBlIjoic2VydmljZV9hY2NvdW50Iiwi+/ByaXZhdGVfa2V5Ijoi".repeat(56)
-    );
-    assert!((3_000..4_096).contains(&base64.len()));
-    let unslashed = base64.replace('/', "_");
-    [
-        base64,
-        unslashed,
-        "ya29.a0AfH6SMfixture-access-token_0123456789".to_owned(),
-    ]
-}
-
-/// A connection attempt's failure, whose message reaches logs such as `dbt.log`. The value must
-/// not appear even in part, and the error must still give the cause and the way out.
-fn assert_not_echoed<K: Clone + Into<OptionDatabase>>(options: &[(K, &str)], credential: &str) {
-    let failure = database_with(options)
-        .new_connection()
-        .expect_err("a value that names no file cannot connect");
-    assert_message_omits(&failure, &[credential, &credential[..16]]);
-    assert!(!format!("{failure:?}").contains(&credential[..16]));
-    assert_message(&failure, &["value not echoed", "os error", "could not be read"]);
-}
-
-#[test]
-fn a_misplaced_credential_in_the_file_path_option_is_not_echoed() {
-    for credential in misplaced_credentials() {
-        assert_not_echoed(
-            &[
-                (Key::ProjectId, "fixture-project"),
-                (Key::AuthenticationType, "json_credential_file"),
-                (Key::AuthenticationCredentials, &credential),
-            ],
-            &credential,
-        );
-    }
-}
-
-/// `OAuthType=1` takes a path where `OAuthType=2` takes the document, so one digit sends a
-/// credential to the same file open.
-#[test]
-fn a_misplaced_credential_in_a_uri_is_not_echoed() {
-    for credential in misplaced_credentials() {
-        let encoded = credential.replace('+', "%2B").replace('/', "%2F").replace('=', "%3D");
-        let uri = format!("bigquery:///fixture-project?OAuthType=1&AuthCredentials={encoded}");
-        assert_not_echoed(&[(OptionDatabase::Uri, &uri)], &credential);
-    }
-}
-
-/// ADC discovery reads the process environment, so a child process holds the value and fails
-/// through the real builder rather than a parallel test's view of the variable.
-#[test]
-fn a_misplaced_credential_in_the_adc_environment_variable_is_not_echoed() {
-    const CHILD: &str = "BIGQUERY_ADBC_MISPLACED_ADC_TEST_CHILD";
-    if std::env::var_os(CHILD).is_some() {
-        assert_not_echoed(
-            &[(Key::ProjectId, "fixture-project")],
-            &std::env::var("GOOGLE_APPLICATION_CREDENTIALS").unwrap(),
-        );
-        return;
-    }
-    for credential in misplaced_credentials() {
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "driver::tests::credentials::\
-                 a_misplaced_credential_in_the_adc_environment_variable_is_not_echoed",
-            ])
-            .env(CHILD, "1")
-            .env("GOOGLE_APPLICATION_CREDENTIALS", &credential)
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&child.stdout);
-        // A filter that matches nothing also exits successfully.
-        assert!(child.status.success() && stdout.contains("1 passed"), "{stdout}");
     }
 }

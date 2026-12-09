@@ -155,7 +155,7 @@ def test_a_valid_database_option_is_accepted(
         ({"bigquery.auth_type": "nope"}, 'BigQuery option bigquery.auth_type must be one of "auth_bigquery"'),
         (
             {"bigquery.storage_endpoint": "http://127.0.0.1:9", "bigquery.allow_untrusted_endpoint": False},
-            "BigQuery option bigquery.storage_endpoint must be a Google API HTTPS endpoint",
+            "BigQuery option bigquery.storage_endpoint would send a credential in cleartext",
         ),
         # No database option accepts integers; the wrong-type error proves TOML did not stringify it.
         (
@@ -165,17 +165,17 @@ def test_a_valid_database_option_is_accepted(
         # URI validation fails during database initialization, before contacting BigQuery.
         ({"uri": "not a uri"}, "BigQuery URI scheme must be bigquery://"),
         ({"uri": "postgresql://host/db"}, "BigQuery URI scheme must be bigquery://"),
-        ({"uri": "bigquery://"}, "BigQuery URI must contain a project ID path"),
+        ({"uri": "bigquery://"}, "BigQuery URI must contain exactly one project ID path segment"),
         ({"uri": "bigquery:///"}, "BigQuery URI must contain exactly one project ID path segment"),
         (
             {"uri": "bigquery://bigquery.googleapis.com:port/some-project"},
-            "BigQuery URI endpoint port must be decimal digits only",
+            "BigQuery URI endpoint must be host[:port]",
         ),
         (
             {"uri": "bigquery:///some-project?DatasetId=a&DatasetId=b"},
-            "BigQuery URI query parameter DatasetId must not be repeated",
+            "BigQuery URI DatasetId must not be repeated",
         ),
-        ({"uri": "bigquery:///some-project?Nope=1"}, "BigQuery URI query parameter Nope is not one of OAuthType"),
+        ({"uri": "bigquery:///some-project?Nope=1"}, "BigQuery URI query parameter 1 must be named OAuthType"),
         ({"uri": "bigquery:///some-project?OAuthType=9"}, "BigQuery URI OAuthType must be 0, 1, 2, or 3"),
     ],
 )

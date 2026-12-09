@@ -158,7 +158,7 @@ def test_native_connection_accepts_boolean_options(autocommit: bool) -> None:
             {
                 driver.DatabaseOptions.AUTHENTICATION_TYPE: driver.AuthenticationType.APPLICATION_DEFAULT,
                 driver.DatabaseOptions.PROJECT_ID: "dummyproject",
-                driver.DatabaseOptions.ENDPOINT: "https://bigquery.googleapis.com:443",
+                driver.DatabaseOptions.ENDPOINT: "https://bigquery.googleapis.com",
             },
             id="minimal",
         ),
@@ -202,19 +202,22 @@ def test_native_database_secrets_are_write_only() -> None:
         ),
         pytest.param(
             "bigquery:///my-project-123?OAuthType=1",
-            "OAuthType=1 or 2 requires AuthCredentials",
+            "bigquery.auth.credentials is required",
             id="missing-service-account-credentials",
         ),
         pytest.param(
             "bigquery:///my-project-123?OAuthType=3&AuthClientId=client-id",
-            "OAuthType=3 requires AuthClientId, AuthClientSecret, and AuthRefreshToken",
+            "bigquery.auth.client_secret is required",
             id="incomplete-user-oauth",
         ),
     ],
 )
 def test_native_database_rejects_invalid_go_compatible_uris(uri: str, message: str) -> None:
-    with pytest.raises(adbc_driver_manager.ProgrammingError, match=message) as error:
-        driver.connect(uri)
+    with (
+        pytest.raises(adbc_driver_manager.ProgrammingError, match=message) as error,
+        driver.connect(uri) as database,
+    ):
+        adbc_driver_manager.AdbcConnection(database)
     assert error.value.status_code == adbc_driver_manager.AdbcStatusCode.INVALID_ARGUMENT
 
 

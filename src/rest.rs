@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use percent_encoding::{AsciiSet, CONTROLS, NON_ALPHANUMERIC, utf8_percent_encode};
 
-use crate::config::endpoints::endpoint;
+use crate::config::endpoints::DEFAULT_ENDPOINT;
 
 pub(crate) mod client;
 pub(crate) mod jobs;
@@ -42,7 +42,10 @@ pub(crate) mod upload;
 /// [`jobs::JobClient`] and [`metadata::MetadataClient`] build. `configured` has already passed the
 /// untrusted-endpoint checks in `ClientConfiguration::build`.
 fn projects_prefix(configured: Option<&str>) -> Arc<str> {
-    Arc::from(format!("{}/bigquery/v2/projects", endpoint(configured)))
+    Arc::from(format!(
+        "{}/bigquery/v2/projects",
+        configured.unwrap_or(DEFAULT_ENDPOINT)
+    ))
 }
 
 /// Escape a resource path while preserving its segment separators.
