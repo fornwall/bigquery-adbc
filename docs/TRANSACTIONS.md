@@ -38,7 +38,7 @@ statement begins another.
 
 ## When something fails
 
-After a statement fails, commit or roll back before you run more SQL:
+A failed statement leaves the transaction open. Correct it and continue, or roll back:
 
 ```python
 try:
@@ -47,12 +47,15 @@ except dbapi.Error:
     connection.rollback()
 ```
 
-A failed script may have ended the transaction before it failed, and BigQuery's answer to a failed
-statement usually does not say whether it was a script. The driver therefore treats the state as
-unknown, even after a syntax error, and further SQL returns `INVALID_STATE`. A commit at this point
-keeps the work of the statements that succeeded. Turning autocommit on commits too. Only when the
-driver can confirm that a single statement failed, or that BigQuery never created its job, can you
-continue without this step.
+A failed script keeps the changes it made before the error, as part of the transaction. After a
+write conflict BigQuery says that the transaction is aborted, but only that statement is undone.
+
+Sometimes the driver cannot know that the transaction is still open. Further SQL then returns
+`INVALID_STATE` until you commit or roll back. Turning autocommit on commits too. This happens when:
+
+- The failed SQL contains the word `COMMIT`, `ROLLBACK`, `CALL` or `EXECUTE`, also in a comment or a
+  string. It may have ended the transaction before it failed.
+- The statement was cancelled, or its answer was lost, so it may still be running.
 
 If the transaction had in fact ended, the commit or rollback returns `INVALID_STATE` and the driver
 closes the session. Work that a script committed cannot be rolled back.

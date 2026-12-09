@@ -5,7 +5,7 @@ use std::sync::mpsc::sync_channel;
 
 use super::*;
 use crate::BigQueryConnection;
-use crate::test_support::http::{capture_statements, capture_statements_gated};
+use crate::test_support::http::{capture_statements, capture_statements_gated, error_body};
 
 const INSERT: &str = "INSERT dataset.table VALUES (42)";
 
@@ -394,6 +394,76 @@ fn a_failed_or_unverified_script_blocks_later_queries() {
     }
 }
 
+/// BigQuery keeps a transaction open when a statement in it fails, and these statements cannot have
+/// ended it themselves. A rejected `jobs.query` names no job, and a job that failed to parse has no
+/// statement type.
+#[test]
+fn failed_sql_that_cannot_end_the_transaction_leaves_it_usable() {
+    for (sql, priority) in [
+        ("SELEC 1", "INTERACTIVE"),
+        (
+            "INSERT dataset.table VALUES (1); SELECT ERROR('committed')",
+            "INTERACTIVE",
+        ),
+        ("SELEC 1", "BATCH"),
+    ] {
+        let mut index = 0;
+        let (endpoint, requests) = capture_requests_responding(2, move |request| {
+            index += 1;
+            Some(match (index, priority) {
+                (1, "BATCH") => ok(json!({
+                    "jobReference": request.body["jobReference"],
+                    "status": {"state": "DONE", "errorResult": {"reason": "invalidQuery", "message": "refused"}},
+                })),
+                (1, _) => google_rejection(400, "INVALID_ARGUMENT", "invalidQuery", "refused"),
+                _ => finished(),
+            })
+        });
+        let mut statement = statement_in_session(&endpoint, "mock-session");
+        statement.set_sql_query(sql).unwrap();
+        set_option(&mut statement, BqOption::Priority, priority);
+        let failure = statement.execute_update().unwrap_err();
+        assert_failure(&failure, Status::InvalidArguments, &["refused"]);
+        assert!(!failure.message.contains("transaction"), "{}", failure.message);
+
+        set_option(&mut statement, BqOption::Priority, "INTERACTIVE");
+        statement.set_sql_query(INSERT).unwrap();
+        statement.execute_update().unwrap();
+        let requests = requests.served(2);
+        assert_eq!(*requests[1].connection_properties(), in_session("mock-session"));
+    }
+}
+
+/// Further SQL would commit by itself if the transaction had ended, and a statement whose outcome is
+/// unknown may still be running in it.
+#[test]
+fn a_failure_that_proves_too_little_blocks_later_queries() {
+    let rejected = || google_rejection(400, "INVALID_ARGUMENT", "invalidQuery", "refused");
+    let denied = || google_rejection(403, "PERMISSION_DENIED", "accessDenied", "refused");
+    for (sql, responses) in [
+        ("COMMIT; SELEC 1", vec![rejected()]),
+        // The rejection answers a replay, not the attempt whose answer was lost.
+        (INSERT, vec![(503, error_body("backendError", "lost")), rejected()]),
+        // Neither the results nor the job can be read, and the job is then cancelled.
+        (INSERT, vec![running_job("insert"), denied(), denied(), ok(json!({}))]),
+    ] {
+        let count = responses.len();
+        let (endpoint, requests) = capture_requests(responses);
+        let mut statement = statement_in_session(&endpoint, "mock-session");
+        statement.set_sql_query(sql).unwrap();
+        let failure = statement.execute_update().unwrap_err();
+        assert!(failure.message.contains("refused"), "{}", failure.message);
+        assert!(
+            failure.message.contains("transaction state is unknown"),
+            "{}",
+            failure.message
+        );
+        assert_blocked(&mut statement);
+        requests.served(count);
+    }
+}
+
+/// The statement type proves what the word in its SQL leaves open.
 #[test]
 fn a_confirmed_atomic_failure_leaves_the_transaction_usable() {
     let failure = json!({"reason": "invalidQuery", "message": "fails"});
@@ -409,7 +479,7 @@ fn a_confirmed_atomic_failure_leaves_the_transaction_usable() {
         finished(),
     ]);
     let mut statement = statement_in_session(&endpoint, "mock-session");
-    statement.set_sql_query("SELECT ERROR('fails')").unwrap();
+    statement.set_sql_query("SELECT ERROR('commit fails')").unwrap();
     assert_eq!(statement.execute_update().unwrap_err().status, Status::InvalidArguments);
     statement.set_sql_query(INSERT).unwrap();
     statement.execute_update().unwrap();

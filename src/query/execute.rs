@@ -24,7 +24,7 @@ use crate::transaction::{begin_again, no_active_transaction, session_expired};
 
 use super::request::{QueryIdentity, QueryPlan, ResultMode};
 use super::response::{JobResponse, QueryMetadata, QueryPage, QueryResponse, decode_response};
-use super::transaction_end::ended_transaction;
+use super::transaction_end::{ended_transaction, may_end_transaction};
 use super::wait::fetch_job;
 use super::{ExecutionContext, ExecutionProgress, QueryScope, StatementQueryContext, StatementQueryOptions};
 
@@ -126,9 +126,13 @@ fn execute_in_session(context: StatementQueryContext<'_>, plan: &mut QueryPlan) 
         Ok(complete)
     });
     outcome.map_err(|failure| {
-        // Scripts can commit before failing. A confirmed atomic failure or a submission
-        // refused before creating a job leaves the transaction untouched.
-        let failed_atomically = matches!(&failure, QueryFailure::Job(job) if job.atomic);
+        // A failure that BigQuery confirmed leaves the transaction open, unless the SQL ended it
+        // first. Any other failure may hide a statement that still runs or succeeded.
+        let still_open = match &failure {
+            QueryFailure::Request(_) => false,
+            QueryFailure::Rejected(_) => !may_end_transaction(&plan.sql),
+            QueryFailure::Job(job) => job.atomic || !may_end_transaction(&plan.sql),
+        };
         let mut failure = explain_job_timeout(failure.into_error(execution.what), plan.options.job_timeout_ms);
         let not_created = failure
             .details
@@ -136,7 +140,7 @@ fn execute_in_session(context: StatementQueryContext<'_>, plan: &mut QueryPlan) 
             .flatten()
             .any(|(key, value)| key == crate::error::DETAIL_JOB_VERDICT && value == b"not_created");
         if let Some(session_id) = &session_id
-            && !failed_atomically
+            && !still_open
             && !not_created
             && !session_expired(&failure)
             && !no_active_transaction(&failure)
@@ -304,7 +308,11 @@ impl Execution<'_> {
 
     /// Sends `jobs.query` and registers the job its response names. BigQuery chooses that job's ID,
     /// so a cancel leaves the submission to finish: only its answer says which job to cancel.
-    async fn submit_query(self, plan: &QueryPlan, request_id: &str) -> Result<QueryResponse> {
+    async fn submit_query(
+        self,
+        plan: &QueryPlan,
+        request_id: &str,
+    ) -> std::result::Result<QueryResponse, QueryFailure> {
         let body = plan.query_request(request_id)?.into();
         let (runtime, client, registrant) = (self.runtime.clone(), self.client.clone(), self.operation.cloned());
         let (project_id, location, results) = (plan.project_id.clone(), plan.location.clone(), plan.results);
@@ -316,17 +324,18 @@ impl Execution<'_> {
                 }
                 // The job an earlier attempt created, whose results the wait reads instead.
                 QueryAnswer::Replayed(job) => QueryResponse::naming(job),
+                QueryAnswer::Rejected(failure) => return Ok(Err(QueryFailure::Rejected(failure))),
             };
             response.confirm_submitted_job(project_id.as_str(), location.as_deref())?;
             if let Some(reference) = &response.job_reference {
                 cancellation::register_job(operation, reference, response.job_complete)
                     .map_err(|failure| with_job_link(failure, Some(reference)))?;
             }
-            Ok(response)
+            Ok(Ok(response))
         };
         match self.operation {
-            Some(operation) => operation.submit(Box::pin(submission)).await,
-            None => submission.await,
+            Some(operation) => operation.submit(Box::pin(submission)).await?,
+            None => submission.await?,
         }
     }
 
@@ -428,6 +437,9 @@ impl Execution<'_> {
 pub(super) enum QueryFailure {
     /// A request failed or was refused, which proves nothing about the job.
     Request(Error),
+    /// BigQuery answered that the query failed, without naming its job. See
+    /// [`QueryAnswer::Rejected`].
+    Rejected(Error),
     /// BigQuery itself reported the job as failed.
     Job(JobFailure),
 }
@@ -435,17 +447,17 @@ pub(super) enum QueryFailure {
 impl QueryFailure {
     fn into_error(self, what: &str) -> Error {
         match self {
-            Self::Request(failure) => failure,
+            Self::Request(failure) | Self::Rejected(failure) => failure,
             Self::Job(failed) => job_error(what, failed.job.as_ref(), &failed.errors),
         }
     }
 
     /// Links a request's failure to its job. A failed job's error gets its link from
-    /// [`Self::into_error`].
+    /// [`Self::into_error`], and a rejection has no job.
     pub(super) fn with_job_link(self, reference: Option<&JobReference>) -> Self {
         match self {
             Self::Request(failure) => Self::Request(with_job_link(failure, reference)),
-            failed @ Self::Job(_) => failed,
+            failed => failed,
         }
     }
 }

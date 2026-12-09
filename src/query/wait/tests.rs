@@ -520,6 +520,7 @@ fn a_final_rejection_ends_the_wait() {
                     assert!(failure.message.contains("no results"), "{failure:?}");
                     "rejected"
                 }
+                Err(failure @ QueryFailure::Rejected(_)) => panic!("{failure:?}"),
             };
             assert_eq!(ended, expected, "{reason}");
         }

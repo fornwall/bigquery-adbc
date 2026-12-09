@@ -1,11 +1,13 @@
 //! Whether a statement in the driver's transaction session ended that transaction.
 //!
-//! A lone `COMMIT TRANSACTION` or `ROLLBACK TRANSACTION` says so in its statement type. A script
-//! or procedure reports `SCRIPT` or `CALL` whatever it ran, so its newest child job decides: the
-//! transaction ended if that child committed or rolled back, or ran outside any transaction
-//! (BigQuery reports `statistics.transactionInfo` on each child that ran inside one). A script
-//! that began a new transaction after ending the driver's leaves one active, which the driver's
-//! commit or rollback then ends.
+//! A statement that failed left it open if its SQL cannot end one ([`may_end_transaction`]).
+//!
+//! When a statement succeeds, a lone `COMMIT TRANSACTION` or `ROLLBACK TRANSACTION` says so in its
+//! statement type. A script or procedure reports `SCRIPT` or `CALL` whatever it ran, so its newest
+//! child job decides: the transaction ended if that child committed or rolled back, or ran outside
+//! any transaction (BigQuery reports `statistics.transactionInfo` on each child that ran inside
+//! one). A script that began a new transaction after ending the driver's leaves one active, which
+//! the driver's commit or rollback then ends.
 
 use adbc_core::error::{Result, Status};
 use serde::Deserialize;
@@ -18,6 +20,29 @@ use crate::rest::jobs::{JobClient, JobReference};
 use crate::rest::json::decode_json;
 
 use super::response::QueryMetadata;
+
+/// Whether `sql` could end the transaction it runs in, before it failed or by failing.
+///
+/// A transaction ends with `COMMIT`, `ROLLBACK` or its session. SQL without those words reaches them
+/// only through a procedure (`CALL`, which `BQ.ABORT_SESSION` needs too) or `EXECUTE IMMEDIATE`.
+///
+/// A failure by itself ends nothing. Against BigQuery, the transaction outlived syntax errors,
+/// missing tables, runtime errors, refused DDL, `LOAD` and `EXPORT`, scripts that failed inside and
+/// outside `EXCEPTION` blocks, write conflicts ("Transaction is aborted"), the billing limit, job
+/// timeouts and cancelled jobs: a later insert stayed invisible outside the session, and a rollback
+/// undid it.
+///
+/// Taking an ended transaction for open would commit later statements one by one, so this does not
+/// parse: the words count in comments, strings and quoted names too, and every character that is
+/// not an ASCII letter, digit or underscore separates words.
+pub(super) fn may_end_transaction(sql: &str) -> bool {
+    sql.split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+        .any(|word| {
+            ["COMMIT", "ROLLBACK", "CALL", "EXECUTE"]
+                .iter()
+                .any(|keyword| word.eq_ignore_ascii_case(keyword))
+        })
+}
 
 /// Whether the completed statement ended its transaction; `None` means unknown.
 /// Only scripts and procedures need `jobs.list`. Inspection failures must not turn a completed

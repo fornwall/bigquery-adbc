@@ -27,7 +27,8 @@ fn submit_query(runtime: &SharedRuntime, client: &JobClient, operation: &Operati
         what: "test",
     };
     let plan = plan(StatementQueryOptions::default());
-    runtime.block_on(execution.submit_query(&plan, "request")).unwrap_err()
+    let submission = execution.submit_query(&plan, "request");
+    runtime.block_on(submission).unwrap_err().into_error("test")
 }
 
 #[derive(Debug)]

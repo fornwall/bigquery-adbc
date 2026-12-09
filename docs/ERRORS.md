@@ -107,8 +107,9 @@ identity the BigQuery Read Session User role. If the order of rows does not matt
 **A Python `CREATE TABLE` or ingest fails in a transaction.** Connect with `autocommit=True`. See
 [transactions](TRANSACTIONS.md#what-bigquery-allows).
 
-**"The transaction state is unknown".** An earlier statement failed. Call `connection.rollback()` or
-`connection.commit()` [before running more SQL](TRANSACTIONS.md#when-something-fails).
+**"The transaction state is unknown".** An earlier statement may have ended the transaction, or may
+still be running. Call `connection.rollback()` or `connection.commit()` [before running more
+SQL](TRANSACTIONS.md#when-something-fails).
 
 **The process hangs or fails after `fork`.** Open a new database in the child process. See
 [using the driver after fork](NATIVE.md#fork).

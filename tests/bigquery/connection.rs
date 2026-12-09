@@ -102,12 +102,6 @@ fn manages_transactions_in_a_bigquery_session() {
         .set_sql_query("SELECT COUNT(*) FROM adbc_transaction_values")
         .unwrap();
     assert_eq!(read_single_i64(&mut statement), 2);
-    // jobs.query can fail without identifying a job or its statement type. The driver cannot
-    // prove that the SQL left the transaction open, so further SQL needs an explicit boundary.
-    statement.set_sql_query("SELECT ERROR('fails')").unwrap();
-    assert_eq!(statement.execute_update().unwrap_err().status, Status::InvalidArguments);
-    statement.set_sql_query("SELECT 1").unwrap();
-    assert_eq!(statement.execute_update().unwrap_err().status, Status::InvalidState);
     connection.rollback().unwrap();
 
     statement

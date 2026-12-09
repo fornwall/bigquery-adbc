@@ -967,6 +967,7 @@ fn a_replayed_query_names_the_job_it_started() {
         let replayed = match answer {
             QueryAnswer::Response(_) => None,
             QueryAnswer::Replayed(reference) => Some(reference),
+            QueryAnswer::Rejected(failure) => panic!("{failure:?}"),
         };
         assert_eq!(
             replayed,
@@ -1062,10 +1063,19 @@ fn a_failed_query_says_whether_it_may_have_run() {
         let steps = steps.into_iter().map(|(count, answer)| (count, QUERIES, answer));
         let script = Script::new(steps.collect());
         let (runtime, client) = job_client(&script.endpoint);
-        let failure = runtime
-            .block_on(client.query(None, "p", Bytes::from_static(b"{}")))
-            .unwrap_err();
+        let (failure, rejected) = match runtime.block_on(client.query(None, "p", Bytes::from_static(b"{}"))) {
+            Ok(QueryAnswer::Rejected(failure)) => (failure, true),
+            Err(failure) => (failure, false),
+            Ok(answer) => panic!("unexpected {answer:?}"),
+        };
         script.played();
+        // A 409 never counts as a refusal, though the first attempt's is the statement's failure.
+        assert_eq!(
+            rejected,
+            lead != SUBMIT && status != Status::AlreadyExists,
+            "{}",
+            failure.message
+        );
         let suffix = if lead == SUBMIT { MAY_HAVE_RUN } else { "" };
         assert_eq!(failure.status, status, "{}", failure.message);
         assert!(failure.message.starts_with(lead), "{}", failure.message);
@@ -1106,7 +1116,7 @@ fn a_cancelled_query_is_replayed_only_to_name_its_job() {
         submitting.send(cancellation).unwrap();
         match runtime.block_on(client.query(Some(&operation), "p", Bytes::from_static(b"{}"))) {
             Ok(QueryAnswer::Replayed(job)) => assert!(recovered && job.job_id == "job-a", "{job:?}"),
-            Ok(QueryAnswer::Response(body)) => panic!("unexpected response {body:?}"),
+            Ok(answer) => panic!("unexpected {answer:?}"),
             Err(failure) => assert!(!recovered && failure.status == Status::Cancelled, "{failure:?}"),
         }
         script.played();

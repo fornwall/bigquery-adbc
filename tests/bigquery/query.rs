@@ -578,6 +578,51 @@ fn script_commit_ends_the_transaction() {
     assert_eq!(read_single_i64(&mut statement), 2);
 }
 
+/// BigQuery keeps a transaction open when a statement in it fails, so the next statement joins it.
+/// A rollback undoes the work on both sides of each failure, and a commit keeps it, including what
+/// a script changed before it failed.
+#[test]
+#[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
+fn failed_statements_leave_the_transaction_open() {
+    let (table, _guard, mut observer) = scratch_fixture("failed_in_transaction");
+    execute_sql(&mut observer, &format!("CREATE TABLE `{table}` AS SELECT 0 AS value"));
+    let insert = format!("INSERT `{table}` VALUES (1)");
+    let update = format!("UPDATE `{table}` SET value = 2 WHERE value = 0");
+    for (commit, expected) in [(false, 1), (true, 9)] {
+        let mut other = connect_with_dataset();
+        set_option(&mut other, OptionConnection::AutoCommit, false);
+        prepare_query(&mut other, &update).execute_update().unwrap();
+
+        let mut connection = connect_with_dataset();
+        set_option(&mut connection, OptionConnection::AutoCommit, false);
+        prepare_query(&mut connection, &insert).execute_update().unwrap();
+        for (sql, priority, message) in [
+            ("SELEC 1", "INTERACTIVE", "Syntax error"),
+            ("SELEC 1", "BATCH", "Syntax error"),
+            ("SELECT * FROM no_such_table", "INTERACTIVE", "Not found"),
+            (&format!("{insert}; SELECT ERROR('script')"), "INTERACTIVE", "script"),
+            (&update, "INTERACTIVE", "concurrent update"),
+            ("SELECT ERROR('runtime')", "BATCH", "runtime"),
+        ] {
+            let mut statement = prepare_query(&mut connection, sql);
+            set_option(&mut statement, BigQueryStatementOption::Priority, priority);
+            let failure = statement.execute_update().unwrap_err();
+            assert!(failure.message.contains(message), "{sql}: {failure}");
+            let affected = prepare_query(&mut connection, &insert).execute_update().unwrap();
+            assert_eq!(affected, Some(1), "{sql}");
+        }
+        assert_eq!(count_rows(&mut connection, &table), 9);
+        assert_eq!(count_rows(&mut observer, &table), 1);
+        other.rollback().unwrap();
+        if commit {
+            connection.commit().unwrap();
+        } else {
+            connection.rollback().unwrap();
+        }
+        assert_eq!(count_rows(&mut observer, &table), expected);
+    }
+}
+
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
 fn script_failing_after_commit_blocks_further_sql() {

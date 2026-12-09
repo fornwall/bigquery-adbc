@@ -117,6 +117,11 @@ pub(crate) enum QueryAnswer {
     Response(Bytes),
     /// The job an earlier attempt created, which a replay's 409 named instead of answering.
     Replayed(JobReference),
+    /// BigQuery's own answer that the query failed: a 4xx that counts as a refusal (see
+    /// [`may_have_created`](crate::rest::request::Submission::may_have_created)), with no earlier
+    /// attempt that may have run the query. The query is over, but not undone: a script can commit
+    /// before the error that this reports.
+    Rejected(Error),
 }
 
 impl JobClient {
@@ -196,6 +201,7 @@ impl JobClient {
                 .run_to_answer();
             let submission = submit(operation, &self.credentials, &self.http, request).await;
             may_have_run |= submission.may_have_created();
+            let answered = submission.answer.is_ok();
             if attempt > 1
                 && let Ok((StatusCode::CONFLICT, body)) = &submission.answer
                 && let Some(job) = duplicate_in(body, project_id)
@@ -224,7 +230,11 @@ impl JobClient {
                         "BigQuery may still have run this statement; check before running it again",
                     );
                 }
-                return Err(failure);
+                return if answered && !may_have_run {
+                    Ok(QueryAnswer::Rejected(failure))
+                } else {
+                    Err(failure)
+                };
             }
             diag!(
                 Debug,

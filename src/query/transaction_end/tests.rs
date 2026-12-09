@@ -36,6 +36,31 @@ fn decide(metadata: &QueryMetadata, responses: Vec<(u16, Value)>) -> (Result<Opt
 }
 
 #[test]
+fn sql_that_may_end_a_transaction() {
+    for sql in [
+        "COMMIT",
+        "commit transaction",
+        "INSERT t VALUES (1);COMMIT",
+        "/**/commit;",
+        "SELECT 1;\u{a0}COMMIT\u{a0}TRANSACTION",
+        "IF TRUE THEN Rollback; END IF",
+        "CALL`dataset.procedure`()",
+        "EXECUTE IMMEDIATE CONCAT('COM', 'MIT')",
+        "SELECT 'commit' -- in a string",
+        "SELECT `call` FROM t",
+    ] {
+        assert!(may_end_transaction(sql), "{sql}");
+    }
+    for sql in [
+        "",
+        "SELECT commit_id, called_at, executed FROM t -- refreshed automatically",
+        "BEGIN INSERT t VALUES (1); EXCEPTION WHEN ERROR THEN RAISE; END",
+    ] {
+        assert!(!may_end_transaction(sql), "{sql}");
+    }
+}
+
+#[test]
 fn a_lone_statement_needs_no_request() {
     for (statement_type, ended) in [
         ("COMMIT_TRANSACTION", true),
