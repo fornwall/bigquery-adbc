@@ -8,7 +8,6 @@ use adbc_core::error::{Error, Result, Status};
 use reqwest::header::{HeaderValue, USER_AGENT as USER_AGENT_HEADER};
 
 use crate::error::{driver_defect, error, failed_to, invalid_data, request_error};
-use crate::runtime::process_id;
 
 #[cfg(test)]
 mod tests;
@@ -109,14 +108,14 @@ impl IdlePools {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
             pools: Mutex::new(Vec::new()),
-            process: process_id(),
+            process: std::process::id(),
         })
     }
 
     /// The pools, unless a `fork` child inherited them. A poisoned lock is recovered: it is held
     /// only to move one entry.
     fn pools(&self) -> Option<MutexGuard<'_, Vec<reqwest::Client>>> {
-        (self.process == process_id()).then(|| crate::lock(&self.pools))
+        (self.process == std::process::id()).then(|| crate::lock(&self.pools))
     }
 }
 

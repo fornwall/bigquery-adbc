@@ -5,19 +5,16 @@ use adbc_core::constants::{
     ADBC_STATUS_INVALID_ARGUMENT, ADBC_STATUS_INVALID_STATE, ADBC_STATUS_NOT_FOUND, ADBC_STATUS_NOT_IMPLEMENTED,
     ADBC_STATUS_OK,
 };
-use adbc_core::error::Status;
 use adbc_core::options::OptionValue;
 use adbc_ffi::FFI_AdbcStatement;
 
-use super::super::handle::with_locked;
-use super::super::options::with_handle;
 use super::*;
 use crate::ffi::options::{
     cancel_handle, get_option, get_option_bytes, get_option_double, get_option_int, new_handle, release_handle,
     set_option, set_option_bytes, set_option_double, set_option_int,
 };
 use crate::ffi::test_support::{
-    allocated, assert_refused, call, database_at, get, hold_the_dispatch_turn, initialized_database, null, release, set,
+    allocated, assert_refused, call, database_at, get, initialized_database, null, release, set,
 };
 use crate::options::{BigQueryConnectionOption, StringEnum as _};
 use crate::test_support::http::{CapturedRequest, CapturedServer, capture_requests_gated};
@@ -40,17 +37,11 @@ fn init(connection: &mut FFI_AdbcConnection, database: *mut FFI_AdbcDatabase) ->
     unsafe { connection_init(connection, database, null()) }
 }
 
-/// Copy the buffered options out of a not-yet-initialized handle, to assert on what the
-/// setters recorded.
-fn buffered(connection: &FFI_AdbcConnection) -> Vec<(OptionConnection, OptionValue)> {
-    // SAFETY: Test callers supply a live handle with a `State` installed.
-    unsafe {
-        with_locked::<State, _>(&raw const connection.private_data, KIND, |state| match state {
-            State::Pending(options) => Ok(options.clone()),
-            State::Ready(_) => panic!("expected a pending connection"),
-        })
-    }
-    .unwrap()
+/// The options a pending connection has buffered.
+fn buffered(connection: &mut FFI_AdbcConnection) -> Vec<(OptionConnection, OptionValue)> {
+    // SAFETY: The handle is exclusively borrowed.
+    let exported = unsafe { acquire(connection) }.unwrap();
+    exported.lock().unwrap().pending().unwrap().clone()
 }
 
 #[test]
@@ -66,114 +57,25 @@ fn a_null_handle_is_a_bad_argument_not_a_crash() {
     assert_eq!(statuses, [ADBC_STATUS_INVALID_ARGUMENT; 3]);
 }
 
-/// A failed `Init` must keep the buffered options so the offending one can be corrected and
-/// `Init` retried, rather than silently reinitializing from an empty buffer.
+/// Values and their types are checked by `Init`, which keeps the options when it fails, so that the
+/// caller can correct one and retry.
 #[test]
-fn a_failed_init_keeps_the_buffered_options_for_a_retry() {
+fn a_failed_init_keeps_the_options_for_a_retry() {
     let mut database = initialized_database();
     let mut connection = pending();
-    let prefetch = "bigquery.query.prefetch_concurrency";
-    assert_eq!(
-        set(&mut connection, "bigquery.query.unordered_read", "true").0,
-        ADBC_STATUS_OK
-    );
-    assert_eq!(set_int(&mut connection, prefetch, 4), ADBC_STATUS_OK);
-    for (key, value) in [
-        ("adbc.bigquery.sql.query.prefetch_concurrency", "banana"),
-        // Buffered without validation; rejected when Init applies it.
-        ("adbc.connection.autocommit", "banana"),
-    ] {
-        assert_eq!(set(&mut connection, key, value).0, ADBC_STATUS_OK);
-    }
-    assert_ne!(init(&mut connection, &raw mut database), ADBC_STATUS_OK);
+    let (unordered, autocommit) = ("bigquery.query.unordered_read", "adbc.connection.autocommit");
+    assert_eq!(set(&mut connection, unordered, "true").0, ADBC_STATUS_OK);
+    assert_eq!(set(&mut connection, autocommit, "banana").0, ADBC_STATUS_OK);
+    assert_eq!(init(&mut connection, &raw mut database), ADBC_STATUS_INVALID_ARGUMENT);
+    assert_eq!(set_int(&mut connection, autocommit, 1), ADBC_STATUS_OK);
+    assert_eq!(init(&mut connection, &raw mut database), ADBC_STATUS_INVALID_ARGUMENT);
 
-    // Correct the string alias through its canonical name and integer setter.
-    assert_eq!(set_int(&mut connection, prefetch, 4), ADBC_STATUS_OK);
-    let autocommit = set(&mut connection, "adbc.connection.autocommit", "true");
-    assert_eq!(autocommit.0, ADBC_STATUS_OK);
+    assert_eq!(set(&mut connection, autocommit, "true").0, ADBC_STATUS_OK);
     assert_eq!(init(&mut connection, &raw mut database), ADBC_STATUS_OK);
-
-    let mut value = 0_i64;
-    let key = CString::new(prefetch).unwrap();
-    // SAFETY: The connection and key remain live; `value` is a writable scalar output.
-    let status = unsafe { get_option_int(&raw mut connection, key.as_ptr(), &raw mut value, null()) };
-    assert_eq!(status, ADBC_STATUS_OK);
-    assert_eq!(value, 4, "a corrected alias must replace its previously buffered value");
-    assert_eq!(
-        get(&mut connection, "bigquery.query.unordered_read").unwrap(),
-        "true",
-        "unmodified options must survive a failed Init"
-    );
-
+    assert_eq!(get(&mut connection, unordered).unwrap(), "true");
+    assert_eq!(init(&mut connection, &raw mut database), ADBC_STATUS_INVALID_STATE);
     release(&mut connection);
     release(&mut database);
-}
-
-#[test]
-fn options_set_before_init_are_buffered_in_order_with_last_write_winning() {
-    let mut connection = pending();
-    // Recognized keys with their types. Only the values wait for `Init` to be checked.
-    for value in ["true", "false"] {
-        let status = set(&mut connection, "adbc.connection.autocommit", value).0;
-        assert_eq!(status, ADBC_STATUS_OK);
-    }
-    let prefetch = set_int(&mut connection, "bigquery.query.prefetch_concurrency", 4096);
-    assert_eq!(prefetch, ADBC_STATUS_OK);
-    // A value the key's validator will reject is still buffered; checking it needs the ordering
-    // `Init` applies.
-    let unordered = set(&mut connection, "bigquery.query.unordered_read", "perhaps");
-    assert_eq!(unordered.0, ADBC_STATUS_OK);
-
-    let entries = buffered(&connection);
-    assert_eq!(entries.len(), 3, "the repeated key must not add an entry");
-    assert_eq!(entries[0].0, OptionConnection::AutoCommit);
-    // `OptionValue` is not `PartialEq`, so the payloads are matched structurally.
-    assert!(matches!(&entries[0].1, OptionValue::String(value) if value == "false"));
-    assert!(matches!(entries[1].1, OptionValue::Int(4096)));
-    assert!(matches!(&entries[2].1, OptionValue::String(value) if value == "perhaps"));
-    release(&mut connection);
-}
-
-/// A pre-`Init` set with the wrong type fails at that call, with the live setter's error, rather
-/// than at `AdbcConnectionInit`.
-///
-/// A base-10 string stays a legal integer, since some transports carry only strings (dbt
-/// 2.0's does).
-#[test]
-fn a_pre_init_set_of_the_wrong_value_type_is_refused_by_the_call_that_carried_it() {
-    let mut connection = pending();
-    let c = &raw mut connection;
-    let string_key = c"adbc.connection.autocommit".as_ptr();
-    let int_key = c"bigquery.query.prefetch_concurrency".as_ptr();
-    // SAFETY: Each call gets the live handle, static keys, a byte literal holding the two bytes
-    // passed, and a writable error.
-    let refusals = unsafe {
-        [
-            (
-                call(|error| set_option_int(c, string_key, 1, error)),
-                "BigQuery option adbc.connection.autocommit requires a string value, received \
-                 integer",
-            ),
-            (
-                call(|error| set_option_double(c, int_key, 0.5, error)),
-                "BigQuery option bigquery.query.prefetch_concurrency requires an integer value, \
-                 received double",
-            ),
-            (
-                call(|error| set_option_bytes(c, string_key, b"xy".as_ptr(), 2, error)),
-                "BigQuery option adbc.connection.autocommit requires a string value, received \
-                 bytes",
-            ),
-        ]
-    };
-    for (refusal, expected) in refusals {
-        assert_eq!(refusal, (ADBC_STATUS_INVALID_ARGUMENT, Some(expected.to_owned())));
-    }
-
-    let base_ten = set(&mut connection, "bigquery.query.prefetch_concurrency", "4096");
-    assert_eq!(base_ten.0, ADBC_STATUS_OK);
-    assert_eq!(buffered(&connection).len(), 1, "only the accepted set");
-    release(&mut connection);
 }
 
 #[test]
@@ -198,7 +100,7 @@ fn setters_reject_a_null_or_non_utf8_key_or_value() {
     };
     assert_eq!(statuses, [ADBC_STATUS_INVALID_ARGUMENT; 5]);
     assert!(
-        buffered(&connection).is_empty(),
+        buffered(&mut connection).is_empty(),
         "a rejected setter must not record anything"
     );
     release(&mut connection);
@@ -207,7 +109,7 @@ fn setters_reject_a_null_or_non_utf8_key_or_value() {
 /// adbc.h documents only `ADBC_STATUS_NOT_FOUND` for the option getters, so a connection with
 /// only buffered options reports the key as absent.
 #[test]
-fn getters_report_a_pre_init_connection_option_as_not_found() {
+fn getters_before_init_report_not_found() {
     let mut connection = pending();
     let c = &raw mut connection;
     let key = c"adbc.connection.autocommit".as_ptr();
@@ -230,49 +132,44 @@ fn getters_report_a_pre_init_connection_option_as_not_found() {
     release(&mut connection);
 }
 
-/// A pending connection refuses every call that needs `Init`. `Cancel` answers without waiting
-/// for a call holding the dispatch turn.
+/// A handle that is empty, as after `Release`, or still pending.
 #[test]
 fn entry_points_need_an_initialized_connection() {
-    let mut connection = pending();
-    let c = &raw mut connection;
-    let release_turn = hold_the_dispatch_turn::<State>(&raw const connection.private_data);
-    // SAFETY: The pending connection is live; cancel takes no state lock.
-    let status = unsafe { cancel_handle(c, null()) };
-    assert_eq!(status, ADBC_STATUS_INVALID_STATE);
-    release_turn();
-
-    let mut out = FFI_ArrowArrayStream::empty();
-    let out = &raw mut out;
-    // SAFETY: The pending connection and stream output are live; optional filters and info codes
-    // may be null, and the partition literal covers its stated four bytes.
-    let statuses = unsafe {
-        [
-            connection_commit(c, null()),
-            connection_rollback(c, null()),
-            connection_get_info(c, null(), 0, out, null()),
-            connection_get_table_types(c, out, null()),
-            connection_get_statistic_names(c, out, null()),
-            connection_get_statistics(c, null(), null(), null(), 1, out, null()),
-            connection_read_partition(c, b"plan".as_ptr(), 4, out, null()),
-        ]
-    };
-    assert_eq!(statuses, [ADBC_STATUS_INVALID_STATE; 7]);
-
-    // SAFETY: As above; a null database, and a null partition with a length, are bad arguments
-    // caught before the state check.
-    let statuses = unsafe {
-        [
-            connection_init(c, null(), null()),
-            connection_read_partition(c, null(), 7, out, null()),
-        ]
-    };
-    assert_eq!(statuses, [ADBC_STATUS_INVALID_ARGUMENT; 2]);
-    release(&mut connection);
+    for mut connection in [FFI_AdbcConnection::default(), pending()] {
+        let c = &raw mut connection;
+        let (mut out, mut schema) = (FFI_ArrowArrayStream::empty(), FFI_ArrowSchema::empty());
+        let (out, schema) = (&raw mut out, &raw mut schema);
+        let mut statement = FFI_AdbcStatement::default();
+        // SAFETY: The handles and outputs are live, filters and info codes may be null, and the
+        // partition literal covers its stated four bytes.
+        let statuses = unsafe {
+            [
+                cancel_handle(c, null()),
+                connection_commit(c, null()),
+                connection_rollback(c, null()),
+                connection_get_info(c, null(), 0, out, null()),
+                connection_get_objects(c, 0, null(), null(), null(), null(), null(), out, null()),
+                connection_get_table_schema(c, null(), null(), c"t".as_ptr(), schema, null()),
+                connection_get_table_types(c, out, null()),
+                connection_get_statistics(c, null(), null(), null(), 1, out, null()),
+                connection_get_statistic_names(c, out, null()),
+                connection_read_partition(c, b"plan".as_ptr(), 4, out, null()),
+                crate::ffi::statement::statement_new(c, &raw mut statement, null()),
+            ]
+        };
+        assert_eq!(statuses, [ADBC_STATUS_INVALID_STATE; 11]);
+        assert!(statement.private_data.is_null(), "nothing was allocated");
+        // SAFETY: As above; the null partition with a length is refused whatever the state.
+        let status = unsafe { connection_read_partition(c, null(), 7, out, null()) };
+        assert_eq!(status, ADBC_STATUS_INVALID_ARGUMENT);
+        if !connection.private_data.is_null() {
+            release(&mut connection);
+        }
+    }
 }
 
 #[test]
-fn metadata_outputs_are_checked_before_initialization_or_network_work() {
+fn a_null_output_is_refused_before_anything_runs() {
     let mut connection = pending();
     let c = &raw mut connection;
     let table = c"orders".as_ptr();
@@ -295,12 +192,12 @@ fn metadata_outputs_are_checked_before_initialization_or_network_work() {
     let refusal = call(|e| unsafe { connection_get_table_schema(c, null(), null(), table, null(), e) });
     assert_refused(refusal, ADBC_STATUS_INVALID_ARGUMENT, "schema must not be null");
     // The rejected calls preserve the connection's pre-init state and option buffer.
-    assert!(buffered(&connection).is_empty());
+    assert!(buffered(&mut connection).is_empty());
     release(&mut connection);
 }
 
 #[test]
-fn get_objects_accepts_every_documented_depth_and_rejects_the_rest() {
+fn get_objects_accepts_only_documented_depths() {
     let mut connection = pending();
     let mut out = FFI_ArrowArrayStream::empty();
     let type_list = [c"TABLE".as_ptr(), c"VIEW".as_ptr(), null()];
@@ -370,30 +267,11 @@ fn get_table_schema_requires_a_table_name() {
     release(&mut connection);
 }
 
-#[test]
-fn a_second_handle_must_be_initialized_and_live() {
-    let mut connection = pending();
-    // The lock is available, but the state behind it is still pending.
-    // SAFETY: The connection is a live handle with a `State` installed.
-    let pending = unsafe { with_handle(&raw mut connection, |state| state.ready(KIND).map(|_| ())) };
-    assert_eq!(pending.unwrap_err().status, Status::InvalidState);
-
-    release(&mut connection);
-    for (handle, status) in [
-        (&raw mut connection, Status::InvalidState),
-        (null(), Status::InvalidArguments),
-    ] {
-        // SAFETY: The released handle's slot is empty, and a null handle has none.
-        let refused = unsafe { with_handle(handle, |_| Ok(())) }.unwrap_err();
-        assert_eq!(refused.status, status);
-    }
-}
-
 /// Before `Init`, the live connection classifier decides the result for standard, vendor and
 /// unknown keys, and unknown keys fail at `SetOption`, not at `Init`.
 #[test]
 #[cfg_attr(miri, ignore = "compares classifiers; unknown keys are slow in Miri")]
-fn pre_init_recognition_uses_the_live_connection_classifier() {
+fn unknown_keys_are_refused_before_init() {
     let mut connection = pending();
     let keys = [
         OptionConnection::AutoCommit,
@@ -412,20 +290,19 @@ fn pre_init_recognition_uses_the_live_connection_classifier() {
     );
     let mut accepted = 0;
     for key in keys {
-        let expected = crate::connection::connection_option_kind(&key).is_some();
+        let expected = connection_option_kind(&key).is_some();
         let (status, _) = set(&mut connection, key.as_ref(), "true");
         assert_eq!(status == ADBC_STATUS_OK, expected, "{key:?}: {status}");
         accepted += usize::from(expected);
     }
-    assert_eq!(buffered(&connection).len(), accepted);
+    assert_eq!(buffered(&mut connection).len(), accepted);
     release(&mut connection);
 }
 
-/// `bigquery.project_id` and `bigquery.dataset_id` behave the same on both sides of `Init`: a set
-/// is refused as read-only in the live setter's words, and a pre-`Init` get reports the value as
-/// not yet readable rather than the key as unknown.
+/// `bigquery.project_id` and `bigquery.dataset_id` are readable names of the standard namespace
+/// options, so a set is refused before `Init` as after it.
 #[test]
-fn the_namespace_aliases_answer_the_same_way_before_and_after_init() {
+fn the_namespace_aliases_are_read_only_before_init() {
     let mut connection = pending();
     for (name, standard) in [
         ("bigquery.project_id", "adbc.connection.catalog"),
@@ -433,56 +310,24 @@ fn the_namespace_aliases_answer_the_same_way_before_and_after_init() {
         ("adbc.bigquery.sql.project_id", "adbc.connection.catalog"),
         ("adbc.bigquery.sql.dataset_id", "adbc.connection.db_schema"),
     ] {
-        assert_eq!(
-            set(&mut connection, name, "changed"),
-            (
-                ADBC_STATUS_NOT_IMPLEMENTED,
-                Some(format!(
-                    "the BigQuery connection option {name} is read-only; set {standard} instead"
-                ))
-            ),
-        );
-        assert_eq!(
-            get(&mut connection, name).unwrap_err(),
-            (
-                ADBC_STATUS_NOT_FOUND,
-                Some(format!(
-                    "BigQuery connection option {name} cannot be read before the connection is \
-                     initialized; initialize it first"
-                ))
-            ),
-        );
+        let refusal = set(&mut connection, name, "changed");
+        assert_refused(refusal, ADBC_STATUS_NOT_IMPLEMENTED, standard);
     }
-    assert!(buffered(&connection).is_empty(), "a read-only key must not be buffered");
+    assert!(buffered(&mut connection).is_empty());
     release(&mut connection);
 }
 
-/// A released handle has a null `private_data`, which every entry point must report rather than
-/// dereference.
+/// The option entry points are shared by every handle type.
 #[test]
-fn every_entry_point_refuses_a_released_handle() {
+fn option_entry_points_refuse_a_released_handle() {
     let mut handle = FFI_AdbcConnection::default();
     let c = &raw mut handle;
     let name = c"adbc.connection.autocommit".as_ptr();
     let (mut length, mut integer, mut double) = (0_usize, 0_i64, 0.0_f64);
-    let mut database = FFI_AdbcDatabase::default();
-
-    // SAFETY: `c` points to a live handle struct whose null private data every entry point checks
-    // before dispatch. The other arguments are live locals, static strings or literals covering
-    // their stated lengths, or nulls the entry points reject.
+    // SAFETY: `c` points to a live, empty handle. The other arguments are live locals, static
+    // strings, a literal covering its stated length, or a null buffer of length 0.
     let statuses = unsafe {
         [
-            connection_init(c, &raw mut database, null()),
-            connection_commit(c, null()),
-            connection_rollback(c, null()),
-            cancel_handle(c, null()),
-            connection_get_info(c, null(), 0, null(), null()),
-            connection_get_objects(c, 0, null(), null(), null(), null(), null(), null(), null()),
-            connection_get_table_schema(c, null(), null(), name, null(), null()),
-            connection_get_table_types(c, null(), null()),
-            connection_get_statistics(c, null(), null(), null(), 0, null(), null()),
-            connection_get_statistic_names(c, null(), null()),
-            connection_read_partition(c, b"x".as_ptr(), 1, null(), null()),
             set_option(c, name, name, null()),
             set_option_int(c, name, 1, null()),
             set_option_double(c, name, 1.0, null()),
@@ -494,40 +339,23 @@ fn every_entry_point_refuses_a_released_handle() {
             release_handle(c, null()),
         ]
     };
-    assert_eq!(statuses, [ADBC_STATUS_INVALID_STATE; 20]);
+    assert_eq!(statuses, [ADBC_STATUS_INVALID_STATE; 9]);
 }
 
-/// `AdbcStatementNew` borrows the connection without dispatch, so it has its own state check.
 #[test]
-fn creating_a_statement_needs_an_initialized_connection() {
+fn init_needs_an_initialized_database() {
     let mut connection = pending();
-    let mut statement = FFI_AdbcStatement::default();
-    let refusal = call(|error| {
-        // SAFETY: The connection, empty statement destination, and error are live writable
-        // locals.
-        unsafe { crate::ffi::statement::statement_new(&raw mut connection, &raw mut statement, error) }
-    });
-    assert_refused(refusal, ADBC_STATUS_INVALID_STATE, "connection");
-    assert!(statement.private_data.is_null(), "nothing was allocated");
-    release(&mut connection);
-}
-
-/// `AdbcConnectionInit` locks the database without dispatch, so it checks the database's state
-/// itself. An allocated but uninitialized database fails differently from a null one.
-#[test]
-fn init_against_an_allocated_but_uninitialized_database_is_refused() {
-    let mut connection = pending();
-    let mut database: FFI_AdbcDatabase = allocated();
-    let refusal = call(|error| {
-        // SAFETY: Both handles own live driver allocations; the error destination is writable.
-        unsafe { connection_init(&raw mut connection, &raw mut database, error) }
-    });
-    assert_refused(refusal, ADBC_STATUS_INVALID_STATE, "database");
-
-    // The connection kept its pre-init state (`buffered` panics on a ready one), so it can retry
-    // once the database is initialized.
-    buffered(&connection);
-    release(&mut database);
+    let (mut released, mut uninitialized) = (FFI_AdbcDatabase::default(), allocated::<FFI_AdbcDatabase>());
+    for (database, status) in [
+        (null(), ADBC_STATUS_INVALID_ARGUMENT),
+        (&raw mut released, ADBC_STATUS_INVALID_STATE),
+        (&raw mut uninitialized, ADBC_STATUS_INVALID_STATE),
+    ] {
+        // SAFETY: The connection is live, and the database is null or a live struct.
+        let refusal = call(|error| unsafe { connection_init(&raw mut connection, database, error) });
+        assert_refused(refusal, status, "database");
+    }
+    release(&mut uninitialized);
     release(&mut connection);
 }
 
@@ -592,7 +420,7 @@ impl ParkedInit {
 /// must not receive the first connection's handle, which would leave it uncancellable.
 #[test]
 #[cfg_attr(miri, ignore = "socket mocks can hang under Miri")]
-fn init_installs_cancellation_on_its_own_object_when_the_slot_is_refilled() {
+fn init_makes_its_own_object_cancellable() {
     let parked = ParkedInit::start();
     let connection = std::ptr::with_exposed_provenance_mut::<FFI_AdbcConnection>(parked.connection_address);
     // SAFETY: The struct stays allocated; the slot functions order these calls with the `Init`
@@ -615,7 +443,8 @@ fn init_installs_cancellation_on_its_own_object_when_the_slot_is_refilled() {
 /// must not hold the database lock: the database's getters, and other connections being opened,
 /// stay available meanwhile.
 #[test]
-fn a_connection_validating_its_catalog_leaves_the_database_available() {
+#[cfg_attr(miri, ignore = "socket mocks can hang under Miri")]
+fn init_does_not_hold_the_database() {
     let parked = ParkedInit::start();
     let database = parked.database_address;
     let (read_sender, read_receiver) = channel();

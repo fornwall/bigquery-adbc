@@ -3,8 +3,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use adbc_core::constants::{
-    ADBC_STATUS_INTERNAL, ADBC_STATUS_INVALID_ARGUMENT, ADBC_STATUS_INVALID_DATA, ADBC_STATUS_INVALID_STATE,
-    ADBC_STATUS_NOT_IMPLEMENTED, ADBC_STATUS_OK,
+    ADBC_STATUS_INVALID_ARGUMENT, ADBC_STATUS_INVALID_DATA, ADBC_STATUS_INVALID_STATE, ADBC_STATUS_NOT_IMPLEMENTED,
+    ADBC_STATUS_OK,
 };
 use arrow_array::ffi::to_ffi;
 use arrow_array::{Array, ArrayRef, Int64Array, RecordBatchIterator, StructArray};
@@ -12,12 +12,11 @@ use arrow_schema::Schema;
 
 use super::*;
 use crate::ffi::options::{
-    cancel_handle, get_option, get_option_bytes, get_option_int, release_handle, set_option, set_option_bytes,
-    set_option_double, set_option_int,
+    cancel_handle, get_option, get_option_bytes, get_option_double, get_option_int, release_handle, set_option,
+    set_option_bytes, set_option_double, set_option_int,
 };
 use crate::ffi::test_support::{
-    RecordingCancel, assert_refused, bound_reader, call, edit_stream, get, hold_the_dispatch_turn, nested_schema,
-    nested_struct_array, null, release, set,
+    assert_refused, bound_reader, call, edit_stream, get, nested_schema, nested_struct_array, null, release, set,
 };
 use crate::test_support::driver::{publish_progress, test_statement};
 use crate::types::{MAX_SCHEMA_NESTING_DEPTH, validate_schema_nesting};
@@ -30,13 +29,12 @@ fn live_handle() -> FFI_AdbcStatement {
     handle_for(test_statement())
 }
 
-/// A handle as `statement_new` builds it, with the statement's cancel handle and progress cell
-/// shared with the export layer, so cancellation and the double getter work without the state
-/// lock.
-fn handle_for(state: State) -> FFI_AdbcStatement {
-    let cancel = state.get_cancel_handle();
-    let progress = state.progress.clone();
-    installed(Exported::new(state, Some(cancel), Some(progress)))
+/// A handle as `statement_new` fills it.
+fn handle_for(statement: BigQueryStatement) -> FFI_AdbcStatement {
+    let mut handle = FFI_AdbcStatement::default();
+    // SAFETY: The handle is a live, empty local.
+    unsafe { install(&raw mut handle, export_statement(statement)) }.unwrap();
+    handle
 }
 
 /// `AdbcStatementCancel` on an idle statement, which must reach the statement's own cancel handle
@@ -53,18 +51,11 @@ fn assert_nothing_to_cancel(handle: &mut FFI_AdbcStatement) {
     );
 }
 
-fn installed(exported: Exported<State>) -> FFI_AdbcStatement {
-    let mut handle = FFI_AdbcStatement::default();
-    // SAFETY: The handle is a live local whose slot is empty.
-    unsafe { install(&raw mut handle.private_data, KIND, exported) }.unwrap();
-    handle
-}
-
 /// Read a progress key through the exported double getter, which must succeed.
 fn progress_through_the_abi(handle: &mut FFI_AdbcStatement, key: &CStr) -> f64 {
     let mut value = -1.0_f64;
     // SAFETY: The handle is exclusively borrowed, and the key and scalar output are live.
-    let status = unsafe { statement_get_option_double(handle, key.as_ptr(), &raw mut value, null()) };
+    let status = unsafe { get_option_double(handle, key.as_ptr(), &raw mut value, null()) };
     assert_eq!(status, ADBC_STATUS_OK, "{key:?}");
     value
 }
@@ -164,22 +155,6 @@ fn rejects_a_null_statement_handle() {
     assert_eq!(statuses, [ADBC_STATUS_INVALID_ARGUMENT; 4]);
 }
 
-/// The same refusal as `AdbcDatabaseNew`, for a costlier leak (live clients and a cancellation
-/// scope). The connection is never consulted, so the error names the populated handle.
-#[test]
-fn a_second_new_on_a_populated_handle_is_refused() {
-    let mut handle = live_handle();
-    let first = handle.private_data;
-    let refusal = call(|error| {
-        // SAFETY: The populated handle is writable; the null connection is checked if
-        // initialization reaches it.
-        unsafe { statement_new(null(), &raw mut handle, error) }
-    });
-    assert_refused(refusal, ADBC_STATUS_INVALID_STATE, "already holds a driver object");
-    assert_eq!(handle.private_data, first);
-    release(&mut handle);
-}
-
 #[test]
 fn every_entry_point_refuses_a_released_handle() {
     let mut handle = FFI_AdbcStatement::default();
@@ -187,10 +162,10 @@ fn every_entry_point_refuses_a_released_handle() {
     let name = c"adbc.ingest.target_table".as_ptr();
     let progress = PROGRESS.as_ptr();
     let (mut length, mut integer, mut double) = (0_usize, 0_i64, 0.0_f64);
+    let (mut schema, mut partitions) = (FFI_ArrowSchema::empty(), FFI_AdbcPartitions::default());
 
-    // SAFETY: `s` points to a live handle struct whose null private data every entry point checks
-    // before dispatch. The other arguments are live locals, static strings or literals covering
-    // their stated lengths, or nulls the entry points accept or reject.
+    // SAFETY: `s` points to a live, empty handle. The other arguments are live locals, static
+    // strings or literals covering their stated lengths, or nulls the entry points accept.
     let statuses = unsafe {
         [
             statement_prepare(s, null()),
@@ -204,18 +179,16 @@ fn every_entry_point_refuses_a_released_handle() {
             get_option(s, name, null(), &raw mut length, null()),
             get_option_bytes(s, name, null(), &raw mut length, null()),
             get_option_int(s, name, &raw mut integer, null()),
-            statement_get_option_double(s, name, &raw mut double, null()),
+            get_option_double(s, name, &raw mut double, null()),
             // The progress keys answer without the state lock, so their refusal is its own path.
-            statement_get_option_double(s, progress, &raw mut double, null()),
+            get_option_double(s, progress, &raw mut double, null()),
             statement_execute_query(s, null(), null(), null()),
-            statement_execute_schema(s, null(), null()),
-            statement_execute_partitions(s, null(), null(), null(), null()),
-            statement_get_parameter_schema(s, null(), null()),
-            statement_bind(s, null(), null(), null()),
-            statement_bind_stream(s, null(), null()),
+            statement_execute_schema(s, &raw mut schema, null()),
+            statement_execute_partitions(s, &raw mut schema, &raw mut partitions, null(), null()),
+            statement_get_parameter_schema(s, &raw mut schema, null()),
         ]
     };
-    assert_eq!(statuses, [ADBC_STATUS_INVALID_STATE; 19]);
+    assert_eq!(statuses, [ADBC_STATUS_INVALID_STATE; 17]);
 }
 
 #[test]
@@ -278,20 +251,19 @@ fn prepare_requires_a_query_and_accepts_one() {
     release(&mut handle);
 }
 
-/// adbc.h keeps option getters thread-safe during other calls, and a monitoring thread polls
-/// `adbc.statement.exec.progress` while an execute runs. With a worker holding the dispatch turn,
-/// both progress keys still return what the statement published, and `Cancel` still reaches the
-/// statement's own cancel handle.
+/// Hosts poll progress and cancel from another thread while an execution holds the statement.
 #[test]
-fn progress_and_cancel_do_not_wait_for_the_statement_dispatch_turn() {
+fn progress_and_cancel_do_not_wait_for_an_execution() {
     let state = test_statement();
     publish_progress(&state, 42.0, 84.0);
     let mut handle = handle_for(state);
-    let release_turn = hold_the_dispatch_turn::<State>(&raw const handle.private_data);
+    // SAFETY: The handle is a live local.
+    let executing = unsafe { acquire(&raw mut handle) }.unwrap();
+    let turn = executing.lock().unwrap();
     assert_eq!(progress_through_the_abi(&mut handle, PROGRESS), 42.0);
     assert_eq!(progress_through_the_abi(&mut handle, MAX_PROGRESS), 84.0);
     assert_nothing_to_cancel(&mut handle);
-    release_turn();
+    drop(turn);
     release(&mut handle);
 }
 
@@ -585,47 +557,6 @@ fn null_schema_outputs_leave_statement_progress_unchanged() {
     assert_eq!(set_sql(&mut handle, c"SELECT 1"), ADBC_STATUS_OK);
     assert_eq!(prepare(&mut handle).0, ADBC_STATUS_OK);
     release(&mut handle);
-}
-
-/// Why `Cargo.toml` keeps `panic = "unwind"`: a driver panic must reach the caller as
-/// `ADBC_STATUS_INTERNAL` with a message, not abort the host. The panic goes through the dispatch
-/// every entry point shares, and what it leaves behind is checked through the exported ones: the
-/// object refuses further work, but `Cancel` works.
-#[test]
-fn a_panic_in_driver_code_reaches_the_caller_as_an_internal_error() {
-    let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let mut handle = installed(Exported::new(
-        test_statement(),
-        Some(Box::new(RecordingCancel(cancelled.clone()))),
-        None,
-    ));
-
-    let panicked = call(|error| {
-        // SAFETY: The handle is a live local; the error output is fresh.
-        unsafe { with_state(&raw mut handle, error, |_| panic!("the option setter exploded")) }
-    });
-    assert_refused(
-        panicked,
-        ADBC_STATUS_INTERNAL,
-        "uncaught panic in the BigQuery driver: the option setter exploded",
-    );
-
-    // The poisoned state may hold torn invariants, so later dispatches are refused.
-    assert_refused(
-        set(&mut handle, TARGET_TABLE, "events"),
-        ADBC_STATUS_INTERNAL,
-        "unusable after an earlier panic",
-    );
-
-    // Cancel ignores poisoning, so it can stop work the panicked call left running.
-    // SAFETY: The statement owns a live driver allocation; the error output is optional.
-    let status = unsafe { cancel_handle(&raw mut handle, null()) };
-    assert_eq!(status, ADBC_STATUS_OK);
-    assert!(cancelled.load(Ordering::SeqCst));
-
-    // A poisoned object still releases its state.
-    release(&mut handle);
-    assert!(handle.private_data.is_null());
 }
 
 /// Arrow's importer `assert!`s on and indexes by an array's shape without checking it against

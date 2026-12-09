@@ -3,7 +3,6 @@
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::channel;
 
 use adbc_core::CancelHandle;
 use adbc_core::constants::ADBC_STATUS_OK;
@@ -15,9 +14,9 @@ use arrow_array::{ArrayRef, Int64Array, StructArray};
 use arrow_schema::Field;
 
 use super::database::database_init;
-use super::handle::dispatch;
+use super::handle::Handle;
 use super::import::BoundStreamReader;
-use super::options::{FfiHandle, get_option, new_handle, release_handle, set_option};
+use super::options::{get_option, new_handle, release_handle, set_option};
 
 /// The message the driver exported into an out parameter, or `None` when it set none.
 pub(super) fn error_message(error: &FFI_AdbcError) -> Option<String> {
@@ -26,7 +25,7 @@ pub(super) fn error_message(error: &FFI_AdbcError) -> Option<String> {
 }
 
 /// A database or connection as `New` leaves it: allocated and not yet initialized.
-pub(super) fn allocated<H: Default + FfiHandle<State: Default>>() -> H {
+pub(super) fn allocated<H: Default + Handle>() -> H {
     let mut handle = H::default();
     // SAFETY: The handle is a writable local whose ownership slot starts empty.
     let status = unsafe { new_handle(&raw mut handle, std::ptr::null_mut()) };
@@ -76,7 +75,7 @@ pub(super) fn assert_refused(
 }
 
 /// `Adbc*SetOption` with a string value.
-pub(super) fn set<H: FfiHandle>(handle: &mut H, key: &str, value: &str) -> (AdbcStatusCode, Option<String>) {
+pub(super) fn set<H: Handle>(handle: &mut H, key: &str, value: &str) -> (AdbcStatusCode, Option<String>) {
     let (key, value) = (CString::new(key).unwrap(), CString::new(value).unwrap());
     call(|error| {
         // SAFETY: The handle is exclusively borrowed, and both C strings outlive the call.
@@ -86,7 +85,7 @@ pub(super) fn set<H: FfiHandle>(handle: &mut H, key: &str, value: &str) -> (Adbc
 
 /// `Adbc*GetOption`, first asking for the size as a caller does, or the failing call's status and
 /// message.
-pub(super) fn get<H: FfiHandle>(
+pub(super) fn get<H: Handle>(
     handle: &mut H,
     key: &str,
 ) -> std::result::Result<String, (AdbcStatusCode, Option<String>)> {
@@ -118,7 +117,7 @@ pub(super) fn get<H: FfiHandle>(
 }
 
 /// `Adbc*Release`, which must succeed.
-pub(super) fn release<H: FfiHandle>(handle: &mut H) {
+pub(super) fn release<H: Handle>(handle: &mut H) {
     let (status, message) = call(|error| {
         // SAFETY: The handle is exclusively borrowed, so no other call on it is in flight.
         unsafe { release_handle(handle, error) }
@@ -136,30 +135,6 @@ pub(super) unsafe fn c_string(ptr: *const c_char) -> Option<String> {
     }
     // SAFETY: Null was excluded; the caller guarantees a live NUL-terminated string.
     Some(unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned())
-}
-
-/// Hold the dispatch turn of the object in `slot` on a worker, like a blocked `ExecuteQuery`,
-/// until the returned closure is called, which also joins the worker. The caller keeps the slot
-/// alive until then.
-pub(super) fn hold_the_dispatch_turn<S: 'static>(slot: *const *mut c_void) -> impl FnOnce() {
-    let (hold_sender, hold_receiver) = channel::<()>();
-    let (started_sender, started_receiver) = channel::<()>();
-    let address = slot.expose_provenance();
-    // SAFETY: The address is a slot installed with an `S`, which the caller keeps alive until the
-    // returned closure joins this worker.
-    let worker = std::thread::spawn(move || unsafe {
-        let slot = std::ptr::with_exposed_provenance(address);
-        dispatch::<S, _>(slot, "object", null(), |_| {
-            started_sender.send(()).expect("test channel");
-            hold_receiver.recv().expect("test channel");
-            Ok(())
-        })
-    });
-    started_receiver.recv().unwrap();
-    move || {
-        hold_sender.send(()).unwrap();
-        assert_eq!(worker.join().unwrap(), ADBC_STATUS_OK);
-    }
 }
 
 /// A cancel handle that records whether the export layer reached it.

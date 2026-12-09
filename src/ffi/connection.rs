@@ -3,28 +3,55 @@
 use std::collections::HashSet;
 use std::ffi::{c_char, c_int};
 
-use adbc_core::error::AdbcStatusCode;
+use adbc_core::error::{AdbcStatusCode, Result};
 use adbc_core::options::{InfoCode, ObjectDepth, OptionConnection};
 use adbc_core::{Connection, Database};
 use adbc_ffi::{FFI_AdbcConnection, FFI_AdbcDatabase, FFI_AdbcError};
+use arrow_array::RecordBatchReader;
 use arrow_array::ffi::FFI_ArrowSchema;
 use arrow_array::ffi_stream::FFI_ArrowArrayStream;
 
-use super::guard::{byte_slice, optional_str, optional_str_list, required_output, required_str};
-use super::handle::{Staged, dispatch_init};
-use super::options::{FfiHandle, slot_of, with_handle, with_state, with_stream};
-use super::stream::write_schema;
-use crate::connection::BigQueryConnection;
-use crate::error::invalid_argument;
+use super::guard::{byte_slice, entry, optional_str, optional_str_list, required_output, required_str};
+use super::handle::{Handle, State, acquire};
+use super::stream::{export_reader, write_schema};
+use crate::connection::{BigQueryConnection, connection_option_kind, connection_set_refusal};
+use crate::error::{invalid_argument, option_set_refusal};
 
-pub(super) const KIND: &str = "connection";
+// SAFETY: `FFI_AdbcConnection` is repr(C) with `private_data` first.
+unsafe impl Handle for FFI_AdbcConnection {
+    type Object = BigQueryConnection;
+    const KIND: &'static str = "connection";
 
-pub(super) type State = Staged<OptionConnection, BigQueryConnection>;
+    fn check_pending_key(key: &OptionConnection) -> Result<()> {
+        if let Some(read_only) = connection_set_refusal(key) {
+            return Err(read_only);
+        }
+        match connection_option_kind(key) {
+            Some(_) => Ok(()),
+            None => Err(option_set_refusal(Self::KIND, key.as_ref())),
+        }
+    }
+}
 
-// SAFETY: `FFI_AdbcConnection` is repr(C) with `private_data` first, and only `State` is installed there.
-unsafe impl FfiHandle for FFI_AdbcConnection {
-    type State = State;
-    const KIND: &'static str = KIND;
+/// [`entry`] for a call that answers with a result stream. A null `out` is refused before `call`
+/// runs, so that no query is billed for rows nobody can read.
+///
+/// # Safety
+/// `out` must be null or point to writable storage for a stream, and `error` must satisfy
+/// [`entry`]'s contract.
+unsafe fn stream_entry(
+    out: *mut FFI_ArrowArrayStream,
+    error: *mut FFI_AdbcError,
+    call: &mut dyn FnMut() -> Result<Box<dyn RecordBatchReader + Send>>,
+) -> AdbcStatusCode {
+    // SAFETY: The caller upholds this function's contract for both outputs.
+    unsafe {
+        entry(error, &mut || {
+            required_output(out, "out")?;
+            out.write_unaligned(export_reader(call()?));
+            Ok(())
+        })
+    }
 }
 
 /// # Safety
@@ -36,20 +63,19 @@ pub(super) unsafe extern "C" fn connection_init(
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
-        dispatch_init::<State>(slot_of(connection), KIND, error, |state| {
-            let options = state.pending(KIND)?;
-            // Building the connection can call BigQuery, so it uses a snapshot rather than
-            // holding the database lock, which would serialize concurrent opens and block the
-            // database's getters. `new_connection_with_opts` owns the option ordering and
-            // validation rules.
-            let ready = with_handle(database, |database| {
-                Ok(database.ready(super::database::KIND)?.snapshot())
-            })?
-            .new_connection_with_opts(options.clone())?;
-            // `AdbcConnectionCancel` uses this handle without the dispatch turn.
-            let cancel = ready.get_cancel_handle();
+        entry(error, &mut || {
+            let exported = acquire(connection)?;
+            let mut state = exported.lock()?;
+            let options = state.pending()?.clone();
+            // Building the connection can call BigQuery, so it uses a snapshot rather than hold
+            // the database's lock, which other connections being opened need.
+            let database = acquire(database)?.lock()?.ready()?.snapshot();
+            let ready = database.new_connection_with_opts(options)?;
+            // Set under the state lock, so before any operation can start. The cell is empty, as
+            // `Init` succeeds at most once.
+            let _ = exported.cancel.set(ready.get_cancel_handle());
             *state = State::Ready(ready);
-            Ok(cancel)
+            Ok(())
         })
     }
 }
@@ -61,7 +87,7 @@ pub(super) unsafe extern "C" fn connection_commit(
     error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
-    unsafe { with_state(connection, error, |state| state.ready(KIND)?.commit()) }
+    unsafe { entry(error, &mut || acquire(connection)?.lock()?.ready()?.commit()) }
 }
 
 /// # Safety
@@ -71,7 +97,7 @@ pub(super) unsafe extern "C" fn connection_rollback(
     error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
-    unsafe { with_state(connection, error, |state| state.ready(KIND)?.rollback()) }
+    unsafe { entry(error, &mut || acquire(connection)?.lock()?.ready()?.rollback()) }
 }
 
 /// # Safety
@@ -85,7 +111,7 @@ pub(super) unsafe extern "C" fn connection_get_info(
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
-        with_stream(connection, out, error, |state| {
+        stream_entry(out, error, &mut || {
             // A null array requests every code; an empty non-null array requests none.
             let codes = if info_codes.is_null() {
                 None
@@ -98,7 +124,7 @@ pub(super) unsafe extern "C" fn connection_get_info(
                         .collect::<HashSet<_>>(),
                 )
             };
-            state.ready(KIND)?.get_info(codes)
+            acquire(connection)?.lock()?.ready()?.get_info(codes)
         })
     }
 }
@@ -119,7 +145,7 @@ pub(super) unsafe extern "C" fn connection_get_objects(
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
-        with_stream(connection, out, error, |state| {
+        stream_entry(out, error, &mut || {
             // `ObjectDepth::try_from` reports `InvalidData` and names no valid depths, but this
             // is a bad argument. adbc.h defines ADBC_OBJECT_DEPTH_COLUMNS as ALL, hence no 4.
             let depth = ObjectDepth::try_from(depth).map_err(|_| {
@@ -134,9 +160,14 @@ pub(super) unsafe extern "C" fn connection_get_objects(
             let table_type = optional_str_list(table_type, "table_type")?;
             let column_name = optional_str(column_name, "column_name")?;
 
-            state
-                .ready(KIND)?
-                .get_objects(depth, catalog, db_schema, table_name, table_type, column_name)
+            acquire(connection)?.lock()?.ready()?.get_objects(
+                depth,
+                catalog,
+                db_schema,
+                table_name,
+                table_type,
+                column_name,
+            )
         })
     }
 }
@@ -153,14 +184,17 @@ pub(super) unsafe extern "C" fn connection_get_table_schema(
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
-        with_state(connection, error, |state| {
+        entry(error, &mut || {
             required_output(schema, "schema")?;
             let catalog = optional_str(catalog, "catalog")?;
             let db_schema = optional_str(db_schema, "db_schema")?;
             // Unlike in GetObjects, the table name is a lookup key, not a filter: it is required.
             let table_name = required_str(table_name, "table_name")?;
 
-            let found = state.ready(KIND)?.get_table_schema(catalog, db_schema, table_name)?;
+            let found = acquire(connection)?
+                .lock()?
+                .ready()?
+                .get_table_schema(catalog, db_schema, table_name)?;
             write_schema(schema, &found)
         })
     }
@@ -174,7 +208,11 @@ pub(super) unsafe extern "C" fn connection_get_table_types(
     error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
-    unsafe { with_stream(connection, out, error, |state| state.ready(KIND)?.get_table_types()) }
+    unsafe {
+        stream_entry(out, error, &mut || {
+            acquire(connection)?.lock()?.ready()?.get_table_types()
+        })
+    }
 }
 
 /// # Safety
@@ -190,12 +228,12 @@ pub(super) unsafe extern "C" fn connection_get_statistics(
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
-        with_stream(connection, out, error, |state| {
+        stream_entry(out, error, &mut || {
             let catalog = optional_str(catalog, "catalog")?;
             let db_schema = optional_str(db_schema, "db_schema")?;
             let table_name = optional_str(table_name, "table_name")?;
 
-            state.ready(KIND)?.get_statistics(
+            acquire(connection)?.lock()?.ready()?.get_statistics(
                 catalog,
                 db_schema,
                 table_name,
@@ -214,7 +252,11 @@ pub(super) unsafe extern "C" fn connection_get_statistic_names(
     error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
-    unsafe { with_stream(connection, out, error, |state| state.ready(KIND)?.get_statistic_names()) }
+    unsafe {
+        stream_entry(out, error, &mut || {
+            acquire(connection)?.lock()?.ready()?.get_statistic_names()
+        })
+    }
 }
 
 /// # Safety
@@ -228,9 +270,9 @@ pub(super) unsafe extern "C" fn connection_read_partition(
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
-        with_stream(connection, out, error, |state| {
+        stream_entry(out, error, &mut || {
             let partition = byte_slice(serialized_partition, serialized_length, "serialized_partition")?;
-            state.ready(KIND)?.read_partition(partition)
+            acquire(connection)?.lock()?.ready()?.read_partition(partition)
         })
     }
 }

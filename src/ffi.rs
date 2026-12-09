@@ -51,7 +51,9 @@ mod guard;
 mod handle;
 mod import;
 mod options;
+// Round trips use sockets, which Miri does not support well.
 #[cfg(test)]
+#[cfg(not(miri))]
 mod roundtrip;
 mod statement;
 mod stream;
@@ -63,10 +65,10 @@ mod tests;
 use std::ffi::{c_int, c_void};
 use std::mem::offset_of;
 
-use adbc_core::constants::{ADBC_STATUS_OK, ADBC_VERSION_1_0_0, ADBC_VERSION_1_1_0};
+use adbc_core::constants::{ADBC_VERSION_1_0_0, ADBC_VERSION_1_1_0};
 use adbc_core::error::AdbcStatusCode;
 use adbc_ffi::{FFI_AdbcDriver, FFI_AdbcError};
-use handle::finish;
+use guard::{entry, required_output};
 
 use crate::error::{invalid_state, not_implemented};
 
@@ -134,7 +136,7 @@ static VTABLE: FFI_AdbcDriver = FFI_AdbcDriver {
     StatementExecuteSchema: Some(statement::statement_execute_schema),
     StatementGetOption: Some(options::get_option),
     StatementGetOptionBytes: Some(options::get_option_bytes),
-    StatementGetOptionDouble: Some(statement::statement_get_option_double),
+    StatementGetOptionDouble: Some(options::get_option_double),
     StatementGetOptionInt: Some(options::get_option_int),
     StatementSetOptionBytes: Some(options::set_option_bytes),
     StatementSetOptionDouble: Some(options::set_option_double),
@@ -150,20 +152,17 @@ static VTABLE: FFI_AdbcDriver = FFI_AdbcDriver {
 /// # Safety
 /// The shared FFI safety contracts above apply.
 /// `driver` must be null or point to an `AdbcDriver` this driver initialized, at either revision.
-// Guard-exempt: touches only the caller's own struct with non-panicking pointer operations; the
-// error path is contained inside `finish`.
 unsafe extern "C" fn release_driver(driver: *mut FFI_AdbcDriver, error: *mut FFI_AdbcError) -> AdbcStatusCode {
-    if driver.is_null() {
-        return ADBC_STATUS_OK;
+    // SAFETY: The caller grants exclusive access. Both revisions contain release, and only that
+    // field is borrowed, as a 1.0.0 allocation lacks the 1.1.0 tail.
+    unsafe {
+        entry(error, &mut || {
+            if !driver.is_null() && (*driver).release.take().is_none() {
+                return Err(invalid_state("driver is already released"));
+            }
+            Ok(())
+        })
     }
-    // SAFETY: the caller grants exclusive access and both revisions contain release. Borrow only
-    // that field so a 1.0.0 allocation does not need to contain the 1.1.0 tail.
-    let release = unsafe { &mut (*driver).release };
-    if release.take().is_none() {
-        // SAFETY: the caller provides initialized, exclusively writable error storage or null.
-        return unsafe { finish(Err(invalid_state("driver is already released")), error) };
-    }
-    ADBC_STATUS_OK
 }
 
 /// Populate the caller's vtable at the revision it asked for.
@@ -173,35 +172,27 @@ unsafe extern "C" fn release_driver(driver: *mut FFI_AdbcDriver, error: *mut FFI
 /// `driver` must point to an `AdbcDriver` allocation of at least the size implied by `version`.
 /// Initialization permits byte-aligned storage; later typed access to the vtable requires its
 /// natural alignment. Unsupported versions are rejected without accessing the vtable.
-// Guard-exempt (also covers the two exported wrappers below): registers a fork handler and builds
-// a vtable of plain function pointers, copying it with non-panicking pointer operations; the error
-// paths are contained inside `finish`.
 unsafe fn init(version: c_int, driver: *mut c_void, error: *mut FFI_AdbcError) -> AdbcStatusCode {
-    if driver.is_null() {
-        // SAFETY: the caller provides initialized, exclusively writable error storage or null.
-        return unsafe { finish(Err(guard::missing_argument("driver")), error) };
+    // SAFETY: The caller provides the bytes that `version` implies. The table, at least as large,
+    // holds only null and function pointers, which may be duplicated.
+    unsafe {
+        entry(error, &mut || {
+            required_output(driver, "driver")?;
+            let size = match version {
+                ADBC_VERSION_1_1_0 => size_of::<FFI_AdbcDriver>(),
+                ADBC_VERSION_1_0_0 => DRIVER_1_0_0_SIZE,
+                // adbc.h tells callers to retry at a lower revision on NOT_IMPLEMENTED.
+                _ => {
+                    return Err(not_implemented(format!(
+                        "unsupported ADBC version {version}; this driver implements \
+                         {ADBC_VERSION_1_0_0} and {ADBC_VERSION_1_1_0}"
+                    )));
+                }
+            };
+            std::ptr::copy_nonoverlapping((&raw const VTABLE).cast::<u8>(), driver.cast(), size);
+            Ok(())
+        })
     }
-
-    let size = match version {
-        ADBC_VERSION_1_1_0 => size_of::<FFI_AdbcDriver>(),
-        ADBC_VERSION_1_0_0 => DRIVER_1_0_0_SIZE,
-        // The header tells callers to retry at a lower revision on NOT_IMPLEMENTED, so an
-        // unsupported version must not be reported as a bad argument.
-        _ => {
-            let unsupported = not_implemented(format!(
-                "unsupported ADBC version {version}; this driver implements {ADBC_VERSION_1_0_0} \
-                 and {ADBC_VERSION_1_1_0}"
-            ));
-            // SAFETY: the caller provides initialized, exclusively writable error storage or null.
-            return unsafe { finish(Err(unsupported), error) };
-        }
-    };
-    // Before the caller can create any handle.
-    handle::track_forks();
-    // SAFETY: the caller advertises `size` writable bytes for this revision, and the table, at
-    // least as large, holds only null and function pointers, which may be duplicated.
-    unsafe { std::ptr::copy_nonoverlapping((&raw const VTABLE).cast::<u8>(), driver.cast(), size) };
-    ADBC_STATUS_OK
 }
 
 /// The driver's entry point, named after the shared library.

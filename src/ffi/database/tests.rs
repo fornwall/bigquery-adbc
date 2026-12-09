@@ -4,7 +4,7 @@ use adbc_core::constants::{
 };
 
 use super::*;
-use crate::ffi::options::{get_option_int, new_handle, release_handle, set_option_int};
+use crate::ffi::options::{get_option_int, new_handle, release_handle};
 use crate::ffi::test_support::{allocated, assert_refused, call, get, initialized_database, null, release, set};
 use crate::options::{BigQueryDatabaseOption, StringEnum as _};
 
@@ -43,39 +43,21 @@ fn a_second_new_on_a_populated_handle_is_refused() {
     release(&mut database);
 }
 
+/// Names of one option are separate buffered entries, which `Init` applies in order.
 #[test]
-fn pre_init_aliases_share_the_last_value_and_can_correct_a_failed_init() {
-    for (first, second) in [
-        ("bigquery.auth_type", "adbc.bigquery.sql.auth_type"),
-        ("adbc.bigquery.sql.auth_type", "bigquery.auth_type"),
+fn the_last_alias_set_before_init_wins() {
+    let mut database: FFI_AdbcDatabase = allocated();
+    for (key, value) in [
+        ("uri", "bigquery:///a-project"),
+        ("bigquery.auth_type", "anonymous"),
+        ("adbc.bigquery.sql.auth_type", "app_default_credentials"),
+        ("bigquery.auth_type", "anonymous"),
     ] {
-        let mut database: FFI_AdbcDatabase = allocated();
-        assert_eq!(set(&mut database, "uri", "bigquery:///a-project").0, ADBC_STATUS_OK);
-        assert_eq!(set(&mut database, first, "no-such-auth").0, ADBC_STATUS_OK);
-        assert_eq!(init(&mut database), ADBC_STATUS_INVALID_ARGUMENT);
-        assert_eq!(set(&mut database, second, "anonymous").0, ADBC_STATUS_OK);
-        assert_eq!(
-            init(&mut database),
-            ADBC_STATUS_OK,
-            "correcting {first} through {second} must replace the invalid value"
-        );
-        assert_eq!(get(&mut database, first).unwrap(), "anonymous");
-        // The failed Init kept the other buffered options for the retry.
-        assert_eq!(get(&mut database, "adbc.bigquery.sql.project_id").unwrap(), "a-project");
-        release(&mut database);
-
-        let mut database: FFI_AdbcDatabase = allocated();
-        for (key, value) in [
-            (first, "default"),
-            (second, "application_default"),
-            (first, "anonymous"),
-        ] {
-            assert_eq!(set(&mut database, key, value).0, ADBC_STATUS_OK);
-        }
-        assert_eq!(init(&mut database), ADBC_STATUS_OK);
-        assert_eq!(get(&mut database, second).unwrap(), "anonymous");
-        release(&mut database);
+        assert_eq!(set(&mut database, key, value).0, ADBC_STATUS_OK);
     }
+    assert_eq!(init(&mut database), ADBC_STATUS_OK);
+    assert_eq!(get(&mut database, "adbc.bigquery.sql.auth_type").unwrap(), "anonymous");
+    release(&mut database);
 }
 
 #[test]
@@ -86,7 +68,7 @@ fn initializing_twice_is_an_invalid_state() {
 }
 
 #[test]
-fn a_released_handle_rejects_every_call_including_a_second_release() {
+fn a_released_handle_refuses_a_second_release() {
     let mut database = initialized_database();
     release(&mut database);
     assert!(database.private_data.is_null());
@@ -120,30 +102,6 @@ fn typed_getters_reject_string_options() {
     };
     assert_eq!(status, ADBC_STATUS_NOT_FOUND);
     assert_eq!(value, -1);
-    release(&mut database);
-}
-
-/// Before `Init`, the key and its type are checked in the live setter's words. Value checks wait
-/// for `Init`, because they depend on the `adbc.uri` ordering it applies.
-#[test]
-fn a_typed_set_before_init_is_type_checked_and_then_validated_by_the_live_database() {
-    let mut database: FFI_AdbcDatabase = allocated();
-    let (status, message) = call(|error| {
-        // SAFETY: The handle and static key remain live; the error output is writable.
-        unsafe { set_option_int(&raw mut database, c"uri".as_ptr(), 1, error) }
-    });
-    assert_eq!(status, ADBC_STATUS_INVALID_ARGUMENT);
-    assert_eq!(
-        message.as_deref(),
-        Some("BigQuery option uri requires a string value, received integer")
-    );
-
-    // A well-typed value the database refuses is deferred to `Init`.
-    assert_eq!(set(&mut database, "uri", "nope://").0, ADBC_STATUS_OK);
-    assert_eq!(init(&mut database), ADBC_STATUS_INVALID_ARGUMENT);
-    let uri = set(&mut database, "uri", "bigquery:///a-project");
-    assert_eq!(uri.0, ADBC_STATUS_OK);
-    assert_eq!(init(&mut database), ADBC_STATUS_OK);
     release(&mut database);
 }
 

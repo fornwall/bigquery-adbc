@@ -1,7 +1,9 @@
-use adbc_core::constants::{ADBC_STATUS_INVALID_ARGUMENT, ADBC_STATUS_INVALID_STATE, ADBC_STATUS_NOT_IMPLEMENTED};
+use adbc_core::constants::{
+    ADBC_STATUS_INVALID_ARGUMENT, ADBC_STATUS_INVALID_STATE, ADBC_STATUS_NOT_IMPLEMENTED, ADBC_STATUS_OK,
+};
 
 use super::*;
-use crate::ffi::test_support::{call, null};
+use crate::ffi::test_support::{call, get, null};
 
 /// Every function slot in the vtable, in header order: the words after `private_data`,
 /// `private_manager` and `release`. A null slot is a null pointer the host will call, so the
@@ -52,7 +54,7 @@ fn populates_every_slot_a_1_0_0_caller_can_see() {
     }
 }
 
-/// `vtable()` is a struct literal, and the generic option entry points take their handle and value
+/// The vtable is a struct literal, and the generic option entry points take their handle and value
 /// types from each slot's signature, so only slots sharing a signature can be transposed
 /// unnoticed. Check the database's `(handle, error)` lifecycle slots by their effect.
 /// `ConnectionCommit`, `ConnectionRollback` and `ConnectionCancel` answer a pre-init connection
@@ -80,13 +82,11 @@ fn the_lifecycle_slots_do_what_their_names_say() {
     // SAFETY: The handle owns its allocation; the optional error output may be null.
     let status = unsafe { table.DatabaseInit.unwrap()(&raw mut database, null()) };
     assert_eq!(status, ADBC_STATUS_OK);
-    // SAFETY: DatabaseNew installed a `database::State` in this live slot.
-    let ready = unsafe {
-        handle::with_locked::<database::State, _>(&raw const database.private_data, "database", |state| {
-            Ok(matches!(state, handle::Staged::Ready(_)))
-        })
-    };
-    assert!(ready.unwrap(), "Init initializes");
+    assert_eq!(
+        get(&mut database, "uri").unwrap(),
+        "bigquery:///a-project",
+        "Init initializes"
+    );
 
     // SAFETY: The handle owns its driver allocation and no state guard survives this release.
     let status = unsafe { table.DatabaseRelease.unwrap()(&raw mut database, null()) };
@@ -97,7 +97,7 @@ fn the_lifecycle_slots_do_what_their_names_say() {
 /// A 1.0.0 caller allocates only the prefix, so Miri reports any access by `init` or the driver's
 /// `release` that assumes the 1.1.0 tail exists.
 #[test]
-fn a_1_0_0_caller_can_init_and_release_a_prefix_sized_vtable() {
+fn a_1_0_0_vtable_needs_only_its_prefix() {
     let layout = std::alloc::Layout::from_size_align(DRIVER_1_0_0_SIZE, align_of::<FFI_AdbcDriver>()).unwrap();
     // SAFETY: The nonzero layout describes the exact size and alignment required for the ABI
     // prefix.

@@ -7,18 +7,22 @@ use adbc_core::error::{AdbcStatusCode, Result};
 use adbc_core::options::OptionDatabase;
 use adbc_ffi::{FFI_AdbcDatabase, FFI_AdbcError};
 
-use super::handle::Staged;
-use super::options::{FfiHandle, with_state};
-use crate::driver::{BigQueryDatabase, BigQueryDriver};
+use super::guard::entry;
+use super::handle::{Handle, State, acquire};
+use crate::driver::{BigQueryDatabase, BigQueryDriver, database_option_kind};
+use crate::error::option_set_refusal;
 
-pub(super) const KIND: &str = "database";
+// SAFETY: `FFI_AdbcDatabase` is repr(C) with `private_data` first.
+unsafe impl Handle for FFI_AdbcDatabase {
+    type Object = BigQueryDatabase;
+    const KIND: &'static str = "database";
 
-pub(super) type State = Staged<OptionDatabase, BigQueryDatabase>;
-
-// SAFETY: `FFI_AdbcDatabase` is repr(C) with `private_data` first, and only `State` is installed there.
-unsafe impl FfiHandle for FFI_AdbcDatabase {
-    type State = State;
-    const KIND: &'static str = KIND;
+    fn check_pending_key(key: &OptionDatabase) -> Result<()> {
+        match database_option_kind(key) {
+            Some(_) => Ok(()),
+            None => Err(option_set_refusal(Self::KIND, key.as_ref())),
+        }
+    }
 }
 
 /// One driver, and so one Tokio runtime, shared by every database in the process, except that
@@ -47,12 +51,12 @@ pub(super) unsafe extern "C" fn database_init(
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
-        with_state(database, error, |state| {
-            let options = state.pending(KIND)?;
-            // `new_database_with_opts` owns the ordering rules (URI first, explicit options
-            // override it). It takes `&mut self`, so it runs on a clone of the shared driver.
-            let database = shared_driver()?.clone().new_database_with_opts(options.clone())?;
-            *state = State::Ready(database);
+        entry(error, &mut || {
+            let exported = acquire(database)?;
+            let mut state = exported.lock()?;
+            let options = state.pending()?.clone();
+            // `new_database_with_opts` takes `&mut self`, hence the clone of the shared driver.
+            *state = State::Ready(shared_driver()?.clone().new_database_with_opts(options)?);
             Ok(())
         })
     }

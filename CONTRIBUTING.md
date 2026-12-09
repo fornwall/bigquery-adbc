@@ -90,12 +90,11 @@ nightly=nightly-2026-12-09
 ```
 
 ```sh
-MIRIFLAGS="-Zmiri-disable-isolation -Zmiri-ignore-leaks" cargo +"$nightly" miri test --locked --lib ffi:: -- \
-  --skip ffi::roundtrip --skip a_connection_validating_its_catalog
+MIRIFLAGS="-Zmiri-disable-isolation -Zmiri-ignore-leaks" cargo +"$nightly" miri test --locked --lib ffi::
 ```
 
-The Miri command skips tests that call foreign code or open sockets. It ignores leaks because the
-shared runtime outlives the tests, so a test of ownership must assert that its inputs were released.
+Tests that open sockets are ignored under Miri. The command ignores leaks because the shared runtime
+outlives the tests, so a test of ownership must assert that its inputs were released.
 
 CI fuzzes each target for a minute. After each push to `main`, a
 [longer run](.github/workflows/fuzz.yml) gives each target 15 minutes on every core, starting from

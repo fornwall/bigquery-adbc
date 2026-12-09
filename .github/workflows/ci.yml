@@ -104,9 +104,7 @@ jobs:
         if: matrix.check == 'miri'
         env:
           MIRIFLAGS: -Zmiri-disable-isolation -Zmiri-ignore-leaks
-        run: >-
-          cargo miri test --locked --lib ffi:: --
-          --skip ffi::roundtrip --skip a_connection_validating_its_catalog
+        run: "cargo miri test --locked --lib ffi::"
 
       # Pushes to main also fuzz each target for longer in fuzz.yml.
       - name: Fuzz

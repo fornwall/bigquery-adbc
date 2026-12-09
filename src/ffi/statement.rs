@@ -1,49 +1,26 @@
 //! `AdbcStatement*` entry points.
-//!
-//! Statements are initialized by `AdbcStatementNew`, so options apply directly to
-//! [`BigQueryStatement`] without the staging used by databases and connections.
 
 use std::ffi::c_char;
 
-use adbc_core::error::{AdbcStatusCode, Result};
-use adbc_core::options::{OptionStatement, OptionValue};
-use adbc_core::{Connection, Optionable, Statement};
+use adbc_core::error::AdbcStatusCode;
+use adbc_core::{Connection, Statement};
 use adbc_ffi::{FFI_AdbcConnection, FFI_AdbcError, FFI_AdbcPartitions, FFI_AdbcStatement};
 use arrow_array::RecordBatch;
 use arrow_array::ffi::{FFI_ArrowArray, FFI_ArrowSchema};
 use arrow_array::ffi_stream::FFI_ArrowArrayStream;
 use arrow_schema::DataType;
 
-use super::guard::{byte_slice, catch, required_output, required_str, write_out};
-use super::handle::{Exported, check_empty, finish, install, published_progress};
+use super::guard::{byte_slice, entry, required_output, required_str};
+use super::handle::{Exported, Handle, State, acquire, install};
 use super::import::{BoundStreamReader, check_schema, import_struct, take};
-use super::options::{FfiHandle, get_option_double, slot_of, with_handle, with_state};
 use super::stream::{export_reader, write_schema};
 use crate::error::invalid_argument;
-use crate::query::ExecutionProgress;
 use crate::statement::BigQueryStatement;
 
-pub(super) const KIND: &str = "statement";
-
-pub(super) type State = BigQueryStatement;
-
-// SAFETY: `FFI_AdbcStatement` is repr(C) with `private_data` first, and only `State` is installed there.
-unsafe impl FfiHandle for FFI_AdbcStatement {
-    type State = State;
-    const KIND: &'static str = KIND;
-}
-
-impl super::options::OptionTarget for BigQueryStatement {
-    type Key = OptionStatement;
-    type Options = Self;
-
-    fn set(&mut self, key: OptionStatement, value: OptionValue) -> Result<()> {
-        self.set_option(key, value)
-    }
-
-    fn options(&mut self, _kind: &str, _key: &OptionStatement) -> Result<&mut Self> {
-        Ok(self)
-    }
+// SAFETY: `FFI_AdbcStatement` is repr(C) with `private_data` first.
+unsafe impl Handle for FFI_AdbcStatement {
+    type Object = BigQueryStatement;
+    const KIND: &'static str = "statement";
 }
 
 /// # Safety
@@ -53,58 +30,23 @@ pub(super) unsafe extern "C" fn statement_new(
     statement: *mut FFI_AdbcStatement,
     error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
-    // A panic here precedes the statement handle, so the connection guard is held inside `catch`
-    // to poison the connection instead.
-    let created = catch(|| {
-        let slot = slot_of(statement);
-        // SAFETY: The caller supplies a live statement struct or null, which is rejected.
-        unsafe { check_empty(slot, KIND) }?;
-        // SAFETY: The caller supplies a live connection struct or null.
-        let state = unsafe {
-            with_handle(connection, |connection| {
-                connection.ready(super::connection::KIND)?.new_statement()
-            })
-        }?;
-        // Cancellation and progress reads must work while execution holds the state lock.
-        let cancel = state.get_cancel_handle();
-        let progress = state.progress.clone();
-        let exported = Exported::new(state, Some(cancel), Some(progress));
-        // SAFETY: The slot is the live field of the caller's statement.
-        unsafe { install(slot, KIND, exported) }
-    });
     // SAFETY: The caller upholds the shared contracts for every argument.
-    unsafe { finish(created, error) }
+    unsafe {
+        entry(error, &mut || {
+            let new = acquire(connection)?.lock()?.ready()?.new_statement()?;
+            install(statement, export_statement(new))
+        })
+    }
 }
 
-/// Read progress without taking the state lock held during execution. Other double-valued
-/// options use the usual dispatch path.
-///
-/// # Safety
-/// The [shared FFI safety contracts](super) apply.
-pub(super) unsafe extern "C" fn statement_get_option_double(
-    statement: *mut FFI_AdbcStatement,
-    key: *const c_char,
-    value: *mut f64,
-    error: *mut FFI_AdbcError,
-) -> AdbcStatusCode {
-    // Parsing the key cannot panic, so only the progress read is contained.
-    // SAFETY: The caller keeps the NUL-terminated key readable for this call, or null is rejected.
-    let read: fn(&ExecutionProgress) -> f64 = match unsafe { required_str(key, "key") }.map(OptionStatement::from) {
-        Ok(OptionStatement::Progress) => ExecutionProgress::current,
-        Ok(OptionStatement::MaxProgress) => ExecutionProgress::maximum,
-        // SAFETY: The caller supplies a live handle/key and disjoint writable outputs.
-        Ok(_) => return unsafe { get_option_double(statement, key, value, error) },
-        // SAFETY: the caller provides initialized, exclusively writable error storage or null.
-        Err(failure) => return unsafe { finish(Err(failure), error) },
-    };
-    let answered = catch(|| {
-        // SAFETY: The caller keeps the statement struct live for the call.
-        let found = unsafe { published_progress::<State>(slot_of(statement), KIND, read) }?;
-        // SAFETY: The caller grants exclusive scalar output storage; write_out rejects null.
-        unsafe { write_out(value, found, "value") }
-    });
-    // SAFETY: the caller provides initialized, exclusively writable error storage or null.
-    unsafe { finish(answered, error) }
+/// Share the statement's cancel handle and progress with calls that do not wait for its lock.
+fn export_statement(statement: BigQueryStatement) -> Exported<FFI_AdbcStatement> {
+    let cancel = statement.get_cancel_handle();
+    let progress = statement.progress.clone();
+    let mut exported = Exported::new(State::Ready(statement));
+    exported.cancel = cancel.into();
+    exported.progress = Some(progress);
+    exported
 }
 
 /// # Safety
@@ -116,8 +58,9 @@ pub(super) unsafe extern "C" fn statement_set_sql_query(
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
-        with_state(statement, error, |state| {
-            state.set_sql_query(required_str(query, "query")?)
+        entry(error, &mut || {
+            let query = required_str(query, "query")?;
+            acquire(statement)?.lock()?.ready()?.set_sql_query(query)
         })
     }
 }
@@ -132,8 +75,9 @@ pub(super) unsafe extern "C" fn statement_set_substrait_plan(
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
-        with_state(statement, error, |state| {
-            state.set_substrait_plan(byte_slice(plan, length, "plan")?)
+        entry(error, &mut || {
+            let plan = byte_slice(plan, length, "plan")?;
+            acquire(statement)?.lock()?.ready()?.set_substrait_plan(plan)
         })
     }
 }
@@ -145,7 +89,7 @@ pub(super) unsafe extern "C" fn statement_prepare(
     error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
-    unsafe { with_state(statement, error, State::prepare) }
+    unsafe { entry(error, &mut || acquire(statement)?.lock()?.ready()?.prepare()) }
 }
 
 /// `AdbcStatementBind`, which takes both inputs before anything else, as [`take`] explains.
@@ -158,17 +102,12 @@ pub(super) unsafe extern "C" fn statement_bind(
     schema: *mut FFI_ArrowSchema,
     error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
-    // SAFETY: The caller transfers both inputs exclusively, with their producers' contracts.
-    let (values, schema) = unsafe {
-        (
-            take(values, "values", FFI_ArrowArray::release, FFI_ArrowArray::from_raw),
-            take(schema, "schema", FFI_ArrowSchema::release, FFI_ArrowSchema::from_raw),
-        )
-    };
-    // SAFETY: The caller grants statement/error access; the moved arrays retain producer-owned
-    // buffers matching fields.
+    // SAFETY: The caller upholds the shared contracts for every argument and transfers both inputs,
+    // whose buffers match the schema.
     unsafe {
-        with_state(statement, error, move |state| {
+        entry(error, &mut || {
+            let values = take(values, "values", FFI_ArrowArray::release, FFI_ArrowArray::from_raw);
+            let schema = take(schema, "schema", FFI_ArrowSchema::release, FFI_ArrowSchema::from_raw);
             let (values, schema) = (values?, schema?);
             let data_type = check_schema(&schema)
                 .and_then(|()| DataType::try_from(&schema).map_err(|failure| failure.to_string()))
@@ -179,7 +118,7 @@ pub(super) unsafe extern "C" fn statement_bind(
                 )));
             };
             let columns = import_struct(values, &fields, "bind values").map_err(invalid_argument)?;
-            state.bind(RecordBatch::from(columns))
+            acquire(statement)?.lock()?.ready()?.bind(RecordBatch::from(columns))
         })
     }
 }
@@ -191,21 +130,18 @@ pub(super) unsafe extern "C" fn statement_bind_stream(
     stream: *mut FFI_ArrowArrayStream,
     error: *mut FFI_AdbcError,
 ) -> AdbcStatusCode {
-    // SAFETY: The caller transfers a live stream exclusively, retaining the producer
-    // callback/buffer contract.
-    let taken = unsafe {
-        take(
-            stream,
-            "stream",
-            FFI_ArrowArrayStream::release,
-            FFI_ArrowArrayStream::from_raw,
-        )
-    };
-    // SAFETY: The caller grants statement/error access; the taken stream owns its callbacks and
-    // backing data.
+    // SAFETY: The caller upholds the shared contracts for every argument and transfers the stream,
+    // whose batches match its schema.
     unsafe {
-        with_state(statement, error, move |state| {
-            state.bind_stream(Box::new(BoundStreamReader::new(taken?)?))
+        entry(error, &mut || {
+            let stream = take(
+                stream,
+                "stream",
+                FFI_ArrowArrayStream::release,
+                FFI_ArrowArrayStream::from_raw,
+            )?;
+            let reader = Box::new(BoundStreamReader::new(stream)?);
+            acquire(statement)?.lock()?.ready()?.bind_stream(reader)
         })
     }
 }
@@ -220,13 +156,15 @@ pub(super) unsafe extern "C" fn statement_execute_query(
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
-        with_state(statement, error, |state| {
+        entry(error, &mut || {
+            let exported = acquire(statement)?;
+            let mut state = exported.lock()?;
             // A null output requests execution without a result stream.
             let affected = if out.is_null() {
-                state.execute_update()?.unwrap_or(-1)
+                state.ready()?.execute_update()?.unwrap_or(-1)
             } else {
-                let (reader, affected) = state.execute_with_rows_affected()?;
-                std::ptr::write_unaligned(out, export_reader(reader));
+                let (reader, affected) = state.ready()?.execute_with_rows_affected()?;
+                out.write_unaligned(export_reader(reader));
                 affected
             };
             write_rows_affected(rows_affected, affected);
@@ -244,9 +182,10 @@ pub(super) unsafe extern "C" fn statement_execute_schema(
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
-        with_state(statement, error, |state| {
+        entry(error, &mut || {
             required_output(schema, "schema")?;
-            write_schema(schema, &state.execute_schema()?)
+            let found = acquire(statement)?.lock()?.ready()?.execute_schema()?;
+            write_schema(schema, &found)
         })
     }
 }
@@ -260,9 +199,10 @@ pub(super) unsafe extern "C" fn statement_get_parameter_schema(
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
-        with_state(statement, error, |state| {
+        entry(error, &mut || {
             required_output(schema, "schema")?;
-            write_schema(schema, &state.get_parameter_schema()?)
+            let found = acquire(statement)?.lock()?.ready()?.get_parameter_schema()?;
+            write_schema(schema, &found)
         })
     }
 }
@@ -278,16 +218,16 @@ pub(super) unsafe extern "C" fn statement_execute_partitions(
 ) -> AdbcStatusCode {
     // SAFETY: The caller upholds the shared contracts for every argument.
     unsafe {
-        with_state(statement, error, |state| {
+        entry(error, &mut || {
             // Checked before executing, so a missing output never bills a query.
             required_output(schema, "schema")?;
             required_output(partitions, "partitions")?;
 
-            let result = state.execute_partitions()?;
+            let result = acquire(statement)?.lock()?.ready()?.execute_partitions()?;
             // Export the schema first: it is the last fallible step, and failing after writing
             // the partitions would leave the caller a struct to release from a failed call.
             write_schema(schema, &result.schema)?;
-            std::ptr::write_unaligned(partitions, FFI_AdbcPartitions::from(result.partitions));
+            partitions.write_unaligned(FFI_AdbcPartitions::from(result.partitions));
             write_rows_affected(rows_affected, result.rows_affected);
             Ok(())
         })
