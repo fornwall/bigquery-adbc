@@ -1,4 +1,8 @@
-"""Hatchling build hook that compiles the Rust driver and puts it in the wheel."""
+"""Hatchling build hook that compiles the Rust driver and puts it in the wheel.
+
+It also refuses to build a source distribution without current license notices. Wheels do without, so that
+installing from a checkout needs no notices; the tests of an installed wheel require them.
+"""
 
 from __future__ import annotations
 
@@ -17,6 +21,9 @@ LIBRARY_ENV = "BIGQUERY_ADBC_BUILD_LIBRARY"
 
 class DriverBuildHook(BuildHookInterface):
     def initialize(self, version: str, build_data: dict[str, Any]) -> None:
+        if self.target_name == "sdist":
+            check_notices(Path(self.root))
+            return
         if version == "editable":
             # An editable install has no bundled driver: BIGQUERY_ADBC_LIBRARY names the one to load.
             return
@@ -29,6 +36,16 @@ class DriverBuildHook(BuildHookInterface):
         build_data["tag"] = f"py3-none-{platform}"
         build_data["pure_python"] = False
         build_data["force_include"][str(library)] = f"bigquery_adbc/{library.name}"
+
+
+def check_notices(root: Path) -> None:
+    """Fail unless tools/generate_licenses.py ran after the last change of the dependencies."""
+
+    changed = max((root / name).stat().st_mtime for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml"))
+    for name in ("THIRD_PARTY_LICENSES.txt", "RUST-STD.html"):
+        notice = root / "licenses" / name
+        if not notice.is_file() or notice.stat().st_mtime < changed:
+            raise RuntimeError(f"licenses/{name} is missing or out of date; run: python3 tools/generate_licenses.py")
 
 
 def build_driver(root: Path) -> Path:

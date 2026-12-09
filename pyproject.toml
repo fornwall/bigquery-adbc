@@ -82,8 +82,8 @@ only-include = [
 [tool.hatch.build.targets.wheel]
 packages = ["python/src/bigquery_adbc"]
 
-# hatch_build.py compiles the driver.
-[tool.hatch.build.targets.wheel.hooks.custom]
+# hatch_build.py compiles the driver for a wheel.
+[tool.hatch.build.hooks.custom]
 
 [tool.uv]
 # Reinstall the editable package when its version, which Cargo.toml holds, changes.

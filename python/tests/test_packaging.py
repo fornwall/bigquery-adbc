@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import runpy
 import subprocess
 import sys
@@ -32,6 +33,25 @@ def test_wheel_packages_a_prebuilt_library(monkeypatch: pytest.MonkeyPatch, tmp_
     library.unlink()
     with pytest.raises(FileNotFoundError, match="BIGQUERY_ADBC_BUILD_LIBRARY"):
         build_wheel(str(tmp_path))
+
+
+def test_sdist_needs_current_notices(tmp_path: Path) -> None:
+    check_notices = runpy.run_path(str(ROOT / "hatch_build.py"))["check_notices"]
+    (tmp_path / "licenses").mkdir()
+    notices = [tmp_path / "licenses" / name for name in ("THIRD_PARTY_LICENSES.txt", "RUST-STD.html")]
+    for path in [tmp_path / "Cargo.toml", tmp_path / "Cargo.lock", tmp_path / "rust-toolchain.toml", *notices]:
+        path.touch()
+        os.utime(path, (1, 1))
+    check_notices(tmp_path)
+
+    os.utime(tmp_path / "Cargo.lock", (2, 2))
+    with pytest.raises(RuntimeError, match="generate_licenses"):
+        check_notices(tmp_path)
+
+    os.utime(tmp_path / "Cargo.lock", (1, 1))
+    notices[1].unlink()
+    with pytest.raises(RuntimeError, match="generate_licenses"):
+        check_notices(tmp_path)
 
 
 @pytest.mark.skipif(sys.version_info < (3, 14), reason="package_native.py needs compression.zstd")
