@@ -92,7 +92,7 @@ Use the nightly toolchain pinned in [CI](.github/workflows/ci.yml) and install `
 fuzzing.
 
 ```sh
-nightly=nightly-2026-11-28
+nightly=nightly-2026-12-09
 (cd fuzz && cargo +"$nightly" fuzz run ipc_batch -- -max_total_time=60)
 (cd fuzz && cargo +"$nightly" fuzz run ipc_schema -- -max_total_time=60)
 (cd fuzz && cargo +"$nightly" fuzz run ipc_session -- -max_total_time=60)
