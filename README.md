@@ -1,35 +1,44 @@
 # bigquery-adbc
 
-An [Arrow Database Connectivity (ADBC)](https://arrow.apache.org/adbc/) driver for Google
-BigQuery, written in Rust. It runs GoogleSQL queries, returns results as Apache Arrow and ingests
-Arrow data through the Storage Write API. It implements ADBC 1.0 and 1.1, and ships as a Rust
-crate, a C library and Python wheels for Linux (glibc 2.28+), Apple Silicon macOS 12+ and Windows.
-
-The driver is experimental and AI-generated, with no reported production use. The
-[Go BigQuery ADBC driver](https://github.com/adbc-drivers/bigquery/tree/main/go) is an
-established alternative.
-
-Credentials come from Application Default Credentials unless options select another method. For
-local use, run `gcloud auth application-default login` and pick a project where you can run
-BigQuery jobs.
-
-## Python
+A driver for Google BigQuery that returns query results as [Apache Arrow](https://arrow.apache.org/)
+data and loads Arrow data into tables. It implements [ADBC](https://arrow.apache.org/adbc/) (Arrow
+Database Connectivity), so it works from Python, Rust, C and any other language with an ADBC driver
+manager.
 
 ```sh
+gcloud auth application-default login
 python -m pip install "bigquery-adbc[dbapi]"
 ```
 
 ```python
+import pyarrow as pa
 from bigquery_adbc import dbapi
 
-with dbapi.connect("bigquery:///my-project", autocommit=True) as connection:
-    with connection.cursor() as cursor:
-        cursor.execute("SELECT 1 AS n")
-        print(cursor.fetchone())  # (1,)
+uri = "bigquery:///my-project?DatasetId=my_dataset"
+with dbapi.connect(uri, autocommit=True) as connection, connection.cursor() as cursor:
+    cursor.adbc_ingest("people", pa.table({"id": [1, 2], "name": ["Ada", "Alan"]}), mode="create")
+
+    cursor.execute("SELECT name FROM people WHERE id = ?", (1,))
+    print(cursor.fetch_arrow_table())
 ```
 
-Python 3.11 or newer is required. `fetch_arrow_table()` returns the result as Arrow. Without
-`autocommit=True`, the DB-API opens a transaction when needed.
+Replace `my-project` with a Google Cloud project where you may run BigQuery jobs, and `my_dataset`
+with a dataset in it.
+
+**The driver is experimental and AI-generated, with no reported production use.** Its interfaces can
+change between minor versions. The [Go
+driver](https://github.com/adbc-drivers/bigquery/tree/main/go) is an established alternative, and
+[this comparison](docs/GO-DRIVER-COMPARISON.md) describes the differences.
+[Limitations](docs/LIMITATIONS.md) lists what is missing or has not been tested.
+
+## Python
+
+The package needs Python 3.11 or newer. There are wheels for Linux (glibc 2.28 or newer, x86-64 and
+ARM), macOS 12 or newer on Apple Silicon, and Windows on x86-64.
+
+`autocommit=True` makes each statement take effect by itself. Without it, the connection starts a
+[transaction](docs/TRANSACTIONS.md) that you have to commit. The [Python guide](python/README.md)
+has more.
 
 ## Rust
 
@@ -55,26 +64,30 @@ ingestion, transactions and use from async code.
 
 ## C and other languages
 
-[Releases](https://github.com/fornwall/bigquery-adbc/releases) include the shared library and an
-ADBC driver manifest for each platform. [Native library](docs/NATIVE.md) covers
-building it and loading it through an ADBC driver manager.
+[Releases](https://github.com/fornwall/bigquery-adbc/releases) include the shared library and a
+driver manifest for each platform. [Using the C library](docs/NATIVE.md) explains how to load it.
+
+## dbt and DuckDB
+
+[`dbt-bigquery-adbc`](docs/DBT.md) is a build of dbt that uses this driver. It runs existing dbt
+projects and can be installed beside the standard dbt.
+
+[DuckDB](docs/DUCKDB.md) can query BigQuery tables and write to them through the driver.
 
 ## Documentation
 
-- [Python guide](python/README.md): connection options, parameters, ingestion and the low-level API.
-- [Driver reference](docs/REFERENCE.md): options, Arrow types, metadata, transactions and errors.
-- [dbt](docs/DBT.md): running an existing project with the patched `dbt-bigquery-adbc` binary.
-- [Limitations](docs/LIMITATIONS.md) and [differences from the Go driver](docs/GO-DRIVER-COMPARISON.md).
-- [Examples](examples) in C, Python and Rust.
+- [Connecting and authenticating](docs/AUTHENTICATION.md)
+- [Queries and results](docs/QUERIES.md) and [query parameters](docs/PARAMETERS.md)
+- [Bulk ingest](docs/INGEST.md)
+- [Errors and troubleshooting](docs/ERRORS.md)
+- [Everything else](docs/REFERENCE.md), including types, metadata, transactions and all options
+- [Example programs](examples) in C, Python and Rust
+- [Changelog](CHANGELOG.md)
 
-## Development
-
-[Contributing](CONTRIBUTING.md) covers builds and tests, and [Architecture](docs/ARCHITECTURE.md)
-the code layout. Release notes are in the [changelog](CHANGELOG.md). Measurements cover
-[performance](docs/PERFORMANCE.md) and [binary size](docs/BINARY-SIZE.md). Report vulnerabilities
-through the [security policy](SECURITY.md).
+To work on the driver, start with [contributing](CONTRIBUTING.md). Report vulnerabilities through
+the [security policy](SECURITY.md).
 
 ## License
 
-[Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for attribution and
-[distribution packaging](CONTRIBUTING.md#distribution-packaging) for third-party licenses.
+[Apache License 2.0](LICENSE). [NOTICE](NOTICE) has attributions, and release packages include the
+[licenses of their dependencies](docs/MAINTAINING.md#packaging).

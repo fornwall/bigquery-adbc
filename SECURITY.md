@@ -1,20 +1,26 @@
 # Security policy
 
-bigquery-adbc accepts private vulnerability reports for the latest release and `main`. The project
-has one maintainer and cannot guarantee a response time.
-
 ## Reporting a vulnerability
 
-Use [GitHub private vulnerability reporting](https://github.com/fornwall/bigquery-adbc/security/advisories/new).
-Include the driver revision, impact and steps to reproduce. Remove credentials and private data.
+Please report vulnerabilities privately, through
+[GitHub's form](https://github.com/fornwall/bigquery-adbc/security/advisories/new). Say which
+version you use, what an attacker could do and how to reproduce it. Leave out credentials and
+private data.
 
-## Scope
+Reports are accepted for the latest release and for `main`. The project has one maintainer, who
+cannot promise a response time.
 
-- Credentials exposed through errors, logs, option getters or requests to a destination outside
-  the [endpoint rules](docs/AUTHENTICATION.md#where-credentials-may-be-sent).
-- Memory safety errors or panics crossing the C boundary during calls that meet the ADBC contract.
-- Crashes, memory safety errors or unbounded resource use while decoding malformed server responses.
+## What counts
 
-Check the [known limitations](docs/LIMITATIONS.md) and endpoint rules for documented exposures.
-Report an impact beyond those descriptions here. Report dependency issues to the dependency
-maintainer unless the driver's use of the dependency causes the vulnerability.
+- Credentials that end up in an error, a log or an option's value, or that are sent to a host that
+  the [rules for endpoints](docs/AUTHENTICATION.md#where-credentials-may-be-sent) do not allow.
+- Memory errors, or a panic that reaches the calling program, when the caller follows the ADBC
+  specification.
+- Crashes, memory errors or unlimited use of memory or time when a server sends malformed data.
+
+Some risks are known and documented, in those rules, in the [limitations](docs/LIMITATIONS.md) and
+in the [upstream issues](docs/UPSTREAM.md). Please report them only if the impact is worse than
+described.
+
+A vulnerability in a dependency belongs with that project, unless the way this driver uses it is the
+problem.
