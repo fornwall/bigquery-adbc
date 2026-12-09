@@ -67,8 +67,8 @@ statement or may still run it. A program can rely on `bigquery.job.verdict`:
 Most queries that fail quickly, such as those with a syntax error, also have no verdict, because
 BigQuery answers them without naming a job. Their status and reason say what is wrong.
 
-A `SELECT` can always be repeated. The question matters for DML, scripts and [bulk
-ingest](INGEST.md#when-an-ingest-fails).
+A `SELECT` can always be repeated. The question matters for DML, scripts and
+[bulk ingest](INGEST.md#when-an-ingest-fails).
 
 Setting `bigquery.location` helps the driver find a job whose response was lost. Without it, the
 driver may have to search the project's recent jobs.
@@ -113,5 +113,5 @@ identity the BigQuery Read Session User role. If the order of rows does not matt
 **"The transaction state is unknown".** An earlier statement failed. Call `connection.rollback()` or
 `connection.commit()` [before running more SQL](TRANSACTIONS.md#when-something-fails).
 
-**The process hangs or fails after `fork`.** Open a new database in the child process. See [using
-the driver after fork](NATIVE.md#fork).
+**The process hangs or fails after `fork`.** Open a new database in the child process. See
+[using the driver after fork](NATIVE.md#fork).

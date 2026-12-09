@@ -54,10 +54,10 @@ Both also apply to statistics.
 
 ## Describing a table
 
-`GetTableSchema` (`adbc_get_table_schema`) returns a table's Arrow schema, with the [same types and
-field metadata](TYPES.md) as a query on it, plus declared lengths, precisions and scales. The
-arguments are exact names, although Python calls them filters. A table that does not exist returns
-`NOT_FOUND`. A view without a usable schema returns an error.
+`GetTableSchema` (`adbc_get_table_schema`) returns a table's Arrow schema, with the
+[same types and field metadata](TYPES.md) as a query on it, plus declared lengths, precisions and
+scales. The arguments are exact names, although Python calls them filters. A table that does not
+exist returns `NOT_FOUND`. A view without a usable schema returns an error.
 
 The schema's metadata describes the table. Keys appear only when they apply.
 

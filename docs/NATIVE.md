@@ -34,8 +34,8 @@ AdbcDatabaseSetOption(&database, "uri", "bigquery:///my-project", &error);
 AdbcDatabaseInit(&database, &error);
 ```
 
-Include `<arrow-adbc/adbc.h>` and link with `-ladbc_driver_manager`. The [C
-example](../examples/query.c) is a complete program with error handling.
+Include `<arrow-adbc/adbc.h>` and link with `-ladbc_driver_manager`. The
+[C example](../examples/query.c) is a complete program with error handling.
 
 ## Loading it by name
 

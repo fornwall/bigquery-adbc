@@ -48,8 +48,8 @@ Reasons to choose this driver:
 | Expect constraints when listing tables | Set `bigquery.get_objects.skip_table_metadata=false`. They are null by default. |
 | Run statements again with the same parameters | Bind them again. An execution uses up its binding. |
 
-Option names that start with `adbc.bigquery.sql.` [keep
-working](OPTIONS.md#names-from-other-drivers).
+Option names that start with `adbc.bigquery.sql.`
+[keep working](OPTIONS.md#names-from-other-drivers).
 
 ## Queries and results
 

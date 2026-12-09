@@ -120,8 +120,8 @@ BigQuery can only cancel a job it has named. The driver learns the name of an or
 the first response, which can take up to ten seconds, so a query that finishes before then runs to
 completion. If a stream is not being read when you cancel, it releases its work on the next read.
 
-Closing a reader early stops its downloads. [Parameter
-rows](PARAMETERS.md#running-a-query-once-per-row) that it has not reached never run.
+Closing a reader early stops its downloads.
+[Parameter rows](PARAMETERS.md#running-a-query-once-per-row) that it has not reached never run.
 
 Ctrl-C during `adbc_read_partition` does not stop the read, because the Python driver manager sends
 the request to the wrong object. Call `connection.adbc_cancel()` from another thread.
@@ -138,8 +138,8 @@ The driver hides short failures and reports lasting ones.
   statements may have taken effect, nor a job that failed with `quotaExceeded`.
 - While waiting for a job, the driver gives up after ten minutes in which every poll failed. Any
   successful poll restarts the ten minutes, so a long query is not limited by this.
-- If it gives up, the job may still be running. The error names the job. See [when the outcome is
-  unknown](ERRORS.md#when-the-outcome-is-unknown) before running it again.
+- If it gives up, the job may still be running. The error names the job. See
+  [when the outcome is unknown](ERRORS.md#when-the-outcome-is-unknown) before running it again.
 
 Individual requests have fixed limits: 30 seconds to connect, 60 seconds for an ordinary request,
 and for a result download 60 seconds for the headers and 60 seconds between pieces of the body. A
@@ -174,8 +174,8 @@ The driver continues over REST when Storage Read cannot serve a result:
 - The result table cannot be found or is a single partition, the session has no streams, or its
   schema is not one the driver can read.
 
-Other failures are returned as errors. Set the log level to `warn` to [see each
-fallback](ERRORS.md#logging).
+Other failures are returned as errors. Set the log level to `warn` to
+[see each fallback](ERRORS.md#logging).
 
 REST has one limit that Storage Read does not: a single row can be at most 20 MiB. If a later REST
 page contains a larger row, the read fails. Set

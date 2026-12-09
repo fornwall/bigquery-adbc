@@ -1,8 +1,8 @@
 # Connecting and authenticating
 
 A connection needs a Google Cloud project to run queries in and credentials that may use it. The
-shortest path on a workstation is to log in once with the [gcloud
-CLI](https://cloud.google.com/sdk/docs/install) and name the project in a URI.
+shortest path on a workstation is to log in once with the
+[gcloud CLI](https://cloud.google.com/sdk/docs/install) and name the project in a URI.
 
 ```sh
 gcloud auth application-default login
@@ -132,9 +132,9 @@ These options all start with `bigquery.auth.external_account.`, and the first th
 | `token_url` | The STS endpoint, if not Google's. |
 
 These options cover providers that answer a single form POST. For any other source, and for
-workforce pools, pass a complete `external_account` JSON document as [JSON
-credentials](#json-credentials). External identity providers have been tested [with mocks
-only](LIMITATIONS.md#validation-gaps).
+workforce pools, pass a complete `external_account` JSON document as
+[JSON credentials](#json-credentials). External identity providers have been tested
+[with mocks only](LIMITATIONS.md#validation-gaps).
 
 ### Access token
 
@@ -282,8 +282,8 @@ unencrypted.
 - ADC comes from the machine's own configuration and is trusted as it is.
 - The driver refuses redirects on its own REST and identity provider requests. Google's
   authentication library follows them during OAuth and STS exchanges, so for those the rules above
-  cover only the first URL. See [token exchanges follow
-  redirects](UPSTREAM.md#token-exchanges-follow-redirects).
+  cover only the first URL. See
+  [token exchanges follow redirects](UPSTREAM.md#token-exchanges-follow-redirects).
 
 ## Proxies
 

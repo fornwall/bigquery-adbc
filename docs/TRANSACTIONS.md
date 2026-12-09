@@ -20,9 +20,9 @@ with it on, and `adbc.connection.autocommit` changes it.
 ## What BigQuery allows
 
 BigQuery transactions cover `SELECT` and DML. Inside one, BigQuery refuses to create, alter or drop
-permanent tables. [Bulk ingest](INGEST.md) and dbt's [mutating
-operations](DBT.md#statement-operations) do not go through SQL and return `INVALID_STATE` unless
-autocommit is on.
+permanent tables. [Bulk ingest](INGEST.md) and dbt's
+[mutating operations](DBT.md#statement-operations) do not go through SQL and return `INVALID_STATE`
+unless autocommit is on.
 
 Isolation is always snapshot isolation. `adbc.connection.transaction.isolation_level` accepts the
 default and snapshot levels, and others return `NOT_IMPLEMENTED`.

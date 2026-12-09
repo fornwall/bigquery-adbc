@@ -85,8 +85,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 ### Packages
 
 - Release builds optimize for size. On x86-64 Linux the library shrank 21.5% and the local wide-row
-  REST decode benchmark took 70% longer. See the [build and
-  measurements](https://github.com/fornwall/bigquery-adbc/blob/main/docs/BINARY-SIZE.md#release-optimization-level).
+  REST decode benchmark took 70% longer. See the
+  [build and measurements](https://github.com/fornwall/bigquery-adbc/blob/main/docs/BINARY-SIZE.md#release-optimization-level).
 - Native and patched dbt archives no longer include `licenses/manifest.json`.
   `licenses/THIRD_PARTY_LICENSES.txt` still lists each dependency with its license and source.
 

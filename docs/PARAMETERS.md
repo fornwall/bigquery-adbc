@@ -33,8 +33,8 @@ print(cursor.fetchall())  # [(1, 'a'), (2, 'b')]
   undone, unless you run them in a [transaction](TRANSACTIONS.md) and roll back.
 - Data without rows runs nothing. It returns an empty result and a count of zero.
 
-Each row is a separate query, so this suits a handful of rows. To load data, use [bulk
-ingest](INGEST.md).
+Each row is a separate query, so this suits a handful of rows. To load data, use
+[bulk ingest](INGEST.md).
 
 ## Choosing between `?` and `@name`
 
