@@ -680,8 +680,8 @@ def test_polars_read_database(bigquery_dataset: tuple[str, str]) -> None:
             """
                 SELECT
                     CAST(NULL AS INT64) AS value,
-                    CAST(NULL AS BYTES) AS binary_value,
                     CAST(NULL AS NUMERIC) AS decimal_value,
+                    CAST(NULL AS BYTES) AS binary_value,
                     CAST(NULL AS DATE) AS date_value,
                     CAST(NULL AS TIME) AS time_value,
                     CAST(NULL AS DATETIME) AS datetime_value,
