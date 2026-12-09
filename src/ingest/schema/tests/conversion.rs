@@ -526,13 +526,17 @@ fn a_null_type_names_its_field() {
     for (field, name) in [
         (Field::new("blank", DataType::Null, true), "blank"),
         (
+            Field::new_struct("outer", vec![Field::new("blank", DataType::Null, true)], true),
+            "outer.blank",
+        ),
+        (
             Field::new_list("blanks", Field::new("item", DataType::Null, true), true),
             "blanks",
         ),
     ] {
-        // Normalization keeps the type, for an append's table to settle (see `ingest::align`).
-        let normalized = normalize_schema(&Schema::new(vec![field])).unwrap();
-        let failure = arrow_schema_to_bigquery(&normalized).unwrap_err();
+        // Conversion keeps the column untyped, for an append's table to settle.
+        let untyped = created_table(&Schema::new(vec![field])).unwrap();
+        let failure = reject_untyped_fields(&untyped).unwrap_err();
         assert_eq!(failure.status, Status::NotImplemented);
         assert_eq!(
             failure.message,

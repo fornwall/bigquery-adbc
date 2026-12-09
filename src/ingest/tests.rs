@@ -829,6 +829,33 @@ fn an_all_null_column_without_a_column_to_fill_reports_the_target() {
     }
 }
 
+/// No mode creates a column for an all-null field: `create` and `replace` refuse it before any
+/// request, and `create_append` once it knows there is no table to type it. A dry run does too.
+#[test]
+fn an_all_null_column_creates_no_table() {
+    let batch = RecordBatch::try_from_iter([("note", Arc::new(NullArray::new(1)) as ArrayRef)]).unwrap();
+    for (mode, responses) in [
+        (IngestMode::Create, vec![]),
+        (IngestMode::Replace, vec![]),
+        (IngestMode::CreateAppend, vec![missing_table()]),
+    ] {
+        let options = target_options(mode);
+        let (executed, _) = against_bigquery(responses.clone(), |context| {
+            execute_ingest(*context, &options, reading(batch.clone())).map(|_| ())
+        });
+        let (validated, _) = against_bigquery(responses, |context| {
+            validate_ingest(*context, &options, &batch.schema())
+        });
+        for outcome in [executed, validated] {
+            assert_failure(
+                &outcome.unwrap_err(),
+                Status::NotImplemented,
+                &["\"note\"", "type Null"],
+            );
+        }
+    }
+}
+
 /// A target that is not a table is the refusal an append reports, before its columns are used to
 /// type the bound data, which a snapshot's REQUIRED column would refuse for an all-null field.
 #[test]

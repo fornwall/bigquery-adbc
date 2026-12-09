@@ -1,8 +1,16 @@
-//! The BigQuery table schema an ingest needs, and whether the table it found carries it.
+//! The schemas of an ingest, and whether an existing table can take its rows.
 //!
-//! Converts a caller's Arrow schema into the BigQuery table schema the rows are written under, and
-//! compares that with an existing table's schema. The comparison is semantic (BigQuery spells one
-//! type several ways and defaults a mode), so both directions share one canonicalization.
+//! A bound Arrow schema becomes the table's and the wire's in these steps:
+//!
+//! 1. [`normalize_schema`] gives each field the canonical Arrow layout of the BigQuery type it maps
+//!    to, by the mapping in [`crate::types`] that query parameters share. It refuses what BigQuery
+//!    has no type for, and leaves a list's item to describe the elements alone.
+//! 2. An append takes what the bound schema leaves open from its table (see
+//!    [`crate::ingest::align`]).
+//! 3. [`arrow_schema_to_bigquery`] spells the result as a BigQuery table schema, to create the table
+//!    with or to compare with the one that exists.
+//! 4. [`storage_write_schema`] adjusts it to what Storage Write decodes, which is the schema
+//!    [`crate::ingest::normalize`] converts every batch to.
 
 use std::sync::Arc;
 
@@ -12,7 +20,7 @@ use arrow_schema::{DataType, Field, Fields, IntervalUnit, Schema};
 
 use crate::error::{error, invalid_argument, not_implemented, summarize_errors};
 use crate::metadata;
-use crate::rest::metadata::TableId;
+use crate::rest::metadata::{Table, TableId};
 use crate::rest::model::{FieldElementType, TableFieldSchema, TableSchema};
 use crate::types::decimal::{
     BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE, BigQueryDecimalType, NUMERIC_PRECISION, NUMERIC_SCALE,
@@ -26,6 +34,8 @@ use crate::types::{
     scalar_arrow_field_type, validate_schema_nesting,
 };
 
+/// The bound schema with every field in the canonical Arrow layout of its BigQuery type. A `Null`
+/// field stays `Null`, since only the table an append fills can type it.
 pub(crate) fn normalize_schema(schema: &Schema) -> Result<Schema> {
     validate_schema_nesting(schema.fields(), "BigQuery ingest")?;
     let fields = schema
@@ -270,6 +280,10 @@ fn no_columns(owner: &str) -> adbc_core::error::Error {
     ))
 }
 
+/// The type of the column an Arrow `Null` field converts to, which no table column has. Comparison
+/// with an append's table reports it, and [`reject_untyped_fields`] refuses to create it.
+const UNTYPED: &str = "NULL";
+
 /// The schema of a table that holds rows of `normalized`, which [`normalize_schema`] returned and
 /// an append may have aligned with its table (see [`crate::ingest::align`]).
 pub(crate) fn arrow_schema_to_bigquery(normalized: &Schema) -> Result<TableSchema> {
@@ -283,8 +297,12 @@ pub(crate) fn arrow_schema_to_bigquery(normalized: &Schema) -> Result<TableSchem
 /// one with `INTERNAL`, and only after its retries run out. In `ARRAY<STRUCT<ts
 /// TIMESTAMP>>` the timestamp field itself is not repeated, and appends to it succeed.
 pub(super) fn reject_repeated_timestamps(schema: &TableSchema) -> Result<()> {
-    match repeated_timestamp_path(&schema.fields) {
-        Some(path) => Err(not_implemented(format!(
+    let repeated_timestamp = |field: &TableFieldSchema| {
+        (field.mode == "REPEATED" && BigQueryType::from_rest(&field.r#type) == Some(BigQueryType::Timestamp))
+            .then_some(())
+    };
+    match find_field(&schema.fields, &repeated_timestamp) {
+        Some((path, ())) => Err(not_implemented(format!(
             "ingest field {path:?} is ARRAY<TIMESTAMP>, which BigQuery Storage Write cannot \
              append; ingest it as ARRAY<STRUCT<ts TIMESTAMP>> into a staging table and convert \
              it with SQL"
@@ -293,14 +311,24 @@ pub(super) fn reject_repeated_timestamps(schema: &TableSchema) -> Result<()> {
     }
 }
 
-/// The dotted path of the first `REPEATED TIMESTAMP` field in `fields`, allocated only when
-/// there is one.
-fn repeated_timestamp_path(fields: &[TableFieldSchema]) -> Option<String> {
-    fields.iter().find_map(|field| {
-        if field.mode == "REPEATED" && BigQueryType::from_rest(&field.r#type) == Some(BigQueryType::Timestamp) {
-            return Some(field.name.clone());
-        }
-        repeated_timestamp_path(&field.fields).map(|path| format!("{}.{path}", field.name))
+/// Refuses to create a column for a `Null` field, the type pandas, pyarrow and Polars infer for a
+/// column that holds only nulls.
+pub(super) fn reject_untyped_fields(schema: &TableSchema) -> Result<()> {
+    match find_field(&schema.fields, &|field| (field.r#type == UNTYPED).then_some(())) {
+        Some((path, ())) => Err(not_implemented(format!(
+            "Arrow ingest field {path:?} has type Null, which no BigQuery column type matches; \
+             cast it to the column's intended type, or append it to a table that has the column"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// The dotted path of the first field, at any depth, that `check` finds something in, with what it
+/// found.
+fn find_field<T>(fields: &[TableFieldSchema], check: &impl Fn(&TableFieldSchema) -> Option<T>) -> Option<(String, T)> {
+    fields.iter().find_map(|field| match check(field) {
+        Some(found) => Some((field.name.clone(), found)),
+        None => find_field(&field.fields, check).map(|(path, found)| (format!("{}.{path}", field.name), found)),
     })
 }
 
@@ -347,14 +375,9 @@ fn arrow_field_to_bigquery(field: &Field) -> Result<TableFieldSchema> {
                 BigQueryType::BigNumeric
             }
         }
-        // pandas, pyarrow and Polars infer `Null` for a column that holds only nulls.
         DataType::Null => {
-            return Err(not_implemented(format!(
-                "Arrow ingest field {:?} has type Null, which no BigQuery column type \
-                 matches; cast it to the column's intended type, or append it to a table \
-                 that has the column",
-                field.name()
-            )));
+            column.r#type = UNTYPED.to_owned();
+            return Ok(column);
         }
         data_type => scalar_arrow_field_type(data_type, field, INGEST_FIELD)?
             .ok_or_else(|| unsupported_type(data_type, field.name()))?,
@@ -429,18 +452,10 @@ pub(super) fn validate_ingestible_target(table: TableId<'_>, table_type: &str) -
 ///
 /// The status is `ALREADY_EXISTS`, as adbc.h requires for a target that exists "but the schema
 /// does not match the schema of the data to append"; the message names the columns at fault and
-/// the remedy. A target with no schema gets [`schemaless_target`] instead, since `replace` is the
-/// wrong remedy for it, and one with a column Storage Write cannot write is `NOT_IMPLEMENTED`,
-/// since no bound schema helps.
-pub(super) fn validate_existing_schema(
-    table: TableId<'_>,
-    actual: Option<&TableSchema>,
-    expected: &TableSchema,
-) -> Result<()> {
-    let Some(actual) = actual else {
-        return Err(schemaless_target(table));
-    };
-    if let Some((path, reason)) = unwritable_column(&actual.fields) {
+/// the remedy. A target with a column Storage Write cannot write is `NOT_IMPLEMENTED`, since no
+/// bound schema helps.
+pub(super) fn validate_existing_schema(table: TableId<'_>, actual: &TableSchema, expected: &TableSchema) -> Result<()> {
+    if let Some((path, reason)) = find_field(&actual.fields, &|field| unwritable_name(&field.name)) {
         return Err(not_implemented(format!(
             "BigQuery ingest target {table} has column {path:?}, whose name {reason}; Storage \
              Write fails every append to such a table, so rename the column, or set \
@@ -464,24 +479,18 @@ pub(super) fn validate_existing_schema(
     ))
 }
 
-/// The dotted path of the first column in `fields`, at any depth, whose name Storage Write cannot
-/// write, with the reason.
-fn unwritable_column(fields: &[TableFieldSchema]) -> Option<(String, String)> {
-    fields.iter().find_map(|field| match unwritable_name(&field.name) {
-        Some(reason) => Some((field.name.clone(), reason)),
-        None => unwritable_column(&field.fields).map(|(path, reason)| (format!("{}.{path}", field.name), reason)),
-    })
-}
-
-/// Reports a target BigQuery described without a schema.
+/// The schema of an existing append target, refusing one that cannot take rows.
 ///
-/// A real table always has one, so this is some other object whose type BigQuery did not report
-/// to [`validate_ingestible_target`]. The `replace` remedy is wrong for it.
-pub(super) fn schemaless_target(table: TableId<'_>) -> adbc_core::error::Error {
-    invalid_argument(format!(
-        "BigQuery ingest target {table} has no schema, so it is not a writable table; set \
-         {ADBC_INGEST_OPTION_TARGET_TABLE} to a table, or drop it so the ingest can create one"
-    ))
+/// A real table always has a schema, so a target without one is some other object whose type
+/// BigQuery did not report to [`validate_ingestible_target`], and `replace` is no remedy for it.
+pub(super) fn appendable_schema<'a>(table: TableId<'_>, existing: &'a Table) -> Result<&'a TableSchema> {
+    validate_ingestible_target(table, &existing.table_type)?;
+    existing.schema.as_ref().ok_or_else(|| {
+        invalid_argument(format!(
+            "BigQuery ingest target {table} has no schema, so it is not a writable table; set \
+             {ADBC_INGEST_OPTION_TARGET_TABLE} to a table, or drop it so the ingest can create one"
+        ))
+    })
 }
 
 /// Whether `replace` can keep the table it found by truncating it: the same columns, in the same
@@ -662,19 +671,15 @@ pub(super) fn canonical_mode(value: &str) -> &str {
 }
 
 /// Decimal constraints, treating plain NUMERIC as (38, 9). Plain BIGNUMERIC has no
-/// equivalent parameterized domain, so it retains `None` and compares separately.
+/// equivalent parameterized domain, so it is `None` and compares separately.
 fn decimal_shape(field: &TableFieldSchema) -> Option<(i64, i64)> {
-    let (precision, scale) = match BigQueryType::from_rest(&field.r#type)? {
-        BigQueryType::Numeric => (38, 9),
-        BigQueryType::BigNumeric if field.precision == 0 && field.scale == 0 => return None,
-        BigQueryType::BigNumeric => (76, 38),
-        _ => return None,
-    };
-    Some(if field.precision == 0 {
-        (precision, if field.scale == 0 { scale } else { field.scale })
-    } else {
-        (field.precision, field.scale)
-    })
+    match BigQueryType::from_rest(&field.r#type)? {
+        BigQueryType::Numeric if field.precision == 0 => Some((NUMERIC_PRECISION.into(), NUMERIC_SCALE.into())),
+        BigQueryType::Numeric | BigQueryType::BigNumeric if field.precision != 0 => {
+            Some((field.precision, field.scale))
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]

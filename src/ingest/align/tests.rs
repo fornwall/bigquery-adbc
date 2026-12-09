@@ -54,10 +54,8 @@ fn a_null_field_takes_the_type_of_the_column_it_fills() {
         Field::new_list("tags", Field::new("item", DataType::Null, true), true),
         Field::new_struct("detail", detail.clone(), true),
     ]);
-    assert!(has_null_field(bound.fields()));
 
     let aligned = align_with_table(&bound, &table).unwrap();
-    assert!(!has_null_field(aligned.fields()));
     assert_eq!(aligned.field(0).name(), "SEEN");
     assert_eq!(
         aligned.field(0).data_type(),
@@ -89,8 +87,7 @@ fn a_null_field_takes_the_type_of_the_column_it_fills() {
     assert_eq!(normalized.column(2).null_count(), 2);
 }
 
-/// A `Null` in a field the table lacks, or in one whose column has another shape, stands in as a
-/// string, without the type metadata a typed NULL carries, so the comparison reports the schema
+/// A `Null` in a field the table lacks, or in one whose column has another shape, is the schema
 /// mismatch adbc.h asks for; and a REQUIRED column cannot be filled with NULLs.
 #[test]
 fn a_null_field_is_refused_where_the_table_cannot_take_nulls() {
@@ -111,16 +108,15 @@ fn a_null_field_is_refused_where_the_table_cannot_take_nulls() {
     ]);
     let normalized = normalize_schema(&bound).unwrap();
     let aligned = align_with_table(&normalized, &table).unwrap();
-    assert!(!has_null_field(aligned.fields()));
     let checked = arrow_schema_to_bigquery(&aligned).unwrap();
-    let failure = validate_existing_schema(TARGET, Some(&table), &checked).unwrap_err();
+    let failure = validate_existing_schema(TARGET, &table, &checked).unwrap_err();
     assert_eq!(failure.status, Status::AlreadyExists);
     assert_message(
         &failure,
         &[
             "bound column \"extra\" is not in the table",
             "bound column \"nested\" is not in the table",
-            "column \"tags\" is STRING NULLABLE in the table but STRING REPEATED in the bound data",
+            "column \"tags\" is STRING NULLABLE in the table but NULL REPEATED in the bound data",
             "column \"detail\" is INT64 NULLABLE in the table but STRUCT NULLABLE in the bound data",
         ],
     );
@@ -210,7 +206,7 @@ fn unknown_extensions_do_not_hide_column_length_limits() {
             };
             assert_eq!(max_length(values), Some("5"));
             let checked = arrow_schema_to_bigquery(&aligned).unwrap();
-            validate_existing_schema(TARGET, Some(&table), &checked).unwrap();
+            validate_existing_schema(TARGET, &table, &checked).unwrap();
         }
     }
 }
@@ -254,7 +250,7 @@ fn a_decimal_takes_the_shape_of_its_column() {
             (&column.r#type, column.precision, column.scale)
         );
     }
-    validate_existing_schema(TARGET, Some(&table), &converted).unwrap();
+    validate_existing_schema(TARGET, &table, &converted).unwrap();
 }
 
 /// A `Null` field takes its decimal column's declared shape, not just the full type reading the

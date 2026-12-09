@@ -15,15 +15,15 @@ use arrow_buffer::{IntervalDayTime, IntervalMonthDayNano, NullBuffer, OffsetBuff
 use arrow_schema::{DataType, Field, Fields, IntervalUnit, Schema, TimeUnit};
 
 use crate::ingest::normalize::normalize_batch;
-use crate::rest::metadata::TableId;
+use crate::rest::metadata::{Table, TableId};
 use crate::rest::model::{FieldElementType, TableFieldSchema, TableSchema};
 use crate::test_support::arrow::{bigquery_typed, decimal_array, range_bounds, typed as array_as};
 use crate::test_support::schema::{decimal, field, field_mode, record, table_schema};
 use crate::types::MAX_SCHEMA_NESTING_DEPTH;
 
 use super::{
-    arrow_schema_to_bigquery, canonical_mode, create_or_replace_table_ddl, normalize_schema, schemas_match,
-    storage_write_schema, validate_existing_schema, validate_ingestible_target,
+    appendable_schema, arrow_schema_to_bigquery, canonical_mode, create_or_replace_table_ddl, normalize_schema,
+    reject_untyped_fields, schemas_match, storage_write_schema, validate_existing_schema, validate_ingestible_target,
 };
 use crate::test_support::errors::{assert_failure, assert_message};
 

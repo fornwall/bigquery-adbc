@@ -10,7 +10,7 @@ use adbc_core::constants::{
 use adbc_core::error::{Result, Status};
 use adbc_core::options::IngestMode;
 use arrow_array::RecordBatchReader;
-use arrow_schema::Schema;
+use arrow_schema::{Schema, SchemaRef};
 
 use crate::cancellation::Operation;
 use crate::clients::ClientState;
@@ -27,10 +27,11 @@ pub(crate) mod normalize;
 pub(crate) mod schema;
 mod write;
 
-use align::{align_with_table, has_null_field};
+use align::align_with_table;
 use schema::{
-    arrow_schema_to_bigquery, create_or_replace_table_ddl, normalize_schema, reject_repeated_timestamps,
-    schemaless_target, schemas_match, storage_write_schema, validate_existing_schema, validate_ingestible_target,
+    appendable_schema, arrow_schema_to_bigquery, create_or_replace_table_ddl, normalize_schema,
+    reject_repeated_timestamps, reject_untyped_fields, schemas_match, storage_write_schema, validate_existing_schema,
+    validate_ingestible_target,
 };
 #[cfg(feature = "benchmark")]
 pub(crate) use write::encode_for_benchmark;
@@ -80,7 +81,7 @@ pub(crate) struct IngestContext<'a> {
 pub(crate) fn validate_ingest(context: IngestContext<'_>, options: &IngestOptions, schema: &Schema) -> Result<()> {
     let target = Target::resolve(context, options)?;
     let settled = target.settle_schema(schema)?;
-    check_append_schema(Arc::new(storage_write_schema(&settled.normalized_schema)))?;
+    check_append_schema(settled.normalized_schema)?;
     if settled.plan.is_none() {
         target.plan(&settled.table_schema)?;
     }
@@ -95,7 +96,6 @@ pub(crate) fn execute_ingest(
     let target = Target::resolve(context, options)?;
     let input_schema = reader.schema();
     let settled = target.settle_schema(&input_schema)?;
-    let normalized_schema = Arc::new(storage_write_schema(&settled.normalized_schema));
     // Check the first batch whole before CREATE or REPLACE can mutate the target. An append into
     // an existing table changes nothing before its commit, so it checks each row once, as it is
     // sent.
@@ -108,7 +108,7 @@ pub(crate) fn execute_ingest(
         let batch = read_batch(batch, &input_schema)?;
         if batch.num_rows() != 0 {
             break Some(FirstBatch::new(
-                normalized_schema,
+                settled.normalized_schema,
                 batch,
                 check_first_rows,
                 context.operation,
@@ -243,8 +243,8 @@ enum TablePlan {
 
 /// The schemas an ingest writes under, and its table action if schema resolution planned it.
 struct IngestSchema {
-    /// What every batch is normalized to.
-    normalized_schema: Schema,
+    /// What every batch is normalized to and Storage Write receives.
+    normalized_schema: SchemaRef,
     /// The BigQuery schema the rows are written under.
     table_schema: TableSchema,
     /// Appends inspect and validate the target before reading rows. Other modes defer planning
@@ -275,45 +275,35 @@ impl<'a> Target<'a> {
     /// Converts the bound schema for an ingest in this target's mode.
     ///
     /// Every check the bound schema allows on its own runs before any request. An append then
-    /// reads its target, which settles what the bound schema leaves open (see [`align`]); a `Null`
-    /// field waits for that. Other modes read the target, if at all, only once the first batch is
-    /// known to be valid.
+    /// reads its target, which settles what the bound schema leaves open (see [`align`]). Other
+    /// modes read the target, if at all, only once the first batch is known to be valid.
     fn settle_schema(&self, schema: &Schema) -> Result<IngestSchema> {
-        let mut normalized_schema = normalize_schema(schema)?;
-        let appends = matches!(self.mode, IngestMode::Append | IngestMode::CreateAppend);
-        if !appends || !has_null_field(normalized_schema.fields()) {
-            let table_schema = checked_table_schema(&normalized_schema)?;
-            if !appends {
-                return Ok(IngestSchema {
-                    normalized_schema,
-                    table_schema,
-                    plan: None,
-                });
-            }
-        }
         let table = self.table;
-        let existing = self.fetch()?;
-        // A target that cannot take the append at all is the error to report, not what its
-        // columns make of the bound fields, nor a `Null` field it left untyped.
-        if let Some(found) = &existing {
-            validate_ingestible_target(table, &found.table_type)?;
-            if let Some(actual) = &found.schema {
-                normalized_schema = align_with_table(&normalized_schema, actual)?;
+        let mut normalized = normalize_schema(schema)?;
+        let mut table_schema = checked_table_schema(&normalized)?;
+        let appends = matches!(self.mode, IngestMode::Append | IngestMode::CreateAppend);
+        let plan = match if appends { self.fetch()? } else { None } {
+            Some(existing) => {
+                // A target that cannot take the append at all is the error to report, not what
+                // its columns make of the bound fields.
+                let actual = appendable_schema(table, &existing)?;
+                normalized = align_with_table(&normalized, actual)?;
+                table_schema = checked_table_schema(&normalized)?;
+                validate_existing_schema(table, actual, &table_schema)?;
+                Some(TablePlan::Reuse)
             }
-        }
-        if has_null_field(normalized_schema.fields()) {
-            match &existing {
-                None if self.mode == IngestMode::Append => return Err(missing_target(table)),
-                Some(found) if found.schema.is_none() => return Err(schemaless_target(table)),
-                _ => {}
+            None if self.mode == IngestMode::Append => {
+                return Err(not_found(format!("BigQuery ingest target {table} does not exist")));
             }
-        }
-        let table_schema = checked_table_schema(&normalized_schema)?;
-        let plan = self.decide(existing, &table_schema)?;
+            None => {
+                reject_untyped_fields(&table_schema)?;
+                appends.then_some(TablePlan::Create)
+            }
+        };
         Ok(IngestSchema {
+            normalized_schema: Arc::new(storage_write_schema(&normalized)),
             table_schema,
-            normalized_schema,
-            plan: Some(plan),
+            plan,
         })
     }
 
@@ -331,36 +321,30 @@ impl<'a> Target<'a> {
         }
     }
 
-    /// Reads the target and decides what the ingest does with it.
+    /// Reads the target and decides what an ingest of `expected_schema` does with it.
     fn plan(&self, expected_schema: &TableSchema) -> Result<TablePlan> {
-        self.decide(self.fetch()?, expected_schema)
-    }
-
-    fn decide(&self, existing: Option<Table>, expected_schema: &TableSchema) -> Result<TablePlan> {
         let table = self.table;
-        match (self.mode, existing) {
-            (IngestMode::Create, Some(_)) => Err(error(already_exists(table), Status::AlreadyExists)),
-            (IngestMode::Append, None) => Err(missing_target(table)),
-            (IngestMode::Append | IngestMode::CreateAppend, Some(existing)) => {
-                validate_ingestible_target(table, &existing.table_type)?;
-                validate_existing_schema(table, existing.schema.as_ref(), expected_schema).map(|()| TablePlan::Reuse)
+        let Some(existing) = self.fetch()? else {
+            return Ok(TablePlan::Create);
+        };
+        match self.mode {
+            IngestMode::Create => Err(error(already_exists(table), Status::AlreadyExists)),
+            IngestMode::Append | IngestMode::CreateAppend => {
+                validate_existing_schema(table, appendable_schema(table, &existing)?, expected_schema)?;
+                Ok(TablePlan::Reuse)
             }
-            (IngestMode::Replace, Some(existing)) => {
+            IngestMode::Replace => {
                 // Reject non-table objects before issuing CREATE OR REPLACE TABLE.
                 validate_ingestible_target(table, &existing.table_type)?;
-                Ok(
-                    if existing
-                        .schema
-                        .as_ref()
-                        .is_some_and(|actual| schemas_match(actual, expected_schema))
-                    {
-                        TablePlan::Truncate
-                    } else {
-                        TablePlan::Recreate
-                    },
-                )
+                let unchanged = existing
+                    .schema
+                    .is_some_and(|actual| schemas_match(&actual, expected_schema));
+                Ok(if unchanged {
+                    TablePlan::Truncate
+                } else {
+                    TablePlan::Recreate
+                })
             }
-            (IngestMode::Create | IngestMode::Replace | IngestMode::CreateAppend, None) => Ok(TablePlan::Create),
         }
     }
 
@@ -556,10 +540,6 @@ fn without_verdict(status: Status) -> bool {
         status,
         Status::Cancelled | Status::IO | Status::Timeout | Status::Unknown
     )
-}
-
-fn missing_target(table: TableId<'_>) -> adbc_core::error::Error {
-    not_found(format!("BigQuery ingest target {table} does not exist"))
 }
 
 fn already_exists(table: TableId<'_>) -> String {

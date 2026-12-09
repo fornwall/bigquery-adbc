@@ -14,7 +14,7 @@ fn fields_match(actual: &TableFieldSchema, expected: &TableFieldSchema) -> bool 
 }
 
 fn admits(table: TableFieldSchema, data: TableFieldSchema) -> bool {
-    validate_existing_schema(ORDERS, Some(&table_schema([table])), &table_schema([data])).is_ok()
+    validate_existing_schema(ORDERS, &table_schema([table]), &table_schema([data])).is_ok()
 }
 
 #[test]
@@ -41,26 +41,24 @@ fn append_compares_repeatedness_at_every_level() {
         ])
     };
     for mode in ["NULLABLE", ""] {
-        validate_existing_schema(ORDERS, Some(&schema("REQUIRED")), &schema(mode)).unwrap();
-        validate_existing_schema(ORDERS, Some(&schema(mode)), &schema("REQUIRED")).unwrap();
+        validate_existing_schema(ORDERS, &schema("REQUIRED"), &schema(mode)).unwrap();
+        validate_existing_schema(ORDERS, &schema(mode), &schema("REQUIRED")).unwrap();
     }
 
     let scalar = table_schema([field_mode("tags", "STRING", "REQUIRED")]);
     let repeated = table_schema([field_mode("tags", "STRING", "REPEATED")]);
-    let failure = validate_existing_schema(ORDERS, Some(&scalar), &repeated).unwrap_err();
+    let failure = validate_existing_schema(ORDERS, &scalar, &repeated).unwrap_err();
     assert_failure(
         &failure,
         Status::AlreadyExists,
         &["column \"tags\" is STRING REQUIRED in the table but STRING REPEATED in the bound data"],
     );
-    validate_existing_schema(ORDERS, Some(&repeated), &scalar).unwrap_err();
+    validate_existing_schema(ORDERS, &repeated, &scalar).unwrap_err();
 }
 
 /// The differences `validate_existing_schema` reports, one per column.
 fn append_differences(actual: &TableSchema, expected: &TableSchema) -> Vec<String> {
-    let message = validate_existing_schema(ORDERS, Some(actual), expected)
-        .unwrap_err()
-        .message;
+    let message = validate_existing_schema(ORDERS, actual, expected).unwrap_err().message;
     message
         .strip_prefix("BigQuery ingest target project.dataset.orders has an incompatible schema: ")
         .and_then(|rest| rest.split_once("; change the bound schema"))
@@ -83,7 +81,7 @@ fn incompatible_existing_schema_names_every_offending_column() {
         field("note", "STRING"),
     ]);
 
-    let failure = validate_existing_schema(ORDERS, Some(&actual), &expected).unwrap_err();
+    let failure = validate_existing_schema(ORDERS, &actual, &expected).unwrap_err();
     assert_eq!(failure.status, Status::AlreadyExists);
     assert_eq!(
         failure.message,
@@ -122,7 +120,7 @@ fn incompatible_existing_schema_names_every_offending_column() {
     };
     let expected = table_schema([field("id", "INT64")]);
     let actual = table_schema([field("id", "INT64"), with_default("NULLABLE")]);
-    validate_existing_schema(ORDERS, Some(&actual), &expected).unwrap();
+    validate_existing_schema(ORDERS, &actual, &expected).unwrap();
     let actual = table_schema([field("id", "INT64"), with_default("REQUIRED")]);
     assert_eq!(
         append_differences(&actual, &expected),
@@ -148,7 +146,7 @@ fn appending_resolves_columns_by_name_like_storage_write() {
         record("Customer", "STRUCT", [field("NAME", "STRING")]),
         field("ID", "INT64"),
     ]);
-    validate_existing_schema(ORDERS, Some(&actual), &expected).unwrap();
+    validate_existing_schema(ORDERS, &actual, &expected).unwrap();
 
     // `replace` still recreates rather than truncates a table that is not the one the bound data
     // describes: it would keep columns, an order and a spelling the data does not have.
@@ -168,13 +166,15 @@ fn appending_resolves_columns_by_name_like_storage_write() {
 /// `replace` remedy would run `CREATE OR REPLACE TABLE` over a view, so the failure says what the
 /// target is not and names the option that chose it.
 #[test]
-fn a_schemaless_target_is_reported_as_the_wrong_kind_of_object() {
-    let failure = validate_existing_schema(ORDERS, None, &TableSchema::default()).unwrap_err();
-    assert_eq!(failure.status, Status::InvalidArguments);
-    assert_eq!(
-        failure.message,
-        "BigQuery ingest target project.dataset.orders has no schema, so it is not a writable \
-         table; set adbc.ingest.target_table to a table, or drop it so the ingest can create one"
+fn a_schemaless_target_is_not_a_table() {
+    let failure = appendable_schema(ORDERS, &Table::default()).unwrap_err();
+    assert_failure(
+        &failure,
+        Status::InvalidArguments,
+        &[
+            "project.dataset.orders has no schema",
+            "set adbc.ingest.target_table to a table",
+        ],
     );
 }
 
@@ -201,7 +201,7 @@ fn a_target_with_a_column_storage_write_cannot_write_is_refused() {
              letter or underscore",
         ),
     ] {
-        let failure = validate_existing_schema(ORDERS, Some(&table), &bound).unwrap_err();
+        let failure = validate_existing_schema(ORDERS, &table, &bound).unwrap_err();
         assert_eq!(failure.status, Status::NotImplemented);
         assert_eq!(
             failure.message,
@@ -315,8 +315,8 @@ fn plain_bignumeric_is_wider_than_every_parameterized_bignumeric() {
     assert!(!schemas_match(&bounded, &plain));
     assert!(schemas_match(&plain, &plain));
     assert!(schemas_match(&bounded, &bounded));
-    validate_existing_schema(ORDERS, Some(&plain), &bounded).unwrap();
-    validate_existing_schema(ORDERS, Some(&plain), &plain).unwrap();
+    validate_existing_schema(ORDERS, &plain, &bounded).unwrap();
+    validate_existing_schema(ORDERS, &plain, &plain).unwrap();
     assert_eq!(
         append_differences(&bounded, &plain),
         ["column \"amount\" is BIGNUMERIC(76, 38) NULLABLE in the table but BIGNUMERIC NULLABLE in the bound data"]
@@ -326,7 +326,7 @@ fn plain_bignumeric_is_wider_than_every_parameterized_bignumeric() {
     let nested = |column| table_schema([record("outer", "STRUCT", [column])]);
     let plain = nested(field_mode("amount", "BIGDECIMAL", "REPEATED"));
     let bounded = nested(decimal(field_mode("amount", "BIGNUMERIC", "REPEATED"), 76, 38));
-    validate_existing_schema(ORDERS, Some(&plain), &bounded).unwrap();
+    validate_existing_schema(ORDERS, &plain, &bounded).unwrap();
     assert_eq!(
         append_differences(&bounded, &plain),
         [
