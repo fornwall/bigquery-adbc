@@ -58,9 +58,8 @@ BENCH_COUNT=wide/decode/1024 /usr/bin/time -f '%e' taskset -c 8 /path/to/rest_ro
   dispatch and metadata column builders through trait objects saved 86,120 bytes in a paired build.
 - TLS uses aws-lc-rs for its post-quantum key exchange. In paired x86-64 Linux release builds it
   added 770,112 bytes over *ring*, or 87,803 bytes compressed with `zstd -19`.
-- Release builds compile dependency tracing and logging out. The driver's own stderr
-  [diagnostics](ERRORS.md#logging) remain available. Cargo feature unification also affects
-  [Rust applications](REFERENCE.md#rust-api) that link the crate.
+- With the `ffi` feature, release builds compile dependency tracing and logging out. The driver's own
+  [logging](ERRORS.md#logging) to stderr remains available.
 - Linux wheels remap build paths. The x86-64 wheel also enables identical code folding for text
   sections. In an x86-64 wheel build, folding saved 54,144 bytes and path remapping saved
   37,376 bytes. The AArch64 wheel uses GNU ld and applies only the path remapping.

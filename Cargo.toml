@@ -100,7 +100,10 @@ wildcard_imports = "warn"
 
 [features]
 default = ["ffi"]
-ffi = []
+# The C ABI. Also compiles dependency logging out of release builds: the driver's own diagnostics use
+# src/diag.rs. Cargo would apply that to a whole Rust program, so it is not done without the C ABI.
+# Both crates need it; see docs/BINARY-SIZE.md.
+ffi = ["log/release_max_level_off", "tracing/release_max_level_off"]
 # Developer-only generation of the checked-in Python option constants.
 python-option-codegen = []
 # Synthetic fixtures for native benchmarks; excluded from shipped drivers.
@@ -170,8 +173,8 @@ http-body = { version = "1.1.0", default-features = false }
 # internationalized ones are spelled in Punycode. ICU4X's normalization would add 130 KB.
 idna_adapter = { version = "=1.0.0", default-features = false }
 libc = { version = "0.2.191", default-features = false }
-# Cap dependency logging in release builds; driver diagnostics use src/diag.rs.
-log = { version = "0.4.35", default-features = false, features = ["release_max_level_off"] }
+# Listed for the `ffi` feature to cap.
+log = { version = "0.4.35", default-features = false }
 percent-encoding = { version = "2.3.2", default-features = false }
 # Proxy environment variables apply to REST and OAuth; system-proxy adds Windows and macOS
 # settings. No json feature: the driver uses serde_json directly.
@@ -193,8 +196,8 @@ serde_norway = { version = "0.9.42", default-features = false }
 tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "sync"] }
 # ReaderStream bounds asynchronous CSV upload reads to one chunk at a time.
 tokio-util = { version = "0.7.20", default-features = false, features = ["io"] }
-# Both tracing and log caps are needed to remove dependency events; see docs/BINARY-SIZE.md.
-tracing = { version = "0.1.44", default-features = false, features = ["std", "release_max_level_off"] }
+# Listed for the `ffi` feature to cap.
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 adbc_driver_manager = "0.25.0"
