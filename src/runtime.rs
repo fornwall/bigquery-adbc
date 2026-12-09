@@ -168,11 +168,18 @@ pub(crate) fn new_runtime() -> Result<SharedRuntime> {
 /// The Google clients are compiled without their default aws-lc-rs provider (see `Cargo.toml`),
 /// so without one every TLS handshake fails. Every path (the FFI entry, Rust library users, tests)
 /// builds a [`SharedRuntime`] before any TLS use, so the provider is installed here. A provider a
-/// host process already installed is kept; any provider will do.
+/// host process already installed is kept; any provider will do. Unlike Go's TLS, *ring* has no
+/// post-quantum key exchange (G142).
 pub(crate) fn install_crypto_provider() {
     static INSTALL: std::sync::Once = std::sync::Once::new();
     INSTALL.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        #[expect(
+            deprecated,
+            reason = "rustls 0.23.48 deprecates ring for lacking post-quantum key exchange; aws-lc-rs \
+                      would add a CMake build and binary weight (see Cargo.toml)"
+        )]
+        let provider = rustls::crypto::ring::default_provider();
+        let _ = provider.install_default();
     });
 }
 

@@ -4,6 +4,9 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 ## [Unreleased]
 
+- The driver uses rustls 0.23.48, which prefers P-384 over X25519 for key exchange. Its *ring*
+  provider has no post-quantum key exchange; see [limitations](docs/LIMITATIONS.md).
+
 ## [0.8.0] - 2026-11-30
 
 - A `bigquery://` URI whose user information lacks its `@host`, such as

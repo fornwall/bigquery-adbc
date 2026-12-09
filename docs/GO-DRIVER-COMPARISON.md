@@ -123,6 +123,7 @@ and a custom logger. Its default includes errors.
 | G96, G97 | Bounds credential file reads, redacts paths in errors and requires ASCII or Punycode URL hosts. | Reads whole files, quotes paths and converts internationalized hosts to Punycode. |
 | G98 | Accepts four explicit JSON credential types. Workforce authorized-user files require ADC. | Also accepts `external_account_authorized_user` explicitly. |
 | G135 | Rebuilds a permanently refused credential layer, rereading ADC when it can preserve the same source kind. | Retries token exchanges but reads ADC configuration once per connection. |
+| G142 | TLS uses rustls's *ring* provider, which has no post-quantum key exchange. | Go's TLS prefers `X25519MLKEM768`. |
 
 ## C interface and object lifecycle
 

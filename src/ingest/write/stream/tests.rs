@@ -45,6 +45,29 @@ fn a_stream_type_mismatch_is_not_a_retryable_transport_failure() {
     assert_eq!(mock.write_streams(), (1, 1));
 }
 
+/// BigQuery table names may contain spaces and Unicode letters. The SDK copies the parent into the
+/// `x-goog-request-params` routing header unencoded, which only `http` before 1.6 accepts (UP-153),
+/// so this fails before any request is sent if `cargo update` takes a newer `http`.
+#[test]
+fn a_pending_stream_opens_for_a_table_with_a_non_ascii_name() {
+    let runtime = crate::runtime::new_runtime().unwrap();
+    let mock = StorageMock::start(&runtime, MockPlan::default());
+    let clients = ClientState::for_test_at(ServiceEndpointKind::Storage, mock.endpoint());
+    let client = clients.write_client(&runtime, None).unwrap();
+    let writer = runtime
+        .block_on(
+            client
+                .create_stream::<PendingStream>("projects/p/datasets/d/tables/naïve table")
+                .build_arrow(ArrowSchema::new()),
+        )
+        .unwrap();
+    assert_eq!(
+        writer.write_stream(),
+        "projects/p/datasets/d/tables/naïve table/streams/mock"
+    );
+    assert_eq!(mock.write_streams(), (1, 0));
+}
+
 /// The table-visibility backoff is upstream's full-jitter policy: each retry waits a uniform draw
 /// from `[0, ceiling]`, with the ceiling doubling from `TABLE_VISIBILITY_RETRY_DELAY` until
 /// `TABLE_VISIBILITY_MAX_RETRY_DELAY` clamps it. One draw proves little, so each attempt is

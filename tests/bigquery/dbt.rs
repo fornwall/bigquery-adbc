@@ -13,8 +13,8 @@ use base64::Engine;
 
 use crate::support::{
     DropTable, SCRATCH_DATASET, TempFile, connect_with, connect_with_dataset, connect_with_dataset_at, count_rows,
-    db_option, execute_sql, project, query_batch, query_string, read_single_string, report_failed_cleanup,
-    scratch_bucket, scratch_table, scratch_tables, set_option, strings, typed,
+    db_option, execute_sql, install_crypto_provider, project, query_batch, query_string, read_single_string,
+    report_failed_cleanup, scratch_bucket, scratch_table, scratch_tables, set_option, strings, typed,
 };
 
 /// An Arrow IPC stream with the CSV seed schema: `id`, `amount`, `civil`, `payload`, and `label`,
@@ -73,7 +73,7 @@ fn authenticated_request(
     url: String,
 ) -> Result<(reqwest::StatusCode, Vec<u8>), Box<dyn std::error::Error>> {
     // The driver installs this at runtime creation; a test may reach Cloud Storage first.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    install_crypto_provider();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     runtime.block_on(async {
         let credentials = google_cloud_auth::credentials::Builder::default()

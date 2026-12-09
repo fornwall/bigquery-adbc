@@ -155,13 +155,14 @@ bytes = { version = "1.12.2", default-features = false }
 futures-core = { version = "0.3.34", default-features = false }
 
 # Disable the default aws-lc TLS provider to avoid its CMake build and binary weight.
-# src/runtime.rs installs rustls's ring provider.
+# src/runtime.rs installs rustls's ring provider, which has no post-quantum key exchange.
 google-cloud-auth = { version = "1.19.0", default-features = false }
 google-cloud-bigquery = { version = "0.20.0", default-features = false }
 # REST uses src/rest and its compact models; bigquery-v2 is only a transitive dependency.
 google-cloud-gax = "1.15.0"
-# Header types for the static-token CredentialsProvider.
-http = { version = "1.5.0", default-features = false, features = ["std"] }
+# Header types for the static-token CredentialsProvider. Held below 1.6, which rejects the
+# unencoded non-ASCII table names google-cloud-bigquery puts in routing headers (UP-153).
+http = { version = ">=1.5.0, <1.6", default-features = false, features = ["std"] }
 # CSV uploads need the body trait, not reqwest's broader stream feature.
 http-body = { version = "1.1.0", default-features = false }
 # Selects `idna`'s stub back end: URL hosts must be ASCII, so non-ASCII host names are rejected and
@@ -174,10 +175,10 @@ percent-encoding = { version = "2.3.2", default-features = false }
 # Proxy environment variables apply to REST and OAuth; system-proxy adds Windows and macOS
 # settings. No json feature: the driver uses serde_json directly.
 reqwest = { version = "0.13.5", default-features = false, features = ["http2", "rustls-no-provider", "system-proxy"] }
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
-serde = { version = "1.0.229", default-features = false, features = ["derive", "std"] }
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+serde = { version = "1.0.230", default-features = false, features = ["derive", "std"] }
 # Borrow nested metadata bytes instead of building an intermediate Value tree.
-serde_json = { version = "1.0.154", default-features = false, features = ["std", "raw_value"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std", "raw_value"] }
 # YAML input for dbt 2.0's Dataproc batch option.
 serde_norway = { version = "0.9.42", default-features = false }
 tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "sync"] }

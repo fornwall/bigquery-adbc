@@ -15,8 +15,8 @@ use google_cloud_auth::credentials::{Builder, CacheableResource, Credentials};
 use serde_json::{Value, json};
 
 use crate::support::{
-    connect_at_location, connect_with, db_option, execute_sql, prepare_query, project, query_i64,
-    report_failed_cleanup, scratch_table, set_option,
+    connect_at_location, connect_with, db_option, execute_sql, install_crypto_provider, prepare_query, project,
+    query_i64, report_failed_cleanup, scratch_table, set_option,
 };
 
 const REGION: &str = "asia-northeast1";
@@ -210,7 +210,7 @@ struct LiveApi {
 
 impl LiveApi {
     fn new() -> Self {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        install_crypto_provider();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()

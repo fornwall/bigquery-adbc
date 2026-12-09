@@ -28,6 +28,7 @@ and the integration suites. See the [Go comparison](GO-DRIVER-COMPARISON.md) for
 | UP-83 | Storage Write's retry policy does not reach the control-plane RPCs. | The driver retries transient stream creation, lookup, finalize and commit failures. |
 | UP-88, UP-140 | The token cache can serve a transient failure for ten seconds or a permanent one for the credential's lifetime. | A transient failure can outlast the request's retry budget. On a permanent refusal the driver rebuilds the refused layer. |
 | UP-93 | The writer exposes no user-agent setting. | Storage Write keeps the SDK user agent. |
+| UP-153 | Generated gRPC clients copy resource names into `x-goog-request-params` without percent-encoding. `http` 1.6 rejects the non-ASCII bytes a table name can contain. | `http` stays below 1.6 until a release carries the [encoding fix](https://github.com/googleapis/google-cloud-rust/issues/7470). |
 | UP-101, UP-102 | SDK token exchanges and gRPC streams can stall indefinitely. | Bound token and stream waits locally. A background token refresh can remain blocked. See [Storage Read timeouts](REFERENCE.md#reading-large-results-through-the-storage-read-api). |
 | UP-103 | The pinned IDNA stub can panic on mixed-case non-ASCII hosts in debug builds. | Require ASCII hosts for URLs the driver validates. SDK-parsed ADC files are outside that check. |
 | UP-104 | External-account file and URL subject-token sources have unbounded reads. | Limit URI-supplied files to regular files of at most 1 MiB. Explicit credentials, ADC and URL responses still rely on the SDK. |
