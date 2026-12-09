@@ -26,11 +26,7 @@ use super::{Attempt, AttemptFailure, TerminalFailure};
 /// [`QUERY_COMPLETION_WAIT_MS`](crate::rest::jobs::QUERY_COMPLETION_WAIT_MS). Pace early
 /// `jobComplete:false` responses to avoid exhausting permits and API quota. No failure occurred,
 /// so this uses a fixed interval rather than retry backoff.
-pub(super) const MINIMUM_POLL_INTERVAL: Duration = if cfg!(test) {
-    Duration::from_millis(20)
-} else {
-    Duration::from_secs(1)
-};
+const MINIMUM_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 pub(super) async fn poll_until_complete(
     attempt: Attempt<'_>,

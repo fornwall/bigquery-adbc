@@ -646,10 +646,8 @@ fn instant_incomplete_answers_are_paced_rather_than_spun_on() {
         "statementType": "SELECT"
     });
     let (endpoint, captured) = capture_requests(vec![
-        (200, incomplete.clone()),
-        (200, incomplete.clone()),
-        (200, incomplete.clone()),
-        (200, incomplete),
+        ok(incomplete.clone()),
+        ok(incomplete),
         ok(json!({
             "jobComplete": true,
             "jobReference": {"projectId":"project","jobId":"job-1","location":"EU"},
@@ -661,10 +659,9 @@ fn instant_incomplete_answers_are_paced_rather_than_spun_on() {
     run(&endpoint, plan(StatementQueryOptions::default())).unwrap();
     let elapsed = started.elapsed();
 
-    captured.served(5);
-    // Three incomplete polls follow the incomplete submission, so three intervals are floored.
+    captured.served(3);
     assert!(
-        elapsed >= 3 * MINIMUM_POLL_INTERVAL,
+        elapsed >= MINIMUM_POLL_INTERVAL,
         "the completion poll spun instead of pacing itself: {elapsed:?}"
     );
 }

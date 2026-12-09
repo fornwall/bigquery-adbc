@@ -55,7 +55,8 @@ fn terminal_transient_failures_reissue_three_times_with_fresh_request_ids() {
     ));
     assert_eq!(failure.message.matches("https://console.cloud.google.com/").count(), 1);
 
-    let captured = captured.served(2 * (MAX_JOB_REISSUES + 1));
+    let request_count = MAX_JOB_REISSUES as usize + 1;
+    let captured = captured.served(2 * request_count);
     let request_ids: HashSet<_> = captured
         .iter()
         .filter(|request| request.line.starts_with("POST "))
@@ -64,7 +65,7 @@ fn terminal_transient_failures_reissue_three_times_with_fresh_request_ids() {
             request.body["requestId"].as_str().unwrap()
         })
         .collect();
-    assert_eq!(request_ids.len(), MAX_JOB_REISSUES + 1);
+    assert_eq!(request_ids.len(), request_count);
 }
 
 /// A reissue reruns the whole SQL, which is safe only for a single statement: a script's earlier

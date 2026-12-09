@@ -188,6 +188,11 @@ impl JobClient {
         self
     }
 
+    /// How long to wait before running a failed job's SQL again, after `reissues` earlier reruns.
+    pub(crate) fn reissue_delay(&self, reissues: u32) -> Duration {
+        self.service_delays.delay(RetryClass::RateLimited, reissues)
+    }
+
     /// The outage state of a new wait for a job to finish.
     pub(crate) fn wait_outage(&self, operation: Option<&Operation>) -> WaitOutage {
         WaitOutage {

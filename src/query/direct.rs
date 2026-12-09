@@ -9,7 +9,6 @@
 //! * [`poll`]: waiting for a submitted job, and telling a failure from a warning.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use adbc_core::error::{Error, Result, Status};
 
@@ -42,7 +41,7 @@ use super::transaction_end::ended_transaction;
 use super::{QueryContext, QueryResultMode, StatementQueryContext, StatementQueryOptions};
 
 /// How many times a query may run again after its initial execution.
-const MAX_JOB_REISSUES: usize = 3;
+const MAX_JOB_REISSUES: u32 = 3;
 
 #[derive(Debug)]
 pub(super) struct CompletedQuery {
@@ -251,7 +250,7 @@ async fn complete_query_with_progress(
                 if let Some(progress) = progress {
                     progress.restart_job();
                 }
-                pause_before_reissue(operation, reissues)
+                cancellation::sleep(operation, client.reissue_delay(reissues))
                     .await
                     .map_err(|failure| with_job_link(failure, terminal.job.as_ref()))?;
                 plan.reissue();
@@ -361,15 +360,6 @@ impl QueryResponseDecoder {
         check()?;
         Ok(response)
     }
-}
-
-async fn pause_before_reissue(operation: Option<&Operation>, reissues: usize) -> Result<()> {
-    let delay = if cfg!(test) {
-        Duration::ZERO
-    } else {
-        Duration::from_secs(1 << reissues)
-    };
-    cancellation::sleep(operation, delay).await
 }
 
 pub(super) enum AttemptFailure {
