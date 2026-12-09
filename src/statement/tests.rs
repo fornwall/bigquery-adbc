@@ -91,7 +91,7 @@ fn start_transaction(statement: &BigQueryStatement, session: &str) {
     let QueryTransaction::Start(None, start) = statement.transaction.begin_query().unwrap() else {
         panic!("expected a starting transaction")
     };
-    start.started(Arc::from(session)).unwrap();
+    start.active(Arc::from(session)).unwrap();
 }
 
 const EXECUTE_ENTRIES: [fn(&mut BigQueryStatement) -> adbc_core::error::Result<()>; 3] = [

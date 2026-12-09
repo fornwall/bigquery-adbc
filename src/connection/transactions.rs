@@ -36,16 +36,16 @@ impl BigQueryConnection {
             && !transaction_lost(source)
             && !outcome_unknown(source)
         {
-            finish.failed()?;
+            drop(finish);
             return outcome;
         }
         let next = if action == FinishAction::EnableAutocommit {
             finish.autocommit()?;
             "autocommit is now enabled"
         } else if outcome.is_ok() {
-            return finish.succeeded(session_id);
+            return finish.idle(Some(session_id));
         } else {
-            finish.abandoned()?;
+            finish.idle(None)?;
             "the next statement starts a new transaction"
         };
         let ended = abort(context, &session_id);

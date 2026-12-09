@@ -347,7 +347,7 @@ fn a_lazy_parameter_row_joins_the_transaction_after_an_adbc_boundary() {
         else {
             panic!("expected an active transaction")
         };
-        finish.succeeded(session).unwrap();
+        finish.idle(Some(session)).unwrap();
 
         assert_eq!(reader.next().unwrap().unwrap().num_rows(), 1);
         assert!(reader.next().is_none());

@@ -47,7 +47,8 @@ enum State {
 pub(crate) enum QueryTransaction<'a> {
     Autocommit,
     Active(Arc<str>),
-    Start(Option<Arc<str>>, QueryStart<'a>),
+    /// No transaction is open. Begin one, in the idle session if there is one.
+    Start(Option<Arc<str>>, Transition<'a>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,32 +62,43 @@ pub(crate) enum FinishAction {
 pub(crate) enum FinishTransaction<'a> {
     /// Enabling autocommit hands back the idle session to close.
     Idle(Option<Arc<str>>),
-    Active(Arc<str>, Finish<'a>),
+    Active(Arc<str>, Transition<'a>),
 }
 
-/// An in-progress two-phase transition.
+/// A change of state in progress.
 ///
-/// The `begin_*` methods leave the state on an in-progress marker while the caller runs the
-/// fallible remote work. Completing consumes the transition; dropping it uncompleted (only when a
-/// contained panic unwinds through the caller) restores the settled state it carries, so the
-/// state never stays stuck on a marker that every later transaction call would refuse.
+/// The `begin_*` methods leave the state on an in-progress marker, which refuses every other
+/// transaction call while the caller runs the fallible remote work, and the caller then names the
+/// state to enter. Dropping the transition instead restores the settled state it carries: after a
+/// refused commit, or when a contained panic unwinds through the caller.
 #[derive(Debug)]
-struct Transition<'a> {
+pub(crate) struct Transition<'a> {
     owner: &'a TransactionState,
     on_drop: Option<State>,
 }
 
-impl<'a> Transition<'a> {
-    fn new(owner: &'a TransactionState, on_drop: State) -> Self {
-        Self {
-            owner,
-            on_drop: Some(on_drop),
-        }
+impl Transition<'_> {
+    /// Opens the transaction begun in `session_id`.
+    pub(crate) fn active(self, session_id: Arc<str>) -> Result<()> {
+        self.enter(State::ManualActive {
+            session_id,
+            joined: false,
+            uncertain: false,
+        })
     }
 
-    /// Replaces the in-progress marker with `next`, unless the connection was released meanwhile,
-    /// the only change a marker allows.
-    fn complete(mut self, next: State) -> Result<()> {
+    /// Stays in manual mode with no transaction, keeping `session_id` for the next one.
+    pub(crate) fn idle(self, session_id: Option<Arc<str>>) -> Result<()> {
+        self.enter(State::ManualIdle(session_id))
+    }
+
+    pub(crate) fn autocommit(self) -> Result<()> {
+        self.enter(State::Autocommit)
+    }
+
+    /// Replaces the in-progress marker with `next`. Fails if the connection was released while the
+    /// transaction was starting, the only change a marker allows.
+    fn enter(mut self, next: State) -> Result<()> {
         self.on_drop = None;
         let mut state = self.owner.state();
         if matches!(*state, State::Released) {
@@ -106,56 +118,6 @@ impl Drop for Transition<'_> {
         if matches!(*state, State::ManualStarting | State::ManualFinishing) {
             *state = restore;
         }
-    }
-}
-
-/// The starting-a-transaction half of [`TransactionState::begin_query`].
-#[derive(Debug)]
-pub(crate) struct QueryStart<'a>(Transition<'a>);
-
-impl QueryStart<'_> {
-    pub(crate) fn started(self, session_id: Arc<str>) -> Result<()> {
-        self.0.complete(State::ManualActive {
-            session_id,
-            joined: false,
-            uncertain: false,
-        })
-    }
-
-    /// Stays in manual mode with no transaction, keeping `session_id` for the next statement.
-    pub(crate) fn failed(self, session_id: Option<Arc<str>>) -> Result<()> {
-        self.0.complete(State::ManualIdle(session_id))
-    }
-}
-
-/// Completes the transition started by [`TransactionState::begin_finish`].
-#[derive(Debug)]
-pub(crate) struct Finish<'a>(Transition<'a>);
-
-impl Finish<'_> {
-    /// Stays in manual mode, keeping `session_id` for the next transaction.
-    pub(crate) fn succeeded(self, session_id: Arc<str>) -> Result<()> {
-        self.0.complete(State::ManualIdle(Some(session_id)))
-    }
-
-    /// Restores the prior state after BigQuery refused to commit.
-    pub(crate) fn failed(mut self) -> Result<()> {
-        let previous = self
-            .0
-            .on_drop
-            .take()
-            .expect("an unfinished transition has a prior state");
-        self.0.complete(previous)
-    }
-
-    /// Stays in manual mode without a session, for a caller that ends the session itself.
-    pub(crate) fn abandoned(self) -> Result<()> {
-        self.0.complete(State::ManualIdle(None))
-    }
-
-    /// Enters autocommit, for a caller that ends the session itself.
-    pub(crate) fn autocommit(self) -> Result<()> {
-        self.0.complete(State::Autocommit)
     }
 }
 
@@ -273,7 +235,7 @@ impl TransactionState {
     /// Moves the transaction active in `ended` back to starting, after BigQuery refused the first
     /// query of the statement that began it because the session had ended. `None` once another
     /// statement has been handed the transaction, which then ended with whatever it ran.
-    fn begin_replacing(&self, ended: &str) -> Option<QueryStart<'_>> {
+    fn begin_replacing(&self, ended: &str) -> Option<Transition<'_>> {
         let state = self.state();
         let State::ManualActive {
             session_id,
@@ -286,13 +248,14 @@ impl TransactionState {
         (**session_id == *ended).then(|| self.starting(state))
     }
 
-    /// Marks a transaction as starting until the returned [`QueryStart`] completes. Dropped
-    /// uncompleted, it settles idle without a session, as `QueryStart::failed(None)` would:
-    /// whether the session survived the interrupted start is unknown, so it is not reused.
-    fn starting(&self, mut state: MutexGuard<'_, State>) -> QueryStart<'_> {
+    /// Marks a transaction as starting. An interrupted start settles idle without a session:
+    /// whether the session survived it is unknown, so it is not reused.
+    fn starting(&self, mut state: MutexGuard<'_, State>) -> Transition<'_> {
         *state = State::ManualStarting;
-        drop(state);
-        QueryStart(Transition::new(self, State::ManualIdle(None)))
+        Transition {
+            owner: self,
+            on_drop: Some(State::ManualIdle(None)),
+        }
     }
 
     pub(crate) fn begin_finish(&self, action: FinishAction) -> Result<FinishTransaction<'_>> {
@@ -319,9 +282,10 @@ impl TransactionState {
             State::ManualActive { session_id, joined, .. } => {
                 let session_id = session_id.clone();
                 *joined = true;
-                let previous = std::mem::replace(&mut *state, State::ManualFinishing);
-                drop(state);
-                let finish = Finish(Transition::new(self, previous));
+                let finish = Transition {
+                    owner: self,
+                    on_drop: Some(std::mem::replace(&mut *state, State::ManualFinishing)),
+                };
                 Ok(FinishTransaction::Active(session_id, finish))
             }
             State::ManualStarting | State::ManualFinishing => Err(transition_in_progress()),
@@ -527,15 +491,11 @@ pub(crate) fn begin_again(context: StatementQueryContext<'_>, ended: &str) -> Re
     begin(context, start, None).map(Some)
 }
 
-/// Completes `query_start` with a transaction begun by [`start`].
-fn begin(
-    context: StatementQueryContext<'_>,
-    query_start: QueryStart<'_>,
-    previous: Option<Arc<str>>,
-) -> Result<Arc<str>> {
+/// Completes `starting` with a transaction begun by [`start`].
+fn begin(context: StatementQueryContext<'_>, starting: Transition<'_>, previous: Option<Arc<str>>) -> Result<Arc<str>> {
     match start(context, previous) {
         Ok(session_id) => {
-            if let Err(source) = query_start.started(session_id.clone()) {
+            if let Err(source) = starting.active(session_id.clone()) {
                 // The state did not take the session (the connection was released meanwhile), so
                 // nothing else ends it. Its transaction has run nothing, so there is nothing to
                 // roll back first.
@@ -545,7 +505,7 @@ fn begin(
             Ok(session_id)
         }
         Err((source, kept)) => {
-            if let Err(released) = query_start.failed(kept.clone()) {
+            if let Err(released) = starting.idle(kept.clone()) {
                 if let Some(session_id) = kept {
                     abort(context.execution, &session_id);
                 }

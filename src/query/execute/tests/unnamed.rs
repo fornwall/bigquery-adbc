@@ -11,7 +11,7 @@ fn active_transaction() -> TransactionState {
     let transaction = TransactionState::default();
     transaction.disable_autocommit().unwrap();
     match transaction.begin_query().unwrap() {
-        QueryTransaction::Start(None, start) => start.started(Arc::from("session")).unwrap(),
+        QueryTransaction::Start(None, start) => start.active(Arc::from("session")).unwrap(),
         other => panic!("{other:?}"),
     }
     transaction
