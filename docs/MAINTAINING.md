@@ -5,7 +5,8 @@ This page is for maintainers, and for anyone who packages the driver.
 ## Packaging
 
 The source distribution and the wheel are built from the root of the repository. Every package ships
-the licenses of the libraries it contains, so generate those first.
+the licenses of the libraries it contains, so generate those first, and again after the dependencies
+or the Rust version change. `uv build` refuses to make a source distribution without them.
 
 ```sh
 python3 tools/generate_licenses.py
