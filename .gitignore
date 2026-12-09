@@ -1,8 +1,10 @@
 /.adbc-validation-build*/
 /target/
-# cargo-fuzz output. Corpus inputs added by local runs show up as untracked files.
+# cargo-fuzz output. The seed corpus is tracked; inputs a local run adds are ignored, so keep one
+# with `git add -f`.
 /fuzz/target/
 /fuzz/artifacts/
+/fuzz/corpus/
 /fuzz/coverage/
 
 __pycache__/
