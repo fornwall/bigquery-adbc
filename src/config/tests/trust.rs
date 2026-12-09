@@ -519,7 +519,7 @@ fn the_untrusted_endpoint_option_permits_every_document_destination() {
 }
 
 /// The opt-in lifts the trust rule, not the URL checks: every URL the driver hands the auth
-/// library is still parsed, and a host the `idna` stub would panic on in a debug build (UP-103)
+/// library is still parsed, and a host the `idna` stub would panic on in a debug build
 /// is refused, from an option or a document, whichever field names it.
 #[test]
 fn the_untrusted_endpoint_option_still_requires_ascii_url_hosts() {
@@ -557,7 +557,7 @@ fn the_untrusted_endpoint_option_still_requires_ascii_url_hosts() {
 
 /// A `credential_source` names the identity provider, so no trust rule applies to its URLs, but
 /// the auth library parses them: one whose host the `idna` stub would panic on in a debug build
-/// (UP-103) is refused, with or without the opt-in, at any depth.
+/// is refused, with or without the opt-in, at any depth.
 #[test]
 fn a_credential_source_url_must_have_an_ascii_host() {
     let runtime = crate::runtime::new_runtime().unwrap();

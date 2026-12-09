@@ -417,8 +417,8 @@ fn a_uri_cannot_name_a_credential_file_that_runs_a_command() {
     }
 }
 
-/// The auth library reads a `credential_source.file` whole, synchronously, at every token fetch
-/// (UP-104). From a URI, whose author chooses the path, the file must therefore be a regular file
+/// The auth library reads a `credential_source.file` whole, synchronously, at every token fetch.
+/// From a URI, whose author chooses the path, the file must therefore be a regular file
 /// of at most 1 MiB when the credentials are built, so `/dev/zero`, a directory or a large log
 /// file is refused, at any depth. The token file a workload identity configuration names passes,
 /// and an option, the application's own configuration, is not checked.

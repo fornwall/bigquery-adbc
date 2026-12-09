@@ -293,8 +293,7 @@ const DOCUMENT_DESTINATIONS: [(&str, &str, bool); 3] = [
 /// Refuses a credential document that would send a credential outside Google's API hosts, unless
 /// `bigquery.allow_untrusted_endpoint` is set. Google warns against accepting these documents from
 /// an untrusted source, and a URI can carry one in `AuthCredentials`. As for the options
-/// `DatabaseConfig::validate_credential_urls` checks, the opt-in lifts only the trust rule
-/// (UP-103).
+/// `DatabaseConfig::validate_credential_urls` checks, the opt-in lifts only this rule.
 ///
 /// `credential_source` names the customer's own identity provider, which supplies the subject
 /// token that leaves at `token_url`, so it is no destination; [`check_credential_sources`] checks
@@ -364,13 +363,13 @@ const SUBJECT_TOKEN_FILE_LIMIT: u64 = 1024 * 1024;
 ///
 /// Every URL it fetches must have an ASCII, unescaped host, whoever supplied the document: no
 /// trust rule applies, but a host the `idna` stub would panic on in a debug build must not reach
-/// the library's parser (UP-103).
+/// the library's parser.
 ///
 /// A document from a URI's `AuthCredentials`, inline or by path, is also held to what a URI's
 /// author may make the driver do, since a URI is often assembled from input the application does
 /// not control. It may not name an `executable`, which the library runs once the machine sets
 /// `GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES=1`, and its `file` must be a regular file of at most
-/// 1 MiB, because the library reads it whole, synchronously, at every token fetch (UP-104). Only
+/// 1 MiB, because the library reads it whole, synchronously, at every token fetch. Only
 /// an option trusts more: `bigquery.allow_untrusted_endpoint` is about hosts and does not apply.
 /// A URL source's response goes to the checked `token_url`, so where it points is not limited.
 /// A field of another JSON type is left to the library, which refuses it, except that a null

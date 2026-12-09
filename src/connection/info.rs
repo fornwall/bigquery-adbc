@@ -80,8 +80,7 @@ const INFO: [(InfoCode, InfoValue); 26] = [
     (InfoCode::Other(523), InfoValue::Bool(false)),
     // SQL_SUPPORTS_NON_NULLABLE_COLUMNS: CREATE TABLE takes a NOT NULL column attribute.
     (InfoCode::Other(524), InfoValue::Bool(true)),
-    // SQL_SCHEMA_TERM: BigQuery's name for an ADBC db_schema. Go capitalizes this term and the
-    // catalog term (G84).
+    // SQL_SCHEMA_TERM: BigQuery's name for an ADBC db_schema.
     (InfoCode::Other(529), InfoValue::String("dataset")),
     // SQL_CATALOG_TERM: BigQuery's name for an ADBC catalog.
     (InfoCode::Other(531), InfoValue::String("project")),

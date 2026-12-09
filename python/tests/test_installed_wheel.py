@@ -273,8 +273,8 @@ def test_native_ingest_method_option_is_storage_write_only() -> None:
 
 
 def test_native_ingest_target_is_cleared_by_an_empty_value() -> None:
-    # The documented workaround for UP-95: the manager's adbc_ingest leaves an omitted
-    # catalog or schema from an earlier call on the statement, and "" clears it.
+    # The manager's adbc_ingest leaves an omitted catalog or schema as an earlier call on the
+    # statement set it, and "" clears it.
     keys = (driver.StatementOptions.INGEST_TARGET_CATALOG, driver.StatementOptions.INGEST_TARGET_DB_SCHEMA)
     with (
         _offline_connection() as connection,

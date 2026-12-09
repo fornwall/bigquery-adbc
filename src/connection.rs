@@ -140,8 +140,8 @@ impl BigQueryConnection {
 
     /// The single catalog the metadata listings enumerate, or `None` when they list nothing.
     ///
-    /// A wildcard-free filter enumerates that project, current or not (G75). A wildcard filter,
-    /// or none, considers only the current project (G34): discovering visible projects needs the
+    /// A wildcard-free filter enumerates that project, current or not. A wildcard filter,
+    /// or none, considers only the current project: discovering visible projects needs the
     /// Resource Manager API. The current project is [`Self::name_catalog`], the one
     /// `adbc.connection.catalog` reads back.
     fn metadata_catalog(&self, catalog: Option<SqlPattern<'_>>) -> Option<MetadataCatalog> {

@@ -34,11 +34,11 @@ fn option_rejection(kind: &str, key: &str, getter: bool) -> String {
 }
 
 /// What to try next after refusing a key the driver knows, if it does. In order: a statement read
-/// of the Go driver's project or dataset key (G57); the scope the key really belongs to; why a
+/// of the connection's project or dataset key; the scope the key really belongs to; why a
 /// knowingly refused key is refused.
 fn recognized_key_guidance(kind: &str, key: &str, getter: bool) -> Option<String> {
-    // The Go driver reads these two on a statement too (G57); this driver's statement spelling of
-    // the same value is its effective default.
+    // The Go driver also reads these two on a statement. Here the statement's effective default
+    // has its own key.
     if getter && kind == "statement" {
         let default = match BigQueryDatabaseOption::from_name(key) {
             Some(BigQueryDatabaseOption::ProjectId) => Some((BigQueryStatementOption::DefaultProjectId, "project")),
@@ -156,8 +156,7 @@ fn refused_standard_option(key: &str) -> Option<String> {
 
 /// Why this driver refuses one of the Go driver's options, under its canonical or legacy spelling.
 ///
-/// The fallback would claim no such option exists. `GO-DRIVER-COMPARISON.md` G15, G28, G29 and
-/// G87 record the reasons.
+/// The fallback would claim no such option exists.
 fn refused_go_option(key: &str) -> Option<&'static str> {
     let name = ["bigquery.", "adbc.bigquery.sql."]
         .iter()

@@ -139,7 +139,7 @@ fn the_widest_bignumeric_ingests_back_as_a_parameter_free_column() {
     assert!(!schemas_match(&column(75, 38), &expected));
 }
 
-/// Storage Write reads a REPEATED NUMERIC or BIGNUMERIC element at the type's full scale (UP-89),
+/// Storage Write reads a REPEATED NUMERIC or BIGNUMERIC element at the type's full scale,
 /// so array elements are sent rescaled to it, while the table keeps the declared parameters and
 /// scalar and STRUCT decimals keep their declared scale.
 #[test]

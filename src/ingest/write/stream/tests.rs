@@ -46,8 +46,9 @@ fn a_stream_type_mismatch_is_not_a_retryable_transport_failure() {
 }
 
 /// BigQuery table names may contain spaces and Unicode letters. The SDK copies the parent into the
-/// `x-goog-request-params` routing header unencoded, which only `http` before 1.6 accepts (UP-153),
-/// so this fails before any request is sent if `cargo update` takes a newer `http`.
+/// `x-goog-request-params` routing header unencoded, which only `http` before 1.6 accepts
+/// (<https://github.com/googleapis/google-cloud-rust/issues/7470>), so this fails before any
+/// request is sent if `cargo update` takes a newer `http`.
 #[test]
 fn a_pending_stream_opens_for_a_table_with_a_non_ascii_name() {
     let runtime = crate::runtime::new_runtime().unwrap();

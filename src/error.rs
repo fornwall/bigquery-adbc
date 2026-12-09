@@ -328,7 +328,8 @@ fn record_google_error_code(failure: &mut Error, source: &GoogleError) {
 /// Each detail becomes one entry keyed by its fully qualified protobuf type name (the `@type` URL
 /// after its last `/`, such as `google.rpc.ErrorInfo`) and valued with its UTF-8 ProtoJSON,
 /// `@type` included. Types may repeat, in the service's order. Untyped details are skipped; on the
-/// gRPC path `google-cloud-gax` already drops types outside `google.rpc` (UP-41).
+/// gRPC path `google-cloud-gax` already drops types outside `google.rpc`
+/// (<https://github.com/googleapis/google-cloud-rust/issues/6127>).
 ///
 /// Only the outermost error's status is read. A credential failure's chain may hold the token
 /// endpoint's status, which `crate::config::redaction` scrubs, so it is never forwarded.

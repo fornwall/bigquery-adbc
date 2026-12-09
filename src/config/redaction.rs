@@ -15,7 +15,7 @@ use crate::error::{CredentialFailure, CredentialLayer, TokenServiceFailure};
 use super::external_account::IdentityProviderError;
 
 /// Bounds one token mint. Upstream's OAuth, STS and metadata clients set no timeout, so a token
-/// service that accepts a connection and stalls would otherwise hang every request (UP-101). It
+/// service that accepts a connection and stalls would otherwise hang every request. It
 /// exceeds the retry budgets of those exchanges, so a failing one still reports its own cause.
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(120);
 

@@ -13,11 +13,11 @@ from . import bigquery
 _UPSTREAM_TEST_GET_STATISTICS = connection_tests.TestConnection.__dict__.get("test_get_statistics")
 assert _UPSTREAM_TEST_GET_STATISTICS is not None, (
     "pinned Driver Foundry renamed or removed TestConnection.test_get_statistics; "
-    "review the UP-38 approximate row-count workaround"
+    "review the override that lets an approximate row count lag the write"
 )
 assert "assert row_count_value >= 3" in inspect.getsource(_UPSTREAM_TEST_GET_STATISTICS), (
     "pinned Driver Foundry changed its approximate row-count assertion; "
-    "review and remove the UP-38 workaround if it is fixed"
+    "remove the override if a lagging row count now passes"
 )
 
 _GET_STATISTIC_NAMES_SCHEMA = pyarrow.schema(

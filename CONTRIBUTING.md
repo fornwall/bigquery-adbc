@@ -141,7 +141,7 @@ cargo test --locked --all-features --lib ffi::roundtrip:: -- --ignored
 | Service account | Set `BIGQUERY_ADBC_SERVICE_ACCOUNT_KEY_FILE` and run `scripts/run-service-account-live-test.sh`. |
 | Storage Read permission fallback | Run `scripts/run-storage-read-permission-fallback-live-test.sh` with permission to impersonate `BIGQUERY_ADBC_STORAGE_READ_DENIED_SERVICE_ACCOUNT`. The account needs query access and must lack `bigquery.readsessions.create`. |
 | Numeric project IDs | Set `BIGQUERY_ADBC_PROJECT_NUMBER` and run `scripts/run-one-live-test.sh numeric_project_identifiers_work_for_queries_metadata_and_copies`. |
-| Rapid table recreation | Run `scripts/run-one-live-test.sh bulk_ingests_after_rapid_table_recreation`. The service can retain a stale table lookup (UP-26). |
+| Rapid table recreation | Run `scripts/run-one-live-test.sh bulk_ingests_after_rapid_table_recreation`. The service can [retain a stale table lookup](https://issuetracker.google.com/issues/553199047). |
 
 Client suites have their own setup and filters. See [Python](#python-package),
 [C++ validation](integration/adbc-validation/README.md), [Driver Foundry](integration/foundry-validation/README.md),

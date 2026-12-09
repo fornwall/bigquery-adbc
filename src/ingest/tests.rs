@@ -644,7 +644,7 @@ fn an_ingest_with_no_columns_is_refused_before_any_request() {
 
 /// A `REPEATED TIMESTAMP` field, at any depth and from any Arrow list or timestamp layout that
 /// normalizes to one, is refused before any request in every mode and in a dry run: Storage
-/// Write fails every append carrying one (UP-90), after `create` has made the table. Repeated
+/// Write fails every append carrying one, after `create` has made the table. Repeated
 /// DATE, DATETIME and TIME, and timestamps inside an array of structs, are not refused.
 #[test]
 fn an_array_of_timestamps_is_refused_before_any_request() {

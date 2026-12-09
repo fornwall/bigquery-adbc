@@ -50,7 +50,7 @@ fn classifies_retryable_append_errors_for_replay() {
 }
 
 /// An append left unanswered counts as its call ending, which reconnecting replays: a connection
-/// that dies silently never resolves its appends, and no keepalive would notice (UP-102). A paused
+/// that dies silently never resolves its appends, and no keepalive would notice. A paused
 /// clock auto-advances to the deadline instead of waiting it out.
 #[test]
 fn an_unanswered_append_ends_its_call() {

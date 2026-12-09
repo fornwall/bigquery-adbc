@@ -111,7 +111,7 @@ fn an_unanswered_close_times_out() {
 }
 
 /// One `UNAVAILABLE` on the last call of an ingest is retried by the driver, since the pinned
-/// client retries so little of the control plane (UP-83).
+/// client retries so little of the control plane.
 #[test]
 fn a_transient_close_failure_is_replayed_before_it_is_reported() {
     let runtime = crate::runtime::new_runtime().unwrap();

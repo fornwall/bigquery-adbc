@@ -1,8 +1,8 @@
 //! Bounded append pipelining and retries. Explicit offsets prevent replay from duplicating rows.
-//! The pending writer's control-plane RPCs get little or no SDK retry (UP-83), so they retry here.
+//! The pending writer's control-plane RPCs get little or no SDK retry, so they retry here.
 //!
 //! Nothing below this module notices a connection that dies silently, since the gRPC channel has
-//! no keepalive (UP-102), so every wait on the service here has a deadline.
+//! no keepalive, so every wait on the service here has a deadline.
 
 use std::collections::VecDeque;
 use std::future::Future;

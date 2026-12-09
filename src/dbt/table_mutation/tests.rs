@@ -268,7 +268,7 @@ fn dbt_table_description_update_patches_only_the_description_without_a_precondit
 }
 
 /// Both patches are blind, so replaying the same bytes after a 503 that may have applied leaves
-/// the same table state (G82), and a rate-limit rejection (BigQuery answers more than about five
+/// the same table state, and a rate-limit rejection (BigQuery answers more than about five
 /// metadata updates per table in ten seconds with `rateLimitExceeded`) applied nothing. The
 /// schema is read once.
 #[test]

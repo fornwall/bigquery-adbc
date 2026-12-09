@@ -522,7 +522,7 @@ fn gets_hidden_dataset_objects_and_statistics() {
 
 /// In a dataset created with `is_case_insensitive`, BigQuery resolves dataset and table names
 /// without regard to case, so an exact filter in another case finds them, and reports the names
-/// BigQuery resolved it to rather than the filter's spelling (G56, G74). Literal filters, since the
+/// BigQuery resolved it to rather than the filter's spelling. Literal filters, since the
 /// scratch names contain `_`, which a pattern filter would match as a wildcard.
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project"]

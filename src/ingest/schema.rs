@@ -40,7 +40,7 @@ pub(super) fn normalize_schema(schema: &Schema) -> Result<Schema> {
 /// direct array element widened to its BigQuery type's full `(38, 9)` or `(76, 38)` shape.
 ///
 /// Storage Write reads a `REPEATED` NUMERIC or BIGNUMERIC element at that full scale, whatever
-/// scale its Arrow type declares (UP-89), so `0.01` sent as `Decimal128(10, 2)` would be stored as
+/// scale its Arrow type declares, so `0.01` sent as `Decimal128(10, 2)` would be stored as
 /// `0.000000001`. A scalar or STRUCT field keeps its declared scale. The table schema still comes
 /// from `normalized`, so the column keeps its declared parameters.
 pub(super) fn storage_write_schema(normalized: &Schema) -> Schema {
@@ -258,7 +258,7 @@ fn validate_field_name(name: &str) -> Result<()> {
 ///
 /// BigQuery tables also take flexible column names (spaces, dashes, a leading digit, other
 /// scripts), but Storage Write refuses every append to a table that has one, at any depth, even
-/// an append that leaves that column out (UP-96). It applies the original rule: an ASCII letter
+/// an append that leaves that column out. It applies the original rule: an ASCII letter
 /// or underscore, then ASCII letters, digits and underscores, at most 300 characters.
 fn unwritable_name(name: &str) -> Option<String> {
     let mut characters = name.chars();
@@ -390,7 +390,7 @@ pub(crate) fn arrow_schema_to_bigquery(schema: &Schema) -> Result<TableSchema> {
 }
 
 /// Refuses a `REPEATED TIMESTAMP` field at any depth: Storage Write fails every append carrying
-/// one with `INTERNAL`, and only after its retries run out (UP-90). In `ARRAY<STRUCT<ts
+/// one with `INTERNAL`, and only after its retries run out. In `ARRAY<STRUCT<ts
 /// TIMESTAMP>>` the timestamp field itself is not repeated, and appends to it succeed.
 pub(super) fn reject_repeated_timestamps(schema: &TableSchema) -> Result<()> {
     match repeated_timestamp_path(&schema.fields) {

@@ -88,7 +88,7 @@ fn configures_query_destinations_dispositions_and_dry_runs() {
 const BATCH_JOB_TIMEOUT_MS: i64 = 10 * 60 * 1000;
 
 /// A dbt profile may set `priority: batch` without `location`. The job runs where BigQuery
-/// infers, and its rows are read from there (G48).
+/// infers, and its rows are read from there.
 #[test]
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
 fn a_batch_query_without_a_location_returns_its_rows() {
@@ -112,7 +112,7 @@ fn a_batch_query_without_a_location_returns_its_rows() {
     assert!(query_id.starts_with("job_"), "{query_id}");
 }
 
-/// A destination query without a location writes its table where BigQuery infers (G48).
+/// A destination query without a location writes its table where BigQuery infers.
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
 fn a_destination_query_without_a_location_writes_its_table() {

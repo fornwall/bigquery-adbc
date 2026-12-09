@@ -39,7 +39,7 @@ use reshape::{ReshapePlan, reshape, reshape_plans};
 mod reshape;
 
 /// One stream preserves SQL ordering. Parallel reads require the caller's explicit opt-in;
-/// inferring ordering from SQL text is unreliable (see comparison G26).
+/// inferring ordering from SQL text is unreliable.
 const ORDERED_MAX_STREAM_COUNT: i32 = 1;
 
 /// Consecutive resume attempts allowed; a response carrying rows resets the allowance.

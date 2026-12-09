@@ -61,7 +61,6 @@ class BigQueryQuirks(model.DriverQuirks):
         secondary_schema=model.FromEnv("ADBC_BIGQUERY_SECONDARY_DATASET"),
         secondary_catalog=model.FromEnv("BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT"),
         secondary_catalog_schema=model.FromEnv("ADBC_BIGQUERY_SECONDARY_DATASET"),
-        # Go reports these capitalized (G84).
         supported_info_fields={
             "sql_schema_term": "dataset",
             "sql_catalog_term": "project",

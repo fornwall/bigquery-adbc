@@ -36,7 +36,7 @@ class _TypeSet(type(_dbapi.STRING)):
 
     BigQuery JSON columns are ``arrow.json`` strings, so they compare equal to ``STRING``.
     The manager's type objects inherit ``frozenset.__ne__``, which makes ``!=`` true
-    for every Arrow type (docs/UPSTREAM.md UP-92).
+    for every Arrow type.
     """
 
     def __eq__(self, other: object) -> bool:

@@ -27,7 +27,7 @@
 # Not recorded, because they change no assertion and only isolate the run: the
 # adapter's secondary_db_schema() override (a unique dataset instead of
 # upstream's "otherschema"), and the patch's per-subcase temporal table names
-# (UP-28) and catalog/schema-scoped table-filter lookups (UP-29).
+# and catalog/schema-scoped table-filter lookups.
 
 # The temporal cases ingest -42, 0 and 42 in the column's unit. BigQuery
 # TIMESTAMP and INTERVAL store microseconds, so 42ns would truncate to 0; the

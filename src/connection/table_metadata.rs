@@ -28,8 +28,7 @@ const TABLE_METADATA_CONCURRENCY: usize = 16;
 /// The hidden objects the walks leave out, from `bigquery.skip_hidden_datasets` and
 /// `bigquery.skip_query_result_tables`. A database's value is each new connection's default.
 ///
-/// The rules are the Go driver's, which applies them to `get_objects` only (G141). Both skip an
-/// object before any request about it: a listing of a busy project otherwise spends a
+/// Both skip an object before any request about it: a listing of a busy project otherwise spends a
 /// `tables.get` on every cached query result, most of them other users' and refused.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct HiddenObjects {

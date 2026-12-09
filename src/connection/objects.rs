@@ -118,7 +118,7 @@ fn build_columns(columns: &[&ObjectColumn]) -> Result<StructArray> {
     let ordinal_positions = int32_column(&mut columns.iter().map(|column| column.ordinal_position));
     let remarks = optional_string_column(&mut columns.iter().map(|column| column.field.description.as_deref()));
     // The GoogleSQL type literal `get_table_schema` publishes as `BIGQUERY:type`, not the REST
-    // spelling the Go driver reports (G77).
+    // spelling, which is not GoogleSQL and drops ARRAY.
     let xdbc_type_names = string_column(&mut columns.iter().map(|column| column.type_name.as_str()));
     // A declared STRING/BYTES length, or a decimal precision; a type carrying neither has no
     // column size to report.

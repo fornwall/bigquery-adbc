@@ -260,7 +260,7 @@ fn the_table_fan_out_describes_more_tables_than_it_runs_at_once() {
 
 /// A table dropped between `tables.list` and `tables.get` answers 404: it drops out and every
 /// other table still arrives. An escaping 404 would lose the whole dataset, since a NOT_FOUND
-/// listing means the dataset vanished (G72). Covers the bounded fan-out and its final drain,
+/// listing means the dataset vanished. Covers the bounded fan-out and its final drain,
 /// under discovery and statistics alike.
 #[test]
 fn a_table_that_vanishes_mid_fan_out_leaves_the_rest_of_the_dataset_listed() {

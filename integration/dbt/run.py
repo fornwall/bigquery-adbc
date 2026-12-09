@@ -410,7 +410,7 @@ def assert_partition_copy_jobs(
 ) -> None:
     """Assert that copy_partitions copied exactly the listed partitions with dbt's job options.
 
-    dbt 2.0 discards a copy job's ID (UPSTREAM.md UP-86), so the jobs are found by their
+    dbt 2.0 discards a copy job's ID, so the jobs are found by their
     destination. Each copies one partition of dbt's temporary table onto the same partition
     with WRITE_TRUNCATE.
     """

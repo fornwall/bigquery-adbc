@@ -949,7 +949,7 @@ fn a_catalog_filter_that_is_not_a_project_id_lists_nothing() {
 }
 
 /// adbc.h calls the table-type filter values "table types [that] can be fetched from
-/// GetTableTypes", and dbt 2.0 panics on an unknown BigQuery type (G73).
+/// GetTableTypes", and dbt cannot list relations of an unknown type.
 ///
 /// Checked on returned rows, not on `bigquery_table_type` alone, because the `tables.list` entry
 /// and the `tables.get` description each carry their own `type`. The type filter is checked too,
@@ -1019,7 +1019,7 @@ fn objects_report_only_the_table_types_get_table_types_advertises() {
 
 /// `xdbc_type_name` spells a column's type as `get_table_schema`'s `BIGQUERY:type` does. The
 /// REST spelling (`INTEGER`, `FLOAT`, `BOOLEAN`, `RECORD`) is not GoogleSQL and drops
-/// repeatedness, which no other `COLUMN_SCHEMA` field carries. Unlike the Go driver (G77).
+/// repeatedness, which no other `COLUMN_SCHEMA` field carries.
 #[test]
 fn xdbc_type_names_are_the_googlesql_types_get_table_schema_reports() {
     let schema = json!({"fields": [

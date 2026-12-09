@@ -204,7 +204,7 @@ fn write_type_literal(literal: &mut String, field: &TableFieldSchema, repeated: 
 
 /// The Arrow metadata one converted BigQuery field carries: this driver's `BIGQUERY:*` keys, the
 /// Go driver's legacy spellings of the same values, and the column properties BigQuery reported.
-/// Each property key is present only where BigQuery reported a value (G66).
+/// Each property key is present only where BigQuery reported a value.
 fn field_metadata(field: &TableFieldSchema, kind: BigQueryType, rich_type: &str) -> Result<Metadata> {
     if field.max_length < 0 || (field.max_length > 0 && !matches!(kind, BigQueryType::String | BigQueryType::Bytes)) {
         return Err(invalid_data(format!(

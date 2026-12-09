@@ -161,7 +161,8 @@ google-cloud-bigquery = { version = "0.20.0", default-features = false }
 # REST uses src/rest and its compact models; bigquery-v2 is only a transitive dependency.
 google-cloud-gax = "1.15.0"
 # Header types for the static-token CredentialsProvider. Held below 1.6, which rejects the
-# unencoded non-ASCII table names google-cloud-bigquery puts in routing headers (UP-153).
+# unencoded non-ASCII table names google-cloud-bigquery puts in routing headers:
+# https://github.com/googleapis/google-cloud-rust/issues/7470
 http = { version = ">=1.5.0, <1.6", default-features = false, features = ["std"] }
 # CSV uploads need the body trait, not reqwest's broader stream feature.
 http-body = { version = "1.1.0", default-features = false }

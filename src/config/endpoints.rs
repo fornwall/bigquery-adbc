@@ -61,7 +61,7 @@ impl ServiceEndpoints {
 ///
 /// Matching the credential's own universe would be more precise, but
 /// `Credentials::universe_domain` is `async` and this runs where it cannot be awaited. Hosts in
-/// other universes use `bigquery.allow_untrusted_endpoint`; see UP-43.
+/// other universes use `bigquery.allow_untrusted_endpoint`.
 pub(super) fn is_google_api_host(host: &str) -> bool {
     const DOMAIN: &str = "googleapis.com";
 
@@ -157,7 +157,7 @@ pub(crate) fn parse_url(value: &str) -> Option<reqwest::Url> {
 ///
 /// `idna` runs on its stub back end (`Cargo.toml`), which refuses every non-ASCII host anyway, but
 /// in a debug build it asserts that an ASCII letter it normalizes is lower case, and an upper-case
-/// letter just before a non-ASCII one (`https://Bü/`) is handed to it as is (UP-103). Refusing such
+/// letter just before a non-ASCII one (`https://Bü/`) is handed to it as is. Refusing such
 /// a host first keeps that a refusal instead of a panic. The scan reads the authority as the parser
 /// does for HTTP: after any run of `/` and `\` following the scheme, ignoring tabs and newlines, up
 /// to `/`, `\`, `?` or `#`. No endpoint spells its host with percent-escapes. A value without a

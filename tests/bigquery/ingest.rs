@@ -166,11 +166,11 @@ fn bulk_ingests_arrow_with_standard_lifecycle_modes() {
 
 /// Recreates one table name 16 times, one temporal schema per generation, with no pause between
 /// the SQL `DROP` and the driver's create-and-ingest, and checks each generation reads back only
-/// its own rows. Unique names would hide the stale Storage Write lookup (docs/UPSTREAM.md UP-26),
-/// which can outlast the driver's retries. Run this service-race reproducer separately from the
-/// ordinary live suite.
+/// its own rows. Unique names would hide the service's stale table lookup
+/// (<https://issuetracker.google.com/issues/553199047>), which can outlast the driver's retries.
+/// Run this reproducer separately from the ordinary live suite.
 #[test]
-#[ignore = "known Storage Write service race (UP-26); requires ADC and write access to sq_scratch"]
+#[ignore = "Storage Write's stale table lookup can fail it; requires ADC and write access to sq_scratch"]
 fn bulk_ingests_after_rapid_table_recreation() {
     let (table, _drop_table, mut connection) = scratch_fixture("recreate_ingest");
 
@@ -181,7 +181,7 @@ fn bulk_ingests_after_rapid_table_recreation() {
             2 => TimeUnit::Microsecond,
             _ => TimeUnit::Nanosecond,
         };
-        // Keep nanosecond inputs whole microseconds (UP-27) so rounding cannot mask a recreation
+        // Keep nanosecond inputs whole microseconds so rounding cannot mask a recreation
         // failure.
         let magnitude = (42 + generation) * if unit == TimeUnit::Nanosecond { 1_000 } else { 1 };
         let values = [None, Some(-magnitude), Some(0), Some(magnitude)];
@@ -497,7 +497,7 @@ fn bignumeric_ingest_distinguishes_parameterized_targets() {
 }
 
 /// Storage Write reads a `REPEATED` NUMERIC or BIGNUMERIC element at the type's full scale
-/// whatever scale its Arrow type declares (UP-89 in docs/UPSTREAM.md), while a scalar or STRUCT
+/// whatever scale its Arrow type declares, while a scalar or STRUCT
 /// field keeps its declared scale. Elements must keep their values, and the column its parameters.
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
@@ -623,7 +623,7 @@ fn bulk_ingests_range_values() {
 }
 
 /// Storage Write fails every append carrying an `ARRAY<TIMESTAMP>` field with INTERNAL after
-/// about 130 s of retries (UP-90), so the ingest is refused up front: without creating the table,
+/// about 130 s of retries, so the ingest is refused up front: without creating the table,
 /// and without touching an existing one. The workaround the refusal names keeps element order.
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]

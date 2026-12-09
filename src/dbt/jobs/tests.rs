@@ -523,8 +523,7 @@ fn dry_runs_without_a_location_send_nothing() {
 }
 
 /// Only seeds and copies look a location up first. A query that needs a job is submitted without
-/// one, as BigQuery infers it for `jobs.query`, and the answer's location is where it is polled
-/// (G48).
+/// one, as BigQuery infers it for `jobs.query`, and the answer's location is where it is polled.
 #[test]
 fn a_query_job_without_a_location_runs_where_bigquery_infers() {
     let mut submitted = JsonValue::Null;

@@ -41,7 +41,7 @@ use super::response::{
 use super::transaction_end::ended_transaction;
 use super::{QueryContext, QueryResultMode, StatementQueryContext, StatementQueryOptions};
 
-/// How many times a query may run again after its initial execution (G47).
+/// How many times a query may run again after its initial execution.
 const MAX_JOB_REISSUES: usize = 3;
 
 #[derive(Debug)]

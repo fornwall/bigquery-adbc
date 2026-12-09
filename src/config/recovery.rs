@@ -19,7 +19,7 @@ const REBUILD_TIMEOUT: Duration = if cfg!(test) {
     Duration::from_secs(30)
 };
 
-/// The auth library stops refreshing a credential after a permanent failure (UP-140).
+/// The auth library stops refreshing a credential after a permanent failure.
 /// Rebuild that layer once per failed request, preserving the layers beneath it. Concurrent
 /// requests share the replacement. Transient errors leave the token cache to retry.
 pub(super) fn recovering_credentials(

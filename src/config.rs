@@ -134,8 +134,7 @@ impl DatabaseConfig {
     /// dbt sends its scope option on every connection, by default with BigQuery and Drive, which an
     /// ordinary `gcloud auth application-default login` does not grant. The token endpoint refuses
     /// a refresh that names any ungranted scope, while one without scopes returns the whole grant,
-    /// so the fallback could only fail or narrow the token. Go's auth library never sends scopes
-    /// on this refresh (G143).
+    /// so the fallback could only fail or narrow the token.
     fn user_document_scopes(&self) -> &[Arc<str>] {
         &self.scopes
     }
@@ -277,7 +276,7 @@ impl DatabaseConfig {
     /// `bigquery.auth.refresh_token`, a permanent credential rather than a one-hour token; the
     /// Security Token Service URL receives the external-account subject token. The opt-in lifts
     /// only the trust rule: the auth library parses these URLs either way, so they must parse here
-    /// first, which also keeps a host that would panic a debug build's parser out (UP-103).
+    /// first, which also keeps out a host that would panic a debug build's parser.
     fn validate_credential_urls(&self) -> Result<()> {
         for (option, configured, exchange, google, legacy_oauth_host) in [
             (
