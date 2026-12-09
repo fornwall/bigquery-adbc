@@ -35,6 +35,10 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   cancellation, the job can keep running.
 - If a job may have been created but cannot be found, the error reports how BigQuery answered the
   submission instead of why the search failed.
+- The error of a failed job starts with "BigQuery query execution failed" or "BigQuery dry run
+  failed", whichever ADBC call ran it.
+- The delay before a statement is run again after a temporary job failure is random, so that
+  statements that failed together are not repeated together.
 - TLS uses aws-lc-rs in place of *ring*, which rustls deprecated, and prefers the post-quantum
   `X25519MLKEM768` key exchange. A rustls provider that a Rust program installs first is still used.
 - Patched dbt is built from dbt main at `27e9c3d174`. With `BIGQUERY_ADBC_USE_DBT_DRIVER=1` it now

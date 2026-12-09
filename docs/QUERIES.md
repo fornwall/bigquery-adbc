@@ -135,7 +135,7 @@ The driver hides short failures and reports lasting ones.
   BigQuery may ignore the ID for queries that only read and for transaction control in SQL.
 - If a job fails for a reason BigQuery documents as temporary, such as `backendError`,
   `rateLimitExceeded` or `tableUnavailable`, the driver runs the statement again up to three times,
-  after waits of 1, 2 and 4 seconds. It never reruns scripts or `CALL`, because their earlier
+  each after a short, random wait. It never reruns scripts or `CALL`, because their earlier
   statements may have taken effect, nor a job that failed with `quotaExceeded`.
 - While waiting for a job, the driver gives up after ten minutes in which every poll failed. Any
   successful poll restarts the ten minutes, so a long query is not limited by this.
