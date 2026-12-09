@@ -23,8 +23,7 @@ This page lists what the driver does not do and what has not been tested against
 - **A row over 20 MiB can fail a read.** This happens if the row is not on the first page and
   Storage Read is turned off or not permitted. See
   [how results are read](QUERIES.md#how-results-are-read).
-- **Row counts in table statistics trail writes** by some seconds. See
-  [statistics](METADATA.md#statistics).
+- **[Table statistics](METADATA.md#statistics) trail writes**, as BigQuery's metadata does.
 
 [Upstream issues](UPSTREAM.md) lists problems in BigQuery and in other projects.
 

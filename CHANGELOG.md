@@ -26,6 +26,11 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   User credentials from Application Default Credentials or a JSON document no longer request the
   scopes in `bigquery.impersonate.scopes`, which dbt sends on every connection.
 - When Google refuses the configured OAuth scopes, the error lists them.
+- `GetStatistics` could report an old row count or modification time as exact for seconds, or more
+  than a minute, after a write. Every statistic is now marked as approximate, and the row count is
+  always a floating-point value, as ADBC requires. DuckDB can use such counts to plan queries.
+- Ingest refuses `BIGQUERY:precision=0`. It used to create a plain `NUMERIC` column and then reject
+  every value but zero.
 - Rust: a program that uses the crate with `default-features = false` keeps its own `log` and
   `tracing` output in release builds. Only the `ffi` feature turns them off.
 
@@ -38,6 +43,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   submission instead of why the search failed.
 - The error of a failed job starts with "BigQuery query execution failed" or "BigQuery dry run
   failed", whichever ADBC call ran it.
+- If the metadata of an Arrow list and its item disagree on the decimal type or maximum length, the
+  item's wins instead of failing. An unknown decimal type returns `NOT_IMPLEMENTED`.
 - The delay before a statement is run again after a temporary job failure is random, so that
   statements that failed together are not repeated together.
 - TLS uses aws-lc-rs in place of *ring*, which rustls deprecated, and prefers the post-quantum

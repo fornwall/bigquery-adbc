@@ -155,7 +155,7 @@ temporary file or to a custom logger.
 | Column types | GoogleSQL names. Repeated columns are not nullable, and XDBC fields that do not apply are null. | REST names. Repeated columns are nullable, and XDBC fields have placeholders. |
 | Unknown table types | Reported as `TABLE` | Passed through, which dbt cannot handle |
 | Table metadata | [The table's definition](METADATA.md#describing-a-table), under dbt's keys, without absent values | Also storage sizes, with other names, defaults and policy tag spelling |
-| Row counts | From table metadata, usually exact, hidden datasets included | Approximate, from partition statistics, without hidden datasets. Adds total billable bytes. |
+| Statistics | From table metadata, hidden datasets included | From partition statistics, without hidden datasets. Adds total billable bytes. |
 | `skip_hidden_datasets`, `skip_query_result_tables` | Apply to `GetObjects` and `GetStatistics` | Apply to `GetObjects` only |
 | Retries | Limited, and for a table creation only if it was certainly refused | Some failures are retried until cancelled |
 | `GetInfo` | Answers XDBC codes and leaves unknown ones out. An empty list returns no rows. Terms are `dataset` and `project`, and the vendor's Arrow version is null. | Answers fewer codes, with null rows for unknown ones. An empty list returns every code. Terms are `Dataset` and `Project`, and the Arrow version is a placeholder. |

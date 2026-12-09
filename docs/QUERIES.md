@@ -113,7 +113,7 @@ the background.
 The driver can only cancel a job once BigQuery has answered its submission, which takes up to ten
 seconds for an ordinary query. If you cancel earlier, the submission first finishes in the
 background. A short query may be complete by then, and if your program exits in the meantime, the
-job keeps running. A stream that is not being read when you cancel releases its work on the next
+job can keep running. A stream that is not being read when you cancel releases its work on the next
 read.
 
 Closing a reader early stops its downloads and cancels a job that is still running.

@@ -1,7 +1,7 @@
 # Datasets, tables and statistics
 
-ADBC calls a BigQuery project a *catalog* and a dataset a *schema*. The metadata calls use
-BigQuery's REST API, run no query and cost nothing.
+ADBC calls a BigQuery project a *catalog* and a dataset a *schema*. The metadata calls run no query
+and cost nothing.
 
 ```python
 from bigquery_adbc import dbapi
@@ -22,8 +22,8 @@ with dbapi.connect("bigquery:///my-project", autocommit=True) as connection:
 depth you ask for.
 
 - **Projects.** The call lists the current project, or another one if the catalog filter names it
-  exactly. It does not discover projects, so a pattern is only compared with the current project. A
-  project that does not exist gives an empty result.
+  exactly. A pattern is only compared with the current project. A project that does not exist gives
+  an empty result.
 - **Filters** are patterns in which `%` matches any characters and `_` matches one. They are
   case-sensitive and have no escape character. BigQuery names often contain underscores, so
   `my_dataset` also matches `myXdataset`, and the driver has to list every dataset to find out. Set
@@ -43,14 +43,12 @@ finds the object whatever its case, and the result has BigQuery's spelling.
 ### Hidden datasets
 
 BigQuery stores cached query results in hidden datasets, whose names start with an underscore. They
-are part of listings and can make them slow in a busy project. Two options leave them out, on the
-database or on a connection:
+are part of listings and can make them slow in a busy project. Two options leave them out, also of
+statistics:
 
 - `bigquery.skip_hidden_datasets=true` skips every dataset whose name starts with an underscore.
 - `bigquery.skip_query_result_tables=true` skips only cached results: tables whose names start with
   `anon` in datasets named `_` followed by 40 hexadecimal digits.
-
-Both also apply to statistics.
 
 ## Describing a table
 
@@ -80,25 +78,23 @@ The schema's metadata describes the table. Keys appear only when they apply.
 filters are always patterns. `adbc_get_statistic_names` returns the number that identifies each
 statistic in the result.
 
-| Statistic | Key | Value | Reported as |
-| --- | --- | --- | --- |
-| `adbc.statistic.row_count` | 6 | Rows | see below |
-| `bigquery.statistic.total_logical_bytes` | 1024 | Logical bytes | approximate |
-| `bigquery.statistic.total_physical_bytes` | 1026 | Physical bytes stored | approximate |
-| `bigquery.statistic.active_logical_bytes` | 1027 | Logical bytes billed at the active rate | approximate |
-| `bigquery.statistic.long_term_logical_bytes` | 1028 | Logical bytes billed at the long-term rate | approximate |
-| `bigquery.statistic.time_travel_physical_bytes` | 1029 | Physical bytes kept for time travel | approximate |
-| `bigquery.statistic.partition_count` | 1030 | Partitions | approximate |
-| `bigquery.statistic.last_modified_time` | 1031 | Last modification, in milliseconds since 1970 | exact |
+| Statistic | Key | Value |
+| --- | --- | --- |
+| `adbc.statistic.row_count` | 6 | Rows |
+| `bigquery.statistic.total_logical_bytes` | 1024 | Logical bytes |
+| `bigquery.statistic.total_physical_bytes` | 1026 | Physical bytes stored |
+| `bigquery.statistic.active_logical_bytes` | 1027 | Logical bytes billed at the active rate |
+| `bigquery.statistic.long_term_logical_bytes` | 1028 | Logical bytes billed at the long-term rate |
+| `bigquery.statistic.time_travel_physical_bytes` | 1029 | Physical bytes kept for time travel |
+| `bigquery.statistic.partition_count` | 1030 | Partitions |
+| `bigquery.statistic.last_modified_time` | 1031 | Last modification, in milliseconds since 1970 |
 
-The row count of an ordinary table is reported as an exact integer. While recently written rows are
-still in BigQuery's streaming buffer, and for a materialized view, it is an approximate
-floating-point number. Views and external tables have no statistics, and values that BigQuery did
-not report are left out.
+All values are marked as approximate, because BigQuery's metadata trails writes by seconds, and
+sometimes by more than a minute. Use `SELECT COUNT(*)` if you need the current number of rows. The
+row count is a floating-point number, as ADBC requires for an approximate one, and the others are
+integers.
 
-BigQuery's metadata trails writes. For a few seconds after a [bulk ingest](INGEST.md) the row count
-can leave out the new rows and still be reported as exact. Use `SELECT COUNT(*)` if you need the
-current number.
+Views and external tables have no statistics, and values that BigQuery did not report are left out.
 
 ## Driver information
 

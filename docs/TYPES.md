@@ -59,8 +59,9 @@ pa.field(
 ```
 
 Use GoogleSQL names, so `INT64` and `STRUCT`, not `INTEGER` and `RECORD`. A type that cannot
-describe the Arrow field returns `INVALID_ARGUMENT`. The extension types `arrow.json` and
-`geoarrow.wkt` also select `JSON` and `GEOGRAPHY`, and `BIGQUERY:type` wins if both are present.
+describe the Arrow field returns `INVALID_ARGUMENT`, and an unknown one `NOT_IMPLEMENTED`. If a list
+and its item disagree, the item's metadata wins. The extension types `arrow.json` and `geoarrow.wkt`
+also select `JSON` and `GEOGRAPHY`, and `BIGQUERY:type` wins if both are present.
 
 Results carry the same metadata, so data read from BigQuery can be bound or ingested again without
 losing its types.
