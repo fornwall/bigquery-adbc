@@ -371,6 +371,7 @@ dependencies = [
  "bytes",
  "flatbuffers",
  "futures-core",
+ "futures-util",
  "google-cloud-auth",
  "google-cloud-bigquery",
  "google-cloud-gax",

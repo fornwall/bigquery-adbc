@@ -4,7 +4,7 @@
 use super::*;
 use crate::test_support::errors::assert_message_omits;
 
-/// Cancellation must propagate through the table task, retaining the most recent rejection.
+/// Cancellation must reach a waiting table request, retaining the most recent rejection.
 #[test]
 fn cancelled_table_discovery_keeps_the_last_retry_diagnostics() {
     use crate::test_support::http::capture_requests_responding;
@@ -156,8 +156,7 @@ fn a_table_type_outside_the_advertised_set_is_reported_as_table() {
 }
 
 /// Both walks keep every page's rows, send the previous page's token, and stop only at an empty
-/// token; the table walk's pages interleave with the describe fan-out. Every dataset page sends
-/// `all=true`, so hidden datasets reach GetObjects too.
+/// token. Every dataset page sends `all=true`, so hidden datasets reach GetObjects too.
 #[test]
 fn the_dataset_and_table_walks_follow_every_page_token() {
     let dataset: fn(&str) -> serde_json::Value = |dataset_id| json!({"datasetReference": {"datasetId": dataset_id}});
@@ -209,7 +208,7 @@ fn the_dataset_and_table_walks_follow_every_page_token() {
 
 /// A repeated token would otherwise loop forever while the result grows without bound.
 #[test]
-fn a_repeated_dataset_page_token_is_refused_instead_of_walked_forever() {
+fn a_repeated_page_token_is_refused() {
     let dataset = |dataset_id: &str| json!({"datasetReference": {"datasetId": dataset_id}});
     let (endpoint, requests) = capture_requests(vec![
         ok(json!({"datasets": [dataset("alpha")], "nextPageToken": "stuck"})),
@@ -227,9 +226,9 @@ fn a_repeated_dataset_page_token_is_refused_instead_of_walked_forever() {
     requests.served(2);
 }
 
-/// Every listed table must be described exactly once, however the fan-out schedules them.
+/// More tables than are requested at once.
 #[test]
-fn the_table_fan_out_describes_more_tables_than_it_runs_at_once() {
+fn every_listed_table_is_described_once() {
     let (endpoint, requests) = capture_requests(crowded_dataset_responses(TABLES));
     let connection = anonymous_connection_at(&endpoint);
 
@@ -258,29 +257,29 @@ fn the_table_fan_out_describes_more_tables_than_it_runs_at_once() {
     );
 }
 
-/// A table dropped between `tables.list` and `tables.get` answers 404: it drops out and every
-/// other table still arrives. An escaping 404 would lose the whole dataset, since a NOT_FOUND
-/// listing means the dataset vanished. Covers the bounded fan-out and its final drain,
-/// under discovery and statistics alike.
+/// A table dropped after it was listed answers 404, and another user's anonymous result table 403.
+/// Either drops out alone: an escaping 404 would read as a missing dataset.
 #[test]
-fn a_table_that_vanishes_mid_fan_out_leaves_the_rest_of_the_dataset_listed() {
-    for depth in [Some(ObjectDepth::Columns), Some(ObjectDepth::All), None] {
-        for vanished_index in [1, TABLES] {
+fn an_unreadable_table_leaves_the_others_listed() {
+    for depth in [Some(ObjectDepth::Columns), None] {
+        for refusal in [
+            (404, not_found_response()),
+            (403, error_body("accessDenied", "Forbidden")),
+        ] {
             let mut responses = crowded_dataset_responses(TABLES);
             for (_, metadata) in &mut responses[1..] {
                 metadata["numRows"] = json!("42");
             }
-            responses[vanished_index] = (404, not_found_response());
+            responses[1] = refusal;
             let (endpoint, requests) = capture_requests(responses);
             let connection = anonymous_connection_at(&endpoint);
 
             let batch = only_batch(discover_metadata(&connection, depth, None, Some("dataset"), None));
             let schemas = child_structs(batch.column(1));
-            assert_eq!(schemas.len(), 1, "the dataset itself must still be listed");
-            assert_eq!(string_at(schemas.column(0), 0), "dataset");
-            // Which table loses the race is up to the fan-out; that exactly one is dropped is not.
+            assert_eq!(strings(schemas.column(0)), ["dataset"]);
+            // Which table is asked about first is up to the walk; that only one is dropped is not.
             assert_eq!(child_structs(schemas.column(1)).len(), TABLES - 1);
-            assert_eq!(requests.join().unwrap().len(), TABLES + 1);
+            requests.served(TABLES + 1);
         }
     }
 }

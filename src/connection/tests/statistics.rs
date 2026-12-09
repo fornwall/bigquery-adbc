@@ -11,36 +11,6 @@ fn forbidden_response(reason: Option<&str>) -> serde_json::Value {
     response
 }
 
-/// Anonymous result tables can be listed but refuse metadata access to other users. Exercise
-/// both the bounded fan-out and its final drain, preserving the dataset and every readable table.
-#[test]
-fn inaccessible_tables_leave_the_rest_of_the_dataset_discoverable() {
-    for depth in [Some(ObjectDepth::Columns), Some(ObjectDepth::All), None] {
-        for denied_index in [2, TABLES + 1] {
-            let mut responses = crowded_dataset_responses(TABLES);
-            // A hidden schema uses datasets.list because `_` is a SQL-pattern wildcard.
-            responses.insert(
-                0,
-                ok(json!({"datasets": [{"datasetReference": {"datasetId": "_hidden"}}]})),
-            );
-            for (_, metadata) in &mut responses[2..] {
-                metadata["numRows"] = json!("42");
-            }
-            responses[denied_index] = (403, forbidden_response(Some("accessDenied")));
-            let (endpoint, requests) = capture_requests(responses);
-            let connection = anonymous_connection_at(&endpoint);
-
-            let batch = only_batch(discover_metadata(&connection, depth, None, Some("_hidden"), None));
-            let schemas = child_structs(batch.column(1));
-            assert_eq!(schemas.len(), 1);
-            assert_eq!(string_at(schemas.column(0), 0), "_hidden");
-            assert_eq!(child_structs(schemas.column(1)).len(), TABLES - 1);
-            let requests = requests.served(TABLES + 2);
-            assert!(requests[0].path().contains("all=true"));
-        }
-    }
-}
-
 /// A `tables.get` failure for an exact table filter does not say whether the table or the dataset
 /// is missing, so one `datasets.get` settles it and nothing more goes out; an inaccessible table
 /// never manufactures a dataset. `tables.get` answers a name that cannot be a table ID with 400
@@ -281,8 +251,8 @@ fn hidden_dataset_statistics_use_table_metadata() {
 }
 
 /// BigQuery describes a view or external table with zero rows and zero bytes, so neither may
-/// surface as an exact empty table. Listed ones are never described; an
-/// exact one is described to learn its type and then left out, keeping its dataset.
+/// surface as an empty table. Listed ones are never described; one named exactly is described to
+/// learn its type and then left out, keeping its dataset.
 #[test]
 fn views_and_external_tables_report_no_statistics() {
     let listing = json!({"tables": [

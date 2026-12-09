@@ -105,7 +105,7 @@ impl TableView {
 
     /// The response fields the caller of this view consumes.
     ///
-    /// Every view `scan_tables` describes with carries `tableReference` too: an exact lookup
+    /// Every view a `TableWalk` describes with carries `tableReference` too: an exact lookup
     /// reports the names BigQuery resolved, which differ from the filter's in a case-insensitive
     /// dataset.
     fn fields(self) -> &'static str {
@@ -114,7 +114,7 @@ impl TableView {
             Self::Schema => "schema",
             Self::Constraints => "tableConstraints,tableReference(datasetId,tableId),type",
             Self::Basic => "schema,tableConstraints,tableReference(datasetId,tableId),type",
-            // `type` is not a statistic, but an exact lookup in `scan_tables` classifies the
+            // `type` is not a statistic, but an exact lookup in a `TableWalk` classifies the
             // table from whichever view's response it gets.
             Self::StorageStats => {
                 "lastModifiedTime,numActiveLogicalBytes,numBytes,numLongTermBytes,\

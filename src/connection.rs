@@ -232,49 +232,47 @@ impl BigQueryConnection {
             .and_then(SqlPattern::exact)
             .filter(|dataset_id| !dataset_id.is_empty() && !self.hidden_objects.hides_dataset(dataset_id));
         if let (Some(scan), Some(dataset_id)) = (direct, exact_dataset) {
-            let scanned = self
-                .scan_tables(operation, project_id, &[dataset_id.to_owned()], scan)?
-                .pop();
-            return match scanned {
-                Some(DatasetScan::Tables {
+            let walk = self.table_walk(operation, project_id, scan)?;
+            return match self.context.runtime.block_on(walk.dataset(dataset_id))? {
+                DatasetScan::Tables {
                     tables,
                     dataset_id: Some(dataset_id),
-                }) => Ok(vec![(dataset_id, Some(tables))]),
+                } => Ok(vec![(dataset_id, Some(tables))]),
                 // The dataset has no table to name it, or only the named table is missing or
                 // unreadable; the dataset may still exist.
-                Some(DatasetScan::Tables { dataset_id: None, .. }) | Some(DatasetScan::ExactTableUnavailable) => {
-                    Ok(self
-                        .list_datasets(operation, project_id, db_schema)?
-                        .into_iter()
-                        .map(|name| (name, Some(Vec::new())))
-                        .collect())
-                }
-                Some(DatasetScan::Missing) => Ok(Vec::new()),
+                DatasetScan::Tables { dataset_id: None, .. } | DatasetScan::ExactTableUnavailable => Ok(self
+                    .list_datasets(operation, project_id, db_schema)?
+                    .into_iter()
+                    .map(|name| (name, Some(Vec::new())))
+                    .collect()),
+                DatasetScan::Missing => Ok(Vec::new()),
                 // Left out, as a listing would; its `datasets.get` still runs so that a refusal
                 // naming it is reported.
-                Some(DatasetScan::Unlistable) | None => {
+                DatasetScan::Unlistable => {
                     self.list_datasets(operation, project_id, db_schema)?;
                     Ok(Vec::new())
                 }
             };
         }
 
-        let mut dataset_ids = self.list_datasets(operation, project_id, db_schema)?;
-        dataset_ids.sort_unstable();
-        let Some(scan) = scan else {
-            return Ok(dataset_ids.into_iter().map(|name| (name, None)).collect());
+        let dataset_ids = self.list_datasets(operation, project_id, db_schema)?;
+        let mut schemas: Vec<ScannedSchema> = if let Some(scan) = scan {
+            let walk = self.table_walk(operation, project_id, scan)?;
+            let scanned = self.context.runtime.block_on(walk.datasets(dataset_ids))?;
+            scanned
+                .into_iter()
+                .filter_map(|(name, scanned)| match scanned {
+                    DatasetScan::Tables { tables, .. } => Some((name, Some(tables))),
+                    // The dataset was just listed, so only the table is missing.
+                    DatasetScan::ExactTableUnavailable => Some((name, Some(Vec::new()))),
+                    DatasetScan::Missing | DatasetScan::Unlistable => None,
+                })
+                .collect()
+        } else {
+            dataset_ids.into_iter().map(|name| (name, None)).collect()
         };
-        let scanned = self.scan_tables(operation, project_id, &dataset_ids, scan)?;
-        Ok(dataset_ids
-            .into_iter()
-            .zip(scanned)
-            .filter_map(|(name, scanned)| match scanned {
-                DatasetScan::Tables { tables, .. } => Some((name, Some(tables))),
-                // The dataset was just listed, so only the table is missing.
-                DatasetScan::ExactTableUnavailable => Some((name, Some(Vec::new()))),
-                DatasetScan::Missing | DatasetScan::Unlistable => None,
-            })
-            .collect())
+        schemas.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+        Ok(schemas)
     }
 }
 
@@ -416,12 +414,11 @@ impl Connection for BigQueryConnection {
         db_schema: Option<&str>,
         table_name: Option<&str>,
         // Statistics come from table metadata; exact values would need a query. adbc.h allows
-        // approximate values regardless, and each row reports its own exactness.
+        // approximate values regardless.
         _approximate: bool,
     ) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
         // BigQuery describes views and external tables with zero rows and zero bytes, even over
-        // a non-empty source (observed, not documented), which would read as exact empty tables.
-        // They get no statistics, as with Go's `INFORMATION_SCHEMA.PARTITIONS` source.
+        // a non-empty source (observed, not documented), so they get no statistics.
         let scan = TableScan {
             table_name: table_name.map(SqlPattern::new),
             table_types: Some(&[TABLE, MATERIALIZED_VIEW, SNAPSHOT]),

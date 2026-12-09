@@ -156,6 +156,8 @@ base64 = { version = "0.23.1", default-features = false }
 bytes = { version = "1.12.2", default-features = false }
 # Stream trait for CSV upload bodies.
 futures-core = { version = "0.3.34", default-features = false }
+# Bounded concurrent streams for metadata listings; hyper-util links the crate already.
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 
 # Without default features, which add an ID token back end; the rustls entry below selects the TLS
 # provider that src/runtime.rs installs.
