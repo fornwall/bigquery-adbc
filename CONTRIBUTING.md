@@ -156,14 +156,14 @@ scripts/run-client-tests.sh duckdb tests/test_write.py
 ## BigQuery emulator
 
 The Rust and Python tests can also run against a local emulator. You need an executable that follows
-the startup protocol in [scripts/lib/emulator-tests.py](scripts/lib/emulator-tests.py). The runner
-starts it, creates the test datasets and stops it afterwards.
+the startup protocol in [scripts/run-emulator-tests.py](scripts/run-emulator-tests.py). The script
+starts it, creates the test datasets, runs a command and stops the emulator afterwards.
 
 ```sh
 export BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT=my-emulator-project
 export ADBC_BIGQUERY_EMULATOR_BIN=/path/to/emulator
-scripts/run-emulator-tests.sh
-scripts/run-emulator-tests.sh -- scripts/run-client-tests.sh python -q
+scripts/run-emulator-tests.py scripts/run-one-live-test.sh executes_scalar_query_and_dry_run_schema
+scripts/run-emulator-tests.py scripts/run-client-tests.sh python -q
 ```
 
 To use an emulator that is already running, set `ADBC_BIGQUERY_EMULATOR_REST_ENDPOINT` and

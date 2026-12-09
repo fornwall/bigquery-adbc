@@ -15,19 +15,14 @@
 cargo_build_driver_library() {
     local manifest=$1
     shift
-    local messages python=${BIGQUERY_ADBC_PYTHON:-python3}
-
-    if ! command -v "$python" >/dev/null 2>&1; then
-        echo "$python is required to read Cargo's artifact report" >&2
-        return 1
-    fi
+    local messages
 
     if ! messages=$(cargo rustc --locked --lib --crate-type cdylib --manifest-path "$manifest" \
         --message-format=json-render-diagnostics "$@"); then
         echo "cargo build failed for $manifest" >&2
         return 1
     fi
-    printf '%s\n' "$messages" | "$python" -c '
+    printf '%s\n' "$messages" | python3 -c '
 import json
 import sys
 

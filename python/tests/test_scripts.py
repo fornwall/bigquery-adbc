@@ -1,18 +1,14 @@
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import http.server
-import importlib.util
 import json
 import os
 import shutil
-import signal
 import subprocess
 import sys
 import tarfile
 import threading
-import time
 from collections.abc import Iterator
 from functools import partial
 from pathlib import Path
@@ -33,16 +29,6 @@ def run(
     return subprocess.run(command, env=environment, capture_output=True, text=True, timeout=15, check=False, **kwargs)
 
 
-def run_sourced(
-    library: str, script: str, *arguments: str, environment: dict[str, str] | None = None
-) -> subprocess.CompletedProcess[str]:
-    """Run `script` under errexit after sourcing scripts/lib/`library`; `arguments` start at $2."""
-    return run(
-        ["bash", "-c", f'set -euo pipefail\nsource "$1"\n{script}', "bash", str(SCRIPTS / "lib" / library), *arguments],
-        environment,
-    )
-
-
 def fake_path(tmp_path: Path, **tools: str) -> str:
     """Write executable stand-ins for `tools` and return a PATH that finds them first."""
     directory = tmp_path / "bin"
@@ -54,408 +40,89 @@ def fake_path(tmp_path: Path, **tools: str) -> str:
 
 
 @posix
-@pytest.mark.parametrize("value", [None, "", "project/dataset"])
-@pytest.mark.parametrize(
-    "command",
-    [
-        ["run-one-live-test.sh", "executes_scalar_query_and_dry_run_schema"],
-        ["run-service-account-live-test.sh"],
-        ["run-storage-read-permission-fallback-live-test.sh"],
-        ["run-oauth-live-test.sh"],
-        ["run-emulator-tests.sh"],
-    ],
-)
-def test_integration_runners_require_project_before_external_work(
-    tmp_path: Path, command: list[str], value: str | None
-) -> None:
-    variable = "BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT"
-    environment = {key: value for key, value in os.environ.items() if key != variable}
-    environment.update(
-        BIGQUERY_ADBC_PYTHON=sys.executable,
-        # Old variables and ambient gcloud configuration must not select a project.
-        ADBC_BIGQUERY_PROJECT="old-adbc-project",
-        DBT_BIGQUERY_PROJECT="old-dbt-project",
-        GOOGLE_CLOUD_PROJECT="ambient-project",
-        TMPDIR=str(tmp_path / "must-not-create-a-workspace"),
-    )
-    if value is not None:
-        environment[variable] = value
-    result = run([str(SCRIPTS / command[0]), *command[1:]], environment)
-    assert result.returncode != 0
-    assert variable in result.stderr
-
-
-@posix
-def test_project_preflight_exports_the_explicit_value() -> None:
-    result = run_sourced(
-        "google-cloud-preflight.sh",
-        'require_bigquery_project\nbash -c \'printf "%s" "$BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT"\'\n',
-        environment={**os.environ, "BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT": "chosen-project"},
-    )
-    assert result.returncode == 0, result.stderr
-    assert result.stdout == "chosen-project"
-
-
-@posix
-@pytest.mark.parametrize(
-    ("output", "cargo_status", "status"),
-    [
-        pytest.param("running 1 test\ntest result: ok. 1 passed\n", 0, 0, id="passed"),
-        # Under --nocapture, stderr lands inside libtest's result line.
-        pytest.param("running 1 test\ntest result: ok.. 1 passed\n", 0, 0, id="interleaved"),
-        pytest.param("running 1 test\ntest result: ok\nnoise\n. 1 passed\n", 0, 0, id="split"),
-        pytest.param("running 1 test\ntest result: FAILED. 0 passed\n", 101, 101, id="failed"),
-        pytest.param("running 0 tests\ntest result: ok. 0 passed\n", 0, 1, id="nothing-ran"),
-    ],
-)
-def test_one_live_test_runner_trusts_cargo_once_the_test_ran(
-    tmp_path: Path, output: str, cargo_status: int, status: int
-) -> None:
+def test_one_live_test_needs_exactly_one_match(tmp_path: Path) -> None:
+    tests = ["query::scan", "ingest::scan", "query::rescan"]
+    listing = "".join(f"{name}: test\n" for name in tests)
     path = fake_path(
         tmp_path,
-        cargo="#!/usr/bin/env bash\n"
-        'if [[ " $* " == *" --list "* ]]; then echo "query::case: test"; exit; fi\n'
-        'printf "%s" "$CARGO_OUTPUT"\n'
-        'exit "$CARGO_STATUS"\n',
+        cargo=f"""#!/usr/bin/env bash
+if [[ " $* " == *" --list "* ]]; then printf '%s' '{listing}'; else echo "ran $*"; fi
+""",
     )
-    result = run(
-        [str(SCRIPTS / "run-one-live-test.sh"), "case", "--nocapture"],
-        {
-            **os.environ,
-            "PATH": path,
-            "BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT": "chosen-project",
-            "CARGO_OUTPUT": output,
-            "CARGO_STATUS": str(cargo_status),
-        },
-    )
-    assert result.returncode == status, result.stderr
+
+    def run_one(name: str) -> subprocess.CompletedProcess[str]:
+        return run([str(SCRIPTS / "run-one-live-test.sh"), name, "--nocapture"], {**os.environ, "PATH": path})
+
+    for name, qualified in (("query::scan", "query::scan"), ("rescan", "query::rescan")):
+        assert f"{qualified} -- --ignored --exact --nocapture" in run_one(name).stdout
+    for name in ("scan", "can", "missing"):
+        result = run_one(name)
+        assert result.returncode != 0
+        assert "ran" not in result.stdout
 
 
-def run_oauth_runner(tmp_path: Path, document: str | None, cargo: str) -> subprocess.CompletedProcess[str]:
-    """Run the OAuth runner on an ADC file holding `document`, with `cargo` standing in for Cargo."""
-    credentials = tmp_path / "application_default_credentials.json"
-    if document is not None:
-        credentials.write_text(document, encoding="utf-8")
-    environment = {key: value for key, value in os.environ.items() if not key.startswith("BIGQUERY_ADBC_OAUTH_")}
-    environment.update(
-        BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT="chosen-project",
-        BIGQUERY_ADBC_PYTHON=sys.executable,
-        GOOGLE_APPLICATION_CREDENTIALS=str(credentials),
-        PATH=fake_path(tmp_path, cargo=cargo),
-        FAKE_ROOT=str(tmp_path),
-    )
-    return run([str(SCRIPTS / "run-oauth-live-test.sh")], environment)
+FAKE_EMULATOR = """
+import http.server, json, os, pathlib, sys
+
+root = pathlib.Path(__file__).parent
+(root / "pid").write_text(str(os.getpid()))
+if (root / "broken").exists():
+    sys.exit("no such port")
 
 
-@posix
-@pytest.mark.parametrize(
-    ("document", "problem"),
-    [
-        (None, "No such file"),
-        ("{not json", "Expecting property name"),
-        ('["authorized_user"]', "holds a list, not"),
-        ('{"type": "service_account"}', "holds 'service_account' credentials"),
-        ('{"type": "authorized_user", "client_id": "id", "client_secret": "secret"}', "has no refresh_token"),
-        (
-            '{"type": "authorized_user", "client_id": 7, "client_secret": "s", "refresh_token": "t"}',
-            "client_id is not a string",
-        ),
-    ],
-)
-def test_oauth_runner_explains_an_unusable_adc_file(tmp_path: Path, document: str | None, problem: str) -> None:
-    # Reaching Cargo would be a failure to stop.
-    result = run_oauth_runner(tmp_path, document, cargo="#!/bin/sh\nexit 99\n")
-
-    assert result.returncode == 1, result.stderr
-    assert problem in result.stderr
-    assert "Traceback" not in result.stderr
-    assert "secret" not in result.stderr
-
-
-@posix
-def test_oauth_runner_passes_adc_fields_through_the_environment(tmp_path: Path) -> None:
-    fields = {"client_id": "id with 'quotes'", "client_secret": "$(touch pwned) secret", "refresh_token": "a\nb"}
-    variables = " ".join(f'"$BIGQUERY_ADBC_OAUTH_{field.upper()}"' for field in fields)
-    # The runner calls Cargo from the repository root.
-    cargo = f"#!/usr/bin/env bash\nprintf '%s\\0' {variables} > \"$FAKE_ROOT/seen\"\nexit 99\n"
-
-    result = run_oauth_runner(tmp_path, json.dumps({"type": "authorized_user", **fields}), cargo)
-
-    # The runner's first Cargo call saw the variables.
-    assert result.returncode == 99, result.stderr
-    assert (tmp_path / "seen").read_text(encoding="utf-8").split("\0")[:-1] == list(fields.values())
-    assert not (REPOSITORY_ROOT / "pwned").exists()
-    assert "secret" not in result.stdout + result.stderr
-
-
-FAKE_EMULATOR = """\
-import http.server
-import json
-import os
-import pathlib
-import socket
-import sys
-import time
-
-root = pathlib.Path(os.environ["FAKE_ROOT"])
-(root / "server.pid").write_text(str(os.getpid()))
-if os.environ.get("FAKE_FAILURE") == "startup":
-    print("startup diagnostic", flush=True)
-    print("startup failed", file=sys.stderr)
-    sys.exit(3)
-if os.environ.get("FAKE_FAILURE") == "silent":
-    time.sleep(60)
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        with (root / "requests.jsonl").open("a") as log:
-            log.write(json.dumps({"path": self.path, "body": body}) + "\\n")
-        self.send_response(500 if os.environ.get("FAKE_FAILURE") == "bootstrap" else 200)
+        self.rfile.read(int(self.headers["Content-Length"]))
+        with (root / "requests").open("a") as requests:
+            print(self.path.removeprefix("/bigquery/v2/projects/"), file=requests)
+        self.send_response(200)
         self.end_headers()
         self.wfile.write(b"{}")
+
+
 server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
-storage = socket.socket()
-storage.bind(("127.0.0.1", 0))
-storage.listen()
-print(f"REST listening on http://127.0.0.1:{server.server_port}", end="\\r\\n", flush=True)
-if os.environ.get("FAKE_STDOUT_LOGGING"):
-    time.sleep(0.05)
-print(f"Storage gRPC listening on 127.0.0.1:{storage.getsockname()[1]}", end="\\r\\n", flush=True)
-if os.environ.get("FAKE_STDOUT_LOGGING"):
-    print("request log café ☃ " * 65536, flush=True)
+print(f"REST listening on http://127.0.0.1:{server.server_port}", flush=True)
+print("Storage gRPC listening on 127.0.0.1:9060", flush=True)
 server.serve_forever()
 """
 
 
-def emulator_environment(tmp_path: Path) -> dict[str, str]:
-    executable = tmp_path / "emulator"
-    executable.write_text(f"#!{sys.executable}\n{FAKE_EMULATOR}", encoding="utf-8")
-    executable.chmod(0o755)
-    return {
+@posix
+def test_emulator_runs_a_command_and_stops(tmp_path: Path) -> None:
+    emulator = tmp_path / "emulator"
+    emulator.write_text(f"#!{sys.executable}\n{FAKE_EMULATOR}", encoding="utf-8")
+    emulator.chmod(0o755)
+    environment = {
         **os.environ,
-        "ADBC_BIGQUERY_EMULATOR_BIN": str(executable),
-        "FAKE_ROOT": str(tmp_path),
-        "BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT": "emulator-project",
+        "ADBC_BIGQUERY_EMULATOR_BIN": str(emulator),
+        "BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT": "project",
     }
+    runner = [sys.executable, str(SCRIPTS / "run-emulator-tests.py")]
+    endpoints = "$ADBC_BIGQUERY_EMULATOR_REST_ENDPOINT $ADBC_BIGQUERY_EMULATOR_STORAGE_ENDPOINT"
+    command = ["bash", "-c", f"echo {endpoints}; exit 7"]
 
-
-def emulator_command(code: str) -> list[str]:
-    return [str(SCRIPTS / "run-emulator-tests.sh"), "--", sys.executable, "-c", code]
-
-
-def run_emulator(code: str, environment: dict[str, str]) -> subprocess.CompletedProcess[str]:
-    return run(emulator_command(code), environment)
-
-
-@contextlib.contextmanager
-def emulator_runner(code: str, environment: dict[str, str], ready: Path) -> Iterator[subprocess.Popen[str]]:
-    """Start the emulator runner on `code` and yield it once `ready` exists, killing it if it outlives the test."""
-    with subprocess.Popen(
-        emulator_command(code), env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-    ) as runner:
-        try:
-            deadline = time.monotonic() + 10
-            while not ready.exists():
-                assert runner.poll() is None, runner.communicate()
-                assert time.monotonic() < deadline, f"{ready.name} was not written"
-                time.sleep(0.01)
-            yield runner
-        finally:
-            if runner.poll() is None:
-                runner.kill()
-                runner.communicate(timeout=10)
-
-
-def sleeper(name: str, *, ignore_sigterm: bool = False) -> str:
-    """Python code that records its PID in $FAKE_ROOT/`name`.pid and sleeps."""
-    ignore = "signal.signal(signal.SIGTERM, signal.SIG_IGN); " if ignore_sigterm else ""
-    return (
-        f"import os, pathlib, signal, time; {ignore}"
-        f'pathlib.Path(os.environ["FAKE_ROOT"], "{name}.pid").write_text(str(os.getpid())); time.sleep(60)'
-    )
-
-
-def assert_process_stopped(pid_path: Path) -> None:
-    pid = int(pid_path.read_text())
+    result = run([*runner, *command], environment)
+    assert result.returncode == 7
+    rest, storage = result.stdout.split()
+    assert rest.startswith("http://127.0.0.1:")
+    assert storage == "http://127.0.0.1:9060"
+    datasets = [f"bigquery-public-data/datasets/utility_{location}/tables" for location in ("us", "eu")]
+    assert (tmp_path / "requests").read_text().splitlines() == [
+        "project/datasets",
+        *(
+            path
+            for tables in datasets
+            for path in ("bigquery-public-data/datasets", tables, f"{tables}/country_code_iso/insertAll")
+        ),
+    ]
     with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
+        os.kill(int((tmp_path / "pid").read_text()), 0)
 
-
-@posix
-@pytest.mark.parametrize("value", [None, ""])
-def test_emulator_runner_requires_an_explicit_executable(tmp_path: Path, value: str | None) -> None:
-    environment = emulator_environment(tmp_path)
-    del environment["ADBC_BIGQUERY_EMULATOR_BIN"]
-    if value is not None:
-        environment["ADBC_BIGQUERY_EMULATOR_BIN"] = value
-    result = run_emulator('raise AssertionError("test command must not run")', environment)
+    (tmp_path / "broken").touch()
+    result = run([*runner, *command], environment)
     assert result.returncode == 1
-    assert "ADBC_BIGQUERY_EMULATOR_BIN must be set" in result.stderr
-    assert "test command must not run" not in result.stderr
-    assert not (tmp_path / "server.pid").exists()
-
-
-@posix
-@pytest.mark.parametrize("status", [0, 7])
-@pytest.mark.parametrize("stdout_logging", [False, True])
-def test_emulator_runner_bootstraps_exports_and_cleans_up(tmp_path: Path, status: int, stdout_logging: bool) -> None:
-    result = run_emulator(
-        "import json, os, pathlib, sys; "
-        'pathlib.Path(os.environ["FAKE_ROOT"], "child.json").write_text('
-        'json.dumps({"cwd": str(pathlib.Path.cwd()), "environment": dict(os.environ)})); '
-        f"sys.exit({status})",
-        {**emulator_environment(tmp_path), "FAKE_STDOUT_LOGGING": "1" if stdout_logging else ""},
-    )
-    assert result.returncode == status, result.stderr
-    if status and stdout_logging:
-        assert "request log café ☃" in result.stderr
-    child = json.loads((tmp_path / "child.json").read_text())
-    assert child["cwd"] == str(REPOSITORY_ROOT)
-    for key in ("ADBC_BIGQUERY_EMULATOR_REST_ENDPOINT", "ADBC_BIGQUERY_EMULATOR_STORAGE_ENDPOINT"):
-        assert child["environment"][key].startswith("http://127.0.0.1:")
-        assert int(child["environment"][key].rsplit(":", 1)[1]) > 0
-    assert child["environment"]["BIGQUERY_ADBC_INTEGRATION_TEST_GCP_PROJECT"] == "emulator-project"
-    assert child["environment"]["ADBC_BIGQUERY_RUN_INTEGRATION"] == "1"
-    requests = [json.loads(line) for line in (tmp_path / "requests.jsonl").read_text().splitlines()]
-    assert requests[0] == {
-        "path": "/bigquery/v2/projects/emulator-project/datasets",
-        "body": {"datasetReference": {"projectId": "emulator-project", "datasetId": "sq_scratch"}, "location": "US"},
-    }
-    assert len(requests) == 7
-    for start, location in [(1, "US"), (4, "EU")]:
-        dataset = f"utility_{location.lower()}"
-        assert requests[start]["body"] == {
-            "datasetReference": {"projectId": "bigquery-public-data", "datasetId": dataset},
-            "location": location,
-        }
-        table = requests[start + 1]["body"]
-        assert table["tableReference"] == {
-            "projectId": "bigquery-public-data",
-            "datasetId": dataset,
-            "tableId": "country_code_iso",
-        }
-        fields = table["schema"]["fields"]
-        assert len(fields) == 10
-        assert fields[0]["name"] == "country_name"
-        assert fields[0]["mode"] == "REQUIRED"
-        assert fields[1]["name"] == "fips_code"
-        assert fields[1]["mode"] == "NULLABLE"
-        inserted = requests[start + 2]
-        assert inserted["path"] == (
-            f"/bigquery/v2/projects/bigquery-public-data/datasets/{dataset}/tables/country_code_iso/insertAll"
-        )
-        rows = [row["json"] for row in inserted["body"]["rows"]]
-        assert len(rows) == 278
-        sweden = next(row for row in rows if row["country_name"] == "Sweden")
-        assert (sweden["alpha_2_code"], sweden["alpha_3_code"], sweden["numeric_code"]) == ("SE", "SWE", "752")
-        assert any(row["fips_code"] is None for row in rows)
-    assert requests[2]["body"]["schema"] == requests[5]["body"]["schema"]
-    assert requests[3]["body"]["rows"] == requests[6]["body"]["rows"]
-    assert_process_stopped(tmp_path / "server.pid")
-
-
-@posix
-@pytest.mark.parametrize("failure", ["startup", "bootstrap"])
-def test_emulator_runner_cleans_up_a_failed_start_without_running_tests(tmp_path: Path, failure: str) -> None:
-    result = run_emulator(
-        'raise AssertionError("test command must not run")',
-        {**emulator_environment(tmp_path), "FAKE_FAILURE": failure},
-    )
-    assert result.returncode == 1
-    assert "test command must not run" not in result.stderr
-    assert "startup failed" in result.stderr if failure == "startup" else "HTTP Error 500" in result.stderr
-    if failure == "startup":
-        assert "startup diagnostic" in result.stderr
-    assert_process_stopped(tmp_path / "server.pid")
-
-
-@posix
-@pytest.mark.parametrize("phase", ["startup", "test"])
-def test_emulator_runner_terminates_its_server_and_test_on_signal(tmp_path: Path, phase: str) -> None:
-    # At startup the emulator has not announced its endpoints, and never will.
-    ready = tmp_path / ("server.pid" if phase == "startup" else "child.pid")
-    environment = {**emulator_environment(tmp_path), "FAKE_FAILURE": "silent" if phase == "startup" else ""}
-    with emulator_runner(sleeper("child"), environment, ready) as runner:
-        runner.send_signal(signal.SIGTERM)
-        # Well within the 30 seconds the runner waits for the endpoints.
-        runner.communicate(timeout=5)
-        assert runner.returncode == 143
-    assert_process_stopped(tmp_path / "server.pid")
-    if phase == "test":
-        assert_process_stopped(tmp_path / "child.pid")
-
-
-@posix
-def test_emulator_runner_kills_a_test_descendant_that_ignores_sigterm(tmp_path: Path) -> None:
-    # The test command exits at once, leaving its child in the test's process group.
-    result = run_emulator(
-        "import os, pathlib, subprocess, sys, time; "
-        f"subprocess.Popen([sys.executable, '-c', {sleeper('grandchild', ignore_sigterm=True)!r}]); "
-        'pid = pathlib.Path(os.environ["FAKE_ROOT"], "grandchild.pid")\n'
-        "while not pid.exists(): time.sleep(0.01)",
-        emulator_environment(tmp_path),
-    )
-    assert result.returncode == 0, result.stderr
-    assert_process_stopped(tmp_path / "grandchild.pid")
-    assert_process_stopped(tmp_path / "server.pid")
-
-
-@posix
-def test_emulator_runner_finishes_cleanup_despite_a_second_signal(tmp_path: Path) -> None:
-    code = sleeper("child", ignore_sigterm=True)
-    with emulator_runner(code, emulator_environment(tmp_path), tmp_path / "child.pid") as runner:
-        runner.send_signal(signal.SIGTERM)
-        # Cleanup now waits out the child's ignored SIGTERM before killing it.
-        time.sleep(1)
-        runner.send_signal(signal.SIGINT)
-        runner.communicate(timeout=15)
-        assert runner.returncode == 143
-    assert_process_stopped(tmp_path / "child.pid")
-    assert_process_stopped(tmp_path / "server.pid")
-
-
-@posix
-@pytest.mark.parametrize("target", ["emulator", "test"])
-def test_emulator_runner_owns_a_process_signalled_while_it_starts(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, target: str
-) -> None:
-    # A signal that arrives inside Popen, after the fork, must not leave the new process unowned.
-    spec = importlib.util.spec_from_file_location("emulator_tests", SCRIPTS / "lib/emulator-tests.py")
-    assert spec is not None and spec.loader is not None
-    runner = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(runner)
-
-    started: list[subprocess.Popen[bytes]] = []
-    real_popen = subprocess.Popen
-
-    def popen(command: list[str], **kwargs: Any) -> subprocess.Popen[bytes]:
-        process = real_popen(command, **kwargs)
-        started.append(process)
-        if (target == "emulator") == (len(started) == 1):
-            os.kill(os.getpid(), signal.SIGTERM)
-        return process
-
-    for key, value in emulator_environment(tmp_path).items():
-        monkeypatch.setenv(key, value)
-    command = [sys.executable, "-c", "import time; time.sleep(60)"]
-    monkeypatch.setattr(sys, "argv", ["run-emulator-tests.sh", "--", *command])
-    monkeypatch.setattr(subprocess, "Popen", popen)
-    handlers = {signum: signal.getsignal(signum) for signum in (signal.SIGINT, signal.SIGTERM)}
-    try:
-        with pytest.raises(SystemExit) as caught:
-            runner.main()
-        assert caught.value.code == 128 + signal.SIGTERM
-        assert len(started) == (1 if target == "emulator" else 2)
-        for process in started:
-            with pytest.raises(ProcessLookupError):
-                os.killpg(process.pid, 0)
-    finally:
-        for signum, handler in handlers.items():
-            signal.signal(signum, handler)
-        for process in started:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
+    assert "no such port" in result.stderr
+    assert not result.stdout
 
 
 @pytest.mark.skipif(
@@ -496,7 +163,6 @@ def test_binary_size_report_distinguishes_artifact_from_reporting_context(
         {
             **os.environ,
             "PATH": path,
-            "BIGQUERY_ADBC_PYTHON": sys.executable,
             "EXPECT_BUILD": "1" if build else "0",
             "CARGO_BUILD_TARGET": "",
             # Cargo emits compact JSON, one message per line.

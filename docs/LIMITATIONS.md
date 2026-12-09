@@ -46,4 +46,4 @@ tests of the C interface need BigQuery, and so do tests of real credentials, per
 Storage, locations and responses that only the service gives.
 
 The emulator refuses to read a table as of the time a job ended. The driver then falls back to REST,
-so the one test that expects Storage Read fails there.
+so tests that expect Storage Read fail there.
