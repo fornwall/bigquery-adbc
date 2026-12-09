@@ -4,94 +4,132 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 ## [Unreleased]
 
-- Patched dbt tracks dbt main at `27e9c3d174`. With `BIGQUERY_ADBC_USE_DBT_DRIVER=1` it selects
-  dbt's Foundry BigQuery driver unless `DBT_ADBC_BIGQUERY_USE_FOUNDRY=0` is set, as stock dbt now
-  does.
+### Breaking changes
+
+- Rust: option keys and values are in the new `options` module and Arrow metadata keys in the new
+  `metadata` module, with shorter names such as `options::QueryPriority` and `metadata::QUERY_ID`.
+  `options::ParameterMode` and `metadata::TYPE` are new. The constant for the job-level copy of the
+  processed byte count is gone, though results still carry its key.
+- Rust and Python: the `BulkIngestMethod` enum, which had a single value, is removed. The
+  `bigquery.bulk_ingest.method` option still accepts `storage_write`.
+
+### Added
+
+- Rust: the crate re-exports `adbc_core`, `arrow_array` and `arrow_schema`, so a program no longer
+  has to depend on matching versions itself.
+
+### Fixed
+
+- A dbt profile without `scopes` works with an ordinary `gcloud auth application-default login`.
+  User credentials from Application Default Credentials or a JSON document no longer request the
+  scopes in `bigquery.impersonate.scopes`, which dbt sends on every connection.
+- When Google refuses the configured OAuth scopes, the error lists them.
+
+### Changed
+
 - TLS uses aws-lc-rs in place of *ring*, which rustls deprecated, and prefers the post-quantum
-  `X25519MLKEM768` key exchange, as the Go driver does. Rust programs that link the crate still keep
-  a rustls provider they install first.
-- User credentials from Application Default Credentials or a JSON document no longer request the
-  scopes in `bigquery.impersonate.scopes`. dbt sends them on every connection, so a dbt profile
-  without `scopes` failed with an ordinary `gcloud auth application-default login`. When a token
-  service refuses configured scopes, the error lists them.
+  `X25519MLKEM768` key exchange. A rustls provider that a Rust program installs first is still used.
+- Patched dbt is built from dbt main at `27e9c3d174`. With `BIGQUERY_ADBC_USE_DBT_DRIVER=1` it now
+  selects dbt's Foundry BigQuery driver, as stock dbt does, unless `DBT_ADBC_BIGQUERY_USE_FOUNDRY=0`
+  is also set.
 
 ## [0.8.0] - 2026-11-30
 
+### Platforms and requirements
+
+- Intel Macs are no longer supported. There are no x86-64 macOS wheels, native archives or dbt
+  builds, and the dbt installer refuses Intel Macs.
+- macOS wheels, native libraries and patched dbt builds require macOS 12 or later, up from 10.12 on
+  Intel and 11 on Apple silicon.
+- Building from source requires Rust 1.100.1.
+- Rust programs use `adbc_core` 0.25.0 and no longer need `[patch.crates-io]` entries for Arrow. The
+  driver uses the published ADBC 0.25.0, Arrow 60.2.0, Google Cloud BigQuery 0.20.0, auth 1.19.0 and
+  GAX 1.15.0 crates. Development and validation use ADBC release 25 and Python driver manager
+  1.13.0.
+
+### Added
+
+- Releases publish the Rust crate to [crates.io](https://crates.io/crates/bigquery-adbc).
+- `bigquery.skip_hidden_datasets` and `bigquery.skip_query_result_tables` leave hidden datasets or
+  cached query results out of `GetObjects` and `GetStatistics`, as in the Go driver. A skipped query
+  result costs no metadata request. A value set on the database is the default for its connections.
+- A confirmed failed job carries its final reason in the `adbc.bigquery.job.error_reason` error
+  detail, which dbt uses to decide on a retry. A result the driver could not verify leaves the job
+  verdict unset.
+
+### Queries and transactions
+
+- Each Storage Read result has its own connection, so a paused reader cannot block another. A REST
+  result download can take longer than 60 seconds while data keeps arriving.
+- If a script or an unverified query may have ended a manual transaction, further SQL is refused
+  until you commit, roll back or change autocommit.
+- A failed bulk ingest, `BEGIN`, `COMMIT` or `ROLLBACK` that names a BigQuery job ends with the
+  job's console link, after what the driver knows about the target's rows, the transaction and its
+  session.
+- If a job submitted without a location is found by listing jobs but cannot be fetched, the error
+  names its location.
+
+### Security and robustness
+
 - A `bigquery://` URI whose user information lacks its `@host`, such as
   `bigquery://user:password/project`, is refused without quoting the password. URI endpoint errors
-  no longer quote a port, or an authority or bracketed host containing a colon.
-- `bigquery.skip_hidden_datasets` and `bigquery.skip_query_result_tables`, as in the Go driver,
-  leave hidden datasets or cached query results out of `GetObjects` and `GetStatistics`. Skipped
-  query results cost no metadata request. A database value is each new connection's default.
-- Releases publish the Rust crate to [crates.io](https://crates.io/crates/bigquery-adbc).
-- Intel Macs are no longer supported. Releases have no x86-64 macOS wheels, native archives or dbt
-  builds, and the dbt installer refuses Intel Macs.
-- If a script or unverified query may have ended a manual transaction, further SQL requires an
-  explicit commit, rollback or change to autocommit.
-- Confirmed failed jobs expose `adbc.bigquery.job.error_reason` for dbt retries. An unverified
-  result leaves the job verdict unset.
-- Failed bulk ingests and manual-transaction `BEGIN`, `COMMIT` or `ROLLBACK` statements that name
-  a BigQuery job end with its console link, after what the driver says about the target's rows or
-  the transaction and its session.
-- When a job submitted without a location is found by listing jobs but cannot be fetched, the
-  error names the job with its location, as the console link already did.
-- A rejected `bigquery.auth.external_account.impersonation_url` names the key it was set under,
-  including its `adbc.bigquery.sql.*` alias, as every other option rejection does.
-- Each Storage Read result gets its own connection, so a paused reader cannot block another.
-  REST result downloads can exceed 60 seconds while data continues arriving.
-- A bound Arrow C stream whose producer releases it or clears its `get_next` callback while the
-  driver reads it fails that read instead of panicking and invalidating the statement. One
+  no longer quote a port, or an authority or bracketed host that contains a colon.
+- A rejected `bigquery.auth.external_account.impersonation_url` is reported under the key it was set
+  with, including its `adbc.bigquery.sql.*` alias.
+- If the producer of a bound Arrow C stream releases it, or clears its `get_next` callback, while
+  the driver reads it, that read fails instead of panicking and invalidating the statement. A stream
   released by a failing `get_schema` or `get_next` is not asked for its last error.
-- Authorized-view grants recognize the same view by numeric or canonical project ID, and reading
-  the option back uses fewer allocations. Numeric view IDs require `bigquery.tables.list` on the
-  view's dataset.
-- Empty bytes clear `adbc.bigquery.ingest.csv_schema`, as an empty value clears every other dbt
-  option, instead of failing to decode as Arrow IPC.
-- A dbt bigframes notebook job whose Vertex AI `jobState` is `null` keeps being polled, as one
-  without a state is, instead of failing as an unrecognized state.
-- A dbt bigframes notebook whose create operation is not nested under a notebook execution job
-  fails with `INVALID_DATA` instead of polling the operation's parent, which could wait forever
-  without a `pooling_timeout`.
-- A dbt bigframes notebook whose create operation finishes failed after `pooling_timeout` reports
-  that failure, as a Dataproc submission does, instead of asking Vertex AI to cancel the finished
-  operation and appending the failed cancellation.
-- Release builds optimize for size. On x86-64 Linux the library shrank 21.5% and the local
-  wide-row REST decode benchmark took 70% longer. [Build and measurements](https://github.com/fornwall/bigquery-adbc/blob/main/docs/BINARY-SIZE.md#release-optimization-level).
-- macOS wheels, native libraries and patched dbt builds require macOS 12 or later, up from 10.12
-  on Intel and 11 on Apple silicon.
+- The Storage Read LZ4 decoder uses `lz4_flex` 0.14.2, which no longer computes an out-of-bounds
+  pointer when a match ends exactly at the end of the output.
+
+### Packages
+
+- Release builds optimize for size. On x86-64 Linux the library shrank 21.5% and the local wide-row
+  REST decode benchmark took 70% longer. See the [build and
+  measurements](https://github.com/fornwall/bigquery-adbc/blob/main/docs/BINARY-SIZE.md#release-optimization-level).
 - Native and patched dbt archives no longer include `licenses/manifest.json`.
   `licenses/THIRD_PARTY_LICENSES.txt` still lists each dependency with its license and source.
-- Patched dbt tracks dbt main at `2aaa2a3316` and preserves nested column descriptions and policy
-  tags in `persist_docs`. An unknown BigQuery table type fails relation listing instead of
-  panicking.
+
+### dbt
+
+- Patched dbt is built from dbt main at `2aaa2a3316`. It preserves nested column descriptions and
+  policy tags in `persist_docs`, and an unknown BigQuery table type fails relation listing instead
+  of panicking.
 - Patched dbt reruns a statement, seed or copy whose job failed with a transient
   `adbc.bigquery.job.error_reason`, up to `job_retries` times.
-- The Storage Read LZ4 decoder uses `lz4_flex` 0.14.2, which no longer computes an
-  out-of-bounds pointer when a match ends exactly at the end of the output.
-- The driver uses the published ADBC 0.25.0, Arrow 60.2.0, Google Cloud BigQuery 0.20.0, auth
-  1.19.0 and GAX 1.15.0 crates. Rust dependents use `adbc_core` 0.25.0 and no longer need Arrow
-  `[patch.crates-io]` entries.
-- Building from source requires Rust 1.100.1. Development and validation use ADBC release 25 and
-  Python driver manager 1.13.0.
+- Authorized-view grants recognize the same view by numeric or canonical project ID. A numeric view
+  ID requires `bigquery.tables.list` on the view's dataset. Reading the option back uses fewer
+  allocations.
+- Empty bytes clear `adbc.bigquery.ingest.csv_schema`, as an empty value clears every other dbt
+  option, instead of failing to decode as Arrow IPC.
+- A bigframes notebook job whose Vertex AI `jobState` is `null` keeps being polled instead of
+  failing as an unrecognized state.
+- A bigframes notebook whose create operation is not nested under a notebook execution job fails
+  with `INVALID_DATA` instead of polling the operation's parent, which could wait forever without a
+  `pooling_timeout`.
+- A bigframes notebook whose create operation finishes failed after `pooling_timeout` reports that
+  failure instead of asking Vertex AI to cancel the finished operation and appending the failed
+  cancellation.
 
 ## [0.7.0] - 2026-11-11
 
-- Recover jobs after ambiguous submissions and distinguish requests BigQuery refused from jobs
-  that may still be running. Cancellation stops retries of unsent statements.
-- Report malformed Storage Read schemas as `INVALID_DATA`, conflicting scalar type annotations
-  as `INVALID_ARGUMENT`, and incompatible all-null composite appends as `ALREADY_EXISTS`.
+- Recover jobs after ambiguous submissions and distinguish requests BigQuery refused from jobs that
+  may still be running. Cancellation stops retries of unsent statements.
+- Report malformed Storage Read schemas as `INVALID_DATA`, conflicting scalar type annotations as
+  `INVALID_ARGUMENT`, and incompatible all-null composite appends as `ALREADY_EXISTS`.
 - dbt copy dry runs return `NOT_IMPLEMENTED`. Rejected seed uploads report a `not_created` verdict.
 - The dbt installer verifies its download before creating directories and prints manual `PATH`
   instructions if the shell is unknown.
 
 ## [0.6.0] - 2026-11-11
 
-- Added four-part BigLake Iceberg table names for query destinations, dbt copies and authorized views.
+- Added four-part BigLake Iceberg table names for query destinations, dbt copies and authorized
+  views.
 - Reduced startup work for manual transactions and sequential connections, Python imports, C API
   calls, decimal decoding and dictionary ingestion.
 - Restricted URI-supplied credential files and external-account sources, bounded credential file
-  reads, and required ASCII or Punycode endpoint hosts. Credentials can recover from a refused
-  token exchange without reopening the database.
+  reads, and required ASCII or Punycode endpoint hosts. Credentials can recover from a refused token
+  exchange without reopening the database.
 - Large escaped REST rows fit within the response buffer. Storage Read partitions use the table
   snapshot at job completion. Cancellation respects completed and unsubmitted jobs.
 - Improved retry and outcome reporting for queries, seeds, copies and Storage Write. Mutating dbt
@@ -102,14 +140,14 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 ## [0.5.0] - 2026-11-09
 
 - Added Windows x86-64 builds of patched dbt and a Linux/macOS installer. The executable is
-  `dbt-bigquery-adbc` and supports `system update`. Set `BIGQUERY_ADBC_USE_DBT_DRIVER=1`
-  to select dbt's own driver.
+  `dbt-bigquery-adbc` and supports `system update`. Set `BIGQUERY_ADBC_USE_DBT_DRIVER=1` to select
+  dbt's own driver.
 - Ingest errors report row positions across the entire input stream.
 
 ## [0.4.0] - 2026-11-07
 
-- Added patched dbt builds. Release binaries download and verify the matching BigQuery driver
-  on first use.
+- Added patched dbt builds. Release binaries download and verify the matching BigQuery driver on
+  first use.
 
 ## [0.3.0] - 2026-11-07
 
@@ -134,8 +172,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 ## [0.1.0] - 2026-11-04
 
-- First public release. Python wheels cover Linux x86-64 and AArch64, macOS x86-64 and arm64,
-  and Windows x86-64.
+- First public release. Python wheels cover Linux x86-64 and AArch64, macOS x86-64 and arm64, and
+  Windows x86-64.
 
 [Unreleased]: https://github.com/fornwall/bigquery-adbc/compare/v0.8.0...HEAD
 [0.8.0]: https://github.com/fornwall/bigquery-adbc/compare/v0.7.0...v0.8.0
