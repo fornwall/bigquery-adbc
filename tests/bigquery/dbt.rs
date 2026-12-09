@@ -1,6 +1,8 @@
 //! The dbt 2.0 option-only operations: CSV seeds, table copies, table descriptions and
 //! python-model uploads.
 
+use std::collections::HashMap;
+
 use adbc_core::error::Status;
 use adbc_core::options::OptionValue;
 use adbc_core::{Connection, Statement};
@@ -8,7 +10,7 @@ use adbc_driver_bigquery::metadata;
 use adbc_driver_bigquery::options::{BigQueryDatabaseOption, BigQueryStatementOption, WriteDisposition};
 use adbc_driver_bigquery::{BigQueryConnection, BigQueryStatement};
 use arrow_array::{Int64Array, StringArray};
-use base64::Engine;
+use arrow_schema::{DataType, Field, Schema};
 
 use crate::support::{
     DropTable, SCRATCH_DATASET, TempFile, connect_with, connect_with_dataset, connect_with_dataset_at, count_rows,
@@ -16,22 +18,14 @@ use crate::support::{
     report_failed_cleanup, scratch_bucket, scratch_table, scratch_tables, set_option, strings, typed,
 };
 
-/// An Arrow IPC stream with the CSV seed schema: `id`, `amount`, `civil`, `payload`, and `label`,
-/// typed by `BIGQUERY:type` metadata as INT64, NUMERIC(12, 2), DATETIME, BYTES, and TEXT. Wire
-/// bytes because the driver's IPC codec is crate-private.
-const CSV_SEED_SCHEMA_IPC_BASE64: &str = concat!(
-    "/////3gCAAAQAAAAAAAKAAwACgAJAAQACgAAABAAAAAAAQQACAAIAAAABAAIAAAABAAAAAUAAADIAQAA",
-    "RAEAANwAAAB4AAAABAAAAF7+//8gAAAAUAAAAFgAAAAAAAIBBAAAAAUAAABsYWJlbAAAAAEAAAAEAAAA",
-    "UP7//wgAAAAQAAAABAAAAFRFWFQAAAAADQAAAEJJR1FVRVJZOnR5cGUAAAAAAAAACAAMAAgABwAIAAAA",
-    "AAAAAUAAAADO/v//IAAAAFAAAABQAAAAAAAFAQQAAAAHAAAAcGF5bG9hZAABAAAABAAAAMD+//8IAAAA",
-    "EAAAAAUAAABCWVRFUwAAAA0AAABCSUdRVUVSWTp0eXBlAAAAAAAAALj+//8u////IAAAAFQAAABUAAAA",
-    "AAAFAQQAAAAFAAAAY2l2aWwAAAABAAAABAAAACD///8IAAAAFAAAAAgAAABEQVRFVElNRQAAAAANAAAA",
-    "QklHUVVFUlk6dHlwZQAAAAAAAAAc////kv///yAAAABYAAAAXAAAAAAABQEEAAAABgAAAGFtb3VudAAA",
-    "AQAAAAQAAACE////CAAAABgAAAAOAAAATlVNRVJJQygxMiwgMikAAA0AAABCSUdRVUVSWTp0eXBlAAAA",
-    "AAAAAAQABgAEAAAAAAASABgAFAATABIADAAAAAgABAASAAAAHAAAAFQAAABYAAAAAAAFAQQAAAACAAAA",
-    "aWQAAAEAAAAMAAAACAAMAAgABAAIAAAACAAAABAAAAAFAAAASU5UNjQAAAANAAAAQklHUVVFUlk6dHlw",
-    "ZQAAAAAAAAAEAAQABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP////8AAAAA",
-);
+/// The columns of the CSV seeds, as dbt's `column_types` declares them.
+const SEED_COLUMNS: [(&str, &str); 5] = [
+    ("id", "INT64"),
+    ("amount", "NUMERIC(12, 2)"),
+    ("civil", "DATETIME"),
+    ("payload", "BYTES"),
+    ("label", "TEXT"),
+];
 
 /// A connection that bills Cloud Storage requests to the scratch bucket's project.
 ///
@@ -119,7 +113,7 @@ impl Drop for DeleteObject {
     }
 }
 
-/// The two-row seed that [`CSV_SEED_SCHEMA_IPC_BASE64`] describes.
+/// A two-row seed of [`SEED_COLUMNS`].
 ///
 /// Load schemas map CSV fields by position after skipping the first line, so header names do not
 /// matter. BigQuery rounds parameterized decimals, decodes BYTES as Base64, and keeps a literal
@@ -128,19 +122,24 @@ const SEED_CSV: &[u8] = b"ignored,ignored,ignored,ignored,ignored\n\
     7,1.239,2026-01-02 03:04:05,SGk=,NULL\n\
     8,-1.235,2026-01-03 04:05:06,AAE=,\"\"\n";
 
-/// A statement configured the way dbt 2.0 seeds `csv` into `table`, with the Arrow IPC `schema`,
-/// by default [`CSV_SEED_SCHEMA_IPC_BASE64`].
+/// A statement configured the way dbt seeds `csv` into `table`, whose schema is an Arrow IPC stream
+/// with each column's declared type in its metadata.
 fn seed_statement(
     connection: &mut BigQueryConnection,
     table: &str,
     csv: &TempFile,
-    schema: Option<Vec<u8>>,
+    columns: &[(&str, &str)],
 ) -> BigQueryStatement {
-    let schema = schema.unwrap_or_else(|| {
-        base64::engine::general_purpose::STANDARD
-            .decode(CSV_SEED_SCHEMA_IPC_BASE64)
-            .unwrap()
-    });
+    let field = |(name, declared): &(&str, &str)| {
+        Field::new(*name, DataType::Utf8, true)
+            .with_metadata(HashMap::from([(metadata::TYPE.to_owned(), (*declared).to_owned())]))
+    };
+    let fields: Vec<_> = columns.iter().map(field).collect();
+    let mut schema = Vec::new();
+    arrow_ipc::writer::StreamWriter::try_new(&mut schema, &Schema::new(fields))
+        .unwrap()
+        .finish()
+        .unwrap();
     let mut seed = connection.new_statement().unwrap();
     set_option(&mut seed, BigQueryStatementOption::DestinationTable, table);
     set_option(
@@ -165,7 +164,7 @@ fn loads_dbt_csv_seeds_atomically_with_bigquery_csv_semantics() {
     let mut connection = connect_with_dataset_at("US");
     let csv = TempFile::new(&format!("{table}.csv"), SEED_CSV);
 
-    let mut seed = seed_statement(&mut connection, &table, &csv, None);
+    let mut seed = seed_statement(&mut connection, &table, &csv, &SEED_COLUMNS);
     let loaded = seed.execute_partitions().unwrap();
     assert_eq!(loaded.rows_affected, 2);
     let job_id = &loaded.schema.metadata()[metadata::QUERY_ID];
@@ -188,8 +187,8 @@ fn loads_dbt_csv_seeds_atomically_with_bigquery_csv_semantics() {
     assert_eq!(strings(batch.column(3)), [Some("4869"), Some("0001")]);
     assert_eq!(strings(batch.column(4)), [Some("NULL"), Some("")]);
 
-    // The extension defaults to WRITE_EMPTY, unlike the Go fork's implicit WRITE_APPEND. BigQuery
-    // refuses the upload with a 409 before creating a job, so no job may still run.
+    // A seed defaults to WRITE_EMPTY. BigQuery refuses the upload with a 409 before creating a job,
+    // so no job may still run.
     let refused = seed.execute_update().unwrap_err();
     assert_eq!(refused.status, Status::AlreadyExists, "{}", refused.message);
     assert!(
@@ -251,7 +250,7 @@ fn seeds_bigquery_reads_without_rows_or_with_a_byte_order_mark() {
         ),
     ] {
         let csv = TempFile::new(&format!("{table}_{case}.csv"), contents);
-        let mut seed = seed_statement(&mut connection, &table, &csv, None);
+        let mut seed = seed_statement(&mut connection, &table, &csv, &SEED_COLUMNS);
         set_option(
             &mut seed,
             BigQueryStatementOption::WriteDisposition,
@@ -286,24 +285,9 @@ fn seed_column_types_are_declared_exactly() {
         ("huge", "bignumeric"),
         ("short", "string(10)"),
     ];
-    let schema = arrow_schema::Schema::new(
-        declared
-            .iter()
-            .map(|(name, column_type)| {
-                arrow_schema::Field::new(*name, arrow_schema::DataType::Utf8, true).with_metadata(
-                    std::collections::HashMap::from([("BIGQUERY:type".to_owned(), (*column_type).to_owned())]),
-                )
-            })
-            .collect::<Vec<_>>(),
-    );
-    let mut encoded_schema = Vec::new();
-    arrow_ipc::writer::StreamWriter::try_new(&mut encoded_schema, &schema)
-        .unwrap()
-        .finish()
-        .unwrap();
     let csv = TempFile::new(&format!("{table}.csv"), b"a,b,c,d,e\n1.5,1.2345,1.5,1.5,short\n");
 
-    let mut seed = seed_statement(&mut connection, &table, &csv, Some(encoded_schema));
+    let mut seed = seed_statement(&mut connection, &table, &csv, &declared);
     assert_eq!(seed.execute_update().unwrap(), Some(1));
 
     let columns = format!(
@@ -317,7 +301,7 @@ fn seed_column_types_are_declared_exactly() {
     );
 }
 
-/// Runs one option-only table copy, the way dbt 2.0 configures it.
+/// Runs one table copy as dbt configures it.
 fn copy_table(
     connection: &mut BigQueryConnection,
     source: &str,
@@ -336,7 +320,6 @@ fn copy_table(
         BigQueryStatementOption::CopyTableWriteDisposition,
         write_disposition,
     );
-    // dbt 2.0 finalizes the operation with an empty query, never SQL.
     statement.set_sql_query("").unwrap();
     let copied = statement.execute_partitions()?;
     let job_id = &copied.schema.metadata()[metadata::QUERY_ID];
@@ -344,8 +327,8 @@ fn copy_table(
     Ok((copied.rows_affected >= 0).then_some(copied.rows_affected))
 }
 
-/// dbt 2.0's `copy_partitions` path: partition-decorated copies, which no SQL statement can
-/// address, plus the whole-table copies its `copy` materialization asks for.
+/// dbt's `copy_partitions` path: partition-decorated copies, which no SQL statement can address,
+/// and the whole-table copies of its `copy` materialization.
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
 fn copies_partitions_and_tables_without_running_a_query() {
@@ -467,7 +450,7 @@ fn seeds_and_copies_without_a_location_run_where_the_dataset_is() {
     let mut connection = connect_with_dataset();
     let csv = TempFile::new(&format!("{seeded}.csv"), SEED_CSV);
 
-    let mut seed = seed_statement(&mut connection, &seeded, &csv, None);
+    let mut seed = seed_statement(&mut connection, &seeded, &csv, &SEED_COLUMNS);
     assert_eq!(seed.execute_update().unwrap(), Some(2));
     assert_eq!(
         copy_table(&mut connection, &seeded, &copied, WriteDisposition::WriteTruncate,).unwrap(),
@@ -654,12 +637,8 @@ fn writes_a_dbt_python_model_source_to_cloud_storage() {
     // dbt 2.0 finalizes the statement with a real, executable query, which must not run.
     statement.set_sql_query("SELECT 1").unwrap();
 
-    // An object write has no row count: `None` here, -1 over the C ABI. The dbt-labs fork says 0.
-    assert_eq!(
-        statement.execute_update().unwrap(),
-        None,
-        "an object write affects an unknown number of rows, not zero"
-    );
+    // An object write has no row count: `None` here, -1 over the C ABI.
+    assert_eq!(statement.execute_update().unwrap(), None);
 
     let (status, metadata) = authenticated_request(reqwest::Method::GET, object_url(&object_name, "")).unwrap();
     assert!(status.is_success(), "HTTP {status}");
@@ -685,8 +664,8 @@ fn writes_a_dbt_python_model_source_to_cloud_storage() {
     );
 }
 
-/// A bucket the caller cannot write to keeps the status Cloud Storage reported, where dbt
-/// 2.0's default driver flattens every python-model failure to UNKNOWN. The bucket never exists.
+/// A bucket the caller cannot write to keeps the status Cloud Storage reported. The bucket never
+/// exists.
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch bucket"]
 fn a_bucket_the_caller_cannot_write_to_reports_the_cloud_storage_status() {
@@ -702,8 +681,7 @@ fn a_bucket_the_caller_cannot_write_to_reports_the_cloud_storage_status() {
     let error = statement.execute_update().unwrap_err();
     assert!(
         matches!(error.status, Status::NotFound | Status::Unauthorized),
-        "a bucket that cannot be written must keep the service's own status, not be flattened \
-         to {:?}: {}",
+        "{:?}: {}",
         error.status,
         error.message
     );
