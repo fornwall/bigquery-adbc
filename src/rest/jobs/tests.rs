@@ -197,6 +197,18 @@ fn a_cancel_uses_refreshed_credentials() {
     tokens.served(2);
 }
 
+/// Each wait is random up to its bound, so the longest of many draws tells the bound.
+#[test]
+fn reruns_of_a_failed_job_wait_longer_each_time() {
+    let (_runtime, mut client) = job_client(crate::test_support::UNREACHABLE_ENDPOINT);
+    client.timing = crate::rest::retry::Timing::default();
+    for (reissues, seconds) in [(0, 1), (1, 4), (2, 8)] {
+        let bound = Duration::from_secs(seconds);
+        let longest = (0..200).map(|_| client.reissue_delay(reissues)).max().unwrap();
+        assert!(longest <= bound && longest > bound / 2, "{reissues}: {longest:?}");
+    }
+}
+
 /// The window opens at the first failure and any answer closes it, so only failures with no answer
 /// between them use it up. A failure that retrying cannot help ends the wait unchanged.
 #[test]
