@@ -103,6 +103,9 @@ def connect(
         database = bigquery_adbc.connect(project="my-project")
 
     The parameters are those of :func:`bigquery_adbc.dbapi.connect`.
+
+    Credentials that are incomplete, or that the authentication type does not
+    use, are reported when a connection is opened on the database.
     """
 
     options: dict[str, _OptionValue] = dict(db_kwargs.items()) if db_kwargs else {}

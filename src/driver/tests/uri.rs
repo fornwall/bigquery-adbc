@@ -128,6 +128,63 @@ fn the_path_is_the_project() {
     }
 }
 
+/// The options set beside a URI can complete it, so this is checked when a connection is opened.
+#[test]
+fn incomplete_or_unused_uri_credentials_name_the_parameter() {
+    for (query, facts) in [
+        ("OAuthType=1", &["AuthCredentials in a URI) is required"][..]),
+        ("OAuthType=2", &["AuthCredentials in a URI) is required"]),
+        ("OAuthType=3", &["AuthClientId in a URI) is required"]),
+        (
+            "OAuthType=3&AuthClientId=secret",
+            &["AuthClientSecret in a URI) is required"],
+        ),
+        (
+            "OAuthType=3&AuthClientId=secret&AuthClientSecret=secret",
+            &["AuthRefreshToken in a URI) is required"],
+        ),
+        (
+            "AuthCredentials=secret",
+            &[
+                "AuthCredentials in a URI) is set but has no effect",
+                "OAuthType in a URI",
+            ],
+        ),
+        (
+            "OAuthType=1&AuthCredentials=secret&AuthRefreshToken=secret",
+            &[
+                "AuthRefreshToken in a URI) is set but has no effect",
+                "OAuthType in a URI",
+            ],
+        ),
+        (
+            "ImpersonateDelegates=secret%40example.com",
+            &["ImpersonateTargetPrincipal in a URI"],
+        ),
+    ] {
+        let database = database_with(&[("uri", &format!("bigquery:///my-project?{query}"))]);
+        let error = database.new_connection().unwrap_err();
+        assert_failure(&error, Status::InvalidArguments, facts);
+        assert_message_omits(&error, &["secret\"", "secret@", "=secret"]);
+    }
+
+    let uri = "bigquery:///my-project?OAuthType=3&AuthClientId=id&AuthClientSecret=secret";
+    for database in initialized(
+        uri,
+        &[
+            ("bigquery.auth.refresh_token", "token"),
+            ("bigquery.allow_untrusted_endpoint", "true"),
+            // A credential requests its first token as it is built.
+            (
+                "bigquery.auth.access_token_endpoint",
+                crate::test_support::UNREACHABLE_ENDPOINT,
+            ),
+        ],
+    ) {
+        database.new_connection().unwrap();
+    }
+}
+
 /// `secret` stands where a credential could be by mistake. A credential with an unencoded `&` goes on
 /// in what looks like the next parameter.
 #[test]

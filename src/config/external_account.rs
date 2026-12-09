@@ -1,9 +1,8 @@
-//! dbt's external OAuth Workload Identity Federation credential source.
+//! Workload identity federation with an identity provider that takes a form POST.
 //!
-//! The identity provider requires a form POST, which Google's JSON `credential_source.url`
-//! cannot describe. The driver supplies that request through Google's subject-token interface;
-//! the SDK's external-account credential handles the STS exchange, impersonation, refresh, and
-//! caching.
+//! The `credential_source` of a Google credential document cannot describe such a request, so the
+//! driver sends it. The auth library does the rest: the exchange at the Security Token Service,
+//! impersonation, refreshing and caching.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -24,6 +23,7 @@ use super::credentials::{base_exchange, scope_list, with};
 use super::endpoints::parse_url;
 use super::{DatabaseConfig, Secret};
 use crate::error::{driver_defect, invalid_argument};
+use crate::options::BigQueryDatabaseOption as O;
 
 /// The two subject-token types the form-POST supplier can produce, the first being the default:
 /// a JWT, or the opaque access token an identity provider such as Okta returns for a
@@ -86,14 +86,14 @@ fn external_account_builder(settings: &DatabaseConfig) -> Result<(ProgrammaticBu
     use ProgrammaticBuilder as Builder;
 
     let config = &settings.external_account;
-    let audience = settings.required(config.audience.as_deref(), "bigquery.auth.external_account.audience")?;
+    let audience = settings.required(config.audience.as_deref(), O::AuthenticationExternalAccountAudience)?;
     let request_url = settings.required(
         config.request_url.as_deref(),
-        "bigquery.auth.external_account.request_url",
+        O::AuthenticationExternalAccountRequestUrl,
     )?;
     let request_data = settings.required(
         config.request_data.as_deref(),
-        "bigquery.auth.external_account.request_data",
+        O::AuthenticationExternalAccountRequestData,
     )?;
     let request_url = parse_request_url(request_url, settings.allow_untrusted_endpoint)?;
     let client = reqwest::Client::builder()

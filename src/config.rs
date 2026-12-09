@@ -107,10 +107,11 @@ impl DatabaseConfig {
     }
 
     /// The value of an option that the selected `bigquery.auth_type` cannot do without.
-    fn required<'a>(&self, value: Option<&'a str>, key: &str) -> Result<&'a str> {
+    fn required<'a>(&self, value: Option<&'a str>, option: BigQueryDatabaseOption) -> Result<&'a str> {
         value.ok_or_else(|| {
             invalid_argument(format!(
-                "BigQuery option {key} is required for bigquery.auth_type {:?}",
+                "BigQuery option {} is required for bigquery.auth_type {:?}",
+                name_in_options_and_uri(option),
                 self.authentication_type.as_str()
             ))
         })
@@ -202,21 +203,30 @@ impl DatabaseConfig {
             if set && !readers.contains(&self.authentication_type) {
                 let readers: Vec<String> = readers.iter().map(|value| format!("{:?}", value.as_str())).collect();
                 return Err(invalid_argument(format!(
-                    "BigQuery option {} is set but has no effect with bigquery.auth_type {:?}; unset it, or set \
-                     bigquery.auth_type to {}",
-                    option.as_str(),
+                    "BigQuery option {} is set but has no effect with bigquery.auth_type {:?}; unset it, or set {} to {}",
+                    name_in_options_and_uri(option),
                     self.authentication_type.as_str(),
+                    name_in_options_and_uri(O::AuthenticationType),
                     or_list(&readers),
                 )));
             }
         }
         if impersonation.target_principal.is_none() && impersonation.is_configured() {
-            return Err(invalid_argument(
-                "BigQuery options bigquery.impersonate.delegates and bigquery.impersonate.lifetime require \
-                 bigquery.impersonate.target_principal, the service account to impersonate",
-            ));
+            return Err(invalid_argument(format!(
+                "BigQuery options bigquery.impersonate.delegates and bigquery.impersonate.lifetime require {}, the \
+                 service account to impersonate",
+                name_in_options_and_uri(O::ImpersonationTargetPrincipal)
+            )));
         }
         Ok(())
+    }
+}
+
+/// An option's key, and the parameter that a caller who only set a URI knows it by.
+fn name_in_options_and_uri(option: BigQueryDatabaseOption) -> String {
+    match crate::driver::uri_parameter(option) {
+        Some(parameter) => format!("{} ({parameter} in a URI)", option.as_str()),
+        None => option.as_str().to_owned(),
     }
 }
 

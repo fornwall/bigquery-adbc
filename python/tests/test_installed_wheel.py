@@ -202,12 +202,12 @@ def test_native_database_secrets_are_write_only() -> None:
         ),
         pytest.param(
             "bigquery:///my-project-123?OAuthType=1",
-            "bigquery.auth.credentials is required",
+            r"AuthCredentials in a URI\) is required",
             id="missing-service-account-credentials",
         ),
         pytest.param(
             "bigquery:///my-project-123?OAuthType=3&AuthClientId=client-id",
-            "bigquery.auth.client_secret is required",
+            r"AuthClientSecret in a URI\) is required",
             id="incomplete-user-oauth",
         ),
     ],

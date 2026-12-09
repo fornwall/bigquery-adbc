@@ -111,8 +111,8 @@ fn a_missing_credential_option_is_named() {
             let mut options = vec![("bigquery.auth_type", authentication_type)];
             options.extend(required.iter().filter(|(key, _)| key != missing));
             let error = connect(&options).unwrap_err();
-            let required = format!("{missing} is required for bigquery.auth_type {authentication_type:?}");
-            assert_failure(&error, Status::InvalidArguments, &[&required]);
+            let required = format!("is required for bigquery.auth_type {authentication_type:?}");
+            assert_failure(&error, Status::InvalidArguments, &[missing, &required]);
             assert_message_omits(&error, &["hunter2"]);
         }
     }

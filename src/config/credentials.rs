@@ -17,7 +17,7 @@ use super::exchange::token_exchange;
 use super::external_account::external_account_credentials;
 use super::{ClientConfiguration, DatabaseConfig};
 use crate::error::{CredentialLayer, invalid_argument};
-use crate::options::AuthenticationType;
+use crate::options::{AuthenticationType, BigQueryDatabaseOption as O};
 
 impl ClientConfiguration {
     pub(crate) fn build(settings: &DatabaseConfig) -> Result<Self> {
@@ -87,9 +87,9 @@ fn user_credentials(settings: &DatabaseConfig) -> Result<Credentials> {
     let user = &settings.user_authentication;
     let document = json!({
         "type": "authorized_user",
-        "client_id": settings.required(user.client_id.as_deref(), "bigquery.auth.client_id")?,
-        "client_secret": settings.required(user.client_secret.as_deref(), "bigquery.auth.client_secret")?,
-        "refresh_token": settings.required(user.refresh_token.as_deref(), "bigquery.auth.refresh_token")?,
+        "client_id": settings.required(user.client_id.as_deref(), O::AuthenticationClientId)?,
+        "client_secret": settings.required(user.client_secret.as_deref(), O::AuthenticationClientSecret)?,
+        "refresh_token": settings.required(user.refresh_token.as_deref(), O::AuthenticationRefreshToken)?,
         "token_uri": user.access_token_endpoint.as_deref(),
     });
     let rebuilt = settings.clone();
@@ -134,7 +134,7 @@ struct StaticToken {
 }
 
 fn static_token_credentials(settings: &DatabaseConfig) -> Result<Credentials> {
-    let token = settings.required(settings.access_token.as_deref(), "bigquery.auth.access_token")?;
+    let token = settings.required(settings.access_token.as_deref(), O::AuthenticationAccessToken)?;
     let header = |value: &str, key: &str| {
         HeaderValue::from_str(value).map_err(|_| {
             invalid_argument(format!(

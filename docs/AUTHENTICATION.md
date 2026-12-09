@@ -213,8 +213,9 @@ REST endpoint, always over HTTPS.
   `%2B` because `+` means a space.
 - An unknown or repeated parameter returns `INVALID_ARGUMENT`. So do user information
   (`user@host`), a fragment and extra path segments. An empty parameter counts as unset.
-- Options set alongside a URI override it, and can supply a secret that the URI leaves out. Whether
-  the credentials are complete is checked when a connection opens.
+- Options set alongside a URI override it, and can supply a secret that the URI leaves out. For that
+  reason a missing credential parameter, or one that the `OAuthType` does not use, is reported when a
+  connection opens and not when the URI is set. The error names the parameter and its option.
 - Setting the `uri` option again discards the earlier configuration.
 - Reading the `uri` option back returns it with its credentials redacted.
 

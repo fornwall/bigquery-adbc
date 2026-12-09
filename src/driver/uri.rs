@@ -27,6 +27,12 @@ const PARAMETERS: [(&str, O); 12] = [
     ("ImpersonateLifetime", O::ImpersonationLifetime),
 ];
 
+/// The query parameter that sets `option`, if one does.
+pub(crate) fn uri_parameter(option: O) -> Option<&'static str> {
+    let (name, _) = PARAMETERS.into_iter().find(|(_, candidate)| *candidate == option)?;
+    Some(name)
+}
+
 /// The options a URI stands for. The project, endpoint and authentication type are always there.
 pub(super) fn parse_uri(uri: &str) -> Result<Vec<(O, String)>> {
     const SCHEME: &str = "bigquery://";
@@ -119,7 +125,10 @@ fn authentication_type(value: &str) -> Result<AuthenticationType> {
         "1" => Ok(AuthenticationType::JsonCredentialFile),
         "2" => Ok(AuthenticationType::JsonCredentialString),
         "3" => Ok(AuthenticationType::UserAuthentication),
-        _ => Err(invalid_argument("BigQuery URI OAuthType must be 0, 1, 2, or 3")),
+        _ => Err(invalid_argument(
+            "BigQuery URI OAuthType must be 0, 1, 2, or 3, which stand for bigquery.auth_type \"app_default_credentials\", \
+             \"json_credential_file\", \"json_credential_string\", and \"user_authentication\"",
+        )),
     }
 }
 

@@ -21,7 +21,7 @@ use super::endpoints::{Receiver, has_plain_authority};
 use super::external_account::impersonation_principal;
 use crate::error::{CREDENTIAL_TYPES, error, invalid_argument, unreadable_file};
 use crate::identifiers::ProjectIdentifier;
-use crate::options::{AuthenticationType, CredentialsType, StringEnum as _};
+use crate::options::{AuthenticationType, BigQueryDatabaseOption as O, CredentialsType, StringEnum as _};
 
 /// The largest credential document, and the largest subject-token file a URI may name. Both are a
 /// few KiB; the limit keeps a path such as `/dev/zero` from filling memory.
@@ -30,7 +30,7 @@ const FILE_LIMIT: u64 = 1024 * 1024;
 /// The credentials `bigquery.auth.credentials` describes, and the service account they act as, if
 /// the document names one.
 pub(super) fn json_credentials(settings: &DatabaseConfig) -> Result<(Credentials, Option<Arc<str>>)> {
-    let configured = settings.required(settings.credentials.as_deref(), "bigquery.auth.credentials")?;
+    let configured = settings.required(settings.credentials.as_deref(), O::AuthenticationCredentials)?;
     let parsed = if settings.authentication_type == AuthenticationType::JsonCredentialFile {
         let text = read_file(Path::new(configured), settings.credentials_from_uri).map_err(|source| {
             unreadable_file(
