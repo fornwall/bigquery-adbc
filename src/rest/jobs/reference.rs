@@ -1,0 +1,137 @@
+//! The identity of a BigQuery job, in requests and in the service's answers.
+
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use adbc_core::error::Result;
+
+use crate::error::{invalid_data, job_name};
+use crate::identifiers::ProjectIdentifier;
+use crate::rest::rejection::reason_message;
+
+/// A BigQuery job identity chosen before submission.
+///
+/// A caller-chosen ID lets a submission be retried after an ambiguous failure without duplicating
+/// the job. Each new execution needs a fresh ID from [`next_identity`]; only the caller knows when
+/// one begins.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct JobReference {
+    #[serde(default)]
+    pub(crate) project_id: String,
+    #[serde(default)]
+    pub(crate) job_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) location: Option<String>,
+}
+
+impl JobReference {
+    pub(crate) fn new(project_id: &str, location: Option<&str>, job_id: String) -> Self {
+        Self {
+            project_id: project_id.to_owned(),
+            job_id,
+            location: location.filter(|location| !location.is_empty()).map(ToOwned::to_owned),
+        }
+    }
+
+    /// Checks that `returned`, the job reference in `response`, names this job, and returns the
+    /// canonical identity. Later requests use that identity, so a mismatch is caught here.
+    pub(crate) fn confirm(&self, returned: Option<&Self>, response: &str) -> Result<Self> {
+        let returned = returned.ok_or_else(|| invalid_data(format!("{response} contains no job reference")))?;
+        if returned.project_id.is_empty() || returned.job_id.is_empty() {
+            return Err(invalid_data(format!(
+                "{response} contains an incomplete job reference {}",
+                job_name(returned)
+            )));
+        }
+        if !self.matches_identity(returned) {
+            return Err(invalid_data(format!(
+                "{response} names job {}, but the request was for job {}",
+                job_name(returned),
+                job_name(self)
+            )));
+        }
+        let mut confirmed = self.clone();
+        confirmed.project_id.clone_from(&returned.project_id);
+        confirmed.with_location(returned.location.as_deref(), response)
+    }
+
+    /// Matches the project and job ID; locations are checked separately.
+    pub(crate) fn matches_identity(&self, returned: &Self) -> bool {
+        self.job_id == returned.job_id && matches_project(&self.project_id, &returned.project_id)
+    }
+
+    /// Adopts `location`, which `response` names for this job: a location BigQuery inferred is
+    /// kept, and one that differs from this reference's only in case is the same one.
+    pub(crate) fn with_location(mut self, location: Option<&str>, response: &str) -> Result<Self> {
+        let Some(location) = location else {
+            return Ok(self);
+        };
+        if location.is_empty() {
+            return Err(invalid_data(format!(
+                "{response} names an empty location for job {}",
+                job_name(&self)
+            )));
+        }
+        if let Some(requested) = self.location.as_deref()
+            && !requested.eq_ignore_ascii_case(location)
+        {
+            return Err(invalid_data(format!(
+                "{response} names location {location} for job {}, but the request was for \
+                 location {requested}",
+                job_name(&self)
+            )));
+        }
+        self.location = Some(location.to_owned());
+        Ok(self)
+    }
+}
+
+/// An authenticated response can resolve a project number to its textual ID. Once resolved,
+/// later responses must name that exact project; a different number is never an alias.
+pub(super) fn matches_project(requested: &str, returned: &str) -> bool {
+    let is_number = |value: &str| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit());
+    requested == returned
+        || (is_number(requested) && !is_number(returned) && ProjectIdentifier::try_new(returned).is_some())
+}
+
+static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// A process-unique request or job ID: `prefix` plus 32 hex digits. `RandomState` is seeded per
+/// thread from the OS; the process ID is hashed too, so a child forked after initialization, which
+/// inherits the seed and the counter, does not repeat its parent's IDs. The counter half keeps IDs
+/// distinct within a process.
+pub(crate) fn next_identity(prefix: &str) -> String {
+    let sequence = ID_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut hash = RandomState::new().build_hasher();
+    hash.write_u32(std::process::id());
+    hash.write_u64(sequence);
+    format!("{prefix}{:016x}{sequence:016x}", hash.finish())
+}
+
+/// The job in `project_id` a 409 says already exists, with its location.
+///
+/// BigQuery names it only in the message, as `Already Exists: Job project:location.job`, so any
+/// other wording names no job.
+pub(super) fn duplicate_in(body: &[u8], project_id: &str) -> Option<JobReference> {
+    let message = reason_message(body, "duplicate")?;
+    let (returned_project, job) = message.strip_prefix("Already Exists: Job ")?.rsplit_once(':')?;
+    if !matches_project(project_id, returned_project) {
+        return None;
+    }
+    let (location, job_id) = job.split_once('.')?;
+    let valid = |part: &str, also: u8| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == also)
+    };
+    (valid(location, b'-') && valid(job_id, b'_'))
+        .then(|| JobReference::new(returned_project, Some(location), job_id.to_owned()))
+}
+
+/// [`duplicate_in`], when the 409 names exactly `reference`'s job.
+pub(crate) fn duplicate(body: &[u8], reference: &JobReference) -> Option<JobReference> {
+    duplicate_in(body, &reference.project_id).filter(|job| job.job_id == reference.job_id)
+}

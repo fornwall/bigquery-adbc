@@ -30,7 +30,7 @@ use crate::test_support::http::{
 use crate::test_support::identifiers::project;
 
 const MAX_ATTEMPTS: usize = crate::rest::retry::MAX_ATTEMPTS as usize;
-const MAX_RECONCILIATION_ATTEMPTS: usize = super::MAX_RECONCILIATION_ATTEMPTS as usize;
+const MAX_RECONCILIATION_ATTEMPTS: usize = super::submission::MAX_RECONCILIATION_ATTEMPTS as usize;
 
 /// A long backoff for the test that cancels a submission during backoff; cancellation cuts it
 /// short. `cancellation_during_ambiguous_retry_backoff_confirms_the_requested_identity` explains
@@ -549,7 +549,7 @@ fn a_lost_regional_job_is_recovered_from_a_later_list_page() {
         let lower_bound = |time: SystemTime| {
             time.duration_since(UNIX_EPOCH)
                 .unwrap()
-                .saturating_sub(super::JOB_SEARCH_CLOCK_SKEW)
+                .saturating_sub(super::submission::JOB_SEARCH_CLOCK_SKEW)
                 .as_millis()
         };
         assert!((lower_bound(before)..=lower_bound(after)).contains(&earliest));
@@ -583,9 +583,9 @@ fn a_failed_location_listing_reports_that_the_job_may_still_run() {
     }
 }
 
-fn unlocated_submission(client: JobClient) -> super::InferredSubmission {
+fn unlocated_submission(client: JobClient) -> super::submission::InferredSubmission {
     let request = request("lost-job", None, false);
-    super::InferredSubmission {
+    super::submission::InferredSubmission {
         client,
         operation: None,
         reference: request.reference,
@@ -617,17 +617,17 @@ fn a_listed_job_fetch_failure_keeps_the_recovered_identity() {
 
 #[test]
 fn a_location_search_bounds_repeated_pagination_tokens() {
-    let (endpoint, captured) =
-        capture_requests_responding(usize::try_from(super::MAX_JOB_SEARCH_PAGES).unwrap(), |_| {
-            Some(ok(json!({"nextPageToken": "repeated"})))
-        });
+    let (endpoint, captured) = capture_requests_responding(
+        usize::try_from(super::submission::MAX_JOB_SEARCH_PAGES).unwrap(),
+        |_| Some(ok(json!({"nextPageToken": "repeated"}))),
+    );
     let (runtime, client) = job_client(&endpoint);
     let failure = runtime
         .block_on(unlocated_submission(client).locate_by_listing())
         .unwrap_err()
         .failure;
     assert_failure(&failure, Status::IO, &["jobs.list exceeded the page limit"]);
-    captured.served(usize::try_from(super::MAX_JOB_SEARCH_PAGES).unwrap());
+    captured.served(usize::try_from(super::submission::MAX_JOB_SEARCH_PAGES).unwrap());
 }
 
 #[test]
@@ -657,7 +657,10 @@ fn a_location_search_deadline_includes_credentials_and_all_pages() {
         }
         let failure = search.await.unwrap_err().failure;
         assert_failure(&failure, Status::Timeout, &["job location search deadline exceeded"]);
-        assert_eq!(tokio::time::Instant::now() - start, super::JOB_SEARCH_TIMEOUT);
+        assert_eq!(
+            tokio::time::Instant::now() - start,
+            super::submission::JOB_SEARCH_TIMEOUT
+        );
     });
     captured.served(1);
 }
