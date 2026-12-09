@@ -138,14 +138,20 @@ cargo test --locked --all-features --lib ffi::roundtrip:: -- --ignored
 | Numeric project IDs | `scripts/run-one-live-test.sh numeric_project_identifiers_work_for_queries_metadata_and_copies`, with `BIGQUERY_ADBC_PROJECT_NUMBER` set |
 | Recreating a table quickly | `scripts/run-one-live-test.sh bulk_ingests_after_rapid_table_recreation`. It can fail because BigQuery [remembers the old table](https://issuetracker.google.com/issues/553199047). |
 
-The [Python tests](#python-package) and the client suites have their own runners:
+`scripts/run-client-tests.sh` builds the driver and runs the tests of one client. It passes other
+arguments on to the test program:
 
-| Suite | What it covers |
-| --- | --- |
-| [ADBC C++ validation](integration/adbc-validation/README.md) | Conformance to the ADBC C interface |
-| [Driver Foundry](integration/foundry-validation/README.md) | The suite that other ADBC drivers are tested with |
-| [DuckDB](integration/duckdb/README.md) | DuckDB's ADBC extension |
-| [dbt](integration/dbt/README.md) | A dbt project |
+```sh
+scripts/run-client-tests.sh duckdb tests/test_write.py
+```
+
+| Suite | Name | What it covers |
+| --- | --- | --- |
+| [Python](#python-package) | `python` | The Python package |
+| [ADBC C++ validation](integration/adbc-validation/README.md) | `adbc` | Conformance to the ADBC C interface |
+| [Driver Foundry](integration/foundry-validation/README.md) | `foundry` | The suite that other ADBC drivers are tested with |
+| [DuckDB](integration/duckdb/README.md) | `duckdb` | DuckDB's ADBC extension |
+| [dbt](integration/dbt/README.md) | Has its own runner | A dbt project |
 
 ## BigQuery emulator
 
