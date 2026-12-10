@@ -1040,6 +1040,27 @@ fn an_append_into_a_snapshot_is_refused() {
     );
 }
 
+/// Only a 404 means that the target does not exist. `create` looks up nothing.
+#[test]
+fn a_refused_lookup_ends_the_ingest() {
+    for mode in [IngestMode::Append, IngestMode::CreateAppend, IngestMode::Replace] {
+        let denied = (403, error_body("accessDenied", "Access Denied"));
+        let (outcome, requests, storage) = ingest_against_mocks(
+            vec![denied, ok(json!({})), ddl_answer()],
+            MockPlan::default(),
+            mode,
+            reading(one_id_batch()),
+        );
+        assert_failure(
+            &outcome.unwrap_err(),
+            Status::Unauthorized,
+            &["failed to inspect BigQuery ingest target project.dataset.events"],
+        );
+        assert_eq!(methods(&requests), ["GET"], "{mode:?}");
+        assert_eq!(storage.write_calls(), (0, 0), "{mode:?}");
+    }
+}
+
 /// An append reads its target before its rows, so a target it cannot write into is reported
 /// before the bound stream is read: the reader here fails if it is ever asked for a batch.
 #[test]
