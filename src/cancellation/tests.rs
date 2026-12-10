@@ -323,7 +323,8 @@ fn only_superseding_operations_are_superseded() {
     assert!(first.check().is_ok());
     assert!(second.check().is_ok());
 
-    // Cancel ends every live operation, not just the most recent one.
+    // Cancel ends every live operation, not just the most recent one, even after another finished.
+    cancellation.begin_concurrent().finish();
     OperationCancelHandle(cancellation.clone()).try_cancel().unwrap();
     for operation in [&first, &second, &later] {
         assert_status(operation.check(), Status::Cancelled);

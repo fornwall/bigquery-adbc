@@ -185,6 +185,7 @@ fn a_polled_result_fetches_its_final_statistics() {
         ]
     );
     drop(reader);
+    assert_progress(&statement, 1536.0);
 
     let requests = requests.served(3);
     assert_eq!(job_gets(&requests), 1);

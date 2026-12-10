@@ -224,6 +224,32 @@ fn every_statement_option_round_trips() {
 }
 
 #[test]
+fn adbc_statement_options_round_trip() {
+    let bind_by_name = || OptionStatement::Other(crate::options::OPTION_BIND_BY_NAME.to_owned());
+    let mut statement = test_statement();
+    for (option, default, value) in [
+        (bind_by_name(), Some("false"), "true"),
+        (
+            OptionStatement::IngestMode,
+            Some("adbc.ingest.mode.create"),
+            "adbc.ingest.mode.append",
+        ),
+        (OptionStatement::TargetTable, None, "events"),
+        (OptionStatement::TargetCatalog, None, "data-project"),
+        (OptionStatement::TargetDbSchema, None, "data_set"),
+    ] {
+        assert_string_option(&statement, option.clone(), default);
+        set_option(&mut statement, option.clone(), value);
+        assert_string_option(&statement, option, Some(value));
+    }
+
+    // These two options are one setting.
+    assert_eq!(option_string(&statement, BqOption::ParameterMode), "named");
+    set_option(&mut statement, bind_by_name(), "false");
+    assert_eq!(option_string(&statement, BqOption::ParameterMode), "positional");
+}
+
+#[test]
 fn statement_options_clear_to_their_defaults() {
     let mut statement = test_statement();
     assert_eq!(statement.context.location.as_deref(), Some("EU"));

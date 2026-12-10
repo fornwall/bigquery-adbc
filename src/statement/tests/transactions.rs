@@ -337,10 +337,15 @@ fn a_lazy_row_joins_the_next_transaction() {
 
         assert_eq!(reader.next().unwrap().unwrap().num_rows(), 1);
         assert!(reader.next().is_none());
+        let requests = requests.join().unwrap();
         assert_eq!(
-            sql_of(&requests.join().unwrap()),
+            sql_of(&requests),
             ["SELECT ? AS value", "BEGIN TRANSACTION", "SELECT ? AS value"]
         );
+        // Outside the session a row would not be part of the transaction.
+        for row in [&requests[0], &requests[2]] {
+            assert_eq!(row.body["connectionProperties"], in_session("bound-session"));
+        }
         assert!(matches!(
             statement.transaction.begin_query().unwrap(),
             QueryTransaction::Active(_)

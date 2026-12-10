@@ -1,4 +1,5 @@
-//! Results that do not fit in their first page, when the read session for them is refused.
+//! Results that do not fit in their first page and are read over REST, because the read session is
+//! refused or Storage Read is turned off.
 
 use super::*;
 use crate::options::BigQueryDatabaseOption;
@@ -54,9 +55,16 @@ fn answer(request: &CapturedRequest, too_large: Option<usize>, refused_query: &m
     completed_job("job_pages", page)
 }
 
-/// Reads the result from a query or from its partition, with its read session refused. Returns
-/// the rows, the failure that ended them, and the pages asked for.
-fn read(partition: bool, too_large: Option<usize>, requests: usize) -> (Vec<i64>, Option<String>, Vec<(usize, usize)>) {
+/// The rows of a result, the failure that ended them, and the pages asked for.
+type Outcome = (Vec<i64>, Option<String>, Vec<(usize, usize)>);
+
+/// Reads the result from a query or from its partition, with its read session refused.
+fn read(partition: bool, too_large: Option<usize>, requests: usize) -> Outcome {
+    read_with(true, partition, too_large, requests)
+}
+
+/// [`read`], but the statement turns Storage Read off unless `storage_read`.
+fn read_with(storage_read: bool, partition: bool, too_large: Option<usize>, requests: usize) -> Outcome {
     let runtime = crate::runtime::new_runtime().unwrap();
     let storage = StorageMock::start(
         &runtime,
@@ -76,6 +84,7 @@ fn read(partition: bool, too_large: Option<usize>, requests: usize) -> (Vec<i64>
     );
     let mut statement = connection.new_statement().unwrap();
     statement.set_sql_query("SELECT n FROM t").unwrap();
+    set_option(&mut statement, BqOption::UseStorageApiDisabledClient, !storage_read);
 
     let reader = if partition {
         let result = statement.execute_partitions().unwrap();
@@ -93,8 +102,8 @@ fn read(partition: bool, too_large: Option<usize>, requests: usize) -> (Vec<i64>
     }
     assert_eq!(
         storage.session_user_agents().len(),
-        1,
-        "Storage Read was not tried first"
+        usize::from(storage_read),
+        "Storage Read was not tried as often as expected"
     );
     let pages = server.served(requests).iter().filter_map(requested_page).collect();
     (rows, failure, pages)
@@ -115,6 +124,14 @@ fn a_refused_read_session_goes_on_over_rest() {
     assert_eq!(failure, None);
     assert_eq!(pages, [(0, 0), (0, 1_000), (1_000, 100_000)]);
     assert!(rows == every_row, "the partition returned {} rows", rows.len());
+}
+
+/// The connection that reads this partition would use Storage Read.
+#[test]
+fn a_partition_keeps_the_options_of_its_statement() {
+    let (rows, failure, _) = read_with(false, true, None, 4);
+    assert_eq!(failure, None);
+    assert_eq!(rows.len(), ROWS);
 }
 
 /// REST cannot return a row over 20 MiB. One after the first page ends the result with an error

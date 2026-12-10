@@ -103,7 +103,10 @@ fn a_cluster_model_runs_one_pyspark_job() {
     let (endpoint, captured) = capture_requests(vec![running(JOB_OPERATION), ok(done)]);
 
     let mut statement = submit(&endpoint, Submission::ClusterJob, "86400");
-    assert_eq!(execute_option_only(&mut statement), (-1, Some("job-7".to_owned())));
+    let result = statement.execute_partitions().unwrap();
+    assert!(result.partitions.is_empty());
+    assert_eq!(result.rows_affected, -1);
+    assert_eq!(result.schema.metadata()[crate::metadata::QUERY_ID], "job-7");
 
     let requests = captured.served(2);
     assert_eq!(

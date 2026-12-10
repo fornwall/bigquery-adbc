@@ -225,6 +225,21 @@ fn rows_at_hand_do_not_wait_for_the_next_page() {
     }
 }
 
+/// An error names a row by its place in the whole result, not in its page or batch.
+#[test]
+fn a_bad_value_is_named_by_its_result_row() {
+    let page = json!({"jobComplete": true, "rows": [{"f": [{"v": "1"}]}, {"f": [{"v": "x"}]}]});
+    let (endpoint, captured) = capture_requests(vec![ok(page)]);
+    let (runtime, client) = job_client(&endpoint);
+    let pager = pager(client, (0..=BATCH_SIZE).map(row).collect(), Some("next"));
+    let (sink, _batches) = ResultSink::for_test_reading(integer_schema());
+    let failure = runtime
+        .block_on(deliver_pages(pager, sink, QueryResultOptions::default()))
+        .unwrap_err();
+    assert!(failure.to_string().contains("row 1026"), "{failure}");
+    captured.served(1);
+}
+
 /// A started blocking conversion stops cooperatively when its tasks are dropped or its operation
 /// is cancelled, and a cancelled one reports no batch.
 #[test]
