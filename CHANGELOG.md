@@ -33,13 +33,26 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 ### Fixed
 
+- If BigQuery refuses to commit a bulk ingest after an earlier attempt got no answer, the error says
+  that the outcome is unknown. It used to say that no rows were written and that the ingest could be
+  retried, but a retry could have written every row twice.
+- DML that succeeded is no longer reported as failed when reading its results is denied.
+- With credentials of another universe, such as a sovereign cloud, and no
+  `bigquery.storage_endpoint`, bulk ingest and its dry run are refused before the table is created
+  or replaced. A `replace` could lose the old rows first. Large results are read over REST instead
+  of failing. The `GOOGLE_CLOUD_UNIVERSE_DOMAIN` environment variable no longer has an effect.
+- A failed statement no longer blocks a manual transaction. Further SQL is refused only if the
+  statement may have ended the transaction or may still be running.
+- Storage Read and bulk ingest follow `HTTPS_PROXY`, `NO_PROXY` and the system's proxy settings, as
+  other requests do. They always connected directly, which fails on a network that requires a proxy.
+  Endpoints with `http://` and private Google API hosts, such as `restricted.googleapis.com`, are
+  still reached directly.
+- If the Storage endpoint answers with an HTTP 403 or 404 page, as it can behind a firewall, large
+  results are read over REST instead of failing.
 - A dbt profile without `scopes` works with an ordinary `gcloud auth application-default login`.
   User credentials from Application Default Credentials or a JSON document no longer request the
   scopes in `bigquery.impersonate.scopes`, which dbt sends on every connection.
 - When Google refuses the configured OAuth scopes, the error lists them.
-- A failed statement no longer blocks a manual transaction. Further SQL is refused only if the
-  statement may have ended the transaction or may still be running.
-- DML that succeeded is no longer reported as failed when reading its results is denied.
 - `GetStatistics` could report an old row count or modification time as exact for seconds, or more
   than a minute, after a write. Every statistic is now marked as approximate, and the row count is
   always a floating-point value, as ADBC requires. DuckDB can use such counts to plan queries.
@@ -64,6 +77,12 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   up to about 1.5 s longer. With Storage Read turned off, results larger than the first page took up
   to 0.7 s longer. See the
   [measurements](https://github.com/fornwall/bigquery-adbc/blob/main/docs/PERFORMANCE.md#first-page).
+- Build options and faster decompression reduce the CPU time for decoding results in benchmarks, by
+  48% to 65% for Storage Read and by 15% for REST.
+- Storage Read and bulk ingest survive an outage of about a minute instead of a few seconds. A read
+  that receives no more data fails after at most about 8 minutes instead of 62.
+- If you cancel a bulk ingest while it finishes its upload, the call takes at most about 10 seconds
+  to return, instead of a minute. A commit that was already sent is still awaited, but not repeated.
 - If you cancel while a job is being submitted, the submission finishes in the background and the
   driver then cancels the job, whatever kind of job it is. If the program exits right after the
   cancellation, the job can keep running.
@@ -88,19 +107,25 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - Application Default Credentials files can be at most 1 MiB, like other credential files. The path
   of a credential file is no longer limited to 4,096 bytes.
 - Endpoint options read back normalized, with a lowercase host and no default port. Token URLs that
-  are malformed or contain user information, even empty as in `https://@host`, are refused when they
-  are set.
+  are malformed, have an impossible host such as `a,b`, or contain user information, even empty as
+  in `https://@host`, are refused when they are set.
+- Errors from Storage Read and bulk ingest include BigQuery's `StorageError` as a
+  [detail](https://github.com/fornwall/bigquery-adbc/blob/main/docs/ERRORS.md#details), and their
+  status takes it into account. Errors about rejected rows no longer repeat `FIELDS_ERROR`, the only
+  code there is.
+- Bulk ingest requests carry the driver's user agent and `bigquery.user_agent`, as others do.
+- `GetInfo` reports `v2`, the version of the BigQuery API, as the vendor version instead of the
+  version of a Google library.
 - C: the error for malformed bound data says "bind schema is invalid", "bind values are invalid" or
   "bound stream returned an invalid batch".
 - C: a panic while reading a result stream returns `EIO` instead of `EINVAL`.
 - TLS uses aws-lc-rs in place of *ring*, which rustls deprecated, and prefers the post-quantum
   `X25519MLKEM768` key exchange. A rustls provider that a Rust program installs first is still used.
-- New build options make the x86-64 Linux library about 9% smaller, which makes up for the size of
-  aws-lc-rs. In exchange, a TLS handshake takes up to 0.1 ms more CPU time and signing a service
-  account token 0.17 ms more. See the
+- The x86-64 Linux library is 14% smaller. The driver has its own client for the Storage APIs in
+  place of the `google-cloud-bigquery` crate, and new build options make up for most of the size of
+  aws-lc-rs. The options cost up to 0.1 ms of CPU time for a TLS handshake and 0.17 ms for signing a
+  service account token. See the
   [measurements](https://github.com/fornwall/bigquery-adbc/blob/main/docs/BINARY-SIZE.md#build-options).
-- Build options and faster decompression reduce the CPU time for decoding results in benchmarks, by
-  48% to 65% for Storage Read and by 15% for REST.
 - Patched dbt is built from dbt main at `27e9c3d174`. With `BIGQUERY_ADBC_USE_DBT_DRIVER=1` it now
   selects dbt's Foundry BigQuery driver, as stock dbt does, unless `DBT_ADBC_BIGQUERY_USE_FOUNDRY=0`
   is also set.
