@@ -1,8 +1,11 @@
 //! The retry classification and the schedules, pinned against the tables they depend on.
 
+use std::collections::HashSet;
+use std::time::Duration;
+
 use adbc_core::error::Status;
 
-use super::{MAX_ATTEMPTS, RATE_LIMIT_REASONS, RetryClass, Timing, retry_class};
+use super::{MAX_ATTEMPTS, RATE_LIMIT_REASONS, RetryClass, Schedule, Timing, retry_class};
 
 /// 403 pacing depends on [`RATE_LIMIT_REASONS`] agreeing with `service_status` in `crate::error`,
 /// which sets the status [`retry_class`] checks first. Every rate-limit reason must refine to a
@@ -199,5 +202,17 @@ fn retry_schedules_reach_their_maximum_and_end() {
             (total - window).abs() < 0.001,
             "the {name} schedule spends at most {total} s, not the documented {window} s"
         );
+    }
+}
+
+/// Calls that one outage broke must not all be repeated at once, so each wait is drawn anew, below a
+/// limit that doubles up to the maximum.
+#[test]
+fn retry_waits_are_spread_below_a_doubling_limit() {
+    let schedule = Schedule::new(Duration::from_millis(250), Duration::from_secs(1), 2.0);
+    for (failures, limit) in [(1, 250), (2, 500), (3, 1_000), (4, 1_000)] {
+        let waits: HashSet<Duration> = (0..32).map(|_| schedule.delay(failures)).collect();
+        let longest = waits.iter().max().unwrap();
+        assert!(waits.len() > 1 && *longest <= Duration::from_millis(limit), "{waits:?}");
     }
 }

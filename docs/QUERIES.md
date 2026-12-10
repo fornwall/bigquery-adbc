@@ -193,10 +193,12 @@ own. The page being downloaded, batches being converted and batches you hold com
 
 ### Stalled streams
 
-Opening a Storage Read session is retried for up to a minute. A stream that breaks is reopened where
-it stopped. It counts as broken after 55 seconds on a dead connection, or after two minutes in which
-it should be delivering data but is silent. Five failures in a row end the read. If the service was
-silent each time, the read returns `TIMEOUT` after about 10 minutes.
+Opening a Storage Read session is retried for up to a minute. A stream that breaks continues where
+it stopped, if BigQuery delivers rows again within about a minute, or within four attempts if those
+take longer. Each interruption gets this anew, so a long read survives many of them. A stream counts
+as broken after 55 seconds on a dead connection, or after two minutes in which it should be
+delivering data but is silent. If no rows arrive, the read fails after at most about 5 minutes of
+silence, or 8 minutes if the stream keeps breaking.
 
 ## Partitioned results
 

@@ -5,7 +5,7 @@
 //! its job metadata, avoiding a separate lookup here. See [`reshape`](mod@reshape).
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use adbc_core::error::{Result, Status};
 use arrow_array::RecordBatchReader;
@@ -21,22 +21,13 @@ use crate::pipeline::{ProducerTask, ResultSink, spawn_result_reader, task_failur
 use crate::rest::jobs::JobReference;
 use crate::rest::metadata::TableId;
 use crate::rest::model::TableReference;
-use crate::rest::retry::Schedule;
 use crate::runtime::SharedRuntime;
-use crate::storage_api::{ReadRowsResponse, ReadSession, ReadStream, RowStream, RpcError, StorageClient, retrying};
+use crate::storage_api::{
+    ReadRowsResponse, ReadSession, ReadStream, Retries, RowStream, RpcError, StorageClient, retrying,
+};
 use reshape::{ReshapePlan, reshape, reshape_plans};
 
 mod reshape;
-
-/// Consecutive resume attempts allowed; a response carrying rows resets the allowance.
-const READ_ROWS_RESUME_ATTEMPTS: u32 = 4;
-/// Full-jitter exponential backoff, as the REST retries use, so the streams of a parallel read
-/// that one outage broke do not all reopen at once: up to 250 ms, doubling to at most 2 s.
-const READ_ROWS_RESUME_BACKOFF: Schedule = Schedule::new(Duration::from_millis(250), Duration::from_secs(2), 2.0);
-
-/// Aggregate backoff limit across all resumes. Once spent, retries proceed immediately;
-/// the consecutive-failure limit still stops streams that make no progress.
-const READ_ROWS_RESUME_DELAY_BUDGET: Duration = Duration::from_secs(30);
 
 /// How many streams to request. The service may grant fewer depending on table size.
 ///
@@ -290,8 +281,8 @@ where
     Opening: Future<Output = std::result::Result<RowStream, RpcError>>,
 {
     let mut offset = 0_i64;
-    let mut budget = ResumeBudget::new();
-    let Some(mut responses) = open_with_resumes(|| open(offset), sink, &mut budget, None).await? else {
+    let mut retries = None;
+    let Some(mut responses) = open_with_resumes(|| open(offset), sink, &mut retries, None).await? else {
         return Ok(());
     };
     loop {
@@ -309,7 +300,7 @@ where
             biased;
             () = sink.cancellation.cancelled() => Ok(None),
             () = sender.closed() => Ok(None),
-            response = next_response(&mut responses, sink) => response,
+            response = next_response(&mut responses, sink, &mut retries) => response,
         };
         // Cancellation and the end of the stream stop this stage the same way: by returning,
         // which ends the channel and lets the decode stage finish what it already has.
@@ -317,7 +308,7 @@ where
             Ok(Some(response)) => response,
             Ok(None) => return Ok(()),
             Err(source) => {
-                match open_with_resumes(|| open(offset), sink, &mut budget, Some(source)).await? {
+                match open_with_resumes(|| open(offset), sink, &mut retries, Some(source)).await? {
                     Some(reopened) => responses = reopened,
                     None => return Ok(()),
                 }
@@ -330,7 +321,7 @@ where
             .filter(|_| response.row_count >= 0)
             .ok_or_else(|| dropped_rows_failure(stream, first_row, response.row_count, "has an invalid row count"))?;
         if response.row_count > 0 {
-            budget.failures = 0;
+            retries = None;
         }
         // Schema/statistics responses may carry no rows. A positive count without a payload
         // would advance the resume offset past missing rows, so it must fail.
@@ -353,82 +344,51 @@ where
 /// The stream's next response, `None` at its end, or a failure once it stalls.
 ///
 /// A full pipeline is not a stall, because this reader has stopped reading. Parallel streams
-/// within this result share its transport, so one paused stream can hold back its siblings.
+/// within this result share its transport, so one paused stream can hold back its siblings. That
+/// time does not count against `retries` either.
 async fn next_response(
     responses: &mut RowStream,
     sink: &ResultSink,
+    retries: &mut Option<Retries>,
 ) -> std::result::Result<Option<ReadRowsResponse>, RpcError> {
     loop {
         match responses.next().await {
-            Err(RpcError::Timeout(_)) if sink.is_full() => {}
+            Err(RpcError::Timeout(_)) if sink.is_full() => *retries = None,
             response => return response,
         }
     }
 }
 
-/// Consecutive-failure allowance and aggregate backoff budget for one stream.
-#[derive(Debug)]
-struct ResumeBudget {
-    /// Consecutive failed opens, which also step the backoff. Reset by any response that carried
-    /// rows.
-    failures: u32,
-    /// Unlike `failures`, this is never reset: it is the read's aggregate bound on time spent
-    /// waiting, however many fresh budgets progress earns.
-    delay_budget: Duration,
-}
-
-impl ResumeBudget {
-    fn new() -> Self {
-        Self {
-            failures: 0,
-            delay_budget: READ_ROWS_RESUME_DELAY_BUDGET,
-        }
-    }
-
-    /// Charge one attempt and clamp its wait to the remaining aggregate budget.
-    fn spend_attempt(&mut self) -> Duration {
-        self.failures += 1;
-        let waited = READ_ROWS_RESUME_BACKOFF.delay(self.failures).min(self.delay_budget);
-        self.delay_budget -= waited;
-        waited
-    }
-}
-
-/// Open or resume a stream, retrying transient failures under the shared budget.
-/// `failure` is the error that interrupted an existing stream; the first open has none.
-/// `None` means cancellation ended the stage.
+/// Open or resume a stream, repeating transient failures while `retries` has time, which starts with
+/// the first of them. `failure` is the error that interrupted an existing stream; the first open has
+/// none. `None` means cancellation ended the stage.
 async fn open_with_resumes<Opening>(
     open: impl Fn() -> Opening,
     sink: &ResultSink,
-    budget: &mut ResumeBudget,
+    retries: &mut Option<Retries>,
     mut failure: Option<RpcError>,
 ) -> std::result::Result<Option<RowStream>, ArrowError>
 where
     Opening: Future<Output = std::result::Result<RowStream, RpcError>>,
 {
-    loop {
-        if let Some(failure) = failure {
-            // Quota closures and transport resets are transient too, so they resume at the exact
-            // offset; cancellation is not, and must stop the read.
-            if budget.failures >= READ_ROWS_RESUME_ATTEMPTS || !failure.is_transient() {
-                return Err(read_rows_failure(&failure));
+    let opening = async {
+        loop {
+            if let Some(source) = &failure {
+                // Quota closures and transport resets are transient too.
+                if !retries.get_or_insert_with(Retries::start).again(source).await {
+                    return Err(read_rows_failure(source));
+                }
             }
-            let waited = budget.spend_attempt();
-            tokio::select! {
-                biased;
-                () = sink.cancellation.cancelled() => return Ok(None),
-                () = tokio::time::sleep(waited) => {}
+            match open().await {
+                Ok(opened) => return Ok(Some(opened)),
+                Err(source) => failure = Some(source),
             }
         }
-        let opened = tokio::select! {
-            biased;
-            () = sink.cancellation.cancelled() => return Ok(None),
-            opened = open() => opened,
-        };
-        match opened {
-            Ok(opened) => return Ok(Some(opened)),
-            Err(source) => failure = Some(source),
-        }
+    };
+    tokio::select! {
+        biased;
+        () = sink.cancellation.cancelled() => Ok(None),
+        opened = opening => opened,
     }
 }
 

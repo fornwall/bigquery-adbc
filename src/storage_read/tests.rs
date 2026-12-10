@@ -1,13 +1,20 @@
+use std::time::Duration;
+
 use bytes::Bytes;
+use tokio::time::Instant;
 
 use super::*;
-use crate::storage_api::{READ_TIMEOUT, Status as RpcStatus};
+use crate::storage_api::{READ_TIMEOUT, RETRY_TIME, Status as RpcStatus};
 use crate::test_support::errors::assert_failure;
 use crate::test_support::grpc::{BodyStep, ScriptedBody, frame, pb};
 
-/// What one `ReadRows` call does.
+/// What one `ReadRows` call does, or all calls during an outage.
 #[derive(Clone, Copy, Debug)]
 enum ReadCall {
+    /// Calls are refused for this long, from the first of them.
+    Outage(Duration),
+    /// This many one-row responses, then a transient failure.
+    Break(usize),
     /// This many one-row responses, then silence.
     Stall(usize),
     /// A response without rows, then silence.
@@ -27,6 +34,8 @@ impl ReadCall {
         }
         let responses = |count| (0..count).map(|_| BodyStep::Data(response()));
         match self {
+            Self::Outage(_) => unreachable!("a refused call has no body"),
+            Self::Break(count) => ScriptedBody::new(responses(count).chain([BodyStep::Status(14)])),
             Self::Stall(count) => ScriptedBody::new(responses(count).chain([BodyStep::Wait(Duration::MAX)])),
             Self::StallWithoutRows => {
                 let response = BodyStep::Data(frame(&pb::int64_message(6, 0)));
@@ -42,11 +51,12 @@ impl ReadCall {
     }
 }
 
-/// Serves `ReadRows` calls from a script, and records each call's offset and how often a response
-/// was asked for.
+/// Serves `ReadRows` calls from a script, and records the offset of each call that is not refused,
+/// and how often a response was asked for.
 #[derive(Debug)]
 struct ScriptedReads {
     calls: std::sync::Mutex<std::collections::VecDeque<ReadCall>>,
+    outage: std::cell::Cell<Option<Instant>>,
     offsets: std::sync::Mutex<Vec<i64>>,
     polls: Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -55,16 +65,25 @@ impl ScriptedReads {
     fn new(script: &[ReadCall]) -> Self {
         Self {
             calls: std::sync::Mutex::new(script.iter().copied().collect()),
+            outage: std::cell::Cell::default(),
             offsets: std::sync::Mutex::default(),
             polls: Arc::default(),
         }
     }
 
     fn open(&self, offset: i64) -> std::future::Ready<std::result::Result<RowStream, RpcError>> {
+        let mut calls = crate::lock(&self.calls);
+        if let Some(&ReadCall::Outage(duration)) = calls.front() {
+            let began = self.outage.get().unwrap_or_else(Instant::now);
+            self.outage.set(Some(began));
+            if began.elapsed() < duration {
+                return std::future::ready(Err(service_failure(Code::Unavailable)));
+            }
+            self.outage.set(None);
+            calls.pop_front();
+        }
         crate::lock(&self.offsets).push(offset);
-        let call = crate::lock(&self.calls)
-            .pop_front()
-            .expect("the script covers every call");
+        let call = calls.pop_front().expect("the script covers every call");
         let body = call.body().counting_polls(self.polls.clone());
         std::future::ready(Ok(RowStream::scripted(reqwest::Body::wrap(body))))
     }
@@ -143,7 +162,7 @@ fn a_stopped_stage_polls_no_further_responses() {
 }
 
 /// Reads `script` to its end on the paused clock: the outcome, the rows received, the offset of
-/// each call and how long it all took.
+/// each call that was not refused and how long it all took.
 fn receive_scripted(script: &[ReadCall]) -> (std::result::Result<(), ArrowError>, i64, Vec<i64>, Duration) {
     let reads = ScriptedReads::new(script);
     paused_runtime().block_on(async {
@@ -156,54 +175,84 @@ fn receive_scripted(script: &[ReadCall]) -> (std::result::Result<(), ArrowError>
             }
             rows
         };
-        let started = tokio::time::Instant::now();
+        let started = Instant::now();
         let (result, rows) = tokio::join!(reads.receive(sender, &sink), draining);
         (result, rows, reads.offsets(), started.elapsed())
     })
 }
 
-/// A silent stream is a failed attempt like any other: it resumes at the next unread row, and
-/// spends the same allowance, which `docs/QUERIES.md` totals and only new rows restore. A response
-/// that arrives slowly is not silent, however long it takes.
+/// A stream that breaks, is refused or stays silent resumes at the next unread row, for a minute from
+/// the first failure. Only new rows restart that minute, which a silent call exceeds, so
+/// `docs/QUERIES.md` can state when a read without rows ends. A response that arrives slowly is not
+/// silent, however long it takes.
 #[test]
-fn a_silent_stream_resumes_until_its_limit() {
-    use ReadCall::{Finish, Stall, StallWithoutRows, Trickle};
+fn a_stream_resumes_for_a_minute_without_rows() {
+    use ReadCall::{Break, Finish, Outage, Stall, StallWithoutRows, Trickle};
 
-    let attempts = usize::try_from(READ_ROWS_RESUME_ATTEMPTS).unwrap() + 1;
-    let silent = vec![Stall(0); attempts];
-    let without_rows = vec![StallWithoutRows; attempts];
-    let restarts = vec![0; attempts];
-    let restored = [Stall(1), Stall(0), Stall(0), Stall(1), Stall(0), Stall(0), Finish(1)];
-    let cases: [(&[ReadCall], &[i64], i64, bool); 5] = [
-        (&[Stall(2), Finish(1)], &[0, 2], 3, true),
-        (&restored, &[0, 1, 1, 1, 2, 2, 2], 3, true),
-        (&[Trickle(READ_TIMEOUT / 2)], &[0], 1, true),
-        (&silent, &restarts, 0, false),
-        (&without_rows, &restarts, 0, false),
+    const LONGEST_WAIT: Duration = Duration::from_secs(4);
+    let outage = Outage(RETRY_TIME - 2 * LONGEST_WAIT);
+    let completed: [(&[ReadCall], &[i64], i64); 4] = [
+        (&[Stall(2), Finish(1)], &[0, 2], 3),
+        (&[Stall(1), Stall(1), Stall(1), Finish(1)], &[0, 1, 2, 3], 4),
+        (&[outage, Break(1), outage, Break(1), outage, Finish(1)], &[0, 1, 2], 3),
+        (&[Trickle(READ_TIMEOUT / 2)], &[0], 1),
     ];
-    for (script, expected_offsets, expected_rows, completes) in cases {
-        let (result, rows, offsets, elapsed) = receive_scripted(script);
-        assert_eq!(offsets, expected_offsets, "{script:?}");
-        assert_eq!(rows, expected_rows, "{script:?}");
-        if completes {
-            result.unwrap();
-            continue;
-        }
-        let fragments = ["BigQuery did not answer within 120 seconds"];
-        assert_failure(adbc_failure(&result.unwrap_err()), Status::Timeout, &fragments);
-        // The four backoffs add at most 3.75 s.
-        let silence = READ_TIMEOUT * (READ_ROWS_RESUME_ATTEMPTS + 1);
-        assert!(
-            (silence..silence + Duration::from_secs(4)).contains(&elapsed),
-            "{elapsed:?}"
+    for (script, expected_offsets, expected_rows) in completed {
+        let (result, rows, offsets, _) = receive_scripted(script);
+        result.unwrap();
+        assert_eq!(
+            (offsets.as_slice(), rows),
+            (expected_offsets, expected_rows),
+            "{script:?}"
         );
     }
+
+    let silence = (Status::Timeout, "BigQuery did not answer within 120 seconds");
+    let refusal = (Status::IO, "UNAVAILABLE");
+    let twice_silent = 2 * READ_TIMEOUT;
+    let failed: [(&[ReadCall], &[i64], _, Duration); 3] = [
+        (&[StallWithoutRows; 2], &[0, 0], silence, twice_silent + LONGEST_WAIT),
+        (
+            &[Stall(0), outage, Stall(0)],
+            &[0, 0],
+            silence,
+            twice_silent + RETRY_TIME,
+        ),
+        (&[Break(1), Outage(Duration::MAX)], &[0], refusal, RETRY_TIME),
+    ];
+    for (script, expected_offsets, (status, reason), latest) in failed {
+        let (result, _, offsets, elapsed) = receive_scripted(script);
+        assert_failure(adbc_failure(&result.unwrap_err()), status, &[reason]);
+        assert_eq!(offsets, expected_offsets, "{script:?}");
+        let expected = latest - 2 * LONGEST_WAIT..=latest;
+        assert!(expected.contains(&elapsed), "{script:?}: {elapsed:?}");
+    }
+}
+
+/// A cancelled read does not wait for the service to return.
+#[test]
+fn a_cancel_ends_the_wait_to_resume() {
+    let reads = ScriptedReads::new(&[ReadCall::Outage(Duration::MAX)]);
+    paused_runtime().block_on(async {
+        let (sender, _receiver) = tokio::sync::mpsc::channel(1);
+        let sink = ResultSink::for_test();
+        let started = Instant::now();
+        let cancelled_after = RETRY_TIME / 2;
+        let cancelling = async {
+            tokio::time::sleep(cancelled_after).await;
+            sink.cancellation.cancel_local();
+        };
+        let (result, ()) = tokio::join!(reads.receive(sender, &sink), cancelling);
+        result.unwrap();
+        assert_eq!(started.elapsed(), cancelled_after);
+    });
 }
 
 /// A reader that stopped reading is not a stalled service. Streams of one result share a
 /// connection's flow-control window, so a stream can go silent because its siblings' rows sit
 /// unread, and a queue the decoder has not emptied stops this stream being polled at all. Only
-/// once the reader makes room does silence count.
+/// once the reader makes room does silence count. The time it took does not count against a stream
+/// that had just been reopened either.
 #[test]
 fn a_slow_reader_does_not_stall_its_stream() {
     let schema = Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new(
@@ -217,10 +266,10 @@ fn a_slow_reader_does_not_stall_its_stream() {
         vec![Arc::new(arrow_array::Int64Array::from(vec![0_i64; 8 * 1024 * 1024]))],
     )
     .unwrap();
-    let silence = READ_TIMEOUT * (READ_ROWS_RESUME_ATTEMPTS + 2);
+    let silence = READ_TIMEOUT * 5;
     let full_pipelines = [vec![tiny; crate::pipeline::QUERY_RESULT_BUFFER_SIZE], vec![huge]];
     for batches in full_pipelines {
-        let reads = ScriptedReads::new(&[ReadCall::Stall(0), ReadCall::Finish(1)]);
+        let reads = ScriptedReads::new(&[ReadCall::Break(0), ReadCall::Stall(0), ReadCall::Finish(1)]);
         paused_runtime().block_on(async {
             let (sink, mut delivered) = ResultSink::for_test_reading(schema.clone());
             for batch in batches {
@@ -233,11 +282,11 @@ fn a_slow_reader_does_not_stall_its_stream() {
                 result = &mut receiving => panic!("the read ended early: {result:?}"),
                 () = tokio::time::sleep(silence) => {}
             }
-            assert_eq!(reads.offsets(), [0]);
+            assert_eq!(reads.offsets(), [0, 0]);
 
             delivered.next().await.unwrap();
             receiving.await.unwrap();
-            assert_eq!(reads.offsets(), [0, 0]);
+            assert_eq!(reads.offsets(), [0, 0, 0]);
         });
     }
 
@@ -297,42 +346,6 @@ fn only_refusals_rest_can_read_past_fall_back_to_rest() {
             "{code:?} must be reported, not silently read over REST"
         );
     }
-}
-
-/// The resume waits are bounded in aggregate, not only within one burst of failures.
-///
-/// A peer that breaks the stream after every response earns a fresh backoff each time, because
-/// rows arrived in between. The bound is on waiting, not on resumes, so it cannot fail a slow read:
-/// once it is spent, resumes continue without waiting.
-#[test]
-fn the_total_resume_wait_is_bounded() {
-    let mut budget = ResumeBudget::new();
-    let mut total = Duration::ZERO;
-    for _ in 0..10_000 {
-        // Each break follows a row-carrying response, which is what restarts the backoff.
-        budget.failures = 0;
-        total += budget.spend_attempt();
-    }
-    assert_eq!(total, READ_ROWS_RESUME_DELAY_BUDGET);
-    assert_eq!(budget.delay_budget, Duration::ZERO);
-    // Progress also restores the consecutive-failure allowance.
-    assert!(budget.failures < READ_ROWS_RESUME_ATTEMPTS);
-    // Spent is not failed: the next resume still happens, it just no longer waits.
-    budget.failures = 0;
-    assert_eq!(budget.spend_attempt(), Duration::ZERO);
-}
-
-/// Each wait is jittered below its step's cap, so streams broken together do not reopen together,
-/// and the cap doubles per consecutive failure from 250 ms to at most 2 s.
-#[test]
-fn resume_waits_are_jittered_below_a_doubling_cap() {
-    let mut budget = ResumeBudget::new();
-    let waits: Vec<Duration> = (0..READ_ROWS_RESUME_ATTEMPTS).map(|_| budget.spend_attempt()).collect();
-    for (wait, cap_ms) in waits.iter().zip([250, 500, 1_000, 2_000]) {
-        assert!(*wait <= Duration::from_millis(cap_ms), "{waits:?}");
-    }
-    let firsts: std::collections::HashSet<Duration> = (0..32).map(|_| ResumeBudget::new().spend_attempt()).collect();
-    assert!(firsts.len() > 1, "32 first waits were all {firsts:?}");
 }
 
 /// Everything one scripted Storage Read needs: a mock server, a client state pointed at it, and
@@ -937,28 +950,6 @@ mod mock_reads {
             assert_eq!(delivered.next().await.unwrap(), batches[0]);
             assert_eq!(delivered.next().await.unwrap(), batches[1]);
         });
-    }
-
-    /// The resume budget is finite. A stream that fails again every time it is reopened, with no
-    /// row in between to earn a fresh budget, ends the read after a bounded number of attempts
-    /// instead of reconnecting forever.
-    #[test]
-    fn consecutive_read_failures_end_the_read() {
-        let fixture = Fixture::new();
-        let attempts = usize::try_from(READ_ROWS_RESUME_ATTEMPTS).unwrap();
-        for code in [UNAVAILABLE, RESOURCE_EXHAUSTED] {
-            let mock = fixture.mock(|plan| {
-                // More breaks than the budget allows, each before any rows arrive.
-                plan.read_breaks = vec![(0, code); attempts + 3];
-            });
-            let failure = fixture.read(&mock).unwrap_err();
-            assert!(failure.to_string().contains("Storage Read rows"), "{failure}");
-            assert_eq!(
-                mock.read_offsets(),
-                vec![0; attempts + 1],
-                "the read did not spend exactly its resume budget"
-            );
-        }
     }
 
     /// A response that reports rows and carries no Arrow batch is a short read, not a stats-only
