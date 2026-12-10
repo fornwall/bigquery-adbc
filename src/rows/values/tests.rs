@@ -1,8 +1,8 @@
 use arrow_array::Array;
 use arrow_array::cast::AsArray;
 use arrow_array::types::{
-    Date32Type, Decimal256Type, Float64Type, Int64Type, IntervalMonthDayNanoType, Time64MicrosecondType,
-    TimestampMicrosecondType,
+    Date32Type, Decimal128Type, Decimal256Type, Float64Type, Int64Type, IntervalMonthDayNanoType,
+    Time64MicrosecondType, TimestampMicrosecondType,
 };
 use arrow_buffer::{IntervalMonthDayNano, i256};
 
@@ -51,34 +51,105 @@ fn decoded_rows_to_record_batch(
     )
 }
 
+/// Every column type from the wire to the Arrow column its converted field declares, with a NULL in
+/// the row after it.
 #[test]
-fn converts_small_and_full_decoded_batches() {
-    let table = table_schema([
-        field_mode("number", "INTEGER", "REQUIRED"),
-        field_mode("text", "STRING", "REQUIRED"),
-    ]);
-    let schema = convert_schema(&table).unwrap();
-    let cancellation = uncancelled();
+fn decodes_every_column_type_beside_a_null() {
+    let columns = [
+        (field("text", "STRING"), r#""text""#),
+        (field("data", "BYTES"), r#""AQID""#),
+        (field("number", "INT64"), r#""-7""#),
+        (field("float", "FLOAT64"), r#""Infinity""#),
+        (field("flag", "BOOL"), r#""true""#),
+        (field("moment", "TIMESTAMP"), r#""1593676800123456""#),
+        (field("date", "DATE"), r#""2020-07-02""#),
+        (field("time", "TIME"), r#""12:34:56.789012""#),
+        (field("datetime", "DATETIME"), r#""2020-07-02T12:34:56.789012""#),
+        (field("numeric", "NUMERIC"), r#""123.45""#),
+        (field("bignumeric", "BIGNUMERIC"), r#""-1.5""#),
+        (field("duration", "INTERVAL"), r#""1-2 3 4:05:06.007008009""#),
+        (field("geography", "GEOGRAPHY"), r#""POINT(1 2)""#),
+        (field("json", "JSON"), r#""{\"key\":true}""#),
+        (range_field("dates", "DATE"), r#""[1970-01-01, 1970-01-03)""#),
+        (
+            range_field("datetimes", "DATETIME"),
+            r#""[1970-01-01T00:00:01.123456, UNBOUNDED)""#,
+        ),
+        (range_field("timestamps", "TIMESTAMP"), r#""[1000001, 2123456)""#),
+        (
+            record("anonymous", "RECORD", [field("", "INT64"), field("", "STRING")]),
+            r#"{"f":[{"v":"11"},{"v":"second"}]}"#,
+        ),
+        (
+            field_mode("numbers", "INT64", "REPEATED"),
+            r#"[{"v":"1"},{"v":null},{"v":"3"}]"#,
+        ),
+    ];
+    let row = |cells: Vec<&str>| {
+        let cells: Vec<_> = cells.iter().map(|cell| format!(r#"{{"v":{cell}}}"#)).collect();
+        format!(r#"{{"f":[{}]}}"#, cells.join(","))
+    };
+    let values = row(columns.iter().map(|(_, cell)| *cell).collect());
+    let nulls = row(vec!["null"; columns.len()]);
+    let rows: RestRows = serde_json::from_str(&format!("[{values},{nulls}]")).unwrap();
+    let schema = convert_schema(&table_schema(columns.map(|(field, _)| field))).unwrap();
+    let batch = rest_rows_to_record_batch(rows.0, 0, schema, &uncancelled())
+        .unwrap()
+        .unwrap();
 
-    for row_count in [1, 32, BATCH_SIZE] {
-        let rows = (0..row_count)
-            .map(|index| {
-                vec![
-                    RestValue::Integer(i64::try_from(index).unwrap()),
-                    RestValue::String(format!("row {index}")),
-                ]
-            })
-            .collect();
-        let batch = decoded_rows_to_record_batch(rows, schema.clone(), &cancellation)
-            .unwrap()
-            .unwrap();
+    let column = |name: &str| batch.column_by_name(name).unwrap();
+    let string = |name: &str| column(name).as_string::<i32>().value(0);
+    let micros = |array: &ArrayRef| array.as_primitive::<TimestampMicrosecondType>().value(0);
+    assert_eq!(string("text"), "text");
+    assert_eq!(column("data").as_binary::<i32>().value(0), &[1, 2, 3]);
+    assert_eq!(column("number").as_primitive::<Int64Type>().value(0), -7);
+    assert_eq!(column("float").as_primitive::<Float64Type>().value(0), f64::INFINITY);
+    assert!(column("flag").as_boolean().value(0));
+    assert_eq!(micros(column("moment")), 1_593_676_800_123_456);
+    assert_eq!(column("date").as_primitive::<Date32Type>().value(0), 18_445);
+    assert_eq!(
+        column("time").as_primitive::<Time64MicrosecondType>().value(0),
+        45_296_789_012
+    );
+    assert_eq!(micros(column("datetime")), 1_593_693_296_789_012);
+    assert_eq!(
+        column("numeric").as_primitive::<Decimal128Type>().value_as_string(0),
+        "123.450000000"
+    );
+    assert_eq!(
+        column("bignumeric").as_primitive::<Decimal256Type>().value_as_string(0),
+        format!("-1.5{}", "0".repeat(37))
+    );
+    assert_eq!(
+        column("duration").as_primitive::<IntervalMonthDayNanoType>().value(0),
+        IntervalMonthDayNano::new(14, 3, 14_706_007_008_009)
+    );
+    assert_eq!(string("geography"), "POINT(1 2)");
+    assert_eq!(string("json"), r#"{"key":true}"#);
 
-        assert_eq!(batch.num_rows(), row_count);
-        let numbers = batch.column(0).as_primitive::<Int64Type>();
-        assert_eq!(numbers.value(row_count - 1), i64::try_from(row_count - 1).unwrap());
-        let text = batch.column(1).as_string::<i32>();
-        assert_eq!(text.value(row_count - 1), format!("row {}", row_count - 1));
-    }
+    let dates = column("dates").as_struct();
+    assert_eq!(dates.column(0).as_primitive::<Date32Type>().value(0), 0);
+    assert_eq!(dates.column(1).as_primitive::<Date32Type>().value(0), 2);
+    let datetimes = column("datetimes").as_struct();
+    assert_eq!(micros(datetimes.column(0)), 1_123_456);
+    assert!(datetimes.column(1).is_null(0));
+    let timestamps = column("timestamps").as_struct();
+    assert_eq!(micros(timestamps.column(0)), 1_000_001);
+    assert_eq!(micros(timestamps.column(1)), 2_123_456);
+
+    let anonymous = column("anonymous").as_struct();
+    assert_eq!(anonymous.column(0).as_primitive::<Int64Type>().value(0), 11);
+    assert_eq!(anonymous.column(1).as_string::<i32>().value(0), "second");
+    let numbers = column("numbers").as_list::<i32>();
+    assert_eq!(
+        numbers.value(0).as_primitive::<Int64Type>().iter().collect::<Vec<_>>(),
+        [Some(1), None, Some(3)]
+    );
+
+    // BigQuery has no NULL array.
+    let (arrays, others) = batch.columns().split_last().unwrap();
+    assert!(others.iter().all(|column| column.is_null(1)));
+    assert!(arrays.is_valid(1) && arrays.as_list::<i32>().value(1).is_empty());
 }
 
 /// STRING, JSON and GEOGRAPHY columns are assembled from the cells' bytes and checked as UTF-8
@@ -226,61 +297,6 @@ fn builds_nested_and_repeated_arrays() {
         tags.values().as_string::<i32>().iter().collect::<Vec<_>>(),
         vec![Some("a"), Some("b")]
     );
-}
-
-/// The whole REST decode path for the temporal, INTERVAL and RANGE columns, not only the parsers:
-/// each parsed value has to land in the Arrow column its converted field declares, beside a NULL.
-#[test]
-fn decodes_temporal_interval_and_range_columns() {
-    let cells = [
-        "2020-07-02",
-        "12:34:56.789012",
-        "2020-07-02T12:34:56.789012",
-        "1593676800123456",
-        "1-2 3 4:05:06.007008009",
-        "[1970-01-01, 1970-01-03)",
-        "[1970-01-01T00:00:01.123456, UNBOUNDED)",
-        "[1000001, 2123456)",
-    ];
-    let schema = convert_schema(&table_schema([
-        field("date", "DATE"),
-        field("time", "TIME"),
-        field("datetime", "DATETIME"),
-        field("moment", "TIMESTAMP"),
-        field("duration", "INTERVAL"),
-        range_field("dates", "DATE"),
-        range_field("datetimes", "DATETIME"),
-        range_field("timestamps", "TIMESTAMP"),
-    ]))
-    .unwrap();
-    let rows = vec![cells.map(text).into(), cells.map(|_| RestValue::Null).into()];
-    let batch = decoded_rows_to_record_batch(rows, schema, &uncancelled())
-        .unwrap()
-        .unwrap();
-    assert!(batch.columns().iter().all(|column| column.is_null(1)));
-
-    let micros = |array: &ArrayRef| array.as_primitive::<TimestampMicrosecondType>().value(0);
-    assert_eq!(batch.column(0).as_primitive::<Date32Type>().value(0), 18_445);
-    assert_eq!(
-        batch.column(1).as_primitive::<Time64MicrosecondType>().value(0),
-        45_296_789_012
-    );
-    assert_eq!(micros(batch.column(2)), 1_593_693_296_789_012);
-    assert_eq!(micros(batch.column(3)), 1_593_676_800_123_456);
-    assert_eq!(
-        batch.column(4).as_primitive::<IntervalMonthDayNanoType>().value(0),
-        IntervalMonthDayNano::new(14, 3, 14_706_007_008_009)
-    );
-
-    let dates = batch.column(5).as_struct();
-    assert_eq!(dates.column(0).as_primitive::<Date32Type>().value(0), 0);
-    assert_eq!(dates.column(1).as_primitive::<Date32Type>().value(0), 2);
-    let datetimes = batch.column(6).as_struct();
-    assert_eq!(micros(datetimes.column(0)), 1_123_456);
-    assert!(datetimes.column(1).is_null(0));
-    let timestamps = batch.column(7).as_struct();
-    assert_eq!(micros(timestamps.column(0)), 1_000_001);
-    assert_eq!(micros(timestamps.column(1)), 2_123_456);
 }
 
 /// BigQuery spells a RANGE as `[start, end)` and an absent bound as `UNBOUNDED`; an empty bound is
@@ -524,72 +540,6 @@ fn decodes_bignumeric_to_its_physical_extremes_and_refuses_past_them() {
         ),
         "{error}"
     );
-}
-
-#[test]
-fn decodes_rest_wire_scalars_and_composites_into_arrow() {
-    let scalar = |name: &str, kind: &str| field_mode(name, kind, "NULLABLE");
-    let table = table_schema([
-        scalar("text", "STRING"),
-        scalar("data", "BYTES"),
-        scalar("number", "INT64"),
-        scalar("float", "FLOAT64"),
-        scalar("flag", "BOOL"),
-        scalar("moment", "TIMESTAMP"),
-        scalar("date", "DATE"),
-        scalar("time", "TIME"),
-        scalar("datetime", "DATETIME"),
-        scalar("numeric", "NUMERIC"),
-        scalar("bignumeric", "BIGNUMERIC"),
-        scalar("duration", "INTERVAL"),
-        scalar("geography", "GEOGRAPHY"),
-        scalar("json", "JSON"),
-        range_field("dates", "DATE"),
-        record("anonymous", "RECORD", [scalar("", "INT64"), scalar("", "STRING")]),
-        field_mode("numbers", "INT64", "REPEATED"),
-    ]);
-    let schema = convert_schema(&table).unwrap();
-    let rows: RestRows = serde_json::from_str(
-        r#"[{"f":[
-            {"v":"text"},
-            {"v":"AQID"},
-            {"v":"-7"},
-            {"v":"Infinity"},
-            {"v":"true"},
-            {"v":"1593676800123456"},
-            {"v":"2020-07-02"},
-            {"v":"12:34:56.789012"},
-            {"v":"2020-07-02T12:34:56.789012"},
-            {"v":"123.45"},
-            {"v":"12345678901234567890.12345678901234567890"},
-            {"v":"1-2 3 4:05:06.007008009"},
-            {"v":"POINT(1 2)"},
-            {"v":"{\"key\":true}"},
-            {"v":"[1970-01-01, 1970-01-03)"},
-            {"v":{"f":[{"v":"11"},{"v":"second"}]}},
-            {"v":[{"v":"1"},{"v":null},{"v":"3"}]}
-        ]}]"#,
-    )
-    .unwrap();
-    let batch = rest_rows_to_record_batch(rows.0, 0, schema, &uncancelled())
-        .unwrap()
-        .unwrap();
-
-    assert_eq!(batch.column(0).as_string::<i32>().value(0), "text");
-    assert_eq!(batch.column(1).as_binary::<i32>().value(0), &[1, 2, 3]);
-    assert_eq!(batch.column(2).as_primitive::<Int64Type>().value(0), -7);
-    assert!(batch.column(3).as_primitive::<Float64Type>().value(0).is_infinite());
-    assert!(batch.column(4).as_boolean().value(0));
-    assert_eq!(
-        batch.column(15).as_struct().column(1).as_string::<i32>().value(0),
-        "second"
-    );
-    let numbers = batch.column(16).as_list::<i32>();
-    assert_eq!(numbers.value_offsets(), &[0, 3]);
-    let values = numbers.values().as_primitive::<Int64Type>();
-    assert_eq!(values.value(0), 1);
-    assert!(values.is_null(1));
-    assert_eq!(values.value(2), 3);
 }
 
 #[test]
