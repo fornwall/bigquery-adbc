@@ -9,7 +9,7 @@ use google_cloud_auth::credentials::{CacheableResource, Credentials};
 use crate::cancellation::{Operation, gate};
 use crate::error::{credentials_error, driver_defect, with_remedy};
 use crate::rest::client::{
-    MEDIA_RESPONSE_BODY_TIMEOUT, RestClient, TimeoutBudget, oversized_response_error, timeout_error, transport_error,
+    MEDIA_RESPONSE_BODY_TIMEOUT, RestClient, TimeoutBudget, oversized_response_error, timeout_error,
     upload_stalled_error,
 };
 use crate::rest::rejection::service_error;
@@ -194,6 +194,7 @@ async fn exchange(
     }
     operation.map_or(Ok(()), Operation::check)?;
     let operation = operation.filter(|_| !run_to_answer);
+    let started = tokio::time::Instant::now();
     let network_send = async {
         *sent = true;
         builder.send().await.map_err(|source| {
@@ -202,7 +203,7 @@ async fn exchange(
             if source.is_connect() {
                 *sent = false;
             }
-            transport_error(context, &source, timeout)
+            client.transport_error(context, &source, timeout, started)
         })
     };
     let response = gate(operation, async {
@@ -224,7 +225,7 @@ async fn exchange(
     })
     .await??;
     let status = response.status();
-    let body = gate(operation, read_body(context, response, timeout, client)).await??;
+    let body = gate(operation, read_body(context, response, timeout, client, started)).await??;
     if status == reqwest::StatusCode::UNAUTHORIZED
         && let Some(remedy) = client.unauthenticated_remedy.as_deref()
     {
@@ -253,6 +254,7 @@ async fn read_body(
     mut response: reqwest::Response,
     budget: TimeoutBudget,
     client: &RestClient,
+    started: tokio::time::Instant,
 ) -> Result<bytes::Bytes> {
     let limit = budget.response_limit();
     let declared = response.content_length();
@@ -284,7 +286,7 @@ async fn read_body(
                 .map_err(|_| timeout_error(&read_context(), window, what))?,
             None => response.chunk().await,
         }
-        .map_err(|source| transport_error(&read_context(), &source, budget))?;
+        .map_err(|source| client.transport_error(&read_context(), &source, budget, started))?;
         let Some(chunk) = chunk else { break };
         if chunk.is_empty() {
             continue;

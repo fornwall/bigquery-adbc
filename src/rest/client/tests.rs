@@ -10,10 +10,9 @@ use tokio::net::{TcpListener, TcpStream};
 use super::{
     CONNECT_TIMEOUT, MEDIA_RESPONSE_BODY_TIMEOUT, MEDIA_RESPONSE_LIMIT, REQUEST_RESPONSE_LIMIT, REQUEST_TIMEOUT,
     RestClient, TimeoutBudget, Transport, UPLOAD_PROGRESS_TIMEOUT, USER_AGENT, build_http, http_builder, rest_client,
-    timeout_detail,
 };
 use crate::rest::request::{Request, send};
-use crate::test_support::errors::assert_message;
+use crate::test_support::errors::{assert_failure, assert_message};
 use crate::test_support::http::ok;
 use crate::test_support::short_timing;
 
@@ -29,6 +28,16 @@ fn http1_client() -> RestClient {
 /// [`http1_client`], speaking HTTP/2 without the TLS negotiation production uses.
 fn http2_client() -> RestClient {
     client_on(http_builder().http2_prior_knowledge())
+}
+
+/// [`http2_client`], giving up a connection that is silent for two seconds.
+fn impatient_http2_client() -> RestClient {
+    client_on(
+        http_builder()
+            .http2_prior_knowledge()
+            .http2_keep_alive_interval(Duration::from_secs(1))
+            .http2_keep_alive_timeout(Duration::from_secs(1)),
+    )
 }
 
 fn client_on(builder: reqwest::ClientBuilder) -> RestClient {
@@ -209,12 +218,7 @@ fn a_retry_leaves_a_silent_http2_connection() {
             close_after_last_stream(connection).await;
         });
 
-        let client = client_on(
-            http_builder()
-                .http2_prior_knowledge()
-                .http2_keep_alive_interval(Duration::from_secs(1))
-                .http2_keep_alive_timeout(Duration::from_secs(1)),
-        );
+        let client = impatient_http2_client();
         let jobs = crate::rest::jobs::JobClient::new(anonymous(), Some(&endpoint), client, short_timing());
         let job = crate::rest::jobs::JobReference::new("p", None, "job".to_owned());
         jobs.poll(None, &job, "copy").await.unwrap();
@@ -227,24 +231,67 @@ fn a_retry_leaves_a_silent_http2_connection() {
     });
 }
 
-/// Each request carries its own whole-request policy over one shared client, and each timeout
-/// names itself, its length, and that no option sets it.
+/// An unanswered ping ends a request before any of the driver's limits has passed, so its error
+/// names none.
 #[test]
-fn each_timeout_names_its_own_budget() {
+fn a_silent_connection_names_no_limit() {
+    let runtime = crate::runtime::new_runtime().unwrap();
+    runtime.block_on(async {
+        let (listener, endpoint) = listen().await;
+        tokio::spawn(async move {
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let mut connection = h2::server::handshake(socket).await.unwrap();
+                    let _unanswered = connection.accept().await;
+                    // Keeps the connection open, with nothing polling it, until the runtime ends.
+                    std::future::pending::<()>().await;
+                });
+            }
+        });
+        let credentials = anonymous();
+        let failure = async |request| {
+            let client = impatient_http2_client();
+            send(None, &credentials, &client, request).await.unwrap_err()
+        };
+        let upload = Request::post_media(&endpoint, "text/csv", bytes::Bytes::new(), "reach it");
+        let (plain, query, upload) = tokio::join!(
+            failure(Request::get(&endpoint, "reach it")),
+            failure(Request::get(&endpoint, "reach it").with_query_result()),
+            failure(upload),
+        );
+        for failure in [plain, query, upload] {
+            assert_eq!(failure.status, adbc_core::error::Status::Timeout);
+            assert_eq!(failure.message, "failed to reach it: the connection stopped responding");
+        }
+    });
+}
+
+/// The endpoint takes the connection and never answers the TLS handshake.
+#[test]
+fn a_stalled_handshake_names_the_connect_timeout() {
+    crate::test_support::block_on_paused_clock(async {
+        let (_listener, endpoint) = listen().await;
+        let url = endpoint.replace("http:", "https:");
+        let (client, credentials) = (http1_client(), anonymous());
+        let (result, ()) = tokio::join!(
+            send(None, &credentials, &client, Request::get(&url, "reach it")),
+            tokio::time::advance(CONNECT_TIMEOUT)
+        );
+        assert_failure(
+            &result.unwrap_err(),
+            adbc_core::error::Status::Timeout,
+            &["failed to reach it: the driver's fixed 30 s HTTP connect timeout elapsed"],
+        );
+    });
+}
+
+/// Only a plain request has a whole-request deadline on the shared client.
+#[test]
+fn each_budget_sets_its_own_deadline() {
     // Building any reqwest client needs the rustls provider the driver runtime installs.
     let _runtime = crate::runtime::new_runtime().unwrap();
     let client = rest_client("test").unwrap();
-    for (budget, connecting, expected) in [
-        (TimeoutBudget::Request, true, "30 s HTTP connect timeout"),
-        (TimeoutBudget::Request, false, "60 s HTTP request timeout"),
-        (TimeoutBudget::MediaUpload, true, "30 s HTTP connect timeout"),
-        (TimeoutBudget::MediaUpload, false, "120 s HTTP upload progress timeout"),
-    ] {
-        let detail = timeout_detail(budget, connecting);
-        assert!(detail.contains(expected), "{detail}");
-        assert!(detail.starts_with("the driver's fixed "), "{detail}");
-    }
-
     for (budget, timeout) in [
         (TimeoutBudget::Request, Some(&REQUEST_TIMEOUT)),
         (TimeoutBudget::QueryResult, None),

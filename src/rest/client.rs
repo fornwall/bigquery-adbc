@@ -154,45 +154,57 @@ impl RestClient {
             .http
             .request(method, format!("{url}{separator}prettyPrint=false"))
             .header(USER_AGENT_HEADER, self.user_agent.clone());
+        match self.deadline(budget) {
+            Some(deadline) => request.timeout(deadline),
+            None => request,
+        }
+    }
+
+    /// The time a whole request may take, if its budget limits that.
+    fn deadline(&self, budget: TimeoutBudget) -> Option<Duration> {
         match budget {
-            TimeoutBudget::Request => request.timeout(self.request_timeout),
-            TimeoutBudget::QueryResult | TimeoutBudget::MediaUpload => request,
+            TimeoutBudget::Request => Some(self.request_timeout),
+            TimeoutBudget::QueryResult | TimeoutBudget::MediaUpload => None,
+        }
+    }
+
+    /// Classifies a transport failure of a request sent at `started`.
+    ///
+    /// What reqwest calls a timeout is one of its own limits, or a connection that the operating
+    /// system or an unanswered ping gave up. It does not tell them apart, so a limit is named only
+    /// once it has passed.
+    #[cold]
+    pub(super) fn transport_error(
+        &self,
+        context: &str,
+        source: &reqwest::Error,
+        budget: TimeoutBudget,
+        started: tokio::time::Instant,
+    ) -> Error {
+        if !source.is_timeout() {
+            return request_error(context, source);
+        }
+        let (limit, what) = if source.is_connect() {
+            (Some(CONNECT_TIMEOUT), "connect")
+        } else {
+            (self.deadline(budget), "request")
+        };
+        match limit {
+            Some(limit) if started.elapsed() >= limit => timeout_error(context, limit, what),
+            _ if source.is_connect() => request_error(context, source),
+            _ => error(failed_to(context, "the connection stopped responding"), Status::Timeout),
         }
     }
 }
 
-/// Adds the timeout's kind and duration, which reqwest's error omits.
 #[cold]
-fn timeout_detail(budget: TimeoutBudget, connecting: bool) -> String {
-    if connecting {
-        return format!(
-            "the driver's fixed {} s HTTP connect timeout elapsed; the endpoint accepted no \
-             connection",
-            CONNECT_TIMEOUT.as_secs()
-        );
-    }
-    match budget {
-        TimeoutBudget::Request => format!(
-            "the driver's fixed {} s HTTP request timeout elapsed",
-            REQUEST_TIMEOUT.as_secs()
-        ),
-        TimeoutBudget::QueryResult => "the HTTP transport timed out while receiving a query response".to_owned(),
-        TimeoutBudget::MediaUpload => upload_progress_detail(UPLOAD_PROGRESS_TIMEOUT),
-    }
-}
-
-#[cold]
-fn upload_progress_detail(timeout: Duration) -> String {
-    format!(
+pub(super) fn upload_stalled_error(context: &str, timeout: Duration) -> Error {
+    let detail = format_args!(
         "the driver's fixed {} s HTTP upload progress timeout elapsed; the upload sent \
          nothing, or got no answer, for that long",
         timeout.as_secs()
-    )
-}
-
-#[cold]
-pub(super) fn upload_stalled_error(context: &str, timeout: Duration) -> Error {
-    error(failed_to(context, upload_progress_detail(timeout)), Status::Timeout)
+    );
+    error(failed_to(context, detail), Status::Timeout)
 }
 
 /// `declared` is an oversized `Content-Length`, or `None` if the body exceeded the limit while read.
@@ -219,18 +231,6 @@ pub(super) fn timeout_error(context: &str, timeout: Duration, what: &str) -> Err
             context,
             format_args!("the driver's fixed {} s HTTP {what} timeout elapsed", timeout.as_secs()),
         ),
-        Status::Timeout,
-    )
-}
-
-/// Classifies a transport failure and names any elapsed timeout.
-#[cold]
-pub(super) fn transport_error(context: &str, source: &reqwest::Error, budget: TimeoutBudget) -> Error {
-    if !source.is_timeout() {
-        return request_error(context, source);
-    }
-    error(
-        failed_to(context, timeout_detail(budget, source.is_connect())),
         Status::Timeout,
     )
 }
