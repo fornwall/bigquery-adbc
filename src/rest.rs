@@ -1,7 +1,8 @@
 //! Directly issued Google JSON API requests.
 //!
 //! * [`client`]: the shared `reqwest` client and its per-request timeout budgets.
-//! * [`request`]: one authenticated request (credential, cancellation gate, body).
+//! * [`request`]: one authenticated request (credential, cancellation gate, response).
+//! * [`upload`]: the bodies of media uploads.
 //! * [`escape_url_component`], [`escape_resource_path`]: escaping every interpolated URL part.
 //! * [`rejection`]: a service rejection as a driver error, never echoing the body.
 //! * [`json`]: the shared JSON codec, including Google's string-encoded 64-bit integers.
@@ -35,6 +36,7 @@ pub(crate) mod model;
 pub(crate) mod rejection;
 pub(crate) mod request;
 pub(crate) mod retry;
+pub(crate) mod upload;
 
 /// `{endpoint}/bigquery/v2/projects` without a trailing slash, the prefix of every URL that
 /// [`jobs::JobClient`] and [`metadata::MetadataClient`] build. `configured` has already passed the
@@ -91,7 +93,7 @@ mod tests {
     use super::{escape_resource_path, escape_url_component};
 
     #[test]
-    fn both_escapes_keep_a_value_from_reshaping_the_url_it_is_placed_in() {
+    fn an_escaped_value_cannot_reshape_its_url() {
         for (value, as_path, as_component) in [
             // A resource name is a path of segments; a component is one opaque value.
             (

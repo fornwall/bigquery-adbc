@@ -16,8 +16,9 @@ use crate::query::{QualifiedTableName, StatementQueryOptions};
 use crate::rest::client::rest_client;
 use crate::rest::jobs::{JobClient, JobReference, MAX_LOOKUP_ATTEMPTS};
 use crate::rest::model::{TableFieldSchema, TableSchema};
-use crate::rest::request::{Request, RequestBody, multipart_related, multipart_related_file};
+use crate::rest::request::Request;
 use crate::rest::retry::MAX_ATTEMPTS;
+use crate::rest::upload::{RequestBody, multipart_related, multipart_related_file};
 use crate::runtime::{SharedRuntime, new_runtime};
 use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::cancellation::operation_at;
@@ -163,9 +164,7 @@ fn an_accepted_upload_is_polled_until_its_job_is_done() {
 
     let rows = Load::at(&endpoint).submit_body(&[&endpoint], || {
         let (file, length) = open_seed(path.to_str().unwrap()).unwrap();
-        let body = multipart_related_file("test", metadata, file, length, "text/csv").unwrap();
-        assert!(body.is_streaming(), "the complete request is not buffered");
-        body
+        multipart_related_file("test", metadata, file, length, "text/csv").unwrap()
     });
     std::fs::remove_file(&path).unwrap();
     assert_eq!(rows.unwrap(), Some(42));

@@ -21,8 +21,9 @@ use crate::rest::escape_url_component;
 use crate::rest::jobs::{JobClient, JobReference, JobRequest, duplicate, existing_job};
 use crate::rest::metadata::TableId;
 use crate::rest::model::TableSchema;
-use crate::rest::request::{Request, multipart_related_file, submit};
+use crate::rest::request::{Request, submit};
 use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, classify};
+use crate::rest::upload::multipart_related_file;
 use crate::statement::OptionOnlyOutcome;
 
 /// The job's name in error messages.
