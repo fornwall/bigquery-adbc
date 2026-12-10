@@ -359,6 +359,20 @@ fn init_needs_an_initialized_database() {
     release(&mut connection);
 }
 
+#[test]
+fn an_initialized_connection_can_be_cancelled() {
+    let mut database = initialized_database();
+    let mut connection = pending();
+    assert_eq!(init(&mut connection, &raw mut database), ADBC_STATUS_OK);
+    // SAFETY: The handle is a live local.
+    let cancel = call(|error| unsafe { cancel_handle(&raw mut connection, error) });
+    // The connection's own answer while it is idle.
+    let idle = "no active BigQuery connection operation to cancel";
+    assert_refused(cancel, ADBC_STATUS_INVALID_STATE, idle);
+    release(&mut connection);
+    release(&mut database);
+}
+
 /// `ConnectionInit` on a worker, parked inside the catalog validation request it sends to a mock.
 /// The handles are boxed so the addresses the worker uses survive moving this struct.
 struct ParkedInit {

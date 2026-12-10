@@ -62,7 +62,7 @@ fn populates_every_slot_a_1_0_0_caller_can_see() {
 #[test]
 fn the_lifecycle_slots_do_what_their_names_say() {
     let (_, table, _) = init_zeroed(ADBC_VERSION_1_1_0);
-    let mut database = adbc_ffi::FFI_AdbcDatabase::default();
+    let mut database = FFI_AdbcDatabase::default();
     // SAFETY: The callback comes from the initialized table and receives a writable, empty
     // database handle.
     let status = unsafe { table.DatabaseNew.unwrap()(&raw mut database, null()) };

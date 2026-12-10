@@ -28,6 +28,20 @@ fn a_uri_value_decoding_to_a_nul_fails_init() {
     release(&mut database);
 }
 
+#[test]
+fn a_failed_init_keeps_the_options_for_a_retry() {
+    let mut database: FFI_AdbcDatabase = allocated();
+    let auth_type = "adbc.bigquery.sql.auth_type";
+    assert_eq!(set(&mut database, "uri", "bigquery:///a-project").0, ADBC_STATUS_OK);
+    assert_eq!(set(&mut database, auth_type, "banana").0, ADBC_STATUS_OK);
+    assert_eq!(init(&mut database), ADBC_STATUS_INVALID_ARGUMENT);
+
+    assert_eq!(set(&mut database, auth_type, "anonymous").0, ADBC_STATUS_OK);
+    assert_eq!(init(&mut database), ADBC_STATUS_OK);
+    assert_eq!(get(&mut database, "uri").unwrap(), "bigquery:///a-project");
+    release(&mut database);
+}
+
 /// adbc.h requires a zero-initialized struct for `AdbcDatabaseNew`. Overwriting a populated slot
 /// would leak its object; refusing leaves it reachable for release.
 #[test]

@@ -120,6 +120,34 @@ fn an_object_inherited_across_fork_is_refused_and_leaked() {
     assert_eq!(Arc::strong_count(&cancelled), 2, "the object was dropped");
 }
 
+/// The parent forks while it holds the slot lock, which the child must take over, not wait for.
+#[test]
+#[cfg(unix)]
+#[cfg_attr(miri, ignore = "Miri cannot fork")]
+fn a_fork_child_takes_over_a_held_slot_lock() {
+    let (mut handle, cancelled) = cancellable(std::process::id());
+    let child = SLOTS.with(std::process::id(), || {
+        // SAFETY: The child of this multithreaded process makes only async-signal-safe calls:
+        // releasing an inherited handle neither allocates nor frees.
+        unsafe {
+            let child = libc::fork();
+            if child == 0 {
+                // Ends a child that waits for the lock.
+                libc::alarm(10);
+                let leaked = release(&raw mut handle).is_ok() && Arc::strong_count(&cancelled) == 2;
+                libc::_exit(i32::from(!leaked));
+            }
+            child
+        }
+    });
+    assert!(child > 0, "fork failed");
+    let mut status = 0;
+    // SAFETY: `child` is this process's own unreaped child, and `status` a writable local.
+    assert_eq!(unsafe { libc::waitpid(child, &raw mut status, 0) }, child);
+    assert_eq!(status, 0, "the child waited for the lock or dropped the object");
+    release_ok(&mut handle);
+}
+
 /// The lock is hand-written, so Miri's race detector checks its exclusion here. It starts out held
 /// by a process that is gone, as a `fork` child can find it.
 #[test]

@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::mem::ManuallyDrop;
 
 use adbc_core::error::Status;
@@ -114,21 +115,29 @@ fn null_errors_are_ignored() {
 /// survive a previous error's release, even by a callback that zeroes the struct, as the C++ driver
 /// framework's does.
 #[test]
-fn a_foreign_release_keeps_private_driver() {
+fn reuse_releases_the_error_and_keeps_private_driver() {
     /// # Safety
-    /// `error` must point to exclusively writable storage for a full 1.1.0 error.
+    /// `error` must point to exclusively writable storage for a full 1.1.0 error, whose private data
+    /// is a live `Cell<u32>`.
     unsafe extern "C" fn clearing_release(error: *mut FFI_AdbcError) {
-        // SAFETY: The caller grants the whole struct; zero is valid for every field.
-        unsafe { error.write_bytes(0, 1) };
+        // SAFETY: The caller grants the whole struct and the counter; zero is valid for every field.
+        unsafe {
+            let releases = &*(*error).private_data.cast::<Cell<u32>>();
+            releases.set(releases.get() + 1);
+            error.write_bytes(0, 1);
+        }
     }
 
+    let releases = Cell::new(0);
     let driver = std::ptr::without_provenance(0x5eed);
     let mut out = FFI_AdbcError {
         release: Some(clearing_release),
+        private_data: (&raw const releases).cast_mut().cast(),
         private_driver: driver,
         ..FFI_AdbcError::default()
     };
     export(&mut out, io_error("boom"));
+    assert_eq!(releases.get(), 1);
     assert_eq!(out.private_driver, driver);
     assert_eq!(out.vendor_code, ADBC_ERROR_VENDOR_CODE_PRIVATE_DATA);
 }

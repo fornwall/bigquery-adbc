@@ -8,6 +8,7 @@ use adbc_core::constants::{
 use arrow_array::ffi::to_ffi;
 use arrow_array::{Array, ArrayRef, Int64Array, RecordBatch, RecordBatchIterator, StructArray};
 use arrow_schema::{DataType, Field, Schema};
+use serde_json::json;
 
 use super::*;
 use crate::ffi::options::{
@@ -15,7 +16,8 @@ use crate::ffi::options::{
     set_option_bytes, set_option_double, set_option_int,
 };
 use crate::ffi::test_support::{assert_refused, call, edit_stream, get, null, release, set};
-use crate::test_support::driver::{publish_progress, test_statement};
+use crate::test_support::driver::{publish_progress, test_statement, test_statement_at};
+use crate::test_support::http::{capture_requests, completed_job};
 
 const TARGET_TABLE: &str = "adbc.ingest.target_table";
 const PROGRESS: &CStr = c"adbc.statement.exec.progress";
@@ -334,13 +336,18 @@ fn a_bind_missing_an_input_is_refused_and_consumes_the_other() {
     finish_usable(handle);
 }
 
-/// The same holds when the handle, not an argument, is refused.
+/// The same holds when the handle, not an argument, is refused. The input is imported before the
+/// statement is locked, so a malformed one is reported even then.
 #[test]
 fn binding_to_a_released_handle_releases_the_input() {
     let mut handle = FFI_AdbcStatement::default();
     let (mut values, mut schema) = fresh_bind_arguments();
     let (status, _) = bind(&mut handle, &mut values, &mut schema);
     assert_eq!(status, ADBC_STATUS_INVALID_STATE);
+    let (mut values, _) = fresh_bind_arguments();
+    let mut schema = FFI_ArrowSchema::try_from(&list_schema()).unwrap();
+    let refusal = bind(&mut handle, &mut values, &mut schema);
+    assert_refused(refusal, ADBC_STATUS_INVALID_ARGUMENT, "bind values are invalid");
     let (status, _) = bind_stream(&mut handle, &mut bindable_stream());
     assert_eq!(status, ADBC_STATUS_INVALID_STATE);
 }
@@ -466,6 +473,41 @@ fn null_schema_outputs_leave_statement_progress_unchanged() {
     }
     assert_eq!(set_sql(&mut handle, c"SELECT 1"), ADBC_STATUS_OK);
     assert_eq!(prepare(&mut handle).0, ADBC_STATUS_OK);
+    release(&mut handle);
+}
+
+/// The mock answers one query, so the call without an output must not run any.
+#[test]
+#[cfg_attr(miri, ignore = "socket mocks can hang under Miri")]
+fn partitions_are_written_to_an_output_checked_first() {
+    let answer = completed_job(
+        "select-job",
+        json!({
+            "statementType": "SELECT",
+            "schema": {"fields": [{"name": "answer", "type": "INTEGER"}]},
+        }),
+    );
+    let (endpoint, requests) = capture_requests(vec![answer]);
+    let mut handle = handle_for(test_statement_at(&endpoint));
+    assert_eq!(set_sql(&mut handle, c"SELECT 1"), ADBC_STATUS_OK);
+
+    let mut schema = FFI_ArrowSchema::empty();
+    let mut partitions = FFI_AdbcPartitions::default();
+    let (statement, schema_out) = (&raw mut handle, &raw mut schema);
+    let execute = |partitions| {
+        // SAFETY: The handle and outputs are live; null partitions are explicitly rejected.
+        call(|error| unsafe { statement_execute_partitions(statement, schema_out, partitions, null(), error) })
+    };
+    let refusal = execute(null());
+    assert_refused(refusal, ADBC_STATUS_INVALID_ARGUMENT, "partitions must not be null");
+    assert_eq!(execute(&raw mut partitions), (ADBC_STATUS_OK, None));
+    requests.served(1);
+    assert_eq!(partitions.num_partitions, 1);
+    // SAFETY: The call reported one partition, whose bytes and length it wrote.
+    let partition = unsafe { std::slice::from_raw_parts(*partitions.partitions, *partitions.partition_lengths) };
+    let partition = String::from_utf8_lossy(partition);
+    assert!(partition.contains("select-job"), "{partition}");
+    assert_eq!(Schema::try_from(&schema).unwrap().field(0).name(), "answer");
     release(&mut handle);
 }
 

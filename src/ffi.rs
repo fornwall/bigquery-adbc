@@ -67,7 +67,7 @@ use std::mem::offset_of;
 
 use adbc_core::constants::{ADBC_VERSION_1_0_0, ADBC_VERSION_1_1_0};
 use adbc_core::error::AdbcStatusCode;
-use adbc_ffi::{FFI_AdbcDriver, FFI_AdbcError};
+use adbc_ffi::{FFI_AdbcConnection, FFI_AdbcDatabase, FFI_AdbcDriver, FFI_AdbcError, FFI_AdbcStatement};
 use guard::{entry, required_output};
 
 use crate::error::{invalid_state, not_implemented};
@@ -75,6 +75,18 @@ use crate::error::{invalid_state, not_implemented};
 /// The bytes of [`FFI_AdbcDriver`] an ADBC 1.0.0 caller allocates: the fields before the first one
 /// that 1.1.0 added.
 const DRIVER_1_0_0_SIZE: usize = offset_of!(FFI_AdbcDriver, ErrorGetDetailCount);
+
+// The layout a C compiler gives these structs of adbc.h, which callers allocate.
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(size_of::<FFI_AdbcError>() == 48);
+    assert!(size_of::<FFI_AdbcDriver>() == 464);
+    assert!(DRIVER_1_0_0_SIZE == 232);
+    // `handle::Handle` requires this.
+    assert!(offset_of!(FFI_AdbcDatabase, private_data) == 0);
+    assert!(offset_of!(FFI_AdbcConnection, private_data) == 0);
+    assert!(offset_of!(FFI_AdbcStatement, private_data) == 0);
+};
 
 /// The vtable [`init`] copies to the caller. The generic [`options`] entry points take their handle
 /// type from the slot's signature.
