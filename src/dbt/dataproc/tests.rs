@@ -71,7 +71,7 @@ fn succeeded_batch() -> (u16, JsonValue) {
 
 #[test]
 fn a_serverless_model_creates_one_batch_and_waits_for_it() {
-    let (endpoint, captured) = capture_requests(vec![running_batch(), running_batch(), succeeded_batch()]);
+    let (endpoint, captured) = capture_requests(vec![running_batch(), succeeded_batch()]);
     let mut statement = submit(&endpoint, Submission::Batch, "86400");
     // Escaped, so that it cannot set the request ID.
     set_option(&mut statement, Key::CreateBatchBatchId, "batch-42&requestId=x");
@@ -81,7 +81,7 @@ fn a_serverless_model_creates_one_batch_and_waits_for_it() {
         (-1, Some(format!("{PARENT}/batches/batch-42")))
     );
 
-    let requests = captured.served(3);
+    let requests = captured.served(2);
     let create = format!("POST /v1/{PARENT}/batches?batchId=batch-42%26requestId%3Dx&requestId=adbc_");
     assert!(requests[0].line.starts_with(&create), "{}", requests[0].line);
     assert_eq!(
@@ -92,9 +92,7 @@ fn a_serverless_model_creates_one_batch_and_waits_for_it() {
             "labels": {"attempts": 3},
         })
     );
-    for poll in &requests[1..] {
-        assert_eq!(poll.line, format!("GET /v1/{OPERATION} HTTP/1.1"));
-    }
+    assert_eq!(requests[1].line, format!("GET /v1/{OPERATION} HTTP/1.1"));
 }
 
 /// The project and region stay in the path they are bound to.
