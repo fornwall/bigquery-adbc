@@ -58,6 +58,16 @@ fn select_answer(values: &[&str]) -> (u16, serde_json::Value) {
     )
 }
 
+/// A staged finished statement of `statement_type`, reporting `count` as its affected rows.
+/// BigQuery reports DML with its target table's schema, though it returns no rows.
+fn dml_answer(statement_type: &str, count: Option<&str>) -> (u16, serde_json::Value) {
+    let mut fields = json!({"statementType": statement_type, "schema": integer_schema("a")});
+    if let Some(count) = count {
+        fields["numDmlAffectedRows"] = json!(count);
+    }
+    completed_job("dml-job", fields)
+}
+
 fn dry_run_answer(query: serde_json::Value) -> (u16, serde_json::Value) {
     let mut answer = json!({"status": {"state": "DONE"}});
     answer["statistics"]["query"] = query;
@@ -99,10 +109,13 @@ const EXECUTE_ENTRIES: [fn(&mut BigQueryStatement) -> adbc_core::error::Result<(
     |statement| statement.execute_partitions().map(drop),
 ];
 
+mod describe;
 mod execution;
 mod ingest;
 mod job_metadata;
 mod modes;
 mod options;
+mod parameters;
 mod result_pages;
+mod row_counts;
 mod transactions;
