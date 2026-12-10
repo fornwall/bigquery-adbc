@@ -721,6 +721,8 @@ fn a_closed_databases_pool_serves_the_next_one() {
 fn idle_pools_are_bounded_and_not_inherited() {
     use super::{IDLE_POOLS, IdlePools, pooled_rest_client};
 
+    // No runtime does it here.
+    crate::runtime::install_crypto_provider();
     let built = || {
         pooled_rest_client("test", "agent", None)
             .unwrap()
