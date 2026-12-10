@@ -56,8 +56,14 @@ fn adc_comes_from_the_first_source_there_is() {
     let named = TemporaryFile::new("discovery-named", service_account_json(NAMED).to_string());
     std::fs::write(gcloud_file("signed-in"), service_account_json(SIGNED_IN).to_string()).unwrap();
     gcloud_file("empty");
+    // A link to itself cannot be opened even by root, whom file permissions do not stop.
+    #[cfg(unix)]
+    {
+        let path = gcloud_file("unreadable");
+        std::os::unix::fs::symlink(&path, &path).unwrap();
+    }
 
-    let mut cases = vec![
+    let cases = [
         ("signed-in", Some(named.path()), NAMED),
         ("signed-in", None, SIGNED_IN),
         ("signed-in", Some(""), SIGNED_IN),
@@ -68,18 +74,13 @@ fn adc_comes_from_the_first_source_there_is() {
         ),
         ("empty", None, from_metadata_server),
         ("empty", Some(""), from_metadata_server),
-    ];
-    // A link to itself cannot be opened even by root, whom file permissions do not stop.
-    #[cfg(unix)]
-    {
-        let path = gcloud_file("unreadable");
-        std::os::unix::fs::symlink(&path, &path).unwrap();
-        cases.push((
+        #[cfg(unix)]
+        (
             "unreadable",
             None,
             "could not be read from the file `gcloud auth application-default login` writes",
-        ));
-    }
+        ),
+    ];
 
     let token = json!({"access_token": "metadata-token", "expires_in": 3600, "token_type": "Bearer"});
     let answers = vec![[ok(token), ok(json!("apis.example"))]; cases.len()];

@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use adbc_core::CancelHandle as _;
 use adbc_core::error::{Result, Status};
@@ -369,7 +368,7 @@ fn an_unusable_seed_file_is_an_invalid_argument() {
         );
         let (send, receive) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || send.send(open_seed(&name).unwrap_err()).unwrap());
-        let failure = receive.recv_timeout(Duration::from_secs(1));
+        let failure = receive.recv_timeout(std::time::Duration::from_secs(1));
         // Release a blocking reader before asserting, so a regression cannot hang the suite.
         let _writer = std::fs::OpenOptions::new()
             .write(true)

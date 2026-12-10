@@ -4,7 +4,7 @@ use google_cloud_auth::credentials::CacheableResource;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::config::document::{ambient_file_credentials, open_regular_file};
+use crate::config::document::ambient_file_credentials;
 use crate::rest::request::{Request, send};
 use crate::test_support::credentials::authorized_user_json;
 use crate::test_support::errors::{assert_failure, assert_message, assert_message_omits};
@@ -214,7 +214,7 @@ fn a_uri_can_only_name_a_regular_credential_file() {
         assert_message_omits(&error, &[path]);
     }
     // The path can come to name a pipe after it was checked.
-    let error = open_regular_file(&pipe.0).unwrap_err();
+    let error = crate::config::document::open_regular_file(&pipe.0).unwrap_err();
     assert_eq!(error.to_string(), "it is not a regular file");
 
     let key = TemporaryFile::new("uri-credential-file", service_account_json(EMAIL).to_string());
