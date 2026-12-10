@@ -153,3 +153,67 @@ fn releasing_the_driver_twice_reports_invalid_state() {
     let expected = Some("driver is already released".to_owned());
     assert_eq!(refusal, (ADBC_STATUS_INVALID_STATE, expected));
 }
+
+/// Set by the child of [`a_worker_may_need_tls_during_exit`] once its worker waits for the exit.
+#[cfg(all(target_os = "linux", not(miri)))]
+static WORKER_WAITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(all(target_os = "linux", not(miri)))]
+static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Runs after the destructors of default priority, AWS-LC's among them, as C's
+/// `__attribute__((destructor(101)))` would.
+// SAFETY: The section holds the pointers of functions without arguments that the C runtime calls
+// at exit, and this is one.
+#[cfg(all(target_os = "linux", not(miri)))]
+#[used]
+#[unsafe(link_section = ".fini_array.00101")]
+static LATE_DESTRUCTOR: extern "C" fn() = {
+    extern "C" fn late() {
+        if WORKER_WAITING.load(std::sync::atomic::Ordering::SeqCst) {
+            EXITING.store(true, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    }
+    late
+};
+
+/// A host can exit without releasing the driver, while a worker opens a TLS connection. Here the
+/// worker first draws randomness after AWS-LC's destructors have run, which must not abort the
+/// process.
+#[cfg(all(target_os = "linux", not(miri)))]
+#[test]
+fn a_worker_may_need_tls_during_exit() {
+    use std::sync::atomic::Ordering::SeqCst;
+    use std::time::Duration;
+
+    const CHILD: &str = "BIGQUERY_ADBC_TEST_EXIT_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let runtime = crate::runtime::new_runtime().unwrap();
+        runtime.spawn(async {
+            WORKER_WAITING.store(true, SeqCst);
+            while !EXITING.load(SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
+            provider.secure_random.fill(&mut [0; 16]).unwrap();
+        });
+        while !WORKER_WAITING.load(SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        #[expect(clippy::mem_forget, reason = "the host exits without releasing the driver")]
+        std::mem::forget(runtime);
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "ffi::tests::a_worker_may_need_tls_during_exit"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{}: {stdout}{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

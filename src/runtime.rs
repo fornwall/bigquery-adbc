@@ -163,6 +163,7 @@ pub(crate) fn new_runtime_with_result_conversion_concurrency(
         .worker_threads(worker_threads())
         .enable_all()
         .thread_name("bigquery-adbc")
+        .on_thread_start(draw_randomness)
         .build()
         .map(|runtime| {
             Arc::new(DriverRuntime {
@@ -178,6 +179,21 @@ pub(crate) fn new_runtime_with_result_conversion_concurrency(
                 Status::Internal,
             )
         })
+}
+
+/// Draws randomness on the calling thread, so that TLS on it cannot end the process.
+///
+/// While the process exits, AWS-LC aborts it if a thread draws randomness for the first time, but
+/// only blocks a thread that drew before. A host that exits without releasing the driver can leave
+/// its threads running then, for example to refresh a token.
+fn draw_randomness() {
+    // Miri, which checks the C interface's tests, cannot run AWS-LC's C code.
+    if cfg!(miri) {
+        return;
+    }
+    if let Some(provider) = rustls::crypto::CryptoProvider::get_default() {
+        let _ = provider.secure_random.fill(&mut [0]);
+    }
 }
 
 /// A runtime as a `fork` child sees it. Tests cannot fork under the threaded harness, and no
