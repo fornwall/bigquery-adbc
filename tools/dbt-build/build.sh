@@ -149,7 +149,9 @@ identifier="(modified with bigquery-adbc $driver_version) ${DBT_COMMIT:0:10} $db
 (
   cd "$source_dir"
   rustup toolchain install
-  BIGQUERY_ADBC_DBT_IDENTIFIER=$identifier \
+  # The default work directory is inside this repository, so Cargo also reads the .cargo/config.toml
+  # of the driver. Its options are chosen for the driver alone, and these variables override them.
+  RUSTFLAGS='' AWS_LC_SYS_CFLAGS_x86_64_unknown_linux_gnu='' BIGQUERY_ADBC_DBT_IDENTIFIER=$identifier \
     cargo build --release --locked --bin dbt --target-dir "$work/target"
 )
 
