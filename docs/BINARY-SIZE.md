@@ -19,8 +19,9 @@ To see what a library contains, build it with `CARGO_PROFILE_RELEASE_STRIP=none`
 ## Build options
 
 The options are in [.cargo/config.toml](../.cargo/config.toml). Cargo ignores its `rustflags` if the
-`RUSTFLAGS` environment variable is set. CI sets it, so only the wheel jobs of the [release
-workflow](../.github/workflows/release.yml) test the library with these options. The source
+`RUSTFLAGS` environment variable is set, but still applies the flags for AWS-LC. CI sets it, so only
+the wheel jobs of the [release workflow](../.github/workflows/release.yml) test merging and frame
+pointers. The [dbt build](../tools/dbt-build/build.sh) turns all the options off. The source
 distribution leaves the file out, because other linkers refuse the flags.
 
 | Library | Bytes | Difference |
