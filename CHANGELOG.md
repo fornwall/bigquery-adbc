@@ -45,6 +45,11 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   always a floating-point value, as ADBC requires. DuckDB can use such counts to plan queries.
 - Ingest refuses `BIGQUERY:precision=0`. It used to create a plain `NUMERIC` column and then reject
   every value but zero.
+- With a target principal, `bigquery.impersonate.scopes` no longer restricts the `external_account`
+  token that impersonates it.
+- An empty `GOOGLE_APPLICATION_CREDENTIALS` or `GOOGLE_CLOUD_QUOTA_PROJECT` counts as unset, and a
+  malformed quota project in the latter is ignored. If an Application Default Credentials file
+  cannot be used, the error says why, such as where its JSON is invalid.
 - Rust: a program that uses the crate with `default-features = false` keeps its own `log` and
   `tracing` output in release builds. Only the `ffi` feature turns them off.
 
@@ -64,6 +69,18 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   item's wins instead of failing. An unknown decimal type returns `NOT_IMPLEMENTED`.
 - The delays before a statement is run again after a temporary job failure are random, up to 1, 4
   and 8 seconds, so that statements that failed together are not repeated together.
+- Credentials that a connection URI leaves out, or that its `OAuthType` does not use, are reported
+  when a connection opens instead of when the URI is set, so an option can supply a missing secret.
+  The error names the URI parameter and the option. An empty parameter counts as unset, even if it
+  is repeated or has no `=`.
+- A BigQuery DataFrames notebook without a service account set for it runs as the one that the
+  Application Default Credentials file names, which is a key's own account or the one that the file
+  impersonates. Other JSON credentials already worked this way.
+- Application Default Credentials files can be at most 1 MiB, like other credential files. The path
+  of a credential file is no longer limited to 4,096 bytes.
+- Endpoint options read back normalized, with a lowercase host and no default port. Token URLs that
+  are malformed or contain user information, even empty as in `https://@host`, are refused when they
+  are set.
 - TLS uses aws-lc-rs in place of *ring*, which rustls deprecated, and prefers the post-quantum
   `X25519MLKEM768` key exchange. A rustls provider that a Rust program installs first is still used.
 - Patched dbt is built from dbt main at `27e9c3d174`. With `BIGQUERY_ADBC_USE_DBT_DRIVER=1` it now

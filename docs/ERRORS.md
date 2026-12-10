@@ -29,8 +29,8 @@ the value. Text that BigQuery wrote is passed on as it is, and can quote your SQ
 | `INVALID_STATE` | `ProgrammingError` | A call that does not fit the current state, or an API that is not enabled in the project |
 | `NOT_IMPLEMENTED` | `NotSupportedError` | An unknown option, or something the driver does not support |
 | `INVALID_DATA` | `DataError` | A value outside its type's range, rejected rows, or a malformed response |
-| `IO` | `OperationalError` | A temporary service, quota, rate limit or network failure. Retrying later can help. |
-| `TIMEOUT` | `OperationalError` | A job stopped by `job_timeout`, or a service that did not answer. Waiting for an access token is limited to about two minutes. |
+| `IO` | `OperationalError` | A temporary service, quota, rate limit or network failure, or no access token within about two minutes. Retrying later can help. |
+| `TIMEOUT` | `OperationalError` | A job stopped by `job_timeout`, or a service that did not answer |
 | `CANCELLED` | `OperationalError` | You, or someone else, cancelled the job |
 | `INTERNAL` | `InternalError` | A defect in the driver or the service |
 | `UNKNOWN` | `OperationalError` | A reason the driver does not recognize, or a job whose outcome it could not determine |
@@ -77,7 +77,7 @@ writes timestamped lines to standard error, which Jupyter shows in the kernel's 
 
 | Level | Adds |
 | --- | --- |
-| `warn` | Fallbacks from Storage Read to REST, and failed metadata reads, cancellations and cleanup |
+| `warn` | Fallbacks from Storage Read to REST, refused credentials that could not be loaded again, and failed metadata reads, cancellations and cleanup |
 | `debug` | How results are read, and every retry |
 
 `error` and `info` are accepted, but no message uses them. Case does not matter. Logging is off by
@@ -89,7 +89,8 @@ carry the Google library's own user agent.
 
 ## Common problems
 
-**`UNAUTHENTICATED` on the first query.** Run `gcloud auth application-default login`, or choose
+**`UNAUTHENTICATED` when connecting or on the first query.** Run
+`gcloud auth application-default login`, or choose
 [other credentials](AUTHENTICATION.md#choosing-credentials). Logging in with `gcloud auth login`
 alone does not create Application Default Credentials.
 

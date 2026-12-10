@@ -29,6 +29,7 @@ See also [upstream issues](UPSTREAM.md).
 
 | Area | What has been tested |
 | --- | --- |
+| Application Default Credentials | The order of the sources is tested with temporary files and a mock metadata server. A real metadata server, and a real `gcloud` login on macOS or Windows, have not been tried. |
 | External identity providers | Token exchange, refresh and failures of workload and workforce identities have been tested with mocks only. |
 | dbt Python models | Successful Dataproc and Vertex AI jobs have been tested with mocks only, and so has Dataproc's handling of repeated request IDs. Live tests cover an upload to Cloud Storage and a submission that Dataproc rejects. |
 | dbt policy tags | Setting the policy tags of columns through `persist_docs` has been tested with mocks only. |

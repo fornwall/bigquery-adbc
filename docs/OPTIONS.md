@@ -58,7 +58,7 @@ See [choosing credentials](AUTHENTICATION.md#choosing-credentials).
 | `bigquery.auth.refresh_token` | OAuth refresh token. Secret. | |
 | `bigquery.auth.access_token_endpoint` | Service that redeems the refresh token | `https://oauth2.googleapis.com/token` |
 | `bigquery.auth.access_token` | Access token to send as it is. Secret. | |
-| `bigquery.auth.quota_project` | [Project charged for API quota](AUTHENTICATION.md#quota-project) | From ADC |
+| `bigquery.auth.quota_project` | [Project charged for API quota](AUTHENTICATION.md#quota-project) | From the environment or the credentials |
 | `bigquery.auth.scopes` | [OAuth scopes](AUTHENTICATION.md#authentication-scopes), separated by commas | `cloud-platform` |
 
 [Workload identity federation](AUTHENTICATION.md#workload-identity-federation) has its own group:
@@ -98,7 +98,8 @@ See [where credentials may be sent](AUTHENTICATION.md#where-credentials-may-be-s
 | `bigquery.vertex_endpoint` | Vertex AI, for dbt Python models | `https://{region}-aiplatform.googleapis.com` |
 | `bigquery.allow_untrusted_endpoint` | Allow hosts outside Google, and HTTP | `false` |
 
-Overriding the Dataproc or Vertex AI endpoint replaces the whole host, including the region.
+Overriding the Dataproc or Vertex AI endpoint replaces the whole host, including the region. An
+endpoint reads back with its scheme, in lowercase and without a default port.
 
 ## Connection options
 

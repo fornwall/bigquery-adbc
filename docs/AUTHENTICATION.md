@@ -64,14 +64,16 @@ credentials.
 
 The driver looks in this order:
 
-1. The file named by the `GOOGLE_APPLICATION_CREDENTIALS` environment variable.
+1. The file named by the `GOOGLE_APPLICATION_CREDENTIALS` environment variable, unless it is empty.
 2. The file that `gcloud auth application-default login` writes, which is
    `~/.config/gcloud/application_default_credentials.json`, or
    `%APPDATA%\gcloud\application_default_credentials.json` on Windows.
 3. The metadata server of the Google Cloud machine, container or function it runs on.
 
-Connecting fails if the variable names a missing file, or if the file found cannot be used. The
-driver does not go on to the next source, which could be another identity.
+Connecting fails if the variable names a missing file, or if the file found cannot be used or is
+larger than 1 MiB. The driver does not go on to the next source, which could be another identity. If
+Google refuses to issue a token, the driver reads the file again, so a new login takes effect
+without opening the database again.
 
 ### JSON credentials
 
@@ -155,10 +157,12 @@ target principal. The driver renews the token when it expires.
 
 ## Quota project
 
-`bigquery.auth.quota_project` names the project that API quota is charged to. It is sent as the
-`x-goog-user-project` header and overrides the one in ADC, including `GOOGLE_CLOUD_QUOTA_PROJECT`.
-The identity that makes the request, which is the impersonated one if you impersonate, needs
-permission to use services in that project.
+`bigquery.auth.quota_project` names the project that API quota is charged to, which is sent as the
+`x-goog-user-project` header. Without it, the project comes from the environment variable
+`GOOGLE_CLOUD_QUOTA_PROJECT`, which applies to ADC only and is ignored if malformed, or else from
+the credentials, if they name one. With a target principal, only the option counts. The identity
+that makes the request, which is the impersonated one if you impersonate, needs permission to use
+services in that project.
 
 ## Authentication scopes
 
@@ -211,11 +215,11 @@ REST endpoint, always over HTTPS.
 
 - Parameter names are case-sensitive. Percent-encode values: `&` is `%26`, and a literal `+` is
   `%2B` because `+` means a space.
-- An unknown or repeated parameter returns `INVALID_ARGUMENT`. So do user information
-  (`user@host`), a fragment and extra path segments. An empty parameter counts as unset.
+- An unknown or repeated parameter returns `INVALID_ARGUMENT`. So do user information (`user@host`),
+  a fragment and extra path segments. An empty parameter counts as unset.
 - Options set alongside a URI override it, and can supply a secret that the URI leaves out. For that
-  reason a missing credential parameter, or one that the `OAuthType` does not use, is reported when a
-  connection opens and not when the URI is set. The error names the parameter and its option.
+  reason a missing credential parameter, or one that the `OAuthType` does not use, is reported when
+  a connection opens and not when the URI is set. The error names the parameter and its option.
 - Setting the `uri` option again discards the earlier configuration.
 - Reading the `uri` option back returns it with its credentials redacted.
 
@@ -252,6 +256,7 @@ An endpoint setting decides who receives your credentials, so the driver restric
 | The host of a URI, and the Storage, Cloud Storage, Dataproc and Vertex AI endpoints | HTTPS on `googleapis.com` and its subdomains. With `anonymous`, any host. |
 | OAuth token endpoints, including a credential document's `token_uri` | HTTPS on `googleapis.com`, its subdomains or `accounts.google.com`. |
 | STS and impersonation URLs, including those in a credential document and its nested source credentials | HTTPS on `googleapis.com` and its subdomains. |
+| `bigquery.auth.external_account.request_url`, which is your own identity provider | HTTPS on any host. |
 
 `bigquery.allow_untrusted_endpoint=true` lifts these host rules. It is a database option and not a
 URI parameter, so a URI from an untrusted source cannot grant itself that trust. HTTP sends tokens
@@ -259,8 +264,9 @@ unencrypted.
 
 - Do not let untrusted users choose `bigquery.endpoint`. Whoever sets it can receive the
   credentials.
-- Endpoints take a host and optional port, without a path. Hosts must be ASCII, with
-  internationalized names in Punycode, even when untrusted endpoints are allowed.
+- Endpoints take a host and optional port, without a path. No destination may contain user
+  information (`user@host`) or a fragment, and hosts must be ASCII, with internationalized names in
+  Punycode. This holds even when untrusted endpoints are allowed.
 - With option-configured impersonation, a credential document's `universe_domain` must be
   `googleapis.com` unless untrusted endpoints are allowed.
 - A credential document's `credential_source` names the identity provider and may use any host. If
@@ -285,4 +291,5 @@ database is closed.
 Options that hold secrets are write-only: reading one returns `NOT_FOUND`. These are
 `bigquery.auth.credentials`, `.client_secret`, `.refresh_token`, `.access_token`, and
 `external_account`'s `request_url` and `request_data`. Error messages name the option at fault and
-leave out its value and any credential file path.
+leave out secrets and the paths of credential files. They can quote other settings, such as the host
+of a destination that the driver refused or the scopes that Google refused.

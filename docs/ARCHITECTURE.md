@@ -78,7 +78,8 @@ in the background first.
 | An option's name, aliases or values | [options](../src/options.rs). The Python enums are [generated](../src/python_options.rs) from it. |
 | What setting an option does | `options.rs` under [driver](../src/driver), [connection](../src/connection) and [statement](../src/statement) |
 | URI parsing | [driver/uri.rs](../src/driver/uri.rs) |
-| Credentials, impersonation and token errors | [config](../src/config) |
+| Credentials and impersonation | [config/credentials.rs](../src/config/credentials.rs), with ADC and JSON documents in [config/document.rs](../src/config/document.rs) |
+| Token requests and their errors | [config/exchange.rs](../src/config/exchange.rs), with the messages in [error/credentials.rs](../src/error/credentials.rs) |
 | Which hosts may receive credentials | [config/endpoints.rs](../src/config/endpoints.rs) |
 | HTTP connections and proxies | [rest/client.rs](../src/rest/client.rs), and [clients.rs](../src/clients.rs) for sharing them |
 | Timeouts and retries of a REST request | [rest/request.rs](../src/rest/request.rs), [rest/retry.rs](../src/rest/retry.rs) |

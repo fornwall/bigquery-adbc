@@ -146,7 +146,8 @@ cancelling can leave the work running.
 
 A BigQuery DataFrames notebook needs a batch ID, and either a template ID or an existing `ONE_CLICK`
 runtime template. It runs as the first of these that is known: the service account set for
-notebooks, the identity of the credentials or impersonation target, or the template's own identity.
+notebooks, the impersonation target, the service account that a credential file or document names,
+or the template's own identity. A user's login and the metadata server name no service account.
 
 The spellings `gsc_path`, `gsc_bucket` and `pooling_timeout` are dbt's.
 
