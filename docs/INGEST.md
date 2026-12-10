@@ -60,8 +60,8 @@ separate step:
 | `create_append` | An empty new table, which the next attempt appends to. |
 | `replace` | An empty table, if the failure came after truncating or recreating it. |
 
-The driver checks the first batch that has rows before it touches the table, so most mistakes in the
-data fail without side effects.
+The driver checks its configuration and the first batch that has rows before it touches the table,
+so most mistakes fail without side effects.
 
 If the connection breaks during the commit itself, the error can say that the outcome is unknown.
 Check the table before retrying, or you may write every row twice.
@@ -144,5 +144,5 @@ return `NOT_IMPLEMENTED`.
 
 ## Dry run
 
-With `bigquery.query.dry_run=true`, an ingest checks the target, the mode and the schema, returns
-zero and keeps the data bound. It does not look at the values.
+With `bigquery.query.dry_run=true`, an ingest checks the configuration, the target, the mode and the
+schema, returns zero and keeps the data bound. It does not look at the values.

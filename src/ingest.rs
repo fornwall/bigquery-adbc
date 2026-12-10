@@ -89,6 +89,7 @@ impl IngestContext<'_> {
 pub(crate) fn validate_ingest(context: IngestContext<'_>, options: &IngestOptions, schema: &Schema) -> Result<()> {
     let target = Target::resolve(context, options)?;
     let settled = target.settle_schema(schema)?;
+    context.write_client()?;
     check_append_schema(settled.normalized_schema)?;
     if settled.plan.is_none() {
         target.plan(&settled.table_schema)?;
@@ -104,9 +105,9 @@ pub(crate) fn execute_ingest(
     let target = Target::resolve(context, options)?;
     let input_schema = reader.schema();
     let settled = target.settle_schema(&input_schema)?;
-    // Check the first batch whole before CREATE or REPLACE can mutate the target. An append into
-    // an existing table changes nothing before its commit, so it checks each row once, as it is
-    // sent.
+    // Build the client and check the first batch whole before CREATE or REPLACE can mutate the
+    // target. An append into an existing table changes nothing before its commit, so it checks each
+    // row once, as it is sent.
     let check_first_rows = settled.plan != Some(TablePlan::Reuse);
     let first = loop {
         context.operation.check()?;
@@ -115,12 +116,10 @@ pub(crate) fn execute_ingest(
         };
         let batch = read_batch(batch, &input_schema)?;
         if batch.num_rows() != 0 {
-            break Some(FirstBatch::new(
-                settled.normalized_schema,
-                batch,
-                check_first_rows,
-                context.operation,
-            )?);
+            let client = context.write_client()?;
+            let schema = settled.normalized_schema;
+            let first = FirstBatch::new(schema, batch, check_first_rows, context.operation)?;
+            break Some((client, first));
         }
     };
     let table_schema = settled.table_schema;
@@ -137,13 +136,12 @@ pub(crate) fn execute_ingest(
     // New rows become visible only at commit; Recreate has already removed the old rows.
     let staged: Result<_> = (|| {
         context.operation.check()?;
-        let Some(first) = first else {
+        let Some((write_client, first)) = first else {
             if plan == TablePlan::Truncate {
                 target.truncate(Some(context.operation))?;
             }
             return Ok(None);
         };
-        let write_client = context.write_client()?;
         let stream = context.runtime.block_on(write_batches(
             write_client,
             &table_path,

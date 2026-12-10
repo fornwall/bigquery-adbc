@@ -316,16 +316,97 @@ impl std::fmt::Debug for ClientState {
 mod tests {
     use std::sync::Arc;
 
-    use adbc_core::error::Status;
+    use adbc_core::CancelHandle as _;
+    use adbc_core::error::{Result, Status};
+    use adbc_core::options::IngestMode;
+    use google_cloud_auth::credentials::{CacheableResource, Credentials, CredentialsProvider};
+    use google_cloud_gax::error::CredentialsError;
 
     use super::{ClientState, DATASET_LOCATION_CACHE_ENTRIES, test_config};
-    use crate::config::ServiceEndpointKind;
+    use crate::cancellation::{Operation, OperationCancelHandle};
+    use crate::config::{ClientConfiguration, ServiceEndpointKind, ServiceEndpoints};
     use crate::options::AuthenticationType;
-    use crate::runtime::new_runtime;
+    use crate::runtime::{SharedRuntime, new_runtime};
     use crate::test_support::cancellation::operation;
     use crate::test_support::http::capture_requests;
     use crate::test_support::identifiers::project;
     use crate::test_support::proxy::assert_follows_proxy_environment;
+
+    /// A metadata server may not answer when a read or an ingest asks for the universe of its
+    /// credentials.
+    #[test]
+    fn a_cancel_ends_the_question_for_the_universe() {
+        #[derive(Debug)]
+        struct Stalled(Arc<tokio::sync::Notify>);
+
+        impl CredentialsProvider for Stalled {
+            async fn headers(
+                &self,
+                _: http::Extensions,
+            ) -> std::result::Result<CacheableResource<http::HeaderMap>, CredentialsError> {
+                Err(CredentialsError::from_msg(false, "the universe comes first"))
+            }
+
+            async fn universe_domain(&self) -> Option<String> {
+                self.0.notify_one();
+                std::future::pending().await
+            }
+        }
+
+        fn read(runtime: &SharedRuntime, state: &Arc<ClientState>, operation: &Operation) -> Result<()> {
+            let job = crate::rest::jobs::JobReference::new("p", None, "job".to_owned());
+            let table = crate::storage_read::ResultTable {
+                table: crate::rest::model::TableReference {
+                    project_id: "p".to_owned(),
+                    dataset_id: "d".to_owned(),
+                    table_id: "t".to_owned(),
+                },
+                job_end: None,
+            };
+            let schema = Arc::new(arrow_schema::Schema::empty());
+            crate::storage_read::reader(runtime, state, Some(operation), 1, &job, table, schema).map(drop)
+        }
+
+        fn ingest(runtime: &SharedRuntime, state: &Arc<ClientState>, operation: &Operation) -> Result<()> {
+            let context = crate::ingest::IngestContext {
+                runtime,
+                state,
+                billing_project_id: None,
+                current_catalog: None,
+                current_schema: Some("d"),
+                location: None,
+                operation,
+            };
+            let project = project("data-project");
+            let options = crate::ingest::IngestOptions {
+                mode: IngestMode::Create,
+                target_catalog: Some(project),
+                target_db_schema: None,
+                target_table: Some("t".into()),
+            };
+            let id = arrow_schema::Field::new("id", arrow_schema::DataType::Int64, false);
+            crate::ingest::validate_ingest(context, &options, &arrow_schema::Schema::new(vec![id]))
+        }
+
+        let runtime = new_runtime().unwrap();
+        for run in [read, ingest] {
+            let asked = Arc::new(tokio::sync::Notify::new());
+            let state = ClientState::for_test();
+            let configuration = ClientConfiguration {
+                credentials: Credentials::from(Stalled(asked.clone())),
+                execution_principal: None,
+                endpoints: ServiceEndpoints::default(),
+            };
+            state.cache.configuration.set(Arc::new(configuration)).unwrap();
+            let (cancellation, operation) = operation(&runtime, state.clone());
+            runtime.spawn(async move {
+                asked.notified().await;
+                OperationCancelHandle(cancellation).try_cancel().unwrap();
+            });
+            assert_eq!(run(&runtime, &state, &operation).unwrap_err().status, Status::Cancelled);
+            operation.finish();
+        }
+    }
 
     /// The proxy only tunnels: it must not see the access token.
     #[test]

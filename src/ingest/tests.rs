@@ -447,6 +447,35 @@ fn a_cancel_ends_the_wait_to_repeat_a_commit() {
     assert_eq!(mock.commit_calls(), 1);
 }
 
+/// A refusal for the configuration needs no answer from BigQuery, so it comes before any change. A
+/// `replace` would otherwise have lost the old rows to it, and a `create` left an empty table.
+#[test]
+fn a_refused_configuration_changes_no_table() {
+    let differing = table(&json!([{"name": "other", "type": "STRING", "mode": "NULLABLE"}]));
+    for (mode, answers) in [
+        (IngestMode::Create, vec![ok(json!({}))]),
+        (IngestMode::Replace, vec![ok(differing), ddl_answer()]),
+    ] {
+        let (endpoint, server) = capture_requests_until_stopped(answers);
+        let mut config = crate::clients::other_universe_config();
+        config.endpoints.set(ServiceEndpointKind::BigQuery, Some(endpoint));
+        let clients = ClientState::for_test_with(&config);
+        let runtime = new_runtime().unwrap();
+        let (_cancellation, operation) = operation(&runtime, clients.clone());
+        let options = target_options(mode);
+        let (dry_run, ingest) = in_context(&runtime, &clients, &operation, |context| {
+            let batch = one_id_batch();
+            let dry_run = validate_ingest(*context, &options, &batch.schema());
+            (dry_run, execute_ingest(*context, &options, reading(batch)))
+        });
+        operation.finish();
+        for failure in [dry_run.unwrap_err(), ingest.unwrap_err()] {
+            assert_failure(&failure, Status::InvalidArguments, &["bigquery.storage_endpoint"]);
+        }
+        assert_eq!(methods(&server.stop()), [""; 0], "{mode:?}");
+    }
+}
+
 /// A `replace` whose schema differs recreates the target before uploading, so a failure after
 /// that, while uploading or at the commit, has to say the old table and its rows are gone.
 #[test]
