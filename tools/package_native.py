@@ -47,6 +47,7 @@ linux_amd64 = '/usr/local/lib/libadbc_driver_bigquery.so'
 linux_arm64 = '/usr/local/lib/libadbc_driver_bigquery.so'
 macos_arm64 = '/usr/local/lib/libadbc_driver_bigquery.dylib'
 windows_amd64 = 'C:\Program Files\ADBC\Drivers\adbc_driver_bigquery.dll'
+windows_arm64 = 'C:\Program Files\ADBC\Drivers\adbc_driver_bigquery.dll'
 """
 # The platforms of the release assets, by the form of the wheel's platform tag.
 PLATFORMS = {
@@ -54,6 +55,7 @@ PLATFORMS = {
     r"(many)?linux.*_aarch64": "linux-aarch64",
     r"macosx_.*_arm64": "macos-aarch64",
     r"win_amd64": "windows-x86_64",
+    r"win_arm64": "windows-aarch64",
 }
 
 

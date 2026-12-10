@@ -42,6 +42,7 @@ jobs:
           - ubuntu-26.04
           - ubuntu-26.04-arm
           - windows-2025
+          - windows-11-arm
           - xcode-27
 
     steps:

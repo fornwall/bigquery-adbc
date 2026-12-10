@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.metadata
+import importlib.util
 import json
 import os
 import threading
@@ -12,7 +13,14 @@ import adbc_driver_manager
 import pytest
 
 import bigquery_adbc as driver
-from bigquery_adbc import dbapi
+
+# PyArrow publishes no wheel for Windows on ARM, so the wheel is tested there without the DB-API
+# module, which needs it.
+if importlib.util.find_spec("pyarrow") is None:
+    dbapi = None
+else:
+    from bigquery_adbc import dbapi
+needs_dbapi = pytest.mark.skipif(dbapi is None, reason="PyArrow is not installed")
 
 pytestmark = pytest.mark.wheel
 
@@ -267,6 +275,7 @@ def test_native_ingest_method_option_is_storage_write_only() -> None:
         assert error.value.status_code == adbc_driver_manager.AdbcStatusCode.NOT_IMPLEMENTED
 
 
+@needs_dbapi
 def test_native_ingest_target_is_cleared_by_an_empty_value() -> None:
     # The manager's adbc_ingest leaves an omitted catalog or schema as an earlier call on the
     # statement set it, and "" clears it.
@@ -357,6 +366,7 @@ def offline_cursor() -> Iterator[dbapi.Cursor]:
         yield cursor
 
 
+@needs_dbapi
 def test_dbapi_cursor_has_no_result_set_before_execute(offline_cursor: dbapi.Cursor) -> None:
     # PEP 249 values for a cursor with no result set.
     assert offline_cursor.description is None
@@ -365,12 +375,14 @@ def test_dbapi_cursor_has_no_result_set_before_execute(offline_cursor: dbapi.Cur
     assert offline_cursor.connection is not None
 
 
+@needs_dbapi
 @pytest.mark.parametrize("method", ["fetchone", "fetchmany", "fetchall"])
 def test_dbapi_fetch_before_execute_raises_programming_error(offline_cursor: dbapi.Cursor, method: str) -> None:
     with pytest.raises(dbapi.ProgrammingError, match="before execute"):
         getattr(offline_cursor, method)()
 
 
+@needs_dbapi
 @pytest.mark.parametrize(
     ("method", "arguments"),
     [("callproc", ("procedure", ())), ("nextset", ())],
@@ -384,6 +396,7 @@ def test_dbapi_optional_methods_raise_not_supported_error(
         getattr(offline_cursor, method)(*arguments)
 
 
+@needs_dbapi
 @pytest.mark.parametrize("autocommit", [True, False])
 def test_dbapi_close_is_idempotent(autocommit: bool) -> None:
     # `with` blocks and explicit close() calls are often combined. With
@@ -397,6 +410,7 @@ def test_dbapi_close_is_idempotent(autocommit: bool) -> None:
     connection.close()
 
 
+@needs_dbapi
 def test_dbapi_use_after_close_raises() -> None:
     # PEP 249 requires an Error here. The C driver manager clears a released
     # handle's private_driver and returns INVALID_STATE instead of using freed memory.
@@ -455,6 +469,7 @@ def second_page_denied() -> Iterator[str]:
         server.shutdown()
 
 
+@needs_dbapi
 def test_mid_stream_failure_details_reach_the_caller(second_page_denied: str) -> None:
     # Only the C driver manager covers this: its AdbcErrorFromArrayStream sets the private_driver
     # that routes AdbcErrorGetDetail* back to this driver. The Rust manager never calls it.

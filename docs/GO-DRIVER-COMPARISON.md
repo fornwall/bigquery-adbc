@@ -14,7 +14,7 @@ Reasons to choose the Go driver:
 
 - It is the reference implementation. This driver is [experimental](../README.md).
 - It can ingest with Parquet load jobs.
-- It supports Legacy SQL and has a release for Windows on ARM.
+- It supports Legacy SQL.
 - It can return small results as Arrow without creating a job, and read large ones without
   permission to create read sessions.
 

@@ -11,6 +11,12 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   A type filter accepts both spellings, and `BASE TABLE` for `TABLE`. dbt accepts both spellings.
   `GetTableSchema` keeps `MATERIALIZED_VIEW` in its `Type` metadata.
 
+### Platforms and requirements
+
+- Windows on ARM64 has wheels and a native archive. PyArrow publishes no wheels for it, so the
+  `dbapi` and `pandas` extras do not install there; the low-level `bigquery_adbc.connect()` API
+  works. dbt has no Windows ARM64 build.
+
 ### Changed
 
 - The AArch64 Linux library is 64 KiB smaller, as AWS-LC's C code is built without unwind tables,

@@ -62,6 +62,7 @@ def test_sdist_needs_current_notices(tmp_path: Path) -> None:
         ("manylinux_2_28_aarch64", "linux-aarch64", "linux_arm64", "libadbc_driver_bigquery.so"),
         ("macosx_12_0_arm64", "macos-aarch64", "macos_arm64", "libadbc_driver_bigquery.dylib"),
         ("win_amd64", "windows-x86_64", "windows_amd64", "adbc_driver_bigquery.dll"),
+        ("win_arm64", "windows-aarch64", "windows_arm64", "adbc_driver_bigquery.dll"),
     ],
 )
 def test_native_assets_of_a_wheel(tmp_path: Path, tag: str, platform: str, manifest_key: str, filename: str) -> None:

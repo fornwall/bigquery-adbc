@@ -36,7 +36,7 @@ change between minor versions. The
 ## Python
 
 The package needs Python 3.11 or newer. There are wheels for Linux (glibc 2.28 or newer, x86-64 and
-ARM), macOS 12 or newer on Apple Silicon, and Windows on x86-64.
+ARM), macOS 12 or newer on Apple Silicon, and Windows on x86-64 and ARM.
 
 `autocommit=True` makes each statement take effect by itself. Without it, the connection starts a
 [transaction](docs/TRANSACTIONS.md) that you have to commit. The [Python guide](python/README.md)

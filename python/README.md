@@ -14,8 +14,10 @@ python -m pip install "bigquery-adbc[dbapi]"
 gcloud auth application-default login
 ```
 
-Wheels cover x86-64 and ARM Linux (glibc 2.28+), Apple Silicon macOS 12+ and x86-64 Windows.
-Elsewhere pip builds from source, which needs Rust. To build a checkout, run
+Wheels cover x86-64 and ARM Linux (glibc 2.28+), Apple Silicon macOS 12+ and x86-64 and ARM
+Windows. PyArrow has no wheels for Windows on ARM, so there the extras do not install, and only the
+[low-level API](#options-and-low-level-access) works. Elsewhere pip builds from source, which needs
+Rust. To build a checkout, run
 `python -m pip install ".[dbapi]"` from the [repository root](https://github.com/fornwall/bigquery-adbc).
 
 ## Query BigQuery
