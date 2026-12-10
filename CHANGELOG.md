@@ -96,10 +96,11 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - TLS uses aws-lc-rs in place of *ring*, which rustls deprecated, and prefers the post-quantum
   `X25519MLKEM768` key exchange. A rustls provider that a Rust program installs first is still used.
 - New build options make the x86-64 Linux library about 9% smaller, which makes up for the size of
-  aws-lc-rs. In exchange, a TLS handshake takes up to 0.1 ms more CPU time, signing a service
-  account token 0.17 ms more and decoding Storage Read results 4% to 7% more. Decoding REST results
-  takes 2% to 7% less. See the
+  aws-lc-rs. In exchange, a TLS handshake takes up to 0.1 ms more CPU time and signing a service
+  account token 0.17 ms more. See the
   [measurements](https://github.com/fornwall/bigquery-adbc/blob/main/docs/BINARY-SIZE.md#build-options).
+- Build options and faster decompression reduce the CPU time for decoding results in benchmarks, by
+  48% to 65% for Storage Read and by 15% for REST.
 - Patched dbt is built from dbt main at `27e9c3d174`. With `BIGQUERY_ADBC_USE_DBT_DRIVER=1` it now
   selects dbt's Foundry BigQuery driver, as stock dbt does, unless `DBT_ADBC_BIGQUERY_USE_FOUNDRY=0`
   is also set.
