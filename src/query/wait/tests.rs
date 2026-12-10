@@ -627,18 +627,13 @@ fn a_row_too_large_for_any_response_leaves_the_rows_to_storage_read() {
             "schema": {"fields":[{"name":"big","type":"STRING"}]},
             "totalRows": "2"
         })),
-        ok(json!({
-            "jobReference": {"projectId":"project","jobId":"job_large","location":"EU"},
-            "status": {"state":"DONE"},
-            "statistics": {"query": {"statementType": "SELECT"}}
-        })),
     ]);
     let completed = run(&endpoint, plan(StatementQueryOptions::default())).unwrap();
 
     assert!(completed.metadata.rows_exceed_rest);
     assert_eq!(completed.metadata.total_rows, Some(2));
     assert!(completed.page.rows.is_empty() && completed.page.page_token.is_none());
-    let captured = captured.join().unwrap();
+    let captured = captured.served(4);
     assert_eq!(captured[0].raw_body, captured[1].raw_body);
     assert!(
         captured[2]

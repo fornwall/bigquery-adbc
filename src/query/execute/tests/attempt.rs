@@ -21,23 +21,15 @@ fn a_replayed_jobs_query_reads_the_job_its_first_attempt_created() {
             "rows": [{"f":[{"v":"7"}]}],
             "totalRows": "1"
         })),
-        // The results never name the statement type, so the job is described once.
-        ok(json!({
-            "jobReference": {"projectId":"project","jobId":"job_first","location":"EU"},
-            "status": {"state":"DONE"},
-            "statistics": {"query": {"statementType": "SELECT"}}
-        })),
     ]);
     let completed = run(&endpoint, plan(StatementQueryOptions::default())).unwrap();
 
-    assert_eq!(completed.metadata.statement_type, "SELECT");
-    assert!(completed.job.is_some());
     assert_eq!(
         completed.metadata.job_reference,
         Some(JobReference::new("project", Some("EU"), "job_first".to_owned()))
     );
     assert_eq!(completed.page.rows.len(), 1);
-    let captured = captured.join().unwrap();
+    let captured = captured.served(3);
     assert_eq!(captured[0].raw_body, captured[1].raw_body);
     assert!(
         captured[2]

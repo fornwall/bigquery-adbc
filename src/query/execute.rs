@@ -302,7 +302,7 @@ impl Execution<'_> {
             .clone()
             .ok_or_else(|| invalid_data("an incomplete BigQuery jobs.query response has no job reference to poll"))?;
         let page = self.wait(&reference, plan.results, &mut metadata).await?;
-        let job = self.describe_unnamed_statement(&mut metadata).await?;
+        let job = self.describe_in_session(plan, &mut metadata).await?;
         Ok(CompletedQuery { metadata, page, job })
     }
 
@@ -390,26 +390,27 @@ impl Execution<'_> {
         let job = if done {
             Some(job)
         } else {
-            self.describe_unnamed_statement(&mut metadata).await?
+            self.describe_in_session(plan, &mut metadata).await?
         };
         Ok(CompletedQuery { metadata, page, job })
     }
 
-    /// Fetches the job of a completed query whose responses never named its statement type, which
-    /// happens when the initial `jobs.query` answer precedes execution, or a replay's 409 stood in
-    /// for its lost or refused answer: `jobs.getQueryResults` carries neither the statement type nor
-    /// the session, and the transaction and session bookkeeping need both. The job also serves the
-    /// result's metadata.
+    /// Fetches the job of a query that ran in a session, or created one, if no response named its
+    /// statement type. Both the session and the state of its transaction depend on it, and
+    /// `jobs.getQueryResults`, which completed the job, does not carry it. Outside a session only
+    /// the result's reader may need the job, and fetches it itself.
     ///
     /// Best effort, since the query already ran: only cancellation propagates.
-    async fn describe_unnamed_statement(
+    async fn describe_in_session(
         self,
+        plan: &QueryPlan,
         metadata: &mut QueryMetadata,
     ) -> std::result::Result<Option<JobResponse>, QueryFailure> {
+        let in_session = plan.session_id.is_some() || plan.options.create_session;
         let Some(reference) = metadata
             .job_reference
             .clone()
-            .filter(|_| metadata.statement_type.is_empty())
+            .filter(|_| in_session && metadata.statement_type.is_empty())
         else {
             return Ok(None);
         };
