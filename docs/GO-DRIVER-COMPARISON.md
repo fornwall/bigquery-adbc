@@ -165,7 +165,7 @@ temporary file or to a custom logger.
 | Topic | This driver | Go driver |
 | --- | --- | --- |
 | Changing catalog or schema | Checked first. Existing statements follow, unless they set their own. Clearing the catalog restores the configured project. | The catalog is not checked, the schema changes before its check ends, and statements keep their first values |
-| URI | Resets earlier configuration, and refuses repeated, conflicting and unused parameters. Credential sources are [restricted](AUTHENTICATION.md#where-credentials-may-be-sent). | Keeps some earlier settings, tolerates unused parameters and extra path segments, and decodes credentials twice |
+| URI | Resets earlier configuration, and refuses repeated and unused parameters. Credential sources are [restricted](AUTHENTICATION.md#where-credentials-may-be-sent). | Keeps some earlier settings, tolerates unused parameters and extra path segments, and decodes credentials twice |
 | Option keys and values | Ignore ASCII case | Must match exactly |
 | Domain-scoped projects and four-part names | Both work | `example.com:p.d.t` is read as project `example`. The fork handles the domain but refuses four-part names. |
 | The fork's endpoint names | Accepted | Refused |
@@ -173,6 +173,7 @@ temporary file or to a custom logger.
 | Scopes without a target principal | [Apply to the credentials](AUTHENTICATION.md#authentication-scopes), except user credentials from ADC or JSON | Need a target. The fork applies them to the credentials, and Go's library drops them when it refreshes those user credentials. |
 | Impersonated tokens | Always refreshed | Not refreshed if a lifetime is set |
 | Impersonation source and quota project | As configured. Unused credentials and anonymous impersonation are refused. | Can silently use ambient credentials, except in the fork, and drop the quota project |
+| The login that `gcloud` writes | Found through `HOME`, or `APPDATA` on Windows. A file that cannot be read is an error. | Also found without `HOME`. A file that cannot be read is skipped, so the metadata server can supply another identity. |
 | Permanently refused credentials | Rebuilt, rereading an ADC file but never changing to another source | ADC is read once for each connection |
 | JSON credential types | Four. Workforce user files work only through ADC. | Also `external_account_authorized_user` |
 | Credential files | At most 1 MiB, and errors leave out the path | Read whole, and errors quote the path |
@@ -212,6 +213,7 @@ The Go driver has none of these, so this compares with dbt's fork.
 | Python model timeout | One deadline covers submission and waiting. Zero means no limit. | Zero fails at once. For notebooks, the time starts again after creation. |
 | Cancelling a Python model | Asks Dataproc or Vertex AI to cancel the work | Leaves the work running, and a notebook wait does not react |
 | Notebook operations | Must belong to their execution job | Polls whatever precedes `/operations/` |
+| Identity of a notebook | [A known service account](DBT.md#python-models), or else the template's. An impersonation target comes before the credentials. | The account or user that Google names for the token. With JSON credentials it is their `client_email`, even when impersonating. |
 | Location of seeds and table copies | The destination dataset's | Left to BigQuery |
 | Authorized views | A numeric project is resolved first, and a conflicting change is merged | Compares the project as written, so a grant may be duplicated |
 | Clearing `csv_schema` with empty bytes | Clears it | Fails with `UNKNOWN` and keeps the old schema |

@@ -47,6 +47,8 @@ Only a live test can show that one of these has been fixed.
 | A token exchange can wait forever. | Limit the caller's wait. A refresh in the background can remain stuck. |
 | A failed token is cached, for ten seconds if the failure is temporary and for the life of the credentials if it is permanent. | Build refused credentials again. A temporary failure can outlast a request's retries. |
 | Each exchange creates an HTTP client, which opens a connection and loads the system's root certificates again ([proposed fix](https://github.com/googleapis/google-cloud-rust/pull/7459), closed without merging). | Nothing. |
+| The search for Application Default Credentials puts `GOOGLE_CLOUD_QUOTA_PROJECT` before a configured quota project, and does not report the source or type it found. | Find and read them in the driver. |
+| Error messages quote the token service's responses, which can hold credentials. | Write those errors in the driver. |
 | Credentials can be sent to whatever host an endpoint or credential document names. | Check [every destination](AUTHENTICATION.md#where-credentials-may-be-sent) first. |
 | External account files and token URLs are read without a size limit. | Accept only regular files up to 1 MiB if a URI names the credentials. Other sources have no limit. |
 | External account documents ignore `token_lifetime_seconds` and do not check the AWS `environment_id`. | Nothing. Tokens last the default 3,600 seconds, and any environment is treated as `aws1`. |
@@ -63,7 +65,7 @@ redirects. The library would have to refuse them too, or let us supply the HTTP 
 
 | Issue | What we do |
 | --- | --- |
-| The `idna_adapter` stub that the driver pins can panic on a host with mixed case and non-ASCII letters, in debug builds. | Require ASCII hosts in URLs the driver checks. Credential files that only the authentication library reads are not covered. |
+| The `idna_adapter` stub that the driver pins can panic on a host with mixed case and non-ASCII letters, in debug builds. | Require ASCII hosts in URLs the driver checks. Application Default Credentials are not checked. |
 | `adbc_core` repeats a rejected option value in its error message. | Write those errors in the driver, so that credentials are not exposed. |
 
 ## Python driver manager
