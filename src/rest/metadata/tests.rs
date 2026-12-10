@@ -2,7 +2,6 @@ use adbc_core::error::Status;
 use std::collections::BTreeMap;
 
 use super::{Dataset, DatasetId, MetadataClient, Page, Table, TableId, TableView, listing_query};
-use crate::test_support::errors::{assert_detail, assert_message_omits};
 use crate::test_support::http::{capture_requests, capture_requests_responding, error_body, ok};
 
 const DATASET: DatasetId<'_> = DatasetId {
@@ -35,29 +34,6 @@ fn client_at(endpoint: &str) -> MetadataClient {
         crate::rest::client::rest_client("metadata test").unwrap(),
         crate::test_support::short_timing(),
     )
-}
-
-#[test]
-fn interrupted_metadata_retries_keep_diagnostics_and_the_interruption_status() {
-    for status in [Status::Cancelled, Status::Timeout] {
-        let interruption = crate::error::error("retry interrupted", status);
-        let sqlstate = interruption.sqlstate;
-        let failure = super::MetadataError::Rejected(
-            reqwest::StatusCode::SERVICE_UNAVAILABLE,
-            bytes::Bytes::from_static(br#"{"error":{"errors":[{"reason":"backendError","message":"backend unavailable","location":"table"}],"private":"do not expose"}}"#),
-        ).interrupted(interruption, false).into_error("get objects");
-        assert_eq!(failure.status, status);
-        assert_eq!(failure.sqlstate, sqlstate);
-        assert_eq!(failure.vendor_code, 503);
-        assert_eq!(crate::error::failure_reason(&failure), Some("backendError"));
-        assert_eq!(
-            failure.message,
-            "get objects: retry interrupted; last metadata request failed: backendError: backend unavailable (field: table) (HTTP 503)"
-        );
-        assert_message_omits(&failure, &["do not expose"]);
-        assert_detail(&failure, crate::error::DETAIL_LOCATION, b"table");
-        assert_detail(&failure, crate::error::DETAIL_HTTP_STATUS, b"503");
-    }
 }
 
 /// Every field `get_table_schema`, `get_objects`, and `get_statistics` report, decoded from the

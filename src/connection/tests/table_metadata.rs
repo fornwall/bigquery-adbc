@@ -4,9 +4,9 @@
 use super::*;
 use crate::test_support::errors::assert_message_omits;
 
-/// Cancellation must reach a waiting table request, retaining the most recent rejection.
+/// Cancellation reaches a resent table request that BigQuery does not answer.
 #[test]
-fn cancelled_discovery_keeps_the_last_rejection() {
+fn discovery_can_be_cancelled_while_it_retries() {
     use crate::test_support::http::capture_requests_responding;
     use std::sync::mpsc;
     use std::time::Duration;
@@ -14,28 +14,19 @@ fn cancelled_discovery_keeps_the_last_rejection() {
     for exact in [false, true] {
         let (seen, received) = mpsc::channel();
         let (release, released) = mpsc::channel();
-        let count = 3;
+        let count = 2;
         let mut attempts = 0;
         let (endpoint, requests) = capture_requests_responding(count, move |request| {
             if !request.path().contains("/tables") {
                 return Some((200, json!({})));
             }
             attempts += 1;
-            match attempts {
-                1 => Some((503, json!({"error": {"message": "earlier backend failure"}}))),
-                2 => Some((
-                    403,
-                    json!({"error": {
-                        "errors": [{"reason": "rateLimitExceeded", "message": "latest quota failure", "location": "tables.list"}],
-                        "privatePayload": "must-not-be-exposed"
-                    }}),
-                )),
-                _ => {
-                    seen.send(()).unwrap();
-                    released.recv().unwrap();
-                    None
-                }
+            if attempts == 1 {
+                return Some((503, json!({"error": {"message": "backend failure"}})));
             }
+            seen.send(()).unwrap();
+            released.recv().unwrap();
+            None
         });
         let connection = anonymous_connection_at(&endpoint);
         let cancel = connection.get_cancel_handle();
@@ -62,10 +53,6 @@ fn cancelled_discovery_keeps_the_last_rejection() {
         worker.join().unwrap();
         assert_eq!(requests.join().unwrap().len(), count);
         assert_eq!(failure.status, Status::Cancelled);
-        assert_eq!(failure.vendor_code, 403);
-        assert_eq!(crate::error::failure_reason(&failure), Some("rateLimitExceeded"));
-        assert_message(&failure, &["cancelled", "latest quota failure", "HTTP 403"]);
-        assert_message_omits(&failure, &["earlier backend failure", "must-not-be-exposed"]);
     }
 }
 

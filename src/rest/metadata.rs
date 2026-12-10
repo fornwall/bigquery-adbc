@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use adbc_core::error::{Error, Result, Status};
+use adbc_core::error::{Error, Result};
 use google_cloud_auth::credentials::Credentials;
 use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
@@ -158,26 +158,6 @@ impl MetadataError {
         match self {
             Self::Failed { may_have_applied, .. } => *may_have_applied,
             Self::Rejected(status, _) => !refused(*status),
-        }
-    }
-
-    /// Keep the last request's diagnostics while reporting why the retry was interrupted.
-    /// `may_have_applied` is about the interrupted retry.
-    fn interrupted(self, interruption: Error, may_have_applied: bool) -> Self {
-        let may_have_applied = may_have_applied || self.may_have_applied();
-        let mut failure = self.into_error("");
-        failure.message = format!(
-            "{}; last metadata request failed: {}",
-            interruption.message, failure.message
-        );
-        failure.status = interruption.status;
-        failure.sqlstate = interruption.sqlstate;
-        if let Some(details) = interruption.details {
-            failure.details.get_or_insert_default().extend(details);
-        }
-        Self::Failed {
-            error: failure,
-            may_have_applied,
         }
     }
 
@@ -403,7 +383,7 @@ impl MetadataClient {
         call: Call<'_>,
     ) -> MetadataResult<bytes::Bytes> {
         let mut attempt = 1;
-        let mut last_failure: Option<MetadataError> = None;
+        let mut may_have_applied = false;
         loop {
             let request = match call {
                 Call::Get => Request::get(url, ""),
@@ -411,7 +391,7 @@ impl MetadataClient {
                 Call::Create { body } => Request::post_json(url, body.clone(), ""),
             };
             let submission = submit(operation, &self.credentials, &self.http, request).await;
-            let may_have_applied = submission.may_have_created();
+            may_have_applied |= submission.may_have_created();
             let (class, failure) = match submission.answer {
                 Ok((status, body)) if status.is_success() => return Ok(body),
                 Ok((status, body)) => {
@@ -421,21 +401,13 @@ impl MetadataClient {
                         MetadataError::Rejected(status, body),
                     )
                 }
-                Err(error) => {
-                    if error.status == Status::Cancelled
-                        && let Some(previous) = last_failure
-                    {
-                        return Err(previous.interrupted(error, may_have_applied));
-                    }
-                    let class = retry_class(None, None, error.status);
-                    (
-                        class,
-                        MetadataError::Failed {
-                            error,
-                            may_have_applied,
-                        },
-                    )
-                }
+                Err(error) => (
+                    retry_class(None, None, error.status),
+                    MetadataError::Failed {
+                        error,
+                        may_have_applied,
+                    },
+                ),
             };
             let resend = match class {
                 RetryClass::Final => false,
@@ -449,10 +421,12 @@ impl MetadataClient {
                 Debug,
                 "resending a BigQuery metadata request to {url} after attempt {attempt}"
             );
-            if let Err(interruption) = cancellation::sleep(operation, self.delays.delay(class, attempt)).await {
-                return Err(failure.interrupted(interruption, false));
-            }
-            last_failure = Some(failure);
+            cancellation::sleep(operation, self.delays.delay(class, attempt))
+                .await
+                .map_err(|error| MetadataError::Failed {
+                    error,
+                    may_have_applied,
+                })?;
             attempt += 1;
         }
     }
