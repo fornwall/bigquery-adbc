@@ -16,7 +16,9 @@ mod credentials;
 mod options;
 mod status;
 
-pub(crate) use credentials::{CREDENTIAL_TYPES, CredentialFailure, CredentialLayer, TokenFailure, chain};
+pub(crate) use credentials::{
+    CREDENTIAL_TYPES, CredentialFailure, CredentialLayer, TokenFailure, chain, credentials_error,
+};
 pub(crate) use options::{
     option_get_refusal, option_not_set, option_set_refusal, unknown_or_wrong_type, wrong_option_type,
 };

@@ -83,8 +83,8 @@ async fn token(credentials: &Credentials) -> std::result::Result<String, Credent
 }
 
 /// What a query reports for a failed token request.
-fn reported(source: CredentialsError) -> Error {
-    crate::error::google_error("query failed", GoogleError::authentication(source))
+fn reported(source: &CredentialsError) -> Error {
+    crate::error::credentials_error("query failed", source)
 }
 
 #[test]
@@ -114,7 +114,7 @@ fn a_persistent_refusal_costs_each_request_one_rebuild() {
             for _ in 0..3 {
                 let failure = token(&credentials).await.unwrap_err();
                 assert!(!failure.is_transient());
-                let failure = reported(failure);
+                let failure = reported(&failure);
                 assert_failure(&failure, Status::Unauthenticated, &["bigquery.auth.refresh_token"]);
                 assert_message_omits(&failure, &["secret-body"]);
             }
@@ -209,7 +209,7 @@ fn a_stalled_token_service_costs_one_timeout() {
         for _ in 0..10 {
             let failure = credentials.headers(Extensions::new()).await.unwrap_err();
             assert!(failure.is_transient());
-            assert_failure(&reported(failure), Status::IO, &["timed out"]);
+            assert_failure(&reported(&failure), Status::IO, &["timed out"]);
         }
         let waited = start.elapsed();
         assert!((TOKEN_TIMEOUT..TOKEN_TIMEOUT * 2).contains(&waited), "{waited:?}");
@@ -249,10 +249,10 @@ fn only_adc_reads_a_failed_connection_as_missing() {
         }
         let missing = matches!(layer, CredentialLayer::Authentication(kind) if kind.is_application_default());
         if missing {
-            assert_failure(&reported(redacted), Status::Unauthenticated, &["Application Default"]);
+            assert_failure(&reported(&redacted), Status::Unauthenticated, &["Application Default"]);
         } else {
             assert_failure(
-                &reported(redacted),
+                &reported(&redacted),
                 Status::IO,
                 &["could not complete a token exchange"],
             );
@@ -275,7 +275,7 @@ fn oauth_error_codes_survive_redaction() {
             format!("failed to refresh user access token, body=<{{\"error\": \"{code}\", \"x\": \"secret-body\"}}>"),
             std::io::Error::other("400 Bad Request"),
         );
-        let failure = reported(redact(source, USER, scopes));
+        let failure = reported(&redact(source, USER, scopes));
         assert_failure(&failure, Status::Unauthenticated, &[expected]);
         assert_message_omits(&failure, &["secret-body"]);
     }
@@ -286,7 +286,7 @@ fn an_impersonation_refusal_keeps_the_reason_iam_gives() {
     let refused = |body: &'static str| {
         let answer = GoogleError::http(403, HeaderMap::new(), body.into());
         let source = CredentialsError::new(false, "failed to fetch token", answer);
-        reported(redact(source, CredentialLayer::Impersonation, &[]))
+        reported(&redact(source, CredentialLayer::Impersonation, &[]))
     };
     let disabled = refused(
         r#"{"error": {"code": 403, "status": "PERMISSION_DENIED", "message": "The API is disabled.",

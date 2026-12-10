@@ -5,10 +5,9 @@
 
 use adbc_core::error::Result;
 use google_cloud_auth::credentials::{CacheableResource, Credentials};
-use google_cloud_gax::error::Error as GoogleError;
 
 use crate::cancellation::{Operation, gate};
-use crate::error::{driver_defect, google_error, with_remedy};
+use crate::error::{credentials_error, driver_defect, with_remedy};
 use crate::rest::client::{
     MEDIA_RESPONSE_BODY_TIMEOUT, RestClient, TimeoutBudget, oversized_response_error, timeout_error, transport_error,
     upload_stalled_error,
@@ -169,16 +168,7 @@ async fn exchange(
     } = request;
     let headers = gate(operation, credentials.headers(http::Extensions::new()))
         .await?
-        .map_err(|source| {
-            // An unmintable credential is an authentication failure; only a token service that
-            // answered with a transient failure is a retryable `Status::IO`. Wrapping it as the
-            // gRPC path's authentication error reuses that classification and its remedies, so
-            // both transports report it identically.
-            google_error(
-                &naming("failed to authenticate", context),
-                GoogleError::authentication(source),
-            )
-        })?;
+        .map_err(|source| credentials_error(&naming("failed to authenticate", context), &source))?;
     let CacheableResource::New { data: headers, .. } = headers else {
         return Err(driver_defect(format_args!(
             "{}",

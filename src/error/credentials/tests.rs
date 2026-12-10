@@ -1,11 +1,8 @@
 use super::*;
 use crate::test_support::errors::{assert_failure, assert_message_omits};
 
-fn reported(source: CredentialsError) -> Error {
-    crate::error::google_error(
-        "query failed",
-        GoogleError::exhausted(GoogleError::authentication(source)),
-    )
+fn reported(source: &CredentialsError) -> Error {
+    credentials_error("query failed", source)
 }
 
 /// Advice names the options that configure the credential that failed, and only those: a caller
@@ -36,7 +33,7 @@ fn a_refused_credential_gets_its_own_advice() {
         ),
         (CredentialLayer::Impersonation, "roles/iam.serviceAccountTokenCreator"),
     ] {
-        let failure = reported(CredentialsError::from_source(
+        let failure = reported(&CredentialsError::from_source(
             false,
             CredentialFailure {
                 layer,
@@ -57,7 +54,7 @@ fn a_refused_credential_gets_its_own_advice() {
 #[test]
 fn an_unattributed_credential_error_is_not_quoted() {
     let source = CredentialsError::new(true, "secret-message", std::io::Error::other("secret-cause"));
-    let failure = reported(source);
+    let failure = reported(&source);
     assert_failure(
         &failure,
         Status::Unauthenticated,

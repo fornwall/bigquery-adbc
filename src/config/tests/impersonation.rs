@@ -46,8 +46,7 @@ fn a_refused_source_does_not_fall_back_to_adc() {
             .expect("the source credential exchange did not finish")
             .unwrap_err()
         });
-        let failure =
-            crate::error::google_error("authenticate", google_cloud_gax::error::Error::authentication(failure));
+        let failure = crate::error::credentials_error("authenticate", &failure);
         assert_failure(&failure, Status::Unauthenticated, &[remedy]);
         assert_message_omits(
             &failure,

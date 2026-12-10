@@ -58,11 +58,8 @@ async fn mint_failure(endpoint: &str) -> CredentialsError {
 }
 
 /// What a query reports for a failed token mint.
-fn reported(source: CredentialsError) -> adbc_core::error::Error {
-    crate::error::google_error(
-        "failed to authenticate the request",
-        google_cloud_gax::error::Error::authentication(source),
-    )
+fn reported(source: &CredentialsError) -> adbc_core::error::Error {
+    crate::error::credentials_error("failed to authenticate the request", source)
 }
 
 fn identity_provider(endpoint: &str) -> IdentityProvider {
@@ -228,7 +225,7 @@ fn a_refused_exchange_is_explained_but_not_echoed() {
         for cause in crate::error::chain(&source) {
             assert!(!format!("{cause:?} {cause}").contains("secret-subject-token"));
         }
-        let failure = reported(source);
+        let failure = reported(&source);
         assert_failure(
             &failure,
             Status::Unauthenticated,
@@ -246,7 +243,7 @@ fn an_unavailable_identity_provider_is_an_io_failure() {
     let (endpoint, server) = capture_requests(vec![(503, json!({}))]);
     crate::runtime::new_runtime().unwrap().block_on(async {
         assert_failure(
-            &reported(mint_failure(&endpoint).await),
+            &reported(&mint_failure(&endpoint).await),
             Status::IO,
             &[
                 "answered HTTP 503",
@@ -262,7 +259,7 @@ fn an_unreachable_identity_provider_is_an_io_failure() {
     crate::runtime::new_runtime().unwrap().block_on(async {
         let source = mint_failure("http://127.0.0.1:1").await;
         assert!(source.is_transient());
-        let failure = reported(source);
+        let failure = reported(&source);
         assert_failure(
             &failure,
             Status::IO,
@@ -338,7 +335,7 @@ fn an_oversized_provider_response_is_refused() {
     crate::runtime::new_runtime().unwrap().block_on(async {
         let error = mint_failure(&endpoint).await;
         assert!(!error.is_transient());
-        assert_failure(&reported(error), Status::Unauthenticated, &["exceeds 1 MiB"]);
+        assert_failure(&reported(&error), Status::Unauthenticated, &["exceeds 1 MiB"]);
     });
     server.join().unwrap();
 }
@@ -348,7 +345,7 @@ fn provider_redirects_are_not_followed() {
     let (redirect, target) = capture_requests_until_stopped(vec![ok(json!({}))]);
     let (endpoint, server) = redirect_once(307, format!("{redirect}/capture-secret"));
     crate::runtime::new_runtime().unwrap().block_on(async {
-        let error = reported(mint_failure(&endpoint).await);
+        let error = reported(&mint_failure(&endpoint).await);
         assert_failure(&error, Status::Unauthenticated, &["HTTP 307"]);
     });
     assert_eq!(server.join().unwrap().raw_body, REQUEST_DATA.as_bytes());

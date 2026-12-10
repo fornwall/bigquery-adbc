@@ -2,10 +2,10 @@
 //! statuses, and the conversions that use those tables.
 
 use adbc_core::error::{Error, Status};
-use google_cloud_gax::error::Error as GoogleError;
 use google_cloud_gax::error::rpc::{Code, StatusDetails};
+use google_cloud_gax::error::{CredentialsError, Error as GoogleError};
 
-use super::credentials::{chain, credentials_failure};
+use super::credentials::{chain, credentials_error};
 use super::{error, failed_to, record_google_error_code, record_status_details};
 
 /// Converts a generated client's failure: the classified status, the service's own code and
@@ -18,8 +18,9 @@ use super::{error, failed_to, record_google_error_code, record_status_details};
     reason = "the conversion consumes the source error; callers never reuse it"
 )]
 pub(crate) fn google_error(context: &str, source: GoogleError) -> Error {
-    if let Some(failure) = credentials_failure(context, &source) {
-        return failure;
+    // The client's retries can wrap it.
+    if let Some(source) = chain(&source).find_map(|cause| cause.downcast_ref::<CredentialsError>()) {
+        return credentials_error(context, source);
     }
     let source = last_attempt(&source);
     let status = google_error_status(source);

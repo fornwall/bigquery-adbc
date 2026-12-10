@@ -136,7 +136,7 @@ fn refused_scopes_are_named() {
             .block_on(credentials.headers(http::Extensions::new()))
             .unwrap_err();
         server.served(2);
-        crate::error::google_error("query failed", google_cloud_gax::error::Error::authentication(source))
+        crate::error::credentials_error("query failed", &source)
     };
 
     let refused = failure(DBT_SCOPES);

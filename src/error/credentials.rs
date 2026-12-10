@@ -4,7 +4,6 @@ use std::borrow::Cow;
 
 use adbc_core::error::{Error, Status};
 use google_cloud_gax::error::CredentialsError;
-use google_cloud_gax::error::Error as GoogleError;
 
 use super::error;
 use crate::config::ADC_SOURCES;
@@ -53,12 +52,8 @@ impl std::fmt::Display for CredentialFailure {
 
 impl std::error::Error for CredentialFailure {}
 
-/// Reports a failure to obtain an access token with what to do about it, or returns `None` for
-/// any other failure.
-pub(super) fn credentials_failure(context: &str, source: &GoogleError) -> Option<Error> {
-    if !chain(source).any(|cause| cause.is::<CredentialsError>()) {
-        return None;
-    }
+/// Reports a failure to obtain an access token with what to do about it.
+pub(crate) fn credentials_error(context: &str, source: &CredentialsError) -> Error {
     let unattributed = CredentialFailure {
         layer: CredentialLayer::Authentication(AuthenticationType::Default),
         failure: TokenFailure::Refused,
@@ -103,7 +98,7 @@ pub(super) fn credentials_failure(context: &str, source: &GoogleError) -> Option
     let detail = detail
         .as_deref()
         .map_or_default(|detail| format!(" (underlying failure: {detail})"));
-    Some(error(format!("{context}: {explanation}{detail}"), status))
+    error(format!("{context}: {explanation}{detail}"), status)
 }
 
 /// What to check about a refused credential, naming the options that configure it.
