@@ -157,7 +157,7 @@ fn open_storage_read(
         &execution.runtime,
         &execution.state,
         Some(operation),
-        execution.result_options,
+        storage_read::max_stream_count(execution.result_options.unordered_read),
         reference,
         table,
         schema.clone(),

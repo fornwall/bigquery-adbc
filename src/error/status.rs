@@ -6,7 +6,77 @@ use google_cloud_gax::error::rpc::{Code, StatusDetails};
 use google_cloud_gax::error::{CredentialsError, Error as GoogleError};
 
 use super::credentials::{chain, credentials_error};
-use super::{error, failed_to, record_google_error_code, record_status_details};
+use super::{
+    error, extend_details, failed_to, invalid_data, record_google_error_code, record_rpc_code, record_status_details,
+};
+use crate::storage_api::{RpcError, Status as RpcStatus};
+
+/// Converts a failed Storage API call: the classified status, the service's own code and message,
+/// and every status detail.
+pub(crate) fn rpc_error(context: &str, source: &RpcError) -> Error {
+    match source {
+        RpcError::Credentials(source) => credentials_error(context, source),
+        RpcError::Transport(source) => {
+            let status = if source.is_timeout() {
+                Status::Timeout
+            } else {
+                Status::IO
+            };
+            error(format!("{context}: {source}{}", transport_causes(source)), status)
+        }
+        RpcError::Truncated => error(
+            format!("{context}: BigQuery ended the call without a status"),
+            Status::IO,
+        ),
+        RpcError::Timeout(limit) => error(
+            format!("{context}: BigQuery did not answer within {} seconds", limit.as_secs()),
+            Status::Timeout,
+        ),
+        RpcError::Malformed => invalid_data(format!("{context}: BigQuery sent a malformed response")),
+        RpcError::Status(source) => {
+            let separator = if source.message.is_empty() { "" } else { ": " };
+            let mut failure = error(
+                format!("{context}: {}{separator}{}", source.code(), source.message),
+                rpc_status(source),
+            );
+            record_rpc_code(&mut failure, i64::from(source.code() as i32));
+            extend_details(&mut failure, source.json_details());
+            failure
+        }
+    }
+}
+
+/// The ADBC status of the service's verdict, from its Storage API code when it names one.
+fn rpc_status(source: &RpcStatus) -> Status {
+    if let Some(error) = source.storage_error() {
+        return storage_error_status(&error.code());
+    }
+    match source.code() {
+        // An API not enabled in the project; see `bigquery_reason_status`.
+        Code::PermissionDenied if source.has_reason("SERVICE_DISABLED") => Status::InvalidState,
+        code => code_status(code),
+    }
+}
+
+/// Distinguishes data and stream-state failures from retryable service errors.
+pub(crate) fn storage_error_status(code: &str) -> Status {
+    match code {
+        "TABLE_NOT_FOUND" | "STREAM_NOT_FOUND" => Status::NotFound,
+        "STREAM_ALREADY_COMMITTED"
+        | "STREAM_FINALIZED"
+        | "INVALID_STREAM_TYPE"
+        | "INVALID_STREAM_STATE"
+        | "OFFSET_ALREADY_EXISTS"
+        | "OFFSET_OUT_OF_RANGE" => Status::InvalidState,
+        "CMEK_NOT_PROVIDED" | "INVALID_CMEK_PROVIDED" => Status::InvalidArguments,
+        "KMS_PERMISSION_DENIED" => Status::Unauthorized,
+        // The service documents its own KMS failures as retryable.
+        "CMEK_ENCRYPTION_ERROR" | "KMS_SERVICE_ERROR" => Status::IO,
+        "STORAGE_ERROR_CODE_UNSPECIFIED" | "SCHEMA_MISMATCH_EXTRA_FIELDS" => Status::InvalidData,
+        // A code this mapping has never seen must not be claimed as retryable.
+        _ => Status::Unknown,
+    }
+}
 
 /// Converts a generated client's failure: the classified status, the service's own code and
 /// message, the number the status was decided from, and every `google.rpc.Status` detail.

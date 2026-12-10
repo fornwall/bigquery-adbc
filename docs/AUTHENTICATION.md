@@ -246,6 +246,12 @@ connection = dbapi.connect(
 `anonymous` sends no credentials. It cannot be combined with scopes, a quota project or
 impersonation.
 
+Credentials of a universe other than `googleapis.com`, such as a sovereign cloud, need both
+endpoints and `bigquery.allow_untrusted_endpoint=true`. Without `bigquery.storage_endpoint`, the
+driver does not send their token to the default Storage endpoint: it reads results over REST and
+refuses bulk ingest. The universe is the one that the credentials or the metadata server name. The
+`GOOGLE_CLOUD_UNIVERSE_DOMAIN` environment variable has no effect.
+
 ### Where credentials may be sent
 
 An endpoint setting decides who receives your credentials, so the driver restricts it.

@@ -164,8 +164,10 @@ The driver continues over REST if:
   try again.
 - BigQuery refuses the session as invalid or for lack of resources. This applies to that result
   only.
-- The result table cannot be found or is a single partition, the session has no streams, or its
-  schema is not one the driver can read.
+- The result table cannot be found or is a single partition, the session has no streams or more
+  than requested, or its schema is not one the driver can read.
+- The credentials belong to [another universe](AUTHENTICATION.md#emulators-and-other-endpoints), and
+  `bigquery.storage_endpoint` is not set.
 
 Other failures are returned as errors. Set the log level to `warn` to
 [see each fallback](ERRORS.md#logging).
@@ -191,11 +193,10 @@ own. The page being downloaded, batches being converted and batches you hold com
 
 ### Stalled streams
 
-Opening a Storage Read session is retried for up to a minute if the connection fails, and gives up
-after two minutes without an answer. A stream that should be delivering data but is silent for two
-minutes is reopened where it stopped. Each further failure in a row doubles that limit. After five,
-the read returns `TIMEOUT`, which takes about 10 minutes on a dead connection and up to 62 minutes
-on one that stays open without sending data.
+Opening a Storage Read session is retried for up to a minute. A stream that breaks is reopened where
+it stopped. It counts as broken after 55 seconds on a dead connection, or after two minutes in which
+it should be delivering data but is silent. Five failures in a row end the read. If the service was
+silent each time, the read returns `TIMEOUT` after about 10 minutes.
 
 ## Partitioned results
 

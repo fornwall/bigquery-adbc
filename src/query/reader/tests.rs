@@ -562,5 +562,7 @@ fn a_storage_read_reads_the_table_as_the_job_left_it() {
         let (rows, storage) = read_through_storage_read(&statistics);
         assert_eq!(rows, 3, "the rows came from the read session");
         assert_eq!(storage.session_snapshot_times(), [snapshot]);
+        // A second stream would lose the order of the rows.
+        assert_eq!(storage.session_stream_limits(), [1]);
     }
 }

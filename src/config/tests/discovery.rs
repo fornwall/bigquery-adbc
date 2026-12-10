@@ -14,7 +14,7 @@ const EXPECTED: &str = "BIGQUERY_ADBC_DISCOVERY_TEST_EXPECTED";
 const NAMED: &str = "named@data-project.iam.gserviceaccount.com";
 const SIGNED_IN: &str = "signed-in@data-project.iam.gserviceaccount.com";
 
-/// The service account or the token that was found, or why none was.
+/// The service account, or the token and its universe, that was found, or why none was.
 fn discover() -> String {
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
@@ -26,9 +26,10 @@ fn discover() -> String {
     };
     match runtime.block_on(credentials.headers(http::Extensions::new())) {
         Ok(CacheableResource::New { data, .. }) => format!(
-            "{:?} for {:?}",
+            "{:?} for {:?} in {}",
             data[http::header::AUTHORIZATION].to_str().unwrap(),
-            data.get("x-goog-user-project")
+            data.get("x-goog-user-project"),
+            runtime.block_on(credentials.universe_domain()).unwrap_or_default()
         ),
         other => format!("{other:?}"),
     }
@@ -44,6 +45,7 @@ fn adc_comes_from_the_first_source_there_is() {
         assert!(found.contains(&expected), "expected {expected:?}, found {found:?}");
         return;
     }
+    let from_metadata_server = r#""Bearer metadata-token" for Some("quota-project") in "apis.example""#;
     let (home_variable, gcloud_directory) = GCLOUD_HOME;
     let root = std::env::temp_dir().join(format!("bigquery-adbc-discovery-{}", std::process::id()));
     let gcloud_file = |home: &str| {
@@ -64,12 +66,8 @@ fn adc_comes_from_the_first_source_there_is() {
             Some("/nonexistent/credentials.json"),
             "could not be read from the file the GOOGLE_APPLICATION_CREDENTIALS environment variable names",
         ),
-        ("empty", None, r#""Bearer metadata-token" for Some("quota-project")"#),
-        (
-            "empty",
-            Some(""),
-            r#""Bearer metadata-token" for Some("quota-project")"#,
-        ),
+        ("empty", None, from_metadata_server),
+        ("empty", Some(""), from_metadata_server),
     ];
     // A link to itself cannot be opened even by root, whom file permissions do not stop.
     #[cfg(unix)]
@@ -84,7 +82,8 @@ fn adc_comes_from_the_first_source_there_is() {
     }
 
     let token = json!({"access_token": "metadata-token", "expires_in": 3600, "token_type": "Bearer"});
-    let (metadata_server, requests) = capture_requests_until_stopped(vec![ok(token); cases.len()]);
+    let answers = vec![[ok(token), ok(json!("apis.example"))]; cases.len()];
+    let (metadata_server, requests) = capture_requests_until_stopped(answers.concat());
     let outputs: Vec<_> = cases
         .iter()
         .map(|(home, variable, expected)| {
@@ -115,5 +114,6 @@ fn adc_comes_from_the_first_source_there_is() {
     }
     let paths: Vec<_> = requests.iter().map(|request| request.path()).collect();
     let token = "/computeMetadata/v1/instance/service-accounts/default/token?scopes=scope-one%2Cscope-two";
-    assert_eq!(paths, [token; 2]);
+    let universe = "/computeMetadata/v1/universe/universe-domain";
+    assert_eq!(paths, [token, universe, token, universe]);
 }

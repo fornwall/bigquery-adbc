@@ -11,36 +11,22 @@ use adbc_core::error::{Result, Status};
 use arrow_array::RecordBatchReader;
 use arrow_buffer::Buffer;
 use arrow_schema::{ArrowError, SchemaRef};
-use google_cloud_bigquery::builder::read::ReadRows;
-use google_cloud_bigquery::client::Read;
-use google_cloud_bigquery::model::{
-    ArrowSerializationOptions, DataFormat, ReadRowsResponse, ReadSession,
-    arrow_serialization_options::CompressionCodec,
-    read_rows_response::Rows,
-    read_session::{TableModifiers, TableReadOptions},
-};
-use google_cloud_gax::error::Error as GoogleError;
 use google_cloud_gax::error::rpc::Code;
-use google_cloud_gax::options::RequestOptionsBuilder as _;
-use google_cloud_gax::streaming::ResponseStream;
 
 use crate::arrow_ipc_bigquery::reader::{decode_record_batch_message, decode_schema};
 use crate::cancellation::{Operation, gate};
 use crate::clients::ClientState;
-use crate::error::{google_error, google_error_code, google_error_is_transient, invalid_data, not_implemented};
-use crate::pipeline::{ProducerTask, QueryResultOptions, ResultSink, spawn_result_reader, task_failure};
+use crate::error::{invalid_data, not_implemented, rpc_error};
+use crate::pipeline::{ProducerTask, ResultSink, spawn_result_reader, task_failure};
 use crate::rest::jobs::JobReference;
 use crate::rest::metadata::TableId;
 use crate::rest::model::TableReference;
 use crate::rest::retry::Schedule;
 use crate::runtime::SharedRuntime;
+use crate::storage_api::{ReadRowsResponse, ReadSession, ReadStream, RowStream, RpcError, StorageClient, retrying};
 use reshape::{ReshapePlan, reshape, reshape_plans};
 
 mod reshape;
-
-/// One stream preserves SQL ordering. Parallel reads require the caller's explicit opt-in;
-/// inferring ordering from SQL text is unreliable.
-const ORDERED_MAX_STREAM_COUNT: i32 = 1;
 
 /// Consecutive resume attempts allowed; a response carrying rows resets the allowance.
 const READ_ROWS_RESUME_ATTEMPTS: u32 = 4;
@@ -52,17 +38,15 @@ const READ_ROWS_RESUME_BACKOFF: Schedule = Schedule::new(Duration::from_millis(2
 /// the consecutive-failure limit still stops streams that make no progress.
 const READ_ROWS_RESUME_DELAY_BUDGET: Duration = Duration::from_secs(30);
 
-/// How long `CreateReadSession` or a `ReadRows` open may go unanswered, and where a `ReadRows`
-/// stream's limit starts; see [`ResumeBudget::stall_limit`].
+/// How many streams to request. The service may grant fewer depending on table size.
 ///
-/// The SDK sets no deadline on a server stream, and its channel has no keepalive or connect
-/// timeout. Its unary deadline starts only once a connection is ready, so a stalled TLS handshake
-/// escapes that too. This sits above the 60 s bounding `CreateReadSession`'s retries.
-const STALL_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// Request no more streams than the available decode parallelism, capped at 32.
-/// The service may grant fewer depending on table size.
-fn unordered_max_stream_count() -> i32 {
+/// One stream preserves SQL ordering. Parallel reads require the caller's explicit opt-in, because
+/// inferring ordering from SQL text is unreliable, and use the available decode parallelism, up to
+/// 32.
+pub(crate) fn max_stream_count(unordered_read: bool) -> i32 {
+    if !unordered_read {
+        return 1;
+    }
     let parallelism = std::thread::available_parallelism().map_or(1, usize::from);
     i32::try_from(parallelism.clamp(1, 32)).unwrap_or(32)
 }
@@ -88,7 +72,7 @@ pub(crate) fn reader(
     runtime: &SharedRuntime,
     clients: &Arc<ClientState>,
     operation: Option<&Operation>,
-    options: QueryResultOptions,
+    max_streams: i32,
     job_reference: &JobReference,
     destination: ResultTable,
     schema: SchemaRef,
@@ -100,13 +84,11 @@ pub(crate) fn reader(
             "the destination table names a partition, which Storage Read cannot read",
         )));
     }
-    let max_streams = if options.unordered_read {
-        unordered_max_stream_count()
-    } else {
-        ORDERED_MAX_STREAM_COUNT
-    };
     runtime.block_on(async move {
-        let read_client = clients.read_client(runtime, operation).await?;
+        let read_client = match gate(operation, clients.read_client(runtime)).await? {
+            Ok(client) => client,
+            Err(refusal) => return Ok(Opened::Fallback(refusal)),
+        };
         let session = match create_read_session(
             &read_client,
             clients,
@@ -126,15 +108,22 @@ pub(crate) fn reader(
                 "the read session has no streams to read",
             )));
         }
-        let Some(arrow_schema) = session.arrow_schema() else {
+        if i32::try_from(session.streams.len()).unwrap_or(i32::MAX) > max_streams {
+            // A second stream loses the order of an ordered read, and every stream costs memory.
+            return Ok(Opened::Fallback(invalid_data(
+                "the read session has more streams than were requested",
+            )));
+        }
+        let arrow_schema = session.arrow_schema.unwrap_or_default().serialized_schema;
+        if arrow_schema.is_empty() {
             return Ok(Opened::Fallback(invalid_data(
                 "the read session declared no Arrow schema",
             )));
-        };
+        }
         // Check the session's Arrow schema (a lone IPC schema message) before any reader reaches
         // the caller, so a shape that cannot be reconciled with the canonical schema falls back
         // to REST.
-        let session_schema = match decode_schema(&arrow_schema.serialized_schema) {
+        let session_schema = match decode_schema(&arrow_schema) {
             Ok(schema) => schema,
             Err(ArrowError::NotYetImplemented(reason)) => {
                 let reason = format!("the Storage Read schema uses an unsupported Arrow encoding ({reason})");
@@ -155,14 +144,11 @@ pub(crate) fn reader(
                 return Ok(Opened::Fallback(not_implemented(reason)));
             }
         };
-        let streams = session.streams.into_iter().map(|stream| stream.name).collect();
-        let read_rows = read_client.read_rows().with_user_agent(clients.user_agent());
-
         Ok(Opened::Reader(spawn_result_reader(
             runtime.clone(),
             schema,
             operation.cloned(),
-            |sink| read_streams(read_rows, streams, session_schema, plan, sink),
+            |sink| read_streams(read_client, session.streams, session_schema, plan, sink),
         )))
     })
 }
@@ -171,29 +157,30 @@ pub(crate) fn reader(
 /// REST instead.
 pub(crate) enum Opened {
     Reader(Box<dyn RecordBatchReader + Send + 'static>),
-    /// A destination naming one partition, a refused or empty read session, or a result whose
-    /// Arrow shape cannot be reconciled with the canonical schema. The error says which, with the
-    /// status it would have if REST could not read the result either.
+    /// A destination naming one partition, credentials for which no Storage endpoint is known, a
+    /// refused or unusable read session, or a result whose Arrow shape cannot be reconciled with
+    /// the canonical schema. The error says which, with the status it would have if REST could not
+    /// read the result either.
     Fallback(adbc_core::error::Error),
 }
 
 /// Read granted streams concurrently under the shared pipeline limits.
 /// Multiple streams require `unordered_read`; the first failure aborts the others.
 async fn read_streams(
-    request: ReadRows,
-    streams: Vec<String>,
+    client: StorageClient,
+    streams: Vec<ReadStream>,
     session_schema: SchemaRef,
     plan: Arc<ReshapePlan>,
     sink: ResultSink,
 ) -> std::result::Result<(), ArrowError> {
     if let [stream] = streams.as_slice() {
-        return stream_batches(request, stream.clone(), session_schema, plan, sink).await;
+        return stream_batches(client, stream.name.clone(), session_schema, plan, sink).await;
     }
     let mut readers = tokio::task::JoinSet::new();
     for stream in streams {
         let reader: ProducerTask = Box::pin(stream_batches(
-            request.clone(),
-            stream,
+            client.clone(),
+            stream.name,
             session_schema.clone(),
             plan.clone(),
             sink.clone(),
@@ -217,8 +204,8 @@ enum SessionRefusal {
 
 /// Only refusals that leave the result readable over REST permit fallback. Exhausted transport
 /// retries surface as errors instead of hiding behind a slower read.
-fn session_refusal(source: &GoogleError) -> Option<SessionRefusal> {
-    match google_error_code(source)? {
+fn session_refusal(source: &RpcError) -> Option<SessionRefusal> {
+    match source.code()? {
         // The service also refuses tables REST reads fine, such as a destination with
         // `require_partition_filter`. That is a property of the table, not of the credentials.
         Code::InvalidArgument => Some(SessionRefusal::Transient),
@@ -238,7 +225,7 @@ fn session_refusal(source: &GoogleError) -> Option<SessionRefusal> {
 /// Creates the read session. The inner error is a refusal the caller falls back to REST on; the
 /// outer one fails the read.
 async fn create_read_session(
-    client: &Read,
+    client: &StorageClient,
     clients: &Arc<ClientState>,
     operation: Option<&Operation>,
     job_reference: &JobReference,
@@ -251,32 +238,13 @@ async fn create_read_session(
         table_id: &destination.table.table_id,
     }
     .storage_path();
-    // LZ4 frame keeps the wire small without the C toolchain a ZSTD decoder would add.
-    let serialization = ArrowSerializationOptions::new().set_buffer_compression(CompressionCodec::Lz4Frame);
-    let modifiers = destination.job_end.and_then(|job_end| {
-        let mut modifiers = TableModifiers::new();
-        // Conversion fails only past the year 9999.
-        modifiers.snapshot_time = Some(job_end.try_into().ok()?);
-        Some(modifiers)
-    });
-    let session = ReadSession::new()
-        .set_data_format(DataFormat::Arrow)
-        .set_table(table)
-        .set_or_clear_table_modifiers(modifiers)
-        .set_read_options(TableReadOptions::new().set_arrow_serialization_options(serialization));
-    let request = client
-        .create_read_session()
-        .set_parent(format!("projects/{}", job_reference.project_id))
-        .set_read_session(session)
-        .set_max_stream_count(max_streams)
-        // The SDK retries only idempotent calls. A repeated create at worst abandons a session,
-        // which expires unbilled, and a lost one would fail a query that already finished.
-        .with_idempotency(true)
-        .with_user_agent(clients.user_agent())
-        .send();
-    let request = tokio::time::timeout(STALL_TIMEOUT, request);
-    let response = gate(operation, request).await?;
-    match response.unwrap_or_else(|_| Err(stalled(STALL_TIMEOUT))) {
+    // A repeated create at worst abandons a session, which expires unbilled, and a lost one would
+    // fail a query that already finished.
+    let creating = retrying(
+        || client.create_read_session(&job_reference.project_id, &table, destination.job_end, max_streams),
+        async |retries, source| session_refusal(source).is_none() && retries.again(source).await,
+    );
+    match gate(operation, creating).await? {
         Ok(session) => Ok(Ok(session)),
         Err(source) => match session_refusal(&source) {
             Some(refusal) => {
@@ -285,15 +253,15 @@ async fn create_read_session(
                     // Setting the opt-out to `false` on a connection clears the cache.
                     clients.disable_storage_read(&job_reference.project_id);
                 }
-                Ok(Err(google_error("BigQuery refused a Storage Read session", source)))
+                Ok(Err(rpc_error("BigQuery refused a Storage Read session", &source)))
             }
-            None => Err(google_error("failed to create a BigQuery Storage Read session", source)),
+            None => Err(rpc_error("failed to create a BigQuery Storage Read session", &source)),
         },
     }
 }
 
 async fn stream_batches(
-    request: ReadRows,
+    client: StorageClient,
     stream: String,
     session_schema: SchemaRef,
     plan: Arc<ReshapePlan>,
@@ -302,31 +270,33 @@ async fn stream_batches(
     // Overlap receiving with decoding, retaining at most one queued wire payload outside the
     // pipeline's byte budget. A full result buffer stalls both stages through this channel.
     let (sender, receiver) = tokio::sync::mpsc::channel::<(Buffer, i64)>(1);
-    let request = request.set_read_stream(&stream);
     // Each stage owns its endpoint, so completing either stage closes its side of the channel.
     tokio::try_join!(
-        receive_rows(&request, &stream, sender, &sink),
+        receive_rows(|offset| client.read_rows(&stream, offset), &stream, sender, &sink),
         decode_batches(receiver, session_schema, &plan, &sink),
     )?;
     Ok(())
 }
 
-/// Receive payloads and resume transient failures at the next row offset.
-/// The SDK retries neither stream opens nor interrupted streams, so both share one budget here.
-async fn receive_rows(
-    request: &ReadRows,
+/// Receive payloads and resume transient failures at the next row offset, from which `open` reads
+/// the stream.
+async fn receive_rows<Opening>(
+    open: impl Fn(i64) -> Opening,
     stream: &str,
     sender: tokio::sync::mpsc::Sender<(Buffer, i64)>,
     sink: &ResultSink,
-) -> std::result::Result<(), ArrowError> {
+) -> std::result::Result<(), ArrowError>
+where
+    Opening: Future<Output = std::result::Result<RowStream, RpcError>>,
+{
     let mut offset = 0_i64;
     let mut budget = ResumeBudget::new();
-    let Some(mut responses) = open_with_resumes(request, offset, sink, &mut budget, None).await? else {
+    let Some(mut responses) = open_with_resumes(|| open(offset), sink, &mut budget, None).await? else {
         return Ok(());
     };
     loop {
-        // Reserve before polling the SDK: receiving first would materialize another wire
-        // payload while the single queued payload still waits for decoding.
+        // Reserve before receiving, which would otherwise hold another wire payload while the
+        // single queued payload still waits for decoding.
         let slot = tokio::select! {
             biased;
             () = sink.cancellation.cancelled() => return Ok(()),
@@ -337,19 +307,17 @@ async fn receive_rows(
         };
         let response = tokio::select! {
             biased;
-            () = sink.cancellation.cancelled() => None,
-            () = sender.closed() => None,
-            response = next_response(&mut responses, sink, budget.stall_limit()) => response,
+            () = sink.cancellation.cancelled() => Ok(None),
+            () = sender.closed() => Ok(None),
+            response = next_response(&mut responses, sink) => response,
         };
         // Cancellation and the end of the stream stop this stage the same way: by returning,
         // which ends the channel and lets the decode stage finish what it already has.
-        let Some(response) = response else {
-            return Ok(());
-        };
         let response = match response {
-            Ok(response) => response,
+            Ok(Some(response)) => response,
+            Ok(None) => return Ok(()),
             Err(source) => {
-                match open_with_resumes(request, offset, sink, &mut budget, Some(source)).await? {
+                match open_with_resumes(|| open(offset), sink, &mut budget, Some(source)).await? {
                     Some(reopened) => responses = reopened,
                     None => return Ok(()),
                 }
@@ -366,11 +334,9 @@ async fn receive_rows(
         }
         // Schema/statistics responses may carry no rows. A positive count without a payload
         // would advance the resume offset past missing rows, so it must fail.
-        let serialized = match response.rows {
-            Some(Rows::ArrowRecordBatch(batch)) if !batch.serialized_record_batch.is_empty() => {
-                batch.serialized_record_batch
-            }
-            _ if response.row_count > 0 => {
+        let batch = response.arrow_record_batch.unwrap_or_default().serialized_record_batch;
+        if batch.is_empty() {
+            if response.row_count > 0 {
                 return Err(dropped_rows_failure(
                     stream,
                     first_row,
@@ -378,44 +344,33 @@ async fn receive_rows(
                     "carried no Arrow record batch",
                 ));
             }
-            _ => continue,
-        };
-        slot.send((Buffer::from(serialized), response.row_count));
+            continue;
+        }
+        slot.send((Buffer::from(batch), response.row_count));
     }
 }
 
-/// The stream's next item, or a failure once `limit` passes without a complete response.
+/// The stream's next response, `None` at its end, or a failure once it stalls.
 ///
-/// A full pipeline suspends the limit, because this reader has stopped reading. Parallel streams
+/// A full pipeline is not a stall, because this reader has stopped reading. Parallel streams
 /// within this result share its transport, so one paused stream can hold back its siblings.
 async fn next_response(
-    responses: &mut ResponseStream<ReadRowsResponse>,
+    responses: &mut RowStream,
     sink: &ResultSink,
-    limit: Duration,
-) -> Option<std::result::Result<ReadRowsResponse, GoogleError>> {
+) -> std::result::Result<Option<ReadRowsResponse>, RpcError> {
     loop {
-        match tokio::time::timeout(limit, responses.next()).await {
-            Ok(response) => return response,
-            Err(_) if sink.is_full() => {}
-            Err(_) => return Some(Err(stalled(limit))),
+        match responses.next().await {
+            Err(RpcError::Timeout(_)) if sink.is_full() => {}
+            response => return response,
         }
     }
-}
-
-/// A transient failure, so a stalled stream resumes at the next unread row under the shared budget.
-fn stalled(limit: Duration) -> GoogleError {
-    GoogleError::timeout(format!(
-        "(no complete response from BigQuery Storage Read in {} seconds; the connection may be \
-         slow or dead)",
-        limit.as_secs()
-    ))
 }
 
 /// Consecutive-failure allowance and aggregate backoff budget for one stream.
 #[derive(Debug)]
 struct ResumeBudget {
-    /// Consecutive failed opens, which also step the backoff and the stall limit. Reset by any
-    /// response that carried rows.
+    /// Consecutive failed opens, which also step the backoff. Reset by any response that carried
+    /// rows.
     failures: u32,
     /// Unlike `failures`, this is never reset: it is the read's aggregate bound on time spent
     /// waiting, however many fresh budgets progress earns.
@@ -430,16 +385,6 @@ impl ResumeBudget {
         }
     }
 
-    /// How long an open stream may go without a complete response.
-    ///
-    /// The SDK yields a response only once all of it has arrived, so on a slow link a large one
-    /// looks silent while its bytes flow, and each attempt restarts it at the same offset. A fixed
-    /// limit would fail it every time; doubling lets it land. Opens stay flat: their headers carry
-    /// no payload, so a dead connection still fails after five short waits.
-    fn stall_limit(&self) -> Duration {
-        STALL_TIMEOUT * (1 << self.failures)
-    }
-
     /// Charge one attempt and clamp its wait to the remaining aggregate budget.
     fn spend_attempt(&mut self) -> Duration {
         self.failures += 1;
@@ -449,22 +394,24 @@ impl ResumeBudget {
     }
 }
 
-/// Open or resume at `offset`, retrying transient failures under the shared budget.
+/// Open or resume a stream, retrying transient failures under the shared budget.
 /// `failure` is the error that interrupted an existing stream; the first open has none.
 /// `None` means cancellation ended the stage.
-async fn open_with_resumes(
-    request: &ReadRows,
-    offset: i64,
+async fn open_with_resumes<Opening>(
+    open: impl Fn() -> Opening,
     sink: &ResultSink,
     budget: &mut ResumeBudget,
-    mut failure: Option<GoogleError>,
-) -> std::result::Result<Option<ResponseStream<ReadRowsResponse>>, ArrowError> {
+    mut failure: Option<RpcError>,
+) -> std::result::Result<Option<RowStream>, ArrowError>
+where
+    Opening: Future<Output = std::result::Result<RowStream, RpcError>>,
+{
     loop {
         if let Some(failure) = failure {
             // Quota closures and transport resets are transient too, so they resume at the exact
             // offset; cancellation is not, and must stop the read.
-            if budget.failures >= READ_ROWS_RESUME_ATTEMPTS || !google_error_is_transient(&failure) {
-                return Err(read_rows_failure(failure));
+            if budget.failures >= READ_ROWS_RESUME_ATTEMPTS || !failure.is_transient() {
+                return Err(read_rows_failure(&failure));
             }
             let waited = budget.spend_attempt();
             tokio::select! {
@@ -473,27 +420,15 @@ async fn open_with_resumes(
                 () = tokio::time::sleep(waited) => {}
             }
         }
-        match open_read_rows(request, offset, sink).await {
-            Ok(opened) => return Ok(opened),
+        let opened = tokio::select! {
+            biased;
+            () = sink.cancellation.cancelled() => return Ok(None),
+            opened = open() => opened,
+        };
+        match opened {
+            Ok(opened) => return Ok(Some(opened)),
             Err(source) => failure = Some(source),
         }
-    }
-}
-
-/// Opens one read stream at `offset`. `None` means the pipeline was cancelled while the call was
-/// in flight.
-async fn open_read_rows(
-    request: &ReadRows,
-    offset: i64,
-    sink: &ResultSink,
-) -> std::result::Result<Option<ResponseStream<ReadRowsResponse>>, GoogleError> {
-    // Every reopen retains the stream and request options, including the user agent.
-    let request = request.clone().set_offset(offset).send();
-    let request = tokio::time::timeout(STALL_TIMEOUT, request);
-    tokio::select! {
-        biased;
-        () = sink.cancellation.cancelled() => Ok(None),
-        opened = request => opened.unwrap_or_else(|_| Err(stalled(STALL_TIMEOUT))).map(Some),
     }
 }
 
@@ -505,12 +440,12 @@ fn dropped_rows_failure(stream: &str, first_row: i64, rows: i64, what: &str) -> 
     ))))
 }
 
-fn read_rows_failure(source: GoogleError) -> ArrowError {
+fn read_rows_failure(source: &RpcError) -> ArrowError {
     // BigQuery fails a stream with OUT_OF_RANGE for a value it cannot convert to its Arrow type,
     // such as an INTERVAL whose time part overflows nanoseconds: a value that could not be cast,
     // which the REST path reports for the same value, rather than a caller's invalid argument.
-    let unconvertible = google_error_code(&source) == Some(Code::OutOfRange);
-    let mut failure = google_error("failed to read BigQuery Storage Read rows", source);
+    let unconvertible = source.code() == Some(Code::OutOfRange);
+    let mut failure = rpc_error("failed to read BigQuery Storage Read rows", source);
     if unconvertible {
         failure.status = Status::InvalidData;
     }

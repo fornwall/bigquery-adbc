@@ -5,7 +5,7 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use adbc_core::error::Result;
-use google_cloud_bigquery::client::{Read, Write};
+use google_cloud_bigquery::client::Write;
 
 use crate::cancellation::{Operation, gate};
 use crate::config::{ClientConfiguration, DatabaseConfig, ServiceEndpointKind};
@@ -17,6 +17,7 @@ use crate::rest::jobs::JobClient;
 use crate::rest::metadata::{DatasetId, MetadataClient, MetadataError};
 use crate::rest::retry::Timing;
 use crate::runtime::SharedRuntime;
+use crate::storage_api::StorageClient;
 
 #[derive(Default)]
 struct ClientCache {
@@ -138,19 +139,29 @@ impl ClientState {
         })
     }
 
-    /// A transport owned by one result, including its session creation and resumed streams.
+    /// A connection owned by one result, including its session creation and resumed streams.
     /// Sharing one HTTP/2 connection would let paused results exhaust its receive window and
     /// prevent unrelated results or new sessions from progressing. Credentials remain shared.
-    /// `operation` gates the async build, as in [`Self::write_client`].
-    pub(crate) async fn read_client(&self, runtime: &SharedRuntime, operation: Option<&Operation>) -> Result<Read> {
+    ///
+    /// The default endpoint must not see the token of another universe: a Google Cloud of its own,
+    /// whose APIs are not under `googleapis.com`. Only the metadata server's credentials ask the
+    /// network for theirs, and the auth library remembers the answer.
+    pub(crate) async fn read_client(&self, runtime: &SharedRuntime) -> Result<StorageClient> {
         let configuration = self.configuration(runtime)?;
-        let mut builder = Read::builder().with_credentials(configuration.credentials.clone());
-        if let Some(endpoint) = configuration.endpoints.get(ServiceEndpointKind::Storage) {
-            builder = builder.with_endpoint(endpoint);
+        if configuration.endpoints.get(ServiceEndpointKind::Storage).is_none()
+            && let Some(universe) = configuration.credentials.universe_domain().await
+            && universe != "googleapis.com"
+        {
+            return Err(invalid_argument(
+                "the credentials belong to a universe other than googleapis.com, whose Storage APIs the driver uses \
+                 by default; set bigquery.storage_endpoint to those of the universe",
+            ));
         }
-        gate(operation, Box::pin(builder.build()))
-            .await?
-            .map_err(|source| storage_client_error("Storage Read", &source))
+        StorageClient::new(
+            &configuration.endpoints,
+            configuration.credentials.clone(),
+            &self.user_agent(),
+        )
     }
 
     pub(crate) fn storage_read_disabled(&self, project: &str) -> bool {
@@ -287,6 +298,19 @@ pub(crate) fn test_config() -> DatabaseConfig {
     config
 }
 
+/// Like [`test_config`], without a Storage endpoint and with the credentials of another universe.
+#[cfg(test)]
+pub(crate) fn other_universe_config() -> DatabaseConfig {
+    let mut document = crate::test_support::credentials::service_account_json("a@data-project.iam.gserviceaccount.com");
+    document["universe_domain"] = "apis.example".into();
+    let mut config = test_config();
+    config.authentication_type = crate::options::AuthenticationType::JsonCredentialString;
+    config.credentials = Some(document.to_string().into());
+    config.allow_untrusted_endpoint = true;
+    config.endpoints.set(ServiceEndpointKind::Storage, None::<&str>);
+    config
+}
+
 impl std::fmt::Debug for ClientState {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -323,10 +347,10 @@ mod tests {
     use crate::test_support::http::capture_requests;
     use crate::test_support::identifiers::project;
 
-    /// Building a Storage client asks a metadata-server credential for its universe, which can
+    /// Building a Storage Write client asks a metadata-server credential for its universe, which can
     /// stall, so the build has to stop for a cancel.
     #[test]
-    fn building_a_storage_client_can_be_cancelled() {
+    fn building_a_write_client_can_be_cancelled() {
         #[derive(Debug)]
         struct Stalled;
 
@@ -355,9 +379,7 @@ mod tests {
         operation.finish();
 
         let write = state.write_client(&runtime, Some(&operation));
-        let read = runtime.block_on(state.read_client(&runtime, Some(&operation)));
         assert_eq!(write.err().unwrap().status, Status::Cancelled);
-        assert_eq!(read.err().unwrap().status, Status::Cancelled);
     }
 
     #[test]

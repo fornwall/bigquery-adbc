@@ -15,6 +15,7 @@
 //! `NOT_FOUND`. This verifies that recovery resumes the original stream.
 
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -51,6 +52,10 @@ pub(crate) const UNAVAILABLE: u32 = 14;
 /// Not a gRPC status: end the call with an HTTP/2 `RST_STREAM` instead of trailers, as a dropped
 /// proxy or load-balancer connection does. The client sees a transport error with no status.
 pub(crate) const RESET: u32 = u32::MAX;
+/// Not a gRPC status: send nothing more, and keep the call open until the client drops it.
+pub(crate) const SILENCE: u32 = u32::MAX - 1;
+/// Not a gRPC status: close the connection with an HTTP/2 `GOAWAY` that disowns its calls.
+pub(crate) const GOAWAY: u32 = u32::MAX - 2;
 
 /// Transport events for tests that leave Storage Read responses unread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,15 +86,12 @@ pub(crate) struct MockPlan {
     /// which the driver must still count rows for.
     pub(crate) read_responses: Vec<(i64, Vec<u8>)>,
     /// One entry per `ReadRows` call, in call order: send this many responses, then end the call
-    /// with this gRPC status, or [`RESET`]. Calls past the end of the list run to the end of the
-    /// stream.
+    /// with this gRPC status, [`RESET`], [`GOAWAY`] or [`SILENCE`]. Calls past the end of the list
+    /// run to the end of the stream.
     pub(crate) read_breaks: Vec<(usize, u32)>,
-    /// How many read streams `CreateReadSession` grants. Zero (the default) grants one stream.
-    ///
-    /// The grant ignores the request's `max_stream_count`, which the driver derives from
-    /// `available_parallelism`; honouring it would make the tested branch of `read_streams`
-    /// depend on the machine.
-    pub(crate) read_stream_count: usize,
+    /// How many read streams `CreateReadSession` grants, whatever the request allows. The default
+    /// is one.
+    pub(crate) read_stream_count: Option<usize>,
     /// One entry per `ReadRows` call, in call order: refuse the call with this gRPC status before
     /// any response headers, which is how gRPC reports a failure to open a server stream (the
     /// client's open future resolves to an error). `OK` opens the call normally, and calls past
@@ -145,6 +147,8 @@ struct MockState {
     session_user_agents: Vec<String>,
     /// The table snapshot every `CreateReadSession` request asked for, as seconds and nanos.
     session_snapshot_times: Vec<Option<(u64, u64)>>,
+    /// The most streams every `CreateReadSession` request asked for.
+    session_stream_limits: Vec<i64>,
     /// The `user-agent` header of every `ReadRows` request, including refused opens and resumes.
     read_user_agents: Vec<String>,
     /// The `offset` of every `AppendRows` request, in arrival order.
@@ -219,6 +223,11 @@ impl StorageMock {
         lock(&self.state).session_snapshot_times.clone()
     }
 
+    /// The `max_stream_count` of every `CreateReadSession` call.
+    pub(crate) fn session_stream_limits(&self) -> Vec<i64> {
+        lock(&self.state).session_stream_limits.clone()
+    }
+
     /// The `user-agent` every `ReadRows` call sent, including refused opens and resumes.
     pub(crate) fn read_user_agents(&self) -> Vec<String> {
         lock(&self.state).read_user_agents.clone()
@@ -274,9 +283,19 @@ async fn serve(listener: std::net::TcpListener, plan: Arc<MockPlan>, state: Arc<
             let Ok(mut connection) = h2::server::handshake(socket).await else {
                 return;
             };
-            while let Some(Ok((request, responder))) = connection.accept().await {
+            let (close, mut closing) = tokio::sync::mpsc::unbounded_channel();
+            let mut accept = async || {
+                std::future::poll_fn(|context| {
+                    if closing.poll_recv(context) == Poll::Ready(Some(())) {
+                        connection.abrupt_shutdown(h2::Reason::INTERNAL_ERROR);
+                    }
+                    connection.poll_accept(context)
+                })
+                .await
+            };
+            while let Some(Ok((request, responder))) = accept().await {
                 let (plan, state) = (plan.clone(), state.clone());
-                tokio::spawn(serve_call(request, responder, plan, state));
+                tokio::spawn(serve_call(request, responder, close.clone(), plan, state));
             }
         });
     }
@@ -288,6 +307,7 @@ async fn serve(listener: std::net::TcpListener, plan: Arc<MockPlan>, state: Arc<
 async fn serve_call(
     request: Request<RecvStream>,
     mut responder: SendResponse<Bytes>,
+    close: tokio::sync::mpsc::UnboundedSender<()>,
     plan: Arc<MockPlan>,
     state: Arc<Mutex<MockState>>,
 ) {
@@ -362,7 +382,12 @@ async fn serve_call(
                             pb::field_varint(time, 2).unwrap_or_default(),
                         )
                     });
-                lock(&state).session_snapshot_times.push(snapshot_time);
+                {
+                    let mut state = lock(&state);
+                    state.session_snapshot_times.push(snapshot_time);
+                    let limit = pb::field_varint(&request, 3).map_or(0, u64::cast_signed);
+                    state.session_stream_limits.push(limit);
+                }
                 match plan.session_refusals.get(call) {
                     Some(&status) => Err(status),
                     None => Ok(create_read_session(&plan, &request)),
@@ -450,10 +475,15 @@ async fn serve_call(
         }
         _ => UNIMPLEMENTED,
     };
-    if status == RESET {
-        sender.send_reset(h2::Reason::INTERNAL_ERROR);
-    } else {
-        let _ = sender.send_trailers(trailers(status));
+    match status {
+        RESET => sender.send_reset(h2::Reason::INTERNAL_ERROR),
+        GOAWAY => {
+            let _ = close.send(());
+            let _ = std::future::poll_fn(|context| sender.poll_reset(context)).await;
+        }
+        status => {
+            let _ = sender.send_trailers(trailers(status));
+        }
     }
 }
 
@@ -497,7 +527,7 @@ fn create_read_session(plan: &MockPlan, request: &[u8]) -> Vec<u8> {
 
 /// How many read streams this plan's session hands out.
 fn granted_read_streams(plan: &MockPlan) -> usize {
-    plan.read_stream_count.max(1)
+    plan.read_stream_count.unwrap_or(1)
 }
 
 /// Serves one `ReadRows` call from the offset it asked for, breaking where the plan says to.
@@ -530,6 +560,9 @@ async fn read_rows(request: &[u8], sender: &mut h2::SendStream<Bytes>, plan: &Mo
         if sent.is_err() {
             return UNAVAILABLE;
         }
+    }
+    if status == SILENCE {
+        let _ = std::future::poll_fn(|cx| sender.poll_reset(cx)).await;
     }
     status
 }
@@ -837,6 +870,7 @@ pub(crate) enum BodyStep {
 pub(crate) struct ScriptedBody {
     steps: Box<dyn Iterator<Item = BodyStep> + Send + Sync>,
     waiting: Option<Pin<Box<tokio::time::Sleep>>>,
+    polls: Arc<AtomicUsize>,
 }
 
 impl ScriptedBody {
@@ -844,7 +878,12 @@ impl ScriptedBody {
         Self {
             steps: Box::new(steps),
             waiting: None,
+            polls: Arc::default(),
         }
+    }
+
+    pub(crate) fn counting_polls(self, polls: Arc<AtomicUsize>) -> Self {
+        Self { polls, ..self }
     }
 }
 
@@ -856,6 +895,7 @@ impl http_body::Body for ScriptedBody {
         mut self: Pin<&mut Self>,
         context: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        self.polls.fetch_add(1, Ordering::Relaxed);
         loop {
             if let Some(waiting) = &mut self.waiting {
                 std::task::ready!(waiting.as_mut().poll(context));

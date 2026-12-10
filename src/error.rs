@@ -24,7 +24,7 @@ pub(crate) use options::{
 };
 pub(crate) use status::{
     google_error, google_error_code, google_error_is_not_found, google_error_is_transient, http_status, request_error,
-    rpc_code_status, service_status,
+    rpc_code_status, rpc_error, service_status,
 };
 
 use status::bigquery_reason_status;

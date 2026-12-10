@@ -88,7 +88,7 @@ mod parameters;
 mod pipeline;
 mod query;
 mod rows;
-#[allow(dead_code, unused_imports, reason = "Storage Read and Write do not use it yet")]
+#[allow(dead_code, unused_imports, reason = "Storage Write does not use it yet")]
 mod storage_api;
 mod storage_read;
 

@@ -222,6 +222,47 @@ fn a_documents_universe_cannot_redirect_impersonation() {
     }
 }
 
+/// The default Storage endpoint is only for credentials of `googleapis.com`. An impersonation belongs
+/// to another universe if its document or the source in it does.
+#[test]
+fn credentials_tell_their_universe() {
+    const OTHER: &str = "apis.example";
+    const DEFAULT: &str = "googleapis.com";
+
+    let runtime = crate::runtime::new_runtime().unwrap();
+    let _guard = runtime.enter();
+    let in_universe = |document: Value, universe: &str| with_field(document, "universe_domain", universe);
+    let other_key = || in_universe(service_account_document(), OTHER);
+    for (document, expected) in [
+        (service_account_document(), DEFAULT),
+        (impersonated_document(service_account_document()), DEFAULT),
+        (other_key(), OTHER),
+        (in_universe(external_account_document(), OTHER), OTHER),
+        (impersonated_document(other_key()), OTHER),
+        (
+            impersonated_document(in_universe(external_account_document(), OTHER)),
+            OTHER,
+        ),
+        (
+            impersonated_document(in_universe(workforce_user_document(), OTHER)),
+            OTHER,
+        ),
+        (in_universe(impersonated_document(other_key()), DEFAULT), OTHER),
+        (
+            in_universe(impersonated_document(service_account_document()), OTHER),
+            OTHER,
+        ),
+    ] {
+        let (file, modes) = in_both_credential_modes("universe", &document);
+        let configured = modes.map(|settings| ClientConfiguration::build(&settings).unwrap().credentials);
+        let (ambient, _) = ambient_file_credentials(&DatabaseConfig::default(), file.0.clone(), "the file").unwrap();
+        for credentials in configured.into_iter().chain([ambient]) {
+            let universe = runtime.block_on(credentials.universe_domain());
+            assert_eq!(universe.as_deref().unwrap_or(DEFAULT), expected, "{document}");
+        }
+    }
+}
+
 /// The machine's own credentials may name any destination; the same document is refused as an
 /// option.
 #[test]

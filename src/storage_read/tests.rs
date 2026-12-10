@@ -1,102 +1,89 @@
+use bytes::Bytes;
+
 use super::*;
+use crate::storage_api::{READ_TIMEOUT, Status as RpcStatus};
 use crate::test_support::errors::assert_failure;
+use crate::test_support::grpc::{BodyStep, ScriptedBody, frame, pb};
 
 /// What one `ReadRows` call does.
 #[derive(Clone, Copy, Debug)]
 enum ReadCall {
-    /// The open never answers.
-    Hang,
     /// This many one-row responses, then silence.
     Stall(usize),
+    /// A response without rows, then silence.
+    StallWithoutRows,
     /// This many one-row responses, then the end of the stream.
     Finish(usize),
-    /// One row that takes this long to arrive in full, then the end of the stream. A response
-    /// counts only once complete, and each attempt starts it again.
-    Slow(Duration),
-    /// The open fails with this status.
-    Refuse(Code),
+    /// One row whose bytes arrive one at a time, this far apart, then the end of the stream.
+    Trickle(Duration),
 }
 
-/// What a [`ScriptedRead`] saw: each call's offset, and how many responses were asked for.
-#[derive(Debug, Default)]
-struct ReadLog {
+impl ReadCall {
+    fn body(self) -> ScriptedBody {
+        fn response() -> Bytes {
+            let mut response = pb::message(4, &pb::message(1, &[0]));
+            pb::int64_field(&mut response, 6, 1);
+            frame(&response)
+        }
+        let responses = |count| (0..count).map(|_| BodyStep::Data(response()));
+        match self {
+            Self::Stall(count) => ScriptedBody::new(responses(count).chain([BodyStep::Wait(Duration::MAX)])),
+            Self::StallWithoutRows => {
+                let response = BodyStep::Data(frame(&pb::int64_message(6, 0)));
+                ScriptedBody::new([response, BodyStep::Wait(Duration::MAX)].into_iter())
+            }
+            Self::Finish(count) => ScriptedBody::new(responses(count).chain([BodyStep::Status(0)])),
+            Self::Trickle(gap) => {
+                let bytes = response().into_iter();
+                let steps = bytes.flat_map(move |byte| [BodyStep::Wait(gap), BodyStep::Data(vec![byte].into())]);
+                ScriptedBody::new(steps.chain([BodyStep::Status(0)]))
+            }
+        }
+    }
+}
+
+/// Serves `ReadRows` calls from a script, and records each call's offset and how often a response
+/// was asked for.
+#[derive(Debug)]
+struct ScriptedReads {
+    calls: std::sync::Mutex<std::collections::VecDeque<ReadCall>>,
     offsets: std::sync::Mutex<Vec<i64>>,
-    polls: std::sync::atomic::AtomicUsize,
+    polls: Arc<std::sync::atomic::AtomicUsize>,
 }
 
-impl ReadLog {
+impl ScriptedReads {
+    fn new(script: &[ReadCall]) -> Self {
+        Self {
+            calls: std::sync::Mutex::new(script.iter().copied().collect()),
+            offsets: std::sync::Mutex::default(),
+            polls: Arc::default(),
+        }
+    }
+
+    fn open(&self, offset: i64) -> std::future::Ready<std::result::Result<RowStream, RpcError>> {
+        crate::lock(&self.offsets).push(offset);
+        let call = crate::lock(&self.calls)
+            .pop_front()
+            .expect("the script covers every call");
+        let body = call.body().counting_polls(self.polls.clone());
+        std::future::ready(Ok(RowStream::scripted(reqwest::Body::wrap(body))))
+    }
+
+    /// Receives the stream as the read pipeline does.
+    async fn receive(
+        &self,
+        sender: tokio::sync::mpsc::Sender<(Buffer, i64)>,
+        sink: &ResultSink,
+    ) -> std::result::Result<(), ArrowError> {
+        receive_rows(|offset| self.open(offset), "stream", sender, sink).await
+    }
+
     fn offsets(&self) -> Vec<i64> {
-        self.offsets.lock().unwrap().clone()
+        crate::lock(&self.offsets).clone()
     }
 
     fn polls(&self) -> usize {
         self.polls.load(std::sync::atomic::Ordering::Relaxed)
-    }
-}
-
-/// Serves `ReadRows` calls from a script. Responses exist only once polled, as the SDK
-/// materializes each protobuf message.
-#[derive(Debug)]
-struct ScriptedRead {
-    calls: std::sync::Mutex<std::collections::VecDeque<ReadCall>>,
-    log: Arc<ReadLog>,
-}
-
-impl google_cloud_bigquery::stub::Read for ScriptedRead {
-    async fn read_rows(
-        &self,
-        request: google_cloud_bigquery::model::ReadRowsRequest,
-        _options: google_cloud_gax::options::RequestOptions,
-    ) -> std::result::Result<ResponseStream<ReadRowsResponse>, GoogleError> {
-        self.log.offsets.lock().unwrap().push(request.offset);
-        let call = self.calls.lock().unwrap().pop_front();
-        let (rows, stall, delay) = match call.expect("the script covers every call") {
-            ReadCall::Hang => std::future::pending().await,
-            ReadCall::Stall(rows) => (rows, true, None),
-            ReadCall::Finish(rows) => (rows, false, None),
-            ReadCall::Slow(delay) => (1, false, Some(Box::pin(tokio::time::sleep(delay)))),
-            ReadCall::Refuse(code) => return Err(service_failure(code)),
-        };
-        let log = self.log.clone();
-        Ok(ResponseStream::from_stream(ScriptedRows {
-            rows,
-            stall,
-            delay,
-            log,
-        }))
-    }
-}
-
-struct ScriptedRows {
-    rows: usize,
-    stall: bool,
-    delay: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
-    log: Arc<ReadLog>,
-}
-
-impl futures_core::Stream for ScriptedRows {
-    type Item = std::result::Result<ReadRowsResponse, GoogleError>;
-
-    fn poll_next(
-        mut self: std::pin::Pin<&mut Self>,
-        context: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Self::Item>> {
-        use std::future::Future;
-        use std::task::Poll;
-        self.log.polls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if let Some(delay) = &mut self.delay {
-            std::task::ready!(delay.as_mut().poll(context));
-            self.delay = None;
-        }
-        if self.rows == 0 {
-            return if self.stall { Poll::Pending } else { Poll::Ready(None) };
-        }
-        self.rows -= 1;
-        Poll::Ready(Some(Ok(ReadRowsResponse::new()
-            .set_row_count(1)
-            .set_arrow_record_batch(
-                google_cloud_bigquery::model::ArrowRecordBatch::new().set_serialized_record_batch(vec![0_u8; 1]),
-            ))))
     }
 }
 
@@ -106,16 +93,6 @@ fn adbc_failure(failure: &ArrowError) -> &adbc_core::error::Error {
         panic!("expected an ADBC error: {failure}");
     };
     source.downcast_ref().expect("expected an ADBC error")
-}
-
-/// One scripted client and the log of what it saw.
-fn scripted_client(script: &[ReadCall]) -> (Read, Arc<ReadLog>) {
-    let log = Arc::<ReadLog>::default();
-    let client = Read::from_stub(ScriptedRead {
-        calls: std::sync::Mutex::new(script.iter().copied().collect()),
-        log: log.clone(),
-    });
-    (client, log)
 }
 
 /// A runtime whose clock jumps to the next timer whenever every task is idle.
@@ -137,30 +114,29 @@ fn a_stopped_stage_polls_no_further_responses() {
     // A stream that always has another response, then one that never does.
     for (call, queued) in [(ReadCall::Finish(usize::MAX), 1), (ReadCall::Stall(0), 0)] {
         for cancel in [false, true] {
-            let (client, log) = scripted_client(&[call]);
+            let reads = ScriptedReads::new(&[call]);
             crate::runtime::new_runtime().unwrap().block_on(async {
                 let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
                 let sink = ResultSink::for_test();
-                let request = client.read_rows().set_read_stream("stream");
-                let mut receiving = std::pin::pin!(receive_rows(&request, "stream", sender, &sink));
+                let mut receiving = std::pin::pin!(reads.receive(sender, &sink));
                 let mut context = Context::from_waker(Waker::noop());
 
                 assert!(receiving.as_mut().poll(&mut context).is_pending());
-                assert_eq!((receiver.len(), log.polls()), (queued, 1));
+                assert_eq!((receiver.len(), reads.polls()), (queued, 1));
                 if queued == 1 {
                     assert_eq!(receiver.try_recv().unwrap().1, 1);
                     assert!(receiving.as_mut().poll(&mut context).is_pending());
-                    assert_eq!((receiver.len(), log.polls()), (1, 2));
+                    assert_eq!((receiver.len(), reads.polls()), (1, 2));
                 }
 
-                let polls = log.polls();
+                let polls = reads.polls();
                 if cancel {
                     sink.cancellation.cancel_local();
                 } else {
                     receiver.close();
                 }
                 assert!(matches!(receiving.as_mut().poll(&mut context), Poll::Ready(Ok(()))));
-                assert_eq!(log.polls(), polls);
+                assert_eq!(reads.polls(), polls);
             });
         }
     }
@@ -169,11 +145,10 @@ fn a_stopped_stage_polls_no_further_responses() {
 /// Reads `script` to its end on the paused clock: the outcome, the rows received, the offset of
 /// each call and how long it all took.
 fn receive_scripted(script: &[ReadCall]) -> (std::result::Result<(), ArrowError>, i64, Vec<i64>, Duration) {
-    let (client, log) = scripted_client(script);
+    let reads = ScriptedReads::new(script);
     paused_runtime().block_on(async {
         let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
         let sink = ResultSink::for_test();
-        let request = client.read_rows().set_read_stream("stream");
         let draining = async {
             let mut rows = 0;
             while let Some((_, count)) = receiver.recv().await {
@@ -182,66 +157,45 @@ fn receive_scripted(script: &[ReadCall]) -> (std::result::Result<(), ArrowError>
             rows
         };
         let started = tokio::time::Instant::now();
-        let (result, rows) = tokio::join!(receive_rows(&request, "stream", sender, &sink), draining);
-        (result, rows, log.offsets(), started.elapsed())
+        let (result, rows) = tokio::join!(reads.receive(sender, &sink), draining);
+        (result, rows, reads.offsets(), started.elapsed())
     })
 }
 
-/// Neither the SDK nor its channel bounds a silent call, so a connection that died without a reset
-/// would block the reader forever. A silent open or stream is a failed attempt like any other: it
-/// resumes at the next unread row, and spends the same allowance.
-///
-/// A response counts only once complete, so a large one on a slow link looks silent while its bytes
-/// flow, and each attempt starts it again. Only a limit that grows lets it land: the limits run
-/// 1, 2, 4, 8 and 16 times `STALL_TIMEOUT`, so three times that lands on the third attempt, and
-/// more than the last limit never does.
+/// A silent stream is a failed attempt like any other: it resumes at the next unread row, and
+/// spends the same allowance, which `docs/QUERIES.md` totals and only new rows restore. A response
+/// that arrives slowly is not silent, however long it takes.
 #[test]
 fn a_silent_read_stream_resumes_and_then_exhausts_its_allowance() {
-    use ReadCall::{Finish, Hang, Slow, Stall};
+    use ReadCall::{Finish, Stall, StallWithoutRows, Trickle};
 
-    let attempts = usize::try_from(READ_ROWS_RESUME_ATTEMPTS).unwrap();
-    let stalled = vec![Stall(0); attempts + 3];
-    let exhausted = vec![0; attempts + 1];
-    let lands = vec![Slow(STALL_TIMEOUT * 3); attempts + 3];
-    let never_lands = vec![Slow(STALL_TIMEOUT * 17); attempts + 3];
-    let cases: [(&[ReadCall], &[i64], i64, bool); 6] = [
+    let attempts = usize::try_from(READ_ROWS_RESUME_ATTEMPTS).unwrap() + 1;
+    let silent = vec![Stall(0); attempts];
+    let without_rows = vec![StallWithoutRows; attempts];
+    let restarts = vec![0; attempts];
+    let restored = [Stall(1), Stall(0), Stall(0), Stall(1), Stall(0), Stall(0), Finish(1)];
+    let cases: [(&[ReadCall], &[i64], i64, bool); 5] = [
         (&[Stall(2), Finish(1)], &[0, 2], 3, true),
-        (&[Hang, Finish(1)], &[0, 0], 1, true),
-        (&[Stall(1), Stall(0), Hang, Finish(1)], &[0, 1, 1, 1], 2, true),
-        (&stalled, &exhausted, 0, false),
-        (&lands, &[0, 0, 0], 1, true),
-        (&never_lands, &exhausted, 0, false),
+        (&restored, &[0, 1, 1, 1, 2, 2, 2], 3, true),
+        (&[Trickle(READ_TIMEOUT / 2)], &[0], 1, true),
+        (&silent, &restarts, 0, false),
+        (&without_rows, &restarts, 0, false),
     ];
     for (script, expected_offsets, expected_rows, completes) in cases {
-        let (result, rows, offsets, _) = receive_scripted(script);
+        let (result, rows, offsets, elapsed) = receive_scripted(script);
         assert_eq!(offsets, expected_offsets, "{script:?}");
         assert_eq!(rows, expected_rows, "{script:?}");
         if completes {
             result.unwrap();
-        } else {
-            let failure = result.unwrap_err();
-            let fragments = ["the connection may be slow or dead"];
-            assert_failure(adbc_failure(&failure), Status::Timeout, &fragments);
+            continue;
         }
-    }
-}
-
-/// The totals `docs/QUERIES.md` states. Only a stream's limit grows, because a slow link slows a
-/// response body and not its headers, so a dead connection, whose reopens are never answered, fails
-/// after five flat limits. A stream that opens and then stays silent takes 1+2+4+8+16 of them.
-#[test]
-fn a_dead_connection_fails_well_before_a_stream_that_opens_and_stays_silent() {
-    use ReadCall::{Hang, Stall};
-
-    for (script, limits) in [([Stall(0), Hang, Hang, Hang, Hang], 5), ([Stall(0); 5], 31)] {
-        let (result, _, offsets, elapsed) = receive_scripted(&script);
-        assert_eq!(offsets.len(), script.len(), "{script:?}");
-        result.unwrap_err();
+        let fragments = ["BigQuery did not answer within 120 seconds"];
+        assert_failure(adbc_failure(&result.unwrap_err()), Status::Timeout, &fragments);
         // The four backoffs add at most 3.75 s.
-        let expected = STALL_TIMEOUT * limits;
+        let silence = READ_TIMEOUT * (READ_ROWS_RESUME_ATTEMPTS + 1);
         assert!(
-            (expected..expected + Duration::from_secs(4)).contains(&elapsed),
-            "{script:?} took {elapsed:?}"
+            (silence..silence + Duration::from_secs(4)).contains(&elapsed),
+            "{elapsed:?}"
         );
     }
 }
@@ -263,10 +217,10 @@ fn a_read_stream_is_not_stalled_while_the_reader_holds_it_back() {
         vec![Arc::new(arrow_array::Int64Array::from(vec![0_i64; 8 * 1024 * 1024]))],
     )
     .unwrap();
-    let silence = STALL_TIMEOUT * (READ_ROWS_RESUME_ATTEMPTS + 2);
+    let silence = READ_TIMEOUT * (READ_ROWS_RESUME_ATTEMPTS + 2);
     let full_pipelines = [vec![tiny; crate::pipeline::QUERY_RESULT_BUFFER_SIZE], vec![huge]];
     for batches in full_pipelines {
-        let (client, log) = scripted_client(&[ReadCall::Stall(0), ReadCall::Finish(1)]);
+        let reads = ScriptedReads::new(&[ReadCall::Stall(0), ReadCall::Finish(1)]);
         paused_runtime().block_on(async {
             let (sink, mut delivered) = ResultSink::for_test_reading(schema.clone());
             for batch in batches {
@@ -274,70 +228,34 @@ fn a_read_stream_is_not_stalled_while_the_reader_holds_it_back() {
             }
             // Room for the payload and for the reservation that then finds the stream's end.
             let (sender, _receiver) = tokio::sync::mpsc::channel(2);
-            let request = client.read_rows().set_read_stream("stream");
-            let mut receiving = std::pin::pin!(receive_rows(&request, "stream", sender, &sink));
+            let mut receiving = std::pin::pin!(reads.receive(sender, &sink));
             tokio::select! {
                 result = &mut receiving => panic!("the read ended early: {result:?}"),
                 () = tokio::time::sleep(silence) => {}
             }
-            assert_eq!(log.offsets(), [0]);
+            assert_eq!(reads.offsets(), [0]);
 
             delivered.next().await.unwrap();
             receiving.await.unwrap();
-            assert_eq!(log.offsets(), [0, 0]);
+            assert_eq!(reads.offsets(), [0, 0]);
         });
     }
 
     // One response fills the wire queue, so the next one is not even being waited for.
-    let (client, log) = scripted_client(&[ReadCall::Finish(2)]);
+    let reads = ScriptedReads::new(&[ReadCall::Finish(2)]);
     paused_runtime().block_on(async {
         let (sender, _receiver) = tokio::sync::mpsc::channel(1);
         let sink = ResultSink::for_test();
-        let request = client.read_rows().set_read_stream("stream");
         tokio::select! {
-            result = receive_rows(&request, "stream", sender, &sink) => {
-                panic!("the read ended early: {result:?}")
-            }
+            result = reads.receive(sender, &sink) => panic!("the read ended early: {result:?}"),
             () = tokio::time::sleep(silence) => {}
         }
     });
-    assert_eq!(log.offsets(), [0]);
+    assert_eq!(reads.offsets(), [0]);
 }
 
-/// One stream of a parallel read failing unresumably fails the whole read and stops the others.
-///
-/// Calls take the script in the order they arrive, so the refusal reaches whichever stream opens
-/// last, after the other two are silent. Each of those would reopen at the stall limit if it were
-/// still running, and on the paused clock that limit cannot pass before the failure lands.
-#[test]
-fn one_stream_failing_unresumably_fails_the_parallel_read_and_stops_the_rest() {
-    let script = [
-        ReadCall::Stall(0),
-        ReadCall::Stall(0),
-        ReadCall::Refuse(Code::InvalidArgument),
-    ];
-    let (client, log) = scripted_client(&script);
-    paused_runtime().block_on(async {
-        let schema = Arc::new(arrow_schema::Schema::empty());
-        let plan = Arc::new(reshape_plans(&schema, &schema).unwrap());
-        let streams = (0..script.len()).map(|index| index.to_string()).collect();
-        let sink = ResultSink::for_test();
-        let failure = read_streams(client.read_rows(), streams, schema, plan, sink)
-            .await
-            .unwrap_err()
-            .to_string();
-        // The scripted status itself, not a `JoinError` from the abort and not a cancellation:
-        // the failing stream's own error is what the caller has to be told about.
-        assert!(failure.contains("Storage Read rows"), "{failure}");
-        assert!(failure.contains("INVALID_ARGUMENT"), "{failure}");
-
-        tokio::time::sleep(STALL_TIMEOUT * 2).await;
-    });
-    assert_eq!(log.offsets().len(), script.len());
-}
-
-fn service_failure(code: Code) -> GoogleError {
-    GoogleError::service(google_cloud_gax::error::rpc::Status::default().set_code(code))
+fn service_failure(code: Code) -> RpcError {
+    RpcError::Status(RpcStatus::new(code, ""))
 }
 
 fn refusal(code: Code) -> Option<SessionRefusal> {
@@ -349,7 +267,7 @@ fn refusal(code: Code) -> Option<SessionRefusal> {
 /// the REST path reports the same value, not a caller's invalid argument; other codes keep theirs.
 #[test]
 fn a_row_stream_value_out_of_arrow_range_is_invalid_data() {
-    let status = |code| adbc_failure(&read_rows_failure(service_failure(code))).status;
+    let status = |code| adbc_failure(&read_rows_failure(&service_failure(code))).status;
     assert_eq!(status(Code::OutOfRange), Status::InvalidData);
     assert_eq!(status(Code::InvalidArgument), Status::InvalidArguments);
     assert_eq!(status(Code::NotFound), Status::NotFound);
@@ -430,7 +348,8 @@ mod mock_reads {
     use crate::cancellation::{Cancellation, OperationCancelHandle, operation_reader};
     use crate::config::ServiceEndpointKind;
     use crate::test_support::grpc::{
-        INVALID_ARGUMENT, MockPlan, RESET, RESOURCE_EXHAUSTED, ReadEvent, StorageMock, UNAVAILABLE, ipc_messages,
+        GOAWAY, INVALID_ARGUMENT, MockPlan, RESET, RESOURCE_EXHAUSTED, ReadEvent, SILENCE, StorageMock, UNAVAILABLE,
+        ipc_messages,
     };
 
     /// Four batches of uneven width, so a resume offset that counted responses or batches
@@ -499,20 +418,20 @@ mod mock_reads {
         }
     }
 
-    /// Opens the reader one scripted session hands out, under `operation` when the test is about
-    /// what cancelling it does.
+    /// Opens the reader one scripted session of at most `max_streams` hands out, under `operation`
+    /// when the test is about what cancelling it does.
     fn storage_reader(
         runtime: &SharedRuntime,
         clients: &Arc<ClientState>,
         operation: Option<&Operation>,
-        options: QueryResultOptions,
+        max_streams: i32,
         schema: SchemaRef,
     ) -> Box<dyn RecordBatchReader + Send + 'static> {
         match reader(
             runtime,
             clients,
             operation,
-            options,
+            max_streams,
             &JobReference::new("project", None, "job".to_owned()),
             destination(),
             schema,
@@ -551,12 +470,17 @@ mod mock_reads {
         }
 
         /// Opens a session on `table` at `clients`, keeping the fallback decision for the test.
-        fn open(&self, clients: &Arc<ClientState>, table: ResultTable) -> adbc_core::error::Result<Opened> {
+        fn open(
+            &self,
+            clients: &Arc<ClientState>,
+            max_streams: i32,
+            table: ResultTable,
+        ) -> adbc_core::error::Result<Opened> {
             reader(
                 &self.runtime,
                 clients,
                 None,
-                QueryResultOptions::default(),
+                max_streams,
                 &JobReference::new("project", None, "job".to_owned()),
                 table,
                 self.schema.clone(),
@@ -572,24 +496,16 @@ mod mock_reads {
 
         /// Reads one scripted session to completion, returning the batches it delivered.
         fn read(&self, mock: &StorageMock) -> Result<Vec<RecordBatch>, ArrowError> {
-            self.read_with(mock, QueryResultOptions::default())
+            self.read_streams(mock, 1)
         }
 
-        /// The same, under caller-chosen result options (`unordered_read` enables multi-stream
-        /// reads).
-        fn read_with(&self, mock: &StorageMock, options: QueryResultOptions) -> Result<Vec<RecordBatch>, ArrowError> {
-            storage_reader(&self.runtime, &clients(mock), None, options, self.schema.clone()).collect()
+        /// The same for a session of up to `max_streams`.
+        fn read_streams(&self, mock: &StorageMock, max_streams: i32) -> Result<Vec<RecordBatch>, ArrowError> {
+            storage_reader(&self.runtime, &clients(mock), None, max_streams, self.schema.clone()).collect()
         }
     }
 
-    /// The options a parallel read runs under.
-    fn unordered() -> QueryResultOptions {
-        let mut options = QueryResultOptions::default();
-        options.unordered_read = true;
-        options
-    }
-
-    /// Three unread responses can consume the SDK's entire shared HTTP/2 connection window.
+    /// Unread responses use up the flow-control window of their connection, which four would fill.
     /// Wait until each actually runs out of send capacity, then require another result to open
     /// its session and finish without draining those responses. Releasing them must reset their
     /// RPCs, leaving no background download held up by the abandoned results.
@@ -599,7 +515,7 @@ mod mock_reads {
         let schema = Arc::new(Schema::new(vec![Field::new("value", DataType::Utf8, false)]));
         let batch = RecordBatch::try_new(
             schema.clone(),
-            vec![Arc::new(StringArray::from(vec!["x".repeat(4 << 20)]))],
+            vec![Arc::new(StringArray::from(vec!["x".repeat(12 << 20)]))],
         )
         .unwrap();
         let (read_schema, messages) = ipc_messages(&schema, std::slice::from_ref(&batch));
@@ -617,22 +533,17 @@ mod mock_reads {
         runtime.block_on(async {
             tokio::time::timeout(Duration::from_secs(10), async {
                 let mut paused = Vec::new();
-                for call in 0..3 {
-                    let client = clients.read_client(&runtime, None).await.unwrap();
-                    let responses = client
-                        .read_rows()
-                        .set_read_stream("projects/p/locations/l/sessions/mock/streams/0")
-                        .send()
-                        .await
-                        .unwrap();
+                for call in 0..4 {
+                    let client = clients.read_client(&runtime).await.unwrap();
+                    let stream = "projects/p/locations/l/sessions/mock/streams/0";
+                    let responses = client.read_rows(stream, 0).await.unwrap();
                     paused.push((client, responses));
                     assert_eq!(observed.recv().await, Some(ReadEvent::Blocked(call)));
                 }
 
                 let (runtime, clients) = (runtime.clone(), clients.clone());
                 let batches = tokio::task::spawn_blocking(move || {
-                    let options = QueryResultOptions::default();
-                    storage_reader(&runtime, &clients, None, options, schema).collect::<Result<Vec<_>, ArrowError>>()
+                    storage_reader(&runtime, &clients, None, 1, schema).collect::<Result<Vec<_>, ArrowError>>()
                 })
                 .await
                 .unwrap()
@@ -641,10 +552,10 @@ mod mock_reads {
 
                 drop(paused);
                 let mut closed = std::collections::HashSet::new();
-                while closed.len() < 4 {
+                while closed.len() < 5 {
                     match observed.recv().await {
                         Some(ReadEvent::Closed(call)) => assert!(closed.insert(call)),
-                        Some(ReadEvent::Blocked(3)) => {}
+                        Some(ReadEvent::Blocked(4)) => {}
                         event => panic!("expected each RPC to close, received {event:?}"),
                     }
                 }
@@ -652,7 +563,7 @@ mod mock_reads {
             .await
             .expect("paused results must not block an independent read or its session");
         });
-        assert_eq!(mock.read_offsets(), [0; 4]);
+        assert_eq!(mock.read_offsets(), [0; 5]);
         assert_eq!(mock.session_user_agents().len(), 1);
     }
 
@@ -675,7 +586,7 @@ mod mock_reads {
 
         for (encoded, fallback) in [(dictionary_ipc, true), (vec![0xff; 3], false)] {
             let mock = fixture.mock(|plan| plan.read_schema = encoded);
-            let result = fixture.open(&clients(&mock), destination());
+            let result = fixture.open(&clients(&mock), 1, destination());
             if fallback {
                 assert_eq!(fallback_status(result), Status::NotImplemented);
             } else {
@@ -690,15 +601,56 @@ mod mock_reads {
         }
     }
 
+    /// More streams than requested would lose the order of the rows or exhaust memory.
+    #[test]
+    fn an_unusable_number_of_streams_falls_back() {
+        let fixture = Fixture::new();
+        for (max_streams, granted) in [(1, 0), (1, 2), (3, 4)] {
+            let mock = fixture.mock(|plan| plan.read_stream_count = Some(granted));
+            let opened = fixture.open(&clients(&mock), max_streams, destination());
+            assert_eq!(
+                fallback_status(opened),
+                Status::InvalidData,
+                "{granted} of {max_streams}"
+            );
+            assert_eq!(mock.session_stream_limits(), [i64::from(max_streams)]);
+            assert!(mock.read_offsets().is_empty());
+        }
+    }
+
+    /// The default endpoint is in `googleapis.com`, and must not see another universe's token.
+    #[test]
+    fn another_universe_needs_a_storage_endpoint() {
+        let fixture = Fixture::new();
+        let mut config = crate::clients::other_universe_config();
+        let clients = ClientState::for_test_with(&config);
+        let Opened::Fallback(refusal) = fixture.open(&clients, 1, destination()).unwrap() else {
+            panic!("expected a fallback to REST");
+        };
+        assert_failure(
+            &refusal,
+            Status::InvalidArguments,
+            &["universe", "bigquery.storage_endpoint"],
+        );
+
+        config.endpoints.set(
+            ServiceEndpointKind::Storage,
+            Some(crate::test_support::UNREACHABLE_ENDPOINT),
+        );
+        let clients = ClientState::for_test_with(&config);
+        let client = clients.read_client(&fixture.runtime);
+        fixture.runtime.block_on(client).unwrap();
+    }
+
     /// Both RPCs identify the driver and caller, including parallel streams, refused opens and
-    /// mid-stream resumes. Observe HTTP/2 headers, not only the SDK's request options.
+    /// mid-stream resumes.
     #[test]
     fn every_storage_read_request_carries_the_driver_and_caller_user_agent() {
         let fixture = Fixture::new();
         for caller in [None, Some("my-app/1.0")] {
             for (streams, interrupted) in [(1, false), (1, true), (3, false)] {
                 let mock = fixture.mock(|plan| {
-                    plan.read_stream_count = streams;
+                    plan.read_stream_count = Some(streams);
                     if interrupted {
                         plan.read_open_refusals = vec![UNAVAILABLE];
                         plan.read_breaks = vec![(0, UNAVAILABLE), (3, UNAVAILABLE)];
@@ -710,12 +662,7 @@ mod mock_reads {
                     .endpoints
                     .set(ServiceEndpointKind::Storage, Some(mock.endpoint()));
                 let clients = ClientState::for_test_with(&config);
-                let options = if streams > 1 {
-                    unordered()
-                } else {
-                    QueryResultOptions::default()
-                };
-                let batches = storage_reader(&fixture.runtime, &clients, None, options, fixture.schema.clone())
+                let batches = storage_reader(&fixture.runtime, &clients, None, 3, fixture.schema.clone())
                     .collect::<Result<Vec<_>, _>>()
                     .unwrap();
 
@@ -749,28 +696,34 @@ mod mock_reads {
         let mock = fixture.mock(|_| {});
         let mut table = destination();
         table.table.table_id = "results$20240101".to_owned();
-        let result = fixture.open(&clients(&mock), table);
+        let result = fixture.open(&clients(&mock), 1, table);
         assert_eq!(fallback_status(result), Status::NotImplemented);
         assert!(mock.read_offsets().is_empty());
     }
 
     /// `CreateReadSession` answers `INVALID_ARGUMENT` for some tables REST reads fine, such as a
     /// destination with `require_partition_filter` (verified live), so the result is read over
-    /// REST. The refusal concerns that table, not the credentials, so it is not cached.
+    /// REST. The refusal concerns that table, not the credentials, so it is not cached. Neither is a
+    /// spent quota for sessions, which REST does not wait for.
     #[test]
     fn an_invalid_argument_session_refusal_reads_over_rest_without_disabling_storage_read() {
         let fixture = Fixture::new();
-        let mock = fixture.mock(|plan| plan.session_refusals = vec![INVALID_ARGUMENT]);
-        let clients = clients(&mock);
-        let result = fixture.open(&clients, destination());
-        assert_eq!(fallback_status(result), Status::InvalidArguments);
-        assert!(!clients.storage_read_disabled("project"));
-        assert!(mock.read_offsets().is_empty());
+        for (code, status) in [
+            (INVALID_ARGUMENT, Status::InvalidArguments),
+            (RESOURCE_EXHAUSTED, Status::IO),
+        ] {
+            let mock = fixture.mock(|plan| plan.session_refusals = vec![code]);
+            let clients = clients(&mock);
+            let result = fixture.open(&clients, 1, destination());
+            assert_eq!(fallback_status(result), status);
+            assert!(!clients.storage_read_disabled("project"));
+            assert_eq!(mock.session_user_agents().len(), 1);
+            assert!(mock.read_offsets().is_empty());
+        }
     }
 
     /// An endpoint that takes the connection and never answers the TLS handshake, as a wedged
-    /// proxy can. The SDK's deadline lives inside each connection, so it never starts. A listener
-    /// that never accepts is enough: the kernel completes the TCP half.
+    /// proxy can. A listener that never accepts is enough: the kernel completes the TCP half.
     #[test]
     fn a_session_create_stalled_in_the_tls_handshake_times_out() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -785,7 +738,7 @@ mod mock_reads {
         let job = JobReference::new("project", None, "job".to_owned());
         let table = destination();
         let failure = paused.block_on(async {
-            let client = clients.read_client(&runtime, None).await.unwrap();
+            let client = clients.read_client(&runtime).await.unwrap();
             let creating = create_read_session(&client, &clients, None, &job, &table, 1);
             tokio::time::timeout(Duration::from_secs(3600), creating)
                 .await
@@ -795,8 +748,7 @@ mod mock_reads {
         assert_eq!(failure.status, Status::Timeout, "{failure}");
     }
 
-    /// The query has already finished, so one lost `CreateReadSession` must not fail it. The SDK
-    /// retries only calls marked idempotent, and the generated call is not.
+    /// The query has already finished, so one lost `CreateReadSession` must not fail it.
     #[test]
     fn an_unavailable_session_create_is_retried() {
         let fixture = Fixture::new();
@@ -807,9 +759,8 @@ mod mock_reads {
 
     /// A resumed stream preserves every row, including across statistics-only responses.
     ///
-    /// A transient refusal of the first open is retried too: `execute_server_streaming` does not
-    /// run the client's retry loop, and by the time the open runs, `spawn_result_reader` has
-    /// handed the reader to the caller and REST fallback is gone. The mock refuses that call
+    /// A transient refusal of the first open is retried too: by the time the open runs,
+    /// `spawn_result_reader` has handed the reader to the caller and REST fallback is gone. The mock refuses that call
     /// before any response headers, as a failed open looks on the wire.
     #[test]
     fn a_broken_or_refused_read_stream_delivers_the_unbroken_row_sequence() {
@@ -832,22 +783,24 @@ mod mock_reads {
         }
     }
 
-    /// A stream reset at the transport, as when a proxy drops the connection, carries no gRPC
-    /// status at all, and is resumed like an `UNAVAILABLE` one. The reset may discard responses
-    /// the client had not read yet, so the resume starts at whichever row it had reached.
+    /// A stream reset or a connection closed at the transport, as by a proxy, carries no gRPC
+    /// status at all, and is resumed like an `UNAVAILABLE` one. Either may discard responses the
+    /// client had not read yet, so the resume starts at whichever row it had reached.
     #[test]
-    fn a_read_stream_reset_at_the_transport_is_resumed() {
+    fn a_read_stream_broken_at_the_transport_is_resumed() {
         let fixture = Fixture::new();
-        let broken = fixture.mock(|plan| plan.read_breaks = vec![(3, RESET)]);
-        assert_eq!(fixture.read(&broken).unwrap(), fixture.batches);
-        let offsets = broken.read_offsets();
-        // A reset may arrive after only the first data batch; the stats-only response does
-        // not advance that two-row offset.
-        let resume_offsets = [0, BATCH_ROWS[0], BATCH_ROWS[0] + BATCH_ROWS[1]];
-        assert!(
-            matches!(offsets.as_slice(), [0, resumed] if resume_offsets.contains(resumed)),
-            "{offsets:?}"
-        );
+        for code in [RESET, GOAWAY] {
+            let broken = fixture.mock(|plan| plan.read_breaks = vec![(3, code)]);
+            assert_eq!(fixture.read(&broken).unwrap(), fixture.batches);
+            let offsets = broken.read_offsets();
+            // It may break after only the first data batch; the stats-only response does not
+            // advance that two-row offset.
+            let resume_offsets = [0, BATCH_ROWS[0], BATCH_ROWS[0] + BATCH_ROWS[1]];
+            assert!(
+                matches!(offsets.as_slice(), [0, resumed] if resume_offsets.contains(resumed)),
+                "{code}: {offsets:?}"
+            );
+        }
     }
 
     /// A status unrelated to a transient failure is reported, not replayed, whether it ends an
@@ -876,9 +829,9 @@ mod mock_reads {
         const STREAMS: usize = 3;
 
         let fixture = Fixture::new();
-        let mock = fixture.mock(|plan| plan.read_stream_count = STREAMS);
+        let mock = fixture.mock(|plan| plan.read_stream_count = Some(STREAMS));
 
-        let delivered = fixture.read_with(&mock, unordered()).unwrap();
+        let delivered = fixture.read_streams(&mock, 3).unwrap();
         let mut delivered_rows = delivered.iter().map(|batch| batch.num_rows()).collect::<Vec<_>>();
         delivered_rows.sort_unstable();
         let mut expected_rows = fixture
@@ -899,6 +852,35 @@ mod mock_reads {
         calls.dedup();
         assert_eq!(calls.len(), STREAMS);
         assert_eq!(mock.read_offsets(), vec![0; STREAMS]);
+    }
+
+    /// One stream of a parallel read failing for good fails the whole read and drops the calls of
+    /// the others, which would otherwise stay open while their streams are silent.
+    #[test]
+    fn one_failed_stream_ends_a_parallel_read() {
+        let fixture = Fixture::new();
+        let (events, mut observed) = tokio::sync::mpsc::unbounded_channel();
+        let mock = fixture.mock(|plan| {
+            plan.read_stream_count = Some(3);
+            plan.read_breaks = vec![(0, SILENCE), (0, SILENCE), (0, INVALID_ARGUMENT)];
+            plan.read_events = Some(events);
+        });
+        let failure = fixture.read_streams(&mock, 3).unwrap_err().to_string();
+        // The stream's own error, not a `JoinError` from the abort and not a cancellation.
+        assert!(failure.contains("Storage Read rows: INVALID_ARGUMENT"), "{failure}");
+        let closed = fixture.runtime.block_on(async {
+            let mut closed = Vec::new();
+            while closed.len() < 3 {
+                let event = tokio::time::timeout(Duration::from_secs(10), observed.recv());
+                closed.push(event.await.expect("a silent stream was left open").unwrap());
+            }
+            closed
+        });
+        assert!(
+            (0..3).all(|call| closed.contains(&ReadEvent::Closed(call))),
+            "{closed:?}"
+        );
+        assert_eq!(mock.read_offsets(), [0; 3]);
     }
 
     /// A stream delivers nothing without the pipeline's delivery slot.
@@ -988,19 +970,21 @@ mod mock_reads {
     #[test]
     fn a_response_reporting_rows_without_a_batch_fails_the_read() {
         let fixture = Fixture::new();
-        // The spliced-in stats-only response, now claiming rows it carries nothing for.
-        let mock = fixture.mock(|plan| plan.read_responses[1] = (3, Vec::new()));
-
-        assert_failure(
-            adbc_failure(&fixture.read(&mock).unwrap_err()),
-            Status::InvalidData,
-            &["carried no Arrow record batch", "3 rows at offset 2"],
-        );
-        assert_eq!(
-            mock.read_offsets(),
-            vec![0],
-            "a self-contradicting response is not something to resume from"
-        );
+        // The spliced-in stats-only response, now claiming rows it carries nothing for. A negative
+        // count would resume before rows that were already delivered.
+        for (rows, reason) in [(3, "carried no Arrow record batch"), (-1, "has an invalid row count")] {
+            let mock = fixture.mock(|plan| plan.read_responses[1] = (rows, Vec::new()));
+            assert_failure(
+                adbc_failure(&fixture.read(&mock).unwrap_err()),
+                Status::InvalidData,
+                &[reason, &format!("{rows} rows at offset 2")],
+            );
+            assert_eq!(
+                mock.read_offsets(),
+                vec![0],
+                "a self-contradicting response is not something to resume from"
+            );
+        }
     }
 
     #[test]
@@ -1011,13 +995,7 @@ mod mock_reads {
                 plan.read_responses.truncate(1);
                 plan.read_responses[0].0 = row_count;
             });
-            let mut reader = storage_reader(
-                &fixture.runtime,
-                &clients(&mock),
-                None,
-                QueryResultOptions::default(),
-                fixture.schema.clone(),
-            );
+            let mut reader = storage_reader(&fixture.runtime, &clients(&mock), None, 1, fixture.schema.clone());
             let failure = reader.next().expect("invalid count must fail").unwrap_err();
             assert_failure(
                 adbc_failure(&failure),
@@ -1038,11 +1016,11 @@ mod mock_reads {
             plan.read_responses[0].0 = i64::MAX;
         });
         fixture.runtime.block_on(async {
-            let client = clients(&mock).read_client(&fixture.runtime, None).await.unwrap();
+            let client = clients(&mock).read_client(&fixture.runtime).await.unwrap();
             let (sender, _receiver) = tokio::sync::mpsc::channel(2);
             let stream = "projects/p/locations/l/sessions/mock/streams/0";
-            let request = client.read_rows().set_read_stream(stream);
-            let failure = receive_rows(&request, stream, sender, &ResultSink::for_test())
+            let open = |offset| client.read_rows(stream, offset);
+            let failure = receive_rows(open, stream, sender, &ResultSink::for_test())
                 .await
                 .unwrap_err();
             assert!(failure.to_string().contains("invalid row count"), "{failure}");
@@ -1064,13 +1042,7 @@ mod mock_reads {
         let clients = clients(&mock);
         let cancellation = Cancellation::new(fixture.runtime.clone(), clients.clone(), "statement");
         let operation = cancellation.begin();
-        let inner = storage_reader(
-            &fixture.runtime,
-            &clients,
-            Some(&operation),
-            QueryResultOptions::default(),
-            fixture.schema.clone(),
-        );
+        let inner = storage_reader(&fixture.runtime, &clients, Some(&operation), 1, fixture.schema.clone());
         let mut reader = operation_reader(inner, operation);
 
         let first = reader
