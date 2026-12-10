@@ -82,6 +82,7 @@ in the background first.
 | Token requests and their errors | [config/exchange.rs](../src/config/exchange.rs), with the messages in [error/credentials.rs](../src/error/credentials.rs) |
 | Which hosts may receive credentials | [config/endpoints.rs](../src/config/endpoints.rs) |
 | HTTP connections and proxies | [rest/client.rs](../src/rest/client.rs), and [clients.rs](../src/clients.rs) for sharing them |
+| The gRPC client for Storage Read and Storage Write | [storage_api](../src/storage_api.rs) |
 | Timeouts and retries of a REST request | [rest/request.rs](../src/rest/request.rs), [rest/retry.rs](../src/rest/retry.rs) |
 | The status and text of an error | [error](../src/error.rs), with the mapping in [error/status.rs](../src/error/status.rs) |
 | Type mappings and casts | [types](../src/types.rs) |

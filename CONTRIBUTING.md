@@ -85,6 +85,7 @@ nightly toolchain that [CI](.github/workflows/ci.yml) uses, and fuzzing needs
 | --- | --- |
 | `src/arrow_ipc_bigquery`, `src/storage_read` | `ipc_batch`, `ipc_schema`, `ipc_session`, `ipc_lz4` |
 | `src/rows` | `rest_rows` |
+| `src/storage_api` | `storage_responses` |
 
 ```sh
 nightly=nightly-2026-12-09

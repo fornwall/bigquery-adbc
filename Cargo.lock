@@ -383,6 +383,7 @@ dependencies = [
  "log",
  "lz4_flex",
  "percent-encoding",
+ "prost",
  "reqwest",
  "rustls",
  "serde",

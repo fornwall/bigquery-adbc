@@ -4,7 +4,8 @@
 //! framing over HTTP/2 on 127.0.0.1. Tests can interrupt a stream and verify its resumption.
 //!
 //! Supports cleartext HTTP/2 with a five-byte message prefix and `grpc-status` trailers. [`pb`]
-//! encodes and decodes the protobuf fields used by these tests.
+//! encodes and decodes the protobuf fields used by these tests. It shares no code with the driver's
+//! codec, so an error in one does not hide in the other.
 //!
 //! The write side maintains a cursor, accepts appends only at that cursor, and returns
 //! `ALREADY_EXISTS` for earlier offsets. The finalized row count independently checks that
@@ -13,7 +14,9 @@
 //! Read and write requests must name a stream issued by this server; other names return
 //! `NOT_FOUND`. This verifies that recovery resumes the original stream.
 
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use arrow_array::RecordBatch;
@@ -23,6 +26,7 @@ use bytes::Bytes;
 use h2::RecvStream;
 use h2::server::SendResponse;
 use http::{HeaderMap, Request, Response};
+use http_body::Frame;
 
 use crate::arrow_ipc_bigquery::reader::{decode_record_batch_message, decode_schema};
 use crate::arrow_ipc_bigquery::writer::{Writer, encode_schema};
@@ -165,6 +169,8 @@ struct MockState {
     /// `CreateWriteStream` and `GetWriteStream` calls: recovery must reattach, not recreate.
     created_streams: usize,
     attached_streams: usize,
+    /// The `:authority` of every call, in arrival order.
+    authorities: Vec<String>,
     /// The write stream name this server issued, and the only one it answers for. Every later
     /// call naming a stream is checked against it, so the server enforces that recovery
     /// reattaches to the same stream.
@@ -253,6 +259,11 @@ impl StorageMock {
         let state = lock(&self.state);
         (state.created_streams, state.attached_streams)
     }
+
+    /// The host and port every call named, in arrival order.
+    pub(crate) fn authorities(&self) -> Vec<String> {
+        lock(&self.state).authorities.clone()
+    }
 }
 
 async fn serve(listener: std::net::TcpListener, plan: Arc<MockPlan>, state: Arc<Mutex<MockState>>) {
@@ -281,6 +292,8 @@ async fn serve_call(
     state: Arc<Mutex<MockState>>,
 ) {
     let method = request.uri().path().rsplit('/').next().unwrap_or_default().to_owned();
+    let authority = request.uri().authority();
+    lock(&state).authorities.extend(authority.map(ToString::to_string));
     if matches!(method.as_str(), "CreateReadSession" | "ReadRows") {
         let user_agent = request
             .headers()
@@ -741,7 +754,7 @@ fn append_status(code: u32) -> Vec<u8> {
 // -- transport ------------------------------------------------------------------------------
 
 /// One gRPC message on the wire: an uncompressed flag, a length, and the encoded message.
-fn frame(message: &[u8]) -> Bytes {
+pub(crate) fn frame(message: &[u8]) -> Bytes {
     let mut framed = Vec::with_capacity(message.len() + 5);
     framed.push(0);
     framed.extend_from_slice(&u32::try_from(message.len()).unwrap().to_be_bytes());
@@ -753,6 +766,39 @@ fn trailers(status: u32) -> HeaderMap {
     let mut trailers = HeaderMap::new();
     trailers.insert("grpc-status", status.to_string().parse().unwrap());
     trailers
+}
+
+/// Answers every call with `response` and a body that follows `steps`. The last step ends the
+/// response; without any, the headers do. Returns the endpoint, and the headers of the calls so far.
+pub(crate) fn answer_calls(
+    runtime: &SharedRuntime,
+    response: Response<()>,
+    steps: Vec<BodyStep>,
+) -> (String, Arc<Mutex<Vec<HeaderMap>>>) {
+    let (listener, endpoint) = super::http::mock_listener();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let received = calls.clone();
+    runtime.spawn(async move {
+        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+        while let Ok((socket, _)) = listener.accept().await {
+            let mut connection = h2::server::handshake(socket).await.unwrap();
+            while let Some(Ok((request, mut responder))) = connection.accept().await {
+                lock(&received).push(request.headers().clone());
+                let mut steps = steps.iter().cloned().peekable();
+                let mut body = responder
+                    .send_response(response.clone(), steps.peek().is_none())
+                    .unwrap();
+                while let Some(step) = steps.next() {
+                    match step {
+                        BodyStep::Data(data) => body.send_data(data, steps.peek().is_none()).unwrap(),
+                        BodyStep::Status(status) => body.send_trailers(trailers(status)).unwrap(),
+                        step => panic!("{step:?} is only for a scripted body"),
+                    }
+                }
+            }
+        }
+    });
+    (endpoint, calls)
 }
 
 /// Reads the next whole gRPC message off a request body, releasing flow control as it consumes.
@@ -773,6 +819,59 @@ async fn next_message(body: &mut RecvStream, buffer: &mut Vec<u8>) -> Option<Vec
         let chunk = body.data().await?.ok()?;
         let _ = body.flow_control().release_capacity(chunk.len());
         buffer.extend_from_slice(&chunk);
+    }
+}
+
+/// One thing a [`ScriptedBody`] does.
+#[derive(Clone, Debug)]
+pub(crate) enum BodyStep {
+    Wait(Duration),
+    Data(Bytes),
+    /// The trailers of a call that ended with this gRPC status.
+    Status(u32),
+    /// Trailers without a status.
+    NoStatus,
+}
+
+/// A response body that follows a script instead of a server, for tests on a paused clock.
+pub(crate) struct ScriptedBody {
+    steps: Box<dyn Iterator<Item = BodyStep> + Send + Sync>,
+    waiting: Option<Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl ScriptedBody {
+    pub(crate) fn new(steps: impl Iterator<Item = BodyStep> + Send + Sync + 'static) -> Self {
+        Self {
+            steps: Box::new(steps),
+            waiting: None,
+        }
+    }
+}
+
+impl http_body::Body for ScriptedBody {
+    type Data = Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        loop {
+            if let Some(waiting) = &mut self.waiting {
+                std::task::ready!(waiting.as_mut().poll(context));
+                self.waiting = None;
+            }
+            return Poll::Ready(match self.steps.next() {
+                Some(BodyStep::Wait(time)) => {
+                    self.waiting = Some(Box::pin(tokio::time::sleep(time)));
+                    continue;
+                }
+                Some(BodyStep::Data(data)) => Some(Ok(Frame::data(data))),
+                Some(BodyStep::Status(status)) => Some(Ok(Frame::trailers(trailers(status)))),
+                Some(BodyStep::NoStatus) => Some(Ok(Frame::trailers(HeaderMap::new()))),
+                None => None,
+            });
+        }
     }
 }
 
@@ -803,7 +902,7 @@ fn ipc_row_count(schema: &[u8], batch: &[u8]) -> i64 {
 /// `*_field` and `*_message` build; `field_*` read. Only length-delimited and varint fields appear
 /// in these messages, so those are the only two wire types encoded; anything else met on the wire
 /// is skipped as an unknown field.
-mod pb {
+pub(crate) mod pb {
     fn varint(out: &mut Vec<u8>, mut value: u64) {
         while value >= 0x80 {
             out.push(u8::try_from(value & 0x7f).unwrap() | 0x80);
@@ -816,30 +915,30 @@ mod pb {
         varint(out, u64::from(number) << 3 | u64::from(wire_type));
     }
 
-    pub(super) fn int64_field(out: &mut Vec<u8>, number: u32, value: i64) {
+    pub(crate) fn int64_field(out: &mut Vec<u8>, number: u32, value: i64) {
         tag(out, number, 0);
         varint(out, value.cast_unsigned());
     }
 
-    pub(super) fn bytes_field(out: &mut Vec<u8>, number: u32, value: &[u8]) {
+    pub(crate) fn bytes_field(out: &mut Vec<u8>, number: u32, value: &[u8]) {
         tag(out, number, 2);
         varint(out, u64::try_from(value.len()).unwrap());
         out.extend_from_slice(value);
     }
 
-    pub(super) fn string_field(out: &mut Vec<u8>, number: u32, value: &str) {
+    pub(crate) fn string_field(out: &mut Vec<u8>, number: u32, value: &str) {
         bytes_field(out, number, value.as_bytes());
     }
 
     /// A message holding one length-delimited field, which is most of what these responses are.
-    pub(super) fn message(number: u32, value: &[u8]) -> Vec<u8> {
+    pub(crate) fn message(number: u32, value: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
         bytes_field(&mut out, number, value);
         out
     }
 
     /// A message holding one varint field, which is also the shape of `google.protobuf.Int64Value`.
-    pub(super) fn int64_message(number: u32, value: i64) -> Vec<u8> {
+    pub(crate) fn int64_message(number: u32, value: i64) -> Vec<u8> {
         let mut out = Vec::new();
         int64_field(&mut out, number, value);
         out
@@ -892,7 +991,7 @@ mod pb {
         Skipped,
     }
 
-    pub(super) fn field_varint(message: &[u8], number: u32) -> Option<u64> {
+    pub(crate) fn field_varint(message: &[u8], number: u32) -> Option<u64> {
         find(message, |field, value| match value {
             WireValue::Varint(value) if field == number => Some(value),
             _ => None,
@@ -900,14 +999,14 @@ mod pb {
     }
 
     /// The payload of a length-delimited field: a nested message, a string, or bytes.
-    pub(super) fn field_bytes(message: &[u8], number: u32) -> Option<&[u8]> {
+    pub(crate) fn field_bytes(message: &[u8], number: u32) -> Option<&[u8]> {
         find(message, |field, value| match value {
             WireValue::Bytes(bytes) if field == number => Some(bytes),
             _ => None,
         })
     }
 
-    pub(super) fn field_string(message: &[u8], number: u32) -> Option<&str> {
+    pub(crate) fn field_string(message: &[u8], number: u32) -> Option<&str> {
         field_bytes(message, number).and_then(|bytes| std::str::from_utf8(bytes).ok())
     }
 }

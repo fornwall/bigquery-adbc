@@ -62,7 +62,7 @@ pub(crate) fn token_grant(token: &str) -> (u16, JsonValue) {
 ///
 /// It has to be a real key: service-account credentials mint their bearer token by signing a
 /// JWT locally, so an unparsable key would fail the request before it reached the mock.
-const TEST_PRIVATE_KEY: &str = concat!(
+pub(crate) const TEST_PRIVATE_KEY: &str = concat!(
     "-----BEGIN PRIVATE KEY-----\n",
     "MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCYtPWhLUVCR0ox\n",
     "dt35g42+qK+Lf+CbCdrANlWnZA2nos/XAGximbwkbj1lTknAGuD6NEl2TrCgDY0w\n",
@@ -91,4 +91,27 @@ const TEST_PRIVATE_KEY: &str = concat!(
     "wWwxvJqcC6ncvr05sll3r3UeJqt7/sAjo9UdnrF1vfLSbDIX10ByBTEqwtrAMTpC\n",
     "Ds2mzQh6O8IqdHZt3REjQg==\n",
     "-----END PRIVATE KEY-----\n",
+);
+
+/// A certificate for 127.0.0.1 that [`TEST_PRIVATE_KEY`] signed itself, valid until 2126.
+pub(crate) const TEST_CERTIFICATE: &str = concat!(
+    "-----BEGIN CERTIFICATE-----\n",
+    "MIIDAzCCAeugAwIBAgIUeYMBA3PtdDwjo9+EZksg9tkR4iswDQYJKoZIhvcNAQEL\n",
+    "BQAwDzENMAsGA1UEAwwEdGVzdDAgFw0yNjEyMTAwMjM5MzhaGA8yMTI2MTExNjAy\n",
+    "MzkzOFowDzENMAsGA1UEAwwEdGVzdDCCASIwDQYJKoZIhvcNAQEBBQADggEPADCC\n",
+    "AQoCggEBAJi09aEtRUJHSjF23fmDjb6or4t/4JsJ2sA2VadkDaeiz9cAbGKZvCRu\n",
+    "PWVOScAa4Po0SXZOsKANjTBiilXTBPkNjNoMi/+XBMJcuRMHgrvjMVbU7sQ519GJ\n",
+    "2FWhnFt8AeVTi4QK80aWGENKRAFRt3i1H4AVmHWOIxE1YNlJT5DiPQV9ROuI78L7\n",
+    "+GmxgPoclJTolUt44/l9DQCpMfSjwlTxZVKlKVRopLI7+6nEw4yS0G8Cge14r8KD\n",
+    "k5EvDHF+/VRXn7W7NlNmrO/f81djGSEH9CuruA53TLzjB3QXunwYjlKrIPimpmMW\n",
+    "EghfyNXqlLyg7GOTD/dUdeAxORQJPLECAwEAAaNVMFMwHQYDVR0OBBYEFIWXV3e1\n",
+    "tjsNpsuNwlR+gJ7lPl2AMA8GA1UdEQQIMAaHBH8AAAEwDAYDVR0TAQH/BAIwADAT\n",
+    "BgNVHSUEDDAKBggrBgEFBQcDATANBgkqhkiG9w0BAQsFAAOCAQEAMgfuUuxhv1Ks\n",
+    "w7T5Qw9Ie7NaTid2/n0p/coTRktCWYasSdoWZYXH+ocKyJ/zq3vZRxlAC/z9ssyd\n",
+    "4CiYBSrX9ksp/gMWsqXZpVLf9NXCi3S+tdB4NkwLZLpDh2EVrvtySjjjY4xEhW6o\n",
+    "Eusto4QxoEJkyxVOdcXl9H0jJbIBCGttyEr697epn3vtcN7EACsTtTN6I9v63TTB\n",
+    "riQlOOahcweaaR2HIXuSOOwpSohuOinDcyEpfJneu744Md8etR1rpFOaefDYn49s\n",
+    "msw0ma9S1UuQGSJPQDRTCwXKFJv4EZIPqsgWklluEjKzEQb8NYwSH1qRYdEKkAjH\n",
+    "UvAilrqmEg==\n",
+    "-----END CERTIFICATE-----\n",
 );

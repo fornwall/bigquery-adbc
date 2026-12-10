@@ -71,3 +71,15 @@ pub fn ingest_normalize(batch: RecordBatch, schema: SchemaRef) -> adbc_core::err
 pub fn ingest_encode(batch: &RecordBatch, schema: SchemaRef) -> adbc_core::error::Result<usize> {
     crate::ingest::encode_for_benchmark(schema, batch)
 }
+
+/// Reads a gRPC response body of the Storage APIs, and decodes each of its messages as every
+/// response the driver knows. Returns the size of the largest Arrow payload.
+///
+/// A body ends in trailers, which the input cannot carry, so reading one always ends in an error.
+pub fn storage_decode_responses(body: &[u8]) -> usize {
+    static RUNTIME: std::sync::LazyLock<tokio::runtime::Runtime> = std::sync::LazyLock::new(|| {
+        let mut runtime = tokio::runtime::Builder::new_current_thread();
+        runtime.enable_time().build().expect("a runtime without I/O")
+    });
+    RUNTIME.block_on(crate::storage_api::read_every_response(body.to_vec()))
+}

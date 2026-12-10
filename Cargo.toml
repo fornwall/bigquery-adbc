@@ -150,10 +150,12 @@ flatbuffers = { version = "25.12.19", default-features = false }
 lz4_flex = { version = "0.14.2", default-features = false }
 # LZ4 frame header, block and content checksums.
 twox-hash = { version = "2.1.5", default-features = false, features = ["xxhash32"] }
-# 0.23 matches the google-cloud and reqwest stacks; tonic pins 0.22.
+# gRPC status details, which arrive in a base64 header.
 base64 = { version = "0.23.1", default-features = false }
 # Reference-counted request bodies avoid copying on retries.
 bytes = { version = "1.12.2", default-features = false }
+# The Storage API's messages.
+prost = { version = "0.14.6", default-features = false, features = ["derive", "std"] }
 # Stream trait for CSV upload bodies.
 futures-core = { version = "0.3.34", default-features = false }
 # Bounded concurrent streams for metadata listings; hyper-util links the crate already.
@@ -169,7 +171,7 @@ google-cloud-gax = "1.15.0"
 # unencoded non-ASCII table names google-cloud-bigquery puts in routing headers:
 # https://github.com/googleapis/google-cloud-rust/issues/7470
 http = { version = ">=1.5.0, <1.6", default-features = false, features = ["std"] }
-# CSV uploads need the body trait, not reqwest's broader stream feature.
+# CSV uploads and gRPC calls need the body trait, not reqwest's broader stream feature.
 http-body = { version = "1.1.0", default-features = false }
 # Selects `idna`'s stub back end: URL hosts must be ASCII, so non-ASCII host names are rejected and
 # internationalized ones are spelled in Punycode. ICU4X's normalization would add 130 KB.
@@ -195,7 +197,7 @@ serde = { version = "1.0.230", default-features = false, features = ["derive", "
 serde_json = { version = "1.0.157", default-features = false, features = ["std", "raw_value"] }
 # YAML input for dbt 2.0's Dataproc batch option.
 serde_norway = { version = "0.9.42", default-features = false }
-tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "sync"] }
+tokio = { version = "1.54.1", default-features = false, features = ["net", "rt-multi-thread", "sync"] }
 # ReaderStream bounds asynchronous CSV upload reads to one chunk at a time.
 tokio-util = { version = "0.7.20", default-features = false, features = ["io"] }
 # Listed for the `ffi` feature to cap.

@@ -65,3 +65,10 @@ path = "fuzz_targets/rest_rows.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "storage_responses"
+path = "fuzz_targets/storage_responses.rs"
+test = false
+doc = false
+bench = false
