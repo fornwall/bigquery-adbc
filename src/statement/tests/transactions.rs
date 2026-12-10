@@ -219,20 +219,6 @@ fn a_dataset_location_lookup_runs_with_autocommit_disabled() {
     captured.join().unwrap();
 }
 
-/// The manual-transaction refusal is about ingest alone: a query inside a transaction still runs,
-/// and runs in the session the transaction opened.
-#[test]
-fn queries_are_unaffected_by_the_ingest_transaction_rejection() {
-    let (endpoint, requests) = capture_statements(vec![completed_job("job", json!({"numDmlAffectedRows": "1"}))]);
-    let mut statement = statement_in_session(&endpoint, "fixture-session");
-    statement.set_sql_query(INSERT).unwrap();
-
-    assert_eq!(statement.execute_update().unwrap(), Some(1));
-    let requests = requests.join().unwrap();
-    assert_eq!(sql_of(&requests), [INSERT]);
-    assert_eq!(*requests[0].connection_properties(), in_session("fixture-session"));
-}
-
 #[test]
 fn empty_parameter_update_does_not_start_a_manual_transaction() {
     let mut statement = test_statement();

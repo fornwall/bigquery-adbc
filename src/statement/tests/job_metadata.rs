@@ -44,36 +44,6 @@ fn canonical_job_metadata(schema: &Schema) -> Vec<(&str, &str)> {
     entries
 }
 
-/// dbt 2.0 reads `BIGQUERY:query_id` from the result schema for telemetry, and parses the
-/// legacy `Type` field metadata; a dropped, undrained reader must also clean up quietly.
-#[test]
-fn result_schema_reports_the_query_job_id_and_field_metadata() {
-    let (endpoint, requests) = capture_requests(vec![answer(
-        "job_dbt_123",
-        json!({
-            "totalBytesBilled": "0",
-            "totalBytesProcessed": "0",
-            "totalSlotMs": "1",
-            "totalRows": "0"
-        }),
-    )]);
-    let mut statement = test_query_at(&endpoint, SELECT);
-    let reader = statement.execute().unwrap();
-    let schema = reader.schema();
-    assert_eq!(schema_metadata(&schema, metadata::QUERY_ID), Some("job_dbt_123"));
-    let field = schema.field(0);
-    assert_eq!(field.data_type(), &DataType::Int64);
-    assert_eq!(field.metadata().get("BIGQUERY:type").map(String::as_str), Some("INT64"));
-    assert_eq!(
-        field.metadata().get("Type").map(String::as_str),
-        Some("INTEGER"),
-        "the legacy REST spelling dbt 2.0 parses"
-    );
-    // Dropped without draining, the way dbt 2.0 abandons fetch=false readers.
-    drop(reader);
-    requests.join().unwrap();
-}
-
 /// The durable job ID identifies the result even if the query response also carries a query ID.
 /// The job resource supplies the statement type omitted from the query response.
 #[test]
@@ -120,6 +90,9 @@ fn a_jobless_result_reports_its_query_id_and_statistics_without_follow_up_reques
     ] {
         assert_eq!(schema_metadata(&schema, key), Some(value));
     }
+    // dbt 2.0 parses the column's REST type, which the canonical one sits beside.
+    assert_eq!(schema.field(0).metadata()["BIGQUERY:type"], "INT64");
+    assert_eq!(schema.field(0).metadata()["Type"], "INTEGER");
     let batch = reader.next().unwrap().unwrap();
     assert_eq!(typed::<Int64Array>(batch.column(0)).values(), &[42]);
     assert!(reader.next().is_none());

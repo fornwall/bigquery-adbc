@@ -283,7 +283,7 @@ fn the_bigquery_namespace_aliases_are_read_only() {
 /// A dataset without a project is INVALID_STATE (the configuration is missing, not the ID
 /// malformed), with one message naming every option that could supply the project. The
 /// statement counterpart is
-/// `statement::tests::options::naming_a_default_dataset_without_a_project_reports_the_options_that_supply_one`.
+/// `statement::tests::options::a_default_dataset_needs_a_project`.
 #[test]
 fn a_schema_without_a_project_names_the_options() {
     let (endpoint, requests) = capture_requests(Vec::new());

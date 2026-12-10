@@ -238,7 +238,12 @@ fn dbt_aliases_resolve() {
     assert_remappings::<BigQueryStatementOption>(
         "adbc.bigquery.sql.query.",
         "bigquery.query.",
-        &["labels", "link_failed_job"],
+        &["labels", "link_failed_job", "use_storage_api_disabled_client"],
+    );
+    assert_remappings::<BigQueryConnectionOption>(
+        "adbc.bigquery.sql.query.",
+        "bigquery.query.",
+        &["prefetch_concurrency", "use_storage_api_disabled_client"],
     );
 }
 

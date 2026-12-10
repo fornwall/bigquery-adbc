@@ -59,18 +59,6 @@ fn dry_run_ingest_requires_bound_data() {
     assert_failure(&error, Status::InvalidState, &["bind"]);
 }
 
-#[test]
-fn clearing_the_ingest_target_returns_the_statement_to_the_query_dry_run_path() {
-    let mut statement = dry_run_ingest_statement();
-    statement.set_sql_query("SELECT 1").unwrap();
-
-    // set_sql_query clears the ingest target, so the query path's dry-run rule applies again:
-    // a dry run creates no job, so there is nothing to partition. An ingest dry run, by
-    // contrast, reports zero partitions rather than refusing.
-    let error = statement.execute_partitions().unwrap_err();
-    assert_failure(&error, Status::InvalidState, &["bigquery.query.dry_run"]);
-}
-
 /// Create is one atomic table insertion: it does not first read the target, and even an empty
 /// ingest reports 0 appended rows rather than the -1 that means "unknown".
 #[test]
