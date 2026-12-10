@@ -201,15 +201,8 @@ manylinux-x86_64-image = "manylinux_2_28"
 manylinux-aarch64-image = "manylinux_2_28"
 # `rustup toolchain install` reads rust-toolchain.toml.
 before-all = "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none && rustup toolchain install"
-# Fixed container paths allow registry and git-checkout path remapping.
-# Size measurements are in docs/BINARY-SIZE.md.
-environment = { CARGO_HOME="/opt/bigquery-adbc/cargo", CARGO_TARGET_DIR="/tmp/bigquery-adbc-target", RUSTUP_HOME="/opt/bigquery-adbc/rustup", PATH="/opt/bigquery-adbc/cargo/bin:$PATH", RUSTFLAGS="--remap-path-prefix=/opt/bigquery-adbc/cargo/registry/src/= --remap-path-prefix=/opt/bigquery-adbc/cargo/git/checkouts/=" }
-
-# Only x86-64's default linker, rust-lld, accepts --icf; aarch64 links with GNU ld.
-[[tool.cibuildwheel.overrides]]
-select = "*-manylinux_x86_64"
-inherit.environment = "append"
-environment = { RUSTFLAGS="$RUSTFLAGS -Clink-arg=-Wl,--icf=all" }
+# .cargo/config.toml shortens the paths below this CARGO_HOME and has the other compiler flags.
+environment = { CARGO_HOME="/opt/bigquery-adbc/cargo", CARGO_TARGET_DIR="/tmp/bigquery-adbc-target", RUSTUP_HOME="/opt/bigquery-adbc/rustup", PATH="/opt/bigquery-adbc/cargo/bin:$PATH" }
 
 [tool.cibuildwheel.macos]
 # macOS 12 is the oldest supported release. Set it explicitly so the wheel tag, the driver library

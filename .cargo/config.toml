@@ -1,0 +1,19 @@
+# Options that make the Linux library smaller; docs/BINARY-SIZE.md has the measurements.
+# Cargo ignores every `rustflags` here when the RUSTFLAGS environment variable is set.
+
+[target.x86_64-unknown-linux-gnu]
+rustflags = [
+    # Unwind tables are shorter when functions address their frames through a fixed register.
+    "-Cforce-frame-pointers=yes",
+    # Merge identical functions and constants. Only this target links with rust-lld by default.
+    "-Clink-arg=-Wl,--icf=all,--ignore-data-address-equality",
+]
+
+[target.'cfg(target_os = "linux")']
+# Panic locations contain the paths of dependencies. Wheels are built with CARGO_HOME set to this.
+rustflags = ["--remap-path-prefix=/opt/bigquery-adbc/cargo/registry/src/="]
+
+# No panic unwinds through AWS-LC's C code, so it needs no unwind tables. The first flag leaves out a
+# second copy of the elliptic curve and RSA arithmetic, for CPUs with ADX. It does not affect AES-GCM.
+[env]
+AWS_LC_SYS_CFLAGS_x86_64_unknown_linux_gnu = "-DMY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2 -fno-asynchronous-unwind-tables -fno-unwind-tables"

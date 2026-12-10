@@ -180,7 +180,7 @@ unsafe extern "C" fn get_last_error(stream: *mut FFI_ArrowArrayStream) -> *const
 /// with `ADBC_STATUS_OK`. A stream that is not this driver's, or is released, returns null and
 /// leaves `status` alone.
 ///
-/// Identical code folding (`-Wl,--icf=all`, see docs/BINARY-SIZE.md) could merge [`release`] with
+/// Identical code folding (`--icf=all` in `.cargo/config.toml`) could merge [`release`] with
 /// another stream release callback in this artifact, whose private data would then be read as
 /// [`PrivateData`]. None exists; re-check `--print-icf-sections` if one is added.
 ///
