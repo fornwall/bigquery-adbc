@@ -83,7 +83,7 @@ redirects. The library would have to refuse them too, or let us supply the HTTP 
 | --- | --- | --- |
 | ADBC C++ | Time values have nanoseconds that BigQuery cannot store, and several cases share a table. | Use whole microseconds, and a table for each case. |
 | ADBC C++ | Tests assume a database of their own, and that a NULL array stays NULL. | Create a dataset for each test, narrow the metadata filters and accept empty arrays, with a [patch](../integration/adbc-validation/validation-quirks.patch). |
-| Driver Foundry | Approximate row counts are expected to include new rows at once. | Accept any count that is not negative. |
+| Driver Foundry | Row counts are expected to include the rows of a bulk ingest at once. | Write the rows with a query. |
 
 ## dbt
 

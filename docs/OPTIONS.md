@@ -1,7 +1,7 @@
 # Option reference
 
-Options configure a database, a connection or a statement. In Python, database options go in
-`db_kwargs`, connection options in `conn_kwargs`, and statement options are set on a cursor.
+In Python, database options go in `db_kwargs`, connection options in `conn_kwargs`, and statement
+options are set on a cursor.
 
 ```python
 from bigquery_adbc import ConnectionOptions, DatabaseOptions, StatementOptions, dbapi
@@ -200,14 +200,13 @@ database, use only one name for each option. Three names differ in more than the
 Values of `bigquery.auth_type` can have the prefix `adbc.bigquery.sql.auth_type.`, and parameter
 modes can be written `adbc.bigquery.sql.query.parameter_mode_named` and `_positional`.
 
-`bigquery.query.link_failed_job` is accepted and has no effect, because errors always link to a
-failed job. `bigquery.dataset.get_location` and the remaining `adbc.bigquery.` options run
+`bigquery.query.link_failed_job` has no effect, because errors always link to a failed job.
+`bigquery.dataset.get_location` and the remaining `adbc.bigquery.` options run
 [operations for dbt](DBT.md#statement-operations).
 
 ## Options that are refused
 
-These return `NOT_IMPLEMENTED`, because they belong to Legacy SQL, to deprecated features or to
-choices the driver makes itself:
+These return `NOT_IMPLEMENTED`:
 
 - `bigquery.query.use_legacy_sql`, `.allow_large_results` and `.disable_flattened_results`
 - `bigquery.query.max_billing_tier`. Use `bigquery.query.max_bytes_billed`.

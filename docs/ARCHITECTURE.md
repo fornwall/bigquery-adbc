@@ -1,8 +1,7 @@
 # Architecture
 
-This page is for people who work on the driver. It follows a query and an ingest through the code,
-and then lists where to find the rest. The [documentation index](REFERENCE.md) describes the
-behavior that users rely on.
+This page follows a query and an ingest through the code, and then lists where to find the rest. The
+[topic pages](REFERENCE.md) describe the behavior that users rely on.
 
 The driver is one Rust crate. Its objects implement the `Driver`, `Database`, `Connection` and
 `Statement` traits of `adbc_core`, and Python, dbt, DuckDB and other clients reach them through the
@@ -65,8 +64,7 @@ in the background first.
 2. Unless the ingest appends to an existing table, the first batch with rows is checked completely.
    Only then is a table created or replaced.
 3. [ingest/normalize](../src/ingest/normalize.rs) converts the data to the types that Storage Write
-   accepts and checks the values. It works on one piece at a time, so a large batch does not need
-   twice its memory.
+   accepts and checks the values. It works on one piece at a time, to save memory.
 4. [ingest/write](../src/ingest/write.rs) encodes each piece as an Arrow message that fits a request
    and appends it to a *pending* stream, whose rows are invisible. Appends are repeated at their
    offset after a failure.

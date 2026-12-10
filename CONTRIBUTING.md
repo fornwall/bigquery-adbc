@@ -1,8 +1,7 @@
 # Contributing
 
-Thank you for helping. For anything larger than a small fix, please open an issue first. Remove
-credentials and private data from
-[bug reports](https://github.com/fornwall/bigquery-adbc/issues/new/choose), and report
+For anything larger than a small fix, please open an issue first. Remove credentials and private
+data from [bug reports](https://github.com/fornwall/bigquery-adbc/issues/new/choose), and report
 vulnerabilities through the [security policy](SECURITY.md).
 
 ## Getting started
@@ -34,8 +33,7 @@ library.
 
 ## Making a change
 
-- Add a test that fails without your fix. Most behavior can be tested against the mock server, next
-  to the code.
+- Add a test that fails without your fix, if possible against the mock server, next to the code.
 - Update the [documentation](docs/REFERENCE.md), and the [changelog](CHANGELOG.md) if users will
   notice. If the behavior differs from the Go driver's, add it to the
   [comparison](docs/GO-DRIVER-COMPARISON.md).

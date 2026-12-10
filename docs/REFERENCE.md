@@ -23,25 +23,25 @@ itself, see [contributing](../CONTRIBUTING.md) and the [architecture](ARCHITECTU
 
 ## Terms
 
-- **ADBC** (Arrow Database Connectivity) is a database API that exchanges data in the
-  [Apache Arrow](https://arrow.apache.org/) format. A *database* object holds the configuration, a
-  *connection* belongs to a database, and a *statement* runs queries on a connection. In Python's
-  DB-API, each cursor has a statement.
+- **ADBC** (Arrow Database Connectivity) is a database API that exchanges
+  [Apache Arrow](https://arrow.apache.org/) data. A *database* holds the configuration, a
+  *connection* belongs to it, and a *statement* runs queries on a connection. In Python's DB-API,
+  each cursor has a statement.
 - **ADC** (Application Default Credentials) are the credentials that Google's tools and libraries
   find by themselves on your machine or in Google Cloud.
 - **Catalog** and **schema** are ADBC's words for a BigQuery project and dataset.
 - **GoogleSQL** is BigQuery's SQL dialect. The driver does not support the older Legacy SQL.
 - **Job** is BigQuery's record of a query or other operation. It has an ID, a location and a page in
   the Google Cloud console.
-- **Storage Read** and **Storage Write** are BigQuery's APIs for moving large amounts of data. The
-  driver uses the first for large results and the second for bulk ingest.
+- **Storage Read** and **Storage Write** are BigQuery's APIs for large amounts of data. The driver
+  uses them for large results and for bulk ingest.
 
 ## Rust API
 
 The driver does not target Rust programs that just want to query BigQuery: Google's own
 [client library](https://docs.rs/google-cloud-bigquery) serves them better. The crate implements the
-[adbc_core](https://docs.rs/adbc_core) traits, for programs written against those, and adds only enums
-of the option names and values and constants for the metadata keys. The
+[adbc_core](https://docs.rs/adbc_core) traits, for programs written against those, and adds only
+enums of the option names and values and constants for the metadata keys. The
 [crate documentation](https://docs.rs/bigquery-adbc) has an example and describes use with Tokio. A
 minor release may break the Rust interface.
 

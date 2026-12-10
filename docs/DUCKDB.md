@@ -50,9 +50,8 @@ SELECT name FROM bq.my_dataset.people;
 
 The delimiter is required, because BigQuery quotes names with backticks.
 
-An attached table is always read completely, with `SELECT *`, and DuckDB filters the rows
-afterwards. BigQuery bills for all its columns. Use `read_adbc` to let BigQuery select columns and
-rows.
+DuckDB reads an attached table with `SELECT *`, for which BigQuery bills all columns, and filters it
+afterwards. Use `read_adbc` to let BigQuery select columns and rows.
 
 ## Writing
 

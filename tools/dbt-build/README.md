@@ -37,8 +37,8 @@ that is not a release needs `--driver-archive` there.
 
 ## Testing a build
 
-The [dbt test suite](../../integration/dbt/README.md) runs a project against BigQuery. Give it the
-archive to test exactly what you built:
+Give the archive to the [dbt test suite](../../integration/dbt/README.md), which runs against
+BigQuery:
 
 ```sh
 uv run --directory integration/dbt --locked run.py --dbt-archive /absolute/path/to/archive

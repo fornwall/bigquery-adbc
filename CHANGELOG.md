@@ -59,8 +59,7 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 ### Platforms and requirements
 
-- Intel Macs are no longer supported. There are no x86-64 macOS wheels, native archives or dbt
-  builds, and the dbt installer refuses Intel Macs.
+- Intel Macs are no longer supported by the wheels, native archives, dbt builds and dbt installer.
 - macOS wheels, native libraries and patched dbt builds require macOS 12 or later, up from 10.12 on
   Intel and 11 on Apple silicon.
 - Building from source requires Rust 1.100.1.
@@ -85,9 +84,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   result download can take longer than 60 seconds while data keeps arriving.
 - If a script or an unverified query may have ended a manual transaction, further SQL is refused
   until you commit, roll back or change autocommit.
-- A failed bulk ingest, `BEGIN`, `COMMIT` or `ROLLBACK` that names a BigQuery job ends with the
-  job's console link, after what the driver knows about the target's rows, the transaction and its
-  session.
+- The error of a failed bulk ingest, `BEGIN`, `COMMIT` or `ROLLBACK` that names a BigQuery job ends
+  with the job's console link.
 - If a job submitted without a location is found by listing jobs but cannot be fetched, the error
   names its location.
 
@@ -99,8 +97,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - A rejected `bigquery.auth.external_account.impersonation_url` is reported under the key it was set
   with, including its `adbc.bigquery.sql.*` alias.
 - If the producer of a bound Arrow C stream releases it, or clears its `get_next` callback, while
-  the driver reads it, that read fails instead of panicking and invalidating the statement. A stream
-  released by a failing `get_schema` or `get_next` is not asked for its last error.
+  the driver reads it, the read fails instead of invalidating the statement. A stream released by a
+  failing callback is not asked for its last error.
 - The Storage Read LZ4 decoder uses `lz4_flex` 0.14.2, which no longer computes an out-of-bounds
   pointer when a match ends exactly at the end of the output.
 
@@ -122,16 +120,13 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - Authorized-view grants recognize the same view by numeric or canonical project ID. A numeric view
   ID requires `bigquery.tables.list` on the view's dataset. Reading the option back uses fewer
   allocations.
-- Empty bytes clear `adbc.bigquery.ingest.csv_schema`, as an empty value clears every other dbt
-  option, instead of failing to decode as Arrow IPC.
+- Empty bytes clear `adbc.bigquery.ingest.csv_schema` instead of failing.
 - A bigframes notebook job whose Vertex AI `jobState` is `null` keeps being polled instead of
   failing as an unrecognized state.
-- A bigframes notebook whose create operation is not nested under a notebook execution job fails
-  with `INVALID_DATA` instead of polling the operation's parent, which could wait forever without a
-  `pooling_timeout`.
+- A bigframes notebook whose create operation does not belong to a notebook execution job fails with
+  `INVALID_DATA` instead of possibly waiting forever.
 - A bigframes notebook whose create operation finishes failed after `pooling_timeout` reports that
-  failure instead of asking Vertex AI to cancel the finished operation and appending the failed
-  cancellation.
+  failure instead of trying to cancel it.
 
 ## [0.7.0] - 2026-11-11
 

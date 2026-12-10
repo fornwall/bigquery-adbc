@@ -1,7 +1,5 @@
 # Packaging and releasing
 
-This page is for maintainers, and for anyone who packages the driver.
-
 ## Packaging
 
 The source distribution and the wheel are built from the root of the repository. Every package ships
@@ -49,7 +47,7 @@ other:
 - The patched dbt is built with the checksums of the published libraries. The archives of all
   platforms that succeeded are then attached to the GitHub release.
 
-If an upload is interrupted, run the failed jobs again. They continue where they stopped. A version
+If an upload is interrupted, run the failed jobs again, which continue where they stopped. A version
 on PyPI or crates.io cannot be replaced, so a mistake there needs a new version.
 
 ## Publishing credentials

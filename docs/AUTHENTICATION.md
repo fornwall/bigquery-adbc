@@ -1,8 +1,7 @@
 # Connecting and authenticating
 
-A connection needs a Google Cloud project to run queries in and credentials that may use it. The
-shortest path on a workstation is to log in once with the
-[gcloud CLI](https://cloud.google.com/sdk/docs/install) and name the project in a URI.
+A connection needs a Google Cloud project and credentials that may use it. On a workstation, log in
+once with the [gcloud CLI](https://cloud.google.com/sdk/docs/install) and name the project in a URI.
 
 ```sh
 gcloud auth application-default login
@@ -17,16 +16,16 @@ with dbapi.connect(uri, autocommit=True) as connection, connection.cursor() as c
     print(cursor.fetchone())
 ```
 
-The login creates Application Default Credentials (ADC), the credentials Google's own client
-libraries look for. The driver uses them unless you choose another method.
+The login creates Application Default Credentials (ADC), which the driver uses unless you choose
+another method.
 
 The identity needs permission to run jobs in the project, such as the BigQuery Job User role, and to
 read the data it queries. The BigQuery Read Session User role lets the driver read large results
 through the faster [Storage Read API](QUERIES.md#how-results-are-read). Without it, results arrive
 over REST.
 
-Every setting in the URI also exists as an option, and some settings exist only as options. In
-Python, pass them in `db_kwargs`:
+Every setting in the URI also exists as an [option](OPTIONS.md#database-options), which Python
+passes in `db_kwargs`:
 
 ```python
 from bigquery_adbc import DatabaseOptions, dbapi
@@ -58,9 +57,9 @@ before switching. Jobs still run in `bigquery.project_id`.
 
 ## Choosing credentials
 
-Set `bigquery.auth_type` to one of these values. Each method accepts only the options it uses: a
-credential option that belongs to another method fails with `INVALID_ARGUMENT` when the connection
-opens, so a mistake cannot silently fall back to different credentials.
+Set `bigquery.auth_type` to one of these values. A credential option that belongs to another method
+returns `INVALID_ARGUMENT` when the connection opens, so a mistake cannot silently select other
+credentials.
 
 | `bigquery.auth_type` | Credentials | Options |
 | --- | --- | --- |
@@ -111,8 +110,8 @@ token service, which is `https://oauth2.googleapis.com/token`.
 
 ### Workload identity federation
 
-`external_account` lets a workload outside Google Cloud exchange its own identity provider's token
-for a Google one, without a service account key. The driver:
+`external_account` exchanges the token of another identity provider for a Google one, without a
+service account key. The driver:
 
 1. sends `request_data`, a form-encoded body, unchanged as a POST to `request_url`, and reads
    `access_token` from the JSON response,
@@ -120,16 +119,15 @@ for a Google one, without a service account key. The driver:
    provider named by `audience`, and
 3. calls `impersonation_url`, if set, to act as a service account.
 
-These options all start with `bigquery.auth.external_account.`, and the first three are required.
+[These options](OPTIONS.md#authentication) start with `bigquery.auth.external_account.`, and
+`audience`, `request_url` and `request_data` are required.
 
-| Option | Value |
-| --- | --- |
-| `audience` | The provider's resource name, starting with `//iam.googleapis.com/`. |
-| `request_url` | The identity provider's token URL. It may not redirect, and must use HTTPS unless [untrusted endpoints](#where-credentials-may-be-sent) are allowed. |
-| `request_data` | The form-encoded request body. |
-| `impersonation_url` | `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/<email>:generateAccessToken` |
-| `subject_token_type` | `urn:ietf:params:oauth:token-type:jwt` (default), or `urn:ietf:params:oauth:token-type:access_token` if the provider returns an opaque token. |
-| `token_url` | The STS endpoint, if not Google's. |
+- `audience` is the provider's resource name, starting with `//iam.googleapis.com/`.
+- `request_url` may not redirect, and must use HTTPS unless
+  [untrusted endpoints](#where-credentials-may-be-sent) are allowed.
+- `impersonation_url` has the form
+  `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/<email>:generateAccessToken`.
+- `subject_token_type` is for providers that return an opaque token instead of a JWT.
 
 These options cover providers that answer a single form POST. For any other source, and for
 workforce pools, pass a complete `external_account` JSON document as
@@ -138,8 +136,8 @@ workforce pools, pass a complete `external_account` JSON document as
 
 ### Access token
 
-`temporary_access_token` sends the token you supply, unchanged. The driver cannot refresh it, so
-requests fail once it expires, usually after an hour.
+`temporary_access_token` sends the token you supply. The driver cannot refresh it, so requests fail
+once it expires, usually after an hour.
 
 ## Impersonating a service account
 
@@ -162,7 +160,7 @@ connection = dbapi.connect(
 `bigquery.impersonate.lifetime` sets the token's lifetime as a duration such as `30m` or `1h30m`.
 The default is one hour. Up to 12 hours are possible if the organization policy
 `constraints/iam.allowServiceAccountCredentialLifetimeExtension` permits it. Both options require a
-target principal. The driver requests a new token when one expires, whatever its lifetime.
+target principal. The driver renews the token when it expires.
 
 ## Quota project
 
@@ -173,10 +171,8 @@ permission to use services in that project.
 
 ## Authentication scopes
 
-OAuth scopes limit what a token may be used for. The default,
-`https://www.googleapis.com/auth/cloud-platform`, covers BigQuery. You need to set scopes to query
-an external table stored in Google Drive or Sheets, which also requires
-`https://www.googleapis.com/auth/drive`:
+OAuth scopes limit what a token may be used for. The default, `cloud-platform`, covers BigQuery. An
+external table stored in Google Drive or Sheets also requires `drive`:
 
 ```python
 from bigquery_adbc import DatabaseOptions, dbapi
@@ -288,9 +284,9 @@ unencrypted.
 ## Proxies
 
 REST and OAuth requests honor `HTTPS_PROXY` and `NO_PROXY`, and the system proxy settings on macOS
-and Windows. The driver reads them when it creates a connection pool. Because a closed database
-hands its pool to the next one, a change made while the process runs may not take effect. Idle
-connections can stay open for 90 seconds after a database is closed.
+and Windows. A change made while the process runs may not take effect, because a closed database
+hands its connections to the next one. Idle connections can stay open for 90 seconds after the
+database is closed.
 
 ## Credentials in errors and options
 

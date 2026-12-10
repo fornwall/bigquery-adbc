@@ -1,9 +1,7 @@
 # Performance
 
-This page records measurements of the driver and how to repeat them. The times depend on the
-machine, the network and BigQuery, so use them to compare drivers or revisions, not as a promise.
-[Binary size](BINARY-SIZE.md) covers the size of the library and what optimizing for size costs at
-run time.
+These times depend on the machine, the network and BigQuery. Use them to compare drivers or
+revisions. [Binary size](BINARY-SIZE.md) covers what optimizing for size costs at run time.
 
 ## dbt builds
 
@@ -49,9 +47,8 @@ uv run --directory integration/dbt --locked benchmark_metadata.py --include-mate
 
 ## REST and Storage Read
 
-The driver reads a small result over REST and a large one
-[through Storage Read](QUERIES.md#how-results-are-read), which needs some time to set up. These are
-the ranges of two live runs that alternated between the two, for
+[Storage Read](QUERIES.md#how-results-are-read) needs some time to set up. These are the ranges of
+two live runs that alternated between it and REST, for
 `SELECT n FROM UNNEST(GENERATE_ARRAY(1, N)) AS n ORDER BY n` without the query cache:
 
 | Rows | Storage Read | REST only |
@@ -97,9 +94,8 @@ scripts/run-one-live-test.sh sequential_databases_measurement --nocapture
 
 ## Local benchmarks
 
-These measure the driver's own work, without a network. Each case reports the median time of seven
-samples, the number of allocations and the bytes requested, including memory that was freed again.
-Preparing the input is not measured.
+These measure the driver without a network. Each case reports the median time of seven samples, the
+number of allocations and all bytes requested, without preparing the input.
 
 | Command | Measures |
 | --- | --- |
