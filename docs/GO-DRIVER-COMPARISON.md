@@ -82,7 +82,6 @@ Option names that start with `adbc.bigquery.sql.`
 | `Float16`, `Float32` | Converted to the exact value | Converted through the shortest decimal text |
 | Several parameter rows | Results stream in order. DML, DDL and destination queries finish every row first. | Results are buffered, can arrive out of order and can block when the buffer is full. |
 | Parameter types | Can be [discovered](PARAMETERS.md#binding-again). `adbc.statement.bind_by_name` is supported. | `NOT_IMPLEMENTED` for both |
-
 | Dry run with parameters | Keeps the binding | Uses it up |
 | `ExecuteSchema` with `?` and no binding | Works | BigQuery refuses it |
 | Executing `?` without a binding | BigQuery's error, with a hint to bind | BigQuery's error alone |
@@ -148,7 +147,6 @@ temporary file or to a custom logger.
 | Project | Optional when connecting. A catalog filter can name another project. | Required. Lists that project only. |
 | Filters | An empty list of table types matches nothing. An exact name is looked up directly. | An empty list means any type. Lists all datasets. |
 | `disable_wildcards` | Supported, as in the fork | Not supported |
-
 | Parallel table requests | 16 | 8 |
 | Objects deleted or denied during a listing | Skipped. Other refusals fail the call. | An unexplained 403 for a table or a lost dataset can fail the call |
 | View without a usable schema | `GetTableSchema` returns an error | Returns an empty schema |
