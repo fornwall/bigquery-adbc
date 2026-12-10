@@ -90,7 +90,7 @@ impl DatabaseConfig {
     pub(super) fn check_destination(&self, setting: &str, url: &str, receiver: Receiver) -> Result<()> {
         let url = parse_url(url).ok_or_else(|| {
             invalid_argument(format!(
-                "{setting} must name an HTTP or HTTPS destination with an ASCII host, without user information, \
+                "{setting} must name an HTTP or HTTPS destination with a valid ASCII host, without user information, \
                  whitespace or a fragment (value not echoed)"
             ))
         })?;
@@ -119,8 +119,17 @@ pub(crate) fn parse_url(value: &str) -> Option<Url> {
         return None;
     }
     let url = Url::parse(value).ok()?;
-    let plain = matches!(url.scheme(), "http" | "https") && url.has_host() && url.fragment().is_none();
+    let plain =
+        matches!(url.scheme(), "http" | "https") && url.host_str().is_some_and(is_host) && url.fragment().is_none();
     plain.then_some(url)
+}
+
+/// Whether a host from the URL parser is an IP address or can be a name. The parser also accepts
+/// hosts such as `{}` and `a,b`, which no name server knows.
+fn is_host(host: &str) -> bool {
+    let in_name = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_');
+    // Only an IPv6 address has brackets.
+    host.starts_with('[') || host.bytes().all(in_name)
 }
 
 /// Whether a URL's authority is free of non-ASCII characters and percent-escapes.
@@ -239,8 +248,8 @@ impl ServiceEndpoints {
             return Ok(endpoint);
         }
         Err(invalid_argument(format!(
-            "BigQuery option {} must be a Google Cloud region such as us-central1; this one would send a credential \
-             outside googleapis.com (value not echoed)",
+            "BigQuery option {} must be a Google Cloud region such as us-central1, since it names the googleapis.com \
+             host that receives a credential (value not echoed)",
             key.as_str()
         )))
     }

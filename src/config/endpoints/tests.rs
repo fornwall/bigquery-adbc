@@ -121,6 +121,8 @@ fn a_destination_must_name_its_host_plainly() {
         "https:/\t/B\u{fc}/secret",
         "https://B%C3%BC.example/secret",
         "https://%6Fauth2.googleapis.com/secret",
+        "https://secret,oauth2.googleapis.com/token",
+        "https://{secret}.googleapis.com/token",
     ] {
         for allow_untrusted_endpoint in [false, true] {
             let settings = DatabaseConfig {
@@ -180,6 +182,8 @@ fn endpoints_are_normalized() {
         ("http://localhost:9050//", "http://localhost:9050"),
         ("localhost:9050", "https://localhost:9050"),
         ("my_host", "https://my_host"),
+        ("xn--bcher-kva.example", "https://xn--bcher-kva.example"),
+        ("127.0.0.1:9050", "https://127.0.0.1:9050"),
         ("[::1]:9050", "https://[::1]:9050"),
     ] {
         assert_eq!(normalize_endpoint(value).as_deref(), Some(expected), "{value}");
@@ -205,6 +209,17 @@ fn endpoints_are_normalized() {
         "::1",
         "[1234]",
         "[::1",
+        // The URL parser accepts these hosts.
+        "{}",
+        "\"x\"",
+        "a,b",
+        ";;",
+        "+5",
+        "x;y:80",
+        "`ds`.`t`",
+        "table$20260131",
+        "http://{}",
+        "https://a,b/",
     ] {
         assert_eq!(normalize_endpoint(value), None, "{value}");
     }
@@ -228,6 +243,7 @@ fn a_region_cannot_select_a_host_outside_google() {
         "attacker.example/",
         "user@attacker.example\\",
         "B\u{fc}",
+        "us,central1",
     ] {
         let error = endpoints.dataproc(region, key).unwrap_err();
         assert_failure(&error, Status::InvalidArguments, &[key.as_str()]);

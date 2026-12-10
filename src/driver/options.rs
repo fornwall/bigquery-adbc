@@ -312,8 +312,8 @@ fn reject_malformed_url(key: &str, value: &str) -> Result<()> {
         return Ok(());
     }
     Err(invalid_argument(format!(
-        "BigQuery option {key} must be an absolute HTTP or HTTPS URL without user information, whitespace or a \
-         fragment (value not echoed)"
+        "BigQuery option {key} must be an absolute HTTP or HTTPS URL with a valid ASCII host, without user \
+         information, whitespace or a fragment (value not echoed)"
     )))
 }
 
