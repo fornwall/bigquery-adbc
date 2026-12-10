@@ -58,7 +58,11 @@ Sometimes the driver cannot know that the transaction is still open. Further SQL
 - The statement was cancelled, or its answer was lost, so it may still be running.
 
 If the transaction had in fact ended, the commit or rollback returns `INVALID_STATE` and the driver
-closes the session. Work that a script committed cannot be rolled back.
+closes the session. The next statement begins a new transaction.
+
+BigQuery can also end the session during a transaction, which rolls its work back. Statements then
+fail until you commit or roll back, which returns `INVALID_STATE` too. Run the whole transaction
+again afterwards. In both cases, work that a script had already committed is kept.
 
 If BigQuery refuses a commit, the transaction stays open. If a commit gets no definite answer, it
 returns `IO` or `TIMEOUT` and its outcome is unknown. Check the data before you repeat the work.

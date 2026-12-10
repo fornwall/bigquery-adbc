@@ -49,6 +49,9 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   cancellation, the job can keep running.
 - If a job may have been created but cannot be found, the error reports how BigQuery answered the
   submission instead of why the search failed.
+- A statement whose session ends right after `BEGIN` fails and says that it did not run, instead of
+  being run again in a new session.
+- The error of a cancelled metadata request no longer includes the failure it was retrying.
 - The error of a failed job starts with "BigQuery query execution failed" or "BigQuery dry run
   failed", whichever ADBC call ran it.
 - If the metadata of an Arrow list and its item disagree on the decimal type or maximum length, the
