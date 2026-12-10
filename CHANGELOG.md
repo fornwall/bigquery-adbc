@@ -14,9 +14,14 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   `bigquery.bulk_ingest.method` option still accepts `storage_write`.
 - Rust: `from_name` and `as_str` on the option enums are no longer public. Convert a key or value to
   its `adbc_core` type with `.into()`.
+- Python: `connect` raises `ValueError` if `uri` is given both as an argument and in `db_kwargs`,
+  even if the two are equal. `driver` or `entrypoint` in `db_kwargs` raises `TypeError` instead of
+  `ValueError`.
 
 ### Added
 
+- Python: both `connect` functions accept `project`, `dataset`, `location` and `credentials_file`,
+  so that an ordinary connection needs no URI or option names.
 - Rust: the crate re-exports `adbc_core`, `arrow_array` and `arrow_schema`, so a program no longer
   has to depend on matching versions itself.
 
@@ -26,6 +31,9 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   User credentials from Application Default Credentials or a JSON document no longer request the
   scopes in `bigquery.impersonate.scopes`, which dbt sends on every connection.
 - When Google refuses the configured OAuth scopes, the error lists them.
+- A failed statement no longer blocks a manual transaction. Further SQL is refused only if the
+  statement may have ended the transaction or may still be running.
+- DML that succeeded is no longer reported as failed when reading its results is denied.
 - `GetStatistics` could report an old row count or modification time as exact for seconds, or more
   than a minute, after a write. Every statistic is now marked as approximate, and the row count is
   always a floating-point value, as ADBC requires. DuckDB can use such counts to plan queries.
@@ -45,8 +53,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   failed", whichever ADBC call ran it.
 - If the metadata of an Arrow list and its item disagree on the decimal type or maximum length, the
   item's wins instead of failing. An unknown decimal type returns `NOT_IMPLEMENTED`.
-- The delay before a statement is run again after a temporary job failure is random, so that
-  statements that failed together are not repeated together.
+- The delays before a statement is run again after a temporary job failure are random, up to 1, 4
+  and 8 seconds, so that statements that failed together are not repeated together.
 - TLS uses aws-lc-rs in place of *ring*, which rustls deprecated, and prefers the post-quantum
   `X25519MLKEM768` key exchange. A rustls provider that a Rust program installs first is still used.
 - Patched dbt is built from dbt main at `27e9c3d174`. With `BIGQUERY_ADBC_USE_DBT_DRIVER=1` it now
