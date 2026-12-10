@@ -1,22 +1,11 @@
 from __future__ import annotations
 
 import functools
-import tomllib
 from pathlib import Path
 
 import adbc_driver_manager
 from adbc_drivers_validation import model, quirks
 from owned_datasets import PRIMARY, SECONDARY
-
-
-def _vendor_version() -> str:
-    """The pinned BigQuery client library, which GetInfo reports as the vendor version."""
-
-    with (Path(__file__).resolve().parents[3] / "Cargo.lock").open("rb") as lock:
-        packages = tomllib.load(lock)["package"]
-    [version] = {package["version"] for package in packages if package["name"] == "google-cloud-bigquery"}
-    return f"google-cloud-bigquery {version}"
-
 
 # Column types in upstream's ad-hoc DDL, as (upstream text, GoogleSQL replacement).
 _QUERY_OVERRIDES = {
@@ -34,7 +23,7 @@ class BigQueryQuirks(model.DriverQuirks):
     driver = "adbc_driver_bigquery"
     driver_name = "bigquery-adbc"
     vendor_name = "Google BigQuery"
-    vendor_version = _vendor_version()
+    vendor_version = "v2"
     short_version = "current"
 
     # DDL row counts stay disabled because BigQuery does not report them.

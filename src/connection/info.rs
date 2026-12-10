@@ -21,12 +21,8 @@ pub(super) const MATERIALIZED_VIEW: &str = "MATERIALIZED_VIEW";
 pub(super) const SNAPSHOT: &str = "SNAPSHOT";
 pub(super) const TABLE_TYPES: [&str; 5] = [TABLE, VIEW, EXTERNAL, MATERIALIZED_VIEW, SNAPSHOT];
 
-/// The vendor version: BigQuery publishes none of its own, so this is the client library release
-/// the driver is built against.
-///
-/// Kept in lockstep with the `google-cloud-bigquery` pin in `Cargo.toml` by hand;
-/// `vendor_version_matches_the_pinned_client_library` fails when the pin moves without this.
-const VENDOR_VERSION: &str = "google-cloud-bigquery 0.20.0";
+/// The version of the BigQuery API. The service itself has no release numbers.
+const VENDOR_VERSION: &str = "v2";
 
 enum InfoValue {
     String(&'static str),

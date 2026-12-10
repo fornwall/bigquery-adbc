@@ -1,8 +1,8 @@
 //! The BigQuery REST message shapes the driver builds and reads itself.
 //!
-//! Hand-written `serde` types keep only the needed fields of `google_cloud_bigquery_v2::model`,
-//! avoiding the generated visitors' duplicate-key sets and unknown-field maps (allocations and
-//! binary size; see `docs/BINARY-SIZE.md`). Wire conventions match the generated types:
+//! Hand-written `serde` types keep only the needed fields, avoiding the duplicate-key sets and
+//! unknown-field maps of the types Google generates (allocations and binary size; see
+//! `docs/BINARY-SIZE.md`). Wire conventions match the generated types:
 //!
 //! * A defaulted field is omitted, never sent as `null`. `Option` marks fields whose empty value
 //!   is meaningful and must be sent, such as `description: Some("")`.

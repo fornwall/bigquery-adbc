@@ -108,6 +108,8 @@ These figures are from paired builds at the time of each choice.
   1,323,880 bytes.
 - The REST client and its message types are the driver's own. Google's generated clients link every
   method and message of a service.
+- So is the gRPC [client](../src/storage_api.rs) for the Storage APIs, which uses the HTTP stack of
+  the REST client. The `google-cloud-bigquery` crate would add 985,008 bytes.
 - Each REST message type has one JSON decoder, which reads nested documents from slices of the
   response. That saved 113,176 bytes. Result rows are the exception: they are decoded from a string,
   which checks their UTF-8 only once.

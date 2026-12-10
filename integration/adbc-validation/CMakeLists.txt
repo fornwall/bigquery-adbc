@@ -21,10 +21,8 @@ endfunction()
 # Test with the Arrow ADBC release whose Rust crates the driver uses: release N has them at 0.N.0.
 read_version(adbc_release "${cargo_lock}"
              "name = \"adbc_core\"\nversion = \"0\\.([0-9]+)\\.0\"")
-# GetInfo reports these two.
+# GetInfo reports it.
 read_version(driver_version "${cargo_manifest}" "\nversion = \"([^\"]+)\"")
-read_version(client_version "${cargo_lock}"
-             "name = \"google-cloud-bigquery\"\nversion = \"([^\"]+)\"")
 
 set(ADBC_DRIVER_MANAGER ON CACHE BOOL "" FORCE)
 set(ADBC_BUILD_TESTS ON CACHE BOOL "" FORCE)
@@ -49,8 +47,7 @@ FetchContent_MakeAvailable(arrow_adbc)
 add_executable(bigquery_validation bigquery_validation.cc)
 target_compile_definitions(
   bigquery_validation
-  PRIVATE "BIGQUERY_DRIVER_VERSION=\"${driver_version}\""
-          "BIGQUERY_VENDOR_VERSION=\"google-cloud-bigquery ${client_version}\"")
+  PRIVATE "BIGQUERY_DRIVER_VERSION=\"${driver_version}\"")
 target_link_libraries(bigquery_validation PRIVATE adbc_validation
                                                   adbc_driver_manager_shared
                                                   GTest::gtest GTest::gmock)

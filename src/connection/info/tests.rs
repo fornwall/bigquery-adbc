@@ -5,7 +5,7 @@ use adbc_core::options::InfoCode;
 use adbc_core::schemas;
 use arrow_array::{Array, BooleanArray, Int64Array, StringArray, UInt32Array, UnionArray};
 
-use super::{INFO, TABLE_TYPES, VENDOR_VERSION, info_reader, table_types_reader};
+use super::{INFO, TABLE_TYPES, info_reader, table_types_reader};
 use crate::test_support::arrow::typed;
 
 #[test]
@@ -36,7 +36,7 @@ fn info_returns_all_known_codes_with_standard_schema() {
     let integer_at = |code: u32| integers.value(values.value_offset(row(code)));
 
     assert_eq!(string_at(constants::ADBC_INFO_VENDOR_NAME), "Google BigQuery");
-    assert_eq!(string_at(constants::ADBC_INFO_VENDOR_VERSION), VENDOR_VERSION);
+    assert_eq!(string_at(constants::ADBC_INFO_VENDOR_VERSION), "v2");
     // A recognized code with no value is a null row; adbc.h omits only unrecognized codes.
     for code in [
         constants::ADBC_INFO_VENDOR_ARROW_VERSION,
@@ -70,36 +70,6 @@ fn info_returns_all_known_codes_with_standard_schema() {
     assert!(bool_at(563), "manual commit runs BEGIN/COMMIT TRANSACTION");
     assert_eq!(integer_at(543), 300);
     assert!(reader.next().is_none());
-}
-
-/// Guards the hand-maintained [`VENDOR_VERSION`] against a bumped Cargo pin.
-#[test]
-fn vendor_version_matches_the_pinned_client_library() {
-    let lock = include_str!("../../../Cargo.lock");
-    let mut in_package = false;
-    let mut version = None;
-    for line in lock.lines().map(str::trim) {
-        if line == "[[package]]" {
-            in_package = false;
-        } else if line == "name = \"google-cloud-bigquery\"" {
-            in_package = true;
-        } else if in_package
-            && let Some(found) = line
-                .strip_prefix("version = \"")
-                .and_then(|rest| rest.strip_suffix('"'))
-        {
-            assert!(
-                version.replace(found).is_none(),
-                "Cargo.lock pins more than one google-cloud-bigquery version"
-            );
-        }
-    }
-    let version = version.expect("Cargo.lock pins google-cloud-bigquery");
-    assert_eq!(
-        VENDOR_VERSION,
-        format!("google-cloud-bigquery {version}"),
-        "update VENDOR_VERSION in src/connection/info.rs to match the Cargo.toml pin"
-    );
 }
 
 /// A requested code the driver does not answer is omitted, as adbc.h requires of unrecognized

@@ -12,8 +12,8 @@
 //!
 //! Endpoints are resolved in `crate::config::endpoints`.
 //!
-//! These requests bypass `google-cloud-bigquery-v2`'s generated clients, which are `dyn` service
-//! stubs: one call links every RPC of the service and every model it reaches (see
+//! Google's generated clients are `dyn` service stubs, where one call links every RPC of the
+//! service and every model it reaches, so these requests are built by hand (see
 //! `docs/BINARY-SIZE.md`).
 //!
 //! Job insertion sends a caller-generated job ID, so an ambiguous insert is recovered by fetching

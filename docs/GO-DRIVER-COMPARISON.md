@@ -156,7 +156,7 @@ temporary file or to a custom logger.
 | Statistics | From table metadata, hidden datasets included | From partition statistics, without hidden datasets. Adds total billable bytes. |
 | `skip_hidden_datasets`, `skip_query_result_tables` | Apply to `GetObjects` and `GetStatistics` | Apply to `GetObjects` only |
 | Retries | Limited, and for a table creation only if it was certainly refused | Some failures are retried until cancelled |
-| `GetInfo` | Answers XDBC codes and leaves unknown ones out. An empty list returns no rows. Terms are `dataset` and `project`, and the vendor's Arrow version is null. | Answers fewer codes, with null rows for unknown ones. An empty list returns every code. Terms are `Dataset` and `Project`, and the Arrow version is a placeholder. |
+| `GetInfo` | Answers XDBC codes and leaves unknown ones out. An empty list returns no rows. Terms are `dataset` and `project`, the vendor's Arrow version is null and its version is that of the BigQuery API, `v2`. | Answers fewer codes, with null rows for unknown ones. An empty list returns every code. Terms are `Dataset` and `Project`, the Arrow version is a placeholder and the vendor's version that of the Go client library. |
 
 ## Configuration and authentication
 

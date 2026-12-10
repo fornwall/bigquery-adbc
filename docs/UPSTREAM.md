@@ -23,23 +23,6 @@ Only a live test can show that one of these has been fixed.
 
 ## Google Cloud libraries for Rust
 
-### Storage Write client
-
-| Issue | What we do |
-| --- | --- |
-| Structured `StorageError` details are dropped ([issue](https://github.com/googleapis/google-cloud-rust/issues/6127)). | Check the schema first. If it changes during an ingest, the error can lack its specific status. |
-| An append has no deadline ([issue](https://github.com/googleapis/google-cloud-rust/issues/6781)) and a pending stream does not reconnect ([issue](https://github.com/googleapis/google-cloud-rust/issues/6851)). | Limit the wait, reopen the stream and send again at the same offset. |
-| The retry policy does not cover creating, finding, finalizing and committing a stream. | Retry those calls in the driver. |
-| The user agent cannot be set. | Storage Write requests carry the library's user agent. |
-
-### Generated clients
-
-| Issue | What we do |
-| --- | --- |
-| Table names are copied into the `x-goog-request-params` header without percent-encoding ([issue](https://github.com/googleapis/google-cloud-rust/issues/7470), closed as completed). From version 1.6, `http` refuses non-ASCII bytes there. | Keep `http` below 1.6. |
-| A gRPC stream can wait forever. | [Limit the wait](QUERIES.md#stalled-streams). |
-| Unused Storage calls and the query API cannot be left out with a Cargo feature. | Accept a larger library. |
-
 ### Authentication library
 
 | Issue | What we do |
@@ -67,6 +50,7 @@ redirects. The library would have to refuse them too, or let us supply the HTTP 
 | --- | --- |
 | The `idna_adapter` stub that the driver pins can panic on a host with mixed case and non-ASCII letters, in debug builds. | Require ASCII hosts in URLs the driver checks. Application Default Credentials are not checked. |
 | `arrow-schema` takes a negative number of children in a C schema for a huge one, and reads past the end of the array of children. | Check the number at every level before importing a bound schema. |
+| When an upload is dropped while the server accepts no more data, `hyper` keeps the connection and the unsent batch until the server accepts them or closes the connection. | Nothing. The ingest has already returned. |
 | `adbc_core` repeats a rejected option value in its error message. | Write those errors in the driver, so that credentials are not exposed. |
 | The precompiled standard library always contains the code that names the functions of a backtrace. | Accept about 195 KB, until a stable Cargo can build the standard library. |
 

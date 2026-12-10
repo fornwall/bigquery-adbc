@@ -393,7 +393,7 @@ class BigQueryQuirks : public adbc_validation::DriverQuirks {
       case ADBC_INFO_VENDOR_NAME:
         return std::string("Google BigQuery");
       case ADBC_INFO_VENDOR_VERSION:
-        return std::string(BIGQUERY_VENDOR_VERSION);
+        return std::string("v2");
       default:
         return std::nullopt;
     }
