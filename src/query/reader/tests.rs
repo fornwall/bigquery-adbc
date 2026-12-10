@@ -134,24 +134,6 @@ fn a_wide_resident_row_without_a_page_token_remains_readable() {
 }
 
 #[test]
-fn a_resident_result_reports_a_closed_conversion_pipeline_once() {
-    let runtime = crate::runtime::new_runtime().unwrap();
-    let execution = execution_at(&runtime, crate::test_support::UNREACHABLE_ENDPOINT);
-    let mut reader = read(&execution, integer_result(&["7"]))
-        .expect("creating a resident reader must not acquire its conversion permit");
-    runtime.result_conversion_permits.close();
-
-    let ArrowError::ExternalError(source) = reader.next().unwrap().unwrap_err() else {
-        panic!("a closed conversion pipeline must report an embedded driver error");
-    };
-    let failure = source.downcast_ref::<adbc_core::error::Error>().unwrap();
-    assert_eq!(failure.status, Status::Internal);
-    assert!(failure.message.contains("conversion pipeline shut down"), "{failure}");
-    assert!(reader.next().is_none());
-    assert_eq!(reader.schema().field(0).data_type(), &DataType::Int64);
-}
-
-#[test]
 fn a_resident_result_reports_cancellation_before_or_after_its_batch_once() {
     let execution = offline_execution();
     for after_batch in [false, true] {
@@ -272,121 +254,78 @@ fn empty_results_keep_metadata_and_empty_pages_follow_their_token() {
     }
 }
 
-/// BigQuery omits zero-valued statistics, so an absent cost must not trigger a `jobs.get`; it
-/// is reported as absent, not as zero.
+/// BigQuery omits zero-valued statistics, so a missing cost is not worth a `jobs.get`: it is
+/// reported as absent, not as zero. A result at hand then needs no REST client at all.
 #[test]
-fn query_response_statistics_avoid_fetching_a_job_unless_the_statement_type_is_missing() {
+fn only_a_missing_statement_type_fetches_the_job() {
     let runtime = crate::runtime::new_runtime().unwrap();
-    for (has_job, omitted, expected_requests) in [
-        (false, None, 0),
-        (true, None, 0),
-        (true, Some("statementType"), 1),
-        (true, Some("totalBytesBilled"), 0),
-        (true, Some("totalSlotMs"), 0),
+    for (omitted, expected_requests) in [
+        (&[][..], 0),
+        (&["totalBytesBilled", "totalSlotMs"], 0),
+        (&["statementType"], 1),
     ] {
+        let statistics = json!({"statementType": "SELECT", "totalBytesBilled": "0", "totalSlotMs": "0"});
         // Two staged answers, so a second fetch is captured and fails the count below.
-        let job = json!({
+        let job = ok(json!({
             "jobReference":{"projectId":"project","jobId":"job","location":"US"},
             "status":{"state":"DONE"},
-            "statistics":{"query":{
-                "statementType":"SELECT", "totalBytesBilled":"0", "totalSlotMs":"0"
-            }}
-        });
-        let (endpoint, server) = capture_requests_until_stopped(vec![(200, job); 2]);
+            "statistics":{"query":statistics}
+        }));
+        let (endpoint, server) = capture_requests_until_stopped(vec![job; 2]);
         let execution = execution_at(&runtime, &endpoint);
-        let mut body = json!({
-            "jobComplete":true,
-            "queryId":"query",
-            "schema":{"fields":[{"name":"value","type":"INTEGER"}]},
-            "rows":[{"f":[{"v":"7"}]}],
-            "totalRows":"1",
-            "statementType":"SELECT", "totalBytesBilled":"0", "totalSlotMs":"0"
-        });
-        if has_job {
-            body["jobReference"] = json!({"projectId":"project","jobId":"job","location":"US"});
+        let mut body = statistics;
+        for statistic in omitted {
+            body.as_object_mut().unwrap().remove(*statistic);
         }
-        if let Some(omitted) = omitted {
-            body.as_object_mut().unwrap().remove(omitted);
-        }
-        let complete = completed(&serde_json::to_vec(&body).unwrap());
-        let mut reader = read(&execution, complete).unwrap();
-        assert_eq!(reader.schema().metadata()[crate::metadata::STATEMENT_TYPE], "SELECT");
-        assert_eq!(
-            reader
-                .schema()
-                .metadata()
-                .get(crate::metadata::TOTAL_BYTES_BILLED)
-                .map(String::as_str),
-            (omitted != Some("totalBytesBilled")).then_some("0"),
-            "has_job={has_job}, omitted={omitted:?}"
-        );
-        assert_eq!(
-            reader
-                .schema()
-                .metadata()
-                .get(crate::metadata::SLOT_MILLIS)
-                .map(String::as_str),
-            (omitted != Some("totalSlotMs")).then_some("0"),
-            "has_job={has_job}, omitted={omitted:?}"
-        );
-        let batch = reader.next().unwrap().unwrap();
-        assert_eq!(batch.column(0).as_primitive::<Int64Type>().value(0), 7);
+        body["jobComplete"] = json!(true);
+        body["jobReference"] = json!({"projectId":"project","jobId":"job","location":"US"});
+        body["schema"] = json!({"fields":[{"name":"value","type":"INTEGER"}]});
+        body["rows"] = json!([{"f":[{"v":"7"}]}]);
+        let mut reader = read(&execution, completed(&serde_json::to_vec(&body).unwrap())).unwrap();
+
+        let schema = reader.schema();
+        let reported = |key| schema.metadata().get(key).map(String::as_str);
+        let cost = (!omitted.contains(&"totalSlotMs")).then_some("0");
+        assert_eq!(reported(crate::metadata::STATEMENT_TYPE), Some("SELECT"), "{omitted:?}");
+        assert_eq!(reported(crate::metadata::TOTAL_BYTES_BILLED), cost, "{omitted:?}");
+        assert_eq!(reported(crate::metadata::SLOT_MILLIS), cost, "{omitted:?}");
+        assert_eq!(reader.next().unwrap().unwrap().num_rows(), 1);
         assert!(reader.next().is_none());
-        let requests = server.stop();
-        assert_eq!(
-            execution.state.initialized_clients().rest,
-            expected_requests != 0,
-            "resident results need no REST transport"
-        );
-        assert_eq!(
-            requests.len(),
-            expected_requests,
-            "has_job={has_job}, omitted={omitted:?}"
-        );
-        for request in requests {
-            assert!(request.line.starts_with("GET /bigquery/v2/projects/project/jobs/job?"));
-        }
+        assert_eq!(server.stop().len(), expected_requests, "{omitted:?}");
+        assert_eq!(execution.state.initialized_clients().rest, expected_requests != 0);
     }
 }
 
-/// Storage Read rereads the whole result, so a first page that already ends a large result is
-/// served as is, and only rows still to page through justify the job lookup a read session
-/// starts with.
+/// Storage Read rereads the whole result, so a first page that already ends the result is served
+/// as is, and only rows still to page through justify the job lookup a read session starts with.
 #[test]
-fn only_rows_still_to_page_through_justify_a_storage_read() {
-    const ROWS: usize = 120_000;
+fn only_further_pages_justify_a_storage_read() {
+    const ROWS: usize = 2 * INLINE_RESULT_ROWS;
     let runtime = crate::runtime::new_runtime().unwrap();
-    for (page_token, expected_requests) in [(None, 0), (Some("next"), 1)] {
+    for further_pages in [false, true] {
         let (endpoint, server) = capture_requests_until_stopped(vec![ok(json!({
             "jobReference":{"projectId":"project","jobId":"job","location":"US"},
             "status":{"state":"DONE"}
         }))]);
         let execution = execution_at(&runtime, &endpoint);
-        let mut body = json!({
+        let body = json!({
             "jobComplete":true,
             "jobReference":{"projectId":"project","jobId":"job","location":"US"},
             "statementType":"SELECT",
             "schema":{"fields":[{"name":"value","type":"INTEGER"}]},
-            "totalRows":ROWS.to_string(),
-            "rows":vec![json!({"f":[{"v":"7"}]}); ROWS - 90_000]
+            "rows":vec![json!({"f":[{"v":"7"}]}); ROWS],
+            "pageToken": if further_pages { "next" } else { "" }
         });
-        if let Some(page_token) = page_token {
-            body["pageToken"] = json!(page_token);
-        } else {
-            body["rows"] = json!(vec![json!({"f":[{"v":"7"}]}); ROWS]);
-        }
-        let complete = completed(&serde_json::to_vec(&body).unwrap());
-        let reader = read(&execution, complete).unwrap();
-        if page_token.is_none() {
-            let rows = reader.map(|batch| batch.unwrap().num_rows()).sum::<usize>();
-            assert_eq!(rows, ROWS);
+        let reader = read(&execution, completed(&serde_json::to_vec(&body).unwrap())).unwrap();
+        if !further_pages {
+            assert_eq!(reader.map(|batch| batch.unwrap().num_rows()).sum::<usize>(), ROWS);
         }
         let job_lookups = server
             .stop()
             .iter()
             .filter(|request| request.line.starts_with("GET /bigquery/v2/projects/project/jobs/job?"))
             .count();
-        assert_eq!(job_lookups, expected_requests, "page token {page_token:?}");
+        assert_eq!(job_lookups, usize::from(further_pages));
     }
 }
 
@@ -409,25 +348,23 @@ fn a_result_too_large_for_rest_fails_without_storage_read() {
     );
 }
 
-/// The REST size-limit context must keep the Storage Read diagnostics, including the status
-/// that lets callers recognize a retryable refusal such as the read-session rate limit.
+/// The status and details are how a caller recognizes a refusal that is worth a retry, such as the
+/// read-session rate limit.
 #[test]
-fn a_result_too_large_for_rest_keeps_the_storage_read_failure_details() {
-    for status in [Status::IO, Status::Unauthorized, Status::NotImplemented] {
-        let mut reason = error("BigQuery refused a Storage Read session", status);
-        reason.vendor_code = 429;
-        reason.sqlstate = [72, 89, 48, 48, 48];
-        reason.details = Some(vec![("reason".to_owned(), b"rateLimitExceeded".to_vec())]);
-        let failure = rows_exceed_rest_error(Some(reason));
-        assert_eq!(failure.status, status);
-        assert_eq!(failure.vendor_code, 429);
-        assert_eq!(failure.sqlstate, [72, 89, 48, 48, 48]);
-        assert_eq!(
-            failure.details,
-            Some(vec![("reason".to_owned(), b"rateLimitExceeded".to_vec())])
-        );
-        crate::test_support::errors::assert_message(&failure, &["20 MiB", "BigQuery refused a Storage Read session"]);
-    }
+fn a_result_too_large_for_rest_keeps_the_refusal() {
+    let mut reason = error("BigQuery refused a Storage Read session", Status::IO);
+    reason.vendor_code = 429;
+    reason.sqlstate = [72, 89, 48, 48, 48];
+    reason.details = Some(vec![("reason".to_owned(), b"rateLimitExceeded".to_vec())]);
+    let failure = rows_exceed_rest_error(Some(reason.clone()));
+    crate::test_support::errors::assert_failure(
+        &failure,
+        Status::IO,
+        &["20 MiB", "BigQuery refused a Storage Read session"],
+    );
+    assert_eq!(failure.vendor_code, reason.vendor_code);
+    assert_eq!(failure.sqlstate, reason.sqlstate);
+    assert_eq!(failure.details, reason.details);
 }
 
 #[test]

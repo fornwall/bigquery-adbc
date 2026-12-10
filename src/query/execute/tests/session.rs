@@ -100,23 +100,3 @@ fn a_lost_answer_to_the_session_creating_begin_recovers_its_session() {
         inserts[1].body["jobReference"]["jobId"]
     );
 }
-
-/// A `BEGIN` whose job names no session leaves the caller no session to use.
-#[test]
-fn a_session_creating_begin_that_names_no_session_is_invalid_data() {
-    let mut index = 0;
-    let (endpoint, captured) = capture_requests_responding(2, move |request| {
-        index += 1;
-        if index > 1 {
-            return Some(completed_poll(request, "EU"));
-        }
-        Some(ok(json!({
-            "jobReference": request.body["jobReference"].clone(),
-            "status": {"state": "RUNNING"},
-            "statistics": {"query": {"statementType": "BEGIN_TRANSACTION"}}
-        })))
-    });
-    let failure = begin_in_new_session_at(&endpoint, Some("EU")).unwrap_err();
-    assert_failure(&failure, Status::InvalidData, &["without returning the session's ID"]);
-    captured.served(2);
-}

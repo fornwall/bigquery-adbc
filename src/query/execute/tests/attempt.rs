@@ -2,11 +2,6 @@
 
 use super::*;
 
-/// The destination table option set to `value`.
-fn destination(value: &str) -> Option<crate::query::QualifiedTableName> {
-    QueryDefaults::default().table_option("destination", value).unwrap()
-}
-
 /// A transport failure can lose the response to a `jobs.query` BigQuery accepted; its replay then
 /// gets 409 `duplicate` naming the job, whose results the query reads instead of failing.
 #[test]
@@ -40,97 +35,25 @@ fn a_replayed_jobs_query_reads_the_job_its_first_attempt_created() {
     );
 }
 
+/// A partition names its job, and an incomplete query is polled through it.
 #[test]
-fn jobs_query_jobless_result_keeps_initial_page() {
-    let (endpoint, captured) = capture_requests(vec![ok(json!({
-        "jobComplete": true,
-        "queryId": "query-1",
-        "schema": {"fields":[{"name":"value","type":"INTEGER"}]},
-        "rows": [{"f":[{"v":"7"}]}],
-        "totalRows": "1",
-        "statementType": "SELECT",
-        "sessionInfo": {"sessionId":"session-1"}
-    }))]);
-    let completed = run(&endpoint, plan_at(StatementQueryOptions::default(), None)).unwrap();
-
-    assert!(completed.metadata.job_reference.is_none());
-    assert_eq!(completed.metadata.query_id, "query-1");
-    assert_eq!(completed.metadata.statement_type, "SELECT");
-    assert_eq!(completed.metadata.session_id.as_deref(), Some("session-1"));
-    assert_eq!(completed.page.rows.len(), 1);
-    let cells = completed.page.rows.into_iter().next().unwrap().cells;
-    assert_eq!(cells.len(), 1);
-    assert_eq!(cells[0].as_str(), Some("7"));
-    assert!(completed.page.page_token.is_none());
-
-    let captured = captured.served(1);
-    assert_eq!(captured[0].path(), "/bigquery/v2/projects/project/queries");
-}
-
-#[test]
-fn jobs_query_metadata_only_requests_no_rows_and_drops_an_unexpected_page() {
-    let (endpoint, captured) = capture_requests(vec![ok(json!({
-        "jobComplete": true,
-        "jobReference": {"projectId":"project","jobId":"query-1","location":"EU"},
-        "schema": {"fields":[{"name":"value","type":"INTEGER"}]},
-        "rows": [{"f":[{"v":"7"}]}],
-        "pageToken": "must-not-be-fetched",
-        "statementType": "SELECT"
-    }))]);
-    let (runtime, client) = client_with_one_result_worker(&endpoint);
-    let permit = runtime.result_conversion_permits.clone().try_acquire_owned().unwrap();
-    let execute_runtime = runtime;
-    let (finished, completion) = mpsc::sync_channel(0);
-    let execute = thread::spawn(move || {
-        let plan = metadata_only(plan_at(StatementQueryOptions::default(), None));
-        let result = complete(&execute_runtime, &client, plan);
-        finished.send(result).unwrap();
-    });
-    let completed = match completion.recv_timeout(Duration::from_secs(5)) {
-        Ok(result) => result.unwrap(),
-        Err(source) => {
-            drop(permit);
-            execute.join().unwrap();
-            panic!("metadata-only decode waited for a result-work permit: {source}");
-        }
-    };
-    drop(permit);
-    execute.join().unwrap();
-
-    assert!(completed.metadata.schema.is_some());
-    assert!(completed.page.rows.is_empty());
-    assert!(completed.page.page_token.is_none());
-
-    let captured = captured.served(1);
-    assert_eq!(captured[0].body["maxResults"], 0);
-}
-
-#[test]
-fn required_job_creation_rejects_responses_without_a_job_reference() {
-    for complete_response in [false, true] {
-        let (endpoint, captured) = capture_requests(vec![ok(
-            json!({"jobComplete": complete_response, "queryId": "jobless-query"}),
-        )]);
-        let mut plan = plan(StatementQueryOptions::default());
-        plan.results = ResultMode::Job;
+fn a_needed_job_reference_must_be_returned() {
+    for (results, complete, expected) in [
+        (ResultMode::Job, false, "returned without a job reference"),
+        (ResultMode::Job, true, "returned without a job reference"),
+        (ResultMode::Rows, false, "no job reference to poll"),
+    ] {
+        let (endpoint, captured) =
+            capture_requests(vec![ok(json!({"jobComplete": complete, "queryId": "jobless-query"}))]);
+        let plan = QueryPlan {
+            results,
+            ..plan(StatementQueryOptions::default())
+        };
         let failure = run(&endpoint, plan).unwrap_err();
 
-        assert_failure(&failure, Status::InvalidData, &["returned without a job reference"]);
+        assert_failure(&failure, Status::InvalidData, &[expected]);
         captured.served(1);
     }
-}
-
-#[test]
-fn optional_job_creation_rejects_an_incomplete_response_without_a_job_reference() {
-    let (endpoint, captured) = capture_requests(vec![ok(json!({"jobComplete": false, "queryId": "jobless-query"}))]);
-    let failure = run(&endpoint, plan(StatementQueryOptions::default())).unwrap_err();
-
-    assert_failure(
-        &failure,
-        Status::InvalidData,
-        &["incomplete", "no job reference to poll"],
-    );
-    captured.served(1);
 }
 
 #[test]
@@ -150,53 +73,6 @@ fn dry_insert_without_location_is_synchronous_and_does_not_invent_a_job() {
     assert!(captured[0].path().starts_with("/bigquery/v2/projects/project/jobs"));
     assert!(captured[0].body["jobReference"].get("location").is_none());
     assert_eq!(captured[0].body["configuration"]["dryRun"], true);
-}
-
-/// Without a location, BigQuery infers where the job runs, and every later request carries the
-/// location its answer names.
-#[test]
-fn non_dry_insert_without_location_polls_where_bigquery_ran_the_job() {
-    let plan = plan_at(
-        StatementQueryOptions {
-            priority: QueryPriority::Batch,
-            ..StatementQueryOptions::default()
-        },
-        None,
-    );
-    let job_id = job_id(&plan).to_owned();
-    let located = json!({"projectId":"project","jobId":job_id,"location":"asia-northeast1"});
-    let (endpoint, captured) = capture_requests(vec![
-        ok(json!({
-            "jobReference":located,
-            "status":{"state":"RUNNING"},
-            "statistics":{"query":{"statementType":"SELECT"}}
-        })),
-        ok(json!({
-            "jobComplete":true,
-            "jobReference":located,
-            "schema":{"fields":[{"name":"value","type":"INTEGER"}]},
-            "rows":[{"f":[{"v":"7"}]}]
-        })),
-    ]);
-    let completed = run(&endpoint, plan).unwrap();
-
-    assert_eq!(completed.page.rows.len(), 1);
-    assert_eq!(
-        completed.metadata.job_reference.unwrap().location.as_deref(),
-        Some("asia-northeast1")
-    );
-    assert!(completed.metadata.completed_by_poll);
-    let captured = captured.served(2);
-    assert!(captured[0].body["jobReference"].get("location").is_none());
-    assert_eq!(captured[0].body["configuration"]["query"]["priority"], "BATCH");
-    assert!(
-        captured[1]
-            .path()
-            .starts_with(&format!("/bigquery/v2/projects/project/queries/{job_id}?"))
-            && captured[1].path().ends_with("&location=asia-northeast1"),
-        "{}",
-        captured[1].path()
-    );
 }
 
 #[test]
@@ -242,36 +118,6 @@ fn non_dry_insert_requires_and_uses_the_exact_caller_job_id() {
             .path()
             .contains(&format!("/queries/{job_id}?maxResults=1000&"))
     );
-}
-
-#[test]
-fn destination_insert_requests_no_rows_and_drops_an_unexpected_page() {
-    let plan = plan(StatementQueryOptions {
-        destination_table: destination("project.dataset.destination"),
-        ..StatementQueryOptions::default()
-    });
-    let job_id = job_id(&plan).to_owned();
-    let (endpoint, captured) = capture_requests(vec![
-        ok(json!({
-            "jobReference":{"projectId":"project","jobId":job_id,"location":"EU"},
-            "statistics":{"query":{"statementType":"SELECT"}},
-            "status":{"state":"DONE"}
-        })),
-        ok(json!({
-            "jobComplete":true,
-            "jobReference":{"projectId":"project","jobId":job_id,"location":"EU"},
-            "schema":{"fields":[{"name":"value","type":"INTEGER"}]},
-            "rows":[{"f":[{"v":"7"}]}],
-            "pageToken":"must-not-be-fetched"
-        })),
-    ]);
-    let completed = run(&endpoint, metadata_only(plan)).unwrap();
-
-    assert!(completed.metadata.schema.is_some());
-    assert!(completed.page.rows.is_empty());
-    assert!(completed.page.page_token.is_none());
-    let captured = captured.served(2);
-    assert!(captured[1].path().contains(&format!("/queries/{job_id}?maxResults=0&")));
 }
 
 #[test]

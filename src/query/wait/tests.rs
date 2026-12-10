@@ -151,60 +151,36 @@ fn verified_terminal_jobs_are_not_cancelled_again() {
 }
 
 /// The rejection's own reason never decides: a `rateLimitExceeded` on the read says nothing about
-/// the job, and rerunning DML on it could duplicate writes. With no outage budget left, a `jobs.get`
-/// answer short of "DONE and failed" reports the original rejection.
+/// the job, and rerunning DML on it could duplicate writes. With no outage budget left, anything
+/// short of a job that is DONE and failed reports the original rejection.
 #[test]
-fn only_a_done_job_with_an_error_result_may_turn_a_rejection_into_a_rerun() {
-    for (what, job) in [
+fn only_a_failed_job_turns_a_rejection_into_a_rerun() {
+    for (what, fetches) in [
         (
             "a job that finished without an errorResult",
-            json!({
+            vec![ok(json!({
                 "jobReference": {"projectId": "project", "jobId": "polled-job", "location": "EU"},
                 "status": {"state": "DONE", "errors": [{"reason": "stopped", "message": "w"}]}
-            }),
+            }))],
         ),
         (
-            "a fetched resource that is a different job",
-            json!({
+            "another job",
+            vec![ok(json!({
                 "jobReference": {"projectId": "project", "jobId": "other-job", "location": "EU"},
                 "status": {
                     "state": "DONE",
                     "errorResult": {"reason": "backendError", "message": "the job failed"}
                 }
-            }),
+            }))],
         ),
+        ("a body that is not a job", vec![ok(json!([]))]),
+        ("a fetch that never answers", vec![unavailable(); READS]),
     ] {
-        let (outcome, requests, _) = poll(after_rejected_reads((200, job)));
+        let expected_requests = READS + fetches.len();
+        let (outcome, requests, _) = poll([rejected_reads(), fetches].concat());
 
         let QueryFailure::Request(failure) = outcome.expect_err("the poll must fail") else {
             panic!("{what} must not reissue the query");
-        };
-        assert!(
-            failure.message.contains("rateLimitExceeded: read denied"),
-            "{what}: {failure:?}"
-        );
-        assert_eq!(requests.len(), READS + 1, "{what}");
-    }
-}
-
-/// A failed verification is not evidence: the rejection stands and the query is not rerun.
-#[test]
-fn a_rejection_whose_job_cannot_be_fetched_reports_the_rejection() {
-    let unavailable = std::iter::repeat_n(unavailable(), READS).collect::<Vec<_>>();
-    // A 200 that is not a job resource establishes nothing, like a failed fetch.
-    let undecodable = vec![ok(json!([]))];
-
-    for (what, fetches, requests_expected) in [
-        ("a fetch that never answers", unavailable, READS * 2),
-        ("a body that is not a job", undecodable, READS + 1),
-    ] {
-        let mut responses = rejected_reads();
-        responses.extend(fetches);
-
-        let (outcome, requests, _) = poll(responses);
-
-        let QueryFailure::Request(failure) = outcome.expect_err("the poll must fail") else {
-            panic!("{what} may not reissue the query");
         };
         // The read names itself, not the caller's failure sentence ("BigQuery query execution
         // failed"), which does not fit the message's noun slot.
@@ -218,7 +194,7 @@ fn a_rejection_whose_job_cannot_be_fetched_reports_the_rejection() {
             failure.message.contains("rateLimitExceeded: read denied"),
             "{what}: {failure:?}"
         );
-        assert_eq!(requests.len(), requests_expected, "{what}");
+        assert_eq!(requests.len(), expected_requests, "{what}");
     }
 }
 

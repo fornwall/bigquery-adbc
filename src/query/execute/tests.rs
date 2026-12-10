@@ -16,7 +16,7 @@ use crate::clients::ClientState;
 use crate::config::ServiceEndpointKind;
 use crate::identifiers::ProjectIdentifier;
 use crate::options::QueryPriority;
-use crate::query::{QueryDefaults, StatementQueryOptions};
+use crate::query::StatementQueryOptions;
 use crate::rest::client::rest_client;
 use crate::runtime::{SharedRuntime, new_runtime, new_runtime_with_result_conversion_concurrency};
 use crate::test_support::cancellation::job_client;

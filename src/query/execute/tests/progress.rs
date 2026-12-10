@@ -48,6 +48,37 @@ fn initial_and_polled_row_pages_wait_for_the_decode_permit() {
     }
 }
 
+/// A response that carries no rows is decoded without the permit, so a full conversion queue cannot
+/// hold up DML. A page BigQuery sends regardless is dropped.
+#[test]
+fn jobs_query_metadata_only_requests_no_rows_and_drops_an_unexpected_page() {
+    let (endpoint, captured) = capture_requests(vec![ok(json!({
+        "jobComplete": true,
+        "jobReference": {"projectId":"project","jobId":"query-1","location":"EU"},
+        "schema": {"fields":[{"name":"value","type":"INTEGER"}]},
+        "rows": [{"f":[{"v":"7"}]}],
+        "pageToken": "must-not-be-fetched",
+        "statementType": "SELECT"
+    }))]);
+    let (runtime, client) = client_with_one_result_worker(&endpoint);
+    let permit = runtime.result_conversion_permits.clone().try_acquire_owned().unwrap();
+    let (finished, completion) = mpsc::channel();
+    let execute = thread::spawn(move || {
+        let plan = metadata_only(plan_at(StatementQueryOptions::default(), None));
+        finished.send(complete(&runtime, &client, plan)).unwrap();
+    });
+    let completed = completion.recv_timeout(Duration::from_secs(5));
+    // Released before asserting, so that a query that did wait for the permit ends.
+    drop(permit);
+    execute.join().unwrap();
+    let completed = completed.expect("the query waited for the decode permit").unwrap();
+
+    assert!(completed.metadata.schema.is_some());
+    assert!(completed.page.rows.is_empty());
+    assert!(completed.page.page_token.is_none());
+    assert_eq!(captured.served(1)[0].body["maxResults"], 0);
+}
+
 #[test]
 fn natural_query_responses_publish_progress_without_an_extra_request() {
     let (poll_seen, wait_for_poll) = mpsc::sync_channel(0);
