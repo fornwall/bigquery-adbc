@@ -17,6 +17,12 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - Python: `connect` raises `ValueError` if `uri` is given both as an argument and in `db_kwargs`,
   even if the two are equal. `driver` or `entrypoint` in `db_kwargs` raises `TypeError` instead of
   `ValueError`.
+- C: an option value of the wrong type that is set before `AdbcDatabaseInit` or `AdbcConnectionInit`
+  is refused by that call instead of by `SetOption`. To correct it, set the option again under the
+  same name, not under an alias. Reading an option before that call returns a `NOT_FOUND` error that
+  no longer names the option.
+- C: a call with an invalid argument on a released handle can return `INVALID_ARGUMENT` instead of
+  `INVALID_STATE`.
 
 ### Added
 
