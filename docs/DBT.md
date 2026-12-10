@@ -1,7 +1,7 @@
 # dbt
 
-`dbt-bigquery-adbc` is a build of dbt 2 that uses this driver for BigQuery. It runs your existing
-project with your existing BigQuery profile, and it can be installed beside the standard dbt.
+`dbt-bigquery-adbc` is a build of dbt 2 that uses this driver. It runs your project with your
+BigQuery profile, and can be installed beside the standard dbt.
 
 ## Installing
 
@@ -18,8 +18,8 @@ the directory to your shell's `PATH`. `--prefix DIR` installs in `DIR/bin` inste
 On Windows, extract the x86-64 ZIP from the
 [releases page](https://github.com/fornwall/bigquery-adbc/releases).
 
-Then use it in your project's directory as you would use dbt. The first connection to BigQuery
-downloads the driver and checks it.
+Then use it as you would use dbt. The first connection to BigQuery downloads the driver and checks
+it.
 
 ```sh
 dbt-bigquery-adbc debug
@@ -45,8 +45,8 @@ columns work. These points can matter:
   `123.456` to `123.46` and rejects `1234.56`. dbt drops the old table before it loads a seed, so if
   the load fails, there is no table. Relative paths start at the working directory.
 - **Retries** can repeat a script. See [below](#retries).
-- **Job IDs.** A short query can run without a job. The adapter's `job_id` is then a query ID, which
-  the Jobs API cannot look up.
+- **Job IDs.** After a short query, the adapter's `job_id` can be a
+  [query ID](QUERIES.md#result-metadata).
 - **Destination tables.** If a macro sets one, query the table afterwards to read its rows.
 - **Location.** Without a location in the profile, seeds and copies need permission to read the
   destination dataset (`bigquery.datasets.get`).
@@ -54,7 +54,7 @@ columns work. These points can matter:
 - **dbt itself** leaves the job IDs of seeds and copies out of its artifacts, and does not remove a
   policy tag that you delete from `persist_docs`. See [upstream issues](UPSTREAM.md#dbt).
 
-Python models and authentication methods other than ADC have
+Python models, policy tags and authentication methods other than ADC have
 [gaps in their testing](LIMITATIONS.md#validation-gaps).
 
 ## Profiles
@@ -92,8 +92,7 @@ twice.
 
 ## Statement operations
 
-The rest of this page describes the interface between dbt and the driver, for people who work on
-either.
+The rest of this page is for people who work on dbt or the driver.
 
 dbt sends some operations as statement options instead of SQL. Executing the statement then carries
 out the operation. The options are those of
@@ -149,8 +148,7 @@ A BigQuery DataFrames notebook needs a batch ID, and either a template ID or an 
 runtime template. It runs as the first of these that is known: the service account set for
 notebooks, the identity of the credentials or impersonation target, or the template's own identity.
 
-Some option names contain spelling mistakes, such as `gsc_path` and `gsc_bucket`, because dbt uses
-them.
+The spellings `gsc_path`, `gsc_bucket` and `pooling_timeout` are dbt's.
 
 ### Authorized views
 
@@ -160,10 +158,9 @@ The option maps each view to the datasets that it may read:
 {"project.marts.my_view": [{"project": "project", "dataset": "raw"}]}
 ```
 
-The driver changes each dataset's access list only if nobody else has changed it in the meantime,
-and tries again otherwise. If the view's project is given as a number, the driver needs
-`bigquery.tables.list` on the view's dataset to find the project's ID, so that it does not add the
-same view twice.
+If someone else changes a dataset's access list at the same time, the driver tries again. If the
+view's project is given as a number, the driver needs `bigquery.tables.list` on the view's dataset
+to find the project's ID, so that it does not add the same view twice.
 
 ### Dataset location
 

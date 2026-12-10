@@ -1,7 +1,5 @@
 # Limitations
 
-This page lists what the driver does not do and what has not been tested against the real service.
-
 ## Not supported
 
 | Feature | What to do instead |
@@ -25,7 +23,7 @@ This page lists what the driver does not do and what has not been tested against
   [how results are read](QUERIES.md#how-results-are-read).
 - **[Table statistics](METADATA.md#statistics) trail writes**, as BigQuery's metadata does.
 
-[Upstream issues](UPSTREAM.md) lists problems in BigQuery and in other projects.
+See also [upstream issues](UPSTREAM.md).
 
 ## Validation gaps
 
@@ -33,8 +31,9 @@ This page lists what the driver does not do and what has not been tested against
 | --- | --- |
 | External identity providers | Token exchange, refresh and failures of workload and workforce identities have been tested with mocks only. |
 | dbt Python models | Successful Dataproc and Vertex AI jobs have been tested with mocks only, and so has Dataproc's handling of repeated request IDs. Live tests cover an upload to Cloud Storage and a submission that Dataproc rejects. |
-| Patched dbt | CI checks that the driver loads. The live suite is run by hand, on Linux with ADC. Other authentication methods in a dbt profile have not been tested end to end. The installer and self-update are tested on Linux only. |
-| Lost submissions | Recovering a job after a lost response depends on how BigQuery words its answer to a repeated request. That wording is tested with mocks only. The [regional recovery test](../tests/bigquery/regional_recovery.rs) does not show that BigQuery answers this way. |
+| dbt policy tags | Setting the policy tags of columns through `persist_docs` has been tested with mocks only. |
+| Patched dbt | CI checks that the driver loads, and the live suite is run by hand, on Linux with ADC. Other authentication methods in a dbt profile have not been tested end to end, and the installer and self-update are tested on Linux only. |
+| Lost submissions | Recovering a job after a lost response depends on how BigQuery words its answer to a repeated request, which is tested with mocks only. The [regional recovery test](../tests/bigquery/regional_recovery.rs) does not show that BigQuery answers this way. |
 | BigLake Iceberg | Live tests cover how four-part names are resolved. Writing and reading an Iceberg table needs a project with a BigLake catalog and has not been tested. |
 
 ## Emulator coverage
