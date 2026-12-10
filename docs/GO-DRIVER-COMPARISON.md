@@ -68,7 +68,7 @@ Option names that start with `adbc.bigquery.sql.`
 | Job statistics | Left out if BigQuery did not report them. | Zero if missing. |
 | `SELECT` into a destination table | Returns the schema without rows. | Returns the table's rows. |
 | Progress | Reports bytes processed. | `NOT_FOUND` |
-| Arrow decoding | Its own decoder. Types it cannot read can fall back to REST. | Arrow Go. Some errors while opening a reader leak memory, which the fork fixes. |
+| Arrow decoding | Its own decoder. Types it cannot read can fall back to REST. | Arrow Go |
 
 ## Parameters
 
@@ -77,7 +77,7 @@ Option names that start with `adbc.bigquery.sql.`
 | `JSON`, `GEOGRAPHY`, `RANGE` and typed NULL | Bound as annotated with [`BIGQUERY:type`](TYPES.md#choosing-a-bigquery-type). | Bound as `STRING`, `STRUCT` and `STRING` NULL. |
 | Intervals and durations | Supported | Refused |
 | Decimals | All four widths and negative scales. Precision and scale choose the type. | The width in bits chooses the type, and values may be rounded. |
-| Arrays and structs | Empty ones work. NULL elements and arrays of arrays are refused before sending. | Empty ones fail. The others are left to BigQuery. |
+| Arrays and structs | Empty and NULL ones work. NULL elements and arrays of arrays are refused before sending. | Empty arrays work, except in the fork. Empty structs fail, and NULL arrays and structs are `NOT_IMPLEMENTED`. NULL elements and arrays of arrays are left to BigQuery. |
 | `UInt64` above the `INT64` range | Refused before sending | Left to BigQuery |
 | `Float16`, `Float32` | Converted to the exact value | Converted through the shortest decimal text |
 | Several parameter rows | Results stream in order. DML, DDL and destination queries finish every row first. | Results are buffered, can arrive out of order and can block when the buffer is full. |
@@ -148,7 +148,7 @@ temporary file or to a custom logger.
 | Filters | An empty list of table types matches nothing. An exact name is looked up directly. | An empty list means any type. Lists all datasets. |
 | `disable_wildcards` | Supported, as in the fork | Not supported |
 | Parallel table requests | 16 | 8 |
-| Objects deleted or denied during a listing | Skipped. Other refusals fail the call. | An unexplained 403 for a table or a lost dataset can fail the call |
+| Objects deleted or denied during a listing | Skipped. Other refusals fail the call. | An unexplained 403 for a table fails the call. The fork skips every 403 for a table, but fails if a dataset is deleted while its tables are listed. |
 | View without a usable schema | `GetTableSchema` returns an error | Returns an empty schema |
 | Column types | GoogleSQL names. Repeated columns are not nullable, and XDBC fields that do not apply are null. | REST names. Repeated columns are nullable, and XDBC fields have placeholders. |
 | Unknown table types | Reported as `TABLE` | Passed through, which dbt cannot handle |
