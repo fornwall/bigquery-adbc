@@ -61,7 +61,7 @@ This project is strictly an ADBC driver. It is also published as a crate, whose 
 use Google's own [client library](https://docs.rs/google-cloud-bigquery) instead.
 
 ```toml
-bigquery-adbc = { version = "0.8", default-features = false }
+bigquery-adbc = { version = "0.9", default-features = false }
 ```
 
 ## Documentation
