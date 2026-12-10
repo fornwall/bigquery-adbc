@@ -78,9 +78,10 @@ connection keeps breaking. The calls that open, finish and commit the upload giv
 The driver waits up to about three minutes for a new table to become visible to Storage Write. Each
 time BigQuery answers that it does not find the table, the limits above start again.
 
-A cancel stops the upload and commits nothing. It comes too late once the commit is sent, or once a
-`replace` starts to empty the table. The driver then waits for the answer to the commit, but does
-not send it again if there is none, and the error says that the outcome is unknown.
+A cancel stops the upload and commits nothing. It comes too late once the commit is sent. The driver
+then waits for the answer, but does not send the commit again if there is none, and the error says
+that the outcome is unknown. Once a `replace` starts to empty the table, a cancel has no effect,
+because stopping there would leave the table empty.
 
 ## Appending to an existing table
 

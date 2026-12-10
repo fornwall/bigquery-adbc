@@ -6,7 +6,7 @@ use arrow_array::{RecordBatch, RecordBatchReader};
 use arrow_schema::SchemaRef;
 use bytes::Bytes;
 
-use crate::cancellation::Operation;
+use crate::cancellation::{Operation, gate};
 use crate::error::{error, invalid_data, rpc_error, storage_error_status, summarize_errors, with_remedy};
 use crate::storage_api::{Retries, StorageClient, StorageError, retrying};
 
@@ -247,11 +247,11 @@ impl FinalizedStream {
     ///
     /// Callers check cancellation before entering. A call under way is not raced against it:
     /// reporting a commit that landed as cancelled could make a caller retry and duplicate rows. A
-    /// cancel only keeps a call without a verdict from being repeated.
+    /// cancel of `operation`, if any, only keeps a call without a verdict from being repeated.
     pub(super) async fn commit(
         &self,
         table_path: &str,
-        operation: &Operation,
+        operation: Option<&Operation>,
     ) -> std::result::Result<i64, CommitFailure> {
         let Self {
             client,
@@ -268,7 +268,7 @@ impl FinalizedStream {
         let response = retrying(
             || client.commit_write_stream(table_path, stream),
             async |retries, source| {
-                repeated = operation.wait(retries.again(source)).await.unwrap_or(false);
+                repeated = gate(operation, retries.again(source)).await.unwrap_or(false);
                 repeated
             },
         )

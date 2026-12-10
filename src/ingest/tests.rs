@@ -352,7 +352,7 @@ fn an_unknown_create_outcome_suggests_no_append() {
 
 /// A cancel during the upload leaves the table as it was. A commit under way is awaited instead: if
 /// it were reported as cancelled, a retry could write every row twice. Without a verdict it is not
-/// repeated, and its outcome is unknown.
+/// repeated, and its outcome is unknown, unless a `replace` has already emptied the table.
 #[test]
 fn a_cancel_counts_until_the_commit() {
     const FINALIZE: &str = "FinalizeWriteStream";
@@ -362,21 +362,24 @@ fn a_cancel_counts_until_the_commit() {
     let cancelled = Err((Status::Cancelled, &[][..]));
     let unknown = "whether its 1 rows were committed is unknown";
     let emptied = "this replace had already emptied project.dataset.events";
-    for (mode, method, commit_failures, expected) in [
-        (IngestMode::Append, FINALIZE, vec![], cancelled),
-        (IngestMode::Replace, FINALIZE, vec![], cancelled),
-        (IngestMode::Append, COMMIT, vec![], Ok(1)),
+    for (mode, method, commit_failures, commits, expected) in [
+        (IngestMode::Append, FINALIZE, vec![], 0, cancelled),
+        (IngestMode::Replace, FINALIZE, vec![], 0, cancelled),
+        (IngestMode::Append, COMMIT, vec![], 1, Ok(1)),
         (
             IngestMode::Append,
             COMMIT,
             vec![UNAVAILABLE],
+            1,
             Err((Status::IO, &[unknown][..])),
         ),
+        (IngestMode::Replace, COMMIT, vec![UNAVAILABLE], 2, Ok(1)),
         (
             IngestMode::Replace,
             COMMIT,
-            vec![UNAVAILABLE],
-            Err((Status::IO, &[unknown, emptied])),
+            vec![UNAVAILABLE, UNKNOWN],
+            2,
+            Err((Status::Unknown, &[unknown, emptied])),
         ),
     ] {
         let case = format!("{mode:?}, {method}, {commit_failures:?}");
@@ -398,7 +401,7 @@ fn a_cancel_counts_until_the_commit() {
             Err((status, fragments)) => assert_failure(&outcome.unwrap_err(), status, fragments),
         }
         assert_eq!(storage.finalized(), (Some(finalized), committing), "{case}");
-        assert_eq!(storage.commit_calls(), usize::from(committing), "{case}");
+        assert_eq!(storage.commit_calls(), commits, "{case}");
         // A cancelled upload only read the table: nothing was truncated.
         let truncated = mode == IngestMode::Replace && committing;
         assert_eq!(methods(&requests).len(), 1 + usize::from(truncated), "{case}");
@@ -438,7 +441,7 @@ fn a_cancel_ends_the_wait_to_repeat_a_commit() {
             }
         };
         tokio::select! {
-            outcome = stream.commit(TABLE, &operation) => outcome.err().unwrap(),
+            outcome = stream.commit(TABLE, Some(&operation)) => outcome.err().unwrap(),
             () = cancelling => panic!("the commit is still waiting"),
         }
     });

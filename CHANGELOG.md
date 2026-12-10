@@ -82,7 +82,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - Storage Read and bulk ingest survive an outage of about a minute instead of a few seconds. A read
   that receives no more data fails after at most about 8 minutes instead of 62.
 - If you cancel a bulk ingest while it finishes its upload, the call takes at most about 10 seconds
-  to return, instead of a minute. A commit that was already sent is still awaited, but not repeated.
+  to return, instead of a minute. A commit that was already sent is still awaited, but not repeated,
+  unless a `replace` has already emptied the table.
 - If you cancel while a job is being submitted, the submission finishes in the background and the
   driver then cancels the job, whatever kind of job it is. If the program exits right after the
   cancellation, the job can keep running.

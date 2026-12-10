@@ -168,16 +168,17 @@ pub(crate) fn execute_ingest(
 
     if plan == TablePlan::Truncate {
         // The target is emptied only once every row is on the finalized stream (which TRUNCATE
-        // leaves intact), so a replace that fails while uploading keeps the old rows. From here a
-        // cancel stops nothing before the commit was sent: one interrupting a TRUNCATE that had
-        // landed would leave the table empty with the new rows uncommitted.
+        // leaves intact), so a replace that fails while uploading keeps the old rows. From here the
+        // ingest runs to its commit uncancellable, and repeats it: to stop after the TRUNCATE would
+        // leave the table empty with the new rows uncommitted.
         target
             .truncate(None)
             .map_err(|failure| with_remedy(failure, "none of this ingest's rows were committed"))?;
     }
+    let operation = (plan != TablePlan::Truncate).then_some(context.operation);
     context
         .runtime
-        .block_on(stream.commit(&table_path, context.operation))
+        .block_on(stream.commit(&table_path, operation))
         .map_err(|failure: CommitFailure| match plan {
             TablePlan::Truncate => with_remedy(failure.error, &format!("this replace had already emptied {table}")),
             TablePlan::Recreate => recreated(failure.error, table),
