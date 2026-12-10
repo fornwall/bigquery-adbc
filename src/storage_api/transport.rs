@@ -131,6 +131,12 @@ impl Channel {
             .connect_timeout(CONNECT_TIMEOUT)
             // A redirect would take the credentials to a host that was not checked.
             .redirect(reqwest::redirect::Policy::none());
+        // reqwest's default of 30 s also ends a working upload through a proxy that takes the data
+        // slowly, or pauses. The pings find a dead connection.
+        #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
+        {
+            http = http.tcp_user_timeout(None);
+        }
         if endpoint.starts_with("http://") {
             // A forwarding proxy speaks HTTP/1.1 and cannot carry cleartext gRPC.
             http = http.no_proxy();
