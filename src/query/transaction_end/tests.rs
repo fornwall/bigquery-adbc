@@ -102,7 +102,7 @@ fn a_scripts_newest_child_decides() {
 }
 
 #[test]
-fn missing_or_unreadable_children_leave_the_transaction_unknown() {
+fn unreadable_children_leave_the_transaction_unknown() {
     for response in [
         (403, error_body("accessDenied", "jobs.list denied")),
         ok(json!({"jobs": "not a list"})),

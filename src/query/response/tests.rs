@@ -29,7 +29,7 @@ fn query_response_accepts_string_and_number_int64s() {
 }
 
 #[test]
-fn metadata_keeps_submission_fields_missing_from_poll_response() {
+fn metadata_keeps_what_a_poll_response_omits() {
     let mut initial = QueryResponse::decode(
         br#"{
             "jobComplete": false,
@@ -67,7 +67,7 @@ fn metadata_keeps_submission_fields_missing_from_poll_response() {
 }
 
 #[test]
-fn job_response_projects_schema_parameters_statistics_and_destination() {
+fn a_job_response_reads_what_the_driver_uses() {
     let mut response = decode_json::<JobResponse>(
         br#"{
             "jobReference":{"projectId":"p","jobId":"j","location":"us"},
@@ -185,7 +185,7 @@ fn terminal_errors_lead_with_the_error_result() {
 }
 
 #[test]
-fn polled_identity_keeps_location_and_rejects_replacement() {
+fn a_poll_keeps_the_jobs_location_and_id() {
     let expected = JobReference::new("p", Some("EU"), "j".to_owned());
     let sparse = QueryResponse::decode(
         br#"{"jobComplete":true,"jobReference":{"projectId":"p","jobId":"j"}}"#,
@@ -209,7 +209,7 @@ fn polled_identity_keeps_location_and_rejects_replacement() {
 }
 
 #[test]
-fn omitted_parameters_are_empty_but_missing_query_statistics_are_unavailable() {
+fn omitted_parameters_are_empty_only_with_statistics() {
     for (body, expected) in [
         (r#"{}"#, None),
         (r#"{"statistics":{}}"#, None),
@@ -227,7 +227,7 @@ fn omitted_parameters_are_empty_but_missing_query_statistics_are_unavailable() {
 }
 
 #[test]
-fn missing_parameter_list_preserves_previously_discovered_parameters() {
+fn an_omitted_list_keeps_the_known_parameters() {
     let mut response = decode_json::<JobResponse>(
         br#"{"statistics":{"query":{"undeclaredQueryParameters":[{"name":"value","parameterType":{"type":"INT64"}}]}}}"#,
         "discovered parameters",

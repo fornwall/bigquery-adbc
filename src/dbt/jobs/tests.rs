@@ -48,7 +48,7 @@ fn wait(
 }
 
 #[test]
-fn a_job_response_must_identify_the_job_that_was_requested() {
+fn a_job_response_must_name_the_requested_job() {
     let decode = |reference: JsonValue, requested: &JobReference| {
         let body = json!({"jobReference": reference}).to_string();
         decode_resolved_job(body.as_bytes(), requested, WHAT)
@@ -193,7 +193,7 @@ fn a_completed_job_reports_its_authoritative_error_first() {
 }
 
 #[test]
-fn a_completed_job_reports_its_row_count_when_bigquery_gives_one() {
+fn a_completed_job_reports_the_row_count_if_known() {
     for (statistics, loaded, copied) in [
         (r#"{"load":{"outputRows":"9"}}"#, Some(9), None),
         (r#"{"copy":{"copiedRows":"7"}}"#, None, Some(7)),
@@ -314,7 +314,7 @@ fn assert_job_in(submission: &CapturedRequest, poll: &CapturedRequest, location:
 /// Without a configured location a job runs where its destination dataset is, found with one
 /// `datasets.get` per dataset. A copy's source elsewhere fails with BigQuery's own error.
 #[test]
-fn jobs_without_a_location_run_where_the_destination_dataset_is() {
+fn an_unlocated_job_runs_where_its_destination_is() {
     let datasets = vec![located(DATASET_LOCATION), located("europe-west1")];
     let (endpoint, server) = bigquery(8, datasets, vec![done(); 3]);
     let mut connection = unlocated_connection_at(&endpoint);
@@ -335,7 +335,7 @@ fn jobs_without_a_location_run_where_the_destination_dataset_is() {
 /// A seed upload that BigQuery refused as rate-limited is resent whole, from a fresh read of the
 /// file, under the same job ID.
 #[test]
-fn a_rate_limited_seed_is_resent_from_the_start_of_its_file() {
+fn a_rate_limited_seed_is_resent_from_its_start() {
     let mut uploads = 0;
     let mut submitted = JsonValue::Null;
     let (endpoint, server) = capture_requests_responding(3, move |request| {
@@ -363,7 +363,7 @@ fn a_rate_limited_seed_is_resent_from_the_start_of_its_file() {
 
 /// Each job's ID is reported as a query result reports its job's, for dbt to record.
 #[test]
-fn a_configured_location_is_used_without_a_dataset_lookup() {
+fn a_configured_location_needs_no_dataset_lookup() {
     let (endpoint, server) = bigquery(4, Vec::new(), vec![done(); 2]);
     let mut connection = test_connection_at(&endpoint);
 
@@ -381,7 +381,7 @@ fn a_configured_location_is_used_without_a_dataset_lookup() {
 
 /// A failed lookup is reported as the dataset's failure, with its status, and submits nothing.
 #[test]
-fn a_failed_location_lookup_names_the_dataset_and_submits_no_job() {
+fn a_failed_location_lookup_submits_no_job() {
     let (endpoint, server) = bigquery(
         1,
         vec![(404, error_body("notFound", "Not found: Dataset data-project:missing"))],

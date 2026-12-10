@@ -58,7 +58,7 @@ impl CredentialsProvider for CancelDuringCredentials {
 
 /// The race against cancellation is biased, so a cancelled operation never polls the request.
 #[test]
-fn cancellation_before_the_query_future_is_polled_sends_no_request() {
+fn a_cancelled_query_sends_no_request() {
     let (listener, endpoint) = mock_listener();
     let (runtime, client) = job_client(&endpoint);
     let cancellation = cancellation_at(&runtime, &endpoint);
@@ -76,7 +76,7 @@ fn cancellation_before_the_query_future_is_polled_sends_no_request() {
 /// detached continuation, so a connection that then fails, having sent nothing, cannot replace
 /// the caller's `CANCELLED` with its transport error.
 #[test]
-fn cancellation_during_a_connection_that_then_fails_reports_the_cancellation() {
+fn a_cancel_outranks_a_failed_connection() {
     let (endpoint, connecting, release) = crate::test_support::http::stalled_tls_handshake();
     let (runtime, client) = job_client(&endpoint);
     let cancellation = cancellation_at(&runtime, &endpoint);
@@ -115,7 +115,7 @@ fn cancellation_during_credentials_sends_no_request() {
 }
 
 #[test]
-fn cancellation_after_the_post_keeps_the_late_response_and_cancels_its_job() {
+fn a_cancelled_query_cancels_the_job_it_created() {
     let (request_seen, wait_for_request) = mpsc::sync_channel(0);
     let (release_response, response_released) = mpsc::sync_channel(0);
     let (endpoint, captured) = capture_requests_gated(

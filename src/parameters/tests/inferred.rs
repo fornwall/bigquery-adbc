@@ -74,7 +74,7 @@ fn converts_inferred_parameter_schema() {
 }
 
 #[test]
-fn inferred_parameter_schema_rejections_name_the_parameter_and_the_way_out() {
+fn an_uninferable_parameter_says_how_to_fix_it() {
     let timestamp = |precision: i64| {
         json!([{
             "name": "moment", "parameterType": {"type": "TIMESTAMP", "timestampPrecision": precision}

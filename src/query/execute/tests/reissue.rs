@@ -24,7 +24,7 @@ fn failed_attempt(job_id: &str, reason: &str, statement_type: &str) -> Vec<(u16,
 }
 
 #[test]
-fn terminal_transient_failures_reissue_three_times_with_fresh_request_ids() {
+fn a_transient_job_failure_is_rerun_three_times() {
     let mut responses = Vec::new();
     for attempt in 0..=MAX_JOB_REISSUES {
         let job_id = format!("job-{attempt}");

@@ -5,7 +5,7 @@ use super::*;
 /// A dictionary key type BigQuery cannot index by names the field it was found on, like every
 /// other per-field rejection in this module.
 #[test]
-fn a_non_integer_dictionary_key_names_its_parameter_field() {
+fn a_non_integer_dictionary_key_names_its_field() {
     let schema = Schema::new(vec![Field::new(
         "label",
         DataType::Dictionary(Box::new(DataType::Utf8), Box::new(DataType::Utf8)),
@@ -21,7 +21,7 @@ fn a_non_integer_dictionary_key_names_its_parameter_field() {
 }
 
 #[test]
-fn array_parameters_require_a_struct_between_nested_arrays() {
+fn nested_arrays_require_a_struct_between_them() {
     let lists = |element| {
         let item = Arc::new(Field::new("item", element, true));
         [
@@ -130,7 +130,7 @@ fn converts_and_validates_decimal_parameters() {
 /// array holds only NULLs, which every scalar type has, so any scalar annotation types it: binding
 /// `None` to an `INT64` column needs no typed array.
 #[test]
-fn duration_and_null_parameters_resolve_their_type_metadata() {
+fn durations_and_nulls_take_their_annotated_type() {
     // Unannotated, each keeps the type its Arrow type implies.
     for (data_type, expected) in [
         (DataType::Duration(TimeUnit::Second), "INTERVAL"),
@@ -190,7 +190,7 @@ fn duration_and_null_parameters_resolve_their_type_metadata() {
 }
 
 #[test]
-fn parameter_metadata_must_use_the_googlesql_names_the_driver_emits() {
+fn annotations_take_only_googlesql_type_names() {
     // A query result annotates its fields with GoogleSQL names, so binding that result back
     // must keep working.
     for (data_type, rich_type) in [
@@ -228,7 +228,7 @@ fn parameter_metadata_must_use_the_googlesql_names_the_driver_emits() {
 /// enclosing field (`normalize_array_item` in `src/ingest/schema.rs`), so parameter binding must
 /// too, or `ARRAY<RANGE<DATE>>` would bind as `ARRAY<STRUCT<start DATE, end DATE>>`.
 #[test]
-fn an_array_annotation_types_an_item_that_carries_no_metadata_of_its_own() {
+fn an_array_annotation_types_an_unannotated_item() {
     let (item, range) = date_range_item();
     let ranges = list_of(item, range);
     let documents = list_of(
@@ -278,7 +278,7 @@ fn an_array_annotation_types_an_item_that_carries_no_metadata_of_its_own() {
 /// The list's element type overrides the item's Arrow extension as it would on the item itself, so
 /// an `arrow.json` item under `ARRAY<STRING>` is a STRING element.
 #[test]
-fn ingest_and_parameter_binding_read_one_array_annotation_the_same_way() {
+fn ingest_and_binding_read_array_annotations_alike() {
     let strings = || {
         list_of(
             Field::new("item", DataType::Utf8, true),

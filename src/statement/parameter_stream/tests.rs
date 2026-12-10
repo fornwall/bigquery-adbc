@@ -73,7 +73,7 @@ fn value(parameters: &[QueryParameter]) -> &str {
 }
 
 #[test]
-fn bound_parameter_batches_release_their_buffers_after_the_last_row() {
+fn a_batch_is_released_after_its_last_row() {
     let operation = operation();
     // A short slice can retain a large imported allocation while its remote query runs.
     let array = Arc::new(Int64Array::from(vec![7; 1024 * 1024]).slice(0, 2));
@@ -94,7 +94,7 @@ fn bound_parameter_batches_release_their_buffers_after_the_last_row() {
 }
 
 #[test]
-fn empty_bound_parameter_batches_are_dropped_before_reading_again() {
+fn an_empty_batch_is_released_before_the_next_read() {
     let array = Arc::new(Int64Array::from(vec![1; 1024]).slice(0, 0));
     let retained = Arc::downgrade(&array);
     let batch = RecordBatch::try_from_iter([("value", array as ArrayRef)]).unwrap();
@@ -104,7 +104,7 @@ fn empty_bound_parameter_batches_are_dropped_before_reading_again() {
 }
 
 #[test]
-fn cancellation_stops_a_bound_stream_between_empty_batches() {
+fn a_cancel_stops_a_stream_of_empty_batches() {
     let operation = operation();
     let schema = Arc::new(Schema::empty());
     let batch = RecordBatch::new_empty(schema.clone());
@@ -122,7 +122,7 @@ fn cancellation_stops_a_bound_stream_between_empty_batches() {
 }
 
 #[test]
-fn cancellation_after_reading_parameters_is_not_reported_as_successful_eof() {
+fn a_cancel_at_the_end_of_the_stream_is_reported() {
     let operation = operation();
     let cancel = operation.clone();
     let batches = std::iter::from_fn(move || {
@@ -142,7 +142,7 @@ fn cancellation_after_reading_parameters_is_not_reported_as_successful_eof() {
 }
 
 #[test]
-fn cancellation_does_not_consume_another_bound_parameter_row() {
+fn a_cancel_consumes_no_further_row() {
     let operation = operation();
     let mut rows = parameter_rows(std::iter::once(Ok(int64_batch(vec![1, 2]))), int64_schema());
     rows.next(&operation).unwrap().unwrap();
@@ -153,7 +153,7 @@ fn cancellation_does_not_consume_another_bound_parameter_row() {
 }
 
 #[test]
-fn result_stream_failures_identify_prior_parameter_executions_and_keep_details() {
+fn a_failed_result_stream_counts_the_rows_that_ran() {
     for (yielded, message) in [
         (1, "page request failed"),
         (
@@ -195,7 +195,7 @@ fn result_stream_failures_identify_prior_parameter_executions_and_keep_details()
 }
 
 #[test]
-fn replacing_per_job_metadata_preserves_zero_column_rows() {
+fn a_batch_without_columns_keeps_its_row_count() {
     let schema = |job: &str| Arc::new(Schema::empty().with_metadata(Metadata::from_iter([(metadata::QUERY_ID, job)])));
     let first = schema("first");
     let later = schema("later");
@@ -241,7 +241,7 @@ fn result_schemas_are_compared_by_their_fields_alone() {
 
 /// A stream that fails mid-way says how far it got, since every row before it already executed.
 #[test]
-fn a_failing_parameter_stream_says_how_many_rows_already_executed() {
+fn a_failed_parameter_stream_counts_the_rows_that_ran() {
     let operation = operation();
     let batches = vec![
         Ok(int64_batch(vec![1, 2])),
@@ -262,7 +262,7 @@ fn a_failing_parameter_stream_says_how_many_rows_already_executed() {
 /// Arrow cannot build an array of every type a schema can name, such as a `Time32(Microsecond)`,
 /// and would panic rather than fail. Such a stream is refused before any batch is read.
 #[test]
-fn a_stream_of_a_type_arrow_cannot_build_is_refused_before_it_is_read() {
+fn a_type_arrow_cannot_build_is_refused_unread() {
     let schema = Arc::new(Schema::new(vec![Field::new(
         "value",
         DataType::Time32(TimeUnit::Microsecond),
@@ -292,7 +292,7 @@ fn bound_stream_rows_become_parameter_sets() {
 /// A bound stream's rows are numbered across all of its batches, so a failure names a row the
 /// caller can find and the rows before it, which already ran; the first row's failure is its own.
 #[test]
-fn parameter_row_failures_are_numbered_across_the_whole_stream() {
+fn failed_rows_are_numbered_across_batches() {
     let schema = Arc::new(Schema::new(vec![Field::new("value", DataType::UInt64, false)]));
     let batch =
         |values: Vec<u64>| RecordBatch::try_new(schema.clone(), vec![Arc::new(UInt64Array::from(values))]).unwrap();
@@ -330,7 +330,7 @@ fn parameter_row_failures_are_numbered_across_the_whole_stream() {
 /// The parameter plan is built from the stream's declared schema, so a batch that does not match
 /// it is rejected as it arrives.
 #[test]
-fn a_bound_batch_that_diverges_from_the_stream_schema_names_both_schemas() {
+fn a_batch_of_another_schema_names_both_schemas() {
     let divergent =
         RecordBatch::try_from_iter([("value", Arc::new(StringArray::from(vec!["text"])) as ArrayRef)]).unwrap();
     let mut rows = parameter_rows(std::iter::once(Ok(divergent)), int64_schema());
@@ -348,7 +348,7 @@ fn a_bound_batch_that_diverges_from_the_stream_schema_names_both_schemas() {
 /// A parameter row whose result schema differs is reported with both schemas, the rule, and the
 /// rows that already ran.
 #[test]
-fn a_divergent_parameter_result_schema_is_described_in_full() {
+fn a_row_of_another_result_schema_names_both_schemas() {
     let mut rows = parameter_rows(std::iter::once(Ok(int64_batch(vec![1, 2, 3]))), int64_schema());
     let expected = Schema::new(vec![Field::new("answer", DataType::Int64, true)]);
     let found = Schema::new(vec![Field::new("answer", DataType::Utf8, true)]);
@@ -373,7 +373,7 @@ fn a_divergent_parameter_result_schema_is_described_in_full() {
 }
 
 #[test]
-fn add_rows_affected_treats_negative_counts_and_overflow_as_unknown() {
+fn a_negative_or_overflowing_count_is_unknown() {
     assert_eq!(add_rows_affected(Some(2), Some(3)), Some(5));
     assert_eq!(add_rows_affected(Some(2), Some(0)), Some(2));
     for unknown in [None, Some(-1), Some(i64::MIN)] {

@@ -58,7 +58,7 @@ fn unavailable(status: u16) -> (u16, JsonValue) {
 }
 
 #[test]
-fn the_poll_backoff_doubles_caps_and_stops_exactly_at_the_deadline() {
+fn the_poll_backoff_doubles_up_to_the_deadline() {
     let (_driver_runtime, _cancellation, operation, _) = fixture();
     paused_runtime().block_on(async {
         let mut backoff = PollBackoff::new(Duration::from_millis(1), Duration::from_millis(4), 0);
@@ -81,7 +81,7 @@ fn the_poll_backoff_doubles_caps_and_stops_exactly_at_the_deadline() {
 }
 
 #[test]
-fn resends_stop_when_the_deadline_expires_during_their_backoff() {
+fn resends_stop_at_the_deadline() {
     use std::future::Future as _;
     use std::task::{Context, Waker};
 
@@ -118,7 +118,7 @@ fn resends_stop_when_the_deadline_expires_during_their_backoff() {
 
 /// A malformed `done` fails without a poll; an absent, null or false one polls until true.
 #[test]
-fn completion_flags_poll_until_done_and_malformed_ones_fail() {
+fn a_poll_ends_at_a_true_or_malformed_done_flag() {
     let (runtime, _cancellation, operation, credentials) = fixture();
     let (endpoint, captured) = capture_requests(vec![
         ok(json!({"done": null})),
@@ -141,7 +141,7 @@ fn completion_flags_poll_until_done_and_malformed_ones_fail() {
 /// outage limit, since the work goes on with nothing watching it. A gateway timeout is such a
 /// failure and not an expired deadline, so it never cancels the work.
 #[test]
-fn a_wait_outlasts_gateway_timeouts_within_its_budget_and_outage_limit() {
+fn a_wait_outlasts_gateway_timeouts() {
     let attempts = MAX_ATTEMPTS as usize;
     for (failures, outage, answered) in [
         (attempts - 1, Duration::ZERO, true),
@@ -261,7 +261,7 @@ fn a_cancel_during_the_token_mint_sends_nothing() {
 /// started work only that answer names. A connection that then cannot be established sent nothing,
 /// so the caller sees the cancellation.
 #[test]
-fn a_cancel_during_a_connection_that_then_fails_reports_the_cancellation() {
+fn a_cancel_outranks_a_failed_connection() {
     for delivery in [Delivery::Once, Delivery::Deduplicated] {
         let (runtime, cancellation, operation, credentials) = fixture();
         let (endpoint, connecting, release) = crate::test_support::http::stalled_tls_handshake();
@@ -318,7 +318,7 @@ fn a_submission_that_was_sent_may_have_started() {
 }
 
 #[test]
-fn response_resource_names_cannot_change_the_request_path() {
+fn a_returned_name_cannot_change_the_request_path() {
     for name in [
         "",
         "..",

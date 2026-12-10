@@ -13,7 +13,7 @@ const LOCATION: &str = r#"{"project":"data-project","dataset":"raw"}"#;
 
 /// Every dbt execution mode and a bulk ingest replace one another, whichever is set first.
 #[test]
-fn each_dbt_operation_replaces_every_other_execution_mode() {
+fn each_operation_replaces_every_other_one() {
     let modes: [(OptionStatement, &str); 6] = [
         (Key::AuthorizeViewToDatasets.into(), AUTHORIZATION),
         (Key::GetDatasetLocation.into(), LOCATION),
@@ -46,7 +46,7 @@ fn each_dbt_operation_replaces_every_other_execution_mode() {
 }
 
 #[test]
-fn dbt_dataset_operations_discard_placeholders_and_yield_to_real_sql() {
+fn only_real_sql_replaces_a_dataset_operation() {
     for (option, value) in [
         (Key::AuthorizeViewToDatasets, AUTHORIZATION),
         (Key::GetDatasetLocation, LOCATION),
@@ -88,7 +88,7 @@ fn dbt_dataset_operations_discard_placeholders_and_yield_to_real_sql() {
 /// A dry run validates without executing, and a transaction's rollback would appear to undo the
 /// change. Each operation that changes something is refused under either, before it sends a request.
 #[test]
-fn an_operation_that_changes_something_refuses_dry_runs_and_transactions() {
+fn changes_refuse_dry_runs_and_transactions() {
     const REGION: (Key, &str) = (Key::DataprocComputeRegion, "us-central1");
     const PARENT: &str = "projects/exec-project/locations/us-central1";
     let operations: [(&str, &[(Key, &str)]); 8] = [
@@ -192,7 +192,7 @@ fn an_operation_that_changes_something_refuses_dry_runs_and_transactions() {
 
 /// A seed without its destination table or schema names the missing option before any request.
 #[test]
-fn a_seed_missing_its_destination_or_schema_names_the_option() {
+fn a_seed_names_the_option_it_is_missing() {
     let mut statement = test_statement();
     set_option(&mut statement, Key::CsvFilepath, "/tmp/seed.csv");
     for missing in [Key::DestinationTable, Key::CsvSchema] {

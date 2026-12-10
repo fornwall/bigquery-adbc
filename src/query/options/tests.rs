@@ -83,7 +83,7 @@ fn parses_and_completes_destination_tables() {
 }
 
 #[test]
-fn destination_projects_keep_their_spelling_for_server_validation() {
+fn a_destination_project_keeps_its_spelling() {
     for value in [
         "INVALID",
         "short",
@@ -103,7 +103,7 @@ fn destination_projects_keep_their_spelling_for_server_validation() {
 /// the dataset ID `catalog.namespace`. A dotted project needs the colon of a domain-scoped ID, as
 /// BigQuery refuses any other.
 #[test]
-fn a_four_part_reference_names_a_catalog_namespace_dataset() {
+fn a_four_part_name_has_a_namespace_dataset() {
     for (value, project_id, dataset_id) in [
         ("project.catalog.namespace.table", "project", "catalog.namespace"),
         (
@@ -176,7 +176,7 @@ fn a_missing_default_names_the_options_that_supply_it() {
 }
 
 #[test]
-fn an_unparsable_reference_names_the_accepted_forms_without_echoing_the_value() {
+fn a_bad_table_name_lists_the_accepted_forms() {
     let secret = "destination-option-payload-secret-sentinel..table";
     let error = parse(secret, None, None).unwrap_err();
     assert_message_omits(&error, &[secret]);
@@ -190,7 +190,7 @@ fn an_unparsable_reference_names_the_accepted_forms_without_echoing_the_value() 
 /// An invalid component is rejected before any request, naming the option, the component and the
 /// rule.
 #[test]
-fn an_invalid_component_names_the_option_the_half_and_the_rule() {
+fn an_invalid_part_names_the_option_and_the_rule() {
     let key = BigQueryStatementOption::DestinationTable.as_str();
     let long = "t".repeat(1_025);
     for (value, expected) in [

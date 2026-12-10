@@ -91,7 +91,7 @@ fn failed_job(reason: &str) -> (u16, serde_json::Value) {
 /// rejection is checked against the job's `status.errorResult`, and a reissuable reason there
 /// reaches the reissue loop.
 #[test]
-fn a_rejected_read_of_a_failed_job_becomes_the_terminal_failure_the_job_reports() {
+fn a_rejected_read_reports_the_jobs_own_failure() {
     let (outcome, requests, _) = poll(after_rejected_reads(failed_job("backendError")));
 
     let QueryFailure::Job(terminal) = outcome.expect_err("the poll must fail") else {
@@ -231,7 +231,7 @@ fn finished_with(statistics: &serde_json::Value) -> (u16, serde_json::Value) {
 /// statement. Reporting committed DML as failed invites a rerun that applies it twice, and a
 /// `COMMIT` whose read keeps failing would otherwise lose the verdict the job has already given.
 #[test]
-fn a_finished_job_with_nothing_left_to_read_completes_without_a_read() {
+fn a_finished_job_with_nothing_to_read_completes() {
     let select_schema = json!({"fields": [{"name": "value", "type": "INTEGER"}]});
     for (what, mode, statistics) in [
         (
@@ -281,7 +281,7 @@ fn a_finished_job_with_nothing_left_to_read_completes_without_a_read() {
 /// a schema `result_schema` requires. Finishing without one would lose them, so with no outage
 /// budget the rejection stands, rather than an empty result or a false "without a result schema".
 #[test]
-fn a_finished_job_still_waits_for_a_read_that_supplies_what_the_caller_needs() {
+fn a_finished_job_waits_for_rows_or_a_schema() {
     let statement = |statement_type| finished_with(&json!({"query": {"statementType": statement_type}}));
     for (what, mode, job) in [
         ("rows of a SELECT", ResultMode::Rows, statement("SELECT")),
@@ -314,7 +314,7 @@ fn a_finished_job_still_waits_for_a_read_that_supplies_what_the_caller_needs() {
 
 /// A job finished this way never reaches the read that normally publishes its cost.
 #[test]
-fn a_finished_job_completed_without_a_read_publishes_its_cost() {
+fn a_job_finished_without_a_read_publishes_its_cost() {
     let (endpoint, requests) = capture_requests(after_rejected_reads(finished_with(&json!({
         "query": {"statementType": "DELETE", "totalBytesProcessed": "42"}
     }))));
@@ -338,7 +338,7 @@ fn tracked_job(runtime: &SharedRuntime, endpoint: &str) -> (Arc<Cancellation>, O
 /// ending the wait would cancel it. So however the requests fail, the wait goes on, and a job that
 /// finishes is read without having been cancelled.
 #[test]
-fn a_wait_outlasts_failed_requests_and_leaves_the_job_alone() {
+fn a_wait_outlasts_failed_requests() {
     let complete = ok(json!({
         "jobComplete": true,
         "jobReference": {"projectId": "project", "jobId": "polled-job", "location": "EU"},
@@ -393,7 +393,7 @@ fn a_wait_outlasts_failed_requests_and_leaves_the_job_alone() {
 /// A job `jobs.get` reports unfinished needs no outage budget: nothing is known to be wrong, and
 /// the job's end bounds the wait.
 #[test]
-fn a_rejected_read_of_an_unfinished_job_keeps_waiting_without_an_outage_budget() {
+fn an_unfinished_job_is_waited_for_past_rejections() {
     for state in ["PENDING", "RUNNING"] {
         let mut responses = after_rejected_reads(job_in(state));
         responses.push(ok(json!({
@@ -413,7 +413,7 @@ fn a_rejected_read_of_an_unfinished_job_keeps_waiting_without_an_outage_budget()
 /// Giving up on an outage cannot tell the caller what the job did, so the error says that, and the
 /// operation's end still tries to stop the job.
 #[test]
-fn a_wait_that_gives_up_says_the_job_may_still_be_running() {
+fn an_abandoned_wait_says_the_job_may_still_run() {
     let mut responses = failed_round();
     responses.push(ok(json!({})));
     let (endpoint, requests) = capture_requests(responses);
@@ -452,7 +452,7 @@ fn a_wait_that_gives_up_says_the_job_may_still_be_running() {
 
 /// With no operation no job is registered, so nothing cancels it and the error cannot say so.
 #[test]
-fn a_wait_with_no_operation_does_not_claim_to_cancel_the_job() {
+fn an_abandoned_wait_claims_no_cancel_it_cannot_send() {
     let (outcome, _, _) = poll(failed_round());
 
     let Err(QueryFailure::Request(failure)) = outcome else {
@@ -507,7 +507,7 @@ fn a_final_rejection_ends_the_wait() {
 /// would report a successful query as failed, so it gets the completion poll's transient retries
 /// rather than a single attempt.
 #[test]
-fn a_transient_failure_of_the_verification_fetch_does_not_fail_a_successful_query() {
+fn a_transient_verification_failure_is_retried() {
     let (outcome, requests, metadata) = poll(vec![
         ok(json!({
             "jobComplete": true,
@@ -531,7 +531,7 @@ fn a_transient_failure_of_the_verification_fetch_does_not_fail_a_successful_quer
 /// rejection to fall back on: the HTTP-200 `errors` are reported unverified, never as success, and
 /// never reach the reissue loop.
 #[test]
-fn an_undecodable_verification_body_reports_the_unverified_errors() {
+fn an_unverified_failure_is_reported_but_not_rerun() {
     let (outcome, requests, _) = poll(vec![
         ok(json!({
             "jobComplete": true,
@@ -558,7 +558,7 @@ fn an_undecodable_verification_body_reports_the_unverified_errors() {
 }
 
 #[test]
-fn incomplete_warning_polls_same_default_location_job() {
+fn an_unfinished_jobs_warnings_are_not_a_failure() {
     let (endpoint, captured) = capture_requests(vec![
         ok(json!({
             "jobComplete": false,
@@ -591,7 +591,7 @@ fn incomplete_warning_polls_same_default_location_job() {
 /// `jobs.query` names it, and the completion poll then waits without rows, marking the result as
 /// one only Storage Read can return.
 #[test]
-fn a_row_too_large_for_any_response_leaves_the_rows_to_storage_read() {
+fn a_row_too_large_for_rest_is_left_to_storage_read() {
     let too_large = || (403, error_body("responseTooLarge", "exceeds max row limit"));
     let (endpoint, captured) = capture_requests(vec![
         too_large(),
@@ -627,7 +627,7 @@ fn a_row_too_large_for_any_response_leaves_the_rows_to_storage_read() {
 /// BigQuery's long-poll `timeoutMs`, so a mock answering `jobComplete:false` immediately must still
 /// take at least `MINIMUM_POLL_INTERVAL` per poll.
 #[test]
-fn instant_incomplete_answers_are_paced_rather_than_spun_on() {
+fn instant_incomplete_answers_are_paced() {
     let incomplete = json!({
         "jobComplete": false,
         "jobReference": {"projectId":"project","jobId":"job-1","location":"EU"},
@@ -657,7 +657,7 @@ fn instant_incomplete_answers_are_paced_rather_than_spun_on() {
 /// A complete response's `errors` may be warnings: a job that finished without an `errorResult`
 /// succeeded, whether or not the response carried a result schema.
 #[test]
-fn completed_warnings_are_verified_as_success_without_reissue() {
+fn a_completed_jobs_warnings_are_not_a_failure() {
     let reference = json!({"projectId":"project","jobId":"job-1","location":"EU"});
     let warnings = json!([{"reason":"backendError","message":"warning"}]);
     for has_schema in [true, false] {

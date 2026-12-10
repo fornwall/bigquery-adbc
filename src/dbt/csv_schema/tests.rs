@@ -78,7 +78,7 @@ fn declared_column_types_become_the_load_schema_exactly() {
 /// carries values up to about 5.79e38, which a declared `BIGNUMERIC(76, 38)` (38 integer digits)
 /// would refuse, so it loads as a plain BIGNUMERIC.
 #[test]
-fn undeclared_columns_take_the_type_their_arrow_type_implies() {
+fn undeclared_columns_take_their_arrow_type() {
     let extension_field = |name: &str, data_type: DataType, extension: &str| {
         Field::new(name, data_type, true).with_metadata(HashMap::from([(
             ARROW_EXTENSION_NAME_KEY.to_owned(),

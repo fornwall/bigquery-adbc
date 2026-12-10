@@ -228,7 +228,7 @@ fn a_stalled_token_service_costs_one_timeout() {
 /// metadata server, which means that there are none. Any other credential exists, so its failure
 /// to connect is an outage, and stays its own beneath an impersonation.
 #[test]
-fn a_failed_connection_means_a_missing_credential_only_for_adc() {
+fn only_adc_reads_a_failed_connection_as_missing() {
     use AuthenticationType as A;
 
     let layers = [

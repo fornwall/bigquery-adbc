@@ -20,7 +20,7 @@ fn clearing_the_ingest_target_keeps_the_sql_query() {
 }
 
 #[test]
-fn setting_a_sql_query_clears_the_whole_ingest_target() {
+fn a_query_clears_the_whole_ingest_target() {
     let mut statement = test_statement();
     set_option(&mut statement, OptionStatement::TargetTable, "events");
     set_option(&mut statement, OptionStatement::TargetCatalog, "fixture-project");
@@ -39,7 +39,7 @@ fn setting_a_sql_query_clears_the_whole_ingest_target() {
 /// dbt finalizes a python-model statement with a placeholder `SELECT 1`. Only that exact
 /// statement is discarded; any other replaces the operation.
 #[test]
-fn the_select_one_placeholder_finalizes_a_python_model_while_real_sql_replaces_it() {
+fn only_real_sql_replaces_a_python_model() {
     let bucket = BqOption::WriteGcsBucket;
     let mut statement = test_statement();
     set_option(&mut statement, bucket, "dbt-python");
@@ -88,7 +88,7 @@ fn the_select_one_placeholder_finalizes_a_python_model_while_real_sql_replaces_i
 }
 
 #[test]
-fn the_shared_batch_id_and_pooling_timeout_select_no_operation() {
+fn shared_python_model_options_select_no_operation() {
     let mut statement = test_statement();
     for (option, value) in [
         (BqOption::CreateBatchBatchId, "batch-0001"),
@@ -110,7 +110,7 @@ fn the_shared_batch_id_and_pooling_timeout_select_no_operation() {
 /// Selecting a python-model operation is what discards the placeholder, so the keys that do
 /// select one each keep a `SELECT 1` from reaching BigQuery.
 #[test]
-fn each_python_model_selector_finalizes_the_placeholder_and_rejects_a_result_schema() {
+fn each_python_model_selector_drops_the_placeholder() {
     for (option, value) in [
         (BqOption::WriteGcsBucket, "dbt-python"),
         (
@@ -137,7 +137,7 @@ fn each_python_model_selector_finalizes_the_placeholder_and_rejects_a_result_sch
 }
 
 #[test]
-fn python_model_execution_follows_precedence_as_selectors_are_cleared() {
+fn python_model_selectors_have_a_precedence() {
     use BqOption as Key;
 
     let mut statement = test_statement();
@@ -165,7 +165,7 @@ fn python_model_execution_follows_precedence_as_selectors_are_cleared() {
 /// A table metadata update neither clears nor is cleared by another operation's setters, so the
 /// pair is refused at execution, whichever was set first.
 #[test]
-fn a_table_metadata_update_cannot_be_combined_with_another_operation() {
+fn a_metadata_update_excludes_every_other_operation() {
     let authorization = r#"{"data-project.analytics.granted_view":[{"project":"data-project","dataset":"raw"}]}"#;
     for (option, value, family) in [
         (
@@ -241,7 +241,7 @@ fn a_table_metadata_update_cannot_be_combined_with_another_operation() {
 /// comment-only placeholder dbt 2.0 finalizes an option-only statement with is not a query,
 /// and still runs the update.
 #[test]
-fn a_table_metadata_update_cannot_be_combined_with_a_sql_query() {
+fn a_metadata_update_excludes_a_query() {
     let update = BqOption::UpdateDescription;
     for query_first in [true, false] {
         let mut statement = test_statement();
@@ -282,7 +282,7 @@ fn strips_trailing_statement_terminators() {
 /// GoogleSQL ends a line comment at a carriage return too, so a statement after one must reach
 /// BigQuery rather than be refused as comment-only text.
 #[test]
-fn a_line_comment_ends_at_a_carriage_return_or_a_newline() {
+fn a_line_comment_ends_at_either_line_break() {
     for query in ["-- c\rSELECT 1", "# c\rSELECT 1", "-- c\r\nSELECT 1", "# c\nSELECT 1"] {
         assert_eq!(skip_comments(query), "SELECT 1", "{query:?}");
     }

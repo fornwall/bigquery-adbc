@@ -353,7 +353,7 @@ mod tests {
     /// Exposed members share their Rust documentation, so it must exist and must not lean on
     /// rustdoc links, which Python would show as raw markup.
     #[test]
-    fn python_members_are_unique_and_documented_in_plain_text() {
+    fn python_members_are_unique_and_documented() {
         for enumeration in python_enums() {
             let mut names = std::collections::HashSet::new();
             let mut values = std::collections::HashSet::new();

@@ -47,7 +47,7 @@ fn canonical_job_metadata(schema: &Schema) -> Vec<(&str, &str)> {
 /// The durable job ID identifies the result even if the query response also carries a query ID.
 /// The job resource supplies the statement type omitted from the query response.
 #[test]
-fn result_schema_reports_the_durable_job_id_instead_of_the_query_id() {
+fn a_job_id_is_reported_before_a_query_id() {
     let (endpoint, requests) = capture_requests(vec![
         answer("job_abc", json!({"queryId": "query_abc", "totalRows": "0"})),
         job_resource("job_abc", &json!({"statementType": "SELECT"})),
@@ -66,7 +66,7 @@ fn result_schema_reports_the_durable_job_id_instead_of_the_query_id() {
 }
 
 #[test]
-fn a_jobless_result_reports_its_query_id_and_statistics_without_follow_up_requests() {
+fn a_jobless_result_reports_its_own_statistics() {
     let (endpoint, requests) = capture_requests(vec![ok(json!({
         "jobComplete": true,
         "queryId": "query_inline",
@@ -149,7 +149,7 @@ fn dml_result_schema_reports_the_affected_row_count() {
 /// result is described once for them, though the statement type is already known, and the
 /// completed job is authoritative over the earlier snapshot.
 #[test]
-fn a_polled_result_fetches_the_job_for_the_final_statistics() {
+fn a_polled_result_fetches_its_final_statistics() {
     let (endpoint, requests) = capture_requests(vec![
         ok(json!({
             "jobComplete": false,
@@ -196,7 +196,7 @@ fn a_polled_result_fetches_the_job_for_the_final_statistics() {
 /// PERMISSION_DENIED also disables Storage Read, since the same GET gates that path for every
 /// later query. No other failure may, or a transient one would push every later query onto REST.
 #[test]
-fn a_failed_job_fetch_leaves_the_result_readable_and_only_a_refusal_disables_storage_read() {
+fn a_failed_job_fetch_leaves_the_result_readable() {
     for (failure, disabled) in [
         (google_rejection(500, "INTERNAL", "", "backend error"), false),
         (google_rejection(404, "NOT_FOUND", "", "job not found"), false),

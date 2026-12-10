@@ -46,7 +46,7 @@ const EXCESS_SCALE: &str = "more fractional digits than its result column";
 /// whose delimiter position holds part of a multi-byte character or a NUL, since the parsers split
 /// on raw bytes.
 #[test]
-fn parses_bigquery_temporal_spellings_and_rejects_everything_else() {
+fn parses_only_bigquerys_temporal_spellings() {
     for (value, days) in [
         ("1970-01-01", 0),
         ("2000-02-29", 11_016),
@@ -269,7 +269,7 @@ fn parses_every_interval_sign_and_fraction() {
 }
 
 #[test]
-fn rejects_malformed_intervals_rather_than_decoding_them() {
+fn rejects_malformed_intervals() {
     for malformed in [
         "",
         "1-2 3",
@@ -294,7 +294,7 @@ fn rejects_malformed_intervals_rather_than_decoding_them() {
 }
 
 #[test]
-fn rejects_intervals_whose_components_leave_their_arrow_field() {
+fn rejects_intervals_arrow_cannot_hold() {
     // Years alone overflow the month count Arrow carries in an `i32`.
     for (value, expected) in [
         ("200000000-0 0 0:0:0", "months overflow i32"),
@@ -359,7 +359,7 @@ fn parses_numeric_spellings_at_their_arrow_scale() {
 }
 
 #[test]
-fn parses_decimals_at_maximum_precision_and_rejects_one_past_it() {
+fn parses_decimals_up_to_the_maximum_precision() {
     // NUMERIC's largest value: 29 whole and 9 fractional nines, 38 significant digits.
     let maximum = format!("{}.{}", "9".repeat(29), "9".repeat(9));
     let expected = 10_i128.pow(38) - 1;

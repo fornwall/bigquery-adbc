@@ -37,7 +37,7 @@ const GRANTED_VIEW: &str = "data-project.analytics.granted_view";
 /// A view mapped to no datasets is dropped while parsing, so it neither selects this operation
 /// nor deselects another one; a payload of only such views clears the option, as `{}` does.
 #[test]
-fn view_authorizations_round_trip_sorted_fully_qualified_and_deduplicated() {
+fn view_authorizations_read_back_in_canonical_form() {
     let mut statement = test_statement();
     assert_string_option(&statement, OPTION, None);
 
@@ -65,7 +65,7 @@ fn view_authorizations_round_trip_sorted_fully_qualified_and_deduplicated() {
 }
 
 #[test]
-fn malformed_payloads_are_rejected_before_execution_without_echoing_them() {
+fn malformed_payloads_are_rejected_without_echo() {
     const SECRET: &str = "authorize-view-secret-sentinel";
     let mut statement = test_statement();
     let accepted = payload("data-project.analytics.model", "data-project", "raw");
@@ -192,7 +192,7 @@ fn a_grant_appends_the_view_under_the_fetched_etag() {
 /// BigQuery canonicalizes a numeric view project before storing its grant. Repeating the grant
 /// must find that canonical entry without confusing a same-named view in another project.
 #[test]
-fn numeric_view_projects_are_resolved_before_comparing_or_appending_grants() {
+fn a_numeric_view_project_is_resolved_for_its_grant() {
     let canonical = json!({"tables": [{"tableReference": {"projectId": "data-project"}}]});
     let other_view = json!({"view": {
         "projectId": "another-project", "datasetId": "analytics", "tableId": "granted_view"
@@ -234,7 +234,7 @@ fn numeric_view_projects_are_resolved_before_comparing_or_appending_grants() {
 /// numeric names that cannot be resolved fail before changing any source dataset, and a denied
 /// lookup explains how to avoid the extra permission.
 #[test]
-fn a_numeric_view_project_must_resolve_to_a_canonical_one_before_any_grant() {
+fn an_unresolved_view_project_is_granted_nothing() {
     let unresolved = ["no canonical project ID"];
     let mut cases = vec![(
         (403, error_body("accessDenied", "view listing denied")),
@@ -326,7 +326,7 @@ fn precondition_failed() -> (u16, serde_json::Value) {
 /// A patch that lost the `If-Match` race re-reads the list and patches again under the fresh
 /// ETag, keeping the entry the other writer added.
 #[test]
-fn a_lost_etag_race_is_patched_again_under_the_fresh_etag() {
+fn a_lost_etag_race_is_patched_under_the_new_etag() {
     let (endpoint, captured) = capture_requests(vec![
         ok(json!({"etag": "stale-etag", "access": []})),
         precondition_failed(),
@@ -347,7 +347,7 @@ fn a_lost_etag_race_is_patched_again_under_the_fresh_etag() {
 /// A patch that may have applied unseen (a 503 or a lost answer) is not replayed: the re-read
 /// shows the view listed, so nothing more is sent.
 #[test]
-fn an_ambiguous_access_list_patch_is_confirmed_by_a_reread() {
+fn an_ambiguous_access_patch_is_confirmed_by_a_read() {
     let (endpoint, captured) = capture_requests(vec![
         ok(json!({"etag": "dataset-etag", "access": []})),
         (503, error_body("backendError", "Backend error.")),
@@ -395,7 +395,7 @@ fn a_grant_gives_up_after_bounded_rounds() {
 /// rejection applied nothing, so the patch is resent under the same ETag instead of failing the
 /// view model.
 #[test]
-fn a_rate_limited_access_list_patch_is_resent_under_the_same_etag() {
+fn a_rate_limited_access_patch_keeps_its_etag() {
     let (endpoint, captured) = capture_requests(vec![
         ok(json!({"etag": "dataset-etag", "access": []})),
         (

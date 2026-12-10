@@ -40,7 +40,7 @@ fn table_created() -> (u16, serde_json::Value) {
 /// name BigQuery cannot accept) without contacting BigQuery, and leaves the statement bound for
 /// the real ingest.
 #[test]
-fn dry_run_ingest_reports_schema_errors_locally_and_keeps_the_bound_data() {
+fn a_dry_run_ingest_checks_the_schema_locally() {
     for execute in EXECUTE_ENTRIES {
         let mut statement = dry_run_ingest_statement();
         statement.bind(int64_column("1invalid", vec![1])).unwrap();
@@ -62,7 +62,7 @@ fn dry_run_ingest_requires_bound_data() {
 /// Create is one atomic table insertion: it does not first read the target, and even an empty
 /// ingest reports 0 appended rows rather than the -1 that means "unknown".
 #[test]
-fn execute_reports_the_ingest_row_count_alongside_the_stream() {
+fn execute_reports_the_ingested_row_count() {
     let (endpoint, requests) = capture_requests(vec![table_created()]);
     let mut statement = empty_ingest_statement_at(&endpoint);
 
@@ -83,7 +83,7 @@ fn execute_reports_the_ingest_row_count_alongside_the_stream() {
 }
 
 #[test]
-fn create_ingest_maps_insert_conflict_to_already_exists() {
+fn creating_an_existing_table_is_already_exists() {
     let (endpoint, requests) = capture_requests(vec![google_rejection(
         409,
         "ALREADY_EXISTS",
@@ -101,7 +101,7 @@ fn create_ingest_maps_insert_conflict_to_already_exists() {
 /// Every mode but create inspects the target, validating an existing one and creating a missing
 /// one; a create dry run inspects it without inserting, and keeps the binding.
 #[test]
-fn ingest_modes_inspect_the_target_before_creating_a_missing_one() {
+fn all_modes_but_create_inspect_the_target() {
     let existing = ok(json!({
         "tableReference": {
             "projectId": "fixture-project",
@@ -141,7 +141,7 @@ fn ingest_modes_inspect_the_target_before_creating_a_missing_one() {
 /// An unqualified ingest target lands where an unqualified name in the statement's SQL
 /// resolves: the statement's default project and dataset shadow the connection's, as in Go.
 #[test]
-fn the_ingest_target_falls_back_to_the_statement_defaults() {
+fn an_ingest_target_takes_the_statement_defaults() {
     let (endpoint, requests) = capture_requests(vec![table_not_found()]);
     let mut statement = test_statement_at(&endpoint);
     set_option(&mut statement, BqOption::DefaultProjectId, "statement-project");
@@ -164,7 +164,7 @@ fn the_ingest_target_falls_back_to_the_statement_defaults() {
 /// A dry run of a CSV seed validates the seed's declared schema and nothing else, so a seed that
 /// can be gigabytes is opened but never read into memory.
 #[test]
-fn a_dry_run_csv_seed_validates_the_schema_without_reading_the_seed() {
+fn a_seed_dry_run_checks_its_schema_and_file() {
     let schema = Schema::new(vec![bigquery_typed(Field::new("id", DataType::Utf8, true), "int64")]);
     let encoded_schema = ipc_schema(&schema);
 

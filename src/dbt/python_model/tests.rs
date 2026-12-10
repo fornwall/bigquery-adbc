@@ -11,7 +11,7 @@ use crate::test_support::options::set_option;
 /// A half-configured operation stays selected, so that executing it names the option it is missing
 /// rather than a missing query.
 #[test]
-fn a_half_configured_operation_names_the_option_it_is_missing() {
+fn a_half_configured_operation_names_what_is_missing() {
     for (configured, missing) in [
         (&[Key::CreateBatchParent][..], Key::CreateBatchBatchYml),
         (&[Key::CreateBatchBatchYml], Key::CreateBatchParent),
@@ -48,7 +48,7 @@ fn a_half_configured_operation_names_the_option_it_is_missing() {
 /// These values reach the request path, and the region also the host, so one that would redirect
 /// the request is refused.
 #[test]
-fn resource_options_that_would_redirect_the_request_are_refused() {
+fn resource_options_cannot_redirect_the_request() {
     let key = Key::CreateBatchParent;
     let path = "projects/p/locations/eu";
     assert_eq!(resource_path(path, key).unwrap(), path);

@@ -236,7 +236,7 @@ fn decodes_exactly_the_two_bool_spellings() {
 
 /// A JSON number an INT64 column cannot hold is a value failure, not a shape mismatch.
 #[test]
-fn reports_non_integral_numbers_as_invalid_int64_values() {
+fn reports_numbers_an_int64_cannot_hold() {
     let table = table_schema([field_mode("number", "INTEGER", "REQUIRED")]);
     let schema = convert_schema(&table).unwrap();
 
@@ -340,7 +340,7 @@ fn decodes_unbounded_and_malformed_range_literals() {
 /// interface) naming the column, the row and the field path. A NULL STRUCT's REQUIRED fields are
 /// absent rather than NULL, so they are not refused.
 #[test]
-fn reports_a_null_in_a_required_column_or_field_by_its_row() {
+fn reports_a_null_in_a_required_field_by_its_row() {
     let schema = convert_schema(&table_schema([
         field_mode("id", "INTEGER", "REQUIRED"),
         TableFieldSchema {
@@ -402,7 +402,7 @@ fn preserves_struct_fields_by_position() {
 /// builder does unless finished fallibly. A panic crossing the ADBC FFI boundary aborts the
 /// caller's process; an error status does not.
 #[test]
-fn refuses_columns_that_would_overflow_32_bit_arrow_offsets() {
+fn refuses_columns_past_32_bit_offsets() {
     let limit = usize::try_from(i32::MAX).unwrap();
     check_offset_room(limit - 1, 1, "STRING").unwrap();
     check_offset_room(limit, 0, "STRING").unwrap();
@@ -430,7 +430,7 @@ fn refuses_columns_that_would_overflow_32_bit_arrow_offsets() {
 /// The wrong-shape message names the column and the JSON kinds, never the server-supplied value:
 /// one ARRAY cell can be megabytes.
 #[test]
-fn reports_wrong_value_shapes_by_kind_without_echoing_them() {
+fn reports_wrong_value_shapes_without_echoing_them() {
     let table = table_schema([
         field_mode("tags", "STRING", "REPEATED"),
         record("record", "RECORD", [field("id", "INT64")]),
@@ -518,7 +518,7 @@ fn rejects_range_bounds_outside_the_calendar() {
 /// validation at all. A rejection quotes both the 77-digit limit and the declared precision of 76
 /// the caller can act on.
 #[test]
-fn decodes_bignumeric_to_its_physical_extremes_and_refuses_past_them() {
+fn decodes_bignumeric_to_its_physical_extremes() {
     let maximum = "578960446186580977117854925043439539266.34992332820282019728792003956564819967";
     let minimum = "-578960446186580977117854925043439539266.34992332820282019728792003956564819968";
     let table = table_schema([field_mode("value", "BIGNUMERIC", "REQUIRED")]);
@@ -571,7 +571,7 @@ fn rejects_top_level_rows_with_missing_or_extra_cells() {
 }
 
 #[test]
-fn direct_conversion_observes_pipeline_cancellation_before_rows() {
+fn a_cancelled_conversion_yields_no_batch() {
     let schema = convert_schema(&table_schema([field("value", "INT64")])).unwrap();
     let cancellation = uncancelled();
     cancellation.cancel_local();
@@ -624,7 +624,7 @@ fn a_long_array_is_polled_for_cancellation() {
 /// nested field. The value itself stays out of the message (see
 /// `scalar_parse_failures_never_echo_values`).
 #[test]
-fn a_nested_decode_failure_names_the_column_the_row_and_the_field_path() {
+fn a_nested_decode_failure_names_the_field_path() {
     let table = table_schema([TableFieldSchema {
         mode: "REPEATED".to_owned(),
         ..record(

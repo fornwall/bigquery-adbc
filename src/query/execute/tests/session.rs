@@ -20,7 +20,7 @@ fn begin_in_new_session_at(endpoint: &str, location: Option<&str>) -> Result<Arc
 /// statement, so the poll that completes it is the only other request. Without a location, the
 /// job runs where BigQuery places it, and the poll goes there.
 #[test]
-fn one_job_creates_the_session_and_begins_its_transaction() {
+fn one_job_creates_the_session_and_transaction() {
     for location in [Some("EU"), None] {
         let placed = location.unwrap_or("US");
         let mut index = 0;
@@ -64,7 +64,7 @@ fn one_job_creates_the_session_and_begins_its_transaction() {
 /// job, whose resource names the session: the transaction is recovered rather than begun again in
 /// a second session.
 #[test]
-fn a_lost_answer_to_the_session_creating_begin_recovers_its_session() {
+fn a_lost_begin_answer_recovers_its_session() {
     let mut index = 0;
     let (endpoint, captured) = capture_requests_responding(4, move |request| {
         index += 1;

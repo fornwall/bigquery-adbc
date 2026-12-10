@@ -119,7 +119,7 @@ fn with_link(failure: adbc_core::error::Error) -> adbc_core::error::Error {
 /// driver's option; only the mode that sent the parameters knows which value to suggest. Sent
 /// without parameters, a `?` draws the same refusal, which only binding answers.
 #[test]
-fn a_refused_placeholder_style_names_the_parameter_mode_to_set() {
+fn a_refused_placeholder_names_the_mode_to_set() {
     let refused = |message: &str| crate::error::invalid_argument(message);
     let named = "invalidQuery: Named parameters are not supported at [1:8] (HTTP 400)";
     let positional = "invalidQuery: Positional parameters are not supported at [1:8] (HTTP 400)";
@@ -166,7 +166,7 @@ fn a_refused_placeholder_style_names_the_parameter_mode_to_set() {
 /// A `None` parameter arrives as an Arrow `Null` field and binds as a STRING NULL, which BigQuery's
 /// type refusals name without saying where the STRING came from; the driver names the field.
 #[test]
-fn a_type_refusal_names_the_untyped_null_field_it_came_from() {
+fn a_type_refusal_names_its_untyped_null_field() {
     let refusal = "Value has type STRING which cannot be inserted into column a, which has type \
                    INT64 at [1:30]";
     let failure = |status| crate::error::error(refusal, status);

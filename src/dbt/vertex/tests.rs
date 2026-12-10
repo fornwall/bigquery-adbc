@@ -75,7 +75,7 @@ fn job(state: &str) -> (u16, JsonValue) {
 /// last. The create has no request ID to deduplicate it by, so only a rate limit, which applied
 /// nothing, resends it.
 #[test]
-fn a_bigframes_model_runs_one_notebook_job_on_the_first_one_click_template() {
+fn a_bigframes_model_runs_one_notebook_job() {
     let (endpoint, captured) = capture_requests(vec![
         (503, error_body("backendError", "unavailable")),
         ok(json!({"nextPageToken": "first+/=&"})),
@@ -186,7 +186,7 @@ fn an_unanswered_create_says_the_job_may_have_started() {
 
 /// Polling a resource that is no job would find no `jobState` and might never end.
 #[test]
-fn an_operation_that_names_no_job_is_refused_without_polling() {
+fn an_operation_without_a_job_is_not_polled() {
     let operation = format!("{PARENT}/operations/op-1");
     let (endpoint, captured) = capture_requests(vec![ok(json!({"name": operation, "done": true}))]);
     let failure = templated(&endpoint).execute_update().unwrap_err();
@@ -198,7 +198,7 @@ fn an_operation_that_names_no_job_is_refused_without_polling() {
 /// it stops the job; afterwards Vertex AI has no method that does, so the error says the job may
 /// still be running instead of claiming it was asked to stop.
 #[test]
-fn an_expired_deadline_cancels_the_job_only_while_it_is_being_created() {
+fn a_deadline_cancels_only_a_job_being_created() {
     for (created, polled, cancelled, expected) in [
         (false, lro(false), true, "was asked to stop"),
         (true, job("JOB_STATE_RUNNING"), false, "may still be running"),
@@ -276,7 +276,7 @@ fn only_an_absent_or_null_job_state_reads_as_unspecified() {
 /// A named service account runs the notebook; otherwise the credentials' own, if they name one, and
 /// otherwise the template decides. A configured template ID is used without a listing.
 #[test]
-fn the_notebook_runs_as_the_configured_or_the_credentials_service_account() {
+fn the_notebook_service_account_has_a_default() {
     const EXPLICIT: &str = "notebooks@data-project.iam.gserviceaccount.com";
     // The mock is a plaintext endpoint, which credentials are sent to only when that is allowed.
     let service_account = || {

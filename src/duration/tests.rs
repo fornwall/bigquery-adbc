@@ -91,7 +91,7 @@ fn rejects_invalid_and_out_of_range_lifetimes() {
 }
 
 #[test]
-fn renders_whole_units_in_ascii_and_seconds_the_way_go_does() {
+fn renders_durations_that_parse_back() {
     assert_eq!(format_go_duration(Duration::ZERO), "0s");
     for (duration, expected) in [
         (Duration::from_nanos(1), "1ns"),

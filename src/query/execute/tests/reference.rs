@@ -39,7 +39,7 @@ fn failed_jobs_link_to_their_server_returned_location() {
 }
 
 #[test]
-fn polling_failures_link_to_the_known_job_but_submission_rejections_do_not() {
+fn only_a_failure_after_submission_links_to_a_job() {
     for polled in [false, true] {
         let mut responses = Vec::new();
         if polled {
@@ -67,7 +67,7 @@ fn polling_failures_link_to_the_known_job_but_submission_rejections_do_not() {
 /// On either route, later requests address the job by the location BigQuery returned (`US`), not
 /// the configured one (`us`).
 #[test]
-fn both_routes_keep_the_services_canonical_location_casing() {
+fn both_routes_use_the_location_bigquery_returns() {
     for priority in [QueryPriority::Interactive, QueryPriority::Batch] {
         let plan = plan_at(
             StatementQueryOptions {
@@ -129,7 +129,7 @@ fn both_routes_keep_the_services_canonical_location_casing() {
 /// jobs.insert echoes the requested project number, whereas jobs.query/getQueryResults resolve
 /// it to the project ID. Once resolved, later polls must address and verify that canonical ID.
 #[test]
-fn both_query_routes_follow_a_numeric_projects_canonical_identity() {
+fn both_routes_use_the_project_id_bigquery_returns() {
     for priority in [QueryPriority::Interactive, QueryPriority::Batch] {
         let mut plan = plan(StatementQueryOptions {
             priority,
@@ -196,7 +196,7 @@ fn both_query_routes_follow_a_numeric_projects_canonical_identity() {
 }
 
 #[test]
-fn jobs_query_reference_is_bound_to_the_request_but_default_location_is_optional() {
+fn a_query_answer_must_name_the_requested_project() {
     let mut default_location = QueryResponse::decode(
         br#"{"jobComplete":false,"jobReference":{"projectId":"project","jobId":"job"}}"#,
         "locationless response",

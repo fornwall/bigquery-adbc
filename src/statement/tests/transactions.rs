@@ -90,7 +90,7 @@ fn enabling_autocommit_commits_pending_manual_work() {
 /// statement before the caller's query runs. It leaves autocommit disabled and no session to end
 /// or reuse: the next statement begins in a new one.
 #[test]
-fn a_failed_session_creating_begin_fails_the_statement_before_its_query() {
+fn a_failed_begin_runs_no_query() {
     let (status, mut refusal) = google_rejection(400, "INVALID_ARGUMENT", "", "injected BEGIN failure");
     refusal["sessionInfo"] = json!({"sessionId": "mock-session"});
     for (answer, expected_status, expected) in [
@@ -114,7 +114,7 @@ fn a_failed_session_creating_begin_fails_the_statement_before_its_query() {
 /// A statement that cannot run for want of a project says so with the same status in manual-commit
 /// mode, where the failure comes from the `BEGIN` that would create the session, as in autocommit.
 #[test]
-fn a_manual_commit_statement_without_a_project_fails_as_in_autocommit() {
+fn a_missing_project_fails_alike_in_both_commit_modes() {
     let project = (crate::options::BigQueryDatabaseOption::ProjectId.into(), "".into());
     let mut connection =
         crate::test_support::driver::test_connection_with(crate::test_support::UNREACHABLE_ENDPOINT, [project]);
@@ -135,7 +135,7 @@ fn a_manual_commit_statement_without_a_project_fails_as_in_autocommit() {
 /// in flight still ends the session BigQuery creates. A cancel leaves the next statement to open a
 /// fresh session; a release leaves nothing to commit the transaction, so the statement reports it.
 #[test]
-fn interrupting_the_session_creating_begin_still_ends_the_session() {
+fn an_interrupted_begin_ends_its_session() {
     for release in [false, true] {
         let (request_seen, wait_for_request) = sync_channel(0);
         let (release_response, response_released) = sync_channel(0);
@@ -183,7 +183,7 @@ fn interrupting_the_session_creating_begin_still_ends_the_session() {
 /// Every execute refuses an ingest in manual-commit mode, before it looks for bound data. So does
 /// a dry run, which could only report this same failure.
 #[test]
-fn ingest_inside_a_transaction_is_rejected_by_every_execute_entrypoint() {
+fn ingest_is_refused_in_a_transaction() {
     for dry_run in [false, true] {
         for execute in EXECUTE_ENTRIES {
             let mut statement = test_statement();
@@ -203,7 +203,7 @@ fn ingest_inside_a_transaction_is_rejected_by_every_execute_entrypoint() {
 /// A read has nothing a later commit or rollback could appear to cover, so it runs where the
 /// option-only operations that change something are refused.
 #[test]
-fn a_dataset_location_lookup_runs_with_autocommit_disabled() {
+fn a_location_lookup_runs_in_a_transaction() {
     let (endpoint, captured) = capture_statements(vec![ok(json!({"location": "EU"}))]);
     let mut statement = test_statement_at(&endpoint);
     set_option(
@@ -220,7 +220,7 @@ fn a_dataset_location_lookup_runs_with_autocommit_disabled() {
 }
 
 #[test]
-fn empty_parameter_update_does_not_start_a_manual_transaction() {
+fn an_empty_binding_begins_no_transaction() {
     let mut statement = test_statement();
     statement.transaction.disable_autocommit().unwrap();
     statement.set_sql_query("INSERT dataset.table VALUES (?)").unwrap();
@@ -236,7 +236,7 @@ fn empty_parameter_update_does_not_start_a_manual_transaction() {
 /// job that names a session and asks for a new one. Each query entry point refuses before it
 /// begins the transaction or consumes the binding.
 #[test]
-fn session_creation_is_refused_inside_a_transaction_before_anything_runs() {
+fn create_session_is_refused_in_a_transaction() {
     let mut statement = test_statement();
     statement.transaction.disable_autocommit().unwrap();
     statement.set_sql_query("SELECT ?").unwrap();
@@ -264,7 +264,7 @@ fn session_creation_is_refused_inside_a_transaction_before_anything_runs() {
 }
 
 #[test]
-fn each_bound_transaction_boundary_starts_the_next_transaction() {
+fn a_bound_commit_or_rollback_begins_the_next() {
     for boundary in ["COMMIT", "ROLLBACK"] {
         for execute in EXECUTE_ENTRIES {
             let ended = completed_job("boundary", json!({"statementType": format!("{boundary}_TRANSACTION")}));
@@ -294,7 +294,7 @@ fn each_bound_transaction_boundary_starts_the_next_transaction() {
 }
 
 #[test]
-fn releasing_a_manual_connection_prevents_later_parameter_rows() {
+fn a_released_connection_runs_no_later_row() {
     let (endpoint, requests) = capture_statements(vec![select_answer(&["1"])]);
     let mut statement = statement_in_session(&endpoint, "bound-session");
     statement.set_sql_query("SELECT ? AS value").unwrap();
@@ -316,7 +316,7 @@ fn releasing_a_manual_connection_prevents_later_parameter_rows() {
 }
 
 #[test]
-fn a_lazy_parameter_row_joins_the_transaction_after_an_adbc_boundary() {
+fn a_lazy_row_joins_the_next_transaction() {
     use crate::transaction::FinishAction;
 
     for boundary in [FinishAction::Commit, FinishAction::Rollback] {
@@ -384,7 +384,7 @@ fn a_failed_or_unverified_script_blocks_later_queries() {
 /// ended it themselves. A rejected `jobs.query` names no job, and a job that failed to parse has no
 /// statement type.
 #[test]
-fn failed_sql_that_cannot_end_the_transaction_leaves_it_usable() {
+fn a_transaction_survives_sql_that_cannot_end_it() {
     for (sql, priority) in [
         ("SELEC 1", "INTERACTIVE"),
         (
@@ -423,7 +423,7 @@ fn failed_sql_that_cannot_end_the_transaction_leaves_it_usable() {
 /// Further SQL would commit by itself if the transaction had ended, and a statement whose outcome is
 /// unknown may still be running in it.
 #[test]
-fn a_failure_that_proves_too_little_blocks_later_queries() {
+fn an_unproven_failure_blocks_later_queries() {
     let rejected = || google_rejection(400, "INVALID_ARGUMENT", "invalidQuery", "refused");
     let denied = || google_rejection(403, "PERMISSION_DENIED", "accessDenied", "refused");
     for (sql, responses) in [
@@ -451,7 +451,7 @@ fn a_failure_that_proves_too_little_blocks_later_queries() {
 
 /// The statement type proves what the word in its SQL leaves open.
 #[test]
-fn a_confirmed_atomic_failure_leaves_the_transaction_usable() {
+fn a_transaction_survives_a_failed_single_statement() {
     let failure = json!({"reason": "invalidQuery", "message": "fails"});
     let (endpoint, requests) = capture_requests(vec![
         completed_job("select", json!({"statementType": "SELECT", "errors": [failure]})),

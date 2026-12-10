@@ -99,7 +99,7 @@ impl Load {
 }
 
 #[test]
-fn a_load_job_declares_its_schema_and_keeps_the_job_options() {
+fn a_load_job_has_its_schema_and_job_options() {
     let schema = TableSchema {
         fields: vec![TableFieldSchema {
             name: "id".to_owned(),
@@ -187,7 +187,7 @@ fn an_accepted_upload_is_polled_until_its_job_is_done() {
 /// An upload that may have created its job is reconciled by fetching that job, never by sending the
 /// media again.
 #[test]
-fn an_ambiguous_upload_is_reconciled_without_resending_the_media() {
+fn an_ambiguous_upload_is_not_sent_again() {
     let (endpoint, captured) = capture_requests(vec![
         (500, error_body("backendError", "later")),
         job("DONE", &json!({"load": {"outputRows": 7}})),

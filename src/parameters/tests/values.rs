@@ -26,7 +26,7 @@ fn assert_refused(array: ArrayRef, fragment: &str) {
 /// as ingest widens it, rather than being respelled by its shortest single-precision decimal
 /// (`0.1`), which is a different FLOAT64.
 #[test]
-fn float_values_spell_non_finite_values_and_keep_a_signed_zero() {
+fn floats_keep_non_finite_values_and_signed_zero() {
     for (value, expected) in [
         (f64::NAN, "NaN"),
         (f64::INFINITY, "Infinity"),
@@ -53,7 +53,7 @@ fn float_values_spell_non_finite_values_and_keep_a_signed_zero() {
 /// milliseconds, but a DATE has no time of day, so anything but an exact UTC midnight is refused
 /// rather than truncated.
 #[test]
-fn dates_and_times_are_bounded_by_bigquerys_calendar_and_a_day() {
+fn dates_and_times_stay_within_bigquerys_range() {
     for (days, expected) in [(-719_162, "0001-01-01"), (0, "1970-01-01"), (2_932_896, "9999-12-31")] {
         assert_renders(col(Date32Array::from(vec![days])), "DATE", expected);
     }
@@ -116,7 +116,7 @@ fn dates_and_times_are_bounded_by_bigquerys_calendar_and_a_day() {
 /// scaling and is refused by the calendar; nanoseconds span only 1677 to 2262, so both extremes
 /// bind.
 #[test]
-fn timestamps_round_down_to_microseconds_within_bigquerys_calendar() {
+fn timestamps_round_down_to_microseconds() {
     let utc = || Some(Arc::<str>::from("UTC"));
     for (micros, timezone, expected_type, expected) in [
         (-1, utc(), "TIMESTAMP", "1969-12-31T23:59:59.999999Z"),
@@ -154,7 +154,7 @@ fn timestamps_round_down_to_microseconds_within_bigquerys_calendar() {
 /// keeping a span's magnitude symmetric. A duration puts its whole span in the time component, as
 /// ingest does, so two days are 48 hours on both paths.
 #[test]
-fn intervals_and_durations_render_in_googlesql_interval_form() {
+fn intervals_and_durations_render_as_googlesql() {
     let day_time = |days, millis| col(IntervalDayTimeArray::from(vec![IntervalDayTime::new(days, millis)]));
     let month_day_nano = |months, days, nanos| {
         col(IntervalMonthDayNanoArray::from(vec![IntervalMonthDayNano::new(
@@ -296,7 +296,7 @@ fn bignumeric_parameters_accept_the_whole_i256_domain() {
 /// Base64 pads to a multiple of four characters, so a byte string's length modulo three picks the
 /// encoding's padding.
 #[test]
-fn bytes_parameters_encode_every_base64_padding_length() {
+fn bytes_encode_every_base64_padding_length() {
     for (bytes, expected) in [
         (&[][..], ""),
         (&[1][..], "AQ=="),
@@ -330,7 +330,7 @@ fn converts_dictionary_parameter_rows() {
 /// sizes) and BigQuery has one ARRAY. The shared conversions must read the same two elements from
 /// each, including a view whose rows sit out of order.
 #[test]
-fn every_arrow_list_layout_binds_the_same_array_parameter() {
+fn every_list_layout_binds_the_same_array() {
     let item = Arc::new(Field::new("item", DataType::Int64, true));
     let values = Arc::new(Int64Array::from(vec![3, 4, 1, 2])) as ArrayRef;
     let offsets = Arc::new(Int64Array::from(vec![1, 2, 3, 4])) as ArrayRef;
@@ -488,7 +488,7 @@ fn converts_nested_parameter_rows() {
 /// so a null child would reach the service as an empty value. Both offset layouts are covered
 /// because they address their child differently.
 #[test]
-fn array_parameters_reject_null_elements_in_either_layout() {
+fn arrays_reject_null_elements_in_either_layout() {
     let with_null_element: ArrayRef = Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(vec![
         Some(vec![Some(1)]),
         Some(vec![Some(2), None]),
@@ -624,7 +624,7 @@ fn array_parameters_reject_logical_null_elements() {
 /// the element or field within it, not the child array's position, because a positional binding's
 /// field names are arbitrary.
 #[test]
-fn nested_value_errors_name_the_parameter_index_the_element_and_the_field() {
+fn a_nested_error_names_its_element_and_field() {
     let overflowing = Arc::new(UInt64Array::from(vec![1, 2, 3, u64::MAX])) as ArrayRef;
     let nested_list = ListArray::new(
         Arc::new(Field::new("item", DataType::UInt64, true)),
@@ -663,7 +663,7 @@ fn nested_value_errors_name_the_parameter_index_the_element_and_the_field() {
 }
 
 #[test]
-fn preserves_empty_non_null_composite_parameter_values() {
+fn empty_arrays_and_structs_are_not_null() {
     let values = Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(vec![
         Some(Vec::<Option<i64>>::new()),
         None,

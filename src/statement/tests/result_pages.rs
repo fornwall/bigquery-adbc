@@ -103,7 +103,7 @@ fn read(partition: bool, too_large: Option<usize>, requests: usize) -> (Vec<i64>
 /// The first page's rows are kept and reading goes on from its token, so a refused read session
 /// neither loses nor repeats a row.
 #[test]
-fn a_refused_read_session_continues_after_the_first_page() {
+fn a_refused_read_session_goes_on_over_rest() {
     let every_row: Vec<_> = (0..i64::try_from(ROWS).unwrap()).collect();
 
     let (rows, failure, pages) = read(false, None, 3);

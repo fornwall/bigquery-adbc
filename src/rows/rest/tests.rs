@@ -74,7 +74,7 @@ fn decodes_nested_repeated_and_positional_records() {
 /// One row's width sizes the next row's cells; rows of differing widths check that the width is
 /// only a hint.
 #[test]
-fn a_page_decodes_rows_of_every_width_after_any_other_width() {
+fn rows_of_different_widths_share_a_page() {
     let page: RestRows = serde_json::from_str(
         r#"[
             {"f":[{"v":"a"},{"v":"b"},{"v":"c"}]},
@@ -133,7 +133,7 @@ fn decoder_errors_never_echo_cell_contents() {
 }
 
 #[test]
-fn deeply_nested_values_fail_at_the_json_recursion_limit() {
+fn deep_nesting_fails_at_the_json_recursion_limit() {
     let mut value = "null".to_owned();
     for _ in 0..256 {
         value = format!(r#"[{{"v":{value}}}]"#);
@@ -146,12 +146,12 @@ fn deeply_nested_values_fail_at_the_json_recursion_limit() {
 /// The inline string rides in space the heap variants already occupy; growing it past that would
 /// grow every cell of every page.
 #[test]
-fn a_rest_value_is_no_larger_than_its_heap_variants_require() {
+fn a_rest_value_stays_32_bytes() {
     assert_eq!(size_of::<RestValue>(), 32);
 }
 
 #[test]
-fn retained_bytes_include_nested_allocations_and_spare_capacity() {
+fn retained_bytes_include_nested_and_spare_capacity() {
     let mut text = String::with_capacity(128);
     text.push_str("short but heap allocated");
     let text_bytes = text.capacity();
@@ -175,7 +175,7 @@ fn retained_bytes_include_nested_allocations_and_spare_capacity() {
 }
 
 #[test]
-fn inline_and_heap_strings_preserve_utf8_escapes_and_boundaries() {
+fn inline_and_heap_strings_keep_their_text() {
     for text in [
         String::new(),
         "x".repeat(INLINE_CAPACITY - 1),

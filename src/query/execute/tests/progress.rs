@@ -5,7 +5,7 @@ use super::*;
 use crate::test_support::http::{capture_requests_responding, job_reference, ok};
 
 #[test]
-fn initial_and_polled_row_pages_wait_for_the_decode_permit() {
+fn row_pages_wait_for_the_decode_permit() {
     for (poll, row_count) in [(false, 1), (false, 1_024), (true, 1_024)] {
         let count = if poll { 2 } else { 1 };
         let (arrived, wait_for_page) = mpsc::sync_channel(0);
@@ -51,7 +51,7 @@ fn initial_and_polled_row_pages_wait_for_the_decode_permit() {
 /// A response that carries no rows is decoded without the permit, so a full conversion queue cannot
 /// hold up DML. A page BigQuery sends regardless is dropped.
 #[test]
-fn jobs_query_metadata_only_requests_no_rows_and_drops_an_unexpected_page() {
+fn a_response_without_rows_needs_no_decode_permit() {
     let (endpoint, captured) = capture_requests(vec![ok(json!({
         "jobComplete": true,
         "jobReference": {"projectId":"project","jobId":"query-1","location":"EU"},
@@ -80,7 +80,7 @@ fn jobs_query_metadata_only_requests_no_rows_and_drops_an_unexpected_page() {
 }
 
 #[test]
-fn natural_query_responses_publish_progress_without_an_extra_request() {
+fn every_response_publishes_its_progress() {
     let (poll_seen, wait_for_poll) = mpsc::sync_channel(0);
     let (release, released) = mpsc::sync_channel(0);
     let job = job_reference("project", "progress-job");

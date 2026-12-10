@@ -5,7 +5,7 @@ use crate::error::{DETAIL_JOB_ERROR_REASON, DETAIL_JOB_VERDICT};
 use crate::test_support::errors::unique_detail;
 
 #[test]
-fn a_failed_insert_carries_the_authoritative_job_error_reason() {
+fn a_failed_job_carries_its_error_reason() {
     let plan = plan(StatementQueryOptions {
         priority: QueryPriority::Batch,
         ..StatementQueryOptions::default()
@@ -58,7 +58,7 @@ fn request_errors_never_carry_a_job_error_reason() {
 }
 
 #[test]
-fn query_results_need_a_done_and_failed_job_to_carry_a_job_error_reason() {
+fn only_a_done_and_failed_job_gives_an_error_reason() {
     for (state, expected) in [
         ("DONE", Some(b"invalidQuery".as_slice())),
         ("RUNNING", None),
@@ -97,7 +97,7 @@ fn query_results_need_a_done_and_failed_job_to_carry_a_job_error_reason() {
 }
 
 #[test]
-fn an_insert_error_result_before_done_is_polled_without_a_job_failure_tag() {
+fn an_unfinished_job_gives_no_error_reason() {
     for state in ["PENDING", "RUNNING", ""] {
         let plan = plan(StatementQueryOptions {
             priority: QueryPriority::Batch,
@@ -120,7 +120,7 @@ fn an_insert_error_result_before_done_is_polled_without_a_job_failure_tag() {
 }
 
 #[test]
-fn a_failed_dry_run_does_not_claim_a_durable_job_failed() {
+fn a_failed_dry_run_gives_no_job_error_reason() {
     let (endpoint, captured) = capture_requests(vec![ok(json!({
         "status": {"state": "DONE", "errorResult": {"reason": "invalidQuery"}}
     }))]);

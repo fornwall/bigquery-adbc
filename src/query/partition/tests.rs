@@ -17,7 +17,7 @@ fn options(use_storage_read: bool, unordered_read: bool, prefetch: i64) -> Query
 /// The descriptor carries the creating statement's result options, so its partitions read the
 /// way its `ExecuteQuery` results would.
 #[test]
-fn partition_descriptors_round_trip_the_job_and_result_options() {
+fn a_descriptor_round_trips_its_job_and_options() {
     let reference = JobReference::new("billing-project", Some("europe-north1"), "adbc_job_123".to_owned());
     for options in [
         QueryResultOptions::default(),
@@ -37,7 +37,7 @@ fn partition_descriptors_round_trip_the_job_and_result_options() {
 }
 
 #[test]
-fn partition_descriptors_preserve_server_resolved_project_spellings() {
+fn a_descriptor_keeps_the_project_spelling() {
     for project in ["123456789012", "example.com:project", "FutureProjectSpelling"] {
         let reference = JobReference::new(project, Some("US"), "adbc_job_123".to_owned());
         let options = QueryResultOptions::default();

@@ -14,7 +14,7 @@ use crate::test_support::http::{capture_requests, error_body, ok};
 use crate::test_support::options::{assert_string_option, option_string, set_option, set_option_error};
 
 #[test]
-fn table_metadata_options_are_typed_sorted_atomic_and_secret_safe() {
+fn table_metadata_options_are_sorted_and_checked() {
     const SECRET: &str = "column-description-secret-sentinel";
     let mut statement = test_statement();
 
@@ -61,7 +61,7 @@ fn table_metadata_options_are_typed_sorted_atomic_and_secret_safe() {
 }
 
 #[test]
-fn dbt_column_metadata_update_applies_dotted_paths_and_preserves_the_schema() {
+fn a_column_update_keeps_the_rest_of_the_schema() {
     let (endpoint, captured) = capture_requests(vec![
         ok(json!({
             "etag": "must-not-be-sent-back",
@@ -176,7 +176,7 @@ fn dbt_column_metadata_update_applies_dotted_paths_and_preserves_the_schema() {
 /// comparison: sibling columns it keeps distinct get their own descriptions, and a spelling it
 /// folds onto a column describes that column.
 #[test]
-fn flexible_column_names_match_the_way_bigquery_folds_their_case() {
+fn column_names_match_as_bigquery_folds_case() {
     // (column, the payload path naming it)
     let cases = [
         ("\u{df}", "SS"),                                                 // ß, which BigQuery treats as SS

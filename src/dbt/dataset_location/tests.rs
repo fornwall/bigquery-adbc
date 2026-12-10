@@ -41,7 +41,7 @@ fn locations(reader: impl RecordBatchReader) -> Vec<String> {
 /// An existing dataset is one `location` row, a missing one none. `execute_update` reports an
 /// unknown count, as a query does.
 #[test]
-fn a_lookup_returns_one_row_for_an_existing_dataset_and_none_for_a_missing_one() {
+fn a_lookup_returns_a_row_only_if_the_dataset_exists() {
     let (endpoint, captured) = capture_requests(vec![
         ok(json!({"location": "us-west1"})),
         missing_dataset(),
@@ -94,7 +94,7 @@ fn other_rejections_are_errors() {
 }
 
 #[test]
-fn malformed_payloads_are_rejected_when_set_without_echoing_them() {
+fn malformed_payloads_are_rejected_when_set() {
     const SECRET: &str = "get-location-secret-sentinel";
     let mut statement = test_statement();
     set_option(&mut statement, OPTION, PAYLOAD);
@@ -130,7 +130,7 @@ fn malformed_payloads_are_rejected_when_set_without_echoing_them() {
 /// BigQuery answers `Not found: Dataset` for an ID it could never hold, so the lookup leaves that
 /// verdict to it instead of holding the name to BigQuery's naming rules.
 #[test]
-fn a_dataset_id_outside_bigquerys_naming_rules_is_looked_up() {
+fn an_unusual_dataset_id_is_looked_up() {
     let (endpoint, captured) = capture_requests(vec![missing_dataset()]);
     let mut statement = test_statement_at(&endpoint);
     set_option(
@@ -149,7 +149,7 @@ fn a_dataset_id_outside_bigquerys_naming_rules_is_looked_up() {
 }
 
 #[test]
-fn the_payload_reads_back_as_set_and_clearing_it_leaves_no_query() {
+fn the_lookup_reads_back_until_it_is_cleared() {
     let mut statement = test_statement();
     assert_string_option(&statement, OPTION, None);
 
@@ -167,7 +167,7 @@ fn the_payload_reads_back_as_set_and_clearing_it_leaves_no_query() {
 /// The lookup is the only option-only operation with rows to describe, which it does without a
 /// request, and those rows have no job for a partition to read back.
 #[test]
-fn only_the_lookup_has_a_result_schema_and_it_cannot_be_partitioned() {
+fn only_the_lookup_has_a_result_schema() {
     let mut statement = test_statement();
     set_option(&mut statement, OPTION, PAYLOAD);
     let schema = statement.execute_schema().unwrap();

@@ -88,7 +88,7 @@ fn assert_cancelled(failure: ArrowError) {
 }
 
 #[test]
-fn a_resident_result_reports_invalid_cells_on_iteration_once() {
+fn a_resident_result_reports_an_invalid_cell_once() {
     let execution = offline_execution();
     let complete = integer_result(&["private-invalid-integer"]);
 
@@ -101,7 +101,7 @@ fn a_resident_result_reports_invalid_cells_on_iteration_once() {
 }
 
 #[test]
-fn results_either_side_of_the_resident_limit_keep_every_row() {
+fn the_resident_limit_loses_no_row() {
     let execution = offline_execution();
     for row_count in [1, 32, 33] {
         let values = (0..row_count).map(|value| value.to_string()).collect::<Vec<_>>();
@@ -115,7 +115,7 @@ fn results_either_side_of_the_resident_limit_keep_every_row() {
 }
 
 #[test]
-fn a_wide_resident_row_without_a_page_token_remains_readable() {
+fn a_wide_row_at_hand_is_readable() {
     let execution = offline_execution();
     let value = "x".repeat(8 * 1024);
     let body = json!({
@@ -134,7 +134,7 @@ fn a_wide_resident_row_without_a_page_token_remains_readable() {
 }
 
 #[test]
-fn a_resident_result_reports_cancellation_before_or_after_its_batch_once() {
+fn a_resident_result_reports_a_cancel_once() {
     let execution = offline_execution();
     for after_batch in [false, true] {
         let cancellation = Cancellation::new(execution.runtime.clone(), execution.state.clone(), "statement");
@@ -155,7 +155,7 @@ fn a_resident_result_reports_cancellation_before_or_after_its_batch_once() {
 }
 
 #[test]
-fn a_resident_result_waiting_for_the_shared_conversion_permit_can_be_cancelled() {
+fn a_wait_for_the_conversion_permit_can_be_cancelled() {
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -223,7 +223,7 @@ fn a_transient_failure_describing_the_job_is_retried() {
 }
 
 #[test]
-fn empty_results_keep_metadata_and_empty_pages_follow_their_token() {
+fn an_empty_page_follows_its_token() {
     let runtime = crate::runtime::new_runtime().unwrap();
     for paginated in [false, true] {
         let (endpoint, server) =
@@ -332,7 +332,7 @@ fn only_further_pages_justify_a_storage_read() {
 /// A result with a row too large for any REST response is not an empty result: without
 /// Storage Read it fails, saying how to read it.
 #[test]
-fn a_result_too_large_for_rest_fails_without_storage_read() {
+fn a_result_too_large_for_rest_needs_storage_read() {
     let mut execution = offline_execution();
     execution.result_options.use_storage_read = false;
     let mut complete = completed(
@@ -368,7 +368,7 @@ fn a_result_too_large_for_rest_keeps_the_refusal() {
 }
 
 #[test]
-fn a_select_identified_by_job_metadata_requires_a_result_schema() {
+fn a_select_takes_its_schema_from_either_response() {
     let runtime = crate::runtime::new_runtime().unwrap();
     for (query_schema, job_schema) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut job = json!({
@@ -441,7 +441,7 @@ fn a_result_is_read_over_further_rest_pages() {
 /// A narrow first page cannot predict a later row's width. The entire result must come from
 /// Storage Read before the first REST row is emitted.
 #[test]
-fn a_paginated_result_uses_storage_read_before_emitting_any_rest_rows() {
+fn storage_read_is_chosen_before_any_rest_row() {
     use arrow_array::RecordBatch;
 
     use crate::test_support::grpc::{MockPlan, StorageMock, ipc_messages};
@@ -552,7 +552,7 @@ fn read_through_storage_read(statistics: &serde_json::Value) -> (usize, crate::t
 /// job's end. A job reporting no end reads the table as it is. `crate::diag`'s tests run this one
 /// for the event it writes.
 #[test]
-fn a_storage_read_reads_the_result_table_as_of_the_jobs_end() {
+fn a_storage_read_reads_the_table_as_the_job_left_it() {
     for (statistics, snapshot) in [
         (json!({"endTime": "1794392829005"}), Some((1_794_392_829, 5_000_000))),
         (json!({}), None),

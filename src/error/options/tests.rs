@@ -2,7 +2,7 @@ use super::*;
 use adbc_core::error::Status;
 
 #[test]
-fn a_refused_setter_is_not_implemented_and_a_getter_not_found() {
+fn a_setter_is_not_implemented_and_a_getter_not_found() {
     for key in [
         "bigquery.auth_typ",
         "bigquery.query.priority",
@@ -58,7 +58,7 @@ fn an_unknown_option_gets_a_suggestion_or_orientation() {
 
 /// An alias counts too: the caller's mistake is the object.
 #[test]
-fn an_option_of_another_object_is_answered_with_that_object() {
+fn an_option_of_another_object_names_that_object() {
     for (kind, key, owner) in [
         ("database", "bigquery.query.priority", "a BigQuery statement"),
         ("connection", "bigquery.auth_type", "a BigQuery database"),

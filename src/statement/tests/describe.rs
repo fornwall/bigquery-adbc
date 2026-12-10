@@ -111,7 +111,7 @@ fn an_unbound_statement_can_be_described() {
 }
 
 #[test]
-fn parameterless_queries_have_an_empty_parameter_schema() {
+fn a_query_without_parameters_has_an_empty_schema() {
     let (endpoint, requests) = capture_requests(vec![dry_run_answer(json!({"statementType": "SELECT"}))]);
     let mut statement = test_query_at(&endpoint, "SELECT 1");
     statement.prepare().unwrap();

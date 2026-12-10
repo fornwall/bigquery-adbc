@@ -158,7 +158,7 @@ fn seed_statement(
 
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
-fn loads_dbt_csv_seeds_atomically_with_bigquery_csv_semantics() {
+fn loads_csv_seeds_atomically() {
     let table = scratch_table("csv_seed");
     let _drop_table = DropTable::table(&table);
     let mut connection = connect_with_dataset_at("US");
@@ -235,7 +235,7 @@ fn loads_dbt_csv_seeds_atomically_with_bigquery_csv_semantics() {
 /// but a multipart upload with an empty media part still has to create the table.
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
-fn seeds_bigquery_reads_without_rows_or_with_a_byte_order_mark() {
+fn seeds_without_rows_or_with_a_byte_order_mark() {
     let table = scratch_table("csv_seed_edges");
     let _drop_table = DropTable::table(&table);
     let mut connection = connect_with_dataset_at("US");
@@ -400,7 +400,7 @@ fn copies_partitions_and_tables_without_running_a_query() {
 /// briefly still return the old one, so an update guarded by `If-Match` failed in that window.
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
-fn updates_a_materialized_view_description_during_its_initial_refresh() {
+fn describes_a_materialized_view_while_it_refreshes() {
     let project = project();
     const DESCRIPTION: &str = "Documented while the initial refresh runs.";
     let base = scratch_table("mv_description_base");
@@ -445,7 +445,7 @@ fn updates_a_materialized_view_description_during_its_initial_refresh() {
 /// which the driver looks up rather than requiring `bigquery.location`.
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
-fn seeds_and_copies_without_a_location_run_where_the_dataset_is() {
+fn unlocated_seeds_and_copies_run_at_the_dataset() {
     let ([seeded, copied], _drop_tables) = scratch_tables(["unlocated_seed", "unlocated_copy"]);
     let mut connection = connect_with_dataset();
     let csv = TempFile::new(&format!("{seeded}.csv"), SEED_CSV);
@@ -668,7 +668,7 @@ fn writes_a_dbt_python_model_source_to_cloud_storage() {
 /// exists.
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch bucket"]
-fn a_bucket_the_caller_cannot_write_to_reports_the_cloud_storage_status() {
+fn an_unwritable_bucket_reports_the_storage_status() {
     crate::backend::require_real_bigquery();
     let bucket = scratch_table("write_gcs_missing").replace('_', "-");
     let mut statement = gcs_upload(

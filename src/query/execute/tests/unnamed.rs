@@ -89,7 +89,7 @@ fn a_replayed_commit_ends_the_transaction() {
 /// A RUNNING `jobs.insert` answer already names the statement type, which the poll that completes
 /// it does not, so no `jobs.get` is needed.
 #[test]
-fn an_inserted_commit_ends_the_transaction_from_its_running_answer() {
+fn a_running_commit_job_ends_the_transaction() {
     let mut index = 0;
     let (endpoint, captured) = capture_requests_responding(2, move |request| {
         index += 1;

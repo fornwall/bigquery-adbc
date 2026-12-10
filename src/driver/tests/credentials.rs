@@ -13,7 +13,7 @@ use crate::test_support::options::{option_string, set_option, set_option_error};
 /// either (a cached `ClientConfiguration`, a resolved token) would leak it from every
 /// connection.
 #[test]
-fn a_connection_keeps_its_credential_out_of_debug_output() {
+fn a_connection_hides_its_credential_in_debug() {
     let database = database_with(&[
         (Key::ProjectId, "fixture-project"),
         (Key::AuthenticationType, "json_credential_string"),

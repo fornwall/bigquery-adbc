@@ -136,7 +136,7 @@ mod tests {
             child.env_remove(LOG_LEVEL).args([
                 "--exact",
                 "query::reader::tests::a_result_is_read_over_further_rest_pages",
-                "query::reader::tests::a_storage_read_reads_the_result_table_as_of_the_jobs_end",
+                "query::reader::tests::a_storage_read_reads_the_table_as_the_job_left_it",
             ]);
             if let Some(value) = value {
                 child.env(LOG_LEVEL, value);

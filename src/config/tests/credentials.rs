@@ -15,7 +15,7 @@ const EMAIL: &str = "dbt-runner@data-project.iam.gserviceaccount.com";
 const FILE_LIMIT: usize = 1024 * 1024;
 
 #[test]
-fn the_execution_principal_is_the_one_the_credentials_name() {
+fn the_execution_principal_comes_from_the_credentials() {
     const IAM: &str = "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/";
     const TARGET: &str = "target@data-project.iam.gserviceaccount.com";
     const OUTER: &str = "outer@data-project.iam.gserviceaccount.com";
@@ -153,7 +153,7 @@ fn unusable_credentials_are_explained_but_not_echoed() {
 }
 
 #[test]
-fn unusable_ambient_credentials_are_explained_but_not_echoed() {
+fn unusable_ambient_credentials_are_not_echoed() {
     let wrong_type = TemporaryFile::new("ambient-wrong-type", r#"{"type":"secret"}"#);
     let not_json = TemporaryFile::new("ambient-not-json", "secret");
     for (path, fact) in [
@@ -176,7 +176,7 @@ fn unusable_ambient_credentials_are_explained_but_not_echoed() {
 }
 
 #[test]
-fn a_configuration_keeps_its_credential_out_of_debug_output() {
+fn a_configuration_hides_its_credential_in_debug() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
     let configuration = ClientConfiguration::build(&json_credentials(service_account_json(EMAIL))).unwrap();
@@ -278,7 +278,7 @@ fn a_uri_cannot_supply_a_document_that_runs_a_command() {
 /// The auth library reads a subject-token file whole at every token request, so one that a URI names
 /// has to be small and regular.
 #[test]
-fn a_uri_document_can_only_read_a_small_subject_token_file() {
+fn a_uri_document_reads_only_a_small_token_file() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
     let at_limit = TemporaryFile::new("subject-token-at-limit", "t".repeat(FILE_LIMIT));

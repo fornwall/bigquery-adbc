@@ -71,7 +71,7 @@ fn a_partition_copy_submits_one_job_and_reports_its_rows() {
 /// `jobs.insert` may answer without the reference it accepted; the driver then fetches the job it
 /// named itself, which this server only knows from that POST.
 #[test]
-fn an_answer_that_names_no_job_is_reconciled_without_resubmitting() {
+fn an_answer_without_a_job_is_not_submitted_again() {
     let mut submitted = JsonValue::Null;
     let (endpoint, server) = capture_requests_responding(2, move |request| {
         if submitted.is_null() {
@@ -96,7 +96,7 @@ fn an_answer_that_names_no_job_is_reconciled_without_resubmitting() {
 }
 
 #[test]
-fn copy_options_resolve_defaults_and_yield_only_to_real_sql() {
+fn copy_options_resolve_and_yield_to_real_sql() {
     let mut statement = test_statement();
     assert_eq!(option_string(&statement, Key::CopyTableWriteDisposition), "WRITE_EMPTY");
 

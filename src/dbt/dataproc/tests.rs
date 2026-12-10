@@ -98,7 +98,7 @@ fn a_serverless_model_creates_one_batch_and_waits_for_it() {
 
 /// The project and region stay in the path they are bound to.
 #[test]
-fn a_cluster_model_submits_one_pyspark_job_and_waits_for_it() {
+fn a_cluster_model_runs_one_pyspark_job() {
     let done = json!({"name": JOB_OPERATION, "done": true, "response": {"status": {"state": "DONE"}}});
     let (endpoint, captured) = capture_requests(vec![running(JOB_OPERATION), ok(done)]);
 
@@ -126,7 +126,7 @@ fn a_cluster_model_submits_one_pyspark_job_and_waits_for_it() {
 }
 
 #[test]
-fn a_malformed_batch_document_is_rejected_without_echoing_it() {
+fn a_malformed_batch_document_is_not_echoed() {
     const SECRET: &str = "create-batch-secret-sentinel";
     for document in [
         format!("{{{SECRET}"),
@@ -195,7 +195,7 @@ fn an_expired_pooling_timeout_cancels_the_batch() {
 /// A refused or unreadable poll ends the wait but says nothing about the submission, so nothing is
 /// cancelled and the error names what may still be running.
 #[test]
-fn a_fatal_poll_answer_says_the_submission_may_still_be_running() {
+fn a_fatal_poll_says_the_job_may_still_run() {
     for (submission, operation, poll, status) in [
         (
             Submission::Batch,
@@ -219,7 +219,7 @@ fn a_fatal_poll_answer_says_the_submission_may_still_be_running() {
 }
 
 #[test]
-fn a_refused_submission_names_where_it_was_sent_and_is_not_resent() {
+fn a_refused_submission_is_not_sent_again() {
     let denied = (403, error_body("accessDenied", "the API is disabled"));
     for (submission, target) in [
         (
@@ -238,7 +238,7 @@ fn a_refused_submission_names_where_it_was_sent_and_is_not_resent() {
 /// Dataproc answers a repeated request ID with the operation the first request started, so a
 /// submission whose answer was lost or cannot be read is resent unchanged.
 #[test]
-fn a_submission_without_a_readable_answer_is_resent_under_its_request_id() {
+fn an_unanswered_submission_keeps_its_request_id() {
     // Valid to the mock, which serializes it, but past the decoder's recursion limit.
     let unreadable = (0..200).fold(json!(0), |value, _| json!([value]));
     let done = json!({"name": JOB_OPERATION, "done": true, "response": {"status": {"state": "DONE"}}});

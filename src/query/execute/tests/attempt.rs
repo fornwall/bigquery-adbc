@@ -5,7 +5,7 @@ use super::*;
 /// A transport failure can lose the response to a `jobs.query` BigQuery accepted; its replay then
 /// gets 409 `duplicate` naming the job, whose results the query reads instead of failing.
 #[test]
-fn a_replayed_jobs_query_reads_the_job_its_first_attempt_created() {
+fn a_replayed_query_reads_its_first_attempts_job() {
     let (endpoint, captured) = capture_requests(vec![
         (503, error_body("backendError", "lost")),
         (409, error_body("duplicate", "Already Exists: Job project:EU.job_first")),
@@ -57,7 +57,7 @@ fn a_needed_job_reference_must_be_returned() {
 }
 
 #[test]
-fn dry_insert_without_location_is_synchronous_and_does_not_invent_a_job() {
+fn a_dry_run_names_no_job() {
     let (endpoint, captured) = capture_requests(vec![ok(json!({
         "configuration":{"dryRun":true},
         "jobReference":{"projectId":"project","location":"US"},
@@ -76,7 +76,7 @@ fn dry_insert_without_location_is_synchronous_and_does_not_invent_a_job() {
 }
 
 #[test]
-fn non_dry_insert_requires_and_uses_the_exact_caller_job_id() {
+fn an_inserted_job_is_read_by_the_id_it_was_given() {
     let plan = plan(StatementQueryOptions {
         priority: QueryPriority::Batch,
         reservation: Some(Arc::from("projects/project/locations/EU/reservations/analytics")),
@@ -121,7 +121,7 @@ fn non_dry_insert_requires_and_uses_the_exact_caller_job_id() {
 }
 
 #[test]
-fn running_insert_preserves_the_session_its_result_poll_cannot_return() {
+fn a_running_job_gives_its_session_but_no_cost() {
     let plan = plan(StatementQueryOptions {
         priority: QueryPriority::Batch,
         create_session: true,
@@ -157,7 +157,7 @@ fn running_insert_preserves_the_session_its_result_poll_cannot_return() {
 }
 
 #[test]
-fn dry_insert_requires_a_done_status() {
+fn a_dry_run_must_be_done() {
     let (endpoint, captured) = capture_requests(vec![ok(
         json!({"configuration":{"dryRun":true},"status":{"state":"RUNNING"}}),
     )]);
@@ -169,7 +169,7 @@ fn dry_insert_requires_a_done_status() {
 /// A job stopped by `bigquery.query.job_timeout` is a TIMEOUT naming the option; a `stopped` job
 /// someone cancelled stays CANCELLED.
 #[test]
-fn a_job_the_job_timeout_stopped_is_a_timeout_naming_the_option() {
+fn a_job_timeout_is_a_timeout_naming_the_option() {
     for (message, expected) in [
         (
             "Job execution was cancelled: Job timed out after 2 sec",

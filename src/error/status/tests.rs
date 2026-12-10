@@ -15,7 +15,7 @@ fn bare_http(code: u16) -> GoogleError {
 }
 
 #[test]
-fn generated_transport_failures_report_io_with_their_cause() {
+fn a_generated_client_failure_is_io_with_its_cause() {
     for source in [
         GoogleError::connect("connection refused"),
         GoogleError::io("connection reset"),
@@ -36,7 +36,7 @@ fn generated_transport_failures_report_io_with_their_cause() {
 /// the service decided it, and the statuses upstream recommends retrying for these APIs, but
 /// never the driver's own `CANCELLED` or a verdict on the request.
 #[test]
-fn a_storage_call_is_retried_only_when_no_verdict_was_reached() {
+fn a_storage_call_is_retried_only_without_a_verdict() {
     for source in [
         GoogleError::connect("connection refused"),
         GoogleError::io("connection reset"),
@@ -71,7 +71,7 @@ fn a_storage_call_is_retried_only_when_no_verdict_was_reached() {
 }
 
 #[test]
-fn exhausted_retries_keep_the_last_attempts_status_and_details() {
+fn exhausted_retries_report_the_last_attempt() {
     for source in [
         (|| service(Code::Unavailable)) as fn() -> GoogleError,
         || service(Code::Cancelled),
@@ -179,7 +179,7 @@ fn bigquery_reasons_map_to_honest_statuses() {
 /// [`bigquery_reason_status`], so callers can retry with a new job. `timeout` and `resourceInUse`
 /// also keep their job statuses, because a rejected completion read reports the job's own reason.
 #[test]
-fn a_rejection_reports_what_its_reason_and_code_together_earn() {
+fn a_rejections_reason_and_code_decide_its_status() {
     for (reason, code, expected) in [
         ("accessDenied", 403, Status::Unauthorized),
         ("billingNotEnabled", 403, Status::Unauthorized),
@@ -242,7 +242,7 @@ fn a_rejection_reports_what_its_reason_and_code_together_earn() {
 }
 
 #[test]
-fn bigquerys_nonstandard_cancelled_response_maps_narrowly() {
+fn only_http_499_is_a_cancellation() {
     let cancelled = reqwest::StatusCode::from_u16(499).unwrap();
     assert_eq!(http_status(cancelled), Status::Cancelled);
     assert_eq!(service_status(cancelled, Some("stopped")), Status::Cancelled);
@@ -258,7 +258,7 @@ fn bigquerys_nonstandard_cancelled_response_maps_narrowly() {
 /// A generated client's failure reports the number it was classified from: the HTTP status when
 /// the transport reported one, otherwise the `google.rpc.Code`.
 #[test]
-fn a_service_failure_reports_the_number_its_status_was_decided_from() {
+fn the_vendor_code_is_what_decided_the_status() {
     let grpc = google_error(
         "failed to append rows",
         GoogleError::service(
@@ -320,7 +320,7 @@ fn the_typed_and_numeric_code_tables_agree() {
 /// A Storage API not enabled in the project is refused with `PERMISSION_DENIED` and an
 /// `ErrorInfo` reason `SERVICE_DISABLED`: a precondition of the project, not a missing grant.
 #[test]
-fn a_disabled_storage_api_is_a_precondition_rather_than_a_denial() {
+fn a_disabled_storage_api_is_not_a_denial() {
     let refusal = |reason: &str| {
         GoogleError::service(
             GoogleStatus::default()
@@ -347,7 +347,7 @@ fn a_disabled_storage_api_is_a_precondition_rather_than_a_denial() {
 /// `Display for reqwest::Error` names only the request kind and URL, so refused connections, bad
 /// certificates and DNS failures read alike. The underlying cause must reach the message.
 #[test]
-fn a_transport_failure_names_the_cause_under_reqwests_own_wording() {
+fn a_transport_failure_names_its_underlying_cause() {
     // Port 1 refuses the connection at once. Do not bind and release a port instead: a released
     // port returns to the ephemeral pool, and a parallel test's mock listener can take it and
     // answer (consuming that mock's staged response). Port 1 is below every platform's ephemeral
@@ -389,7 +389,7 @@ fn detail(value: &serde_json::Value) -> StatusDetails {
 /// already reports, keyed by the type name protobuf's own descriptors report and valued with the
 /// ProtoJSON a caller can decode. Repeated types stay separate entries, in the service's order.
 #[test]
-fn a_service_failure_forwards_every_status_detail_under_its_type_name() {
+fn every_status_detail_is_forwarded_by_type_name() {
     let sent = [
         serde_json::json!({
             "@type": "type.googleapis.com/google.rpc.ErrorInfo",
@@ -459,7 +459,7 @@ fn a_service_failure_forwards_every_status_detail_under_its_type_name() {
 /// A type outside `google.rpc` is forwarded under its own name. An untyped detail cannot be
 /// decoded, so it is dropped rather than given an invented key.
 #[test]
-fn an_unrecognized_detail_type_is_forwarded_and_an_untyped_one_skipped() {
+fn only_an_untyped_status_detail_is_skipped() {
     let storage_error = serde_json::json!({
         "@type": "type.googleapis.com/google.cloud.bigquery.storage.v1.StorageError",
         "code": "STREAM_NOT_FOUND",

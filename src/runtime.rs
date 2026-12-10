@@ -223,7 +223,7 @@ mod tests {
     }
 
     #[test]
-    fn result_conversion_limit_is_shared_across_the_driver_runtime() {
+    fn the_conversion_limit_is_shared_by_the_runtime() {
         let runtime = new_runtime_with_result_conversion_concurrency(2).unwrap();
         let permits = runtime.result_conversion_permits.clone();
         let first = permits.try_acquire_owned().unwrap();
@@ -236,7 +236,7 @@ mod tests {
     }
 
     #[test]
-    fn bounded_result_work_runs_off_the_calling_executor_thread() {
+    fn bounded_work_runs_off_the_calling_thread() {
         let runtime = new_runtime_with_result_conversion_concurrency(1).unwrap();
         let caller = std::thread::current().id();
         let permit = runtime.result_conversion_permits.clone().try_acquire_owned().unwrap();

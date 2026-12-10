@@ -4,7 +4,7 @@ use super::{ProjectIdentifier, validate_dataset_id, validate_table_id};
 use crate::test_support::errors::{assert_message, assert_message_omits};
 
 #[test]
-fn project_identifiers_preserve_values_for_service_validation() {
+fn project_identifiers_keep_their_spelling() {
     for value in [
         "abcdef",
         "example-project",
@@ -35,7 +35,7 @@ fn rejection_names_the_source_but_never_the_value() {
 }
 
 #[test]
-fn project_identifiers_reject_only_structurally_unsafe_values() {
+fn project_identifiers_refuse_only_unsafe_values() {
     for value in [
         "",
         ".",
@@ -72,7 +72,7 @@ fn dataset_ids_are_validated_completely() {
 /// The ingest target and the destination-table option share one validator; each rejection names
 /// its own subject.
 #[test]
-fn table_ids_are_validated_completely_under_whichever_subject_named_them() {
+fn table_ids_are_validated_under_their_subject() {
     for valid in ["table", "table$20240101", "a table with spaces", "\u{e5}", "...", "a.b"] {
         validate_table_id("BigQuery table ID", valid).unwrap();
     }
