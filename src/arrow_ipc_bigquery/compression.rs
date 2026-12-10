@@ -38,6 +38,7 @@ const BD_BLOCK_SIZE_MASK: u8 = 0b0111_0000;
 const BLOCK_UNCOMPRESSED: u32 = 0x8000_0000;
 /// How far back a match in a linked block may reach into the blocks before it.
 const WINDOW_SIZE: usize = 64 * 1024;
+static ZEROS: [u8; 1024] = [0; 1024];
 
 /// Decodes one body buffer of a record batch whose metadata declares `LZ4_FRAME` compression.
 pub(crate) fn decompress_buffer(encoded: Buffer) -> Result<Buffer, ArrowError> {
@@ -200,8 +201,10 @@ fn decode_frame(
             length
         } else {
             let room = (expected - written).min(max_block_size);
-            if output.len() < written + room {
-                output.resize(written + room, 0);
+            // `Vec::resize` would zero one byte at a time when optimizing for size.
+            while output.len() < written + room {
+                let missing = written + room - output.len();
+                output.extend_from_slice(ZEROS.split_at(missing.min(ZEROS.len())).0);
             }
             let limited = room < max_block_size;
             let (decoded, rest) = output.split_at_mut(written);
