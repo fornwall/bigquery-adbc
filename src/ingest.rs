@@ -21,6 +21,7 @@ use crate::rest::metadata::{MetadataClient, MetadataError, Table, TableId, Table
 use crate::rest::model::TableSchema;
 use crate::rest::rejection::service_error;
 use crate::runtime::SharedRuntime;
+use crate::storage_api::StorageClient;
 
 mod align;
 pub(crate) mod normalize;
@@ -70,6 +71,13 @@ pub(crate) struct IngestContext<'a> {
     /// The database location: the one execution setting ingest DDL carries (see [`Target::run_ddl`]).
     pub(crate) location: Option<&'a str>,
     pub(crate) operation: &'a Operation,
+}
+
+impl IngestContext<'_> {
+    fn write_client(&self) -> Result<StorageClient> {
+        let client = self.state.write_client(self.runtime);
+        self.runtime.block_on(self.operation.wait(client))?
+    }
 }
 
 /// Checks the target, schema and ingest mode for `bigquery.query.dry_run`.
@@ -135,9 +143,9 @@ pub(crate) fn execute_ingest(
             }
             return Ok(None);
         };
-        let write_client = context.state.write_client(context.runtime, Some(context.operation))?;
+        let write_client = context.write_client()?;
         let stream = context.runtime.block_on(write_batches(
-            &write_client,
+            write_client,
             &table_path,
             input_schema,
             first,
@@ -162,8 +170,8 @@ pub(crate) fn execute_ingest(
 
     if plan == TablePlan::Truncate {
         // The target is emptied only once every row is on the finalized stream (which TRUNCATE
-        // leaves intact), so a replace that fails while uploading keeps the old rows. From here
-        // the ingest runs to its commit uncancellable: a cancel interrupting a TRUNCATE that had
+        // leaves intact), so a replace that fails while uploading keeps the old rows. From here a
+        // cancel stops nothing before the commit was sent: one interrupting a TRUNCATE that had
         // landed would leave the table empty with the new rows uncommitted.
         target
             .truncate(None)
@@ -171,7 +179,7 @@ pub(crate) fn execute_ingest(
     }
     context
         .runtime
-        .block_on(stream.commit(&table_path))
+        .block_on(stream.commit(&table_path, context.operation))
         .map_err(|failure: CommitFailure| match plan {
             TablePlan::Truncate => with_remedy(failure.error, &format!("this replace had already emptied {table}")),
             TablePlan::Recreate => recreated(failure.error, table),

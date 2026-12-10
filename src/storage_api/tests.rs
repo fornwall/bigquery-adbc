@@ -13,6 +13,7 @@ use crate::runtime::new_runtime;
 use crate::test_support::credentials::{TEST_CERTIFICATE, TEST_PRIVATE_KEY};
 use crate::test_support::grpc::{BodyStep, MockPlan, ScriptedBody, StorageMock, answer_calls, frame, pb};
 use crate::test_support::http::{loopback_listener, mock_listener};
+use crate::test_support::proxy::assert_bypasses_proxies;
 
 const TABLE: &str = "projects/p/datasets/d/tables/t";
 const SILENCE: Duration = Duration::from_secs(7);
@@ -578,4 +579,21 @@ fn requests_to_a_private_host_name_the_service() {
     let client = private_client(format!("http://{authority}"));
     runtime.block_on(client.create_pending_stream(TABLE)).unwrap();
     assert_eq!(mock.authorities(), [authority]);
+}
+
+/// A proxy cannot carry cleartext gRPC, and would resolve the name of the service itself instead of
+/// the private host's.
+#[test]
+fn plain_and_private_endpoints_bypass_proxies() {
+    let test = "storage_api::tests::plain_and_private_endpoints_bypass_proxies";
+    assert_bypasses_proxies(test, || {
+        let runtime = new_runtime().unwrap();
+        let mock = StorageMock::start(&runtime, MockPlan::default());
+        let plain = client(Some(mock.endpoint()));
+        runtime.block_on(plain.create_pending_stream(TABLE)).unwrap();
+        // The mock does not speak TLS, so the call fails once it has connected.
+        let port = mock.endpoint().rsplit_once(':').unwrap().1;
+        let private = private_client(format!("https://bigquerystorage.googleapis.com:{port}"));
+        runtime.block_on(private.create_pending_stream(TABLE)).unwrap_err();
+    });
 }

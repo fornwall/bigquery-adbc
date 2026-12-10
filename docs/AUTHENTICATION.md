@@ -280,17 +280,18 @@ unencrypted.
   regular file of at most 1 MiB. The credential file itself must be a regular file too. These file
   rules stay in force when untrusted endpoints are allowed.
 - ADC comes from the machine's own configuration and is trusted as it is.
-- The driver refuses redirects on its own REST and identity provider requests. Google's
+- The driver refuses redirects on its own REST, Storage and identity provider requests. Google's
   authentication library follows them during OAuth and STS exchanges, so for those the rules above
   cover only the first URL. See
   [token exchanges follow redirects](UPSTREAM.md#token-exchanges-follow-redirects).
 
 ## Proxies
 
-REST and OAuth requests honor `HTTPS_PROXY` and `NO_PROXY`, and the system proxy settings on macOS
-and Windows. A change made while the process runs may not take effect, because a closed database
-hands its connections to the next one. Idle connections can stay open for 90 seconds after the
-database is closed.
+REST, Storage and OAuth requests honor `HTTPS_PROXY` and `NO_PROXY`, and the system proxy settings
+on macOS and Windows. A Storage endpoint that uses plain HTTP or a private Google API host, such as
+`restricted.googleapis.com`, is always reached directly. A change made while the process runs may
+not take effect, because a closed database hands its connections to the next one. Idle connections
+can stay open for 90 seconds after the database is closed.
 
 ## Credentials in errors and options
 

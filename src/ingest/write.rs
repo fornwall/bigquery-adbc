@@ -1,24 +1,16 @@
 //! Storage Write orchestration: append batches to a pending stream, finalize it, then commit.
-//! Stream lifecycle, append retries and IPC chunk sizing live in their respective submodules.
-
-use std::future::Future;
+//! [`stream`] appends and replays, and [`encode`] and [`window`] size the IPC chunks it sends.
 
 use adbc_core::error::{Result, Status};
 use arrow_array::{RecordBatch, RecordBatchReader};
 use arrow_schema::SchemaRef;
-use google_cloud_bigquery::client::Write;
-use google_cloud_bigquery::error::CommitError;
-use google_cloud_bigquery::model::storage_error::StorageErrorCode;
-use google_cloud_bigquery::model::{ArrowSchema, StorageError};
-use google_cloud_bigquery::write::PendingWriter;
-use google_cloud_bigquery::write::format::Arrow;
-use google_cloud_gax::error::Error as GoogleError;
+use bytes::Bytes;
 
 use crate::cancellation::Operation;
-use crate::error::{error, google_error, google_error_is_transient, invalid_data, summarize_errors, with_remedy};
+use crate::error::{error, invalid_data, rpc_error, storage_error_status, summarize_errors, with_remedy};
+use crate::storage_api::{Retries, StorageClient, StorageError, retrying};
 
 mod encode;
-mod retry;
 mod stream;
 mod window;
 
@@ -27,14 +19,13 @@ pub(super) use encode::NORMALIZED_ROWS;
 pub(super) use encode::read_batch;
 
 use encode::ChunkEncoder;
-use retry::{AppendPipeline, control_plane_retry, format_storage_error, storage_error_status};
-use stream::{finalize_abandoned_writer, pending_writer};
+use stream::PendingStream;
 
 /// An ingest's first non-empty batch, with the encoder that will send it.
 pub(super) struct FirstBatch {
     batch: RecordBatch,
     encoder: ChunkEncoder,
-    schema: ArrowSchema,
+    schema: Bytes,
 }
 
 impl FirstBatch {
@@ -74,7 +65,7 @@ pub(crate) fn encode_for_benchmark(normalized_schema: SchemaRef, batch: &RecordB
     while offset < batch.num_rows() {
         let window = encoder.window(batch, offset, offset, encoder.target_batch_bytes)?;
         let chunk = encoder.encode(window, offset)?;
-        bytes += chunk.rows.serialized_record_batch.len();
+        bytes += chunk.batch.len();
         offset += chunk.row_count;
     }
     Ok(bytes)
@@ -85,7 +76,7 @@ pub(crate) fn encode_for_benchmark(normalized_schema: SchemaRef, batch: &RecordB
 /// None of the rows is visible until [`FinalizedStream::commit`]: that split is what lets a
 /// `replace` empty its target only once every row is safely on the stream.
 pub(super) async fn write_batches(
-    client: &Write,
+    client: StorageClient,
     table_path: &str,
     input_schema: SchemaRef,
     first: FirstBatch,
@@ -98,72 +89,42 @@ pub(super) async fn write_batches(
         mut encoder,
         schema,
     } = first;
-    let target = AppendTarget {
-        client,
-        schema,
-        table_path,
-        operation,
-    };
     // `first` was checked before table preparation, so invalid input cannot create or truncate
     // the target.
     let window = encoder.window(&first, 0, 0, FIRST_APPEND_TARGET_BYTES)?;
     let chunk = encoder.encode(window, 0)?;
-    let writer = pending_writer(&target, chunk.rows).await?;
-    let mut stream = StreamWriter {
-        target,
+    let stream = PendingStream::open(client.clone(), operation, table_path, schema, chunk.batch).await?;
+    let mut ingest = Ingest {
+        stream,
         encoder,
-        writer,
-        pipeline: AppendPipeline::default(),
+        operation,
         total_rows: chunk.row_count,
     };
-    let outcome = match stream
+    let appended = ingest
         .append_all(&input_schema, first, chunk.row_count, reader.as_mut())
-        .await
-    {
-        Ok(()) => stream.finalize().await,
-        Err(source) => Err(source),
+        .await;
+    let (stream, total_rows) = (ingest.stream, stream_rows(ingest.total_rows));
+    let finalized = match appended {
+        Ok(()) => finalize(&client, operation, stream.name(), table_path, total_rows).await,
+        Err(failure) => Err(failure),
     };
-    // An input failure already ends the ingest. Release queued appends without waiting for
-    // their responses before the bounded cleanup of its uncommitted stream.
-    drop(stream.pipeline);
-    if outcome.is_err() {
-        // A failed ingest must not leave its pending stream open: BigQuery bills the buffered
-        // rows until it expires. Re-finalizing is a no-op, so this also covers a failed
-        // finalize. The failure that abandoned the stream is what gets reported.
-        finalize_abandoned_writer(&stream.writer).await;
+    match finalized {
+        Ok(()) => Ok(FinalizedStream {
+            name: stream.name().to_owned(),
+            client,
+            total_rows,
+        }),
+        Err(failure) => {
+            // Finalizing again is a no-op, so this covers a failed finalize as well.
+            stream.abandon().await;
+            Err(failure)
+        }
     }
-    outcome.map(|()| FinalizedStream {
-        writer: stream.writer,
-        total_rows: stream_rows(stream.total_rows),
-    })
-}
-
-/// Completes finalize or commit without racing caller cancellation against its response.
-/// Reporting a landed commit as cancelled could make callers retry and duplicate rows.
-/// Both RPCs are idempotent, so transient failures can be retried within the timeout.
-async fn close_stream_call<T, Call, Fut>(call: Call, what: &str, stream: &str, table_path: &str) -> Result<T>
-where
-    Call: FnMut() -> Fut,
-    Fut: Future<Output = std::result::Result<T, GoogleError>>,
-{
-    let context = format!("failed to {what} BigQuery ingest stream {stream} for {table_path}");
-    control_plane_retry(&context, None, google_error_is_transient, call)
-        .await?
-        .map_err(|source| google_error(&context, source))
-}
-
-/// A retried commit may return STREAM_ALREADY_COMMITTED instead of its original commit time.
-/// This ingest owns the stream, so that status confirms its rows are durable.
-fn commit_already_landed(errors: &[StorageError]) -> bool {
-    !errors.is_empty()
-        && errors
-            .iter()
-            .all(|source| source.code == StorageErrorCode::StreamAlreadyCommitted)
 }
 
 /// The size the stream's first append aims for. It is sent alone and awaited, since a new table
-/// may not be visible to Storage Write yet (see [`pending_writer`]), so a full-sized first request
-/// would hold back the rest of the upload for its whole round trip.
+/// may not be visible to Storage Write yet, so a full-sized first request would hold back the rest
+/// of the upload for its whole round trip.
 const FIRST_APPEND_TARGET_BYTES: usize = 1_000_000;
 
 /// A row count as the stream's offsets count them: an ingest could not send `i64::MAX` rows in a
@@ -172,28 +133,18 @@ fn stream_rows(rows: usize) -> i64 {
     i64::try_from(rows).expect("an ingest's rows fit a stream offset")
 }
 
-/// Append destination and reconnection state. A transport failure terminates the upstream
-/// AppendRows runner, so recovery must reattach to the same stream with its schema.
-struct AppendTarget<'a> {
-    client: &'a Write,
-    schema: ArrowSchema,
-    table_path: &'a str,
-    operation: &'a Operation,
-}
-
-/// One pending Storage Write stream and everything appended to it so far.
-struct StreamWriter<'a> {
-    target: AppendTarget<'a>,
+/// An open stream and what has been appended to it.
+struct Ingest<'a> {
+    stream: PendingStream<'a>,
     encoder: ChunkEncoder,
-    writer: PendingWriter<Arrow>,
-    pipeline: AppendPipeline,
-    /// Rows queued so far, which is also the stream position of the next row.
+    operation: &'a Operation,
+    /// Rows appended so far, which is also the stream position of the next row.
     total_rows: usize,
 }
 
-impl StreamWriter<'_> {
-    /// Appends the rest of `first` from row `first_unsent`, then every later batch, and drains
-    /// the pipeline.
+impl Ingest<'_> {
+    /// Appends the rest of `first` from row `first_unsent`, then every later batch, and waits for
+    /// the last acknowledgement.
     async fn append_all(
         &mut self,
         input_schema: &SchemaRef,
@@ -206,56 +157,53 @@ impl StreamWriter<'_> {
         // alive while the rest of the source is read or the pending stream is finalized.
         drop(first);
         loop {
-            self.target.operation.check()?;
+            self.operation.check()?;
             let Some(batch) = reader.next() else {
                 break;
             };
             let batch = read_batch(batch, input_schema)?;
             self.append_batch(&batch, 0).await?;
         }
-        self.pipeline.finish(&self.target, &mut self.writer).await
+        self.stream.flush().await
     }
 
     /// Normalizes `input` from row `offset` in request-sized chunks and queues each of them. The
-    /// submit only awaits a response once the pipeline is full, so a chunk's request goes out
-    /// while the next chunk is being encoded.
+    /// append only awaits an acknowledgement once the pipeline is full, so a chunk's request goes
+    /// out while the next chunk is being encoded.
     async fn append_batch(&mut self, input: &RecordBatch, mut offset: usize) -> Result<()> {
         while offset < input.num_rows() {
-            self.target.operation.check()?;
+            self.operation.check()?;
             let target_size = self.encoder.target_batch_bytes;
             let window = self.encoder.window(input, offset, self.total_rows, target_size)?;
             let chunk = self.encoder.encode(window, self.total_rows)?;
-            self.pipeline
-                .submit(&self.target, &mut self.writer, chunk.rows, stream_rows(self.total_rows))
-                .await?;
+            self.stream.append(chunk.batch, stream_rows(self.total_rows)).await?;
             self.total_rows += chunk.row_count;
             offset += chunk.row_count;
         }
         Ok(())
     }
+}
 
-    /// Finalizes the stream and checks its row count.
-    async fn finalize(&self) -> Result<()> {
-        let Self {
-            target,
-            writer,
-            total_rows,
-            ..
-        } = self;
-        let table_path = target.table_path;
-        target.operation.check()?;
-        let stream = writer.write_stream();
-        let finalized = close_stream_call(|| writer.finalize(), "finalize", stream, table_path).await?;
-        if finalized.row_count != stream_rows(*total_rows) {
-            return Err(invalid_data(format!(
-                "BigQuery finalized ingest stream {stream} for {table_path} with {} rows, \
-                 but {total_rows} were appended; no rows were committed, so the ingest \
-                 can be retried",
-                finalized.row_count
-            )));
-        }
-        Ok(())
+/// Finalizes a stream and checks that it holds the rows appended to it.
+async fn finalize(
+    client: &StorageClient,
+    operation: &Operation,
+    stream: &str,
+    table_path: &str,
+    total_rows: i64,
+) -> Result<()> {
+    let finalizing = retrying(|| client.finalize_write_stream(stream), Retries::again);
+    let finalized = operation.wait(finalizing).await?.map_err(|source| {
+        let context = format!("failed to finalize BigQuery ingest stream {stream} for {table_path}");
+        rpc_error(&context, &source)
+    })?;
+    if finalized != total_rows {
+        return Err(invalid_data(format!(
+            "BigQuery finalized ingest stream {stream} for {table_path} with {finalized} rows, but \
+             {total_rows} were appended; no rows were committed, so the ingest can be retried"
+        )));
     }
+    Ok(())
 }
 
 /// A finalized pending stream: every row is on it, and none is visible until it is committed.
@@ -263,7 +211,8 @@ impl StreamWriter<'_> {
 /// An uncommitted finalized stream needs no cleanup (BigQuery expires it), so the caller may
 /// still back out of the ingest at no cost up to [`Self::commit`].
 pub(super) struct FinalizedStream {
-    writer: PendingWriter<Arrow>,
+    client: StorageClient,
+    name: String,
     total_rows: i64,
 }
 
@@ -292,50 +241,44 @@ impl CommitFailure {
 }
 
 impl FinalizedStream {
-    /// Commits all rows atomically and returns their count. Callers check cancellation before
-    /// entering; an in-flight commit completes independently (see [`close_stream_call`]).
-    pub(super) async fn commit(&self, table_path: &str) -> std::result::Result<i64, CommitFailure> {
-        let Self { writer, total_rows } = self;
-        let total_rows = *total_rows;
-        let stream = writer.write_stream();
+    /// Commits all rows atomically and returns their count.
+    ///
+    /// Callers check cancellation before entering. A call under way is not raced against it:
+    /// reporting a commit that landed as cancelled could make a caller retry and duplicate rows. A
+    /// cancel only keeps a call without a verdict from being repeated.
+    pub(super) async fn commit(
+        &self,
+        table_path: &str,
+        operation: &Operation,
+    ) -> std::result::Result<i64, CommitFailure> {
+        let Self {
+            client,
+            name: stream,
+            total_rows,
+        } = self;
         // A commit that did not answer may still have been applied; say so, or a caller may
         // rerun the ingest and duplicate every row.
         let unknown = format!(
             "whether its {total_rows} rows were committed is unknown; check {table_path} before \
              retrying"
         );
-        let outcome = close_stream_call(
-            || async {
-                // Only transport failures are retryable. Keep stream-level refusals intact:
-                // STREAM_ALREADY_COMMITTED can acknowledge our own previous commit.
-                match writer.commit().await {
-                    Err(CommitError::Rpc { source, .. }) => Err(source),
-                    outcome => Ok(outcome),
-                }
+        let mut repeated = false;
+        let response = retrying(
+            || client.commit_write_stream(table_path, stream),
+            async |retries, source| {
+                repeated = operation.wait(retries.again(source)).await.unwrap_or(false);
+                repeated
             },
-            "commit",
-            stream,
-            table_path,
         )
         .await
-        .map_err(|source| CommitFailure::unknown(with_remedy(source, &unknown)))?;
-        let stream_errors = match outcome {
-            Ok(_) => return Ok(total_rows),
-            Err(CommitError::FailedTransaction { stream_errors, .. }) => stream_errors,
-            Err(source) => {
-                return Err(CommitFailure::unknown(error(
-                    format!(
-                        "failed to commit BigQuery ingest stream {stream} for {table_path}: \
-                         {source}; {unknown}"
-                    ),
-                    Status::Unknown,
-                )));
+        .map_err(|source| {
+            let context = format!("failed to commit BigQuery ingest stream {stream} for {table_path}");
+            CommitFailure::unknown(with_remedy(rpc_error(&context, &source), &unknown))
+        })?;
+        let Some(first) = response.stream_errors.first() else {
+            if response.commit_time.is_some() {
+                return Ok(*total_rows);
             }
-        };
-        if commit_already_landed(&stream_errors) {
-            return Ok(total_rows);
-        }
-        let Some(first) = stream_errors.first() else {
             return Err(CommitFailure::unknown(error(
                 format!(
                     "BigQuery reported no commit time for ingest stream {stream} on \
@@ -344,17 +287,33 @@ impl FinalizedStream {
                 Status::IO,
             )));
         };
+        // Only this ingest knows the stream, so an earlier attempt whose answer was lost landed.
+        if response
+            .stream_errors
+            .iter()
+            .all(|source| source.code() == "STREAM_ALREADY_COMMITTED")
+        {
+            return Ok(*total_rows);
+        }
         // Cap the service-supplied list before crossing the FFI boundary.
-        let messages = summarize_errors(stream_errors.iter().map(format_storage_error));
-        Err(CommitFailure::refused(error(
-            format!(
-                "BigQuery refused to commit ingest stream {stream} for {table_path}: {messages}; \
-                 none of its {total_rows} rows were written, so the ingest can be retried"
-            ),
-            storage_error_status(&first.code),
-        )))
+        let messages = summarize_errors(response.stream_errors.iter().map(format_storage_error));
+        let refusal = format!("BigQuery refused to commit ingest stream {stream} for {table_path}: {messages}");
+        let status = storage_error_status(&first.code()).unwrap_or(Status::Unknown);
+        // An earlier attempt without a verdict can land even after this one was refused.
+        Err(if repeated {
+            let message = format!("{refusal}; an earlier attempt ended without a verdict, so {unknown}");
+            CommitFailure::unknown(error(message, status))
+        } else {
+            let remedy = format!("none of its {total_rows} rows were written, so the ingest can be retried");
+            CommitFailure::refused(error(format!("{refusal}; {remedy}"), status))
+        })
     }
 }
 
-#[cfg(test)]
-mod tests;
+fn format_storage_error(source: &StorageError) -> String {
+    if source.entity.is_empty() {
+        format!("{}: {}", source.code(), source.error_message)
+    } else {
+        format!("{} on {}: {}", source.code(), source.entity, source.error_message)
+    }
+}

@@ -2,13 +2,11 @@
 //! statuses, and the conversions that use those tables.
 
 use adbc_core::error::{Error, Status};
-use google_cloud_gax::error::rpc::{Code, StatusDetails};
-use google_cloud_gax::error::{CredentialsError, Error as GoogleError};
+use google_cloud_gax::error::rpc::Code;
 
 use super::credentials::{chain, credentials_error};
-use super::{
-    error, extend_details, failed_to, invalid_data, record_google_error_code, record_rpc_code, record_status_details,
-};
+use super::{error, extend_details, failed_to, invalid_data, record_rpc_code};
+use crate::rest::retry::retryable_failure;
 use crate::storage_api::{RpcError, Status as RpcStatus};
 
 /// Converts a failed Storage API call: the classified status, the service's own code and message,
@@ -46,21 +44,27 @@ pub(crate) fn rpc_error(context: &str, source: &RpcError) -> Error {
     }
 }
 
-/// The ADBC status of the service's verdict, from its Storage API code when it names one.
+/// The ADBC status of the service's verdict. Its Storage API code, if it has one, says more about a
+/// refusal than its gRPC code, but does not make a temporary failure permanent.
 fn rpc_status(source: &RpcStatus) -> Status {
-    if let Some(error) = source.storage_error() {
-        return storage_error_status(&error.code());
-    }
-    match source.code() {
+    let status = match source.code() {
         // An API not enabled in the project; see `bigquery_reason_status`.
         Code::PermissionDenied if source.has_reason("SERVICE_DISABLED") => Status::InvalidState,
         code => code_status(code),
+    };
+    if retryable_failure(status) {
+        return status;
     }
+    let refined = source
+        .storage_error()
+        .and_then(|error| storage_error_status(&error.code()));
+    refined.unwrap_or(status)
 }
 
-/// Distinguishes data and stream-state failures from retryable service errors.
-pub(crate) fn storage_error_status(code: &str) -> Status {
-    match code {
+/// Distinguishes data and stream-state failures from retryable service errors. `None` means that
+/// the code says nothing: it is unspecified, or newer than this driver.
+pub(crate) fn storage_error_status(code: &str) -> Option<Status> {
+    Some(match code {
         "TABLE_NOT_FOUND" | "STREAM_NOT_FOUND" => Status::NotFound,
         "STREAM_ALREADY_COMMITTED"
         | "STREAM_FINALIZED"
@@ -72,91 +76,13 @@ pub(crate) fn storage_error_status(code: &str) -> Status {
         "KMS_PERMISSION_DENIED" => Status::Unauthorized,
         // The service documents its own KMS failures as retryable.
         "CMEK_ENCRYPTION_ERROR" | "KMS_SERVICE_ERROR" => Status::IO,
-        "STORAGE_ERROR_CODE_UNSPECIFIED" | "SCHEMA_MISMATCH_EXTRA_FIELDS" => Status::InvalidData,
-        // A code this mapping has never seen must not be claimed as retryable.
-        _ => Status::Unknown,
-    }
+        "SCHEMA_MISMATCH_EXTRA_FIELDS" => Status::InvalidData,
+        _ => return None,
+    })
 }
 
-/// Converts a generated client's failure: the classified status, the service's own code and
-/// message, the number the status was decided from, and every `google.rpc.Status` detail.
-///
-/// A credential failure is reported by its remedy alone and forwards no details: it never
-/// reached the service, and the status on its chain is the scrubbed token-endpoint answer.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "the conversion consumes the source error; callers never reuse it"
-)]
-pub(crate) fn google_error(context: &str, source: GoogleError) -> Error {
-    // The client's retries can wrap it.
-    if let Some(source) = chain(&source).find_map(|cause| cause.downcast_ref::<CredentialsError>()) {
-        return credentials_error(context, source);
-    }
-    let source = last_attempt(&source);
-    let status = google_error_status(source);
-    // gax renders a service answer as "the service reports an error with code X described as: m".
-    let message = match source.status() {
-        Some(answer) if answer.message.is_empty() => format!("{context}: {}", answer.code),
-        Some(answer) => format!("{context}: {}: {}", answer.code, answer.message),
-        None => format!("{context}: {source}"),
-    };
-    let mut failure = error(message, status);
-    record_google_error_code(&mut failure, source);
-    record_status_details(&mut failure, source);
-    failure
-}
-
-pub(crate) fn google_error_code(source: &GoogleError) -> Option<Code> {
-    source.status().map(|status| status.code)
-}
-
-/// Retry exhaustion wraps the last failure, sometimes through a policy-specific error.
-/// Unwrap only that kind: authentication and timeout wrappers keep their own meaning.
-fn last_attempt(mut source: &GoogleError) -> &GoogleError {
-    while source.is_exhausted() {
-        let Some(attempt) = chain(source)
-            .skip(1)
-            .find_map(|cause| cause.downcast_ref::<GoogleError>())
-        else {
-            break;
-        };
-        source = attempt;
-    }
-    source
-}
-
-pub(crate) fn google_error_is_not_found(source: &GoogleError) -> bool {
-    google_error_code(source) == Some(Code::NotFound)
-}
-
-/// Whether a failed Storage Read or Storage Write call may be sent again: it ended before the
-/// service decided it, or the service answered with a status upstream's
-/// `write::retry_policy::RetryableErrors` recommends retrying for these APIs.
-///
-/// `INTERNAL` is among those, although [`code_status`] reports it as a defect once retries are
-/// spent. `CANCELLED` never is, because the driver's own cancel produces it. Each caller adds its
-/// own exclusions.
-pub(crate) fn google_error_is_transient(source: &GoogleError) -> bool {
-    // tonic attaches the h2 or hyper error to a stream that breaks mid-flight, and
-    // `google-cloud-gax-internal` turns any status with a source into a transport error without
-    // the service's status, so a reset `ReadRows` or `AppendRows` call carries no code at all.
-    if source.is_transient_and_before_rpc()
-        || source.is_io()
-        || source.is_timeout()
-        || (source.is_transport() && source.http_status_code().is_none())
-    {
-        return true;
-    }
-    matches!(source.http_status_code(), Some(429 | 500 | 502 | 503 | 504))
-        || matches!(
-            google_error_code(source),
-            Some(Code::Aborted | Code::DeadlineExceeded | Code::Internal | Code::ResourceExhausted | Code::Unavailable)
-        )
-}
-
-/// Classifies a failed `reqwest` request the driver issues directly, where the generated
-/// BigQuery client cannot express what the request needs (a media upload body, an `If-Match`
-/// precondition). An empty `context` leaves the request unnamed; see [`super::named`].
+/// Converts a REST request that got no answer. An empty `context` leaves the request unnamed; see
+/// [`super::named`].
 pub(crate) fn request_error(context: &str, source: &reqwest::Error) -> Error {
     let status = if source.is_timeout() {
         Status::Timeout
@@ -313,19 +239,9 @@ pub(super) fn bigquery_reason_status(reason: &str) -> Status {
     }
 }
 
-/// Whether a gRPC refusal's `google.rpc.ErrorInfo` says the API is not enabled in the project.
-fn names_disabled_service(source: &GoogleError) -> bool {
-    source.status().is_some_and(|status| {
-        status
-            .details
-            .iter()
-            .any(|detail| matches!(detail, StatusDetails::ErrorInfo(info) if info.reason == "SERVICE_DISABLED"))
-    })
-}
-
 /// Maps a canonical [`google.rpc.Code`] number to the ADBC status the driver reports for it, for
-/// the JSON APIs that report a `google.rpc.Status` in a response body rather than through a
-/// generated client. Codes outside the enum are `Unknown`, as on the typed path.
+/// the JSON APIs that report a `google.rpc.Status` in a response body. Codes outside the enum are
+/// `Unknown`, as on the typed path.
 ///
 /// [`google.rpc.Code`]: https://github.com/googleapis/googleapis/blob/master/google/rpc/code.proto
 pub(crate) fn rpc_code_status(code: i64) -> Status {
@@ -349,39 +265,14 @@ fn code_status(code: Code) -> Status {
         Code::FailedPrecondition | Code::Aborted | Code::OutOfRange => Status::InvalidState,
         Code::Unimplemented => Status::NotImplemented,
         // AIP-194: "usually means a bug should be filed against the system", to be surfaced
-        // rather than retried. The Storage API callers retry it first anyway (see
-        // `google_error_is_transient`), as upstream recommends for those APIs.
+        // rather than retried. The Storage API callers retry it first anyway, as those APIs
+        // document: see `RpcError::is_transient`.
         Code::Internal => Status::Internal,
         Code::Unauthenticated => Status::Unauthenticated,
         // Unrecoverable, so not `IO`, which the driver's retry loops treat as retryable.
         Code::DataLoss => Status::Internal,
         Code::ResourceExhausted | Code::Unavailable => Status::IO,
         _ => Status::Unknown,
-    }
-}
-
-/// The status of a failure that is not a credential's, which [`google_error`] answers first.
-fn google_error_status(source: &GoogleError) -> Status {
-    if source.is_timeout() {
-        return Status::Timeout;
-    }
-    match google_error_code(source).map(code_status) {
-        // A Storage API not enabled in the project; see `bigquery_reason_status`.
-        Some(Status::Unauthorized) if names_disabled_service(source) => Status::InvalidState,
-        Some(status) if status != Status::Unknown => status,
-        // These failures have no HTTP or RPC status: DNS, connection refusal, a broken connection,
-        // or a gRPC stream reset mid-flight. Match the direct REST transport's classification.
-        _ if source.is_connect()
-            || source.is_io()
-            || (source.is_transport() && source.http_status_code().is_none()) =>
-        {
-            Status::IO
-        }
-        // An HTTP rejection without a `google.rpc.Status` body, such as a proxy's error page.
-        _ => source
-            .http_status_code()
-            .and_then(|code| reqwest::StatusCode::from_u16(code).ok())
-            .map_or(Status::Unknown, http_status),
     }
 }
 

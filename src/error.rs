@@ -7,7 +7,6 @@ use std::ffi::c_char;
 use std::fmt::Write as _;
 
 use adbc_core::error::{Error, Status};
-use google_cloud_gax::error::Error as GoogleError;
 
 use crate::rest::jobs::JobReference;
 use crate::rest::model::ErrorProto;
@@ -22,10 +21,7 @@ pub(crate) use credentials::{
 pub(crate) use options::{
     option_get_refusal, option_not_set, option_set_refusal, unknown_or_wrong_type, wrong_option_type,
 };
-pub(crate) use status::{
-    google_error, google_error_code, google_error_is_not_found, google_error_is_transient, http_status, request_error,
-    rpc_code_status, rpc_error, service_status,
-};
+pub(crate) use status::{http_status, request_error, rpc_code_status, rpc_error, service_status, storage_error_status};
 
 use status::bigquery_reason_status;
 
@@ -313,34 +309,11 @@ pub(crate) fn record_rpc_code(failure: &mut Error, code: i64) {
     }
 }
 
-/// Records whichever number a failure from a generated client carries: the HTTP status when the
-/// transport reported one, and otherwise the gRPC code the service named.
-fn record_google_error_code(failure: &mut Error, source: &GoogleError) {
-    if let Some(status) = source.http_status_code() {
-        record_status_code(failure, DETAIL_HTTP_STATUS, i32::from(status));
-    } else if let Some(code) = google_error_code(source) {
-        record_status_code(failure, DETAIL_RPC_CODE, code as i32);
-    }
-}
-
-/// Append every detail of the `google.rpc.Status` a generated client's failure carries.
+/// Appends every detail of a `google.rpc.Status` a JSON API reported in a response body.
 ///
 /// Each detail becomes one entry keyed by its fully qualified protobuf type name (the `@type` URL
 /// after its last `/`, such as `google.rpc.ErrorInfo`) and valued with its UTF-8 ProtoJSON,
-/// `@type` included. Types may repeat, in the service's order. Untyped details are skipped; on the
-/// gRPC path `google-cloud-gax` already drops types outside `google.rpc`
-/// (<https://github.com/googleapis/google-cloud-rust/issues/6127>).
-///
-/// Only the outermost error's status is read. A credential failure's chain may hold the token
-/// endpoint's status, which `crate::config::exchange` scrubs, so it is never forwarded.
-fn record_status_details(failure: &mut Error, source: &GoogleError) {
-    if let Some(status) = source.status() {
-        extend_details(failure, status.details.iter().filter_map(status_detail));
-    }
-}
-
-/// [`record_status_details`] for a `google.rpc.Status` a JSON API reported in a response body,
-/// whose `details` are ProtoJSON already.
+/// `@type` included. Types may repeat, in the service's order. Untyped details are skipped.
 pub(crate) fn record_json_status_details(failure: &mut Error, status: &serde_json::Value) {
     let Some(details) = status.get("details").and_then(serde_json::Value::as_array) else {
         return;
@@ -361,23 +334,6 @@ fn extend_details(failure: &mut Error, entries: impl Iterator<Item = (String, Ve
     if entries.peek().is_some() {
         failure.details.get_or_insert_default().extend(entries);
     }
-}
-
-/// One typed status detail as its `(type name, ProtoJSON)` pair.
-///
-/// The name comes from the serialized `@type`, not a table over the `#[non_exhaustive]` variants,
-/// so new and `Other` types need no change here.
-fn status_detail(detail: &google_cloud_gax::error::rpc::StatusDetails) -> Option<(String, Vec<u8>)> {
-    let value = serde_json::to_vec(detail).ok()?;
-    let name = status_detail_name(&serde_json::from_slice::<DetailType<'_>>(&value).ok()?.url)?.to_owned();
-    Some((name, value))
-}
-
-/// The `@type` of a serialized detail, borrowed from its bytes; every other field is skipped.
-#[derive(serde::Deserialize)]
-struct DetailType<'a> {
-    #[serde(rename = "@type", borrow)]
-    url: std::borrow::Cow<'a, str>,
 }
 
 /// The fully qualified type name a detail's type URL ends in, or `None` for one that names none.

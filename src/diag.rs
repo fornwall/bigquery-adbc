@@ -117,16 +117,19 @@ mod tests {
 
     use super::{LOG_LEVEL, Level, format_line, parse};
 
-    /// The variable is read once per process, so two tests that read a result each way run in a
-    /// process of their own per value. The dbt suite looks for both events.
+    /// The variable is read once per process, so two tests that read a result each way, and one that
+    /// replays an append, run in a process of their own per value. The dbt suite looks for the first
+    /// two events. The last leaves out the service's message, which quotes a row.
     #[test]
     fn the_variable_selects_the_events_written() {
         const PAGES: &str = "DEBUG fetching further REST pages of BigQuery job project:US.paged-diag";
         const STORAGE: &str = "DEBUG reading BigQuery job project:US.storage-diag through Storage Read";
+        const REPLAY: &str = "DEBUG replaying BigQuery ingest appends to \
+                              projects/project/datasets/dataset/tables/events from stream offset 2, after ABORTED";
         const IGNORED: &str = "WARN ignoring ADBC_DRIVER_BIGQUERY_LOG_LEVEL=loud: expected debug, info, warn or error";
         for (value, expected) in [
             // Once per result, however many pages follow. The other test reads two results.
-            (Some("debug"), &[PAGES, STORAGE, STORAGE][..]),
+            (Some("debug"), &[PAGES, STORAGE, STORAGE, REPLAY][..]),
             (Some("info"), &[]),
             (Some("loud"), &[IGNORED]),
             (Some(""), &[]),
@@ -135,6 +138,7 @@ mod tests {
             let mut child = std::process::Command::new(std::env::current_exe().unwrap());
             child.env_remove(LOG_LEVEL).args([
                 "--exact",
+                "ingest::tests::a_transient_refusal_is_replayed_once",
                 "query::reader::tests::a_result_is_read_over_further_rest_pages",
                 "query::reader::tests::a_storage_read_reads_the_table_as_the_job_left_it",
             ]);
@@ -143,7 +147,7 @@ mod tests {
             }
             let output = child.output().unwrap();
             let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(output.status.success() && stdout.contains("2 passed"), "{stdout}");
+            assert!(output.status.success() && stdout.contains("3 passed"), "{stdout}");
             let stderr = String::from_utf8(output.stderr).unwrap();
             let mut events: Vec<_> = stderr
                 .lines()

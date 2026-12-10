@@ -84,8 +84,7 @@ writes timestamped lines to standard error, which Jupyter shows in the kernel's 
 default.
 
 In Google Cloud's audit logs, requests appear with the user agent `bigquery-adbc/<version>`. Text in
-`bigquery.user_agent`, such as `my-app/1.0`, is added to it, except on Storage Write requests, which
-carry the Google library's own user agent.
+`bigquery.user_agent`, such as `my-app/1.0`, is added to it.
 
 ## Common problems
 

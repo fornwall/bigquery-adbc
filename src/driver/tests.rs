@@ -43,7 +43,8 @@ fn assert_all_clients_build(database: &BigQueryDatabase) {
     state.rest_job_client(&database.runtime).unwrap();
     state.metadata_client(&database.runtime).unwrap();
     state.rest_client().unwrap();
-    state.write_client(&database.runtime, None).unwrap();
+    let runtime = &database.runtime;
+    runtime.block_on(state.write_client(runtime)).unwrap();
     assert_eq!(
         state.initialized_clients(),
         crate::clients::InitializedClients {

@@ -176,7 +176,6 @@ temporary file or to a custom logger.
 | JSON credential types | Four. Workforce user files work only through ADC. | Also `external_account_authorized_user` |
 | Credential files | At most 1 MiB, and errors leave out the path | Read whole, and errors quote the path |
 | Internationalized host names | Must be written in Punycode | Converted |
-| User agent | Added to REST and Storage Read requests | Also added to Storage Write requests |
 | `temporary`, `readonly` and `incremental` set to `false` | Accepted | Refused |
 | Reading project or dataset from a statement | Points to the statement's default options | Returns the connection's values |
 | Reading a duration | Whole units, in ASCII | Can contain fractions and the sign for micro |

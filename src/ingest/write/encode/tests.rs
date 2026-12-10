@@ -57,8 +57,7 @@ fn encoded_chunks_release_their_normalized_window() {
             continue;
         }
         let chunk = chunk.unwrap();
-        let decoded =
-            decode_record_batch_message(&Buffer::from(chunk.rows.serialized_record_batch), normalized.clone()).unwrap();
+        let decoded = decode_record_batch_message(&Buffer::from(chunk.batch), normalized.clone()).unwrap();
         assert_eq!(decoded.num_rows(), input.num_rows());
         assert_eq!(chunk.row_count, input.num_rows());
         let values = decoded.column(0).as_primitive::<Float64Type>();
@@ -126,15 +125,14 @@ fn splits_ingest_batches_by_serialized_size_without_losing_rows() {
     let one_row_size = limited_encoder(schema.clone(), usize::MAX, usize::MAX)
         .encode(batch.slice(0, 1), 0)
         .unwrap()
-        .rows
-        .serialized_record_batch
+        .batch
         .len();
     let target_size = one_row_size + 1;
 
     let (mut encoder, arrow_schema) = ChunkEncoder::new(schema).unwrap();
     encoder.target_batch_bytes = target_size;
     encoder.max_batch_bytes = target_size;
-    let schema_bytes = arrow_schema.serialized_schema.to_vec();
+    let schema_bytes = arrow_schema.to_vec();
     let mut chunks = Vec::new();
     let mut offset = 0;
     assert!(window_rows(&batch, &batch.schema(), 0, Some(batch.num_rows()), target_size) < batch.num_rows());
@@ -165,21 +163,13 @@ fn splits_ingest_batches_by_serialized_size_without_losing_rows() {
         chunks.iter().map(|chunk| chunk.row_count).sum::<usize>(),
         batch.num_rows()
     );
-    assert!(
-        chunks
-            .iter()
-            .all(|chunk| chunk.rows.serialized_record_batch.len() <= target_size)
-    );
+    assert!(chunks.iter().all(|chunk| chunk.batch.len() <= target_size));
 
     let decoded_schema = decode_schema(&schema_bytes).unwrap();
     let mut round_trip_values = Vec::new();
     let mut round_trip_intervals = Vec::new();
     for chunk in chunks {
-        let batch = decode_record_batch_message(
-            &Buffer::from(chunk.rows.serialized_record_batch),
-            Arc::clone(&decoded_schema),
-        )
-        .unwrap();
+        let batch = decode_record_batch_message(&Buffer::from(chunk.batch), Arc::clone(&decoded_schema)).unwrap();
         let values = batch.column(0).as_string::<i32>();
         round_trip_values.extend(values.iter().map(|value| value.unwrap().to_owned()));
         let intervals = batch.column(1).as_primitive::<IntervalMonthDayNanoType>();
@@ -223,14 +213,10 @@ fn permits_one_row_above_the_target_but_rejects_one_above_the_request_budget() {
     .unwrap();
     let encode =
         |target_size, max_size| limited_encoder(schema.clone(), target_size, max_size).encode(batch.clone(), 0);
-    let serialized_size = encode(usize::MAX, usize::MAX)
-        .unwrap()
-        .rows
-        .serialized_record_batch
-        .len();
+    let serialized_size = encode(usize::MAX, usize::MAX).unwrap().batch.len();
     let chunk = encode(serialized_size - 1, serialized_size).unwrap();
     assert_eq!(chunk.row_count, 1);
-    assert_eq!(chunk.rows.serialized_record_batch.len(), serialized_size);
+    assert_eq!(chunk.batch.len(), serialized_size);
 
     let mut rejected_encoder = limited_encoder(schema.clone(), serialized_size - 1, serialized_size - 1);
     let error = rejected_encoder.encode(batch, 0).unwrap_err();

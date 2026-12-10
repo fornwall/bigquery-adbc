@@ -9,7 +9,7 @@
 use adbc_core::error::{Result, Status};
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
-use google_cloud_bigquery::model::{ArrowRecordBatch, ArrowSchema};
+use bytes::Bytes;
 
 use crate::arrow_ipc_bigquery::writer::{PlannedBatch, Writer, encode_schema};
 use crate::error::{driver_defect, error, invalid_argument, invalid_data};
@@ -75,7 +75,8 @@ std::thread_local! {
 
 #[derive(Debug)]
 pub(super) struct EncodedBatchChunk {
-    pub(super) rows: ArrowRecordBatch,
+    /// An IPC record batch message.
+    pub(super) batch: Bytes,
     pub(super) row_count: usize,
 }
 
@@ -109,8 +110,8 @@ pub(super) struct ChunkEncoder {
 }
 
 impl ChunkEncoder {
-    /// Serializes the schema and computes the remaining request budget.
-    pub(super) fn new(schema: SchemaRef) -> Result<(Self, ArrowSchema)> {
+    /// Serializes the schema, as an IPC schema message, and computes the remaining request budget.
+    pub(super) fn new(schema: SchemaRef) -> Result<(Self, Bytes)> {
         let schema_bytes = encode_schema(&schema)
             .map_err(|source| invalid_data(format!("failed to serialize BigQuery ingest Arrow schema: {source}")))?;
         let (target_batch_bytes, max_batch_bytes) = append_batch_size_limits(schema_bytes.len())?;
@@ -122,7 +123,7 @@ impl ChunkEncoder {
                 max_batch_bytes,
                 last_chunk: None,
             },
-            ArrowSchema::new().set_serialized_schema(schema_bytes),
+            schema_bytes.into(),
         ))
     }
 
@@ -159,7 +160,7 @@ impl ChunkEncoder {
             RECORD_BATCH_SERIALIZATIONS.with(|count| count.set(count.get() + 1));
             let batch_bytes = admitted_batch_bytes(planned_batch.write(), serialized_size)?;
             Ok(EncodedBatchChunk {
-                rows: ArrowRecordBatch::new().set_serialized_record_batch(batch_bytes),
+                batch: batch_bytes.into(),
                 row_count,
             })
         });

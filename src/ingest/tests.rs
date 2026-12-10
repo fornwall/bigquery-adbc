@@ -10,13 +10,10 @@ use arrow_array::{
     RecordBatchReader, StringArray, StructArray, new_empty_array,
 };
 use arrow_schema::{ArrowError, DataType, Field, Fields, Schema, SchemaRef, TimeUnit};
-use google_cloud_bigquery::model::row_error::RowErrorCode;
-use google_cloud_bigquery::model::storage_error::StorageErrorCode;
-use google_cloud_bigquery::model::{RowError, StorageError};
 use serde_json::{Value as JsonValue, json};
 use tokio::sync::Notify;
 
-use super::write::NORMALIZED_ROWS;
+use super::write::{FirstBatch, NORMALIZED_ROWS, write_batches};
 use crate::cancellation::{Cancellation, Operation, OperationCancelHandle};
 use crate::clients::ClientState;
 use crate::config::ServiceEndpointKind;
@@ -29,7 +26,9 @@ use crate::runtime::{SharedRuntime, new_runtime};
 use crate::test_support::arrow::{bigquery_typed, range_bounds};
 use crate::test_support::cancellation::operation;
 use crate::test_support::errors::{assert_failure, assert_message, assert_message_omits};
-use crate::test_support::grpc::{ABORTED, INVALID_ARGUMENT, MockPlan, StorageMock, UNAVAILABLE};
+use crate::test_support::grpc::{
+    ABORTED, Gate, INVALID_ARGUMENT, MockPlan, NOT_FOUND, StorageMock, UNAVAILABLE, UNKNOWN,
+};
 use crate::test_support::http::{
     CapturedRequest, capture_requests, capture_requests_gated, capture_requests_until_stopped, error_body, ok,
 };
@@ -187,6 +186,18 @@ fn ingest_against_mocks(
     mode: IngestMode,
     reader: Box<dyn RecordBatchReader + Send>,
 ) -> (adbc_core::error::Result<i64>, Vec<CapturedRequest>, StorageMock) {
+    ingest_cancelled_at(None, responses, plan, mode, reader)
+}
+
+/// Like [`ingest_against_mocks`], but cancelled when something arrives at `gate`, which then opens
+/// for good.
+fn ingest_cancelled_at(
+    gate: Option<Gate>,
+    responses: Vec<(u16, JsonValue)>,
+    plan: MockPlan,
+    mode: IngestMode,
+    reader: Box<dyn RecordBatchReader + Send>,
+) -> (adbc_core::error::Result<i64>, Vec<CapturedRequest>, StorageMock) {
     let (endpoint, server) = capture_requests_until_stopped(responses);
     let runtime = new_runtime().unwrap();
     let storage = StorageMock::start(&runtime, plan);
@@ -196,7 +207,17 @@ fn ingest_against_mocks(
         .endpoints
         .set(ServiceEndpointKind::Storage, Some(storage.endpoint()));
     let clients = ClientState::for_test_with(&config);
-    let (_cancellation, operation) = operation(&runtime, clients.clone());
+    let (cancellation, operation) = operation(&runtime, clients.clone());
+    if let Some(gate) = gate {
+        runtime.spawn(async move {
+            gate.0.notified().await;
+            OperationCancelHandle(cancellation).try_cancel().unwrap();
+            loop {
+                gate.1.notify_one();
+                gate.0.notified().await;
+            }
+        });
+    }
     let outcome = in_context(&runtime, &clients, &operation, |context| {
         execute_ingest(*context, &target_options(mode), reader)
     });
@@ -226,14 +247,15 @@ fn fails_after_first_batch() -> Box<dyn RecordBatchReader + Send> {
     ))
 }
 
+/// `StorageError.StorageErrorCode` numbers.
+const TABLE_NOT_FOUND: i64 = 1;
+const STREAM_ALREADY_COMMITTED: i64 = 2;
+const INVALID_STREAM_STATE: i64 = 5;
+
 /// A Storage Write mock whose commit BigQuery refuses.
 fn refusing_commit() -> MockPlan {
     MockPlan {
-        commit_errors: Some(vec![
-            StorageError::new()
-                .set_code(StorageErrorCode::InvalidStreamState)
-                .set_error_message("stream not finalized"),
-        ]),
+        commit_errors: Some(vec![(INVALID_STREAM_STATE, "stream not finalized")]),
         ..MockPlan::default()
     }
 }
@@ -286,30 +308,143 @@ fn a_failed_create_says_how_to_retry() {
 }
 
 /// A `create` whose commit ended without BigQuery's verdict may have committed every row, so
-/// it names the table it kept but suggests no append, which could write each row twice.
+/// it names the table it kept but suggests no append, which could write each row twice. That a
+/// repeated commit was refused says nothing about the first.
 #[test]
 fn an_unknown_create_outcome_suggests_no_append() {
-    let (outcome, _requests, storage) = ingest_against_mocks(
-        vec![ok(json!({})), ddl_answer()],
-        MockPlan {
-            commit_errors: Some(vec![]),
+    let without_commit_time = MockPlan {
+        commit_errors: Some(vec![]),
+        ..MockPlan::default()
+    };
+    let without_verdict = MockPlan {
+        commit_failures: vec![UNKNOWN],
+        ..MockPlan::default()
+    };
+    let refused_later = MockPlan {
+        commit_failures: vec![UNAVAILABLE],
+        ..refusing_commit()
+    };
+    for (plan, status) in [
+        (without_commit_time, Status::IO),
+        (without_verdict, Status::Unknown),
+        (refused_later, Status::InvalidState),
+    ] {
+        let (outcome, _requests, _storage) = ingest_against_mocks(
+            vec![ok(json!({})), ddl_answer()],
+            plan,
+            IngestMode::Create,
+            reading(one_id_batch()),
+        );
+        let failure = outcome.unwrap_err();
+        assert_failure(
+            &failure,
+            status,
+            &[
+                "whether its 1 rows were committed is unknown",
+                "kept the table it created, project.dataset.events",
+                "check its rows before any retry",
+            ],
+        );
+        let remedies = ["retry with adbc.ingest.mode", "drop the table", "can be retried"];
+        assert_message_omits(&failure, &remedies);
+    }
+}
+
+/// A cancel during the upload leaves the table as it was. A commit under way is awaited instead: if
+/// it were reported as cancelled, a retry could write every row twice. Without a verdict it is not
+/// repeated, and its outcome is unknown.
+#[test]
+fn a_cancel_counts_until_the_commit() {
+    const FINALIZE: &str = "FinalizeWriteStream";
+    const COMMIT: &str = "BatchCommitWriteStreams";
+
+    let matching = table(&json!([{"name": "id", "type": "INTEGER", "mode": "REQUIRED"}]));
+    let cancelled = Err((Status::Cancelled, &[][..]));
+    let unknown = "whether its 1 rows were committed is unknown";
+    let emptied = "this replace had already emptied project.dataset.events";
+    for (mode, method, commit_failures, expected) in [
+        (IngestMode::Append, FINALIZE, vec![], cancelled),
+        (IngestMode::Replace, FINALIZE, vec![], cancelled),
+        (IngestMode::Append, COMMIT, vec![], Ok(1)),
+        (
+            IngestMode::Append,
+            COMMIT,
+            vec![UNAVAILABLE],
+            Err((Status::IO, &[unknown][..])),
+        ),
+        (
+            IngestMode::Replace,
+            COMMIT,
+            vec![UNAVAILABLE],
+            Err((Status::IO, &[unknown, emptied])),
+        ),
+    ] {
+        let case = format!("{mode:?}, {method}, {commit_failures:?}");
+        let committing = method == COMMIT;
+        let gate = Gate::default();
+        // The count is wrong for a cancelled finalize, so that a wait for its answer is noticed.
+        let finalized = i64::from(committing);
+        let plan = MockPlan {
+            call_gate: Some((method, gate.clone())),
+            finalized_row_count: Some(finalized),
+            commit_failures,
             ..MockPlan::default()
-        },
-        IngestMode::Create,
-        reading(one_id_batch()),
-    );
-    let failure = outcome.unwrap_err();
-    assert_failure(
-        &failure,
-        Status::IO,
-        &[
-            "whether its 1 rows were committed is unknown",
-            "kept the table it created, project.dataset.events",
-            "check its rows before any retry",
-        ],
-    );
-    assert_message_omits(&failure, &["retry with adbc.ingest.mode", "drop the table"]);
-    assert!(!storage.finalized().1);
+        };
+        let answers = vec![ok(matching.clone()), ddl_answer()];
+        let (outcome, requests, storage) =
+            ingest_cancelled_at(Some(gate), answers, plan, mode, reading(one_id_batch()));
+        match expected {
+            Ok(rows) => assert_eq!(outcome.unwrap(), rows, "{case}"),
+            Err((status, fragments)) => assert_failure(&outcome.unwrap_err(), status, fragments),
+        }
+        assert_eq!(storage.finalized(), (Some(finalized), committing), "{case}");
+        assert_eq!(storage.commit_calls(), usize::from(committing), "{case}");
+        // A cancelled upload only read the table: nothing was truncated.
+        let truncated = mode == IngestMode::Replace && committing;
+        assert_eq!(methods(&requests).len(), 1 + usize::from(truncated), "{case}");
+    }
+}
+
+/// The clock stands still, so that only the cancel can end the wait for another attempt.
+#[test]
+fn a_cancel_ends_the_wait_to_repeat_a_commit() {
+    let runtime = new_runtime().unwrap();
+    let plan = MockPlan {
+        commit_failures: vec![UNAVAILABLE],
+        ..MockPlan::default()
+    };
+    let mock = StorageMock::start(&runtime, plan);
+    let clients = ClientState::for_test_at(ServiceEndpointKind::Storage, mock.endpoint());
+    let client = runtime.block_on(clients.write_client(&runtime)).unwrap();
+    let (cancellation, operation) = operation(&runtime, clients);
+    let failure = crate::test_support::block_on_paused_clock(async {
+        let batch = one_id_batch();
+        let schema = batch.schema();
+        let first = FirstBatch::new(schema.clone(), batch, false, &operation).unwrap();
+        let rest = Box::new(RecordBatchIterator::new([], schema.clone()));
+        let written = write_batches(client, TABLE, schema, first, rest, &operation).await;
+        let stream = written.ok().unwrap();
+        let passing = async || {
+            std::thread::sleep(Duration::from_millis(1));
+            tokio::task::yield_now().await;
+        };
+        let cancelling = async {
+            while mock.commit_calls() == 0 {
+                passing().await;
+            }
+            OperationCancelHandle(cancellation).try_cancel().unwrap();
+            for _ in 0..5_000 {
+                passing().await;
+            }
+        };
+        tokio::select! {
+            outcome = stream.commit(TABLE, &operation) => outcome.err().unwrap(),
+            () = cancelling => panic!("the commit is still waiting"),
+        }
+    });
+    operation.finish();
+    assert!(failure.outcome_unknown, "{}", failure.error);
+    assert_eq!(mock.commit_calls(), 1);
 }
 
 /// A `replace` whose schema differs recreates the target before uploading, so a failure after
@@ -407,7 +542,7 @@ fn oversized_data_is_refused_before_table_changes() {
                 ingest_against_mocks(responses, MockPlan::default(), mode, reading(batch.clone()));
             assert_failure(&outcome.unwrap_err(), status, &[cause]);
             assert_eq!(methods(&requests), [""; 0], "{mode:?}");
-            assert_eq!(storage.write_streams(), (0, 0), "{mode:?}");
+            assert_eq!(storage.write_calls(), (0, 0), "{mode:?}");
         }
     }
 }
@@ -895,7 +1030,7 @@ fn an_append_into_a_mismatched_table_reads_no_rows() {
         Status::AlreadyExists,
         &["bound column \"id\" is not in the table"],
     );
-    assert_eq!(storage.write_streams(), (0, 0));
+    assert_eq!(storage.write_calls(), (0, 0));
 }
 
 /// Only an ingest that creates or replaces its target normalizes its first batch whole before
@@ -1059,8 +1194,7 @@ fn a_lost_create_says_the_table_may_exist() {
 // Ingests driven end to end against a scripted Storage Write server.
 //
 // A live ingest cannot tear an `AppendRows` stream on demand, so these cover
-// `reattach`, the writer replacement, and their interaction with the
-// append pipeline and finalize. The mock keeps a real write cursor: it applies an append only at
+// replays and their interaction with the append pipeline and finalize. The mock keeps a real write cursor: it applies an append only at
 // the cursor, answers `ALREADY_EXISTS` behind it, and reports its own row count at finalize, so
 // a replay that wrote rows twice fails the finalize check.
 
@@ -1156,27 +1290,35 @@ fn the_first_batch_is_released_early() {
     assert_eq!(mock.finalized(), (Some(rows), true));
 }
 
-/// A torn `AppendRows` stream reattaches to the same stream and finalizes the right row count.
+/// A torn `AppendRows` call is replaced by one that resumes the same stream.
 ///
-/// The mock writes the third append, then ends the call without acknowledging it. Recovery must
-/// replay it and its queued successors at their original offsets, and absorb the `ALREADY_EXISTS`
-/// for the landed one. The mock's row count at finalize catches any double write.
+/// The mock writes one or three appends, or that of a call it does not even open, and ends the call
+/// without acknowledging them. Recovery must replay them and their queued successors at their
+/// original offsets, and absorb the `ALREADY_EXISTS` for each that landed. The mock's row count at
+/// finalize catches any double write.
 #[test]
-fn a_torn_append_stream_reattaches() {
-    let (outcome, mock) = ingest(MockPlan {
-        tear_append_after: Some(3),
+fn a_torn_append_call_resumes_its_stream() {
+    let torn = |appends| MockPlan {
+        torn_appends: Some(appends),
         ..MockPlan::default()
-    });
-    assert_eq!(outcome.unwrap(), TOTAL);
-    assert_eq!(mock.written_rows(), TOTAL, "the replay wrote rows twice");
-    assert_eq!(mock.finalized(), (Some(TOTAL), true));
-    assert_eq!(
-        mock.write_streams(),
-        (1, 1),
-        "recovery must reattach to the one pending stream, not create another"
-    );
-    assert_eq!(mock.append_offsets(), vec![0, 2, 4, 4, 6, 8]);
-    assert_eq!(mock.already_exists_offsets(), vec![2 * ROWS_PER_BATCH]);
+    };
+    let unopened = MockPlan {
+        lose_first_call: true,
+        ..MockPlan::default()
+    };
+    for (plan, sent, landed) in [
+        (torn(2..3), vec![0, 2, 4, 4, 6, 8], vec![4]),
+        (torn(1..4), vec![0, 2, 4, 6, 2, 4, 6, 8], vec![2, 4, 6]),
+        (unopened, vec![0, 0, 2, 4, 6, 8], vec![0]),
+    ] {
+        let (outcome, mock) = ingest(plan);
+        assert_eq!(outcome.unwrap(), TOTAL);
+        assert_eq!(mock.written_rows(), TOTAL, "the replay wrote rows twice");
+        assert_eq!(mock.finalized(), (Some(TOTAL), true));
+        assert_eq!(mock.write_calls(), (1, 2));
+        assert_eq!(mock.append_offsets(), sent);
+        assert_eq!(mock.already_exists_offsets(), landed);
+    }
 }
 
 /// A rejected append is reported, not the `OUT_OF_RANGE` its queued successors then earn.
@@ -1184,23 +1326,29 @@ fn a_torn_append_stream_reattaches() {
 /// The test first asserts that a successor was answered `OUT_OF_RANGE`, or it would pass for a
 /// driver with nothing to drop. The mock holds the refusal until a successor arrives (see
 /// `MockPlan::reject_at`), so that record is complete when the driver returns.
+///
+/// A table that took rows before is not a new one that is yet to appear, so `NOT_FOUND` counts too.
 #[test]
 fn the_first_rejected_append_is_the_one_reported() {
-    let (outcome, mock) = ingest(MockPlan {
-        reject_at: Some((ROWS_PER_BATCH, INVALID_ARGUMENT)),
-        ..MockPlan::default()
-    });
-    let rejected_successors = mock.out_of_range_offsets();
-    assert!(!rejected_successors.is_empty());
-    assert!(
-        rejected_successors.iter().all(|offset| *offset > ROWS_PER_BATCH),
-        "{rejected_successors:?}"
-    );
+    for (code, status, name) in [
+        (INVALID_ARGUMENT, Status::InvalidArguments, "INVALID_ARGUMENT"),
+        (NOT_FOUND, Status::NotFound, "NOT_FOUND"),
+    ] {
+        let (outcome, mock) = ingest(MockPlan {
+            reject_at: Some((ROWS_PER_BATCH, code)),
+            ..MockPlan::default()
+        });
+        let rejected_successors = mock.out_of_range_offsets();
+        assert!(!rejected_successors.is_empty());
+        assert!(
+            rejected_successors.iter().all(|offset| *offset > ROWS_PER_BATCH),
+            "{rejected_successors:?}"
+        );
 
-    let failure = outcome.unwrap_err();
-    assert_failure(&failure, Status::InvalidArguments, &[TABLE, "INVALID_ARGUMENT"]);
-    // The RPC error itself, without upstream's `AppendError` wrapper prose.
-    assert_message_omits(&failure, &["the operation failed", "OUT_OF_RANGE"]);
+        let failure = outcome.unwrap_err();
+        assert_failure(&failure, status, &[TABLE, name]);
+        assert_message_omits(&failure, &["OUT_OF_RANGE"]);
+    }
 }
 
 /// An append refused with a transient status is replayed at its own offset, together with
@@ -1214,21 +1362,34 @@ fn a_transient_refusal_is_replayed_once() {
     assert_eq!(outcome.unwrap(), TOTAL);
     assert_eq!(mock.written_rows(), TOTAL, "the replay wrote rows twice");
     assert_eq!(mock.finalized(), (Some(TOTAL), true));
-    assert_eq!(mock.write_streams(), (1, 1));
+    assert_eq!(mock.write_calls(), (1, 2));
     assert_eq!(sends_at(&mock, ROWS_PER_BATCH), 2);
 }
 
+/// BigQuery's own row positions have to agree with the driver's, if it names them.
 #[test]
-fn appends_stop_after_three_retries() {
-    for offset in [0, ROWS_PER_BATCH] {
-        let (outcome, mock) = ingest(MockPlan {
-            repeat_append_refusal: Some((offset, UNAVAILABLE)),
-            ..MockPlan::default()
-        });
-        assert_eq!(outcome.unwrap_err().status, Status::IO);
-        assert_eq!(sends_at(&mock, offset), 4, "at offset {offset}");
-        assert_eq!(mock.write_streams(), (1, 3));
-        assert_eq!(mock.finalized(), (Some(offset), false));
+fn an_unexpected_row_position_commits_nothing() {
+    let misplaced = |acknowledged| MockPlan {
+        acknowledge_as: Some((ROWS_PER_BATCH, acknowledged)),
+        ..MockPlan::default()
+    };
+    let miscounted = MockPlan {
+        finalized_row_count: Some(TOTAL - 1),
+        ..MockPlan::default()
+    };
+    let wrong_offset = "at stream offset 3, but it was sent at offset 2; this is a driver defect";
+    let wrong_count = "with 9 rows, but 10 were appended; no rows were committed";
+    for (plan, refusal) in [
+        (misplaced(None), None),
+        (misplaced(Some(3)), Some((Status::Internal, wrong_offset))),
+        (miscounted, Some((Status::InvalidData, wrong_count))),
+    ] {
+        let (outcome, mock) = ingest(plan);
+        assert_eq!(mock.finalized().1, refusal.is_none());
+        match refusal {
+            None => assert_eq!(outcome.unwrap(), TOTAL),
+            Some((status, message)) => assert_failure(&outcome.unwrap_err(), status, &[message]),
+        }
     }
 }
 
@@ -1337,20 +1498,15 @@ fn appends_grow_after_the_first() {
 fn rejected_rows_are_never_replayed() {
     let (outcome, mock) = ingest(MockPlan {
         reject_at: Some((ROWS_PER_BATCH, INVALID_ARGUMENT)),
-        rejected_rows: vec![
-            RowError::new()
-                .set_index(1)
-                .set_code(RowErrorCode::FieldsError)
-                .set_message("invalid timestamp"),
-        ],
+        rejected_rows: vec![(1, "invalid timestamp")],
         ..MockPlan::default()
     });
     assert_failure(
         &outcome.unwrap_err(),
         Status::InvalidData,
-        &["input row 3", "FIELDS_ERROR", "invalid timestamp"],
+        &["input row 3", "invalid timestamp"],
     );
-    assert_eq!(mock.write_streams(), (1, 0));
+    assert_eq!(mock.write_calls(), (1, 1));
     assert!(!mock.finalized().1);
 }
 
@@ -1376,18 +1532,38 @@ fn a_refused_row_is_named_by_its_stream_row() {
 }
 
 #[test]
-fn a_lost_commit_response_duplicates_no_rows() {
+fn a_lost_final_answer_duplicates_no_rows() {
     let (outcome, mock) = ingest(MockPlan {
-        lose_commit_response: true,
-        commit_errors: Some(vec![
-            StorageError::new().set_code(StorageErrorCode::StreamAlreadyCommitted),
-        ]),
+        finalize_refusals: vec![UNAVAILABLE],
+        commit_failures: vec![UNAVAILABLE],
+        commit_errors: Some(vec![(STREAM_ALREADY_COMMITTED, "")]),
         ..MockPlan::default()
     });
     assert_eq!(outcome.unwrap(), TOTAL);
     assert_eq!(mock.written_rows(), TOTAL);
     assert_eq!(mock.finalized(), (Some(TOTAL), true));
     assert_eq!(mock.append_offsets(), vec![0, 2, 4, 6, 8]);
+}
+
+/// Only this ingest knows its stream, so an already committed one is its own success. Any other
+/// refusal is reported, also beside that one, with the stream it concerns.
+#[test]
+fn only_a_committed_stream_passes_for_a_commit() {
+    let commit = |errors| {
+        let plan = MockPlan {
+            commit_errors: Some(errors),
+            ..MockPlan::default()
+        };
+        ingest(plan).0
+    };
+    assert_eq!(commit(vec![(STREAM_ALREADY_COMMITTED, "")]).unwrap(), TOTAL);
+    let failure = commit(vec![(TABLE_NOT_FOUND, "no table"), (STREAM_ALREADY_COMMITTED, "")]).unwrap_err();
+    let cause = format!("TABLE_NOT_FOUND on {TABLE}/streams/mock: no table; STREAM_ALREADY_COMMITTED");
+    assert_failure(
+        &failure,
+        Status::NotFound,
+        &[&cause, "none of its 10 rows were written"],
+    );
 }
 
 #[test]

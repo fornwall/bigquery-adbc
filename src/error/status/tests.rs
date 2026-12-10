@@ -47,27 +47,37 @@ fn a_broken_call_is_classified_by_how_it_ended() {
     }
 }
 
-/// A Storage API code says more than the gRPC code beside it, such as whether a retry can help.
+/// A Storage API code says more about a refusal than the gRPC code beside it, unless it is
+/// unspecified or unknown. A temporary failure stays one, whatever its detail.
 #[test]
-fn a_storage_error_decides_the_status() {
+fn a_storage_error_refines_the_status() {
     const STORAGE_ERROR: &str = "google.cloud.bigquery.storage.v1.StorageError";
-    for (code, expected) in [
-        (0, Status::InvalidData),
-        (1, Status::NotFound),
-        (2, Status::InvalidState),
-        (3, Status::NotFound),
-        (5, Status::InvalidState),
-        (7, Status::InvalidData),
-        (9, Status::InvalidState),
-        (10, Status::InvalidArguments),
-        (13, Status::IO),
-        (14, Status::Unauthorized),
-        // A code this driver has never seen must not be claimed as retryable, or as bad data.
-        (99, Status::Unknown),
+    const INVALID_ARGUMENT: i64 = 3;
+    const DEADLINE_EXCEEDED: i64 = 4;
+    const NOT_FOUND: i64 = 5;
+    const UNAVAILABLE: i64 = 14;
+    for (code, detail, expected) in [
+        (INVALID_ARGUMENT, 0, Status::InvalidArguments),
+        (INVALID_ARGUMENT, 1, Status::NotFound),
+        (INVALID_ARGUMENT, 2, Status::InvalidState),
+        (INVALID_ARGUMENT, 3, Status::NotFound),
+        (INVALID_ARGUMENT, 5, Status::InvalidState),
+        (INVALID_ARGUMENT, 7, Status::InvalidData),
+        (INVALID_ARGUMENT, 9, Status::InvalidState),
+        (INVALID_ARGUMENT, 10, Status::InvalidArguments),
+        (INVALID_ARGUMENT, 13, Status::IO),
+        (INVALID_ARGUMENT, 14, Status::Unauthorized),
+        (INVALID_ARGUMENT, 99, Status::InvalidArguments),
+        (NOT_FOUND, 0, Status::NotFound),
+        (NOT_FOUND, 99, Status::NotFound),
+        (DEADLINE_EXCEEDED, 1, Status::Timeout),
+        (UNAVAILABLE, 0, Status::IO),
+        (UNAVAILABLE, 6, Status::IO),
+        (UNAVAILABLE, 99, Status::IO),
     ] {
-        let source = refusal_with_detail(3, STORAGE_ERROR, &pb::int64_message(1, code));
+        let source = refusal_with_detail(code, STORAGE_ERROR, &pb::int64_message(1, detail));
         let failure = rpc_error(CONTEXT, &source);
-        assert_eq!(failure.status, expected, "{code}");
+        assert_eq!(failure.status, expected, "{code} with {detail}");
         let details = failure.details.unwrap();
         let keys: Vec<&str> = details.iter().map(|(key, _)| key.as_str()).collect();
         assert_eq!(keys, [DETAIL_RPC_CODE, STORAGE_ERROR]);
@@ -305,302 +315,4 @@ fn a_transport_failure_names_its_underlying_cause() {
         "the refusal the operating system reported is what the caller can act on: {}",
         failure.message
     );
-}
-
-mod generated_clients {
-    use google_cloud_gax::error::rpc::Status as GoogleStatus;
-
-    use super::*;
-    use crate::error::DETAIL_HTTP_STATUS;
-    use crate::test_support::errors::assert_failure;
-
-    /// A service answer with no message or details.
-    fn service(code: Code) -> GoogleError {
-        GoogleError::service(GoogleStatus::default().set_code(code))
-    }
-
-    /// An HTTP rejection with no `google.rpc.Status` body, such as a proxy's error page.
-    fn bare_http(code: u16) -> GoogleError {
-        GoogleError::http(code, http::HeaderMap::new(), bytes::Bytes::new())
-    }
-
-    #[test]
-    fn a_generated_client_failure_is_io_with_its_cause() {
-        for source in [
-            GoogleError::connect("connection refused"),
-            GoogleError::io("connection reset"),
-            // A gRPC stream reset mid-flight: `google-cloud-gax-internal` reports a tonic status that
-            // carries a source as a transport error, without the status.
-            GoogleError::transport(http::HeaderMap::new(), "connection reset"),
-            GoogleError::exhausted(GoogleError::connect("connection refused")),
-            GoogleError::exhausted(GoogleError::io("connection reset")),
-        ] {
-            let failure = google_error("read BigQuery rows", source);
-            assert_eq!(failure.status, Status::IO);
-            assert!(failure.message.contains("connection"));
-            assert_eq!(failure.details, None);
-        }
-    }
-
-    /// The one rule for replaying a Storage Read or Storage Write call: anything that ended before
-    /// the service decided it, and the statuses upstream recommends retrying for these APIs, but
-    /// never the driver's own `CANCELLED` or a verdict on the request.
-    #[test]
-    fn a_storage_call_is_retried_only_without_a_verdict() {
-        for source in [
-            GoogleError::connect("connection refused"),
-            GoogleError::io("connection reset"),
-            GoogleError::timeout("attempt deadline elapsed"),
-            GoogleError::transport(http::HeaderMap::new(), "connection reset"),
-            bare_http(503),
-        ] {
-            assert!(google_error_is_transient(&source), "{source}");
-        }
-        for code in [
-            Code::Aborted,
-            Code::DeadlineExceeded,
-            Code::Internal,
-            Code::ResourceExhausted,
-            Code::Unavailable,
-        ] {
-            assert!(google_error_is_transient(&service(code)), "{code:?}");
-        }
-        for code in [
-            Code::Cancelled,
-            Code::InvalidArgument,
-            Code::NotFound,
-            Code::AlreadyExists,
-            Code::PermissionDenied,
-            Code::FailedPrecondition,
-            Code::OutOfRange,
-            Code::Unauthenticated,
-        ] {
-            assert!(!google_error_is_transient(&service(code)), "{code:?}");
-        }
-        assert!(!google_error_is_transient(&bare_http(400)));
-    }
-
-    #[test]
-    fn exhausted_retries_report_the_last_attempt() {
-        for source in
-            [
-                (|| service(Code::Unavailable)) as fn() -> GoogleError,
-                || service(Code::Cancelled),
-                || service(Code::PermissionDenied),
-                || {
-                    GoogleError::service(GoogleStatus::default().set_code(Code::ResourceExhausted).set_details([
-                        detail(&serde_json::json!({
-                            "@type": "type.googleapis.com/google.rpc.RetryInfo",
-                            "retryDelay": "30s",
-                        })),
-                    ]))
-                },
-                || bare_http(503),
-                || GoogleError::timeout("request deadline elapsed"),
-            ]
-        {
-            let expected = google_error("read BigQuery rows", source());
-            let actual = google_error(
-                "read BigQuery rows",
-                GoogleError::exhausted(GoogleError::exhausted(source())),
-            );
-            assert_eq!(actual.status, expected.status);
-            assert_eq!(actual.vendor_code, expected.vendor_code);
-            assert_eq!(actual.details, expected.details);
-            assert_eq!(actual.message, expected.message);
-        }
-        assert_eq!(
-            google_error_status(&GoogleError::timeout(GoogleError::io("connection reset"))),
-            Status::Timeout
-        );
-        // Retry exhaustion with no Google error beneath it reports the exhaustion itself.
-        let failure = google_error("read BigQuery rows", GoogleError::exhausted("no last attempt"));
-        assert_failure(&failure, Status::Unknown, &["no last attempt"]);
-        let message = &failure.message;
-        assert!(message.starts_with("read BigQuery rows: "), "{message}");
-    }
-
-    /// A rejection whose body carried no `google.rpc.Status` is classified by its HTTP status, so a
-    /// proxy's 503 page stays retryable rather than becoming `Unknown`.
-    #[test]
-    fn a_bare_http_rejection_is_classified_by_its_status() {
-        for (code, expected) in [(503, Status::IO), (404, Status::NotFound), (403, Status::Unauthorized)] {
-            let failure = google_error("BigQuery request failed", bare_http(code));
-            assert_eq!(failure.status, expected, "{code}");
-            assert_eq!(failure.vendor_code, i32::from(code));
-        }
-    }
-
-    /// A generated client's failure reports the number it was classified from: the HTTP status when
-    /// the transport reported one, otherwise the `google.rpc.Code`.
-    #[test]
-    fn the_vendor_code_is_what_decided_the_status() {
-        let grpc = google_error(
-            "failed to append rows",
-            GoogleError::service(
-                GoogleStatus::default()
-                    .set_code(Code::PermissionDenied)
-                    .set_message("no write access"),
-            ),
-        );
-        // The service's own code and message, without gax's "the service reports an error" prose.
-        assert_eq!(
-            grpc.message,
-            "failed to append rows: PERMISSION_DENIED: no write access"
-        );
-        assert_eq!(grpc.status, Status::Unauthorized);
-        assert_eq!(grpc.vendor_code, 7);
-        assert_eq!(grpc.details, Some(vec![(DETAIL_RPC_CODE.to_owned(), b"7".to_vec())]));
-
-        let http = google_error("failed to describe it", bare_http(404));
-        assert_eq!(http.vendor_code, 404);
-        assert_eq!(
-            http.details,
-            Some(vec![(DETAIL_HTTP_STATUS.to_owned(), b"404".to_vec())])
-        );
-    }
-
-    /// A Storage API not enabled in the project is refused with `PERMISSION_DENIED` and an
-    /// `ErrorInfo` reason `SERVICE_DISABLED`: a precondition of the project, not a missing grant.
-    #[test]
-    fn a_disabled_storage_api_is_not_a_denial() {
-        let refusal = |reason: &str| {
-            GoogleError::service(
-                GoogleStatus::default()
-                    .set_code(Code::PermissionDenied)
-                    .set_message("BigQuery Storage API has not been used in project 123")
-                    .set_details([detail(&serde_json::json!({
-                        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
-                        "reason": reason,
-                        "domain": "googleapis.com",
-                    }))]),
-            )
-        };
-        assert_failure(
-            &google_error("read BigQuery rows", refusal("SERVICE_DISABLED")),
-            Status::InvalidState,
-            &["has not been used"],
-        );
-        assert_eq!(
-            google_error("read BigQuery rows", refusal("IAM_PERMISSION_DENIED")).status,
-            Status::Unauthorized
-        );
-    }
-
-    /// A status detail built from its ProtoJSON, the shape the client decodes and the driver forwards.
-    fn detail(value: &serde_json::Value) -> StatusDetails {
-        serde_json::from_value(value.clone()).expect("a valid StatusDetails ProtoJSON")
-    }
-
-    /// Every `google.rpc.Status` detail reaches `AdbcErrorGetDetail`, after the code the failure
-    /// already reports, keyed by the type name protobuf's own descriptors report and valued with the
-    /// ProtoJSON a caller can decode. Repeated types stay separate entries, in the service's order.
-    #[test]
-    fn every_status_detail_is_forwarded_by_type_name() {
-        let sent = [
-            serde_json::json!({
-                "@type": "type.googleapis.com/google.rpc.ErrorInfo",
-                "reason": "RATE_LIMIT_EXCEEDED",
-                "domain": "bigquerystorage.googleapis.com",
-                "metadata": {"quota_limit": "AppendRowsPerProject"},
-            }),
-            serde_json::json!({
-                "@type": "type.googleapis.com/google.rpc.RetryInfo",
-                "retryDelay": "30s",
-            }),
-            serde_json::json!({
-                "@type": "type.googleapis.com/google.rpc.QuotaFailure",
-                "violations": [{"subject": "project:p", "description": "append throughput"}],
-            }),
-            serde_json::json!({
-                "@type": "type.googleapis.com/google.rpc.BadRequest",
-                "fieldViolations": [{"field": "write_stream", "description": "malformed"}],
-            }),
-            serde_json::json!({
-                "@type": "type.googleapis.com/google.rpc.ErrorInfo",
-                "reason": "SECOND",
-                "domain": "googleapis.com",
-            }),
-        ];
-        let failure = google_error(
-            "failed to append rows",
-            GoogleError::service(
-                GoogleStatus::default()
-                    .set_code(Code::ResourceExhausted)
-                    .set_message("quota exceeded")
-                    .set_details(sent.iter().map(detail)),
-            ),
-        );
-        // The message, status and code are exactly what a detail-free status earns.
-        assert_eq!(
-            failure.message,
-            "failed to append rows: RESOURCE_EXHAUSTED: quota exceeded"
-        );
-        assert_eq!(failure.status, Status::IO);
-        assert_eq!(failure.vendor_code, 8);
-
-        let details = failure.details.expect("the code and the status details");
-        let keys: Vec<&str> = details.iter().map(|(key, _)| key.as_str()).collect();
-        assert_eq!(
-            keys,
-            [
-                DETAIL_RPC_CODE,
-                "google.rpc.ErrorInfo",
-                "google.rpc.RetryInfo",
-                "google.rpc.QuotaFailure",
-                "google.rpc.BadRequest",
-                "google.rpc.ErrorInfo",
-            ]
-        );
-        for ((_, value), sent) in details[1..].iter().zip(&sent) {
-            let forwarded: serde_json::Value =
-                serde_json::from_slice(value).expect("a detail value is UTF-8 ProtoJSON");
-            assert_eq!(&forwarded, sent);
-        }
-        // ProtoJSON, not a Rust rendering: a Duration is the protobuf string form.
-        assert_eq!(
-            details[2].1,
-            br#"{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"30s"}"#
-        );
-    }
-
-    /// A type outside `google.rpc` is forwarded under its own name. An untyped detail cannot be
-    /// decoded, so it is dropped rather than given an invented key.
-    #[test]
-    fn only_an_untyped_status_detail_is_skipped() {
-        let storage_error = serde_json::json!({
-            "@type": "type.googleapis.com/google.cloud.bigquery.storage.v1.StorageError",
-            "code": "STREAM_NOT_FOUND",
-            "entity": "projects/p/datasets/d/tables/t/streams/s",
-        });
-        let untyped = serde_json::json!({"code": "STREAM_NOT_FOUND"});
-        let failure = google_error(
-            "failed to append rows",
-            GoogleError::service(
-                GoogleStatus::default()
-                    .set_code(Code::NotFound)
-                    .set_details([detail(&untyped), detail(&storage_error)]),
-            ),
-        );
-        let details = failure.details.expect("the code and the typed detail");
-        assert_eq!(details.len(), 2, "{details:?}");
-        assert_eq!(details[0], (DETAIL_RPC_CODE.to_owned(), b"5".to_vec()));
-        assert_eq!(details[1].0, "google.cloud.bigquery.storage.v1.StorageError");
-        let forwarded: serde_json::Value = serde_json::from_slice(&details[1].1).unwrap();
-        assert_eq!(forwarded, storage_error);
-    }
-
-    /// A status without details, and a failure with no status, gain no details.
-    #[test]
-    fn a_failure_without_status_details_gains_no_details() {
-        let bare = google_error("failed to append rows", service(Code::Unavailable));
-        assert_eq!(bare.details, Some(vec![(DETAIL_RPC_CODE.to_owned(), b"14".to_vec())]));
-
-        let timeout = google_error(
-            "failed to append rows",
-            GoogleError::timeout(std::io::Error::other("deadline")),
-        );
-        assert_eq!(timeout.status, Status::Timeout);
-        assert_eq!(timeout.details, None);
-    }
 }

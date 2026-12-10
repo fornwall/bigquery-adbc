@@ -1,7 +1,7 @@
 //! A scripted `google.cloud.bigquery.storage.v1` server on a loopback socket.
 //!
-//! Exercises the generated Storage Read and Storage Write clients, protobuf codec and gRPC
-//! framing over HTTP/2 on 127.0.0.1. Tests can interrupt a stream and verify its resumption.
+//! Exercises [`crate::storage_api`] over HTTP/2 on 127.0.0.1. Tests can interrupt a stream and
+//! verify its resumption.
 //!
 //! Supports cleartext HTTP/2 with a five-byte message prefix and `grpc-status` trailers. [`pb`]
 //! encodes and decodes the protobuf fields used by these tests. It shares no code with the driver's
@@ -36,12 +36,13 @@ use crate::runtime::SharedRuntime;
 
 /// gRPC status codes this mock hands out. `OK` ends a stream that ran to completion.
 const OK: u32 = 0;
+pub(crate) const UNKNOWN: u32 = 2;
 pub(crate) const INVALID_ARGUMENT: u32 = 3;
 pub(crate) const RESOURCE_EXHAUSTED: u32 = 8;
 pub(crate) const ABORTED: u32 = 10;
 /// A resource name this server never issued. Kept distinct from every other code the mock can
 /// answer with, so a test asserting on a scripted refusal cannot pass on a rejected name instead.
-const NOT_FOUND: u32 = 5;
+pub(crate) const NOT_FOUND: u32 = 5;
 const ALREADY_EXISTS: u32 = 6;
 const OUT_OF_RANGE: u32 = 11;
 const UNIMPLEMENTED: u32 = 12;
@@ -100,9 +101,13 @@ pub(crate) struct MockPlan {
     pub(crate) read_open_refusals: Vec<u32>,
     /// Observe actual HTTP/2 backpressure instead of queueing every response in the server.
     pub(crate) read_events: Option<tokio::sync::mpsc::UnboundedSender<ReadEvent>>,
-    /// End the `AppendRows` call once this many appends have been written, without acknowledging
-    /// the last of them: the append landed, its acknowledgement did not. Fires once.
-    pub(crate) tear_append_after: Option<usize>,
+    /// Status of each `CreateWriteStream` call; later calls create the stream.
+    pub(crate) create_refusals: Vec<u32>,
+    /// Write these appends, counted from zero, without answering them, and end their `AppendRows`
+    /// call after the last: the appends landed, their acknowledgements did not.
+    pub(crate) torn_appends: Option<std::ops::Range<usize>>,
+    /// Write the first append, but end its `AppendRows` call before any response headers.
+    pub(crate) lose_first_call: bool,
     /// Reject the first append sent at this offset with this gRPC status and do not write it:
     /// `INVALID_ARGUMENT` is how BigQuery refuses rows it cannot accept, and a transient status
     /// is one the driver must replay. Everything queued behind it is then past the stream's
@@ -114,26 +119,35 @@ pub(crate) struct MockPlan {
     /// rejection existed would depend on scheduling. Offset zero has none: the first append is sent
     /// alone and awaited.
     pub(crate) reject_at: Option<(i64, u32)>,
-    /// Reject every append at this offset, including replays, with this gRPC status.
-    pub(crate) repeat_append_refusal: Option<(i64, u32)>,
-    /// Row-level details to include with the rejected append's status.
-    pub(crate) rejected_rows: Vec<google_cloud_bigquery::model::RowError>,
+    /// End the `AppendRows` call with this gRPC status at an append at this offset, once for each
+    /// entry.
+    pub(crate) append_refusals: Vec<(i64, u32)>,
+    /// Acknowledge the append at the first offset with the second, or without one.
+    pub(crate) acknowledge_as: Option<(i64, Option<i64>)>,
+    /// The rows the rejected append's status blames, by index in the append and message.
+    pub(crate) rejected_rows: Vec<(i64, &'static str)>,
     /// Status of each `FinalizeWriteStream` call; later calls succeed.
     pub(crate) finalize_refusals: Vec<u32>,
-    /// Commit response errors; an empty list also omits the commit time.
-    pub(crate) commit_errors: Option<Vec<google_cloud_bigquery::model::StorageError>>,
-    /// Apply the first commit but lose its response; answer the retry with `commit_errors`.
-    pub(crate) lose_commit_response: bool,
+    /// The row count `FinalizeWriteStream` reports, if not that of the rows written.
+    pub(crate) finalized_row_count: Option<i64>,
+    /// The `StorageError` codes and messages the commit answers with; an empty list also omits the
+    /// commit time.
+    pub(crate) commit_errors: Option<Vec<(i64, &'static str)>>,
+    /// Status of each `BatchCommitWriteStreams` call, which is applied all the same; later calls
+    /// answer with `commit_errors`.
+    pub(crate) commit_failures: Vec<u32>,
     /// Answer the append sent at this offset with `ALREADY_EXISTS`, as if its rows had reached
     /// the stream by some other route: the rows are written, and the sender is told they were
     /// already there. Only the driver knows whether it sent the append before.
     pub(crate) already_exists_at: Option<i64>,
-    /// Signal the first notification when GetWriteStream arrives, then await the second
-    /// before responding. This lets cancellation tests stop an in-flight reattachment.
-    pub(crate) attach_gate: Option<Arc<(tokio::sync::Notify, tokio::sync::Notify)>>,
     /// Signal arrival of the append at this offset, then wait for release before answering.
-    pub(crate) append_gate: Option<(i64, Arc<(tokio::sync::Notify, tokio::sync::Notify)>)>,
+    pub(crate) append_gate: Option<(i64, Gate)>,
+    /// Signal arrival of a call of this method, then wait for release before serving it.
+    pub(crate) call_gate: Option<(&'static str, Gate)>,
 }
+
+/// Signals that something arrived, and then its release.
+pub(crate) type Gate = Arc<(tokio::sync::Notify, tokio::sync::Notify)>;
 
 /// What the server saw, and the pending write stream it is keeping.
 #[derive(Debug, Default)]
@@ -165,19 +179,21 @@ struct MockState {
     finalize_calls: usize,
     committed: bool,
     commit_calls: usize,
-    /// Appends written so far, which is what [`MockPlan::tear_append_after`] counts.
+    /// Appends written so far, which is what [`MockPlan::torn_appends`] counts.
     applied_appends: usize,
-    torn: bool,
     /// Whether [`MockPlan::reject_at`] has fired.
     rejected: bool,
-    /// `CreateWriteStream` and `GetWriteStream` calls: recovery must reattach, not recreate.
+    /// `CreateWriteStream` and `AppendRows` calls: recovery must resume the stream in a new call,
+    /// not create another stream.
     created_streams: usize,
-    attached_streams: usize,
+    append_calls: usize,
+    /// The `x-goog-request-params` header of every call, in arrival order.
+    routing: Vec<String>,
     /// The `:authority` of every call, in arrival order.
     authorities: Vec<String>,
     /// The write stream name this server issued, and the only one it answers for. Every later
-    /// call naming a stream is checked against it, so the server enforces that recovery
-    /// reattaches to the same stream.
+    /// call naming a stream is checked against it, so the server enforces that recovery resumes
+    /// the same stream.
     write_stream: Option<String>,
 }
 
@@ -263,15 +279,24 @@ impl StorageMock {
         lock(&self.state).finalize_calls
     }
 
-    /// How many write streams were created, and how many times one was reattached to.
-    pub(crate) fn write_streams(&self) -> (usize, usize) {
+    pub(crate) fn commit_calls(&self) -> usize {
+        lock(&self.state).commit_calls
+    }
+
+    /// How many write streams were created, and how many `AppendRows` calls were opened.
+    pub(crate) fn write_calls(&self) -> (usize, usize) {
         let state = lock(&self.state);
-        (state.created_streams, state.attached_streams)
+        (state.created_streams, state.append_calls)
     }
 
     /// The host and port every call named, in arrival order.
     pub(crate) fn authorities(&self) -> Vec<String> {
         lock(&self.state).authorities.clone()
+    }
+
+    /// The routing header every call sent, in arrival order.
+    pub(crate) fn routing(&self) -> Vec<String> {
+        lock(&self.state).routing.clone()
     }
 }
 
@@ -312,23 +337,37 @@ async fn serve_call(
     state: Arc<Mutex<MockState>>,
 ) {
     let method = request.uri().path().rsplit('/').next().unwrap_or_default().to_owned();
-    let authority = request.uri().authority();
-    lock(&state).authorities.extend(authority.map(ToString::to_string));
-    if matches!(method.as_str(), "CreateReadSession" | "ReadRows") {
-        let user_agent = request
-            .headers()
-            .get("user-agent")
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default()
-            .to_owned();
+    {
+        let header = |name| {
+            let value = request.headers().get(name).and_then(|value| value.to_str().ok());
+            value.unwrap_or_default().to_owned()
+        };
         let mut state = lock(&state);
-        if method == "CreateReadSession" {
-            state.session_user_agents.push(user_agent);
-        } else {
-            state.read_user_agents.push(user_agent);
+        state.routing.push(header("x-goog-request-params"));
+        let authority = request.uri().authority();
+        state.authorities.extend(authority.map(ToString::to_string));
+        match method.as_str() {
+            "CreateReadSession" => state.session_user_agents.push(header("user-agent")),
+            "ReadRows" => state.read_user_agents.push(header("user-agent")),
+            "AppendRows" => state.append_calls += 1,
+            _ => {}
         }
     }
+    if let Some((_, gate)) = plan.call_gate.as_ref().filter(|(gated, _)| *gated == method) {
+        gate.0.notify_one();
+        gate.1.notified().await;
+    }
     let mut body = request.into_body();
+    if method == "AppendRows" && plan.lose_first_call && lock(&state).append_calls == 1 {
+        let request = next_message(&mut body, &mut Vec::new()).await.unwrap_or_default();
+        {
+            let mut state = lock(&state);
+            state.append_offsets.push(append_offset(&request));
+            state.written_rows += appended_row_count(&request, &mut None).unwrap_or_default();
+        }
+        refuse_call(responder, UNAVAILABLE);
+        return;
+    }
     // `ReadRows` reads its request before answering, because a plan can refuse it at the open,
     // which gRPC reports as a trailers-only response. Every other call answers headers first and
     // carries its status in the trailers.
@@ -346,14 +385,7 @@ async fn serve_call(
         };
         match plan.read_open_refusals.get(call) {
             Some(&status) if status != OK => {
-                let mut refusal = Response::new(());
-                refusal
-                    .headers_mut()
-                    .insert("content-type", "application/grpc".parse().unwrap());
-                refusal
-                    .headers_mut()
-                    .insert("grpc-status", status.to_string().parse().unwrap());
-                let _ = responder.send_response(refusal, true);
+                refuse_call(responder, status);
                 return;
             }
             _ => Some((request, call)),
@@ -410,22 +442,11 @@ async fn serve_call(
             unary(&mut body, &mut sender, |request| {
                 let mut state = lock(&state);
                 state.created_streams += 1;
-                // The stream name a pending writer is handed, and the one it reattaches by.
+                if let Some(&status) = plan.create_refusals.get(state.created_streams - 1) {
+                    return Err(status);
+                }
                 let name = format!("{}/streams/mock", pb::field_string(&request, 1).unwrap_or_default());
                 state.write_stream = Some(name.clone());
-                Ok(write_stream(&name))
-            })
-            .await
-        }
-        "GetWriteStream" => {
-            if let Some(gate) = &plan.attach_gate {
-                gate.0.notify_one();
-                gate.1.notified().await;
-            }
-            unary(&mut body, &mut sender, |request| {
-                let mut state = lock(&state);
-                let name = issued_stream(&state, pb::field_string(&request, 1))?;
-                state.attached_streams += 1;
                 Ok(write_stream(&name))
             })
             .await
@@ -442,8 +463,9 @@ async fn serve_call(
                 {
                     return Err(status);
                 }
-                state.finalized_rows = Some(state.written_rows);
-                Ok(pb::int64_message(1, state.written_rows))
+                let rows = plan.finalized_row_count.unwrap_or(state.written_rows);
+                state.finalized_rows = Some(rows);
+                Ok(pb::int64_message(1, rows))
             })
             .await
         }
@@ -453,16 +475,16 @@ async fn serve_call(
                 // `write_streams` is repeated; this ingest commits the one stream it opened.
                 issued_stream(&state, pb::field_string(&request, 2))?;
                 state.commit_calls += 1;
-                if plan.lose_commit_response && state.commit_calls == 1 {
+                if let Some(&status) = plan.commit_failures.get(state.commit_calls - 1) {
                     state.committed = true;
-                    return Err(UNAVAILABLE);
+                    return Err(status);
                 }
                 if let Some(errors) = &plan.commit_errors {
                     let mut response = Vec::new();
-                    for error in errors {
-                        let mut entry = pb::int64_message(1, i64::from(error.code.value().unwrap()));
-                        pb::string_field(&mut entry, 2, &error.entity);
-                        pb::string_field(&mut entry, 3, &error.error_message);
+                    for (code, message) in errors {
+                        let mut entry = pb::int64_message(1, *code);
+                        pb::string_field(&mut entry, 2, state.write_stream.as_deref().unwrap_or_default());
+                        pb::string_field(&mut entry, 3, message);
                         response.extend(pb::message(2, &entry));
                     }
                     return Ok(response);
@@ -485,6 +507,16 @@ async fn serve_call(
             let _ = sender.send_trailers(trailers(status));
         }
     }
+}
+
+/// Ends a call with its response headers, which carry the status.
+fn refuse_call(mut responder: SendResponse<Bytes>, status: u32) {
+    let mut refusal = Response::new(());
+    *refusal.headers_mut() = trailers(status);
+    refusal
+        .headers_mut()
+        .insert("content-type", "application/grpc".parse().unwrap());
+    let _ = responder.send_response(refusal, true);
 }
 
 /// Reads one request message and answers with one response message, or with the responder's
@@ -621,6 +653,13 @@ fn response_index(plan: &MockPlan, offset: i64) -> Option<usize> {
     (cursor == offset).then_some(plan.read_responses.len())
 }
 
+/// The row an `AppendRowsRequest` starts at. Its `offset` is a `google.protobuf.Int64Value`, so zero
+/// arrives as a present but empty wrapper; reading the missing inner field as an absent offset would
+/// misplace every stream's first append.
+fn append_offset(request: &[u8]) -> i64 {
+    pb::field_bytes(request, 2).map_or(-1, |wrapper| pb::field_varint(wrapper, 1).map_or(0, u64::cast_signed))
+}
+
 /// How long [`MockPlan::reject_at`] waits for a successor before answering the refusal anyway, so a
 /// driver that pipelines nothing behind the refused append gets its answer instead of hanging.
 const HELD_REFUSAL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -657,7 +696,7 @@ async fn append_rows(
         let Some(request) = request else { break };
         // `write_stream` identifies the stream the whole call appends to, so BigQuery requires it
         // on the first request and ignores it afterwards. A call that names a stream this server
-        // never issued (a recreated one, or a stale name kept across a reattach) is refused.
+        // never issued, such as a recreated one, is refused.
         match pb::field_string(&request, 1) {
             Some(named) => {
                 if issued_stream(&lock(state), Some(named)).is_err() {
@@ -668,11 +707,7 @@ async fn append_rows(
             None if !named_stream => return NOT_FOUND,
             None => {}
         }
-        // `AppendRowsRequest.offset` is a `google.protobuf.Int64Value`, so offset zero arrives as
-        // a present but empty wrapper; reading the missing inner field as an absent offset would
-        // misplace every stream's first append.
-        let offset =
-            pb::field_bytes(&request, 2).map_or(-1, |wrapper| pb::field_varint(wrapper, 1).map_or(0, u64::cast_signed));
+        let offset = append_offset(&request);
         // The writer schema follows the same rule as `write_stream`: required on the call's first
         // request, then omitted by a client that has nothing new to declare.
         let Some(rows) = appended_row_count(&request, &mut call_schema) else {
@@ -685,17 +720,19 @@ async fn append_rows(
 
         let mut state = lock(state);
         state.append_offsets.push(offset);
-        if let Some((_, code)) = plan.repeat_append_refusal.filter(|&(at, _)| at == offset) {
-            return code;
+        let sends = state.append_offsets.iter().filter(|&&sent| sent == offset).count();
+        let mut refusals = plan.append_refusals.iter().filter(|(at, _)| *at == offset);
+        if let Some((_, code)) = refusals.nth(sends - 1) {
+            return *code;
         }
         let refusal = plan.reject_at.filter(|&(at, _)| at == offset && !state.rejected);
         let response = if let Some((_, code)) = refusal {
             state.rejected = true;
             let mut response = append_status(code);
-            for row in &plan.rejected_rows {
-                let mut entry = pb::int64_message(1, row.index);
-                pb::int64_field(&mut entry, 2, i64::from(row.code.value().unwrap()));
-                pb::string_field(&mut entry, 3, &row.message);
+            for (index, message) in &plan.rejected_rows {
+                let mut entry = pb::int64_message(1, *index);
+                pb::int64_field(&mut entry, 2, 1); // RowErrorCode::FIELDS_ERROR
+                pb::string_field(&mut entry, 3, message);
                 response.extend(pb::message(4, &entry));
             }
             response
@@ -710,16 +747,20 @@ async fn append_rows(
         } else {
             state.written_rows += rows;
             state.applied_appends += 1;
-            if !state.torn && plan.tear_append_after == Some(state.applied_appends) {
-                state.torn = true;
-                // The append is written; the call ends before it is acknowledged.
-                return UNAVAILABLE;
+            if let Some(torn) = &plan.torn_appends {
+                if state.applied_appends == torn.end {
+                    return UNAVAILABLE;
+                }
+                if torn.contains(&(state.applied_appends - 1)) {
+                    continue;
+                }
             }
             if plan.already_exists_at == Some(offset) {
                 state.already_exists.push(offset);
                 append_status(ALREADY_EXISTS)
             } else {
-                append_result(offset)
+                let acknowledged = plan.acknowledge_as.filter(|(at, _)| *at == offset);
+                append_result(acknowledged.map_or(Some(offset), |(_, acknowledged)| acknowledged))
             }
         };
         drop(state);
@@ -774,14 +815,20 @@ fn write_stream(name: &str) -> Vec<u8> {
 
 /// An `AppendRowsResponse` acknowledging an append at `offset`. The acknowledged offset is a
 /// `google.protobuf.Int64Value`, so it nests one message deeper than the field it sits in.
-fn append_result(offset: i64) -> Vec<u8> {
-    pb::message(1, &pb::message(1, &pb::int64_message(1, offset)))
+fn append_result(offset: Option<i64>) -> Vec<u8> {
+    let offset = offset.map(|offset| pb::message(1, &pb::int64_message(1, offset)));
+    pb::message(1, &offset.unwrap_or_default())
 }
 
 /// An `AppendRowsResponse` whose `error` arm carries `code`, which is how BigQuery reports a
-/// per-append failure without ending the call.
+/// per-append failure without ending the call. Its message quotes a row, as BigQuery's can, and its
+/// `StorageError` has no code, so that only `code` says what happened.
 fn append_status(code: u32) -> Vec<u8> {
-    pb::message(2, &pb::int64_message(1, i64::from(code)))
+    let mut status = pb::int64_message(1, i64::from(code));
+    pb::string_field(&mut status, 2, "the mock refused the row (1, 'secret')");
+    let storage_error = "type.googleapis.com/google.cloud.bigquery.storage.v1.StorageError";
+    pb::bytes_field(&mut status, 3, &pb::message(1, storage_error.as_bytes()));
+    pb::message(2, &status)
 }
 
 // -- transport ------------------------------------------------------------------------------

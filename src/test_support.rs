@@ -13,6 +13,7 @@ pub(crate) mod grpc;
 pub(crate) mod http;
 pub(crate) mod identifiers;
 pub(crate) mod options;
+pub(crate) mod proxy;
 pub(crate) mod schema;
 
 /// An endpoint that refuses every connection at once. No ephemeral bind is ever assigned port 1,

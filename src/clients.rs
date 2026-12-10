@@ -5,11 +5,10 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use adbc_core::error::Result;
-use google_cloud_bigquery::client::Write;
 
-use crate::cancellation::{Operation, gate};
+use crate::cancellation::Operation;
 use crate::config::{ClientConfiguration, DatabaseConfig, ServiceEndpointKind};
-use crate::error::{chain, invalid_argument};
+use crate::error::invalid_argument;
 use crate::identifiers::ProjectIdentifier;
 use crate::lock;
 use crate::rest::client::{IdlePools, RestClient, pooled_rest_client, user_agent};
@@ -26,7 +25,7 @@ struct ClientCache {
     /// Transport shared by metadata, jobs and media uploads.
     rest: OnceLock<RestClient>,
     jobs: OnceLock<JobClient>,
-    write: OnceLock<Arc<Write>>,
+    write: OnceLock<StorageClient>,
 }
 
 /// Clients for one immutable database configuration. Changing database options replaces this
@@ -123,20 +122,12 @@ impl ClientState {
         })
     }
 
-    /// `operation` gates the build: a metadata-server credential looks up its universe here, and
-    /// that request can stall.
-    pub(crate) fn write_client(&self, runtime: &SharedRuntime, operation: Option<&Operation>) -> Result<Arc<Write>> {
-        cached(&self.cache.write, || {
-            let configuration = self.configuration(runtime)?;
-            let mut builder = Write::builder().with_credentials(configuration.credentials.clone());
-            if let Some(endpoint) = configuration.endpoints.get(ServiceEndpointKind::Storage) {
-                builder = builder.with_endpoint(endpoint);
-            }
-            runtime
-                .block_on(gate(operation, Box::pin(builder.build())))?
-                .map(Arc::new)
-                .map_err(|source| storage_client_error("Storage Write", &source))
-        })
+    pub(crate) async fn write_client(&self, runtime: &SharedRuntime) -> Result<StorageClient> {
+        if let Some(client) = self.cache.write.get() {
+            return Ok(client.clone());
+        }
+        let client = self.read_client(runtime).await?;
+        Ok(self.cache.write.get_or_init(|| client).clone())
     }
 
     /// A connection owned by one result, including its session creation and resumed streams.
@@ -321,65 +312,37 @@ impl std::fmt::Debug for ClientState {
     }
 }
 
-/// Builder failures concern credentials, endpoints or transport setup and are not retryable.
-/// Include the source chain: upstream's `Display` reports only the error kind.
-fn storage_client_error(client: &str, source: &(dyn std::error::Error + 'static)) -> adbc_core::error::Error {
-    let detail = chain(source).map(ToString::to_string).collect::<Vec<_>>().join(": ");
-    invalid_argument(format!(
-        "failed to initialize the configured Google Cloud BigQuery {client} client: {detail}; \
-         check the configured credentials and BigQuery option {}",
-        ServiceEndpointKind::Storage.option().as_str()
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
     use adbc_core::error::Status;
-    use google_cloud_auth::credentials::{CacheableResource, Credentials, CredentialsProvider};
-    use google_cloud_gax::error::CredentialsError;
 
-    use super::{ClientState, DATASET_LOCATION_CACHE_ENTRIES, storage_client_error};
-    use crate::config::{ClientConfiguration, ServiceEndpointKind, ServiceEndpoints};
+    use super::{ClientState, DATASET_LOCATION_CACHE_ENTRIES, test_config};
+    use crate::config::ServiceEndpointKind;
+    use crate::options::AuthenticationType;
     use crate::runtime::new_runtime;
     use crate::test_support::cancellation::operation;
     use crate::test_support::http::capture_requests;
     use crate::test_support::identifiers::project;
+    use crate::test_support::proxy::assert_follows_proxy_environment;
 
-    /// Building a Storage Write client asks a metadata-server credential for its universe, which can
-    /// stall, so the build has to stop for a cancel.
+    /// The proxy only tunnels: it must not see the access token.
     #[test]
-    fn building_a_write_client_can_be_cancelled() {
-        #[derive(Debug)]
-        struct Stalled;
-
-        impl CredentialsProvider for Stalled {
-            async fn headers(
-                &self,
-                _: http::Extensions,
-            ) -> Result<CacheableResource<http::HeaderMap>, CredentialsError> {
-                std::future::pending().await
-            }
-
-            async fn universe_domain(&self) -> Option<String> {
-                std::future::pending().await
-            }
-        }
-
-        let runtime = new_runtime().unwrap();
-        let state = ClientState::for_test();
-        let configuration = ClientConfiguration {
-            credentials: Credentials::from(Stalled),
-            execution_principal: None,
-            endpoints: ServiceEndpoints::default(),
-        };
-        state.cache.configuration.set(Arc::new(configuration)).unwrap();
-        let (_cancellation, operation) = operation(&runtime, state.clone());
-        operation.finish();
-
-        let write = state.write_client(&runtime, Some(&operation));
-        assert_eq!(write.err().unwrap().status, Status::Cancelled);
+    fn storage_calls_honor_the_proxy_environment() {
+        let test = "clients::tests::storage_calls_honor_the_proxy_environment";
+        assert_follows_proxy_environment(test, "test-access-token", |endpoint| {
+            let mut config = test_config();
+            config.authentication_type = AuthenticationType::TemporaryAccessToken;
+            config.access_token = Some("test-access-token".into());
+            config.endpoints.set(ServiceEndpointKind::Storage, Some(endpoint));
+            config.allow_untrusted_endpoint = true;
+            let runtime = new_runtime().unwrap();
+            let state = ClientState::for_test_with(&config);
+            let client = runtime.block_on(state.write_client(&runtime)).unwrap();
+            let call = client.create_pending_stream("projects/p/datasets/d/tables/t");
+            runtime.block_on(call).unwrap_err();
+        });
     }
 
     #[test]
@@ -433,23 +396,5 @@ mod tests {
         assert!(state.dataset_location(&datasets[1]).is_none());
         let cache = state.dataset_locations.lock().unwrap();
         assert_eq!(cache.len(), DATASET_LOCATION_CACHE_ENTRIES);
-    }
-
-    /// A refused configuration is an invalid argument, and the message carries the whole source
-    /// chain plus the endpoint option.
-    #[test]
-    fn a_refused_client_names_the_endpoint_option() {
-        let source = google_cloud_gax::client_builder::Error::cred(std::io::Error::other(
-            "the ADC file names no supported credential type",
-        ));
-        let failure = storage_client_error("Storage Write", &source);
-
-        assert_eq!(failure.status, Status::InvalidArguments);
-        assert_eq!(
-            failure.message,
-            "failed to initialize the configured Google Cloud BigQuery Storage Write client: \
-             could not create default credentials: the ADC file names no supported credential \
-             type; check the configured credentials and BigQuery option bigquery.storage_endpoint"
-        );
     }
 }
