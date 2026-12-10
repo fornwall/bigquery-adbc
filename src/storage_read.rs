@@ -67,24 +67,6 @@ fn unordered_max_stream_count() -> i32 {
     i32::try_from(parallelism.clamp(1, 32)).unwrap_or(32)
 }
 
-/// Whether a completed query's results are worth reading as Arrow.
-///
-/// This decides everything except whether the job resolves to a readable destination table:
-/// [`crate::query`] asks first, because the answer decides whether a job lookup is needed, and
-/// then passes the destination to [`reader`].
-///
-/// A result is ineligible when the caller disabled the path, when DDL or DML left nothing to read,
-/// or when a read session was already refused for this project, so later queries skip the
-/// rejected RPC. Whether the result needs another REST page is the caller's half of the decision.
-pub(crate) fn eligible(
-    clients: &ClientState,
-    options: QueryResultOptions,
-    job_reference: &JobReference,
-    schema: &SchemaRef,
-) -> bool {
-    options.use_storage_read && !schema.fields().is_empty() && !clients.storage_read_disabled(&job_reference.project_id)
-}
-
 /// The table holding a completed query job's results, and when that job finished.
 pub(crate) struct ResultTable {
     pub(crate) table: TableReference,

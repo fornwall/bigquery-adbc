@@ -14,6 +14,7 @@ use crate::pipeline::QueryResultOptions;
 use crate::runtime::SharedRuntime;
 use crate::test_support::http::{capture_requests_until_stopped, ok};
 
+use super::super::response::{QueryMetadata, QueryResponse};
 use super::*;
 
 fn execution_at(runtime: &SharedRuntime, endpoint: &str) -> ExecutionContext {
@@ -47,8 +48,8 @@ fn offline_execution() -> ExecutionContext {
 
 /// A query that completed with `body` as its only response.
 fn completed(body: &[u8]) -> CompletedQuery {
-    let mut response = response::QueryResponse::decode(body, "query response").unwrap();
-    let mut metadata = response::QueryMetadata::default();
+    let mut response = QueryResponse::decode(body, "query response").unwrap();
+    let mut metadata = QueryMetadata::default();
     metadata.absorb_query(&mut response);
     CompletedQuery {
         metadata,
@@ -68,6 +69,14 @@ fn integer_result(values: &[&str]) -> CompletedQuery {
     completed(&serde_json::to_vec(&body).unwrap())
 }
 
+/// Reads `complete` as a statement does.
+fn read(execution: &ExecutionContext, complete: CompletedQuery) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
+    let cancellation = Cancellation::new(execution.runtime.clone(), execution.state.clone(), "statement");
+    let operation = cancellation.begin();
+    let reader = result_reader(execution, complete, &operation, None)?;
+    Ok(operation_reader(reader, operation))
+}
+
 fn assert_cancelled(failure: ArrowError) {
     let ArrowError::ExternalError(source) = failure else {
         panic!("expected an external ADBC cancellation error, got {failure}");
@@ -83,8 +92,7 @@ fn a_resident_result_reports_invalid_cells_on_iteration_once() {
     let execution = offline_execution();
     let complete = integer_result(&["private-invalid-integer"]);
 
-    let mut reader = reader_from_rest_query(&execution, complete, None, None)
-        .expect("row conversion errors belong to the result stream");
+    let mut reader = read(&execution, complete).expect("row conversion errors belong to the result stream");
     assert_eq!(reader.schema().field(0).data_type(), &DataType::Int64);
     let failure = reader.next().unwrap().unwrap_err().to_string();
     assert!(failure.contains("column \"value\", row 0"), "{failure}");
@@ -98,7 +106,7 @@ fn results_either_side_of_the_resident_limit_keep_every_row() {
     for row_count in [1, 32, 33] {
         let values = (0..row_count).map(|value| value.to_string()).collect::<Vec<_>>();
         let values = values.iter().map(String::as_str).collect::<Vec<_>>();
-        let reader = reader_from_rest_query(&execution, integer_result(&values), None, None).unwrap();
+        let reader = read(&execution, integer_result(&values)).unwrap();
         let actual = reader
             .flat_map(|batch| batch.unwrap().column(0).as_primitive::<Int64Type>().values().to_vec())
             .collect::<Vec<_>>();
@@ -118,7 +126,7 @@ fn a_wide_resident_row_without_a_page_token_remains_readable() {
         "rows": [{"f": [{"v": value}]}]
     });
     let complete = completed(&serde_json::to_vec(&body).unwrap());
-    let mut reader = reader_from_rest_query(&execution, complete, None, None).unwrap();
+    let mut reader = read(&execution, complete).unwrap();
     let batch = reader.next().unwrap().unwrap();
     assert_eq!(batch.num_rows(), 1);
     assert_eq!(batch.column(0).as_string::<i32>().value(0), value);
@@ -129,7 +137,7 @@ fn a_wide_resident_row_without_a_page_token_remains_readable() {
 fn a_resident_result_reports_a_closed_conversion_pipeline_once() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let execution = execution_at(&runtime, crate::test_support::UNREACHABLE_ENDPOINT);
-    let mut reader = reader_from_rest_query(&execution, integer_result(&["7"]), None, None)
+    let mut reader = read(&execution, integer_result(&["7"]))
         .expect("creating a resident reader must not acquire its conversion permit");
     runtime.result_conversion_permits.close();
 
@@ -149,7 +157,7 @@ fn a_resident_result_reports_cancellation_before_or_after_its_batch_once() {
     for after_batch in [false, true] {
         let cancellation = Cancellation::new(execution.runtime.clone(), execution.state.clone(), "statement");
         let operation = cancellation.begin();
-        let inner = reader_from_rest_query(&execution, integer_result(&["7"]), Some(operation.clone()), None).unwrap();
+        let inner = result_reader(&execution, integer_result(&["7"]), &operation, None).unwrap();
         let mut reader = operation_reader(inner, operation);
         if after_batch {
             assert_eq!(reader.next().unwrap().unwrap().num_rows(), 1);
@@ -174,7 +182,7 @@ fn a_resident_result_waiting_for_the_shared_conversion_permit_can_be_cancelled()
     let permit = runtime.result_conversion_permits.clone().try_acquire_owned().unwrap();
     let cancellation = Cancellation::new(runtime, execution.state.clone(), "statement");
     let operation = cancellation.begin();
-    let inner = reader_from_rest_query(&execution, integer_result(&["7"]), Some(operation.clone()), None)
+    let inner = result_reader(&execution, integer_result(&["7"]), &operation, None)
         .expect("creating a resident reader must not wait for row conversion");
     let mut reader = operation_reader(inner, operation);
     let (started, wait_for_start) = mpsc::sync_channel(0);
@@ -226,7 +234,7 @@ fn a_transient_failure_describing_the_job_is_retried() {
         br#"{"jobComplete":true,"jobReference":{"projectId":"project","jobId":"job","location":"US"},"schema":{"fields":[{"name":"value","type":"INTEGER"}]},"rows":[{"f":[{"v":"7"}]}],"totalRows":"1"}"#,
     );
 
-    let reader = reader_from_rest_query(&execution, complete, None, None).unwrap();
+    let reader = read(&execution, complete).unwrap();
 
     assert_eq!(reader.schema().metadata()[crate::metadata::STATEMENT_TYPE], "SELECT");
     assert_eq!(server.stop().len(), 2);
@@ -252,7 +260,7 @@ fn empty_results_keep_metadata_and_empty_pages_follow_their_token() {
             body["pageToken"] = json!("next");
         }
         let complete = completed(&serde_json::to_vec(&body).unwrap());
-        let mut reader = reader_from_rest_query(&execution, complete, None, None).unwrap();
+        let mut reader = read(&execution, complete).unwrap();
         assert_eq!(reader.schema().field(0).data_type(), &DataType::Int64);
         assert_eq!(reader.schema().metadata()[crate::metadata::QUERY_ID], "job");
         assert_eq!(
@@ -301,7 +309,7 @@ fn query_response_statistics_avoid_fetching_a_job_unless_the_statement_type_is_m
             body.as_object_mut().unwrap().remove(omitted);
         }
         let complete = completed(&serde_json::to_vec(&body).unwrap());
-        let mut reader = reader_from_rest_query(&execution, complete, None, None).unwrap();
+        let mut reader = read(&execution, complete).unwrap();
         assert_eq!(reader.schema().metadata()[crate::metadata::STATEMENT_TYPE], "SELECT");
         assert_eq!(
             reader
@@ -368,7 +376,7 @@ fn only_rows_still_to_page_through_justify_a_storage_read() {
             body["rows"] = json!(vec![json!({"f":[{"v":"7"}]}); ROWS]);
         }
         let complete = completed(&serde_json::to_vec(&body).unwrap());
-        let reader = reader_from_rest_query(&execution, complete, None, None).unwrap();
+        let reader = read(&execution, complete).unwrap();
         if page_token.is_none() {
             let rows = reader.map(|batch| batch.unwrap().num_rows()).sum::<usize>();
             assert_eq!(rows, ROWS);
@@ -393,7 +401,7 @@ fn a_result_too_large_for_rest_fails_without_storage_read() {
     );
     complete.metadata.rows_exceed_rest = true;
 
-    let failure = reader_from_rest_query(&execution, complete, None, None).err().unwrap();
+    let failure = read(&execution, complete).err().unwrap();
     assert_eq!(failure.status, Status::InvalidArguments);
     crate::test_support::errors::assert_message(
         &failure,
@@ -445,7 +453,7 @@ fn a_select_identified_by_job_metadata_requires_a_result_schema() {
         }
         let complete = completed(&serde_json::to_vec(&body).unwrap());
 
-        let result = reader_from_rest_query(&execution, complete, None, None);
+        let result = read(&execution, complete);
         assert_eq!(server.stop().len(), 1);
         if !query_schema && !job_schema {
             let failure = result.err().expect("SELECT requires a result schema");
@@ -485,7 +493,7 @@ fn a_result_is_read_over_further_rest_pages() {
         br#"{"jobComplete":true,"jobReference":{"projectId":"project","jobId":"paged-diag","location":"US"},"statementType":"SELECT","schema":{"fields":[{"name":"value","type":"INTEGER"}]},"rows":[{"f":[{"v":"7"}]}],"totalRows":"3","pageToken":"second"}"#,
     );
 
-    let rows: usize = reader_from_rest_query(&execution, complete, None, None)
+    let rows: usize = read(&execution, complete)
         .unwrap()
         .map(|batch| batch.unwrap().num_rows())
         .sum();
@@ -546,7 +554,7 @@ fn a_paginated_result_uses_storage_read_before_emitting_any_rest_rows() {
         "pageToken":"wide"
     });
     let complete = completed(&serde_json::to_vec(&body).unwrap());
-    let mut reader = reader_from_rest_query(&execution, complete, None, None).unwrap();
+    let mut reader = read(&execution, complete).unwrap();
     let batch = reader.next().unwrap().unwrap();
     assert_eq!(batch.num_rows(), 2, "the first REST row was emitted separately");
     let values = batch.column(0).as_string::<i32>();
@@ -595,7 +603,7 @@ fn read_through_storage_read(statistics: &serde_json::Value) -> (usize, crate::t
         br#"{"jobComplete":true,"jobReference":{"projectId":"project","jobId":"storage-diag","location":"US"},"statementType":"SELECT","schema":{"fields":[{"name":"value","type":"INTEGER"}]},"rows":[{"f":[{"v":"1"}]}],"totalRows":"100001","pageToken":"next"}"#,
     );
 
-    let rows = reader_from_rest_query(&execution, complete, None, None)
+    let rows = read(&execution, complete)
         .unwrap()
         .map(|batch| batch.unwrap().num_rows())
         .sum();

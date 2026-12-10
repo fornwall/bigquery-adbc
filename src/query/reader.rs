@@ -3,24 +3,36 @@
 
 use adbc_core::error::{Result, Status};
 use arrow_array::RecordBatchReader;
+use arrow_schema::SchemaRef;
 
 use crate::cancellation::Operation;
 use crate::diag::diag;
 use crate::error::{error, invalid_argument, job_name, with_job_link};
 use crate::pipeline::spawn_result_reader;
-use crate::rest::jobs::{JobClient, JobReference};
-use crate::storage_read::{Opened, ResultTable};
+use crate::rest::jobs::JobReference;
+use crate::storage_read::{self, Opened, ResultTable};
 
 use super::execute::CompletedQuery;
-use super::job_metadata::{result_schema, schema_with_rest_metadata};
+use super::response::{INLINE_RESULT_BYTES, INLINE_RESULT_ROWS, JobResponse};
 use super::rest_reader::{Pager, deliver_pages, empty_reader, resident_reader};
 use super::wait::fetch_job;
-use super::{ExecutionContext, ExecutionProgress, response};
+use super::{ExecutionContext, ExecutionProgress};
 
-pub(super) fn reader_from_rest_query(
+/// Returns the reader for a completed query's rows.
+pub(super) fn result_reader(
     execution: &ExecutionContext,
     complete: CompletedQuery,
-    operation: Option<Operation>,
+    operation: &Operation,
+    progress: Option<&ExecutionProgress>,
+) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
+    let reference = complete.metadata.job_reference.clone();
+    open(execution, complete, operation, progress).map_err(|failure| with_job_link(failure, reference.as_ref()))
+}
+
+fn open(
+    execution: &ExecutionContext,
+    complete: CompletedQuery,
+    operation: &Operation,
     progress: Option<&ExecutionProgress>,
 ) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
     let CompletedQuery {
@@ -28,55 +40,36 @@ pub(super) fn reader_from_rest_query(
         page,
         mut job,
     } = complete;
-    let result_options = execution.result_options;
-    let rest_reference = metadata.job_reference.clone();
-    let link = |failure| with_job_link(failure, rest_reference.as_ref());
-    let preliminary_schema =
-        result_schema(metadata.schema.as_ref(), &metadata.statement_type, "BigQuery query").map_err(link)?;
+    let reference = metadata.job_reference.clone();
     let rows_exceed_rest = metadata.rows_exceed_rest;
     // Later rows can exceed REST's row limit even when the first page is narrow. Choose the
     // reader before emitting any rows: switching midway would require matching row order across
     // the two APIs to avoid omissions or duplicates.
-    let storage_read = (rows_exceed_rest || page.page_token.is_some())
-        && rest_reference.as_ref().is_some_and(|reference| {
-            crate::storage_read::eligible(&execution.state, result_options, reference, &preliminary_schema)
-        });
+    let storage_read = reference.as_ref().filter(|reference| {
+        (rows_exceed_rest || page.page_token.is_some())
+            && execution.result_options.use_storage_read
+            && metadata.schema.as_ref().is_some_and(|schema| !schema.fields.is_empty())
+            && !execution.state.storage_read_disabled(&reference.project_id)
+    });
 
-    // A best-effort jobs.get is needed only for a Storage Read destination table, a response that
-    // never named its statement type, or the costs a completing poll omits; a final jobs.insert
-    // response supplies all of them. BigQuery omits zero-valued statistics, so a missing cost
-    // statistic alone does not justify the request and stays unreported rather than published as
-    // zero.
-    let describe = job.is_none()
-        && rest_reference.is_some()
-        && (storage_read || metadata.statement_type.is_empty() || metadata.completed_by_poll);
-    let client = describe
-        .then(|| execution.state.rest_job_client(&execution.runtime))
-        .transpose()
-        .map_err(link)?;
-    // The attempt that received a final `jobs.insert` response already absorbed it and published
-    // its cost; only a fetched job is absorbed here.
-    let mut job_enriched_schema = false;
-    if let Some(client) = client.as_ref()
-        && let Some(reference) = rest_reference.as_ref()
-        && let Some(mut fetched) = describe_query_job(execution, client, operation.as_ref(), reference)?
+    // The job names the table that Storage Read reads, the statement type if no response did, and
+    // the costs that a completing poll omits. BigQuery omits zero-valued statistics, so a missing
+    // cost alone does not justify the request and stays unreported.
+    if job.is_none()
+        && let Some(reference) = &reference
+        && (storage_read.is_some() || metadata.statement_type.is_empty() || metadata.completed_by_poll)
     {
-        job_enriched_schema = metadata.absorb_job(&mut fetched);
-        if fetched.is_done()
-            && let Some(progress) = progress
-        {
-            progress.complete(fetched.total_bytes_processed());
+        job = describe_job(execution, operation, reference)?;
+        if let Some(job) = &mut job {
+            metadata.absorb_job(job);
+            if job.is_done()
+                && let Some(progress) = progress
+            {
+                progress.complete(job.total_bytes_processed());
+            }
         }
-        job = Some(fetched);
     }
-    // A job can identify a SELECT after the preliminary conversion accepted an absent schema.
-    // Recheck that case, but reuse a present schema unless the job supplied a replacement.
-    let schema = if job_enriched_schema || metadata.schema.is_none() {
-        result_schema(metadata.schema.as_ref(), &metadata.statement_type, "BigQuery query").map_err(link)?
-    } else {
-        preliminary_schema
-    };
-    let schema = schema_with_rest_metadata(schema, &metadata);
+    let schema = metadata.described_schema()?;
 
     // DML, DDL, metadata-only and empty SELECT results need no producer, queue or conversion
     // permits. An empty page with a continuation token can still lead to rows.
@@ -84,64 +77,40 @@ pub(super) fn reader_from_rest_query(
         return Ok(empty_reader(schema));
     }
 
-    let destination = job.as_ref().and_then(|job| {
-        Some(ResultTable {
-            table: job.destination_table()?.clone(),
-            job_end: job.end_time(),
-        })
-    });
-    match (storage_read, rest_reference.as_ref(), destination) {
-        (true, Some(reference), Some(destination)) => {
-            match crate::storage_read::reader(
-                &execution.runtime,
-                &execution.state,
-                operation.as_ref(),
-                result_options,
-                reference,
-                destination,
-                schema.clone(),
-            )
-            .map_err(link)?
-            {
-                Opened::Reader(reader) => {
-                    diag!(
-                        Debug,
-                        "reading BigQuery job {} through Storage Read",
-                        job_name(reference)
-                    );
-                    return Ok(reader);
-                }
-                Opened::Fallback(reason) if rows_exceed_rest => {
-                    return Err(link(rows_exceed_rest_error(Some(reason))));
-                }
-                Opened::Fallback(reason) => diag!(Warn, "reading BigQuery results over REST: {}", reason.message),
+    let refusal = match storage_read {
+        None => None,
+        Some(reference) => match open_storage_read(execution, operation, reference, job.as_ref(), &schema)? {
+            Opened::Reader(reader) => {
+                diag!(
+                    Debug,
+                    "reading BigQuery job {} through Storage Read",
+                    job_name(reference)
+                );
+                return Ok(reader);
             }
-        }
-        // Describing the job, which names its result table, failed; that was reported already.
-        (true, _, _) if rows_exceed_rest => {
-            return Err(link(rows_exceed_rest_error(Some(error(
-                "describing the BigQuery job, which names its result table, failed",
-                Status::IO,
-            )))));
-        }
-        _ if rows_exceed_rest => return Err(link(rows_exceed_rest_error(None))),
-        _ => {}
+            Opened::Fallback(reason) => Some(reason),
+        },
+    };
+    if rows_exceed_rest {
+        return Err(rows_exceed_rest_error(refusal));
+    }
+    if let Some(reason) = refusal {
+        diag!(Warn, "reading BigQuery results over REST: {}", reason.message);
     }
 
     // Only a terminal page proves that all rows are resident; totalRows may be stale. Bound
     // both rows and encoded bytes so a wide single row still uses the buffered pipeline.
-    if page.page_token.is_none()
-        && page.rows.len() <= response::INLINE_RESULT_ROWS
-        && page.encoded_len <= response::INLINE_RESULT_BYTES
-    {
-        return Ok(resident_reader(execution.runtime.clone(), schema, operation, page.rows));
+    if page.page_token.is_none() && page.rows.len() <= INLINE_RESULT_ROWS && page.encoded_len <= INLINE_RESULT_BYTES {
+        return Ok(resident_reader(
+            execution.runtime.clone(),
+            schema,
+            Some(operation.clone()),
+            page.rows,
+        ));
     }
 
-    let client = client
-        .map_or_else(|| execution.state.rest_job_client(&execution.runtime), Ok)
-        .map_err(link)?;
     if page.page_token.is_some()
-        && let Some(reference) = &rest_reference
+        && let Some(reference) = &reference
     {
         diag!(
             Debug,
@@ -150,18 +119,49 @@ pub(super) fn reader_from_rest_query(
         );
     }
     let pager = Pager {
-        client,
-        reference: rest_reference,
-        operation: operation.clone(),
+        client: execution.state.rest_job_client(&execution.runtime)?,
+        reference,
+        operation: Some(operation.clone()),
         rows: page.rows.into_iter(),
         page_token: page.page_token,
     };
     Ok(spawn_result_reader(
         execution.runtime.clone(),
         schema,
-        operation,
-        |sink| deliver_pages(pager, sink, result_options),
+        Some(operation.clone()),
+        |sink| deliver_pages(pager, sink, execution.result_options),
     ))
+}
+
+/// Opens the table that holds the results of `job`.
+fn open_storage_read(
+    execution: &ExecutionContext,
+    operation: &Operation,
+    reference: &JobReference,
+    job: Option<&JobResponse>,
+    schema: &SchemaRef,
+) -> Result<Opened> {
+    let table = job.and_then(|job| {
+        Some(ResultTable {
+            table: job.destination_table()?.clone(),
+            job_end: job.end_time(),
+        })
+    });
+    let Some(table) = table else {
+        return Ok(Opened::Fallback(error(
+            "the table that holds the result is unknown",
+            Status::IO,
+        )));
+    };
+    storage_read::reader(
+        &execution.runtime,
+        &execution.state,
+        Some(operation),
+        execution.result_options,
+        reference,
+        table,
+        schema.clone(),
+    )
 }
 
 /// Reports a result only Storage Read can return, when it did not. With the reason a read session
@@ -182,36 +182,26 @@ fn rows_exceed_rest_error(storage_read_failure: Option<adbc_core::error::Error>)
     }
 }
 
-/// Describes the query's job, best effort; `None` means only the query response's metadata is
-/// available.
-///
-/// The query has already executed, so only cancellation propagates: a failed, undecodable or
-/// mismatched job resource must not report executed DML as failed. The request is a retried poll
-/// so that one transient error does not cost a large result its Storage Read.
-fn describe_query_job(
+/// Fetches the job of a query that has already run, so only cancellation fails: anything else must
+/// not report executed DML as failed. The request is retried, so that one transient error does not
+/// cost a large result its Storage Read.
+fn describe_job(
     execution: &ExecutionContext,
-    client: &JobClient,
-    operation: Option<&Operation>,
+    operation: &Operation,
     reference: &JobReference,
-) -> Result<Option<response::JobResponse>> {
-    match execution
-        .runtime
-        .block_on(fetch_job(client, operation, reference, "query metadata"))
-    {
+) -> Result<Option<JobResponse>> {
+    let client = execution.state.rest_job_client(&execution.runtime)?;
+    let job = fetch_job(&client, Some(operation), reference, "query metadata");
+    match execution.runtime.block_on(job) {
         Ok(job) => Ok(Some(job)),
-        Err(source) if source.status == Status::Cancelled => Err(with_job_link(source, Some(reference))),
+        Err(source) if source.status == Status::Cancelled => Err(source),
         Err(source) => {
-            // This request names the destination table a read session opens, so a denial
-            // reflects the caller's grants and would recur on every query. Disable Storage Read
-            // for the project rather than paying for the denial per query.
+            // Storage Read needs this request for its table, and a denial would recur on every
+            // query, so stop trying for the project rather than pay for the denial per query.
             if source.status == Status::Unauthorized {
                 execution.state.disable_storage_read(&reference.project_id);
             }
-            diag!(
-                Warn,
-                "reporting only query-response metadata and reading over REST: failed to describe \
-                 the BigQuery query job ({source})"
-            );
+            diag!(Warn, "a BigQuery result lacks some of its job's statistics: {source}");
             Ok(None)
         }
     }

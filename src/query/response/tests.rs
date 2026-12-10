@@ -246,3 +246,63 @@ fn missing_parameter_list_preserves_previously_discovered_parameters() {
     assert_eq!(metadata.undeclared_query_parameters, expected);
     assert_eq!(metadata.total_bytes_processed, Some(1));
 }
+
+#[test]
+fn a_described_schema_carries_the_reported_statistics() {
+    let described = |metadata: &QueryMetadata| metadata.described_schema().unwrap();
+    let metadata = QueryMetadata {
+        query_id: "query-id".to_owned(),
+        statement_type: "UPDATE".to_owned(),
+        total_bytes_billed: Some(11),
+        total_bytes_processed: Some(12),
+        total_slot_ms: Some(13),
+        num_dml_affected_rows: Some(14),
+        ..QueryMetadata::default()
+    };
+    let schema = described(&metadata);
+    for (key, expected) in [
+        ("BIGQUERY:query_id", "query-id"),
+        ("BIGQUERY:statistics:query:statement_type", "UPDATE"),
+        ("BIGQUERY:Statistics:Query:StatementType", "UPDATE"),
+        ("BIGQUERY:statistics:query:total_bytes_billed", "11"),
+        ("BIGQUERY:Statistics:Query:TotalBytesBilled", "11"),
+        ("BIGQUERY:statistics:query:total_bytes_processed", "12"),
+        ("BIGQUERY:Statistics:Query:TotalBytesProcessed", "12"),
+        ("BIGQUERY:statistics:total_bytes_processed", "12"),
+        ("BIGQUERY:Statistics:TotalBytesProcessed", "12"),
+        ("BIGQUERY:statistics:query:slot_millis", "13"),
+        ("BIGQUERY:Statistics:Query:SlotMillis", "13"),
+        ("BIGQUERY:statistics:query:num_dml_affected_rows", "14"),
+        ("BIGQUERY:Statistics:Query:NumDMLAffectedRows", "14"),
+    ] {
+        assert_eq!(schema.metadata()[key], expected, "{key}");
+    }
+    assert_eq!(schema.metadata().len(), metadata::JOB_KEYS.len());
+    for key in metadata::JOB_KEYS {
+        assert!(schema.metadata().contains_key(key), "missing {key}");
+    }
+
+    // An unreported statistic has no key, unlike a reported zero.
+    assert!(described(&QueryMetadata::default()).metadata().is_empty());
+    let zero = described(&QueryMetadata {
+        num_dml_affected_rows: Some(0),
+        ..QueryMetadata::default()
+    });
+    assert_eq!(zero.metadata().len(), 2);
+    assert_eq!(zero.metadata()[metadata::NUM_DML_AFFECTED_ROWS], "0");
+}
+
+#[test]
+fn only_a_select_must_have_a_result_schema() {
+    let schema_of = |statement_type: &str| {
+        QueryMetadata {
+            statement_type: statement_type.to_owned(),
+            ..QueryMetadata::default()
+        }
+        .result_schema()
+    };
+    assert_eq!(schema_of("SELECT").unwrap_err().status, Status::InvalidData);
+    for statement_type in ["UPDATE", "SCRIPT", ""] {
+        assert!(schema_of(statement_type).unwrap().fields().is_empty());
+    }
+}

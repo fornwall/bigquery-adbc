@@ -7,7 +7,7 @@ use std::sync::Arc;
 use super::execute::CompletedQuery;
 use super::request::{QueryIdentity, QueryPlan, ResultMode};
 use super::response::{QueryMetadata, QueryResponse, decode_response};
-use super::{ExecutionContext, QueryDefaults, QueryScope, StatementQueryOptions, reader_from_rest_query};
+use super::{ExecutionContext, QueryDefaults, QueryScope, StatementQueryOptions, result_reader};
 use crate::cancellation::{Cancellation, Operation, operation_reader};
 use crate::clients::ClientState;
 use crate::config::DatabaseConfig;
@@ -172,8 +172,7 @@ impl QueryResultFixture {
             page: response.page(),
             job: None,
         };
-        let reader = reader_from_rest_query(&self.execution, complete, Some(operation.clone()), None)
-            .expect("the benchmark reader opens");
+        let reader = result_reader(&self.execution, complete, &operation, None).expect("the benchmark reader opens");
         operation_reader(reader, operation)
             .collect::<Result<_, _>>()
             .expect("the benchmark rows convert")

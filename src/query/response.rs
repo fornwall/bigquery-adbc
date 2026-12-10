@@ -1,19 +1,22 @@
 //! Query response projections limited to rows, job identity, schema and execution statistics.
 
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use adbc_core::error::Result;
+use arrow_schema::{Schema, SchemaRef};
 use bytes::Bytes;
-
 use serde::Deserialize;
 
 use crate::cancellation::{Operation, gate};
 use crate::error::{driver_defect, invalid_data};
+use crate::metadata::{self, legacy};
 use crate::rest::jobs::JobReference;
 use crate::rest::json::{decode_failure, optional_json_int};
 use crate::rest::model::{ErrorProto, JobStatus, QueryParameter, TableReference, TableSchema};
 use crate::rows::{RestRow, RestRows};
 use crate::runtime::SharedRuntime;
+use crate::types::schema::convert_schema;
 
 use super::request::ResultMode;
 
@@ -340,23 +343,21 @@ impl QueryMetadata {
         }
     }
 
-    /// Absorbs a job resource and reports whether its query statistics supplied a schema, so the
-    /// caller converts the schema again only when it was replaced. The schema and parameter list
-    /// are moved out; `response`'s status, statistics and destination table stay in place.
-    pub(super) fn absorb_job(&mut self, response: &mut JobResponse) -> bool {
+    /// Absorbs a job resource. The schema and parameter list are moved out; `response`'s status,
+    /// statistics and destination table stay in place.
+    pub(super) fn absorb_job(&mut self, response: &mut JobResponse) {
         if self.job_reference.is_none() {
             self.job_reference.clone_from(&response.job_reference);
         }
         self.absorb_running_job(response);
         let Some(statistics) = response.statistics.as_mut() else {
-            return false;
+            return;
         };
         absorb(&mut self.total_bytes_processed, statistics.total_bytes_processed);
         absorb(&mut self.total_slot_ms, statistics.total_slot_ms);
         let Some(query) = statistics.query.as_mut() else {
-            return false;
+            return;
         };
-        let supplied_schema = query.schema.is_some();
         absorb(&mut self.schema, query.schema.take());
         absorb(&mut self.total_bytes_processed, query.total_bytes_processed);
         absorb(&mut self.total_bytes_billed, query.total_bytes_billed);
@@ -370,7 +371,6 @@ impl QueryMetadata {
                 self.undeclared_query_parameters.get_or_insert_default();
             }
         }
-        supplied_schema
     }
 
     /// Keeps what a job resource says for good even while its other statistics are a partial
@@ -390,6 +390,65 @@ impl QueryMetadata {
         {
             self.session_id = Some(session.to_owned());
         }
+    }
+
+    /// The result's Arrow schema. Only a `SELECT` must have one; the result of any other statement
+    /// may have no columns.
+    pub(super) fn result_schema(&self) -> Result<SchemaRef> {
+        match &self.schema {
+            Some(schema) => convert_schema(schema),
+            None if self.statement_type == "SELECT" => {
+                Err(invalid_data("a BigQuery SELECT completed without a result schema"))
+            }
+            None => Ok(Arc::new(Schema::empty())),
+        }
+    }
+
+    /// [`Self::result_schema`] with the query's ID and the statistics BigQuery reported as schema
+    /// metadata (see [`crate::metadata`]).
+    pub(super) fn described_schema(&self) -> Result<SchemaRef> {
+        let mut schema = self.result_schema()?;
+        let entries = &mut Arc::make_mut(&mut schema).metadata;
+        let job_id = self.job_reference.as_ref().map(|reference| &reference.job_id);
+        if let Some(id) = job_id.into_iter().chain([&self.query_id]).find(|id| !id.is_empty()) {
+            entries.insert(metadata::QUERY_ID, id.clone());
+        }
+        let count = |count: Option<i64>| count.map(|count| count.to_string());
+        let processed = count(self.total_bytes_processed);
+        for (key, legacy_key, value) in [
+            (
+                metadata::STATEMENT_TYPE,
+                legacy::STATEMENT_TYPE,
+                (!self.statement_type.is_empty()).then(|| self.statement_type.clone()),
+            ),
+            (
+                metadata::TOTAL_BYTES_BILLED,
+                legacy::TOTAL_BYTES_BILLED,
+                count(self.total_bytes_billed),
+            ),
+            (
+                metadata::TOTAL_BYTES_PROCESSED,
+                legacy::TOTAL_BYTES_PROCESSED,
+                processed.clone(),
+            ),
+            (
+                metadata::JOB_TOTAL_BYTES_PROCESSED,
+                legacy::JOB_TOTAL_BYTES_PROCESSED,
+                processed,
+            ),
+            (metadata::SLOT_MILLIS, legacy::SLOT_MILLIS, count(self.total_slot_ms)),
+            (
+                metadata::NUM_DML_AFFECTED_ROWS,
+                legacy::NUM_DML_AFFECTED_ROWS,
+                count(self.num_dml_affected_rows),
+            ),
+        ] {
+            if let Some(value) = value {
+                entries.insert(legacy_key, value.clone());
+                entries.insert(key, value);
+            }
+        }
+        Ok(schema)
     }
 }
 

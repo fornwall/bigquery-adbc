@@ -87,7 +87,7 @@ in the background first.
 | `GetObjects`, `GetTableSchema`, `GetStatistics`, `GetInfo` | [connection](../src/connection.rs), with the requests in [rest/metadata.rs](../src/rest/metadata.rs) |
 | Commit, rollback and autocommit | [connection/transactions.rs](../src/connection/transactions.rs) |
 | Partition descriptors | [query/partition.rs](../src/query/partition.rs) |
-| Result metadata and statistics | [query/job_metadata.rs](../src/query/job_metadata.rs) |
+| Result metadata and statistics | [query/response.rs](../src/query/response.rs) |
 | Seeds, table copies, Python models and other dbt operations | [dbt](../src/dbt.rs) |
 | C handles, locking and `fork` | [ffi/handle.rs](../src/ffi/handle.rs) |
 | Checks on Arrow data from C | [ffi/import.rs](../src/ffi/import.rs) |

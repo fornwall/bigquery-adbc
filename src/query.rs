@@ -21,7 +21,6 @@ use crate::runtime::SharedRuntime;
 
 mod context;
 mod execute;
-mod job_metadata;
 mod options;
 mod partition;
 mod progress;
@@ -35,9 +34,8 @@ mod wait;
 #[cfg(feature = "benchmark")]
 pub(crate) mod benchmark;
 
-use job_metadata::{result_schema, schema_with_rest_metadata};
 use partition::{decode_partition, encode_partition};
-use reader::reader_from_rest_query;
+use reader::result_reader;
 use request::ResultMode;
 
 pub(crate) use context::{ExecutionContext, QueryScope, StatementQueryContext};
@@ -67,12 +65,7 @@ pub(crate) fn execute_query(
     if context.options.dry_run {
         return Ok((empty_reader(dry_run_schema(&complete.metadata)?), None));
     }
-    let reader = reader_from_rest_query(
-        context.execution,
-        complete,
-        Some(context.operation.clone()),
-        context.progress,
-    )?;
+    let reader = result_reader(context.execution, complete, context.operation, context.progress)?;
     Ok((reader, rows_affected))
 }
 
@@ -95,14 +88,9 @@ pub(crate) fn execute_query_partition_with_parameters(
         .as_ref()
         .expect("`ResultMode::Job` rejects a response that names no job");
     let descriptor = encode_partition(job_reference, context.execution.result_options)?;
-    let schema = result_schema(
-        metadata.schema.as_ref(),
-        &metadata.statement_type,
-        "BigQuery partitioned query",
-    )?;
     Ok(QueryPartition {
         descriptor,
-        schema: schema.as_ref().clone(),
+        schema: metadata.result_schema()?.as_ref().clone(),
         rows_affected: reported_rows(metadata, context.options),
     })
 }
@@ -146,7 +134,7 @@ pub(crate) fn read_query_partition(
         ..execution.clone()
     };
     let complete = execute::attach(execution, &reference, operation)?;
-    reader_from_rest_query(execution, complete, Some(operation.clone()), None)
+    result_reader(execution, complete, operation, None)
 }
 
 /// Runs a statement the driver issues itself (session control, ingest DDL) for its effect.
@@ -248,12 +236,10 @@ fn describe_query(
 }
 
 fn dry_run_schema(metadata: &response::QueryMetadata) -> Result<arrow_schema::SchemaRef> {
-    const CONTEXT: &str = "BigQuery dry run";
     if metadata.schema.is_none() && metadata.statement_type.is_empty() {
-        return Err(invalid_data(format!("{CONTEXT} completed without a result schema")));
+        return Err(invalid_data("a BigQuery dry run completed without a result schema"));
     }
-    result_schema(metadata.schema.as_ref(), &metadata.statement_type, CONTEXT)
-        .map(|schema| schema_with_rest_metadata(schema, metadata))
+    metadata.described_schema()
 }
 
 /// Creates a BigQuery session with `BEGIN TRANSACTION` as its first statement, outside any
