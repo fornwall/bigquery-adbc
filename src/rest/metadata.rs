@@ -377,16 +377,18 @@ impl MetadataClient {
             };
             let submission = submit(operation, &self.credentials, &self.http, request).await;
             may_have_applied |= submission.may_have_created();
-            let (class, failure) = match submission.answer {
+            let (cause, class, failure) = match submission.answer {
                 Ok((status, body)) if status.is_success() => return Ok(body),
                 Ok((status, body)) => {
                     let (rendered, reason) = service_failure("", status, &body);
                     (
+                        rendered.status,
                         retry_class(Some(status), reason.as_deref(), rendered.status),
                         MetadataError::Rejected(status, body),
                     )
                 }
                 Err(error) => (
+                    error.status,
                     retry_class(None, None, error.status),
                     MetadataError::Failed {
                         error,
@@ -404,7 +406,7 @@ impl MetadataClient {
             }
             diag!(
                 Debug,
-                "resending a BigQuery metadata request to {url} after attempt {attempt}"
+                "resending a BigQuery metadata request to {url} after attempt {attempt} ({cause:?})"
             );
             cancellation::sleep(operation, self.delays.delay(class, attempt))
                 .await
