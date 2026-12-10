@@ -47,6 +47,11 @@ distribution leaves the file out, because other linkers refuse the flags.
 | With that code and unwind tables for AWS-LC's C code | 6,162,808 | +313,280 |
 | Without any of the options | 6,524,984 | +675,456 |
 
+On AArch64 Linux, only AWS-LC's C code is built without unwind tables. GNU ld, the default linker
+there, cannot merge, and frame pointers would make the library larger. Cross-built on top of commit
+`a4a57ea6`, the library is 5,510,400 bytes instead of 5,575,936. The unwind data shrinks by 79,760
+bytes, but the file only in steps of 64 KiB, the alignment of its segments.
+
 **Merging** gives functions, or constants, with the same content the same address. That matters only
 to code that tells them apart by address. The named constants that are merged are zeros, numbers and
 assertion texts in AWS-LC, which nothing compares this way. In the other dependencies and the

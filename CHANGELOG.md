@@ -4,6 +4,11 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 ## [Unreleased]
 
+### Changed
+
+- The AArch64 Linux library is 64 KiB smaller, as AWS-LC's C code is built without unwind tables,
+  as on x86-64.
+
 ## [0.8.0] - 2026-12-10
 
 ### Breaking changes

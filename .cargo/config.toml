@@ -13,7 +13,9 @@ rustflags = [
 # Panic locations contain the paths of dependencies. Wheels are built with CARGO_HOME set to this.
 rustflags = ["--remap-path-prefix=/opt/bigquery-adbc/cargo/registry/src/="]
 
-# No panic unwinds through AWS-LC's C code, so it needs no unwind tables. The first flag leaves out a
-# second copy of the elliptic curve and RSA arithmetic, for CPUs with ADX. It does not affect AES-GCM.
+# No panic unwinds through AWS-LC's C code, so it needs no unwind tables. The first x86-64 flag leaves
+# out a second copy of the elliptic curve and RSA arithmetic, for CPUs with ADX. It does not affect
+# AES-GCM.
 [env]
+AWS_LC_SYS_CFLAGS_aarch64_unknown_linux_gnu = "-fno-asynchronous-unwind-tables -fno-unwind-tables"
 AWS_LC_SYS_CFLAGS_x86_64_unknown_linux_gnu = "-DMY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2 -fno-asynchronous-unwind-tables -fno-unwind-tables"
