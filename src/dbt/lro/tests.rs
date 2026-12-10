@@ -75,9 +75,8 @@ fn the_poll_backoff_doubles_up_to_the_deadline() {
         assert!(!backoff.pause(&operation, Duration::ZERO).await.unwrap());
         assert_eq!(before.elapsed(), Duration::from_secs(5));
     });
-    // A deadline the clock cannot represent is none.
-    let unbounded = PollBackoff::new(Duration::ZERO, Duration::ZERO, i64::MAX);
-    assert_eq!(unbounded.deadline, None);
+    // Some clocks cannot represent the deadline and others can, but it never passes.
+    assert!(!PollBackoff::new(Duration::ZERO, Duration::ZERO, i64::MAX).expired());
 }
 
 #[test]
