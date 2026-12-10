@@ -4,7 +4,6 @@
 //! [`JobRequest`], and decode only the response fields they need, so a copy job does not link
 //! every other job model.
 
-use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,10 +14,10 @@ use crate::cancellation::{self, Operation};
 use crate::diag::diag;
 use crate::error::{failure_reason, job_name, with_remedy};
 use crate::rest::client::RestClient;
-use crate::rest::escape_url_component;
 use crate::rest::projects_prefix;
 use crate::rest::request::{Request, send};
 use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, RetryDelays, Timing, classify, retryable_failure};
+use crate::rest::{append_parameter, escape_url_component};
 
 mod reference;
 mod submission;
@@ -301,7 +300,7 @@ impl JobClient {
             escape_url_component(&reference.job_id),
             suffix
         );
-        append_parameter(&mut url, '?', "location", reference.location.as_deref());
+        append_parameter(&mut url, "location", reference.location.as_deref().unwrap_or_default());
         url
     }
 
@@ -312,8 +311,8 @@ impl JobClient {
             escape_url_component(&reference.project_id),
             escape_url_component(&reference.job_id),
         );
-        append_parameter(&mut url, '&', "location", reference.location.as_deref());
-        append_parameter(&mut url, '&', "pageToken", page_token);
+        append_parameter(&mut url, "location", reference.location.as_deref().unwrap_or_default());
+        append_parameter(&mut url, "pageToken", page_token.unwrap_or_default());
         url
     }
 }
@@ -353,13 +352,6 @@ impl<'a> Retry<'a> {
 fn relead(failure: &mut adbc_core::error::Error, from: &str, to: &str) {
     if failure.message.starts_with(from) {
         failure.message.replace_range(..from.len(), to);
-    }
-}
-
-/// Appends `{separator}{name}={value}` (`separator` is `?` or `&`) when `value` is non-empty.
-fn append_parameter(url: &mut String, separator: char, name: &str, value: Option<&str>) {
-    if let Some(value) = value.filter(|value| !value.is_empty()) {
-        write!(url, "{separator}{name}={}", escape_url_component(value)).expect("writing to a String cannot fail");
     }
 }
 

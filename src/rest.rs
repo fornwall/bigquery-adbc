@@ -20,6 +20,7 @@
 //! request body and applies a stale patch (observed, not documented). The dbt python-model
 //! operations reach Cloud Storage, Dataproc, and Vertex AI over the same transport and token.
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use percent_encoding::{AsciiSet, CONTROLS, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -75,6 +76,14 @@ const URL_COMPONENT_ESCAPE: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'
 /// Escape one path segment or query value, including any `/` it contains.
 pub(crate) fn escape_url_component(value: &str) -> impl std::fmt::Display + '_ {
     utf8_percent_encode(value, URL_COMPONENT_ESCAPE)
+}
+
+/// Appends the query parameter `name` to `url`, unless `value` is empty.
+fn append_parameter(url: &mut String, name: &str, value: &str) {
+    if !value.is_empty() {
+        let separator = if url.contains('?') { '&' } else { '?' };
+        write!(url, "{separator}{name}={}", escape_url_component(value)).expect("writing to a String cannot fail");
+    }
 }
 
 #[cfg(test)]

@@ -134,7 +134,7 @@ impl BigQueryConnection {
         let client = self.metadata_client()?;
         self.context
             .runtime
-            .block_on(client.list_datasets(Some(operation), project_id, Some(1), "", true))
+            .block_on(client.list_datasets(Some(operation), project_id, 1, "", true))
             .map(drop)
     }
 

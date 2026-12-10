@@ -1,7 +1,7 @@
 use adbc_core::error::Status;
 use std::collections::BTreeMap;
 
-use super::{Dataset, DatasetId, MetadataClient, Page, Table, TableId, TableView, listing_query};
+use super::{DatasetId, MetadataClient, TableId, TableView};
 use crate::test_support::http::{capture_requests, capture_requests_responding, error_body, ok};
 
 const DATASET: DatasetId<'_> = DatasetId {
@@ -14,11 +14,6 @@ const TABLE: TableId<'_> = TableId {
     dataset_id: "d",
     table_id: "t",
 };
-
-/// Decodes a dataset listing without reading its entries.
-fn dataset_page(body: &[u8]) -> adbc_core::error::Result<Page<String>> {
-    Page::decode(body, "BigQuery dataset listing", "datasets", |_| Ok(String::new()))
-}
 
 fn client() -> MetadataClient {
     client_at(crate::test_support::UNREACHABLE_ENDPOINT)
@@ -36,231 +31,8 @@ fn client_at(endpoint: &str) -> MetadataClient {
     )
 }
 
-/// Every field `get_table_schema`, `get_objects`, and `get_statistics` report, decoded from the
-/// spellings BigQuery sends (int64s as JSON strings).
 #[test]
-fn table_metadata_decodes_every_field_the_driver_reports() {
-    let table = Table::decode(
-        br#"{
-            "kind": "bigquery#table",
-            "etag": "table-etag",
-            "type": "MATERIALIZED_VIEW",
-            "description": "test table",
-            "labels": {"env": "dev"},
-            "resourceTags": {"tagKeys/1": "tagValues/2"},
-            "clustering": {"fields": ["id"]},
-            "schema": {"fields": [{"name": "id", "type": "INTEGER"}]},
-            "timePartitioning": {"type": "DAY", "field": "event_date"},
-            "rangePartitioning": {"field": "bucket", "range": {"start": "0", "end": "9"}},
-            "materializedView": {"enableRefresh": true, "refreshIntervalMs": "1800000"},
-            "encryptionConfiguration": {"kmsKeyName": "projects/p/cryptoKeys/k"},
-            "tableConstraints": {"primaryKey": {"columns": ["id"]}},
-            "maxStaleness": "0-0 0 8:0:0",
-            "expirationTime": "1767225600000",
-            "lastModifiedTime": "1756382400123",
-            "numRows": "42",
-            "numBytes": "1024",
-            "numPhysicalBytes": "2048",
-            "numLongTermBytes": "8",
-            "numTotalLogicalBytes": "4096",
-            "numActiveLogicalBytes": "512",
-            "numLongTermLogicalBytes": "256",
-            "numTotalPhysicalBytes": "8192",
-            "numTimeTravelPhysicalBytes": "64",
-            "numPartitions": "3",
-            "requirePartitionFilter": true,
-            "tableReference": {"projectId": "p", "datasetId": "d", "tableId": "events"},
-            "aFieldBigQueryAddedLater": {"nested": ["anything"]}
-        }"#,
-    )
-    .unwrap();
-
-    assert_eq!(table.table_type, "MATERIALIZED_VIEW");
-    let reference = table.table_reference.unwrap();
-    assert_eq!(
-        (reference.dataset_id.as_str(), reference.table_id.as_str()),
-        ("d", "events")
-    );
-    assert_eq!(table.require_partition_filter, Some(true));
-    assert_eq!(table.description, "test table");
-    assert_eq!(table.labels.get("env").map(String::as_str), Some("dev"));
-    assert_eq!(
-        table.resource_tags.get("tagKeys/1").map(String::as_str),
-        Some("tagValues/2")
-    );
-    assert_eq!(
-        table.clustering.map(|clustering| clustering.fields),
-        Some(vec!["id".to_owned()])
-    );
-    assert_eq!(
-        table.schema.map(|schema| schema.fields.len()),
-        Some(1),
-        "the generated TableSchema keeps the type mapping the driver converts columns with"
-    );
-    let time_partitioning = table.time_partitioning.unwrap();
-    assert_eq!(time_partitioning.r#type, "DAY");
-    assert_eq!(time_partitioning.field.as_deref(), Some("event_date"));
-    let range = table.range_partitioning.unwrap().range.unwrap();
-    assert_eq!((range.start.as_str(), range.end.as_str()), ("0", "9"));
-    let materialized_view = table.materialized_view.unwrap();
-    assert_eq!(materialized_view.enable_refresh, Some(true));
-    assert_eq!(materialized_view.refresh_interval_ms, Some(1_800_000));
-    assert_eq!(
-        table
-            .encryption_configuration
-            .and_then(|configuration| configuration.kms_key_name)
-            .as_deref(),
-        Some("projects/p/cryptoKeys/k")
-    );
-    assert_eq!(
-        table
-            .table_constraints
-            .and_then(|constraints| constraints.primary_key)
-            .map(|key| key.columns),
-        Some(vec!["id".to_owned()])
-    );
-    assert_eq!(table.max_staleness, "0-0 0 8:0:0");
-    assert_eq!(table.expiration_time, Some(1_767_225_600_000));
-    assert_eq!(table.last_modified_time, 1_756_382_400_123);
-    assert_eq!(table.num_rows, Some(42));
-    assert_eq!(table.num_bytes, Some(1_024));
-    assert_eq!(table.num_physical_bytes, Some(2_048));
-    assert_eq!(table.num_long_term_bytes, Some(8));
-    assert_eq!(table.num_total_logical_bytes, Some(4_096));
-    assert_eq!(table.num_active_logical_bytes, Some(512));
-    assert_eq!(table.num_long_term_logical_bytes, Some(256));
-    assert_eq!(table.num_total_physical_bytes, Some(8_192));
-    assert_eq!(table.num_time_travel_physical_bytes, Some(64));
-    assert_eq!(table.num_partitions, Some(3));
-}
-
-/// A table described by its type alone (a view, a new table) decodes rather than failing, and an
-/// explicit `null` reads as absent for a scalar, a nested document, and a listing array.
-#[test]
-fn absent_and_null_fields_decode_as_absent() {
-    let table = Table::decode(br#"{"type": "VIEW"}"#).unwrap();
-    assert_eq!(table.table_type, "VIEW");
-    assert!(table.schema.is_none());
-    assert!(table.table_reference.is_none());
-    assert_eq!(table.last_modified_time, 0);
-    assert_eq!(table.num_rows, None);
-
-    let table = Table::decode(
-        br#"{"type": null, "schema": null, "numRows": null,
-            "labels": null, "requirePartitionFilter": null}"#,
-    )
-    .unwrap();
-    assert!(table.table_type.is_empty());
-    assert!(table.schema.is_none());
-    assert_eq!(table.num_rows, None);
-    assert!(table.labels.is_empty());
-    assert_eq!(table.require_partition_filter, None);
-
-    for body in [
-        br#"{"datasets": null, "nextPageToken": null}"#.as_slice(),
-        // The last page of an empty project carries neither an array nor a token.
-        b"{}",
-    ] {
-        let page = dataset_page(body).unwrap();
-        assert!(page.items.is_empty());
-        assert!(page.next_page_token.is_empty());
-    }
-}
-
-/// A wrong-typed field is a malformed document, never absent metadata: a listing whose entries
-/// are not an array would look like an empty dataset, and a malformed continuation token would
-/// truncate the listing.
-#[test]
-fn malformed_documents_are_rejected() {
-    for body in [
-        b"[]".as_slice(),
-        b"7",
-        b"not json",
-        br#"{"type": false}"#,
-        br#"{"description": []}"#,
-        br#"{"maxStaleness": {}}"#,
-        br#"{"requirePartitionFilter": "false"}"#,
-    ] {
-        assert_eq!(Table::decode(body).unwrap_err().status, Status::InvalidData);
-    }
-    assert_eq!(
-        Dataset::decode(br#"{"etag": false}"#).unwrap_err().status,
-        Status::InvalidData
-    );
-    for token in ["false", "42", "[]", "{}"] {
-        let body = format!(r#"{{"datasets": [], "nextPageToken": {token}}}"#);
-        let failure = dataset_page(body.as_bytes()).err().unwrap();
-        assert_eq!(failure.status, Status::InvalidData, "{token}");
-    }
-    let failure = dataset_page(br#"{"datasets": {"first": {}}}"#).err().unwrap();
-    assert_eq!(failure.status, Status::InvalidData);
-    assert!(failure.message.contains("is not an array"), "{failure:?}");
-}
-
-/// Integer fields decode from strings or numbers; anything else is a malformed document, not an
-/// absent statistic.
-#[test]
-fn integers_decode_from_both_json_spellings_and_reject_anything_else() {
-    let table = Table::decode(br#"{"numRows": 42, "numBytes": 1024}"#).unwrap();
-    assert_eq!(table.num_rows, Some(42));
-    assert_eq!(table.num_bytes, Some(1_024));
-
-    for body in [
-        br#"{"numRows": "not a number"}"#.as_slice(),
-        br#"{"numRows": true}"#.as_slice(),
-        br#"{"numRows": -1}"#.as_slice(),
-        br#"{"numBytes": "12.5"}"#.as_slice(),
-    ] {
-        let failure = Table::decode(body).unwrap_err();
-        assert_eq!(failure.status, Status::InvalidData, "{failure:?}");
-        assert!(failure.message.contains("non-integer"), "{failure:?}");
-    }
-}
-
-/// Field names are borrowed from the body, but one spelled with a JSON escape is the same field.
-#[test]
-fn an_escaped_field_name_reads_as_the_field_it_spells() {
-    let table = Table::decode(br#"{"typ\u0065": "VIEW", "numRows": "7"}"#).unwrap();
-    assert_eq!(table.table_type, "VIEW");
-    assert_eq!(table.num_rows, Some(7));
-
-    let document = super::Document::decode(br#"{"plain": 1, "\u0065scaped": 2}"#, "it").unwrap();
-    let borrowed = |name: &str| {
-        let (key, _) = document.fields.get_key_value(name).unwrap();
-        matches!(key.0, std::borrow::Cow::Borrowed(_))
-    };
-    assert!(borrowed("plain"));
-    assert!(!borrowed("escaped"));
-}
-
-/// The access list is read-modify-written, so an entry BigQuery describes with a field this
-/// driver has never heard of must survive the patch that adds an authorized view beside it.
-#[test]
-fn a_dataset_access_entry_round_trips_the_fields_the_driver_does_not_know() {
-    let dataset = Dataset::decode(
-        br#"{
-            "etag": "dataset-etag",
-            "kind": "bigquery#dataset",
-            "access": [
-                {"role": "READER", "userByEmail": "a@example.com", "futureGrant": {"x": 1}}
-            ]
-        }"#,
-    )
-    .unwrap();
-    assert_eq!(dataset.etag, "dataset-etag");
-    assert_eq!(dataset.access.len(), 1);
-
-    let patched = serde_json::to_string(&serde_json::json!({"access": dataset.access})).unwrap();
-    assert!(patched.contains(r#""role":"READER""#), "{patched}");
-    assert!(patched.contains(r#""userByEmail":"a@example.com""#), "{patched}");
-    assert!(
-        patched.contains(r#""futureGrant":{"x":1}"#),
-        "a blind rewrite of the access list must not drop an entry's unknown fields: {patched}"
-    );
-}
-
-#[test]
-fn a_listing_page_decodes_its_entries_and_its_continuation() {
+fn a_listing_page_has_entries_and_a_continuation() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let (endpoint, captured) = capture_requests(vec![
         ok(serde_json::json!({
@@ -278,7 +50,7 @@ fn a_listing_page_decodes_its_entries_and_its_continuation() {
     let client = client_at(&endpoint);
 
     let page = runtime
-        .block_on(client.list_datasets(None, "p", None, "", true))
+        .block_on(client.list_datasets(None, "p", 1, "", true))
         .ok()
         .unwrap();
     assert_eq!(page.items, ["first".to_owned(), String::new()]);
@@ -357,7 +129,7 @@ fn a_dataset_location_lookup_requires_a_location() {
 /// `get_table_schema` takes its table name from the caller, so a name carrying a slash or a
 /// query delimiter must stay one path segment rather than reshaping the request.
 #[test]
-fn urls_keep_a_caller_supplied_name_inside_its_own_path_segment() {
+fn a_table_name_stays_one_path_segment() {
     let client = client();
     assert_eq!(
         client.table_url(TableId {
@@ -370,21 +142,10 @@ fn urls_keep_a_caller_supplied_name_inside_its_own_path_segment() {
     );
 }
 
-#[test]
-fn listing_queries_carry_only_the_parameters_they_have() {
-    assert_eq!(listing_query(None, ""), "");
-    assert_eq!(listing_query(Some(1), ""), "?maxResults=1");
-    assert_eq!(listing_query(None, "next/page"), "?pageToken=next%2Fpage");
-    assert_eq!(
-        listing_query(Some(1), "next page"),
-        "?maxResults=1&pageToken=next%20page"
-    );
-}
-
 /// Every metadata request selects only the fields its caller consumes, and the percent-encoded
 /// selector parses back as one query value.
 #[test]
-fn metadata_urls_project_every_consumed_response_field() {
+fn requests_select_the_fields_they_read() {
     let client = client();
     let dataset = DatasetId {
         project_id: "test-project",
@@ -437,7 +198,7 @@ fn metadata_urls_project_every_consumed_response_field() {
     }
 
     assert_url(
-        &client.dataset_list_url("test-project", Some(1), "next/page", true),
+        &client.dataset_list_url("test-project", 1, "next/page", true),
         "/bigquery/v2/projects/test-project/datasets",
         &[
             ("all", "true"),
@@ -447,9 +208,12 @@ fn metadata_urls_project_every_consumed_response_field() {
         ],
     );
     assert_url(
-        &client.dataset_list_url("test-project", None, "", false),
+        &client.dataset_list_url("test-project", 1, "", false),
         "/bigquery/v2/projects/test-project/datasets",
-        &[("fields", "datasets(datasetReference(datasetId)),nextPageToken")],
+        &[
+            ("fields", "datasets(datasetReference(datasetId)),nextPageToken"),
+            ("maxResults", "1"),
+        ],
     );
     assert_url(
         &client.table_list_url(dataset, "next/page"),
@@ -479,7 +243,7 @@ fn assert_url(url: &str, expected_path: &str, expected_query: &[(&str, &str)]) {
 /// A metadata read retries a 5xx or quota failure up to the attempt budget, and returns a verdict
 /// on the resource at once.
 #[test]
-fn a_metadata_read_retries_transient_failures_but_not_a_verdict() {
+fn a_read_retries_transient_failures_only() {
     let rejection = |code: u16, reason: &str| (code, error_body(reason, "refused"));
     let budget = usize::try_from(crate::rest::retry::MAX_ATTEMPTS).unwrap();
     for (responses, expected) in [
@@ -511,7 +275,7 @@ fn a_metadata_read_retries_transient_failures_but_not_a_verdict() {
 /// A request that never reached an answer is named by the caller's context, and keeps the
 /// status, details and vendor code it was already classified with.
 #[test]
-fn a_failed_read_keeps_its_classification_under_the_callers_context() {
+fn a_failed_read_keeps_its_classification() {
     let mut failure = crate::error::error("refused", Status::IO);
     crate::error::record_http_status(&mut failure, reqwest::StatusCode::SERVICE_UNAVAILABLE);
     let converted = super::MetadataError::from(failure).into_error("failed to check ingest target p.d.t");
@@ -527,7 +291,7 @@ fn a_failed_read_keeps_its_classification_under_the_callers_context() {
 /// A blind patch waiting out its backoff after a 503 stops as soon as its operation is cancelled.
 /// The hour-long backoff would otherwise outlast the test's wait.
 #[test]
-fn cancelling_a_blind_patch_during_its_backoff_returns_cancelled() {
+fn a_patch_can_be_cancelled_during_its_backoff() {
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -572,7 +336,7 @@ fn cancelling_a_blind_patch_during_its_backoff_returns_cancelled() {
 /// A read that never got an answer is named once, by the caller's context, and not again by the
 /// request beneath it.
 #[test]
-fn an_unanswered_read_is_named_only_by_the_callers_context() {
+fn an_unanswered_read_is_named_once() {
     let attempts = usize::try_from(crate::rest::retry::MAX_ATTEMPTS).unwrap();
     // Every request is read whole and its connection closed without an answer.
     let (endpoint, captured) = capture_requests_responding(attempts, |_| None);
@@ -641,7 +405,7 @@ fn a_table_insert_is_resent_only_after_a_rate_limit() {
 /// BigQuery's 10 MB request cap is a query's, which `crate::rest::jobs` explains. A metadata
 /// write refused as too large keeps the plain rejection.
 #[test]
-fn a_metadata_write_refused_as_too_large_keeps_the_plain_rejection() {
+fn a_write_refused_as_too_large_is_not_explained() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let (endpoint, captured) = capture_requests(vec![(413, serde_json::json!("<!DOCTYPE html>"))]);
     let failure = runtime

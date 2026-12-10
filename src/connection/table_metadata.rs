@@ -159,7 +159,7 @@ impl BigQueryConnection {
                     .list_datasets(
                         Some(operation),
                         project_id,
-                        Some(METADATA_PAGE_SIZE),
+                        METADATA_PAGE_SIZE,
                         &page_token,
                         !hidden.skip_hidden_datasets,
                     )
