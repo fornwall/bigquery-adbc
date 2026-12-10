@@ -104,7 +104,7 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   up to about 1.5 s longer. With Storage Read turned off, results larger than the first page took up
   to 0.7 s longer. See the
   [measurements](https://github.com/fornwall/bigquery-adbc/blob/main/docs/PERFORMANCE.md#first-page).
-- Release builds optimize for size. The x86-64 Linux library is 32% smaller than in 0.7.0, 5.9 MB
+- Release builds optimize for size. The x86-64 Linux library is 32% smaller than in 0.7.0, 5.8 MB
   instead of 8.6 MB. Decoding a batch takes about 40% more CPU time for REST pages and 25% more for
   nested Storage Read data than at the default optimization level, or 1.6 ms for 16 REST columns.
   A TLS handshake takes up to 0.1 ms longer and signing a service account token 0.17 ms. See the
