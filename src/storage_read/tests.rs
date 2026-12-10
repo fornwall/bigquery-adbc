@@ -166,7 +166,7 @@ fn receive_scripted(script: &[ReadCall]) -> (std::result::Result<(), ArrowError>
 /// spends the same allowance, which `docs/QUERIES.md` totals and only new rows restore. A response
 /// that arrives slowly is not silent, however long it takes.
 #[test]
-fn a_silent_read_stream_resumes_and_then_exhausts_its_allowance() {
+fn a_silent_stream_resumes_until_its_limit() {
     use ReadCall::{Finish, Stall, StallWithoutRows, Trickle};
 
     let attempts = usize::try_from(READ_ROWS_RESUME_ATTEMPTS).unwrap() + 1;
@@ -205,7 +205,7 @@ fn a_silent_read_stream_resumes_and_then_exhausts_its_allowance() {
 /// unread, and a queue the decoder has not emptied stops this stream being polled at all. Only
 /// once the reader makes room does silence count.
 #[test]
-fn a_read_stream_is_not_stalled_while_the_reader_holds_it_back() {
+fn a_slow_reader_does_not_stall_its_stream() {
     let schema = Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new(
         "value",
         arrow_schema::DataType::Int64,
@@ -266,7 +266,7 @@ fn refusal(code: Code) -> Option<SessionRefusal> {
 /// an INTERVAL whose time part overflows nanoseconds. That is a value that could not be cast, as
 /// the REST path reports the same value, not a caller's invalid argument; other codes keep theirs.
 #[test]
-fn a_row_stream_value_out_of_arrow_range_is_invalid_data() {
+fn a_value_out_of_arrow_range_is_invalid_data() {
     let status = |code| adbc_failure(&read_rows_failure(&service_failure(code))).status;
     assert_eq!(status(Code::OutOfRange), Status::InvalidData);
     assert_eq!(status(Code::InvalidArgument), Status::InvalidArguments);
@@ -305,7 +305,7 @@ fn only_refusals_rest_can_read_past_fall_back_to_rest() {
 /// rows arrived in between. The bound is on waiting, not on resumes, so it cannot fail a slow read:
 /// once it is spent, resumes continue without waiting.
 #[test]
-fn the_aggregate_resume_wait_is_bounded_however_often_progress_resets_the_backoff() {
+fn the_total_resume_wait_is_bounded() {
     let mut budget = ResumeBudget::new();
     let mut total = Duration::ZERO;
     for _ in 0..10_000 {
@@ -510,7 +510,7 @@ mod mock_reads {
     /// its session and finish without draining those responses. Releasing them must reset their
     /// RPCs, leaving no background download held up by the abandoned results.
     #[test]
-    fn paused_results_do_not_block_other_results_or_new_sessions() {
+    fn paused_results_do_not_block_others() {
         let runtime = crate::runtime::new_runtime().unwrap();
         let schema = Arc::new(Schema::new(vec![Field::new("value", DataType::Utf8, false)]));
         let batch = RecordBatch::try_new(
@@ -568,7 +568,7 @@ mod mock_reads {
     }
 
     #[test]
-    fn unsupported_session_schemas_fall_back_but_malformed_schemas_fail() {
+    fn only_unsupported_session_schemas_fall_back() {
         let fixture = Fixture::new();
         let dictionary_schema = Schema::new(vec![
             Field::new("id", DataType::Int64, false),
@@ -645,7 +645,7 @@ mod mock_reads {
     /// Both RPCs identify the driver and caller, including parallel streams, refused opens and
     /// mid-stream resumes.
     #[test]
-    fn every_storage_read_request_carries_the_driver_and_caller_user_agent() {
+    fn storage_read_requests_carry_the_user_agent() {
         let fixture = Fixture::new();
         for caller in [None, Some("my-app/1.0")] {
             for (streams, interrupted) in [(1, false), (1, true), (3, false)] {
@@ -691,7 +691,7 @@ mod mock_reads {
     /// A destination naming one partition carries a table decorator, which `CreateReadSession`
     /// refuses with `INVALID_ARGUMENT` (verified live), so its rows are read over REST instead.
     #[test]
-    fn a_destination_naming_one_partition_is_read_over_rest() {
+    fn a_single_partition_is_read_over_rest() {
         let fixture = Fixture::new();
         let mock = fixture.mock(|_| {});
         let mut table = destination();
@@ -706,7 +706,7 @@ mod mock_reads {
     /// REST. The refusal concerns that table, not the credentials, so it is not cached. Neither is a
     /// spent quota for sessions, which REST does not wait for.
     #[test]
-    fn an_invalid_argument_session_refusal_reads_over_rest_without_disabling_storage_read() {
+    fn a_refused_session_does_not_disable_storage_read() {
         let fixture = Fixture::new();
         for (code, status) in [
             (INVALID_ARGUMENT, Status::InvalidArguments),
@@ -725,7 +725,7 @@ mod mock_reads {
     /// An endpoint that takes the connection and never answers the TLS handshake, as a wedged
     /// proxy can. A listener that never accepts is enough: the kernel completes the TCP half.
     #[test]
-    fn a_session_create_stalled_in_the_tls_handshake_times_out() {
+    fn a_session_stalled_in_the_handshake_times_out() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("https://{}", listener.local_addr().unwrap());
         let clients = ClientState::for_test_at(ServiceEndpointKind::Storage, &endpoint);
@@ -763,7 +763,7 @@ mod mock_reads {
     /// `spawn_result_reader` has handed the reader to the caller and REST fallback is gone. The mock refuses that call
     /// before any response headers, as a failed open looks on the wire.
     #[test]
-    fn a_broken_or_refused_read_stream_delivers_the_unbroken_row_sequence() {
+    fn an_interrupted_stream_delivers_every_row_once() {
         let fixture = Fixture::new();
 
         let whole = fixture.mock(|_| ());
@@ -806,7 +806,7 @@ mod mock_reads {
     /// A status unrelated to a transient failure is reported, not replayed, whether it ends an
     /// established stream or refuses the first open: no second `ReadRows` is opened.
     #[test]
-    fn an_unresumable_status_is_reported_without_reopening() {
+    fn a_final_status_does_not_reopen_the_stream() {
         let fixture = Fixture::new();
         let plans: [fn(&mut MockPlan); 2] = [
             |plan| plan.read_breaks = vec![(2, INVALID_ARGUMENT)],
@@ -825,7 +825,7 @@ mod mock_reads {
     /// serves the same responses, and rows are compared as a multiset because streams interleave
     /// in any order.
     #[test]
-    fn a_session_granting_several_streams_reads_every_one_of_them() {
+    fn a_session_reads_every_stream_it_is_granted() {
         const STREAMS: usize = 3;
 
         let fixture = Fixture::new();
@@ -893,7 +893,7 @@ mod mock_reads {
     /// taken the first. From then on the decode holds a batch it cannot deliver without the slot,
     /// regardless of scheduling.
     #[test]
-    fn a_stream_decodes_only_while_it_holds_the_delivery_slot() {
+    fn a_stream_decodes_only_in_its_delivery_slot() {
         let runtime = crate::runtime::new_runtime().unwrap();
         let schema = fixture_schema();
         let batches = fixture_batches(&schema);
@@ -943,7 +943,7 @@ mod mock_reads {
     /// row in between to earn a fresh budget, ends the read after a bounded number of attempts
     /// instead of reconnecting forever.
     #[test]
-    fn consecutive_read_failures_exhaust_a_finite_resume_budget() {
+    fn consecutive_read_failures_end_the_read() {
         let fixture = Fixture::new();
         let attempts = usize::try_from(READ_ROWS_RESUME_ATTEMPTS).unwrap();
         for code in [UNAVAILABLE, RESOURCE_EXHAUSTED] {
@@ -968,7 +968,7 @@ mod mock_reads {
     /// them and report the rest as complete. Only a response reporting no rows may be skipped;
     /// BigQuery sends those for schema and statistics.
     #[test]
-    fn a_response_reporting_rows_without_a_batch_fails_the_read() {
+    fn a_row_count_without_a_batch_fails_the_read() {
         let fixture = Fixture::new();
         // The spliced-in stats-only response, now claiming rows it carries nothing for. A negative
         // count would resume before rows that were already delivered.
@@ -988,7 +988,7 @@ mod mock_reads {
     }
 
     #[test]
-    fn invalid_response_row_counts_fail_before_delivering_the_batch() {
+    fn a_wrong_row_count_fails_before_its_batch() {
         let fixture = Fixture::new();
         for row_count in [-1, 0, 1, 3, i64::MAX] {
             let mock = fixture.mock(|plan| {
@@ -1008,7 +1008,7 @@ mod mock_reads {
     }
 
     #[test]
-    fn overflowing_resume_offset_fails_instead_of_saturating() {
+    fn an_overflowing_resume_offset_fails() {
         let fixture = Fixture::new();
         let mock = fixture.mock(|plan| {
             plan.read_responses.remove(1);
@@ -1036,7 +1036,7 @@ mod mock_reads {
     /// `operation_reader` turns the truncated tail into an error. The test runs that whole path
     /// over a scripted session.
     #[test]
-    fn a_cancelled_read_reports_the_cancellation_rather_than_a_short_result() {
+    fn a_cancelled_read_is_not_a_short_result() {
         let fixture = Fixture::new();
         let mock = fixture.mock(|_| ());
         let clients = clients(&mock);

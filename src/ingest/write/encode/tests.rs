@@ -68,7 +68,7 @@ fn encoded_chunks_release_their_normalized_window() {
 /// A materialized batch that differs from the size it was admitted at means the size prediction
 /// drifted from the writer, a driver defect, and the message says so.
 #[test]
-fn a_batch_that_differs_from_its_admitted_size_is_a_driver_defect() {
+fn a_batch_unlike_its_admitted_size_is_a_defect() {
     let error = admitted_batch_bytes(Ok(vec![0; 64]), 128).unwrap_err();
     assert_eq!(error.status, Status::Internal);
     assert_eq!(
@@ -101,7 +101,7 @@ fn a_batch_with_a_foreign_schema_reports_both_schemas() {
 }
 
 #[test]
-fn splits_ingest_batches_by_serialized_size_without_losing_rows() {
+fn batches_are_split_by_size_without_losing_rows() {
     let values = (0..8)
         .map(|index| format!("{index}:{}", "x".repeat(4096)))
         .collect::<Vec<_>>();
@@ -204,7 +204,7 @@ fn predicts_exact_framed_size_for_varied_batches() {
 }
 
 #[test]
-fn permits_one_row_above_the_target_but_rejects_one_above_the_request_budget() {
+fn one_row_may_exceed_the_target_but_not_the_limit() {
     let schema = Arc::new(Schema::new(vec![Field::new("value", DataType::Utf8, false)]));
     let batch = RecordBatch::try_new(
         schema.clone(),
@@ -233,7 +233,7 @@ fn permits_one_row_above_the_target_but_rejects_one_above_the_request_budget() {
 }
 
 #[test]
-fn reserves_request_and_schema_overhead_when_sizing_append_batches() {
+fn append_sizes_leave_room_for_the_schema() {
     let payload_room = APPEND_ROWS_REQUEST_LIMIT_BYTES - APPEND_ROWS_REQUEST_ENVELOPE_BYTES;
     assert_eq!(
         append_batch_size_limits(0).unwrap(),
@@ -259,7 +259,7 @@ fn reserves_request_and_schema_overhead_when_sizing_append_batches() {
 /// 32-bit offsets of its normalized `Utf8` form, and a whole-batch copy would double the memory
 /// an ingest needs. A rejection in a later window still names the row of the input batch.
 #[test]
-fn a_large_batch_is_normalized_one_request_sized_window_at_a_time() {
+fn a_large_batch_is_normalized_in_windows() {
     const ROWS: usize = 20_000;
     const BAD_ROW: usize = 15_000;
     let label = "x".repeat(100);
@@ -329,7 +329,7 @@ fn each_window(column: ArrayRef, target: usize, mut check: impl FnMut(&RecordBat
 }
 
 #[test]
-fn repeated_dictionary_values_and_list_views_normalize_in_bounded_windows() {
+fn repeated_values_normalize_in_bounded_windows() {
     let label = "x".repeat(1_000);
     let values = Arc::new(StringArray::from_iter_values(
         std::iter::once(label.as_str()).chain(std::iter::repeat_n("", 99)),
@@ -368,7 +368,7 @@ fn repeated_dictionary_values_and_list_views_normalize_in_bounded_windows() {
 }
 
 #[test]
-fn repeated_empty_list_values_bound_their_normalized_offsets() {
+fn repeated_empty_lists_count_their_offsets() {
     let values: Vec<ArrayRef> = vec![
         Arc::new(StringArray::from(vec![""; 1_000])),
         Arc::new(LargeStringArray::from(vec![""; 1_000])),
@@ -430,7 +430,7 @@ fn resolved_null_columns_normalize_in_bounded_windows() {
 }
 
 #[test]
-fn widened_columns_are_sized_at_their_normalized_width() {
+fn widened_columns_are_sized_as_normalized() {
     let decimal = decimal_array(Decimal32Array::from(vec![123; 1_000]), 9, 0);
     let dictionary: ArrayRef = Arc::new(DictionaryArray::new(
         Int8Array::from(vec![Some(0); 1_000]),

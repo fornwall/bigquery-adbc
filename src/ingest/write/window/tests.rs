@@ -61,7 +61,7 @@ fn a_window_without_a_density_aims_for_the_target() {
 /// 100-byte labels or a list view of them holding every byte, and with a few long values ahead of
 /// many empty ones, which leave each estimate a sliver over the target.
 #[test]
-fn a_window_without_a_density_settles_in_logarithmically_many_passes() {
+fn a_window_settles_in_logarithmic_passes() {
     const ROWS: i32 = 1_000_000;
     let labels = Arc::new(StringArray::from_iter_values(
         (0..1_000).map(|label| format!("{label:0>100}")),
@@ -142,7 +142,7 @@ fn every_layout_counts_the_values_its_rows_reach() {
 }
 
 #[test]
-fn dictionary_windows_count_selected_values_including_repeated_keys() {
+fn dictionary_windows_count_every_selected_value() {
     let long = "x".repeat(1_000);
     let values = Arc::new(StringArray::from_iter_values(
         std::iter::once(long.as_str()).chain(std::iter::repeat_n("", 99)),
@@ -175,7 +175,7 @@ fn byte_dictionaries_count_each_rows_value() {
 }
 
 #[test]
-fn list_view_windows_count_overlapping_ranges_and_skip_null_lists() {
+fn list_view_windows_count_overlaps_but_not_nulls() {
     let values = Arc::new(StringArray::from(vec!["x".repeat(1_000)]));
     let lists = ListViewArray::new(
         Arc::new(Field::new("item", DataType::Utf8, false)),
@@ -193,7 +193,7 @@ fn list_view_windows_count_overlapping_ranges_and_skip_null_lists() {
 }
 
 #[test]
-fn nested_repeated_ranges_stop_counting_once_over_budget() {
+fn nested_ranges_stop_counting_over_budget() {
     let mut column: ArrayRef = Arc::new(Int64Array::from(vec![1; 1_000]));
     for _ in 0..6 {
         column = Arc::new(ListViewArray::new(
@@ -209,7 +209,7 @@ fn nested_repeated_ranges_stop_counting_once_over_budget() {
 }
 
 #[test]
-fn null_dictionary_rows_count_offsets_including_struct_children() {
+fn null_dictionary_rows_count_their_offsets() {
     for data_type in [
         DataType::Utf8,
         DataType::Struct(
@@ -230,7 +230,7 @@ fn null_dictionary_rows_count_offsets_including_struct_children() {
 }
 
 #[test]
-fn zero_width_fixed_layouts_still_count_offsets_and_struct_validity() {
+fn zero_width_layouts_count_offsets_and_validity() {
     let binary = batch(arrow_array::new_null_array(&DataType::FixedSizeBinary(0), 1_000));
     assert_eq!(window_bytes(&binary, 0, 1_000), 4_000);
     let structures = batch(Arc::new(StructArray::new_empty_fields(1_000, None)));
