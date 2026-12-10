@@ -131,8 +131,8 @@ fn a_stuck_rebuild_stalls_no_request_and_starts_no_other() {
     let (release, released) = std::sync::mpsc::channel::<()>();
     let released = Mutex::new(released);
     let (credentials, rebuilds) = rebuilding(failing(usize::MAX, false, "first"), move || {
-        // Stuck until the test sends or ends, so that a failed assertion does not hang it.
-        let _ = crate::lock(&released).recv();
+        // Not forever, so that a request which does wait for this fails the test instead of hanging it.
+        let _ = crate::lock(&released).recv_timeout(Duration::from_secs(20));
         Ok(failing(0, false, "second"))
     });
     // A running rebuild stops this clock, which then moves only as the test says.

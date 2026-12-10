@@ -13,6 +13,7 @@ use crate::test_support::credentials::{
 
 mod authentication;
 mod credentials;
+mod discovery;
 mod impersonation;
 mod proxy;
 mod quota_project;
@@ -25,6 +26,14 @@ fn settings(configure: impl FnOnce(&mut DatabaseConfig)) -> DatabaseConfig {
     config
 }
 
+/// The environment variable that `gcloud`'s configuration directory is found by, and the directory
+/// below it.
+const GCLOUD_HOME: (&str, &str) = if cfg!(windows) {
+    ("APPDATA", "gcloud")
+} else {
+    ("HOME", ".config/gcloud")
+};
+
 struct TemporaryFile(std::path::PathBuf);
 
 impl TemporaryFile {
@@ -32,6 +41,14 @@ impl TemporaryFile {
         let path = std::env::temp_dir().join(format!("bigquery-adbc-{label}-{}.json", std::process::id()));
         std::fs::write(&path, contents)
             .unwrap_or_else(|source| panic!("failed to write the test credential file {path:?}: {source}"));
+        Self(path)
+    }
+
+    #[cfg(unix)]
+    fn pipe(label: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("bigquery-adbc-{label}-{}", std::process::id()));
+        let created = std::process::Command::new("mkfifo").arg(&path).status().unwrap();
+        assert!(created.success());
         Self(path)
     }
 

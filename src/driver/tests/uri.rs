@@ -207,6 +207,7 @@ fn malformed_uris_are_refused_without_echoing_them() {
         ("bigquery:///%2E%2E", "bigquery.project_id"),
         ("bigquery:///secret%00", "project ID must be percent-encoded"),
         ("bigquery://user@secret/my-project", endpoint),
+        ("bigquery://@secret/my-project", endpoint),
         ("bigquery://user:secret@host/my-project", endpoint),
         ("bigquery://:secret@bigquery.googleapis.com:443/my-project", endpoint),
         ("bigquery://user:secret/my-project", endpoint),

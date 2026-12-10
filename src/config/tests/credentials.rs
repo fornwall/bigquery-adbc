@@ -136,6 +136,11 @@ fn unusable_credentials_are_explained_but_not_echoed() {
             json_credentials(missing_fields),
             &["client_email, private_key_id, private_key and project_id"],
         ),
+        // The auth library's own error quotes the value of the wrong type.
+        (
+            json_credentials(with_field(impersonated_document(key.clone()), "delegates", "secret")),
+            &["service_account_impersonation_url and source_credentials"],
+        ),
     ] {
         let error = ClientConfiguration::build(&settings).unwrap_err();
         assert_failure(&error, Status::InvalidArguments, &["bigquery.auth.credentials"]);
@@ -195,9 +200,7 @@ fn a_uri_can_only_name_a_regular_credential_file() {
         config.credentials_from_uri = credentials_from_uri;
         ClientConfiguration::build(&config)
     };
-    let pipe = TemporaryFile(std::env::temp_dir().join(format!("bigquery-adbc-pipe-{}", std::process::id())));
-    let created = std::process::Command::new("mkfifo").arg(&pipe.0).status().unwrap();
-    assert!(created.success());
+    let pipe = TemporaryFile::pipe("uri-pipe");
     // Should an open below wait after all, this ends it, and the test fails instead of hanging.
     let path = pipe.0.clone();
     std::thread::spawn(move || {
@@ -405,4 +408,26 @@ fn a_refused_ambient_credential_is_rebuilt_from_its_file() {
         .map(|request| request.body["refresh_token"].clone())
         .collect();
     assert_eq!(sent, ["first", "second"]);
+}
+
+/// A pipe has nothing more to read, and opening it again would wait for a writer.
+#[cfg(unix)]
+#[test]
+fn a_refused_credential_is_not_read_from_a_pipe_again() {
+    let runtime = crate::runtime::new_runtime().unwrap();
+    let _guard = runtime.enter();
+    let (endpoint, server) = capture_requests(vec![(400, json!({"error": "invalid_grant"}))]);
+    let document = with_field(authorized_user_json(), "token_uri", format!("{endpoint}/token"));
+    let pipe = TemporaryFile::pipe("ambient-pipe");
+    let path = pipe.0.clone();
+    let writer = std::thread::spawn(move || std::fs::write(path, document.to_string()).unwrap());
+    let (credentials, _) = ambient_file_credentials(&DatabaseConfig::default(), pipe.0.clone(), "the pipe").unwrap();
+    writer.join().unwrap();
+    let answer = runtime.block_on(async {
+        let headers = credentials.headers(http::Extensions::new());
+        tokio::time::timeout(Duration::from_secs(10), headers).await
+    });
+    let refusal = answer.expect("the pipe was opened again").unwrap_err();
+    assert!(!refusal.is_transient(), "{refusal}");
+    server.served(1);
 }

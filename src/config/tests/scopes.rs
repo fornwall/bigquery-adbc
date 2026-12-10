@@ -87,11 +87,7 @@ fn adc_user_refreshes_send_only_explicit_scopes() {
         }
         return;
     }
-    let (root, directory) = if cfg!(windows) {
-        ("APPDATA", "gcloud")
-    } else {
-        ("HOME", ".config/gcloud")
-    };
+    let (root, directory) = GCLOUD_HOME;
     let home = std::env::temp_dir().join(format!("bigquery-adbc-scope-home-{}", std::process::id()));
     let path = home.join(directory).join("application_default_credentials.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();

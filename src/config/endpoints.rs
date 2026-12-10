@@ -114,15 +114,12 @@ impl DatabaseConfig {
 /// Parses an absolute HTTP or HTTPS URL as the HTTP client will, so that the host checked is the
 /// host a request reaches.
 pub(crate) fn parse_url(value: &str) -> Option<Url> {
-    if !has_plain_authority(value) || value.contains(char::is_whitespace) {
+    // The parser drops the `@` of empty user information.
+    if !has_plain_authority(value) || authority(value).contains('@') || value.contains(char::is_whitespace) {
         return None;
     }
     let url = Url::parse(value).ok()?;
-    let plain = matches!(url.scheme(), "http" | "https")
-        && url.has_host()
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.fragment().is_none();
+    let plain = matches!(url.scheme(), "http" | "https") && url.has_host() && url.fragment().is_none();
     plain.then_some(url)
 }
 
@@ -130,18 +127,20 @@ pub(crate) fn parse_url(value: &str) -> Option<Url> {
 ///
 /// The driver builds the `idna` crate without its Unicode tables. The URL parser then refuses a
 /// host that needs them, but in a debug build panics on some, such as `https://Bü/`, so no URL from
-/// a caller may reach it unchecked. The authority is found as that parser finds it, which skips
-/// slashes, backslashes, tabs and newlines after the scheme.
+/// a caller may reach it unchecked.
 pub(super) fn has_plain_authority(url: &str) -> bool {
-    let Some((_, rest)) = url.split_once(':') else {
-        return true;
-    };
-    let authority = rest
-        .trim_start_matches(['/', '\\', '\t', '\n', '\r'])
+    let authority = authority(url);
+    authority.is_ascii() && !authority.contains('%')
+}
+
+/// The authority of an HTTP or HTTPS URL as the URL parser finds it, which skips slashes,
+/// backslashes, tabs and newlines after the scheme.
+fn authority(url: &str) -> &str {
+    let (_, rest) = url.split_once(':').unwrap_or_default();
+    rest.trim_start_matches(['/', '\\', '\t', '\n', '\r'])
         .split(['/', '\\', '?', '#'])
         .next()
-        .unwrap_or_default();
-    authority.is_ascii() && !authority.contains('%')
+        .unwrap_or_default()
 }
 
 /// Normalizes `[scheme://]host[:port]` to a URL without a trailing slash, with HTTPS as the default
