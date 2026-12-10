@@ -36,9 +36,10 @@ pub(super) enum ResultMode {
 }
 
 impl ResultMode {
-    pub(super) const fn max_results(self) -> u32 {
+    /// How many rows to ask for, if a page is to hold `page_rows`.
+    pub(super) const fn max_results(self, page_rows: u32) -> u32 {
         match self {
-            Self::Rows => RESULT_PAGE_ROWS,
+            Self::Rows => page_rows,
             Self::Metadata | Self::Job => 0,
         }
     }
@@ -53,13 +54,21 @@ impl ResultMode {
     }
 }
 
-/// Rows per REST response that carries rows: the first `jobs.query` page and every
-/// `jobs.getQueryResults` page. BigQuery also ends a page at about 10 MB.
-///
-/// A page costs a round trip plus serialization time per row, so larger pages read faster, but a
-/// first page whose rows Storage Read then reads again is wasted: uncapped, `jobs.query` returned
-/// 350,000 narrow rows in 8.4-8.5 s where 100,000 took 3.1-3.2 s (docs/PERFORMANCE.md).
-pub(super) const RESULT_PAGE_ROWS: u32 = 100_000;
+// Rows per REST page. BigQuery also ends a page at about 10 MB.
+//
+// BigQuery can take half a minute to write 100,000 rows as JSON, and that is wasted on a first page
+// that does not hold the whole result, since Storage Read then reads it from the start. So first
+// pages are small. A result that just misses the first page pays for setting up Storage Read, and
+// with `jobs.query` also for a job that BigQuery would otherwise not create, so that page is the
+// larger one. Further pages are read only without Storage Read, where every row counts and larger
+// pages save round trips. docs/PERFORMANCE.md#first-page has the measurements.
+
+/// Rows in the answer to `jobs.query`.
+const QUERY_PAGE_ROWS: u32 = 10_000;
+/// Rows in the first page read from a job that already exists.
+pub(super) const FIRST_JOB_PAGE_ROWS: u32 = 1_000;
+/// Rows in every further page.
+pub(super) const FURTHER_PAGE_ROWS: u32 = 100_000;
 
 /// How a query is submitted, and the ID that deduplicates its retries. The prefixes keep the two
 /// kinds apart in a log or a console.
@@ -157,7 +166,7 @@ impl QueryPlan {
             // BigQuery's default completion wait, so short queries return inline. Remote
             // cancellation needs the job reference returned after this wait.
             timeout_ms: 10_000,
-            max_results: self.results.max_results(),
+            max_results: self.results.max_results(QUERY_PAGE_ROWS),
             location: self.location.as_deref(),
             job: self.job_options(),
         };

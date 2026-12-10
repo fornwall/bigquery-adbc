@@ -18,9 +18,8 @@
 - **Cancelling a short query can come too late.** The driver can cancel a job only after BigQuery
   has answered its submission, and only while the program is running. See
   [cancelling](QUERIES.md#cancelling).
-- **A row over 20 MiB can fail a read.** This happens if the row is not on the first page and
-  Storage Read is turned off or not permitted. See
-  [how results are read](QUERIES.md#how-results-are-read).
+- **A row over 20 MiB needs Storage Read.** If that is turned off or not permitted, the read fails.
+  See [how results are read](QUERIES.md#how-results-are-read).
 - **[Table statistics](METADATA.md#statistics) trail writes**, as BigQuery's metadata does.
 
 See also [upstream issues](UPSTREAM.md).

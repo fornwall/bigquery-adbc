@@ -270,7 +270,7 @@ fn an_unknown_dml_count_keeps_the_combined_count_unknown() {
             assert!(reader.next().is_none());
         }
         let requests = requests.served(2);
-        let max_results = if update { 0 } else { 100_000 };
+        let max_results = if update { 0 } else { 10_000 };
         assert!(requests.iter().all(|request| request.body["maxResults"] == max_results));
     }
 }

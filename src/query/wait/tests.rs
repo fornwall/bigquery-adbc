@@ -606,7 +606,7 @@ fn incomplete_warning_polls_same_default_location_job() {
     assert_eq!(captured[0].body["timeoutMs"], 10_000);
     assert!(captured[1].line.starts_with("GET "));
     assert!(captured[1].path().starts_with(
-        "/bigquery/v2/projects/project/queries/job-1?maxResults=100000&timeoutMs=45000&formatOptions.useInt64Timestamp=true"
+        "/bigquery/v2/projects/project/queries/job-1?maxResults=1000&timeoutMs=45000&formatOptions.useInt64Timestamp=true"
     ));
     assert!(!captured[1].path().contains("location="));
 }
@@ -638,7 +638,7 @@ fn a_row_too_large_for_any_response_leaves_the_rows_to_storage_read() {
     assert!(
         captured[2]
             .path()
-            .starts_with("/bigquery/v2/projects/project/queries/job_large?maxResults=100000&")
+            .starts_with("/bigquery/v2/projects/project/queries/job_large?maxResults=1000&")
     );
     assert!(
         captured[3]

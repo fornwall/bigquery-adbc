@@ -17,7 +17,7 @@ use crate::rest::json::decode_json;
 use crate::rest::retry::retryable_failure;
 
 use super::execute::{Execution, JobFailure, QueryFailure};
-use super::request::ResultMode;
+use super::request::{FIRST_JOB_PAGE_ROWS, ResultMode};
 use super::response::{JobResponse, QueryMetadata, QueryPage, QueryResponse, decode_response};
 
 /// Minimum interval between completion polls.
@@ -37,7 +37,7 @@ impl Execution<'_> {
         metadata: &mut QueryMetadata,
     ) -> std::result::Result<QueryPage, QueryFailure> {
         let mut reference = reference.clone();
-        let mut max_results = results.max_results();
+        let mut max_results = results.max_results(FIRST_JOB_PAGE_ROWS);
         let mut outage = self.client.wait_outage(self.operation);
         async {
             loop {

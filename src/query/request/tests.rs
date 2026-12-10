@@ -77,7 +77,7 @@ fn default_query_body() {
             "formatOptions": {"useInt64Timestamp": true},
             "jobCreationMode": "JOB_CREATION_OPTIONAL",
             "timeoutMs": 10_000,
-            "maxResults": 100_000
+            "maxResults": 10_000
         })
     );
 }

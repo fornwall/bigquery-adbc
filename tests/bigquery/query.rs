@@ -649,9 +649,9 @@ fn script_failing_after_commit_blocks_further_sql() {
     assert_eq!(count_rows(&mut observer, &table), 1);
 }
 
-/// Narrow rows over REST arrive in pages of 100,000, the first `jobs.query` response included, and
-/// follow their page tokens without losing, repeating or reordering a row. A batch never spans
-/// pages, so each page boundary shows as a short batch.
+/// Narrow rows over REST arrive in a first page of 10,000 and further pages of 100,000, and follow
+/// their page tokens without losing, repeating or reordering a row. A batch never spans pages, so
+/// each page boundary shows as a short batch.
 #[test]
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
 fn reads_a_rest_result_across_row_capped_pages() {
@@ -675,7 +675,7 @@ fn reads_a_rest_result_across_row_capped_pages() {
         read += batch.num_rows();
         boundaries.push(read);
     }
-    for page_end in [100_000, 200_000] {
+    for page_end in [10_000, 110_000, 210_000] {
         assert!(
             boundaries.contains(&page_end),
             "no batch ends at the page boundary at row {page_end}"

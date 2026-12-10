@@ -145,12 +145,14 @@ BigQuery's REST API returns rows as JSON pages, which suits small results. Its S
 streams Arrow data over gRPC, which suits large ones. The driver picks one, and both give the same
 schema and values.
 
-1. A query starts as a REST request (`jobs.query`), which waits up to ten seconds and returns the
-   first page of rows. BigQuery can answer a short query without creating a job. Dry runs and the
-   options for destination tables and batch priority exist only on jobs, so they are submitted with
-   `jobs.insert` instead.
-2. If the first page does not hold the whole result, the driver switches to Storage Read before it
-   returns any row.
+1. A query starts as a REST request (`jobs.query`), which waits up to ten seconds and returns a
+   first page of up to 10,000 rows. BigQuery can answer a short query without creating a job. Dry
+   runs and the options for destination tables and batch priority exist only on jobs, so they are
+   submitted with `jobs.insert` instead.
+2. If there is a job to read from, because the query took longer, was submitted with `jobs.insert`
+   or is read as a partition, the first page has up to 1,000 rows.
+3. If the first page does not hold the whole result, the driver switches to Storage Read before it
+   returns any row. [Performance](PERFORMANCE.md#first-page) shows what that costs and saves.
 
 ### When Storage Read is not available
 
@@ -168,8 +170,8 @@ The driver continues over REST if:
 Other failures are returned as errors. Set the log level to `warn` to
 [see each fallback](ERRORS.md#logging).
 
-REST has one limit that Storage Read does not: a single row can be at most 20 MiB. If a later REST
-page contains a larger row, the read fails. Set
+REST has one limit that Storage Read does not: a single row can be at most 20 MiB. Over REST, a
+result with a larger row fails, possibly after some of the rows before it were returned. Set
 `bigquery.query.use_storage_api_disabled_client=true` to use REST for every result.
 
 ### Order and parallelism

@@ -18,7 +18,7 @@ fn initial_and_polled_row_pages_wait_for_the_decode_permit() {
                 ));
             }
             if poll {
-                assert!(request.path().contains("maxResults=100000"));
+                assert!(request.path().contains("maxResults=1000&"));
             }
             arrived.send(()).unwrap();
             released.recv().unwrap();
@@ -92,7 +92,7 @@ fn natural_query_responses_publish_progress_without_an_extra_request() {
         assert!(
             request
                 .path()
-                .starts_with("/bigquery/v2/projects/project/queries/progress-job?maxResults=100000&timeoutMs=45000")
+                .starts_with("/bigquery/v2/projects/project/queries/progress-job?maxResults=1000&timeoutMs=45000")
         );
     }
 }

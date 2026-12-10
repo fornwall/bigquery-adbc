@@ -174,7 +174,7 @@ fn both_query_routes_follow_a_numeric_projects_canonical_identity() {
             assert_eq!(
                 captured[1].path(),
                 format!(
-                    "/bigquery/v2/projects/123456789/queries/{job_id}?maxResults=100000&timeoutMs=45000&formatOptions.useInt64Timestamp=true&location=EU"
+                    "/bigquery/v2/projects/123456789/queries/{job_id}?maxResults=1000&timeoutMs=45000&formatOptions.useInt64Timestamp=true&location=EU"
                 )
             );
             "jobs"
@@ -189,7 +189,7 @@ fn both_query_routes_follow_a_numeric_projects_canonical_identity() {
         assert_eq!(
             captured.last().unwrap().path(),
             format!(
-                "/bigquery/v2/projects/canonical-project/queries/{job_id}?maxResults=100000&timeoutMs=45000&formatOptions.useInt64Timestamp=true&location=EU"
+                "/bigquery/v2/projects/canonical-project/queries/{job_id}?maxResults=1000&timeoutMs=45000&formatOptions.useInt64Timestamp=true&location=EU"
             )
         );
     }

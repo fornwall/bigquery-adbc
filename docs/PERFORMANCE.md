@@ -45,22 +45,58 @@ A second script compares `tables.get` requests for `BASIC` and `FULL` metadata o
 uv run --directory integration/dbt --locked benchmark_metadata.py --include-materialized-view
 ```
 
-## REST and Storage Read
+## First page
 
-[Storage Read](QUERIES.md#how-results-are-read) needs some time to set up. These are the ranges of
-two live runs that alternated between it and REST, for
-`SELECT n FROM UNNEST(GENERATE_ARRAY(1, N)) AS n ORDER BY n` without the query cache:
+A result that does not fit in its first page [is read again](QUERIES.md#how-results-are-read) by
+Storage Read. BigQuery writes JSON slowly: 100,000 rows with 128 characters of text took it 32 s. A
+large first page delays every larger result by that time, and a small one makes more results wait
+for Storage Read to be set up.
 
-| Rows | Storage Read | REST only |
-| ---: | ---: | ---: |
-| 120,000 | 4.35–4.97 s | 3.25–3.29 s |
-| 200,000 | 4.08–4.12 s | 4.72–4.80 s |
+The driver asks for 10,000 rows from `jobs.query` and for 1,000 from a job that already exists. This
+compares those sizes with first pages of 100,000 rows. The times are in seconds until the last row,
+and bold marks what the smaller page makes slower.
 
-The first REST response alone took 3.1–3.2 s for 100,000 of these narrow rows, and 8.4–8.5 s for
-350,000.
+| Rows | Columns | Existing job, 100,000 | Existing job, 1,000 | `jobs.query`, 100,000 | `jobs.query`, 10,000 |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1,000 | mixed | 0.62 | 0.56 | 0.46 | 0.45 |
+| 2,000 | mixed | 0.68 | **1.40** | 0.54 | 0.55 |
+| 10,001 | integer | 0.64 | **1.25** | 0.49 | **1.82** |
+| 10,001 | mixed | 2.12 | 1.84 | 2.51 | **3.97** |
+| 10,001 | text | 4.78 | 2.42 | | |
+| 50,000 | integer | 1.24 | **1.65** | 1.13 | **2.02** |
+| 50,000 | mixed | 9.68 | 2.22 | 9.76 | 4.30 |
+| 50,000 | text | 21.99 | 2.73 | 22.44 | 7.61 |
+| 100,001 | integer | 3.69 | 1.89 | | |
+| 100,001 | mixed | 9.17 | 2.26 | | |
+| 100,001 | text | 34.48 | 2.83 | | |
+| 1,000,000 | text | 37.66 | 6.20 | 43.63 | 16.59 |
 
-To repeat it, set `bigquery.query.disable_query_cache=true`, switch
-`bigquery.query.use_storage_api_disabled_client` between runs and read the whole result.
+A page of 1,000 rows from `jobs.query` would also be faster for large results, but 2,000 mixed rows
+would take 1.88 s instead of 0.55 s: BigQuery has to create a job for a result that does not fit in
+the answer.
+
+With Storage Read turned off, the smaller first page costs one more request:
+
+| Rows | Columns | Existing job, 100,000 | Existing job, 1,000 | `jobs.query`, 100,000 | `jobs.query`, 10,000 |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 10,001 | integer | 0.66 | **1.08** | 0.47 | **1.06** |
+| 10,001 | mixed | 2.04 | **2.54** | 2.55 | **3.00** |
+| 50,000 | integer | 1.21 | **1.56** | 1.13 | **1.66** |
+| 50,000 | mixed | 9.05 | **9.71** | 9.89 | 9.78 |
+
+Each time is the median of eight runs that alternated between the sizes, in the `US` location. The
+machine has 32 threads and was busy with other work: the load average was about 60 for the existing
+jobs in the first table, and between 5 and 25 for the rest.
+
+To repeat it, build the driver with other page sizes in [query/request.rs](../src/query/request.rs)
+and alternate between the builds. For `jobs.query`, execute the statement with
+`bigquery.query.disable_query_cache=true`. For an existing job, time only reading its partition. The
+queries select from `UNNEST(GENERATE_ARRAY(1, N))`, which scans no data:
+
+- **integer:** the row number
+- **text:** the row number and `TO_HEX(SHA512(...))` of it
+- **mixed:** the row number, two short strings, and a `FLOAT64`, `BOOL`, `DATE`, `TIMESTAMP` and
+  `NUMERIC`
 
 ## Bulk ingest
 

@@ -38,7 +38,7 @@
     {% endif %}
 
     {#
-      60005 rows of a 256-byte payload overflow BigQuery's first page. Explicitly disable
+      60005 rows do not fit in the first page that the driver asks for. Explicitly disable
       Storage Read on this statement to exercise REST pagination independently of the
       driver's default routing policy. The canonical driver exits on this statement
       (integration/dbt/README.md#coverage).
@@ -68,11 +68,9 @@
     {% endif %}
 
     {#
-      200000 narrow rows fill BigQuery's 100,000-row first page and leave a continuation token,
-      selecting Storage Read with its default single stream so the order holds. BigQuery
-      answers this sequence with a job. The runner requires each
-      read path's debug event and fails the phase on any driver warning, such as a fallback to
-      REST.
+      200000 rows do not fit in the first page either, which selects Storage Read, with its
+      default single stream so the order holds. The runner requires each read path's debug event
+      and fails the phase on any driver warning, such as a fallback to REST.
     #}
     {% set storage_read = run_query(
       "select n, if(mod(n, 997) = 0, cast(null as string), concat('row-', cast(n as string))) "

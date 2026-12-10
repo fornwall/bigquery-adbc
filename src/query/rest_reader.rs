@@ -8,13 +8,14 @@ use arrow_schema::{ArrowError, SchemaRef};
 use tokio::task::JoinHandle;
 
 use crate::cancellation::Operation;
-use crate::error::{invalid_data, with_job_link};
+use crate::error::{append_remedy, failure_reason, invalid_data, with_job_link};
 use crate::pipeline::{BATCH_SIZE, QueryResultOptions, ResultPipelineCancellation, ResultSink, task_failure};
 use crate::rest::jobs::{JobClient, JobReference, QueryResultsRead};
 use crate::rows::{RestRow, rest_rows_to_record_batch};
 use crate::runtime::SharedRuntime;
 
-use super::request::RESULT_PAGE_ROWS;
+use super::reader::storage_read_remedy;
+use super::request::FURTHER_PAGE_ROWS;
 use super::response::QueryResponse;
 
 /// Retained input bytes allowed in pending conversions, which the pipeline's completed-batch
@@ -128,13 +129,18 @@ impl Pager {
                 self.operation.as_ref(),
                 reference,
                 Some(&page_token),
-                RESULT_PAGE_ROWS,
+                FURTHER_PAGE_ROWS,
                 QueryResultsRead::Page,
             );
             let body = tokio::select! {
                 biased;
                 () = sink.cancellation.cancelled() => return Ok(None),
-                result = fetch => result.map_err(external)?,
+                result = fetch => result.map_err(|mut failure| {
+                    if failure_reason(&failure) == Some("responseTooLarge") {
+                        append_remedy(&mut failure, &storage_read_remedy());
+                    }
+                    external(failure)
+                })?,
             };
             // Decoding a full page takes milliseconds of CPU, more than its Arrow conversion, so
             // it runs on the blocking pool under the conversion permit instead of holding a

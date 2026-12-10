@@ -240,7 +240,7 @@ fn non_dry_insert_requires_and_uses_the_exact_caller_job_id() {
     assert!(
         captured[1]
             .path()
-            .contains(&format!("/queries/{job_id}?maxResults=100000&"))
+            .contains(&format!("/queries/{job_id}?maxResults=1000&"))
     );
 }
 

@@ -174,12 +174,17 @@ fn rows_exceed_rest_error(storage_read_failure: Option<adbc_core::error::Error>)
             reason.message = format!("{CONTEXT}, and Storage Read could not read it: {}", reason.message);
             reason
         }
-        None => invalid_argument(format!(
-            "{CONTEXT}; it can only be read through the Storage Read API: set {} to false and \
-             grant bigquery.readsessions.create",
-            crate::options::BigQueryStatementOption::UseStorageApiDisabledClient.as_str()
-        )),
+        None => invalid_argument(format!("{CONTEXT}; {}", storage_read_remedy())),
     }
+}
+
+/// How to read a result that has a row too large for REST.
+pub(super) fn storage_read_remedy() -> String {
+    format!(
+        "it can only be read through the Storage Read API: set {} to false and grant \
+         bigquery.readsessions.create",
+        crate::options::BigQueryStatementOption::UseStorageApiDisabledClient.as_str()
+    )
 }
 
 /// Fetches the job of a query that has already run, so only cancellation fails: anything else must

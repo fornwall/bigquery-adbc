@@ -16,12 +16,11 @@ use crate::support::{
     scratch_fixture, scratch_table, set_option, typed,
 };
 
-/// Fixture row count. With [`PADDING`], the first `jobs.query` response (about 10 MB of JSON)
-/// holds about 20,000 of these rows and leaves a continuation token, selecting Storage Read.
+/// Fixture row count: more than a first page holds, which selects Storage Read.
 /// [`assert_paths_match`] checks batch boundaries to detect REST fallback if that changes.
 const STORAGE_READ_ROWS: usize = 60_000;
 
-/// About 500 bytes a row, so that a narrow fixture does not fit in the first response.
+/// About 500 bytes a row, which makes a narrow fixture a result of about 30 MB.
 const PADDING: &str = "REPEAT('x', 500) AS padding";
 
 /// The Storage Read equivalence query: enough rows for Storage Read, and every BigQuery type the

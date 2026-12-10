@@ -598,7 +598,6 @@ fn read_through_storage_read(statistics: &serde_json::Value) -> (usize, crate::t
             {"projectId":"project","datasetId":"_anon","tableId":"results"}}}
     }))]);
     let execution = execution_with_storage(&runtime, &endpoint, storage.endpoint());
-    // 100,000 rows still to page through: Storage Read rereads the result instead.
     let complete = completed(
         br#"{"jobComplete":true,"jobReference":{"projectId":"project","jobId":"storage-diag","location":"US"},"statementType":"SELECT","schema":{"fields":[{"name":"value","type":"INTEGER"}]},"rows":[{"f":[{"v":"1"}]}],"totalRows":"100001","pageToken":"next"}"#,
     );
