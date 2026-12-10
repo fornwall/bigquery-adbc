@@ -344,6 +344,7 @@ dependencies = [
  "bytes",
  "flatbuffers",
  "futures-core",
+ "futures-util",
  "google-cloud-auth",
  "google-cloud-bigquery",
  "google-cloud-gax",
@@ -370,6 +371,7 @@ name = "bigquery-adbc-fuzz"
 version = "0.0.0"
 dependencies = [
  "arrow-array",
+ "arrow-buffer",
  "arrow-schema",
  "bigquery-adbc",
  "libfuzzer-sys",

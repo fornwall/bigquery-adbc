@@ -102,10 +102,8 @@ mod types;
 mod dbt;
 
 // Developer-only.
-#[cfg(feature = "benchmark")]
-pub mod benchmark;
-#[cfg(feature = "fuzz-shim")]
-pub mod fuzz_shim;
+#[cfg(feature = "internals")]
+pub mod internals;
 #[cfg(any(test, feature = "python-option-codegen"))]
 #[doc(hidden)]
 pub mod python_options;

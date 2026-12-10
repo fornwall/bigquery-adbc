@@ -19,6 +19,7 @@
 use std::fmt::{Debug, Write as _};
 use std::ops::RangeInclusive;
 
+use adbc_driver_bigquery::internals::{rest_convert_rows, rest_decode_rows, rest_schema};
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Date32Type, Decimal128Type, Time64MicrosecondType, TimestampMicrosecondType};
 use arrow_array::{Array, ArrowPrimitiveType, PrimitiveArray};
@@ -450,9 +451,12 @@ fuzz_target!(|data: &[u8]| {
         (None, body)
     };
 
-    match adbc_driver_bigquery::fuzz_shim::rest_rows(schema.as_bytes(), page) {
+    let batch = rest_schema(schema.as_bytes()).and_then(|schema| {
+        let rows = rest_decode_rows(page)?;
+        rest_convert_rows(rows, schema).map_err(|failure| failure.to_string())
+    });
+    match batch {
         Ok(batch) => {
-            let batch = batch.expect("nothing cancels the conversion");
             if let Some(rows) = rows {
                 assert_eq!(batch.num_rows(), rows);
             }

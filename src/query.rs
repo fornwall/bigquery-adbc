@@ -31,7 +31,7 @@ mod rest_reader;
 mod transaction_end;
 mod wait;
 
-#[cfg(feature = "benchmark")]
+#[cfg(feature = "internals")]
 pub(crate) mod benchmark;
 
 use partition::{decode_partition, encode_partition};

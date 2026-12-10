@@ -20,7 +20,7 @@ mod oracle;
 pub(crate) mod reader;
 pub(crate) mod writer;
 
-#[cfg(feature = "fuzz-shim")]
+#[cfg(feature = "internals")]
 pub(crate) use compression::decompress_buffer;
 
 /// The four `0xff` bytes that introduce every framed IPC message, and the stream's end marker.

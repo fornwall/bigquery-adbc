@@ -106,10 +106,8 @@ default = ["ffi"]
 ffi = ["dep:adbc_ffi", "log/release_max_level_off", "tracing/release_max_level_off"]
 # Developer-only generation of the checked-in Python option constants.
 python-option-codegen = []
-# Synthetic fixtures for native benchmarks; excluded from shipped drivers.
-benchmark = []
-# Developer-only bridge from `fuzz/` to the crate-private decoders; excluded from shipped drivers.
-fuzz-shim = []
+# Developer-only access for `benches/` and `fuzz/` to crate-private functions.
+internals = []
 
 [[bin]]
 name = "generate-python-options"
@@ -119,22 +117,22 @@ required-features = ["python-option-codegen"]
 [[bench]]
 name = "rest_rows"
 harness = false
-required-features = ["benchmark"]
+required-features = ["internals"]
 
 [[bench]]
 name = "query_result"
 harness = false
-required-features = ["benchmark"]
+required-features = ["internals"]
 
 [[bench]]
 name = "normalize"
 harness = false
-required-features = ["benchmark"]
+required-features = ["internals"]
 
 [[bench]]
 name = "ipc"
 harness = false
-required-features = ["benchmark"]
+required-features = ["internals"]
 
 [dependencies]
 # Keep all ADBC crates on one release; integration/adbc-validation derives its tag from adbc_core.

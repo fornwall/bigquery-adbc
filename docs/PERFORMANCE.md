@@ -135,10 +135,10 @@ number of allocations and all bytes requested, without preparing the input.
 
 | Command | Measures |
 | --- | --- |
-| `cargo bench --locked --features benchmark --bench rest_rows` | Decoding a page of JSON and converting its rows to Arrow |
-| `cargo bench --locked --features benchmark --bench query_result` | Planning a query, writing its request, decoding the response and reading the result, and reading dbt options back |
-| `cargo bench --locked --features benchmark --bench normalize` | Checking and converting Arrow data for an ingest, and encoding the requests |
-| `cargo bench --locked --features benchmark --bench ipc` | Decoding Storage Read batches and encoding Storage Write messages |
+| `cargo bench --locked --features internals --bench rest_rows` | Decoding a page of JSON and converting its rows to Arrow |
+| `cargo bench --locked --features internals --bench query_result` | Planning a query, writing its request, decoding the response and reading the result, and reading dbt options back |
+| `cargo bench --locked --features internals --bench normalize` | Checking and converting Arrow data for an ingest, and encoding the requests |
+| `cargo bench --locked --features internals --bench ipc` | Decoding Storage Read batches and encoding Storage Write messages |
 
 To compare two revisions, alternate between their builds on the same machine. Pin the benchmarks to
 one core, except `query_result`, which needs several for its threads.
@@ -147,7 +147,7 @@ On Linux, `perf` gives instruction counts, which vary less than times. This repe
 times and includes preparing its input. Cargo prints the path of the executable.
 
 ```sh
-cargo bench --locked --features benchmark --bench rest_rows --no-run
+cargo bench --locked --features internals --bench rest_rows --no-run
 BENCH_COUNT=wide/convert/1024 perf stat -e instructions:u /path/to/rest_rows
 ```
 

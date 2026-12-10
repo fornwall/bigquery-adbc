@@ -7,5 +7,5 @@
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    let _ = adbc_driver_bigquery::fuzz_shim::ipc_decode_schema(data);
+    let _ = adbc_driver_bigquery::internals::ipc_decode_schema(data);
 });

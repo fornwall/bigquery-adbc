@@ -2,68 +2,102 @@
 
 mod support;
 
+use std::cell::RefCell;
 use std::io::Write;
+use std::sync::Arc;
 
-use adbc_driver_bigquery::benchmark::IpcFixture;
+use adbc_driver_bigquery::internals::{ipc_batch_encoder, ipc_decode_batch};
+use arrow_array::{Array, ArrayRef, BooleanArray, Int64Array, ListArray, RecordBatch, StringArray, StructArray};
+use arrow_buffer::{Buffer, OffsetBuffer};
 use arrow_ipc::{
     BodyCompressionBuilder, CompressionType, MessageBuilder, MessageHeader, MetadataVersion, RecordBatchBuilder,
 };
+use arrow_schema::Field;
 use flatbuffers::FlatBufferBuilder;
 use lz4_flex::frame::FrameEncoder;
 
 use support::{print_header, run_case};
 
+const SHAPES: [(&str, u32); 3] = [("scalar", 0), ("nested", 1), ("deep", 3)];
+
 fn main() {
     print_header();
     for rows in [1, 1024] {
-        for (name, depth) in [("scalar", 0), ("nested", 1), ("deep", 3)] {
-            let fixture = IpcFixture::new(rows, depth);
-            // A zero-copy slice of a protobuf frame is rarely 8-byte aligned, and every body
-            // buffer inherits its offset.
-            let misaligned = fixture.misaligned(1);
-            let lz4 = fixture.with_message(bigquery_lz4(fixture.message()));
-            for (case, input) in [
-                ("decode", &fixture),
-                ("decode-misaligned", &misaligned),
-                ("decode-lz4", &lz4),
-            ] {
-                input.validate();
-                run_case(
-                    &format!("{name}/{case}"),
-                    rows,
-                    || (),
-                    |()| input.decode().expect("the benchmark IPC must decode"),
-                );
-            }
-            let encode = fixture.encoder();
-            run_case(
-                &format!("{name}/encode"),
-                rows,
-                || (),
-                |()| encode().expect("the benchmark batch must encode"),
+        for (name, depth) in SHAPES {
+            let batch = nested_batch(rows, depth);
+            let message = encode(&batch);
+            run_decode(&format!("{name}/decode"), &batch, &message.clone().into());
+            run_decode(&format!("{name}/decode-misaligned"), &batch, &misaligned(&message));
+            run_decode(&format!("{name}/decode-lz4"), &batch, &bigquery_lz4(&message).into());
+            run_encode(&format!("{name}/encode"), &batch);
+        }
+    }
+    // Ingest encodes windows of its input, whose offsets are not zero.
+    for rows in [1024, 65_536] {
+        for (name, depth) in SHAPES {
+            run_encode(
+                &format!("{name}/encode-sliced"),
+                &nested_batch(rows + 1, depth).slice(1, rows),
             );
         }
     }
-    // Encodes `rows` rows sliced from `fixture` at offset 1.
-    let encode_sliced = |name: &str, rows: usize, fixture: IpcFixture| {
-        let fixture = fixture.sliced(1, rows);
-        fixture.validate();
-        let encode = fixture.encoder();
-        run_case(
-            &format!("{name}/encode-sliced"),
-            rows,
-            || (),
-            |()| encode().expect("the sliced benchmark batch must encode"),
-        );
-    };
-    for rows in [1024, 65_536] {
-        for (name, depth) in [("scalar", 0), ("nested", 1), ("deep", 3)] {
-            encode_sliced(name, rows, IpcFixture::new(rows + 1, depth));
-        }
-    }
     for rows in [1024, 65_536, 1_048_576] {
-        encode_sliced("boolean", rows, IpcFixture::booleans(rows + 1));
+        run_encode("boolean/encode-sliced", &boolean_batch(rows + 1).slice(1, rows));
     }
+}
+
+fn run_decode(name: &str, batch: &RecordBatch, message: &Buffer) {
+    let decode = || ipc_decode_batch(message, batch.schema()).expect("the benchmark message decodes");
+    assert_eq!(&decode(), batch);
+    run_case(name, batch.num_rows(), || (), |()| decode());
+}
+
+fn run_encode(name: &str, batch: &RecordBatch) {
+    let encoder = RefCell::new(ipc_batch_encoder());
+    let encode = || encoder.borrow_mut()(batch).expect("the benchmark batch encodes");
+    run_case(name, batch.num_rows(), || (), |()| encode());
+}
+
+fn encode(batch: &RecordBatch) -> Vec<u8> {
+    ipc_batch_encoder()(batch).expect("the benchmark batch encodes")
+}
+
+/// `rows` rows with two scalar leaves below `depth` layers of `LIST<STRUCT>`, each list with two
+/// elements. One leaf is nullable.
+fn nested_batch(rows: usize, depth: u32) -> RecordBatch {
+    let leaf_rows = rows * 2_usize.pow(depth);
+    let numbers = Int64Array::from_iter((0..leaf_rows).map(|index| (!index.is_multiple_of(7)).then_some(42)));
+    let text = StringArray::from_iter_values(std::iter::repeat_n("IPC value", leaf_rows));
+    let mut batch = batch([("number", Arc::new(numbers) as ArrayRef), ("text", Arc::new(text))]);
+    for _ in 0..depth {
+        let values = Arc::new(StructArray::from(batch));
+        let item = Arc::new(Field::new("item", values.data_type().clone(), false));
+        let offsets = OffsetBuffer::from_lengths(std::iter::repeat_n(2, values.len() / 2));
+        batch = self::batch([(
+            "items",
+            Arc::new(ListArray::new(item, offsets, values, None)) as ArrayRef,
+        )]);
+    }
+    batch
+}
+
+/// A nullable column whose values and validity are both bitmaps.
+fn boolean_batch(rows: usize) -> RecordBatch {
+    let values =
+        BooleanArray::from_iter((0..rows).map(|index| (!index.is_multiple_of(7)).then_some(index.is_multiple_of(3))));
+    batch([("flag", Arc::new(values) as ArrayRef)])
+}
+
+fn batch<const N: usize>(columns: [(&str, ArrayRef); N]) -> RecordBatch {
+    RecordBatch::try_from_iter(columns).expect("the benchmark columns agree")
+}
+
+/// `message` at an odd address. Storage Read's messages are slices of protobuf frames, so the
+/// buffers within are rarely aligned, while a vector's allocation is.
+fn misaligned(message: &[u8]) -> Buffer {
+    let message = Buffer::from([&[0], message].concat()).slice(1);
+    assert_ne!(message.as_ptr().align_offset(8), 0);
+    message
 }
 
 /// `message`, an uncompressed record-batch message, with its buffers compressed as BigQuery

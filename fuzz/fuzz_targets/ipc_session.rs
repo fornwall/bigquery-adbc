@@ -7,6 +7,8 @@
 //! message. Invalid schemas return before batch decoding.
 #![no_main]
 
+use adbc_driver_bigquery::internals::{ipc_decode_batch, ipc_decode_schema};
+use arrow_buffer::Buffer;
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -17,8 +19,8 @@ fuzz_target!(|data: &[u8]| {
     let Some((schema, batch)) = rest.split_at_checked(head) else {
         return;
     };
-    let Ok(schema) = adbc_driver_bigquery::fuzz_shim::ipc_decode_schema(schema) else {
+    let Ok(schema) = ipc_decode_schema(schema) else {
         return;
     };
-    let _ = adbc_driver_bigquery::fuzz_shim::ipc_decode_record_batch(batch, schema);
+    let _ = ipc_decode_batch(&Buffer::from(batch), schema);
 });

@@ -15,13 +15,14 @@ ignored = ["bigquery-adbc"]
 
 [dependencies]
 arrow-array = "60.2.0"
+arrow-buffer = "60.2.0"
 arrow-schema = "60.2.0"
 libfuzzer-sys = "0.4.13"
 
 [dependencies.bigquery-adbc]
 path = ".."
 default-features = false
-features = ["fuzz-shim"]
+features = ["internals"]
 
 [workspace]
 

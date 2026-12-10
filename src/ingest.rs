@@ -33,7 +33,7 @@ use schema::{
     reject_repeated_timestamps, reject_untyped_fields, schemas_match, storage_write_schema, validate_existing_schema,
     validate_ingestible_target,
 };
-#[cfg(feature = "benchmark")]
+#[cfg(feature = "internals")]
 pub(crate) use write::encode_for_benchmark;
 use write::{CommitFailure, FirstBatch, check_append_schema, read_batch, write_batches};
 

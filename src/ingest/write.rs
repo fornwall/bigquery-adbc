@@ -67,7 +67,7 @@ pub(super) fn check_append_schema(normalized_schema: SchemaRef) -> Result<()> {
 
 /// Encodes `batch` chunk by chunk as the appends after a stream's first carry it (window sizing,
 /// normalization and IPC framing, without the network), and returns the IPC bytes framed.
-#[cfg(feature = "benchmark")]
+#[cfg(feature = "internals")]
 pub(crate) fn encode_for_benchmark(normalized_schema: SchemaRef, batch: &RecordBatch) -> Result<usize> {
     let (mut encoder, _) = ChunkEncoder::new(normalized_schema)?;
     let (mut offset, mut bytes) = (0, 0);

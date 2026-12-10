@@ -6,6 +6,8 @@
 
 use std::sync::Arc;
 
+use adbc_driver_bigquery::internals::ipc_decode_batch;
+use arrow_buffer::Buffer;
 use arrow_schema::{DataType, Field, IntervalUnit, Schema, TimeUnit};
 use libfuzzer_sys::fuzz_target;
 
@@ -56,5 +58,5 @@ fuzz_target!(|data: &[u8]| {
         .map(|(index, &code)| Field::new(format!("f{index}"), data_type(code, 0), true))
         .collect();
     let schema = Arc::new(Schema::new(fields));
-    let _ = adbc_driver_bigquery::fuzz_shim::ipc_decode_record_batch(body, schema);
+    let _ = ipc_decode_batch(&Buffer::from(body), schema);
 });
