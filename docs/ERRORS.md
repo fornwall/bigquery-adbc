@@ -49,7 +49,7 @@ C programs read these with `AdbcErrorGetDetail`, and Python programs from `error
 | `bigquery.job_id` | The job, as `project:location.job_id` |
 | `bigquery.job.verdict` | `failed` or `not_created`, when the driver [knows what became of the job](#when-the-outcome-is-unknown) |
 | `adbc.bigquery.job.error_reason` | The final reason of a job that certainly failed. dbt uses it to decide on retries. |
-| A type name such as `google.rpc.ErrorInfo` | A structured detail from a Google API, as JSON |
+| A type name such as `google.rpc.ErrorInfo`, or `google.cloud.bigquery.storage.v1.StorageError` from Storage Read and Write | A structured detail from a Google API, as JSON |
 
 ## When the outcome is unknown
 

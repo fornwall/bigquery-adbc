@@ -68,17 +68,19 @@ Check the table before retrying, or you may write every row twice.
 
 Temporary failures are retried without duplicating rows. An interrupted upload continues where it
 stopped, if BigQuery accepts rows again within about a minute, or within four attempts if those take
-longer. Each interruption gets this anew, so a long ingest survives many of them. An upload that is
-not answered for five minutes counts as interrupted. If no rows are accepted, the ingest fails after
-at most about 11 minutes of silence, or 20 minutes if the connection keeps breaking. The calls that
-open, finish and commit the upload give up after a minute.
+longer. Every append that is accepted starts the limit again, so a long ingest survives many
+interruptions.
+
+An upload also counts as interrupted if BigQuery does not answer for five minutes. If it accepts no
+more rows, the ingest fails after at most about 11 minutes of silence, or 20 minutes if the
+connection keeps breaking. The calls that open, finish and commit the upload give up after a minute.
 
 The driver waits up to about three minutes for a new table to become visible to Storage Write. Each
 time BigQuery answers that it does not find the table, the limits above start again.
 
-A cancel stops the upload. It comes too late once the commit is sent, or once a `replace` starts to
-empty the table: the driver then waits for the answer to the commit, but does not send it again. If
-there is no answer, the error says that the outcome is unknown.
+A cancel stops the upload and commits nothing. It comes too late once the commit is sent, or once a
+`replace` starts to empty the table. The driver then waits for the answer to the commit, but does
+not send it again if there is none, and the error says that the outcome is unknown.
 
 ## Appending to an existing table
 

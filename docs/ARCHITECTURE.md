@@ -61,8 +61,9 @@ in the background first.
 1. [ingest.rs](../src/ingest.rs) finds the target table and converts the Arrow schema to a BigQuery
    schema, with [ingest/schema.rs](../src/ingest/schema.rs). For an append,
    [ingest/align.rs](../src/ingest/align.rs) takes over types and limits from the existing table.
-2. Unless the ingest appends to an existing table, the first batch with rows is checked completely.
-   Only then is a table created or replaced.
+2. The Storage client is created, and unless the ingest appends to an existing table, the first
+   batch with rows is checked completely. Only then is a table created or replaced, so that an
+   unusable configuration or invalid data does not cost the old rows.
 3. [ingest/normalize](../src/ingest/normalize.rs) converts the data to the types that Storage Write
    accepts and checks the values. It works on one piece at a time, to save memory.
 4. [ingest/write](../src/ingest/write.rs) encodes each piece as an Arrow message that fits a request

@@ -21,9 +21,7 @@ Only a live test can show that one of these has been fixed.
 | Appending an array of timestamps fails, even if every array is empty. | Refuse the column, and document a [staging table](INGEST.md#limits-of-storage-write). |
 | Appending Arrow data to a table with a flexible column name fails, even if the data leaves that column out. | Refuse tables with such names at any level. |
 
-## Google Cloud libraries for Rust
-
-### Authentication library
+## Google's authentication library for Rust
 
 | Issue | What we do |
 | --- | --- |

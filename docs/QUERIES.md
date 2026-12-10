@@ -158,14 +158,14 @@ schema and values.
 
 The driver continues over REST if:
 
-- The identity lacks `bigquery.readsessions.create`, or the service does not implement the call. The
-  driver remembers this for the billing project for as long as the database is open. After fixing
-  the permission, set `bigquery.query.use_storage_api_disabled_client=false` on the connection to
-  try again.
+- The identity lacks `bigquery.readsessions.create`, the service does not implement the call, or the
+  endpoint answers with an HTTP 403 or 404 page. The driver remembers this for the billing project
+  for as long as the database is open. After fixing the cause, set
+  `bigquery.query.use_storage_api_disabled_client=false` on the connection to try again.
 - BigQuery refuses the session as invalid or for lack of resources. This applies to that result
   only.
-- The result table cannot be found or is a single partition, the session has no streams or more
-  than requested, or its schema is not one the driver can read.
+- The result table cannot be found or is a single partition, the session has no streams or more than
+  requested, or its schema is not one the driver can read.
 - The credentials belong to [another universe](AUTHENTICATION.md#emulators-and-other-endpoints), and
   `bigquery.storage_endpoint` is not set.
 
@@ -191,14 +191,15 @@ A reader works ahead of you, up to 200 finished batches or 64 MiB, whichever com
 MiB of REST data waiting for conversion. A batch larger than the limit is allowed through on its
 own. The page being downloaded, batches being converted and batches you hold come on top.
 
-### Stalled streams
+### Interrupted streams
 
 Opening a Storage Read session is retried for up to a minute. A stream that breaks continues where
-it stopped, if BigQuery delivers rows again within about a minute, or within four attempts if those
-take longer. Each interruption gets this anew, so a long read survives many of them. A stream counts
-as broken after 55 seconds on a dead connection, or after two minutes in which it should be
-delivering data but is silent. If no rows arrive, the read fails after at most about 5 minutes of
-silence, or 8 minutes if the stream keeps breaking.
+it stopped, if rows arrive again within about a minute, or within four attempts if those take
+longer. Every row that arrives starts the limit again, so a long read survives many interruptions.
+
+A stream also counts as broken after at most 55 seconds on a dead connection, and after two minutes
+of silence on a working one while the driver waits for data. If no more rows arrive, the read fails
+after at most about 5 minutes of silence, or 8 minutes if the stream keeps breaking.
 
 ## Partitioned results
 

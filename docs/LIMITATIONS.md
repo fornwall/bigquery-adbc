@@ -21,6 +21,8 @@
 - **A row over 20 MiB needs Storage Read.** If that is turned off or not permitted, the read fails.
   See [how results are read](QUERIES.md#how-results-are-read).
 - **[Table statistics](METADATA.md#statistics) trail writes**, as BigQuery's metadata does.
+- **Bulk ingest needs an upload speed of about 35 KB/s.** On a slower connection its requests time
+  out, and the ingest fails.
 
 See also [upstream issues](UPSTREAM.md).
 
@@ -30,6 +32,7 @@ See also [upstream issues](UPSTREAM.md).
 | --- | --- |
 | Application Default Credentials | The order of the sources is tested with temporary files and a mock metadata server. A real metadata server, and a real `gcloud` login on macOS or Windows, have not been tried. |
 | External identity providers | Token exchange, refresh and failures of workload and workforce identities have been tested with mocks only. |
+| Other Storage endpoints | Private Google API hosts, such as `private.googleapis.com`, and credentials of [another universe](AUTHENTICATION.md#emulators-and-other-endpoints) have been tested with mocks only. |
 | dbt Python models | Successful Dataproc and Vertex AI jobs have been tested with mocks only, and so has Dataproc's handling of repeated request IDs. Live tests cover an upload to Cloud Storage and a submission that Dataproc rejects. |
 | dbt policy tags | Setting the policy tags of columns through `persist_docs` has been tested with mocks only. |
 | Patched dbt | CI checks that the driver loads, and the live suite is run by hand, on Linux with ADC. Other authentication methods in a dbt profile have not been tested end to end, and the installer and self-update are tested on Linux only. |

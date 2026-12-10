@@ -92,9 +92,9 @@ Option names that start with `adbc.bigquery.sql.`
 | --- | --- | --- |
 | Method | Storage Write, uncompressed | Parquet load jobs, or Storage Write, always compressed with ZSTD |
 | Batches | Split to fit BigQuery's request limit | One request for each batch |
-| Failures | Retries without duplicating rows, and checks the commit | Retries some not-found errors and ignores the commit's response |
+| Failures | Resumes an interrupted upload without duplicating rows, and checks the commit | Retries some not-found errors and ignores the commit's response |
 | Schema mismatch on append | `ALREADY_EXISTS` before sending. Also checks decimal precision and text length. | Depends on the error the service returns |
-| Order of work | Checks the first rows before touching the table | Prepares the table first, so a failed ingest may have changed it |
+| Order of work | Checks the configuration and the first rows before touching the table | Prepares the table first, so a failed ingest may have changed it |
 | `replace` | [One statement](INGEST.md#modes), which needs permission to run jobs | Deletes the table, then creates it. A failure in between leaves no table. |
 | `create_append` or `replace` while another writer creates the table | Uses that table | Fails with the conflict |
 | Views, external tables and snapshots | Refused | `replace` can delete them |

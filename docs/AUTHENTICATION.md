@@ -247,9 +247,9 @@ connection = dbapi.connect(
 impersonation.
 
 Credentials of a universe other than `googleapis.com`, such as a sovereign cloud, need both
-endpoints and `bigquery.allow_untrusted_endpoint=true`. Without `bigquery.storage_endpoint`, the
-driver does not send their token to the default Storage endpoint: it reads results over REST and
-refuses bulk ingest. The universe is the one that the credentials or the metadata server name. The
+endpoints and `bigquery.allow_untrusted_endpoint=true`. If only `bigquery.endpoint` is set, the
+driver reads every result over REST and refuses bulk ingest, because the default Storage endpoint
+must not receive their token. The credentials or the metadata server name the universe. The
 `GOOGLE_CLOUD_UNIVERSE_DOMAIN` environment variable has no effect.
 
 ### Where credentials may be sent
