@@ -303,7 +303,7 @@ impl<T: ArrowPrimitiveType> LeafColumn for RangeColumn<T> {
 }
 
 /// Splits a `[start, end)` RANGE literal into its bounds, `None` for an unbounded one: BigQuery
-/// spells that `UNBOUNDED`, and an empty bound is accepted as the same, as upstream's parser does.
+/// spells that `UNBOUNDED`, and an empty bound is accepted as the same.
 fn split_range(literal: &str) -> Result<(Option<&str>, Option<&str>), ArrowError> {
     fn bound(text: &str) -> Option<&str> {
         let text = text.trim();

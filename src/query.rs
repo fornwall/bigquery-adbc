@@ -76,7 +76,7 @@ pub(crate) struct QueryPartition {
     pub(crate) rows_affected: Option<i64>,
 }
 
-pub(crate) fn execute_query_partition_with_parameters(
+pub(crate) fn execute_partition(
     context: StatementQueryContext<'_>,
     sql: &Arc<str>,
     parameters: Option<QueryParameters>,
@@ -100,8 +100,7 @@ pub(crate) fn execute_query_partition_with_parameters(
 ///
 /// BigQuery sends `totalRows` on every completed response that describes a result, including
 /// `maxResults=0` and a script's final `SELECT`, and omits it for DML, DDL and other scripts. For a
-/// query with a destination table it counts the whole table (observed, not documented), so that
-/// count is unknown.
+/// query with a destination table it counts the whole table, so the result's count is unknown.
 fn reported_rows(metadata: &response::QueryMetadata, options: &StatementQueryOptions) -> Option<i64> {
     if let Some(affected) = metadata.num_dml_affected_rows {
         return known_count(affected);
@@ -169,7 +168,7 @@ pub(crate) fn execute_driver_statement(
     Ok(())
 }
 
-pub(crate) fn execute_update_with_parameters(
+pub(crate) fn execute_update(
     context: StatementQueryContext<'_>,
     sql: &Arc<str>,
     parameters: Option<QueryParameters>,

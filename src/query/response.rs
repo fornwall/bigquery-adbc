@@ -79,8 +79,7 @@ fn from_slice<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
 impl QueryResponse {
     pub(super) fn decode(body: &[u8], what: &str) -> Result<Self> {
         // One UTF-8 check over the whole body, then `from_str`: `from_slice` validates each JSON
-        // string separately, and a row page has thousands. This is the exception to "one JSON
-        // decoder per type" in docs/BINARY-SIZE.md.
+        // string separately, and a row page has thousands.
         let body = std::str::from_utf8(body)
             .map_err(|source| invalid_data(format!("failed to decode {what}: the response is not UTF-8: {source}")))?;
         let mut response: Self = serde_json::from_str(body).map_err(|source| decode_failure(what, &source))?;

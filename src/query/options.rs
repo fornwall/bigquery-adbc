@@ -28,7 +28,7 @@ impl QueryDefaults<'_> {
     }
 }
 
-/// Caller-controlled options for executing SQL set on an ADBC statement.
+/// How to run one query. The caller's options set all but `named_job`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct StatementQueryOptions {
     pub(crate) default_project_id: Option<ProjectIdentifier>,
@@ -49,7 +49,8 @@ pub(crate) struct StatementQueryOptions {
     pub(crate) create_session: bool,
     pub(crate) disable_query_cache: bool,
     pub(crate) dry_run: bool,
-    /// Submit through `jobs.insert` under a driver-chosen job ID, whatever else is set.
+    /// Submit through `jobs.insert` under a driver-chosen job ID, whatever else is set. Only the
+    /// driver's own statements ask for it.
     pub(crate) named_job: bool,
 }
 

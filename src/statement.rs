@@ -26,8 +26,7 @@ use crate::options::{BigQueryStatementOption, ParameterMode};
 use crate::parameters::{QueryParameters, explain_untyped_null, parameters_for_schema};
 use crate::query::{
     ExecutionContext, ExecutionProgress, QueryDefaults, StatementQueryContext, StatementQueryOptions, empty_reader,
-    execute_parameter_schema, execute_query, execute_query_partition_with_parameters, execute_schema,
-    execute_update_with_parameters,
+    execute_parameter_schema, execute_partition, execute_query, execute_schema, execute_update,
 };
 use crate::rest::model::QueryParameter;
 use crate::transaction::{TransactionState, execution_session};
@@ -182,8 +181,7 @@ impl BigQueryStatement {
     }
 
     /// An unqualified ingest target lands where an unqualified name in this statement's SQL
-    /// resolves, so the statement's default project and dataset shadow the connection's, as in
-    /// the Go driver.
+    /// resolves, so the statement's default project and dataset shadow the connection's.
     fn ingest_context<'a>(&'a self, operation: &'a Operation) -> IngestContext<'a> {
         let defaults = self.query_defaults();
         IngestContext {
@@ -372,12 +370,12 @@ impl Statement for BigQueryStatement {
         let parameters = self.typed_nulls()?;
         self.cancellation.run(|operation| {
             let Some(stream) = stream else {
-                return self.run_query(operation, &sql, parameters, execute_update_with_parameters);
+                return self.run_query(operation, &sql, parameters, execute_update);
             };
             // An empty binding runs nothing, so it affects no row and opens no transaction.
             let mut total = Some(0_i64);
             ParameterRows::new(stream, self.parameter_mode)?.for_each(operation, |parameters| {
-                let affected = self.run_query(operation, &sql, Some(parameters), execute_update_with_parameters)?;
+                let affected = self.run_query(operation, &sql, Some(parameters), execute_update)?;
                 total = add_rows_affected(total, affected);
                 Ok(())
             })?;
@@ -437,7 +435,7 @@ impl Statement for BigQueryStatement {
         let (sql, stream) = self.take_query()?;
         self.cancellation.run(|operation| {
             let Some(stream) = stream else {
-                let partition = self.run_query(operation, &sql, None, execute_query_partition_with_parameters)?;
+                let partition = self.run_query(operation, &sql, None, execute_partition)?;
                 return Ok(PartitionedResult {
                     partitions: vec![partition.descriptor],
                     schema: partition.schema,
@@ -450,12 +448,7 @@ impl Statement for BigQueryStatement {
             let mut schema: Option<Schema> = None;
             let mut rows_affected = Some(0_i64);
             rows.for_each(operation, |parameters| {
-                let partition = self.run_query(
-                    operation,
-                    &sql,
-                    Some(parameters),
-                    execute_query_partition_with_parameters,
-                )?;
+                let partition = self.run_query(operation, &sql, Some(parameters), execute_partition)?;
                 match &schema {
                     Some(first) => require_same_result_schema(first, &partition.schema)?,
                     None => schema = Some(partition.schema),
@@ -515,9 +508,9 @@ impl Statement for BigQueryStatement {
         Ok(schema)
     }
 
-    /// BigQuery has no server-side prepare, so this only validates that a query is set, as the
-    /// Go driver does. The dry run [`Self::get_parameter_schema`] needs is left to that call, so
-    /// prepare-then-execute costs no extra round trip.
+    /// BigQuery has no server-side prepare, so this only validates that a query is set. The dry run
+    /// [`Self::get_parameter_schema`] needs is left to that call, so prepare-then-execute costs no
+    /// extra round trip.
     fn prepare(&mut self) -> Result<()> {
         require_sql(self.sql.as_ref(), "prepare")?;
         // adbc.h: preparing a statement "invalidates any prior result sets", exactly as executing
