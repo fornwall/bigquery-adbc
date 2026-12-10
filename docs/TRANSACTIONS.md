@@ -27,8 +27,9 @@ Isolation is always snapshot isolation. Setting another level returns `NOT_IMPLE
 
 ## How it works
 
-The driver runs a transaction in a BigQuery session. It sends `BEGIN TRANSACTION` together with the
-first statement that needs it, and reuses the session for the transactions that follow.
+The driver runs a transaction in a BigQuery session. It runs `BEGIN TRANSACTION` as a job of its own
+just before the first statement that needs it, and reuses the session for the transactions that
+follow.
 
 A session belongs to one location. It is `bigquery.location` if set, otherwise the location of the
 default dataset, otherwise `US`. Set `bigquery.location` if your data is elsewhere.

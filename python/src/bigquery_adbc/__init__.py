@@ -109,7 +109,7 @@ def connect(
     """
 
     options: dict[str, _OptionValue] = dict(db_kwargs.items()) if db_kwargs else {}
-    # Where each option comes from. The driver ignores the case of option names.
+    # Where each option comes from. The driver ignores the case of its own option names, but not of uri.
     sources = {key.lower(): f"db_kwargs['{key}']" for key in options}
     if uri is not None:
         if "uri" in sources:

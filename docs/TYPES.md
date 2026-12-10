@@ -2,8 +2,6 @@
 
 ## Reading
 
-
-
 | BigQuery type | Arrow type |
 | --- | --- |
 | `INT64` | `Int64` |
