@@ -12,9 +12,17 @@ case $suite in
     *) sed -n '2,5s/^# \{0,1\}//p' "$0" >&2 && exit 2 ;;
 esac
 
-# shellcheck source-path=SCRIPTDIR source=lib/cargo-driver-library.sh
-. scripts/lib/cargo-driver-library.sh
-BIGQUERY_ADBC_LIBRARY=$(cargo_build_driver_library Cargo.toml --release)
+# Cargo's configuration can move the library, so read its path from Cargo.
+BIGQUERY_ADBC_LIBRARY=$(
+    cargo rustc --release --locked --lib --crate-type cdylib --message-format=json-render-diagnostics | python3 -c '
+import json, sys
+paths = []
+for message in map(json.loads, sys.stdin):
+    if message.get("target", {}).get("name") == "adbc_driver_bigquery":
+        paths += message.get("filenames", [])
+[library] = [path for path in paths if path.endswith((".so", ".dylib", ".dll"))]
+print(library)'
+)
 export BIGQUERY_ADBC_LIBRARY
 
 case $suite in

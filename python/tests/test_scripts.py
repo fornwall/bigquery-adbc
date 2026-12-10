@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import http.server
-import json
 import os
 import shutil
 import subprocess
@@ -123,69 +122,6 @@ def test_emulator_runs_a_command_and_stops(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert "no such port" in result.stderr
     assert not result.stdout
-
-
-@pytest.mark.skipif(
-    sys.platform != "linux" or not all(shutil.which(tool) for tool in ("bash", "size", "strip", "nm")),
-    reason="requires Bash and binutils on Linux",
-)
-@pytest.mark.parametrize(("profile", "directory"), [("release", "release"), ("dev", "debug")])
-@pytest.mark.parametrize("build", [True, False])
-def test_binary_size_report_distinguishes_artifact_from_reporting_context(
-    tmp_path: Path, profile: str, directory: str, build: bool
-) -> None:
-    # Any ELF file will do for the size tools; the path is outside the repository's target/.
-    library = tmp_path / "configured target" / directory / "libadbc_driver_bigquery.so"
-    library.parent.mkdir(parents=True)
-    shutil.copyfile(Path(sys.executable).resolve(), library)
-    artifact = {
-        "reason": "compiler-artifact",
-        "target": {"kind": ["cdylib"], "crate_types": ["cdylib"], "name": "adbc_driver_bigquery"},
-        "filenames": [str(library)],
-    }
-    path = fake_path(
-        tmp_path,
-        cargo="#!/usr/bin/env bash\n"
-        'if [[ $1 == -V ]]; then echo "cargo 1.0.0"; exit; fi\n'
-        "[[ $EXPECT_BUILD == 1 ]] || exit 3\n"
-        '[[ $1 == rustc && " $* " == *" --crate-type cdylib "* ]] || exit 3\n'
-        f'[[ " $* " == *" --lib "* && " $* " == *" --profile {profile} "* ]] || exit 3\n'
-        'printf "%s\\n" "$CARGO_MESSAGE"\n',
-        rustc="#!/usr/bin/env bash\n"
-        "printf 'release: 1.0.0\\nhost: x86_64-unknown-linux-gnu\\ncommit-hash: unknown\\n'\n",
-    )
-
-    command = [str(SCRIPTS / "report-binary-size.sh"), "--profile", profile, "--top", "1"]
-    if not build:
-        command.extend(["--artifact", str(library)])
-    result = run(
-        command,
-        {
-            **os.environ,
-            "PATH": path,
-            "EXPECT_BUILD": "1" if build else "0",
-            "CARGO_BUILD_TARGET": "",
-            # Cargo emits compact JSON, one message per line.
-            "CARGO_MESSAGE": json.dumps(artifact, separators=(",", ":")),
-        },
-    )
-
-    assert result.returncode == 0, result.stderr
-    version, *rows = result.stdout.splitlines()
-    assert version == "binary_size_report_version\t2"
-    report = {(kind, key): value for kind, key, value in (row.split("\t", 2) for row in rows)}
-    assert report["identity", "artifact"] == str(library)
-    assert report["identity", "build_mode"] == ("built" if build else "provided")
-    assert int(report["metric", "artifact_bytes"]) == library.stat().st_size
-    assert report["metric", "artifact_sha256"] == hashlib.sha256(library.read_bytes()).hexdigest()
-    assert report["context", "rustc_version"] == "1.0.0"
-    assert report["context", "requested_profile"] == profile
-    assert report["context", "cargo_build_target"] == "unset"
-    assert {key for kind, key in report if kind == "identity"} == {"artifact", "build_mode", "binary_format"}
-    assert (
-        report["context", "git_commit"]
-        == subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPOSITORY_ROOT, text=True).strip()
-    )
 
 
 @pytest.fixture

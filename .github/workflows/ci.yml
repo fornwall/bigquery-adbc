@@ -148,7 +148,7 @@ jobs:
         run: |
           scripts/run-python-lint.sh
           scripts/check-doc-links.py
-          shellcheck -x --severity=style scripts/*.sh scripts/lib/*.sh tools/dbt-build/*.sh
+          shellcheck -x --severity=style scripts/*.sh tools/dbt-build/*.sh
           go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -color
 
       - name: Offline Python tests
