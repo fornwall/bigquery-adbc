@@ -14,12 +14,14 @@ python -m pip install "bigquery-adbc[dbapi]"
 import pyarrow as pa
 from bigquery_adbc import dbapi
 
-uri = "bigquery:///my-project?DatasetId=my_dataset"
-with dbapi.connect(uri, autocommit=True) as connection, connection.cursor() as cursor:
-    cursor.adbc_ingest("people", pa.table({"id": [1, 2], "name": ["Ada", "Alan"]}), mode="create")
+data = pa.table({"id": [1, 2], "name": ["Ada", "Alan"]})
 
-    cursor.execute("SELECT name FROM people WHERE id = ?", (1,))
-    print(cursor.fetch_arrow_table())
+with dbapi.connect(project="my-project", dataset="my_dataset", autocommit=True) as connection:
+    with connection.cursor() as cursor:
+        cursor.adbc_ingest("people", data, mode="create")
+
+        cursor.execute("SELECT name FROM people WHERE id = ?", (1,))
+        print(cursor.fetch_arrow_table())
 ```
 
 Replace `my-project` with a Google Cloud project where you may run BigQuery jobs, and `my_dataset`

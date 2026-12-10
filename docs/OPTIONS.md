@@ -1,14 +1,15 @@
 # Option reference
 
 In Python, database options go in `db_kwargs`, connection options in `conn_kwargs`, and statement
-options are set on a cursor.
+options are set on a cursor. The most common database options also have
+[keywords](AUTHENTICATION.md), such as `project`.
 
 ```python
 from bigquery_adbc import ConnectionOptions, DatabaseOptions, StatementOptions, dbapi
 
 connection = dbapi.connect(
-    "bigquery:///my-project",
-    db_kwargs={DatabaseOptions.LOCATION: "EU"},
+    project="my-project",
+    db_kwargs={DatabaseOptions.USER_AGENT: "my-app/1.0"},
     conn_kwargs={ConnectionOptions.QUERY_UNORDERED_READ: "true"},
     autocommit=True,
 )

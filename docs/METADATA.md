@@ -6,7 +6,7 @@ and cost nothing.
 ```python
 from bigquery_adbc import dbapi
 
-with dbapi.connect("bigquery:///my-project", autocommit=True) as connection:
+with dbapi.connect(project="my-project", autocommit=True) as connection:
     objects = connection.adbc_get_objects(depth="tables", db_schema_filter="my_dataset").read_all()
     for catalog in objects.to_pylist():
         for schema in catalog["catalog_db_schemas"]:

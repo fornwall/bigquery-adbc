@@ -5,7 +5,7 @@ Run GoogleSQL and read the result as Arrow data or as rows.
 ```python
 from bigquery_adbc import dbapi
 
-with dbapi.connect("bigquery:///my-project", autocommit=True) as connection:
+with dbapi.connect(project="my-project", autocommit=True) as connection:
     with connection.cursor() as cursor:
         cursor.execute("SELECT word, n FROM UNNEST([STRUCT('a' AS word, 1 AS n), ('b', 2)])")
         table = cursor.fetch_arrow_table()

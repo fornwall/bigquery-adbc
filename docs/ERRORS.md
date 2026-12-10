@@ -94,8 +94,8 @@ carry the Google library's own user agent.
 alone does not create Application Default Credentials.
 
 **`UNAUTHORIZED` that mentions `bigquery.jobs.create`.** The identity may not run jobs in the
-project of the URI. Use one where it has the BigQuery Job User role. The tables can be in another
-project.
+project you connect with. Use one where it has the BigQuery Job User role. The tables can be in
+another project.
 
 **A table is not found in location US.** BigQuery guessed the wrong location. Set
 [`bigquery.location`](AUTHENTICATION.md#project-dataset-and-location) to the dataset's location.
@@ -108,8 +108,8 @@ identity the BigQuery Read Session User role. If the order of rows does not matt
 [transactions](TRANSACTIONS.md#what-bigquery-allows).
 
 **"The transaction state is unknown".** An earlier statement may have ended the transaction, or may
-still be running. Call `connection.rollback()` or `connection.commit()` [before running more
-SQL](TRANSACTIONS.md#when-something-fails).
+still be running. Call `connection.rollback()` or `connection.commit()`
+[before running more SQL](TRANSACTIONS.md#when-something-fails).
 
 **The process hangs or fails after `fork`.** Open a new database in the child process. See
 [using the driver after fork](NATIVE.md#fork).

@@ -5,10 +5,10 @@ Turn autocommit off to commit or roll back several statements together.
 ```python
 from bigquery_adbc import dbapi
 
-uri = "bigquery:///my-project?DatasetId=my_dataset"
-with dbapi.connect(uri, autocommit=False) as connection, connection.cursor() as cursor:
-    cursor.execute("UPDATE accounts SET balance = balance - 10 WHERE id = 1")
-    cursor.execute("UPDATE accounts SET balance = balance + 10 WHERE id = 2")
+with dbapi.connect(project="my-project", dataset="my_dataset", autocommit=False) as connection:
+    with connection.cursor() as cursor:
+        cursor.execute("UPDATE accounts SET balance = balance - 10 WHERE id = 1")
+        cursor.execute("UPDATE accounts SET balance = balance + 10 WHERE id = 2")
     connection.commit()
 ```
 

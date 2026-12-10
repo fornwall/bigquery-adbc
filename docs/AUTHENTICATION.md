@@ -1,7 +1,7 @@
 # Connecting and authenticating
 
 A connection needs a Google Cloud project and credentials that may use it. On a workstation, log in
-once with the [gcloud CLI](https://cloud.google.com/sdk/docs/install) and name the project in a URI.
+once with the [gcloud CLI](https://cloud.google.com/sdk/docs/install) and name the project.
 
 ```sh
 gcloud auth application-default login
@@ -10,10 +10,10 @@ gcloud auth application-default login
 ```python
 from bigquery_adbc import dbapi
 
-uri = "bigquery:///my-project?DatasetId=my_dataset"
-with dbapi.connect(uri, autocommit=True) as connection, connection.cursor() as cursor:
-    cursor.execute("SELECT COUNT(*) FROM my_table")
-    print(cursor.fetchone())
+with dbapi.connect(project="my-project", dataset="my_dataset", autocommit=True) as connection:
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT COUNT(*) FROM my_table")
+        print(cursor.fetchone())
 ```
 
 The login creates Application Default Credentials (ADC), which the driver uses unless you choose
@@ -24,21 +24,10 @@ read the data it queries. The BigQuery Read Session User role lets the driver re
 through the faster [Storage Read API](QUERIES.md#how-results-are-read). Without it, results arrive
 over REST.
 
-Every setting in the URI also exists as an [option](OPTIONS.md#database-options), which Python
-passes in `db_kwargs`:
-
-```python
-from bigquery_adbc import DatabaseOptions, dbapi
-
-connection = dbapi.connect(
-    db_kwargs={
-        DatabaseOptions.PROJECT_ID: "my-project",
-        DatabaseOptions.DATASET_ID: "my_dataset",
-        DatabaseOptions.LOCATION: "EU",
-    },
-    autocommit=True,
-)
-```
+Python's `connect` has the keywords `project`, `dataset`, `location` and `credentials_file`, and
+takes all other [options](OPTIONS.md#database-options) in `db_kwargs`. A [URI](#connection-uris) can
+replace the keywords. Setting the same thing twice raises `ValueError`: a keyword together with a
+URI or with its own option in `db_kwargs`, or two URIs.
 
 ## Project, dataset and location
 
@@ -86,17 +75,16 @@ The driver looks in this order:
 A service account key is the usual JSON credential.
 
 ```python
-from bigquery_adbc import AuthenticationType, DatabaseOptions, dbapi
+from bigquery_adbc import dbapi
 
 connection = dbapi.connect(
-    "bigquery:///my-project",
-    db_kwargs={
-        DatabaseOptions.AUTHENTICATION_TYPE: AuthenticationType.JSON_CREDENTIAL_FILE,
-        DatabaseOptions.AUTHENTICATION_CREDENTIALS: "/secrets/service-account.json",
-    },
+    project="my-project",
+    credentials_file="/secrets/service-account.json",
     autocommit=True,
 )
 ```
+
+`credentials_file` sets both `bigquery.auth_type` and `bigquery.auth.credentials`.
 
 The document's `type` must be `service_account`, `authorized_user`, `impersonated_service_account`
 or `external_account`. Set `bigquery.auth.credentials_type` to refuse any type but the one you
@@ -148,7 +136,7 @@ Account Token Creator role on it.
 from bigquery_adbc import DatabaseOptions, dbapi
 
 connection = dbapi.connect(
-    "bigquery:///my-project",
+    project="my-project",
     db_kwargs={
         DatabaseOptions.IMPERSONATION_TARGET_PRINCIPAL: "reporting@my-project.iam.gserviceaccount.com",
     },
@@ -179,7 +167,7 @@ from bigquery_adbc import DatabaseOptions, dbapi
 
 scopes = "https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/drive"
 connection = dbapi.connect(
-    "bigquery:///my-project",
+    project="my-project",
     db_kwargs={DatabaseOptions.AUTHENTICATION_SCOPES: scopes},
     autocommit=True,
 )
@@ -237,7 +225,7 @@ Storage Read and Write requests there. A bare host uses HTTPS, so a local emulat
 from bigquery_adbc import AuthenticationType, DatabaseOptions, dbapi
 
 connection = dbapi.connect(
-    "bigquery:///my-project",
+    project="my-project",
     db_kwargs={
         DatabaseOptions.AUTHENTICATION_TYPE: AuthenticationType.ANONYMOUS,
         DatabaseOptions.ENDPOINT: "http://localhost:9050",

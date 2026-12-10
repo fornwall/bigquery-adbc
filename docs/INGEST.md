@@ -9,7 +9,7 @@ from bigquery_adbc import dbapi
 
 data = pa.table({"id": [1, 2, 3], "name": ["a", "b", "c"]})
 
-with dbapi.connect("bigquery:///my-project?DatasetId=my_dataset", autocommit=True) as connection:
+with dbapi.connect(project="my-project", dataset="my_dataset", autocommit=True) as connection:
     with connection.cursor() as cursor:
         rows = cursor.adbc_ingest("people", data, mode="create_append")
         print(rows)  # 3
