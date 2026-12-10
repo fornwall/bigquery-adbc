@@ -130,7 +130,7 @@ fn uncertain_transactions_require_an_explicit_boundary() {
 }
 
 #[test]
-fn an_abandoned_transaction_stays_manual_without_a_session() {
+fn a_transaction_can_finish_without_its_session() {
     let state = active_state();
     let (_, finish) = finishing(&state, FinishAction::Commit);
     finish.idle(None).unwrap();
@@ -142,7 +142,7 @@ fn an_abandoned_transaction_stays_manual_without_a_session() {
 }
 
 #[test]
-fn enabling_autocommit_distinguishes_idle_and_active_transactions() {
+fn autocommit_finishes_only_an_open_transaction() {
     let idle = TransactionState::default();
     assert!(matches!(
         idle.begin_finish(FinishAction::EnableAutocommit).unwrap(),
@@ -223,7 +223,7 @@ fn dropped_transitions_restore_a_settled_state() {
 /// Releasing a connection hands back the session to end and leaves nothing behind that a
 /// later call could reuse.
 #[test]
-fn releasing_reports_the_session_to_end_and_refuses_later_work() {
+fn release_hands_out_the_session_once() {
     let active = active_state();
     let release = active.release().expect("an active session to end");
     assert_eq!(release.session_id.as_ref(), "shared-session");
@@ -259,7 +259,7 @@ fn releasing_reports_the_session_to_end_and_refuses_later_work() {
 /// A commit in progress means another thread is inside a call on the connection being released;
 /// BigQuery's session timeout is safer than tearing the session away.
 #[test]
-fn releasing_during_a_transition_leaves_the_session_alone() {
+fn release_during_a_transition_leaves_the_session() {
     let state = active_state();
     let (_, finish) = finishing(&state, FinishAction::Commit);
     assert!(state.release().is_none());
@@ -287,7 +287,7 @@ fn only_the_named_idle_session_is_forgotten() {
 /// A caller that stops waiting at the deadline for the `BEGIN` creating its session reports
 /// `TIMEOUT`, and the session BigQuery names afterwards is ended, since no caller holds it.
 #[test]
-fn a_session_creating_begin_past_its_deadline_times_out_and_ends_the_session() {
+fn a_begin_past_its_deadline_ends_its_session() {
     let (release, released) = std::sync::mpsc::channel::<()>();
     let (endpoint, requests) = capture_statements_responding(2, move |request| {
         Some(if request.body["configuration"]["query"]["createSession"] == true {

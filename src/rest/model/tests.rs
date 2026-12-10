@@ -6,7 +6,7 @@ use crate::test_support::schema::{decimal, field, field_mode, record, table_sche
 /// The exact JSON is the `tables.insert` and `tables.patch` contract: defaulted fields are
 /// omitted, and the three integer constraints are decimal strings.
 #[test]
-fn a_schema_renders_the_fields_bigquery_documents_and_omits_the_rest() {
+fn a_schema_omits_its_defaulted_fields() {
     let schema = table_schema([
         field_mode("id", "INTEGER", "REQUIRED"),
         TableFieldSchema {
@@ -78,7 +78,7 @@ fn null_reads_as_the_default_of_every_field() {
 /// inspects, including one BigQuery adds later, has to survive the read-modify-write
 /// `persist_docs` performs.
 #[test]
-fn unexamined_column_properties_survive_a_schema_round_trip() {
+fn unknown_column_properties_round_trip() {
     let body = r#"{"fields":[{"name":"c","type":"STRING","collation":"und:ci","roundingMode":"ROUND_HALF_EVEN","defaultValueExpression":"'x'","timestampPrecision":"12","dataPolicies":[{"name":"p"}],"dataPolicyList":{"dataPolicies":[]},"dataGovernanceTagsInfo":{"tags":[]},"foreignTypeDefinition":"d","generatedColumn":{"expression":"1"},"somethingNew":{"a":1}}],"foreignTypeInfo":{"typeSystem":"HIVE"},"newTop":1}"#;
     let mut schema: TableSchema = serde_json::from_str(body).unwrap();
     // What `persist_docs` does between the get and the patch.
@@ -99,7 +99,7 @@ fn a_duplicate_field_is_refused() {
 /// The `queryParameters` rendering contract: a positional parameter has no name, and a `NULL`
 /// one has an empty value object rather than none.
 #[test]
-fn a_positional_null_parameter_renders_as_an_empty_value() {
+fn a_null_parameter_has_an_empty_value() {
     let parameter = QueryParameter {
         name: String::new(),
         parameter_type: Some(QueryParameterType {

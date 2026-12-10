@@ -64,7 +64,7 @@ fn test_buffered_reader(outcome: TestProducerOutcome) -> (RecordBatch, Box<dyn R
 /// Cloned sinks (one per parallel Storage Read stream) share one pipeline: every clone delivers
 /// into the same channel under the same byte budget, and one cancellation stops them all.
 #[test]
-fn cloned_sinks_share_the_channel_budget_and_cancellation() {
+fn cloned_sinks_share_one_pipeline() {
     let batch = value_batch();
     let runtime = crate::runtime::new_runtime().unwrap();
     let (sink, mut receiver) = limited_sink(batch.schema(), QUERY_RESULT_BUFFER_BYTES, 1);
@@ -89,11 +89,10 @@ fn cloned_sinks_share_the_channel_budget_and_cancellation() {
 /// a slot before decoding and keeps it until `deliver` charges the batch, capping uncharged
 /// batches at the slot count.
 ///
-/// The slot count itself is pinned by
-/// `a_pipelines_delivery_slots_match_its_runtimes_conversion_concurrency`; this test uses a small
-/// fixed count, spends every slot, and asserts that the next stream is refused.
+/// `delivery_slots_match_the_conversion_concurrency` pins the slot count. This test uses a small
+/// one, spends every slot, and asserts that the next stream is refused.
 #[test]
-fn the_delivery_slot_bounds_the_batches_outside_the_byte_budget() {
+fn delivery_slots_bound_the_uncharged_batches() {
     let slots = 3;
     let batch = value_batch();
     let runtime = crate::runtime::new_runtime().unwrap();
@@ -150,7 +149,7 @@ fn the_delivery_slot_bounds_the_batches_outside_the_byte_budget() {
 /// never be satisfied, and the pipeline would wedge on that slot. A single row can retain more
 /// than the budget when its buffer has spare capacity.
 #[test]
-fn a_batch_larger_than_the_budget_is_charged_the_whole_budget() {
+fn an_oversized_batch_takes_the_whole_budget() {
     let mut values = Vec::with_capacity(QUERY_RESULT_BUFFER_BYTES / size_of::<i64>() + 1);
     values.push(42_i64);
     let batch = RecordBatch::try_from_iter([("value", Arc::new(Int64Array::from(values)) as ArrayRef)]).unwrap();
@@ -181,7 +180,7 @@ fn a_batch_larger_than_the_budget_is_charged_the_whole_budget() {
 /// conversions that can run at once. A semaphore reports only free permits, so both counts come
 /// from a runtime nothing has taken a permit from.
 #[test]
-fn a_pipelines_delivery_slots_match_its_runtimes_conversion_concurrency() {
+fn delivery_slots_match_the_conversion_concurrency() {
     let runtime = crate::runtime::new_runtime_with_result_conversion_concurrency(3).unwrap();
     assert_eq!(runtime.result_conversion_concurrency, 3);
     let mut reader = super::spawn_result_reader(runtime, Arc::new(Schema::empty()), None, |sink| async move {
@@ -260,7 +259,7 @@ fn buffered_reader_reports_producer_outcomes() {
 }
 
 #[test]
-fn buffered_reader_works_inside_a_multi_threaded_host_runtime() {
+fn a_reader_works_inside_a_host_runtime() {
     let host = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .build()
@@ -273,7 +272,7 @@ fn buffered_reader_works_inside_a_multi_threaded_host_runtime() {
 /// Every column of a decoded Storage Read batch can slice the same IPC message body. The whole
 /// backing allocation stays live, but sharing it among columns must not multiply its charge.
 #[test]
-fn a_sliced_batch_is_charged_its_backing_allocation_once() {
+fn a_slice_is_charged_its_allocation_once() {
     const COLUMNS: usize = 9;
     const ROWS: usize = 16;
     let allocation = Int64Array::from((0..1024 * 1024_i64).collect::<Vec<i64>>());
@@ -293,7 +292,7 @@ fn a_sliced_batch_is_charged_its_backing_allocation_once() {
 }
 
 #[test]
-fn retained_buffer_accounting_includes_nested_values_and_shared_validity() {
+fn nested_values_and_shared_validity_are_charged_once() {
     let allocation = Int64Array::from((0..1024 * 1024_i64).collect::<Vec<i64>>());
     let nulls = NullBuffer::new(BooleanBuffer::from(vec![true, false, true, false]));
     let retained = allocation.values().inner().capacity() + nulls.buffer().capacity();
@@ -309,7 +308,7 @@ fn retained_buffer_accounting_includes_nested_values_and_shared_validity() {
 }
 
 #[test]
-fn retained_buffer_accounting_includes_an_external_response_allocation() {
+fn a_slice_of_a_response_is_charged_all_of_it() {
     let response = Buffer::from(bytes::Bytes::from(vec![7_u8; 8 * 1024 * 1024]));
     let column = UInt8Array::new(ScalarBuffer::new(response.slice_with_length(32, 1), 0, 1), None);
     let batch = RecordBatch::try_from_iter([("value", Arc::new(column) as ArrayRef)]).unwrap();
@@ -319,7 +318,7 @@ fn retained_buffer_accounting_includes_an_external_response_allocation() {
 }
 
 #[test]
-fn spare_buffer_capacity_applies_backpressure_until_a_batch_is_released() {
+fn spare_capacity_is_charged_until_released() {
     const RETAINED_BYTES: usize = 8192;
     let make_batch = || {
         let mut values = Vec::with_capacity(RETAINED_BYTES / size_of::<i64>());
@@ -352,7 +351,7 @@ fn spare_buffer_capacity_applies_backpressure_until_a_batch_is_released() {
 /// Like every option error, the message names the option as the caller spelled it, and what is
 /// accepted without echoing the value.
 #[test]
-fn a_nonpositive_prefetch_concurrency_names_the_option_and_what_it_accepts() {
+fn prefetch_concurrency_must_be_positive() {
     for (key, value) in [
         ("bigquery.query.prefetch_concurrency", 0),
         ("adbc.bigquery.sql.query.prefetch_concurrency", -3),

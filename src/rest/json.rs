@@ -156,7 +156,7 @@ mod tests {
 
     /// Out-of-range and malformed values are refused with each type's own range wording.
     #[test]
-    fn a_rest_int64_is_written_as_a_string_and_read_from_either_spelling() {
+    fn int64_writes_a_string_and_reads_either_form() {
         #[derive(Debug, serde::Deserialize)]
         struct Statistics {
             #[serde(default, deserialize_with = "super::optional_json_int")]

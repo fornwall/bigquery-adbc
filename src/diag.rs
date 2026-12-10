@@ -155,7 +155,7 @@ mod tests {
     }
 
     #[test]
-    fn event_lines_include_utc_milliseconds_and_the_driver_name() {
+    fn event_lines_carry_the_utc_time_and_driver_name() {
         for (timestamp, expected) in [
             (UNIX_EPOCH, "1970-01-01T00:00:00.000Z"),
             (

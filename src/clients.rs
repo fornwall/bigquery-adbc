@@ -326,7 +326,7 @@ mod tests {
     /// Building a Storage client asks a metadata-server credential for its universe, which can
     /// stall, so the build has to stop for a cancel.
     #[test]
-    fn building_a_storage_client_stops_for_a_cancelled_operation() {
+    fn building_a_storage_client_can_be_cancelled() {
         #[derive(Debug)]
         struct Stalled;
 
@@ -416,7 +416,7 @@ mod tests {
     /// A refused configuration is an invalid argument, and the message carries the whole source
     /// chain plus the endpoint option.
     #[test]
-    fn a_refused_client_configuration_names_the_endpoint_option_and_the_whole_chain() {
+    fn a_refused_client_names_the_endpoint_option() {
         let source = google_cloud_gax::client_builder::Error::cred(std::io::Error::other(
             "the ADC file names no supported credential type",
         ));

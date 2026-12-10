@@ -71,7 +71,7 @@ async fn close_after_last_stream(mut connection: h2::server::Connection<TcpStrea
 }
 
 #[test]
-fn redirects_cannot_replay_requests_at_another_endpoint() {
+fn redirects_are_not_followed() {
     use crate::test_support::http::{capture_requests_until_stopped, redirect_once};
 
     let runtime = crate::runtime::new_runtime().unwrap();
@@ -190,7 +190,7 @@ fn json_and_media_requests_share_one_http2_connection() {
 /// keepalive, and every retry would multiplex onto it. The stream's unanswered ping closes the
 /// connection, so the next attempt opens another.
 #[test]
-fn a_retry_leaves_an_http2_connection_that_stopped_answering() {
+fn a_retry_leaves_a_silent_http2_connection() {
     let runtime = crate::runtime::new_runtime().unwrap();
     runtime.block_on(async {
         let (listener, endpoint) = listen().await;
@@ -228,7 +228,7 @@ fn a_retry_leaves_an_http2_connection_that_stopped_answering() {
 /// Each request carries its own whole-request policy over one shared client, and each timeout
 /// names itself, its length, and that no option sets it.
 #[test]
-fn per_request_timeouts_name_and_apply_their_own_budget() {
+fn each_timeout_names_its_own_budget() {
     // Building any reqwest client needs the rustls provider the driver runtime installs.
     let _runtime = crate::runtime::new_runtime().unwrap();
     let client = rest_client("test").unwrap();
@@ -264,7 +264,7 @@ fn per_request_timeouts_name_and_apply_their_own_budget() {
 /// Both ways an endpoint can exceed the buffer limit are refused, naming the limit: an announced
 /// `Content-Length` before any body byte is read, and an unannounced body as it streams.
 #[test]
-fn an_oversized_response_body_is_refused_by_the_requests_budget() {
+fn an_oversized_response_is_refused() {
     let runtime = crate::runtime::new_runtime().unwrap();
     runtime.block_on(async {
         let (listener, endpoint) = listen().await;
@@ -324,7 +324,7 @@ fn an_oversized_response_body_is_refused_by_the_requests_budget() {
 /// byte of which JSON may spell in six, with room for the rest of the response. The upload
 /// ceiling, for one small resource document, is the tighter of the two.
 #[test]
-fn the_response_ceilings_clear_every_documented_bigquery_response() {
+fn the_largest_result_page_fits_the_response_limit() {
     const BIGQUERY_MAXIMUM_ROW: usize = 20 << 20;
     const JSON_ESCAPE_GROWTH: usize = "\\u0001".len();
     assert!(TimeoutBudget::MediaUpload.response_limit() < TimeoutBudget::Request.response_limit());
@@ -339,7 +339,7 @@ fn the_response_ceilings_clear_every_documented_bigquery_response() {
 /// Both the initial response and later result pages may take longer than the header budget to
 /// download. The long poll also spends part of that budget before it sends its first body byte.
 #[test]
-fn query_results_that_keep_arriving_outlast_the_request_timeout() {
+fn arriving_results_outlast_the_request_timeout() {
     use crate::rest::jobs::{JobClient, JobReference, QueryAnswer, QueryResultsRead};
 
     let runtime = crate::runtime::new_runtime().unwrap();
@@ -407,7 +407,7 @@ fn query_results_that_keep_arriving_outlast_the_request_timeout() {
 /// Removing the whole-request deadline must leave both a silent endpoint and a partially sent
 /// result bounded, and cancellation must still interrupt a body whose progress budget remains.
 #[test]
-fn query_response_headers_and_body_stalls_remain_bounded_and_cancellable() {
+fn a_stalled_query_response_times_out_or_is_cancelled() {
     use adbc_core::CancelHandle as _;
     use adbc_core::error::Status;
 
@@ -605,7 +605,7 @@ fn upload_through(
 /// the buffer (megabytes on macOS) over the read rate. The body and rate keep them under the
 /// window.
 #[test]
-fn an_upload_that_keeps_moving_outlasts_the_progress_timeout() {
+fn a_moving_upload_outlasts_the_progress_timeout() {
     let progress_timeout = Duration::from_secs(1);
     let started = std::time::Instant::now();
     let status = upload_through(
@@ -639,7 +639,7 @@ fn an_upload_that_stops_moving_is_timed_out() {
 /// Every request names the driver and its version, as the Go driver's requests name it, and asks
 /// for compact JSON whether or not its URL already has a query.
 #[test]
-fn every_request_names_the_driver_and_asks_for_compact_json() {
+fn requests_name_the_driver_and_ask_for_compact_json() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let (endpoint, captured) =
         crate::test_support::http::capture_requests(vec![ok(serde_json::json!({})), ok(serde_json::json!({}))]);
@@ -666,7 +666,7 @@ fn every_request_names_the_driver_and_asks_for_compact_json() {
 /// database, connection included, with that database's own user agent. A pool still in use is not
 /// shared, and another driver never takes it.
 #[test]
-fn a_closed_databases_pool_serves_the_next_database_of_its_driver() {
+fn a_closed_databases_pool_serves_the_next_one() {
     use super::{IdlePools, pooled_rest_client};
     use crate::test_support::http::{SerialRuntime, keep_alive_server};
 
@@ -718,7 +718,7 @@ fn a_closed_databases_pool_serves_the_next_database_of_its_driver() {
 /// Pools a `fork` child inherited are neither taken nor refilled: their connections belong to the
 /// parent, and their lock may be held by a thread the child lacks. At most four wait idle.
 #[test]
-fn inherited_pools_are_left_alone_and_idle_ones_are_bounded() {
+fn idle_pools_are_bounded_and_not_inherited() {
     use super::{IDLE_POOLS, IdlePools, pooled_rest_client};
 
     let built = || {

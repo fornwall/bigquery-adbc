@@ -68,7 +68,7 @@ pub(crate) fn bigquery_typed(field: Field, rich_type: impl Into<String>) -> Fiel
 }
 
 #[test]
-fn string_assertions_reject_values_hidden_by_the_null_mask() {
+fn string_assertions_reject_masked_values() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::Arc;
 

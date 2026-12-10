@@ -8,7 +8,7 @@ use super::{MAX_ATTEMPTS, RATE_LIMIT_REASONS, RetryClass, Timing, retry_class};
 /// which sets the status [`retry_class`] checks first. Every rate-limit reason must refine to a
 /// retryable status and classify as `RateLimited`; every other documented 403 reason is final.
 #[test]
-fn a_403_is_paced_as_a_quota_for_exactly_the_rate_limit_reasons() {
+fn only_rate_limit_reasons_make_a_403_retryable() {
     let forbidden = reqwest::StatusCode::FORBIDDEN;
     for reason in [
         "rateLimitExceeded",
@@ -38,7 +38,7 @@ fn a_403_is_paced_as_a_quota_for_exactly_the_rate_limit_reasons() {
 /// `jobRateLimitExceeded` takes the rate-limit schedule, the three backend failures the transient
 /// one.
 #[test]
-fn a_400_is_retried_for_exactly_the_four_job_reasons_the_error_table_documents() {
+fn only_four_reasons_make_a_400_retryable() {
     let bad_request = reqwest::StatusCode::BAD_REQUEST;
     for (reason, expected) in [
         ("jobRateLimitExceeded", RetryClass::RateLimited),
@@ -71,7 +71,7 @@ fn a_400_is_retried_for_exactly_the_four_job_reasons_the_error_table_documents()
 /// A job stopped by `bigquery.query.job_timeout` answers HTTP 499 `stopped`. It reads TIMEOUT,
 /// not a cancel, and unlike other timeouts is not retried: a retry would hit the same deadline.
 #[test]
-fn a_job_timeout_is_a_final_timeout_and_a_remote_cancel_stays_cancelled() {
+fn a_stopped_job_timed_out_or_was_cancelled() {
     let stopped = reqwest::StatusCode::from_u16(499).unwrap();
     let body = |message: &str| {
         bytes::Bytes::from(format!(
@@ -129,7 +129,7 @@ fn a_conflict_is_final_whatever_its_body_says() {
 /// A body that is no Google error document (a proxy's HTML page, a document cut short, nothing)
 /// is classified by its HTTP status alone, which its message names without quoting the body.
 #[test]
-fn a_rejection_without_an_error_document_is_retried_by_its_status_alone() {
+fn a_bare_rejection_is_classified_by_its_status() {
     for (status, body, class, expected) in [
         (
             502,
@@ -173,7 +173,7 @@ fn a_rejection_without_an_error_document_is_retried_by_its_status_alone() {
 /// or it bounds nothing, and the total window must stay bounded because the loops have an
 /// attempt count but no deadline.
 #[test]
-fn every_retry_schedule_binds_its_ceiling_and_bounds_its_whole_window() {
+fn retry_schedules_reach_their_maximum_and_end() {
     let retries = MAX_ATTEMPTS - 1;
     let timing = Timing::default();
 

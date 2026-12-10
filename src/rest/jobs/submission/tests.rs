@@ -776,7 +776,7 @@ fn a_job_submitted_while_cancelling_is_cancelled() {
 /// A cancel before the submission is sent, or while it waits to be sent again after a refusal, ends
 /// it there: no job exists to look for or cancel.
 #[test]
-fn a_submission_cancelled_before_it_is_sent_is_not_sent() {
+fn a_cancelled_submission_is_not_sent() {
     for location in [Some("EU"), None] {
         for (cancelled_at, steps) in [(0, vec![]), (1, vec![(1, "POST", limited())])] {
             let script = Script::new(steps);

@@ -8,7 +8,7 @@ use crate::test_support::errors::{assert_detail, assert_message_omits};
 
 /// A rate limit and a permission failure are both 403; the `reason` tells them apart.
 #[test]
-fn a_throttled_request_is_retryable_rather_than_a_permissions_failure() {
+fn a_rate_limit_is_not_a_permission_failure() {
     let body = br#"{
         "error": {
             "code": 403,
@@ -43,7 +43,7 @@ fn a_throttled_request_is_retryable_rather_than_a_permissions_failure() {
 /// Every entry renders the way a failed query job's does, and upstream's `debug_info` never
 /// appears.
 #[test]
-fn service_errors_render_every_entry_the_way_a_failed_job_does() {
+fn a_rejection_reads_like_a_failed_job() {
     let body = br#"{
         "error": {
             "code": 400,
@@ -83,7 +83,7 @@ fn service_errors_render_every_entry_the_way_a_failed_job_does() {
 /// The transport's own verdict outranks the first entry's `reason`, which maps to `Unknown`
 /// for anything the driver has not seen before.
 #[test]
-fn an_unrecognized_reason_still_reports_the_http_status() {
+fn an_unknown_reason_falls_back_to_the_http_status() {
     let body = br#"{
         "error": {"code": 503, "errors": [{"reason": "someFutureReason", "message": "later"}]}
     }"#;
@@ -96,7 +96,7 @@ fn an_unrecognized_reason_still_reports_the_http_status() {
 /// only in a `google.rpc.ErrorInfo` detail, and BigQuery also as an `accessNotConfigured` entry;
 /// the service's message, which says how to enable the API, is kept.
 #[test]
-fn a_disabled_api_is_a_precondition_rather_than_a_denial() {
+fn a_disabled_api_is_not_a_permission_failure() {
     let dataproc = br#"{"error": {"code": 403, "status": "PERMISSION_DENIED",
         "message": "Cloud Dataproc API has not been used in project 123 before or it is disabled.",
         "details": [
@@ -132,7 +132,7 @@ fn only_error_info_details_classify_a_rejection() {
 }
 
 #[test]
-fn rejections_without_structured_errors_fall_back_to_the_message_then_the_status() {
+fn a_rejection_falls_back_to_its_message_then_status() {
     let body = br#"{"error": {"code": 403, "message": "Access Denied"}, "s": "do-not-echo"}"#;
     let failure = service_error("failed to write it", reqwest::StatusCode::FORBIDDEN, body);
     assert_eq!(failure.message, "failed to write it: Access Denied (HTTP 403)");
@@ -169,7 +169,7 @@ fn rejections_without_structured_errors_fall_back_to_the_message_then_the_status
 /// 1.0.0 caller (what a JDBC or ODBC bridge reports as `SQLException.getErrorCode()`), and in a
 /// detail for a 1.1.0 caller, whose `vendor_code` is the layout sentinel.
 #[test]
-fn every_rejection_reports_its_http_status_as_a_number_a_consumer_can_branch_on() {
+fn every_rejection_carries_its_numeric_http_status() {
     let structured = br#"{"error": {"code": 404, "errors": [{"reason": "notFound"}]}}"#;
     let bare = br#"{"error": {"code": 503, "message": "Service Unavailable"}}"#;
     for (body, status) in [(structured.as_slice(), 404), (bare.as_slice(), 503)] {
@@ -183,7 +183,7 @@ fn every_rejection_reports_its_http_status_as_a_number_a_consumer_can_branch_on(
 /// A 412 reports the concurrent change; every other status falls through to the ordinary
 /// rejection.
 #[test]
-fn a_precondition_failure_reports_the_concurrent_change() {
+fn a_failed_precondition_reports_what_changed() {
     let body = br#"{
         "error": {
             "code": 412,
@@ -220,7 +220,7 @@ fn a_precondition_failure_reports_the_concurrent_change() {
 /// reading "BigQuery gave no message". A 404 keeps the `notFound:` spelling a job error carries,
 /// which dbt 2.0's not-found matcher needs.
 #[test]
-fn an_entry_without_a_message_reads_the_envelope_message() {
+fn an_entry_without_a_message_takes_the_documents() {
     let body = br#"{"error": {"code": 404, "message": "Not found: Table p:d.t",
         "errors": [{"reason": "notFound"}]}}"#;
     let failure = service_error("failed to describe it", reqwest::StatusCode::NOT_FOUND, body);
