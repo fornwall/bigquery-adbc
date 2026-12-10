@@ -27,22 +27,27 @@ use crate::error::{CredentialFailure, CredentialLayer, TokenFailure, chain};
 /// failing still reports its cause.
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Bounds the wait for a rebuilt credential. Building one is local work, but it can read a file, and
+/// a network mount may never answer.
+const REBUILD_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Wraps `credentials`, which `build` can build again.
 ///
 /// `layer` selects the advice a failure carries. `scopes` are the ones to name if the token service
-/// refuses them. `build` runs while other requests wait for the credential, so it must not block.
+/// refuses them. `build` runs on a blocking thread of the runtime.
 pub(super) fn token_exchange(
     credentials: Credentials,
     layer: CredentialLayer,
     scopes: &[Arc<str>],
-    build: impl Fn() -> Result<Credentials> + Send + Sync + 'static,
+    build: impl Fn() -> Result<Credentials> + Send + 'static,
 ) -> Credentials {
     Credentials::from(TokenExchange {
         current: Mutex::new(Current {
             generation: 0,
             credentials,
         }),
-        build: Box::new(build),
+        replacing: tokio::sync::Mutex::new(()),
+        build: Arc::new(tokio::sync::Mutex::new(build)),
         layer,
         scopes: scopes.into(),
         stalled: AtomicBool::new(false),
@@ -50,8 +55,13 @@ pub(super) fn token_exchange(
 }
 
 struct TokenExchange {
+    /// Held only to read or replace the credential, never while one is built or asked.
     current: Mutex<Current>,
-    build: Box<dyn Fn() -> Result<Credentials> + Send + Sync>,
+    /// Held by the request that has a replacement built. Others refused with it wait here.
+    replacing: tokio::sync::Mutex<()>,
+    /// Held by the thread that builds until it is done, even if the request has given up, so that a
+    /// build that hangs never has a second one hanging beside it.
+    build: Arc<tokio::sync::Mutex<dyn Fn() -> Result<Credentials> + Send>>,
     layer: CredentialLayer,
     scopes: Box<[Arc<str>]>,
     /// Whether the last request timed out. Until one succeeds, the next ones only look for a token
@@ -80,25 +90,32 @@ impl TokenExchange {
         (current.generation, current.credentials.clone())
     }
 
-    /// What to ask after generation `refused` failed permanently, or `None` if the credential can
-    /// no longer be built. The next request then tries again.
-    fn replace(&self, refused: u64) -> Option<Credentials> {
-        let mut current = crate::lock(&self.current);
-        if current.generation == refused {
-            match (self.build)() {
-                Ok(credentials) => {
-                    *current = Current {
-                        generation: refused + 1,
-                        credentials,
-                    }
-                }
-                Err(error) => {
-                    diag!(Warn, "could not rebuild a refused credential: {}", error.message);
-                    return None;
-                }
-            }
+    /// What to ask after generation `refused` failed permanently, or `None` if no replacement could
+    /// be built in time. The next request then tries again, unless that build is still running.
+    async fn replace(&self, refused: u64) -> Option<Credentials> {
+        let _replacing = tokio::time::timeout(REBUILD_TIMEOUT, self.replacing.lock())
+            .await
+            .ok()?;
+        let (generation, credentials) = self.current();
+        if generation != refused {
+            return Some(credentials);
         }
-        Some(current.credentials.clone())
+        let build = self.build.clone().try_lock_owned().ok()?;
+        let built = tokio::task::spawn_blocking(move || build().map_err(|error| error.message));
+        let failure = match tokio::time::timeout(REBUILD_TIMEOUT, built).await {
+            Ok(Ok(Ok(credentials))) => {
+                *crate::lock(&self.current) = Current {
+                    generation: refused + 1,
+                    credentials: credentials.clone(),
+                };
+                return Some(credentials);
+            }
+            Ok(Ok(Err(message))) => message,
+            Ok(Err(_)) => "the rebuild panicked".to_owned(),
+            Err(_) => "the rebuild timed out".to_owned(),
+        };
+        diag!(Warn, "could not rebuild a refused credential: {failure}");
+        None
     }
 
     async fn request(
@@ -134,7 +151,7 @@ impl CredentialsProvider for TokenExchange {
         let (generation, credentials) = self.current();
         let mut answer = self.request(&credentials, extensions.clone()).await;
         if answer.as_ref().is_err_and(|failure| !failure.is_transient())
-            && let Some(replacement) = self.replace(generation)
+            && let Some(replacement) = self.replace(generation).await
         {
             answer = self.request(&replacement, extensions).await;
         }

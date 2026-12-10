@@ -63,7 +63,7 @@ pub(super) fn base_credentials(settings: &DatabaseConfig) -> Result<(Credentials
 pub(super) fn base_exchange(
     settings: &DatabaseConfig,
     credentials: Credentials,
-    build: impl Fn() -> Result<Credentials> + Send + Sync + 'static,
+    build: impl Fn() -> Result<Credentials> + Send + 'static,
 ) -> Credentials {
     let layer = CredentialLayer::Authentication(settings.authentication_type);
     token_exchange(credentials, layer, settings.configured_scopes(), build)

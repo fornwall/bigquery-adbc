@@ -100,17 +100,15 @@ fn a_refused_credential_is_rebuilt_once_and_kept() {
     assert_eq!(rebuilds.load(Ordering::Relaxed), 1);
 }
 
-/// Each request asks one replacement, so a credential that stays refused costs no loop, and one
-/// that cannot be built any more keeps the refusal as its failure.
+/// Each request asks one replacement, so a credential that stays refused costs no loop. One that
+/// cannot be built any more keeps the refusal as its failure, and the next request tries again.
 #[test]
 fn a_persistent_refusal_costs_each_request_one_rebuild() {
-    for builds in [true, false] {
-        let (credentials, rebuilds) = rebuilding(failing(usize::MAX, false, "first"), move || {
-            if builds {
-                Ok(failing(usize::MAX, false, "second"))
-            } else {
-                Err(crate::error::invalid_argument("no longer builds"))
-            }
+    for rebuild in ["refused", "fails", "panics"] {
+        let (credentials, rebuilds) = rebuilding(failing(usize::MAX, false, "first"), move || match rebuild {
+            "refused" => Ok(failing(usize::MAX, false, "second")),
+            "fails" => Err(crate::error::invalid_argument("no longer builds")),
+            _ => panic!("a rebuild that panics"),
         });
         block_on(async {
             for _ in 0..3 {
@@ -121,8 +119,53 @@ fn a_persistent_refusal_costs_each_request_one_rebuild() {
                 assert_message_omits(&failure, &["secret-body"]);
             }
         });
-        assert_eq!(rebuilds.load(Ordering::Relaxed), 3, "{builds}");
+        assert_eq!(rebuilds.load(Ordering::Relaxed), 3, "{rebuild}");
     }
+}
+
+/// A file on a network mount can take forever to read. Only the requests refused before the first
+/// timeout wait for it, and callers can give up sooner. None starts a second rebuild before the first
+/// one ends.
+#[test]
+fn a_stuck_rebuild_stalls_no_request_and_starts_no_other() {
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    let (credentials, rebuilds) = rebuilding(failing(usize::MAX, false, "first"), move || {
+        // Stuck until the test sends or ends, so that a failed assertion does not hang it.
+        let _ = crate::lock(&released).recv();
+        Ok(failing(0, false, "second"))
+    });
+    // A running rebuild stops this clock, which then moves only as the test says.
+    block_on(async {
+        let request = || {
+            let credentials = credentials.clone();
+            tokio::spawn(async move { token(&credentials).await })
+        };
+        let (first, second) = (request(), request());
+        while rebuilds.load(Ordering::Relaxed) == 0 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(credentials.universe_domain().await.as_deref(), Some("first"));
+        let impatient = tokio::time::timeout(Duration::from_millis(500), token(&credentials));
+        let (impatient, ()) = tokio::join!(impatient, tokio::time::advance(Duration::from_secs(1)));
+        assert!(impatient.is_err());
+        assert!(!first.is_finished() && !second.is_finished());
+
+        tokio::time::advance(REBUILD_TIMEOUT).await;
+        for waiting in [first, second] {
+            assert!(!waiting.await.unwrap().unwrap_err().is_transient());
+        }
+        // Without advancing the clock.
+        token(&credentials).await.unwrap_err();
+        assert_eq!(rebuilds.load(Ordering::Relaxed), 1);
+
+        drop(release);
+        while token(&credentials).await.is_err() {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(token(&credentials).await.unwrap(), "second");
+        assert_eq!(rebuilds.load(Ordering::Relaxed), 2);
+    });
 }
 
 /// The library's token cache retries a transient failure itself.
