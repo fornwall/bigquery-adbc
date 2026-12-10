@@ -66,6 +66,7 @@ redirects. The library would have to refuse them too, or let us supply the HTTP 
 | Issue | What we do |
 | --- | --- |
 | The `idna_adapter` stub that the driver pins can panic on a host with mixed case and non-ASCII letters, in debug builds. | Require ASCII hosts in URLs the driver checks. Application Default Credentials are not checked. |
+| `arrow-schema` takes a negative number of children in a C schema for a huge one, and reads past the end of the array of children. | Check the number at every level before importing a bound schema. |
 | `adbc_core` repeats a rejected option value in its error message. | Write those errors in the driver, so that credentials are not exposed. |
 | The precompiled standard library always contains the code that names the functions of a backtrace. | Accept about 195 KB, until a stable Cargo can build the standard library. |
 

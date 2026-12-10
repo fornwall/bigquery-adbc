@@ -5,14 +5,12 @@ use std::ffi::c_char;
 use adbc_core::error::AdbcStatusCode;
 use adbc_core::{Connection, Statement};
 use adbc_ffi::{FFI_AdbcConnection, FFI_AdbcError, FFI_AdbcPartitions, FFI_AdbcStatement};
-use arrow_array::RecordBatch;
 use arrow_array::ffi::{FFI_ArrowArray, FFI_ArrowSchema};
 use arrow_array::ffi_stream::FFI_ArrowArrayStream;
-use arrow_schema::DataType;
 
 use super::guard::{byte_slice, entry, required_output, required_str};
 use super::handle::{Exported, Handle, State, acquire, install};
-use super::import::{BoundStreamReader, check_schema, import_struct, take};
+use super::import::{BoundStreamReader, import_batch, import_schema, take};
 use super::stream::{export_reader, write_schema};
 use crate::error::invalid_argument;
 use crate::statement::BigQueryStatement;
@@ -109,16 +107,11 @@ pub(super) unsafe extern "C" fn statement_bind(
             let values = take(values, "values", FFI_ArrowArray::release, FFI_ArrowArray::from_raw);
             let schema = take(schema, "schema", FFI_ArrowSchema::release, FFI_ArrowSchema::from_raw);
             let (values, schema) = (values?, schema?);
-            let data_type = check_schema(&schema)
-                .and_then(|()| DataType::try_from(&schema).map_err(|failure| failure.to_string()))
-                .map_err(|failure| invalid_argument(format!("bind schema is not a valid Arrow schema: {failure}")))?;
-            let DataType::Struct(fields) = data_type else {
-                return Err(invalid_argument(format!(
-                    "bind values must be a struct array, not {data_type}"
-                )));
-            };
-            let columns = import_struct(values, &fields, "bind values").map_err(invalid_argument)?;
-            acquire(statement)?.lock()?.ready()?.bind(RecordBatch::from(columns))
+            let schema = import_schema(&schema)
+                .map_err(|failure| invalid_argument(format!("bind schema is invalid: {failure}")))?;
+            let batch = import_batch(values, schema)
+                .map_err(|failure| invalid_argument(format!("bind values are invalid: {failure}")))?;
+            acquire(statement)?.lock()?.ready()?.bind(batch)
         })
     }
 }

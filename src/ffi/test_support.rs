@@ -2,7 +2,7 @@
 
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use adbc_core::CancelHandle;
 use adbc_core::constants::ADBC_STATUS_OK;
@@ -10,8 +10,6 @@ use adbc_core::error::{AdbcStatusCode, Result};
 use adbc_ffi::{FFI_AdbcDatabase, FFI_AdbcError};
 use arrow_array::ffi::FFI_ArrowSchema;
 use arrow_array::ffi_stream::FFI_ArrowArrayStream;
-use arrow_array::{ArrayRef, Int64Array, StructArray};
-use arrow_schema::Field;
 
 use super::database::database_init;
 use super::handle::Handle;
@@ -152,103 +150,6 @@ impl CancelHandle for RecordingCancel {
 /// `*mut T` coerces to `*const T` at a call site, so this spells both.
 pub(super) fn null<T>() -> *mut T {
     std::ptr::null_mut()
-}
-
-/// A struct array of one row and one column, with one-field structs nested until the `Int64` leaf
-/// is `depth` levels below the array itself, which stands for the batch.
-pub(super) fn nested_struct_array(depth: usize) -> StructArray {
-    let wrap = |column: ArrayRef| {
-        let field = Field::new("c", column.data_type().clone(), true);
-        StructArray::from(vec![(Arc::new(field), column)])
-    };
-    let mut array = wrap(Arc::new(Int64Array::from(vec![1_i64])));
-    for _ in 1..depth {
-        array = wrap(Arc::new(array));
-    }
-    array
-}
-
-/// An Arrow C schema's fields, which `FFI_ArrowSchema` keeps private, for [`nested_schema`].
-#[repr(C)]
-struct SchemaParts {
-    format: *const c_char,
-    name: *const c_char,
-    metadata: *const c_char,
-    flags: i64,
-    n_children: i64,
-    children: *mut *mut Self,
-    dictionary: *mut Self,
-    release: Option<unsafe extern "C" fn(*mut FFI_ArrowSchema)>,
-    private_data: *mut c_void,
-}
-
-const _: () = {
-    assert!(size_of::<SchemaParts>() == size_of::<FFI_ArrowSchema>());
-    assert!(align_of::<SchemaParts>() == align_of::<FFI_ArrowSchema>());
-};
-
-/// Every node below a [`nested_schema`] root. Flat, because Arrow's own release callback recurses
-/// and would overflow the stack on the very schemas this builds.
-struct NestedSchema {
-    /// Reached only through `links`; never read directly.
-    #[allow(dead_code, reason = "held only to keep the pointed-at nodes alive")]
-    nodes: Vec<SchemaParts>,
-    #[allow(dead_code, reason = "held only to keep the pointed-at links alive")]
-    links: Vec<*mut SchemaParts>,
-    released: &'static AtomicUsize,
-}
-
-/// # Safety
-/// `schema` must be a live root from [`nested_schema`], whose nodes nothing still borrows.
-unsafe extern "C" fn release_nested_schema(schema: *mut FFI_ArrowSchema) {
-    let root = schema.cast::<SchemaParts>();
-    // SAFETY: The caller grants exclusive access to the root, whose private_data is the box
-    // nested_schema leaked; clearing release ensures this callback consumes it once.
-    let owner = unsafe {
-        (*root).release = None;
-        Box::from_raw((*root).private_data.cast::<NestedSchema>())
-    };
-    owner.released.fetch_add(1, Ordering::SeqCst);
-}
-
-/// Children are freed with their root, but a non-null callback is what marks them live.
-extern "C" fn release_nested_child(_: *mut FFI_ArrowSchema) {}
-
-/// A well-formed schema of one-child structs ending in an `Int64` leaf `depth` levels below the
-/// root, which counts `released` when its release callback runs. Unlike Arrow's exports, it can be
-/// built and released at any depth without recursing.
-pub(super) fn nested_schema(depth: usize, released: &'static AtomicUsize) -> FFI_ArrowSchema {
-    let node = |format: &'static CStr, n_children, children| SchemaParts {
-        format: format.as_ptr(),
-        name: c"c".as_ptr(),
-        metadata: std::ptr::null(),
-        flags: 0,
-        n_children,
-        children,
-        dictionary: std::ptr::null_mut(),
-        release: Some(release_nested_child),
-        private_data: std::ptr::null_mut(),
-    };
-    // links[index] points at nodes[index], and nodes[index] holds a pointer to the next link. Both
-    // are sized up front: the addresses taken here must survive.
-    let mut links: Vec<*mut SchemaParts> = vec![std::ptr::null_mut(); depth];
-    let first_link = links.as_mut_ptr();
-    let mut nodes: Vec<SchemaParts> = (1..depth)
-        // SAFETY: index stays below links' length, so the pointer is inside its allocation.
-        .map(|index| node(c"+s", 1, unsafe { first_link.add(index) }))
-        .chain([node(c"l", 0, std::ptr::null_mut())])
-        .collect();
-    let first_node = nodes.as_mut_ptr();
-    for index in 0..depth {
-        // SAFETY: nodes and links have the same length, so index is inside both allocations.
-        unsafe { first_link.add(index).write(first_node.add(index)) };
-    }
-    let mut root = node(c"+s", 1, first_link);
-    root.release = Some(release_nested_schema);
-    root.private_data = Box::into_raw(Box::new(NestedSchema { nodes, links, released })).cast::<c_void>();
-    // SAFETY: SchemaParts has ArrowSchema's layout, and root is a live schema whose release
-    // callback owns everything it reaches. from_raw moves it out, leaving root released.
-    unsafe { FFI_ArrowSchema::from_raw((&raw mut root).cast::<FFI_ArrowSchema>()) }
 }
 
 /// Take `stream` as a bind does, and validate it into a reader.

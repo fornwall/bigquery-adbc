@@ -405,7 +405,7 @@ where
     let last = offsets.last();
     // Narrowing can fail even for valid offsets: a `LargeUtf8` column may address more than
     // `i32::MAX` bytes, and a sliced one starts partway into its values. The checks also hold
-    // without `crate::ffi::import::validate_imported`: wild offsets would otherwise overflow `i64`
+    // without `crate::ffi::import::import_batch`: wild offsets would otherwise overflow `i64`
     // or panic in `Buffer::slice_with_length` instead of returning an ADBC error.
     let span = last.checked_sub(first).ok_or_else(out_of_range)?;
     let start = usize::try_from(first).map_err(|_| out_of_range())?;
@@ -449,7 +449,7 @@ where
 ///
 /// Unlike the offset kernels, this cannot fail closed: reading a view uses `Buffer::get_unchecked`
 /// and `from_bytes_unchecked`, so a malformed view is undefined behavior. Every view array reaching
-/// here must already be validated, by `crate::ffi::import::validate_imported` at the C data
+/// here must already be validated, by `crate::ffi::import::import_batch` at the C data
 /// interface or by `ArrayDataBuilder::build` in the Storage Read IPC reader.
 fn from_view<V, T>(array: &GenericByteViewArray<V>) -> CastResult
 where

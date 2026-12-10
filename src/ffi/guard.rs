@@ -37,12 +37,18 @@ pub(super) fn catch<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
 
 #[cold]
 fn caught_panic(cause: &(dyn Any + Send)) -> Error {
-    let message = cause
+    driver_defect(format_args!(
+        "uncaught panic in the BigQuery driver: {}",
+        panic_message(cause)
+    ))
+}
+
+pub(super) fn panic_message(cause: &(dyn Any + Send)) -> &str {
+    cause
         .downcast_ref::<&str>()
         .copied()
         .or_else(|| cause.downcast_ref::<String>().map(String::as_str))
-        .unwrap_or("unknown panic payload");
-    driver_defect(format_args!("uncaught panic in the BigQuery driver: {message}"))
+        .unwrap_or("unknown panic payload")
 }
 
 /// Replace interior NULs with `?` so a vendor diagnostic survives C string conversion.
