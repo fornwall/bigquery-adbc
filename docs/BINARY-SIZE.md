@@ -1,74 +1,103 @@
-# Release library size
+# Binary size
 
-bigquery-adbc ships a stripped shared library. Measure the entire file on the target platform,
-including unwind tables, relocations and read-only data.
+This page is for maintainers. It records what keeps the shared library small, what that costs, and
+how to measure it. The figures are for x86-64 Linux and Rust 1.100.1. Unless noted, they were
+measured on top of commit `63aa523d`, when the library still contained Google's Storage client.
 
-## Measure a build
-
-From the repository root, build the default-feature release and record its size and SHA-256.
-
-```sh
-mkdir -p target
-scripts/report-binary-size.sh > target/release-size.tsv
-```
-
-For crate and symbol sizes, supply an unstripped build of the same revision and profile. On Linux:
-
-```sh
-CARGO_PROFILE_RELEASE_STRIP=none CARGO_TARGET_DIR=target/size-symbols \
-  cargo rustc --locked --release --lib --crate-type cdylib
-scripts/report-binary-size.sh \
-  --artifact target/release/libadbc_driver_bigquery.so \
-  --symbols-from target/size-symbols/release/libadbc_driver_bigquery.so
-```
-
-The report uses Python 3, `size`, `strip` and `nm`. Record the source revision, toolchain,
-target and linker flags with each artifact. Use the same build path for comparisons.
-
-## Release optimization level
-
-The [release profile](../Cargo.toml) uses `opt-level = "z"`, fat LTO and one codegen unit. Build
-the `cdylib` alone to enable fat LTO. Measured at the two revisions below on x86-64 Linux with
-Rust 1.100.0, the size profile saved 21.5% and slowed local wide-row JSON decoding.
-
-| Revision | Optimization | Stripped bytes | Wide REST decode |
-| --- | --- | ---: | ---: |
-| `7e244d9` | Per-package settings | 8,716,168 | 0.93 s |
-| `a493404` | Size optimization throughout | 6,845,576 | 1.58 s |
-
-The decode benchmark processed 1,000 pages of 1,024 rows with 16 columns. Times include fixture
-setup and are medians of three alternating runs on CPU 8 of an AMD Ryzen 9 7950X3D. For each
-revision, run:
+## Measuring
 
 ```sh
 cargo rustc --release --locked --lib --crate-type cdylib
-stat -c '%s' target/release/libadbc_driver_bigquery.so
-cargo bench --locked --features benchmark --bench rest_rows --no-run
-# Substitute the executable path printed by Cargo.
-BENCH_COUNT=wide/decode/1024 /usr/bin/time -f '%e' taskset -c 8 /path/to/rest_rows
+stat -c %s target/release/libadbc_driver_bigquery.so
 ```
 
-## What affects the shipped size
+Build only the `cdylib`, as above: Cargo skips link-time optimization if it builds other crate types
+too. Compare builds from the same machine, because panic messages contain the paths of dependencies.
+To see what a library contains, build it with `CARGO_PROFILE_RELEASE_STRIP=none` and run `nm -CS
+--size-sort` on it.
 
-- The driver uses its own REST wire types and a BigQuery-specific Arrow IPC codec.
-  In paired Linux release builds, using the full `arrow-ipc` crate added 1,323,880 bytes.
-- Nested REST documents use one JSON decoder per type. Decoding raw fields from slices saved
-  113,176 bytes. Result rows use a separate string decoder to avoid repeated UTF-8 checks.
-- Type-erased Arrow gathers avoid pulling per-type kernels into the library. Sharing FFI
-  dispatch and metadata column builders through trait objects saved 86,120 bytes in a paired build.
-- TLS uses aws-lc-rs for its post-quantum key exchange. In paired x86-64 Linux release builds it
-  added 770,112 bytes over *ring*, or 87,803 bytes compressed with `zstd -19`.
-- With the `ffi` feature, release builds compile dependency tracing and logging out. The driver's own
-  [logging](ERRORS.md#logging) to stderr remains available.
-- Linux wheels remap build paths. The x86-64 wheel also enables identical code folding for text
-  sections. In an x86-64 wheel build, folding saved 54,144 bytes and path remapping saved
-  37,376 bytes. The AArch64 wheel uses GNU ld and applies only the path remapping.
-- Keep compiler unwind support for the C boundary and overflow checks for Arrow indexing. Package
-  settings and wheel linker flags are in [Cargo.toml](../Cargo.toml) and
-  [pyproject.toml](../pyproject.toml).
+## Build options
 
-To inspect the linked dependency features for a release target:
+The options are in [.cargo/config.toml](../.cargo/config.toml). Cargo ignores its `rustflags` if the
+`RUSTFLAGS` environment variable is set. CI sets it, so only the wheel jobs of the [release
+workflow](../.github/workflows/release.yml) test the library with these options. The source
+distribution leaves the file out, because other linkers refuse the flags.
+
+| Library | Bytes | Difference |
+| --- | ---: | ---: |
+| With all options | 6,824,744 | |
+| Merging identical functions, but not constants | 6,905,192 | +80,448 |
+| Merging neither | 6,963,624 | +138,880 |
+| Without frame pointers | 7,033,960 | +209,216 |
+| With AWS-LC's code for CPUs with ADX | 7,067,144 | +242,400 |
+| With that code and unwind tables for AWS-LC's C code | 7,137,992 | +313,248 |
+| Without any of the options | 7,590,824 | +766,080 |
+
+**Merging** gives functions, or constants, with the same content the same address. That matters only
+to code that tells them apart by address. The named constants that are merged are zeros, numbers and
+assertion texts in AWS-LC, which nothing compares this way. In the other dependencies and the
+standard library, only `bytes` and `Waker::will_wake` could be affected. Both compare tables of
+functions, which are merged only if their functions are the same, so the code also behaves the same.
+The driver itself recognizes its streams by the address of their release function, as
+[stream.rs](../src/ffi/stream.rs) explains. To list what is merged, append
+`-- -Clink-arg=-Wl,--print-icf-sections` to the build command.
+
+**Frame pointers** shorten the unwind tables, which are needed to turn panics into ADBC errors.
+Reading REST results takes 2% to 7% fewer CPU cycles with them, and decoding Arrow IPC 4% to 7%
+more. These are medians of eleven alternating runs for each benchmark case. Between single runs, the
+difference for nested IPC columns ranged from −25% to +16%.
 
 ```sh
-cargo tree --locked --target x86_64-unknown-linux-gnu -e normal,build,features
+cargo bench --locked --all-features --bench rest_rows --bench ipc --no-run
+# Cargo prints the paths. The cases are narrow, wide and typed/convert/1024 for rest_rows, and
+# scalar/decode, deep/decode and deep/decode-lz4/1024 for ipc.
+BENCH_COUNT=deep/decode/1024 perf stat -e cycles:u taskset -c 8 path/to/ipc
 ```
+
+**AWS-LC** has a second implementation of X25519 and RSA for CPUs with ADX. Leaving it out does not
+affect AES-GCM, which encrypts the data. The times are medians of nine runs of 1,001 operations with
+rustls on a Ryzen 9 7950X3D:
+
+| Operation | With ADX | Without |
+| --- | ---: | ---: |
+| TLS 1.3 handshake, the client's part, RSA-2048 certificate | 131 µs | 231 µs |
+| TLS 1.3 handshake, the client's part, P-256 certificate | 441 µs | 482 µs |
+| RSA-2048 signature, once for each service account token | 424 µs | 590 µs |
+| Receiving with AES-256-GCM | 2,333 MB/s | 2,303 MB/s |
+
+## Release optimization level
+
+The release profile in [Cargo.toml](../Cargo.toml) uses `opt-level = "z"`. It keeps unwinding, which
+the C interface needs to contain panics, and overflow checks where Arrow's arithmetic leads to
+unsafe indexing.
+
+| Level | Bytes | Cycles for REST, 16 columns | Cycles for Arrow IPC, nested with LZ4 |
+| --- | ---: | ---: | ---: |
+| `"z"` | 6,824,744 | 100% | 100% |
+| `"s"` | 7,427,184 | 74% (73% to 75%) | 41% (41% to 51%) |
+| `3` | 10,281,792 | 68% (66% to 69%) | 35% (35% to 35%) |
+
+These are medians and ranges of nine alternating runs of `wide/convert/1024` and
+`deep/decode-lz4/1024`. With `"z"`, a batch of 1,024 rows takes 1.6 ms of CPU time over REST and 0.2
+ms over IPC. To build another level, set `CARGO_PROFILE_RELEASE_OPT_LEVEL`.
+
+## Choices in the code
+
+These figures are from paired builds at the time of each choice.
+
+- The driver has its own codec for the Arrow IPC that BigQuery uses. The `arrow-ipc` crate would add
+  1,323,880 bytes.
+- The REST client and its message types are the driver's own. Google's generated clients link every
+  method and message of a service.
+- Each REST message type has one JSON decoder, which reads nested documents from slices of the
+  response. That saved 113,176 bytes. Result rows are the exception: they are decoded from a string,
+  which checks their UTF-8 only once.
+- Arrow arrays are gathered with `arrow-data`, which does not have a copy of the code for each type,
+  as `arrow-select` does.
+- Trait objects keep generic code from being compiled for every caller:
+  `DriverRuntime::block_on` (101,792 bytes), the entry points of the C interface (16,640) and
+  spawned tasks (34,240).
+- aws-lc-rs provides TLS because it has a post-quantum key exchange. Before the options above, it
+  was 770,112 bytes larger than *ring*, or 87,803 after compression with `zstd -19`.
+- With the `ffi` feature, release builds leave out the logging of dependencies. The driver's
+  [own logging](ERRORS.md#logging) remains.

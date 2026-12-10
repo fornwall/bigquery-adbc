@@ -52,7 +52,7 @@ Only a live test can show that one of these has been fixed.
 | Credentials can be sent to whatever host an endpoint or credential document names. | Check [every destination](AUTHENTICATION.md#where-credentials-may-be-sent) first. |
 | External account files and token URLs are read without a size limit. | Accept only regular files up to 1 MiB if a URI names the credentials. Other sources have no limit. |
 | External account documents ignore `token_lifetime_seconds` and do not check the AWS `environment_id`. | Nothing. Tokens last the default 3,600 seconds, and any environment is treated as `aws1`. |
-| Signing AWS requests brings in the `jiff` crate for date formatting. | Accept a larger library. |
+| Signing AWS requests brings in the `jiff` crate for date formatting. | Accept about 130 KB in the library. |
 
 ### Token exchanges follow redirects
 
@@ -67,6 +67,7 @@ redirects. The library would have to refuse them too, or let us supply the HTTP 
 | --- | --- |
 | The `idna_adapter` stub that the driver pins can panic on a host with mixed case and non-ASCII letters, in debug builds. | Require ASCII hosts in URLs the driver checks. Application Default Credentials are not checked. |
 | `adbc_core` repeats a rejected option value in its error message. | Write those errors in the driver, so that credentials are not exposed. |
+| The precompiled standard library always contains the code that names the functions of a backtrace. | Accept about 195 KB, until a stable Cargo can build the standard library. |
 
 ## Python driver manager
 
