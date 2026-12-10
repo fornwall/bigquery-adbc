@@ -352,19 +352,21 @@ fn a_result_too_large_for_rest_needs_storage_read() {
 /// read-session rate limit.
 #[test]
 fn a_result_too_large_for_rest_keeps_the_refusal() {
-    let mut reason = error("BigQuery refused a Storage Read session", Status::IO);
-    reason.vendor_code = 429;
-    reason.sqlstate = [72, 89, 48, 48, 48];
-    reason.details = Some(vec![("reason".to_owned(), b"rateLimitExceeded".to_vec())]);
-    let failure = rows_exceed_rest_error(Some(reason.clone()));
-    crate::test_support::errors::assert_failure(
-        &failure,
-        Status::IO,
-        &["20 MiB", "BigQuery refused a Storage Read session"],
-    );
-    assert_eq!(failure.vendor_code, reason.vendor_code);
-    assert_eq!(failure.sqlstate, reason.sqlstate);
-    assert_eq!(failure.details, reason.details);
+    for status in [Status::IO, Status::Unauthorized] {
+        let mut reason = error("BigQuery refused a Storage Read session", status);
+        reason.vendor_code = 429;
+        reason.sqlstate = [72, 89, 48, 48, 48];
+        reason.details = Some(vec![("reason".to_owned(), b"rateLimitExceeded".to_vec())]);
+        let failure = rows_exceed_rest_error(Some(reason.clone()));
+        crate::test_support::errors::assert_failure(
+            &failure,
+            status,
+            &["20 MiB", "BigQuery refused a Storage Read session"],
+        );
+        assert_eq!(failure.vendor_code, reason.vendor_code);
+        assert_eq!(failure.sqlstate, reason.sqlstate);
+        assert_eq!(failure.details, reason.details);
+    }
 }
 
 #[test]
