@@ -13,8 +13,21 @@ stat -c %s target/release/libadbc_driver_bigquery.so
 
 Build only the `cdylib`, as above: Cargo skips link-time optimization if it builds other crate types
 too. Compare builds from the same machine, because panic messages contain the paths of dependencies.
-To see what a library contains, build it with `CARGO_PROFILE_RELEASE_STRIP=none` and run `nm -CS
---size-sort` on it.
+To see what a library contains, build it with `CARGO_PROFILE_RELEASE_STRIP=none` and run
+`nm -CS --size-sort` on it.
+
+To compare speed, count the cycles of one benchmark case, alternating between the builds:
+
+```sh
+cargo bench --locked --all-features --bench rest_rows --bench ipc --no-run
+# Cargo prints the paths. Subtract the second count, which is for preparing the inputs.
+BENCH_COUNT=deep/decode/1024 perf stat -e cycles:u taskset -c 8 path/to/ipc
+BENCH_COUNT=none perf stat -e cycles:u taskset -c 8 path/to/ipc
+```
+
+The speeds below are medians and ranges of at least 15 runs on top of commit `4b1516bc`, for batches
+of 1,024 rows. Decoding IPC is so fast that `COUNTED_ITERATIONS` was raised to 5,000 for `deep` and
+50,000 for `scalar`.
 
 ## Build options
 
@@ -44,16 +57,8 @@ The driver itself recognizes its streams by the address of their release functio
 `-- -Clink-arg=-Wl,--print-icf-sections` to the build command.
 
 **Frame pointers** shorten the unwind tables, which are needed to turn panics into ADBC errors.
-Reading REST results takes 2% to 7% fewer CPU cycles with them, and decoding Arrow IPC 4% to 7%
-more. These are medians of eleven alternating runs for each benchmark case. Between single runs, the
-difference for nested IPC columns ranged from −25% to +16%.
-
-```sh
-cargo bench --locked --all-features --bench rest_rows --bench ipc --no-run
-# Cargo prints the paths. The cases are narrow, wide and typed/convert/1024 for rest_rows, and
-# scalar/decode, deep/decode and deep/decode-lz4/1024 for ipc.
-BENCH_COUNT=deep/decode/1024 perf stat -e cycles:u taskset -c 8 path/to/ipc
-```
+Reading REST results takes 9% to 14% fewer CPU cycles with them, depending on the columns. Decoding
+Arrow IPC takes up to 2% more, which is less than the variation between runs.
 
 **AWS-LC** has a second implementation of X25519 and RSA for CPUs with ADX. Leaving it out does not
 affect AES-GCM, which encrypts the data. The times are medians of nine runs of 1,001 operations with
@@ -74,13 +79,26 @@ unsafe indexing.
 
 | Level | Bytes | Cycles for REST, 16 columns | Cycles for Arrow IPC, nested with LZ4 |
 | --- | ---: | ---: | ---: |
-| `"z"` | 6,824,744 | 100% | 100% |
-| `"s"` | 7,427,184 | 74% (73% to 75%) | 41% (41% to 51%) |
-| `3` | 10,281,792 | 68% (66% to 69%) | 35% (35% to 35%) |
+| `"z"` | 6,832,552 | 100% | 100% |
+| `"s"` | 7,383,600 | 81% (68% to 94%) | 89% (65% to 132%) |
+| `3` | 10,223,104 | 70% (57% to 91%) | 79% (49% to 122%) |
 
-These are medians and ranges of nine alternating runs of `wide/convert/1024` and
-`deep/decode-lz4/1024`. With `"z"`, a batch of 1,024 rows takes 1.6 ms of CPU time over REST and 0.2
-ms over IPC. To build another level, set `CARGO_PROFILE_RELEASE_OPT_LEVEL`.
+The sizes are from the same commit as the speeds. The cases are `wide/convert` and
+`deep/decode-lz4`. With `"z"`, they take 1.6 ms and 0.06 ms of CPU time for a batch. To build
+another level, set `CARGO_PROFILE_RELEASE_OPT_LEVEL`.
+
+Only `arrow-data`, which validates decoded Arrow IPC, always uses `"s"`. That adds 46,368 bytes:
+
+| Arrow IPC | Cycles with `arrow-data` at `"s"` instead of `"z"` |
+| --- | ---: |
+| Scalar columns | 45% (35% to 51%) |
+| Nested columns | 32% (22% to 53%) |
+| Nested columns with LZ4 | 64% (63% to 74%) |
+
+Levels 1, 2 and 3 make `arrow-data` larger still. The other hot crates did not gain from a level of
+their own, when tried on commit `b239b019`. `lz4_flex` compiles to the same inner loop. `serde_json`
+is no faster at `"s"` and slower at `3`, as much of it is generic code that is compiled with the
+driver.
 
 ## Choices in the code
 
