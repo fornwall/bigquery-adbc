@@ -180,6 +180,22 @@ fn table_metadata_describes_each_relation_kind() {
             ("MaterializedView.RefreshInterval", "30m0s"),
         ],
     );
+    // A listing spells the type as INFORMATION_SCHEMA does, and a filter may use the REST spelling.
+    let batch = only_batch(
+        connection
+            .get_objects(
+                ObjectDepth::Tables,
+                None,
+                Some(SCRATCH_DATASET),
+                Some(&materialized_view),
+                Some(vec!["MATERIALIZED_VIEW"]),
+                None,
+            )
+            .unwrap(),
+    );
+    let tables = all_struct_values(all_struct_values(batch.column(1)).column(1));
+    assert_eq!(tables.len(), 1);
+    assert_eq!(str_value(tables.column(1)), "MATERIALIZED VIEW");
 
     // The external table is never read, so its source objects need not exist.
     execute_sql(

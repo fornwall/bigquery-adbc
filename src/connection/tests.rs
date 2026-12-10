@@ -11,7 +11,7 @@ use arrow_array::{Array, BooleanArray, Float64Array, Int16Array, Int64Array, Rec
 use serde_json::json;
 
 use super::objects::object_table;
-use super::table_metadata::{ScannedTable, bigquery_table_type};
+use super::table_metadata::{ScannedTable, bigquery_table_type, reported_table_type, requested_table_type};
 use super::{SqlPattern, resolve_table_reference, table_metadata_error, table_schema_metadata};
 use crate::BigQueryDriver;
 use crate::options::{AuthenticationType, BigQueryDatabaseOption};

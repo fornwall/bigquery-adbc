@@ -28,8 +28,10 @@ depth you ask for.
   case-sensitive and have no escape character. BigQuery names often contain underscores, so
   `my_dataset` also matches `myXdataset`, and the driver has to list every dataset to find out. Set
   `bigquery.get_objects.disable_wildcards=true` to take filters as exact names, which is faster too.
-- **Table types** are `TABLE`, `VIEW`, `EXTERNAL`, `MATERIALIZED_VIEW` and `SNAPSHOT`. A type that
-  BigQuery adds later is reported as `TABLE`. An empty list of types matches nothing.
+- **Table types** are `TABLE`, `VIEW`, `EXTERNAL`, `MATERIALIZED VIEW` and `SNAPSHOT`, as in
+  `INFORMATION_SCHEMA.TABLES`, except that clones are `TABLE`. A type that BigQuery adds later is
+  reported as `TABLE`. A filter also accepts `BASE TABLE` and `MATERIALIZED_VIEW`. An empty list of
+  types matches nothing.
 - **Constraints.** BigQuery's table list does not contain them, so at table depth they are null. Set
   `bigquery.get_objects.skip_table_metadata=false` to fetch them, at the cost of one request per
   table. Column depth always makes those requests, 16 at a time, and includes constraints.
@@ -61,7 +63,7 @@ The schema's metadata describes the table. Keys appear only when they apply.
 
 | Keys | Contents |
 | --- | --- |
-| `Type`, `Description`, `ExpirationTime` | Table type, description and expiration (RFC 3339) |
+| `Type`, `Description`, `ExpirationTime` | Table type in the REST API's spelling (`MATERIALIZED_VIEW`), description and expiration (RFC 3339) |
 | `Labels`, `ResourceTags` | JSON objects |
 | `Clustering.Fields` | JSON array of column names |
 | `TimePartitioning.Type`, `.Field`, `.Expiration` | Time partitioning |

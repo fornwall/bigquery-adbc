@@ -433,6 +433,8 @@ def test_bulk_ingest_and_metadata(bigquery_dataset: tuple[str, str]) -> None:
         assert filtered_type(["VIEW"]) is None
         assert filtered_type(["TABLE"]) == "TABLE"
         assert filtered_type(["TABLE", "VIEW"]) == "TABLE"
+        # INFORMATION_SCHEMA.TABLES's name for a table.
+        assert filtered_type(["BASE TABLE"]) == "TABLE"
 
         statistics = _wait_for_metadata(
             lambda: (

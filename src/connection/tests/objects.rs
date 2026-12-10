@@ -951,7 +951,7 @@ fn an_invalid_project_id_lists_nothing() {
 /// adbc.h calls the table-type filter values "table types [that] can be fetched from
 /// GetTableTypes", and dbt cannot list relations of an unknown type.
 ///
-/// Checked on returned rows, not on `bigquery_table_type` alone, because the `tables.list` entry
+/// Checked on returned rows, not on `reported_table_type` alone, because the `tables.list` entry
 /// and the `tables.get` description each carry their own `type`. The type filter is checked too,
 /// since it runs on the normalized type.
 #[test]
@@ -959,22 +959,17 @@ fn objects_report_advertised_table_types() {
     use crate::connection::info::TABLE_TYPES;
 
     for depth in [ObjectDepth::Tables, ObjectDepth::Columns, ObjectDepth::All] {
-        for reported in [
-            "",
-            "TABLE",
-            "VIEW",
-            "EXTERNAL",
-            "MATERIALIZED_VIEW",
-            "SNAPSHOT",
+        for (reported, expected) in [
+            ("", "TABLE"),
+            ("TABLE", "TABLE"),
+            ("VIEW", "VIEW"),
+            ("EXTERNAL", "EXTERNAL"),
+            ("MATERIALIZED_VIEW", "MATERIALIZED VIEW"),
+            ("SNAPSHOT", "SNAPSHOT"),
             // The sixth type the REST API has not grown yet; `Table.type` is a free-form
             // string in the discovery document, not an enum.
-            "SEMANTIC_VIEW",
+            ("SEMANTIC_VIEW", "TABLE"),
         ] {
-            let expected = if TABLE_TYPES.contains(&reported) {
-                reported
-            } else {
-                "TABLE"
-            };
             let mut described = described_table();
             described["type"] = json!(reported);
             let mut listed = listed_table("events");
@@ -1014,6 +1009,41 @@ fn objects_report_advertised_table_types() {
                 assert_eq!(requests.join().unwrap().len(), expected_requests, "{context}");
             }
         }
+    }
+}
+
+/// A type filter may name a table as `INFORMATION_SCHEMA.TABLES` does, and a materialized view in
+/// the REST spelling that earlier releases reported. Rows still carry the advertised spelling.
+#[test]
+fn objects_filter_by_other_table_type_spellings() {
+    let mut materialized = listed_table("summary");
+    materialized["type"] = json!("MATERIALIZED_VIEW");
+    let listing = json!({"tables": [listed_table("events"), materialized]});
+    for (filter, expected) in [
+        (vec!["MATERIALIZED_VIEW"], vec![("summary", "MATERIALIZED VIEW")]),
+        (vec!["MATERIALIZED VIEW"], vec![("summary", "MATERIALIZED VIEW")]),
+        (vec!["BASE TABLE"], vec![("events", "TABLE")]),
+        (
+            vec!["BASE TABLE", "MATERIALIZED_VIEW"],
+            vec![("events", "TABLE"), ("summary", "MATERIALIZED VIEW")],
+        ),
+    ] {
+        let (endpoint, requests) = capture_requests(vec![(200, listing.clone())]);
+        let connection = anonymous_connection_at(&endpoint);
+        let batch = objects_batch(
+            &connection,
+            ObjectDepth::Tables,
+            Some("dataset"),
+            None,
+            Some(filter.clone()),
+        );
+        let tables = child_structs(child_structs(batch.column(1)).column(1));
+        let rows: Vec<_> = strings(tables.column(0))
+            .into_iter()
+            .zip(strings(tables.column(1)))
+            .collect();
+        assert_eq!(rows, expected, "{filter:?}");
+        assert_eq!(requests.join().unwrap().len(), 1, "{filter:?}");
     }
 }
 

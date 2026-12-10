@@ -128,17 +128,42 @@ fn missing_table_errors_say_404_not_found() {
     );
 }
 
-/// dbt 2.0 panics on an unknown BigQuery table type, so only the five `GetTableTypes`
-/// spellings pass through; anything else, including an omitted type, is `TABLE`.
+/// dbt 2.0 panics on an unknown BigQuery table type, so only the five REST kinds pass through;
+/// anything else, including an omitted type, is `TABLE`. Listings spell a materialized view as
+/// `INFORMATION_SCHEMA.TABLES` does, and `get_table_schema`'s `Type` keeps the REST spelling.
 #[test]
 fn an_unknown_table_type_is_reported_as_table() {
-    for advertised in ["TABLE", "VIEW", "EXTERNAL", "MATERIALIZED_VIEW", "SNAPSHOT"] {
-        assert_eq!(bigquery_table_type(advertised), advertised);
+    for (kind, reported) in [
+        ("TABLE", "TABLE"),
+        ("VIEW", "VIEW"),
+        ("EXTERNAL", "EXTERNAL"),
+        ("MATERIALIZED_VIEW", "MATERIALIZED VIEW"),
+        ("SNAPSHOT", "SNAPSHOT"),
+    ] {
+        assert_eq!(bigquery_table_type(kind), kind);
+        assert_eq!(reported_table_type(kind), reported);
     }
-    // The empty type BigQuery omits, a type it might grow, the INFORMATION_SCHEMA spellings this
-    // listing never uses, and a casing BigQuery does not send.
+    // The empty type BigQuery omits, a type it might grow, the INFORMATION_SCHEMA spellings the
+    // REST API never sends, and a casing it does not send.
     for unknown in ["", "SEMANTIC_VIEW", "BASE TABLE", "MATERIALIZED VIEW", "CLONE", "view"] {
         assert_eq!(bigquery_table_type(unknown), "TABLE", "{unknown}");
+        assert_eq!(reported_table_type(unknown), "TABLE", "{unknown}");
+    }
+}
+
+/// A `get_objects` filter accepts the INFORMATION_SCHEMA name of a table and the REST spelling of
+/// a materialized view, and matches every other entry exactly.
+#[test]
+fn table_type_filters_accept_other_spellings() {
+    for (requested, expected) in [
+        ("BASE TABLE", "TABLE"),
+        ("MATERIALIZED_VIEW", "MATERIALIZED VIEW"),
+        ("MATERIALIZED VIEW", "MATERIALIZED VIEW"),
+        ("TABLE", "TABLE"),
+        ("CLONE", "CLONE"),
+        ("base table", "base table"),
+    ] {
+        assert_eq!(requested_table_type(requested), expected, "{requested}");
     }
 }
 

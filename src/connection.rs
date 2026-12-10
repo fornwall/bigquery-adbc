@@ -30,7 +30,7 @@ use crate::cancellation::{
     Cancellation, Operation, OperationCancelHandle, buffered_operation_reader, operation_reader,
 };
 use crate::clients::ClientState;
-use crate::connection::info::{MATERIALIZED_VIEW, SNAPSHOT, TABLE, VIEW, info_reader, table_types_reader};
+use crate::connection::info::{MATERIALIZED_VIEW, SNAPSHOT, TABLE, info_reader, table_types_reader};
 use crate::connection::objects::{ObjectCatalog, ObjectDbSchema, object_table, objects_reader};
 use crate::connection::sql_pattern::SqlPattern;
 use crate::connection::statistics::{
@@ -46,7 +46,7 @@ use crate::runtime::SharedRuntime;
 use crate::statement::BigQueryStatement;
 use crate::transaction::{FinishAction, TransactionState};
 use crate::types::schema::convert_schema;
-use table_metadata::{DatasetScan, ScannedTable, TableScan, table_metadata_error};
+use table_metadata::{DatasetScan, ScannedTable, TableScan, requested_table_type, table_metadata_error};
 use table_schema::{resolve_table_reference, table_schema_metadata};
 
 /// An ADBC connection: a current catalog and schema, transaction state, and the metadata calls.
@@ -301,9 +301,12 @@ impl Connection for BigQueryConnection {
         catalog: Option<&str>,
         db_schema: Option<&str>,
         table_name: Option<&str>,
-        table_type: Option<Vec<&str>>,
+        mut table_type: Option<Vec<&str>>,
         column_name: Option<&str>,
     ) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
+        for requested in table_type.iter_mut().flatten() {
+            *requested = requested_table_type(requested);
+        }
         let filter = if self.get_objects_disable_wildcards {
             SqlPattern::literal
         } else {
@@ -387,7 +390,7 @@ impl Connection for BigQueryConnection {
             let no_columns = TableSchema::default();
             let table_schema = match &table.schema {
                 Some(table_schema) => table_schema,
-                None if ![VIEW, MATERIALIZED_VIEW].contains(&table.table_type.as_str()) => &no_columns,
+                None if !matches!(table.table_type.as_str(), "VIEW" | "MATERIALIZED_VIEW") => &no_columns,
                 None => {
                     return Err(invalid_data(format!(
                         "BigQuery returned view metadata without a schema for \

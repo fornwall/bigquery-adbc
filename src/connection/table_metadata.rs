@@ -9,7 +9,7 @@ use tokio::sync::Semaphore;
 
 use super::BigQueryConnection;
 use crate::cancellation::Operation;
-use crate::connection::info::{TABLE, TABLE_TYPES};
+use crate::connection::info::{EXTERNAL, MATERIALIZED_VIEW, SNAPSHOT, TABLE, TABLE_TYPES, VIEW};
 use crate::connection::sql_pattern::SqlPattern;
 use crate::diag::diag;
 use crate::error::invalid_data;
@@ -98,7 +98,7 @@ impl TableScan<'_> {
 pub(super) struct ScannedTable {
     /// The table's ID as BigQuery reported it; see [`resolved_name`].
     pub(super) name: String,
-    /// Normalized by [`bigquery_table_type`].
+    /// Normalized by [`reported_table_type`].
     pub(super) table_type: &'static str,
     /// The `tables.get` answer, present exactly when the scan describes tables.
     pub(super) metadata: Option<Table>,
@@ -272,7 +272,7 @@ impl TableWalk<'_> {
         let reference = metadata.table_reference.take().unwrap_or_default();
         let table = ScannedTable {
             name: resolved_name(reference.table_id, table_id),
-            table_type: bigquery_table_type(&metadata.table_type),
+            table_type: reported_table_type(&metadata.table_type),
             metadata: self.scan.describe.is_some().then_some(metadata),
         };
         Ok(DatasetScan::Tables {
@@ -323,7 +323,7 @@ impl TableWalk<'_> {
                 let reference = listed_table_reference(table.reference, project_id, dataset_id)?;
                 resolved_dataset_id.get_or_insert_with(|| resolved_name(reference.dataset_id, dataset_id));
                 let name = reference.table_id;
-                let table_type = bigquery_table_type(&table.table_type);
+                let table_type = reported_table_type(&table.table_type);
                 if !self.hidden.hides_table(dataset_id, &name)
                     && self.scan.table_name.is_none_or(|pattern| pattern.matches(&name))
                     && self.scan.keeps_type(table_type)
@@ -376,7 +376,7 @@ impl TableWalk<'_> {
         let table_type = if metadata.table_type.is_empty() {
             listed.table_type
         } else {
-            bigquery_table_type(&metadata.table_type)
+            reported_table_type(&metadata.table_type)
         };
         Ok(self.scan.keeps_type(table_type).then_some(ScannedTable {
             name: listed.name,
@@ -508,20 +508,51 @@ pub(super) fn table_metadata_error(
     }
 }
 
-/// The table type a listing reports, restricted to the five [`TABLE_TYPES`].
+/// Each REST table kind, which `get_table_schema` reports under `Type` as dbt's fork of the Go
+/// driver does, beside the [`TABLE_TYPES`] entry `get_objects` reports for it.
+const TABLE_KINDS: [(&str, &str); TABLE_TYPES.len()] = [
+    ("TABLE", TABLE),
+    ("VIEW", VIEW),
+    ("EXTERNAL", EXTERNAL),
+    ("MATERIALIZED_VIEW", MATERIALIZED_VIEW),
+    ("SNAPSHOT", SNAPSHOT),
+];
+
+/// The REST kind of a table, restricted to the five that have a table type.
 ///
-/// An omitted type, or one the REST API added later, is reported as `TABLE`, which keeps the
-/// relation listed: dbt 2.0's `RelationType::from_adapter_type`
-/// (`crates/dbt-schemas/src/dbt_types.rs`) panics on an unknown BigQuery type.
-pub(super) fn bigquery_table_type(table_type: &str) -> &'static str {
-    if let Some(known) = TABLE_TYPES.iter().find(|&&known| known == table_type) {
+/// An omitted kind, or one the REST API added later, is `TABLE`, which keeps the relation listed:
+/// dbt 2.0's `RelationType::from_adapter_type` (`crates/dbt-schemas/src/dbt_types.rs`) panics on an
+/// unknown BigQuery type.
+fn table_kind(kind: &str) -> (&'static str, &'static str) {
+    if let Some(&known) = TABLE_KINDS.iter().find(|(known, _)| *known == kind) {
         return known;
     }
-    if !table_type.is_empty() {
+    if !kind.is_empty() {
         diag!(
             Debug,
-            "BigQuery reported the unknown table type {table_type:?}; reporting it as TABLE"
+            "BigQuery reported the unknown table type {kind:?}; reporting it as TABLE"
         );
     }
-    TABLE
+    TABLE_KINDS[0]
+}
+
+/// The REST spelling of a table's kind, for `get_table_schema`'s `Type`. See [`table_kind`].
+pub(super) fn bigquery_table_type(kind: &str) -> &'static str {
+    table_kind(kind).0
+}
+
+/// The [`TABLE_TYPES`] entry a listing reports for a table's REST kind. See [`table_kind`].
+pub(super) fn reported_table_type(kind: &str) -> &'static str {
+    table_kind(kind).1
+}
+
+/// The table type a `get_objects` filter entry stands for. `BASE TABLE` is how
+/// `INFORMATION_SCHEMA.TABLES` names a table, and `MATERIALIZED_VIEW` is the REST spelling, which
+/// earlier releases of this driver reported. The Go driver accepts both. Other entries match exactly.
+pub(super) fn requested_table_type(name: &str) -> &str {
+    match name {
+        "BASE TABLE" => TABLE,
+        "MATERIALIZED_VIEW" => MATERIALIZED_VIEW,
+        name => name,
+    }
 }

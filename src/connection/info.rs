@@ -11,13 +11,14 @@ use arrow_array::{BooleanArray, Int64Array, RecordBatch, RecordBatchReader, Stri
 
 use super::arrow::{dense_union, single_batch_reader, union_offset};
 
-/// The REST table types, which `GetTableTypes` lists and `GetObjects` reports (see
-/// `bigquery_table_type`). They differ from `INFORMATION_SCHEMA.TABLES`: clones are `TABLE`, for
-/// example.
+/// The table types `GetTableTypes` lists and `GetObjects` reports (see `reported_table_type`): the
+/// REST API's kinds, with a materialized view spelled `MATERIALIZED VIEW` as in
+/// `INFORMATION_SCHEMA.TABLES`, the JDBC driver and the Go driver. Unlike `INFORMATION_SCHEMA`,
+/// a clone is a `TABLE`, since a listing cannot tell it apart without describing each table.
 pub(super) const TABLE: &str = "TABLE";
 pub(super) const VIEW: &str = "VIEW";
 pub(super) const EXTERNAL: &str = "EXTERNAL";
-pub(super) const MATERIALIZED_VIEW: &str = "MATERIALIZED_VIEW";
+pub(super) const MATERIALIZED_VIEW: &str = "MATERIALIZED VIEW";
 pub(super) const SNAPSHOT: &str = "SNAPSHOT";
 pub(super) const TABLE_TYPES: [&str; 5] = [TABLE, VIEW, EXTERNAL, MATERIALIZED_VIEW, SNAPSHOT];
 

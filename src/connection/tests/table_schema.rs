@@ -134,20 +134,25 @@ fn only_a_missing_table_is_not_found() {
 }
 
 /// `tables.get` omits `schema` for a table created without columns, which has an empty schema. A
-/// view omits it when its SQL no longer compiles, which is reported rather than hidden.
+/// view or materialized view omits it when its SQL no longer compiles, which is reported rather
+/// than hidden.
 #[test]
 fn only_a_broken_view_lacks_a_schema() {
-    let (endpoint, requests) = capture_requests(vec![(200, json!({"type": "TABLE"})), (200, json!({"type": "VIEW"}))]);
+    let (endpoint, requests) = capture_requests(vec![
+        (200, json!({"type": "TABLE"})),
+        (200, json!({"type": "VIEW"})),
+        (200, json!({"type": "MATERIALIZED_VIEW"})),
+    ]);
     let connection = anonymous_connection_at(&endpoint);
     let schema = connection.get_table_schema(None, Some("dataset"), "empty").unwrap();
     assert!(schema.fields().is_empty());
     assert_eq!(schema.metadata().get("Type").map(String::as_str), Some("TABLE"));
-    let error = connection
-        .get_table_schema(None, Some("dataset"), "broken_view")
-        .unwrap_err();
-    assert_eq!(error.status, Status::InvalidData, "{}", error.message);
-    assert!(error.message.contains("broken_view"), "{}", error.message);
-    requests.served(2);
+    for view in ["broken_view", "broken_materialized_view"] {
+        let error = connection.get_table_schema(None, Some("dataset"), view).unwrap_err();
+        assert_eq!(error.status, Status::InvalidData, "{}", error.message);
+        assert!(error.message.contains(view), "{}", error.message);
+    }
+    requests.served(3);
 }
 
 /// Fields and the schema itself carry the metadata dbt 2.0 reconstructs table

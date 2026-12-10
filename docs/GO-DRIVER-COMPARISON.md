@@ -151,6 +151,7 @@ temporary file or to a custom logger.
 | Objects deleted or denied during a listing | Skipped. Other refusals fail the call. | An unexplained 403 for a table fails the call. The fork skips every 403 for a table, but fails if a dataset is deleted while its tables are listed. |
 | View without a usable schema | `GetTableSchema` returns an error | Returns an empty schema |
 | Column types | GoogleSQL names. Repeated columns are not nullable, and XDBC fields that do not apply are null. | REST names. Repeated columns are nullable, and XDBC fields have placeholders. |
+| Spelling of table types | `MATERIALIZED VIEW`. Filters also accept `MATERIALIZED_VIEW`, and `BASE TABLE` for `TABLE`. | The same, except in the fork, which uses `MATERIALIZED_VIEW` and accepts no other spelling |
 | Unknown table types | Reported as `TABLE` | Passed through, which dbt cannot handle |
 | Table metadata | [The table's definition](METADATA.md#describing-a-table), under dbt's keys, without absent values | Also storage sizes, with other names, defaults and policy tag spelling |
 | Statistics | From table metadata, hidden datasets included | From partition statistics, without hidden datasets. Adds total billable bytes. |

@@ -4,6 +4,13 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 ## [Unreleased]
 
+### Breaking changes
+
+- `GetObjects` and `GetTableTypes` spell a materialized view `MATERIALIZED VIEW`, as
+  `INFORMATION_SCHEMA.TABLES`, the JDBC driver and the Go driver do, instead of `MATERIALIZED_VIEW`.
+  A type filter accepts both spellings, and `BASE TABLE` for `TABLE`. dbt accepts both spellings.
+  `GetTableSchema` keeps `MATERIALIZED_VIEW` in its `Type` metadata.
+
 ### Changed
 
 - The AArch64 Linux library is 64 KiB smaller, as AWS-LC's C code is built without unwind tables,
