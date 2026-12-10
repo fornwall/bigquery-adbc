@@ -190,24 +190,27 @@ fn a_rate_limited_poll_does_not_outlive_the_deadline() {
 }
 
 /// The caller's failure keeps its status whatever the cancel does. A refusal is final; a transient
-/// failure leaves work to stop, so it is resent.
+/// failure leaves work to stop, so it is resent. The mock would refuse every further cancel, so one
+/// sent too often shows.
 #[test]
 fn a_remote_cancel_says_what_became_of_the_work() {
-    for (responses, expected) in [
+    let denied = || (403, error_body("accessDenied", "denied"));
+    for (mut responses, expected) in [
         (vec![ok(json!({}))], "was asked to stop"),
         (vec![unavailable(503), ok(json!({}))], "was asked to stop"),
-        (vec![(403, error_body("accessDenied", "denied"))], "may keep running"),
+        (vec![denied()], "may keep running"),
     ] {
         let (runtime, _cancellation, operation, credentials) = fixture();
         let count = responses.len();
-        let (endpoint, captured) = capture_requests(responses);
+        responses.resize(count + MAX_ATTEMPTS as usize, denied());
+        let (endpoint, server) = capture_requests_until_stopped(responses);
         let poller = test_poller(&operation, &credentials, &endpoint);
         let url = format!("{endpoint}/v1/operations/1:cancel");
 
         let failure = runtime.block_on(poller.cancel(&url, poller.timeout()));
 
+        assert_eq!(server.stop().len(), count, "the cancel was sent again");
         assert_failure(&failure, Status::Timeout, &["test wait", expected]);
-        captured.served(count);
     }
 }
 

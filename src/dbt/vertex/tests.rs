@@ -9,9 +9,7 @@ use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::credentials::service_account_json;
 use crate::test_support::driver::{execute_option_only, test_connection_with};
 use crate::test_support::errors::{assert_failure, assert_message_omits};
-use crate::test_support::http::{
-    capture_requests, capture_requests_responding, capture_requests_until_stopped, error_body, ok,
-};
+use crate::test_support::http::{capture_requests, capture_requests_until_stopped, error_body, ok};
 use crate::test_support::options::{assert_string_option, set_option};
 
 const PARENT: &str = "projects/data-project/locations/us-central1";
@@ -155,33 +153,40 @@ fn a_template_listing_that_names_no_template_fails() {
     }
 }
 
+/// A refusal ends the run, and so does a create operation that finished with an error, which is
+/// then the outcome. The mock has an answer to spare, so a request sent after either would show.
 #[test]
 fn a_refused_request_names_the_resource_it_addressed() {
     let denied = || (403, error_body("accessDenied", "denied"));
+    let failed = ok(json!({"name": LRO, "done": true, "error": {"code": 7, "message": "no access"}}));
     let display_name = format!("5e2a7c18-batch in {PARENT}");
-    for (template_id, responses, expected) in [
+    for (template_id, mut responses, expected) in [
         ("", vec![denied()], &[PARENT][..]),
         ("4242", vec![denied()], &[&display_name]),
         ("4242", vec![lro(false), denied()], &[LRO, "may still be running"]),
+        ("4242", vec![failed], &[JOB, "no access"]),
         ("4242", vec![lro(true), denied()], &[JOB, "may still be running"]),
     ] {
         let count = responses.len();
-        let (endpoint, captured) = capture_requests(responses);
-        let failure = notebook(&endpoint, [], template_id, "0").execute_update().unwrap_err();
+        responses.push(job("JOB_STATE_SUCCEEDED"));
+        let (endpoint, server) = capture_requests_until_stopped(responses);
+        let outcome = notebook(&endpoint, [], template_id, "0").execute_update();
+        assert_eq!(server.stop().len(), count, "a request followed {expected:?}");
+        let failure = outcome.unwrap_err();
         assert_failure(&failure, Status::Unauthorized, expected);
         assert_message_omits(&failure, &["may have started"]);
-        captured.served(count);
     }
 }
 
-/// Nothing names the job a create without an answer may have started, so only the error can say
-/// so.
+/// Nothing names the job a create without a verdict may have started, so only the error can say
+/// so. The create has no request ID, so it is not sent again: that could run the notebook twice.
 #[test]
-fn an_unanswered_create_says_the_job_may_have_started() {
-    let (endpoint, captured) = capture_requests_responding(1, |_| None);
+fn a_create_that_may_have_started_is_not_resent() {
+    let unavailable = (503, error_body("backendError", "unavailable"));
+    let (endpoint, server) = capture_requests_until_stopped(vec![unavailable; 2]);
     let failure = templated(&endpoint).execute_update().unwrap_err();
+    assert_eq!(server.stop().len(), 1, "the create was sent again");
     assert_failure(&failure, Status::IO, &["may have started"]);
-    captured.served(1);
 }
 
 /// Polling a resource that is no job would find no `jobState` and might never end.

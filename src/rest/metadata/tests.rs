@@ -2,7 +2,9 @@ use adbc_core::error::Status;
 use std::collections::BTreeMap;
 
 use super::{DatasetId, MetadataClient, TableId, TableView};
-use crate::test_support::http::{capture_requests, capture_requests_responding, error_body, ok};
+use crate::test_support::http::{
+    capture_requests, capture_requests_responding, capture_requests_until_stopped, error_body, ok,
+};
 
 const DATASET: DatasetId<'_> = DatasetId {
     project_id: "p",
@@ -359,13 +361,13 @@ fn an_unanswered_read_is_named_once() {
 
 /// `tables.insert` is resent only after a rate-limit rejection, which applied nothing: a replay
 /// after a 5xx might follow an unseen success and turn it into a 409. A failure made of rate limits
-/// alone says that no table was created.
+/// alone says that no table was created. The mock has an answer to spare, which a resend would use.
 #[test]
 fn a_table_insert_is_resent_only_after_a_rate_limit() {
     let schema = crate::rest::model::TableSchema::default();
     let limited = || (429, error_body("rateLimitExceeded", "slow down"));
     let budget = usize::try_from(crate::rest::retry::MAX_ATTEMPTS).unwrap();
-    for (responses, expected) in [
+    for (mut responses, expected) in [
         (
             vec![
                 limited(),
@@ -386,15 +388,16 @@ fn a_table_insert_is_resent_only_after_a_rate_limit() {
     ] {
         let runtime = crate::runtime::new_runtime().unwrap();
         let requests = responses.len();
-        let (endpoint, captured) = capture_requests(responses);
+        responses.push(limited());
+        let (endpoint, server) = capture_requests_until_stopped(responses);
         let answer = runtime.block_on(client_at(&endpoint).insert_table(None, TABLE, &schema));
         let failure = answer.err().map(|failure| {
             let may_have_applied = failure.may_have_applied();
             (failure.into_error("failed to create p.d.t").status, may_have_applied)
         });
+        let captured = server.stop();
+        assert_eq!(captured.len(), requests, "the insert was sent again: {expected:?}");
         assert_eq!(failure, expected);
-        let captured = captured.join().unwrap();
-        assert_eq!(captured.len(), requests, "{expected:?}");
         for request in &captured {
             assert_eq!(request.raw_body, captured[0].raw_body);
             assert_eq!(request.path(), "/bigquery/v2/projects/p/datasets/d/tables?fields=etag");
