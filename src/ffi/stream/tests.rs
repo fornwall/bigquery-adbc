@@ -146,21 +146,21 @@ fn exports_adbc_statuses_as_errno() {
 fn plain_arrow_errors_get_the_status_they_imply() {
     let io = || std::io::Error::other("connection reset");
     let x = || "x".to_owned();
-    for (error, status) in [
-        (ArrowError::NotYetImplemented(x()), Status::NotImplemented),
-        (ArrowError::MemoryError(x()), Status::Internal),
-        (ArrowError::IoError(x(), io()), Status::IO),
-        (ArrowError::ParseError(x()), Status::InvalidData),
-        (ArrowError::CastError(x()), Status::InvalidData),
-        (ArrowError::IpcError(x()), Status::InvalidData),
-        (ArrowError::OffsetOverflowError(1), Status::InvalidData),
+    for (error, status, errno) in [
+        (ArrowError::NotYetImplemented(x()), Status::NotImplemented, ENOSYS),
+        (ArrowError::MemoryError(x()), Status::Internal, ENOMEM),
+        (ArrowError::IoError(x(), io()), Status::IO, EIO),
+        (ArrowError::ParseError(x()), Status::InvalidData, EIO),
+        (ArrowError::CastError(x()), Status::InvalidData, EIO),
+        (ArrowError::IpcError(x()), Status::InvalidData, EIO),
+        (ArrowError::OffsetOverflowError(1), Status::InvalidData, EIO),
         // Variants the driver raises for unrelated failures say too little to be specific.
-        (ArrowError::ComputeError(x()), Status::Unknown),
-        (ArrowError::ExternalError(Box::new(io())), Status::Unknown),
+        (ArrowError::ComputeError(x()), Status::Unknown, EIO),
+        (ArrowError::ExternalError(Box::new(io())), Status::Unknown, EIO),
     ] {
         let message = error.to_string();
         let mut stream = error_stream(error);
-        assert_eq!(next(&mut stream), errno(status), "{message}");
+        assert_eq!(next(&mut stream), errno, "{message}");
         assert_eq!(error_from(&mut stream).0, AdbcStatusCode::from(status), "{message}");
         assert_eq!(last_error(&mut stream), Some(message));
         release(&mut stream);

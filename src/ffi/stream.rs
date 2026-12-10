@@ -13,7 +13,7 @@ use arrow_array::ffi::{FFI_ArrowArray, FFI_ArrowSchema};
 use arrow_array::ffi_stream::FFI_ArrowArrayStream;
 use arrow_array::{Array, RecordBatchReader, StructArray};
 use arrow_schema::{ArrowError, Schema};
-use libc::{EACCES, ECANCELED, EEXIST, EINVAL, EIO, ENOENT, ENOTSUP, ETIMEDOUT};
+use libc::{EACCES, ECANCELED, EEXIST, EINVAL, EIO, ENOENT, ENOMEM, ENOSYS, ENOTSUP, ETIMEDOUT};
 
 use super::error::export_error;
 use super::guard::{catch, required_output, write_out};
@@ -155,16 +155,27 @@ unsafe extern "C" fn get_next(stream: *mut FFI_ArrowArrayStream, out: *mut FFI_A
         // Not in `get_schema`: it may follow a failed `get_next`, and says nothing about the read.
         private.clear_error();
     }
-    private.call(|reader| {
+    let mut arrow_errno = None;
+    let code = private.call(|reader| {
         required_output(out, "array")?;
-        let array = match reader.next().transpose().map_err(|error| adbc_error(&error))? {
+        let next = reader.next().transpose().map_err(|error| {
+            // Plain Arrow errors with a code of their own, more precise than their ADBC status.
+            arrow_errno = match error {
+                ArrowError::MemoryError(_) => Some(ENOMEM),
+                ArrowError::NotYetImplemented(_) => Some(ENOSYS),
+                _ => None,
+            };
+            adbc_error(&error)
+        });
+        let array = match next? {
             Some(batch) => FFI_ArrowArray::new(&StructArray::from(batch).into_data()),
             None => FFI_ArrowArray::empty(),
         };
         // SAFETY: Null was rejected, and the caller supplies writable storage.
         unsafe { out.write_unaligned(array) };
         Ok(())
-    })
+    });
+    arrow_errno.unwrap_or(code)
 }
 
 /// # Safety
