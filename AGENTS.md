@@ -17,7 +17,8 @@ bigquery-adbc implements a Rust ADBC driver for Google BigQuery, with a C ABI an
 
 - Commit completed work in small, focused checkpoints.
 - Cover behavior fixes with unit or mock tests alongside `src/`, live Rust tests in
-  `tests/bigquery/`, or client suites in `integration/` run through `tests/clients/`, as appropriate.
+  `tests/bigquery/`, or client suites in `integration/` run by `scripts/run-client-tests.sh`, as
+  appropriate.
 - Run focused tests and the [required local checks](CONTRIBUTING.md#local-checks) for each changed
   language and harness. Use the pinned toolchain and locked dependencies. Check Rust with default
   and all features. Leave live tests ignored in offline runs.
