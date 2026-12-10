@@ -1,8 +1,8 @@
 # Binary size
 
 This page is for maintainers. It records what keeps the shared library small, what that costs, and
-how to measure it. The figures are for x86-64 Linux and Rust 1.100.1. Unless noted, they were
-measured on top of commit `63aa523d`, when the library still contained Google's Storage client.
+how to measure it. The figures are for x86-64 Linux and Rust 1.100.1. Unless noted, sizes are those
+of commit `35a20cd2`.
 
 ## Measuring
 
@@ -39,13 +39,13 @@ distribution leaves the file out, because other linkers refuse the flags.
 
 | Library | Bytes | Difference |
 | --- | ---: | ---: |
-| With all options | 6,824,744 | |
-| Merging identical functions, but not constants | 6,905,192 | +80,448 |
-| Merging neither | 6,963,624 | +138,880 |
-| Without frame pointers | 7,033,960 | +209,216 |
-| With AWS-LC's code for CPUs with ADX | 7,067,144 | +242,400 |
-| With that code and unwind tables for AWS-LC's C code | 7,137,992 | +313,248 |
-| Without any of the options | 7,590,824 | +766,080 |
+| With all options | 5,849,528 | |
+| Merging identical functions, but not constants | 5,901,432 | +51,904 |
+| Merging neither | 5,948,120 | +98,592 |
+| Without frame pointers | 6,005,848 | +156,320 |
+| With AWS-LC's code for CPUs with ADX | 6,091,960 | +242,432 |
+| With that code and unwind tables for AWS-LC's C code | 6,162,808 | +313,280 |
+| Without any of the options | 6,524,984 | +675,456 |
 
 **Merging** gives functions, or constants, with the same content the same address. That matters only
 to code that tells them apart by address. The named constants that are merged are zeros, numbers and
@@ -79,15 +79,14 @@ unsafe indexing.
 
 | Level | Bytes | Cycles for REST, 16 columns | Cycles for Arrow IPC, nested with LZ4 |
 | --- | ---: | ---: | ---: |
-| `"z"` | 6,832,552 | 100% | 100% |
-| `"s"` | 7,383,600 | 81% (68% to 94%) | 89% (65% to 132%) |
-| `3` | 10,223,104 | 70% (57% to 91%) | 79% (49% to 122%) |
+| `"z"` | 5,849,528 | 100% | 100% |
+| `"s"` | 6,292,480 | 81% (68% to 94%) | 89% (65% to 132%) |
+| `3` | 8,603,888 | 70% (57% to 91%) | 79% (49% to 122%) |
 
-The sizes are from the same commit as the speeds. The cases are `wide/convert` and
-`deep/decode-lz4`. With `"z"`, they take 1.6 ms and 0.06 ms of CPU time for a batch. To build
-another level, set `CARGO_PROFILE_RELEASE_OPT_LEVEL`.
+The cases are `wide/convert` and `deep/decode-lz4`. With `"z"`, they take 1.6 ms and 0.06 ms of CPU
+time for a batch. To build another level, set `CARGO_PROFILE_RELEASE_OPT_LEVEL`.
 
-Only `arrow-data`, which validates decoded Arrow IPC, always uses `"s"`. That adds 46,368 bytes:
+Only `arrow-data`, which validates decoded Arrow IPC, always uses `"s"`. That adds 46,592 bytes:
 
 | Arrow IPC | Cycles with `arrow-data` at `"s"` instead of `"z"` |
 | --- | ---: |
@@ -109,15 +108,14 @@ These figures are from paired builds at the time of each choice.
 - The REST client and its message types are the driver's own. Google's generated clients link every
   method and message of a service.
 - So is the gRPC [client](../src/storage_api.rs) for the Storage APIs, which uses the HTTP stack of
-  the REST client. The `google-cloud-bigquery` crate would add 985,008 bytes.
+  the REST client. The `google-cloud-bigquery` crate would add 982,416 bytes.
 - Each REST message type has one JSON decoder, which reads nested documents from slices of the
   response. That saved 113,176 bytes. Result rows are the exception: they are decoded from a string,
   which checks their UTF-8 only once.
 - Arrow arrays are gathered with `arrow-data`, which does not have a copy of the code for each type,
   as `arrow-select` does.
-- Trait objects keep generic code from being compiled for every caller:
-  `DriverRuntime::block_on` (101,792 bytes), the entry points of the C interface (16,640) and
-  spawned tasks (34,240).
+- Trait objects keep generic code from being compiled for every caller: `DriverRuntime::block_on`
+  (101,792 bytes), the entry points of the C interface (16,640) and spawned tasks (34,240).
 - aws-lc-rs provides TLS because it has a post-quantum key exchange. Before the options above, it
   was 770,112 bytes larger than *ring*, or 87,803 after compression with `zstd -19`.
 - With the `ffi` feature, release builds leave out the logging of dependencies. The driver's
