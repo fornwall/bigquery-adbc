@@ -50,11 +50,20 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - An empty `GOOGLE_APPLICATION_CREDENTIALS` or `GOOGLE_CLOUD_QUOTA_PROJECT` counts as unset, and a
   malformed quota project in the latter is ignored. If an Application Default Credentials file
   cannot be used, the error says why, such as where its JSON is invalid.
+- C: bound string and binary columns whose offsets or buffer lengths are misaligned are accepted, as
+  the Arrow C data interface allows.
 - Rust: a program that uses the crate with `default-features = false` keeps its own `log` and
   `tracing` output in release builds. Only the `ffi` feature turns them off.
 
 ### Changed
 
+- Most results that do not fit in their first page arrive sooner. That page has at most 10,000 rows,
+  or 1,000 if a job already exists, instead of 100,000. BigQuery writes it as JSON, which is slow,
+  and Storage Read then reads the same rows again. Reading 100,001 rows of text from a finished job
+  took 2.8 s instead of 34 s. Results that just miss the smaller page, or have narrow rows, can take
+  up to about 1.5 s longer. With Storage Read turned off, results larger than the first page took up
+  to 0.7 s longer. See the
+  [measurements](https://github.com/fornwall/bigquery-adbc/blob/main/docs/PERFORMANCE.md#first-page).
 - If you cancel while a job is being submitted, the submission finishes in the background and the
   driver then cancels the job, whatever kind of job it is. If the program exits right after the
   cancellation, the job can keep running.
@@ -81,8 +90,16 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - Endpoint options read back normalized, with a lowercase host and no default port. Token URLs that
   are malformed or contain user information, even empty as in `https://@host`, are refused when they
   are set.
+- C: the error for malformed bound data says "bind schema is invalid", "bind values are invalid" or
+  "bound stream returned an invalid batch".
+- C: a panic while reading a result stream returns `EIO` instead of `EINVAL`.
 - TLS uses aws-lc-rs in place of *ring*, which rustls deprecated, and prefers the post-quantum
   `X25519MLKEM768` key exchange. A rustls provider that a Rust program installs first is still used.
+- New build options make the x86-64 Linux library about 9% smaller, which makes up for the size of
+  aws-lc-rs. In exchange, a TLS handshake takes up to 0.1 ms more CPU time, signing a service
+  account token 0.17 ms more and decoding Storage Read results 4% to 7% more. Decoding REST results
+  takes 2% to 7% less. See the
+  [measurements](https://github.com/fornwall/bigquery-adbc/blob/main/docs/BINARY-SIZE.md#build-options).
 - Patched dbt is built from dbt main at `27e9c3d174`. With `BIGQUERY_ADBC_USE_DBT_DRIVER=1` it now
   selects dbt's Foundry BigQuery driver, as stock dbt does, unless `DBT_ADBC_BIGQUERY_USE_FOUNDRY=0`
   is also set.

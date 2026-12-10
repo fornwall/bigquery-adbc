@@ -79,5 +79,6 @@ in the child is safe, but does not free its memory.
 
 Data that you bind must follow the Arrow C data interface, with valid memory behind every pointer
 and length. The driver checks the structure, but it cannot know how large an allocation really is,
-so a wrong length leads to undefined behavior. If the producer of a bound stream releases the
-stream, or clears its `get_next`, while the driver is reading it, the next read fails.
+so a wrong length leads to undefined behavior. Buffers do not have to be aligned, but the driver
+copies those that are not. If the producer of a bound stream releases the stream, or clears its
+`get_next`, while the driver is reading it, the next read fails.
