@@ -3,7 +3,8 @@
 use std::future::Future;
 use std::ops::Deref;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier};
 
 use adbc_core::error::{Result, Status};
 use tokio::runtime::{Builder, Handle, Runtime, RuntimeFlavor};
@@ -159,13 +160,24 @@ pub(crate) fn new_runtime_with_result_conversion_concurrency(
     result_conversion_concurrency: usize,
 ) -> Result<SharedRuntime> {
     install_crypto_provider();
+    let workers = worker_threads();
+    // The runtime starts its workers as it is built, so they are the first threads to start. Later
+    // ones run blocking work, which needs no randomness.
+    let started = Arc::new((AtomicUsize::new(0), Barrier::new(workers + 1)));
+    let on_start = Arc::clone(&started);
     Builder::new_multi_thread()
-        .worker_threads(worker_threads())
+        .worker_threads(workers)
         .enable_all()
         .thread_name("bigquery-adbc")
-        .on_thread_start(draw_randomness)
+        .on_thread_start(move || {
+            if on_start.0.fetch_add(1, Ordering::Relaxed) < workers {
+                draw_randomness();
+                on_start.1.wait();
+            }
+        })
         .build()
         .map(|runtime| {
+            started.1.wait();
             Arc::new(DriverRuntime {
                 runtime: Some(runtime),
                 process: std::process::id(),
@@ -185,7 +197,8 @@ pub(crate) fn new_runtime_with_result_conversion_concurrency(
 ///
 /// While the process exits, AWS-LC aborts it if a thread draws randomness for the first time, but
 /// only blocks a thread that drew before. A host that exits without releasing the driver can leave
-/// its threads running then, for example to refresh a token.
+/// its workers running then, for example to refresh a token. Each worker draws before the runtime
+/// is used, since one that started late would otherwise draw while the process exits.
 fn draw_randomness() {
     // Miri, which checks the C interface's tests, cannot run AWS-LC's C code.
     if cfg!(miri) {

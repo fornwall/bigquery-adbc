@@ -50,7 +50,7 @@ redirects. The library would have to refuse them too, or let us supply the HTTP 
 | `arrow-schema` takes a negative number of children in a C schema for a huge one, and reads past the end of the array of children. | Check the number at every level before importing a bound schema. |
 | When an upload is dropped while the server accepts no more data, `hyper` keeps the connection and the unsent batch until the server accepts them or closes the connection. | Nothing. The ingest has already returned. |
 | On a busy machine, `hyper` sometimes does not ping a silent HTTP/2 connection, because it checks for open requests before it has counted the new one. | Nothing. The driver's own time limits still end the request, but later than a ping would. |
-| While the process exits, AWS-LC aborts it when a thread draws randomness for the first time. A thread that drew before only blocks. | The driver's threads draw randomness when they start. A host's own thread that opens its first TLS connection then can still abort the process. |
+| While the process exits, AWS-LC aborts it when a thread draws randomness for the first time. A thread that drew before only blocks. | The driver's workers draw randomness before the driver uses them. A host's own thread that opens its first TLS connection then can still abort the process. |
 | `adbc_core` repeats a rejected option value in its error message. | Write those errors in the driver, so that credentials are not exposed. |
 | The precompiled standard library always contains the code that names the functions of a backtrace. | Accept about 195 KB, until a stable Cargo can build the standard library. |
 
