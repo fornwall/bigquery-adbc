@@ -40,6 +40,19 @@ fn impatient_http2_client() -> RestClient {
     )
 }
 
+/// Runs `future` on a single thread, where a connection is always pinged.
+///
+/// On several threads, hyper can poll a connection between sending a request and counting it as
+/// open. It then takes the connection for idle and starts no timer for the ping.
+fn block_on_one_thread(future: impl Future<Output = ()>) {
+    crate::runtime::install_crypto_provider();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(future);
+}
+
 fn client_on(builder: reqwest::ClientBuilder) -> RestClient {
     RestClient {
         transport: Arc::new(Transport {
@@ -200,8 +213,7 @@ fn json_and_media_requests_share_one_http2_connection() {
 /// connection, so the next attempt opens another.
 #[test]
 fn a_retry_leaves_a_silent_http2_connection() {
-    let runtime = crate::runtime::new_runtime().unwrap();
-    runtime.block_on(async {
+    block_on_one_thread(async {
         let (listener, endpoint) = listen().await;
         let server = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
@@ -235,8 +247,7 @@ fn a_retry_leaves_a_silent_http2_connection() {
 /// names none.
 #[test]
 fn a_silent_connection_names_no_limit() {
-    let runtime = crate::runtime::new_runtime().unwrap();
-    runtime.block_on(async {
+    block_on_one_thread(async {
         let (listener, endpoint) = listen().await;
         tokio::spawn(async move {
             loop {

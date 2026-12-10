@@ -49,6 +49,7 @@ redirects. The library would have to refuse them too, or let us supply the HTTP 
 | The `idna_adapter` stub that the driver pins can panic on a host with mixed case and non-ASCII letters, in debug builds. | Require ASCII hosts in URLs the driver checks. Application Default Credentials are not checked. |
 | `arrow-schema` takes a negative number of children in a C schema for a huge one, and reads past the end of the array of children. | Check the number at every level before importing a bound schema. |
 | When an upload is dropped while the server accepts no more data, `hyper` keeps the connection and the unsent batch until the server accepts them or closes the connection. | Nothing. The ingest has already returned. |
+| On a busy machine, `hyper` sometimes does not ping a silent HTTP/2 connection, because it checks for open requests before it has counted the new one. | Nothing. The driver's own time limits still end the request, but later than a ping would. |
 | `adbc_core` repeats a rejected option value in its error message. | Write those errors in the driver, so that credentials are not exposed. |
 | The precompiled standard library always contains the code that names the functions of a backtrace. | Accept about 195 KB, until a stable Cargo can build the standard library. |
 
