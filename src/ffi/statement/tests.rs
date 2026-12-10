@@ -336,7 +336,7 @@ fn a_bind_missing_an_input_is_refused_and_consumes_the_other() {
 
 /// The same holds when the handle, not an argument, is refused.
 #[test]
-fn binding_to_a_released_handle_still_releases_what_it_was_handed() {
+fn binding_to_a_released_handle_releases_the_input() {
     let mut handle = FFI_AdbcStatement::default();
     let (mut values, mut schema) = fresh_bind_arguments();
     let (status, _) = bind(&mut handle, &mut values, &mut schema);
@@ -412,7 +412,7 @@ fn a_bound_stream_that_fails_does_not_poison_the_statement() {
 /// release the stream with no exception for failures. A stream with no release callback is left
 /// alone, since there is nothing to call.
 #[test]
-fn malformed_bind_streams_are_consumed_and_leave_the_statement_usable() {
+fn malformed_bind_streams_leave_the_statement_usable() {
     let mut handle = live_handle();
     for missing in ["get_schema", "get_next", "get_last_error", "release"] {
         let mut stream = bindable_stream();

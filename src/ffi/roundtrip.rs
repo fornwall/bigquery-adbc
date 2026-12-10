@@ -51,7 +51,7 @@ fn anonymous_database_at(endpoint: &str) -> impl Database {
 
 /// The dbt retry signal must survive the real manager's ADBC 1.1 error-detail callbacks.
 #[test]
-fn exported_query_error_keeps_the_confirmed_job_error_reason() {
+fn a_query_error_keeps_the_job_error_reason() {
     let reference = json!({"projectId": "fixture-project", "jobId": "failed-job", "location": "EU"});
     let (endpoint, requests) = capture_requests(vec![
         (
@@ -94,7 +94,7 @@ fn exported_query_error_keeps_the_confirmed_job_error_reason() {
 /// The option set before ConnectionInit must reach GetObjects through the exported API, stay
 /// local to that connection, and switch back to pattern matching when disabled after Init.
 #[test]
-fn exported_get_objects_accepts_disable_wildcards_before_and_after_init() {
+fn get_objects_accepts_disable_wildcards() {
     let (endpoint, requests) = capture_requests(vec![(400, error_body("invalid", "Invalid project ID supplied"))]);
     let database = anonymous_database_at(&endpoint);
     let key = crate::options::BigQueryConnectionOption::GetObjectsDisableWildcards;
@@ -130,7 +130,7 @@ fn exported_get_objects_accepts_disable_wildcards_before_and_after_init() {
 /// Exercise the real REST producer and C Stream importer together: a result with no batches
 /// still has fields and metadata, both before and after EOF.
 #[test]
-fn exported_empty_rest_result_preserves_schema_through_eof() {
+fn an_empty_rest_result_keeps_its_schema() {
     let (endpoint, requests) = capture_requests(vec![completed_job(
         "empty-query",
         json!({
@@ -159,7 +159,7 @@ fn exported_empty_rest_result_preserves_schema_through_eof() {
 /// A setup error must cross the ADBC boundary as an error, with no usable result published.
 /// Reusing the same statement also checks that failed setup leaves execution state usable.
 #[test]
-fn exported_rest_schema_failure_is_reported_and_statement_recovers() {
+fn a_statement_recovers_from_a_schema_failure() {
     let (endpoint, requests) = capture_requests(vec![
         completed_job("schema-failure", json!({"statementType": "SELECT", "totalRows": "0"})),
         completed_job(
@@ -240,7 +240,7 @@ fn exported_driver_database_options_round_trip() {
 }
 
 #[test]
-fn exported_driver_option_getters_report_type_mismatches_as_not_found() {
+fn option_type_mismatches_are_not_found() {
     let database = anonymous_database();
     let mut statement = database.new_connection().unwrap().new_statement().unwrap();
 
