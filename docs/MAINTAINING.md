@@ -31,7 +31,10 @@ A wheel built this way on Linux needs the C library version of your machine or a
 2. In the [changelog](../CHANGELOG.md), move the unreleased entries under a `## [X.Y.Z]` heading.
    The text up to the next version becomes the release notes on GitHub, where relative links do not
    work, so use complete URLs.
-3. Push to `main` and wait until CI has passed on every platform.
+3. Push to `main` and wait until CI and the wheel jobs of the release workflow have passed on every
+   platform. CI sets `RUSTFLAGS`, which turns off the compiler flags that make the x86-64 Linux
+   library [smaller](BINARY-SIZE.md#build-options), so only the wheel jobs test a library built with
+   them.
 4. Tag the commit:
 
    ```sh

@@ -29,7 +29,9 @@ These tests need no Google account. All commands on this page run from the root 
 
 To try a change from another program, build the
 [shared library](docs/NATIVE.md#getting-the-library). `cargo build` alone builds only the Rust
-library.
+library. If you set `RUSTFLAGS`, Cargo ignores the compiler flags in
+[.cargo/config.toml](.cargo/config.toml), so on x86-64 Linux you get a larger library than the
+released one.
 
 ## Making a change
 
