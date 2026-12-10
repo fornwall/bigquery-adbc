@@ -197,6 +197,8 @@ async fn finalize(
         let context = format!("failed to finalize BigQuery ingest stream {stream} for {table_path}");
         rpc_error(&context, &source)
     })?;
+    // The answer can win over a cancel that came before it.
+    operation.check()?;
     if finalized != total_rows {
         return Err(invalid_data(format!(
             "BigQuery finalized ingest stream {stream} for {table_path} with {finalized} rows, but \
