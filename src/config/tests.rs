@@ -26,6 +26,17 @@ fn settings(configure: impl FnOnce(&mut DatabaseConfig)) -> DatabaseConfig {
     config
 }
 
+/// A runtime that is never driven, to build credentials on whose documents name real hosts: the
+/// auth library starts to refresh a token as it builds a credential, and only a driven runtime runs
+/// that refresh. A credential's HTTP client needs the crypto provider that a driver runtime installs.
+fn idle_runtime() -> tokio::runtime::Runtime {
+    crate::runtime::install_crypto_provider();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+}
+
 /// The environment variable that `gcloud`'s configuration directory is found by, and the directory
 /// below it.
 const GCLOUD_HOME: (&str, &str) = if cfg!(windows) {

@@ -1,6 +1,7 @@
 //! That every setting naming a credential destination is held to the rule in `config::endpoints`,
 //! whose own tests cover the rule itself.
 
+use futures_util::FutureExt as _;
 use serde_json::{Value, json};
 
 use super::*;
@@ -80,7 +81,7 @@ fn documents_sending_a_credential_to(url: &str) -> Vec<(String, Value)> {
 
 #[test]
 fn exchange_urls_in_a_document_are_checked() {
-    let runtime = crate::runtime::new_runtime().unwrap();
+    let runtime = idle_runtime();
     let _guard = runtime.enter();
     for (field, document) in documents_sending_a_credential_to(EVIL_URL) {
         let (_file, modes) = in_both_credential_modes("document-destinations", &document);
@@ -119,7 +120,7 @@ fn exchange_urls_in_a_document_are_checked() {
 /// A `credential_source` is the identity provider, which supplies a token, so it can be anywhere.
 #[test]
 fn documents_as_google_issues_them_are_accepted() {
-    let runtime = crate::runtime::new_runtime().unwrap();
+    let runtime = idle_runtime();
     let _guard = runtime.enter();
     let mut key = service_account_document();
     key["token_uri"] = "https://oauth2.googleapis.com/token".into();
@@ -191,7 +192,7 @@ fn a_credential_source_url_needs_a_plain_host() {
 /// `iamcredentials.{universe_domain}`. Without it, the field selects no destination.
 #[test]
 fn a_documents_universe_cannot_redirect_impersonation() {
-    let runtime = crate::runtime::new_runtime().unwrap();
+    let runtime = idle_runtime();
     let _guard = runtime.enter();
     let universe = |domain: &str| with_field(service_account_document(), "universe_domain", domain);
     for (field, document, accepted) in [
@@ -229,7 +230,7 @@ fn credentials_tell_their_universe() {
     const OTHER: &str = "apis.example";
     const DEFAULT: &str = "googleapis.com";
 
-    let runtime = crate::runtime::new_runtime().unwrap();
+    let runtime = idle_runtime();
     let _guard = runtime.enter();
     let in_universe = |document: Value, universe: &str| with_field(document, "universe_domain", universe);
     let other_key = || in_universe(service_account_document(), OTHER);
@@ -257,7 +258,10 @@ fn credentials_tell_their_universe() {
         let configured = modes.map(|settings| ClientConfiguration::build(&settings).unwrap().credentials);
         let (ambient, _) = ambient_file_credentials(&DatabaseConfig::default(), file.0.clone(), "the file").unwrap();
         for credentials in configured.into_iter().chain([ambient]) {
-            let universe = runtime.block_on(credentials.universe_domain());
+            let universe = credentials
+                .universe_domain()
+                .now_or_never()
+                .expect("a universe needing no request");
             assert_eq!(universe.as_deref().unwrap_or(DEFAULT), expected, "{document}");
         }
     }
@@ -267,7 +271,7 @@ fn credentials_tell_their_universe() {
 /// option.
 #[test]
 fn ambient_documents_are_not_checked() {
-    let runtime = crate::runtime::new_runtime().unwrap();
+    let runtime = idle_runtime();
     let _guard = runtime.enter();
     let document = with_field(authorized_user_json(), "token_uri", EVIL_URL).to_string();
     let file = TemporaryFile::new("ambient-document", &document);

@@ -20,7 +20,7 @@ fn the_execution_principal_comes_from_the_credentials() {
     const TARGET: &str = "target@data-project.iam.gserviceaccount.com";
     const OUTER: &str = "outer@data-project.iam.gserviceaccount.com";
 
-    let runtime = crate::runtime::new_runtime().unwrap();
+    let runtime = idle_runtime();
     let _guard = runtime.enter();
     let mut documents = vec![
         (service_account_json(EMAIL), Some(EMAIL)),
@@ -282,7 +282,7 @@ fn a_uri_cannot_supply_a_document_that_runs_a_command() {
 /// has to be small and regular.
 #[test]
 fn a_uri_document_reads_only_a_small_token_file() {
-    let runtime = crate::runtime::new_runtime().unwrap();
+    let runtime = idle_runtime();
     let _guard = runtime.enter();
     let at_limit = TemporaryFile::new("subject-token-at-limit", "t".repeat(FILE_LIMIT));
     let oversized = TemporaryFile::new("subject-token-oversized", "t".repeat(FILE_LIMIT + 1));
