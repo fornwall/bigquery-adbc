@@ -145,6 +145,12 @@ fn a_load_job_has_its_schema_and_job_options() {
             },
         })
     );
+
+    // Without a disposition the load replaces nothing.
+    let defaults = StatementQueryOptions::default();
+    let request = build_load_request(&defaults, &destination, &schema, ';', reference()).unwrap();
+    let body: JsonValue = serde_json::from_slice(request.body()).unwrap();
+    assert_eq!(body["configuration"]["load"]["writeDisposition"], "WRITE_EMPTY");
 }
 
 /// The seed is streamed byte for byte, and the job is polled where it runs, through a 404 while it

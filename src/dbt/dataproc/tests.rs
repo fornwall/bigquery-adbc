@@ -73,7 +73,8 @@ fn succeeded_batch() -> (u16, JsonValue) {
 fn a_serverless_model_creates_one_batch_and_waits_for_it() {
     let (endpoint, captured) = capture_requests(vec![running_batch(), running_batch(), succeeded_batch()]);
     let mut statement = submit(&endpoint, Submission::Batch, "86400");
-    set_option(&mut statement, Key::CreateBatchBatchId, "batch-42");
+    // Escaped, so that it cannot set the request ID.
+    set_option(&mut statement, Key::CreateBatchBatchId, "batch-42&requestId=x");
 
     assert_eq!(
         execute_option_only(&mut statement),
@@ -81,7 +82,7 @@ fn a_serverless_model_creates_one_batch_and_waits_for_it() {
     );
 
     let requests = captured.served(3);
-    let create = format!("POST /v1/{PARENT}/batches?batchId=batch-42&requestId=adbc_");
+    let create = format!("POST /v1/{PARENT}/batches?batchId=batch-42%26requestId%3Dx&requestId=adbc_");
     assert!(requests[0].line.starts_with(&create), "{}", requests[0].line);
     assert_eq!(
         requests[0].body,

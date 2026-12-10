@@ -93,6 +93,9 @@ fn an_answer_without_a_job_is_not_submitted_again() {
     assert!(captured[1].line.starts_with("GET "), "{}", captured[1].line);
     let job_id = captured[0].body["jobReference"]["jobId"].as_str().unwrap();
     assert!(captured[1].path().contains(job_id), "{}", captured[1].line);
+    // Without a disposition the copy replaces nothing.
+    let copy = &captured[0].body["configuration"]["copy"];
+    assert_eq!(copy["writeDisposition"], "WRITE_EMPTY");
 }
 
 #[test]
