@@ -202,9 +202,11 @@ fn a_uri_can_only_name_a_regular_credential_file() {
     };
     let pipe = TemporaryFile::pipe("uri-pipe");
     // Should an open below wait after all, this ends it, and the test fails instead of hanging.
+    let patience = Duration::from_secs(5);
+    let started = std::time::Instant::now();
     let path = pipe.0.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(30));
+        std::thread::sleep(patience);
         let _ = std::fs::OpenOptions::new().write(true).open(path);
     });
 
@@ -215,6 +217,7 @@ fn a_uri_can_only_name_a_regular_credential_file() {
     }
     // The path can come to name a pipe after it was checked.
     let error = crate::config::document::open_regular_file(&pipe.0).unwrap_err();
+    assert!(started.elapsed() < patience, "opening a pipe waited for a writer");
     assert_eq!(error.to_string(), "it is not a regular file");
 
     let key = TemporaryFile::new("uri-credential-file", service_account_json(EMAIL).to_string());

@@ -28,18 +28,18 @@ fn settings(endpoint: &str) -> DatabaseConfig {
             audience: Some(Arc::from(AUDIENCE)),
             request_url: Some(Secret::from(format!("{endpoint}/oauth?api_key=url-secret"))),
             request_data: Some(Secret::from(REQUEST_DATA)),
+            token_url: Some(Arc::from(format!("{endpoint}/sts"))),
             ..Default::default()
         },
         ..Default::default()
     }
 }
 
-fn credentials(settings: &DatabaseConfig, endpoint: &str) -> Credentials {
+fn credentials(settings: &DatabaseConfig) -> Credentials {
     token_exchange(
         external_account_builder(settings)
             .unwrap()
             .0
-            .with_token_url(format!("{endpoint}/sts"))
             .with_retry_policy(NeverRetry)
             .build()
             .unwrap(),
@@ -51,7 +51,7 @@ fn credentials(settings: &DatabaseConfig, endpoint: &str) -> Credentials {
 
 /// The failed first token of a credential whose identity provider and STS are both `endpoint`.
 async fn mint_failure(endpoint: &str) -> CredentialsError {
-    credentials(&settings(endpoint), endpoint)
+    credentials(&settings(endpoint))
         .headers(Extensions::new())
         .await
         .unwrap_err()
@@ -100,7 +100,7 @@ fn the_form_is_posted_and_the_token_shared() {
             Arc::from("https://www.googleapis.com/auth/bigquery"),
             Arc::from("https://www.googleapis.com/auth/drive"),
         ];
-        let credentials = credentials(&settings, &endpoint);
+        let credentials = credentials(&settings);
         let CacheableResource::New { entity_tag, data } = credentials.headers(Extensions::new()).await.unwrap() else {
             panic!("first headers must be new")
         };
@@ -155,22 +155,27 @@ fn malformed_urls_are_refused_but_not_echoed() {
     }
     assert!(parse_request_url("https://idp.example/token?secret=value", false).is_ok());
     assert!(parse_request_url("http://127.0.0.1/token", true).is_ok());
-    for principal in [
-        "test@example.iam.gserviceaccount.com",
-        "test%40example.iam.gserviceaccount.com",
-        "123456789",
+    // The principal has to decode to a plain name: a `/`, `?`, `#` or `%` would change an IAM URL.
+    for (principal, accepted) in [
+        ("test@example.iam.gserviceaccount.com", true),
+        ("test%40example.iam.gserviceaccount.com", true),
+        ("123456789", true),
+        ("", false),
+        ("a%2Fb", false),
+        ("a%3Fb", false),
+        ("a%23b", false),
+        ("a%25b", false),
     ] {
         let url = format!(
             "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/{principal}:generateAccessToken"
         );
-        assert_eq!(impersonation_principal(&url).unwrap().0, principal);
+        let found = impersonation_principal(&url).map(|(found, _)| found);
+        assert_eq!(found, accepted.then_some(principal));
     }
     for url in [
         "http://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/test:generateAccessToken",
         "https://evil.example/v1/projects/-/serviceAccounts/test:generateAccessToken",
-        "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/:generateAccessToken",
         "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/test:generateAccessToken?secret",
-        "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/a%2Fb:generateAccessToken",
         // An upper-case letter before a non-ASCII one would panic a debug build's parser.
         "https://IAMCREDENTIALS.GOOGLEAPI\u{ff33}.COM/v1/projects/-/serviceAccounts/test:generateAccessToken",
     ] {
@@ -191,7 +196,7 @@ fn bad_responses_are_refused_but_not_echoed() {
     ] {
         let (endpoint, server) = capture_requests(vec![(status, response)]);
         runtime.block_on(async {
-            let credentials = credentials(&settings(&endpoint), &endpoint);
+            let credentials = credentials(&settings(&endpoint));
             let error = credentials.headers(Extensions::new()).await.unwrap_err();
             let rendered = format!("{error:?} {error}");
             for secret in [
@@ -316,7 +321,6 @@ fn a_transient_provider_failure_is_retried() {
         let credentials = external_account_builder(&settings(&endpoint))
             .unwrap()
             .0
-            .with_token_url(format!("{endpoint}/sts"))
             .with_backoff_policy(backoff)
             .build()
             .unwrap();
@@ -369,7 +373,7 @@ fn a_refresh_requests_both_tokens_again() {
         (200, refreshed),
     ]);
     crate::test_support::block_on_paused_clock(async {
-        let credentials = credentials(&settings(&endpoint), &endpoint);
+        let credentials = credentials(&settings(&endpoint));
         let CacheableResource::New { entity_tag, data } = credentials.headers(Extensions::new()).await.unwrap() else {
             panic!("expected initial headers")
         };
@@ -415,7 +419,7 @@ fn the_token_exchange_names_the_token_type_and_scopes() {
         settings.impersonation.scopes = vec![Arc::from(BIGQUERY)];
         settings.impersonation.target_principal = target.map(Arc::from);
         runtime.block_on(async {
-            let credentials = credentials(&settings, &endpoint);
+            let credentials = credentials(&settings);
             credentials.headers(Extensions::new()).await.unwrap();
         });
         let requests = server.served(2);
@@ -424,4 +428,26 @@ fn the_token_exchange_names_the_token_type_and_scopes() {
         assert_eq!(fields["subject_token_type"], SUBJECT_TOKEN_TYPES[1]);
         assert_eq!(fields["scope"], expected, "{scopes:?} {target:?}");
     }
+}
+
+/// With `bigquery.auth.external_account.impersonation_url`, the federated token only has to ask IAM
+/// for the service account's, so STS is asked for the IAM scope instead of the configured ones.
+/// IAM is Google's host, so STS refuses here before it would be reached.
+#[test]
+fn an_impersonating_exchange_asks_for_the_iam_scope() {
+    let (endpoint, server) = capture_requests(vec![
+        ok(json!({"access_token": "idp.jwt-token"})),
+        (400, json!({"error": "invalid_grant"})),
+    ]);
+    let mut settings = settings(&endpoint);
+    settings.scopes = vec![Arc::from("https://www.googleapis.com/auth/drive")];
+    settings.external_account.impersonation_url = Some(Arc::from(crate::test_support::credentials::IMPERSONATION_URL));
+    crate::runtime::new_runtime().unwrap().block_on(async {
+        credentials(&settings).headers(Extensions::new()).await.unwrap_err();
+    });
+    let requests = server.served(2);
+    assert_eq!(
+        form_fields(&requests[1])["scope"],
+        "https://www.googleapis.com/auth/iam"
+    );
 }

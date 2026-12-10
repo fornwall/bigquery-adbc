@@ -106,6 +106,7 @@ fn impersonation_succeeds_once_it_is_granted() {
     ]);
     let mut settings = json_credentials(impersonated_document(&endpoint));
     settings.allow_untrusted_endpoint = true;
+    settings.scopes = vec![Arc::from("https://www.googleapis.com/auth/drive")];
     let runtime = crate::runtime::new_runtime().unwrap();
     let configuration = {
         let _guard = runtime.enter();
@@ -118,25 +119,30 @@ fn impersonation_succeeds_once_it_is_granted() {
         panic!("expected new headers");
     };
     assert_eq!(data[http::header::AUTHORIZATION], "Bearer target-token");
-    let paths: Vec<_> = server
-        .served(4)
-        .iter()
-        .map(|request| request.path().to_owned())
-        .collect();
+    let requests = server.served(4);
+    let paths: Vec<_> = requests.iter().map(|request| request.path()).collect();
     let iam = "/v1/projects/-/serviceAccounts/target@example.com:generateAccessToken";
     assert_eq!(paths, ["/token", iam, "/token", iam]);
+    // The token is for the configured scopes.
+    assert_eq!(
+        requests[3].body["scope"],
+        serde_json::json!(["https://www.googleapis.com/auth/drive"])
+    );
 }
 
-/// `generateAccessToken` takes each delegate as `projects/-/serviceAccounts/{email}` and IAM
-/// refuses a bare email, which is what the option carries; upstream sends delegates verbatim.
+/// `generateAccessToken` is asked for the scopes, and takes each delegate as
+/// `projects/-/serviceAccounts/{email}`: IAM refuses a bare email, which is what the option
+/// carries, and upstream sends delegates verbatim. Requests with the token name the quota project.
 #[test]
-fn delegates_are_sent_as_resource_names() {
+fn impersonation_options_are_sent() {
     let (endpoint, server) = crate::test_support::http::capture_requests(vec![
         token_grant("source-token"),
         ok(serde_json::json!({"accessToken": "target-token", "expireTime": "2099-01-01T00:00:00Z"})),
     ]);
     let settings = settings(|config| {
         config.impersonation.delegates = vec![Arc::from("first@example.com"), Arc::from("second@example.com")];
+        config.impersonation.scopes = vec![Arc::from("https://www.googleapis.com/auth/drive")];
+        config.quota_project = ProjectIdentifier::try_new("quota-project");
     });
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
@@ -146,7 +152,11 @@ fn delegates_are_sent_as_resource_names() {
     )
     .build()
     .unwrap();
-    runtime.block_on(credentials.headers(http::Extensions::new())).unwrap();
+    let headers = runtime.block_on(credentials.headers(http::Extensions::new())).unwrap();
+    let google_cloud_auth::credentials::CacheableResource::New { data, .. } = headers else {
+        panic!("expected new headers");
+    };
+    assert_eq!(data["x-goog-user-project"], "quota-project");
 
     let requests = server.join().unwrap();
     assert_eq!(
@@ -155,6 +165,10 @@ fn delegates_are_sent_as_resource_names() {
             "projects/-/serviceAccounts/first@example.com",
             "projects/-/serviceAccounts/second@example.com",
         ])
+    );
+    assert_eq!(
+        requests[1].body["scope"],
+        serde_json::json!(["https://www.googleapis.com/auth/drive"])
     );
 }
 
