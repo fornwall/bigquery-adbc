@@ -30,10 +30,6 @@ enum State {
     ManualStarting,
     ManualActive {
         session_id: Arc<str>,
-        /// Whether a statement besides the one that began the transaction has been handed it.
-        /// Until then, that statement's first query is the only one that can run in the
-        /// transaction: every other query that is not a dry run takes it from `begin_query`.
-        joined: bool,
         /// A query may have ended the transaction, but its outcome could not be checked.
         uncertain: bool,
     },
@@ -82,7 +78,6 @@ impl Transition<'_> {
     pub(crate) fn active(self, session_id: Arc<str>) -> Result<()> {
         self.enter(State::ManualActive {
             session_id,
-            joined: false,
             uncertain: false,
         })
     }
@@ -179,13 +174,17 @@ impl TransactionState {
         match &mut *state {
             State::Autocommit => Ok(QueryTransaction::Autocommit),
             State::ManualActive { uncertain: true, .. } => Err(uncertain_transaction()),
-            State::ManualActive { session_id, joined, .. } => {
-                *joined = true;
-                Ok(QueryTransaction::Active(session_id.clone()))
-            }
+            State::ManualActive { session_id, .. } => Ok(QueryTransaction::Active(session_id.clone())),
             State::ManualIdle(session_id) => {
                 let session_id = session_id.take();
-                Ok(QueryTransaction::Start(session_id, self.starting(state)))
+                *state = State::ManualStarting;
+                let starting = Transition {
+                    owner: self,
+                    // Whether the session survived an interrupted start is unknown, so it is not
+                    // reused.
+                    on_drop: Some(State::ManualIdle(None)),
+                };
+                Ok(QueryTransaction::Start(session_id, starting))
             }
             State::ManualStarting | State::ManualFinishing => Err(transition_in_progress()),
             State::Released => Err(connection_released()),
@@ -232,32 +231,6 @@ impl TransactionState {
         forgotten
     }
 
-    /// Moves the transaction active in `ended` back to starting, after BigQuery refused the first
-    /// query of the statement that began it because the session had ended. `None` once another
-    /// statement has been handed the transaction, which then ended with whatever it ran.
-    fn begin_replacing(&self, ended: &str) -> Option<Transition<'_>> {
-        let state = self.state();
-        let State::ManualActive {
-            session_id,
-            joined: false,
-            ..
-        } = &*state
-        else {
-            return None;
-        };
-        (**session_id == *ended).then(|| self.starting(state))
-    }
-
-    /// Marks a transaction as starting. An interrupted start settles idle without a session:
-    /// whether the session survived it is unknown, so it is not reused.
-    fn starting(&self, mut state: MutexGuard<'_, State>) -> Transition<'_> {
-        *state = State::ManualStarting;
-        Transition {
-            owner: self,
-            on_drop: Some(State::ManualIdle(None)),
-        }
-    }
-
     pub(crate) fn begin_finish(&self, action: FinishAction) -> Result<FinishTransaction<'_>> {
         let mut state = self.state();
         match &mut *state {
@@ -279,9 +252,8 @@ impl TransactionState {
                 Ok(FinishTransaction::Idle(session_id))
             }
             State::ManualIdle(_) => Ok(FinishTransaction::Idle(None)),
-            State::ManualActive { session_id, joined, .. } => {
+            State::ManualActive { session_id, .. } => {
                 let session_id = session_id.clone();
-                *joined = true;
                 let finish = Transition {
                     owner: self,
                     on_drop: Some(std::mem::replace(&mut *state, State::ManualFinishing)),
@@ -472,23 +444,6 @@ pub(crate) fn execution_session(context: StatementQueryContext<'_>) -> Result<Op
         QueryTransaction::Active(session_id) => Ok(Some(session_id)),
         QueryTransaction::Start(previous_session_id, start) => begin(context, start, previous_session_id).map(Some),
     }
-}
-
-/// Begins the transaction again in a new session after BigQuery refused the first query of the
-/// statement that began it, because its session `ended` in between (BigQuery ends a session
-/// asynchronously). The transaction then held only its `BEGIN`, which ended with the session, so
-/// the statement can run in the new one instead. `None` once another statement has been handed
-/// the transaction.
-pub(crate) fn begin_again(context: StatementQueryContext<'_>, ended: &str) -> Result<Option<Arc<str>>> {
-    let Some(start) = context.transaction.begin_replacing(ended) else {
-        return Ok(None);
-    };
-    diag!(
-        Warn,
-        "the BigQuery session ended right after the transaction began in it; beginning the \
-         transaction again in a new session"
-    );
-    begin(context, start, None).map(Some)
 }
 
 /// Completes `starting` with a transaction begun by [`start`].

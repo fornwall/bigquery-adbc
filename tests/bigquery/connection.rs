@@ -234,20 +234,16 @@ fn an_ended_session_is_replaced() {
     assert_ne!(second, first);
     connection.commit().unwrap();
 
-    // Without a dry run first, `BEGIN` goes to the ended session. BigQuery refuses it, or accepts
-    // it just before ending the session and refuses the statement after it; either way the
-    // transaction begins in a new session. Until the session ends, both run in it, and the
-    // session may end before the commit, which then reports the transaction lost.
+    // Without a dry run first, `BEGIN` goes to the ended session, which BigQuery refuses, and the
+    // transaction begins in a new one.
     abort(&second);
-    wait_until(|| {
-        if read_single_string(&mut statement) != second {
-            return true;
-        }
-        if let Err(failure) = connection.commit() {
-            assert!(failure.message.contains("has expired"), "{failure}");
-        }
-        false
-    });
+    // The view lists a session with a delay, so a missing row does not mean that it ended.
+    let ended = format!(
+        "SELECT COUNT(*) FROM `region-us`.INFORMATION_SCHEMA.SESSIONS_BY_USER \
+         WHERE session_id = '{second}' AND NOT is_active"
+    );
+    wait_until(|| query_i64(&mut connect(project()), &ended) == 1);
+    assert_ne!(read_single_string(&mut statement), second);
     connection.commit().unwrap();
 }
 

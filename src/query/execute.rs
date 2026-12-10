@@ -20,7 +20,7 @@ use crate::rest::jobs::{JobClient, JobReference, QueryAnswer};
 use crate::rest::json::decode_json;
 use crate::rest::model::ErrorProto;
 use crate::runtime::SharedRuntime;
-use crate::transaction::{begin_again, no_active_transaction, session_expired};
+use crate::transaction::{no_active_transaction, session_expired};
 
 use super::request::{QueryIdentity, QueryPlan, ResultMode};
 use super::response::{JobResponse, QueryMetadata, QueryPage, QueryResponse, decode_response};
@@ -54,42 +54,24 @@ pub(super) fn execute_statement(
         session_id: context.session_id,
     };
     let mut plan = QueryPlan::new(scope, sql.clone(), parameters, context.options, results)?;
-    let outcome = execute_in_session(context, &mut plan);
-    let (ended, failure) = match (context.session_id, outcome) {
-        (Some(ended), Err(failure)) if session_expired(&failure) => (ended, failure),
-        // The caller's COMMIT may have ended the transaction even if its answer was lost.
-        (Some(ended), Err(failure)) if no_active_transaction(&failure) => {
-            context.transaction.ended_by_statement(ended);
-            return Err(failure);
-        }
+    let (session_id, failure) = match (context.session_id, execute_in_session(context, &mut plan)) {
+        (Some(session_id), Err(failure)) => (session_id, failure),
         (_, outcome) => return outcome,
     };
-    let session_id = if context.options.dry_run {
-        // A dry run in the idle session a committed transaction left fails once BigQuery has
-        // ended that session, though it describes the statement as well outside it.
-        if !context.transaction.forget_ended_session(ended) {
-            return Err(failure);
-        }
-        None
-    } else {
-        // The statement that began the transaction can find its session ended right after the
-        // `BEGIN` (see `begin_again`). Only BigQuery's refusal (`resourcesExceeded`) proves none
-        // of the statement ran: a script the session's end stopped partway fails with the same
-        // message as `invalidQuery`, and may have committed.
-        if failure_reason(&failure) != Some("resourcesExceeded") {
-            return Err(failure);
-        }
-        let Some(session_id) = begin_again(context, ended)? else {
-            return Err(failure);
-        };
-        if let Some(progress) = context.progress {
-            progress.restart_job();
-        }
-        Some(session_id)
-    };
-    plan.reissue();
-    plan.session_id = session_id;
-    execute_in_session(context, &mut plan)
+    if no_active_transaction(&failure) {
+        // The caller's COMMIT may have ended the transaction even if its answer was lost.
+        context.transaction.ended_by_statement(session_id);
+    } else if context.options.dry_run
+        && session_expired(&failure)
+        && context.transaction.forget_ended_session(session_id)
+    {
+        // The idle session a committed transaction left has ended, and the dry run describes the
+        // statement as well outside it.
+        plan.reissue();
+        plan.session_id = None;
+        return execute_in_session(context, &mut plan);
+    }
+    Err(failure)
 }
 
 fn execute_in_session(context: StatementQueryContext<'_>, plan: &mut QueryPlan) -> Result<CompletedQuery> {
@@ -133,18 +115,29 @@ fn execute_in_session(context: StatementQueryContext<'_>, plan: &mut QueryPlan) 
             QueryFailure::Rejected(_) => !may_end_transaction(&plan.sql),
             QueryFailure::Job(job) => job.atomic || !may_end_transaction(&plan.sql),
         };
+        let answered = !matches!(&failure, QueryFailure::Request(_));
         let mut failure = explain_job_timeout(failure.into_error(execution.what), plan.options.job_timeout_ms);
         let not_created = failure
             .details
             .iter()
             .flatten()
             .any(|(key, value)| key == crate::error::DETAIL_JOB_VERDICT && value == b"not_created");
-        if let Some(session_id) = &session_id
-            && !still_open
-            && !not_created
-            && !session_expired(&failure)
-            && !no_active_transaction(&failure)
-        {
+        let Some(session_id) = &session_id else {
+            return failure;
+        };
+        if session_expired(&failure) {
+            // BigQuery refuses a query in an ended session as `resourcesExceeded`. It reports a
+            // script that the session's end stopped partway, and that may have committed, with the
+            // same message as `invalidQuery`.
+            if (answered || not_created) && failure_reason(&failure) == Some("resourcesExceeded") {
+                append_remedy(
+                    &mut failure,
+                    "the session ended before this query ran, which rolled the transaction back; \
+                     call rollback, which reports the same, and then run the whole transaction \
+                     again",
+                );
+            }
+        } else if !still_open && !not_created && !no_active_transaction(&failure) {
             context.transaction.mark_uncertain(session_id);
             append_remedy(
                 &mut failure,

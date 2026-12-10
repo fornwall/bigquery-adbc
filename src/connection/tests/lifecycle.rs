@@ -337,122 +337,105 @@ fn an_expired_session_is_replaced_at_begin() {
     );
 }
 
-/// BigQuery ends a session asynchronously, so it can accept the next transaction's `BEGIN` in a
-/// session it is ending and then refuse the statement that sent it. That transaction held nothing,
-/// so the statement begins it again in a new session and runs there, once, as a new request.
+/// BigQuery ends a session asynchronously, so it can accept a transaction's `BEGIN` and then refuse
+/// the statement that sent it. The statement is not run again. Its error says that nothing ran, the
+/// commit or rollback that the caller owes reports the lost transaction, and the next statement
+/// begins one in a new session.
 #[test]
-fn a_first_statement_moves_to_a_new_session() {
-    let (mut connection, requests) = connection_with_open_transaction_then(
-        [
-            vec![(200, complete()), (200, complete()), (400, session_expired())],
-            a_fresh_session(),
-        ]
-        .concat(),
-    );
-    connection.commit().unwrap();
-    execute(&mut connection, "INSERT dataset.table VALUES (43)").unwrap();
-    drop(connection);
+fn a_session_that_ends_after_begin_fails_the_statement() {
+    for finish in ["COMMIT", "ROLLBACK"] {
+        let ended = (400, session_expired());
+        let (mut connection, requests) = connection_with_open_transaction_then(
+            [
+                vec![
+                    (200, complete()),
+                    (200, complete()),
+                    ended.clone(),
+                    ended.clone(),
+                    ended,
+                ],
+                a_fresh_session(),
+            ]
+            .concat(),
+        );
+        connection.commit().unwrap();
+        let failure = execute(&mut connection, "INSERT dataset.table VALUES (43)").unwrap_err();
+        assert_message(
+            &failure,
+            &[
+                "has expired",
+                "ended before this query ran",
+                "run the whole transaction again",
+            ],
+        );
+        let lost = if finish == "COMMIT" {
+            connection.commit()
+        } else {
+            connection.rollback()
+        }
+        .unwrap_err();
+        assert_failure(
+            &lost,
+            Status::InvalidState,
+            &[
+                "its session expired, which rolled it back",
+                "next statement starts a new transaction",
+            ],
+        );
+        execute(&mut connection, "INSERT dataset.table VALUES (43)").unwrap();
+        drop(connection);
 
-    let requests = requests.join().unwrap();
-    assert_eq!(
-        statements(&requests),
-        [
-            "BEGIN TRANSACTION",
-            "INSERT dataset.table VALUES (42)",
-            "COMMIT TRANSACTION",
-            "BEGIN TRANSACTION",
-            "INSERT dataset.table VALUES (43)",
-            "BEGIN TRANSACTION",
-            "INSERT dataset.table VALUES (43)",
-            "ROLLBACK TRANSACTION",
-            "CALL BQ.ABORT_SESSION('fresh-session')",
-        ]
-    );
-    let session = |index: usize| requests[index].connection_properties()[0]["value"].clone();
-    assert_eq!(session(4), "mock-session");
-    assert!(creates_a_session(&requests[5]));
-    assert_eq!(session(6), "fresh-session");
-    assert_ne!(requests[4].body["requestId"], requests[6].body["requestId"]);
-}
-
-/// A statement after the one that began the transaction may follow work BigQuery ended with the
-/// session, so its refusal reports the lost transaction instead of running again.
-#[test]
-fn a_later_statement_is_not_run_again() {
-    let (mut connection, requests) =
-        connection_with_open_transaction_then(vec![(400, session_expired()), (200, complete()), (200, complete())]);
-    let failure = execute(&mut connection, "INSERT dataset.table VALUES (43)").unwrap_err();
-    assert_message(&failure, &["has expired and is no longer available"]);
-    drop(connection);
-    assert_sql_after_preamble(
-        requests,
-        &[
-            "INSERT dataset.table VALUES (43)",
-            "ROLLBACK TRANSACTION",
-            "CALL BQ.ABORT_SESSION('mock-session')",
-        ],
-    );
-}
-
-/// Runs `sql` as the first statement of the transaction after the preamble's committed one,
-/// binding `parameters` if given, and expects it to fail as `refusal` answers it; the BEGIN in
-/// the previous session succeeds, and with a binding so does the first row. Returns the failure
-/// and the SQL of every request, the release's included.
-fn first_statement_refused(
-    sql: &str,
-    parameters: Option<Vec<i64>>,
-    refusal: serde_json::Value,
-) -> (adbc_core::error::Error, Vec<String>) {
-    let mut responses = vec![(200, complete()), (200, complete())];
-    if parameters.is_some() {
-        responses.push((200, complete()));
+        assert_sql_after_preamble(
+            requests,
+            &[
+                "COMMIT TRANSACTION",
+                "BEGIN TRANSACTION",
+                "INSERT dataset.table VALUES (43)",
+                &format!("{finish} TRANSACTION"),
+                "CALL BQ.ABORT_SESSION('mock-session')",
+                "BEGIN TRANSACTION",
+                "INSERT dataset.table VALUES (43)",
+                "ROLLBACK TRANSACTION",
+                "CALL BQ.ABORT_SESSION('fresh-session')",
+            ],
+        );
     }
-    responses.extend([(400, refusal), (200, complete()), (200, complete())]);
-    let (mut connection, requests) = connection_with_open_transaction_then(responses);
-    connection.commit().unwrap();
-    let mut statement = connection.new_statement().unwrap();
-    statement.set_sql_query(sql).unwrap();
-    if let Some(values) = parameters {
-        let column: arrow_array::ArrayRef = std::sync::Arc::new(Int64Array::from(values));
-        let batch = arrow_array::RecordBatch::try_from_iter([("value", column)]).unwrap();
-        statement.bind(batch).unwrap();
-    }
-    let failure = statement.execute_update().unwrap_err();
-    drop(statement);
-    drop(connection);
-    let requests = requests.join().unwrap();
-    let sql = requests.iter().map(|request| request.sql().to_owned());
-    (failure, sql.collect())
 }
 
-/// Work that already ran in the transaction ended with the session, so a refusal after it is
-/// reported rather than run again: a statement's later row, and a script the session's end
-/// stopped partway, which BigQuery reports as `invalidQuery` after its earlier statements ran.
+/// Two failures with the same message do not say that nothing ran: a script that the session's end
+/// stopped partway, and a refused replay of a statement whose first answer was lost.
 #[test]
-fn work_after_earlier_work_is_not_run_again() {
+fn an_ended_session_may_have_run_the_statement() {
     let script = "INSERT dataset.table VALUES (43); COMMIT TRANSACTION";
-    let row = "INSERT dataset.table VALUES (?)";
-    for (sql, parameters, refusal, ran) in [
-        (row, Some(vec![43, 44]), session_expired(), &[row, row][..]),
+    let insert = "INSERT dataset.table VALUES (43)";
+    for (sql, answers) in [
         (
             script,
-            None,
-            error_body(
-                "invalidQuery",
-                "Session mock-session has expired and is no longer available. at [2:1]",
-            ),
-            &[script][..],
+            vec![(
+                400,
+                error_body(
+                    "invalidQuery",
+                    "Session mock-session has expired and is no longer available. at [2:1]",
+                ),
+            )],
+        ),
+        (
+            insert,
+            vec![
+                (503, error_body("backendError", "unavailable")),
+                (400, session_expired()),
+            ],
         ),
     ] {
-        let (failure, requests) = first_statement_refused(sql, parameters, refusal);
+        let sent = answers.len();
+        let (mut connection, requests) =
+            connection_with_open_transaction_then([answers, vec![(200, complete()); 2]].concat());
+        let failure = execute(&mut connection, sql).unwrap_err();
         assert_message(&failure, &["has expired and is no longer available"]);
-        let expected = [
-            &["BEGIN TRANSACTION"][..],
-            ran,
-            &["ROLLBACK TRANSACTION", "CALL BQ.ABORT_SESSION('mock-session')"],
-        ]
-        .concat();
-        assert_eq!(requests[3..], expected, "{sql}");
+        assert_message_omits(&failure, &["before this query ran"]);
+        drop(connection);
+        let cleanup = ["ROLLBACK TRANSACTION", "CALL BQ.ABORT_SESSION('mock-session')"];
+        assert_sql_after_preamble(requests, &[&vec![sql; sent][..], &cleanup].concat());
     }
 }
 

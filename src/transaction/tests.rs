@@ -284,31 +284,6 @@ fn only_the_named_idle_session_is_forgotten() {
     assert!(!state.forget_ended_session("shared-session"));
 }
 
-/// Only a transaction no statement but the one that began it was handed is begun again, and only
-/// for the session it is active in. Restored transactions count as joined.
-#[test]
-fn only_a_transaction_no_other_statement_joined_is_begun_again() {
-    let state = active_state();
-    assert!(state.begin_replacing("another-session").is_none());
-    let start = state.begin_replacing("shared-session").unwrap();
-    assert_eq!(
-        state.begin_query().unwrap_err().status,
-        Status::InvalidState,
-        "the replacement is in progress"
-    );
-    drop(start);
-    assert!(state.session_id().unwrap().is_none(), "nothing reuses it");
-
-    let joined = active_state();
-    assert!(matches!(joined.begin_query().unwrap(), QueryTransaction::Active(_)));
-    assert!(joined.begin_replacing("shared-session").is_none());
-
-    let restored = active_state();
-    let (_, finish) = finishing(&restored, FinishAction::Commit);
-    drop(finish);
-    assert!(restored.begin_replacing("shared-session").is_none());
-}
-
 /// A caller that stops waiting at the deadline for the `BEGIN` creating its session reports
 /// `TIMEOUT`, and the session BigQuery names afterwards is ended, since no caller holds it.
 #[test]
