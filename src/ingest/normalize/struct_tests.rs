@@ -46,7 +46,7 @@ fn normalize_record(record: StructArray, child_type: DataType) -> RecordBatch {
     )]));
     let batch = RecordBatch::try_new(source, vec![Arc::new(record)]).unwrap();
     let normalized = normalize_rows(batch, target, 0).unwrap();
-    let encoded = Writer::new().encode_batch(&normalized).unwrap();
+    let encoded = Writer::new().plan_batch(&normalized).unwrap().write().unwrap();
     let decoded = decode_record_batch_message(&Buffer::from(encoded), normalized.schema()).unwrap();
     assert_eq!(decoded, normalized);
     normalized

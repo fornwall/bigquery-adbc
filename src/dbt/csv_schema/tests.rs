@@ -5,8 +5,7 @@ use arrow_schema::{DataType, Field, Schema, TimeUnit};
 use serde_json::{Value as JsonValue, json};
 
 use super::load_schema;
-use crate::arrow_ipc_bigquery::encode_schema_fixture;
-use crate::test_support::arrow::bigquery_typed;
+use crate::test_support::arrow::{bigquery_typed, ipc_schema};
 use crate::types::ARROW_EXTENSION_NAME_KEY;
 
 fn field(name: &str, physical_type: DataType, logical_type: &str) -> Field {
@@ -15,7 +14,7 @@ fn field(name: &str, physical_type: DataType, logical_type: &str) -> Field {
 
 /// The load job's schema fields for a seed declaring `fields`, as the JSON the job sends.
 fn load_fields(fields: Vec<Field>) -> JsonValue {
-    let schema = load_schema(&encode_schema_fixture(&Schema::new(fields))).unwrap();
+    let schema = load_schema(&ipc_schema(&Schema::new(fields))).unwrap();
     serde_json::to_value(schema.fields).unwrap()
 }
 
@@ -135,7 +134,7 @@ fn malformed_type_parameters_are_rejected() {
         ("BIGNUMERIC(77, 38)", Status::InvalidArguments),
     ] {
         let schema = Schema::new(vec![field("value", DataType::Utf8, logical_type)]);
-        let error = load_schema(&encode_schema_fixture(&schema)).unwrap_err();
+        let error = load_schema(&ipc_schema(&schema)).unwrap_err();
         assert_eq!(error.status, status, "{logical_type}: {}", error.message);
     }
 }

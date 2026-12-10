@@ -2,10 +2,9 @@
 //!
 //! Everything encoded here was built by `Writer` from an `ArrayData` the driver already checked,
 //! so this half validates types rather than offsets: the accepted set is BigQuery's canonical
-//! Arrow layouts, widened only under `fixture` to the CSV seed's physical types.
+//! Arrow layouts.
 
-use arrow_schema::{DataType, Field as ArrowField, IntervalUnit as ArrowIntervalUnit};
-use arrow_schema::{Schema as ArrowSchema, TimeUnit as ArrowTimeUnit};
+use arrow_schema::{DataType, Field, FieldRef, IntervalUnit, Schema, TimeUnit};
 use flatbuffers::{FlatBufferBuilder, TableFinishedWIPOffset, WIPOffset};
 
 use crate::types::MAX_SCHEMA_NESTING_DEPTH;
@@ -13,19 +12,9 @@ use crate::types::MAX_SCHEMA_NESTING_DEPTH;
 use super::{FormatError, slot};
 
 /// Encode an Arrow schema as one V5 `Message` FlatBuffer (without stream framing).
-pub(crate) fn encode_schema(schema: &ArrowSchema) -> Result<Vec<u8>, FormatError> {
-    encode_schema_with(schema, false)
-}
-
-/// Encode the broader scalar schema surface accepted only by CSV seed tests.
-#[cfg(test)]
-pub(crate) fn encode_schema_fixture(schema: &ArrowSchema) -> Result<Vec<u8>, FormatError> {
-    encode_schema_with(schema, true)
-}
-
-fn encode_schema_with(schema: &ArrowSchema, fixture: bool) -> Result<Vec<u8>, FormatError> {
+pub(crate) fn encode_schema(schema: &Schema) -> Result<Vec<u8>, FormatError> {
     let mut builder = FlatBufferBuilder::new();
-    let fields = encode_fields(&mut builder, schema.fields(), fixture)?;
+    let fields = encode_fields(&mut builder, schema.fields(), 0)?;
     let metadata = encode_metadata(&mut builder, schema.metadata());
 
     let start = builder.start_table();
@@ -44,7 +33,7 @@ fn encode_schema_with(schema: &ArrowSchema, fixture: bool) -> Result<Vec<u8>, Fo
 /// `(length, null_count)` field nodes and `(offset, length)` buffers.
 ///
 /// The descriptors come from `Writer::push_source`, which makes them valid by construction.
-pub(crate) fn encode_record_batch_into(
+pub(crate) fn encode_record_batch(
     builder: &mut FlatBufferBuilder<'static>,
     row_count: i64,
     nodes: &[(i64, i64)],
@@ -60,73 +49,6 @@ pub(crate) fn encode_record_batch_into(
     builder.push_slot_always(slot::RECORD_BUFFERS, encoded_buffers);
     let batch = builder.end_table(start);
     finish_message(builder, 3, batch, body_length);
-}
-
-/// Convenience wrapper for checked metadata fixtures that do not reuse a writer.
-#[cfg(test)]
-pub(crate) fn encode_record_batch(
-    row_count: i64,
-    nodes: &[(i64, i64)],
-    buffers: &[(i64, i64)],
-    body_length: i64,
-) -> Vec<u8> {
-    let mut builder = FlatBufferBuilder::new();
-    encode_record_batch_into(&mut builder, row_count, nodes, buffers, body_length);
-    builder.finished_data().to_vec()
-}
-
-/// Builds an empty record-batch message declaring `codec` as its body compression and `counts`
-/// as its variadic buffer counts.
-///
-/// The writer never compresses, and nothing it encodes is variadic (those types are outside the
-/// BigQuery mapping), so this is the only way to reach the decoder's checks of either.
-#[cfg(test)]
-pub(crate) fn encode_empty_record_batch_fixture(codec: Option<i8>, counts: &[i64]) -> Vec<u8> {
-    let mut builder = FlatBufferBuilder::new();
-    let nodes = encode_i64_pairs(&mut builder, &[]);
-    let buffers = encode_i64_pairs(&mut builder, &[]);
-    let variadic = builder.create_vector(counts);
-    let compression = codec.map(|codec| {
-        let start = builder.start_table();
-        builder.push_slot(slot::COMPRESSION_CODEC, codec, -1_i8);
-        builder.end_table(start)
-    });
-    let start = builder.start_table();
-    builder.push_slot(slot::RECORD_LENGTH, 0_i64, -1_i64);
-    builder.push_slot_always(slot::RECORD_NODES, nodes);
-    builder.push_slot_always(slot::RECORD_BUFFERS, buffers);
-    builder.push_slot_always(slot::RECORD_VARIADIC_COUNTS, variadic);
-    if let Some(compression) = compression {
-        builder.push_slot_always(slot::RECORD_COMPRESSION, compression);
-    }
-    let batch = builder.end_table(start);
-    finish_message(&mut builder, 3, batch, 0);
-    builder.finished_data().to_vec()
-}
-
-/// Builds an empty schema message whose envelope declares a `body_length`-byte body.
-///
-/// A schema message never has one, so nothing this crate encodes can reach the reader's refusal
-/// of a schema that claims to carry body bytes.
-#[cfg(test)]
-pub(crate) fn encode_schema_with_body_fixture(body_length: i64) -> Vec<u8> {
-    let mut builder = FlatBufferBuilder::new();
-    let fields = builder.create_vector::<flatbuffers::ForwardsUOffset<TableFinishedWIPOffset>>(&[]);
-    let start = builder.start_table();
-    builder.push_slot_always(slot::SCHEMA_FIELDS, fields);
-    let schema = builder.end_table(start);
-    finish_message(&mut builder, 1, schema, body_length);
-    builder.finished_data().to_vec()
-}
-
-/// Builds the smallest checked dictionary-batch envelope for reader rejection tests.
-#[cfg(test)]
-pub(crate) fn encode_dictionary_batch_fixture() -> Vec<u8> {
-    let mut builder = FlatBufferBuilder::new();
-    let start = builder.start_table();
-    let batch = builder.end_table(start);
-    finish_message(&mut builder, 2, batch, 0);
-    builder.finished_data().to_vec()
 }
 
 fn finish_message(
@@ -163,21 +85,20 @@ fn encode_i64_pairs<'a>(
 
 fn encode_fields<'a>(
     builder: &mut FlatBufferBuilder<'a>,
-    fields: &arrow_schema::Fields,
-    fixture: bool,
+    fields: &[FieldRef],
+    depth: usize,
 ) -> Result<WIPOffset<flatbuffers::Vector<'a, flatbuffers::ForwardsUOffset<TableFinishedWIPOffset>>>, FormatError> {
     let offsets = fields
         .iter()
-        .map(|field| encode_field(builder, field, 0, fixture))
+        .map(|field| encode_field(builder, field, depth))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(builder.create_vector(&offsets))
 }
 
 fn encode_field<'a>(
     builder: &mut FlatBufferBuilder<'a>,
-    field: &ArrowField,
+    field: &Field,
     depth: usize,
-    fixture: bool,
 ) -> Result<WIPOffset<TableFinishedWIPOffset>, FormatError> {
     if depth >= MAX_SCHEMA_NESTING_DEPTH {
         return Err(FormatError::invalid(format!(
@@ -185,17 +106,13 @@ fn encode_field<'a>(
         )));
     }
     let data_type = field.data_type();
-    let (type_tag, type_table) = encode_type(builder, data_type, fixture)?;
-
-    let child_offsets = match data_type {
-        DataType::List(child) => vec![encode_field(builder, child, depth + 1, fixture)?],
-        DataType::Struct(children) => children
-            .iter()
-            .map(|child| encode_field(builder, child, depth + 1, fixture))
-            .collect::<Result<Vec<_>, _>>()?,
-        _ => Vec::new(),
+    let (type_tag, type_table) = encode_type(builder, data_type)?;
+    let children = match data_type {
+        DataType::List(child) => std::slice::from_ref(child),
+        DataType::Struct(children) => children,
+        _ => &[],
     };
-    let children = builder.create_vector(&child_offsets);
+    let children = encode_fields(builder, children, depth + 1)?;
     let metadata = encode_metadata(builder, field.metadata());
     let name = builder.create_string(field.name());
 
@@ -211,61 +128,46 @@ fn encode_field<'a>(
     Ok(builder.end_table(start))
 }
 
-/// `fixture` widens the accepted set to the CSV seed's physical types; production encoding stays
-/// restricted to BigQuery's canonical Arrow layouts.
-fn encode_type<'a>(
-    builder: &mut FlatBufferBuilder<'a>,
+fn encode_type(
+    builder: &mut FlatBufferBuilder<'_>,
     data_type: &DataType,
-    fixture: bool,
 ) -> Result<(u8, WIPOffset<TableFinishedWIPOffset>), FormatError> {
+    /// The wire's `TimeUnit.MICROSECOND`, the only precision BigQuery ingests.
+    const MICROSECOND: i16 = 2;
+
     Ok(match data_type {
-        DataType::Int8 if fixture => (2, int_table(builder, 8, true)),
-        DataType::Int16 if fixture => (2, int_table(builder, 16, true)),
-        DataType::Int32 if fixture => (2, int_table(builder, 32, true)),
-        DataType::Int64 => (2, int_table(builder, 64, true)),
-        DataType::UInt8 if fixture => (2, int_table(builder, 8, false)),
-        DataType::UInt16 if fixture => (2, int_table(builder, 16, false)),
-        DataType::UInt32 if fixture => (2, int_table(builder, 32, false)),
-        DataType::UInt64 if fixture => (2, int_table(builder, 64, false)),
-        DataType::Float16 if fixture => (3, one_i16_table(builder, 0)),
-        DataType::Float32 if fixture => (3, one_i16_table(builder, 1)),
+        DataType::Int64 => {
+            let start = builder.start_table();
+            builder.push_slot(slot::TYPE_VALUE_0, 64_i32, 0);
+            builder.push_slot(slot::TYPE_VALUE_1, true, false);
+            (2, builder.end_table(start))
+        }
         DataType::Float64 => (3, one_i16_table(builder, 2)),
         DataType::Binary => (4, empty_table(builder)),
         DataType::Utf8 => (5, empty_table(builder)),
         DataType::Boolean => (6, empty_table(builder)),
-        DataType::Decimal32(precision, scale) if fixture => (7, decimal_table(builder, *precision, *scale, 32)),
-        DataType::Decimal64(precision, scale) if fixture => (7, decimal_table(builder, *precision, *scale, 64)),
         DataType::Decimal128(precision, scale) => (7, decimal_table(builder, *precision, *scale, 128)),
         DataType::Decimal256(precision, scale) => (7, decimal_table(builder, *precision, *scale, 256)),
         DataType::Date32 => (8, one_i16_table(builder, 0)),
-        DataType::Date64 if fixture => (8, one_i16_table(builder, 1)),
-        DataType::Time32(unit) if fixture => (9, time_table(builder, *unit, 32)),
-        DataType::Time64(unit) if fixture || *unit == ArrowTimeUnit::Microsecond => (9, time_table(builder, *unit, 64)),
-        DataType::Timestamp(unit, timezone) if fixture || *unit == ArrowTimeUnit::Microsecond => {
+        DataType::Time64(TimeUnit::Microsecond) => {
+            let start = builder.start_table();
+            builder.push_slot(slot::TYPE_VALUE_0, MICROSECOND, 1);
+            builder.push_slot(slot::TYPE_VALUE_1, 64_i32, 32);
+            (9, builder.end_table(start))
+        }
+        DataType::Timestamp(TimeUnit::Microsecond, timezone) => {
             let timezone = timezone.as_ref().map(|timezone| builder.create_string(timezone));
             let start = builder.start_table();
-            builder.push_slot(slot::TYPE_VALUE_0, encode_time_unit(*unit), 0_i16);
+            builder.push_slot(slot::TYPE_VALUE_0, MICROSECOND, 0);
             if let Some(timezone) = timezone {
                 builder.push_slot_always(slot::TYPE_VALUE_1, timezone);
             }
             (10, builder.end_table(start))
         }
-        DataType::Interval(ArrowIntervalUnit::YearMonth) => (11, one_i16_table(builder, 0)),
-        DataType::Interval(ArrowIntervalUnit::DayTime) if fixture => (11, one_i16_table(builder, 1)),
-        DataType::Interval(ArrowIntervalUnit::MonthDayNano) => (11, one_i16_table(builder, 2)),
+        DataType::Interval(IntervalUnit::YearMonth) => (11, one_i16_table(builder, 0)),
+        DataType::Interval(IntervalUnit::MonthDayNano) => (11, one_i16_table(builder, 2)),
         DataType::List(_) => (12, empty_table(builder)),
         DataType::Struct(_) => (13, empty_table(builder)),
-        DataType::FixedSizeBinary(width) if fixture => {
-            let start = builder.start_table();
-            builder.push_slot(slot::TYPE_VALUE_0, *width, 0_i32);
-            (15, builder.end_table(start))
-        }
-        DataType::LargeBinary if fixture => (19, empty_table(builder)),
-        DataType::LargeUtf8 if fixture => (20, empty_table(builder)),
-        DataType::BinaryView if fixture => (23, empty_table(builder)),
-        DataType::Utf8View if fixture => (24, empty_table(builder)),
-        // Ingest normalization expands dictionaries before they reach the Storage Write encoder,
-        // which never emits dictionary batches.
         other => return Err(FormatError::Unsupported(noncanonical_type(other))),
     })
 }
@@ -278,17 +180,6 @@ pub(crate) fn noncanonical_type(data_type: &DataType) -> String {
 
 fn empty_table(builder: &mut FlatBufferBuilder<'_>) -> WIPOffset<TableFinishedWIPOffset> {
     let start = builder.start_table();
-    builder.end_table(start)
-}
-
-fn int_table(
-    builder: &mut FlatBufferBuilder<'_>,
-    bit_width: i32,
-    is_signed: bool,
-) -> WIPOffset<TableFinishedWIPOffset> {
-    let start = builder.start_table();
-    builder.push_slot(slot::TYPE_VALUE_0, bit_width, 0_i32);
-    builder.push_slot(slot::TYPE_VALUE_1, is_signed, false);
     builder.end_table(start)
 }
 
@@ -305,32 +196,11 @@ fn decimal_table(
     builder.end_table(start)
 }
 
-fn time_table(
-    builder: &mut FlatBufferBuilder<'_>,
-    unit: ArrowTimeUnit,
-    bit_width: i32,
-) -> WIPOffset<TableFinishedWIPOffset> {
-    let start = builder.start_table();
-    builder.push_slot(slot::TYPE_VALUE_0, encode_time_unit(unit), 1_i16);
-    builder.push_slot(slot::TYPE_VALUE_1, bit_width, 32_i32);
-    builder.end_table(start)
-}
-
 fn one_i16_table(builder: &mut FlatBufferBuilder<'_>, value: i16) -> WIPOffset<TableFinishedWIPOffset> {
     let start = builder.start_table();
-    // Date and Duration default this physical slot to MILLISECOND (1), while the other
-    // one-i16 tables default to zero. Storing it unconditionally is correct for all of them.
+    // The slot defaults to 1 for a date and to 0 for the others, so it is always stored.
     builder.push_slot_always(slot::TYPE_VALUE_0, value);
     builder.end_table(start)
-}
-
-fn encode_time_unit(unit: ArrowTimeUnit) -> i16 {
-    match unit {
-        ArrowTimeUnit::Second => 0,
-        ArrowTimeUnit::Millisecond => 1,
-        ArrowTimeUnit::Microsecond => 2,
-        ArrowTimeUnit::Nanosecond => 3,
-    }
 }
 
 fn encode_metadata<'a>(

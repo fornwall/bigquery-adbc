@@ -7,7 +7,6 @@ use arrow_schema::{DataType, Field, Schema};
 use serde_json::{Value as JsonValue, json};
 
 use super::{LoadOrCopyJob, decode_polled_job, decode_resolved_job, wait_for_submitted};
-use crate::arrow_ipc_bigquery::encode_schema_fixture;
 use crate::cancellation::{Operation, OperationCancelHandle};
 use crate::error::{DETAIL_JOB_ERROR_REASON, DETAIL_JOB_ID};
 use crate::options::BigQueryStatementOption as Key;
@@ -15,6 +14,7 @@ use crate::rest::jobs::{JobClient, JobReference};
 use crate::rest::retry::MAX_ATTEMPTS;
 use crate::runtime::SharedRuntime;
 use crate::test_support::UNREACHABLE_ENDPOINT;
+use crate::test_support::arrow::ipc_schema;
 use crate::test_support::cancellation::{job_client, operation_at};
 use crate::test_support::driver::{test_connection_at, unlocated_connection_at};
 use crate::test_support::errors::{assert_detail, assert_failure};
@@ -279,7 +279,7 @@ fn seed(connection: &mut BigQueryConnection, destination: &str) -> Result<(i64, 
     let schema = Schema::new(vec![Field::new("id", DataType::Int64, true)]);
     let mut statement = connection.new_statement().unwrap();
     set_option(&mut statement, Key::CsvFilepath, csv.to_str().unwrap());
-    set_option(&mut statement, Key::CsvSchema, encode_schema_fixture(&schema));
+    set_option(&mut statement, Key::CsvSchema, ipc_schema(&schema));
     set_option(&mut statement, Key::DestinationTable, destination);
     let seeded = run(statement);
     std::fs::remove_file(csv).unwrap();

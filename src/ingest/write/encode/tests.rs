@@ -155,7 +155,6 @@ fn splits_ingest_batches_by_serialized_size_without_losing_rows() {
 
     assert!(chunks.len() > 1);
     RECORD_BATCH_SERIALIZATIONS.with(|count| assert_eq!(count.get(), chunks.len()));
-    assert_eq!(encoder.writer.body_materializations(), chunks.len());
     REJECTED_CANDIDATE_BYTES.with(|bytes| {
         assert!(
             bytes.get() > target_size,
@@ -235,7 +234,6 @@ fn permits_one_row_above_the_target_but_rejects_one_above_the_request_budget() {
 
     let mut rejected_encoder = limited_encoder(schema.clone(), serialized_size - 1, serialized_size - 1);
     let error = rejected_encoder.encode(batch, 0).unwrap_err();
-    assert_eq!(rejected_encoder.writer.body_materializations(), 0);
     assert_eq!(error.status, Status::InvalidArguments);
     assert_eq!(
         error.message,

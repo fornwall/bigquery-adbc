@@ -782,12 +782,11 @@ async fn next_message(body: &mut RecvStream, buffer: &mut Vec<u8>) -> Option<Vec
 /// message the session declares, then one record batch message per response.
 pub(crate) fn ipc_messages(schema: &Schema, batches: &[RecordBatch]) -> (Vec<u8>, Vec<Vec<u8>>) {
     let mut writer = Writer::new();
-    let schema_message = encode_schema(schema).unwrap();
     let batch_messages = batches
         .iter()
-        .map(|batch| writer.encode_batch(batch).unwrap())
+        .map(|batch| writer.plan_batch(batch).unwrap().write().unwrap())
         .collect();
-    (schema_message, batch_messages)
+    (encode_schema(schema).unwrap(), batch_messages)
 }
 
 /// Counts the rows in one `schema ++ batch` Arrow IPC pair.

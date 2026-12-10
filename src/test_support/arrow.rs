@@ -1,12 +1,13 @@
-//! Downcast helpers for the Arrow arrays a reader under test produced, and the `BIGQUERY:type`
-//! annotation tests put on the fields they feed in.
+//! Downcast helpers for the Arrow arrays a reader under test produced, and the annotated fields
+//! and serialized schemas tests feed in.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow_array::types::DecimalType;
 use arrow_array::{Array, ArrayRef, ListArray, PrimitiveArray, StringArray, StructArray};
-use arrow_schema::{DataType, Field, Fields};
+use arrow_ipc::writer::StreamWriter;
+use arrow_schema::{DataType, Field, Fields, Schema};
 
 use crate::metadata;
 
@@ -65,6 +66,11 @@ pub(crate) fn range_bounds(data_type: DataType) -> Fields {
 /// `field` carrying the `BIGQUERY:type` annotation that names its GoogleSQL type.
 pub(crate) fn bigquery_typed(field: Field, rich_type: impl Into<String>) -> Field {
     field.with_metadata(HashMap::from([(metadata::TYPE.to_owned(), rich_type.into())]))
+}
+
+/// The Arrow IPC stream of `schema` without batches, which is how dbt passes a CSV seed's schema.
+pub(crate) fn ipc_schema(schema: &Schema) -> Vec<u8> {
+    StreamWriter::try_new(Vec::new(), schema).unwrap().into_inner().unwrap()
 }
 
 #[test]

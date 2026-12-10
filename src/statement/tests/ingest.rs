@@ -178,7 +178,7 @@ fn the_ingest_target_falls_back_to_the_statement_defaults() {
 #[test]
 fn a_dry_run_csv_seed_validates_the_schema_without_reading_the_seed() {
     let schema = Schema::new(vec![bigquery_typed(Field::new("id", DataType::Utf8, true), "int64")]);
-    let encoded_schema = encode_schema_fixture(&schema);
+    let encoded_schema = ipc_schema(&schema);
 
     let directory = std::env::temp_dir().join(format!("bigquery-adbc-seed-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();

@@ -223,9 +223,7 @@ fn option_sample(option: BqOption) -> OptionValue {
         BqOption::GetDatasetLocation => r#"{"project":"fixture-project","dataset":"raw"}"#.into(),
         BqOption::CsvDelimiter => ";".into(),
         BqOption::CsvFilepath => "/tmp/seed.csv".into(),
-        BqOption::CsvSchema => {
-            encode_schema_fixture(&Schema::new(vec![Field::new("id", DataType::Int64, true)])).into()
-        }
+        BqOption::CsvSchema => ipc_schema(&Schema::new(vec![Field::new("id", DataType::Int64, true)])).into(),
         BqOption::DataprocComputeRegion | BqOption::NotebookExecuteJobRegion => "europe-west1".into(),
         BqOption::DataprocPoolingTimeout => 30.into(),
         BqOption::DataprocProject => "dataproc-project".into(),
@@ -543,7 +541,7 @@ fn dbt_statement_options_round_trip() {
 #[test]
 fn dbt_csv_seed_options_round_trip_and_switch_operations_cleanly() {
     let schema = Schema::new(vec![bigquery_typed(Field::new("id", DataType::Utf8, true), "int64")]);
-    let encoded_schema = encode_schema_fixture(&schema);
+    let encoded_schema = ipc_schema(&schema);
 
     let mut statement = test_statement();
     set_option(&mut statement, BqOption::DestinationTable, "seed_dataset.seed_table");

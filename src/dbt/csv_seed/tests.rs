@@ -8,7 +8,6 @@ use arrow_schema::{DataType, Field, Schema};
 use serde_json::{Value as JsonValue, json};
 
 use super::{CsvSeedOptions, build_load_request, open_seed, submit_csv_load};
-use crate::arrow_ipc_bigquery::encode_schema_fixture;
 use crate::cancellation::{Cancellation, Operation, OperationCancelHandle};
 use crate::error::{DETAIL_JOB_ID, DETAIL_JOB_VERDICT};
 use crate::options::{CreateDisposition, WriteDisposition};
@@ -21,6 +20,7 @@ use crate::rest::retry::MAX_ATTEMPTS;
 use crate::rest::upload::{RequestBody, multipart_related, multipart_related_file};
 use crate::runtime::{SharedRuntime, new_runtime};
 use crate::test_support::UNREACHABLE_ENDPOINT;
+use crate::test_support::arrow::ipc_schema;
 use crate::test_support::cancellation::operation_at;
 use crate::test_support::errors::{assert_detail, assert_failure, assert_message, assert_message_omits};
 use crate::test_support::http::{
@@ -398,13 +398,13 @@ fn delimiter_and_schema_are_validated_when_set() {
             &["adbc.bigquery.ingest.csv_delimiter"],
         );
     }
-    for encoded in [b"not IPC".to_vec(), encode_schema_fixture(&Schema::empty())] {
+    for encoded in [b"not IPC".to_vec(), ipc_schema(&Schema::empty())] {
         assert_eq!(
             options.set_schema(encoded).unwrap_err().status,
             Status::InvalidArguments
         );
     }
-    let schema = encode_schema_fixture(&Schema::new(vec![Field::new("id", DataType::Int64, true)]));
+    let schema = ipc_schema(&Schema::new(vec![Field::new("id", DataType::Int64, true)]));
     options.set_schema(schema.clone()).unwrap();
     assert_eq!(options.encoded_schema(), Some(schema.as_slice()));
     options.set_schema(Vec::new()).unwrap();

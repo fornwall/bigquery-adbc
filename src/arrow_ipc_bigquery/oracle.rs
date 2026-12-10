@@ -5,24 +5,60 @@
 //! `arrow-ipc` in both directions for every Arrow type used by BigQuery Storage Read and Storage
 //! Write. `arrow-ipc` is a dev-dependency and is excluded from the shipped driver.
 
-use std::io::Cursor;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow_array::builder::{Int64Builder, ListBuilder};
+use arrow_array::types::IntervalDayTimeType;
 use arrow_array::{
     Array, ArrayRef, BinaryArray, BooleanArray, Date32Array, Decimal128Array, Decimal256Array, Float64Array,
-    Int64Array, IntervalMonthDayNanoArray, IntervalYearMonthArray, ListArray, RecordBatch, StringArray, StructArray,
-    Time64MicrosecondArray, TimestampMicrosecondArray,
+    Int64Array, IntervalDayTimeArray, IntervalMonthDayNanoArray, IntervalYearMonthArray, ListArray, RecordBatch,
+    StringArray, StructArray, Time64MicrosecondArray, TimestampMicrosecondArray,
 };
-use arrow_buffer::{Buffer, IntervalMonthDayNano, NullBuffer, OffsetBuffer, i256};
+use arrow_buffer::{Buffer, IntervalDayTime, IntervalMonthDayNano, NullBuffer, OffsetBuffer, i256};
 use arrow_ipc::CompressionType;
+use arrow_ipc::reader::StreamReader;
 use arrow_ipc::writer::{IpcWriteOptions, StreamWriter};
-use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef};
+use arrow_schema::{DataType, Field, Fields, IntervalUnit, Schema, SchemaRef, TimeUnit};
 use arrow_select::concat::concat_batches;
 
 use super::reader::{decode_record_batch_message, decode_schema};
-use super::{canonical_schema, encode_stream, message_length};
 use crate::test_support::arrow::decimal_array;
+use crate::test_support::grpc::ipc_messages;
+
+/// Every Arrow type a BigQuery Storage Read result can carry, once, with one nesting layer.
+pub(super) fn canonical_schema() -> SchemaRef {
+    let nested = Fields::from(vec![
+        Field::new("number", DataType::Int64, false),
+        Field::new("text", DataType::Utf8, true),
+    ]);
+    let fields = vec![
+        Field::new("bool", DataType::Boolean, true),
+        Field::new("int64", DataType::Int64, true),
+        Field::new("float64", DataType::Float64, true),
+        Field::new("bytes", DataType::Binary, true),
+        Field::new("string", DataType::Utf8, true).with_metadata(HashMap::from([(
+            "ARROW:extension:name".to_owned(),
+            "google:sqlType:json".to_owned(),
+        )])),
+        Field::new("date", DataType::Date32, true),
+        Field::new("time", DataType::Time64(TimeUnit::Microsecond), true),
+        Field::new(
+            "timestamp",
+            DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
+            true,
+        ),
+        Field::new("numeric", DataType::Decimal128(38, 9), true),
+        Field::new("bignumeric", DataType::Decimal256(76, 38), true),
+        Field::new("interval", DataType::Interval(IntervalUnit::MonthDayNano), true),
+        Field::new("array", DataType::List(item_field()), true),
+        Field::new("struct", DataType::Struct(nested), true),
+    ];
+    Arc::new(Schema::new_with_metadata(
+        fields,
+        HashMap::from([("schema-key".to_owned(), "schema-value".to_owned())]),
+    ))
+}
 
 /// A populated three-row batch of [`canonical_schema`], one null in every column.
 ///
@@ -140,57 +176,33 @@ fn nested_batch() -> RecordBatch {
     .expect("the nested fixture is a valid batch")
 }
 
-/// The complete stream `arrow-ipc` produces for `batches` under `schema`.
-fn encode_with_arrow_ipc(schema: &SchemaRef, batches: &[RecordBatch], options: IpcWriteOptions) -> Vec<u8> {
-    let mut writer = StreamWriter::try_new_with_options(Vec::new(), schema, options)
-        .expect("arrow-ipc accepts the canonical schema");
+/// Asserts that `arrow-ipc` reads what the in-tree writer makes of `batches`.
+fn assert_arrow_ipc_decodes(schema: &SchemaRef, batches: &[RecordBatch]) {
+    let (schema_message, batch_messages) = ipc_messages(schema, batches);
+    let stream = [schema_message, batch_messages.concat()].concat();
+    let reader = StreamReader::try_new(stream.as_slice(), None).expect("arrow-ipc parses the schema");
+    assert_eq!(&reader.schema(), schema);
+    let decoded: Result<Vec<_>, _> = reader.collect();
+    assert_eq!(decoded.expect("arrow-ipc parses every batch"), batches);
+}
+
+/// Asserts that the in-tree reader reads what `arrow-ipc` makes of `batches`.
+fn assert_decodes_arrow_ipc(schema: &SchemaRef, batches: &[RecordBatch], options: IpcWriteOptions) {
+    let mut writer =
+        StreamWriter::try_new_with_options(Vec::new(), schema, options).expect("arrow-ipc writes a schema");
+    let decoded_schema = decode_schema(&std::mem::take(writer.get_mut())).expect("the schema message decodes");
+    assert_eq!(&decoded_schema, schema);
     for batch in batches {
-        writer.write(batch).expect("arrow-ipc encodes the batch");
+        writer.write(batch).expect("arrow-ipc writes the batch");
+        let message = Buffer::from(std::mem::take(writer.get_mut()));
+        let decoded = decode_record_batch_message(&message, Arc::clone(schema)).expect("the record batch decodes");
+        assert_eq!(&decoded, batch);
     }
-    writer.into_inner().expect("arrow-ipc finishes the stream")
 }
 
-/// Decodes a whole stream with the in-tree reader, one message at a time.
-fn decode_in_tree(stream: &[u8]) -> (SchemaRef, Vec<RecordBatch>) {
-    let schema_length = message_length(stream);
-    let schema = decode_schema(&stream[..schema_length]).expect("the schema message decodes");
-    let mut batches = Vec::new();
-    let mut cursor = schema_length;
-    while cursor < stream.len() {
-        // A zero metadata length is the end-of-stream marker rather than another message.
-        if u32::from_le_bytes(stream[cursor + 4..cursor + 8].try_into().unwrap()) == 0 {
-            assert_eq!(cursor + 8, stream.len(), "trailing bytes after the end marker");
-            break;
-        }
-        let length = message_length(&stream[cursor..]);
-        let message = Buffer::from(stream[cursor..cursor + length].to_vec());
-        batches.push(decode_record_batch_message(&message, Arc::clone(&schema)).expect("the record batch decodes"));
-        cursor += length;
-    }
-    (schema, batches)
-}
-
-/// Decodes a whole stream with `arrow-ipc`.
-fn decode_with_arrow_ipc(stream: Vec<u8>) -> (SchemaRef, Vec<RecordBatch>) {
-    let reader = arrow_ipc::reader::StreamReader::try_new(Cursor::new(stream), None)
-        .expect("arrow-ipc parses the stream schema");
-    let schema = reader.schema();
-    let batches = reader
-        .collect::<Result<Vec<_>, _>>()
-        .expect("arrow-ipc parses every batch");
-    (schema, batches)
-}
-
-/// Asserts that both implementations agree on `batches` in both directions.
 fn assert_both_directions_agree(schema: &SchemaRef, batches: &[RecordBatch]) {
-    let (in_tree_schema, in_tree_batches) = decode_with_arrow_ipc(encode_stream(schema, batches));
-    assert_eq!(in_tree_schema.as_ref(), schema.as_ref());
-    assert_eq!(in_tree_batches, batches);
-
-    let oracle_stream = encode_with_arrow_ipc(schema, batches, IpcWriteOptions::default());
-    let (oracle_schema, oracle_batches) = decode_in_tree(&oracle_stream);
-    assert_eq!(oracle_schema.as_ref(), schema.as_ref());
-    assert_eq!(oracle_batches, batches);
+    assert_arrow_ipc_decodes(schema, batches);
+    assert_decodes_arrow_ipc(schema, batches, IpcWriteOptions::default());
 }
 
 /// Every Arrow type BigQuery Storage Read and Storage Write carry, checked against `arrow-ipc`.
@@ -202,7 +214,7 @@ fn assert_both_directions_agree(schema: &SchemaRef, batches: &[RecordBatch]) {
 /// buffers between the parent's, where a traversal-order mistake is invisible to a
 /// self-consistent round trip.
 #[test]
-fn every_canonical_layout_agrees_with_arrow_ipc_in_both_directions() {
+fn every_canonical_layout_agrees_with_arrow_ipc() {
     let batch = canonical_batch();
     let canonical = [batch.clone(), batch.slice(1, 2), batch.slice(0, 0), batch.slice(2, 1)];
     for batches in [&canonical[..], &[nested_batch()], &[ingest_only_batch()]] {
@@ -213,7 +225,7 @@ fn every_canonical_layout_agrees_with_arrow_ipc_in_both_directions() {
 /// The same, one column at a time: a whole-batch comparison can be satisfied by two columns whose
 /// mistakes cancel in the body, and per-column messages cannot.
 #[test]
-fn each_canonical_column_on_its_own_agrees_with_arrow_ipc() {
+fn each_canonical_column_agrees_with_arrow_ipc() {
     let batch = canonical_batch();
     for (index, field) in batch.schema().fields().iter().enumerate() {
         let schema: SchemaRef = Arc::new(Schema::new(vec![field.as_ref().clone()]));
@@ -238,12 +250,31 @@ fn ingest_only_batch() -> RecordBatch {
     .expect("the ingest-only fixture is a valid batch")
 }
 
+/// Storage Read documents `INTERVAL` as any of the three Arrow units. Ingest sends the other two,
+/// so only the reader takes `DayTime`.
+#[test]
+fn day_time_intervals_decode() {
+    let interval = |days, milliseconds| Some(IntervalDayTime::new(days, milliseconds));
+    let nested = ListArray::from_iter_primitive::<IntervalDayTimeType, _, _>([
+        Some(vec![interval(7, 8), interval(-9, -10)]),
+        None,
+        Some(vec![None, interval(11, 12)]),
+    ]);
+    let flat = IntervalDayTimeArray::from(vec![interval(2, 3), None, interval(-4, -5)]);
+    let batch = RecordBatch::try_from_iter([
+        ("flat", Arc::new(flat) as ArrayRef),
+        ("nested", Arc::new(nested) as ArrayRef),
+    ])
+    .expect("the interval fixture is a valid batch");
+    assert_decodes_arrow_ipc(&batch.schema(), &[batch], IpcWriteOptions::default());
+}
+
 /// The compressed direction, which is the one Storage Read takes: every read session asks
 /// BigQuery for `LZ4_FRAME` buffers. `arrow-ipc` stores a buffer behind the uncompressed sentinel
 /// where LZ4 would grow it, as it does for every buffer of the three-row fixtures, so each fixture
 /// is also repeated until its buffers compress.
 #[test]
-fn an_lz4_compressed_arrow_ipc_stream_decodes_in_tree() {
+fn lz4_compressed_batches_decode() {
     for batch in [canonical_batch(), nested_batch()] {
         let schema = batch.schema();
         let repeated =
@@ -252,8 +283,6 @@ fn an_lz4_compressed_arrow_ipc_stream_decodes_in_tree() {
         let options = IpcWriteOptions::default()
             .try_with_compression(Some(CompressionType::LZ4_FRAME))
             .expect("arrow-ipc is built with LZ4");
-        let (decoded_schema, decoded) = decode_in_tree(&encode_with_arrow_ipc(&schema, &batches, options));
-        assert_eq!(decoded_schema.as_ref(), schema.as_ref());
-        assert_eq!(decoded, batches);
+        assert_decodes_arrow_ipc(&schema, &batches, options);
     }
 }

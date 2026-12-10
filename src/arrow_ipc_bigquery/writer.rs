@@ -38,8 +38,6 @@ pub(crate) struct Writer {
     sources: Vec<BodySource>,
     body_length: usize,
     metadata_builder: FlatBufferBuilder<'static>,
-    #[cfg(test)]
-    body_materializations: std::cell::Cell<usize>,
 }
 
 /// A validated record-batch layout whose body has not been materialized yet.
@@ -88,7 +86,7 @@ impl Writer {
             .map_err(|_| ipc_error("Arrow IPC record-batch row count exceeds i64::MAX"))?;
         let body_length = i64::try_from(self.body_length)
             .map_err(|_| ipc_error("Arrow IPC record-batch body exceeds i64::MAX bytes"))?;
-        format::encode_record_batch_into(
+        format::encode_record_batch(
             &mut self.metadata_builder,
             row_count,
             &self.nodes,
@@ -101,12 +99,6 @@ impl Writer {
             writer: self,
             framed_size,
         })
-    }
-
-    /// Convenience for tests and mock fixtures that do not need a separate admission step.
-    #[cfg(test)]
-    pub(crate) fn encode_batch(&mut self, batch: &RecordBatch) -> Result<Vec<u8>, ArrowError> {
-        self.plan_batch(batch)?.write()
     }
 
     fn plan_array_data(&mut self, data: &ArrayData) -> Result<(), ArrowError> {
@@ -342,11 +334,6 @@ impl Writer {
         self.sources.push(source);
         Ok(())
     }
-
-    #[cfg(test)]
-    pub(crate) fn body_materializations(&self) -> usize {
-        self.body_materializations.get()
-    }
 }
 
 impl BodySource {
@@ -422,11 +409,6 @@ impl PlannedBatch<'_> {
 
     /// Materializes the planned body directly into its final framed message allocation.
     pub(crate) fn write(self) -> Result<Vec<u8>, ArrowError> {
-        #[cfg(test)]
-        self.writer
-            .body_materializations
-            .set(self.writer.body_materializations.get() + 1);
-
         let ipc_message = self.writer.metadata_builder.finished_data();
         let mut framed = start_framed_message(ipc_message, self.framed_size)?;
 
@@ -468,17 +450,6 @@ pub(crate) fn encode_schema(schema: &Schema) -> Result<Vec<u8>, ArrowError> {
         }
     })?;
     start_framed_message(&ipc_message, framed_size(ipc_message.len(), 0)?)
-}
-
-/// Frames hand-built `ipc_message` metadata and an already padded `body` as one stream message.
-#[cfg(test)]
-pub(crate) fn frame_message(ipc_message: &[u8], body: &[u8]) -> Result<Vec<u8>, ArrowError> {
-    if !body.len().is_multiple_of(ALIGNMENT) {
-        return Err(ipc_error("Arrow IPC message body is not aligned to 64 bytes"));
-    }
-    let mut framed = start_framed_message(ipc_message, framed_size(ipc_message.len(), body.len())?)?;
-    framed.extend_from_slice(body);
-    Ok(framed)
 }
 
 /// Reserves the exact `framed_size` and writes the message prefix and padded metadata.

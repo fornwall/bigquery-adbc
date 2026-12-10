@@ -10,15 +10,9 @@ use crate::types::MAX_SCHEMA_NESTING_DEPTH;
 
 use super::{Field, FormatError, I64Pairs, IpcType, KeyValue, MessageHeader, RecordBatchMessage, SchemaMessage, slot};
 
-/// Decode and fully validate one Arrow IPC `Message` FlatBuffer.
-#[cfg(test)]
-pub(crate) fn decode_message(bytes: &[u8]) -> Result<MessageHeader<'_>, FormatError> {
-    Ok(decode_message_and_body_length(bytes)?.0)
-}
-
 /// Decode and fully validate one Arrow IPC `Message` FlatBuffer, returning its header and the
 /// body length its envelope declares.
-pub(crate) fn decode_message_and_body_length(bytes: &[u8]) -> Result<(MessageHeader<'_>, i64), FormatError> {
+pub(crate) fn decode_message(bytes: &[u8]) -> Result<(MessageHeader<'_>, i64), FormatError> {
     let message = Table::root(bytes)?;
     match message.scalar_i16(slot::MESSAGE_VERSION, 0)? {
         3 | 4 => {}

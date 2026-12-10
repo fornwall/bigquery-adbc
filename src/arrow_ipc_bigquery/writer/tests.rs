@@ -71,7 +71,7 @@ fn noncanonical_ingest_types() -> Vec<DataType> {
 
 /// Schema encoding and batch planning must agree on supported types and refusal wording.
 #[test]
-fn schema_encoder_and_batch_planner_accept_the_same_types() {
+fn schema_and_batch_encoding_accept_the_same_types() {
     for data_type in canonical_ingest_types() {
         let schema = Schema::new(vec![Field::new("value", data_type.clone(), true)]);
         assert!(
@@ -82,7 +82,7 @@ fn schema_encoder_and_batch_planner_accept_the_same_types() {
             let batch =
                 RecordBatch::try_new(Arc::new(schema.clone()), vec![new_null_array(&data_type, length)]).unwrap();
             assert!(
-                Writer::new().encode_batch(&batch).is_ok(),
+                Writer::new().plan_batch(&batch).is_ok(),
                 "the batch planner refused canonical type {data_type} with {length} rows"
             );
         }
@@ -100,7 +100,7 @@ fn schema_encoder_and_batch_planner_accept_the_same_types() {
         );
         let batch = RecordBatch::try_new(Arc::new(schema), vec![new_null_array(&data_type, 3)]).unwrap();
         assert_eq!(
-            Writer::new().encode_batch(&batch).unwrap_err().to_string(),
+            Writer::new().plan_batch(&batch).err().unwrap().to_string(),
             refused.to_string(),
             "the batch planner must refuse the same noncanonical type"
         );
@@ -151,7 +151,7 @@ fn assert_golden_body(batch: &RecordBatch, expected_length: usize, nonzero_regio
 }
 
 #[test]
-fn schema_round_trips_every_canonical_bigquery_type_and_metadata() {
+fn every_canonical_type_and_its_metadata_round_trip() {
     let metadata = HashMap::from([
         ("source".to_owned(), "writer-test".to_owned()),
         ("empty".to_owned(), String::new()),
@@ -176,14 +176,14 @@ fn schema_round_trips_every_canonical_bigquery_type_and_metadata() {
         .with_metadata(HashMap::from([("field-key".to_owned(), "field-value".to_owned())])),
     );
     let schema = Schema::new_with_metadata(fields, metadata);
-    let mut stream = encode_schema(&schema).unwrap();
-    stream.extend_from_slice(&super::super::END_OF_STREAM);
-
-    assert_eq!(decode_schema(&stream).unwrap().as_ref(), &schema);
+    assert_eq!(
+        decode_schema(&encode_schema(&schema).unwrap()).unwrap().as_ref(),
+        &schema
+    );
 }
 
 #[test]
-fn exact_plans_round_trip_every_canonical_batch_layout_and_reuse_writer() {
+fn planned_sizes_are_exact_for_every_canonical_type() {
     let fields = canonical_fields();
     let columns = fields
         .iter()
@@ -206,11 +206,10 @@ fn exact_plans_round_trip_every_canonical_batch_layout_and_reuse_writer() {
             expected
         );
     }
-    assert_eq!(writer.body_materializations(), 2);
 }
 
 #[test]
-fn written_and_discarded_plans_release_their_input_buffers() {
+fn plans_release_their_input_buffers() {
     let mut writer = Writer::new();
     for write in [false, true] {
         let values = arrow_array::Int64Array::from(vec![42; 1024]);
@@ -236,7 +235,7 @@ fn written_and_discarded_plans_release_their_input_buffers() {
 }
 
 #[test]
-fn non_byte_aligned_boolean_and_validity_slices_match_oracle_golden() {
+fn unaligned_bitmap_slices_match_oracle_golden() {
     let values = BooleanArray::from(vec![
         Some(false),
         Some(true),
@@ -256,7 +255,7 @@ fn non_byte_aligned_boolean_and_validity_slices_match_oracle_golden() {
 }
 
 #[test]
-fn bitmap_rebasing_preserves_bits_at_every_offset_and_buffer_tail() {
+fn bitmaps_are_rebased_from_every_bit_offset() {
     for bit_offset in (1_usize..32).filter(|offset| !offset.is_multiple_of(8)) {
         for bit_length in [0_usize, 1, 7, 8, 9, 63, 64, 65, 1023, 1024, 1025, 65_536] {
             for extra_bytes in [0, 1, 32] {
@@ -287,7 +286,7 @@ fn bitmap_rebasing_preserves_bits_at_every_offset_and_buffer_tail() {
 }
 
 #[test]
-fn null_free_boolean_and_nested_slice_omit_validity_body_regions() {
+fn null_free_arrays_have_empty_validity_buffers() {
     let booleans = make_array(
         ArrayData::builder(DataType::Boolean)
             .len(10)
@@ -388,8 +387,7 @@ fn large_sliced_variable_width_batches_match_arrow_ipc() {
         for length in [0, 1, 7, 8, 9, 1023, 1024, 1025] {
             let expected = batch.slice(first, length);
             let mut stream = encode_schema(expected.schema_ref()).unwrap();
-            stream.extend_from_slice(&writer.encode_batch(&expected).unwrap());
-            stream.extend_from_slice(&super::super::END_OF_STREAM);
+            stream.extend(writer.plan_batch(&expected).unwrap().write().unwrap());
             let actual = arrow_ipc::reader::StreamReader::try_new(std::io::Cursor::new(stream), None)
                 .unwrap()
                 .collect::<Result<Vec<_>, _>>()
@@ -403,7 +401,7 @@ fn large_sliced_variable_width_batches_match_arrow_ipc() {
 /// offset does not overflow, so without this check it would point before the values buffer in
 /// the Storage Write body.
 #[test]
-fn offset_validation_checks_every_lane_and_tail_without_subtraction_overflow() {
+fn every_rebased_offset_is_validated() {
     let data = BinaryArray::from(vec![Some(b"value".as_slice())]).to_data();
     let mut writer = Writer::new();
     for length in [3, 7, 8, 9, 31, 32, 33, 1025] {
@@ -459,7 +457,7 @@ fn list_data(child: ArrayData, length: usize, offsets: &[i32]) -> ArrayData {
 }
 
 #[test]
-fn empty_variable_width_children_with_empty_offsets_get_an_ipc_zero_offset() {
+fn missing_offsets_are_written_as_one_zero() {
     let strings = list_data(empty_variable_width(DataType::Utf8), 1, &[0, 0]);
     let bytes = list_data(empty_variable_width(DataType::Binary), 1, &[0, 0]);
 

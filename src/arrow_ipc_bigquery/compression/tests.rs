@@ -94,7 +94,7 @@ fn concatenated_frames_decode_as_one_buffer() {
 /// A linked block reaches back only within its own frame, so a linked frame decodes the same
 /// whatever frame precedes it in the buffer.
 #[test]
-fn a_linked_frame_after_another_frame_does_not_reach_into_it() {
+fn a_linked_frame_does_not_reach_into_the_one_before() {
     let payload = multi_block_payload();
     let mut encoded = compressed(FrameInfo::new(), &payload);
     let second = compressed(FrameInfo::new().block_mode(BlockMode::Linked), &payload);
@@ -201,7 +201,7 @@ fn lz4_uncompressed_sentinel_is_zero_copy() {
 /// address space, not memory. Both block kinds are covered: a compressible payload, then an
 /// incompressible one that LZ4 stores verbatim.
 #[test]
-fn an_overstated_length_prefix_zeroes_at_most_one_block_ahead() {
+fn an_overstated_length_zeroes_one_block_at_most() {
     for payload in [multi_block_payload(), incompressible(100_000)] {
         let encoded = compressed(FrameInfo::new(), &payload);
         let mut input = &encoded[COMPRESSION_PREFIX_LENGTH..];
@@ -216,7 +216,7 @@ fn an_overstated_length_prefix_zeroes_at_most_one_block_ahead() {
 /// The companion to the bound above: a buffer compressible to near the format's limit must
 /// still decode, so the ceiling may not be tightened past 255x.
 #[test]
-fn a_highly_compressible_lz4_buffer_stays_within_the_expansion_bound() {
+fn the_best_lz4_ratio_is_within_the_expansion_bound() {
     let payload = vec![0_u8; 1 << 20];
     let encoded = compressed(FrameInfo::new(), &payload);
     let frame_length = encoded.len() - COMPRESSION_PREFIX_LENGTH;

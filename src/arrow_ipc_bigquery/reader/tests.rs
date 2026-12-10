@@ -1,15 +1,17 @@
-use arrow_array::types::IntervalDayTimeType;
-use arrow_array::{
-    ArrayRef, IntervalDayTimeArray, IntervalYearMonthArray, ListArray, RecordBatch, StringArray, new_null_array,
-};
-use arrow_buffer::IntervalDayTime;
-use arrow_schema::{Fields, UnionFields, UnionMode};
+use arrow_array::types::Int32Type;
+use arrow_array::{ArrayRef, DictionaryArray, StringArray, new_null_array};
+use arrow_ipc::writer::StreamWriter;
+use arrow_schema::{UnionFields, UnionMode};
+use flatbuffers::{FlatBufferBuilder, UnionWIPOffset, WIPOffset};
 
 use super::*;
-use crate::arrow_ipc_bigquery::writer::{Writer, frame_message};
-use crate::arrow_ipc_bigquery::{
-    CONTINUATION_MARKER, END_OF_STREAM, canonical_schema, encode_schema_fixture, encode_stream, message_length,
-};
+use crate::arrow_ipc_bigquery::CONTINUATION_MARKER;
+use crate::arrow_ipc_bigquery::oracle::canonical_schema;
+use crate::test_support::arrow::ipc_schema;
+use crate::test_support::grpc::ipc_messages;
+
+/// The eight bytes that end a stream: a continuation marker and a zero metadata length.
+const END_OF_STREAM: [u8; 8] = [0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0];
 
 // A `CreateReadSession` schema and the one `ReadRowsResponse` batch BigQuery sent for a
 // three-row table holding every GoogleSQL type, nulls, empty and nested arrays, and a
@@ -22,7 +24,7 @@ const BIGQUERY_BATCH: &[u8] = include_bytes!("../testdata/all_types_lz4_batch.ar
 /// sentinel), and its schema carries extension metadata. `arrow-ipc` reading the same bytes is
 /// the oracle.
 #[test]
-fn a_bigquery_storage_read_capture_decodes_as_arrow_ipc_decodes_it() {
+fn a_bigquery_capture_decodes_as_arrow_ipc_decodes_it() {
     let schema = decode_schema(BIGQUERY_SCHEMA).unwrap();
     let batch = decode_record_batch_message(&Buffer::from(BIGQUERY_BATCH), Arc::clone(&schema)).unwrap();
 
@@ -45,127 +47,43 @@ fn a_bigquery_storage_read_capture_decodes_as_arrow_ipc_decodes_it() {
 }
 
 #[test]
-fn complete_schema_message_decodes_without_an_end_marker() {
+fn the_end_marker_after_a_schema_is_optional() {
     let schema = canonical_schema();
-    let encoded = encode_stream(&schema, &[]);
-    let schema_message = &encoded[..message_length(&encoded)];
-
-    assert_eq!(decode_schema(schema_message).unwrap().as_ref(), schema.as_ref());
-    assert_eq!(decode_schema(&schema_message[4..]).unwrap().as_ref(), schema.as_ref());
-    let mut legacy_with_end = schema_message[4..].to_vec();
-    legacy_with_end.extend_from_slice(&[0; 4]);
-    assert_eq!(decode_schema(&legacy_with_end).unwrap().as_ref(), schema.as_ref());
+    let stream = ipc_schema(&schema);
+    let message = stream.strip_suffix(&END_OF_STREAM).unwrap();
+    // Arrow before 0.15 framed a message, and the end, without the continuation marker.
+    let legacy = &message[4..];
+    for encoded in [&stream, message, legacy, &[legacy, &[0; 4]].concat()] {
+        assert_eq!(decode_schema(encoded).unwrap(), schema);
+    }
+    assert!(decode_schema(&stream[..stream.len() - 6]).is_err());
 }
 
 #[test]
-fn standalone_schema_rejects_a_partial_trailing_message() {
-    let schema = canonical_schema();
-    let mut encoded = encode_stream(&schema, &[]);
-    // Leave two bytes of the eight-byte stream end marker after the complete schema.
-    encoded.truncate(encoded.len() - 6);
-    assert!(decode_schema(&encoded).is_err());
-}
-
-/// The physical types dbt 2.0 CSV seeds declare that no Storage Read batch carries.
-fn csv_seed_only_types() -> Vec<DataType> {
-    vec![
-        DataType::Int8,
-        DataType::Int16,
-        DataType::Int32,
-        DataType::UInt8,
-        DataType::UInt16,
-        DataType::UInt32,
-        DataType::UInt64,
-        DataType::Float16,
-        DataType::Float32,
-        DataType::LargeBinary,
-        DataType::BinaryView,
-        DataType::FixedSizeBinary(4),
-        DataType::LargeUtf8,
-        DataType::Utf8View,
-        DataType::Date64,
-        DataType::Time32(TimeUnit::Second),
-        DataType::Time32(TimeUnit::Millisecond),
-        DataType::Time64(TimeUnit::Nanosecond),
-        DataType::Timestamp(TimeUnit::Second, None),
-        DataType::Timestamp(TimeUnit::Millisecond, None),
-        DataType::Timestamp(TimeUnit::Nanosecond, Some("UTC".into())),
-        DataType::Decimal32(7, 2),
-        DataType::Decimal64(16, 4),
-    ]
-}
-
-#[test]
-fn record_batch_decodes_every_documented_interval_layout() {
-    let year_month = IntervalYearMonthArray::from(vec![Some(14), None, Some(-25)]);
-    let day_time = IntervalDayTimeArray::from(vec![
-        Some(IntervalDayTime::new(2, 3)),
-        None,
-        Some(IntervalDayTime::new(-4, -5)),
-    ]);
-    let nested = ListArray::from_iter_primitive::<IntervalDayTimeType, _, _>([
-        Some(vec![
-            Some(IntervalDayTime::new(7, 8)),
-            Some(IntervalDayTime::new(-9, -10)),
-        ]),
-        None,
-        Some(vec![None, Some(IntervalDayTime::new(11, 12))]),
-    ]);
-    let expected = RecordBatch::try_from_iter([
-        ("year_month", Arc::new(year_month) as ArrayRef),
-        ("day_time", Arc::new(day_time) as ArrayRef),
-        ("nested", Arc::new(nested) as ArrayRef),
-    ])
-    .unwrap();
-    let year_month = expected.column(0).to_data();
-    let day_time = expected.column(1).to_data();
-    let nested = expected.column(2).to_data();
-    let nested_values = &nested.child_data()[0];
-
-    let mut body = Vec::new();
-    let buffers = [
-        append_test_buffer(&mut body, &[0b101]),
-        append_test_buffer(&mut body, year_month.buffers()[0].as_slice()),
-        append_test_buffer(&mut body, &[0b101]),
-        append_test_buffer(&mut body, day_time.buffers()[0].as_slice()),
-        append_test_buffer(&mut body, &[0b101]),
-        append_test_buffer(&mut body, nested.buffers()[0].as_slice()),
-        append_test_buffer(&mut body, &[0b1011]),
-        append_test_buffer(&mut body, nested_values.buffers()[0].as_slice()),
-    ];
-    let nodes = [(3, 1), (3, 1), (3, 1), (4, 1)];
-    let body_length = i64::try_from(body.len()).unwrap();
-    let encoded_batch = frame_message(&format::encode_record_batch(3, &nodes, &buffers, body_length), &body).unwrap();
-    let decoded_schema = decode_schema(&encode_schema_fixture(&expected.schema())).unwrap();
-    assert_eq!(
-        &decode_record_batch_message(&Buffer::from(encoded_batch), decoded_schema).unwrap(),
-        &expected
-    );
-}
-
-#[test]
-fn complete_messages_decode_all_bigquery_types_and_reject_fragments_and_trailing_bytes() {
+fn only_one_complete_batch_message_decodes() {
     let schema = canonical_schema();
     let batch = RecordBatch::new_empty(Arc::clone(&schema));
-    let encoded = encode_stream(&schema, std::slice::from_ref(&batch));
-    let (encoded_schema, encoded_batch) = schema_and_batch(&encoded);
+    let (encoded_schema, encoded_batches) = ipc_messages(&schema, std::slice::from_ref(&batch));
+    let encoded = encoded_batches[0].as_slice();
 
-    let decoded_schema = decode_schema(encoded_schema).unwrap();
-    assert_eq!(decoded_schema.as_ref(), schema.as_ref());
-    let decode = |bytes: &[u8]| decode_record_batch_message(&Buffer::from(bytes.to_vec()), Arc::clone(&decoded_schema));
+    let decode = |bytes: &[u8]| decode_record_batch_message(&Buffer::from(bytes), Arc::clone(&schema));
     // The full continuation prefix, then the legacy four-byte one.
-    assert_eq!(decode(encoded_batch).unwrap(), batch);
-    assert_eq!(decode(&encoded_batch[4..]).unwrap(), batch);
+    assert_eq!(decode(encoded).unwrap(), batch);
+    assert_eq!(decode(&encoded[4..]).unwrap(), batch);
 
     assert!(decode_schema(&encoded_schema[..3]).is_err());
-    assert!(decode(&encoded_batch[..encoded_batch.len() - 1]).is_err());
-    assert!(decode(&[encoded_batch, &[0]].concat()).is_err());
+    assert!(decode(&encoded[..encoded.len() - 1]).is_err());
+    assert!(decode(&[encoded, &[0]].concat()).is_err());
 }
 
 #[test]
-fn dictionary_batch_is_rejected_without_parsing_unused_nested_data() {
-    let encoded = frame_message(&format::encode_dictionary_batch_fixture(), &[]).unwrap();
-    let error = decode_record_batch_message(&Buffer::from(encoded), Arc::new(Schema::empty())).unwrap_err();
+fn dictionary_batches_are_refused() {
+    let dictionary: DictionaryArray<Int32Type> = ["value"].into_iter().collect();
+    let batch = RecordBatch::try_from_iter([("column", Arc::new(dictionary) as ArrayRef)]).unwrap();
+    let mut writer = StreamWriter::try_new(Vec::new(), batch.schema_ref()).unwrap();
+    writer.get_mut().clear();
+    writer.write(&batch).unwrap();
+    let error = decode_record_batch_message(&Buffer::from(writer.into_inner().unwrap()), batch.schema()).unwrap_err();
     assert!(matches!(error, ArrowError::NotYetImplemented(_)));
     assert!(error.to_string().contains("dictionary batches"));
 }
@@ -174,7 +92,7 @@ fn dictionary_batch_is_rejected_without_parsing_unused_nested_data() {
 /// the type, which is what lets a Storage Read session declaring it fall back to REST rather
 /// than fail as malformed.
 #[test]
-fn a_well_formed_schema_outside_the_bigquery_subset_is_not_yet_implemented() {
+fn schemas_outside_the_subset_are_not_yet_implemented() {
     let item = || Arc::new(Field::new("item", DataType::Int64, true));
     let entries = Field::new(
         "entries",
@@ -200,7 +118,7 @@ fn a_well_formed_schema_outside_the_bigquery_subset_is_not_yet_implemented() {
         (DataType::LargeListView(item()), "type LargeListView"),
     ] {
         let schema = Schema::new(vec![Field::new("column", data_type, true)]);
-        let error = decode_schema(&arrow_ipc_schema(&schema)).unwrap_err();
+        let error = decode_schema(&ipc_schema(&schema)).unwrap_err();
         assert_eq!(
             error.to_string(),
             format!("Not yet implemented: field \"column\" has an unsupported Arrow IPC {expected}")
@@ -213,7 +131,7 @@ fn a_well_formed_schema_outside_the_bigquery_subset_is_not_yet_implemented() {
         true,
     )]);
     assert_eq!(
-        decode_schema(&arrow_ipc_schema(&dictionary)).unwrap_err().to_string(),
+        decode_schema(&ipc_schema(&dictionary)).unwrap_err().to_string(),
         "Not yet implemented: field \"column\" is dictionary-encoded, which BigQuery's \
          documented Arrow mappings never use"
     );
@@ -254,18 +172,10 @@ fn a_refused_buffer_names_its_field() {
     );
 }
 
-/// The schema message `arrow-ipc` writes for `schema`.
-fn arrow_ipc_schema(schema: &Schema) -> Vec<u8> {
-    arrow_ipc::writer::StreamWriter::try_new(Vec::new(), schema)
-        .unwrap()
-        .into_inner()
-        .unwrap()
-}
-
 /// Only the declared offsets are meaningful; trailing bytes need not fill a whole offset.
 /// Short buffers must return a field-specific error.
 #[test]
-fn a_misdeclared_offset_buffer_length_is_an_error_rather_than_a_panic() {
+fn a_misdeclared_offsets_length_is_an_error() {
     let schema = one_column("value", DataType::Utf8, false);
     for (offsets_length, expected_error) in [
         (0_usize, Some("Need at least 4 bytes")),
@@ -305,8 +215,9 @@ fn a_misdeclared_offset_buffer_length_is_an_error_rather_than_a_panic() {
 fn malformed_buffer_region_is_an_error() {
     // The metadata declares a one-byte body, which its values buffer occupies, but the body
     // handed over is empty: the metadata parser cannot see that, so the reader must.
-    let metadata = format::encode_record_batch(1, &[(1, 0)], &[(0, 0), (0, 1)], 1);
-    let MessageHeader::RecordBatch(batch) = format::decode_message(&metadata).unwrap() else {
+    let mut builder = FlatBufferBuilder::new();
+    format::encode_record_batch(&mut builder, 1, &[(1, 0)], &[(0, 0), (0, 1)], 1);
+    let (MessageHeader::RecordBatch(batch), _) = format::decode_message(builder.finished_data()).unwrap() else {
         panic!("expected record batch");
     };
     let schema = one_column("value", DataType::Int64, false);
@@ -347,16 +258,16 @@ fn validity_bitmap_length_and_null_count_are_checked() {
 /// by handing each decoder the other one's valid message, a bare end marker, and the two
 /// malformed prefixes the wire allows.
 #[test]
-fn each_framing_refusal_names_the_message_it_turned_down() {
+fn each_framing_refusal_names_the_message() {
     let schema = canonical_schema();
-    let stream = encode_stream(&schema, &[RecordBatch::new_empty(Arc::clone(&schema))]);
-    let (schema_message, batch_message) = schema_and_batch(&stream);
+    let (schema_message, batch_messages) = ipc_messages(&schema, &[RecordBatch::new_empty(Arc::clone(&schema))]);
+    let batch_message = batch_messages[0].as_slice();
 
     // A continuation marker where the metadata length belongs: the prefix repeats forever.
-    let mut repeated = CONTINUATION_MARKER.to_vec();
-    repeated.extend_from_slice(&CONTINUATION_MARKER);
     assert_eq!(
-        decode_schema(&repeated).unwrap_err().to_string(),
+        decode_schema(&[CONTINUATION_MARKER; 2].concat())
+            .unwrap_err()
+            .to_string(),
         "Ipc error: repeated Arrow IPC continuation marker"
     );
 
@@ -371,7 +282,9 @@ fn each_framing_refusal_names_the_message_it_turned_down() {
 
     // A schema message never has a body, so a declared one means the envelope and the header
     // disagree, and the body bytes would be read as the next message.
-    let with_body = frame_message(&format::encode_schema_with_body_fixture(64), &[0; 64]).unwrap();
+    let mut builder = FlatBufferBuilder::new();
+    let empty = schema_header(&mut builder, None);
+    let with_body = frame(builder, arrow_ipc::MessageHeader::Schema, empty, &[0; 64]);
     assert_eq!(
         decode_schema(&with_body).unwrap_err().to_string(),
         "Ipc error: Arrow IPC schema message unexpectedly has a body"
@@ -379,21 +292,21 @@ fn each_framing_refusal_names_the_message_it_turned_down() {
 
     // Anything after the schema other than exactly one end marker: here the batch that a
     // caller handing over the whole stream would have left attached.
-    let mut trailing = schema_message.to_vec();
-    trailing.extend_from_slice(batch_message);
     assert_eq!(
-        decode_schema(&trailing).unwrap_err().to_string(),
+        decode_schema(&[schema_message.as_slice(), batch_message].concat())
+            .unwrap_err()
+            .to_string(),
         "Ipc error: BigQuery read-session schema contains trailing bytes"
     );
 
     assert_eq!(
-        decode_record_batch_message(&Buffer::from(END_OF_STREAM.to_vec()), Arc::clone(&schema))
+        decode_record_batch_message(&Buffer::from(&END_OF_STREAM), Arc::clone(&schema))
             .unwrap_err()
             .to_string(),
         "Ipc error: BigQuery Storage Read record batch contained an Arrow IPC end marker"
     );
     assert_eq!(
-        decode_record_batch_message(&Buffer::from(schema_message.to_vec()), schema)
+        decode_record_batch_message(&Buffer::from(schema_message), schema)
             .unwrap_err()
             .to_string(),
         "Ipc error: BigQuery Storage Read record batch contained an Arrow IPC schema message"
@@ -405,20 +318,15 @@ fn each_framing_refusal_names_the_message_it_turned_down() {
 /// reader tests decode 64-byte-aligned bodies, and `benches/ipc.rs` is built with
 /// `test = false`, so only this test catches removing the call.
 #[test]
-fn a_message_at_a_misaligned_base_address_decodes_rather_than_panicking() {
+fn a_message_at_a_misaligned_address_decodes() {
     let schema = canonical_schema();
-    let mut columns: Vec<ArrayRef> = Vec::new();
-    for field in schema.fields() {
-        columns.push(new_null_array(field.data_type(), 3));
-    }
-    let batch = RecordBatch::try_new(Arc::clone(&schema), columns).unwrap();
-    let encoded = Writer::new().encode_batch(&batch).unwrap();
+    let columns = schema.fields().iter().map(|field| new_null_array(field.data_type(), 3));
+    let batch = RecordBatch::try_new(Arc::clone(&schema), columns.collect()).unwrap();
+    let (_, encoded) = ipc_messages(&schema, std::slice::from_ref(&batch));
 
     // One byte of lead-in, then a slice past it: the base address of every buffer the
     // decoder carves out of the body inherits that odd offset.
-    let mut shifted = vec![0_u8; 1];
-    shifted.extend_from_slice(&encoded);
-    let misaligned = Buffer::from(shifted).slice(1);
+    let misaligned = Buffer::from([&[0], encoded[0].as_slice()].concat()).slice(1);
     assert_ne!(
         misaligned.as_ptr().align_offset(8),
         0,
@@ -434,11 +342,35 @@ fn a_message_at_a_misaligned_base_address_decodes_rather_than_panicking() {
 /// decodes only BigQuery's own mappings, so a read session declaring `INT32` parses and then
 /// fails on every batch. The error names the type so the caller can find the column.
 #[test]
-fn a_schema_type_no_batch_can_decode_is_refused_by_name() {
-    for data_type in csv_seed_only_types() {
+fn a_type_no_batch_can_decode_is_refused_by_name() {
+    for data_type in [
+        DataType::Int8,
+        DataType::Int16,
+        DataType::Int32,
+        DataType::UInt8,
+        DataType::UInt16,
+        DataType::UInt32,
+        DataType::UInt64,
+        DataType::Float16,
+        DataType::Float32,
+        DataType::LargeBinary,
+        DataType::BinaryView,
+        DataType::FixedSizeBinary(4),
+        DataType::LargeUtf8,
+        DataType::Utf8View,
+        DataType::Date64,
+        DataType::Time32(TimeUnit::Second),
+        DataType::Time32(TimeUnit::Millisecond),
+        DataType::Time64(TimeUnit::Nanosecond),
+        DataType::Timestamp(TimeUnit::Second, None),
+        DataType::Timestamp(TimeUnit::Millisecond, None),
+        DataType::Timestamp(TimeUnit::Nanosecond, Some("UTC".into())),
+        DataType::Decimal32(7, 2),
+        DataType::Decimal64(16, 4),
+    ] {
         let schema = one_column("value", data_type.clone(), true);
-        let decoded = decode_schema(&encode_schema_fixture(&schema)).unwrap();
-        assert_eq!(decoded.as_ref(), schema.as_ref());
+        let decoded = decode_schema(&ipc_schema(&schema)).unwrap();
+        assert_eq!(decoded, schema);
 
         let error = decode_body(0, &[(0, 0)], &[(0, 0)], Vec::new(), decoded).unwrap_err();
         assert!(matches!(error, ArrowError::NotYetImplemented(_)), "{error}");
@@ -452,46 +384,121 @@ fn a_schema_type_no_batch_can_decode_is_refused_by_name() {
     }
 }
 
-/// Variadic buffer counts belong to the view types, which are outside the BigQuery mapping,
-/// so nothing this driver encodes can produce them. Any count list but an empty one is
-/// refused while parsing metadata, before any buffer is read: a negative count as malformed,
-/// a valid one as unsupported.
+/// LZ4 frames are the only compression a read session requests, and variadic buffers belong to the
+/// view types, so `arrow-ipc`'s bindings build what its writer would not for BigQuery's types.
 #[test]
-fn variadic_buffer_counts_are_refused() {
-    for (counts, expected) in [
+fn other_codecs_and_variadic_buffers_are_refused() {
+    let decode = |codec: Option<i8>, variadic_counts: &[i64]| {
+        let mut builder = FlatBufferBuilder::new();
+        let compression = codec.map(|codec| {
+            let codec = arrow_ipc::CompressionType(codec);
+            let method = arrow_ipc::BodyCompressionMethod::BUFFER;
+            arrow_ipc::BodyCompression::create(&mut builder, &arrow_ipc::BodyCompressionArgs { codec, method })
+        });
+        let batch = arrow_ipc::RecordBatchArgs {
+            length: 0,
+            nodes: Some(builder.create_vector::<arrow_ipc::FieldNode>(&[])),
+            buffers: Some(builder.create_vector::<arrow_ipc::Buffer>(&[])),
+            compression,
+            variadicBufferCounts: Some(builder.create_vector(variadic_counts)),
+        };
+        let batch = arrow_ipc::RecordBatch::create(&mut builder, &batch).as_union_value();
+        let encoded = frame(builder, arrow_ipc::MessageHeader::RecordBatch, batch, &[]);
+        decode_record_batch_message(&Buffer::from(encoded), Arc::new(Schema::empty()))
+    };
+    for codec in [None, Some(0)] {
+        assert_eq!(decode(codec, &[]).unwrap().num_rows(), 0);
+    }
+    // 1 is ZSTD, and no Arrow release has assigned the others.
+    for codec in [1, 2, 127, -2] {
+        assert_eq!(
+            decode(Some(codec), &[]).unwrap_err().to_string(),
+            format!("Not yet implemented: unsupported Arrow IPC compression codec {codec}")
+        );
+    }
+    let error = decode(None, &[1]).unwrap_err();
+    assert!(matches!(error, ArrowError::NotYetImplemented(_)), "{error}");
+    let error = decode(None, &[1, -1]).unwrap_err();
+    assert!(matches!(error, ArrowError::ParseError(_)), "{error}");
+}
+
+/// Type parameters no Arrow type has are a schema error: neither malformed bytes nor a feature
+/// BigQuery leaves out, so a Storage Read session declaring one fails rather than falls back.
+#[test]
+fn impossible_type_parameters_are_schema_errors() {
+    use arrow_ipc::{Decimal, DecimalArgs, Int, IntArgs, Time, TimeArgs, Type};
+
+    type TypeTable = fn(&mut FlatBufferBuilder<'static>) -> WIPOffset<UnionWIPOffset>;
+
+    fn decimal(
+        builder: &mut FlatBufferBuilder<'static>,
+        precision: i32,
+        scale: i32,
+        bit_width: i32,
+    ) -> WIPOffset<UnionWIPOffset> {
+        let parameters = DecimalArgs {
+            precision,
+            scale,
+            bitWidth: bit_width,
+        };
+        Decimal::create(builder, &parameters).as_union_value()
+    }
+
+    let cases: [(Type, TypeTable, &str); 5] = [
         (
-            &[1][..],
-            Some(
-                "Not yet implemented: variadic Arrow IPC buffers are outside the BigQuery \
-                 Storage Read type mapping",
-            ),
+            Type::Int,
+            |builder| {
+                let parameters = IntArgs {
+                    bitWidth: 7,
+                    is_signed: true,
+                };
+                Int::create(builder, &parameters).as_union_value()
+            },
+            "unsupported Arrow IPC integer bit width 7",
         ),
         (
-            &[1, -1],
-            Some(
-                "Parser error: invalid Arrow IPC metadata: negative Arrow IPC variadic \
-                 buffer count",
-            ),
+            Type::Time,
+            |builder| {
+                let parameters = TimeArgs {
+                    unit: arrow_ipc::TimeUnit::MICROSECOND,
+                    bitWidth: 32,
+                };
+                Time::create(builder, &parameters).as_union_value()
+            },
+            "invalid Arrow IPC time unit Microsecond for bit width 32",
         ),
-        (&[], None),
-    ] {
-        let encoded = frame_message(&format::encode_empty_record_batch_fixture(None, counts), &[]).unwrap();
-        let decoded = decode_record_batch_message(&Buffer::from(encoded), Arc::new(Schema::empty()));
-        match expected {
-            Some(expected) => assert_eq!(decoded.unwrap_err().to_string(), expected),
-            None => assert_eq!(decoded.unwrap().num_rows(), 0),
-        }
+        (
+            Type::Decimal,
+            |builder| decimal(builder, 256, 0, 128),
+            "Arrow IPC decimal precision 256 does not fit in u8",
+        ),
+        (
+            Type::Decimal,
+            |builder| decimal(builder, 38, 128, 128),
+            "Arrow IPC decimal scale 128 does not fit in i8",
+        ),
+        (
+            Type::Decimal,
+            |builder| decimal(builder, 38, 0, 96),
+            "unsupported Arrow IPC decimal bit width 96",
+        ),
+    ];
+    for (type_type, type_table, expected) in cases {
+        let mut builder = FlatBufferBuilder::new();
+        let field = arrow_ipc::FieldArgs {
+            type_type,
+            type_: Some(type_table(&mut builder)),
+            ..Default::default()
+        };
+        let schema = schema_header(&mut builder, Some(&field));
+        let error = decode_schema(&frame(builder, arrow_ipc::MessageHeader::Schema, schema, &[])).unwrap_err();
+        assert!(matches!(error, ArrowError::SchemaError(_)), "{error}");
+        assert!(error.to_string().contains(expected), "{error}");
     }
 }
 
 fn one_column(name: &str, data_type: DataType, nullable: bool) -> SchemaRef {
     Arc::new(Schema::new(vec![Field::new(name, data_type, nullable)]))
-}
-
-/// The schema message and the first record-batch message of `stream`.
-fn schema_and_batch(stream: &[u8]) -> (&[u8], &[u8]) {
-    let (schema, rest) = stream.split_at(message_length(stream));
-    (schema, &rest[..message_length(rest)])
 }
 
 /// Decodes `body` against `schema` under hand-built record-batch metadata.
@@ -503,8 +510,9 @@ fn decode_body(
     schema: SchemaRef,
 ) -> Result<RecordBatch, ArrowError> {
     let body_length = i64::try_from(body.len()).unwrap();
-    let metadata = format::encode_record_batch(row_count, nodes, buffers, body_length);
-    let MessageHeader::RecordBatch(batch) = format::decode_message(&metadata).unwrap() else {
+    let mut builder = FlatBufferBuilder::new();
+    format::encode_record_batch(&mut builder, row_count, nodes, buffers, body_length);
+    let (MessageHeader::RecordBatch(batch), _) = format::decode_message(builder.finished_data()).unwrap() else {
         panic!("expected record batch");
     };
     decode_record_batch(&Buffer::from(body), &batch, schema)
@@ -516,4 +524,41 @@ fn append_test_buffer(body: &mut Vec<u8>, bytes: &[u8]) -> (i64, i64) {
     body.extend_from_slice(bytes);
     body.resize(body.len().next_multiple_of(64), 0);
     (offset, i64::try_from(bytes.len()).unwrap())
+}
+
+/// A schema of at most one field, built with `arrow-ipc`'s bindings.
+fn schema_header(
+    builder: &mut FlatBufferBuilder<'_>,
+    field: Option<&arrow_ipc::FieldArgs<'_>>,
+) -> WIPOffset<UnionWIPOffset> {
+    let fields: Vec<_> = field
+        .map(|field| arrow_ipc::Field::create(builder, field))
+        .into_iter()
+        .collect();
+    let schema = arrow_ipc::SchemaArgs {
+        fields: Some(builder.create_vector(&fields)),
+        ..Default::default()
+    };
+    arrow_ipc::Schema::create(builder, &schema).as_union_value()
+}
+
+/// Frames `header` and `body` as one message.
+fn frame(
+    mut builder: FlatBufferBuilder<'_>,
+    header_type: arrow_ipc::MessageHeader,
+    header: WIPOffset<UnionWIPOffset>,
+    body: &[u8],
+) -> Vec<u8> {
+    let message = arrow_ipc::MessageArgs {
+        version: arrow_ipc::MetadataVersion::V5,
+        header_type,
+        header: Some(header),
+        bodyLength: i64::try_from(body.len()).unwrap(),
+        custom_metadata: None,
+    };
+    let message = arrow_ipc::Message::create(&mut builder, &message);
+    builder.finish(message, None);
+    let metadata = builder.finished_data();
+    let length = u32::try_from(metadata.len()).unwrap().to_le_bytes();
+    [&CONTINUATION_MARKER, &length, metadata, body].concat()
 }

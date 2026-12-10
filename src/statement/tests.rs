@@ -8,12 +8,11 @@ use arrow_array::{ArrayRef, Int64Array, RecordBatch, RecordBatchIterator};
 use arrow_schema::{ArrowError, DataType, Field, Schema};
 use serde_json::json;
 
-use crate::arrow_ipc_bigquery::encode_schema_fixture;
 use crate::options::{
     BigQueryConnectionOption, BigQueryStatementOption as BqOption, CreateDisposition, ParameterMode, QueryPriority,
     WriteDisposition,
 };
-use crate::test_support::arrow::{bigquery_typed, typed};
+use crate::test_support::arrow::{bigquery_typed, ipc_schema, typed};
 use crate::test_support::http::{
     CapturedRequest, CapturedServer, capture_requests, capture_requests_responding, completed_job, done_job,
     google_rejection, job_reference, ok,

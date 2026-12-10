@@ -84,7 +84,7 @@ fn parse_frame(encoded: &[u8]) -> Result<Frame<'_>, ArrowError> {
             "truncated Arrow IPC metadata: expected {metadata_length} bytes"
         ))
     })?;
-    let (header, body_length) = format::decode_message_and_body_length(metadata).map_err(|source| match source {
+    let (header, body_length) = format::decode_message(metadata).map_err(|source| match source {
         FormatError::Unsupported(message) => ArrowError::NotYetImplemented(message),
         FormatError::Invalid(message) => ArrowError::ParseError(format!("invalid Arrow IPC metadata: {message}")),
         FormatError::Schema(message) => ArrowError::SchemaError(message),
