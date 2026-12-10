@@ -21,8 +21,8 @@
 - **A row over 20 MiB needs Storage Read.** If that is turned off or not permitted, the read fails.
   See [how results are read](QUERIES.md#how-results-are-read).
 - **[Table statistics](METADATA.md#statistics) trail writes**, as BigQuery's metadata does.
-- **Bulk ingest needs an upload speed of about 35 KB/s.** On a slower connection its requests time
-  out, and the ingest fails.
+- **Bulk ingest and dbt seeds need an upload speed of about 35 KB/s.** On a slower connection the
+  upload times out, and the operation fails.
 
 See also [upstream issues](UPSTREAM.md).
 

@@ -20,10 +20,15 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Must exceed the 45 s server wait (`QUERY_COMPLETION_WAIT_MS`).
 pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// How long a connection with an open stream may stay silent before it is pinged. An unanswered
-/// ping closes it within [`REQUEST_TIMEOUT`], so a retry can leave a peer whose socket lives on but
-/// whose HTTP/2 layer stalled, such as a wedged proxy. Idle connections are not pinged.
-const HTTP2_PING_INTERVAL: Duration = Duration::from_secs(30);
+/// How long an HTTP/2 connection with an open request may stay silent before it is pinged, and how
+/// long the answer may take before every request on it fails. Together they stay below the minute
+/// that a REST request, or a Storage call with its retries, may take, so another attempt can leave a
+/// peer whose socket lives on but whose HTTP/2 layer stalled, such as a wedged proxy. Idle
+/// connections are not pinged. With pings every 20 s, BigQuery closes the connection after some
+/// minutes. On a slow link, a ping first waits for the data that is already on its way: up to 1 MiB,
+/// which is the window of the service, so an upload needs about 35 KB/s.
+const PING_INTERVAL: Duration = Duration::from_secs(30);
+const PING_TIMEOUT: Duration = Duration::from_secs(25);
 
 /// Bounds gaps between upload frames and the wait for response headers after the last frame.
 /// Gigabyte CSV seeds need no whole-request deadline; reqwest's read timeout ignores body progress.
@@ -246,7 +251,7 @@ pub(crate) fn pooled_rest_client(what: &str, user_agent: &str, idle: Option<&Arc
     })?;
     let http = match idle.and_then(|idle| idle.pools()?.pop()) {
         Some(http) => http,
-        None => build_http(what, reqwest::Client::builder(), HTTP2_PING_INTERVAL)?,
+        None => build_http(what, http_builder())?,
     };
     Ok(RestClient {
         transport: Arc::new(Transport {
@@ -271,19 +276,30 @@ pub(crate) fn user_agent(caller: Option<&str>) -> Cow<'static, str> {
     }
 }
 
+/// The settings that the REST and Storage clients share.
+pub(crate) fn http_builder() -> reqwest::ClientBuilder {
+    let builder = reqwest::Client::builder()
+        // A redirect would take credentials, SQL and uploads to a host that was not checked.
+        .redirect(reqwest::redirect::Policy::none())
+        .http2_keep_alive_interval(PING_INTERVAL)
+        .http2_keep_alive_timeout(PING_TIMEOUT)
+        .connect_timeout(CONNECT_TIMEOUT);
+    // reqwest's default of 30 s also ends a working upload through a proxy that takes the data
+    // slowly, or pauses. The pings find a dead HTTP/2 connection, and the timeouts of its request a
+    // dead HTTP/1.1 connection.
+    #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
+    let builder = builder.tcp_user_timeout(None);
+    builder
+}
+
 /// Responses are not gzip-encoded: reqwest's `gzip` feature is off. Enabling it would add about
 /// 52 KB to the release library.
-fn build_http(what: &str, builder: reqwest::ClientBuilder, ping_interval: Duration) -> Result<reqwest::Client> {
+fn build_http(what: &str, builder: reqwest::ClientBuilder) -> Result<reqwest::Client> {
     builder
-        // Redirects can replay SQL and upload bodies outside the configured endpoint.
-        .redirect(reqwest::redirect::Policy::none())
         // Google API hosts negotiate HTTP/2 via ALPN. An adaptive receive window lets a large
         // result page use the available bandwidth without reserving a large window for every
         // small control-plane response on the shared connection.
         .http2_adaptive_window(true)
-        .http2_keep_alive_interval(ping_interval)
-        .http2_keep_alive_timeout(ping_interval / 2)
-        .connect_timeout(CONNECT_TIMEOUT)
         .build()
         .map_err(|source| {
             driver_defect(format_args!(

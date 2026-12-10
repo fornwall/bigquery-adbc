@@ -23,17 +23,7 @@ use tokio::sync::mpsc;
 
 use super::status::Status;
 use crate::error::driver_defect;
-
-/// Bounds TCP and TLS setup, including a blackholed endpoint or hung proxy.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// How long a connection with an open call may stay silent before it is pinged, and how long the
-/// answer may take before every call on it fails. Together they leave a call with a single response
-/// time for another attempt. With pings every 20 s, BigQuery closes the connection after some
-/// minutes. On a slow link, a ping first waits for the data that is already on its way: up to 1 MiB,
-/// which is the window of the service, so an upload needs about 35 KB/s.
-const PING_INTERVAL: Duration = Duration::from_secs(30);
-const PING_TIMEOUT: Duration = Duration::from_secs(25);
+use crate::rest::client::http_builder;
 
 /// How many unread bytes one call may have in flight, and all the calls on a connection together.
 /// A call receives at most its window per round trip, and its unread bytes stay in memory. One
@@ -122,21 +112,10 @@ impl Channel {
         credentials: Credentials,
         user_agent: &str,
     ) -> AdbcResult<Self> {
-        let mut http = reqwest::Client::builder()
+        let mut http = http_builder()
             .http2_prior_knowledge()
             .http2_initial_stream_window_size(CALL_WINDOW)
-            .http2_initial_connection_window_size(CONNECTION_WINDOW)
-            .http2_keep_alive_interval(PING_INTERVAL)
-            .http2_keep_alive_timeout(PING_TIMEOUT)
-            .connect_timeout(CONNECT_TIMEOUT)
-            // A redirect would take the credentials to a host that was not checked.
-            .redirect(reqwest::redirect::Policy::none());
-        // reqwest's default of 30 s also ends a working upload through a proxy that takes the data
-        // slowly, or pauses. The pings find a dead connection.
-        #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
-        {
-            http = http.tcp_user_timeout(None);
-        }
+            .http2_initial_connection_window_size(CONNECTION_WINDOW);
         if endpoint.starts_with("http://") {
             // A forwarding proxy speaks HTTP/1.1 and cannot carry cleartext gRPC.
             http = http.no_proxy();

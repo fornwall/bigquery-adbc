@@ -52,6 +52,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - A dbt profile without `scopes` works with an ordinary `gcloud auth application-default login`.
   User credentials from Application Default Credentials or a JSON document no longer request the
   scopes in `bigquery.impersonate.scopes`, which dbt sends on every connection.
+- Uploading a dbt seed needs about 35 KB/s instead of 60 KB/s. On Linux, the upload also no longer
+  fails after 30 seconds if a proxy takes the data slowly or pauses.
 - When Google refuses the configured OAuth scopes, the error lists them.
 - `GetStatistics` could report an old row count or modification time as exact for seconds, or more
   than a minute, after a write. Every statistic is now marked as approximate, and the row count is

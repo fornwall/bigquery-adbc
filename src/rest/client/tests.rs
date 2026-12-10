@@ -8,9 +8,9 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::{
-    CONNECT_TIMEOUT, HTTP2_PING_INTERVAL, MEDIA_RESPONSE_BODY_TIMEOUT, MEDIA_RESPONSE_LIMIT, REQUEST_RESPONSE_LIMIT,
-    REQUEST_TIMEOUT, RestClient, TimeoutBudget, Transport, UPLOAD_PROGRESS_TIMEOUT, USER_AGENT, build_http,
-    rest_client, timeout_detail,
+    CONNECT_TIMEOUT, MEDIA_RESPONSE_BODY_TIMEOUT, MEDIA_RESPONSE_LIMIT, REQUEST_RESPONSE_LIMIT, REQUEST_TIMEOUT,
+    RestClient, TimeoutBudget, Transport, UPLOAD_PROGRESS_TIMEOUT, USER_AGENT, build_http, http_builder, rest_client,
+    timeout_detail,
 };
 use crate::rest::request::{Request, send};
 use crate::test_support::errors::assert_message;
@@ -23,18 +23,18 @@ fn anonymous() -> google_cloud_auth::credentials::Credentials {
 
 /// The production client on a pool of its own, without the proxies that would see loopback mocks.
 fn http1_client() -> RestClient {
-    client_on(reqwest::Client::builder(), HTTP2_PING_INTERVAL)
+    client_on(http_builder())
 }
 
 /// [`http1_client`], speaking HTTP/2 without the TLS negotiation production uses.
 fn http2_client() -> RestClient {
-    client_on(reqwest::Client::builder().http2_prior_knowledge(), HTTP2_PING_INTERVAL)
+    client_on(http_builder().http2_prior_knowledge())
 }
 
-fn client_on(builder: reqwest::ClientBuilder, ping_interval: Duration) -> RestClient {
+fn client_on(builder: reqwest::ClientBuilder) -> RestClient {
     RestClient {
         transport: Arc::new(Transport {
-            http: build_http("test", builder.no_proxy(), ping_interval).unwrap(),
+            http: build_http("test", builder.no_proxy()).unwrap(),
             idle: None,
         }),
         user_agent: HeaderValue::from_static(USER_AGENT),
@@ -210,8 +210,10 @@ fn a_retry_leaves_a_silent_http2_connection() {
         });
 
         let client = client_on(
-            reqwest::Client::builder().http2_prior_knowledge(),
-            Duration::from_secs(1),
+            http_builder()
+                .http2_prior_knowledge()
+                .http2_keep_alive_interval(Duration::from_secs(1))
+                .http2_keep_alive_timeout(Duration::from_secs(1)),
         );
         let jobs = crate::rest::jobs::JobClient::new(anonymous(), Some(&endpoint), client, short_timing());
         let job = crate::rest::jobs::JobReference::new("p", None, "job".to_owned());
