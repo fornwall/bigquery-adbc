@@ -35,7 +35,7 @@ impl BigQueryDriver {
     /// Creates a driver and starts its worker threads, which stop once the driver and everything
     /// created from it are dropped.
     pub fn try_new() -> Result<Self> {
-        crate::diag::init();
+        crate::diag::configured();
         Ok(Self {
             runtime: new_runtime()?,
             idle_pools: IdlePools::new(),
