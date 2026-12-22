@@ -54,9 +54,7 @@ fn parameter_field(name: &str, parameter_type: Option<&QueryParameterType>) -> R
                     element_type.r#type
                 )));
             };
-            // The bounds go through the same recursion as any other scalar, so a RANGE<TIMESTAMP>
-            // whose element declares sub-microsecond precision is refused the same way a bare
-            // TIMESTAMP parameter of that precision is.
+            // As for any other scalar, which refuses a precision below a microsecond.
             let start = parameter_field("start", Some(element_type))?;
             let end = parameter_field("end", Some(element_type))?;
             metadata.insert(metadata::TYPE.to_owned(), format!("RANGE<{}>", element.sql()));
@@ -69,8 +67,6 @@ fn parameter_field(name: &str, parameter_type: Option<&QueryParameterType>) -> R
                      driver does not implement"
                 ))
             };
-            // Every scalar spelling BigQuery may report (REST, GoogleSQL, or alias) resolves
-            // through the one type table; ARRAY, RANGE, and STRUCT are matched above.
             let kind = BigQueryType::from_rest(type_name).ok_or_else(unimplemented)?;
             if kind == BigQueryType::Timestamp
                 && let Some(precision) = parameter_type.timestamp_precision
@@ -85,8 +81,6 @@ fn parameter_field(name: &str, parameter_type: Option<&QueryParameterType>) -> R
                 metadata.insert(metadata::TYPE.to_owned(), kind.sql().to_owned());
                 insert_extension_metadata(kind, &mut metadata);
             }
-            // Every composite spelling is matched above, so this resolves; a BigQuery type that
-            // grows a composite spelling later refuses rather than aborting the host process.
             kind.canonical_data_type().ok_or_else(unimplemented)?
         }
     };

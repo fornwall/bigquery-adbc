@@ -1,17 +1,9 @@
-//! The two BigQuery type namespaces the driver reads and writes.
+//! BigQuery's types, and the Arrow types and fields they map to.
 //!
-//! BigQuery names most types twice. Its REST API reports `TableFieldSchema.type` as `INTEGER`,
-//! `FLOAT`, `BOOLEAN`, and `RECORD`, while GoogleSQL knows those types as `INT64`, `FLOAT64`,
-//! `BOOL`, and `STRUCT` and does not accept `FLOAT` or `RECORD` at all. `BIGQUERY:type` field
-//! metadata is a GoogleSQL type literal, so a caller can cast to it, repeat it in DDL, or nest it
-//! in an `ARRAY<...>` or `STRUCT<...>`.
-//!
-//! Both spellings share one table entry, so the name the driver emits and the name it accepts
-//! cannot drift apart.
-//!
-//! [`schema`] converts a REST `TableSchema` into the canonical Arrow schema. [`decimal`] holds the
-//! NUMERIC and BIGNUMERIC shapes, [`temporal`] BigQuery's microsecond precision and civil
-//! calendar, and [`cast`] the Arrow casts into the canonical types.
+//! BigQuery names most types twice. Its REST API reports `INTEGER`, `FLOAT`, `BOOLEAN` and `RECORD`
+//! for what GoogleSQL calls `INT64`, `FLOAT64`, `BOOL` and `STRUCT`, and GoogleSQL accepts neither
+//! `FLOAT` nor `RECORD`. `BIGQUERY:type` field metadata is a GoogleSQL type literal, so a caller can
+//! cast to it, repeat it in DDL, or nest it in an `ARRAY<...>` or `STRUCT<...>`.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -132,18 +124,17 @@ const JSON_EXTENSION_NAME: &str = "arrow.json";
 const GEOGRAPHY_EXTENSION_NAME: &str = "geoarrow.wkt";
 const GEOGRAPHY_EXTENSION_METADATA: &str = r#"{"crs":"EPSG:4326","crs_type":"authority_code","edges":"spherical"}"#;
 
-/// Inserts the Arrow extension-type annotations a BigQuery GEOGRAPHY or JSON column carries;
-/// no other type has any.
+/// Inserts the Arrow extension type of a GEOGRAPHY or JSON column; no other type has one.
 pub(crate) fn insert_extension_metadata(kind: BigQueryType, metadata: &mut Metadata) {
-    let (name, extension_metadata) = match kind {
-        BigQueryType::Geography => (GEOGRAPHY_EXTENSION_NAME, Some(GEOGRAPHY_EXTENSION_METADATA)),
-        BigQueryType::Json => (JSON_EXTENSION_NAME, None),
+    let name = match kind {
+        BigQueryType::Geography => {
+            metadata.insert(ARROW_EXTENSION_METADATA_KEY, GEOGRAPHY_EXTENSION_METADATA);
+            GEOGRAPHY_EXTENSION_NAME
+        }
+        BigQueryType::Json => JSON_EXTENSION_NAME,
         _ => return,
     };
-    metadata.insert(ARROW_EXTENSION_NAME_KEY.to_owned(), name.to_owned());
-    if let Some(value) = extension_metadata {
-        metadata.insert(ARROW_EXTENSION_METADATA_KEY.to_owned(), value.to_owned());
-    }
+    metadata.insert(ARROW_EXTENSION_NAME_KEY, name);
 }
 
 /// Whether a field's `BIGQUERY:type` metadata names a type other than the one its Arrow extension
@@ -290,12 +281,10 @@ impl BigQueryType {
     }
 }
 
-/// Resolves caller-supplied `BIGQUERY:type` metadata against the type the Arrow field already
-/// implies.
+/// The type that `BIGQUERY:type` metadata gives a field whose Arrow type implies `inferred`.
 ///
-/// Only the GoogleSQL names the driver emits are accepted, so the metadata that comes out of a
-/// query result is exactly the metadata that goes back into an ingest. `subject` names the input
-/// surface.
+/// Only the GoogleSQL names that query results have are accepted. `subject` names the kind of field
+/// in errors.
 pub(crate) fn metadata_type(
     field: &Field,
     name: &str,
@@ -334,12 +323,11 @@ pub(crate) fn is_composite_literal(name: &str) -> bool {
         .any(|head| name.starts_with(head))
 }
 
-/// The item field of an Arrow list as the type converters read it: under the list's name, so a
-/// refusal names the column the caller bound rather than `item` or `element`, and carrying the
-/// element type the list's `ARRAY<X>` metadata names when the item names none of its own.
+/// The item field of an Arrow list as the type converters read it: under the list's name, which
+/// errors can then give, and with the element type of the list's `ARRAY<X>` metadata if the item has
+/// none of its own. Other metadata of the list is refused.
 ///
-/// A `STRUCT<...>` element is not carried: nothing parses a struct's field list out of metadata,
-/// so the item's Arrow type describes it. List metadata other than `ARRAY<...>` is refused.
+/// Nothing parses the fields of an `ARRAY<STRUCT<...>>`, so the item's Arrow type describes it.
 pub(crate) fn array_item_field(list: &Field, item: &Field) -> Result<Field> {
     let element = match list.metadata().get(metadata::TYPE) {
         Some(rich_type) => Some(
@@ -379,12 +367,10 @@ pub(crate) fn range_metadata(field: &Field) -> Option<&str> {
         .filter(|rich_type| rich_type.starts_with("RANGE<"))
 }
 
-/// The element type of a RANGE struct field, which its `RANGE<...>` metadata names.
+/// The element type of a struct field with `RANGE<...>` metadata, or `None` for a STRUCT.
 ///
-/// `Ok(None)` for a STRUCT: a struct field without metadata or with `STRUCT<...>` metadata. An
-/// error for other metadata, or for a RANGE whose struct is not exactly `start` and `end` bounds
-/// whose Arrow types both map to the element type. Converting the bound values to that element
-/// type is left to the caller.
+/// Refuses other metadata, and a RANGE whose fields are not exactly `start` and `end`, of Arrow
+/// types that map to the element type. The caller converts their values.
 pub(crate) fn range_field_element(field: &Field, fields: &Fields, subject: &str) -> Result<Option<BigQueryType>> {
     let Some(rich_type) = field.metadata().get(metadata::TYPE) else {
         return Ok(None);
@@ -407,8 +393,6 @@ pub(crate) fn range_field_element(field: &Field, fields: &Fields, subject: &str)
             field.name()
         )));
     };
-    // The element is checked before the struct's shape, so an unsupported element is never
-    // reported as a shape problem.
     let Some(element) = BigQueryType::range_element(name) else {
         return Err(invalid_argument(format!(
             "BigQuery RANGE element type {name:?} is invalid for {subject} {:?}; use DATE, DATETIME, or TIMESTAMP",
@@ -429,18 +413,18 @@ pub(crate) fn range_field_element(field: &Field, fields: &Fields, subject: &str)
     Ok(Some(element))
 }
 
-/// Resolves a scalar Arrow type to its BigQuery type, honouring compatible `BIGQUERY:type` and
-/// Arrow extension metadata. `None` for composites, which their callers resolve.
+/// The BigQuery type of a field with a scalar Arrow type, which `BIGQUERY:type` or Arrow extension
+/// metadata can refine. `None` for composites, which their callers resolve.
 ///
-/// Query parameters, bulk ingest and CSV seeds share this mapping and the composite rules in this
-/// module. They differ only where a parameter is one value and a column a declared domain:
+/// Query parameters, bulk ingest and CSV seeds share this mapping and the rules for composites in
+/// this module. They differ only where a parameter is one value and a column a declared domain:
 ///
-/// - `UInt64` is INT64 here. A parameter checks its one value against INT64's range, while ingest
-///   refuses the column, since INT64 would narrow the domain the caller declared.
-/// - `Null` is a parameter's typed NULL (`STRING` unless annotated). An appended column takes the
-///   type of the table column it fills, and any other is refused.
-/// - `Duration` is INTERVAL for parameters and ingest, which convert each value. A CSV seed
-///   refuses it unannotated, since BigQuery, not the driver, parses a seed's values.
+/// - `UInt64` is INT64 here. A parameter checks that its value fits, while ingest refuses the
+///   column.
+/// - `Null` is a typed NULL as a parameter, `STRING` unless annotated. An appended column takes the
+///   type of the table's column, and any other is refused.
+/// - `Duration` is INTERVAL for parameters and ingest. A CSV seed refuses it unannotated, since
+///   BigQuery, not the driver, parses a seed's values.
 pub(crate) fn scalar_arrow_field_type(
     data_type: &DataType,
     field: &Field,
@@ -469,12 +453,8 @@ pub(crate) fn scalar_arrow_field_type(
     }
 }
 
-/// The BigQuery type an Arrow physical type implies on its own, before any `BIGQUERY:type` or
-/// extension metadata refines it.
-///
-/// `None` for every type whose BigQuery mapping needs more than the physical type: the decimals,
-/// whose precision and scale participate; the composites, which are parameterized by their
-/// elements; and the Arrow types BigQuery has no type for.
+/// The BigQuery type that an Arrow type implies without metadata. `None` for decimals, whose
+/// precision and scale decide, for composites, and for types that BigQuery does not have.
 fn inferred_scalar_type(data_type: &DataType) -> Option<BigQueryType> {
     Some(match data_type {
         DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => BigQueryType::String,
@@ -508,11 +488,8 @@ fn inferred_scalar_type(data_type: &DataType) -> Option<BigQueryType> {
     })
 }
 
-/// Whether an Arrow timestamp's timezone makes it a BigQuery TIMESTAMP rather than a DATETIME.
-///
-/// Used in both directions: for the BigQuery type an Arrow timestamp is written as, and for
-/// whether the REST decoder reads epoch microseconds or a civil datetime. An empty timezone is no
-/// zone, so `Timestamp(_, Some(""))` is a DATETIME like `Timestamp(_, None)`.
+/// Whether an Arrow timestamp with this timezone is a TIMESTAMP and not a DATETIME. An empty one is
+/// no timezone.
 pub(crate) fn timestamp_is_zoned(timezone: Option<&str>) -> bool {
     timezone.is_some_and(|timezone| !timezone.is_empty())
 }

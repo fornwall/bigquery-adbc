@@ -46,13 +46,12 @@ impl ParameterMode {
         }
     }
 
-    /// Says what to change when BigQuery refused the query's placeholders, given the mode of the
-    /// parameters `sent`, `None` when the query was sent without any: `SELECT @x` bound in the
-    /// default positional mode gets a bare "Named parameters are not supported", and only the
-    /// driver knows which mode it sent. Without a parameter mode BigQuery refuses `?` the same way
-    /// ("Positional parameters are not supported"), though the statement only lacks its
-    /// parameters. The match is on BigQuery's exact wording, so a changed wording loses the hint,
-    /// not the error.
+    /// Says what to change when BigQuery refused the placeholders of a query whose parameters were
+    /// `sent` in this mode, or without parameters.
+    ///
+    /// BigQuery only says that "Named parameters are not supported", or positional ones, which it
+    /// also says of a `?` in a query without parameters. If its wording changes, the hint is lost
+    /// but not the error.
     pub(crate) fn explain_refusal(sent: Option<Self>, mut failure: Error) -> Error {
         let (refusal, remedy) = match sent {
             Some(Self::Positional) => ("Named parameters are not supported", Some(Self::Named)),
@@ -147,11 +146,11 @@ pub(crate) fn parameters_for_schema(schema: &Schema, mode: ParameterMode) -> Res
         .collect())
 }
 
-/// Names the bound fields a STRING NULL came from when BigQuery refused a query over a STRING: an
-/// unannotated Arrow `Null` field, which pyarrow infers for a `None` parameter, binds as one, and
-/// BigQuery coerces a STRING parameter to few other types (an INT64 column refuses it), so the
-/// caller cannot tell from BigQuery's message where the STRING came from. Every such field is
-/// named, since BigQuery's message identifies the refused one only by its place in the SQL.
+/// Names the bound fields that a STRING NULL can have come from when BigQuery refused a STRING.
+///
+/// An unannotated Arrow `Null` field, which pyarrow infers for `None`, binds as one, and BigQuery
+/// coerces a STRING parameter to few other types. Its message identifies the refused parameter only
+/// by its place in the SQL, so every such field is named.
 pub(crate) fn explain_untyped_null(schema: &Schema, failure: Error) -> Error {
     if failure.status != Status::InvalidArguments || !failure.message.contains("STRING") {
         return failure;
@@ -180,11 +179,8 @@ pub(crate) fn explain_untyped_null(schema: &Schema, failure: Error) -> Error {
     with_remedy(failure, &remedy)
 }
 
-/// The longest named parameter name BigQuery accepts, in UTF-16 code units, so a character beyond
-/// U+FFFF counts twice; 128 is rejected with "Query parameter name is too long: ..., must be less
-/// than 128 characters" (observed, not documented). Length is the only constraint: names with
-/// spaces, backticks, control characters, leading digits, non-ASCII letters or reserved keywords
-/// work when the SQL quotes them (`` @`my param` ``), so nothing else may be rejected here.
+/// The longest parameter name that BigQuery accepts, in UTF-16 code units (observed, not
+/// documented). Any character is allowed, since the SQL can quote the name: `` @`my param` ``.
 const MAX_PARAMETER_NAME_CHARACTERS: usize = 127;
 
 fn validate_parameter_fields(fields: &Fields, mode: ParameterMode) -> Result<()> {

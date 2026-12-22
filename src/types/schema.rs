@@ -24,12 +24,8 @@ pub(crate) fn convert_schema(table_schema: &TableSchema) -> Result<SchemaRef> {
     Ok(Arc::new(Schema::new(fields)))
 }
 
-/// Converts one BigQuery REST field into its Arrow field.
-///
-/// The [`crate::rows`] decoder reads the Arrow field alone, so it must say everything the decoder
-/// distinguishes: TIMESTAMP from DATETIME by the timezone, the decimals by their width, and RANGE
-/// by its `BIGQUERY:type` metadata. That metadata is a GoogleSQL type literal, not the REST
-/// spelling (`FLOAT`, `RECORD`), so a consumer can use it in a `CAST` or DDL.
+/// Converts one BigQuery REST field into its Arrow field, which is all that the [`crate::rows`]
+/// decoder reads.
 ///
 /// A decimal is always NUMERIC's or BIGNUMERIC's full type, whatever precision and scale a table
 /// declares: query results never report a declared shape, and a table's schema must match what

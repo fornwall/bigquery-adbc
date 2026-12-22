@@ -289,8 +289,8 @@ fn to_date32(column: &ArrayRef) -> CastResult {
     Ok(Arc::new(values))
 }
 
-/// Pads a decimal with zeros to `scale`. Only a Storage Read column gets here, whose plan has
-/// checked that `precision` holds it: ingest rescales decimals to their declared shape itself.
+/// Pads a decimal with zeros to `scale`. Only a Storage Read column gets here, and the check of its
+/// session's schema made sure that `precision` holds it. Ingest rescales decimals itself.
 fn widen_decimal<S, T>(column: &ArrayRef, source_scale: i8, precision: u8, scale: i8) -> CastResult
 where
     S: DecimalType,

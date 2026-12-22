@@ -24,9 +24,8 @@ fn named(name: &str) -> QueryParameterType {
 
 /// The type of a `Null` or `Duration` field, which [`scalar_arrow_field_type`] leaves to this module.
 ///
-/// A `Null` array holds only NULLs, which every scalar type has, so its metadata may name any
-/// scalar type: a typed NULL needs no typed array. Unannotated, it binds as a `STRING` NULL. Bulk
-/// ingest stores a duration as an INTERVAL, so one must bind as that to be compared with it.
+/// A `Null` array holds only NULLs, so its metadata may name any scalar type. A duration binds as
+/// what bulk ingest stores it as.
 fn implied_scalar_type(field: &Field, data_type: &DataType) -> Result<BigQueryType> {
     let is_null = data_type == &DataType::Null;
     let Some(name) = field.metadata().get(metadata::TYPE) else {
