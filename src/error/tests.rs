@@ -219,16 +219,16 @@ fn a_job_link_is_added_once() {
 /// A remedy goes after the service's account and before the console link, which stays last.
 #[test]
 fn a_remedy_is_appended_ahead_of_the_console_link() {
-    let mut plain = error("BigQuery rejected the query: stopped: x (HTTP 499)", Status::Timeout);
-    append_remedy(&mut plain, "raise it");
+    let plain = error("BigQuery rejected the query: stopped: x (HTTP 499)", Status::Timeout);
+    let plain = with_remedy(plain, "raise it");
     assert_eq!(
         plain.message,
         "BigQuery rejected the query: stopped: x (HTTP 499); raise it"
     );
 
     let reference = JobReference::new("p", Some("EU"), "j".to_owned());
-    let mut linked = with_job_link(error("job j failed", Status::Timeout), Some(&reference));
-    append_remedy(&mut linked, "raise it");
+    let linked = with_job_link(error("job j failed", Status::Timeout), Some(&reference));
+    let linked = with_remedy(linked, "raise it");
     assert_eq!(
         linked.message,
         "job j failed; raise it (Query: \

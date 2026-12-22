@@ -10,7 +10,7 @@ use tokio::time::Instant;
 
 use crate::cancellation::Operation;
 use crate::diag::diag;
-use crate::error::{error, invalid_data, record_json_status_details, record_rpc_code, rpc_code_status};
+use crate::error::{DETAIL_RPC_CODE, error, invalid_data, record_code, record_json_status_details, rpc_code_status};
 use crate::options::BigQueryStatementOption;
 use crate::rest::client::RestClient;
 use crate::rest::escape_resource_path;
@@ -380,13 +380,16 @@ pub(super) fn rpc_status_error(context: &str, status: Option<&JsonValue>, fallba
         .and_then(JsonValue::as_str)
         .filter(|message| !message.is_empty())
         .unwrap_or(fallback);
-    let code = status.and_then(|status| status.get("code")).and_then(JsonValue::as_i64);
+    let code = status
+        .and_then(|status| status.get("code"))
+        .and_then(JsonValue::as_i64)
+        .and_then(|code| i32::try_from(code).ok());
     let mut failure = error(
         format!("{context}: {detail}"),
-        code.map_or(Status::Unknown, rpc_code_status),
+        code.map_or(Status::Unknown, |code| rpc_code_status(code.into())),
     );
     if let Some(code) = code {
-        record_rpc_code(&mut failure, code);
+        record_code(&mut failure, DETAIL_RPC_CODE, code);
     }
     if let Some(status) = status {
         record_json_status_details(&mut failure, status);

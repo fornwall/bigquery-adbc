@@ -5,7 +5,7 @@ use adbc_core::error::{Error, Status};
 use google_cloud_gax::error::rpc::Code;
 
 use super::credentials::{chain, credentials_error};
-use super::{error, extend_details, failed_to, invalid_data, record_rpc_code};
+use super::{DETAIL_RPC_CODE, add_detail, error, failed_to, invalid_data, record_code};
 use crate::rest::retry::retryable_failure;
 use crate::storage_api::{RpcError, Status as RpcStatus};
 
@@ -37,8 +37,10 @@ pub(crate) fn rpc_error(context: &str, source: &RpcError) -> Error {
                 format!("{context}: {}{separator}{}", source.code(), source.message),
                 rpc_status(source),
             );
-            record_rpc_code(&mut failure, i64::from(source.code() as i32));
-            extend_details(&mut failure, source.json_details());
+            record_code(&mut failure, DETAIL_RPC_CODE, source.code() as i32);
+            for (key, value) in source.json_details() {
+                add_detail(&mut failure, key, value);
+            }
             failure
         }
     }
@@ -50,7 +52,7 @@ fn rpc_status(source: &RpcStatus) -> Status {
     let status = match source.code() {
         // An API not enabled in the project; see `bigquery_reason_status`.
         Code::PermissionDenied if source.has_reason("SERVICE_DISABLED") => Status::InvalidState,
-        code => code_status(code),
+        code => rpc_code_status(code),
     };
     if retryable_failure(status) {
         return status;
@@ -113,7 +115,7 @@ fn transport_causes(source: &reqwest::Error) -> String {
     }
 }
 
-/// Maps a REST status code to the status [`code_status`] gives the gRPC code it canonically
+/// Maps a REST status code to the status [`rpc_code_status`] gives the gRPC code it canonically
 /// stands for, with one deliberate exception: BigQuery documents its HTTP 500 `internalError` and
 /// `backendError` as retryable, so a 500 is `IO`, while a gRPC `INTERNAL` is a defect to surface.
 pub(crate) fn http_status(status: reqwest::StatusCode) -> Status {
@@ -137,58 +139,44 @@ pub(crate) fn http_status(status: reqwest::StatusCode) -> Status {
 /// The status for a directly issued request the service rejected, refined by the `reason` of the
 /// first structured error in the response body.
 ///
-/// BigQuery uses 403 for denials, rate limits, quotas and oversized responses, and 400 for job
-/// failures that do not judge the request ([`BAD_REQUEST_REASONS`]); only the `reason` separates
-/// them. Only a reason the [error table] documents for that code may refine it, so `notFound`
-/// under a 403 cannot reclassify it.
+/// BigQuery uses 403 for denials, rate limits, quotas and oversized responses, and 400 both for
+/// requests it judges and for transient job failures. A `reason` refines the status only where the
+/// [error table] documents it for that code, so `notFound` under a 403 cannot reclassify it.
 ///
 /// [error table]: https://cloud.google.com/bigquery/docs/error-messages
 pub(crate) fn service_status(status: reqwest::StatusCode, reason: Option<&str>) -> Status {
-    let transport = http_status(status);
-    let refinable: &[&str] = match status {
-        reqwest::StatusCode::FORBIDDEN => &FORBIDDEN_REASONS,
-        reqwest::StatusCode::BAD_REQUEST => &BAD_REQUEST_REASONS,
-        _ => return transport,
-    };
-    match reason.filter(|reason| refinable.contains(reason)) {
-        Some(reason) => bigquery_reason_status(reason),
-        None => transport,
+    match (status.as_u16(), reason) {
+        (
+            403,
+            Some(
+                // How Google APIs say that they are not enabled in the project; the second is a
+                // `google.rpc.ErrorInfo` reason.
+                reason @ ("accessNotConfigured"
+                | "SERVICE_DISABLED"
+                // Documented under 400, but a rate limit all the same.
+                | "jobRateLimitExceeded"
+                | "quotaExceeded"
+                | "rateLimitExceeded"
+                | "responseTooLarge"),
+            ),
+        )
+        | (
+            400,
+            Some(
+                // As invalid arguments, the retryable ones would make a host such as dbt abandon
+                // work on a transient condition. `timeout` and `resourceInUse` must read as they do
+                // on a failed job, since a rejected completion read carries the job's own reason.
+                reason @ ("jobBackendError"
+                | "jobInternalError"
+                | "jobRateLimitExceeded"
+                | "resourceInUse"
+                | "tableUnavailable"
+                | "timeout"),
+            ),
+        ) => bigquery_reason_status(reason),
+        _ => http_status(status),
     }
 }
-
-/// The `reason` values BigQuery's error table documents under HTTP 403, and the only ones that
-/// may refine one. `jobRateLimitExceeded` is documented under 400 but listed so that a 403
-/// carrying it is treated as a rate limit, not a denial. `accessNotConfigured` and
-/// `SERVICE_DISABLED` (a `google.rpc.ErrorInfo` reason) are how Google APIs say the API is not
-/// enabled in the project.
-const FORBIDDEN_REASONS: [&str; 9] = [
-    "accessDenied",
-    "accessNotConfigured",
-    "SERVICE_DISABLED",
-    "billingNotEnabled",
-    "blocked",
-    "jobRateLimitExceeded",
-    "quotaExceeded",
-    "rateLimitExceeded",
-    "responseTooLarge",
-];
-
-/// The `reason` values BigQuery's error table documents under HTTP 400 that are not about the
-/// request, and the only ones that may refine one.
-///
-/// Other 400 reasons (`badRequest`, `invalid`, `invalidQuery`, ...) judge what was sent and keep
-/// [`Status::InvalidArguments`]. The table marks the `job*` reasons and `tableUnavailable`
-/// retryable; reporting them as invalid arguments would make a host such as dbt abandon work on a
-/// transient condition. `timeout` and `resourceInUse` must read as they do on a failed job, since
-/// a rejected completion read carries the job's own reason.
-const BAD_REQUEST_REASONS: [&str; 6] = [
-    "jobBackendError",
-    "jobInternalError",
-    "jobRateLimitExceeded",
-    "resourceInUse",
-    "tableUnavailable",
-    "timeout",
-];
 
 /// Maps a job's BigQuery reason, or refines the permitted HTTP 400/403 reasons in
 /// [`service_status`]. Reserve IO for conditions the [error table] documents as retryable;
@@ -239,17 +227,10 @@ pub(super) fn bigquery_reason_status(reason: &str) -> Status {
     }
 }
 
-/// Maps a canonical [`google.rpc.Code`] number to the ADBC status the driver reports for it, for
-/// the JSON APIs that report a `google.rpc.Status` in a response body. Codes outside the enum are
-/// `Unknown`, as on the typed path.
+/// Maps a [`google.rpc.Code`] to an ADBC status. Codes outside the enum are `Unknown`.
 ///
 /// [`google.rpc.Code`]: https://github.com/googleapis/googleapis/blob/master/google/rpc/code.proto
-pub(crate) fn rpc_code_status(code: i64) -> Status {
-    code_status(i32::try_from(code).map_or(Code::Unknown, Code::from))
-}
-
-/// The one table from `google.rpc.Code` to ADBC status, shared by the typed and the numeric path.
-fn code_status(code: Code) -> Status {
+pub(crate) fn rpc_code_status(code: Code) -> Status {
     match code {
         Code::Cancelled => Status::Cancelled,
         Code::InvalidArgument => Status::InvalidArguments,

@@ -298,7 +298,7 @@ impl FinalizedStream {
             return Ok(*total_rows);
         }
         // Cap the service-supplied list before crossing the FFI boundary.
-        let messages = summarize_errors(response.stream_errors.iter().map(format_storage_error));
+        let messages = summarize_errors(&mut response.stream_errors.iter().map(format_storage_error));
         let refusal = format!("BigQuery refused to commit ingest stream {stream} for {table_path}: {messages}");
         let status = storage_error_status(&first.code()).unwrap_or(Status::Unknown);
         // An earlier attempt without a verdict can land even after this one was refused.

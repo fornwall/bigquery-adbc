@@ -13,7 +13,7 @@ use serde_json::{Value as JsonValue, json};
 
 use super::{JOB_SEARCH_CLOCK_SKEW, JOB_SEARCH_TIMEOUT, JobRequest, QueryAnswer, SubmittedJob};
 use crate::cancellation::{Cancellation, OperationCancelHandle};
-use crate::error::{DETAIL_JOB_ID, has_job_verdict};
+use crate::error::{DETAIL_JOB_ID, JobVerdict, job_verdict};
 use crate::rest::jobs::{JobClient, JobReference};
 use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::cancellation::{job_client, operation_at};
@@ -518,7 +518,7 @@ fn a_job_that_cannot_be_found_may_still_run() {
         );
         assert!(failure.message.starts_with(&message), "{}", failure.message);
         assert_eq!(failure.status, status, "{}", failure.message);
-        assert!(!has_job_verdict(&failure), "{}", failure.message);
+        assert_eq!(job_verdict(&failure), None);
         assert_detail(&failure, DETAIL_JOB_ID, format!("billing/project:{named}").as_bytes());
     }
 }
@@ -581,7 +581,7 @@ fn a_refused_submission_created_no_job() {
                 format!("BigQuery rejected the query job billing/project:{named}: {reported}")
             );
             assert_eq!(failure.status, status);
-            assert!(has_job_verdict(&failure), "{}", failure.message);
+            assert_eq!(job_verdict(&failure), Some(JobVerdict::NotCreated));
             script.played();
         }
     }
@@ -611,7 +611,7 @@ fn an_unauthenticated_submission_created_no_job() {
     let failure = insert_with(&runtime, &client, &script.endpoint, None).unwrap_err();
     assert_eq!(failure.status, Status::Unauthenticated);
     assert!(failure.message.contains("set a fresh token"), "{}", failure.message);
-    assert!(has_job_verdict(&failure), "{}", failure.message);
+    assert_eq!(job_verdict(&failure), Some(JobVerdict::NotCreated));
     script.played();
 }
 
@@ -679,7 +679,7 @@ fn no_token() -> CredentialsError {
 #[test]
 fn an_attempt_that_was_not_sent_created_nothing() {
     let assert_not_sent = |inserted: Error, queried: Error| {
-        assert!(has_job_verdict(&inserted), "{}", inserted.message);
+        assert_eq!(job_verdict(&inserted), Some(JobVerdict::NotCreated));
         assert!(!queried.message.contains("may still have run"), "{}", queried.message);
         for failure in [inserted, queried] {
             assert_eq!(failure.status, Status::IO, "{}", failure.message);
@@ -854,7 +854,7 @@ fn a_dry_run_leaves_no_job_behind() {
             format!("BigQuery rejected the dry-run query job: {reported}")
         );
         assert_eq!(failure.status, status);
-        assert!(!has_job_verdict(&failure));
+        assert_eq!(job_verdict(&failure), None);
         script.played();
     }
 

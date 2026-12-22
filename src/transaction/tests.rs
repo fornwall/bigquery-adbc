@@ -10,7 +10,7 @@ use super::{
 };
 use crate::clients::ClientState;
 use crate::config::ServiceEndpointKind;
-use crate::error::{error, with_job_verdict};
+use crate::error::{JobVerdict, error, with_job_verdict};
 use crate::identifiers::ProjectIdentifier;
 use crate::pipeline::QueryResultOptions;
 use crate::query::ExecutionContext;
@@ -58,7 +58,7 @@ fn only_a_verdict_settles_a_control_statement() {
         Status::Unknown,
     ] {
         assert!(outcome_unknown(&error("failed", status)), "{status:?}");
-        let verdict = with_job_verdict(error("failed", status), "failed");
+        let verdict = with_job_verdict(error("failed", status), JobVerdict::Failed);
         assert_eq!(
             outcome_unknown(&verdict),
             matches!(status, Status::IO | Status::Timeout),

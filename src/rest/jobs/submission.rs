@@ -26,8 +26,7 @@ use super::{JobClient, JobReference, MAX_LOOKUP_ATTEMPTS, Retry, relead};
 use crate::cancellation::{self, Operation, register_job};
 use crate::diag::diag;
 use crate::error::{
-    append_remedy, failure_reason, invalid_argument, invalid_data, job_name, with_job_link, with_job_verdict,
-    with_remedy,
+    JobVerdict, failure_reason, invalid_argument, invalid_data, job_name, with_job_link, with_job_verdict, with_remedy,
 };
 use crate::options::BigQueryDatabaseOption;
 use crate::rest::escape_url_component;
@@ -225,8 +224,8 @@ impl JobClient {
                     // The answer to a replay is about the replay alone, and a caller that resubmits
                     // uses a new request ID, which would run the statement again.
                     relead(&mut failure, rejected, &format!("failed to {send_context}"));
-                    append_remedy(
-                        &mut failure,
+                    failure = with_remedy(
+                        failure,
                         "BigQuery may still have run this statement; check before running it again",
                     );
                 }
@@ -350,7 +349,7 @@ impl Insertion {
             }
         };
         if !may_exist {
-            return Err(with_job_verdict(failure, "not_created"));
+            return Err(with_job_verdict(failure, JobVerdict::NotCreated));
         }
         let mut reference = named
             .filter(|_| request.reference.location.is_none())
@@ -472,8 +471,8 @@ pub(crate) fn existing_job(send_context: &str, body: &[u8]) -> Error {
 /// differently, or cannot come near it, and keep the plain rejection.
 fn explain_oversized(mut failure: Error) -> Error {
     if failure.vendor_code == 413 {
-        append_remedy(
-            &mut failure,
+        failure = with_remedy(
+            failure,
             "BigQuery accepts at most 10 MB per query request, SQL and parameter values \
              included; shorten the SQL, bind smaller values, or load large values with bulk \
              ingest",

@@ -293,7 +293,7 @@ fn append_failure(table_path: &str, source: &AppendError, offset: i64) -> Error 
             "{context}: BigQuery rejected {} {} and appended none; correct or remove them and retry: {}",
             rows.len(),
             if rows.len() == 1 { "row" } else { "rows" },
-            summarize_errors(rows.iter().map(|row| format_row_error(row, offset))),
+            summarize_errors(&mut rows.iter().map(|row| format_row_error(row, offset))),
         )),
     }
 }

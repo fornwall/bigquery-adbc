@@ -13,7 +13,7 @@ use super::missing_option;
 use super::statement::{DbtExecution, DbtOperation};
 use crate::cancellation::{self, Operation};
 use crate::diag::diag;
-use crate::error::{invalid_argument, job_name, unreadable_file, with_job_verdict};
+use crate::error::{JobVerdict, invalid_argument, job_name, unreadable_file, with_job_verdict};
 use crate::options::BigQueryStatementOption;
 use crate::query::{QualifiedTableName, StatementQueryOptions};
 use crate::rest::client::RestClient;
@@ -237,7 +237,7 @@ async fn submit_csv_load<'r>(
         }
     };
     if !may_exist {
-        return Err(with_job_verdict(failure, "not_created"));
+        return Err(with_job_verdict(failure, JobVerdict::NotCreated));
     }
     // A cancelled upload may still have created the job, which registering it then cancels.
     cancellation::register_job(Some(operation), requested, false)?;

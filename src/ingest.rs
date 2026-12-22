@@ -14,7 +14,7 @@ use arrow_schema::{Schema, SchemaRef};
 
 use crate::cancellation::Operation;
 use crate::clients::ClientState;
-use crate::error::{append_remedy, error, invalid_state, not_found, with_remedy};
+use crate::error::{error, invalid_state, not_found, with_remedy};
 use crate::identifiers::{ProjectIdentifier, write_quoted_identifier};
 use crate::query::{QueryScope, execute_driver_statement};
 use crate::rest::metadata::{MetadataClient, MetadataError, Table, TableId, TableView};
@@ -483,10 +483,10 @@ impl<'a> Target<'a> {
                 // (cancelled before it was sent, or unable to connect), or that BigQuery refused
                 // on every attempt, created nothing and says nothing more.
                 if may_have_created && without_verdict(failure.status) {
-                    append_remedy(&mut failure, &format!("BigQuery may still have created {table}"));
+                    failure = with_remedy(failure, &format!("BigQuery may still have created {table}"));
                     if *mode == IngestMode::Create {
-                        append_remedy(
-                            &mut failure,
+                        failure = with_remedy(
+                            failure,
                             &format!(
                                 "retry with {ADBC_INGEST_OPTION_MODE}=\
                                  {ADBC_INGEST_OPTION_MODE_CREATE_APPEND:?}, which writes into it \

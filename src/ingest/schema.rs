@@ -473,7 +473,7 @@ pub(super) fn validate_existing_schema(table: TableId<'_>, actual: &TableSchema,
             "BigQuery ingest target {table} has an incompatible schema: {}; change the bound \
              schema to match, or set {ADBC_INGEST_OPTION_MODE} to \
              {ADBC_INGEST_OPTION_MODE_REPLACE:?} to recreate the table",
-            summarize_errors(differences.into_iter())
+            summarize_errors(&mut differences.into_iter())
         ),
         Status::AlreadyExists,
     ))

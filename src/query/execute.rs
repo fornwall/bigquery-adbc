@@ -13,7 +13,7 @@ use adbc_core::error::{Error, Result, Status};
 use crate::cancellation::{self, Operation};
 use crate::clients::ClientState;
 use crate::diag::diag;
-use crate::error::{append_remedy, failure_reason, invalid_data, job_error, with_job_link};
+use crate::error::{JobVerdict, failure_reason, invalid_data, job_error, job_verdict, with_job_link, with_remedy};
 use crate::options::BigQueryStatementOption;
 use crate::parameters::QueryParameters;
 use crate::rest::jobs::{JobClient, JobReference, QueryAnswer};
@@ -117,11 +117,7 @@ fn execute_in_session(context: StatementQueryContext<'_>, plan: &mut QueryPlan) 
         };
         let answered = !matches!(&failure, QueryFailure::Request(_));
         let mut failure = explain_job_timeout(failure.into_error(execution.what), plan.options.job_timeout_ms);
-        let not_created = failure
-            .details
-            .iter()
-            .flatten()
-            .any(|(key, value)| key == crate::error::DETAIL_JOB_VERDICT && value == b"not_created");
+        let not_created = job_verdict(&failure) == Some(JobVerdict::NotCreated);
         let Some(session_id) = &session_id else {
             return failure;
         };
@@ -130,8 +126,8 @@ fn execute_in_session(context: StatementQueryContext<'_>, plan: &mut QueryPlan) 
             // script that the session's end stopped partway, and that may have committed, with the
             // same message as `invalidQuery`.
             if (answered || not_created) && failure_reason(&failure) == Some("resourcesExceeded") {
-                append_remedy(
-                    &mut failure,
+                failure = with_remedy(
+                    failure,
                     "the session ended before this query ran, which rolled the transaction back; \
                      call rollback, which reports the same, and then run the whole transaction \
                      again",
@@ -139,8 +135,8 @@ fn execute_in_session(context: StatementQueryContext<'_>, plan: &mut QueryPlan) 
             }
         } else if !still_open && !not_created && !no_active_transaction(&failure) {
             context.transaction.mark_uncertain(session_id);
-            append_remedy(
-                &mut failure,
+            failure = with_remedy(
+                failure,
                 "the transaction state is unknown; use the ADBC commit or rollback call before \
                  executing more SQL; earlier work may already have committed",
             );
@@ -153,8 +149,8 @@ fn execute_in_session(context: StatementQueryContext<'_>, plan: &mut QueryPlan) 
 /// `jobTimeoutMs`.
 fn explain_job_timeout(mut failure: Error, job_timeout_ms: i64) -> Error {
     if job_timeout_ms > 0 && failure.status == Status::Timeout && failure_reason(&failure) == Some("stopped") {
-        append_remedy(
-            &mut failure,
+        failure = with_remedy(
+            failure,
             &format!(
                 "BigQuery stops a job that runs longer than {} ({job_timeout_ms} ms)",
                 BigQueryStatementOption::JobTimeout.as_str()

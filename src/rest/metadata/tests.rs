@@ -279,7 +279,7 @@ fn a_read_retries_transient_failures_only() {
 #[test]
 fn a_failed_read_keeps_its_classification() {
     let mut failure = crate::error::error("refused", Status::IO);
-    crate::error::record_http_status(&mut failure, reqwest::StatusCode::SERVICE_UNAVAILABLE);
+    crate::error::record_code(&mut failure, crate::error::DETAIL_HTTP_STATUS, 503);
     let converted = super::MetadataError::from(failure).into_error("failed to check ingest target p.d.t");
     assert_eq!(converted.message, "failed to check ingest target p.d.t: refused");
     assert_eq!(converted.status, Status::IO);

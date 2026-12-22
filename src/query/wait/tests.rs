@@ -552,7 +552,7 @@ fn an_unverified_failure_is_reported_but_not_rerun() {
     );
     assert!(failure.message.contains("backendError: unverified"), "{failure:?}");
     assert_eq!(requests.len(), 2, "the results read and one job fetch");
-    assert!(!crate::error::has_job_verdict(&failure));
+    assert_eq!(crate::error::job_verdict(&failure), None);
     assert!(failure.details.is_some(), "{failure:?}");
     assert_eq!(unique_detail(&failure, crate::error::DETAIL_JOB_ERROR_REASON), None);
 }

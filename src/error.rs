@@ -121,32 +121,35 @@ pub(crate) fn option_value_json<T: serde::Serialize + ?Sized>(
         .map_err(|source| driver_defect(format_args!("BigQuery {what} could not be serialized: {source}")))
 }
 
-/// Convert BigQuery's structured error entries into one ADBC error with `status`, keeping the
-/// first entry's `reason` and `location` as ADBC 1.1.0 details, so consumers need not parse them
-/// out of the message.
+/// Convert BigQuery's structured error entries into one ADBC error with `status`, keeping the first
+/// entry's `reason` and `location` as details.
 ///
 /// Jobs derive `status` from the `reason`; REST responses from the HTTP status, with the reason
 /// refining an ambiguous 403.
-pub(crate) fn bigquery_errors(context: &str, errors: &[ErrorProto], status: Status) -> Error {
+pub(crate) fn bigquery_errors(context: &str, errors: &[ErrorProto], mut status: Status) -> Error {
     let Some(first) = errors.first() else {
         return error(named(context, "the job failed without error details"), status);
     };
     // BigQuery reports a `jobTimeoutMs` expiry as the same `stopped` cancellation a caller's
     // cancel produces, differing only in the message. adbc.h reserves CANCELLED for requested
     // cancels, so a deadline is TIMEOUT.
-    let timed_out = status == Status::Cancelled && first.reason == "stopped" && first.message.contains("timed out");
+    if status == Status::Cancelled && first.reason == "stopped" && first.message.contains("timed out") {
+        status = Status::Timeout;
+    }
     let mut failure = error(
-        named(context, summarize_errors(errors.iter().map(format_error_proto))),
-        if timed_out { Status::Timeout } else { status },
+        named(context, summarize_errors(&mut errors.iter().map(format_error_proto))),
+        status,
     );
-    extend_details(
-        &mut failure,
-        [(DETAIL_REASON, &first.reason), (DETAIL_LOCATION, &first.location)]
-            .into_iter()
-            .filter(|(_, value)| !value.is_empty())
-            .map(|(key, value)| (key.to_owned(), value.clone().into_bytes())),
-    );
-    failure.sqlstate = sqlstate(&first.reason);
+    for (key, value) in [(DETAIL_REASON, &first.reason), (DETAIL_LOCATION, &first.location)] {
+        if !value.is_empty() {
+            add_detail(&mut failure, key, value.as_str());
+        }
+    }
+    // The other reasons name conditions that no standard class describes. `invalid` is "any type of
+    // invalid input other than an invalid query", and so no single class.
+    if matches!(first.reason.as_str(), "invalidQuery" | "accessDenied") {
+        failure.sqlstate = SQLSTATE_SYNTAX_ERROR_OR_ACCESS_RULE_VIOLATION;
+    }
     failure
 }
 
@@ -166,12 +169,9 @@ pub(crate) fn job_error(context: &str, reference: Option<&JobReference>, errors:
     if reference.is_some()
         && let Some(primary) = errors.first()
     {
-        failure
-            .details
-            .get_or_insert_default()
-            .push((DETAIL_JOB_ERROR_REASON.to_owned(), primary.reason.as_bytes().to_vec()));
+        add_detail(&mut failure, DETAIL_JOB_ERROR_REASON, primary.reason.as_str());
     }
-    with_job_verdict(failure, "failed")
+    with_job_verdict(failure, JobVerdict::Failed)
 }
 
 /// Report query errors and their job identity without claiming that the job failed. A results
@@ -197,9 +197,8 @@ pub(crate) fn with_job_link(mut failure: Error, reference: Option<&JobReference>
     else {
         return failure;
     };
-    let details = failure.details.get_or_insert_default();
-    if !details.iter().any(|(key, _)| key == DETAIL_JOB_ID) {
-        details.push((DETAIL_JOB_ID.to_owned(), job_name(reference).into_bytes()));
+    if detail(&failure, DETAIL_JOB_ID).is_none() {
+        add_detail(&mut failure, DETAIL_JOB_ID, job_name(reference));
     }
     let Some(location) = reference.location.as_deref().filter(|value| !value.is_empty()) else {
         return failure;
@@ -216,47 +215,59 @@ pub(crate) fn with_job_link(mut failure: Error, reference: Option<&JobReference>
     failure
 }
 
-/// How [`with_job_link`]'s console link starts, which is how [`append_remedy`] finds it.
+/// How [`with_job_link`]'s console link starts, which is how [`with_remedy`] finds it.
 const JOB_LINK_PREFIX: &str = " (Query: https://console.cloud.google.com/bigquery?project=";
 
 /// Appends `; {remedy}` to a failure's message, ahead of the console link when it has one, so the
 /// link stays last.
-pub(crate) fn append_remedy(failure: &mut Error, remedy: &str) {
+pub(crate) fn with_remedy(mut failure: Error, remedy: &str) -> Error {
     let at = failure.message.rfind(JOB_LINK_PREFIX).unwrap_or(failure.message.len());
     failure.message.insert_str(at, &format!("; {remedy}"));
-}
-
-/// [`append_remedy`] on a failure passed by value.
-pub(crate) fn with_remedy(mut failure: Error, remedy: &str) -> Error {
-    append_remedy(&mut failure, remedy);
     failure
 }
 
-/// Records what `failure` proves about its job; see [`DETAIL_JOB_VERDICT`].
-pub(crate) fn with_job_verdict(mut failure: Error, verdict: &str) -> Error {
-    failure
-        .details
-        .get_or_insert_default()
-        .push((DETAIL_JOB_VERDICT.to_owned(), verdict.as_bytes().to_vec()));
+/// What a failure proves about its job, exported as [`DETAIL_JOB_VERDICT`]. A failure without one
+/// proves nothing, whatever its status: the job may have run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum JobVerdict {
+    /// The job itself reported the failure.
+    Failed,
+    /// BigQuery refused the submission or never received it.
+    NotCreated,
+}
+
+const FAILED: &[u8] = b"failed";
+const NOT_CREATED: &[u8] = b"not_created";
+
+pub(crate) fn with_job_verdict(mut failure: Error, verdict: JobVerdict) -> Error {
+    let value = match verdict {
+        JobVerdict::Failed => FAILED,
+        JobVerdict::NotCreated => NOT_CREATED,
+    };
+    add_detail(&mut failure, DETAIL_JOB_VERDICT, value);
     failure
 }
 
-/// Whether `failure` proves what became of its job; see [`DETAIL_JOB_VERDICT`].
-pub(crate) fn has_job_verdict(failure: &Error) -> bool {
-    failure
-        .details
-        .as_ref()
-        .is_some_and(|details| details.iter().any(|(key, _)| key == DETAIL_JOB_VERDICT))
+pub(crate) fn job_verdict(failure: &Error) -> Option<JobVerdict> {
+    match detail(failure, DETAIL_JOB_VERDICT)? {
+        FAILED => Some(JobVerdict::Failed),
+        NOT_CREATED => Some(JobVerdict::NotCreated),
+        _ => None,
+    }
 }
 
 /// The BigQuery `reason` a failure carries as [`DETAIL_REASON`], if any.
 pub(crate) fn failure_reason(failure: &Error) -> Option<&str> {
-    failure
-        .details
-        .as_ref()?
-        .iter()
-        .find(|(key, _)| key == DETAIL_REASON)
-        .and_then(|(_, value)| std::str::from_utf8(value).ok())
+    std::str::from_utf8(detail(failure, DETAIL_REASON)?).ok()
+}
+
+fn detail<'a>(failure: &'a Error, key: &str) -> Option<&'a [u8]> {
+    let mut details = failure.details.iter().flatten();
+    details.find_map(|(found, value)| (found == key).then_some(value.as_slice()))
+}
+
+fn add_detail(failure: &mut Error, key: impl Into<String>, value: impl Into<Vec<u8>>) {
+    failure.details.get_or_insert_default().push((key.into(), value.into()));
 }
 
 /// The ADBC 1.1.0 detail key carrying BigQuery's own machine-readable `reason`.
@@ -268,9 +279,7 @@ pub(crate) const DETAIL_LOCATION: &str = "bigquery.error.location";
 /// The ADBC 1.1.0 detail key carrying the job a failure came from, as [`job_name`] spells it.
 pub(crate) const DETAIL_JOB_ID: &str = "bigquery.job_id";
 
-/// The ADBC 1.1.0 detail key saying what a failure proves about its job: `failed` when the job
-/// reported it, `not_created` when BigQuery refused the submission or never received it. A failure
-/// without one proves nothing, whatever its status: the job may have run.
+/// The ADBC 1.1.0 detail key of a [`JobVerdict`].
 pub(crate) const DETAIL_JOB_VERDICT: &str = "bigquery.job.verdict";
 
 /// The dbt-compatible detail carrying `status.errorResult.reason` only for a confirmed `DONE`
@@ -285,28 +294,14 @@ pub(crate) const DETAIL_HTTP_STATUS: &str = "bigquery.error.http_status";
 /// [`google.rpc.Code`]: https://github.com/googleapis/googleapis/blob/master/google/rpc/code.proto
 pub(crate) const DETAIL_RPC_CODE: &str = "bigquery.error.rpc_code";
 
-/// Record the numeric status a failure arrived with, as `vendor_code` and as a detail.
+/// Record the numeric status a failure arrived with, as `vendor_code` and as the detail `key`:
+/// [`DETAIL_HTTP_STATUS`] or [`DETAIL_RPC_CODE`].
 ///
 /// 1.1.0 callers see only the detail, because their `vendor_code` holds the layout sentinel. HTTP
 /// statuses (three digits) and `google.rpc.Code` numbers (0..=16) cannot collide.
-fn record_status_code(failure: &mut Error, key: &str, code: i32) {
+pub(crate) fn record_code(failure: &mut Error, key: &str, code: i32) {
     failure.vendor_code = code;
-    failure
-        .details
-        .get_or_insert_default()
-        .push((key.to_owned(), code.to_string().into_bytes()));
-}
-
-/// Records the HTTP status a directly issued request was rejected with.
-pub(crate) fn record_http_status(failure: &mut Error, status: reqwest::StatusCode) {
-    record_status_code(failure, DETAIL_HTTP_STATUS, i32::from(status.as_u16()));
-}
-
-/// Records the `google.rpc.Code` number a JSON-reported `google.rpc.Status` named.
-pub(crate) fn record_rpc_code(failure: &mut Error, code: i64) {
-    if let Ok(code) = i32::try_from(code) {
-        record_status_code(failure, DETAIL_RPC_CODE, code);
-    }
+    add_detail(failure, key, code.to_string());
 }
 
 /// Appends every detail of a `google.rpc.Status` a JSON API reported in a response body.
@@ -315,62 +310,33 @@ pub(crate) fn record_rpc_code(failure: &mut Error, code: i64) {
 /// after its last `/`, such as `google.rpc.ErrorInfo`) and valued with its UTF-8 ProtoJSON,
 /// `@type` included. Types may repeat, in the service's order. Untyped details are skipped.
 pub(crate) fn record_json_status_details(failure: &mut Error, status: &serde_json::Value) {
-    let Some(details) = status.get("details").and_then(serde_json::Value::as_array) else {
-        return;
-    };
-    extend_details(
-        failure,
-        details.iter().filter_map(|detail| {
-            let name = status_detail_name(detail.get("@type")?.as_str()?)?;
-            Some((name.to_owned(), serde_json::to_vec(detail).ok()?))
-        }),
-    );
-}
-
-/// Appends `entries` to a failure's details, leaving a failure that had none at `None` rather
-/// than `Some(vec![])` when there is nothing to add.
-fn extend_details(failure: &mut Error, entries: impl Iterator<Item = (String, Vec<u8>)>) {
-    let mut entries = entries.peekable();
-    if entries.peek().is_some() {
-        failure.details.get_or_insert_default().extend(entries);
+    let details = status.get("details").and_then(serde_json::Value::as_array);
+    for detail in details.into_iter().flatten() {
+        let url = detail
+            .get("@type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        let name = url.rsplit_once('/').map_or(url, |(_, name)| name);
+        if !name.is_empty()
+            && let Ok(json) = serde_json::to_vec(detail)
+        {
+            add_detail(failure, name, json);
+        }
     }
 }
 
-/// The fully qualified type name a detail's type URL ends in, or `None` for one that names none.
-fn status_detail_name(url: &str) -> Option<&str> {
-    Some(url.rsplit_once('/').map_or(url, |(_, name)| name)).filter(|name| !name.is_empty())
-}
-
-/// `42000`, "syntax error or access rule violation", as ASCII code points, which fit `c_char`
-/// whatever its signedness.
+/// `42000`, as ASCII code points, which fit `c_char` whatever its signedness.
 const SQLSTATE_SYNTAX_ERROR_OR_ACCESS_RULE_VIOLATION: [c_char; 5] = [0x34, 0x32, 0x30, 0x30, 0x30];
-
-/// The SQLSTATE for a BigQuery `reason`, or all-NUL for a reason that has none.
-///
-/// Only class 42 is claimed: an invalid query is a syntax error, and `accessDenied` an access rule
-/// violation. Other reasons name service conditions (rate limits, backend errors, missing
-/// datasets) that the standard has no class for, or, like `invalid`, which BigQuery documents as
-/// "any type of invalid input other than an invalid query", no single class.
-fn sqlstate(reason: &str) -> [c_char; 5] {
-    match reason {
-        "invalidQuery" | "accessDenied" => SQLSTATE_SYNTAX_ERROR_OR_ACCESS_RULE_VIOLATION,
-        _ => [0; 5],
-    }
-}
 
 /// How many entries of a server-supplied error list are rendered before the rest are counted.
 ///
 /// BigQuery reports one entry per rejected row, so a failed load or append can return thousands;
 /// an uncapped join would let the server choose the message length.
-pub(crate) const REPORTED_ERRORS: usize = 20;
+const REPORTED_ERRORS: usize = 20;
 
 /// Joins error entries for display, rendering at most [`REPORTED_ERRORS`] and counting the rest.
-pub(crate) fn summarize_errors(mut entries: impl ExactSizeIterator<Item = String>) -> String {
-    summarize_error_entries(&mut entries)
-}
-
 #[cold]
-fn summarize_error_entries(entries: &mut dyn ExactSizeIterator<Item = String>) -> String {
+pub(crate) fn summarize_errors(entries: &mut dyn ExactSizeIterator<Item = String>) -> String {
     let total = entries.len();
     let mut reported = entries.next().unwrap_or_default();
     for entry in entries.take(REPORTED_ERRORS - 1) {

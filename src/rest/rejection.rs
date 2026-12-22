@@ -10,7 +10,7 @@ use adbc_core::error::Error;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use crate::error::{bigquery_errors, error, http_status, named, record_http_status, service_status};
+use crate::error::{DETAIL_HTTP_STATUS, bigquery_errors, error, http_status, named, record_code, service_status};
 use crate::rest::model::ErrorProto;
 
 #[cfg(test)]
@@ -64,7 +64,7 @@ pub(crate) fn service_failure(context: &str, status: reqwest::StatusCode, body: 
         )
         .expect("writing to a String cannot fail");
     }
-    record_http_status(&mut failure, status);
+    record_code(&mut failure, DETAIL_HTTP_STATUS, status.as_u16().into());
     (failure, reason)
 }
 
@@ -90,7 +90,7 @@ pub(crate) fn service_message(body: &[u8]) -> Option<String> {
 pub(super) fn precondition_error(context: &str, status: reqwest::StatusCode, body: &[u8], changed: &str) -> Error {
     if status == reqwest::StatusCode::PRECONDITION_FAILED {
         let mut failure = error(format!("{context}: {changed}"), http_status(status));
-        record_http_status(&mut failure, status);
+        record_code(&mut failure, DETAIL_HTTP_STATUS, status.as_u16().into());
         return failure;
     }
     service_error(context, status, body)

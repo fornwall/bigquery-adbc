@@ -8,7 +8,7 @@ use arrow_schema::{ArrowError, SchemaRef};
 use tokio::task::JoinHandle;
 
 use crate::cancellation::Operation;
-use crate::error::{append_remedy, failure_reason, invalid_data, with_job_link};
+use crate::error::{failure_reason, invalid_data, with_job_link, with_remedy};
 use crate::pipeline::{BATCH_SIZE, QueryResultOptions, ResultPipelineCancellation, ResultSink, task_failure};
 use crate::rest::jobs::{JobClient, JobReference, QueryResultsRead};
 use crate::rows::{RestRow, rest_rows_to_record_batch};
@@ -137,7 +137,7 @@ impl Pager {
                 () = sink.cancellation.cancelled() => return Ok(None),
                 result = fetch => result.map_err(|mut failure| {
                     if failure_reason(&failure) == Some("responseTooLarge") {
-                        append_remedy(&mut failure, &storage_read_remedy());
+                        failure = with_remedy(failure, &storage_read_remedy());
                     }
                     external(failure)
                 })?,

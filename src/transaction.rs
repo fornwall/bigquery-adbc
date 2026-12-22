@@ -11,7 +11,7 @@ use tokio::sync::oneshot;
 use crate::cancellation::Operation;
 use crate::clients::DatasetKey;
 use crate::diag::diag;
-use crate::error::{append_remedy, driver_defect, error, has_job_verdict, invalid_state};
+use crate::error::{driver_defect, error, invalid_state, job_verdict, with_remedy};
 use crate::query::{
     self, ExecutionContext, QueryDefaults, QueryScope, StatementQueryContext, execute_driver_statement,
 };
@@ -382,11 +382,11 @@ const CONTROL_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Whether a failed `BEGIN`, `COMMIT` or `ROLLBACK` may still have taken effect.
 ///
-/// Only proof rules that out ([`has_job_verdict`]), never a status: a statement recovered after a
+/// Only proof rules that out ([`job_verdict`]), never a status: a statement recovered after a
 /// lost answer can fail on a request about something else, such as a job lookup or a listing. A
 /// job's own transient failure ([`retryable_failure`]) is no refusal either.
 pub(crate) fn outcome_unknown(failure: &adbc_core::error::Error) -> bool {
-    !has_job_verdict(failure) || retryable_failure(failure.status)
+    job_verdict(failure).is_none() || retryable_failure(failure.status)
 }
 
 /// The failure of a caller that stopped waiting for control statement `sql` after `timeout`.
@@ -496,8 +496,8 @@ fn start(
             Err(source) if !outcome_unknown(&source) => return Err((source, Some(session_id))),
             Err(mut source) => {
                 let end = abort(execution, &session_id).describe();
-                append_remedy(
-                    &mut source,
+                source = with_remedy(
+                    source,
                     &format!(
                         "whether the transaction began is unknown, so the driver gave up the \
                          session, with its temporary tables and variables. {end} and the next \

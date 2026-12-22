@@ -12,7 +12,7 @@ use adbc_core::error::{Error, Result, Status};
 use arrow_array::RecordBatch;
 use arrow_schema::{DataType, Field, Fields, Schema};
 
-use crate::error::{append_remedy, invalid_argument, with_remedy};
+use crate::error::{invalid_argument, with_remedy};
 use crate::metadata;
 use crate::options::ParameterMode;
 use crate::rest::model::{QueryParameter, QueryParameterType, QueryParameterValue};
@@ -68,7 +68,7 @@ impl ParameterMode {
                          placeholder with AdbcStatementBind or AdbcStatementBindStream"
                     .to_owned(),
             };
-            append_remedy(&mut failure, &remedy);
+            failure = with_remedy(failure, &remedy);
         }
         failure
     }

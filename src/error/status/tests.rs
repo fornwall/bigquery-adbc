@@ -235,37 +235,34 @@ fn a_refused_call_reports_its_code_and_message() {
     );
 }
 
-/// `Aborted` is BigQuery's concurrent-modification verdict, not `Unknown`. The typed and numeric
-/// code paths must agree on it and on every other code.
 #[test]
-fn the_typed_and_numeric_code_tables_agree() {
-    for (code, number, expected) in [
-        (Code::Cancelled, 1, Status::Cancelled),
-        (Code::Unknown, 2, Status::Unknown),
-        (Code::InvalidArgument, 3, Status::InvalidArguments),
-        (Code::DeadlineExceeded, 4, Status::Timeout),
-        (Code::NotFound, 5, Status::NotFound),
-        (Code::AlreadyExists, 6, Status::AlreadyExists),
-        (Code::PermissionDenied, 7, Status::Unauthorized),
-        (Code::ResourceExhausted, 8, Status::IO),
-        (Code::FailedPrecondition, 9, Status::InvalidState),
-        (Code::Aborted, 10, Status::InvalidState),
+fn rpc_codes_map_to_honest_statuses() {
+    for (code, expected) in [
+        (1, Status::Cancelled),
+        (2, Status::Unknown),
+        (3, Status::InvalidArguments),
+        (4, Status::Timeout),
+        (5, Status::NotFound),
+        (6, Status::AlreadyExists),
+        (7, Status::Unauthorized),
+        (8, Status::IO),
+        (9, Status::InvalidState),
+        // BigQuery's concurrent-modification verdict.
+        (10, Status::InvalidState),
         // Past a range the system state can move, such as a Storage Write append past the end
         // of its stream: a precondition, not a malformed argument.
-        (Code::OutOfRange, 11, Status::InvalidState),
-        (Code::Unimplemented, 12, Status::NotImplemented),
-        (Code::Internal, 13, Status::Internal),
-        (Code::Unavailable, 14, Status::IO),
-        (Code::DataLoss, 15, Status::Internal),
-        (Code::Unauthenticated, 16, Status::Unauthenticated),
+        (11, Status::InvalidState),
+        (12, Status::NotImplemented),
+        (13, Status::Internal),
+        (14, Status::IO),
+        (15, Status::Internal),
+        (16, Status::Unauthenticated),
+        // Success is not an error, and other numbers are not in the enum.
+        (0, Status::Unknown),
+        (99, Status::Unknown),
     ] {
-        assert_eq!(code_status(code), expected, "{code:?}");
-        assert_eq!(rpc_code_status(number), expected, "{number}");
+        assert_eq!(rpc_code_status(code.into()), expected, "{code}");
     }
-    // Success is not an error, and a number outside the enum is `Unknown`.
-    assert_eq!(rpc_code_status(0), Status::Unknown);
-    assert_eq!(rpc_code_status(99), Status::Unknown);
-    assert_eq!(rpc_code_status(i64::from(i32::MAX) + 1), Status::Unknown);
 }
 
 /// A Storage API not enabled in the project is refused with `PERMISSION_DENIED` and an
