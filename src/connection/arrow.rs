@@ -8,7 +8,9 @@ use arrow_array::{
     UnionArray, new_empty_array,
 };
 use arrow_buffer::{NullBufferBuilder, OffsetBufferBuilder, ScalarBuffer};
-use arrow_schema::{DataType, Field, Fields, UnionMode};
+use arrow_schema::{DataType, Field, SchemaRef, UnionMode};
+
+use super::table_metadata::{ScannedCatalog, ScannedSchema};
 
 /// Appends `value` to a dense union member, returning the offset it landed at.
 pub(super) fn union_offset<T>(values: &mut Vec<T>, value: T) -> i32 {
@@ -17,14 +19,14 @@ pub(super) fn union_offset<T>(values: &mut Vec<T>, value: T) -> i32 {
     i32::try_from(offset).expect("metadata value counts fit i32 union offsets")
 }
 
-/// Builds a dense union from an `adbc_core::schemas` constant. Members absent from `members`
-/// get empty arrays of their declared types. Both ADBC metadata unions are dense.
+/// Builds a dense union from an `adbc_core::schemas` constant. Members absent from `members` get
+/// empty arrays of their declared types.
 pub(super) fn dense_union(
     data_type: &DataType,
     type_ids: Vec<i8>,
     offsets: Vec<i32>,
     members: &[(i8, ArrayRef)],
-) -> Result<UnionArray> {
+) -> Result<ArrayRef> {
     let DataType::Union(union_fields, UnionMode::Dense) = data_type else {
         unreachable!("ADBC metadata values use a dense union")
     };
@@ -37,71 +39,81 @@ pub(super) fn dense_union(
                 .map_or_else(|| new_empty_array(field.data_type()), |(_, array)| array.clone())
         })
         .collect();
-    Ok(UnionArray::try_new(
+    Ok(Arc::new(UnionArray::try_new(
         union_fields.clone(),
         ScalarBuffer::from(type_ids),
         Some(ScalarBuffer::from(offsets)),
         children,
-    )?)
+    )?))
 }
 
-/// Flattens each parent's children into a list column. Absent collections become null lists.
-pub(super) fn nested_list_array<'a, P, C: 'a, A: Array + 'static>(
+/// Flattens each parent's children into a list column, with a null list where there are none to
+/// report.
+pub(super) fn list_array<'a, P, I: IntoIterator, A: Array + 'static>(
     parents: &'a [P],
-    children: impl Fn(&'a P) -> Option<&'a [C]>,
-    build: impl FnOnce(&[&'a C]) -> Result<A>,
-) -> Result<ListArray> {
-    let child_count = parents
-        .iter()
-        .map(|parent| children(parent).map_or(0, <[C]>::len))
-        .sum();
-    let mut flattened = Vec::with_capacity(child_count);
+    children: impl Fn(&'a P) -> Option<I>,
+    build: impl FnOnce(&[I::Item]) -> Result<A>,
+) -> Result<ArrayRef> {
+    let mut flattened = Vec::new();
     let mut offsets = OffsetBufferBuilder::<i32>::new(parents.len());
     let mut nulls = NullBufferBuilder::new(parents.len());
     for parent in parents {
         let items = children(parent);
         nulls.append(items.is_some());
-        let items = items.unwrap_or_default();
-        offsets.push_length(items.len());
-        flattened.extend(items);
+        let start = flattened.len();
+        flattened.extend(items.into_iter().flatten());
+        offsets.push_length(flattened.len() - start);
     }
     let values = build(&flattened)?;
-    Ok(ListArray::try_new(
+    Ok(Arc::new(ListArray::try_new(
         Arc::new(Field::new_list_field(values.data_type().clone(), true)),
         offsets.finish(),
         Arc::new(values),
         nulls.finish(),
-    )?)
+    )?))
 }
 
-/// Builds the `fields` struct of a name column and a nested list column: the catalogs of a
-/// `GetObjects` or `GetStatistics` result (as a batch's columns), or their database schemas.
-pub(super) fn nested_struct<'a, P, C: 'a>(
-    fields: &Fields,
-    parents: &'a [P],
-    name: impl Fn(&'a P) -> &'a str,
-    children: impl Fn(&'a P) -> Option<&'a [C]>,
-    build: impl FnOnce(&[&'a C]) -> Result<StructArray>,
-) -> Result<StructArray> {
-    let names = StringArray::from_iter_values(parents.iter().map(name));
-    let nested = nested_list_array(parents, children, build)?;
-    Ok(StructArray::try_new(
-        fields.clone(),
-        vec![Arc::new(names), Arc::new(nested)],
-        None,
-    )?)
+/// The `GetObjects` or `GetStatistics` result, whose shapes differ only in the `children` they list
+/// for each dataset, built by `build`.
+pub(super) fn listing_reader<'a, I: IntoIterator>(
+    schema: &SchemaRef,
+    db_schema_type: &DataType,
+    catalog: Option<&'a ScannedCatalog>,
+    children: impl Fn(&'a ScannedSchema) -> Option<I>,
+    build: impl FnOnce(&[I::Item]) -> Result<StructArray>,
+) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
+    let catalogs = Vec::from_iter(catalog);
+    let names = StringArray::from_iter_values(catalogs.iter().map(|catalog| catalog.name.as_str()));
+    let db_schemas = list_array(
+        &catalogs,
+        |catalog| catalog.db_schemas.as_deref(),
+        |db_schemas| {
+            let names = StringArray::from_iter_values(db_schemas.iter().map(|db_schema| db_schema.name.as_str()));
+            struct_array(
+                db_schema_type,
+                vec![
+                    Arc::new(names),
+                    list_array(db_schemas, |db_schema| children(db_schema), build)?,
+                ],
+            )
+        },
+    )?;
+    single_batch_reader(schema, vec![Arc::new(names), db_schemas])
 }
 
-/// The fields of an ADBC nested metadata struct type.
-pub(super) fn struct_fields(data_type: &DataType) -> Fields {
+/// An array of the struct type `data_type`.
+pub(super) fn struct_array(data_type: &DataType, columns: Vec<ArrayRef>) -> Result<StructArray> {
     let DataType::Struct(fields) = data_type else {
         unreachable!("ADBC nested metadata types are structs")
     };
-    fields.clone()
+    Ok(StructArray::try_new(fields.clone(), columns, None)?)
 }
 
-/// A reader over exactly `batch`.
-pub(super) fn single_batch_reader(batch: RecordBatch) -> Box<dyn RecordBatchReader + Send + 'static> {
-    let schema = batch.schema();
-    Box::new(RecordBatchIterator::new(std::iter::once(Ok(batch)), schema))
+/// A reader of one batch.
+pub(super) fn single_batch_reader(
+    schema: &SchemaRef,
+    columns: Vec<ArrayRef>,
+) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
+    let batch = RecordBatch::try_new(schema.clone(), columns)?;
+    Ok(Box::new(RecordBatchIterator::new([Ok(batch)], schema.clone())))
 }

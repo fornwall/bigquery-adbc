@@ -1,25 +1,25 @@
-//! The dataset and table walks behind `get_objects` and `get_statistics`: `datasets.list`, then
+//! The dataset and table walk behind `get_objects` and `get_statistics`: `datasets.list`, then
 //! `tables.list` and the `tables.get` describe requests, fanned out across every dataset at once.
 
-use std::collections::HashSet;
+use std::fmt::Arguments;
 
-use adbc_core::error::{Result, Status};
+use adbc_core::error::{Error, Result, Status};
+use adbc_core::options::ObjectDepth;
 use futures_util::stream::{self, StreamExt as _, TryStreamExt as _};
 use tokio::sync::Semaphore;
 
 use super::BigQueryConnection;
 use crate::cancellation::Operation;
-use crate::connection::info::{EXTERNAL, MATERIALIZED_VIEW, SNAPSHOT, TABLE, TABLE_TYPES, VIEW};
+use crate::connection::info::{MATERIALIZED_VIEW, TABLE, TABLE_TYPES};
 use crate::connection::sql_pattern::SqlPattern;
 use crate::diag::diag;
 use crate::error::invalid_data;
 use crate::identifiers::ProjectIdentifier;
 use crate::rest::client::RestClient;
 use crate::rest::metadata::{DatasetId, METADATA_PAGE_SIZE, MetadataError, Table, TableId, TableView};
-use crate::rest::model::TableReference;
-use crate::rest::rejection::{service_error, service_failure};
+use crate::rest::rejection::{reason_message, service_error, service_failure};
 
-/// The metadata requests one scan keeps in flight, across all of its datasets.
+/// The metadata requests one walk keeps in flight, across all of its datasets.
 ///
 /// Shared rather than per dataset: listing many small datasets is bound by round trips.
 const TABLE_METADATA_CONCURRENCY: usize = 16;
@@ -54,40 +54,26 @@ impl HiddenObjects {
     }
 }
 
-/// Guards a paginated listing against a repeated page token, which would otherwise loop forever
-/// while the result grows without bound.
-fn accept_page_token(seen: &mut HashSet<String>, token: &str, subject: std::fmt::Arguments<'_>) -> Result<()> {
-    if seen.insert(token.to_owned()) {
-        return Ok(());
-    }
-    Err(invalid_data(format!(
-        "BigQuery repeated a page token while listing {subject}"
-    )))
-}
-
-/// Which of a dataset's tables a scan keeps, and what it asks BigQuery about each.
+/// What one `get_objects` or `get_statistics` call lists.
 #[derive(Clone, Copy)]
-pub(super) struct TableScan<'a> {
+pub(super) struct Listing<'a> {
+    pub(super) depth: ObjectDepth,
+    pub(super) catalog: Option<SqlPattern<'a>>,
+    pub(super) db_schema: Option<SqlPattern<'a>>,
     pub(super) table_name: Option<SqlPattern<'a>>,
+    /// As [`TABLE_TYPES`] spells them.
     pub(super) table_types: Option<&'a [&'a str]>,
-    /// The projection each kept table is described with, or `None` to report the listing entry
-    /// alone.
+    /// The projection each table is described with, or `None` to report its listing entry alone.
     pub(super) describe: Option<TableView>,
-    /// What is being read, named in the failures, so a describe that fails under
-    /// `get_statistics` does not report itself as a `get_objects` one.
-    pub(super) item: &'static str,
 }
 
-impl TableScan<'_> {
-    /// Whether the scan matches nothing without asking: an empty type set, or an exact table name
-    /// no table can have. BigQuery rejects an empty table ID, and a table ID cannot contain `$` or
-    /// `@`, which `tables.get` resolves as a partition or snapshot decorator of another table.
-    pub(super) fn matches_nothing(&self) -> bool {
-        self.table_types.is_some_and(<[_]>::is_empty)
-            || self
-                .table_name
-                .and_then(SqlPattern::exact)
-                .is_some_and(|table_id| table_id.is_empty() || table_id.contains(['$', '@']))
+impl<'a> Listing<'a> {
+    fn exact_dataset(&self) -> Option<&'a str> {
+        self.db_schema?.exact()
+    }
+
+    fn exact_table(&self) -> Option<&'a str> {
+        self.table_name?.exact()
     }
 
     fn keeps_type(&self, table_type: &str) -> bool {
@@ -95,353 +81,397 @@ impl TableScan<'_> {
     }
 }
 
-/// One table a scan kept.
-pub(super) struct ScannedTable {
-    /// The table's ID as BigQuery reported it; see [`resolved_name`].
-    pub(super) name: String,
-    /// Normalized by [`reported_table_type`].
-    pub(super) table_type: &'static str,
-    /// The `tables.get` answer, present exactly when the scan describes tables.
-    pub(super) metadata: Option<Table>,
+/// The one catalog a listing found, with its datasets sorted by name, or `None` at catalog depth.
+pub(super) struct ScannedCatalog {
+    pub(super) name: ProjectIdentifier,
+    pub(super) db_schemas: Option<Vec<ScannedSchema>>,
 }
 
-/// What a scan found in one dataset.
-pub(super) enum DatasetScan {
-    /// The kept tables, sorted by name.
+/// A dataset, with its tables sorted by name, or `None` at schema depth.
+pub(super) struct ScannedSchema {
+    pub(super) name: String,
+    pub(super) tables: Option<Vec<ScannedTable>>,
+}
+
+pub(super) struct ScannedTable {
+    pub(super) name: String,
+    /// One of [`TABLE_TYPES`].
+    pub(super) table_type: &'static str,
+    /// The `tables.get` answer, present exactly when the listing describes tables. Boxed because it
+    /// is large and most listings have none.
+    pub(super) metadata: Option<Box<Table>>,
+}
+
+/// What a walk found in one dataset.
+enum DatasetScan {
     Tables {
         tables: Vec<ScannedTable>,
         /// The dataset's ID as the first table BigQuery listed or described named it (see
-        /// [`resolved_name`]), or `None` if no table was listed or described.
+        /// [`resolved_name`]). `None` if there was none, which leaves open whether the dataset
+        /// exists.
         dataset_id: Option<String>,
     },
-    /// An exact table filter named a table that is missing or unreadable. Unlike an empty
-    /// [`Self::Tables`], this does not show that the dataset exists.
-    ExactTableUnavailable,
-    /// The table listing answered 404: the dataset does not exist, or was dropped after it was
-    /// listed.
+    /// The dataset does not exist, or was dropped after it was listed.
     Missing,
     /// The principal may see the dataset but not list its tables. It is left out, since an empty
     /// table list would claim it has none.
     Unlistable,
 }
 
-impl BigQueryConnection {
-    pub(super) fn list_datasets(
-        &self,
-        operation: &Operation,
-        project_id: &str,
-        db_schema: Option<SqlPattern<'_>>,
-    ) -> Result<Vec<String>> {
-        let hidden = self.hidden_objects;
-        if let Some(dataset_id) = db_schema.and_then(SqlPattern::exact) {
-            if dataset_id.is_empty() || hidden.hides_dataset(dataset_id) {
-                return Ok(Vec::new());
-            }
-            let result = self.context.runtime.block_on(
-                self.rest_client()?
-                    .get_dataset(Some(operation), DatasetId { project_id, dataset_id }),
-            );
-            return match result {
-                Ok(resolved) => Ok(vec![resolved_name(resolved, dataset_id)]),
-                Err(source) if source.is_not_found() => Ok(Vec::new()),
-                Err(source) => {
-                    Err(source.into_error(&format!("failed to get BigQuery dataset {project_id}.{dataset_id}")))
-                }
-            };
-        }
+/// The tokens of a listing's pages so far, the last of which asks for the current page.
+#[derive(Default)]
+struct PageTokens(Vec<String>);
 
-        let client = self.rest_client()?;
-        self.context.runtime.block_on(async {
-            let mut datasets = Vec::new();
-            let mut page_token = String::new();
-            let mut seen_tokens = HashSet::new();
-            loop {
-                let page = client
-                    .list_datasets(
-                        Some(operation),
-                        project_id,
-                        METADATA_PAGE_SIZE,
-                        &page_token,
-                        !hidden.skip_hidden_datasets,
-                    )
-                    .await
-                    .map_err(|source| {
-                        source.into_error(&format!("failed to list BigQuery datasets in project {project_id}"))
-                    })?;
-                for dataset_id in page.items {
-                    if dataset_id.is_empty() {
-                        return Err(invalid_data(format!(
-                            "BigQuery returned a dataset without an ID while listing project {project_id}"
-                        )));
-                    }
-                    // Without `all=true` BigQuery leaves hidden datasets out; the check keeps the
-                    // rule independent of that.
-                    if !hidden.hides_dataset(&dataset_id)
-                        && db_schema.is_none_or(|pattern| pattern.matches(&dataset_id))
-                    {
-                        datasets.push(dataset_id);
-                    }
-                }
-                if page.next_page_token.is_empty() {
-                    break;
-                }
-                accept_page_token(
-                    &mut seen_tokens,
-                    &page.next_page_token,
-                    format_args!("datasets in project {project_id}"),
-                )?;
-                page_token = page.next_page_token;
-            }
-            Ok::<_, adbc_core::error::Error>(datasets)
-        })
+impl PageTokens {
+    fn current(&self) -> &str {
+        self.0.last().map_or("", String::as_str)
     }
 
-    pub(super) fn table_walk<'a>(
-        &'a self,
-        operation: &'a Operation,
-        project_id: &'a ProjectIdentifier,
-        scan: TableScan<'a>,
-    ) -> Result<TableWalk<'a>> {
-        Ok(TableWalk {
-            client: self.rest_client()?,
-            permits: Semaphore::new(TABLE_METADATA_CONCURRENCY),
-            operation,
-            project_id,
-            hidden: self.hidden_objects,
-            scan,
-        })
+    /// Whether `token` leads to another page. A repeated one is refused, since it would loop forever
+    /// while the result grows without bound.
+    fn advance(&mut self, token: String, subject: Arguments<'_>) -> Result<bool> {
+        if token.is_empty() {
+            return Ok(false);
+        }
+        if self.0.contains(&token) {
+            return Err(invalid_data(format!(
+                "BigQuery repeated a page token while listing {subject}"
+            )));
+        }
+        self.0.push(token);
+        Ok(true)
     }
 }
 
-/// Finds the tables a [`TableScan`] keeps in the datasets of one project.
-///
-/// An exact table name is one `tables.get` per dataset; otherwise each `tables.list` page is
-/// followed by a `tables.get` of each kept table, if the scan describes them. A table that
-/// vanishes or denies access to its metadata is dropped; see [`skip_unreadable`]. A cached query
-/// result [`HiddenObjects`] leaves out is dropped without a request.
-pub(super) struct TableWalk<'a> {
+impl BigQueryConnection {
+    /// The catalog `listing` covers, or `None` if it covers none.
+    ///
+    /// A filter without wildcards can name any project. Any other considers only
+    /// [`Self::name_catalog`], which `adbc.connection.catalog` reads back: discovering projects needs
+    /// the Resource Manager API.
+    pub(super) fn list(&self, operation: &Operation, listing: Listing<'_>) -> Result<Option<ScannedCatalog>> {
+        let current = self
+            .name_catalog()
+            .filter(|name| listing.catalog.is_none_or(|pattern| pattern.matches(name)));
+        let named = || ProjectIdentifier::try_new(listing.catalog?.exact()?);
+        let Some(project_id) = current.cloned().or_else(named) else {
+            return Ok(None);
+        };
+        if current.is_some() && listing.depth == ObjectDepth::Catalogs {
+            return Ok(Some(ScannedCatalog {
+                name: project_id,
+                db_schemas: None,
+            }));
+        }
+        let walk = TableWalk {
+            client: self.rest_client()?,
+            operation,
+            permits: Semaphore::new(TABLE_METADATA_CONCURRENCY),
+            hidden: self.hidden_objects,
+            project_id: &project_id,
+            listing,
+        };
+        self.context.runtime.block_on(walk.catalog(current.is_some()))
+    }
+}
+
+/// One [`Listing`] of the project `project_id`.
+struct TableWalk<'a> {
     client: &'a RestClient,
-    /// Held by each request, across all datasets.
-    permits: Semaphore,
     operation: &'a Operation,
-    project_id: &'a ProjectIdentifier,
+    /// Held by each table request, across all datasets.
+    permits: Semaphore,
     hidden: HiddenObjects,
-    scan: TableScan<'a>,
+    project_id: &'a ProjectIdentifier,
+    listing: Listing<'a>,
 }
 
 impl TableWalk<'_> {
-    /// Scans every dataset, in no particular order.
-    pub(super) async fn datasets(&self, dataset_ids: Vec<String>) -> Result<Vec<(String, DatasetScan)>> {
-        stream::iter(dataset_ids)
-            .map(|dataset_id| async {
-                let scan = self.dataset(&dataset_id).await?;
-                Ok((dataset_id, scan))
+    /// The catalog, or `None` if it does not exist, which the current one is not asked about.
+    ///
+    /// Another project is probed only if the walk cannot have proved that it exists. A dataset
+    /// listing that succeeds, or any dataset found, proves it. A lookup of one dataset does not:
+    /// BigQuery answers 404 for a missing project as for a missing dataset, and 400 for a malformed
+    /// project ID (verified live).
+    async fn catalog(&self, current: bool) -> Result<Option<ScannedCatalog>> {
+        let catalog = |db_schemas| ScannedCatalog {
+            name: self.project_id.clone(),
+            db_schemas,
+        };
+        if self.listing.depth == ObjectDepth::Catalogs {
+            return Ok(self.catalog_exists().await?.then(|| catalog(None)));
+        }
+        let scanned = self.db_schemas().await;
+        let unproved = match &scanned {
+            Ok(db_schemas) => db_schemas.is_empty() && self.listing.exact_dataset().is_some(),
+            Err(failure) => matches!(failure.status, Status::NotFound | Status::InvalidArguments),
+        };
+        if unproved && !current {
+            match self.catalog_exists().await {
+                Ok(true) => {}
+                Ok(false) => return Ok(None),
+                // The walk's own failure is the one to report.
+                Err(failure) => return Err(scanned.err().unwrap_or(failure)),
+            }
+        }
+        Ok(Some(catalog(Some(scanned?))))
+    }
+
+    /// Whether a one-item dataset listing finds the project. It does not if BigQuery answers that it
+    /// is missing or that its name cannot be a project ID.
+    async fn catalog_exists(&self) -> Result<bool> {
+        let project_id = self.project_id;
+        match self
+            .client
+            .list_datasets(Some(self.operation), project_id, 1, "", true)
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(source) if source.is_not_found() || source.is_invalid_project() => Ok(false),
+            Err(source) => {
+                Err(source.into_error(&format!("failed to validate the BigQuery catalog filter {project_id}")))
+            }
+        }
+    }
+
+    async fn db_schemas(&self) -> Result<Vec<ScannedSchema>> {
+        if let Some(dataset_id) = self.listing.exact_dataset() {
+            if dataset_id.is_empty() || self.hidden.hides_dataset(dataset_id) {
+                return Ok(Vec::new());
+            }
+            return Ok(self.exact_db_schema(dataset_id).await?.into_iter().collect());
+        }
+        let found: Vec<_> = stream::iter(self.listed_datasets().await?)
+            .map(async |name| {
+                let tables = if self.listing.depth == ObjectDepth::Schemas {
+                    None
+                } else if let DatasetScan::Tables { tables, .. } = self.tables(&name).await? {
+                    Some(tables)
+                } else {
+                    return Ok::<_, Error>(None);
+                };
+                Ok(Some(ScannedSchema { name, tables }))
             })
             .buffer_unordered(TABLE_METADATA_CONCURRENCY)
             .try_collect()
-            .await
+            .await?;
+        let mut db_schemas: Vec<_> = found.into_iter().flatten().collect();
+        db_schemas.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+        Ok(db_schemas)
     }
 
-    pub(super) async fn dataset(&self, dataset_id: &str) -> Result<DatasetScan> {
-        let exact_table = self.scan.table_name.and_then(SqlPattern::exact);
-        if self.scan.matches_nothing()
-            || exact_table.is_some_and(|table_id| self.hidden.hides_table(dataset_id, table_id))
-        {
+    /// The one dataset the filter names, if it exists. Its tables come first, since any of them
+    /// proves that the dataset exists and names it as BigQuery resolved the filter. Only without one
+    /// is a `datasets.get` spent.
+    async fn exact_db_schema(&self, dataset_id: &str) -> Result<Option<ScannedSchema>> {
+        let mut listable = true;
+        let tables = if self.listing.depth == ObjectDepth::Schemas {
+            None
+        } else {
+            match self.tables(dataset_id).await? {
+                DatasetScan::Tables {
+                    tables,
+                    dataset_id: Some(name),
+                } => {
+                    return Ok(Some(ScannedSchema {
+                        name,
+                        tables: Some(tables),
+                    }));
+                }
+                DatasetScan::Missing => return Ok(None),
+                DatasetScan::Tables { .. } => {}
+                // The lookup below still runs, so that a refusal naming the dataset is reported.
+                DatasetScan::Unlistable => listable = false,
+            }
+            Some(Vec::new())
+        };
+        let dataset = DatasetId {
+            project_id: self.project_id,
+            dataset_id,
+        };
+        match self.client.get_dataset(Some(self.operation), dataset).await {
+            Ok(reported) => Ok(listable.then(|| ScannedSchema {
+                name: resolved_name(reported, dataset_id),
+                tables,
+            })),
+            Err(source) if source.is_not_found() => Ok(None),
+            Err(source) => Err(source.into_error(&format!("failed to get BigQuery dataset {dataset}"))),
+        }
+    }
+
+    async fn listed_datasets(&self) -> Result<Vec<String>> {
+        let project_id = self.project_id;
+        let mut datasets = Vec::new();
+        let mut tokens = PageTokens::default();
+        loop {
+            let page = self
+                .client
+                .list_datasets(
+                    Some(self.operation),
+                    project_id,
+                    METADATA_PAGE_SIZE,
+                    tokens.current(),
+                    !self.hidden.skip_hidden_datasets,
+                )
+                .await
+                .map_err(|source| {
+                    source.into_error(&format!("failed to list BigQuery datasets in project {project_id}"))
+                })?;
+            if page.items.iter().any(String::is_empty) {
+                return Err(invalid_data(format!(
+                    "BigQuery returned a dataset without an ID while listing project {project_id}"
+                )));
+            }
+            datasets.extend(page.items.into_iter().filter(|name| {
+                // Without `all=true` BigQuery leaves hidden datasets out; the check keeps the rule
+                // independent of that.
+                !self.hidden.hides_dataset(name) && self.listing.db_schema.is_none_or(|pattern| pattern.matches(name))
+            }));
+            if !tokens.advance(page.next_page_token, format_args!("datasets in project {project_id}"))? {
+                return Ok(datasets);
+            }
+        }
+    }
+
+    /// The tables of one dataset. An exact name is one `tables.get`; otherwise each table listed is
+    /// described, if the listing describes tables.
+    async fn tables(&self, dataset_id: &str) -> Result<DatasetScan> {
+        let exact_table = self.listing.exact_table();
+        // What can match no table sends nothing. BigQuery rejects an empty table ID, and a table ID
+        // cannot contain `$` or `@`, which `tables.get` resolves as a partition or snapshot
+        // decorator of another table.
+        let matches_nothing = self.listing.table_types.is_some_and(<[_]>::is_empty)
+            || exact_table.is_some_and(|table_id| {
+                table_id.is_empty() || table_id.contains(['$', '@']) || self.hidden.hides_table(dataset_id, table_id)
+            });
+        if matches_nothing {
             return Ok(DatasetScan::Tables {
                 tables: Vec::new(),
                 dataset_id: None,
             });
         }
-        match exact_table {
-            Some(table_id) => self.exact_table(dataset_id, table_id).await,
-            None => self.listed_tables(dataset_id).await,
+        if let Some(table_id) = exact_table {
+            let (table, dataset_id) = self.describe(dataset_id, table_id, TABLE).await?.unzip();
+            return Ok(self.kept_tables(table.into_iter().collect(), dataset_id));
         }
-    }
-
-    async fn exact_table(&self, dataset_id: &str, table_id: &str) -> Result<DatasetScan> {
-        let mut metadata = match self.get_table(dataset_id, table_id).await {
-            Ok(metadata) => metadata,
-            Err(source) => {
-                // `tables.get` answers a name that cannot be a table ID with 400 `invalid` rather
-                // than 404, and a filter naming one matches no table.
-                if !rejected_as_invalid(&source) {
-                    self.skip_unreadable_table(source, dataset_id, table_id)?;
-                }
-                return Ok(DatasetScan::ExactTableUnavailable);
-            }
+        let dataset = DatasetId {
+            project_id: self.project_id,
+            dataset_id,
         };
-        let reference = metadata.table_reference.take().unwrap_or_default();
-        let table = ScannedTable {
-            name: resolved_name(reference.table_id, table_id),
-            table_type: reported_table_type(&metadata.table_type),
-            metadata: self.scan.describe.is_some().then_some(metadata),
-        };
-        Ok(DatasetScan::Tables {
-            tables: self
-                .scan
-                .keeps_type(table.table_type)
-                .then_some(table)
-                .into_iter()
-                .collect(),
-            dataset_id: Some(resolved_name(reference.dataset_id, dataset_id)),
-        })
-    }
-
-    async fn listed_tables(&self, dataset_id: &str) -> Result<DatasetScan> {
-        let project_id = self.project_id;
         let mut tables = Vec::new();
         let mut resolved_dataset_id = None;
-        let mut page_token = String::new();
-        let mut seen_tokens = HashSet::new();
+        let mut tokens = PageTokens::default();
         loop {
             let page = {
                 let _permit = self.permits.acquire().await;
-                let dataset = DatasetId {
-                    project_id: project_id.as_str(),
-                    dataset_id,
-                };
                 self.client
-                    .list_tables(Some(self.operation), dataset, &page_token)
+                    .list_tables(Some(self.operation), dataset, tokens.current())
                     .await
             };
             let page = match page {
                 Ok(page) => page,
-                // `tables.list` answers a name that cannot be a dataset ID with 400 `invalid`
-                // rather than 404; only an exact filter can supply one.
-                Err(source) if source.is_not_found() || (page_token.is_empty() && rejected_as_invalid(&source)) => {
+                // Only an exact filter can supply a name that cannot be a dataset ID.
+                Err(source)
+                    if source.is_not_found() || (tokens.current().is_empty() && rejected_as_invalid(&source)) =>
+                {
                     return Ok(DatasetScan::Missing);
                 }
                 Err(source) => {
-                    skip_unreadable(
-                        source,
-                        &format!("failed to list BigQuery tables in {project_id}.{dataset_id}"),
-                    )?;
+                    skip_unreadable(source, &format!("failed to list BigQuery tables in {dataset}"))?;
                     return Ok(DatasetScan::Unlistable);
                 }
             };
-            let mut kept = Vec::new();
             for table in page.items {
-                let reference = listed_table_reference(table.reference, project_id, dataset_id)?;
-                resolved_dataset_id.get_or_insert_with(|| resolved_name(reference.dataset_id, dataset_id));
+                let reference = table.reference.unwrap_or_default();
                 let name = reference.table_id;
+                if name.is_empty() {
+                    return Err(invalid_data(format!(
+                        "BigQuery returned a table without an ID while listing {dataset}"
+                    )));
+                }
+                resolved_dataset_id.get_or_insert_with(|| resolved_name(reference.dataset_id, dataset_id));
                 let table_type = reported_table_type(&table.table_type);
                 if !self.hidden.hides_table(dataset_id, &name)
-                    && self.scan.table_name.is_none_or(|pattern| pattern.matches(&name))
-                    && self.scan.keeps_type(table_type)
+                    && self.listing.table_name.is_none_or(|pattern| pattern.matches(&name))
+                    && self.listing.keeps_type(table_type)
                 {
-                    kept.push(ScannedTable {
+                    tables.push(ScannedTable {
                         name,
                         table_type,
                         metadata: None,
                     });
                 }
             }
-            if self.scan.describe.is_some() {
-                let described: Vec<_> = stream::iter(kept)
-                    .map(|table| self.describe(dataset_id, table))
-                    .buffer_unordered(TABLE_METADATA_CONCURRENCY)
-                    .try_collect()
-                    .await?;
-                tables.extend(described.into_iter().flatten());
-            } else {
-                tables.append(&mut kept);
-            }
-            if page.next_page_token.is_empty() {
+            if !tokens.advance(page.next_page_token, format_args!("tables in {dataset}"))? {
                 break;
             }
-            accept_page_token(
-                &mut seen_tokens,
-                &page.next_page_token,
-                format_args!("tables in {project_id}.{dataset_id}"),
-            )?;
-            page_token = page.next_page_token;
         }
+        if self.listing.describe.is_some() {
+            let described: Vec<_> = stream::iter(tables)
+                .map(async |table| self.describe(dataset_id, &table.name, table.table_type).await)
+                .buffer_unordered(TABLE_METADATA_CONCURRENCY)
+                .try_collect()
+                .await?;
+            tables = described.into_iter().flatten().map(|(table, _)| table).collect();
+        }
+        Ok(self.kept_tables(tables, resolved_dataset_id))
+    }
+
+    /// Filters by type once more, because a table may have been replaced since it was listed.
+    fn kept_tables(&self, mut tables: Vec<ScannedTable>, dataset_id: Option<String>) -> DatasetScan {
+        tables.retain(|table| self.listing.keeps_type(table.table_type));
         tables.sort_unstable_by(|left, right| left.name.cmp(&right.name));
-        Ok(DatasetScan::Tables {
-            tables,
-            dataset_id: resolved_dataset_id,
-        })
+        DatasetScan::Tables { tables, dataset_id }
     }
 
-    /// Adds the metadata of a listed table, or drops a table there is nothing to report about.
-    async fn describe(&self, dataset_id: &str, listed: ScannedTable) -> Result<Option<ScannedTable>> {
-        let metadata = match self.get_table(dataset_id, &listed.name).await {
-            Ok(metadata) => metadata,
-            Err(source) => {
-                self.skip_unreadable_table(source, dataset_id, &listed.name)?;
-                return Ok(None);
-            }
-        };
-        // A table may have been replaced since it was listed. Keep its type consistent with the
-        // schema and statistics from this description.
-        let table_type = if metadata.table_type.is_empty() {
-            listed.table_type
-        } else {
-            reported_table_type(&metadata.table_type)
-        };
-        Ok(self.scan.keeps_type(table_type).then_some(ScannedTable {
-            name: listed.name,
-            table_type,
-            metadata: Some(metadata),
-        }))
-    }
-
-    /// Looks a table up with the scan's view, or with just its type when the scan only lists.
-    async fn get_table(&self, dataset_id: &str, table_id: &str) -> std::result::Result<Table, MetadataError> {
+    /// The `tables.get` of one table, beside the ID of its dataset, or `None` if there is nothing to
+    /// report about it. `listed_type` stands in for a type BigQuery omits.
+    async fn describe(
+        &self,
+        dataset_id: &str,
+        table_id: &str,
+        listed_type: &'static str,
+    ) -> Result<Option<(ScannedTable, String)>> {
         let _permit = self.permits.acquire().await;
         let table = TableId {
-            project_id: self.project_id.as_str(),
+            project_id: self.project_id,
             dataset_id,
             table_id,
         };
-        let view = self.scan.describe.unwrap_or(TableView::Type);
-        self.client.get_table(Some(self.operation), table, view).await
-    }
-
-    fn skip_unreadable_table(&self, source: MetadataError, dataset_id: &str, table_id: &str) -> Result<()> {
-        let (item, project_id) = (self.scan.item, self.project_id);
-        skip_unreadable(
-            source,
-            &format!("failed to get BigQuery {item} for {project_id}.{dataset_id}.{table_id}"),
-        )
+        let view = self.listing.describe.unwrap_or(TableView::Type);
+        let mut metadata = match self.client.get_table(Some(self.operation), table, view).await {
+            Ok(metadata) => Box::new(metadata),
+            // A filter can name what cannot be a table ID, which matches no table.
+            Err(source) if self.listing.exact_table().is_some() && rejected_as_invalid(&source) => return Ok(None),
+            Err(source) => {
+                skip_unreadable(source, &format!("failed to get BigQuery table metadata for {table}"))?;
+                return Ok(None);
+            }
+        };
+        let reference = metadata.table_reference.take().unwrap_or_default();
+        let table = ScannedTable {
+            name: resolved_name(reference.table_id, table_id),
+            table_type: if metadata.table_type.is_empty() {
+                listed_type
+            } else {
+                reported_table_type(&metadata.table_type)
+            },
+            metadata: self.listing.describe.map(|_| metadata),
+        };
+        Ok(Some((table, resolved_name(reference.dataset_id, dataset_id))))
     }
 }
 
-/// Whether BigQuery answered 400 `invalid`, its answer to a name that cannot be an object ID.
-/// Other 400s are requests the driver got wrong.
+/// Whether BigQuery answered 400 `invalid` rather than 404, as it does for a name that cannot be an
+/// object ID. Other 400s are requests the driver got wrong.
 fn rejected_as_invalid(source: &MetadataError) -> bool {
-    matches!(
-        source,
-        MetadataError::Rejected(status, body)
-            if *status == reqwest::StatusCode::BAD_REQUEST
-                && service_failure("", *status, body).1.as_deref() == Some("invalid")
-    )
+    matches!(source, MetadataError::Rejected(status, body)
+        if *status == reqwest::StatusCode::BAD_REQUEST && reason_message(body, "invalid").is_some())
 }
 
-fn listed_table_reference(
-    reference: Option<TableReference>,
-    project_id: &ProjectIdentifier,
-    dataset_id: &str,
-) -> Result<TableReference> {
-    let invalid = |problem: &str| {
-        invalid_data(format!(
-            "BigQuery returned a table without {problem} while listing {project_id}.{dataset_id}"
-        ))
-    };
-    match reference {
-        None => Err(invalid("a reference")),
-        Some(reference) if reference.table_id.is_empty() => Err(invalid("an ID")),
-        Some(reference) => Ok(reference),
-    }
-}
-
-/// The ID BigQuery reported for an object it listed or looked up, or the requested one when the
-/// response named none.
-///
-/// An exact filter reports the object BigQuery resolved it to, as a listing would. The two
-/// spellings differ only in case, in a dataset created with `isCaseInsensitive`, where BigQuery
-/// resolves dataset and table names without regard to case.
-pub(super) fn resolved_name(reported: String, requested: &str) -> String {
+/// The ID BigQuery reported for an object, or the requested one when the response named none. The
+/// two differ only in case, in a dataset created with `isCaseInsensitive`.
+fn resolved_name(reported: String, requested: &str) -> String {
     if reported.is_empty() {
         requested.to_owned()
     } else {
@@ -449,111 +479,78 @@ pub(super) fn resolved_name(reported: String, requested: &str) -> String {
     }
 }
 
-/// Whether a failed request for one listed object means only that there is nothing to report:
-/// `Ok(())` for a 404 (the object vanished after it was listed) or an access denial; every other
+/// `Ok(())` if a failed request for one listed object means only that there is nothing to report: a
+/// 404, since the object may have vanished after it was listed, or an access denial. Any other
 /// failure is returned.
 ///
-/// Discovery races concurrent DDL and meets objects the principal may not read: other users'
-/// anonymous result tables, and datasets (`datasets.list` sends `all=true`) whose tables a custom
-/// role without `bigquery.tables.list` cannot enumerate. HTTP 403 also covers quota, billing and
-/// service restrictions, so only an `accessDenied` reason, or none, hides an object.
-///
-/// Direct schema requests and the dataset walk itself propagate every failure, since they name
-/// what the caller asked for.
+/// A listing meets objects the principal may not read: other users' anonymous result tables, and
+/// datasets whose tables a custom role without `bigquery.tables.list` cannot enumerate. HTTP 403 also
+/// covers quota, billing and service restrictions, so only an `accessDenied` reason, or none, hides
+/// an object.
 fn skip_unreadable(source: MetadataError, context: &str) -> Result<()> {
     match source {
         source if source.is_not_found() => Ok(()),
         MetadataError::Rejected(status, body) if status == reqwest::StatusCode::FORBIDDEN => {
-            let (failure, reason) = service_failure(context, status, &body);
-            if reason.as_deref().is_none_or(|reason| reason == "accessDenied") {
-                Ok(())
-            } else {
-                Err(failure)
+            match service_failure(context, status, &body) {
+                (failure, Some(reason)) if reason != "accessDenied" => Err(failure),
+                _ => Ok(()),
             }
         }
         source => Err(source.into_error(context)),
     }
 }
 
-/// Maps a `tables.get` failure for `project.dataset.table` to an ADBC error.
+/// The error for a failed `tables.get` that names what the caller asked for.
 ///
-/// The `404 Not Found:` text is load-bearing: dbt 2.0 detects a missing relation by that
-/// substring (`is_bigquery_not_found_error` in `crates/dbt-adapter/src/metadata/bigquery/mod.rs`),
-/// not by the ADBC status. It is only a compatibility marker, so the rejection's usual details
-/// and `(HTTP n)` still follow, and a rejected name shows both the 404 and the service's 400.
-pub(super) fn table_metadata_error(
-    project_id: &str,
-    dataset_id: &str,
-    table_name: &str,
-    source: MetadataError,
-) -> adbc_core::error::Error {
-    let context = format!("failed to get BigQuery table metadata for {project_id}.{dataset_id}.{table_name}");
+/// dbt 2.0 detects a missing relation by the text `404 Not Found:` (`is_bigquery_not_found_error` in
+/// `crates/dbt-adapter/src/metadata/bigquery/mod.rs`), not by the ADBC status. The service's own
+/// account and status still follow.
+pub(super) fn table_metadata_error(table: TableId<'_>, source: MetadataError) -> Error {
+    let context = format!("failed to get BigQuery table metadata for {table}");
     let invalid_name = rejected_as_invalid(&source);
     match source {
         MetadataError::Rejected(status, body) if status == reqwest::StatusCode::NOT_FOUND => {
             service_error(&format!("{context}: 404 Not Found"), status, &body)
         }
-        // ADBC GetTableSchema treats an invalid object name as a missing object; BigQuery answers
-        // an invalid dataset or table ID, or a partition decorator on an unpartitioned table, with
-        // 400 `invalid` rather than 404 (verified live). Other 400s stay errors.
+        // An invalid dataset or table ID, or a partition decorator on an unpartitioned table
+        // (verified live). ADBC treats an invalid object name as a missing object.
         MetadataError::Rejected(status, body) if invalid_name => {
-            let mut failure = service_error(
-                &format!("{context}: 404 Not Found: BigQuery rejected the dataset or table ID"),
-                status,
-                &body,
-            );
-            failure.status = Status::NotFound;
-            failure
+            let context = format!("{context}: 404 Not Found: BigQuery rejected the dataset or table ID");
+            Error {
+                status: Status::NotFound,
+                ..service_error(&context, status, &body)
+            }
         }
         source => source.into_error(&context),
     }
 }
 
-/// Each REST table kind, which `get_table_schema` reports under `Type` as dbt's fork of the Go
-/// driver does, beside the [`TABLE_TYPES`] entry `get_objects` reports for it.
-const TABLE_KINDS: [(&str, &str); TABLE_TYPES.len()] = [
-    ("TABLE", TABLE),
-    ("VIEW", VIEW),
-    ("EXTERNAL", EXTERNAL),
-    ("MATERIALIZED_VIEW", MATERIALIZED_VIEW),
-    ("SNAPSHOT", SNAPSHOT),
-];
-
-/// The REST kind of a table, restricted to the five that have a table type.
-///
-/// An omitted kind, or one the REST API added later, is `TABLE`, which keeps the relation listed:
-/// dbt 2.0's `RelationType::from_adapter_type` (`crates/dbt-schemas/src/dbt_types.rs`) panics on an
-/// unknown BigQuery type.
-fn table_kind(kind: &str) -> (&'static str, &'static str) {
-    if let Some(&known) = TABLE_KINDS.iter().find(|(known, _)| *known == kind) {
-        return known;
-    }
-    if !kind.is_empty() {
-        diag!(
-            Debug,
-            "BigQuery reported the unknown table type {kind:?}; reporting it as TABLE"
-        );
-    }
-    TABLE_KINDS[0]
-}
-
-/// The REST spelling of a table's kind, for `get_table_schema`'s `Type`. See [`table_kind`].
-pub(super) fn bigquery_table_type(kind: &str) -> &'static str {
-    table_kind(kind).0
-}
-
-/// The [`TABLE_TYPES`] entry a listing reports for a table's REST kind. See [`table_kind`].
-pub(super) fn reported_table_type(kind: &str) -> &'static str {
-    table_kind(kind).1
-}
-
-/// The table type a `get_objects` filter entry stands for. `BASE TABLE` is how
-/// `INFORMATION_SCHEMA.TABLES` names a table, and `MATERIALIZED_VIEW` is the REST spelling, which
-/// earlier releases of this driver reported. The Go driver accepts both. Other entries match exactly.
-pub(super) fn requested_table_type(name: &str) -> &str {
+/// `name` as [`TABLE_TYPES`] spells it, if it is the REST API's name for a materialized view, which
+/// earlier releases of this driver reported, or the `INFORMATION_SCHEMA.TABLES` name for a table. The
+/// Go driver accepts both as filters. Other names are unchanged.
+pub(super) fn table_type_name(name: &str) -> &str {
     match name {
         "BASE TABLE" => TABLE,
         "MATERIALIZED_VIEW" => MATERIALIZED_VIEW,
         name => name,
     }
+}
+
+/// The [`TABLE_TYPES`] entry for a table's REST type.
+///
+/// An omitted type, or one the REST API added later, is `TABLE`, which keeps the relation listed:
+/// dbt 2.0's `RelationType::from_adapter_type` (`crates/dbt-schemas/src/dbt_types.rs`) panics on an
+/// unknown BigQuery type.
+pub(super) fn reported_table_type(rest_type: &str) -> &'static str {
+    let name = table_type_name(rest_type);
+    if let Some(known) = TABLE_TYPES.into_iter().find(|known| *known == name) {
+        return known;
+    }
+    if !name.is_empty() {
+        diag!(
+            Debug,
+            "BigQuery reported the unknown table type {name:?}; reporting it as TABLE"
+        );
+    }
+    TABLE
 }

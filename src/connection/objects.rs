@@ -1,338 +1,214 @@
-//! The `GetObjects` result: the model it reports, the translation of one scanned BigQuery table
-//! into it, and its Arrow conversion.
+//! The `GetObjects` result.
 
 use std::sync::Arc;
 
 use adbc_core::error::Result;
 use adbc_core::schemas;
-use arrow_array::{
-    ArrayRef, BooleanArray, Int16Array, Int32Array, RecordBatch, RecordBatchReader, StringArray, StructArray,
-};
+use arrow_array::{ArrayRef, BooleanArray, Int16Array, Int32Array, RecordBatchReader, StringArray, StructArray};
 
-use super::arrow::{nested_list_array, nested_struct, single_batch_reader, struct_fields};
+use super::arrow::{list_array, listing_reader, struct_array};
 use super::sql_pattern::SqlPattern;
-use super::table_metadata::ScannedTable;
-use crate::error::invalid_data;
-use crate::rest::model::{TableConstraints, TableFieldSchema, TableSchema};
+use super::table_metadata::{ScannedCatalog, ScannedTable};
+use crate::rest::model::{ForeignKey, TableConstraints, TableFieldSchema};
 use crate::types::BigQueryType;
 use crate::types::schema::googlesql_type_literal;
 
-#[derive(Debug)]
-pub(crate) struct ObjectCatalog {
-    pub(crate) name: String,
-    pub(crate) db_schemas: Option<Vec<ObjectDbSchema>>,
-}
-
-#[derive(Debug)]
-pub(crate) struct ObjectDbSchema {
-    pub(crate) name: String,
-    pub(crate) tables: Option<Vec<ObjectTable>>,
-}
-
-#[derive(Debug)]
-pub(crate) struct ObjectTable {
-    pub(crate) name: String,
-    pub(crate) table_type: &'static str,
-    pub(crate) columns: Option<Vec<ObjectColumn>>,
-    pub(crate) constraints: Option<Vec<ObjectConstraint>>,
-}
-
-#[derive(Debug)]
-pub(crate) struct ObjectColumn {
-    pub(crate) field: TableFieldSchema,
-    pub(crate) ordinal_position: i32,
-    /// The GoogleSQL type literal `xdbc_type_name` reports, which is the same spelling
-    /// `get_table_schema` publishes for the column; see [`crate::types::schema::googlesql_type_literal`].
-    pub(crate) type_name: String,
-}
-
-impl ObjectColumn {
-    fn is_nullable(&self) -> bool {
-        // A repeated column can be empty, but cannot contain a NULL array.
-        !matches!(self.field.mode.as_str(), "REQUIRED" | "REPEATED")
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct ObjectConstraint {
-    pub(crate) name: Option<String>,
-    pub(crate) constraint_type: &'static str,
-    pub(crate) column_names: Vec<String>,
-    pub(crate) column_usage: Option<Vec<ObjectColumnUsage>>,
-}
-
-#[derive(Debug)]
-pub(crate) struct ObjectColumnUsage {
-    /// `None` where BigQuery named no project, which `USAGE_SCHEMA` types as nullable so the
-    /// consumer resolves the reference against the current catalog.
-    pub(crate) catalog: Option<String>,
-    /// `None` where BigQuery named no dataset, nullable for the same reason as `catalog`.
-    pub(crate) db_schema: Option<String>,
-    pub(crate) table: String,
-    pub(crate) column: String,
-}
-
-pub(crate) fn objects_reader(catalogs: &[ObjectCatalog]) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
-    let catalogs = nested_struct(
-        schemas::GET_OBJECTS_SCHEMA.fields(),
-        catalogs,
-        |catalog| catalog.name.as_str(),
-        |catalog| catalog.db_schemas.as_deref(),
-        build_db_schemas,
-    )?;
-    Ok(single_batch_reader(RecordBatch::from(catalogs)))
-}
-
-fn build_db_schemas(db_schemas: &[&ObjectDbSchema]) -> Result<StructArray> {
-    nested_struct(
-        &struct_fields(&schemas::OBJECTS_DB_SCHEMA_SCHEMA),
-        db_schemas,
-        |schema| schema.name.as_str(),
-        |schema| schema.tables.as_deref(),
-        build_tables,
+/// Lists the described columns matching `column_name` if `include_columns` is set. Constraints are
+/// listed for each table described.
+pub(super) fn objects_reader(
+    catalog: Option<&ScannedCatalog>,
+    include_columns: bool,
+    column_name: Option<SqlPattern<'_>>,
+) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
+    listing_reader(
+        &schemas::GET_OBJECTS_SCHEMA,
+        &schemas::OBJECTS_DB_SCHEMA_SCHEMA,
+        catalog,
+        |db_schema| db_schema.tables.as_deref(),
+        |tables| build_tables(tables, include_columns, column_name),
     )
 }
 
-fn build_tables(tables: &[&ObjectTable]) -> Result<StructArray> {
-    let names = StringArray::from_iter_values(tables.iter().map(|table| table.name.as_str()));
-    let types = StringArray::from_iter_values(tables.iter().map(|table| table.table_type));
-
-    let table_columns = nested_list_array(tables, |table| table.columns.as_deref(), build_columns)?;
-    let table_constraints = nested_list_array(tables, |table| table.constraints.as_deref(), build_constraints)?;
-
-    Ok(StructArray::try_new(
-        struct_fields(&schemas::TABLE_SCHEMA),
-        vec![
-            Arc::new(names),
-            Arc::new(types),
-            Arc::new(table_columns),
-            Arc::new(table_constraints),
-        ],
-        None,
-    )?)
+fn strings<'a>(values: impl IntoIterator<Item = &'a str>) -> ArrayRef {
+    Arc::new(StringArray::from_iter_values(values))
 }
 
-fn build_columns(columns: &[&ObjectColumn]) -> Result<StructArray> {
-    let names = StringArray::from_iter_values(columns.iter().map(|column| column.field.name.as_str()));
-    let ordinal_positions = Int32Array::from_iter_values(columns.iter().map(|column| column.ordinal_position));
-    let remarks = StringArray::from_iter(columns.iter().map(|column| column.field.description.as_deref()));
-    // The GoogleSQL type literal `get_table_schema` publishes as `BIGQUERY:type`, not the REST
-    // spelling, which is not GoogleSQL and drops ARRAY.
-    let xdbc_type_names = StringArray::from_iter_values(columns.iter().map(|column| column.type_name.as_str()));
-    // A declared STRING/BYTES length, or a decimal precision; a type carrying neither has no
-    // column size to report.
-    let column_sizes = Int32Array::from_iter(columns.iter().map(|column| {
-        let size = if column.field.max_length != 0 {
-            column.field.max_length
-        } else {
-            column.field.precision
-        };
-        i32::try_from(size).ok().filter(|size| *size != 0)
-    }));
-    let decimal_digits = Int16Array::from_iter(columns.iter().map(|column| {
-        // A parameter-free NUMERIC has no known scale, so null. With a precision, BigQuery omits
-        // a zero scale from its JSON (NUMERIC(P) is NUMERIC(P, 0)), so 0 is known.
-        match BigQueryType::from_rest(&column.field.r#type) {
-            Some(BigQueryType::Numeric | BigQueryType::BigNumeric) if column.field.precision != 0 => {
-                i16::try_from(column.field.scale).ok()
-            }
-            _ => None,
-        }
-    }));
-    // A `BYTES(L)` length counts bytes, so it is the octet length too. `STRING(L)` counts
-    // characters, which bounds its UTF-8 size without stating it.
-    let char_octet_lengths = Int32Array::from_iter(columns.iter().map(|column| {
-        i32::try_from(column.field.max_length)
-            .ok()
-            .filter(|length| *length != 0 && BigQueryType::from_rest(&column.field.r#type) == Some(BigQueryType::Bytes))
-    }));
-    let nullable = Int16Array::from_iter_values(columns.iter().map(|column| i16::from(column.is_nullable())));
-    let defaults = StringArray::from_iter(
-        columns
-            .iter()
-            .map(|column| column.field.default_value_expression.as_deref()),
-    );
-    let is_nullable = StringArray::from_iter_values(
-        columns
-            .iter()
-            .map(|column| if column.is_nullable() { "YES" } else { "NO" }),
-    );
-    // Known false rather than null: GoogleSQL has no identity or autoincrement columns.
-    let is_autoincrement = BooleanArray::from_iter(std::iter::repeat_n(false, columns.len()));
-    let is_generated = BooleanArray::from_iter(columns.iter().map(|column| column.field.generated_column.is_some()));
+fn optional_strings<'a>(values: impl IntoIterator<Item = Option<&'a str>>) -> ArrayRef {
+    Arc::new(StringArray::from_iter(values))
+}
 
-    let count = columns.len();
-    let null_i16: ArrayRef = Arc::new(Int16Array::new_null(count));
-    let null_string: ArrayRef = Arc::new(StringArray::new_null(count));
-    Ok(StructArray::try_new(
-        struct_fields(&schemas::COLUMN_SCHEMA),
+/// A name BigQuery omitted, as the null the ADBC schema reserves for it. A consumer would resolve
+/// `""` as a name instead of falling back to the current catalog or schema.
+fn absent_as_null(name: &str) -> Option<&str> {
+    (!name.is_empty()).then_some(name)
+}
+
+fn build_tables(
+    tables: &[&ScannedTable],
+    include_columns: bool,
+    column_name: Option<SqlPattern<'_>>,
+) -> Result<StructArray> {
+    let columns = list_array(
+        tables,
+        |table| {
+            // get_objects cannot report a failure for one object, so an object described without a
+            // schema, such as a view whose SQL no longer compiles, has no columns. get_table_schema
+            // reports that as an error.
+            let metadata = table.metadata.as_ref().filter(|_| include_columns)?;
+            let fields = metadata.schema.iter().flat_map(|schema| &schema.fields);
+            Some(
+                (1..)
+                    .zip(fields)
+                    .filter(move |(_, field)| column_name.is_none_or(|pattern| pattern.matches(&field.name))),
+            )
+        },
+        build_columns,
+    )?;
+    let constraints = list_array(
+        tables,
+        |table| {
+            let constraints = table.metadata.as_ref()?.table_constraints.as_ref();
+            Some(constraints.into_iter().flat_map(table_constraints))
+        },
+        build_constraints,
+    )?;
+    struct_array(
+        &schemas::TABLE_SCHEMA,
         vec![
-            Arc::new(names),
-            Arc::new(ordinal_positions),
-            Arc::new(remarks),
+            strings(tables.iter().map(|table| table.name.as_str())),
+            strings(tables.iter().map(|table| table.table_type)),
+            columns,
+            constraints,
+        ],
+    )
+}
+
+/// Builds the columns, each with its place among all of the table's.
+fn build_columns(columns: &[(i32, &TableFieldSchema)]) -> Result<StructArray> {
+    let fields = || columns.iter().map(|(_, field)| *field);
+    let is_bytes = |field: &TableFieldSchema| BigQueryType::from_rest(&field.r#type) == Some(BigQueryType::Bytes);
+    let length = |length: i64| i32::try_from(length).ok().filter(|length| *length != 0);
+    // A repeated column can be empty, but cannot contain a NULL array.
+    let is_nullable = |field: &TableFieldSchema| !matches!(field.mode.as_str(), "REQUIRED" | "REPEATED");
+    // A NUMERIC without parameters has no known scale. With a precision, BigQuery omits a zero scale
+    // from its JSON (`NUMERIC(P)` is `NUMERIC(P, 0)`), so 0 is known.
+    let decimal_digits = |field: &TableFieldSchema| match BigQueryType::from_rest(&field.r#type) {
+        Some(BigQueryType::Numeric | BigQueryType::BigNumeric) if field.precision != 0 => {
+            i16::try_from(field.scale).ok()
+        }
+        _ => None,
+    };
+    let null_i16: ArrayRef = Arc::new(Int16Array::new_null(columns.len()));
+    let null_string: ArrayRef = Arc::new(StringArray::new_null(columns.len()));
+    struct_array(
+        &schemas::COLUMN_SCHEMA,
+        vec![
+            strings(fields().map(|field| field.name.as_str())),
+            Arc::new(Int32Array::from_iter_values(
+                columns.iter().map(|(ordinal, _)| *ordinal),
+            )),
+            optional_strings(fields().map(|field| field.description.as_deref())),
             null_i16.clone(),
-            Arc::new(xdbc_type_names),
-            Arc::new(column_sizes),
-            Arc::new(decimal_digits),
+            // xdbc_type_name: the GoogleSQL type `get_table_schema` publishes as `BIGQUERY:type`, or
+            // the REST one for a type the driver does not implement.
+            Arc::new(StringArray::from_iter_values(fields().map(|field| {
+                googlesql_type_literal(field).unwrap_or_else(|| field.r#type.clone())
+            }))),
+            // xdbc_column_size: a declared STRING or BYTES length, or a decimal precision.
+            Arc::new(Int32Array::from_iter(
+                fields().map(|field| length(field.max_length).or_else(|| length(field.precision))),
+            )),
+            Arc::new(Int16Array::from_iter(fields().map(decimal_digits))),
             null_i16.clone(),
-            Arc::new(nullable),
-            Arc::new(defaults),
+            Arc::new(Int16Array::from_iter_values(
+                fields().map(|field| i16::from(is_nullable(field))),
+            )),
+            optional_strings(fields().map(|field| field.default_value_expression.as_deref())),
             null_i16.clone(),
             null_i16,
-            Arc::new(char_octet_lengths),
-            Arc::new(is_nullable),
+            // xdbc_char_octet_length: a `BYTES(L)` length counts bytes. A `STRING(L)` one counts
+            // characters, which bounds its UTF-8 size without stating it.
+            Arc::new(Int32Array::from_iter(
+                fields().map(|field| length(field.max_length).filter(|_| is_bytes(field))),
+            )),
+            strings(fields().map(|field| if is_nullable(field) { "YES" } else { "NO" })),
             null_string.clone(),
             null_string.clone(),
             null_string,
-            Arc::new(is_autoincrement),
-            Arc::new(is_generated),
+            // xdbc_is_autoincrement: false rather than null, since GoogleSQL has no such columns.
+            Arc::new(BooleanArray::from(vec![false; columns.len()])),
+            Arc::new(BooleanArray::from_iter(
+                fields().map(|field| Some(field.generated_column.is_some())),
+            )),
         ],
-        None,
-    )?)
+    )
 }
 
-fn build_constraints(constraints: &[&ObjectConstraint]) -> Result<StructArray> {
-    let names = StringArray::from_iter(constraints.iter().map(|constraint| constraint.name.as_deref()));
-    let types = StringArray::from_iter_values(constraints.iter().map(|constraint| constraint.constraint_type));
+enum Constraint<'a> {
+    PrimaryKey(&'a [String]),
+    ForeignKey(&'a ForeignKey),
+}
 
-    let column_names = nested_list_array(
+fn table_constraints(constraints: &TableConstraints) -> impl Iterator<Item = Constraint<'_>> {
+    let primary_key = constraints.primary_key.iter();
+    primary_key
+        .map(|key| Constraint::PrimaryKey(&key.columns))
+        .chain(constraints.foreign_keys.iter().map(Constraint::ForeignKey))
+}
+
+fn build_constraints(constraints: &[Constraint<'_>]) -> Result<StructArray> {
+    let column_names = list_array(
         constraints,
-        |constraint| Some(constraint.column_names.as_slice()),
-        |names| Ok(StringArray::from_iter_values(names.iter().map(|name| name.as_str()))),
+        |constraint| {
+            Some(match constraint {
+                Constraint::PrimaryKey(columns) => columns.iter().map(String::as_str).collect::<Vec<_>>(),
+                Constraint::ForeignKey(key) => {
+                    let references = key.column_references.iter();
+                    references
+                        .map(|reference| reference.referencing_column.as_str())
+                        .collect()
+                }
+            })
+        },
+        |names| Ok(StringArray::from_iter_values(names)),
     )?;
-    let column_usage = nested_list_array(
+    let column_usage = list_array(
         constraints,
-        |constraint| constraint.column_usage.as_deref(),
-        build_column_usage,
-    )?;
-
-    Ok(StructArray::try_new(
-        struct_fields(&schemas::CONSTRAINT_SCHEMA),
-        vec![
-            Arc::new(names),
-            Arc::new(types),
-            Arc::new(column_names),
-            Arc::new(column_usage),
-        ],
-        None,
-    )?)
-}
-
-fn build_column_usage(usages: &[&ObjectColumnUsage]) -> Result<StructArray> {
-    Ok(StructArray::try_new(
-        struct_fields(&schemas::USAGE_SCHEMA),
-        vec![
-            Arc::new(StringArray::from_iter(
-                usages.iter().map(|usage| usage.catalog.as_deref()),
-            )),
-            Arc::new(StringArray::from_iter(
-                usages.iter().map(|usage| usage.db_schema.as_deref()),
-            )),
-            Arc::new(StringArray::from_iter_values(
-                usages.iter().map(|usage| usage.table.as_str()),
-            )),
-            Arc::new(StringArray::from_iter_values(
-                usages.iter().map(|usage| usage.column.as_str()),
-            )),
-        ],
-        None,
-    )?)
-}
-
-/// Builds a table row; skipped metadata yields null columns and constraints.
-pub(super) fn object_table(
-    table: ScannedTable,
-    include_columns: bool,
-    column_name: Option<SqlPattern<'_>>,
-) -> Result<ObjectTable> {
-    let ScannedTable {
-        name,
-        table_type,
-        metadata,
-    } = table;
-    let (columns, constraints) = match metadata {
-        None => (None, None),
-        Some(metadata) => (
-            include_columns.then(|| object_columns(metadata.schema, column_name)),
-            Some(object_constraints(metadata.table_constraints.unwrap_or_default())?),
-        ),
-    };
-    Ok(ObjectTable {
-        name,
-        table_type,
-        columns,
-        constraints,
-    })
-}
-
-/// The columns `column_name` keeps of a described table, numbered by their place in the whole
-/// table.
-fn object_columns(schema: Option<TableSchema>, column_name: Option<SqlPattern<'_>>) -> Vec<ObjectColumn> {
-    // adbc.h gives get_objects no per-object failure, so an object described without a schema
-    // (such as a view whose SQL no longer compiles) is listed with no columns. get_table_schema
-    // reports the missing schema as an error.
-    let fields = schema.unwrap_or_default().fields;
-    (1..)
-        .zip(fields)
-        .filter(|(_, field)| column_name.is_none_or(|pattern| pattern.matches(&field.name)))
-        .map(|(ordinal_position, field)| {
-            // `get_table_schema`'s GoogleSQL spelling, or the REST one for a type the driver does
-            // not implement: `get_objects` has no per-object failure to report it with.
-            let type_name = googlesql_type_literal(&field).unwrap_or_else(|| field.r#type.clone());
-            ObjectColumn {
-                field,
-                ordinal_position,
-                type_name,
+        |constraint| match constraint {
+            Constraint::PrimaryKey(_) => None,
+            Constraint::ForeignKey(key) => {
+                let table = key.referenced_table.as_ref()?;
+                Some(key.column_references.iter().map(move |reference| (table, reference)))
             }
-        })
-        .collect()
-}
-
-/// A reference component BigQuery omitted, as the null the ADBC schema reserves for it.
-///
-/// An omitted `TableReference` field decodes to the empty string, which a consumer would resolve
-/// as a name instead of falling back to the current catalog or schema.
-fn absent_as_null(component: &str) -> Option<String> {
-    (!component.is_empty()).then(|| component.to_owned())
-}
-
-fn object_constraints(constraints: TableConstraints) -> Result<Vec<ObjectConstraint>> {
-    let mut objects =
-        Vec::with_capacity(usize::from(constraints.primary_key.is_some()) + constraints.foreign_keys.len());
-    if let Some(primary_key) = constraints.primary_key {
-        objects.push(ObjectConstraint {
-            name: None,
-            constraint_type: "PRIMARY KEY",
-            column_names: primary_key.columns,
-            column_usage: None,
-        });
-    }
-    for foreign_key in constraints.foreign_keys {
-        let referenced_table = foreign_key.referenced_table.ok_or_else(|| {
-            invalid_data(format!(
-                "BigQuery returned foreign key {:?} without a referenced table",
-                foreign_key.name
-            ))
-        })?;
-        let mut column_names = Vec::with_capacity(foreign_key.column_references.len());
-        let mut column_usage = Vec::with_capacity(foreign_key.column_references.len());
-        for reference in foreign_key.column_references {
-            column_names.push(reference.referencing_column);
-            column_usage.push(ObjectColumnUsage {
-                catalog: absent_as_null(&referenced_table.project_id),
-                db_schema: absent_as_null(&referenced_table.dataset_id),
-                table: referenced_table.table_id.clone(),
-                column: reference.referenced_column,
-            });
-        }
-        objects.push(ObjectConstraint {
-            name: (!foreign_key.name.is_empty()).then_some(foreign_key.name),
-            constraint_type: "FOREIGN KEY",
+        },
+        |usages| {
+            let tables = || usages.iter().map(|(table, _)| *table);
+            struct_array(
+                &schemas::USAGE_SCHEMA,
+                vec![
+                    optional_strings(tables().map(|table| absent_as_null(&table.project_id))),
+                    optional_strings(tables().map(|table| absent_as_null(&table.dataset_id))),
+                    strings(tables().map(|table| table.table_id.as_str())),
+                    strings(usages.iter().map(|(_, reference)| reference.referenced_column.as_str())),
+                ],
+            )
+        },
+    )?;
+    struct_array(
+        &schemas::CONSTRAINT_SCHEMA,
+        vec![
+            optional_strings(constraints.iter().map(|constraint| match constraint {
+                Constraint::PrimaryKey(_) => None,
+                Constraint::ForeignKey(key) => absent_as_null(&key.name),
+            })),
+            strings(constraints.iter().map(|constraint| match constraint {
+                Constraint::PrimaryKey(_) => "PRIMARY KEY",
+                Constraint::ForeignKey(_) => "FOREIGN KEY",
+            })),
             column_names,
-            column_usage: Some(column_usage),
-        });
-    }
-    Ok(objects)
+            column_usage,
+        ],
+    )
 }
 
 #[cfg(test)]

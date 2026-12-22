@@ -135,10 +135,7 @@ impl Database for BigQueryDatabase {
         Ok(BigQueryConnection::new(
             self.runtime.clone(),
             clients.clone(),
-            self.config.project_id.clone(),
-            self.config.dataset_id.clone(),
-            self.config.location.clone(),
-            self.config.hidden_objects,
+            &self.config,
         ))
     }
 

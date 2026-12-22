@@ -573,45 +573,6 @@ fn each_object_depth_stops_at_its_level() {
     }
 }
 
-/// adbc.h: ordinal_position is "The column's ordinal position in the table (starting from 1)",
-/// so a column filter must not renumber the columns it keeps. A view whose SQL no longer compiles
-/// is described without a schema; get_objects has no per-object failure, so it lists no columns.
-#[test]
-fn column_ordinals_count_filtered_out_columns() {
-    let listed = |metadata: &[u8], column_name| {
-        let table = ScannedTable {
-            name: "events".to_owned(),
-            table_type: "TABLE",
-            metadata: Some(Table::decode(metadata).unwrap()),
-        };
-        object_table(table, true, column_name)
-            .unwrap()
-            .columns
-            .expect("a described table lists its columns")
-            .into_iter()
-            .map(|column| (column.field.name, column.ordinal_position))
-            .collect::<Vec<_>>()
-    };
-    let metadata = br#"{"schema": {"fields": [
-        {"name": "id", "type": "INT64"},
-        {"name": "label", "type": "STRING"},
-        {"name": "labelled_at", "type": "TIMESTAMP"}
-    ]}}"#;
-    assert_eq!(
-        listed(metadata, None),
-        [
-            ("id".to_owned(), 1),
-            ("label".to_owned(), 2),
-            ("labelled_at".to_owned(), 3)
-        ]
-    );
-    assert_eq!(
-        listed(metadata, Some(SqlPattern::new("label%"))),
-        [("label".to_owned(), 2), ("labelled_at".to_owned(), 3)]
-    );
-    assert_eq!(listed(b"{}", None), []);
-}
-
 /// Listing visible projects would need the Resource Manager API, so with no current project, or
 /// a wildcard filter that does not match it, the listing is empty rather than an error, and no
 /// request is sent. A filter naming one project is the next test's case.

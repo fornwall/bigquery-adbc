@@ -10,12 +10,11 @@ use adbc_core::{Connection as _, Database as _, Driver as _, Optionable as _, St
 use arrow_array::{Array, BooleanArray, Float64Array, Int16Array, Int64Array, RecordBatchReader, UnionArray};
 use serde_json::json;
 
-use super::objects::object_table;
-use super::table_metadata::{ScannedTable, bigquery_table_type, reported_table_type, requested_table_type};
-use super::{SqlPattern, resolve_table_reference, table_metadata_error, table_schema_metadata};
+use super::table_metadata::{ScannedCatalog, ScannedSchema, ScannedTable, reported_table_type, table_type_name};
+use super::{table_metadata_error, table_schema_metadata};
 use crate::BigQueryDriver;
 use crate::options::{AuthenticationType, BigQueryDatabaseOption};
-use crate::rest::metadata::{MetadataError, Table};
+use crate::rest::metadata::{MetadataError, Table, TableId};
 use crate::test_support::arrow::{child_structs, list, string_at, strings, typed};
 use crate::test_support::driver::test_connection_at;
 use crate::test_support::errors::{assert_failure, assert_message};
@@ -74,6 +73,22 @@ fn described_table() -> serde_json::Value {
         "type": "TABLE",
         "schema": {"fields": [{"name": "id", "type": "INTEGER"}]}
     })
+}
+
+/// A listing that found only `project.dataset.records`, described by `metadata`.
+pub(super) fn described_table_of(metadata: &serde_json::Value) -> ScannedCatalog {
+    let metadata = Table::decode(metadata.to_string().as_bytes()).unwrap();
+    ScannedCatalog {
+        name: project("project"),
+        db_schemas: Some(vec![ScannedSchema {
+            name: "dataset".to_owned(),
+            tables: Some(vec![ScannedTable {
+                name: "records".to_owned(),
+                table_type: "TABLE",
+                metadata: Some(Box::new(metadata)),
+            }]),
+        }]),
+    }
 }
 
 /// More tables than `TABLE_METADATA_CONCURRENCY`, so some wait for an earlier `tables.get`.

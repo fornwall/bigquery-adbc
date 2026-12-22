@@ -5,7 +5,7 @@ use adbc_core::options::InfoCode;
 use adbc_core::schemas;
 use arrow_array::{Array, BooleanArray, Int64Array, StringArray, UInt32Array, UnionArray};
 
-use super::{INFO, TABLE_TYPES, info_reader, table_types_reader};
+use super::{TABLE_TYPES, info, info_reader, table_types_reader};
 use crate::test_support::arrow::typed;
 
 #[test]
@@ -13,7 +13,7 @@ fn info_returns_all_known_codes_with_standard_schema() {
     let mut reader = info_reader(None).unwrap();
     assert_eq!(reader.schema(), schemas::GET_INFO_SCHEMA.clone());
     let batch = reader.next().unwrap().unwrap();
-    assert_eq!(batch.num_rows(), INFO.len());
+    assert_eq!(batch.num_rows(), info("").len());
 
     let names = typed::<UInt32Array>(batch.column(0));
     assert!(
@@ -96,10 +96,6 @@ fn info_filters_and_ignores_unknown_codes() {
         &[constants::ADBC_INFO_VENDOR_SQL, constants::ADBC_INFO_DRIVER_NAME, 504]
     );
 }
-
-// That `get_objects` reports only these types is tested on returned rows by
-// `objects_report_advertised_table_types`, since a `tables.get`
-// description carries its own un-normalized `type`.
 
 #[test]
 fn table_types_use_standard_schema() {

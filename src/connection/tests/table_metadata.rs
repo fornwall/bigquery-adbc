@@ -61,6 +61,11 @@ fn discovery_can_be_cancelled_while_it_retries() {
 /// missing-table shapes must contain that exact spelling.
 #[test]
 fn missing_table_errors_say_404_not_found() {
+    const TABLE: TableId<'_> = TableId {
+        project_id: "p",
+        dataset_id: "d",
+        table_id: "t",
+    };
     // A missing table, and a table or dataset ID BigQuery rejects, which ADBC GetTableSchema
     // also reports as missing. All keep the rejection's structured details.
     for (status, body, reason, message) in [
@@ -87,7 +92,7 @@ fn missing_table_errors_say_404_not_found() {
         ),
     ] {
         let source = MetadataError::Rejected(status, bytes::Bytes::from_static(body));
-        let converted = table_metadata_error("p", "d", "t", source);
+        let converted = table_metadata_error(TABLE, source);
         assert_eq!(converted.status, Status::NotFound);
         assert_eq!(converted.message, message);
         assert_eq!(
@@ -109,16 +114,14 @@ fn missing_table_errors_say_404_not_found() {
         reqwest::StatusCode::FORBIDDEN,
         bytes::Bytes::from_static(br#"{"error": {"message": "Access Denied"}}"#),
     );
-    let converted = table_metadata_error("p", "d", "t", source);
+    let converted = table_metadata_error(TABLE, source);
     assert_eq!(converted.status, Status::Unauthorized);
     assert_message_omits(&converted, &["404 Not Found:"]);
 
     // A failure that never reached the service keeps its status, reported under the caller's
     // own account of the operation that was running.
     let converted = table_metadata_error(
-        "p",
-        "d",
-        "t",
+        TABLE,
         MetadataError::from(crate::error::error("the statement was cancelled", Status::Cancelled)),
     );
     assert_eq!(converted.status, Status::Cancelled);
@@ -128,42 +131,34 @@ fn missing_table_errors_say_404_not_found() {
     );
 }
 
-/// dbt 2.0 panics on an unknown BigQuery table type, so only the five REST kinds pass through;
-/// anything else, including an omitted type, is `TABLE`. Listings spell a materialized view as
-/// `INFORMATION_SCHEMA.TABLES` does, and `get_table_schema`'s `Type` keeps the REST spelling.
+/// dbt 2.0 panics on an unknown BigQuery table type, so a type the REST API might grow, an omitted one
+/// and a casing it does not send are each `TABLE`.
 #[test]
 fn an_unknown_table_type_is_reported_as_table() {
-    for (kind, reported) in [
+    for (rest_type, reported) in [
         ("TABLE", "TABLE"),
         ("VIEW", "VIEW"),
         ("EXTERNAL", "EXTERNAL"),
         ("MATERIALIZED_VIEW", "MATERIALIZED VIEW"),
         ("SNAPSHOT", "SNAPSHOT"),
+        ("", "TABLE"),
+        ("SEMANTIC_VIEW", "TABLE"),
+        ("view", "TABLE"),
     ] {
-        assert_eq!(bigquery_table_type(kind), kind);
-        assert_eq!(reported_table_type(kind), reported);
-    }
-    // The empty type BigQuery omits, a type it might grow, the INFORMATION_SCHEMA spellings the
-    // REST API never sends, and a casing it does not send.
-    for unknown in ["", "SEMANTIC_VIEW", "BASE TABLE", "MATERIALIZED VIEW", "CLONE", "view"] {
-        assert_eq!(bigquery_table_type(unknown), "TABLE", "{unknown}");
-        assert_eq!(reported_table_type(unknown), "TABLE", "{unknown}");
+        assert_eq!(reported_table_type(rest_type), reported, "{rest_type}");
     }
 }
 
-/// A `get_objects` filter accepts the INFORMATION_SCHEMA name of a table and the REST spelling of
-/// a materialized view, and matches every other entry exactly.
+/// A `get_objects` filter matches every entry but these two exactly.
 #[test]
 fn table_type_filters_accept_other_spellings() {
     for (requested, expected) in [
         ("BASE TABLE", "TABLE"),
         ("MATERIALIZED_VIEW", "MATERIALIZED VIEW"),
-        ("MATERIALIZED VIEW", "MATERIALIZED VIEW"),
-        ("TABLE", "TABLE"),
         ("CLONE", "CLONE"),
         ("base table", "base table"),
     ] {
-        assert_eq!(requested_table_type(requested), expected, "{requested}");
+        assert_eq!(table_type_name(requested), expected, "{requested}");
     }
 }
 

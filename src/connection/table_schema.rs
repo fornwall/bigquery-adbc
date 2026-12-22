@@ -1,230 +1,161 @@
-//! The table description `get_table_schema` reports: schema metadata built from a `tables.get`
-//! response, and the resolution of a table reference from its arguments.
+//! What `get_table_schema` needs beside the fields: the table it describes, and the schema metadata.
+
+use std::time::Duration;
 
 use adbc_core::error::Result;
 use arrow_schema::Metadata;
 
-use super::table_metadata::bigquery_table_type;
+use super::BigQueryConnection;
+use super::table_metadata::reported_table_type;
+use crate::duration::format_go_duration;
 use crate::error::{invalid_argument, invalid_state};
 use crate::identifiers::{ProjectIdentifier, is_dot_segment};
-use crate::rest::metadata::Table;
+use crate::rest::metadata::{Table, TableId};
 use crate::types::temporal::format_epoch_millis;
 
-/// The schema-level metadata that describes a table's configuration, under the keys dbt 2.0 reads.
+/// A table's configuration under the keys dbt 2.0 reads. Missing values are omitted except `Type`,
+/// which dbt 2.0 requires.
 ///
-/// Moves text from the consumed response, including potentially large view definitions.
-/// Missing values are omitted except `Type`, which dbt 2.0 requires.
+/// Moves text from the response, including potentially large view definitions.
 pub(super) fn table_schema_metadata(table: Table) -> Metadata {
-    let mut metadata = Metadata::new();
-    metadata.insert("Type", bigquery_table_type(&table.table_type));
-    insert_text(&mut metadata, "Description", table.description);
-    if let Some(view) = table.view {
-        insert_text(&mut metadata, "ViewQuery", view.query);
-        insert_option(&mut metadata, "UseLegacySQL", view.use_legacy_sql);
-    }
-    if !table.labels.is_empty() {
-        metadata.insert("Labels", to_json(&table.labels));
-    }
-    if !table.resource_tags.is_empty() {
-        metadata.insert("ResourceTags", to_json(&table.resource_tags));
-    }
-    if let Some(clustering) = table.clustering {
-        insert_list(&mut metadata, "Clustering.Fields", &clustering.fields);
-    }
-    if let Some(partitioning) = table.time_partitioning {
-        for (key, value) in [
-            ("TimePartitioning.Type", partitioning.r#type),
-            ("TimePartitioning.Field", partitioning.field.unwrap_or_default()),
-        ] {
-            insert_text(&mut metadata, key, value);
-        }
-        insert_duration(&mut metadata, "TimePartitioning.Expiration", partitioning.expiration_ms);
-    }
-    if let Some(partitioning) = table.range_partitioning {
-        insert_text(&mut metadata, "RangePartitioning.Field", partitioning.field);
-        if let Some(range) = partitioning.range {
-            // Start, end, and interval arrive as INT64 values already rendered as strings.
-            for (key, value) in [
-                ("RangePartitioning.Range.Start", range.start),
-                ("RangePartitioning.Range.End", range.end),
-                ("RangePartitioning.Range.Interval", range.interval),
-            ] {
-                insert_text(&mut metadata, key, value);
-            }
-        }
-    }
-    // Governs time and range partitioning alike.
-    insert_option(&mut metadata, "RequirePartitionFilter", table.require_partition_filter);
-    if let Some(epoch_ms) = table.expiration_time.filter(|&ms| ms > 0) {
-        // dbt 2.0 parses this with an RFC 3339 parser, so the rendering must be exact.
-        metadata.insert("ExpirationTime", format_epoch_millis(epoch_ms, false));
-    }
-    if let Some(external) = table.external_data_configuration {
-        for (key, value) in [
-            ("ExternalDataConfig.SourceFormat", external.source_format),
-            ("ExternalDataConfig.Compression", external.compression),
-            ("ExternalDataConfig.ConnectionID", external.connection_id),
-            (
-                "ExternalDataConfig.ReferenceFileSchemaURI",
-                external.reference_file_schema_uri,
-            ),
-            ("ExternalDataConfig.MetadataCacheMode", external.metadata_cache_mode),
-        ] {
-            insert_text(&mut metadata, key, value);
-        }
-        for (key, values) in [
-            ("ExternalDataConfig.SourceURIs", &external.source_uris),
-            ("ExternalDataConfig.DecimalTargetTypes", &external.decimal_target_types),
-        ] {
-            insert_list(&mut metadata, key, values);
-        }
-        for (key, value) in [
-            ("ExternalDataConfig.AutoDetect", external.auto_detect),
-            ("ExternalDataConfig.IgnoreUnknownValues", external.ignore_unknown_values),
-        ] {
-            insert_option(&mut metadata, key, value);
-        }
-        insert_option(
-            &mut metadata,
-            "ExternalDataConfig.MaxBadRecords",
-            external.max_bad_records,
-        );
-        if let Some(hive) = external.hive_partitioning_options {
-            for (key, value) in [
-                ("ExternalDataConfig.HivePartitioningOptions.Mode", hive.mode),
-                (
-                    "ExternalDataConfig.HivePartitioningOptions.SourceURIPrefix",
-                    hive.source_uri_prefix,
-                ),
-            ] {
-                insert_text(&mut metadata, key, value);
-            }
-            insert_option(
-                &mut metadata,
-                "ExternalDataConfig.HivePartitioningOptions.RequirePartitionFilter",
-                hive.require_partition_filter,
-            );
-        }
-    }
-    if let Some(kms_key) = table
-        .encryption_configuration
-        .and_then(|configuration| configuration.kms_key_name)
-    {
-        insert_text(&mut metadata, "EncryptionConfig.KMSKeyName", kms_key);
-    }
-    // `max_staleness` is a table-level field, but its key has the `MaterializedView.` prefix and is
-    // published only for a materialized view.
-    if let Some(view) = table.materialized_view {
-        for (key, value) in [
-            ("MaterializedView.Query", view.query),
-            ("MaterializedView.MaxStaleness", table.max_staleness),
-        ] {
-            insert_text(&mut metadata, key, value);
-        }
-        for (key, value) in [
-            ("MaterializedView.EnableRefresh", view.enable_refresh),
-            (
-                "MaterializedView.AllowNonIncrementalDefinition",
-                view.allow_non_incremental_definition,
-            ),
-        ] {
-            insert_option(&mut metadata, key, value);
-        }
-        insert_duration(
-            &mut metadata,
+    // A table-level field that is published only for a materialized view.
+    let max_staleness = table.materialized_view.is_some().then_some(table.max_staleness);
+    let view = table.view.unwrap_or_default();
+    let materialized_view = table.materialized_view.unwrap_or_default();
+    let time = table.time_partitioning.unwrap_or_default();
+    let range_partitioning = table.range_partitioning.unwrap_or_default();
+    let range = range_partitioning.range.unwrap_or_default();
+    let external = table.external_data_configuration.unwrap_or_default();
+    let hive = external.hive_partitioning_options.unwrap_or_default();
+    let encryption = table.encryption_configuration.unwrap_or_default();
+    // dbt 2.0 parses this with an RFC 3339 parser, so the rendering must be exact.
+    let expiration_time = table.expiration_time.filter(|&milliseconds| milliseconds > 0);
+    let expiration_time = expiration_time.map(|milliseconds| format_epoch_millis(milliseconds, false));
+    // The REST spelling, as dbt's fork of the Go driver reports.
+    let table_type = reported_table_type(&table.table_type).replace(' ', "_");
+    let entries = [
+        ("Type", table_type),
+        ("Description", table.description),
+        ("ViewQuery", view.query),
+        ("UseLegacySQL", text(view.use_legacy_sql)),
+        ("Labels", json(&table.labels)),
+        ("ResourceTags", json(&table.resource_tags)),
+        ("Clustering.Fields", json(&table.clustering.unwrap_or_default().fields)),
+        ("TimePartitioning.Type", time.r#type),
+        ("TimePartitioning.Field", text(time.field)),
+        ("TimePartitioning.Expiration", duration(time.expiration_ms)),
+        ("RangePartitioning.Field", range_partitioning.field),
+        ("RangePartitioning.Range.Start", range.start),
+        ("RangePartitioning.Range.End", range.end),
+        ("RangePartitioning.Range.Interval", range.interval),
+        // Governs time and range partitioning alike.
+        ("RequirePartitionFilter", text(table.require_partition_filter)),
+        ("ExpirationTime", text(expiration_time)),
+        ("ExternalDataConfig.SourceFormat", external.source_format),
+        ("ExternalDataConfig.Compression", external.compression),
+        ("ExternalDataConfig.ConnectionID", external.connection_id),
+        (
+            "ExternalDataConfig.ReferenceFileSchemaURI",
+            external.reference_file_schema_uri,
+        ),
+        ("ExternalDataConfig.MetadataCacheMode", external.metadata_cache_mode),
+        ("ExternalDataConfig.SourceURIs", json(&external.source_uris)),
+        (
+            "ExternalDataConfig.DecimalTargetTypes",
+            json(&external.decimal_target_types),
+        ),
+        ("ExternalDataConfig.AutoDetect", text(external.auto_detect)),
+        (
+            "ExternalDataConfig.IgnoreUnknownValues",
+            text(external.ignore_unknown_values),
+        ),
+        ("ExternalDataConfig.MaxBadRecords", text(external.max_bad_records)),
+        ("ExternalDataConfig.HivePartitioningOptions.Mode", hive.mode),
+        (
+            "ExternalDataConfig.HivePartitioningOptions.SourceURIPrefix",
+            hive.source_uri_prefix,
+        ),
+        (
+            "ExternalDataConfig.HivePartitioningOptions.RequirePartitionFilter",
+            text(hive.require_partition_filter),
+        ),
+        ("EncryptionConfig.KMSKeyName", text(encryption.kms_key_name)),
+        ("MaterializedView.Query", materialized_view.query),
+        ("MaterializedView.MaxStaleness", text(max_staleness)),
+        ("MaterializedView.EnableRefresh", text(materialized_view.enable_refresh)),
+        (
+            "MaterializedView.AllowNonIncrementalDefinition",
+            text(materialized_view.allow_non_incremental_definition),
+        ),
+        (
             "MaterializedView.RefreshInterval",
-            view.refresh_interval_ms,
-        );
-    }
-    metadata
+            duration(materialized_view.refresh_interval_ms),
+        ),
+    ];
+    entries.into_iter().filter(|(_, value)| !value.is_empty()).collect()
 }
 
-fn insert_text(metadata: &mut Metadata, key: &str, value: String) {
-    if !value.is_empty() {
-        metadata.insert(key, value);
-    }
+fn text(value: Option<impl ToString>) -> String {
+    value.map_or_default(|value| value.to_string())
 }
 
-/// A list in its significant order (clustering keys, declared source URIs), as JSON.
-fn insert_list(metadata: &mut Metadata, key: &str, values: &[String]) {
-    if !values.is_empty() {
-        metadata.insert(key, to_json(&values));
-    }
-}
-
-fn insert_option(metadata: &mut Metadata, key: &str, value: Option<impl ToString>) {
-    if let Some(value) = value {
-        metadata.insert(key, value.to_string());
+/// A list in its significant order, or a map in key order; nothing if it is empty.
+fn json(value: &impl serde::Serialize) -> String {
+    let json = serde_json::to_string(value).expect("strings serialize to JSON");
+    if matches!(json.as_str(), "[]" | "{}") {
+        String::new()
+    } else {
+        json
     }
 }
 
-fn insert_duration(metadata: &mut Metadata, key: &str, millis: Option<u64>) {
-    if let Some(ms) = millis.filter(|&ms| ms > 0) {
-        metadata.insert(
-            key,
-            crate::duration::format_go_duration(std::time::Duration::from_millis(ms)),
-        );
-    }
+fn duration(milliseconds: Option<u64>) -> String {
+    let milliseconds = milliseconds.filter(|&milliseconds| milliseconds > 0);
+    text(milliseconds.map(|milliseconds| format_go_duration(Duration::from_millis(milliseconds))))
 }
 
-/// Serializes a list, or a `BTreeMap` of labels or tags in sorted key order, as JSON.
-fn to_json(value: &impl serde::Serialize) -> String {
-    serde_json::to_string(value).expect("strings serialize to JSON")
-}
-
-pub(super) fn resolve_table_reference<'a>(
-    configured_project: Option<&ProjectIdentifier>,
-    configured_schema: Option<&'a str>,
-    catalog: Option<&'a str>,
-    db_schema: Option<&'a str>,
-    table_name: &'a str,
-) -> Result<(ProjectIdentifier, &'a str, &'a str)> {
-    let project_id = match catalog {
-        // Like an empty db_schema below: an empty catalog names no project, not the current one.
-        Some("") => {
-            return Err(invalid_argument(
-                "the BigQuery catalog argument must not be empty; pass NULL to use the \
-                 connection's current catalog",
-            ));
+impl BigQueryConnection {
+    /// The table that `get_table_schema`'s arguments name, with the connection's current catalog and
+    /// schema in place of absent ones.
+    pub(super) fn table_id<'a>(
+        &'a self,
+        catalog: Option<&'a str>,
+        db_schema: Option<&'a str>,
+        table_id: &'a str,
+    ) -> Result<TableId<'a>> {
+        let component = |argument, given: Option<&'a str>, current: Option<&'a str>, kind, option| match given {
+            Some("") => Err(invalid_argument(format!(
+                "the BigQuery {argument} argument must not be empty; pass NULL to use the \
+                 connection's current value"
+            ))),
+            given => given.or(current).ok_or_else(|| {
+                invalid_state(format!(
+                    "a BigQuery {kind} must be supplied as the {argument} argument, or set with the \
+                     connection option adbc.connection.{argument} or the database option {option}"
+                ))
+            }),
+        };
+        let current_catalog = self.name_catalog().map(ProjectIdentifier::as_str);
+        let current_schema = self.context.current_schema.as_deref();
+        let project_id = component("catalog", catalog, current_catalog, "project", "bigquery.project_id")?;
+        let dataset_id = component("db_schema", db_schema, current_schema, "dataset", "bigquery.dataset_id")?;
+        ProjectIdentifier::try_new_from("the catalog argument", project_id)?;
+        if table_id.is_empty() {
+            return Err(invalid_argument("BigQuery table name must not be empty"));
         }
-        Some(project_id) => ProjectIdentifier::try_new_from("the catalog argument", project_id)?,
-        None => configured_project.cloned().ok_or_else(|| {
-            invalid_state(
-                "a BigQuery project must be supplied as the catalog argument, or set with the \
-                 connection option adbc.connection.catalog or the database option \
-                 bigquery.project_id",
-            )
-        })?,
-    };
-    let dataset_id = match db_schema {
-        // BigQuery has no table outside a dataset, as an empty name would ask for.
-        Some("") => {
-            return Err(invalid_argument(
-                "the BigQuery db_schema argument must not be empty; pass NULL to use the \
-                 connection's current schema",
-            ));
+        // A dot segment would address the parent resource, and unlike get_objects this call cannot
+        // answer with an empty listing.
+        for (subject, name) in [("dataset", dataset_id), ("table name", table_id)] {
+            if is_dot_segment(name) {
+                return Err(invalid_argument(format!(
+                    "BigQuery {subject} must not be \".\" or \"..\""
+                )));
+            }
         }
-        Some(dataset_id) => dataset_id,
-        // Never empty: setting either option to "" clears it.
-        None => configured_schema.ok_or_else(|| {
-            invalid_state(
-                "a BigQuery dataset must be supplied as the db_schema argument, or set with the \
-                 connection option adbc.connection.db_schema or the database option \
-                 bigquery.dataset_id",
-            )
-        })?,
-    };
-    if table_name.is_empty() {
-        return Err(invalid_argument("BigQuery table name must not be empty"));
+        Ok(TableId {
+            project_id,
+            dataset_id,
+            table_id,
+        })
     }
-    // A dot segment would address the parent resource, and unlike get_objects this call cannot
-    // answer with an empty listing.
-    for (subject, name) in [("dataset", dataset_id), ("table name", table_name)] {
-        if is_dot_segment(name) {
-            return Err(invalid_argument(format!(
-                "BigQuery {subject} must not be \".\" or \"..\""
-            )));
-        }
-    }
-    Ok((project_id, dataset_id, table_name))
 }

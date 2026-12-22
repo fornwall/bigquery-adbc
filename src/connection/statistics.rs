@@ -1,286 +1,195 @@
-//! ADBC statistics metadata representation and Arrow conversion.
+//! The `GetStatistics` and `GetStatisticNames` results.
 
 use std::sync::Arc;
 
 use adbc_core::error::Result;
 use adbc_core::options::Statistics;
 use adbc_core::schemas;
-use arrow_array::{
-    BooleanArray, Float64Array, Int16Array, Int64Array, RecordBatch, RecordBatchReader, StringArray, StructArray,
-};
+use arrow_array::{BooleanArray, Float64Array, Int16Array, Int64Array, RecordBatchReader, StringArray, StructArray};
 
-use super::arrow::{dense_union, nested_struct, single_batch_reader, struct_fields, union_offset};
+use super::arrow::{dense_union, listing_reader, single_batch_reader, struct_array, union_offset};
+use super::table_metadata::{ScannedCatalog, ScannedTable};
 use crate::rest::metadata::Table;
 
-const TOTAL_LOGICAL_BYTES_KEY: i16 = 1024;
-const TOTAL_PHYSICAL_BYTES_KEY: i16 = 1026;
-const ACTIVE_LOGICAL_BYTES_KEY: i16 = 1027;
-const LONG_TERM_LOGICAL_BYTES_KEY: i16 = 1028;
-const TIME_TRAVEL_PHYSICAL_BYTES_KEY: i16 = 1029;
-const PARTITION_COUNT_KEY: i16 = 1030;
-/// The table's last modification time, in milliseconds since the Unix epoch, as int64.
 const LAST_MODIFIED_TIME_KEY: i16 = 1031;
 
-const STATISTIC_NAMES: [(&str, i16); 7] = [
-    ("bigquery.statistic.total_logical_bytes", TOTAL_LOGICAL_BYTES_KEY),
-    ("bigquery.statistic.total_physical_bytes", TOTAL_PHYSICAL_BYTES_KEY),
-    ("bigquery.statistic.active_logical_bytes", ACTIVE_LOGICAL_BYTES_KEY),
+type StatisticValue = fn(&Table) -> Option<i64>;
+
+/// The statistics ADBC does not define: the name and key of each, and its value in a table's
+/// metadata.
+const STATISTICS: [(&str, i16, StatisticValue); 7] = [
+    ("bigquery.statistic.total_logical_bytes", 1024, |table| {
+        table.num_total_logical_bytes.or(table.num_bytes)
+    }),
+    ("bigquery.statistic.total_physical_bytes", 1026, |table| {
+        table.num_total_physical_bytes.or(table.num_physical_bytes)
+    }),
+    ("bigquery.statistic.active_logical_bytes", 1027, |table| {
+        table.num_active_logical_bytes
+    }),
+    ("bigquery.statistic.long_term_logical_bytes", 1028, |table| {
+        table.num_long_term_logical_bytes.or(table.num_long_term_bytes)
+    }),
+    ("bigquery.statistic.time_travel_physical_bytes", 1029, |table| {
+        table.num_time_travel_physical_bytes
+    }),
+    ("bigquery.statistic.partition_count", 1030, |table| table.num_partitions),
+    // In milliseconds since the Unix epoch.
     (
-        "bigquery.statistic.long_term_logical_bytes",
-        LONG_TERM_LOGICAL_BYTES_KEY,
+        "bigquery.statistic.last_modified_time",
+        LAST_MODIFIED_TIME_KEY,
+        |table| {
+            i64::try_from(table.last_modified_time)
+                .ok()
+                .filter(|&milliseconds| milliseconds != 0)
+        },
     ),
-    (
-        "bigquery.statistic.time_travel_physical_bytes",
-        TIME_TRAVEL_PHYSICAL_BYTES_KEY,
-    ),
-    ("bigquery.statistic.partition_count", PARTITION_COUNT_KEY),
-    ("bigquery.statistic.last_modified_time", LAST_MODIFIED_TIME_KEY),
 ];
 
-#[derive(Debug)]
-pub(crate) struct StatisticCatalog {
-    pub(crate) name: String,
-    pub(crate) db_schemas: Vec<StatisticDbSchema>,
-}
-
-#[derive(Debug)]
-pub(crate) struct StatisticDbSchema {
-    pub(crate) name: String,
-    pub(crate) statistics: Vec<TableStatistic>,
-}
-
-/// One statistic of a whole table, always reported as approximate.
-///
-/// BigQuery's table metadata trails its writes. For several seconds after a Storage Write commit
-/// `numRows` leaves out the new rows with no streaming buffer reported, and `lastModifiedTime`
-/// moves only once the buffer is flushed (verified live). Nothing in the response tells such a
-/// value from a current one.
-#[derive(Debug)]
-pub(crate) struct TableStatistic {
-    pub(crate) table_name: Arc<str>,
-    pub(crate) key: i16,
-    pub(crate) value: StatisticValue,
-}
-
-/// The statistic value union members the driver fills.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum StatisticValue {
-    Int64(i64),
-    /// A row count, which adbc.h types as float64 when it is approximate.
-    Float64(f64),
-}
-
-pub(crate) fn statistic_names_reader() -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
-    let batch = RecordBatch::try_new(
-        schemas::GET_STATISTIC_NAMES_SCHEMA.clone(),
+pub(super) fn statistic_names_reader() -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
+    single_batch_reader(
+        &schemas::GET_STATISTIC_NAMES_SCHEMA,
         vec![
-            Arc::new(StringArray::from_iter_values(
-                STATISTIC_NAMES.iter().map(|(name, _)| *name),
-            )),
-            Arc::new(Int16Array::from_iter_values(
-                STATISTIC_NAMES.iter().map(|(_, key)| *key),
-            )),
+            Arc::new(StringArray::from_iter_values(STATISTICS.map(|(name, ..)| name))),
+            Arc::new(Int16Array::from_iter_values(STATISTICS.map(|(_, key, _)| key))),
         ],
-    )?;
-    Ok(single_batch_reader(batch))
+    )
 }
 
-pub(crate) fn statistics_reader(catalogs: &[StatisticCatalog]) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
-    let catalogs = nested_struct(
-        schemas::GET_STATISTICS_SCHEMA.fields(),
-        catalogs,
-        |catalog| catalog.name.as_str(),
-        |catalog| Some(catalog.db_schemas.as_slice()),
-        build_db_schemas,
-    )?;
-    Ok(single_batch_reader(RecordBatch::from(catalogs)))
-}
-
-/// Appends the statistics BigQuery reported for one table, in ascending key order.
-pub(crate) fn table_statistics(table_name: String, metadata: &Table, statistics: &mut Vec<TableStatistic>) {
-    let table_name = Arc::<str>::from(table_name);
-    let statistic = |key: i16, value| TableStatistic {
-        table_name: table_name.clone(),
-        key,
-        value,
-    };
-    // `numRows` excludes the rows in a streaming buffer, which BigQuery estimates.
-    let row_count = metadata.num_rows.map(|rows| {
-        let rows = rows.saturating_add(metadata.streaming_buffer_rows.unwrap_or(0));
-        #[allow(clippy::cast_precision_loss, reason = "an approximate count is what float64 is for")]
-        statistic(Statistics::RowCount.into(), StatisticValue::Float64(rows as f64))
-    });
-    let storage = [
-        (
-            TOTAL_LOGICAL_BYTES_KEY,
-            metadata.num_total_logical_bytes.or(metadata.num_bytes),
-        ),
-        (
-            TOTAL_PHYSICAL_BYTES_KEY,
-            metadata.num_total_physical_bytes.or(metadata.num_physical_bytes),
-        ),
-        (ACTIVE_LOGICAL_BYTES_KEY, metadata.num_active_logical_bytes),
-        (
-            LONG_TERM_LOGICAL_BYTES_KEY,
-            metadata.num_long_term_logical_bytes.or(metadata.num_long_term_bytes),
-        ),
-        (TIME_TRAVEL_PHYSICAL_BYTES_KEY, metadata.num_time_travel_physical_bytes),
-        (PARTITION_COUNT_KEY, metadata.num_partitions),
-    ]
-    .into_iter()
-    .filter_map(|(key, value)| Some(statistic(key, StatisticValue::Int64(value?))));
-    let first = statistics.len();
-    statistics.extend(row_count.into_iter().chain(storage));
-
-    // Reported only beside a storage statistic, since alone it describes no stored data.
-    if statistics.len() > first
-        && metadata.last_modified_time != 0
-        && let Ok(milliseconds) = i64::try_from(metadata.last_modified_time)
-    {
-        statistics.push(statistic(LAST_MODIFIED_TIME_KEY, StatisticValue::Int64(milliseconds)));
-    }
-}
-
-fn build_db_schemas(db_schemas: &[&StatisticDbSchema]) -> Result<StructArray> {
-    nested_struct(
-        &struct_fields(&schemas::STATISTICS_DB_SCHEMA_SCHEMA),
-        db_schemas,
-        |schema| schema.name.as_str(),
-        |schema| Some(schema.statistics.as_slice()),
+pub(super) fn statistics_reader(
+    catalog: Option<&ScannedCatalog>,
+) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
+    listing_reader(
+        &schemas::GET_STATISTICS_SCHEMA,
+        &schemas::STATISTICS_DB_SCHEMA_SCHEMA,
+        catalog,
+        |db_schema| Some(db_schema.tables.iter().flatten().flat_map(table_statistics)),
         build_statistics,
     )
 }
 
-fn build_statistics(statistics: &[&TableStatistic]) -> Result<StructArray> {
-    let table_names = StringArray::from_iter_values(statistics.iter().map(|statistic| statistic.table_name.as_ref()));
-    // Every statistic describes a whole table: the table resource carries no per-column ones.
-    let column_names = StringArray::new_null(statistics.len());
-    let keys = Int16Array::from_iter_values(statistics.iter().map(|statistic| statistic.key));
-    let approximate = BooleanArray::from(vec![true; statistics.len()]);
+struct Statistic<'a> {
+    table_name: &'a str,
+    key: i16,
+    value: i64,
+}
 
-    let mut int64_values = Vec::with_capacity(statistics.len());
-    let mut float64_values = Vec::new();
-    let mut type_ids = Vec::with_capacity(statistics.len());
-    let mut offsets = Vec::with_capacity(statistics.len());
-    for statistic in statistics {
-        let (type_id, offset) = match statistic.value {
-            StatisticValue::Int64(value) => (0, union_offset(&mut int64_values, value)),
-            StatisticValue::Float64(value) => (2, union_offset(&mut float64_values, value)),
-        };
-        type_ids.push(type_id);
-        offsets.push(offset);
+/// The statistics BigQuery reported for one table, in ascending key order.
+///
+/// All are approximate. BigQuery's table metadata trails its writes: for several seconds after a
+/// Storage Write commit `numRows` leaves out the new rows with no streaming buffer reported, and
+/// `lastModifiedTime` moves only once the buffer is flushed (verified live). Nothing in the response
+/// tells such a value from a current one.
+fn table_statistics(table: &ScannedTable) -> Vec<Statistic<'_>> {
+    let Some(metadata) = &table.metadata else {
+        return Vec::new();
+    };
+    // `numRows` excludes the rows in a streaming buffer, which BigQuery estimates.
+    let rows = metadata
+        .num_rows
+        .map(|rows| rows.saturating_add(metadata.streaming_buffer_rows.unwrap_or(0)));
+    let row_count = (
+        Statistics::RowCount.into(),
+        rows.and_then(|rows| i64::try_from(rows).ok()),
+    );
+    let statistics: Vec<_> = std::iter::once(row_count)
+        .chain(STATISTICS.iter().map(|(_, key, value)| (*key, value(metadata))))
+        .filter_map(|(key, value)| {
+            Some(Statistic {
+                table_name: &table.name,
+                key,
+                value: value?,
+            })
+        })
+        .collect();
+    // Alone, a modification time describes no stored data.
+    if matches!(
+        statistics.as_slice(),
+        [Statistic {
+            key: LAST_MODIFIED_TIME_KEY,
+            ..
+        }]
+    ) {
+        return Vec::new();
     }
-    // The uint64 and binary members carry nothing the driver reports, so `dense_union` builds
-    // them empty from the schema constant.
+    statistics
+}
+
+fn build_statistics(statistics: &[Statistic<'_>]) -> Result<StructArray> {
+    let mut integers = Vec::with_capacity(statistics.len());
+    let mut row_counts = Vec::new();
+    let (type_ids, offsets) = statistics
+        .iter()
+        .map(|statistic| {
+            if statistic.key == i16::from(Statistics::RowCount) {
+                // adbc.h types an approximate row count as float64.
+                #[allow(clippy::cast_precision_loss, reason = "an approximate count is what float64 is for")]
+                (2, union_offset(&mut row_counts, statistic.value as f64))
+            } else {
+                (0, union_offset(&mut integers, statistic.value))
+            }
+        })
+        .unzip();
     let values = dense_union(
         &schemas::STATISTIC_VALUE_SCHEMA,
         type_ids,
         offsets,
         &[
-            (0, Arc::new(Int64Array::from(int64_values))),
-            (2, Arc::new(Float64Array::from(float64_values))),
+            (0, Arc::new(Int64Array::from(integers))),
+            (2, Arc::new(Float64Array::from(row_counts))),
         ],
     )?;
-
-    Ok(StructArray::try_new(
-        struct_fields(&schemas::STATISTICS_SCHEMA),
+    struct_array(
+        &schemas::STATISTICS_SCHEMA,
         vec![
-            Arc::new(table_names),
-            Arc::new(column_names),
-            Arc::new(keys),
-            Arc::new(values),
-            Arc::new(approximate),
+            Arc::new(StringArray::from_iter_values(
+                statistics.iter().map(|statistic| statistic.table_name),
+            )),
+            // Every statistic describes a whole table: the table resource has none for a column.
+            Arc::new(StringArray::new_null(statistics.len())),
+            Arc::new(Int16Array::from_iter_values(
+                statistics.iter().map(|statistic| statistic.key),
+            )),
+            values,
+            Arc::new(BooleanArray::from(vec![true; statistics.len()])),
         ],
-        None,
-    )?)
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
 
-    use adbc_core::options::Statistics;
-    use adbc_core::schemas;
-    use arrow_array::{
-        Array, BinaryArray, BooleanArray, Float64Array, Int16Array, Int64Array, StringArray, UInt64Array, UnionArray,
-    };
+    use arrow_array::cast::AsArray as _;
+    use arrow_array::types::{Float64Type, Int16Type, Int64Type};
+    use arrow_array::{Array, UnionArray};
+    use serde_json::json;
 
-    use crate::rest::metadata::Table;
+    use super::*;
+    use crate::connection::tests::described_table_of;
     use crate::test_support::arrow::{child_structs, typed};
-
-    use super::{
-        LAST_MODIFIED_TIME_KEY, StatisticCatalog, StatisticDbSchema, StatisticValue, TableStatistic,
-        statistic_names_reader, statistics_reader, table_statistics,
-    };
 
     #[test]
     fn statistic_names_use_standard_schema() {
         let mut reader = statistic_names_reader().unwrap();
         assert_eq!(reader.schema(), schemas::GET_STATISTIC_NAMES_SCHEMA.clone());
         let batch = reader.next().unwrap().unwrap();
-        assert_eq!(batch.num_rows(), 7);
         let names = typed::<StringArray>(batch.column(0));
-        let keys = typed::<Int16Array>(batch.column(1));
-        assert_eq!(keys.value(0), 1024);
-        assert_eq!(keys.value(6), LAST_MODIFIED_TIME_KEY);
-        assert_eq!(names.iter().collect::<HashSet<_>>().len(), batch.num_rows());
-        assert_eq!(keys.iter().collect::<HashSet<_>>().len(), batch.num_rows());
+        assert_eq!(names.iter().collect::<HashSet<_>>().len(), STATISTICS.len());
+        assert_eq!(
+            typed::<Int16Array>(batch.column(1)).values(),
+            &[1024, 1026, 1027, 1028, 1029, 1030, 1031]
+        );
         assert!(reader.next().is_none());
     }
 
-    #[test]
-    fn builds_complete_get_statistics_hierarchy() {
-        let mut reader = statistics_reader(&[StatisticCatalog {
-            name: "project".to_owned(),
-            db_schemas: vec![StatisticDbSchema {
-                name: "dataset".to_owned(),
-                statistics: vec![
-                    TableStatistic {
-                        table_name: "records".into(),
-                        key: Statistics::RowCount.into(),
-                        value: StatisticValue::Float64(42.5),
-                    },
-                    TableStatistic {
-                        table_name: "records".into(),
-                        key: LAST_MODIFIED_TIME_KEY,
-                        value: StatisticValue::Int64(1_756_382_400_123),
-                    },
-                ],
-            }],
-        }])
-        .unwrap();
-        assert_eq!(reader.schema(), schemas::GET_STATISTICS_SCHEMA.clone());
-        let batch = reader.next().unwrap().unwrap();
-        let db_schemas = child_structs(batch.column(1));
-        let statistics = child_structs(db_schemas.column(1));
-        assert_eq!(statistics.len(), 2);
-        assert!(statistics.column(1).is_null(0));
-        let values = typed::<UnionArray>(statistics.column(3));
-        assert_eq!(values.type_id(0), 2);
-        assert_eq!(
-            typed::<Float64Array>(values.child(2)).value(values.value_offset(0)),
-            42.5
-        );
-        // The members the driver never fills are present and empty, as the schema declares.
-        assert_eq!(typed::<UInt64Array>(values.child(1)).len(), 0);
-        assert_eq!(typed::<BinaryArray>(values.child(3)).len(), 0);
-        assert_eq!(values.type_id(1), 0);
-        assert_eq!(
-            typed::<Int64Array>(values.child(0)).value(values.value_offset(1)),
-            1_756_382_400_123
-        );
-        assert_eq!(typed::<BooleanArray>(statistics.column(4)).true_count(), 2);
-        assert!(reader.next().is_none());
-    }
-
-    /// BigQuery renders these int64 counters as JSON strings. A row count adds the streaming
-    /// buffer's estimate, and `lastModifiedTime` alone reports nothing.
+    /// BigQuery renders these int64 counters as JSON strings. A row count adds the streaming buffer's
+    /// estimate, and `lastModifiedTime` alone reports nothing.
     #[test]
     fn converts_bigquery_storage_metadata() {
-        use StatisticValue::{Float64, Int64};
         for (metadata, expected) in [
             (
-                &br#"{
+                json!({
                     "numRows": "42",
                     "numTotalLogicalBytes": "1024",
                     "numTotalPhysicalBytes": "512",
@@ -289,31 +198,50 @@ mod tests {
                     "numTimeTravelPhysicalBytes": "64",
                     "numPartitions": "3",
                     "lastModifiedTime": "1756382400123"
-                }"#[..],
+                }),
                 &[
-                    (6, Float64(42.0)),
-                    (1024, Int64(1024)),
-                    (1026, Int64(512)),
-                    (1027, Int64(768)),
-                    (1028, Int64(256)),
-                    (1029, Int64(64)),
-                    (1030, Int64(3)),
-                    (1031, Int64(1_756_382_400_123)),
+                    (6, 42),
+                    (1024, 1024),
+                    (1026, 512),
+                    (1027, 768),
+                    (1028, 256),
+                    (1029, 64),
+                    (1030, 3),
+                    (1031, 1_756_382_400_123),
                 ][..],
             ),
             (
-                br#"{"numRows": "42", "streamingBuffer": {"estimatedRows": "5", "estimatedBytes": "587"}}"#,
-                &[(6, Float64(47.0))],
+                json!({"numRows": "42", "streamingBuffer": {"estimatedRows": "5", "estimatedBytes": "587"}}),
+                &[(6, 47)],
             ),
-            (br#"{"lastModifiedTime": "1756382400123"}"#, &[]),
+            (json!({"lastModifiedTime": "1756382400123"}), &[]),
         ] {
-            let mut statistics = Vec::new();
-            table_statistics("records".to_owned(), &Table::decode(metadata).unwrap(), &mut statistics);
-            let statistics = statistics
-                .iter()
-                .map(|statistic| (statistic.key, statistic.value))
-                .collect::<Vec<_>>();
-            assert_eq!(statistics, expected);
+            let mut reader = statistics_reader(Some(&described_table_of(&metadata))).unwrap();
+            assert_eq!(reader.schema(), schemas::GET_STATISTICS_SCHEMA.clone());
+            let batch = reader.next().unwrap().unwrap();
+            let statistics = child_structs(child_structs(batch.column(1)).column(1));
+            assert_eq!(
+                statistics.column(1).null_count(),
+                statistics.len(),
+                "no column statistics"
+            );
+            assert_eq!(
+                typed::<BooleanArray>(statistics.column(4)).true_count(),
+                statistics.len()
+            );
+            let keys = statistics.column(2).as_primitive::<Int16Type>().values();
+            let values = typed::<UnionArray>(statistics.column(3));
+            let reported = keys.iter().enumerate().map(|(row, key)| {
+                let value = values.value(row);
+                let value = if *key == 6 {
+                    value.as_primitive::<Float64Type>().value(0).to_string()
+                } else {
+                    value.as_primitive::<Int64Type>().value(0).to_string()
+                };
+                (*key, value.parse::<i64>().unwrap())
+            });
+            assert_eq!(reported.collect::<Vec<_>>(), expected);
+            assert!(reader.next().is_none());
         }
     }
 }

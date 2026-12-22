@@ -359,89 +359,55 @@ fn view_and_external_table_metadata_keys() {
     assert_eq!(table_schema_metadata(sparse), Metadata::from([("Type", "EXTERNAL")]));
 }
 
-/// `get_table_schema`'s three components each come from the argument when it is given and from
-/// the connection or database default when it is not.
+/// Each component comes from the argument when it is given and from the connection or database default
+/// when it is not. A bad argument is `INVALID_ARGUMENTS`; an absent component is `INVALID_STATE`, as an
+/// unset ingest target or query project is, and the message names the options that would supply it.
 #[test]
 fn table_references_take_configured_components() {
-    let configured = project("configured");
+    let configured = anonymous_connection_at_with_defaults("http://localhost", Some("configured"), Some("defaults"));
     for (catalog, db_schema, expected) in [
-        (Some("explicit"), Some("dataset"), ("explicit", "dataset", "table")),
-        (None, Some("dataset"), ("configured", "dataset", "table")),
-        (None, None, ("configured", "configured_dataset", "table")),
+        (Some("explicit"), Some("dataset"), "explicit.dataset.table"),
+        (None, Some("dataset"), "configured.dataset.table"),
+        (None, None, "configured.defaults.table"),
     ] {
-        let resolved = resolve_table_reference(
-            Some(&configured),
-            Some("configured_dataset"),
-            catalog,
-            db_schema,
+        let resolved = configured.table_id(catalog, db_schema, "table").unwrap();
+        assert_eq!(resolved.to_string(), expected);
+    }
+    for (catalog, db_schema, table, fragments) in [
+        // An empty component names no object rather than the configured one.
+        (
+            None,
+            Some(""),
             "table",
-        )
-        .unwrap();
-        assert_eq!(
-            (resolved.0.as_str(), resolved.1, resolved.2),
-            expected,
-            "{catalog:?}.{db_schema:?}"
-        );
+            &["db_schema argument must not be empty", "pass NULL"][..],
+        ),
+        (
+            Some(""),
+            None,
+            "table",
+            &["catalog argument must not be empty", "pass NULL"],
+        ),
+        (Some("path/segment"), None, "table", &["the catalog argument"]),
+        (None, None, "", &["table name must not be empty"]),
+    ] {
+        let error = configured.table_id(catalog, db_schema, table).unwrap_err();
+        assert_failure(&error, Status::InvalidArguments, fragments);
     }
 
-    // An empty catalog or db_schema names no project or dataset rather than the configured one,
-    // and the refusal says how to ask for that one instead of claiming none is configured.
-    for (catalog, db_schema, argument) in [(None, Some(""), "db_schema"), (Some(""), None, "catalog")] {
-        let empty = resolve_table_reference(
-            Some(&configured),
-            Some("configured_dataset"),
-            catalog,
-            db_schema,
-            "table",
-        )
-        .unwrap_err();
-        assert_eq!(empty.status, Status::InvalidArguments);
-        assert_message(
-            &empty,
-            &[&format!("{argument} argument must not be empty"), "pass NULL"],
-        );
-    }
-}
-
-/// A bad argument is `INVALID_ARGUMENTS`; an absent component is `INVALID_STATE`, as an unset
-/// ingest target or query project is, and the message names the options that would supply it.
-#[test]
-fn an_unqualified_table_names_the_missing_option() {
-    let configured = project("project");
-    for (configured_project, catalog, db_schema, table_name, expected) in [
+    let bare = anonymous_connection_at_with_defaults("http://localhost", None, None);
+    for (catalog, db_schema, options) in [
         (
-            None,
             None,
             Some("dataset"),
-            "table",
-            &["adbc.connection.catalog", "bigquery.project_id"][..],
+            ["adbc.connection.catalog", "bigquery.project_id"],
         ),
         (
-            Some(&configured),
+            Some("project"),
             None,
-            None,
-            "table",
-            &["adbc.connection.db_schema", "bigquery.dataset_id"][..],
+            ["adbc.connection.db_schema", "bigquery.dataset_id"],
         ),
-        (Some(&configured), Some(""), Some("dataset"), "table", &[][..]),
-        (
-            Some(&configured),
-            Some("path/segment"),
-            Some("dataset"),
-            "table",
-            &[][..],
-        ),
-        (Some(&configured), None, Some("dataset"), "", &[][..]),
     ] {
-        let error = resolve_table_reference(configured_project, None, catalog, db_schema, table_name).unwrap_err();
-        let status = if expected.is_empty() {
-            Status::InvalidArguments
-        } else {
-            Status::InvalidState
-        };
-        assert_eq!(error.status, status, "{}", error.message);
-        for fragment in expected {
-            assert_message(&error, &[fragment]);
-        }
+        let error = bare.table_id(catalog, db_schema, "table").unwrap_err();
+        assert_failure(&error, Status::InvalidState, &options);
     }
 }
