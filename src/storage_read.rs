@@ -22,9 +22,7 @@ use crate::rest::jobs::JobReference;
 use crate::rest::metadata::TableId;
 use crate::rest::model::TableReference;
 use crate::runtime::SharedRuntime;
-use crate::storage_api::{
-    ReadRowsResponse, ReadSession, ReadStream, Retries, RowStream, RpcError, StorageClient, retrying,
-};
+use crate::storage_api::{ReadRowsResponse, ReadSession, Responses, Retries, RpcError, StorageClient, retrying};
 use reshape::{ReshapePlan, reshape, reshape_plans};
 
 mod reshape;
@@ -105,7 +103,7 @@ pub(crate) fn reader(
                 "the read session has more streams than were requested",
             )));
         }
-        let arrow_schema = session.arrow_schema.unwrap_or_default().serialized_schema;
+        let arrow_schema = session.arrow_schema.unwrap_or_default();
         if arrow_schema.is_empty() {
             return Ok(Opened::Fallback(invalid_data(
                 "the read session declared no Arrow schema",
@@ -159,19 +157,19 @@ pub(crate) enum Opened {
 /// Multiple streams require `unordered_read`; the first failure aborts the others.
 async fn read_streams(
     client: StorageClient,
-    streams: Vec<ReadStream>,
+    streams: Vec<String>,
     session_schema: SchemaRef,
     plan: Arc<ReshapePlan>,
     sink: ResultSink,
 ) -> std::result::Result<(), ArrowError> {
     if let [stream] = streams.as_slice() {
-        return stream_batches(client, stream.name.clone(), session_schema, plan, sink).await;
+        return stream_batches(client, stream.clone(), session_schema, plan, sink).await;
     }
     let mut readers = tokio::task::JoinSet::new();
     for stream in streams {
         let reader: ProducerTask = Box::pin(stream_batches(
             client.clone(),
-            stream.name,
+            stream,
             session_schema.clone(),
             plan.clone(),
             sink.clone(),
@@ -278,7 +276,7 @@ async fn receive_rows<Opening>(
     sink: &ResultSink,
 ) -> std::result::Result<(), ArrowError>
 where
-    Opening: Future<Output = std::result::Result<RowStream, RpcError>>,
+    Opening: Future<Output = std::result::Result<Responses, RpcError>>,
 {
     let mut offset = 0_i64;
     let mut retries = None;
@@ -325,7 +323,7 @@ where
         }
         // Schema/statistics responses may carry no rows. A positive count without a payload
         // would advance the resume offset past missing rows, so it must fail.
-        let batch = response.arrow_record_batch.unwrap_or_default().serialized_record_batch;
+        let batch = response.arrow_record_batch.unwrap_or_default();
         if batch.is_empty() {
             if response.row_count > 0 {
                 return Err(dropped_rows_failure(
@@ -347,7 +345,7 @@ where
 /// within this result share its transport, so one paused stream can hold back its siblings. That
 /// time does not count against `retries` either.
 async fn next_response(
-    responses: &mut RowStream,
+    responses: &mut Responses,
     sink: &ResultSink,
     retries: &mut Option<Retries>,
 ) -> std::result::Result<Option<ReadRowsResponse>, RpcError> {
@@ -367,9 +365,9 @@ async fn open_with_resumes<Opening>(
     sink: &ResultSink,
     retries: &mut Option<Retries>,
     mut failure: Option<RpcError>,
-) -> std::result::Result<Option<RowStream>, ArrowError>
+) -> std::result::Result<Option<Responses>, ArrowError>
 where
-    Opening: Future<Output = std::result::Result<RowStream, RpcError>>,
+    Opening: Future<Output = std::result::Result<Responses, RpcError>>,
 {
     let opening = async {
         loop {

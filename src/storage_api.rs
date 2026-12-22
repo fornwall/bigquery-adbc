@@ -1,21 +1,17 @@
 //! A client for the BigQuery Storage Read and Write APIs, which are gRPC only.
 //!
 //! It makes the six calls the driver needs. [`transport`] carries gRPC over the HTTP/2 client that
-//! REST uses, [`messages`] lists the requests and responses, and [`status`] the service's errors.
-//! What to do about a failure is up to the callers, `crate::storage_read` and
+//! REST uses, [`messages`] encodes requests and decodes responses, and [`status`] holds the
+//! service's errors. What to do about a failure is up to the callers, `crate::storage_read` and
 //! `crate::ingest::write`. They share [`retrying`] and [`Retries`].
 
 use std::future::Future;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use adbc_core::error::Result as AdbcResult;
 use bytes::Bytes;
-use google_cloud_auth::credentials::Credentials;
-use prost::Message as _;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use crate::config::ServiceEndpoints;
 use crate::rest::retry::Schedule;
 
 mod messages;
@@ -23,21 +19,15 @@ mod status;
 mod transport;
 
 pub(crate) use messages::{
-    AppendRowsResponse, BatchCommitWriteStreamsResponse, ReadRowsResponse, ReadSession, ReadStream, RowError,
-    StorageError,
+    AppendRowsResponse, BatchCommitWriteStreamsResponse, ReadRowsResponse, ReadSession, RowError, StorageError,
 };
 pub(crate) use status::Status;
-pub(crate) use transport::RpcError;
+pub(crate) use transport::{Responses, RpcError, StorageClient};
 
-use messages::{
-    BatchCommitWriteStreamsRequest, CreateReadSessionRequest, CreateWriteStreamRequest, FinalizeWriteStreamRequest,
-    FinalizeWriteStreamResponse, ReadRowsRequest, WriteStream, append_rows_request,
-};
-use transport::{Channel, Limits, Requests, Responses, framed};
+use messages::Fields;
+use transport::{Requests, framed};
 
 type Result<T> = std::result::Result<T, RpcError>;
-
-const DEFAULT_ENDPOINT: &str = "https://bigquerystorage.googleapis.com";
 
 /// How long a `ReadRows` or `AppendRows` call may wait for the service without receiving a byte. A
 /// dead connection is noticed sooner, by its pings. Both calls can be repeated without losing or
@@ -45,30 +35,7 @@ const DEFAULT_ENDPOINT: &str = "https://bigquerystorage.googleapis.com";
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(120);
 pub(crate) const APPEND_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// `ReadRows` sends up to 128 MB of rows in one response.
-const READ_LIMITS: Limits = Limits {
-    silence: READ_TIMEOUT,
-    message: 256 << 20,
-};
-const APPEND_LIMITS: Limits = Limits {
-    silence: APPEND_TIMEOUT,
-    message: ANSWER_LIMIT,
-};
-/// The largest response of the calls other than `ReadRows`, which answer with a schema or errors.
-const ANSWER_LIMIT: usize = 16 << 20;
-
-/// Clones share one HTTP/2 connection.
-#[derive(Clone, Debug)]
-pub(crate) struct StorageClient(Channel);
-
 impl StorageClient {
-    /// Takes its endpoint from the configuration, which has checked that it may receive the
-    /// credentials.
-    pub(crate) fn new(endpoints: &ServiceEndpoints, credentials: Credentials, user_agent: &str) -> AdbcResult<Self> {
-        let endpoint = endpoints.storage.as_deref().unwrap_or(DEFAULT_ENDPOINT);
-        Channel::new(endpoint, credentials, user_agent).map(Self)
-    }
-
     /// Opens a session that reads `table`, as it was at `snapshot` or as it is now, in at most
     /// `max_stream_count` streams. `project` is billed.
     pub(crate) async fn create_read_session(
@@ -78,40 +45,65 @@ impl StorageClient {
         snapshot: Option<SystemTime>,
         max_stream_count: i32,
     ) -> Result<ReadSession> {
-        let request = CreateReadSessionRequest::new(project, table, snapshot, max_stream_count);
+        const ARROW: i64 = 2;
+        // Unlike ZSTD, LZ4 needs no C code.
+        const LZ4_FRAME: i64 = 1;
+
+        let serialization = Fields::default().int(2, LZ4_FRAME);
+        let read_options = Fields::default().bytes(3, serialization);
+        let mut session = Fields::default().int(3, ARROW).bytes(6, table).bytes(8, read_options);
+        if let Some(time) = snapshot.and_then(|snapshot| snapshot.duration_since(UNIX_EPOCH).ok()) {
+            let time = Fields::default()
+                .int(1, time.as_secs().cast_signed())
+                .int(2, time.subsec_nanos().into());
+            let modifiers = Fields::default().bytes(1, time);
+            session = session.bytes(7, modifiers);
+        }
+        let request = Fields::default()
+            .bytes(1, format!("projects/{project}"))
+            .bytes(2, session)
+            .int(3, max_stream_count.into());
         let routing = ("read_session.table", table);
-        self.0.unary("BigQueryRead/CreateReadSession", routing, &request).await
+        self.unary("BigQueryRead/CreateReadSession", routing, &request).await
     }
 
-    /// Reads a stream of a session from row `offset`.
-    pub(crate) async fn read_rows(&self, stream: &str, offset: i64) -> Result<RowStream> {
-        let request = ReadRowsRequest {
-            read_stream: stream.to_owned(),
-            offset,
-        };
-        let request = framed(&request.encode_to_vec(), 0).into();
+    /// Reads a stream of a session from row `offset`, as [`ReadRowsResponse`]s.
+    pub(crate) async fn read_rows(&self, stream: &str, offset: i64) -> Result<Responses> {
+        let request = Fields::default().bytes(1, stream).int(2, offset);
         let routing = ("read_stream", stream);
-        let responses = self.0.call("BigQueryRead/ReadRows", routing, request, READ_LIMITS);
-        Ok(RowStream(responses.await?))
+        self.call(
+            "BigQueryRead/ReadRows",
+            routing,
+            framed(&request, 0).into(),
+            READ_TIMEOUT,
+        )
+        .await
     }
 
     /// Creates a stream whose rows stay invisible until it is committed, and returns its name.
     pub(crate) async fn create_pending_stream(&self, table: &str) -> Result<String> {
-        let request = CreateWriteStreamRequest::pending(table);
-        let stream: WriteStream = self
-            .0
-            .unary("BigQueryWrite/CreateWriteStream", ("parent", table), &request)
-            .await?;
-        Ok(stream.name)
+        const PENDING: i64 = 2;
+        let request = Fields::default()
+            .bytes(1, table)
+            .bytes(2, Fields::default().int(2, PENDING));
+        self.unary("BigQueryWrite/CreateWriteStream", ("parent", table), &request)
+            .await
     }
 
-    /// Starts a call that appends to `stream`, with its first append.
+    /// Starts a call that appends to `stream`, with its first append. Later ones inherit its stream
+    /// and its schema.
     pub(crate) async fn append_rows(&self, stream: &str, schema: &Bytes, offset: i64, batch: Bytes) -> Result<Appends> {
         let (requests, body) = Requests::channel();
-        let first = append_rows_request(Some((stream, schema)), offset, batch.len());
-        send(&requests, framed(&first, batch.len()), batch);
+        let schema = Fields::default().bytes(1, schema);
+        append(
+            &requests,
+            Fields::default().bytes(1, stream),
+            Fields::default().bytes(1, schema),
+            offset,
+            batch,
+        );
         let routing = ("write_stream", stream);
-        let responses = self.0.call("BigQueryWrite/AppendRows", routing, body, APPEND_LIMITS);
+        let responses = self.call("BigQueryWrite/AppendRows", routing, body, APPEND_TIMEOUT);
         Ok(Appends {
             responses: responses.await?,
             requests,
@@ -120,14 +112,9 @@ impl StorageClient {
 
     /// Ends a stream, and returns how many rows it holds.
     pub(crate) async fn finalize_write_stream(&self, stream: &str) -> Result<i64> {
-        let request = FinalizeWriteStreamRequest {
-            name: stream.to_owned(),
-        };
-        let response: FinalizeWriteStreamResponse = self
-            .0
-            .unary("BigQueryWrite/FinalizeWriteStream", ("name", stream), &request)
-            .await?;
-        Ok(response.row_count)
+        let request = Fields::default().bytes(1, stream);
+        self.unary("BigQueryWrite/FinalizeWriteStream", ("name", stream), &request)
+            .await
     }
 
     /// Makes the rows of a finalized pending stream visible in `table`.
@@ -136,34 +123,9 @@ impl StorageClient {
         table: &str,
         stream: &str,
     ) -> Result<BatchCommitWriteStreamsResponse> {
-        let request = BatchCommitWriteStreamsRequest {
-            parent: table.to_owned(),
-            write_streams: vec![stream.to_owned()],
-        };
-        self.0
-            .unary("BigQueryWrite/BatchCommitWriteStreams", ("parent", table), &request)
+        let request = Fields::default().bytes(1, table).bytes(2, stream);
+        self.unary("BigQueryWrite/BatchCommitWriteStreams", ("parent", table), &request)
             .await
-    }
-}
-
-/// The responses of a `ReadRows` call.
-#[derive(Debug)]
-pub(crate) struct RowStream(Responses);
-
-impl RowStream {
-    /// The next response, or `None` at the end of the stream. It may be called again after a
-    /// timeout.
-    pub(crate) async fn next(&mut self) -> Result<Option<ReadRowsResponse>> {
-        match self.0.next().await? {
-            Some(response) => Ok(Some(ReadRowsResponse::decode(response)?)),
-            None => Ok(None),
-        }
-    }
-
-    /// The rows in a scripted gRPC response body.
-    #[cfg(test)]
-    pub(crate) fn scripted(body: reqwest::Body) -> Self {
-        Self(Responses::new(body, READ_LIMITS))
     }
 }
 
@@ -177,21 +139,24 @@ pub(crate) struct Appends {
 impl Appends {
     /// Queues another append. If the call has ended, [`Self::next`] says why.
     pub(crate) fn send(&self, offset: i64, batch: Bytes) {
-        let request = append_rows_request(None, offset, batch.len());
-        send(&self.requests, framed(&request, batch.len()), batch);
+        append(&self.requests, Fields::default(), Fields::default(), offset, batch);
     }
 
     /// The answer to the oldest unanswered append.
     pub(crate) async fn next(&mut self) -> Result<AppendRowsResponse> {
-        let response = self.responses.next().await?.ok_or(RpcError::Truncated)?;
-        Ok(AppendRowsResponse::decode(response)?)
+        self.responses.next().await?.ok_or(RpcError::Truncated)
     }
 }
 
-/// The batch goes out as its own frame, so it is never copied. A send fails only once the call has
-/// ended, which its responses report.
-fn send(requests: &mpsc::UnboundedSender<Bytes>, start: Bytes, batch: Bytes) {
-    let _ = requests.send(start);
+/// Completes the `request` and its `rows` with an offset and an IPC record batch message, and sends
+/// it. The batch goes out as its own frame, so it is never copied. A send fails only once the call
+/// has ended, which its responses report.
+fn append(requests: &mpsc::UnboundedSender<Bytes>, request: Fields, rows: Fields, offset: i64, batch: Bytes) {
+    let rows = rows.start(2, Fields::default().start(1, "", batch.len()), batch.len());
+    let request = request
+        .bytes(2, Fields::default().int(1, offset))
+        .start(5, rows, batch.len());
+    let _ = requests.send(framed(&request, batch.len()));
     let _ = requests.send(batch);
 }
 
@@ -254,29 +219,27 @@ where
         .unwrap_or(Err(RpcError::Timeout(RETRY_TIME)))
 }
 
-/// Reads a call's response body, and decodes its messages as every response the driver knows.
-/// Returns the size of the largest Arrow payload.
+/// Reads a call's response body, and decodes its messages as every response that has more than one
+/// field. Returns the size of the largest Arrow payload.
 #[cfg(feature = "internals")]
 pub(crate) async fn read_every_response(body: Vec<u8>) -> usize {
-    let mut responses = Responses::new(body.into(), READ_LIMITS);
+    use prost::Message as _;
+
+    let mut responses = Responses::new(body.into(), READ_TIMEOUT);
     let mut largest = 0;
-    while let Ok(Some(message)) = responses.next().await {
-        let _ = WriteStream::decode(message.clone());
-        let _ = FinalizeWriteStreamResponse::decode(message.clone());
+    while let Ok(Some(message)) = responses.message().await {
         let _ = BatchCommitWriteStreamsResponse::decode(message.clone());
         if let Ok(AppendRowsResponse {
             error: Some(status), ..
         }) = AppendRowsResponse::decode(message.clone())
         {
-            let _ = status.has_reason("");
-            let _ = status.storage_error();
             let _ = status.json_details().count();
         }
         let schema = ReadSession::decode(message.clone()).unwrap_or_default().arrow_schema;
         let batch = ReadRowsResponse::decode(message).unwrap_or_default().arrow_record_batch;
         largest = largest
-            .max(schema.unwrap_or_default().serialized_schema.len())
-            .max(batch.unwrap_or_default().serialized_record_batch.len());
+            .max(schema.unwrap_or_default().len())
+            .max(batch.unwrap_or_default().len());
     }
     largest
 }

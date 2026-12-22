@@ -10,7 +10,7 @@ use prost::Message;
 use prost::encoding::{DecodeContext, WireType, decode_key, decode_varint, skip_field};
 use serde_json::{Map, Value as Json};
 
-use super::messages::{StorageError, Timestamp, storage_error_code};
+use super::messages::storage_error_code;
 
 /// gRPC sends binary metadata with or without base64 padding.
 const METADATA_BASE64: GeneralPurpose = GeneralPurpose::new(
@@ -75,50 +75,29 @@ impl Status {
         })
     }
 
-    /// The Storage API's own code for the failure, which says more than `code`.
-    pub(crate) fn storage_error(&self) -> Option<StorageError> {
-        let mut details = self.details.iter().filter(|detail| detail.type_name() == STORAGE_ERROR);
-        details.find_map(|detail| StorageError::decode(detail.value.clone()).ok())
-    }
-
-    /// Whether a `google.rpc.ErrorInfo` detail gives `reason`.
-    pub(crate) fn has_reason(&self, reason: &str) -> bool {
-        self.details
-            .iter()
-            .filter(|detail| detail.type_name() == "google.rpc.ErrorInfo")
-            .any(|detail| {
-                detail
-                    .json()
-                    .is_some_and(|info| info.get("reason").is_some_and(|value| value == reason))
-            })
-    }
-
-    /// Each detail of a known type, as its type name and its ProtoJSON, `@type` included.
-    pub(crate) fn json_details(&self) -> impl Iterator<Item = (String, Vec<u8>)> {
+    /// The details of known types as ProtoJSON, `@type` included.
+    pub(crate) fn json_details(&self) -> impl Iterator<Item = Json> {
         self.details.iter().filter_map(|detail| {
-            let mut json = detail.json()?;
-            json.insert("@type".to_owned(), detail.type_url.clone().into());
-            Some((detail.type_name().to_owned(), serde_json::to_vec(&json).ok()?))
+            let (_, fields) = DETAILS.iter().find(|(name, _)| *name == type_name(&detail.type_url))?;
+            let mut json = message_json(detail.value.clone(), fields)?;
+            json.insert("@type".to_owned(), detail.type_url.as_str().into());
+            Some(json.into())
         })
     }
-}
 
-impl Any {
-    /// The fully qualified message name, which a type URL ends in.
-    fn type_name(&self) -> &str {
-        self.type_url
-            .rsplit_once('/')
-            .map_or(self.type_url.as_str(), |(_, name)| name)
-    }
-
-    fn json(&self) -> Option<Map<String, Json>> {
-        let name = self.type_name();
-        let (_, fields) = DETAILS.iter().find(|(known, _)| *known == name)?;
-        message_json(self.value.clone(), fields)
+    /// The text of `field` in the detail of the type `name`.
+    pub(crate) fn detail(&self, name: &str, field: &str) -> Option<String> {
+        let is_named = |detail: &Json| detail["@type"].as_str().map(type_name) == Some(name);
+        self.json_details()
+            .filter(is_named)
+            .find_map(|detail| Some(detail.get(field)?.as_str()?.to_owned()))
     }
 }
 
-const STORAGE_ERROR: &str = "google.cloud.bigquery.storage.v1.StorageError";
+/// A type's name, which is what follows the last slash of its URL.
+fn type_name(url: &str) -> &str {
+    url.rsplit_once('/').map_or(url, |(_, name)| name)
+}
 
 /// A field's number, its name in ProtoJSON and its type.
 type Field = (u32, &'static str, Type);
@@ -222,7 +201,7 @@ const DETAILS: &[(&str, &[Field])] = &[
     ),
     ("google.rpc.LocalizedMessage", LOCALIZED_MESSAGE),
     (
-        STORAGE_ERROR,
+        "google.cloud.bigquery.storage.v1.StorageError",
         &[
             (1, "code", Type::StorageErrorCode),
             (2, "entity", Type::String),
@@ -282,11 +261,21 @@ fn value_json(value: u64, content: Bytes, r#type: &Type) -> Option<Json> {
         Type::StorageErrorCode => storage_error_code(i32::try_from(value).ok()?).into(),
         Type::Message(fields) => message_json(content, fields)?.into(),
         Type::Duration => {
-            // Such as `1.5s`. A `Timestamp` has the same fields.
-            let Timestamp { seconds, nanos } = Timestamp::decode(content).ok()?;
-            let sign = if seconds < 0 || nanos < 0 { "-" } else { "" };
-            let decimal = format!("{sign}{}.{:09}", seconds.unsigned_abs(), nanos.unsigned_abs());
-            format!("{}s", decimal.trim_end_matches('0').trim_end_matches('.')).into()
+            // Such as `1.5s`.
+            let parts = message_json(content, &[(1, "seconds", Type::Int64), (2, "nanos", Type::Int64)])?;
+            let part = |name| parts.get(name).and_then(Json::as_str).unwrap_or("0");
+            let (seconds, nanos) = (part("seconds"), part("nanos"));
+            let sign = if seconds.starts_with('-') || nanos.starts_with('-') {
+                "-"
+            } else {
+                ""
+            };
+            let decimal = format!(
+                "{}.{:0>9}",
+                seconds.trim_start_matches('-'),
+                nanos.trim_start_matches('-')
+            );
+            format!("{sign}{}s", decimal.trim_end_matches('0').trim_end_matches('.')).into()
         }
         Type::Map | Type::Repeated(_) => return None,
     })

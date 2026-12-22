@@ -71,7 +71,7 @@ impl ScriptedReads {
         }
     }
 
-    fn open(&self, offset: i64) -> std::future::Ready<std::result::Result<RowStream, RpcError>> {
+    fn open(&self, offset: i64) -> std::future::Ready<std::result::Result<Responses, RpcError>> {
         let mut calls = crate::lock(&self.calls);
         if let Some(&ReadCall::Outage(duration)) = calls.front() {
             let began = self.outage.get().unwrap_or_else(Instant::now);
@@ -85,7 +85,7 @@ impl ScriptedReads {
         crate::lock(&self.offsets).push(offset);
         let call = calls.pop_front().expect("the script covers every call");
         let body = call.body().counting_polls(self.polls.clone());
-        std::future::ready(Ok(RowStream::scripted(reqwest::Body::wrap(body))))
+        std::future::ready(Ok(Responses::new(reqwest::Body::wrap(body), READ_TIMEOUT)))
     }
 
     /// Receives the stream as the read pipeline does.

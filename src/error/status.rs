@@ -3,9 +3,10 @@
 
 use adbc_core::error::{Error, Status};
 use google_cloud_gax::error::rpc::Code;
+use serde_json::{Value as Json, json};
 
 use super::credentials::{chain, credentials_error};
-use super::{DETAIL_RPC_CODE, add_detail, error, failed_to, invalid_data, record_code};
+use super::{DETAIL_RPC_CODE, error, failed_to, invalid_data, record_code, record_json_status_details};
 use crate::rest::retry::retryable_failure;
 use crate::storage_api::{RpcError, Status as RpcStatus};
 
@@ -38,9 +39,8 @@ pub(crate) fn rpc_error(context: &str, source: &RpcError) -> Error {
                 rpc_status(source),
             );
             record_code(&mut failure, DETAIL_RPC_CODE, source.code() as i32);
-            for (key, value) in source.json_details() {
-                add_detail(&mut failure, key, value);
-            }
+            let details: Json = source.json_details().collect();
+            record_json_status_details(&mut failure, &json!({ "details": details }));
             failure
         }
     }
@@ -51,15 +51,19 @@ pub(crate) fn rpc_error(context: &str, source: &RpcError) -> Error {
 fn rpc_status(source: &RpcStatus) -> Status {
     let status = match source.code() {
         // An API not enabled in the project; see `bigquery_reason_status`.
-        Code::PermissionDenied if source.has_reason("SERVICE_DISABLED") => Status::InvalidState,
+        Code::PermissionDenied
+            if source.detail("google.rpc.ErrorInfo", "reason").as_deref() == Some("SERVICE_DISABLED") =>
+        {
+            Status::InvalidState
+        }
         code => rpc_code_status(code),
     };
     if retryable_failure(status) {
         return status;
     }
     let refined = source
-        .storage_error()
-        .and_then(|error| storage_error_status(&error.code()));
+        .detail("google.cloud.bigquery.storage.v1.StorageError", "code")
+        .and_then(|code| storage_error_status(&code));
     refined.unwrap_or(status)
 }
 

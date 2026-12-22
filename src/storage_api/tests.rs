@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use google_cloud_gax::error::rpc::Code;
 use http::{HeaderMap, StatusCode};
+use prost::Message as _;
 
 use super::transport::{destination, http_status};
 use super::*;
@@ -17,15 +18,11 @@ use crate::test_support::proxy::assert_bypasses_proxies;
 
 const TABLE: &str = "projects/p/datasets/d/tables/t";
 const SILENCE: Duration = Duration::from_secs(7);
-const LIMITS: Limits = Limits {
-    silence: SILENCE,
-    message: 300,
-};
 
 const GRPC: (&str, &str) = ("content-type", "application/grpc");
 
 fn responses(steps: Vec<BodyStep>) -> Responses {
-    Responses::new(reqwest::Body::wrap(ScriptedBody::new(steps.into_iter())), LIMITS)
+    Responses::new(reqwest::Body::wrap(ScriptedBody::new(steps.into_iter())), SILENCE)
 }
 
 /// A client of `endpoint`, or of the default one, whose calls carry an access token.
@@ -79,10 +76,10 @@ fn messages_are_reassembled_however_they_are_framed() {
         let mut responses = responses(data.chain([BodyStep::Status(0)]).collect());
         paused_runtime().block_on(async {
             for message in &sent {
-                assert_eq!(responses.next().await.unwrap().unwrap(), message);
+                assert_eq!(responses.message().await.unwrap().unwrap(), message);
             }
-            assert!(responses.next().await.unwrap().is_none());
-            assert!(responses.next().await.unwrap().is_none());
+            assert!(responses.message().await.unwrap().is_none());
+            assert!(responses.message().await.unwrap().is_none());
         });
     }
 }
@@ -98,13 +95,13 @@ fn a_call_fails_by_its_status_or_a_protocol_error() {
         (vec![data(&[0, 0, 0, 0, 9, 1]), BodyStep::Status(0)], "Truncated"),
         // A compressed message, though no compression was offered, and one over the size limit.
         (vec![data(&[1, 0, 0, 0, 1, 1])], "Malformed"),
-        (vec![data(&[0, 0, 0, 1, 45])], "Malformed"),
+        (vec![data(&[0, 16, 0, 0, 1])], "Malformed"),
     ] {
         let (runtime, mut responses) = (paused_runtime(), responses(steps));
-        let failure = format!("{:?}", runtime.block_on(responses.next()).unwrap_err());
+        let failure = format!("{:?}", runtime.block_on(responses.message()).unwrap_err());
         assert!(failure.starts_with(expected), "{failure} is not {expected}");
         // Asking again does not turn it into a success.
-        runtime.block_on(responses.next()).unwrap_err();
+        runtime.block_on(responses.message()).unwrap_err();
     }
 }
 
@@ -149,11 +146,11 @@ fn a_call_succeeds_only_at_the_end_of_its_response() {
         let case = format!("HTTP {status}, {headers:?}, {steps:?}");
         let (endpoint, _) = answer_calls(&runtime, response(status, headers), steps);
         let outcome: Result<usize> = runtime.block_on(async {
-            let channel = client(Some(&endpoint)).0;
             let body = reqwest::Body::default();
-            let mut responses = channel.call("Service/Method", ("", ""), body, LIMITS).await?;
+            let client = client(Some(&endpoint));
+            let mut responses = client.call("Service/Method", ("", ""), body, SILENCE).await?;
             let mut messages = 0;
-            while responses.next().await?.is_some() {
+            while responses.message().await?.is_some() {
                 messages += 1;
             }
             Ok(messages)
@@ -163,18 +160,15 @@ fn a_call_succeeds_only_at_the_end_of_its_response() {
     }
 }
 
-/// The message is at most 16 MiB, unlike one of rows.
 #[test]
 fn a_unary_call_is_answered_by_one_message() {
     let runtime = new_runtime().unwrap();
     let message = || BodyStep::Data(frame(&pb::message(1, b"name")));
-    let oversized = BodyStep::Data(Bytes::from_static(&[0, 1, 0, 0, 1]));
     for (messages, status, expected) in [
         (vec![], 0, "Err(Malformed)"),
         (vec![message()], 0, "Ok(\"name\")"),
         (vec![message()], 14, "Err(Status("),
         (vec![message(), message()], 0, "Err(Malformed)"),
-        (vec![oversized], 0, "Err(Malformed)"),
     ] {
         let case = format!("{messages:?}, status {status}");
         let steps = messages.into_iter().chain([BodyStep::Status(status)]).collect();
@@ -190,13 +184,10 @@ fn a_unary_call_is_answered_by_one_message() {
 fn a_call_without_a_response_times_out() {
     let runtime = new_runtime().unwrap();
     let (_listener, endpoint) = mock_listener();
-    let limits = Limits {
-        silence: Duration::from_millis(50),
-        ..LIMITS
-    };
     let outcome = runtime.block_on(async {
-        let channel = client(Some(&endpoint)).0;
-        let call = channel.call("Service/Method", ("", ""), reqwest::Body::default(), limits);
+        let client = client(Some(&endpoint));
+        let silence = Duration::from_millis(50);
+        let call = client.call("Service/Method", ("", ""), reqwest::Body::default(), silence);
         let outcome = tokio::time::timeout(Duration::from_secs(20), call).await;
         outcome.expect("the call is still waiting")
     });
@@ -245,7 +236,7 @@ fn an_untrusted_certificate_is_refused() {
 #[test]
 fn the_default_endpoint_is_the_service() {
     let _runtime = new_runtime().unwrap();
-    assert_eq!(client(None).0.endpoint, "https://bigquerystorage.googleapis.com");
+    assert_eq!(client(None).endpoint, "https://bigquerystorage.googleapis.com");
 }
 
 /// The batch and the bytes inside it each claim a length. Neither may reach past its message.
@@ -281,10 +272,10 @@ fn a_silent_call_times_out_and_can_be_continued() {
             BodyStep::Data(Bytes::from_static(&[1])),
         ]);
         let started = Instant::now();
-        let failure = responses.next().await.unwrap_err();
+        let failure = responses.message().await.unwrap_err();
         assert!(matches!(failure, RpcError::Timeout(SILENCE)), "{failure:?}");
         assert_eq!(started.elapsed(), SILENCE * 3 / 2);
-        assert_eq!(responses.next().await.unwrap().unwrap(), [8, 1].as_slice());
+        assert_eq!(responses.message().await.unwrap().unwrap(), [8, 1].as_slice());
     });
 }
 
@@ -461,13 +452,10 @@ fn status_details_are_rendered_as_proto_json() {
     }
     let status = Status::decode(&*status).unwrap();
     assert_eq!(status.code(), Code::ResourceExhausted);
-    assert!(status.has_reason("RATE_LIMIT_EXCEEDED"));
-    assert!(!status.has_reason("SERVICE_DISABLED"));
-    assert_eq!(status.storage_error().unwrap().code(), "STREAM_NOT_FOUND");
-    let details: Vec<_> = status
-        .json_details()
-        .map(|(name, json)| (name, String::from_utf8(json).unwrap()))
-        .collect();
+    let reason = status.detail("google.rpc.ErrorInfo", "reason");
+    assert_eq!(reason.as_deref(), Some("RATE_LIMIT_EXCEEDED"));
+    assert_eq!(status.detail("google.rpc.ErrorInfo", "code"), None);
+    let details: Vec<_> = status.json_details().map(|json| json.to_string()).collect();
     let expected = [
         (
             "google.rpc.ErrorInfo",
@@ -487,10 +475,7 @@ fn status_details_are_rendered_as_proto_json() {
             r#""code":"STREAM_NOT_FOUND","entity":"streams/s","errorMessage":"gone""#,
         ),
     ]
-    .map(|(name, fields)| {
-        let json = format!(r#"{{"@type":"type.googleapis.com/{name}",{fields}}}"#);
-        (name.to_owned(), json)
-    });
+    .map(|(name, fields)| format!(r#"{{"@type":"type.googleapis.com/{name}",{fields}}}"#));
     assert_eq!(details, expected);
 }
 
@@ -500,11 +485,10 @@ fn a_status_is_read_from_the_trailers() {
     use base64::Engine as _;
     use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 
+    const STORAGE_ERROR: &str = "google.cloud.bigquery.storage.v1.StorageError";
+
     let mut encoded = pb::int64_message(1, 5);
-    encoded.extend(detail(
-        "google.cloud.bigquery.storage.v1.StorageError",
-        &pb::int64_message(1, 1),
-    ));
+    encoded.extend(detail(STORAGE_ERROR, &pb::int64_message(1, 1)));
     for details in [STANDARD.encode(&encoded), STANDARD_NO_PAD.encode(&encoded)] {
         let status = trailers_status(&[
             ("grpc-status", "5"),
@@ -516,7 +500,7 @@ fn a_status_is_read_from_the_trailers() {
             (status.code(), status.message.as_str()),
             (Code::NotFound, "no such täble")
         );
-        assert_eq!(status.storage_error().unwrap().code(), "TABLE_NOT_FOUND");
+        assert_eq!(status.detail(STORAGE_ERROR, "code").unwrap(), "TABLE_NOT_FOUND");
     }
     // Details are optional, so ones that do not decode leave the verdict as it is.
     let status = trailers_status(&[("grpc-status", "5"), ("grpc-status-details-bin", "!")]).unwrap();
@@ -578,7 +562,7 @@ fn only_a_private_host_is_replaced_in_the_request() {
 /// A client that takes 127.0.0.1 for a private host, and `endpoint` for what its requests name.
 fn private_client(endpoint: String) -> StorageClient {
     let credentials = google_cloud_auth::credentials::anonymous::Builder::new().build();
-    StorageClient(Channel::connecting_to(Some("127.0.0.1".to_owned()), endpoint, credentials, "test").unwrap())
+    StorageClient::connecting_to(Some("127.0.0.1".to_owned()), endpoint, credentials, "test").unwrap()
 }
 
 /// The connection goes to the private host, while the request still names the service.

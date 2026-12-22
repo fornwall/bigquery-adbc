@@ -21,7 +21,9 @@ use reqwest::header::{CONTENT_TYPE, HeaderValue, TE, USER_AGENT};
 use reqwest::{StatusCode, Url};
 use tokio::sync::mpsc;
 
+use super::messages::Fields;
 use super::status::Status;
+use crate::config::ServiceEndpoints;
 use crate::error::driver_defect;
 use crate::rest::client::http_builder;
 
@@ -31,14 +33,8 @@ use crate::rest::client::http_builder;
 const CALL_WINDOW: u32 = 8 << 20;
 const CONNECTION_WINDOW: u32 = 32 << 20;
 
-/// What a call accepts from the service.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Limits {
-    /// How long the call may wait without receiving a byte.
-    pub(super) silence: Duration,
-    /// The size of the largest message.
-    pub(super) message: usize,
-}
+/// The largest message a call accepts. `ReadRows` sends up to 128 MB of rows in one.
+pub(super) const MESSAGE_LIMIT: usize = 256 << 20;
 
 /// A call that did not succeed.
 #[derive(Debug)]
@@ -89,23 +85,29 @@ impl From<prost::DecodeError> for RpcError {
     }
 }
 
-/// An endpoint and the credentials its calls carry. Clones share its connection.
+/// An endpoint and the credentials its calls carry. Clones share one HTTP/2 connection.
 #[derive(Clone, Debug)]
-pub(super) struct Channel {
+pub(crate) struct StorageClient {
     http: reqwest::Client,
     pub(super) endpoint: String,
     credentials: Credentials,
     user_agent: HeaderValue,
 }
 
-impl Channel {
-    pub(super) fn new(endpoint: &str, credentials: Credentials, user_agent: &str) -> AdbcResult<Self> {
+impl StorageClient {
+    /// Takes its endpoint from the configuration, which has checked that it may receive the
+    /// credentials.
+    pub(crate) fn new(endpoints: &ServiceEndpoints, credentials: Credentials, user_agent: &str) -> AdbcResult<Self> {
+        let endpoint = endpoints
+            .storage
+            .as_deref()
+            .unwrap_or("https://bigquerystorage.googleapis.com");
         let (endpoint, private_host) = destination(endpoint)
             .ok_or_else(|| driver_defect(format_args!("the BigQuery Storage endpoint is not a URL")))?;
         Self::connecting_to(private_host, endpoint, credentials, user_agent)
     }
 
-    /// A channel whose requests name `endpoint`. Given a private host, it connects there instead.
+    /// A client whose requests name `endpoint`. Given a private host, it connects there instead.
     pub(super) fn connecting_to(
         private_host: Option<String>,
         endpoint: String,
@@ -138,13 +140,14 @@ impl Channel {
     }
 
     /// Starts a call that sends `body` to `method`, named as `Service/Method`. The routing pair is
-    /// the request field, and its value, by which the front end picks a backend.
+    /// the request field, and its value, by which the front end picks a backend. The call fails once
+    /// it has waited for `silence` without receiving a byte.
     pub(super) async fn call(
         &self,
         method: &str,
         (field, value): (&str, &str),
         body: reqwest::Body,
-        limits: Limits,
+        silence: Duration,
     ) -> Result<Responses, RpcError> {
         let credentials = self.credentials.headers(http::Extensions::new()).await;
         let CacheableResource::New { data: credentials, .. } = credentials.map_err(RpcError::Credentials)? else {
@@ -161,9 +164,9 @@ impl Channel {
             .header(TE, "trailers")
             .header("x-goog-request-params", routing)
             .body(body);
-        let response = tokio::time::timeout(limits.silence, request.send())
+        let response = tokio::time::timeout(silence, request.send())
             .await
-            .map_err(|_| RpcError::Timeout(limits.silence))?
+            .map_err(|_| RpcError::Timeout(silence))?
             .map_err(RpcError::Transport)?;
         let status = Status::from_metadata(response.headers());
         let succeeded = status.as_ref().is_some_and(|status| status.code() == Code::Ok);
@@ -184,7 +187,7 @@ impl Channel {
         let ended = succeeded && body.is_end_stream();
         Ok(Responses {
             ended,
-            ..Responses::new(body, limits)
+            ..Responses::new(body, silence)
         })
     }
 
@@ -194,16 +197,12 @@ impl Channel {
         &self,
         method: &str,
         routing: (&str, &str),
-        request: &impl Message,
+        request: &Fields,
     ) -> Result<T, RpcError> {
-        let request = framed(&request.encode_to_vec(), 0).into();
-        let limits = Limits {
-            silence: Duration::MAX,
-            message: super::ANSWER_LIMIT,
-        };
-        let mut responses = self.call(method, routing, request, limits).await?;
-        let response = responses.next().await?.ok_or(RpcError::Malformed)?;
-        match responses.next().await? {
+        let request = framed(request, 0).into();
+        let mut responses = self.call(method, routing, request, Duration::MAX).await?;
+        let response = responses.message().await?.ok_or(RpcError::Malformed)?;
+        match responses.message().await? {
             None => Ok(T::decode(response)?),
             Some(_) => Err(RpcError::Malformed),
         }
@@ -265,7 +264,8 @@ pub(super) fn http_status(status: StatusCode) -> Status {
 }
 
 /// Prefixes a message, which `payload_length` further bytes complete, with its gRPC frame header.
-pub(super) fn framed(message: &[u8], payload_length: usize) -> Bytes {
+pub(super) fn framed(message: &Fields, payload_length: usize) -> Bytes {
+    let message = message.as_ref();
     let length = u32::try_from(message.len() + payload_length).expect("requests are far smaller than 4 GiB");
     let mut frame = Vec::with_capacity(message.len() + 5);
     frame.push(0);
@@ -276,27 +276,33 @@ pub(super) fn framed(message: &[u8], payload_length: usize) -> Bytes {
 
 /// The messages a call answers with.
 #[derive(Debug)]
-pub(super) struct Responses {
+pub(crate) struct Responses {
     body: reqwest::Body,
     /// What has arrived of the messages not yet returned.
     received: BytesMut,
-    limits: Limits,
+    silence: Duration,
     ended: bool,
 }
 
 impl Responses {
-    pub(super) fn new(body: reqwest::Body, limits: Limits) -> Self {
+    pub(crate) fn new(body: reqwest::Body, silence: Duration) -> Self {
         Self {
             body,
             received: BytesMut::new(),
-            limits,
+            silence,
             ended: false,
         }
     }
 
-    /// The next message, or `None` once the call has succeeded. Dropping the future, or a timeout,
-    /// loses nothing that has arrived.
-    pub(super) async fn next(&mut self) -> Result<Option<Bytes>, RpcError> {
+    /// The next response, or `None` once the call has succeeded. Dropping the future, or a timeout,
+    /// loses nothing that has arrived, so this may be called again.
+    pub(crate) async fn next<T: Message + Default>(&mut self) -> Result<Option<T>, RpcError> {
+        let message = self.message().await?;
+        Ok(message.map(T::decode).transpose()?)
+    }
+
+    /// Likewise, but without decoding it.
+    pub(super) async fn message(&mut self) -> Result<Option<Bytes>, RpcError> {
         loop {
             if self.ended {
                 return Ok(None);
@@ -305,9 +311,9 @@ impl Responses {
                 return Ok(Some(message));
             }
             let frame = std::future::poll_fn(|context| Pin::new(&mut self.body).poll_frame(context));
-            let frame = tokio::time::timeout(self.limits.silence, frame)
+            let frame = tokio::time::timeout(self.silence, frame)
                 .await
-                .map_err(|_| RpcError::Timeout(self.limits.silence))?
+                .map_err(|_| RpcError::Timeout(self.silence))?
                 .ok_or(RpcError::Truncated)?
                 .map_err(RpcError::Transport)?;
             let frame = match frame.into_data() {
@@ -337,7 +343,7 @@ impl Responses {
         };
         let length = usize::try_from(u32::from_be_bytes(length)).map_err(|_| RpcError::Malformed)?;
         // No compression was offered, so a compressed message breaks the protocol.
-        if compressed != 0 || length > self.limits.message {
+        if compressed != 0 || length > MESSAGE_LIMIT {
             return Err(RpcError::Malformed);
         }
         if let Some(missing) = length.checked_sub(body.len()).filter(|missing| *missing != 0) {

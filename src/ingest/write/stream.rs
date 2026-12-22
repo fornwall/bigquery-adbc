@@ -243,9 +243,7 @@ impl<'a> PendingStream<'a> {
         }
         match error {
             Some(status) => Err(AppendError::Rpc(RpcError::Status(status))),
-            None => Ok(append_result
-                .and_then(|result| result.offset)
-                .map(|offset| offset.value)),
+            None => Ok(append_result.and_then(|result| result.offset)),
         }
     }
 }
