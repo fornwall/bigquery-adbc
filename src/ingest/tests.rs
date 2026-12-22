@@ -38,7 +38,7 @@ use crate::test_support::schema::{field_mode, table_schema};
 fn target<'a>(context: &IngestContext<'a>, mode: IngestMode) -> Target<'a> {
     Target {
         context: *context,
-        metadata: context.state.metadata_client(context.runtime).unwrap(),
+        client: context.state.rest_client(context.runtime).unwrap(),
         table: TARGET,
         mode,
     }

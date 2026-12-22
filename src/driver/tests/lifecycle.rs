@@ -52,11 +52,6 @@ fn changing_an_option_replaces_every_client() {
         AuthenticationType::ApplicationDefault,
     );
     assert!(!Arc::ptr_eq(&original, database.clients()));
-    assert_eq!(
-        database.clients().initialized_clients(),
-        crate::clients::InitializedClients::default()
-    );
-    assert!(original.initialized_clients().configuration);
 }
 
 #[test]
@@ -68,18 +63,18 @@ fn existing_clients_keep_their_configuration() {
     let (second_endpoint, second_requests) = capture_requests(vec![ok(serde_json::json!({}))]);
     let mut database = database_with(&[(Key::AuthenticationType, "anonymous"), (Key::Endpoint, &first_endpoint)]);
     let original = database.clients().clone();
-    let first_client = original.rest_job_client(&database.runtime).unwrap();
+    let first_client = original.rest_client(&database.runtime).unwrap();
 
     set_option(&mut database, Key::Endpoint, second_endpoint);
     let reference = JobReference::new("billing-project", Some("US"), "job".to_owned());
     for client in [
         first_client,
-        original.rest_job_client(&database.runtime).unwrap(),
-        database.clients().rest_job_client(&database.runtime).unwrap(),
+        original.rest_client(&database.runtime).unwrap(),
+        database.clients().rest_client(&database.runtime).unwrap(),
     ] {
         database
             .runtime
-            .block_on(client.poll(None, &reference, "configuration test"))
+            .block_on(client.poll_job(None, &reference, "configuration test"))
             .unwrap();
     }
     for requests in [first_requests, second_requests] {
@@ -96,7 +91,7 @@ fn existing_clients_keep_their_configuration() {
 /// per Python DB-API `connect()` does, while two open together keep connections of their own.
 #[test]
 fn a_database_reuses_a_closed_ones_connections() {
-    use crate::rest::request::{Request, send};
+    use crate::rest::request::Request;
     use crate::test_support::http::{SerialRuntime, keep_alive_server};
 
     let (endpoint, finish) = keep_alive_server();
@@ -109,15 +104,9 @@ fn a_database_reuses_a_closed_ones_connections() {
         database
     };
     let get = |database: &BigQueryDatabase| {
-        let state = database.clients();
-        let configuration = state.configuration(&database.runtime).unwrap();
+        let client = database.clients().rest_client(&database.runtime).unwrap();
         runtime
-            .block_on(send(
-                None,
-                &configuration.credentials,
-                &state.rest_client().unwrap(),
-                Request::get(&format!("{endpoint}/ping"), "ping"),
-            ))
+            .block_on(client.send(None, Request::get(&format!("{endpoint}/ping"), "ping")))
             .unwrap();
     };
 
@@ -139,7 +128,7 @@ fn a_database_reuses_a_closed_ones_connections() {
 #[test]
 #[ignore = "a measurement, run on its own under perf stat"]
 fn sequential_databases_measurement() {
-    use crate::rest::request::{Request, send};
+    use crate::rest::request::Request;
 
     let (endpoint, finish) = crate::test_support::http::keep_alive_server();
     let mut driver = BigQueryDriver::try_new().unwrap();
@@ -147,16 +136,10 @@ fn sequential_databases_measurement() {
         let mut database = driver.new_database().unwrap();
         set_option(&mut database, Key::AuthenticationType, AuthenticationType::Anonymous);
         let connection = database.new_connection().unwrap();
-        let state = database.clients();
-        let configuration = state.configuration(&database.runtime).unwrap();
+        let client = database.clients().rest_client(&database.runtime).unwrap();
         database
             .runtime
-            .block_on(send(
-                None,
-                &configuration.credentials,
-                &state.rest_client().unwrap(),
-                Request::get(&format!("{endpoint}/ping"), "ping"),
-            ))
+            .block_on(client.send(None, Request::get(&format!("{endpoint}/ping"), "ping")))
             .unwrap();
         drop((connection, database));
     }

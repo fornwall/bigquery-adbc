@@ -12,7 +12,8 @@ use tokio::time::Instant;
 
 use crate::cancellation::{self, Operation};
 use crate::error::{failure_reason, query_error};
-use crate::rest::jobs::{JobClient, JobReference, QueryResultsRead};
+use crate::rest::client::RestClient;
+use crate::rest::jobs::{JobReference, QueryResultsRead};
 use crate::rest::json::decode_json;
 use crate::rest::retry::retryable_failure;
 
@@ -219,13 +220,13 @@ enum JobVerdict {
 /// Fetches the job `reference` names with a retried `jobs.get`, as `what` names it, confirming
 /// the resource is that job before recording its canonical identity and terminal status.
 pub(super) async fn fetch_job(
-    client: &JobClient,
+    client: &RestClient,
     operation: Option<&Operation>,
     reference: &JobReference,
     what: &str,
 ) -> Result<JobResponse> {
     const RESPONSE: &str = "the BigQuery jobs.get response";
-    let body = client.poll(operation, reference, what).await?;
+    let body = client.poll_job(operation, reference, what).await?;
     let mut job: JobResponse = decode_json(&body, RESPONSE)?;
     let reference = reference.confirm(job.job_reference.as_ref(), RESPONSE)?;
     cancellation::register_job(operation, &reference, job.is_done())?;

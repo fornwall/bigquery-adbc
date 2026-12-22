@@ -6,7 +6,7 @@
 //!
 //! An attempt that was sent and not refused *may have created* the job
 //! ([`may_have_created`](crate::rest::request::Submission::may_have_created)). From then on no later refusal says what became of the
-//! submission: [`JobClient::insert`] looks for the job, and a failure says that it may still run.
+//! submission: [`RestClient::insert_job`] looks for the job, and a failure says that it may still run.
 //! A failed `jobs.insert` with no such attempt carries the `not_created` verdict instead.
 //!
 //! A cancel stops a submission until it is sent. After that only its answer tells whether a job
@@ -22,17 +22,18 @@ use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use super::reference::{duplicate, duplicate_in};
-use super::{JobClient, JobReference, MAX_LOOKUP_ATTEMPTS, Retry, relead};
+use super::{JobReference, MAX_LOOKUP_ATTEMPTS, Retry, relead};
 use crate::cancellation::{self, Operation, register_job};
 use crate::diag::diag;
 use crate::error::{
     JobVerdict, failure_reason, invalid_argument, invalid_data, job_name, with_job_link, with_job_verdict, with_remedy,
 };
 use crate::options::BigQueryDatabaseOption;
+use crate::rest::client::RestClient;
 use crate::rest::escape_url_component;
 use crate::rest::json::{decode_json, encode_json};
 use crate::rest::rejection::service_error;
-use crate::rest::request::{Request, submit};
+use crate::rest::request::Request;
 use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, classify};
 
 /// Bounds the search for a job across regions, credentials and every page included.
@@ -109,7 +110,7 @@ impl JobRequest {
 /// A job BigQuery has, with its location, and the job resource that says so.
 pub(crate) type SubmittedJob = (JobReference, Bytes);
 
-/// What [`JobClient::query`] got back.
+/// What [`RestClient::query`] got back.
 #[derive(Debug)]
 pub(crate) enum QueryAnswer {
     /// The `jobs.query` response document.
@@ -123,7 +124,7 @@ pub(crate) enum QueryAnswer {
     Rejected(Error),
 }
 
-impl JobClient {
+impl RestClient {
     /// Submits a job BigQuery only validates, and returns the job resource describing it.
     ///
     /// No job is created, so nothing is registered for cancellation or looked for, and a 409 is
@@ -150,7 +151,7 @@ impl JobClient {
     ///
     /// A job without a location runs where the data it reads or writes is. The reference returned
     /// names that location, which every later request about the job must carry.
-    pub(crate) async fn insert(
+    pub(crate) async fn insert_job(
         &self,
         operation: Option<&Operation>,
         request: JobRequest,
@@ -198,7 +199,7 @@ impl JobClient {
             let request = Request::post_json(&url, body.clone(), send_context)
                 .with_query_result()
                 .run_to_answer();
-            let submission = submit(operation, &self.credentials, &self.http, request).await;
+            let submission = self.submit(operation, request).await;
             may_have_run |= submission.may_have_created();
             let answered = submission.answer.is_ok();
             if attempt > 1
@@ -249,14 +250,14 @@ impl JobClient {
     /// Fetches `reference`, which names its location, after a submission that may have created the
     /// job ended in `failure`. Returns that failure, saying the job may still run, if the job
     /// cannot be fetched.
-    pub(crate) async fn recover(
+    pub(crate) async fn recover_job(
         &self,
         operation: Option<&Operation>,
         reference: &JobReference,
         what: &str,
         failure: Error,
     ) -> Result<Bytes> {
-        self.find(operation, reference, what).await.map_err(|lookup| {
+        self.find_job(operation, reference, what).await.map_err(|lookup| {
             if lookup.status == Status::Cancelled {
                 return lookup;
             }
@@ -265,7 +266,7 @@ impl JobClient {
     }
 
     /// `jobs.get` of a job that may exist, retrying a 404 for as long as a job takes to appear.
-    async fn find(&self, operation: Option<&Operation>, reference: &JobReference, what: &str) -> Result<Bytes> {
+    async fn find_job(&self, operation: Option<&Operation>, reference: &JobReference, what: &str) -> Result<Bytes> {
         let url = self.job_url(reference, "");
         let send_context = format!("look for BigQuery {what} job {}", job_name(reference));
         let error_context = format!("failed to {send_context}");
@@ -288,7 +289,7 @@ impl JobClient {
 
 /// One `jobs.insert`, owning its state so that it can outlive a cancelled caller.
 struct Insertion {
-    client: JobClient,
+    client: RestClient,
     operation: Option<Operation>,
     request: JobRequest,
     what: &'static str,
@@ -315,7 +316,7 @@ impl Insertion {
         let (failure, named) = loop {
             attempt += 1;
             let sending = Request::post_json(&url, request.body.clone(), &send_context).run_to_answer();
-            let submission = submit(operation, &client.credentials, &client.http, sending).await;
+            let submission = client.submit(operation, sending).await;
             may_exist |= submission.may_have_created();
             let answer = match submission.answer {
                 Ok((StatusCode::CONFLICT, body)) => {
@@ -367,12 +368,12 @@ impl Insertion {
     /// about it. No step waits on the operation: a cancelled one needs the job to cancel it.
     async fn recover(&self, reference: &mut JobReference, submitted_at: SystemTime) -> Option<Bytes> {
         // Without a location, `jobs.get` looks in the US and EU multi-regions.
-        let mut body = self.client.find(None, reference, self.what).await.ok();
+        let mut body = self.client.find_job(None, reference, self.what).await.ok();
         if body.is_none() && reference.location.is_none() {
             *reference = tokio::time::timeout(JOB_SEARCH_TIMEOUT, self.find_location(submitted_at))
                 .await
                 .ok()??;
-            body = self.client.find(None, reference, self.what).await.ok();
+            body = self.client.find_job(None, reference, self.what).await.ok();
         }
         let body = body?;
         *reference = located_by(reference, &body, "the BigQuery jobs.get response").ok()?;

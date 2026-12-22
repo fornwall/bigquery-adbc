@@ -18,7 +18,7 @@ fn assert_no_request(listener: TcpListener) {
 }
 
 /// Submits a `jobs.query` through `client` under `operation`, which must end cancelled.
-fn submit_query(runtime: &SharedRuntime, client: &JobClient, operation: &Operation) -> Error {
+fn submit_query(runtime: &SharedRuntime, client: &RestClient, operation: &Operation) -> Error {
     let execution = Execution {
         runtime,
         client,
@@ -100,12 +100,7 @@ fn cancellation_during_credentials_sends_no_request() {
     let runtime = new_runtime().unwrap();
     let cancellation = cancellation_at(&runtime, &endpoint);
     let operation = cancellation.begin();
-    let client = JobClient::new(
-        Credentials::from(CancelDuringCredentials(cancellation)),
-        Some(&endpoint),
-        rest_client("direct query test").unwrap(),
-        crate::test_support::short_timing(),
-    );
+    let client = RestClient::for_test_with(Credentials::from(CancelDuringCredentials(cancellation)), &endpoint);
 
     let failure = submit_query(&runtime, &client, &operation);
     operation.finish();

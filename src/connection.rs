@@ -40,7 +40,8 @@ use crate::error::invalid_data;
 use crate::identifiers::ProjectIdentifier;
 use crate::pipeline::QueryResultOptions;
 use crate::query::{ExecutionContext, read_query_partition};
-use crate::rest::metadata::{MetadataClient, MetadataError, TableId, TableView};
+use crate::rest::client::RestClient;
+use crate::rest::metadata::{MetadataError, TableId, TableView};
 use crate::rest::model::TableSchema;
 use crate::runtime::SharedRuntime;
 use crate::statement::BigQueryStatement;
@@ -115,8 +116,8 @@ impl BigQueryConnection {
         }
     }
 
-    fn metadata_client(&self) -> Result<MetadataClient> {
-        self.context.state.metadata_client(&self.context.runtime)
+    fn rest_client(&self) -> Result<&RestClient> {
+        self.context.state.rest_client(&self.context.runtime)
     }
 
     /// Builds a metadata result under a superseding operation, which the returned stream holds.
@@ -131,7 +132,7 @@ impl BigQueryConnection {
 
     /// Proves `project_id` exists and is readable with a one-dataset listing.
     fn probe_project(&self, operation: &Operation, project_id: &str) -> std::result::Result<(), MetadataError> {
-        let client = self.metadata_client()?;
+        let client = self.rest_client()?;
         self.context
             .runtime
             .block_on(client.list_datasets(Some(operation), project_id, 1, "", true))
@@ -375,7 +376,7 @@ impl Connection for BigQueryConnection {
             let table = self
                 .context
                 .runtime
-                .block_on(self.metadata_client()?.get_table(
+                .block_on(self.rest_client()?.get_table(
                     Some(operation),
                     TableId {
                         project_id: project_id.as_str(),

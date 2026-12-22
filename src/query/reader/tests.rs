@@ -292,7 +292,6 @@ fn only_a_missing_statement_type_fetches_the_job() {
         assert_eq!(reader.next().unwrap().unwrap().num_rows(), 1);
         assert!(reader.next().is_none());
         assert_eq!(server.stop().len(), expected_requests, "{omitted:?}");
-        assert_eq!(execution.state.initialized_clients().rest, expected_requests != 0);
     }
 }
 

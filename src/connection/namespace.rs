@@ -91,7 +91,7 @@ impl BigQueryConnection {
             })?;
             self.context
                 .runtime
-                .block_on(self.metadata_client()?.get_dataset(
+                .block_on(self.rest_client()?.get_dataset(
                     Some(operation),
                     DatasetId {
                         project_id: project_id.as_str(),

@@ -5,7 +5,9 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::config::document::ambient_file_credentials;
-use crate::rest::request::{Request, send};
+use crate::rest::client::RestClient;
+use crate::rest::request::Request;
+use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::credentials::authorized_user_json;
 use crate::test_support::errors::{assert_failure, assert_message, assert_message_omits};
 use crate::test_support::http::{capture_requests, capture_requests_until_stopped};
@@ -355,11 +357,9 @@ fn a_token_service_outage_is_not_a_refused_credential() {
     let failure = |token_endpoint: &str| {
         let settings = user_authentication_via(token_endpoint, true);
         let credentials = ClientConfiguration::build(&settings).unwrap().credentials;
-        let client = crate::rest::client::rest_client("test").unwrap();
+        let client = RestClient::for_test_with(credentials, UNREACHABLE_ENDPOINT);
         let request = Request::get("http://127.0.0.1:1/unused", "describe it");
-        runtime
-            .block_on(send(None, &credentials, &client, request))
-            .unwrap_err()
+        runtime.block_on(client.send(None, request)).unwrap_err()
     };
     for (status, code, expected, fact, exchanges) in [
         (503, "backend_error", Status::IO, "HTTP 503", 1),

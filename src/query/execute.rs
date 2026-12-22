@@ -1,7 +1,7 @@
 //! Runs one query: submits it, has [`super::wait`] wait for its job, and runs it again where that
 //! is safe.
 //!
-//! [`JobClient`] retries resend an identical request. Only this module runs the SQL itself again,
+//! [`RestClient`] retries resend an identical request. Only this module runs the SQL itself again,
 //! always under a fresh identity: when BigQuery confirms that the job failed for a transient reason
 //! and its statement type rules out partly committed work, and once in another session when
 //! BigQuery refused the query because its session had ended.
@@ -16,7 +16,8 @@ use crate::diag::diag;
 use crate::error::{JobVerdict, failure_reason, invalid_data, job_error, job_verdict, with_job_link, with_remedy};
 use crate::options::BigQueryStatementOption;
 use crate::parameters::QueryParameters;
-use crate::rest::jobs::{JobClient, JobReference, QueryAnswer};
+use crate::rest::client::RestClient;
+use crate::rest::jobs::{JobReference, QueryAnswer};
 use crate::rest::json::decode_json;
 use crate::rest::model::ErrorProto;
 use crate::runtime::SharedRuntime;
@@ -76,7 +77,7 @@ pub(super) fn execute_statement(
 
 fn execute_in_session(context: StatementQueryContext<'_>, plan: &mut QueryPlan) -> Result<CompletedQuery> {
     let runtime = &context.execution.runtime;
-    let client = context.execution.state.rest_job_client(runtime)?;
+    let client = context.execution.state.rest_client(runtime)?;
     context.operation.check()?;
     let dry_run = plan.options.dry_run;
     // A dry run reports an estimate rather than work, and describing parameters can run beside an
@@ -84,7 +85,7 @@ fn execute_in_session(context: StatementQueryContext<'_>, plan: &mut QueryPlan) 
     let unreported = ExecutionProgress::default();
     let execution = Execution {
         runtime,
-        client: &client,
+        client,
         operation: Some(context.operation),
         progress: context.progress.filter(|_| !dry_run).unwrap_or(&unreported),
         what: if dry_run {
@@ -99,7 +100,7 @@ fn execute_in_session(context: StatementQueryContext<'_>, plan: &mut QueryPlan) 
     let outcome: std::result::Result<_, QueryFailure> = runtime.block_on(async {
         let complete = execution.run(plan).await?;
         if let Some(session_id) = &session_id {
-            match ended_transaction(&client, Some(context.operation), &complete.metadata).await? {
+            match ended_transaction(client, Some(context.operation), &complete.metadata).await? {
                 Some(true) => context.transaction.ended_by_statement(session_id),
                 Some(false) => {}
                 None => context.transaction.mark_uncertain(session_id),
@@ -172,10 +173,10 @@ pub(super) fn execute_driver_query(
     what: &str,
 ) -> Result<QueryMetadata> {
     let mut plan = QueryPlan::new(scope, Arc::from(sql), None, options, ResultMode::Metadata)?;
-    let client = state.rest_job_client(runtime)?;
+    let client = state.rest_client(runtime)?;
     let execution = Execution {
         runtime,
-        client: &client,
+        client,
         operation,
         progress: &ExecutionProgress::default(),
         what,
@@ -197,10 +198,10 @@ pub(super) fn attach(
     operation: &Operation,
 ) -> Result<CompletedQuery> {
     operation.check()?;
-    let client = context.state.rest_job_client(&context.runtime)?;
+    let client = context.state.rest_client(&context.runtime)?;
     let execution = Execution {
         runtime: &context.runtime,
-        client: &client,
+        client,
         operation: Some(operation),
         progress: &ExecutionProgress::default(),
         what: "reading BigQuery query partition failed",
@@ -224,7 +225,7 @@ pub(super) fn attach(
 #[derive(Clone, Copy)]
 pub(super) struct Execution<'a> {
     pub(super) runtime: &'a SharedRuntime,
-    pub(super) client: &'a JobClient,
+    pub(super) client: &'a RestClient,
     pub(super) operation: Option<&'a Operation>,
     pub(super) progress: &'a ExecutionProgress,
     /// How a failed job's error starts.
@@ -335,7 +336,7 @@ impl Execution<'_> {
         let (reference, body) = if plan.options.dry_run {
             (None, self.client.dry_run(self.operation, &request, "query").await?)
         } else {
-            let (reference, body) = self.client.insert(self.operation, request, "query").await?;
+            let (reference, body) = self.client.insert_job(self.operation, request, "query").await?;
             (Some(reference), body)
         };
         let mut job: JobResponse = decode_json(&body, "the BigQuery jobs.insert response")

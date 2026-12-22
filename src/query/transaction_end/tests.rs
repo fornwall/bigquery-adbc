@@ -31,7 +31,7 @@ fn child(statement_type: &str, in_transaction: bool) -> Value {
 fn decide(metadata: &QueryMetadata, responses: Vec<(u16, Value)>) -> (Result<Option<bool>>, usize) {
     let (endpoint, captured) = capture_requests(responses);
     let runtime = new_runtime().unwrap();
-    let decision = runtime.block_on(ended_transaction(&JobClient::for_test(&endpoint), None, metadata));
+    let decision = runtime.block_on(ended_transaction(&RestClient::for_test(&endpoint), None, metadata));
     (decision, captured.join().unwrap().len())
 }
 
@@ -127,7 +127,7 @@ fn a_cancelled_listing_reports_the_cancellation() {
 
     let failure = runtime
         .block_on(ended_transaction(
-            &JobClient::for_test(UNREACHABLE_ENDPOINT),
+            &RestClient::for_test(UNREACHABLE_ENDPOINT),
             Some(&operation),
             &metadata("SCRIPT", true),
         ))

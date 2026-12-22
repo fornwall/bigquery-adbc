@@ -66,7 +66,7 @@ impl DatasetLookup {
             project_id: self.project_id.as_str(),
             dataset_id: &self.dataset_id,
         };
-        let client = context.state.metadata_client(&context.runtime)?;
+        let client = context.state.rest_client(&context.runtime)?;
         // Not the connection's location cache, which outlives a dropped dataset: this answers
         // whether the dataset exists now.
         let location = context

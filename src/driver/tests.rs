@@ -40,19 +40,7 @@ pub(super) fn database_with<K: Clone + Into<OptionDatabase>>(options: &[(K, &str
 
 fn assert_all_clients_build(database: &BigQueryDatabase) {
     let state = database.clients().clone();
-    state.rest_job_client(&database.runtime).unwrap();
-    state.metadata_client(&database.runtime).unwrap();
-    state.rest_client().unwrap();
+    state.rest_client(&database.runtime).unwrap();
     let runtime = &database.runtime;
     runtime.block_on(state.write_client(runtime)).unwrap();
-    assert_eq!(
-        state.initialized_clients(),
-        crate::clients::InitializedClients {
-            configuration: true,
-            metadata: true,
-            rest: true,
-            jobs: true,
-            write: true,
-        }
-    );
 }

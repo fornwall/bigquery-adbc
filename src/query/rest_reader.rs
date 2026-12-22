@@ -10,7 +10,8 @@ use tokio::task::JoinHandle;
 use crate::cancellation::Operation;
 use crate::error::{failure_reason, invalid_data, with_job_link, with_remedy};
 use crate::pipeline::{BATCH_SIZE, QueryResultOptions, ResultPipelineCancellation, ResultSink, task_failure};
-use crate::rest::jobs::{JobClient, JobReference, QueryResultsRead};
+use crate::rest::client::RestClient;
+use crate::rest::jobs::{JobReference, QueryResultsRead};
 use crate::rows::{RestRow, rest_rows_to_record_batch};
 use crate::runtime::SharedRuntime;
 
@@ -90,7 +91,7 @@ impl RecordBatchReader for ResidentReader {
 ///
 /// A page token is a sequential cursor, so pages are fetched one at a time.
 pub(super) struct Pager {
-    pub(super) client: JobClient,
+    pub(super) client: RestClient,
     pub(super) reference: Option<JobReference>,
     pub(super) operation: Option<Operation>,
     pub(super) rows: std::vec::IntoIter<RestRow>,

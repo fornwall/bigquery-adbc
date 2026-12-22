@@ -11,8 +11,8 @@ use crate::cancellation::{Cancellation, Operation, OperationCancelHandle};
 use crate::error::{DETAIL_JOB_ID, DETAIL_JOB_VERDICT};
 use crate::options::{CreateDisposition, WriteDisposition};
 use crate::query::{QualifiedTableName, StatementQueryOptions};
-use crate::rest::client::rest_client;
-use crate::rest::jobs::{JobClient, JobReference, MAX_LOOKUP_ATTEMPTS};
+use crate::rest::client::RestClient;
+use crate::rest::jobs::{JobReference, MAX_LOOKUP_ATTEMPTS};
 use crate::rest::model::{TableFieldSchema, TableSchema};
 use crate::rest::request::Request;
 use crate::rest::retry::MAX_ATTEMPTS;
@@ -44,19 +44,19 @@ struct Load {
     runtime: SharedRuntime,
     cancellation: Arc<Cancellation>,
     operation: Operation,
-    jobs: JobClient,
+    client: RestClient,
 }
 
 impl Load {
     fn at(endpoint: &str) -> Self {
         let runtime = new_runtime().unwrap();
         let (cancellation, operation) = operation_at(&runtime, endpoint);
-        let jobs = JobClient::for_test(endpoint);
+        let client = RestClient::for_test(endpoint);
         Self {
             runtime,
             cancellation,
             operation,
-            jobs,
+            client,
         }
     }
 
@@ -65,13 +65,9 @@ impl Load {
     fn submit_body(&self, endpoints: &[&str], body: impl Fn() -> RequestBody) -> Result<Option<i64>> {
         let urls: Vec<_> = endpoints.iter().map(|endpoint| format!("{endpoint}/upload")).collect();
         let mut urls = urls.iter();
-        let credentials = google_cloud_auth::credentials::anonymous::Builder::new().build();
-        let client = rest_client("CSV load test").unwrap();
         let loaded = self.runtime.block_on(submit_csv_load(
             &self.operation,
-            &credentials,
-            &client,
-            &self.jobs,
+            &self.client,
             &mut || {
                 let url = urls.next().expect("the upload was resent");
                 let content_type = "multipart/related; boundary=test";
@@ -212,7 +208,7 @@ fn a_cancel_during_reconciliation_cancels_the_job() {
         handle.try_cancel().unwrap();
         true
     });
-    load.jobs = JobClient::for_test(&jobs_endpoint);
+    load.client = RestClient::for_test(&jobs_endpoint);
     let (upload_endpoint, uploads) = capture_requests(vec![(500, error_body("backendError", "ambiguous"))]);
 
     let failure = load.submit(&[&upload_endpoint]).unwrap_err();
@@ -242,7 +238,7 @@ fn an_unrecovered_upload_says_its_job_may_still_run() {
         let mut load = Load::at(&cancel_endpoint);
         let fetches = fetched.len();
         let (jobs_endpoint, reconciliations) = capture_requests(fetched);
-        load.jobs = JobClient::for_test(&jobs_endpoint);
+        load.client = RestClient::for_test(&jobs_endpoint);
         let (upload_endpoint, uploads) = capture_requests(vec![upload]);
 
         let failure = load.submit(&[&upload_endpoint]).unwrap_err();

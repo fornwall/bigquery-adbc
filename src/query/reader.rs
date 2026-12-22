@@ -119,7 +119,7 @@ fn open(
         );
     }
     let pager = Pager {
-        client: execution.state.rest_job_client(&execution.runtime)?,
+        client: execution.state.rest_client(&execution.runtime)?.clone(),
         reference,
         operation: Some(operation.clone()),
         rows: page.rows.into_iter(),
@@ -195,8 +195,8 @@ fn describe_job(
     operation: &Operation,
     reference: &JobReference,
 ) -> Result<Option<JobResponse>> {
-    let client = execution.state.rest_job_client(&execution.runtime)?;
-    let job = fetch_job(&client, Some(operation), reference, "query metadata");
+    let client = execution.state.rest_client(&execution.runtime)?;
+    let job = fetch_job(client, Some(operation), reference, "query metadata");
     match execution.runtime.block_on(job) {
         Ok(job) => Ok(Some(job)),
         Err(source) if source.status == Status::Cancelled => Err(source),

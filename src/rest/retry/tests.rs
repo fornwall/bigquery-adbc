@@ -98,7 +98,7 @@ fn a_stopped_job_timed_out_or_was_cancelled() {
     }
 }
 
-/// `JobClient::retrying` has no cancellation arm of its own: it relies on a cancelled attempt
+/// `RestClient::retrying` has no cancellation arm of its own: it relies on a cancelled attempt
 /// classifying as final, with the failure as raised.
 #[test]
 fn a_cancelled_attempt_is_final_and_keeps_its_failure() {

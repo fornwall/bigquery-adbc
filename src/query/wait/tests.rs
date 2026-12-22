@@ -30,7 +30,7 @@ type Polled = (Outcome, Vec<CapturedRequest>, QueryMetadata);
 /// Polls the fixture job to completion through `client`.
 fn poll_through(
     runtime: &SharedRuntime,
-    client: &JobClient,
+    client: &RestClient,
     results: ResultMode,
     operation: Option<&Operation>,
     progress: &ExecutionProgress,

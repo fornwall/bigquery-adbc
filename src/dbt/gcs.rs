@@ -62,12 +62,10 @@ impl PythonModelOptions {
         let label = format!("write Cloud Storage object gs://{bucket}/{object_name}");
         let poller = LroPoller::new(
             operation,
-            &configuration.credentials,
-            context.state.rest_client()?,
+            context.state.rest_client(&context.runtime)?,
             endpoint.to_owned(),
             OPERATION,
             PollBackoff::default(),
-            context.state.timing,
         );
         // The object's size is whatever the model compiled to, so the request omits the normal
         // whole-request deadline.

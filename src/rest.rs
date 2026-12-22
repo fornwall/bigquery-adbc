@@ -22,11 +22,8 @@
 //! operations reach Cloud Storage, Dataproc, and Vertex AI over the same transport and token.
 
 use std::fmt::Write as _;
-use std::sync::Arc;
 
 use percent_encoding::{AsciiSet, CONTROLS, NON_ALPHANUMERIC, utf8_percent_encode};
-
-use crate::config::endpoints::DEFAULT_ENDPOINT;
 
 pub(crate) mod client;
 pub(crate) mod jobs;
@@ -37,16 +34,6 @@ pub(crate) mod rejection;
 pub(crate) mod request;
 pub(crate) mod retry;
 pub(crate) mod upload;
-
-/// `{endpoint}/bigquery/v2/projects` without a trailing slash, the prefix of every URL that
-/// [`jobs::JobClient`] and [`metadata::MetadataClient`] build. `configured` has already passed the
-/// untrusted-endpoint checks in `ClientConfiguration::build`.
-fn projects_prefix(configured: Option<&str>) -> Arc<str> {
-    Arc::from(format!(
-        "{}/bigquery/v2/projects",
-        configured.unwrap_or(DEFAULT_ENDPOINT)
-    ))
-}
 
 /// Escape a resource path while preserving its segment separators.
 const RESOURCE_PATH_ESCAPE: &AsciiSet = &CONTROLS

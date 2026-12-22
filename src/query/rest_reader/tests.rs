@@ -30,7 +30,7 @@ fn values(rows: Vec<RestRow>) -> Vec<String> {
 }
 
 /// A pager over `rows` and, with a token, further pages of job `project:EU.job`.
-fn pager(client: JobClient, rows: Vec<RestRow>, page_token: Option<&str>) -> Pager {
+fn pager(client: RestClient, rows: Vec<RestRow>, page_token: Option<&str>) -> Pager {
     Pager {
         client,
         reference: page_token.map(|_| JobReference::new("project", Some("EU"), "job".to_owned())),
@@ -190,7 +190,7 @@ fn rows_at_hand_do_not_wait_for_the_next_page() {
             );
             let runtime = new_runtime().unwrap();
             let rows = (0..row_count).map(row).collect();
-            let pager = pager(JobClient::for_test(&endpoint), rows, Some("next"));
+            let pager = pager(RestClient::for_test(&endpoint), rows, Some("next"));
             let schema = integer_schema();
             let (sink, mut batches) = ResultSink::for_test_reading(schema);
             let mut options = QueryResultOptions::default();
@@ -318,7 +318,7 @@ fn a_skewed_page_charges_its_wide_batch() {
     let page = QueryResponse::decode(body.as_bytes(), "skewed fixture").unwrap().page();
     let previous_charge = (page.encoded_len / page.rows.len()) * BATCH_SIZE;
     let runtime = new_runtime().unwrap();
-    let mut pager = pager(JobClient::for_test(UNREACHABLE_ENDPOINT), page.rows, None);
+    let mut pager = pager(RestClient::for_test(UNREACHABLE_ENDPOINT), page.rows, None);
     let batch = runtime
         .block_on(pager.next_batch(&ResultSink::for_test()))
         .unwrap()
@@ -414,7 +414,7 @@ fn a_paused_reader_does_not_repeat_a_page_request() {
         .start_paused(true)
         .build()
         .unwrap();
-    let client = JobClient::for_test(&endpoint);
+    let client = RestClient::for_test(&endpoint);
     let pager = pager(client, vec![row(1)], Some("next"));
     let schema = integer_schema();
     let filler = RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(vec![0]))]).unwrap();

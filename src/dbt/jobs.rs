@@ -13,7 +13,8 @@ use crate::cancellation::{Operation, register_job};
 use crate::error::{invalid_data, job_error, job_name, with_job_link, with_remedy};
 use crate::options::BigQueryDatabaseOption;
 use crate::query::{ExecutionContext, QualifiedTableName, StatementQueryOptions};
-use crate::rest::jobs::{JobClient, JobReference, may_still_run, next_identity};
+use crate::rest::client::RestClient;
+use crate::rest::jobs::{JobReference, may_still_run, next_identity};
 use crate::rest::json::decode_json;
 use crate::rest::metadata::DatasetId;
 use crate::rest::model::{JobOptions, JobStatus};
@@ -160,7 +161,7 @@ impl LoadOrCopyJob {
 /// resubmitting; if that fails too, the job may still run. A wait that fails links the job, as a
 /// query's does.
 pub(super) async fn wait_for_submitted(
-    client: &JobClient,
+    client: &RestClient,
     operation: &Operation,
     requested: &JobReference,
     body: &[u8],
@@ -169,7 +170,7 @@ pub(super) async fn wait_for_submitted(
     let (job, reference) = match decode_resolved_job(body, requested, what) {
         Ok(resolved) => resolved,
         Err(failure) => {
-            let recovered = client.recover(Some(operation), requested, what, failure).await?;
+            let recovered = client.recover_job(Some(operation), requested, what, failure).await?;
             decode_resolved_job(&recovered, requested, what).map_err(|failure| may_still_run(failure, requested))?
         }
     };
@@ -195,11 +196,11 @@ fn decode_resolved_job(body: &[u8], requested: &JobReference, what: &str) -> Res
     Ok((job, reference))
 }
 
-/// [`JobClient::poll`] handles transient failures, including a newly submitted job's 404, for one
+/// [`RestClient::poll_job`] handles transient failures, including a newly submitted job's 404, for one
 /// poll. This loop sets the polling cadence and outlasts polls that run out of retries, since
 /// ending the wait cancels the job.
 async fn wait_for_job(
-    client: &JobClient,
+    client: &RestClient,
     operation: &Operation,
     reference: &JobReference,
     mut job: LoadOrCopyJob,
@@ -214,7 +215,7 @@ async fn wait_for_job(
         }
         backoff.pause(operation, Duration::ZERO).await?;
         let started = tokio::time::Instant::now();
-        match client.poll(Some(operation), reference, what).await {
+        match client.poll_job(Some(operation), reference, what).await {
             Ok(body) => {
                 outage.end();
                 job = decode_polled_job(&body, reference, what)?;

@@ -1,24 +1,21 @@
-//! Shared HTTP connection pool with per-request deadlines and transfer progress timeouts.
+//! The authenticated HTTP client, its connection pool, and each request's deadlines.
 
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use adbc_core::error::{Error, Result, Status};
+use google_cloud_auth::credentials::Credentials;
 use reqwest::header::{HeaderValue, USER_AGENT as USER_AGENT_HEADER};
 
 use crate::error::{driver_defect, error, failed_to, invalid_data, request_error};
+use crate::rest::retry::Timing;
 
 #[cfg(test)]
 mod tests;
 
 /// Bounds TCP/TLS setup, including a blackholed endpoint or hung proxy.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Covers connection setup through the last response byte for control-plane requests. For query
-/// results, bounds the wait for response headers and each gap between response-body bytes instead.
-/// Must exceed the 45 s server wait (`QUERY_COMPLETION_WAIT_MS`).
-pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How long an HTTP/2 connection with an open request may stay silent before it is pinged, and how
 /// long the answer may take before every request on it fails. Together they stay below the minute
@@ -29,10 +26,6 @@ pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// which is the window of the service, so an upload needs about 35 KB/s.
 const PING_INTERVAL: Duration = Duration::from_secs(30);
 const PING_TIMEOUT: Duration = Duration::from_secs(25);
-
-/// Bounds gaps between upload frames and the wait for response headers after the last frame.
-/// Gigabyte CSV seeds need no whole-request deadline; reqwest's read timeout ignores body progress.
-const UPLOAD_PROGRESS_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Bounds the complete upload response body: one small `Job` or Cloud Storage `Object` document.
 pub(super) const MEDIA_RESPONSE_BODY_TIMEOUT: Duration = Duration::from_secs(120);
@@ -51,7 +44,7 @@ pub(super) enum TimeoutBudget {
     Request,
     /// A query result's headers are bounded, then its body is bounded by download progress.
     QueryResult,
-    /// No whole-request deadline; the connect timeout and [`UPLOAD_PROGRESS_TIMEOUT`] apply.
+    /// No whole-request deadline; the connect timeout and [`Timing::upload_progress`] apply.
     MediaUpload,
 }
 
@@ -64,18 +57,19 @@ impl TimeoutBudget {
     }
 }
 
-/// Clones share one connection pool for all direct REST operations.
+/// The client of a database's REST requests, to BigQuery and to the services of dbt's Python
+/// models. Clones share one connection pool.
 #[derive(Clone)]
 pub(crate) struct RestClient {
     transport: Arc<Transport>,
+    pub(super) credentials: Credentials,
+    /// `{endpoint}/bigquery/v2/projects`, the prefix of every BigQuery URL but an upload's.
+    pub(super) projects: Arc<str>,
     /// Sent with each request rather than set on the pool, so a pool can serve any database.
     user_agent: HeaderValue,
     /// HTTP 401 remedy for credentials without token-minting diagnostics.
     pub(super) unauthenticated_remedy: Option<Arc<str>>,
-    /// [`UPLOAD_PROGRESS_TIMEOUT`], which tests shorten.
-    pub(super) upload_progress_timeout: Duration,
-    /// [`REQUEST_TIMEOUT`], shortened by tests for both whole-request and query progress bounds.
-    pub(super) request_timeout: Duration,
+    pub(crate) timing: Timing,
 }
 
 /// A connection pool, which the databases of one driver reuse one after another.
@@ -141,6 +135,35 @@ impl Drop for Transport {
 }
 
 impl RestClient {
+    /// A client sending `user_agent`. With `idle`, it takes one of those pools, or builds one that
+    /// joins them once the client and its clones are dropped. `endpoint` has already passed the
+    /// untrusted-endpoint checks in `ClientConfiguration::build`.
+    pub(crate) fn new(
+        credentials: Credentials,
+        endpoint: &str,
+        user_agent: &str,
+        idle: Option<&Arc<IdlePools>>,
+        timing: Timing,
+    ) -> Result<Self> {
+        let user_agent = HeaderValue::from_str(user_agent)
+            .map_err(|_| driver_defect(format_args!("the BigQuery user agent is not an HTTP header value")))?;
+        let http = match idle.and_then(|idle| idle.pools()?.pop()) {
+            Some(http) => http,
+            None => build_http(http_builder())?,
+        };
+        Ok(Self {
+            transport: Arc::new(Transport {
+                http,
+                idle: idle.cloned(),
+            }),
+            credentials,
+            projects: format!("{endpoint}/bigquery/v2/projects").into(),
+            user_agent,
+            unauthenticated_remedy: None,
+            timing,
+        })
+    }
+
     pub(crate) fn with_unauthenticated_remedy(mut self, remedy: Option<String>) -> Self {
         self.unauthenticated_remedy = remedy.map(Arc::from);
         self
@@ -163,7 +186,7 @@ impl RestClient {
     /// The time a whole request may take, if its budget limits that.
     fn deadline(&self, budget: TimeoutBudget) -> Option<Duration> {
         match budget {
-            TimeoutBudget::Request => Some(self.request_timeout),
+            TimeoutBudget::Request => Some(self.timing.request),
             TimeoutBudget::QueryResult | TimeoutBudget::MediaUpload => None,
         }
     }
@@ -235,38 +258,8 @@ pub(super) fn timeout_error(context: &str, timeout: Duration, what: &str) -> Err
     )
 }
 
-/// A client on a pool of its own, which no other client reuses.
-#[cfg(test)]
-pub(crate) fn rest_client(what: &str) -> Result<RestClient> {
-    pooled_rest_client(what, USER_AGENT, None)
-}
-
-/// A client sending `user_agent`. With `idle`, it takes one of those pools, or builds one that
-/// joins them once the client and its clones are dropped.
-pub(crate) fn pooled_rest_client(what: &str, user_agent: &str, idle: Option<&Arc<IdlePools>>) -> Result<RestClient> {
-    let user_agent = HeaderValue::from_str(user_agent).map_err(|_| {
-        driver_defect(format_args!(
-            "the BigQuery {what} user agent is not an HTTP header value"
-        ))
-    })?;
-    let http = match idle.and_then(|idle| idle.pools()?.pop()) {
-        Some(http) => http,
-        None => build_http(what, http_builder())?,
-    };
-    Ok(RestClient {
-        transport: Arc::new(Transport {
-            http,
-            idle: idle.cloned(),
-        }),
-        user_agent,
-        unauthenticated_remedy: None,
-        upload_progress_timeout: UPLOAD_PROGRESS_TIMEOUT,
-        request_timeout: REQUEST_TIMEOUT,
-    })
-}
-
 /// The driver and its version, which Cloud Audit Logs record as `callerSuppliedUserAgent`.
-const USER_AGENT: &str = concat!("bigquery-adbc/", env!("CARGO_PKG_VERSION"));
+pub(crate) const USER_AGENT: &str = concat!("bigquery-adbc/", env!("CARGO_PKG_VERSION"));
 
 /// The `User-Agent` of a request: the driver's own, then the caller's `bigquery.user_agent` text.
 pub(crate) fn user_agent(caller: Option<&str>) -> Cow<'static, str> {
@@ -294,16 +287,12 @@ pub(crate) fn http_builder() -> reqwest::ClientBuilder {
 
 /// Responses are not gzip-encoded: reqwest's `gzip` feature is off. Enabling it would add about
 /// 52 KB to the release library.
-fn build_http(what: &str, builder: reqwest::ClientBuilder) -> Result<reqwest::Client> {
+fn build_http(builder: reqwest::ClientBuilder) -> Result<reqwest::Client> {
     builder
         // Google API hosts negotiate HTTP/2 via ALPN. An adaptive receive window lets a large
         // result page use the available bandwidth without reserving a large window for every
         // small control-plane response on the shared connection.
         .http2_adaptive_window(true)
         .build()
-        .map_err(|source| {
-            driver_defect(format_args!(
-                "failed to initialize the BigQuery {what} HTTP client: {source}"
-            ))
-        })
+        .map_err(|source| driver_defect(format_args!("failed to initialize the BigQuery HTTP client: {source}")))
 }

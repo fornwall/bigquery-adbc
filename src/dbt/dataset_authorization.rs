@@ -13,8 +13,9 @@ use crate::error::{invalid_argument, invalid_data, option_value_json};
 use crate::identifiers::{ProjectIdentifier, validate_dataset_id};
 use crate::options::BigQueryStatementOption;
 use crate::query::{ExecutionContext, QualifiedTableName};
+use crate::rest::client::RestClient;
 use crate::rest::json::{encode_failure, encode_json};
-use crate::rest::metadata::{DatasetId, MetadataClient, TableId};
+use crate::rest::metadata::{DatasetId, TableId};
 use crate::rest::model::TableReference;
 use crate::rest::retry::retryable_failure;
 use crate::statement::OptionOnlyOutcome;
@@ -61,10 +62,10 @@ pub(crate) fn authorize_views(
     context: &ExecutionContext,
     operation: &Operation,
 ) -> Result<OptionOnlyOutcome> {
-    let client = context.state.metadata_client(&context.runtime)?;
+    let client = context.state.rest_client(&context.runtime)?;
     context.runtime.block_on(async {
         for (view, datasets) in views {
-            let project = canonical_view_project(&client, operation, view).await?;
+            let project = canonical_view_project(client, operation, view).await?;
             let view = TableId {
                 project_id: project.as_str(),
                 ..view.id()
@@ -74,7 +75,7 @@ pub(crate) fn authorize_views(
                     project_id: dataset.project_id.as_str(),
                     dataset_id: &dataset.dataset_id,
                 };
-                Box::pin(authorize(&client, operation, view, dataset)).await?;
+                Box::pin(authorize(client, operation, view, dataset)).await?;
             }
         }
         Ok(OptionOnlyOutcome::rows(Some(0)))
@@ -85,7 +86,7 @@ pub(crate) fn authorize_views(
 /// requires a request, so a caller using canonical names need not have permission to list the
 /// view's dataset.
 async fn canonical_view_project(
-    client: &MetadataClient,
+    client: &RestClient,
     operation: &Operation,
     name: &QualifiedTableName,
 ) -> Result<ProjectIdentifier> {
@@ -136,7 +137,7 @@ const MAX_GRANT_ROUNDS: u32 = 16;
 /// that may have applied it unseen, starts another round after a jittered backoff: the fresh read
 /// shows whether the view is listed, and otherwise supplies the ETag to patch under.
 async fn authorize(
-    client: &MetadataClient,
+    client: &RestClient,
     operation: &Operation,
     view: TableId<'_>,
     dataset: DatasetId<'_>,

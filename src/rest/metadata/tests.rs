@@ -1,7 +1,7 @@
 use adbc_core::error::Status;
 use std::collections::BTreeMap;
 
-use super::{DatasetId, MetadataClient, TableId, TableView};
+use super::{DatasetId, RestClient, TableId, TableView};
 use crate::test_support::http::{
     capture_requests, capture_requests_responding, capture_requests_until_stopped, error_body, ok,
 };
@@ -17,20 +17,8 @@ const TABLE: TableId<'_> = TableId {
     table_id: "t",
 };
 
-fn client() -> MetadataClient {
-    client_at(crate::test_support::UNREACHABLE_ENDPOINT)
-}
-
-/// An anonymous client on `endpoint`.
-fn client_at(endpoint: &str) -> MetadataClient {
-    // Building any reqwest client needs the rustls provider the driver runtime installs.
-    crate::runtime::install_crypto_provider();
-    MetadataClient::new(
-        google_cloud_auth::credentials::anonymous::Builder::new().build(),
-        Some(endpoint),
-        crate::rest::client::rest_client("metadata test").unwrap(),
-        crate::test_support::short_timing(),
-    )
+fn client() -> RestClient {
+    RestClient::for_test(crate::test_support::UNREACHABLE_ENDPOINT)
 }
 
 #[test]
@@ -49,7 +37,7 @@ fn a_listing_page_has_entries_and_a_continuation() {
             {"tableReference": {"datasetId": "d", "tableId": "events"}, "type": "VIEW"}
         ]})),
     ]);
-    let client = client_at(&endpoint);
+    let client = RestClient::for_test(&endpoint);
 
     let page = runtime
         .block_on(client.list_datasets(None, "p", 1, "", true))
@@ -82,7 +70,7 @@ fn a_dataset_lookup_decodes_the_name_bigquery_resolved() {
         (serde_json::json!({}), ""),
     ] {
         let (endpoint, captured) = capture_requests(vec![(200, response)]);
-        let client = client_at(&endpoint);
+        let client = RestClient::for_test(&endpoint);
         let dataset = DatasetId {
             project_id: "p",
             dataset_id: "D",
@@ -110,7 +98,7 @@ fn a_dataset_location_lookup_requires_a_location() {
         (serde_json::json!({"location": ""}), Err(())),
     ] {
         let (endpoint, captured) = capture_requests(vec![(200, response)]);
-        let client = client_at(&endpoint);
+        let client = RestClient::for_test(&endpoint);
         let location = runtime.block_on(client.get_dataset_location(None, DATASET));
         captured.join().unwrap();
         match (location, expected) {
@@ -264,7 +252,7 @@ fn a_read_retries_transient_failures_only() {
         let runtime = crate::runtime::new_runtime().unwrap();
         let requests = responses.len();
         let (endpoint, captured) = capture_requests(responses);
-        let client = client_at(&endpoint);
+        let client = RestClient::for_test(&endpoint);
         let status = runtime
             .block_on(client.get_dataset(None, DATASET))
             .err()
@@ -305,10 +293,9 @@ fn a_patch_can_be_cancelled_during_its_backoff() {
 
     let (endpoint, captured) = capture_requests(vec![(503, error_body("backendError", "Backend error."))]);
     let runtime = crate::runtime::new_runtime().unwrap();
-    let client = MetadataClient {
-        delays: RetryDelays::uniform(Schedule::new(Duration::from_secs(3600), Duration::from_secs(3600), 2.0)),
-        ..client_at(&endpoint)
-    };
+    let mut client = RestClient::for_test(&endpoint);
+    let hour = Duration::from_secs(3600);
+    client.timing.service = RetryDelays::uniform(Schedule::new(hour, hour, 2.0));
     let (cancellation, operation) =
         crate::test_support::cancellation::operation(&runtime, crate::clients::ClientState::for_test());
     let (finished, result) = mpsc::channel();
@@ -343,7 +330,7 @@ fn an_unanswered_read_is_named_once() {
     // Every request is read whole and its connection closed without an answer.
     let (endpoint, captured) = capture_requests_responding(attempts, |_| None);
     let runtime = crate::runtime::new_runtime().unwrap();
-    let client = client_at(&endpoint);
+    let client = RestClient::for_test(&endpoint);
     let failure = runtime
         .block_on(client.get_dataset(None, DATASET))
         .expect_err("an unanswered read must fail")
@@ -390,7 +377,7 @@ fn a_table_insert_is_resent_only_after_a_rate_limit() {
         let requests = responses.len();
         responses.push(limited());
         let (endpoint, server) = capture_requests_until_stopped(responses);
-        let answer = runtime.block_on(client_at(&endpoint).insert_table(None, TABLE, &schema));
+        let answer = runtime.block_on(RestClient::for_test(&endpoint).insert_table(None, TABLE, &schema));
         let failure = answer.err().map(|failure| {
             let may_have_applied = failure.may_have_applied();
             (failure.into_error("failed to create p.d.t").status, may_have_applied)
@@ -412,7 +399,7 @@ fn a_write_refused_as_too_large_is_not_explained() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let (endpoint, captured) = capture_requests(vec![(413, serde_json::json!("<!DOCTYPE html>"))]);
     let failure = runtime
-        .block_on(client_at(&endpoint).patch_table_description(None, TABLE, "described"))
+        .block_on(RestClient::for_test(&endpoint).patch_table_description(None, TABLE, "described"))
         .map_err(|failure| failure.into_error("failed to describe p.d.t"))
         .unwrap_err();
     assert_eq!(captured.join().unwrap().len(), 1);

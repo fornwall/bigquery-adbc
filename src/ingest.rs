@@ -17,7 +17,8 @@ use crate::clients::ClientState;
 use crate::error::{error, invalid_state, not_found, with_remedy};
 use crate::identifiers::{ProjectIdentifier, write_quoted_identifier};
 use crate::query::{QueryScope, execute_driver_statement};
-use crate::rest::metadata::{MetadataClient, MetadataError, Table, TableId, TableView};
+use crate::rest::client::RestClient;
+use crate::rest::metadata::{MetadataError, Table, TableId, TableView};
 use crate::rest::model::TableSchema;
 use crate::rest::rejection::service_error;
 use crate::runtime::SharedRuntime;
@@ -262,7 +263,7 @@ struct IngestSchema {
 /// An ingest's resolved target table, with the context and client that reach it.
 struct Target<'a> {
     context: IngestContext<'a>,
-    metadata: MetadataClient,
+    client: &'a RestClient,
     table: TableId<'a>,
     mode: IngestMode,
 }
@@ -273,7 +274,7 @@ impl<'a> Target<'a> {
         let table = resolve_table(context.current_catalog, context.current_schema, options)?;
         Ok(Self {
             context,
-            metadata: context.state.metadata_client(context.runtime)?,
+            client: context.state.rest_client(context.runtime)?,
             table,
             mode: options.mode,
         })
@@ -318,10 +319,10 @@ impl<'a> Target<'a> {
     fn fetch(&self) -> Result<Option<Table>> {
         let Self { context, table, .. } = self;
         // Basic includes the object type, needed to reject views and external tables.
-        match context.runtime.block_on(
-            self.metadata
-                .get_table(Some(context.operation), *table, TableView::Basic),
-        ) {
+        match context
+            .runtime
+            .block_on(self.client.get_table(Some(context.operation), *table, TableView::Basic))
+        {
             Ok(existing) => Ok(Some(existing)),
             Err(source) if source.is_not_found() => Ok(None),
             Err(source) => Err(source.into_error(&format!("failed to inspect BigQuery ingest target {table}"))),
@@ -459,7 +460,7 @@ impl<'a> Target<'a> {
         } = self;
         match context
             .runtime
-            .block_on(self.metadata.insert_table(Some(context.operation), *table, schema))
+            .block_on(self.client.insert_table(Some(context.operation), *table, schema))
         {
             Ok(()) => Ok(true),
             Err(MetadataError::Rejected(status, body)) if status == reqwest::StatusCode::CONFLICT => {

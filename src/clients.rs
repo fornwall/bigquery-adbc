@@ -11,29 +11,20 @@ use crate::config::{ClientConfiguration, DatabaseConfig, ServiceEndpointKind};
 use crate::error::invalid_argument;
 use crate::identifiers::ProjectIdentifier;
 use crate::lock;
-use crate::rest::client::{IdlePools, RestClient, pooled_rest_client, user_agent};
-use crate::rest::jobs::JobClient;
-use crate::rest::metadata::{DatasetId, MetadataClient, MetadataError};
+use crate::rest::client::{IdlePools, RestClient, user_agent};
+use crate::rest::metadata::{DatasetId, MetadataError};
 use crate::rest::retry::Timing;
 use crate::runtime::SharedRuntime;
 use crate::storage_api::StorageClient;
-
-#[derive(Default)]
-struct ClientCache {
-    configuration: OnceLock<Arc<ClientConfiguration>>,
-    metadata: OnceLock<MetadataClient>,
-    /// Transport shared by metadata, jobs and media uploads.
-    rest: OnceLock<RestClient>,
-    jobs: OnceLock<JobClient>,
-    write: OnceLock<StorageClient>,
-}
 
 /// Clients for one immutable database configuration. Changing database options replaces this
 /// state for new connections; existing connections keep their credentials and endpoints.
 pub(crate) struct ClientState {
     settings: DatabaseConfig,
     pub(crate) timing: Timing,
-    cache: ClientCache,
+    configuration: OnceLock<ClientConfiguration>,
+    rest: OnceLock<RestClient>,
+    write: OnceLock<StorageClient>,
     /// The driver's idle REST connection pools, of which the REST transport takes one and to
     /// which it returns; `None` where no database owns the state.
     idle_pools: Option<Arc<IdlePools>>,
@@ -52,57 +43,40 @@ pub(crate) type DatasetKey = (ProjectIdentifier, Arc<str>);
 /// FIFO eviction bounds retained state; lookups scan at most 32 entries.
 const DATASET_LOCATION_CACHE_ENTRIES: usize = 32;
 
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct InitializedClients {
-    pub(crate) configuration: bool,
-    pub(crate) metadata: bool,
-    pub(crate) rest: bool,
-    pub(crate) jobs: bool,
-    pub(crate) write: bool,
-}
-
 impl ClientState {
     pub(crate) fn new(config: &DatabaseConfig, idle_pools: Option<Arc<IdlePools>>, timing: Timing) -> Arc<Self> {
         Arc::new(Self {
             settings: config.clone(),
             timing,
-            cache: ClientCache::default(),
+            configuration: OnceLock::new(),
+            rest: OnceLock::new(),
+            write: OnceLock::new(),
             idle_pools,
             storage_read_disabled: Mutex::default(),
             dataset_locations: Mutex::default(),
         })
     }
 
-    pub(crate) fn configuration(&self, runtime: &SharedRuntime) -> Result<Arc<ClientConfiguration>> {
-        // Credential construction may read a JSON file or discover Application Default
-        // Credentials. Build outside the OnceLock so a concurrent cancellation can initialize its
-        // job transport without waiting on this builder.
-        cached(&self.cache.configuration, || {
+    pub(crate) fn configuration(&self, runtime: &SharedRuntime) -> Result<&ClientConfiguration> {
+        // Building reads files and can take long, so not under the lock of `OnceLock::get_or_init`:
+        // a concurrent cancellation would wait for it.
+        cached(&self.configuration, || {
             let _runtime_guard = runtime.enter();
-            ClientConfiguration::build(&self.settings).map(Arc::new)
+            ClientConfiguration::build(&self.settings)
         })
     }
 
-    pub(crate) fn metadata_client(&self, runtime: &SharedRuntime) -> Result<MetadataClient> {
-        cached(&self.cache.metadata, || {
+    pub(crate) fn rest_client(&self, runtime: &SharedRuntime) -> Result<&RestClient> {
+        cached(&self.rest, || {
             let configuration = self.configuration(runtime)?;
-            Ok(MetadataClient::new(
+            let client = RestClient::new(
                 configuration.credentials.clone(),
-                configuration.endpoints.get(ServiceEndpointKind::BigQuery),
-                self.rest_client()?,
+                configuration.endpoints.bigquery(),
+                &self.user_agent(),
+                self.idle_pools.as_ref(),
                 self.timing,
-            ))
-        })
-    }
-
-    /// Reuses one TLS configuration and connection pool for all REST operations. Per-request
-    /// deadlines in `rest::request` let media uploads use the same pool.
-    pub(crate) fn rest_client(&self) -> Result<RestClient> {
-        cached(&self.cache.rest, || {
-            Ok(
-                pooled_rest_client("direct REST transport", &self.user_agent(), self.idle_pools.as_ref())?
-                    .with_unauthenticated_remedy(unauthenticated_remedy(&self.settings)),
-            )
+            )?;
+            Ok(client.with_unauthenticated_remedy(unauthenticated_remedy(&self.settings)))
         })
     }
 
@@ -110,24 +84,12 @@ impl ClientState {
         user_agent(self.settings.user_agent.as_deref())
     }
 
-    pub(crate) fn rest_job_client(&self, runtime: &SharedRuntime) -> Result<JobClient> {
-        cached(&self.cache.jobs, || {
-            let configuration = self.configuration(runtime)?;
-            Ok(JobClient::new(
-                configuration.credentials.clone(),
-                configuration.endpoints.get(ServiceEndpointKind::BigQuery),
-                self.rest_client()?,
-                self.timing,
-            ))
-        })
-    }
-
     pub(crate) async fn write_client(&self, runtime: &SharedRuntime) -> Result<StorageClient> {
-        if let Some(client) = self.cache.write.get() {
+        if let Some(client) = self.write.get() {
             return Ok(client.clone());
         }
         let client = self.read_client(runtime).await?;
-        Ok(self.cache.write.get_or_init(|| client).clone())
+        Ok(self.write.get_or_init(|| client).clone())
     }
 
     /// A connection owned by one result, including its session creation and resumed streams.
@@ -206,20 +168,10 @@ impl ClientState {
             project_id: dataset.0.as_str(),
             dataset_id: &dataset.1,
         };
-        let metadata = self.metadata_client(runtime)?;
-        let location = Arc::<str>::from(metadata.get_dataset_location(operation, id).await?);
+        let client = self.rest_client(runtime)?;
+        let location = Arc::<str>::from(client.get_dataset_location(operation, id).await?);
         self.remember_dataset_location(dataset.clone(), location.clone());
         Ok(location)
-    }
-
-    pub(crate) fn initialized_clients(&self) -> InitializedClients {
-        InitializedClients {
-            configuration: self.cache.configuration.get().is_some(),
-            metadata: self.cache.metadata.get().is_some(),
-            rest: self.cache.rest.get().is_some(),
-            jobs: self.cache.jobs.get().is_some(),
-            write: self.cache.write.get().is_some(),
-        }
     }
 
     /// Anonymous credentials and unreachable endpoints keep incidental work, such as background
@@ -246,12 +198,12 @@ impl ClientState {
 
 /// The cell's value, built if it has none. A failure is not cached, so the next caller tries again;
 /// a build that loses a race is dropped. `OnceLock::get_or_try_init` is unstable.
-fn cached<T: Clone>(cell: &OnceLock<T>, build: impl FnOnce() -> Result<T>) -> Result<T> {
+fn cached<T>(cell: &OnceLock<T>, build: impl FnOnce() -> Result<T>) -> Result<&T> {
     if let Some(value) = cell.get() {
-        return Ok(value.clone());
+        return Ok(value);
     }
     let value = build()?;
-    Ok(cell.get_or_init(|| value).clone())
+    Ok(cell.get_or_init(|| value))
 }
 
 /// The remedy for an HTTP 401 under the two credential types that never mint a token, where the
@@ -307,8 +259,7 @@ impl std::fmt::Debug for ClientState {
         formatter
             .debug_struct("ClientState")
             .field("settings", &self.settings)
-            .field("initialized", &self.initialized_clients())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -397,7 +348,7 @@ mod tests {
                 execution_principal: None,
                 endpoints: ServiceEndpoints::default(),
             };
-            state.cache.configuration.set(Arc::new(configuration)).unwrap();
+            state.configuration.set(configuration).unwrap();
             let (cancellation, operation) = operation(&runtime, state.clone());
             runtime.spawn(async move {
                 asked.notified().await;

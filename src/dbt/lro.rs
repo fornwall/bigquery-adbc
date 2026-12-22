@@ -4,7 +4,6 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use adbc_core::error::{Error, Result, Status};
-use google_cloud_auth::credentials::Credentials;
 use serde_json::Value as JsonValue;
 use tokio::time::Instant;
 
@@ -15,8 +14,8 @@ use crate::options::BigQueryStatementOption;
 use crate::rest::client::RestClient;
 use crate::rest::escape_resource_path;
 use crate::rest::json::decode_json;
-use crate::rest::request::{Request, Submission, send, submit};
-use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, Timing, classify};
+use crate::rest::request::{Request, Submission};
+use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, classify};
 
 #[cfg(test)]
 mod tests;
@@ -85,8 +84,7 @@ pub(super) enum Delivery {
 /// A cancellable poll loop and shared client for one regional service.
 pub(super) struct LroPoller<'a> {
     operation: &'a Operation,
-    credentials: &'a Credentials,
-    http: RestClient,
+    client: &'a RestClient,
     /// The regional host every URL is built on, without its trailing slash.
     pub(super) endpoint: String,
     backoff: PollBackoff,
@@ -94,28 +92,23 @@ pub(super) struct LroPoller<'a> {
     what: &'a str,
     /// The submitted resource, once the submission response names it.
     pub(super) name: Option<String>,
-    timing: Timing,
 }
 
 impl<'a> LroPoller<'a> {
     pub(super) fn new(
         operation: &'a Operation,
-        credentials: &'a Credentials,
-        http: RestClient,
+        client: &'a RestClient,
         endpoint: String,
         what: &'a str,
         backoff: PollBackoff,
-        timing: Timing,
     ) -> Self {
         Self {
             operation,
-            credentials,
-            http,
+            client,
             endpoint,
             backoff,
             what,
             name: None,
-            timing,
         }
     }
 
@@ -203,7 +196,7 @@ impl<'a> LroPoller<'a> {
                     "resending a request after transient failure {failures}: {}",
                     failure.message
                 );
-                let delay = self.timing.service.delay(class, failures);
+                let delay = self.client.timing.service.delay(class, failures);
                 let wake = Instant::now() + delay;
                 let wake = self.backoff.deadline.map_or(wake, |deadline| wake.min(deadline));
                 self.operation.wait(tokio::time::sleep_until(wake)).await?;
@@ -231,7 +224,7 @@ impl<'a> LroPoller<'a> {
             Delivery::Idempotent => request,
             Delivery::Deduplicated | Delivery::Once => request.run_to_answer(),
         };
-        let Submission { answer, sent } = submit(Some(self.operation), self.credentials, &self.http, request).await;
+        let Submission { answer, sent } = self.client.submit(Some(self.operation), request).await;
         (sent, Self::decode(context, answer))
     }
 
@@ -297,12 +290,12 @@ impl<'a> LroPoller<'a> {
                 Err(rejected) => rejected,
             };
             transient += 1;
-            let spent = transient >= MAX_ATTEMPTS && started.elapsed() >= self.timing.outage;
+            let spent = transient >= MAX_ATTEMPTS && started.elapsed() >= self.client.timing.outage;
             if class == RetryClass::Final || spent {
                 return Err(self.left_running(failure));
             }
             quota = match class {
-                RetryClass::RateLimited => self.timing.poll.delay(RetryClass::RateLimited, transient),
+                RetryClass::RateLimited => self.client.timing.poll.delay(RetryClass::RateLimited, transient),
                 _ => Duration::ZERO,
             };
             diag!(
@@ -323,7 +316,7 @@ impl<'a> LroPoller<'a> {
             let mut failures = 0;
             loop {
                 let request = Request::post_json(url, &b"{}"[..], &context);
-                let answer = send(None, self.credentials, &self.http, request).await;
+                let answer = self.client.send(None, request).await;
                 let Err((class, failure)) = classify(answer, "") else {
                     return None;
                 };
@@ -331,7 +324,7 @@ impl<'a> LroPoller<'a> {
                 if class == RetryClass::Final || failures >= MAX_ATTEMPTS {
                     return Some(failure.message);
                 }
-                tokio::time::sleep(self.timing.prompt.delay(class, failures)).await;
+                tokio::time::sleep(self.client.timing.prompt.delay(class, failures)).await;
             }
         };
         let detail = match tokio::time::timeout(REMOTE_CANCEL_TIMEOUT, Box::pin(stop)).await {

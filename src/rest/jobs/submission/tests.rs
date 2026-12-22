@@ -14,7 +14,8 @@ use serde_json::{Value as JsonValue, json};
 use super::{JOB_SEARCH_CLOCK_SKEW, JOB_SEARCH_TIMEOUT, JobRequest, QueryAnswer, SubmittedJob};
 use crate::cancellation::{Cancellation, OperationCancelHandle};
 use crate::error::{DETAIL_JOB_ID, JobVerdict, job_verdict};
-use crate::rest::jobs::{JobClient, JobReference};
+use crate::rest::client::RestClient;
+use crate::rest::jobs::JobReference;
 use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::cancellation::{job_client, operation_at};
 use crate::test_support::errors::assert_detail;
@@ -172,12 +173,12 @@ fn insert(endpoint: &str, location: Option<&str>) -> Result<SubmittedJob> {
 
 fn insert_with(
     runtime: &crate::runtime::SharedRuntime,
-    client: &JobClient,
+    client: &RestClient,
     endpoint: &str,
     location: Option<&str>,
 ) -> Result<SubmittedJob> {
     let (cancellation, operation) = operation_at(runtime, endpoint);
-    let answer = runtime.block_on(client.insert(Some(&operation), request(location), "query"));
+    let answer = runtime.block_on(client.insert_job(Some(&operation), request(location), "query"));
     let _ = OperationCancelHandle(cancellation).try_cancel();
     answer
 }
@@ -379,7 +380,7 @@ fn a_project_number_resolves_to_its_id() {
         let script = Script::new(steps);
         let (runtime, client) = job_client(&script.endpoint);
         let request = request_in("123456789", None);
-        let (reference, _) = runtime.block_on(client.insert(None, request, "query")).unwrap();
+        let (reference, _) = runtime.block_on(client.insert_job(None, request, "query")).unwrap();
         assert_eq!(reference.project_id, "domain:canonical");
         script.played();
     }
@@ -592,7 +593,7 @@ fn a_rejection_names_the_table_the_job_writes() {
     let script = Script::new(vec![(1, "POST", refused(400, "invalid", "Bad table"))]);
     let (runtime, client) = job_client(&script.endpoint);
     let request = request(Some("EU")).writing("p.d.t");
-    let failure = runtime.block_on(client.insert(None, request, "copy")).unwrap_err();
+    let failure = runtime.block_on(client.insert_job(None, request, "copy")).unwrap_err();
     assert_eq!(
         failure.message,
         "BigQuery rejected the copy job billing/project:EU.job-a into p.d.t: invalid: Bad table (HTTP 400)"
@@ -604,10 +605,8 @@ fn a_rejection_names_the_table_the_job_writes() {
 #[test]
 fn an_unauthenticated_submission_created_no_job() {
     let script = Script::new(vec![(1, "POST", refused(401, "authError", "expired"))]);
-    let (runtime, mut client) = job_client(&script.endpoint);
-    client.http = client
-        .http
-        .with_unauthenticated_remedy(Some("set a fresh token".to_owned()));
+    let (runtime, client) = job_client(&script.endpoint);
+    let client = client.with_unauthenticated_remedy(Some("set a fresh token".to_owned()));
     let failure = insert_with(&runtime, &client, &script.endpoint, None).unwrap_err();
     assert_eq!(failure.status, Status::Unauthenticated);
     assert!(failure.message.contains("set a fresh token"), "{}", failure.message);
@@ -651,17 +650,13 @@ where
 fn minting_client(
     endpoint: &str,
     mint: impl Fn(usize) -> std::result::Result<(), CredentialsError> + Send + Sync + 'static,
-) -> (JobClient, Arc<AtomicUsize>) {
+) -> (RestClient, Arc<AtomicUsize>) {
     let requests = Arc::<AtomicUsize>::default();
     let credentials = Credentials::from(Minting {
         requests: requests.clone(),
         mint,
     });
-    let client = JobClient {
-        credentials,
-        ..JobClient::for_test(endpoint)
-    };
-    (client, requests)
+    (RestClient::for_test_with(credentials, endpoint), requests)
 }
 
 /// The failure of a token service that is unavailable, which is worth a retry.
@@ -685,7 +680,7 @@ fn an_attempt_that_was_not_sent_created_nothing() {
             assert_eq!(failure.status, Status::IO, "{}", failure.message);
         }
     };
-    let query = |runtime: &crate::runtime::SharedRuntime, client: &JobClient| {
+    let query = |runtime: &crate::runtime::SharedRuntime, client: &RestClient| {
         runtime
             .block_on(client.query(None, "p", Bytes::from_static(b"{}")))
             .unwrap_err()
@@ -765,7 +760,7 @@ fn a_job_submitted_while_cancelling_is_cancelled() {
         let (cancellation, operation) = operation_at(&runtime, &script.endpoint);
         submitting.send(cancellation).unwrap();
         let failure = runtime
-            .block_on(client.insert(Some(&operation), request(location), "query"))
+            .block_on(client.insert_job(Some(&operation), request(location), "query"))
             .unwrap_err();
         assert_eq!(failure.status, Status::Cancelled);
         returning.send(()).unwrap();
@@ -792,7 +787,7 @@ fn a_cancelled_submission_is_not_sent() {
             });
             for _ in 0..2 {
                 let failure = runtime
-                    .block_on(client.insert(Some(&operation), request(location), "query"))
+                    .block_on(client.insert_job(Some(&operation), request(location), "query"))
                     .unwrap_err();
                 assert_eq!(failure.status, Status::Cancelled);
             }
@@ -912,10 +907,10 @@ fn the_search_for_a_job_ends_at_its_deadline() {
             }
         },
     );
-    let client = JobClient::for_test(&script.endpoint);
+    let client = RestClient::for_test(&script.endpoint);
     crate::test_support::block_on_paused_clock(async {
         let started = tokio::time::Instant::now();
-        let mut insertion = std::pin::pin!(client.insert(None, request(None), "query"));
+        let mut insertion = std::pin::pin!(client.insert_job(None, request(None), "query"));
         let failure = loop {
             tokio::select! {
                 biased;

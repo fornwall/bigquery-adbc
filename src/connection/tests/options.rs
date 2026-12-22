@@ -108,10 +108,6 @@ fn an_unchanged_namespace_sends_no_request() {
 
         set_option(&mut connection, option.clone(), value);
 
-        assert!(
-            !connection.context.state.initialized_clients().metadata,
-            "{option:?} = {value:?}"
-        );
         assert!(requests.join().unwrap().is_empty(), "{option:?}");
     }
 }
@@ -139,7 +135,6 @@ fn a_changed_current_namespace_is_validated_once() {
         set_option(&mut connection, option.clone(), value);
 
         assert_eq!(option_string(&connection, option), value);
-        assert!(connection.context.state.initialized_clients().metadata);
         let requests = requests.served(1);
         assert_eq!(requests[0].path(), path);
     }

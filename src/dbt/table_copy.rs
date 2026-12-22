@@ -58,9 +58,9 @@ impl TableCopyOptions {
             let request =
                 JobRequest::new(reference, &configuration, "the BigQuery table copy job")?.writing(destination.id());
             context.runtime.block_on(async {
-                let client = context.state.rest_job_client(&context.runtime)?;
-                let (reference, body) = client.insert(Some(operation), request, WHAT).await?;
-                let job = wait_for_submitted(&client, operation, &reference, &body, WHAT).await?;
+                let client = context.state.rest_client(&context.runtime)?;
+                let (reference, body) = client.insert_job(Some(operation), request, WHAT).await?;
+                let job = wait_for_submitted(client, operation, &reference, &body, WHAT).await?;
                 Ok(OptionOnlyOutcome::job(job.copied_rows(), reference.job_id))
             })
         })

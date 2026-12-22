@@ -4,19 +4,16 @@
 //! [`JobRequest`], and decode only the response fields they need, so a copy job does not link
 //! every other job model.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use adbc_core::error::{Result, Status};
-use google_cloud_auth::credentials::Credentials;
 
 use crate::cancellation::{self, Operation};
 use crate::diag::diag;
 use crate::error::{failure_reason, job_name, with_remedy};
 use crate::rest::client::RestClient;
-use crate::rest::projects_prefix;
-use crate::rest::request::{Request, send};
-use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, RetryDelays, Timing, classify, retryable_failure};
+use crate::rest::request::Request;
+use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, RetryDelays, classify, retryable_failure};
 use crate::rest::{append_parameter, escape_url_component};
 
 mod reference;
@@ -27,13 +24,13 @@ pub(crate) use submission::{JobRequest, QueryAnswer, existing_job, may_still_run
 
 /// The server-side wait for a query whose job reference is already registered.
 ///
-/// Sent by [`JobClient::query_results_url`]. Initial `jobs.query` submission waits up to ten
+/// Sent by [`RestClient::query_results_url`]. Initial `jobs.query` submission waits up to ten
 /// seconds for inline results. This completion wait must stay below the REST
 /// client's 60 s response-header timeout; `crate::query::wait`'s poll floor assumes this
 /// value.
 pub(crate) const QUERY_COMPLETION_WAIT_MS: u32 = 45_000;
 
-/// Which read of a query's results one [`JobClient::get_query_results`] call is.
+/// Which read of a query's results one [`RestClient::get_query_results`] call is.
 ///
 /// Rendered into "failed to get the BigQuery {read}".
 #[derive(Clone, Copy, Debug)]
@@ -69,7 +66,7 @@ const JOB_VERDICT_REASONS: [&str; 7] = [
 /// Attempts to fetch a job that may exist: one BigQuery accepted can take a moment to appear.
 pub(crate) const MAX_LOOKUP_ATTEMPTS: u32 = 3;
 
-/// The failed requests of one wait for a job to finish. See [`Timing::outage`].
+/// The failed requests of one wait for a job to finish. See [`Timing::outage`](crate::rest::retry::Timing::outage).
 pub(crate) struct WaitOutage {
     limit: Duration,
     since: Option<tokio::time::Instant>,
@@ -120,31 +117,8 @@ impl WaitOutage {
     }
 }
 
-/// A database-scoped transport for BigQuery's job collection.
-#[derive(Clone)]
-pub(crate) struct JobClient {
-    credentials: Credentials,
-    http: RestClient,
-    /// The prefix every job URL is built on. See [`projects_prefix`].
-    projects: Arc<str>,
-    pub(crate) timing: Timing,
-}
-
-impl JobClient {
-    pub(crate) fn new(
-        credentials: Credentials,
-        configured_endpoint: Option<&str>,
-        http: RestClient,
-        timing: Timing,
-    ) -> Self {
-        Self {
-            credentials,
-            http,
-            projects: projects_prefix(configured_endpoint),
-            timing,
-        }
-    }
-
+/// BigQuery's job collection.
+impl RestClient {
     /// How long to wait before running a failed job's SQL again, after `reissues` earlier reruns.
     pub(crate) fn reissue_delay(&self, reissues: u32) -> Duration {
         self.timing.service.delay(RetryClass::RateLimited, reissues + 1)
@@ -196,8 +170,8 @@ impl JobClient {
     }
 
     /// Polls one job. A failed read says nothing about the job and a 404 means it is not yet
-    /// visible, so both are retried on [`Timing::poll`].
-    pub(crate) async fn poll(
+    /// visible, so both are retried on [`Timing::poll`](crate::rest::retry::Timing::poll).
+    pub(crate) async fn poll_job(
         &self,
         operation: Option<&Operation>,
         reference: &JobReference,
@@ -232,7 +206,7 @@ impl JobClient {
 
     /// Requests cancellation of one exact job, ungated: a remote cancel is issued because the
     /// local operation was cancelled, so that same signal cannot stop it.
-    pub(crate) async fn cancel(&self, reference: &JobReference, what: &str) -> Result<()> {
+    pub(crate) async fn cancel_job(&self, reference: &JobReference, what: &str) -> Result<()> {
         let url = self.job_url(reference, "/cancel");
         let send_context = format!("cancel the BigQuery {what} job");
         let error_context = format!("failed to {send_context}");
@@ -258,7 +232,7 @@ impl JobClient {
         for attempt in 1..=plan.attempts {
             let attempted = request();
             let url = attempted.url;
-            let response = send(operation, &self.credentials, &self.http, attempted).await;
+            let response = self.send(operation, attempted).await;
             let (rejected, failure) = match classify(response, plan.error_context) {
                 Ok(body) => return Ok(body),
                 Err(rejected) => rejected,
@@ -317,7 +291,7 @@ impl JobClient {
     }
 }
 
-/// Parameters of one [`JobClient::retrying`] loop.
+/// Parameters of one [`RestClient::retrying`] loop.
 struct Retry<'a> {
     /// Total attempts, including the first.
     attempts: u32,

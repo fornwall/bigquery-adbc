@@ -18,10 +18,10 @@ use crate::options::BigQueryStatementOption;
 use crate::query::{QualifiedTableName, StatementQueryOptions};
 use crate::rest::client::RestClient;
 use crate::rest::escape_url_component;
-use crate::rest::jobs::{JobClient, JobReference, JobRequest, duplicate, existing_job};
+use crate::rest::jobs::{JobReference, JobRequest, duplicate, existing_job};
 use crate::rest::metadata::TableId;
 use crate::rest::model::TableSchema;
-use crate::rest::request::{Request, submit};
+use crate::rest::request::Request;
 use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, classify};
 use crate::rest::upload::multipart_related_file;
 use crate::statement::OptionOnlyOutcome;
@@ -122,13 +122,9 @@ impl CsvSeedOptions {
                 Ok(Request::post_media(&url, &content_type, body, &context))
             };
 
-            let upload = execution.state.rest_client()?;
-            let jobs = execution.state.rest_job_client(&execution.runtime)?;
             let loaded = execution.runtime.block_on(submit_csv_load(
                 operation,
-                &configuration.credentials,
-                &upload,
-                &jobs,
+                execution.state.rest_client(&execution.runtime)?,
                 &mut upload_request,
                 request.reference(),
                 &job,
@@ -178,9 +174,7 @@ fn open_seed(path: &str) -> Result<(std::fs::File, u64)> {
 /// names it.
 async fn submit_csv_load<'r>(
     operation: &Operation,
-    credentials: &google_cloud_auth::credentials::Credentials,
-    upload: &RestClient,
-    jobs: &JobClient,
+    client: &RestClient,
     upload_request: &mut dyn FnMut() -> Result<Request<'r>>,
     requested: &JobReference,
     job: &str,
@@ -194,7 +188,7 @@ async fn submit_csv_load<'r>(
             Err(failure) => break (failure, false),
         };
         let context = request.context;
-        let submission = submit(Some(operation), credentials, upload, request).await;
+        let submission = client.submit(Some(operation), request).await;
         let may_have_created = submission.may_have_created();
         let answer = submission.answer;
         // A 409 naming this job says an earlier attempt created it. Any other creates no job:
@@ -216,7 +210,7 @@ async fn submit_csv_load<'r>(
             answer => match classify(answer, if may_exist { &failed } else { &rejected }) {
                 Ok(body) => {
                     cancellation::register_job(Some(operation), requested, false)?;
-                    return wait_for_submitted(jobs, operation, requested, &body, WHAT).await;
+                    return wait_for_submitted(client, operation, requested, &body, WHAT).await;
                 }
                 Err(rejected) => rejected,
             },
@@ -232,7 +226,8 @@ async fn submit_csv_load<'r>(
              ({:?})",
             failure.status
         );
-        if let Err(cancelled) = cancellation::sleep(Some(operation), jobs.timing.service.delay(class, attempt)).await {
+        if let Err(cancelled) = cancellation::sleep(Some(operation), client.timing.service.delay(class, attempt)).await
+        {
             break (cancelled, false);
         }
     };
@@ -241,8 +236,8 @@ async fn submit_csv_load<'r>(
     }
     // A cancelled upload may still have created the job, which registering it then cancels.
     cancellation::register_job(Some(operation), requested, false)?;
-    let recovered = jobs.recover(Some(operation), requested, WHAT, failure).await?;
-    wait_for_submitted(jobs, operation, requested, &recovered, WHAT).await
+    let recovered = client.recover_job(Some(operation), requested, WHAT, failure).await?;
+    wait_for_submitted(client, operation, requested, &recovered, WHAT).await
 }
 
 fn build_load_request(

@@ -16,7 +16,8 @@ use serde::de::IgnoredAny;
 use crate::cancellation::Operation;
 use crate::diag::diag;
 use crate::error::{job_name, with_job_link};
-use crate::rest::jobs::{JobClient, JobReference};
+use crate::rest::client::RestClient;
+use crate::rest::jobs::JobReference;
 use crate::rest::json::decode_json;
 
 use super::response::QueryMetadata;
@@ -48,7 +49,7 @@ pub(super) fn may_end_transaction(sql: &str) -> bool {
 /// Only scripts and procedures need `jobs.list`. Inspection failures must not turn a completed
 /// statement into a failed one that callers might replay; only cancellation propagates.
 pub(super) async fn ended_transaction(
-    client: &JobClient,
+    client: &RestClient,
     operation: Option<&Operation>,
     metadata: &QueryMetadata,
 ) -> Result<Option<bool>> {
@@ -64,7 +65,7 @@ pub(super) async fn ended_transaction(
 }
 
 async fn script_ended_transaction(
-    client: &JobClient,
+    client: &RestClient,
     operation: Option<&Operation>,
     script: &JobReference,
 ) -> Result<Option<bool>> {

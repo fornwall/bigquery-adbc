@@ -141,6 +141,15 @@ pub(crate) struct Timing {
     /// How long a caller waits for its session to end. The job keeps running after that, but no
     /// caller needs its answer, and it queues behind whatever the session is still running.
     pub(crate) session_end: Duration,
+    /// Covers connection setup through the last response byte for control-plane requests. For query
+    /// results, bounds the wait for response headers and each gap between response-body bytes
+    /// instead. Must exceed the server's wait,
+    /// [`QUERY_COMPLETION_WAIT_MS`](crate::rest::jobs::QUERY_COMPLETION_WAIT_MS).
+    pub(crate) request: Duration,
+    /// Bounds gaps between upload frames and the wait for response headers after the last frame.
+    /// Gigabyte CSV seeds need no whole-request deadline; reqwest's read timeout ignores body
+    /// progress.
+    pub(crate) upload_progress: Duration,
 }
 
 impl Default for Timing {
@@ -162,6 +171,8 @@ impl Default for Timing {
             },
             outage: Duration::from_secs(600),
             session_end: Duration::from_secs(10),
+            request: Duration::from_secs(60),
+            upload_progress: Duration::from_secs(120),
         }
     }
 }

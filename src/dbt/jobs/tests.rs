@@ -10,7 +10,8 @@ use super::{LoadOrCopyJob, decode_polled_job, decode_resolved_job, wait_for_subm
 use crate::cancellation::{Operation, OperationCancelHandle};
 use crate::error::{DETAIL_JOB_ERROR_REASON, DETAIL_JOB_ID};
 use crate::options::BigQueryStatementOption as Key;
-use crate::rest::jobs::{JobClient, JobReference};
+use crate::rest::client::RestClient;
+use crate::rest::jobs::JobReference;
 use crate::rest::retry::MAX_ATTEMPTS;
 use crate::runtime::SharedRuntime;
 use crate::test_support::UNREACHABLE_ENDPOINT;
@@ -33,7 +34,7 @@ fn requested() -> JobReference {
 /// Waits for [`requested`], whose submission was answered with `status`.
 fn wait(
     runtime: &SharedRuntime,
-    client: &JobClient,
+    client: &RestClient,
     operation: &Operation,
     status: &JsonValue,
 ) -> Result<LoadOrCopyJob> {

@@ -17,7 +17,6 @@ use crate::config::ServiceEndpointKind;
 use crate::identifiers::ProjectIdentifier;
 use crate::options::QueryPriority;
 use crate::query::StatementQueryOptions;
-use crate::rest::client::rest_client;
 use crate::runtime::{SharedRuntime, new_runtime, new_runtime_with_result_conversion_concurrency};
 use crate::test_support::cancellation::job_client;
 use crate::test_support::errors::assert_failure;
@@ -55,10 +54,10 @@ pub(in crate::query) fn plan(options: StatementQueryOptions) -> QueryPlan {
     plan_at(options, Some("EU"))
 }
 
-fn client_with_one_result_worker(endpoint: &str) -> (SharedRuntime, JobClient) {
+fn client_with_one_result_worker(endpoint: &str) -> (SharedRuntime, RestClient) {
     (
         new_runtime_with_result_conversion_concurrency(1).unwrap(),
-        JobClient::for_test(endpoint),
+        RestClient::for_test(endpoint),
     )
 }
 
@@ -70,13 +69,13 @@ fn job_id(plan: &QueryPlan) -> &str {
     }
 }
 
-fn complete(runtime: &SharedRuntime, client: &JobClient, plan: QueryPlan) -> Result<CompletedQuery> {
+fn complete(runtime: &SharedRuntime, client: &RestClient, plan: QueryPlan) -> Result<CompletedQuery> {
     complete_reporting(runtime, client, plan, None, &ExecutionProgress::default())
 }
 
 fn complete_reporting(
     runtime: &SharedRuntime,
-    client: &JobClient,
+    client: &RestClient,
     mut plan: QueryPlan,
     operation: Option<&Operation>,
     progress: &ExecutionProgress,

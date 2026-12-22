@@ -121,9 +121,7 @@ impl QueryResultFixture {
             ..Default::default()
         };
         let state = ClientState::new(&config, None, Timing::default());
-        state
-            .rest_job_client(&runtime)
-            .expect("the anonymous client initializes");
+        state.rest_client(&runtime).expect("the anonymous client initializes");
         Self {
             body: Bytes::from(body),
             cancellation: Cancellation::new(runtime.clone(), state.clone(), "benchmark"),
@@ -158,7 +156,7 @@ impl QueryResultFixture {
     pub fn job_client(&self) -> impl Clone {
         self.execution
             .state
-            .rest_job_client(&self.execution.runtime)
+            .rest_client(&self.execution.runtime)
             .expect("the benchmark job client initializes")
     }
 

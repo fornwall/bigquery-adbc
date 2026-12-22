@@ -31,6 +31,7 @@ pub(crate) fn short_timing() -> Timing {
         poll: delays,
         outage: Duration::ZERO,
         session_end: Duration::from_secs(3),
+        ..Timing::default()
     }
 }
 

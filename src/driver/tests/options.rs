@@ -239,7 +239,7 @@ fn option_statuses_are_specific() {
 /// database's clients, and text a header cannot carry is refused without being echoed.
 #[test]
 fn the_user_agent_option_extends_the_drivers_own() {
-    use crate::rest::request::{Request, send};
+    use crate::rest::request::Request;
 
     const OPTION: Key = Key::UserAgent;
 
@@ -254,16 +254,11 @@ fn the_user_agent_option_extends_the_drivers_own() {
     assert_string_option(&database, OPTION, Some("my-app/1.0 (team data)"));
 
     let (endpoint, captured) = crate::test_support::http::capture_requests(vec![ok(serde_json::json!({}))]);
-    let credentials = google_cloud_auth::credentials::anonymous::Builder::new().build();
-    let client = database.clients().rest_client().unwrap();
+    set_option(&mut database, Key::AuthenticationType, AuthenticationType::Anonymous);
+    let client = database.clients().rest_client(&database.runtime).unwrap();
     database
         .runtime
-        .block_on(send(
-            None,
-            &credentials,
-            &client,
-            Request::get(&format!("{endpoint}/agent"), "describe it"),
-        ))
+        .block_on(client.send(None, Request::get(&format!("{endpoint}/agent"), "describe it")))
         .unwrap();
     assert_eq!(
         captured.join().unwrap()[0].header("user-agent"),

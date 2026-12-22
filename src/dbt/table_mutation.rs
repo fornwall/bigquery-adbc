@@ -51,7 +51,7 @@ impl TableMutationOptions {
     pub(crate) fn execute(&self, statement: &DbtExecution<'_>, operation: &Operation) -> Result<OptionOnlyOutcome> {
         let table = statement.destination_table(DbtOperation::TableMutation)?.id();
         let context = statement.context;
-        let client = context.state.metadata_client(&context.runtime)?;
+        let client = context.state.rest_client(&context.runtime)?;
         context.runtime.block_on(async {
             if self.descriptions.is_some() || self.policy_tags.is_some() {
                 let metadata = client

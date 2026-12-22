@@ -2,10 +2,7 @@
 //!
 //! [`document`] decodes the responses.
 
-use std::sync::Arc;
-
 use adbc_core::error::{Error, Result};
-use google_cloud_auth::credentials::Credentials;
 
 use super::model::{DatasetReference, TableReference, TableSchema};
 use crate::cancellation::{self, Operation};
@@ -14,9 +11,9 @@ use crate::error::{invalid_data, named};
 use crate::rest::client::RestClient;
 use crate::rest::json::encode_json;
 use crate::rest::rejection::{precondition_error, service_error, service_failure};
-use crate::rest::request::{Request, refused, submit};
-use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, RetryDelays, Timing, retry_class};
-use crate::rest::{append_parameter, escape_url_component, projects_prefix};
+use crate::rest::request::{Request, refused};
+use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, retry_class};
+use crate::rest::{append_parameter, escape_url_component};
 
 mod document;
 
@@ -210,7 +207,7 @@ impl From<Error> for MetadataError {
 
 type MetadataResult<T> = std::result::Result<T, MetadataError>;
 
-/// One request [`MetadataClient::send_with_retry`] sends, and may resend.
+/// One request [`RestClient::send_with_retry`] sends, and may resend.
 #[derive(Clone, Copy)]
 enum Call<'a> {
     Get,
@@ -237,34 +234,8 @@ impl Call<'_> {
     }
 }
 
-/// The transport for the driver's table and dataset requests. Clones are cheap and share one
-/// connection pool.
-#[derive(Clone)]
-pub(crate) struct MetadataClient {
-    http: RestClient,
-    credentials: Credentials,
-    /// The prefix every metadata URL is built on. See [`projects_prefix`].
-    projects: Arc<str>,
-    /// The backoff between attempts. See [`Timing::service`].
-    delays: RetryDelays,
-}
-
-impl MetadataClient {
-    /// Builds the client for one database's credentials and endpoint.
-    pub(crate) fn new(
-        credentials: Credentials,
-        configured_endpoint: Option<&str>,
-        http: RestClient,
-        timing: Timing,
-    ) -> Self {
-        Self {
-            http,
-            credentials,
-            projects: projects_prefix(configured_endpoint),
-            delays: timing.service,
-        }
-    }
-
+/// BigQuery's datasets and tables.
+impl RestClient {
     fn dataset_url(&self, dataset: DatasetId<'_>) -> String {
         format!(
             "{}/{}/datasets/{}",
@@ -349,7 +320,7 @@ impl MetadataClient {
 
     /// Backs off before `round` + 1 of a read-modify-write the caller repeats itself.
     pub(crate) async fn back_off(&self, operation: &Operation, round: u32) -> Result<()> {
-        let delay = self.delays.delay(RetryClass::Transient, round);
+        let delay = self.timing.service.delay(RetryClass::Transient, round);
         cancellation::sleep(Some(operation), delay).await
     }
 
@@ -375,7 +346,7 @@ impl MetadataClient {
                 Call::Patch { etag, body } => Request::patch(url, etag, body.clone(), ""),
                 Call::Create { body } => Request::post_json(url, body.clone(), ""),
             };
-            let submission = submit(operation, &self.credentials, &self.http, request).await;
+            let submission = self.submit(operation, request).await;
             may_have_applied |= submission.may_have_created();
             let (cause, class, failure) = match submission.answer {
                 Ok((status, body)) if status.is_success() => return Ok(body),
@@ -408,7 +379,7 @@ impl MetadataClient {
                 Debug,
                 "resending a BigQuery metadata request to {url} after attempt {attempt} ({cause:?})"
             );
-            cancellation::sleep(operation, self.delays.delay(class, attempt))
+            cancellation::sleep(operation, self.timing.service.delay(class, attempt))
                 .await
                 .map_err(|error| MetadataError::Failed {
                     error,

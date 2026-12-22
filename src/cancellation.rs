@@ -133,8 +133,8 @@ impl Cancellation {
     async fn cancel_job(&self, job: &JobReference) -> Result<()> {
         let cancel = async {
             self.clients
-                .rest_job_client(&self.runtime)?
-                .cancel(job, self.scope)
+                .rest_client(&self.runtime)?
+                .cancel_job(job, self.scope)
                 .await
         };
         tokio::time::timeout(CANCEL_TIMEOUT, cancel).await.unwrap_or_else(|_| {

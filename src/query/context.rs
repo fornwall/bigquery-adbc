@@ -93,7 +93,7 @@ mod tests {
             ..DatabaseConfig::default()
         };
         let state = ClientState::for_test_with(&config);
-        state.rest_job_client(&runtime).unwrap();
+        state.rest_client(&runtime).unwrap();
         let context = ExecutionContext {
             runtime,
             state,

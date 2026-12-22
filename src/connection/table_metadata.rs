@@ -14,7 +14,8 @@ use crate::connection::sql_pattern::SqlPattern;
 use crate::diag::diag;
 use crate::error::invalid_data;
 use crate::identifiers::ProjectIdentifier;
-use crate::rest::metadata::{DatasetId, METADATA_PAGE_SIZE, MetadataClient, MetadataError, Table, TableId, TableView};
+use crate::rest::client::RestClient;
+use crate::rest::metadata::{DatasetId, METADATA_PAGE_SIZE, MetadataError, Table, TableId, TableView};
 use crate::rest::model::TableReference;
 use crate::rest::rejection::{service_error, service_failure};
 
@@ -137,7 +138,7 @@ impl BigQueryConnection {
                 return Ok(Vec::new());
             }
             let result = self.context.runtime.block_on(
-                self.metadata_client()?
+                self.rest_client()?
                     .get_dataset(Some(operation), DatasetId { project_id, dataset_id }),
             );
             return match result {
@@ -149,13 +150,13 @@ impl BigQueryConnection {
             };
         }
 
-        let metadata_client = self.metadata_client()?;
+        let client = self.rest_client()?;
         self.context.runtime.block_on(async {
             let mut datasets = Vec::new();
             let mut page_token = String::new();
             let mut seen_tokens = HashSet::new();
             loop {
-                let page = metadata_client
+                let page = client
                     .list_datasets(
                         Some(operation),
                         project_id,
@@ -196,13 +197,13 @@ impl BigQueryConnection {
     }
 
     pub(super) fn table_walk<'a>(
-        &self,
+        &'a self,
         operation: &'a Operation,
         project_id: &'a ProjectIdentifier,
         scan: TableScan<'a>,
     ) -> Result<TableWalk<'a>> {
         Ok(TableWalk {
-            client: self.metadata_client()?,
+            client: self.rest_client()?,
             permits: Semaphore::new(TABLE_METADATA_CONCURRENCY),
             operation,
             project_id,
@@ -219,7 +220,7 @@ impl BigQueryConnection {
 /// vanishes or denies access to its metadata is dropped; see [`skip_unreadable`]. A cached query
 /// result [`HiddenObjects`] leaves out is dropped without a request.
 pub(super) struct TableWalk<'a> {
-    client: MetadataClient,
+    client: &'a RestClient,
     /// Held by each request, across all datasets.
     permits: Semaphore,
     operation: &'a Operation,

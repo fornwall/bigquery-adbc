@@ -3,7 +3,7 @@ use std::time::Duration;
 use adbc_core::error::Status;
 use serde_json::json;
 
-use super::{JobClient, JobReference, JobRequest, QueryResultsRead};
+use super::{JobReference, JobRequest, QueryResultsRead, RestClient};
 use crate::test_support::cancellation::job_client;
 use crate::test_support::credentials::{authorized_user_json, token_grant};
 use crate::test_support::errors::assert_failure;
@@ -107,7 +107,7 @@ fn a_job_poll_retries_a_quota_and_a_missing_job() {
     ]);
     let (runtime, polling) = job_client(&endpoint);
 
-    runtime.block_on(polling.poll(None, &reference, "copy")).unwrap();
+    runtime.block_on(polling.poll_job(None, &reference, "copy")).unwrap();
 
     let captured = captured.served(4);
     for request in &captured {
@@ -126,7 +126,7 @@ fn a_job_poll_retries_a_quota_and_a_missing_job() {
     let (runtime, throttled_polling) = job_client(&throttled_endpoint);
 
     let failure = runtime
-        .block_on(throttled_polling.poll(None, &reference, "copy"))
+        .block_on(throttled_polling.poll_job(None, &reference, "copy"))
         .unwrap_err();
 
     assert_failure(&failure, Status::IO, &["rateLimitExceeded: slow down"]);
@@ -145,7 +145,7 @@ fn every_cancel_attempt_is_a_framed_empty_post() {
         let (runtime, client) = job_client(&endpoint);
         let reference = JobReference::new("billing/project", Some("EU"), "job/one".to_owned());
 
-        runtime.block_on(client.cancel(&reference, "query")).unwrap();
+        runtime.block_on(client.cancel_job(&reference, "query")).unwrap();
 
         let captured = captured.join().unwrap();
         assert_eq!(
@@ -175,17 +175,14 @@ fn a_cancel_uses_refreshed_credentials() {
             .with_token_uri(format!("{token_endpoint}/token"))
             .build()
             .unwrap();
-        let client = JobClient {
-            credentials,
-            ..JobClient::for_test(&endpoint)
-        };
+        let client = RestClient::for_test_with(credentials, &endpoint);
         // Retain the cancellation client before submission; both clones must share refreshes.
         let cancellation_client = client.clone();
         let reference = JobReference::new("billing/project", Some("EU"), "refresh-job".to_owned());
         let request = JobRequest::new(reference, &json!({}), "the test job").unwrap();
-        let (submitted, _) = client.insert(None, request, "query").await.unwrap();
+        let (submitted, _) = client.insert_job(None, request, "query").await.unwrap();
         tokio::time::advance(Duration::from_secs(3601)).await;
-        cancellation_client.cancel(&submitted, "query").await.unwrap();
+        cancellation_client.cancel_job(&submitted, "query").await.unwrap();
     });
     let requests = requests.join().unwrap();
     assert_eq!(requests[0].header("authorization"), Some("Bearer submission-token"));

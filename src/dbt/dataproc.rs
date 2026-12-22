@@ -137,13 +137,11 @@ impl PythonModelOptions {
         let body = bytes::Bytes::from(body);
         let mut poller = LroPoller::new(
             operation,
-            &configuration.credentials,
-            context.state.rest_client()?,
+            context.state.rest_client(&context.runtime)?,
             endpoint,
             what,
             // The timeout starts here and covers submission and polling.
             PollBackoff::new(INITIAL_POLL_DELAY, MAX_POLL_DELAY, self.pooling_timeout_seconds),
-            context.state.timing,
         );
 
         context.runtime.block_on(Box::pin(async move {

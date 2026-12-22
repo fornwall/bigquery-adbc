@@ -3,22 +3,17 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use reqwest::header::HeaderValue;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::{
-    CONNECT_TIMEOUT, MEDIA_RESPONSE_BODY_TIMEOUT, MEDIA_RESPONSE_LIMIT, REQUEST_RESPONSE_LIMIT, REQUEST_TIMEOUT,
-    RestClient, TimeoutBudget, Transport, UPLOAD_PROGRESS_TIMEOUT, USER_AGENT, build_http, http_builder, rest_client,
+    CONNECT_TIMEOUT, IdlePools, MEDIA_RESPONSE_BODY_TIMEOUT, MEDIA_RESPONSE_LIMIT, REQUEST_RESPONSE_LIMIT, RestClient,
+    TimeoutBudget, Transport, build_http, http_builder,
 };
-use crate::rest::request::{Request, send};
+use crate::rest::request::Request;
+use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::errors::{assert_failure, assert_message};
 use crate::test_support::http::ok;
-use crate::test_support::short_timing;
-
-fn anonymous() -> google_cloud_auth::credentials::Credentials {
-    google_cloud_auth::credentials::anonymous::Builder::new().build()
-}
 
 /// The production client on a pool of its own, without the proxies that would see loopback mocks.
 fn http1_client() -> RestClient {
@@ -56,14 +51,27 @@ fn block_on_one_thread(future: impl Future<Output = ()>) {
 fn client_on(builder: reqwest::ClientBuilder) -> RestClient {
     RestClient {
         transport: Arc::new(Transport {
-            http: build_http("test", builder.no_proxy()).unwrap(),
+            http: build_http(builder.no_proxy()).unwrap(),
             idle: None,
         }),
-        user_agent: HeaderValue::from_static(USER_AGENT),
-        unauthenticated_remedy: None,
-        upload_progress_timeout: UPLOAD_PROGRESS_TIMEOUT,
-        request_timeout: REQUEST_TIMEOUT,
+        ..RestClient::for_test(UNREACHABLE_ENDPOINT)
     }
+}
+
+/// `client`, with BigQuery at `endpoint`.
+fn at(client: RestClient, endpoint: &str) -> RestClient {
+    RestClient {
+        transport: client.transport,
+        ..RestClient::for_test(endpoint)
+    }
+}
+
+/// An anonymous client that shares `pools`.
+fn pooled(user_agent: &str, pools: &Arc<IdlePools>) -> RestClient {
+    let RestClient {
+        credentials, timing, ..
+    } = RestClient::for_test(UNREACHABLE_ENDPOINT);
+    RestClient::new(credentials, UNREACHABLE_ENDPOINT, user_agent, Some(pools), timing).unwrap()
 }
 
 /// A loopback listener and its `http://` endpoint.
@@ -98,14 +106,11 @@ fn redirects_are_not_followed() {
 
     let runtime = crate::runtime::new_runtime().unwrap();
     let client = http1_client();
-    let credentials = anonymous();
     for status in [301, 302, 303, 307, 308] {
         let (target, redirected) = capture_requests_until_stopped(vec![ok(serde_json::json!({}))]);
         let (endpoint, server) = redirect_once(status, format!("{target}/untrusted"));
-        let result = runtime.block_on(send(
+        let result = runtime.block_on(client.send(
             None,
-            &credentials,
-            &client,
             Request::post_json(&endpoint, r#"{"query":"SELECT 'private data'"}"#, "run query"),
         ));
         let original = server.join().unwrap();
@@ -169,31 +174,19 @@ fn json_and_media_requests_share_one_http2_connection() {
         });
 
         let client = http2_client();
-        let credentials = anonymous();
-        let (status, body) = send(
-            None,
-            &credentials,
-            &client,
-            Request::get(&format!("{endpoint}/prime"), "prime the connection"),
-        )
-        .await
-        .unwrap();
+        let (status, body) = client
+            .send(None, Request::get(&format!("{endpoint}/prime"), "prime the connection"))
+            .await
+            .unwrap();
         assert!(status.is_success());
         assert!(body.is_empty());
 
         let first_url = format!("{endpoint}/first");
         let second_url = format!("{endpoint}/second");
-        let first = send(
-            None,
-            &credentials,
-            &client,
-            Request::get(&first_url, "send the first concurrent request"),
-        );
+        let first = client.send(None, Request::get(&first_url, "send the first concurrent request"));
         let media_client = client.clone();
-        let second = send(
+        let second = media_client.send(
             None,
-            &credentials,
-            &media_client,
             Request::post_media(
                 &second_url,
                 "application/octet-stream",
@@ -230,12 +223,11 @@ fn a_retry_leaves_a_silent_http2_connection() {
             close_after_last_stream(connection).await;
         });
 
-        let client = impatient_http2_client();
-        let jobs = crate::rest::jobs::JobClient::new(anonymous(), Some(&endpoint), client, short_timing());
+        let client = at(impatient_http2_client(), &endpoint);
         let job = crate::rest::jobs::JobReference::new("p", None, "job".to_owned());
-        jobs.poll(None, &job, "copy").await.unwrap();
+        client.poll_job(None, &job, "copy").await.unwrap();
 
-        tokio::time::timeout(Duration::from_secs(30), jobs.poll(None, &job, "copy"))
+        tokio::time::timeout(Duration::from_secs(30), client.poll_job(None, &job, "copy"))
             .await
             .expect("the retries stayed on the stalled connection")
             .unwrap();
@@ -260,10 +252,9 @@ fn a_silent_connection_names_no_limit() {
                 });
             }
         });
-        let credentials = anonymous();
         let failure = async |request| {
             let client = impatient_http2_client();
-            send(None, &credentials, &client, request).await.unwrap_err()
+            client.send(None, request).await.unwrap_err()
         };
         let upload = Request::post_media(&endpoint, "text/csv", bytes::Bytes::new(), "reach it");
         let (plain, query, upload) = tokio::join!(
@@ -284,9 +275,9 @@ fn a_stalled_handshake_names_the_connect_timeout() {
     crate::test_support::block_on_paused_clock(async {
         let (_listener, endpoint) = listen().await;
         let url = endpoint.replace("http:", "https:");
-        let (client, credentials) = (http1_client(), anonymous());
+        let client = http1_client();
         let (result, ()) = tokio::join!(
-            send(None, &credentials, &client, Request::get(&url, "reach it")),
+            client.send(None, Request::get(&url, "reach it")),
             tokio::time::advance(CONNECT_TIMEOUT)
         );
         assert_failure(
@@ -302,9 +293,9 @@ fn a_stalled_handshake_names_the_connect_timeout() {
 fn each_budget_sets_its_own_deadline() {
     // Building any reqwest client needs the rustls provider the driver runtime installs.
     let _runtime = crate::runtime::new_runtime().unwrap();
-    let client = rest_client("test").unwrap();
+    let client = RestClient::for_test(UNREACHABLE_ENDPOINT);
     for (budget, timeout) in [
-        (TimeoutBudget::Request, Some(&REQUEST_TIMEOUT)),
+        (TimeoutBudget::Request, Some(&client.timing.request)),
         (TimeoutBudget::QueryResult, None),
         (TimeoutBudget::MediaUpload, None),
     ] {
@@ -316,7 +307,7 @@ fn each_budget_sets_its_own_deadline() {
     }
 
     assert!(
-        CONNECT_TIMEOUT < REQUEST_TIMEOUT && REQUEST_TIMEOUT < UPLOAD_PROGRESS_TIMEOUT,
+        CONNECT_TIMEOUT < client.timing.request && client.timing.request < client.timing.upload_progress,
         "a connect must give up before a whole request, and a request before a stalled upload"
     );
 }
@@ -351,7 +342,6 @@ fn an_oversized_response_is_refused() {
 
         // Plain HTTP/1.1 against a hand-written response, so the test owns the exact framing.
         let client = http1_client();
-        let credentials = anonymous();
         for (path, expected) in [
             (
                 "/announced",
@@ -360,14 +350,13 @@ fn an_oversized_response_is_refused() {
             ("/streamed", "the response body kept arriving".to_owned()),
         ] {
             let url = format!("{endpoint}{path}");
-            let failure = send(
-                None,
-                &credentials,
-                &client,
-                Request::post_media(&url, "application/octet-stream", bytes::Bytes::new(), "upload the seed"),
-            )
-            .await
-            .unwrap_err();
+            let failure = client
+                .send(
+                    None,
+                    Request::post_media(&url, "application/octet-stream", bytes::Bytes::new(), "upload the seed"),
+                )
+                .await
+                .unwrap_err();
             assert_eq!(failure.status, adbc_core::error::Status::InvalidData);
             assert_message(&failure, &[&expected, &format!("{MEDIA_RESPONSE_LIMIT}-byte limit")]);
             assert!(
@@ -400,7 +389,7 @@ fn the_largest_result_page_fits_the_response_limit() {
 /// download. The long poll also spends part of that budget before it sends its first body byte.
 #[test]
 fn arriving_results_outlast_the_request_timeout() {
-    use crate::rest::jobs::{JobClient, JobReference, QueryAnswer, QueryResultsRead};
+    use crate::rest::jobs::{JobReference, QueryAnswer, QueryResultsRead};
 
     let runtime = crate::runtime::new_runtime().unwrap();
     runtime.block_on(async {
@@ -440,13 +429,10 @@ fn arriving_results_outlast_the_request_timeout() {
             }
         });
 
-        let client = RestClient {
-            request_timeout: window,
-            ..http1_client()
-        };
-        let jobs = JobClient::new(anonymous(), Some(&endpoint), client, short_timing());
+        let mut client = at(http1_client(), &endpoint);
+        client.timing.request = window;
         let began = tokio::time::Instant::now();
-        let QueryAnswer::Response(first) = jobs.query(None, "p", bytes::Bytes::from_static(b"{}")).await.unwrap()
+        let QueryAnswer::Response(first) = client.query(None, "p", bytes::Bytes::from_static(b"{}")).await.unwrap()
         else {
             panic!("unexpected replay of the initial query");
         };
@@ -454,7 +440,7 @@ fn arriving_results_outlast_the_request_timeout() {
         assert!(began.elapsed() > window * 2);
         let reference = JobReference::new("p", None, "job".to_owned());
         let began = tokio::time::Instant::now();
-        let page = jobs
+        let page = client
             .get_query_results(None, &reference, Some("next"), 10, QueryResultsRead::Page)
             .await
             .unwrap();
@@ -494,15 +480,12 @@ fn a_stalled_query_response_times_out_or_is_cancelled() {
                 // A server that neither closes nor supplies the missing bytes.
                 let _ = stop.await;
             });
-            let client = RestClient {
-                request_timeout: Duration::from_secs(1),
-                ..http1_client()
-            };
+            let mut client = http1_client();
+            client.timing.request = Duration::from_secs(1);
             let (cancellation, operation) =
                 crate::test_support::cancellation::operation(&runtime, crate::clients::ClientState::for_test());
-            let credentials = anonymous();
             let request = Request::get(&url, "read query results").with_query_result();
-            let sending = send(Some(&operation), &credentials, &client, request);
+            let sending = client.send(Some(&operation), request);
             let cancelling = async {
                 ready.await.unwrap();
                 if cancel {
@@ -534,7 +517,7 @@ fn a_stalled_reply_body_fails_at_its_budgets_deadline() {
             MEDIA_RESPONSE_BODY_TIMEOUT,
             "fixed 120 s HTTP response-body timeout",
         ),
-        (false, REQUEST_TIMEOUT, "fixed 60 s HTTP request timeout"),
+        (false, Duration::from_secs(60), "fixed 60 s HTTP request timeout"),
     ] {
         crate::test_support::block_on_paused_clock(async {
             let (listener, endpoint) = listen().await;
@@ -549,14 +532,13 @@ fn a_stalled_reply_body_fails_at_its_budgets_deadline() {
                 std::future::pending::<()>().await;
             });
             let client = http1_client();
-            let credentials = anonymous();
             let request = if media {
                 Request::post_media(&url, "application/octet-stream", bytes::Bytes::new(), "upload it")
             } else {
                 Request::get(&url, "describe it")
             };
             let started = tokio::time::Instant::now();
-            let mut sending = std::pin::pin!(send(None, &credentials, &client, request));
+            let mut sending = std::pin::pin!(client.send(None, request));
             tokio::select! {
                 biased;
                 result = &mut sending => panic!("answered before the body stalled: {result:?}"),
@@ -635,23 +617,19 @@ fn upload_through(
             let _ = (&mut stop).await;
         });
 
-        let client = RestClient {
-            upload_progress_timeout: progress_timeout,
-            ..http1_client()
-        };
-        let credentials = anonymous();
-        let answer = send(
-            None,
-            &credentials,
-            &client,
-            Request::post_media(
-                &url,
-                "application/octet-stream",
-                bytes::Bytes::from(vec![b'x'; size]),
-                "upload the seed",
-            ),
-        )
-        .await;
+        let mut client = http1_client();
+        client.timing.upload_progress = progress_timeout;
+        let answer = client
+            .send(
+                None,
+                Request::post_media(
+                    &url,
+                    "application/octet-stream",
+                    bytes::Bytes::from(vec![b'x'; size]),
+                    "upload the seed",
+                ),
+            )
+            .await;
         let _ = finished.send(());
         server.await.unwrap();
         answer.map(|(status, _)| status)
@@ -703,12 +681,11 @@ fn requests_name_the_driver_and_ask_for_compact_json() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let (endpoint, captured) =
         crate::test_support::http::capture_requests(vec![ok(serde_json::json!({})), ok(serde_json::json!({}))]);
-    let credentials = anonymous();
-    let client = rest_client("test").unwrap();
+    let client = RestClient::for_test(UNREACHABLE_ENDPOINT);
     for target in ["/agent", "/agent?fields=etag"] {
         let url = format!("{endpoint}{target}");
         runtime
-            .block_on(send(None, &credentials, &client, Request::get(&url, "describe it")))
+            .block_on(client.send(None, Request::get(&url, "describe it")))
             .unwrap();
     }
     let captured = captured.join().unwrap();
@@ -727,37 +704,30 @@ fn requests_name_the_driver_and_ask_for_compact_json() {
 /// shared, and another driver never takes it.
 #[test]
 fn a_closed_databases_pool_serves_the_next_one() {
-    use super::{IdlePools, pooled_rest_client};
     use crate::test_support::http::{SerialRuntime, keep_alive_server};
 
     // On a driver's multi-thread runtime, which connection serves each request is a race.
     let runtime = SerialRuntime::new();
     let (pools, other_driver) = (IdlePools::new(), IdlePools::new());
     let (endpoint, finish) = keep_alive_server();
-    let credentials = anonymous();
     let get = |client: &RestClient| {
         runtime
-            .block_on(send(
-                None,
-                &credentials,
-                client,
-                Request::get(&format!("{endpoint}/agent"), "describe it"),
-            ))
+            .block_on(client.send(None, Request::get(&format!("{endpoint}/agent"), "describe it")))
             .unwrap();
     };
 
-    let first = pooled_rest_client("test", "first-agent", Some(&pools)).unwrap();
+    let first = pooled("first-agent", &pools);
     get(&first);
     let clone = first.clone();
     drop(first);
     // A clone keeps the pool in use, so a database opened now gets a pool of its own.
-    let concurrent = pooled_rest_client("test", "concurrent-agent", Some(&pools)).unwrap();
+    let concurrent = pooled("concurrent-agent", &pools);
     get(&concurrent);
     get(&clone);
     drop(clone);
-    let next = pooled_rest_client("test", "next-agent", Some(&pools)).unwrap();
+    let next = pooled("next-agent", &pools);
     get(&next);
-    let elsewhere = pooled_rest_client("test", "elsewhere-agent", Some(&other_driver)).unwrap();
+    let elsewhere = pooled("elsewhere-agent", &other_driver);
     get(&elsewhere);
     drop((concurrent, next, elsewhere));
 
@@ -779,29 +749,21 @@ fn a_closed_databases_pool_serves_the_next_one() {
 /// parent, and their lock may be held by a thread the child lacks. At most four wait idle.
 #[test]
 fn idle_pools_are_bounded_and_not_inherited() {
-    use super::{IDLE_POOLS, IdlePools, pooled_rest_client};
+    use super::IDLE_POOLS;
 
     // No runtime does it here.
     crate::runtime::install_crypto_provider();
-    let built = || {
-        pooled_rest_client("test", "agent", None)
-            .unwrap()
-            .transport
-            .http
-            .clone()
-    };
+    let built = || RestClient::for_test(UNREACHABLE_ENDPOINT).transport.http.clone();
     let inherited = Arc::new(IdlePools {
         pools: std::sync::Mutex::new(vec![built()]),
         process: 0,
     });
     assert!(inherited.pools().is_none());
-    drop(pooled_rest_client("test", "agent", Some(&inherited)).unwrap());
+    drop(pooled("agent", &inherited));
     assert_eq!(inherited.pools.lock().unwrap().len(), 1);
 
     let pools = IdlePools::new();
-    let clients: Vec<_> = (0..=IDLE_POOLS)
-        .map(|_| pooled_rest_client("test", "agent", Some(&pools)).unwrap())
-        .collect();
+    let clients: Vec<_> = (0..=IDLE_POOLS).map(|_| pooled("agent", &pools)).collect();
     drop(clients);
     assert_eq!(pools.pools.lock().unwrap().len(), IDLE_POOLS);
 }

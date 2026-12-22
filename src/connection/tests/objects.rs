@@ -870,7 +870,6 @@ fn the_current_project_is_not_probed() {
         let batch = only_batch(connection.get_objects(ObjectDepth::Catalogs, filter, None, None, None, None));
         assert_eq!(string_at(batch.column(0), 0), "test-project");
     }
-    assert!(!connection.context.state.initialized_clients().metadata);
     assert!(requests.join().unwrap().is_empty());
 }
 
