@@ -156,7 +156,7 @@ futures-util = { version = "0.3.34", default-features = false, features = ["allo
 
 # Without default features, which add an ID token back end; the rustls entry below selects the TLS
 # provider that src/runtime.rs installs.
-google-cloud-auth = { version = "1.19.0", default-features = false }
+google-cloud-auth = { version = "1.20.0", default-features = false }
 # Credential errors and google.rpc codes. The driver speaks to BigQuery through src/rest and
 # src/storage_api rather than Google's generated clients; see docs/BINARY-SIZE.md.
 google-cloud-gax = "1.15.0"

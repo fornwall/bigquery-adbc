@@ -220,10 +220,6 @@ impl CredentialsProvider for HeldToken {
             data: HeaderMap::new(),
         })
     }
-
-    async fn universe_domain(&self) -> Option<String> {
-        None
-    }
 }
 
 /// Nothing exists while a request mints its token, so a cancel stops even a submission there. The

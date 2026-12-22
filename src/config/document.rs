@@ -241,12 +241,10 @@ fn check_document(settings: &DatabaseConfig, document: &Value, prefix: &str) -> 
             settings.check_destination(&name(field), url, hosts)?;
         }
     }
-    // The auth library sends the source token of `bigquery.impersonate.target_principal` to the IAM
-    // Credentials service of the document's universe. Nothing else is sent where this field says: the
-    // service clients only use their configured endpoints.
-    if settings.impersonation.is_configured()
-        && let Some(universe) = text(document, "universe_domain")
-    {
+    // The auth library derives hosts from this field: `sts` for a workforce user's refresh token if the
+    // document has no `token_url`, and `iamcredentials` for the source token of
+    // `bigquery.impersonate.target_principal`. An outer document's field also applies to its source.
+    if let Some(universe) = text(document, "universe_domain") {
         let url = format!("https://iamcredentials.{universe}");
         settings.check_destination(&name("universe_domain"), &url, GOOGLE_APIS)?;
     }
@@ -332,11 +330,7 @@ pub(super) fn build(settings: &DatabaseConfig, document: &Value) -> std::result:
         }
         "impersonated_service_account" => {
             use impersonated::Builder;
-            // The library answers with the universe of the source, and ignores this document's.
-            let universe = text(&document, "universe_domain").filter(|universe| *universe != "googleapis.com");
-            let universe = universe.map(str::to_owned);
             let builder = with(Builder::new(document), quota, Builder::with_quota_project_id);
-            let builder = with(builder, universe, Builder::with_universe_domain);
             with(builder, scopes, Builder::with_scopes).build()
         }
         "external_account" => {

@@ -270,18 +270,15 @@ unencrypted.
 - Endpoints take a host and optional port, without a path. No destination in the table may contain
   user information (`user@host`) or a fragment, and hosts must be ASCII, with internationalized names
   in Punycode. This holds even when untrusted endpoints are allowed.
-- With option-configured impersonation, a credential document's `universe_domain` must be
-  `googleapis.com` unless untrusted endpoints are allowed.
+- A credential document's `universe_domain` must be `googleapis.com` unless untrusted endpoints are
+  allowed.
 - A credential document's `credential_source` names the identity provider and may use any host, in
   ASCII or Punycode and without percent-encoding. If the document came from a URI, the source may
   not run an executable, and a file source must be a regular file of at most 1 MiB. The credential
   file itself must be a regular file too. These rules stay in force when untrusted endpoints are
   allowed.
 - ADC comes from the machine's own configuration and is trusted as it is.
-- The driver refuses redirects on its own REST, Storage and identity provider requests. Google's
-  authentication library follows them during OAuth and STS exchanges, so for those the rules above
-  cover only the first URL. See
-  [token exchanges follow redirects](UPSTREAM.md#token-exchanges-follow-redirects).
+- No request that carries credentials follows a redirect.
 
 ## Proxies
 

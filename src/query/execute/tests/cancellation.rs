@@ -43,10 +43,6 @@ impl CredentialsProvider for CancelDuringCredentials {
             data: HeaderMap::new(),
         })
     }
-
-    async fn universe_domain(&self) -> Option<String> {
-        Some("googleapis.com".to_owned())
-    }
 }
 
 /// The race against cancellation is biased, so a cancelled operation never polls the request.

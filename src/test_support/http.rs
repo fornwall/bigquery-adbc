@@ -145,7 +145,8 @@ pub(crate) fn accept(listener: &TcpListener, stop: Option<&mpsc::Receiver<()>>) 
 }
 
 /// Writes a JSON response, ignoring write errors because cancellation tests close the client. The
-/// body of a redirect is the URL it leads to.
+/// body of a redirect is the URL it leads to. The auth library believes a metadata server only if the
+/// answer has the `Metadata-Flavor` header.
 pub(crate) fn write_response(stream: &mut TcpStream, status: u16, response: &JsonValue) {
     let code = reqwest::StatusCode::from_u16(status).unwrap();
     // HTTP/1.1 permits an empty reason phrase for codes without a canonical one.
@@ -158,8 +159,8 @@ pub(crate) fn write_response(stream: &mut TcpStream, status: u16, response: &Jso
     let response = response.to_string();
     let _ = write!(
         stream,
-        "HTTP/1.1 {status} {reason}\r\n{location}Content-Type: application/json\r\nContent-Length: {}\r\n\
-         Connection: close\r\n\r\n{response}",
+        "HTTP/1.1 {status} {reason}\r\n{location}Metadata-Flavor: Google\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{response}",
         response.len()
     );
 }

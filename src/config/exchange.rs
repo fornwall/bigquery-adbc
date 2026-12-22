@@ -121,12 +121,12 @@ impl CredentialsProvider for TokenExchange {
         answer.map_err(|failure| redacted(failure, self.source, &self.scopes))
     }
 
-    /// Only a metadata-server credential asks the network here. Like the library's own failed
-    /// lookup, a stalled one reports no universe, which clients read as the default.
-    async fn universe_domain(&self) -> Option<String> {
+    /// Only a metadata-server credential asks the network here. A failed or stalled lookup reports no
+    /// universe, which clients read as the default.
+    async fn try_universe_domain(&self) -> std::result::Result<Option<String>, CredentialsError> {
         let (_, credentials) = lock(&self.current).clone();
-        let universe = tokio::time::timeout(TIMEOUT, credentials.universe_domain());
-        universe.await.ok().flatten()
+        let universe = tokio::time::timeout(TIMEOUT, credentials.try_universe_domain()).await;
+        Ok(universe.ok().and_then(std::result::Result::ok).flatten())
     }
 }
 

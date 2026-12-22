@@ -33,14 +33,7 @@ Only a live test can show that one of these has been fixed.
 | Credentials can be sent to whatever host an endpoint or credential document names. | Check [every destination](AUTHENTICATION.md#where-credentials-may-be-sent) first. |
 | External account files and token URLs are read without a size limit. | Accept only regular files up to 1 MiB if a URI names the credentials. Other sources have no limit. |
 | External account documents ignore `token_lifetime_seconds` and do not check the AWS `environment_id`. | Nothing. Tokens last the default 3,600 seconds, and any environment is treated as `aws1`. |
-| Signing AWS requests brings in the `jiff` crate to format one timestamp. The `time` crate, which the library already uses, could do it. | Accept 142 KB in our library. |
-
-### Token exchanges follow redirects
-
-The authentication library follows redirects when it refreshes a user's token and when it exchanges
-a token at the Security Token Service. A 307 or 308 response can forward the request body, which
-holds the credentials, to a host that the driver did not check. The driver's own requests refuse
-redirects. The library would have to refuse them too, or let us supply the HTTP client.
+| Signing AWS requests brings in the `jiff` crate to format one timestamp. The `time` crate, which the library already uses, could do it. | Accept 146 KB in our library. |
 
 ## Other Rust crates
 

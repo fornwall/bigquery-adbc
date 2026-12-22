@@ -592,10 +592,6 @@ where
             data: HeaderMap::new(),
         })
     }
-
-    async fn universe_domain(&self) -> Option<String> {
-        Some("googleapis.com".to_owned())
-    }
 }
 
 /// A client that asks `mint` for its tokens, and the number of times it has.

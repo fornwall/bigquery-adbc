@@ -20,12 +20,18 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   large batches.
 - The first database that a process opens is ready in under 1 ms instead of about 24 ms. AWS-LC takes
   the seeds of its random numbers from the operating system, and no longer times the CPU for them.
-- The library is 353 KB, or 6%, smaller on x86-64 Linux.
+- The library is 388 KB, or 7%, smaller on x86-64 Linux.
 - Bulk ingest checks a decimal only against the precision and scale of its column. It used to refuse
   a value beyond the precision of its Arrow type even if the column could store it, such as the
   largest `BIGNUMERIC` values.
 - Cancelling a connection ends its open metadata streams, such as an unread `GetObjects` result, with
   `ECANCELED`, as ADBC specifies. They used to accept the cancel and stay readable.
+- Token requests no longer follow redirects, which could send a refresh token to a host that the
+  driver had not checked.
+- A credential document whose `universe_domain` is not `googleapis.com` is refused unless
+  `bigquery.allow_untrusted_endpoint` is set, and not only with impersonation options.
+- An answer without the `Metadata-Flavor: Google` header, which Google's metadata servers send, is not
+  accepted as one from a metadata server.
 - If the token service does not answer, Application Default Credentials from a file fail with a
   temporary `IO` error, which the driver retries, and not with a message that there are none.
 - If a submission to Dataproc or Vertex AI fails and `adbc.bigquery.dataproc.pooling_timeout` leaves

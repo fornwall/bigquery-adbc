@@ -42,8 +42,8 @@ impl CredentialsProvider for Failing {
         })
     }
 
-    async fn universe_domain(&self) -> Option<String> {
-        Some(self.token.to_owned())
+    async fn try_universe_domain(&self) -> std::result::Result<Option<String>, CredentialsError> {
+        Ok(Some(self.token.to_owned()))
     }
 }
 
@@ -90,7 +90,10 @@ fn a_refused_credential_is_rebuilt_once_and_kept() {
             ("second".parse().unwrap(), "second".parse().unwrap())
         );
         assert_eq!(token(&credentials).await.unwrap(), "second");
-        assert_eq!(credentials.universe_domain().await.as_deref(), Some("second"));
+        assert_eq!(
+            credentials.try_universe_domain().await.unwrap().as_deref(),
+            Some("second")
+        );
     });
     assert_eq!(rebuilds.load(Ordering::Relaxed), 1);
 }
@@ -136,7 +139,10 @@ fn a_stuck_rebuild_stalls_no_request_and_starts_no_other() {
             while rebuilds.load(Ordering::Relaxed) == 0 {
                 tokio::task::yield_now().await;
             }
-            assert_eq!(credentials.universe_domain().await.as_deref(), Some("first"));
+            assert_eq!(
+                credentials.try_universe_domain().await.unwrap().as_deref(),
+                Some("first")
+            );
             // Until both wait.
             for _ in 0..10 {
                 tokio::task::yield_now().await;
@@ -179,7 +185,7 @@ fn a_stalled_token_service_costs_one_timeout() {
             Ok(CacheableResource::NotModified)
         }
 
-        async fn universe_domain(&self) -> Option<String> {
+        async fn try_universe_domain(&self) -> std::result::Result<Option<String>, CredentialsError> {
             std::future::pending().await
         }
     }
@@ -205,6 +211,6 @@ fn a_stalled_token_service_costs_one_timeout() {
         credentials.headers(Extensions::new()).await.unwrap_err();
         assert!(start.elapsed() >= waited + TIMEOUT);
 
-        assert_eq!(credentials.universe_domain().await, None);
+        assert_eq!(credentials.try_universe_domain().await.unwrap(), None);
     });
 }

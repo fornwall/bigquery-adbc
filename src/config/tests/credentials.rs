@@ -10,7 +10,7 @@ use crate::rest::request::Request;
 use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::credentials::{authorized_user_json, headers};
 use crate::test_support::errors::{assert_failure, assert_message, assert_message_omits};
-use crate::test_support::http::capture_requests;
+use crate::test_support::http::{capture_requests, ok};
 
 const EMAIL: &str = "dbt-runner@data-project.iam.gserviceaccount.com";
 /// The largest credential or subject-token file that is read.
@@ -364,6 +364,21 @@ fn a_token_service_outage_is_not_a_refused_credential() {
     let error = failure("http://127.0.0.1:1/token");
     assert_failure(&error, Status::IO, &["the token service did not answer"]);
     assert_message_omits(&error, &["refresh token", "127.0.0.1"]);
+}
+
+/// A redirect could name a host that no check has seen, and a 307 would send it the refresh token.
+#[test]
+fn a_token_request_does_not_follow_a_redirect() {
+    let runtime = crate::runtime::new_runtime().unwrap();
+    let _guard = runtime.enter();
+    let (target, redirected) = capture_requests(vec![ok(json!({}))]);
+    // Refused, so it is asked once more with a rebuilt credential.
+    let (endpoint, captured) = capture_requests(vec![(307, format!("{target}/token").into()); 2]);
+    let settings = user_authentication_via(&format!("{endpoint}/token"), true);
+    let credentials = ClientConfiguration::build(&settings).unwrap().credentials;
+    runtime.block_on(headers(&credentials)).unwrap_err();
+    captured.served(2);
+    assert!(redirected.stop().is_empty());
 }
 
 /// A refused credential is read again from its file, so that signing in again takes effect. Without

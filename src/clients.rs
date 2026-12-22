@@ -102,7 +102,7 @@ impl ClientState {
     pub(crate) async fn read_client(&self, runtime: &SharedRuntime) -> Result<StorageClient> {
         let configuration = self.configuration(runtime)?;
         if configuration.endpoints.storage.is_none()
-            && let Some(universe) = configuration.credentials.universe_domain().await
+            && let Ok(Some(universe)) = configuration.credentials.try_universe_domain().await
             && universe != "googleapis.com"
         {
             return Err(invalid_argument(
@@ -308,7 +308,7 @@ mod tests {
                 Err(CredentialsError::from_msg(false, "the universe comes first"))
             }
 
-            async fn universe_domain(&self) -> Option<String> {
+            async fn try_universe_domain(&self) -> std::result::Result<Option<String>, CredentialsError> {
                 self.0.notify_one();
                 std::future::pending().await
             }

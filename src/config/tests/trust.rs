@@ -158,13 +158,16 @@ fn a_credential_source_url_needs_a_plain_host() {
     }
 }
 
-/// With `bigquery.impersonate.target_principal`, the auth library sends the source token to
-/// `iamcredentials.{universe_domain}`. Without it, the field selects no destination.
+/// The auth library sends the source token of `bigquery.impersonate.target_principal` to
+/// `iamcredentials.{universe_domain}`, and a workforce user's refresh token to
+/// `sts.{universe_domain}` if the document has no `token_url`.
 #[test]
-fn a_documents_universe_cannot_redirect_impersonation() {
+fn a_documents_universe_is_a_checked_destination() {
     let runtime = idle_runtime();
     let _guard = runtime.enter();
     let universe = |domain: &str| with_field(service_account_document(), "universe_domain", domain);
+    let mut workforce_user = workforce_user_document();
+    workforce_user.as_object_mut().unwrap().remove("token_url");
     for (field, document, accepted) in [
         ("universe_domain", universe("googleapis.com"), true),
         ("universe_domain", universe("evil.example"), false),
@@ -177,13 +180,19 @@ fn a_documents_universe_cannot_redirect_impersonation() {
             impersonated_document(universe("evil.example")),
             false,
         ),
+        (
+            "source_credentials.universe_domain",
+            impersonated_document(with_field(workforce_user.clone(), "universe_domain", "evil.example")),
+            false,
+        ),
+        // The library applies the outer document's universe to the source.
+        (
+            "universe_domain",
+            with_field(impersonated_document(workforce_user), "universe_domain", "evil.example"),
+            false,
+        ),
     ] {
-        let mut settings = json_credentials(&document);
-        // dbt sets the scopes on every connection, which does not ask for impersonation.
-        settings.impersonation.scopes = vec![Arc::from("scope-one")];
-        ClientConfiguration::build(&settings).unwrap_or_else(|error| panic!("{document}: {error}"));
-        settings.impersonation.target_principal = Some(Arc::from("target@data-project.iam.gserviceaccount.com"));
-        let outcome = ClientConfiguration::build(&settings);
+        let outcome = ClientConfiguration::build(&json_credentials(&document));
         if accepted {
             outcome.unwrap();
         } else {
@@ -218,15 +227,16 @@ fn credentials_tell_their_universe() {
             impersonated_document(in_universe(workforce_user_document(), OTHER)),
             OTHER,
         ),
-        (in_universe(impersonated_document(other_key()), DEFAULT), OTHER),
         (
             in_universe(impersonated_document(service_account_document()), OTHER),
             OTHER,
         ),
     ] {
-        let configuration = ClientConfiguration::build(&json_credentials(&document)).unwrap();
-        let universe = configuration.credentials.universe_domain().now_or_never();
-        let universe = universe.expect("a universe needing no request");
+        let mut settings = json_credentials(&document);
+        settings.allow_untrusted_endpoint = true;
+        let configuration = ClientConfiguration::build(&settings).unwrap();
+        let universe = configuration.credentials.try_universe_domain().now_or_never();
+        let universe = universe.expect("a universe needing no request").unwrap();
         assert_eq!(universe.as_deref().unwrap_or(DEFAULT), expected, "{document}");
     }
 }

@@ -138,8 +138,4 @@ impl CredentialsProvider for StaticToken {
             data: self.0.clone(),
         })
     }
-
-    async fn universe_domain(&self) -> Option<String> {
-        None
-    }
 }

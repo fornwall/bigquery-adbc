@@ -29,7 +29,7 @@ fn discover() -> String {
         "{:?} for {:?} in {}",
         headers[http::header::AUTHORIZATION].to_str().unwrap(),
         headers["x-goog-user-project"].to_str().unwrap(),
-        runtime.block_on(credentials.universe_domain()).unwrap()
+        runtime.block_on(credentials.try_universe_domain()).unwrap().unwrap()
     )
 }
 
