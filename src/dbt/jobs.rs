@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use adbc_core::error::Result;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use super::csv_seed::LoadConfiguration;
 use super::statement::Run;
@@ -14,7 +14,7 @@ use crate::options::BigQueryDatabaseOption;
 use crate::query::{QualifiedTableName, StatementQueryOptions};
 use crate::rest::client::RestClient;
 use crate::rest::jobs::{JobReference, may_still_run, next_identity};
-use crate::rest::json::decode_json;
+use crate::rest::json::{decode_message, messages};
 use crate::rest::model::{JobOptions, JobStatus};
 use crate::rest::retry::Schedule;
 
@@ -95,39 +95,31 @@ impl<'a> JobConfiguration<'a> {
     }
 }
 
-/// Fields read from load and copy job responses.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct LoadOrCopyJob {
-    job_reference: Option<JobReference>,
-    status: Option<JobStatus>,
-    statistics: Option<JobStatistics>,
-}
+messages! {
+    /// Fields read from load and copy job responses.
+    #[derive(Debug, Default)]
+    pub(super) struct LoadOrCopyJob {
+        "jobReference" => job_reference: Option<JobReference>,
+        "status" => status: JobStatus,
+        "statistics" => statistics: JobStatistics,
+    }
 
-#[derive(Debug, Deserialize)]
-struct JobStatistics {
-    load: Option<RowStatistics>,
-    copy: Option<RowStatistics>,
-}
+    #[derive(Debug, Default)]
+    pub(super) struct JobStatistics {
+        "load" | "copy" => job: RowStatistics,
+    }
 
-#[derive(Debug, Deserialize)]
-struct RowStatistics {
-    #[serde(
-        default,
-        alias = "outputRows",
-        alias = "copiedRows",
-        deserialize_with = "crate::rest::json::optional_json_int"
-    )]
-    rows: Option<i64>,
+    #[derive(Debug, Default)]
+    pub(super) struct RowStatistics {
+        "outputRows" | "copiedRows" => rows: Option<i64>,
+    }
 }
 
 impl LoadOrCopyJob {
     /// The rows a load or copy wrote, which become adbc.h's `rows_affected`. BigQuery omits the
     /// count for a metadata-only copy, and a negative count is as unknown as an absent one.
     pub(super) fn rows(&self) -> Option<i64> {
-        let statistics = self.statistics.as_ref()?;
-        let rows = statistics.load.as_ref().or(statistics.copy.as_ref())?.rows?;
-        (rows >= 0).then_some(rows)
+        self.statistics.job.rows.filter(|rows| *rows >= 0)
     }
 }
 
@@ -156,7 +148,7 @@ pub(super) async fn wait_for_submitted(
     let mut job = Box::pin(wait_for_job(client, operation, &reference, job, what))
         .await
         .map_err(|failure| with_job_link(failure, Some(&reference)))?;
-    if let Some(errors) = job.status.as_mut().and_then(JobStatus::take_terminal_errors) {
+    if let Some(errors) = job.status.take_terminal_errors() {
         return Err(job_error(
             &format!("BigQuery {what} job failed"),
             job.job_reference.as_ref(),
@@ -168,7 +160,7 @@ pub(super) async fn wait_for_submitted(
 
 fn decode_resolved_job(body: &[u8], requested: &JobReference, what: &str) -> Result<(LoadOrCopyJob, JobReference)> {
     let context = format!("the BigQuery {what} job response");
-    let job: LoadOrCopyJob = decode_json(body, &context)?;
+    let job: LoadOrCopyJob = decode_message(body, &context)?;
     let reference = requested.confirm(job.job_reference.as_ref(), &context)?;
     Ok((job, reference))
 }
@@ -188,7 +180,7 @@ async fn wait_for_job(
     let mut polls = 0;
     let mut outage = client.wait_outage(operation);
     loop {
-        if job.status.as_ref().is_some_and(JobStatus::is_done) {
+        if job.status.is_done() {
             operation.register_job(reference, true)?;
             return Ok(job);
         }
@@ -207,12 +199,10 @@ async fn wait_for_job(
 
 fn decode_polled_job(body: &[u8], reference: &JobReference, what: &str) -> Result<LoadOrCopyJob> {
     let (job, _) = decode_resolved_job(body, reference, what)?;
-    let problem = match job.status.as_ref().map(|status| status.state.as_str()) {
-        Some("PENDING" | "RUNNING" | "DONE") => return Ok(job),
-        Some(state) if !state.is_empty() => {
-            format!("returned unknown state {state:?}; expected PENDING, RUNNING, or DONE")
-        }
-        _ => "contained no state".to_owned(),
+    let problem = match job.status.state.as_str() {
+        "PENDING" | "RUNNING" | "DONE" => return Ok(job),
+        "" => "contained no state".to_owned(),
+        state => format!("returned unknown state {state:?}; expected PENDING, RUNNING, or DONE"),
     };
     Err(invalid_data(format!(
         "BigQuery {what} job {} poll {problem}",

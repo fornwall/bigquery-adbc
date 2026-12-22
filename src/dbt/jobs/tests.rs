@@ -6,7 +6,7 @@ use adbc_core::{CancelHandle as _, Connection as _, Statement as _};
 use arrow_schema::{DataType, Field, Schema};
 use serde_json::{Value as JsonValue, json};
 
-use super::{LoadOrCopyJob, decode_polled_job, decode_resolved_job, wait_for_submitted};
+use super::{LoadOrCopyJob, decode_message, decode_polled_job, decode_resolved_job, wait_for_submitted};
 use crate::cancellation::{Operation, OperationCancelHandle};
 use crate::error::{DETAIL_JOB_ERROR_REASON, DETAIL_JOB_ID};
 use crate::options::BigQueryStatementOption as Key;
@@ -119,7 +119,7 @@ fn a_wait_outlasts_failed_polls_and_leaves_the_job_alone() {
 
     let finished = wait(&runtime, &client, &operation, &running).unwrap();
 
-    assert!(finished.status.as_ref().unwrap().is_done());
+    assert!(finished.status.is_done());
     // Delivers synchronously any cancellation still claimable, so none can be missed below.
     OperationCancelHandle(cancellation).try_cancel().unwrap();
     operation.finish();
@@ -202,7 +202,8 @@ fn a_completed_job_reports_the_row_count_if_known() {
         (json!({"copy": {}}), None),
         (json!({"load": {"outputRows": "-5"}}), None),
     ] {
-        let job: LoadOrCopyJob = serde_json::from_value(json!({"statistics": statistics})).unwrap();
+        let job: LoadOrCopyJob =
+            decode_message(json!({"statistics": statistics}).to_string().as_bytes(), WHAT).unwrap();
         assert_eq!(job.rows(), rows);
     }
 }

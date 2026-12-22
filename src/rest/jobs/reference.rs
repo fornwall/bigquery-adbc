@@ -8,22 +8,23 @@ use adbc_core::error::Result;
 
 use crate::error::{invalid_data, job_name};
 use crate::identifiers::ProjectIdentifier;
+use crate::rest::json::messages;
 use crate::rest::rejection::reason_message;
 
-/// A BigQuery job identity chosen before submission.
-///
-/// A caller-chosen ID lets a submission be retried after an ambiguous failure without duplicating
-/// the job. Each new execution needs a fresh ID from [`next_identity`]; only the caller knows when
-/// one begins.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct JobReference {
-    #[serde(default)]
-    pub(crate) project_id: String,
-    #[serde(default)]
-    pub(crate) job_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) location: Option<String>,
+messages! {
+    /// A BigQuery job identity chosen before submission.
+    ///
+    /// A caller-chosen ID lets a submission be retried after an ambiguous failure without
+    /// duplicating the job. Each new execution needs a fresh ID from [`next_identity`]; only the
+    /// caller knows when one begins.
+    #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub(crate) struct JobReference {
+        "projectId" => project_id: String,
+        "jobId" => job_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        "location" => location: Option<String>,
+    }
 }
 
 impl JobReference {

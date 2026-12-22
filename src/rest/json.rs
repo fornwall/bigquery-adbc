@@ -290,7 +290,7 @@ macro_rules! messages {
     ($(
         $(#[$attribute:meta])*
         $visibility:vis struct $message:ident {
-            $($(#[$field_attribute:meta])* $name:literal => $field:ident: $type:ty,)*
+            $($(#[$field_attribute:meta])* $($name:literal)|+ => $field:ident: $type:ty,)*
             $(..$others:ident)?
         }
     )*) => {$(
@@ -305,7 +305,7 @@ macro_rules! messages {
                 let mut message = Self::default();
                 json.fields(&mut |name, value| {
                     match name {
-                        $($name => return $crate::rest::json::read(&mut message.$field, value),)*
+                        $($($name)|+ => return $crate::rest::json::read(&mut message.$field, value),)*
                         _ => {}
                     }
                     $(
@@ -320,8 +320,8 @@ macro_rules! messages {
 
         /// For the types that serde derives.
         impl<'de> serde::Deserialize<'de> for $message {
-            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                $crate::rest::json::FromJson::from_json(&mut Some(deserializer)).map_err(serde::de::Error::custom)
+            fn deserialize<D: serde::Deserializer<'de>>(json: D) -> std::result::Result<Self, D::Error> {
+                $crate::rest::json::FromJson::from_json(&mut Some(json)).map_err(serde::de::Error::custom)
             }
         }
     )*};

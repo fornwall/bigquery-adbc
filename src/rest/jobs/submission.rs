@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use adbc_core::error::{Error, Result, Status};
 use bytes::Bytes;
 use reqwest::StatusCode;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use super::JobReference;
 use super::reference::{duplicate, duplicate_in};
@@ -31,7 +31,7 @@ use crate::error::{
 use crate::options::BigQueryDatabaseOption;
 use crate::rest::client::RestClient;
 use crate::rest::escape_url_component;
-use crate::rest::json::{decode_json, encode_json};
+use crate::rest::json::{decode_message, encode_json, messages};
 use crate::rest::request::Request;
 use crate::rest::retry::{MAX_ATTEMPTS, RequestFailure, RetryClass};
 
@@ -329,15 +329,6 @@ impl Insertion {
     /// Looks for the job among the caller's recent jobs in every region, which needs no permission
     /// beyond the one to submit them.
     async fn find_location(&self, submitted_at: SystemTime) -> Option<JobReference> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct RecentJobs {
-            #[serde(default)]
-            jobs: Vec<NamedJob>,
-            #[serde(default)]
-            next_page_token: String,
-        }
-
         let client = &self.client;
         let requested = &self.request.reference;
         let earliest = submitted_at
@@ -356,7 +347,7 @@ impl Insertion {
                 let page = client
                     .call(&UNCANCELLABLE, &Request::get(&url), client.timing.prompt)
                     .await
-                    .and_then(|body| Ok(decode_json::<RecentJobs>(&body, "the BigQuery jobs.list response")?))
+                    .and_then(|body| Ok(decode_message::<RecentJobs>(&body, "the BigQuery jobs.list response")?))
                     .inspect_err(|failure| {
                         diag!(
                             Debug,
@@ -385,18 +376,25 @@ impl Insertion {
     }
 }
 
-/// A job resource, reduced to the identity it names.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct NamedJob {
-    #[serde(default)]
-    job_reference: Option<JobReference>,
+messages! {
+    /// One page of `jobs.list`.
+    #[derive(Default)]
+    struct RecentJobs {
+        "jobs" => jobs: Vec<NamedJob>,
+        "nextPageToken" => next_page_token: String,
+    }
+
+    /// A job resource, reduced to the identity it names.
+    #[derive(Default)]
+    struct NamedJob {
+        "jobReference" => job_reference: Option<JobReference>,
+    }
 }
 
 /// The identity `body`, a job resource for `requested`, gives the job, which must name its
 /// location.
 fn located_by(requested: &JobReference, body: &[u8], response: &str) -> Result<JobReference> {
-    let job: NamedJob = decode_json(body, response)?;
+    let job: NamedJob = decode_message(body, response)?;
     let located = requested.confirm(job.job_reference.as_ref(), response)?;
     if located.location.is_none() {
         return Err(invalid_data(format!(
