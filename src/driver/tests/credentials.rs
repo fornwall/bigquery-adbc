@@ -134,7 +134,7 @@ fn impersonation_requires_a_target_and_valid_duration() {
         }
     }
     for (value, expected) in [
-        ("500ms", "500ms"),
+        ("500ms", "0.5s"),
         ("1.25s", "1.25s"),
         ("2m3s", "2m3s"),
         ("12h", "12h0m0s"),

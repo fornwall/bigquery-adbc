@@ -179,7 +179,7 @@ temporary file or to a custom logger.
 | Internationalized host names | Must be written in Punycode | Converted |
 | `temporary`, `readonly` and `incremental` set to `false` | Accepted | Refused |
 | Reading project or dataset from a statement | Points to the statement's default options | Returns the connection's values |
-| Reading a duration | Whole units, in ASCII | Can contain fractions and the sign for micro |
+| Reading a duration below a second | A fraction, such as `0.5s` | The largest unit, such as `500ms`, or with the sign for micro |
 
 ## C interface
 
