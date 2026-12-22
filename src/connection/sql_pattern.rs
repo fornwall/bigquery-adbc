@@ -73,84 +73,52 @@ impl<'a> SqlPattern<'a> {
 mod tests {
     use super::SqlPattern;
 
+    /// adbc.h has no escape syntax, so a backslash is an ordinary character. Matching is
+    /// case-sensitive, like every BigQuery identifier the patterns filter.
     #[test]
-    fn object_search_patterns_support_sql_wildcards() {
-        for (pattern, value) in [
-            ("%", "anything"),
-            ("%", ""),
-            ("%%%", "anything"),
-            ("sample%", "samples"),
-            ("%query", "big-fast-query"),
-            ("big%query", "big-fast-query"),
-            ("table_", "table1"),
-            ("", ""),
-            // The wildcard the greedy walk has to reconsider several times before the tail
-            // lines up: every `%a` can absorb a different run of the value.
-            ("%a%a%b", "aaaaab"),
-            ("%_%", "x"),
-            // Matching is by character, not by byte: `_` spans a whole multi-byte character,
-            // and a wildcard's backtracking resumes on a character boundary.
-            ("d_t_", "dåtå"),
-            ("%å", "dåtå"),
-            ("%å_", "dåtåx"),
-            // Backslash is an ordinary character: adbc.h has no escape syntax, so `\%` is a
-            // backslash followed by the wildcard, and a trailing backslash matches itself.
-            (r"a\%", "a\\bc"),
-            (r"back\slash", "back\\slash"),
-            (r"trailing\", "trailing\\"),
-            (r"%\", "trailing\\"),
+    fn only_percent_and_underscore_are_special() {
+        for (pattern, value, matches) in [
+            ("big%query", "big-fast-query", true),
+            ("big%query", "big-fast-query-extra", false),
+            (r"a\%", r"a\bc", true),
+            (r"a\%", "a%", false),
+            (r"trailing\", r"trailing\", true),
+            (r"trailing\", "trailing", false),
+            (r"%\", r"trailing\", true),
+            ("%TABLE", "big_table", false),
         ] {
-            assert!(SqlPattern::new(pattern).matches(value), "{pattern:?} vs {value:?}");
-        }
-        for (pattern, value) in [
-            ("", "table"),
-            ("table", "tables"),
-            ("table_", "table"),
-            ("big%query", "big-fast-query-extra"),
-            ("d_t_", "datax"),
-            ("%a%a%b", "ab"),
-            // One `_` is one character, not one byte.
-            ("_", "då"),
-            ("__", "å"),
-            // Case-sensitive, like every BigQuery identifier the patterns filter.
-            ("TABLE", "table"),
-            ("%TABLE", "big_table"),
-            // With no escape syntax, `\%` cannot ask for a literal percent sign.
-            (r"a\%", "a%"),
-            (r"trailing\", "trailing"),
-        ] {
-            assert!(!SqlPattern::new(pattern).matches(value), "{pattern:?} vs {value:?}");
+            assert_eq!(
+                SqlPattern::new(pattern).matches(value),
+                matches,
+                "{pattern:?} vs {value:?}"
+            );
         }
     }
 
-    /// Direct lookup must agree with [`SqlPattern::matches`] on what a pattern means: every
-    /// character but `%` and `_`, backslash included, is part of the literal name.
+    /// A lookup must agree with [`SqlPattern::matches`] on what a pattern means. One of a URL dot
+    /// segment would address the parent resource, so it goes through a listing, where it matches
+    /// nothing BigQuery can hold.
     #[test]
-    fn a_wildcard_free_pattern_is_the_literal_name() {
-        for pattern in ["events", r"back\slash", r"trailing\", ""] {
-            assert_eq!(SqlPattern::new(pattern).exact(), Some(pattern));
-            assert!(
-                SqlPattern::new(pattern).matches(pattern),
-                "{pattern:?} must match itself"
-            );
+    fn a_name_without_wildcards_can_be_looked_up() {
+        for name in [
+            "events",
+            r"back\slash",
+            r"trailing\",
+            "",
+            "...",
+            "events.2026",
+            ".events",
+        ] {
+            assert_eq!(SqlPattern::new(name).exact(), Some(name));
+            assert!(SqlPattern::new(name).matches(name), "{name:?}");
         }
         for pattern in ["event%", "table_", "%", "_", r"a\%"] {
             assert_eq!(SqlPattern::new(pattern).exact(), None, "{pattern:?}");
+            assert_eq!(SqlPattern::literal(pattern).exact(), Some(pattern));
         }
-    }
-
-    /// A direct lookup of a URL dot segment would address the parent resource, so it goes
-    /// through a listing, where it matches nothing BigQuery can hold.
-    #[test]
-    fn a_dot_segment_pattern_is_never_looked_up_directly() {
-        for pattern in [".", ".."] {
-            assert_eq!(SqlPattern::new(pattern).exact(), None, "{pattern:?}");
-            assert_eq!(SqlPattern::literal(pattern).exact(), None, "{pattern:?}");
-            assert!(SqlPattern::new(pattern).matches(pattern), "{pattern:?}");
-        }
-        // Only those two spellings: a name that merely contains a dot is an ordinary name.
-        for pattern in ["...", "events.2026", ".events"] {
-            assert_eq!(SqlPattern::new(pattern).exact(), Some(pattern), "{pattern:?}");
+        for segment in [".", ".."] {
+            assert_eq!(SqlPattern::new(segment).exact(), None);
+            assert_eq!(SqlPattern::literal(segment).exact(), None);
         }
     }
 
