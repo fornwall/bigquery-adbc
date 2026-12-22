@@ -7,7 +7,10 @@ use std::fmt::Display;
 use std::iter::StepBy;
 use std::sync::Arc;
 
-use arrow_array::{Array as _, ArrayRef, ListArray, RecordBatch, RecordBatchOptions, StructArray, make_array};
+use arrow_array::types::{BinaryType, ByteArrayType, Utf8Type};
+use arrow_array::{
+    Array as _, ArrayRef, GenericByteArray, ListArray, RecordBatch, RecordBatchOptions, StructArray, make_array,
+};
 use arrow_buffer::{ArrowNativeType, BooleanBufferBuilder, Buffer, NullBuffer, NullBufferBuilder, OffsetBuffer};
 use arrow_data::ArrayData;
 use arrow_schema::{ArrowError, DataType, Field, Fields, SchemaRef};
@@ -143,28 +146,32 @@ impl Converter<'_> {
             return Err(Failure::new(0, format!("no REST decoder for Arrow type {data_type}")));
         };
         let (buffers, nulls) = match kind {
-            BigQueryType::Int64 => self.primitive(kind, cells.clone(), parse_integer),
-            BigQueryType::Float64 => self.primitive(kind, cells.clone(), parse_float),
-            BigQueryType::Date => self.primitive(kind, cells.clone(), parse_date),
-            BigQueryType::Time => self.primitive(kind, cells.clone(), parse_time),
-            BigQueryType::DateTime => self.primitive(kind, cells.clone(), parse_datetime),
-            BigQueryType::Timestamp => self.primitive(kind, cells.clone(), parse_timestamp),
-            BigQueryType::Numeric => self.primitive(kind, cells.clone(), parse_numeric),
-            BigQueryType::BigNumeric => self.primitive(kind, cells.clone(), parse_bignumeric),
-            BigQueryType::Interval => self.primitive(kind, cells.clone(), parse_interval),
+            BigQueryType::Int64 => self.primitive(kind, cells, parse_integer),
+            BigQueryType::Float64 => self.primitive(kind, cells, parse_float),
+            BigQueryType::Date => self.primitive(kind, cells, parse_date),
+            BigQueryType::Time => self.primitive(kind, cells, parse_time),
+            BigQueryType::DateTime => self.primitive(kind, cells, parse_datetime),
+            BigQueryType::Timestamp => self.primitive(kind, cells, parse_timestamp),
+            BigQueryType::Numeric => self.primitive(kind, cells, parse_numeric),
+            BigQueryType::BigNumeric => self.primitive(kind, cells, parse_bignumeric),
+            BigQueryType::Interval => self.primitive(kind, cells, parse_interval),
             BigQueryType::Bool => {
                 let mut bits = BooleanBufferBuilder::new(length);
-                let nulls = self.read(kind, cells.clone(), |text| {
+                let nulls = self.read(kind, cells, |text| {
                     bits.append(text.map_or(Some(false), parse_boolean)?);
                     Some(())
                 })?;
                 Ok((vec![bits.finish().into_inner()], nulls))
             }
-            BigQueryType::Bytes => self.bytes(kind, cells.clone(), |text, data| BASE64.decode_vec(text, data).ok()),
-            _ => self.bytes(kind, cells.clone(), |text, data| {
-                data.extend_from_slice(text);
-                Some(())
-            }),
+            BigQueryType::Bytes => {
+                return self.bytes::<BinaryType>(kind, &cells, |text, data| BASE64.decode_vec(text, data).ok());
+            }
+            _ => {
+                return self.bytes::<Utf8Type>(kind, &cells, |text, data| {
+                    data.extend_from_slice(text);
+                    Some(())
+                });
+            }
         }?;
         ArrayData::builder(data_type.clone())
             .len(length)
@@ -172,13 +179,7 @@ impl Converter<'_> {
             .nulls(nulls)
             .build()
             .map(make_array)
-            .map_err(|_| {
-                // What Arrow checks of these buffers, and nothing has yet, is a string's UTF-8.
-                let is_invalid =
-                    |cell: &Cell| matches!(cell, Cell::Text(span) if str::from_utf8(self.rows.text(*span)).is_err());
-                let row = cells.clone().position(is_invalid).unwrap_or_default();
-                Failure::new(row, "the value is not UTF-8")
-            })
+            .map_err(|source| Failure::new(0, source.to_string()))
     }
 
     /// Calls `read` with the text of each cell, `None` for a NULL, and returns which are NULL.
@@ -220,12 +221,12 @@ impl Converter<'_> {
         Ok((vec![Buffer::from_vec(values)], nulls))
     }
 
-    fn bytes(
+    fn bytes<T: ByteArrayType<Offset = i32>>(
         &self,
         kind: BigQueryType,
-        cells: Cells<'_>,
+        cells: &Cells<'_>,
         append: fn(&[u8], &mut Vec<u8>) -> Option<()>,
-    ) -> Result<(Vec<Buffer>, Option<NullBuffer>), Failure> {
+    ) -> Result<ArrayRef, Failure> {
         let text_length = |cell: &Cell| match cell {
             Cell::Text(span) => span.end - span.start,
             _ => 0,
@@ -233,12 +234,22 @@ impl Converter<'_> {
         let mut data = Vec::with_capacity(cells.clone().map(text_length).sum());
         let mut offsets = Vec::with_capacity(cells.len() + 1);
         offsets.push(0_i32);
-        let nulls = self.read(kind, cells, |text| {
+        let nulls = self.read(kind, cells.clone(), |text| {
             append(text.unwrap_or_default(), &mut data)?;
             offsets.push(i32::try_from(data.len()).ok()?);
             Some(())
         })?;
-        Ok((vec![Buffer::from_vec(offsets), Buffer::from_vec(data)], nulls))
+        GenericByteArray::<T>::try_new(OffsetBuffer::new(offsets.into()), data.into(), nulls)
+            .map(|array| Arc::new(array) as ArrayRef)
+            .map_err(|_| {
+                // What Arrow checks of these buffers, and nothing has yet, is a string's UTF-8.
+                let is_invalid =
+                    |cell: &Cell| matches!(cell, Cell::Text(span) if str::from_utf8(self.rows.text(*span)).is_err());
+                Failure::new(
+                    cells.clone().position(is_invalid).unwrap_or_default(),
+                    "the value is not UTF-8",
+                )
+            })
     }
 
     fn list(&self, item: &Arc<Field>, cells: Cells<'_>) -> Result<ArrayRef, Failure> {
