@@ -17,6 +17,8 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
 use adbc_core::error::{Error, Result};
+use arrow_array::{Array, downcast_primitive_array};
+use arrow_buffer::Buffer;
 use arrow_schema::{DataType, Field, Fields, IntervalUnit, Metadata, TimeUnit};
 
 use crate::error::{invalid_argument, not_implemented};
@@ -110,6 +112,15 @@ pub(crate) fn child_fields(data_type: &DataType) -> Vec<&Field> {
         DataType::RunEndEncoded(run_ends, values) => vec![run_ends, values],
         _ => vec![],
     }
+}
+
+/// The values of a primitive `array` of any type. `Array::to_data` has them too, but costs as much as
+/// a small batch does.
+pub(crate) fn values_buffer(array: &dyn Array) -> &Buffer {
+    downcast_primitive_array!(
+        array => array.values().inner(),
+        data_type => unreachable!("{data_type} is not a primitive type"),
+    )
 }
 
 /// The Arrow extension-type metadata keys defined by the Arrow specification.

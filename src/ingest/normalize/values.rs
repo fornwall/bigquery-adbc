@@ -10,8 +10,8 @@ use arrow_array::cast::AsArray as _;
 use arrow_array::types::{
     ArrowPrimitiveType, Date32Type, IntervalDayTimeType, IntervalMonthDayNanoType, TimestampMicrosecondType,
 };
-use arrow_array::{Array, ArrayRef, IntervalMonthDayNanoArray, downcast_primitive_array};
-use arrow_buffer::{Buffer, IntervalMonthDayNano};
+use arrow_array::{Array, ArrayRef, IntervalMonthDayNanoArray};
+use arrow_buffer::IntervalMonthDayNano;
 use arrow_schema::{DataType, Field, IntervalUnit, TimeUnit};
 
 use super::decimal::normalize_decimal;
@@ -22,6 +22,7 @@ use crate::types::temporal::{
     MICROSECONDS_PER_DAY, MILLISECONDS_PER_DAY, NANOSECONDS_PER_DAY, SECONDS_PER_DAY, civil_from_days, interval_holds,
     truncate_to_microsecond_precision,
 };
+use crate::types::values_buffer;
 
 /// 0001-01-01 to 9999-12-31, as days since the epoch.
 const CALENDAR: Range<i64> = -719_162..2_932_897;
@@ -124,15 +125,6 @@ fn check_domain(column: &ArrayRef) -> Normalized<()> {
     } else {
         check(column, values.typed_data::<i64>(), outside, reason)
     }
-}
-
-/// The values of a primitive column of any type. `Array::to_data` has them too, but costs as much
-/// as a small batch does.
-fn values_buffer(column: &dyn Array) -> &Buffer {
-    downcast_primitive_array!(
-        column => column.values().inner(),
-        data_type => unreachable!("{data_type} is not a primitive type"),
-    )
 }
 
 /// Checks months and days. No Arrow interval has too long a time (see [`interval_holds`]).

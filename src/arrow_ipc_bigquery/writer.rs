@@ -8,6 +8,7 @@ use arrow_schema::{ArrowError, DataType, FieldRef, IntervalUnit, Schema, TimeUni
 use flatbuffers::{FlatBufferBuilder, ForwardsUOffset, TableFinishedWIPOffset, Vector, WIPOffset};
 
 use super::{CONTINUATION_MARKER, RECORD_BATCH, SCHEMA, slot};
+use crate::types::values_buffer;
 
 /// The alignment of each buffer in a message.
 const ALIGNMENT: usize = 64;
@@ -250,11 +251,7 @@ impl PlannedBatch {
             | DataType::Decimal128(..)
             | DataType::Decimal256(..)
             | DataType::Interval(IntervalUnit::YearMonth | IntervalUnit::MonthDayNano) => {
-                let data = array.to_data();
-                let width = array.data_type().primitive_width().unwrap_or_default();
-                for values in data.buffers() {
-                    self.push_buffer(values.slice_with_length(data.offset() * width, data.len() * width));
-                }
+                self.push_buffer(values_buffer(array).clone());
             }
             other => return Err(noncanonical_type(other)),
         }
