@@ -12,7 +12,7 @@ use crate::options::AuthenticationType;
 
 use crate::test_support::errors::{assert_failure, assert_message_omits};
 use crate::test_support::http::{
-    CapturedRequest, capture_requests, capture_requests_responding, capture_requests_until_stopped, ok, redirect_once,
+    CapturedRequest, capture_requests, capture_requests_responding, capture_requests_until_stopped, ok,
 };
 
 const AUDIENCE: &str =
@@ -347,12 +347,12 @@ fn an_oversized_provider_response_is_refused() {
 #[test]
 fn provider_redirects_are_not_followed() {
     let (redirect, target) = capture_requests_until_stopped(vec![ok(json!({}))]);
-    let (endpoint, server) = redirect_once(307, format!("{redirect}/capture-secret"));
+    let (endpoint, server) = capture_requests(vec![(307, format!("{redirect}/capture-secret").into())]);
     crate::runtime::new_runtime().unwrap().block_on(async {
         let error = reported(&mint_failure(&endpoint).await);
         assert_failure(&error, Status::Unauthenticated, &["HTTP 307"]);
     });
-    assert_eq!(server.join().unwrap().raw_body, REQUEST_DATA.as_bytes());
+    assert_eq!(server.served(1)[0].raw_body, REQUEST_DATA.as_bytes());
     assert!(target.stop().is_empty());
 }
 

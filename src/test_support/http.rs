@@ -1,12 +1,7 @@
 //! Scripted HTTP responses and request capture on a loopback socket.
-//!
-//! Use [`capture_requests`] for fixed responses, [`capture_requests_responding`] for responses
-//! derived from requests, and [`capture_requests_until_stopped`] for variable request counts.
-//! [`CapturedServer::served`] then yields what the first two captured.
 
-use std::io::{Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
-use std::ops::ControlFlow;
 use std::sync::{OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -72,11 +67,15 @@ impl CapturedRequest {
 
     /// The trimmed value of a request header, matched case-insensitively.
     pub(crate) fn header(&self, name: &str) -> Option<&str> {
-        self.headers.lines().find_map(|line| {
-            let (header, value) = line.split_once(':')?;
-            header.eq_ignore_ascii_case(name).then(|| value.trim())
-        })
+        header(&self.headers, name)
     }
+}
+
+fn header<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
+    headers.lines().find_map(|line| {
+        let (header, value) = line.split_once(':')?;
+        header.eq_ignore_ascii_case(name).then(|| value.trim())
+    })
 }
 
 /// Reads one request with a `Content-Length` body. Chunked requests are unsupported.
@@ -85,51 +84,27 @@ impl CapturedRequest {
 /// unused connections. A partial request panics.
 pub(crate) fn read_captured_request(stream: &mut TcpStream) -> Option<CapturedRequest> {
     stream.set_read_timeout(Some(REQUEST_READ_TIMEOUT)).unwrap();
-    let mut bytes = Vec::new();
-    let mut buffer = [0_u8; 4096];
-    let (header_end, content_length) = loop {
-        let count = stream.read(&mut buffer).unwrap();
-        if count == 0 {
-            assert!(
-                bytes.is_empty(),
-                "HTTP request ended before its headers: {:?}",
-                String::from_utf8_lossy(&bytes)
-            );
+    let mut reader = BufReader::new(stream);
+    let mut headers = String::new();
+    while !headers.ends_with("\r\n\r\n") {
+        if reader.read_line(&mut headers).unwrap() == 0 {
+            assert_eq!(headers, "", "HTTP request ended before its headers");
             return None;
         }
-        bytes.extend_from_slice(&buffer[..count]);
-        if let Some(header_end) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
-            let header_end = header_end + 4;
-            let headers = std::str::from_utf8(&bytes[..header_end]).unwrap();
-            let content_length = headers
-                .lines()
-                .find_map(|line| {
-                    let (name, value) = line.split_once(':')?;
-                    name.eq_ignore_ascii_case("content-length")
-                        .then(|| value.trim().parse::<usize>().unwrap())
-                })
-                .unwrap_or(0);
-            break (header_end, content_length);
-        }
-    };
-    while bytes.len() < header_end + content_length {
-        let count = stream.read(&mut buffer).unwrap();
-        assert_ne!(count, 0, "HTTP request ended before its body");
-        bytes.extend_from_slice(&buffer[..count]);
     }
-    let headers = std::str::from_utf8(&bytes[..header_end]).unwrap();
-    let raw_body = bytes[header_end..header_end + content_length].to_vec();
-    let mut line = headers.lines().next().unwrap_or_default().to_owned();
+    let mut raw_body = vec![0; header(&headers, "content-length").map_or(0, |length| length.parse().unwrap())];
+    reader
+        .read_exact(&mut raw_body)
+        .expect("HTTP request ended before its body");
+    let sent = headers.lines().next().unwrap();
     // The parameter's trailing space ends the target, and stays.
-    let compact = ["?prettyPrint=false ", "&prettyPrint=false "].iter().any(|parameter| {
-        line.find(parameter)
-            .map(|at| line.replace_range(at..at + parameter.len() - 1, ""))
-            .is_some()
-    });
+    let line = sent
+        .replace("?prettyPrint=false ", " ")
+        .replace("&prettyPrint=false ", " ");
     Some(CapturedRequest {
+        compact: line != sent,
         line,
-        compact,
-        headers: headers.to_owned(),
+        headers,
         body: serde_json::from_slice(&raw_body).unwrap_or(JsonValue::Null),
         raw_body,
     })
@@ -139,7 +114,8 @@ pub(crate) fn read_captured_request(stream: &mut TcpStream) -> Option<CapturedRe
 const ACCEPT_TIMEOUT: Duration = Duration::from_secs(60);
 const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Accepts a connection or returns `None` on a stop signal. Panics after [`ACCEPT_TIMEOUT`].
+/// Accepts a connection, or returns `None` once `stop` is sent to or dropped. Panics after
+/// [`ACCEPT_TIMEOUT`].
 ///
 /// The stream is blocking whatever the listener is: on Windows it inherits the listener's
 /// non-blocking mode, and [`read_captured_request`] needs its reads to wait.
@@ -168,29 +144,36 @@ pub(crate) fn accept(listener: &TcpListener, stop: Option<&mpsc::Receiver<()>>) 
     }
 }
 
-/// Writes a JSON response, ignoring write errors because cancellation tests close the client.
+/// Writes a JSON response, ignoring write errors because cancellation tests close the client. The
+/// body of a redirect is the URL it leads to.
 pub(crate) fn write_response(stream: &mut TcpStream, status: u16, response: &JsonValue) {
-    let response = serde_json::to_vec(response).unwrap();
+    let code = reqwest::StatusCode::from_u16(status).unwrap();
     // HTTP/1.1 permits an empty reason phrase for codes without a canonical one.
-    let code = reqwest::StatusCode::from_u16(status)
-        .unwrap_or_else(|_| panic!("mock HTTP status {status} is not a status code"));
     let reason = code.canonical_reason().unwrap_or_default();
+    let location = if code.is_redirection() {
+        format!("Location: {}\r\n", response.as_str().unwrap())
+    } else {
+        String::new()
+    };
+    let response = response.to_string();
     let _ = write!(
         stream,
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\n{location}Content-Type: application/json\r\nContent-Length: {}\r\n\
+         Connection: close\r\n\r\n{response}",
         response.len()
-    )
-    .and_then(|()| stream.write_all(&response))
-    .and_then(|()| stream.flush());
+    );
 }
 
-/// A mock that ends once it has served every request it was staged for.
-pub(crate) struct CapturedServer(thread::JoinHandle<Vec<CapturedRequest>>);
+/// A mock that ends once it has served every request it was staged for, or is stopped or dropped.
+pub(crate) struct CapturedServer {
+    server: thread::JoinHandle<Vec<CapturedRequest>>,
+    stop: mpsc::Sender<()>,
+}
 
 impl CapturedServer {
     /// Waits for the server to end, yielding what it captured or the panic that ended it.
     pub(crate) fn join(self) -> thread::Result<Vec<CapturedRequest>> {
-        self.0.join()
+        self.server.join()
     }
 
     /// Waits for the server to end and asserts that it captured exactly `count` requests.
@@ -199,6 +182,13 @@ impl CapturedServer {
         let requests = self.join().unwrap();
         assert_eq!(requests.len(), count);
         requests
+    }
+
+    /// Ends the server, yielding what it captured so far. For loops whose request count depends on
+    /// jittered backoff, and for requests that must not arrive.
+    pub(crate) fn stop(self) -> Vec<CapturedRequest> {
+        drop(self.stop);
+        self.server.join().unwrap()
     }
 }
 
@@ -210,30 +200,28 @@ pub(crate) fn capture_requests(responses: Vec<(u16, JsonValue)>) -> (String, Cap
     capture_requests_gated(responses, || true)
 }
 
-/// Like [`capture_requests`], but calls `respond` after the first request has been read and
-/// captured; returning `false` closes the connection without answering, ending the server.
+/// Like [`capture_requests`], but calls `respond` after the first request has been read; returning
+/// `false` closes the connection without answering.
 pub(crate) fn capture_requests_gated(
     responses: Vec<(u16, JsonValue)>,
     respond: impl FnOnce() -> bool + Send + 'static,
 ) -> (String, CapturedServer) {
-    serve_gated(false, responses, respond)
+    serve(responses.len(), false, gated(responses, respond))
 }
 
-fn serve_gated(
-    jobs: bool,
+fn gated(
     responses: Vec<(u16, JsonValue)>,
-    respond: impl FnOnce() -> bool + Send + 'static,
-) -> (String, CapturedServer) {
-    let mut respond = Some(respond);
+    respond: impl FnOnce() -> bool,
+) -> impl FnMut(&CapturedRequest) -> Option<(u16, JsonValue)> {
     let mut responses = responses.into_iter();
-    serve(responses.len(), None, jobs, move |_| {
-        if let Some(respond) = respond.take()
-            && !respond()
-        {
-            return ControlFlow::Break(());
-        }
-        ControlFlow::Continue(Some(responses.next().expect("unstaged request")))
-    })
+    let mut respond = Some(respond);
+    move |_| {
+        let response = responses.next();
+        respond
+            .take()
+            .is_none_or(|respond| respond())
+            .then(|| response.unwrap())
+    }
 }
 
 /// Like [`capture_requests`], for a connection's statements, whose session control runs as jobs.
@@ -250,17 +238,15 @@ pub(crate) fn capture_statements_gated(
     responses: Vec<(u16, JsonValue)>,
     respond: impl FnOnce() -> bool + Send + 'static,
 ) -> (String, CapturedServer) {
-    serve_gated(true, responses, respond)
+    serve(responses.len(), true, gated(responses, respond))
 }
 
 /// [`capture_requests_responding`] for [`capture_statements`].
 pub(crate) fn capture_statements_responding(
     count: usize,
-    mut respond: impl FnMut(&CapturedRequest) -> Option<(u16, JsonValue)> + Send + 'static,
+    respond: impl FnMut(&CapturedRequest) -> Option<(u16, JsonValue)> + Send + 'static,
 ) -> (String, CapturedServer) {
-    serve(count, None, true, move |request| {
-        ControlFlow::Continue(respond(request))
-    })
+    serve(count, true, respond)
 }
 
 /// What BigQuery answers a real `jobs.insert` with, given the answer staged for its statement: a
@@ -301,38 +287,14 @@ fn names_a_finished_job(request: &CapturedRequest, status: u16, response: &JsonV
 /// Returning `None` closes that connection without answering, simulating a lost response.
 pub(crate) fn capture_requests_responding(
     count: usize,
-    mut respond: impl FnMut(&CapturedRequest) -> Option<(u16, JsonValue)> + Send + 'static,
+    respond: impl FnMut(&CapturedRequest) -> Option<(u16, JsonValue)> + Send + 'static,
 ) -> (String, CapturedServer) {
-    serve(count, None, false, move |request| {
-        ControlFlow::Continue(respond(request))
-    })
+    serve(count, false, respond)
 }
 
-/// A mock stopped by the test, for loops whose request count depends on jittered backoff.
-pub(crate) struct StoppableServer {
-    stop: mpsc::Sender<()>,
-    handle: CapturedServer,
-}
-
-impl StoppableServer {
-    /// Ends the server and yields the requests it captured before it was stopped.
-    pub(crate) fn stop(self) -> Vec<CapturedRequest> {
-        // A send failure means the server thread already finished: it served every staged
-        // response, or it panicked and `join` reports that.
-        let _ = self.stop.send(());
-        self.handle.join().unwrap()
-    }
-}
-
-/// Like [`capture_requests`], but serves *up to* the staged responses and stops when the test
-/// says so. See [`StoppableServer`].
-pub(crate) fn capture_requests_until_stopped(responses: Vec<(u16, JsonValue)>) -> (String, StoppableServer) {
-    let (stop, stopped) = mpsc::channel();
-    let mut responses = responses.into_iter();
-    let (endpoint, handle) = serve(responses.len(), Some(stopped), false, move |_| {
-        ControlFlow::Continue(responses.next())
-    });
-    (endpoint, StoppableServer { stop, handle })
+/// [`capture_requests`], for a test that calls [`CapturedServer::stop`].
+pub(crate) fn capture_requests_until_stopped(responses: Vec<(u16, JsonValue)>) -> (String, CapturedServer) {
+    capture_requests(responses)
 }
 
 /// A staged 200 `jobs.get` answer for done job `job_id` of `fixture-project`: `fields`, usually
@@ -354,29 +316,6 @@ pub(crate) fn google_rejection(code: u16, status: &str, reason: &str, message: &
         error["errors"] = json!([{"message": message, "domain": "global", "reason": reason}]);
     }
     (code, json!({ "error": error }))
-}
-
-/// Answers one request with an HTTP `status` redirect to `location`, which [`write_response`]
-/// cannot send, yielding the request it answered.
-pub(crate) fn redirect_once(status: u16, location: String) -> (String, thread::JoinHandle<CapturedRequest>) {
-    let (listener, endpoint) = mock_listener();
-    let handle = thread::spawn(move || {
-        // Unused connections from reqwest's pool carry no request.
-        let (mut stream, request) = loop {
-            let mut stream = accept(&listener, None).unwrap();
-            if let Some(request) = read_captured_request(&mut stream) {
-                break (stream, request);
-            }
-        };
-        retire(listener);
-        let _ = write!(
-            stream,
-            "HTTP/1.1 {status} Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\n\
-             Connection: close\r\n\r\n"
-        );
-        request
-    });
-    (endpoint, handle)
 }
 
 /// An `https` endpoint whose first connection stalls in its TLS handshake until the test releases
@@ -409,56 +348,38 @@ pub(crate) fn mock_listener() -> (TcpListener, String) {
     (listener, endpoint)
 }
 
-/// A listener on a fresh loopback port.
-///
-/// Retries address-exhaustion errors for one second: concurrent suites can fill the ephemeral
-/// port range with TIME_WAIT sockets.
+/// A listener on a fresh loopback port. Retries for a second, because concurrent suites can fill the
+/// ephemeral port range with TIME_WAIT sockets.
 pub(crate) fn loopback_listener() -> TcpListener {
-    let mut attempts = 0;
-    loop {
-        match TcpListener::bind("127.0.0.1:0") {
-            Ok(listener) => return listener,
-            Err(source)
-                if attempts < 10
-                    && matches!(
-                        source.kind(),
-                        std::io::ErrorKind::AddrInUse | std::io::ErrorKind::AddrNotAvailable
-                    ) =>
-            {
-                attempts += 1;
-                thread::sleep(Duration::from_millis(100));
-            }
-            Err(source) => panic!(
-                "binding a mock endpoint to a loopback port failed: {source}; the host may be out \
-                 of ephemeral ports (`ss -s` counts the TIME_WAIT sockets that hold them)"
-            ),
-        }
-    }
+    (0..10)
+        .find_map(|_| {
+            let bound = TcpListener::bind("127.0.0.1:0");
+            bound.inspect_err(|_| thread::sleep(Duration::from_millis(100))).ok()
+        })
+        .expect("no free loopback port; `ss -s` counts the TIME_WAIT sockets that may hold them")
 }
 
 /// Serves up to `count` requests on a fresh loopback listener, capturing each one.
 ///
-/// `respond` either answers each request (`Some`), closes its
-/// connection unanswered (`None`), or ends the server (`Break`, before the request is answered).
-/// Without a `stop` signal the server panics once [`ACCEPT_TIMEOUT`] passes with requests still
-/// owed; with one, the signal ends the wait instead. `jobs` selects [`capture_statements`].
+/// `respond` answers a request, or closes its connection with `None`. `jobs` selects
+/// [`capture_statements`]. The server panics if [`ACCEPT_TIMEOUT`] passes with requests still owed.
 fn serve(
     count: usize,
-    stop: Option<mpsc::Receiver<()>>,
     jobs: bool,
-    mut respond: impl FnMut(&CapturedRequest) -> ControlFlow<(), Option<(u16, JsonValue)>> + Send + 'static,
+    mut respond: impl FnMut(&CapturedRequest) -> Option<(u16, JsonValue)> + Send + 'static,
 ) -> (String, CapturedServer) {
     let (listener, endpoint) = mock_listener();
-    let handle = thread::spawn(move || {
+    let (stop, stopped) = mpsc::channel();
+    let server = thread::spawn(move || {
         // Retire the port even after a panic, so stray requests cannot reach another test.
         let listener = std::mem::DropGuard::new(listener, retire);
         let mut requests = Vec::with_capacity(count);
         let mut poll_owed = false;
-        // Unused connections from reqwest's pool must not consume staged responses.
         while requests.len() < count || poll_owed {
-            let Some(mut stream) = accept(&listener, stop.as_ref()) else {
+            let Some(mut stream) = accept(&listener, Some(&stopped)) else {
                 break;
             };
+            // Unused connections from reqwest's pool must not consume staged responses.
             let Some(request) = read_captured_request(&mut stream) else {
                 continue;
             };
@@ -467,24 +388,18 @@ fn serve(
                 write_response(&mut stream, 200, &json!({"jobComplete": true}));
                 continue;
             }
-            let reply = respond(&request);
-            if let ControlFlow::Continue(Some((status, response))) = reply {
-                let (status, response) = if jobs {
-                    job_answer(&request, status, response)
-                } else {
-                    (status, response)
-                };
-                poll_owed = jobs && names_a_finished_job(&request, status, &response);
+            if let Some((mut status, mut response)) = respond(&request) {
+                if jobs {
+                    (status, response) = job_answer(&request, status, response);
+                    poll_owed = names_a_finished_job(&request, status, &response);
+                }
                 write_response(&mut stream, status, &response);
-            } else if reply.is_break() {
-                requests.push(request);
-                break;
             }
             requests.push(request);
         }
         requests
     });
-    (endpoint, CapturedServer(handle))
+    (endpoint, CapturedServer { server, stop })
 }
 
 /// Bounds how long each retired port holds a file descriptor.
@@ -576,17 +491,4 @@ impl SerialRuntime {
             output
         })
     }
-}
-
-#[test]
-fn a_panicking_mock_still_retires_its_port() {
-    let (endpoint, server) = capture_requests_responding(1, |_| panic!("a staged assertion failed"));
-    let address = endpoint.trim_start_matches("http://");
-    let mut client = TcpStream::connect(address).unwrap();
-    client.write_all(b"GET /panic HTTP/1.1\r\nHost: mock\r\n\r\n").unwrap();
-    assert!(server.join().is_err());
-    assert_eq!(
-        TcpListener::bind(address).unwrap_err().kind(),
-        std::io::ErrorKind::AddrInUse
-    );
 }

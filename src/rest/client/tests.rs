@@ -102,21 +102,19 @@ async fn close_after_last_stream(mut connection: h2::server::Connection<TcpStrea
 
 #[test]
 fn redirects_are_not_followed() {
-    use crate::test_support::http::{capture_requests_until_stopped, redirect_once};
+    use crate::test_support::http::capture_requests;
 
     let runtime = crate::runtime::new_runtime().unwrap();
     let client = http1_client();
     for status in [301, 302, 303, 307, 308] {
-        let (target, redirected) = capture_requests_until_stopped(vec![ok(serde_json::json!({}))]);
-        let (endpoint, server) = redirect_once(status, format!("{target}/untrusted"));
+        let (target, redirected) = capture_requests(vec![ok(serde_json::json!({}))]);
+        let (endpoint, server) = capture_requests(vec![(status, format!("{target}/untrusted").into())]);
         let result = runtime.block_on(client.send(
             None,
             Request::post_json(&endpoint, r#"{"query":"SELECT 'private data'"}"#, "run query"),
         ));
-        let original = server.join().unwrap();
-        let redirected = redirected.stop();
-        assert!(redirected.is_empty(), "HTTP {status} followed a redirect");
-        assert_eq!(original.sql(), "SELECT 'private data'");
+        assert!(redirected.stop().is_empty(), "HTTP {status} followed a redirect");
+        assert_eq!(server.served(1)[0].sql(), "SELECT 'private data'");
         assert_eq!(result.unwrap().0.as_u16(), status);
     }
 }
