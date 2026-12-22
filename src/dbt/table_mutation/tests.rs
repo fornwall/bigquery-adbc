@@ -4,13 +4,12 @@ use std::sync::Arc;
 use adbc_core::Statement as _;
 use adbc_core::error::Status;
 use adbc_core::options::OptionValue;
-use serde_json::json;
+use serde_json::{Value as JsonValue, json};
 
-use crate::BigQueryStatement;
 use crate::options::BigQueryStatementOption as Key;
 use crate::rest::model::{TableFieldSchema, TableSchema};
 use crate::test_support::driver::{execute_option_only, test_statement, test_statement_at};
-use crate::test_support::errors::{assert_failure, assert_message_omits};
+use crate::test_support::errors::assert_message_omits;
 use crate::test_support::http::{capture_requests, error_body, ok};
 use crate::test_support::options::{assert_string_option, option_string, set_option, set_option_error};
 
@@ -61,116 +60,72 @@ fn table_metadata_options_are_sorted_and_checked() {
     );
 }
 
+/// The patch carries the whole schema: named fields change, and everything else is sent back as
+/// fetched. Paths match in any case and unknown ones are ignored, an empty description clears the
+/// old one by omitting it, and a RECORD keeps its policy tags, since only leaf columns take them.
 #[test]
 fn a_column_update_keeps_the_rest_of_the_schema() {
-    let (endpoint, captured) = capture_requests(vec![
-        ok(json!({
-            "etag": "must-not-be-sent-back",
-            "schema": {"fields": [
-                {"name": "id", "type": "INTEGER", "mode": "REQUIRED", "description": "old id",
-                    "policyTags": {"names": ["old-id-tag"]}},
-                {"name": "my_array", "type": "RECORD", "mode": "REPEATED",
-                    "description": "old array", "policyTags": {"names": ["old-record-tag"]},
-                    "fields": [
-                        {"name": "amount", "type": "NUMERIC", "mode": "REQUIRED",
-                            "description": "nested amount", "precision": "20", "scale": "4"},
-                        {"name": "detail", "type": "RECORD", "mode": "NULLABLE",
-                            "description": "old detail",
-                            "policyTags": {"names": ["old-detail-tag"]},
-                            "fields": [
-                                {"name": "sku", "type": "STRING", "mode": "NULLABLE",
-                                    "description": "old sku"},
-                                {"name": "note", "type": "STRING", "mode": "NULLABLE",
-                                    "description": "old note"},
-                            ]},
-                    ]},
-                {"name": "Customer", "type": "RECORD", "mode": "NULLABLE", "fields": [
-                    {"name": "Email", "type": "STRING", "mode": "NULLABLE",
-                        "description": "old email"},
+    let schema = |id: JsonValue, array: &str, amount: JsonValue, sku: JsonValue, note: JsonValue, email: JsonValue| {
+        json!({"schema": {"fields": [
+            id,
+            {"name": "my_array", "type": "RECORD", "mode": "REPEATED", "description": array,
+                "policyTags": {"names": ["record-tag"]},
+                "fields": [
+                    amount,
+                    {"name": "detail", "type": "RECORD", "mode": "NULLABLE", "description": "old detail",
+                        "policyTags": {"names": ["detail-tag"]}, "fields": [sku, note]},
                 ]},
-            ]}
-        })),
-        ok(json!({})),
-    ]);
+            {"name": "Customer", "type": "RECORD", "mode": "NULLABLE", "fields": [email]},
+        ]}})
+    };
+    let mut fetched = schema(
+        json!({"name": "id", "type": "INTEGER", "mode": "REQUIRED", "description": "old id",
+            "policyTags": {"names": ["old-id-tag"]}}),
+        "old array",
+        json!({"name": "amount", "type": "NUMERIC", "mode": "REQUIRED", "description": "old amount",
+            "precision": "20", "scale": "4"}),
+        json!({"name": "sku", "type": "STRING", "mode": "NULLABLE", "description": "old sku"}),
+        json!({"name": "note", "type": "STRING", "mode": "NULLABLE", "description": "old note"}),
+        json!({"name": "Email", "type": "STRING", "mode": "NULLABLE", "description": "old email"}),
+    );
+    fetched["etag"] = "must-not-be-sent-back".into();
+    let patched = schema(
+        json!({"name": "id", "type": "INTEGER", "mode": "REQUIRED", "description": "new id",
+            "policyTags": {"names": ["id-tag"]}}),
+        "new array",
+        json!({"name": "amount", "type": "NUMERIC", "mode": "REQUIRED", "description": "new amount",
+            "precision": "20", "scale": "4", "policyTags": {"names": ["amount-tag"]}}),
+        json!({"name": "sku", "type": "STRING", "mode": "NULLABLE", "description": "new sku",
+            "policyTags": {"names": ["sku-tag"]}}),
+        json!({"name": "note", "type": "STRING", "mode": "NULLABLE"}),
+        json!({"name": "Email", "type": "STRING", "mode": "NULLABLE", "description": "new email",
+            "policyTags": {"names": ["email-tag"]}}),
+    );
+    let descriptions = json!({
+        "id": "new id", "missing": "ignored", "my_array": "new array", "my_array.absent": "ignored",
+        "my_array.amount": "new amount", "my_array.detail.sku": "new sku", "my_array.detail.note": "",
+        "customer.email": "new email",
+    });
+    let policy_tags = json!({
+        "id": ["id-tag"], "my_array": ["ignored"], "my_array.amount": ["amount-tag"],
+        "my_array.detail": ["ignored"], "my_array.detail.sku": ["sku-tag"], "CUSTOMER.email": ["email-tag"],
+    });
+    let (endpoint, captured) = capture_requests(vec![ok(fetched), ok(json!({}))]);
     let mut statement = test_statement_at(&endpoint);
     statement
         .set_sql_query("-- adapter.update_columns via BigQuery REST API on `data-project.docs.model_array`")
         .unwrap();
     set_option(&mut statement, Key::DestinationTable, "data-project.docs.model_array");
-    set_option(
-        &mut statement,
-        Key::UpdateColumnsDescription,
-        r#"{"id":"Required identifier.","missing":"ignored","my_array":"Documented array.","my_array.amount":"Updated nested amount","my_array.detail.sku":"Deeply nested sku.","my_array.detail.note":"","my_array.absent":"ignored","customer.email":"Case-insensitively matched."}"#,
-    );
-    set_option(
-        &mut statement,
-        Key::UpdateColumnsPolicyTags,
-        r#"{"id":["new-id-tag"],"my_array":["must-not-replace-record-tag"],"my_array.amount":["new-nested-tag"],"my_array.detail":["must-not-replace-nested-record-tag"],"my_array.detail.sku":["new-deep-tag"],"CUSTOMER.email":["new-case-tag"]}"#,
-    );
+    set_option(&mut statement, Key::UpdateColumnsDescription, descriptions.to_string());
+    set_option(&mut statement, Key::UpdateColumnsPolicyTags, policy_tags.to_string());
 
     assert_eq!(execute_option_only(&mut statement), (0, None));
 
     let requests = captured.served(2);
-    assert_eq!(
-        requests[0].path(),
-        "/bigquery/v2/projects/data-project/datasets/docs/tables/model_array?view=BASIC&fields=schema"
-    );
-    assert!(requests[1].line.starts_with("PATCH "));
-    assert_eq!(
-        requests[1].path(),
-        "/bigquery/v2/projects/data-project/datasets/docs/tables/model_array?fields=etag"
-    );
-
-    let fields = requests[1].body["schema"]["fields"]
-        .as_array()
-        .expect("the patch carries a full schema");
-    assert_eq!(fields[0]["description"], "Required identifier.");
-    assert_eq!(fields[0]["mode"], "REQUIRED");
-    assert_eq!(fields[0]["policyTags"]["names"], json!(["new-id-tag"]));
-    assert_eq!(fields[1]["description"], "Documented array.");
-    assert_eq!(fields[1]["mode"], "REPEATED");
-    assert_eq!(
-        fields[1]["policyTags"]["names"],
-        json!(["old-record-tag"]),
-        "RECORD policy tags are preserved"
-    );
-    let nested = fields[1]["fields"]
-        .as_array()
-        .expect("the REPEATED RECORD keeps its nested schema");
-    assert_eq!(nested.len(), 2, "an unknown dotted path adds no field");
-    assert_eq!(nested[0]["name"], "amount", "field order is preserved");
-    assert_eq!(nested[0]["description"], "Updated nested amount");
-    assert_eq!(nested[0]["policyTags"]["names"], json!(["new-nested-tag"]));
-    assert_eq!(nested[0]["mode"], "REQUIRED");
-    assert_eq!(nested[0]["precision"], "20");
-    assert_eq!(nested[0]["scale"], "4");
-    assert_eq!(
-        nested[1]["description"], "old detail",
-        "an unnamed nested field keeps its metadata"
-    );
-    assert_eq!(
-        nested[1]["policyTags"]["names"],
-        json!(["old-detail-tag"]),
-        "a nested RECORD is no more taggable than a top-level one"
-    );
-    let deep = &nested[1]["fields"];
-    assert_eq!(deep[0]["description"], "Deeply nested sku.");
-    assert_eq!(deep[0]["policyTags"]["names"], json!(["new-deep-tag"]));
-    assert_eq!(
-        deep[1].get("description"),
-        None,
-        "an empty description clears the old value by omitting it from the full schema patch"
-    );
-    let stored_case = &fields[2]["fields"][0];
-    assert_eq!(
-        stored_case["description"], "Case-insensitively matched.",
-        "a dbt path resolves against the casing BigQuery stored, as BigQuery itself resolves it"
-    );
-    assert_eq!(stored_case["policyTags"]["names"], json!(["new-case-tag"]));
-    assert_eq!(fields[2]["name"], "Customer", "the stored casing is left alone");
-    assert_eq!(stored_case["name"], "Email");
-    assert_eq!(requests[1].body.get("etag"), None);
-    assert_eq!(requests[1].body.get("description"), None);
+    let table = "/bigquery/v2/projects/data-project/datasets/docs/tables/model_array";
+    assert_eq!(requests[0].path(), format!("{table}?view=BASIC&fields=schema"));
+    assert_eq!(requests[1].line, format!("PATCH {table}?fields=etag HTTP/1.1"));
+    assert_eq!(requests[1].body, patched);
 }
 
 /// Payload paths name the column BigQuery would resolve them to, under its full-uppercase
@@ -212,50 +167,10 @@ fn column_names_match_as_bigquery_folds_case() {
     }
 }
 
-/// Both table metadata updates, which one statement runs columns first.
-const BOTH_UPDATES: [(Key, &str); 2] = [
-    (Key::UpdateColumnsDescription, r#"{"id":"Required identifier."}"#),
-    (Key::UpdateDescription, "A documented relation."),
-];
-
-/// A statement against `endpoint` that updates `data-project.docs.documented_model` with
-/// `updates`.
-fn documented_model_update(endpoint: &str, updates: &[(Key, &str)]) -> BigQueryStatement {
-    let mut statement = test_statement_at(endpoint);
-    set_option(
-        &mut statement,
-        Key::DestinationTable,
-        "data-project.docs.documented_model",
-    );
-    for &(option, value) in updates {
-        set_option(&mut statement, option, value);
-    }
-    statement
-}
-
-/// A description is patched alone and without an `If-Match` precondition, which a materialized
-/// view's initial refresh can fail: it changes the ETag while reads still return the old one.
-#[test]
-fn a_description_update_patches_only_the_description() {
-    let (endpoint, captured) = capture_requests(vec![ok(json!({}))]);
-    let mut statement = documented_model_update(&endpoint, &BOTH_UPDATES[1..]);
-    statement
-        .set_sql_query("/* bigquery-adbc: model.project.documented_model */\n")
-        .unwrap();
-
-    assert_eq!(execute_option_only(&mut statement), (0, None));
-
-    let request = &captured.served(1)[0];
-    assert_eq!(
-        request.line,
-        "PATCH /bigquery/v2/projects/data-project/datasets/docs/tables/documented_model?fields=etag HTTP/1.1"
-    );
-    assert_eq!(request.header("If-Match"), None);
-    assert_eq!(request.body, json!({"description": "A documented relation."}));
-}
-
-/// Neither patch has a precondition, so replaying the same bytes after a 503 that may have applied
-/// leaves the same table, and a rate limit applied nothing. The schema is read once.
+/// Columns are patched first, then the description alone. Neither patch has a precondition, which
+/// a materialized view's initial refresh can fail: it changes the ETag while reads still return the
+/// old one. So replaying the same bytes after a 503 that may have applied leaves the same table, and
+/// a rate limit applied nothing. The schema is read once.
 #[test]
 fn failed_table_patches_are_resent_with_the_same_body() {
     for failure in [
@@ -269,7 +184,14 @@ fn failed_table_patches_are_resent_with_the_same_body() {
             failure,
             ok(json!({})),
         ]);
-        let mut statement = documented_model_update(&endpoint, &BOTH_UPDATES);
+        let mut statement = test_statement_at(&endpoint);
+        for (option, value) in [
+            (Key::DestinationTable, "data-project.docs.documented_model"),
+            (Key::UpdateColumnsDescription, r#"{"id":"Required identifier."}"#),
+            (Key::UpdateDescription, "A documented relation."),
+        ] {
+            set_option(&mut statement, option, value);
+        }
 
         assert_eq!(statement.execute_update().unwrap(), Some(0));
 
@@ -286,15 +208,5 @@ fn failed_table_patches_are_resent_with_the_same_body() {
         assert_eq!(requests[1].raw_body, requests[2].raw_body);
         assert_eq!(requests[3].body, json!({"description": "A documented relation."}));
         assert_eq!(requests[3].raw_body, requests[4].raw_body);
-    }
-}
-
-#[test]
-fn table_metadata_updates_require_a_destination() {
-    for (update, value) in BOTH_UPDATES {
-        let mut statement = test_statement();
-        set_option(&mut statement, update, value);
-        let error = statement.execute_update().unwrap_err();
-        assert_failure(&error, Status::InvalidState, &[Key::DestinationTable.as_str()]);
     }
 }

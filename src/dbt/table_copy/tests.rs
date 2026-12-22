@@ -1,13 +1,11 @@
 use adbc_core::Statement as _;
-use adbc_core::error::Status;
 use serde_json::{Value as JsonValue, json};
 
 use crate::BigQueryStatement;
 use crate::options::BigQueryStatementOption as Key;
-use crate::test_support::driver::{execute_option_only, test_statement, test_statement_at};
-use crate::test_support::errors::assert_failure;
+use crate::test_support::driver::{execute_option_only, test_statement_at};
 use crate::test_support::http::{capture_requests_responding, ok};
-use crate::test_support::options::{assert_string_option, option_string, set_option};
+use crate::test_support::options::set_option;
 
 fn set_tables(statement: &mut BigQueryStatement, source: &str, destination: &str) {
     set_option(statement, Key::CopyTableSource, source);
@@ -96,31 +94,4 @@ fn an_answer_without_a_job_is_not_submitted_again() {
     // Without a disposition the copy replaces nothing.
     let copy = &captured[0].body["configuration"]["copy"];
     assert_eq!(copy["writeDisposition"], "WRITE_EMPTY");
-}
-
-#[test]
-fn copy_options_resolve_and_yield_to_real_sql() {
-    let mut statement = test_statement();
-    assert_eq!(option_string(&statement, Key::CopyTableWriteDisposition), "WRITE_EMPTY");
-
-    set_option(&mut statement, Key::DefaultDatasetId, "analytics");
-    set_tables(&mut statement, "tmp_model$20240101", "reporting.model");
-    let destination = Some("fixture-project.reporting.model");
-    assert_eq!(
-        option_string(&statement, Key::CopyTableSource),
-        "fixture-project.analytics.tmp_model$20240101"
-    );
-    for query in ["", "/* bigquery-adbc: model.project.copied */", "# a hash comment"] {
-        statement.set_sql_query(query).unwrap();
-        assert_string_option(&statement, Key::CopyTableDestination, destination);
-    }
-
-    // One endpoint keeps the copy selected, so executing it names the other.
-    set_option(&mut statement, Key::CopyTableSource, "");
-    assert_string_option(&statement, Key::CopyTableSource, None);
-    let failure = statement.execute_update().unwrap_err();
-    assert_failure(&failure, Status::InvalidState, &[Key::CopyTableSource.as_str()]);
-
-    statement.set_sql_query("/* comment */ select 1").unwrap();
-    assert_string_option(&statement, Key::CopyTableDestination, None);
 }

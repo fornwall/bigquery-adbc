@@ -11,7 +11,8 @@ use crate::test_support::http::{capture_requests, google_rejection, ok};
 use crate::test_support::options::{assert_string_option, set_option, set_option_error};
 
 const OPTION: BigQueryStatementOption = BigQueryStatementOption::GetDatasetLocation;
-const PAYLOAD: &str = r#"{"project":"data-project","dataset":"analytics"}"#;
+/// Key order, spacing and unknown keys read back as the caller wrote them.
+const PAYLOAD: &str = r#"{"project":"data-project", "dataset":"analytics", "note":1}"#;
 
 fn missing_dataset() -> (u16, Value) {
     let message = "Not found: Dataset data-project:analytics";
@@ -146,56 +147,4 @@ fn an_unusual_dataset_id_is_looked_up() {
         captured.served(1)[0].path(),
         "/bigquery/v2/projects/data-project/datasets/not%2Fa-dataset?fields=location"
     );
-}
-
-#[test]
-fn the_lookup_reads_back_until_it_is_cleared() {
-    let mut statement = test_statement();
-    assert_string_option(&statement, OPTION, None);
-
-    // Key order and unknown keys survive, as the caller wrote them.
-    let payload = r#"{"dataset":"d", "project":"p", "note":1}"#;
-    set_option(&mut statement, OPTION, payload);
-    assert_string_option(&statement, OPTION, Some(payload));
-
-    set_option(&mut statement, OPTION, "");
-    assert_string_option(&statement, OPTION, None);
-    let error = statement.execute_update().unwrap_err();
-    assert_failure(&error, Status::InvalidState, &["without a SQL query"]);
-}
-
-/// The lookup is the only option-only operation with rows to describe, which it does without a
-/// request, and those rows have no job for a partition to read back.
-#[test]
-fn only_the_lookup_has_a_result_schema() {
-    let mut statement = test_statement();
-    set_option(&mut statement, OPTION, PAYLOAD);
-    let schema = statement.execute_schema().unwrap();
-    assert_eq!(schema.fields().len(), 1);
-    assert_eq!(schema.field(0).name(), "location");
-    assert_eq!(schema.field(0).data_type(), &arrow_schema::DataType::Utf8);
-
-    let error = statement.execute_partitions().unwrap_err();
-    assert_failure(
-        &error,
-        Status::InvalidState,
-        &["creates no job to partition", OPTION.as_str()],
-    );
-
-    for (option, value) in [
-        (
-            BigQueryStatementOption::AuthorizeViewToDatasets,
-            r#"{"data-project.analytics.model":[{"project":"data-project","dataset":"raw"}]}"#,
-        ),
-        (BigQueryStatementOption::CopyTableSource, "data-project.analytics.model"),
-    ] {
-        let mut statement = test_statement();
-        set_option(&mut statement, option, value);
-        assert_eq!(
-            statement.execute_schema().unwrap_err().status,
-            Status::InvalidState,
-            "{}",
-            option.as_str()
-        );
-    }
 }

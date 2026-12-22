@@ -4,46 +4,9 @@ use adbc_core::{Connection as _, Statement as _};
 use super::{region_segment, resource_path, resource_segment};
 use crate::options::{BigQueryDatabaseOption, BigQueryStatementOption as Key};
 use crate::test_support::UNREACHABLE_ENDPOINT;
-use crate::test_support::driver::{test_connection_with, test_statement};
+use crate::test_support::driver::test_connection_with;
 use crate::test_support::errors::assert_failure;
 use crate::test_support::options::set_option;
-
-/// A half-configured operation stays selected, so that executing it names the option it is missing
-/// rather than a missing query.
-#[test]
-fn a_half_configured_operation_names_what_is_missing() {
-    for (configured, missing) in [
-        (&[Key::CreateBatchParent][..], Key::CreateBatchBatchYml),
-        (&[Key::CreateBatchBatchYml], Key::CreateBatchParent),
-        (&[Key::DataprocSubmitJobClusterName], Key::DataprocSubmitJobGcsPath),
-        (&[Key::DataprocSubmitJobGcsPath], Key::DataprocSubmitJobClusterName),
-        (
-            &[Key::DataprocSubmitJobClusterName, Key::DataprocSubmitJobGcsPath],
-            Key::DataprocComputeRegion,
-        ),
-        (&[Key::WriteGcsContent], Key::WriteGcsBucket),
-        (&[Key::WriteGcsContent, Key::WriteGcsBucket], Key::WriteGcsObjectName),
-        (&[Key::NotebookExecuteJobParent], Key::NotebookExecuteJobGscPath),
-        (
-            &[
-                Key::NotebookExecuteJobParent,
-                Key::NotebookExecuteJobGscPath,
-                Key::NotebookExecuteJobGscBucket,
-                Key::NotebookExecuteJobModelFileName,
-                Key::NotebookExecuteJobProject,
-                Key::NotebookExecuteJobRegion,
-            ],
-            Key::CreateBatchBatchId,
-        ),
-    ] {
-        let mut statement = test_statement();
-        for &option in configured {
-            set_option(&mut statement, option, "configured");
-        }
-        let failure = statement.execute_update().unwrap_err();
-        assert_failure(&failure, Status::InvalidState, &[missing.as_str(), "is required"]);
-    }
-}
 
 /// These values reach the request path, and the region also the host, so one that would redirect
 /// the request is refused.

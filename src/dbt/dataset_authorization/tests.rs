@@ -1,6 +1,6 @@
 use adbc_core::Statement as _;
 use adbc_core::error::Status;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::BigQueryStatement;
 use crate::options::BigQueryStatementOption;
@@ -199,8 +199,8 @@ fn a_numeric_view_project_is_resolved_for_its_grant() {
     assert_eq!(statement.execute_update().unwrap(), Some(0));
     assert_eq!(statement.execute_update().unwrap(), Some(0));
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&option_string(&statement, OPTION)).unwrap(),
-        serde_json::from_str::<serde_json::Value>(&configured).unwrap(),
+        serde_json::from_str::<Value>(&option_string(&statement, OPTION)).unwrap(),
+        serde_json::from_str::<Value>(&configured).unwrap(),
         "execution must preserve the configured spelling"
     );
 
@@ -294,60 +294,72 @@ fn multiple_views_and_datasets_visit_every_pair() {
     }
 }
 
-/// An access-list entry other than the granted view, which every re-read must keep.
-fn other_entry() -> serde_json::Value {
-    json!({"role": "READER", "userByEmail": "analyst@example.com"})
-}
-
 /// The granted view as an existing access-list entry.
-fn granted_entry() -> serde_json::Value {
-    json!({"view": {"projectId": "data-project", "datasetId": "analytics",
-        "tableId": "granted_view"}})
+fn granted_entry() -> Value {
+    json!({"view": {"projectId": "data-project", "datasetId": "analytics", "tableId": "granted_view"}})
 }
 
-fn precondition_failed() -> (u16, serde_json::Value) {
+fn listed(etag: &str, access: &Value) -> (u16, Value) {
+    ok(json!({"etag": etag, "access": access}))
+}
+
+fn precondition_failed() -> (u16, Value) {
     (
         412,
         json!({"error": {"code": 412, "message": "Precondition check failed."}}),
     )
 }
 
-/// A patch that lost the `If-Match` race re-reads the list and patches again under the fresh
-/// ETag, keeping the entry the other writer added.
+/// A patch that lost the `If-Match` race reads the list again and patches under the fresh ETag,
+/// keeping the entry the other writer added. One that may have applied unseen is not replayed: the
+/// read shows the view listed. A rate limit, which BigQuery sets at about five updates of a dataset
+/// in ten seconds and dbt's back-to-back grants exceed, applied nothing, so the patch is resent.
 #[test]
-fn a_lost_etag_race_is_patched_under_the_new_etag() {
-    let (endpoint, captured) = capture_requests(vec![
-        ok(json!({"etag": "stale-etag", "access": []})),
-        precondition_failed(),
-        ok(json!({"etag": "fresh-etag", "access": [other_entry()]})),
-        ok(json!({})),
-    ]);
-    let mut statement = authorizing_at(&endpoint, GRANTED_VIEW);
+fn a_failed_patch_is_repeated_only_if_it_did_not_apply() {
+    let other = json!({"role": "READER", "userByEmail": "analyst@example.com"});
+    let granted = json!([granted_entry()]);
+    let both = json!([other, granted_entry()]);
+    let unlisted = |etag| listed(etag, &json!([]));
+    for (responses, patches) in [
+        (
+            vec![
+                unlisted("stale"),
+                precondition_failed(),
+                listed("fresh", &json!([other])),
+                ok(json!({})),
+            ],
+            vec![("stale", &granted), ("fresh", &both)],
+        ),
+        (
+            vec![
+                unlisted("etag"),
+                (503, error_body("backendError", "Backend error.")),
+                listed("applied", &granted),
+            ],
+            vec![("etag", &granted)],
+        ),
+        (
+            vec![
+                unlisted("etag"),
+                (403, error_body("rateLimitExceeded", "slow down")),
+                ok(json!({})),
+            ],
+            vec![("etag", &granted), ("etag", &granted)],
+        ),
+    ] {
+        let count = responses.len();
+        let (endpoint, captured) = capture_requests(responses);
+        let mut statement = authorizing_at(&endpoint, GRANTED_VIEW);
+        assert_eq!(statement.execute_update().unwrap(), Some(0));
 
-    assert_eq!(statement.execute_update().unwrap(), Some(0));
-
-    let requests = captured.join().unwrap();
-    assert_eq!(requests[1].header("If-Match"), Some("stale-etag"));
-    assert!(requests[2].line.starts_with("GET "), "{}", requests[2].line);
-    assert_eq!(requests[3].header("If-Match"), Some("fresh-etag"));
-    assert_eq!(requests[3].body["access"], json!([other_entry(), granted_entry()]));
-}
-
-/// A patch that may have applied unseen (a 503 or a lost answer) is not replayed: the re-read
-/// shows the view listed, so nothing more is sent.
-#[test]
-fn an_ambiguous_access_patch_is_confirmed_by_a_read() {
-    let (endpoint, captured) = capture_requests(vec![
-        ok(json!({"etag": "dataset-etag", "access": []})),
-        (503, error_body("backendError", "Backend error.")),
-        ok(json!({"etag": "applied-etag", "access": [granted_entry()]})),
-    ]);
-    let mut statement = authorizing_at(&endpoint, GRANTED_VIEW);
-
-    assert_eq!(statement.execute_update().unwrap(), Some(0));
-    let requests = captured.join().unwrap();
-    assert_eq!(requests.len(), 3, "a read, the patch, and the confirming read");
-    assert!(requests[2].line.starts_with("GET "), "{}", requests[2].line);
+        let requests = captured.served(count);
+        let sent: Vec<_> = requests
+            .iter()
+            .filter(|request| request.line.starts_with("PATCH "))
+            .map(|patch| (patch.header("If-Match").unwrap(), &patch.body["access"]))
+            .collect();
+        assert_eq!(sent, patches);
+    }
 }
 
 /// Losing every round to another writer is `INVALID_STATE`; a patch that is never answered is an
@@ -376,40 +388,6 @@ fn a_grant_gives_up_after_bounded_rounds() {
         assert_failure(&failure, status, &[expected, "data-project.raw"]);
         assert_eq!(failure.message.matches(GRANTED_VIEW).count(), 1, "{}", failure.message);
         captured.served(2 * rounds);
-    }
-}
-
-/// dbt grants each authorized view in its own statement, back to back, and BigQuery answers more
-/// than about five access-list updates per dataset in ten seconds with `rateLimitExceeded`. That
-/// rejection applied nothing, so the patch is resent under the same ETag instead of failing the
-/// view model.
-#[test]
-fn a_rate_limited_access_patch_keeps_its_etag() {
-    let (endpoint, captured) = capture_requests(vec![
-        ok(json!({"etag": "dataset-etag", "access": []})),
-        (
-            403,
-            error_body(
-                "rateLimitExceeded",
-                "Exceeded rate limits: too many dataset metadata update operations for this \
-                 dataset.",
-            ),
-        ),
-        ok(json!({})),
-    ]);
-    let mut statement = authorizing_at(&endpoint, GRANTED_VIEW);
-
-    assert_eq!(statement.execute_update().unwrap(), Some(0));
-
-    let requests = captured.served(3);
-    for patch in &requests[1..] {
-        assert!(patch.line.starts_with("PATCH "), "{}", patch.line);
-        assert_eq!(patch.header("If-Match"), Some("dataset-etag"));
-        assert_eq!(
-            patch.body["access"][0]["view"]["tableId"], "granted_view",
-            "{}",
-            patch.body
-        );
     }
 }
 
