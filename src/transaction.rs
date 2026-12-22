@@ -513,7 +513,7 @@ fn begin_in_new_session(
         .zip(defaults.db_schema)
         .map(|(project_id, dataset_id)| (project_id.clone(), Arc::from(dataset_id)));
     let (created, mut receiver) = oneshot::channel();
-    execution.runtime.spawn_detached_blocking(Box::new(move || {
+    execution.runtime.spawn_detached_blocking(move || {
         let location = context
             .location
             .clone()
@@ -527,7 +527,7 @@ fn begin_in_new_session(
         if let Err(Ok(session_id)) = created.send(session) {
             abort(&context, &session_id);
         }
-    }));
+    });
     // The timer is created inside the runtime, which it needs.
     let waited = execution
         .runtime
@@ -568,7 +568,7 @@ fn run_within(execution: &ExecutionContext, timeout: Duration, session_id: &Arc<
     let session_id = session_id.clone();
     let statement = sql.to_owned();
     let (finished, receiver) = oneshot::channel();
-    execution.runtime.spawn_detached_blocking(Box::new(move || {
+    execution.runtime.spawn_detached_blocking(move || {
         let outcome = execute_driver_statement(
             &context.runtime,
             &context.state,
@@ -584,7 +584,7 @@ fn run_within(execution: &ExecutionContext, timeout: Duration, session_id: &Arc<
         );
         // The caller stopped waiting at the deadline and reports the outcome as unknown.
         let _ = finished.send(outcome);
-    }));
+    });
     // The timer is created inside the runtime, which it needs.
     match execution
         .runtime

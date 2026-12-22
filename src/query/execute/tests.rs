@@ -16,7 +16,7 @@ use crate::clients::ClientState;
 use crate::identifiers::ProjectIdentifier;
 use crate::options::QueryPriority;
 use crate::query::StatementQueryOptions;
-use crate::runtime::{SharedRuntime, new_runtime, new_runtime_with_result_conversion_concurrency};
+use crate::runtime::{SharedRuntime, new_runtime, single_conversion_runtime};
 use crate::test_support::cancellation::job_client;
 use crate::test_support::errors::assert_failure;
 use crate::test_support::http::{CapturedRequest, capture_requests, capture_requests_gated, error_body, ok};
@@ -54,10 +54,7 @@ pub(in crate::query) fn plan(options: StatementQueryOptions) -> QueryPlan {
 }
 
 fn client_with_one_result_worker(endpoint: &str) -> (SharedRuntime, RestClient) {
-    (
-        new_runtime_with_result_conversion_concurrency(1).unwrap(),
-        RestClient::for_test(endpoint),
-    )
+    (single_conversion_runtime(), RestClient::for_test(endpoint))
 }
 
 /// The ID of the job `plan` inserts.

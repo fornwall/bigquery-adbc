@@ -79,9 +79,9 @@ impl Drop for BigQueryConnection {
         };
         if tokio::runtime::Handle::try_current().is_ok() {
             let context = self.context.clone();
-            self.context.runtime.spawn_detached_blocking(Box::new(move || {
+            self.context.runtime.spawn_detached_blocking(move || {
                 end_released_session(&context, &session_id, open_transaction);
-            }));
+            });
         } else {
             end_released_session(&self.context, &session_id, open_transaction);
         }

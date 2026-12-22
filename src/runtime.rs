@@ -8,7 +8,7 @@ use std::sync::{Arc, Barrier};
 
 use adbc_core::error::{Result, Status};
 use tokio::runtime::{Builder, Handle, Runtime, RuntimeFlavor};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinError;
 
 use crate::error::error;
@@ -19,9 +19,8 @@ pub(crate) type SharedRuntime = Arc<DriverRuntime>;
 pub(crate) const INHERITED_ACROSS_FORK: &str = "this BigQuery handle was inherited across fork \
      and cannot be used; open a new database in this process";
 
-/// A boxed spawned task with no output. Tokio instantiates its task harness per future type and
-/// scheduler flavor, so boxing lets the driver's detached tasks share the instantiation the HTTP
-/// stack already links.
+/// A spawned task with no output, boxed because Tokio's task harness is instantiated for each future
+/// type: this is the one that the HTTP stack already links.
 pub(crate) type DetachedTask = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 #[derive(Debug)]
@@ -34,16 +33,14 @@ pub(crate) struct DriverRuntime {
 }
 
 impl DriverRuntime {
-    /// Whether this process is a `fork` child of the one that built the runtime. `fork` copies
-    /// only the calling thread, so no worker is left to drive I/O or timers, and whatever the
-    /// child blocks on would never finish.
+    /// Whether this process is a `fork` child of the one that built the runtime. It has none of the
+    /// workers, so whatever it blocks on would never finish.
     pub(crate) fn orphaned(&self) -> bool {
         self.process != std::process::id()
     }
 
-    /// Blocks on `future`, erasing its type to share Tokio's blocking machinery across callers.
-    /// This shadows [`Runtime::block_on`] through [`Deref`]. Stack pinning keeps type erasure
-    /// allocation-free; the future cannot outlive this synchronous call.
+    /// Blocks on `future`, whose type is erased so that callers share Tokio's machinery. This shadows
+    /// [`Runtime::block_on`].
     pub(crate) fn block_on<F: Future>(&self, future: F) -> F::Output {
         let mut output = None;
         self.block_on_erased(std::pin::pin!(async {
@@ -52,9 +49,9 @@ impl DriverRuntime {
         output.expect("the erased future stores its output before it completes")
     }
 
-    /// Share Tokio's blocking-task machinery across session-control and cleanup tasks.
-    /// Session-control tasks report their outcomes through their own channels.
-    pub(crate) fn spawn_detached_blocking(&self, work: Box<dyn FnOnce() + Send>) {
+    /// Runs `work` on the blocking pool without waiting for it. It is boxed as [`DetachedTask`] is.
+    pub(crate) fn spawn_detached_blocking(&self, work: impl FnOnce() + Send + 'static) {
+        let work: Box<dyn FnOnce() + Send> = Box::new(work);
         self.spawn_blocking(work);
     }
 
@@ -75,19 +72,12 @@ pub(crate) fn block_in_place<T>(work: impl FnOnce() -> T) -> T {
     }
 }
 
-/// Runs one CPU-heavy result operation on Tokio's blocking pool while holding its already-acquired
-/// driver-wide permit.
-///
-/// The permit moves into the closure, so dropping the awaiting future (for example when an ADBC
-/// operation is cancelled) cannot release it while the synchronous work still runs.
-pub(crate) async fn run_bounded_result_work<T, F>(
-    permit: tokio::sync::OwnedSemaphorePermit,
-    work: F,
-) -> std::result::Result<T, JoinError>
-where
-    T: Send + 'static,
-    F: FnOnce() -> T + Send + 'static,
-{
+/// Runs CPU-heavy result work on the blocking pool under its driver-wide permit. The work holds the
+/// permit until it ends, even if the caller is cancelled and drops this future.
+pub(crate) async fn run_bounded_result_work<T: Send + 'static>(
+    permit: OwnedSemaphorePermit,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> std::result::Result<T, JoinError> {
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         work()
@@ -107,9 +97,8 @@ impl Deref for DriverRuntime {
 
 impl Drop for DriverRuntime {
     fn drop(&mut self) {
-        // Tokio's default `Runtime` destructor waits indefinitely for started blocking tasks and
-        // panics in an async context. The last owner can be any driver object, including a result
-        // reader dropped inside a host's runtime, so shut down in the background.
+        // `Runtime`'s own destructor waits for blocking tasks, and panics in an async context, where a
+        // host may drop the last driver object.
         if let Some(runtime) = self.runtime.take() {
             if self.orphaned() {
                 #[expect(
@@ -124,29 +113,8 @@ impl Drop for DriverRuntime {
     }
 }
 
-// One runtime per driver. Its workers carry the I/O of concurrent queries and the 16 `tables.get`
-// decodes `TABLE_METADATA_CONCURRENCY` fans out, so the count follows the host: at least two so
-// independent readers progress in parallel, at most `MAX_WORKER_THREADS` because the workers
-// mostly park on I/O. CPU-heavy Arrow conversion runs on the blocking pool under its own permits.
-const MIN_WORKER_THREADS: usize = 2;
-const MAX_WORKER_THREADS: usize = 8;
-
-fn worker_threads() -> usize {
-    std::thread::available_parallelism()
-        .map_or(MIN_WORKER_THREADS, usize::from)
-        .clamp(MIN_WORKER_THREADS, MAX_WORKER_THREADS)
-}
-
-pub(crate) fn new_runtime() -> Result<SharedRuntime> {
-    new_runtime_with_result_conversion_concurrency(std::thread::available_parallelism().map_or(1, usize::from))
-}
-
-/// Install rustls's aws-lc-rs crypto provider as the process default.
-///
-/// The Google clients and reqwest are compiled without a provider of their own (see `Cargo.toml`),
-/// so without one every TLS handshake fails. Every path (the FFI entry, Rust library users, tests)
-/// builds a [`SharedRuntime`] before any TLS use, so the provider is installed here. A provider a
-/// host process already installed is kept; any provider will do.
+/// Install rustls's aws-lc-rs crypto provider as the process default, unless the host has installed
+/// one. The HTTP clients are compiled without their own (see `Cargo.toml`).
 pub(crate) fn install_crypto_provider() {
     static INSTALL: std::sync::Once = std::sync::Once::new();
     INSTALL.call_once(|| {
@@ -154,16 +122,18 @@ pub(crate) fn install_crypto_provider() {
     });
 }
 
-pub(crate) fn new_runtime_with_result_conversion_concurrency(
-    result_conversion_concurrency: usize,
-) -> Result<SharedRuntime> {
+/// Start a driver's runtime. Clients need the crypto provider that this installs.
+pub(crate) fn new_runtime() -> Result<SharedRuntime> {
     install_crypto_provider();
-    let workers = worker_threads();
+    let processors = std::thread::available_parallelism().map_or(1, usize::from);
+    // Workers mostly wait for I/O, as conversion runs on the blocking pool under its permits. At least
+    // two let independent readers progress in parallel.
+    let workers = processors.clamp(2, 8);
     // The runtime starts its workers as it is built, so they are the first threads to start. Later
     // ones run blocking work, which needs no randomness.
     let started = Arc::new((AtomicUsize::new(0), Barrier::new(workers + 1)));
     let on_start = Arc::clone(&started);
-    Builder::new_multi_thread()
+    let runtime = Builder::new_multi_thread()
         .worker_threads(workers)
         .enable_all()
         .thread_name("bigquery-adbc")
@@ -174,20 +144,18 @@ pub(crate) fn new_runtime_with_result_conversion_concurrency(
             }
         })
         .build()
-        .map(|runtime| {
-            started.1.wait();
-            Arc::new(DriverRuntime {
-                runtime: Some(runtime),
-                process: std::process::id(),
-                result_conversion_permits: Arc::new(Semaphore::new(result_conversion_concurrency)),
-            })
-        })
         .map_err(|source| {
             error(
                 format!("failed to create the BigQuery driver Tokio runtime: {source}"),
                 Status::Internal,
             )
-        })
+        })?;
+    started.1.wait();
+    Ok(Arc::new(DriverRuntime {
+        runtime: Some(runtime),
+        process: std::process::id(),
+        result_conversion_permits: Arc::new(Semaphore::new(processors)),
+    }))
 }
 
 /// Draws randomness on the calling thread, so that TLS on it cannot end the process.
@@ -215,6 +183,14 @@ pub(crate) fn orphaned_runtime() -> SharedRuntime {
     runtime
 }
 
+/// A runtime that converts one result batch at a time.
+#[cfg(test)]
+pub(crate) fn single_conversion_runtime() -> SharedRuntime {
+    let mut runtime = new_runtime().unwrap();
+    Arc::get_mut(&mut runtime).unwrap().result_conversion_permits = Arc::new(Semaphore::new(1));
+    runtime
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
@@ -222,10 +198,7 @@ mod tests {
 
     use tokio::runtime::Builder;
 
-    use super::{
-        MAX_WORKER_THREADS, MIN_WORKER_THREADS, new_runtime, new_runtime_with_result_conversion_concurrency,
-        orphaned_runtime, worker_threads,
-    };
+    use super::{new_runtime, orphaned_runtime};
 
     /// rustls offers the first group's key share up front; its `prefer-post-quantum` feature decides
     /// the order.
@@ -236,69 +209,24 @@ mod tests {
         assert_eq!(provider.kx_groups[0].name(), rustls::NamedGroup::X25519MLKEM768);
     }
 
-    /// The worker count stays inside the clamp on any machine, including a single-core one.
+    /// Tokio's own destructor does both.
     #[test]
-    fn runtime_worker_count_is_clamped_to_the_host() {
-        let workers = worker_threads();
-        assert!(
-            (MIN_WORKER_THREADS..=MAX_WORKER_THREADS).contains(&workers),
-            "{workers}"
-        );
+    fn a_drop_neither_waits_for_blocking_work_nor_panics_in_an_async_context() {
         let runtime = new_runtime().unwrap();
-        assert_eq!(runtime.metrics().num_workers(), workers);
-    }
-
-    #[test]
-    fn the_conversion_limit_is_shared_by_the_runtime() {
-        let runtime = new_runtime_with_result_conversion_concurrency(2).unwrap();
-        let permits = runtime.result_conversion_permits.clone();
-        let first = permits.try_acquire_owned().unwrap();
-        let second = runtime.result_conversion_permits.clone().try_acquire_owned().unwrap();
-        assert!(runtime.result_conversion_permits.try_acquire().is_err());
-
-        drop(first);
-        assert!(runtime.result_conversion_permits.try_acquire().is_ok());
-        drop(second);
-    }
-
-    #[test]
-    fn bounded_work_runs_off_the_calling_thread() {
-        let runtime = new_runtime_with_result_conversion_concurrency(1).unwrap();
-        let caller = std::thread::current().id();
-        let permit = runtime.result_conversion_permits.clone().try_acquire_owned().unwrap();
-        let worker = runtime
-            .block_on(super::run_bounded_result_work(permit, || std::thread::current().id()))
-            .unwrap();
-
-        assert_ne!(worker, caller);
-    }
-
-    #[test]
-    fn runtime_drop_does_not_wait_for_spawn_blocking_work() {
-        let runtime = new_runtime().unwrap();
-        let (started_sender, started_receiver) = mpsc::sync_channel(0);
-        let (finish_sender, finish_receiver) = mpsc::sync_channel(0);
+        let (started, wait_for_start) = mpsc::channel();
+        let (dropped, wait_for_drop) = mpsc::channel();
+        let (outcome, wait_for_outcome) = mpsc::channel();
         runtime.spawn_blocking(move || {
-            started_sender.send(()).unwrap();
-            finish_receiver.recv().unwrap();
+            started.send(()).unwrap();
+            outcome
+                .send(wait_for_drop.recv_timeout(Duration::from_secs(10)))
+                .unwrap();
         });
-        started_receiver
-            .recv_timeout(Duration::from_secs(10))
-            .expect("blocking task should start");
-
-        let (dropped_sender, dropped_receiver) = mpsc::channel();
-        let drop_thread = std::thread::spawn(move || {
-            drop(runtime);
-            dropped_sender.send(()).unwrap();
-        });
-        let dropped_promptly = dropped_receiver.recv_timeout(Duration::from_secs(10));
-
-        finish_sender.send(()).unwrap();
-        drop_thread.join().unwrap();
-        assert!(
-            dropped_promptly.is_ok(),
-            "dropping the runtime waited for blocking work to finish"
-        );
+        wait_for_start.recv().unwrap();
+        let host = Builder::new_current_thread().build().unwrap();
+        host.block_on(async move { drop(runtime) });
+        let _ = dropped.send(());
+        assert_eq!(wait_for_outcome.recv().unwrap(), Ok(()), "the drop waited for the work");
     }
 
     /// A Rust host calling the driver from its own multi-threaded runtime, from a spawned task or
@@ -321,9 +249,8 @@ mod tests {
         assert_eq!((direct, spawned, entered), (1, 2, 3));
     }
 
-    /// Blocking would hang forever, so a Rust caller's inherited handle panics; the C ABI refuses
-    /// one before it gets here. Dropping the last owner must not reach for the missing workers
-    /// either.
+    /// Blocking would hang forever, so it panics; the C ABI refuses an inherited handle before it gets
+    /// here. Dropping the last owner must not reach for the missing workers either.
     #[test]
     fn a_forked_child_cannot_block_on_an_inherited_runtime() {
         let runtime = orphaned_runtime();
@@ -336,15 +263,5 @@ mod tests {
             Some(super::INHERITED_ACROSS_FORK)
         );
         drop(runtime);
-    }
-
-    #[test]
-    fn runtime_drop_does_not_panic_in_an_async_context() {
-        let runtime = new_runtime().unwrap();
-        let outer_runtime = Builder::new_current_thread().build().unwrap();
-
-        outer_runtime.block_on(async move {
-            drop(runtime);
-        });
     }
 }

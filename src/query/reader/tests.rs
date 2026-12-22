@@ -149,7 +149,7 @@ fn a_wait_for_the_conversion_permit_can_be_cancelled() {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    let runtime = crate::runtime::new_runtime_with_result_conversion_concurrency(1).unwrap();
+    let runtime = crate::runtime::single_conversion_runtime();
     let execution = execution_at(&runtime, crate::test_support::UNREACHABLE_ENDPOINT);
     let permit = runtime.result_conversion_permits.clone().try_acquire_owned().unwrap();
     let cancellation = Cancellation::new(runtime, execution.state.clone(), "statement");
