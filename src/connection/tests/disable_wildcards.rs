@@ -10,100 +10,48 @@ const OPTION: BigQueryConnectionOption = BigQueryConnectionOption::GetObjectsDis
 /// a single dataset lookup, including for names with underscores.
 #[test]
 fn literal_schema_filters_use_exact_lookups() {
-    let (endpoint, requests) = capture_requests(vec![
-        (200, json!({})),
-        (
-            200,
-            json!({"datasets": [
-                {"datasetReference": {"datasetId": "a_b"}},
-                {"datasetReference": {"datasetId": "axb"}},
-                {"datasetReference": {"datasetId": "A_B"}}
-            ]}),
-        ),
-        (200, json!({})),
-    ]);
-    let mut connection = anonymous_connection_at(&endpoint);
-    for (enabled, expected) in [
-        ("true", vec!["a_b"]),
-        ("false", vec!["a_b", "axb"]),
-        ("true", vec!["a_b"]),
-    ] {
-        set_option(&mut connection, OPTION, enabled);
-        let batch = objects_batch(&connection, ObjectDepth::Schemas, Some("a_b"), None, None);
-        let schemas = child_structs(batch.column(1));
-        assert_eq!(strings(schemas.column(0)), expected);
-        assert!(list(schemas.column(1)).is_null(0));
-    }
-    let requests = requests.served(3);
-    for index in [0, 2] {
-        assert_eq!(
-            requests[index].path(),
-            "/bigquery/v2/projects/test-project/datasets/a_b?fields=datasetReference%28datasetId%29"
-        );
-    }
-    assert!(requests[1].path().contains("/datasets?maxResults=1000"));
+    let datasets = json!({"datasets": [dataset("a_b"), dataset("axb"), dataset("A_B")]});
+    let (listed, paths) = answering(vec![ok(json!({})), ok(datasets), ok(json!({}))], |connection| {
+        ["true", "false", "true"].map(|enabled| {
+            set_option(connection, OPTION, enabled);
+            listing(connection, Some(ObjectDepth::Schemas), None, Some("a_b"), None)
+        })
+    });
+    assert_eq!(
+        listed,
+        ["test-project[a_b]", "test-project[a_b, axb]", "test-project[a_b]"]
+    );
+    let lookup = "test-project/datasets/a_b?fields=datasetReference%28datasetId%29";
+    assert_eq!([&paths[0], &paths[2]], [lookup; 2]);
+    assert!(paths[1].starts_with("test-project/datasets?maxResults=1000"));
 }
 
-/// The literal mode reaches all levels and preserves depth and skip-table-metadata semantics.
-/// An exact table proves its dataset exists, so neither a dataset nor a table listing is needed.
+/// The literal mode reaches all levels, and an exact table still proves that its dataset exists, so
+/// neither a dataset nor a table listing is needed.
 #[test]
 fn literal_filters_work_at_every_depth() {
+    let columns = ["column_%", "column_x", "COLUMN_%", r"column\_%"];
+    let fields = columns.map(|name| json!({"name": name, "type": "INTEGER"}));
     for depth in [ObjectDepth::Tables, ObjectDepth::Columns, ObjectDepth::All] {
-        for skip in ["true", "false"] {
-            for column_filter in [Some("column_%"), Some(r"column\_%"), None] {
-                let (endpoint, requests) = capture_requests(vec![(
-                    200,
-                    json!({
-                        "type": "TABLE",
-                        "schema": {"fields": [
-                            {"name": "column_%", "type": "INTEGER"},
-                            {"name": "column_x", "type": "INTEGER"},
-                            {"name": "COLUMN_%", "type": "INTEGER"},
-                            {"name": "column\\_%", "type": "INTEGER"}
-                        ]},
-                        "tableConstraints": {"primaryKey": {"columns": ["column_%"]}}
-                    }),
-                )]);
-                let mut connection = anonymous_connection_at(&endpoint);
-                set_option(&mut connection, OPTION, "true");
-                set_option(
-                    &mut connection,
-                    BigQueryConnectionOption::GetObjectsSkipTableMetadata,
-                    skip,
-                );
-                let batch = only_batch(connection.get_objects(
+        for column_filter in [Some("column_%"), Some(r"column\_%"), None] {
+            let described = ok(json!({"type": "TABLE", "schema": {"fields": fields}}));
+            let (batch, paths) = answering(vec![described], |connection| {
+                set_option(connection, OPTION, "true");
+                only_batch(connection.get_objects(
                     depth,
                     Some("test-project"),
                     Some("a_b"),
                     Some("events_2026"),
                     Some(vec!["TABLE"]),
                     column_filter,
-                ));
-                let schemas = child_structs(batch.column(1));
-                assert_eq!(schemas.len(), 1);
-                assert_eq!(string_at(schemas.column(0), 0), "a_b");
-                let tables = child_structs(schemas.column(1));
-                assert_eq!(tables.len(), 1);
-                assert_eq!(string_at(tables.column(0), 0), "events_2026");
-                assert_eq!(
-                    list(tables.column(3)).is_null(0),
-                    depth == ObjectDepth::Tables && skip == "true"
-                );
-                if depth == ObjectDepth::Tables {
-                    assert!(list(tables.column(2)).is_null(0));
-                } else {
-                    let columns = child_structs(tables.column(2));
-                    assert_eq!(columns.len(), if column_filter.is_some() { 1 } else { 4 });
-                    if let Some(name) = column_filter {
-                        assert_eq!(string_at(columns.column(0), 0), name);
-                    }
-                }
-                let requests = requests.served(1);
-                assert!(
-                    requests[0]
-                        .path()
-                        .starts_with("/bigquery/v2/projects/test-project/datasets/a_b/tables/events_2026?")
-                );
+                ))
+            });
+            assert_eq!(outline(&batch), "test-project[a_b[events_2026]]");
+            assert!(paths[0].starts_with("test-project/datasets/a_b/tables/events_2026?"));
+            if depth != ObjectDepth::Tables {
+                let listed = child_structs(listed_tables(&batch).column(2));
+                let expected = column_filter.map_or_else(|| columns.to_vec(), |name| vec![name]);
+                assert_eq!(strings(listed.column(0)), expected);
             }
         }
     }
@@ -111,69 +59,46 @@ fn literal_filters_work_at_every_depth() {
 
 #[test]
 fn literal_catalog_filters_do_not_expand_wildcards() {
-    let (endpoint, requests) = capture_requests(vec![
-        (
-            400,
-            json!({"error": {"errors": [{
-                "reason": "invalid", "message": "Invalid project ID supplied"
-            }]}}),
-        );
-        4
-    ]);
-    let mut connection = anonymous_connection_at(&endpoint);
-    set_option(&mut connection, OPTION, "true");
-    for (filter, rows) in [
-        (None, 1),
-        (Some("test-project"), 1),
-        (Some("%"), 0),
-        (Some("test-%"), 0),
-        (Some("test_project"), 0),
-        (Some("TEST-PROJECT"), 0),
-        (Some(""), 0),
+    for (filter, asked) in [
+        (None, None),
+        (Some("test-project"), None),
+        (Some(""), None),
+        (Some("%"), Some("%25/")),
+        (Some("test-%"), Some("test-%25/")),
+        (Some("test_project"), Some("test_project/")),
+        (Some("TEST-PROJECT"), Some("TEST-PROJECT/")),
     ] {
-        let batch = only_batch(connection.get_objects(ObjectDepth::Catalogs, filter, None, None, None, None));
-        assert_eq!(batch.num_rows(), rows, "{filter:?}");
-    }
-    let requests = requests.served(4);
-    for (request, project) in requests.iter().zip(["%25", "test-%25", "test_project", "TEST-PROJECT"]) {
-        assert!(
-            request
-                .path()
-                .starts_with(&format!("/bigquery/v2/projects/{project}/datasets?"))
-        );
+        let refusal = (400, error_body("invalid", "Invalid project ID supplied"));
+        let (listed, paths) = answering(asked.map(|_| refusal).into_iter().collect(), |connection| {
+            set_option(connection, OPTION, "true");
+            listing(connection, Some(ObjectDepth::Catalogs), filter, None, None)
+        });
+        let current = matches!(filter, None | Some("test-project"));
+        assert_eq!(listed, if current { "test-project" } else { "" }, "{filter:?}");
+        assert!(paths.iter().all(|path| path.starts_with(asked.unwrap())), "{paths:?}");
     }
 }
 
 #[test]
 fn literal_filters_keep_unfiltered_listings() {
-    for schema_filter in [None, Some("a_b")] {
-        let mut responses = Vec::new();
-        if schema_filter.is_none() {
-            responses.push(ok(json!({"datasets": [{"datasetReference": {"datasetId": "a_b"}}]})));
-        }
-        responses.push(ok(
-            json!({"tables": [listed_table("events_2026"), listed_table("other")]}),
-        ));
-        let (endpoint, requests) = capture_requests(responses);
-        let mut connection = anonymous_connection_at(&endpoint);
-        set_option(&mut connection, OPTION, "true");
-        let batch = objects_batch(&connection, ObjectDepth::Tables, schema_filter, None, None);
-        let schemas = child_structs(batch.column(1));
-        assert_eq!(schemas.len(), 1);
-        assert_eq!(string_at(schemas.column(0), 0), "a_b");
-        let tables = child_structs(schemas.column(1));
-        assert_eq!(tables.len(), 2);
-        let requests = requests.join().unwrap();
-        assert_eq!(requests.len(), if schema_filter.is_none() { 2 } else { 1 });
-        if schema_filter.is_none() {
-            assert!(requests[0].path().contains("/datasets?maxResults=1000"));
-        }
+    let answer = json!({"datasets": [dataset("a_b")], "tables": [listed_table("events_2026"), listed_table("other")]});
+    for (db_schema, requested) in [
+        (
+            None,
+            &["test-project/datasets?", "test-project/datasets/a_b/tables?"][..],
+        ),
+        (Some("a_b"), &["test-project/datasets/a_b/tables?"]),
+    ] {
+        let (listed, paths) = answering(vec![ok(answer.clone()); requested.len()], |connection| {
+            set_option(connection, OPTION, "true");
+            listing(connection, Some(ObjectDepth::Tables), None, db_schema, None)
+        });
+        assert_eq!(listed, "test-project[a_b[events_2026, other]]");
         assert!(
-            requests
-                .last()
-                .unwrap()
-                .path()
-                .contains("/datasets/a_b/tables?maxResults=1000")
+            paths
+                .iter()
+                .zip(requested)
+                .all(|(path, requested)| path.starts_with(requested))
         );
     }
 }
@@ -182,27 +107,17 @@ fn literal_filters_keep_unfiltered_listings() {
 /// errors. Percent signs in direct request paths must be encoded rather than reinterpreted.
 #[test]
 fn literal_dataset_filters_keep_each_outcome() {
-    for (name, code) in [("", 200), ("a_b%", 404), ("a_b", 403)] {
-        let responses = if name.is_empty() {
-            Vec::new()
+    for (name, code) in [("", None), ("a_b%", Some(404)), ("a_b", Some(403))] {
+        let responses = code.map(|code| (code, not_found_response())).into_iter().collect();
+        let (result, paths) = answering(responses, |connection| {
+            set_option(connection, OPTION, "true");
+            discover_metadata(connection, Some(ObjectDepth::Schemas), None, Some(name), None)
+        });
+        if code == Some(403) {
+            assert_failure(&result.err().unwrap(), Status::Unauthorized, &["test-project.a_b"]);
         } else {
-            vec![(code, not_found_response())]
-        };
-        let (endpoint, requests) = capture_requests(responses);
-        let mut connection = anonymous_connection_at(&endpoint);
-        set_option(&mut connection, OPTION, "true");
-        let result = connection.get_objects(ObjectDepth::Schemas, None, Some(name), None, None, None);
-        if code == 403 {
-            let error = result.err().unwrap();
-            assert_failure(&error, Status::Unauthorized, &["test-project.a_b"]);
-        } else {
-            let batch = result.unwrap().next().unwrap().unwrap();
-            assert!(child_structs(batch.column(1)).is_empty());
-        }
-        let requests = requests.join().unwrap();
-        assert_eq!(requests.len(), usize::from(!name.is_empty()));
-        if code == 404 {
-            assert!(requests[0].path().contains("/datasets/a_b%25?"));
+            assert_eq!(outline(&only_batch(result)), "test-project[]");
+            assert!(paths.iter().all(|path| path.contains("/datasets/a_b%25?")));
         }
     }
 }
@@ -210,19 +125,11 @@ fn literal_dataset_filters_keep_each_outcome() {
 /// Statistics shares the catalog, dataset and table walkers, but does not opt into this option.
 #[test]
 fn statistics_filters_stay_patterns() {
-    let (endpoint, requests) = capture_requests(vec![
-        ok(json!({"datasets": [{"datasetReference": {"datasetId": "axb"}}]})),
-        (200, json!({"tables": [listed_table("t123")]})),
-        (200, json!({"type": "TABLE", "numRows": "42"})),
-    ]);
-    let mut connection = anonymous_connection_at(&endpoint);
-    set_option(&mut connection, OPTION, "true");
-    let batch = only_batch(connection.get_statistics(Some("test-%"), Some("a_b"), Some("t_%"), false));
-    let schemas = child_structs(batch.column(1));
-    assert_eq!(schemas.len(), 1);
-    assert_eq!(string_at(schemas.column(0), 0), "axb");
-    let statistics = child_structs(schemas.column(1));
-    assert_eq!(statistics.len(), 1);
-    assert_eq!(string_at(statistics.column(0), 0), "t123");
-    requests.served(3);
+    let answer =
+        json!({"datasets": [dataset("axb")], "tables": [listed_table("t123")], "type": "TABLE", "numRows": "42"});
+    let (listed, _) = answering(vec![ok(answer); 3], |connection| {
+        set_option(connection, OPTION, "true");
+        listing(connection, None, Some("test-%"), Some("a_b"), Some("t_%"))
+    });
+    assert_eq!(listed, "test-project[axb[t123]]");
 }

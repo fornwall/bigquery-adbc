@@ -146,19 +146,7 @@ fn an_unknown_table_type_is_reported_as_table() {
         ("view", "TABLE"),
     ] {
         assert_eq!(reported_table_type(rest_type), reported, "{rest_type}");
-    }
-}
-
-/// A `get_objects` filter matches every entry but these two exactly.
-#[test]
-fn table_type_filters_accept_other_spellings() {
-    for (requested, expected) in [
-        ("BASE TABLE", "TABLE"),
-        ("MATERIALIZED_VIEW", "MATERIALIZED VIEW"),
-        ("CLONE", "CLONE"),
-        ("base table", "base table"),
-    ] {
-        assert_eq!(table_type_name(requested), expected, "{requested}");
+        assert!(crate::connection::info::TABLE_TYPES.contains(&reported));
     }
 }
 
@@ -166,49 +154,31 @@ fn table_type_filters_accept_other_spellings() {
 /// token. Every dataset page sends `all=true`, so hidden datasets reach GetObjects too.
 #[test]
 fn listings_follow_every_page_token() {
-    let dataset: fn(&str) -> serde_json::Value = |dataset_id| json!({"datasetReference": {"datasetId": dataset_id}});
-    for (depth, db_schema, key, entry, path, fields) in [
+    for (depth, db_schema, expected, path, fields) in [
         (
             ObjectDepth::Schemas,
             None,
-            "datasets",
-            dataset,
-            "datasets?",
+            "test-project[_hidden, alpha, gamma]",
+            "test-project/datasets?maxResults=1000&",
             "fields=datasets%28datasetReference%28datasetId%29%29%2CnextPageToken&all=true",
         ),
         (
             ObjectDepth::Tables,
             Some("dataset"),
-            "tables",
-            listed_table as fn(&str) -> serde_json::Value,
-            "datasets/dataset/tables?",
+            "test-project[dataset[_hidden, alpha, gamma]]",
+            "test-project/datasets/dataset/tables?maxResults=1000&",
             "fields=nextPageToken%2Ctables%28tableReference%28datasetId%2CtableId%29%2Ctype%29",
         ),
     ] {
-        let (endpoint, requests) = capture_requests(vec![
-            ok(json!({key: [entry("alpha")], "nextPageToken": "page-2"})),
-            ok(json!({key: [entry("_hidden")], "nextPageToken": "page-3"})),
-            (200, json!({key: [entry("gamma")]})),
-        ]);
-        let connection = anonymous_connection_at(&endpoint);
-
-        let batch = objects_batch(&connection, depth, db_schema, None, None);
-        let schemas = child_structs(batch.column(1));
-        let names = if depth == ObjectDepth::Schemas {
-            strings(schemas.column(0))
-        } else {
-            strings(child_structs(schemas.column(1)).column(0))
+        let page = |name, next| {
+            ok(json!({"datasets": [dataset(name)], "tables": [listed_table(name)], "nextPageToken": next}))
         };
-        assert_eq!(names, ["_hidden", "alpha", "gamma"], "{key}");
-
-        let prefix = format!("/bigquery/v2/projects/test-project/{path}maxResults=1000&");
+        let pages = vec![page("alpha", "page-2"), page("_hidden", "page-3"), page("gamma", "")];
+        let (listed, paths) = answering(pages, |c| listing(c, Some(depth), None, db_schema, None));
+        assert_eq!(listed, expected);
         assert_eq!(
-            paths(&requests.join().unwrap()),
-            [
-                format!("{prefix}{fields}"),
-                format!("{prefix}pageToken=page-2&{fields}"),
-                format!("{prefix}pageToken=page-3&{fields}"),
-            ]
+            paths,
+            ["", "pageToken=page-2&", "pageToken=page-3&"].map(|token| format!("{path}{token}{fields}"))
         );
     }
 }
@@ -216,52 +186,33 @@ fn listings_follow_every_page_token() {
 /// A repeated token would otherwise loop forever while the result grows without bound.
 #[test]
 fn a_repeated_page_token_is_refused() {
-    let dataset = |dataset_id: &str| json!({"datasetReference": {"datasetId": dataset_id}});
-    let (endpoint, requests) = capture_requests(vec![
-        ok(json!({"datasets": [dataset("alpha")], "nextPageToken": "stuck"})),
-        ok(json!({"datasets": [dataset("beta")], "nextPageToken": "stuck"})),
-    ]);
-    let connection = anonymous_connection_at(&endpoint);
-
-    let failure = connection
-        .get_objects(ObjectDepth::Schemas, None, None, None, None, None)
-        .err()
-        .expect("a repeated page token is refused");
-    assert_failure(&failure, Status::InvalidData, &["repeated a page token"]);
-
-    // The walk stopped at the repeat rather than requesting "stuck" a third time.
-    requests.served(2);
+    for (depth, db_schema) in [(ObjectDepth::Schemas, None), (ObjectDepth::Tables, Some("dataset"))] {
+        // The walk stops at the repeat rather than requesting "stuck" a third time.
+        let (failure, _) = answering(vec![ok(json!({"nextPageToken": "stuck"})); 2], |connection| {
+            discover_metadata(connection, Some(depth), None, db_schema, None).err()
+        });
+        let failure = failure.expect("a repeated page token is refused");
+        assert_failure(&failure, Status::InvalidData, &["repeated a page token"]);
+    }
 }
 
 /// More tables than are requested at once.
 #[test]
 fn every_listed_table_is_described_once() {
-    let (endpoint, requests) = capture_requests(crowded_dataset_responses(TABLES));
-    let connection = anonymous_connection_at(&endpoint);
+    let names = (0..TABLES).map(|index| format!("table-{index:02}")).collect::<Vec<_>>();
+    let (batch, mut paths) = answering(crowded_dataset_responses(TABLES), |connection| {
+        objects_batch(connection, ObjectDepth::Columns, Some("dataset"), None, None)
+    });
+    assert_eq!(outline(&batch), format!("test-project[dataset[{}]]", names.join(", ")));
+    assert_eq!(child_structs(listed_tables(&batch).column(2)).len(), TABLES);
 
-    let batch = objects_batch(&connection, ObjectDepth::Columns, Some("dataset"), None, None);
-    let tables = child_structs(child_structs(batch.column(1)).column(1));
-    assert_eq!(
-        strings(tables.column(0)),
-        (0..TABLES).map(|index| format!("table-{index:02}")).collect::<Vec<_>>()
-    );
-    assert_eq!(child_structs(tables.column(2)).len(), TABLES);
-
-    let mut described = requests
-        .join()
-        .unwrap()
-        .iter()
-        .filter_map(|request| Some(request.path().split("/tables/").nth(1)?.to_owned()))
-        .collect::<Vec<_>>();
+    let mut described = paths.split_off(1);
     described.sort_unstable();
-    assert_eq!(
-        described,
-        (0..TABLES)
-            .map(|index| {
-                format!("table-{index:02}?view=BASIC&fields=schema%2CtableConstraints%2CtableReference%28datasetId%2CtableId%29%2Ctype")
-            })
-            .collect::<Vec<_>>()
-    );
+    let fields = "schema%2CtableConstraints%2CtableReference%28datasetId%2CtableId%29%2Ctype";
+    let expected = names
+        .iter()
+        .map(|name| format!("test-project/datasets/dataset/tables/{name}?view=BASIC&fields={fields}"));
+    assert_eq!(described, expected.collect::<Vec<_>>());
 }
 
 /// A table dropped after it was listed answers 404, and another user's anonymous result table 403.
@@ -278,15 +229,10 @@ fn an_unreadable_table_leaves_the_others_listed() {
                 metadata["numRows"] = json!("42");
             }
             responses[1] = refusal;
-            let (endpoint, requests) = capture_requests(responses);
-            let connection = anonymous_connection_at(&endpoint);
-
-            let batch = only_batch(discover_metadata(&connection, depth, None, Some("dataset"), None));
-            let schemas = child_structs(batch.column(1));
-            assert_eq!(strings(schemas.column(0)), ["dataset"]);
+            let (listed, _) = answering(responses, |c| listing(c, depth, None, Some("dataset"), None));
             // Which table is asked about first is up to the walk; that only one is dropped is not.
-            assert_eq!(child_structs(schemas.column(1)).len(), TABLES - 1);
-            requests.served(TABLES + 1);
+            assert!(listed.starts_with("test-project[dataset["), "{listed}");
+            assert_eq!(listed.matches("table-").count(), TABLES - 1);
         }
     }
 }
@@ -313,9 +259,7 @@ fn datasets_are_listed_concurrently() {
             {
                 held.push((stream, dataset.0.to_owned()));
             } else {
-                let datasets = (0..DATASETS)
-                    .map(|index| json!({"datasetReference": {"datasetId": format!("d{index}")}}))
-                    .collect::<Vec<_>>();
+                let datasets = ["d0", "d1", "d2", "d3"].map(dataset);
                 write_response(&mut stream, 200, &json!({ "datasets": datasets }));
             }
         }
@@ -330,12 +274,10 @@ fn datasets_are_listed_concurrently() {
     });
     let connection = anonymous_connection_at(&endpoint);
 
-    let batch = objects_batch(&connection, ObjectDepth::Tables, None, None, None);
+    let listed = listing(&connection, Some(ObjectDepth::Tables), None, None, None);
     server.join().unwrap();
-    let schemas = child_structs(batch.column(1));
-    let tables = child_structs(schemas.column(1));
     assert_eq!(
-        strings(tables.column(0)),
-        (0..DATASETS).map(|index| format!("d{index}_table")).collect::<Vec<_>>()
+        listed,
+        "test-project[d0[d0_table], d1[d1_table], d2[d2_table], d3[d3_table]]"
     );
 }

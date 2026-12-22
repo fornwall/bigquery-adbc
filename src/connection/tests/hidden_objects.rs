@@ -12,52 +12,25 @@ const RESULTS: &str = "_0123456789abcdef0123456789abcdef01234567";
 const STAGING: &str = "_staging";
 const VISIBLE: &str = "analytics";
 
-/// The dataset a metadata request path names, if any.
-fn dataset_in(path: &str) -> Option<&str> {
-    let (_, rest) = path.split_once("/datasets/")?;
-    rest.split(['/', '?']).next()
-}
-
 /// Serves `count` metadata requests for a project holding [`RESULTS`], [`STAGING`] and
-/// [`VISIBLE`], each with the tables `anon1` and `keep`. The dataset listing names all three
-/// whatever `all` says, so a hidden dataset the driver keeps is visible to the test.
-fn hidden_project(count: usize) -> (String, CapturedServer) {
-    crate::test_support::http::capture_requests_responding(count, |request| {
-        let path = request.path();
-        let answer = match dataset_in(path) {
-            None => {
-                let datasets =
-                    [RESULTS, STAGING, VISIBLE].map(|dataset| json!({"datasetReference": {"datasetId": dataset}}));
-                json!({ "datasets": datasets })
-            }
-            Some(_) if path.contains("/tables/") => {
-                let mut table = described_table();
-                table["numRows"] = json!("42");
-                table
-            }
-            Some(_) if path.contains("/tables?") => json!({"tables": [listed_table("anon1"), listed_table("keep")]}),
-            Some(dataset) => json!({"datasetReference": {"datasetId": dataset}}),
-        };
-        Some((200, answer))
-    })
+/// [`VISIBLE`], each with the tables `anon1` and `keep`. Every request gets the one document, whose
+/// dataset listing names all three whatever `all` says, so a hidden dataset the driver keeps is
+/// visible to the test.
+fn hidden_project(count: usize) -> Vec<(u16, serde_json::Value)> {
+    let mut answer = described_table();
+    answer["numRows"] = json!("42");
+    answer["datasets"] = json!([dataset(RESULTS), dataset(STAGING), dataset(VISIBLE)]);
+    answer["tables"] = json!([listed_table("anon1"), listed_table("keep")]);
+    vec![ok(answer); count]
 }
 
-fn connection_with(
-    endpoint: &str,
-    skip_hidden_datasets: bool,
-    skip_query_result_tables: bool,
-) -> crate::BigQueryConnection {
-    let mut connection = anonymous_connection_at(endpoint);
+fn skip(connection: &mut crate::BigQueryConnection, hidden_datasets: bool, query_result_tables: bool) {
     for (option, enabled) in [
-        (BigQueryConnectionOption::SkipHiddenDatasets, skip_hidden_datasets),
-        (
-            BigQueryConnectionOption::SkipQueryResultTables,
-            skip_query_result_tables,
-        ),
+        (BigQueryConnectionOption::SkipHiddenDatasets, hidden_datasets),
+        (BigQueryConnectionOption::SkipQueryResultTables, query_result_tables),
     ] {
-        set_option(&mut connection, option, if enabled { "true" } else { "false" });
+        set_option(connection, option, if enabled { "true" } else { "false" });
     }
-    connection
 }
 
 /// Each option leaves out its objects from both listings without asking about them: no
@@ -65,41 +38,24 @@ fn connection_with(
 /// hidden dataset keeps its `anon…` table.
 #[test]
 fn hidden_objects_are_never_requested() {
-    let both = |tables: &[&str]| -> Vec<String> { tables.iter().map(|table| (*table).to_owned()).collect() };
-    for (skip_hidden_datasets, skip_query_result_tables) in [(false, false), (true, false), (false, true), (true, true)]
-    {
-        let mut expected = Vec::new();
-        if !skip_hidden_datasets {
-            let results: &[&str] = if skip_query_result_tables {
-                &["keep"]
-            } else {
-                &["anon1", "keep"]
-            };
-            expected.push((RESULTS.to_owned(), both(results)));
-            expected.push((STAGING.to_owned(), both(&["anon1", "keep"])));
-        }
-        expected.push((VISIBLE.to_owned(), both(&["anon1", "keep"])));
-        let describes: usize = expected.iter().map(|(_, tables)| tables.len()).sum();
-        let count = 1 + expected.len() + describes;
-
+    let staging = format!("{STAGING}[anon1, keep], ");
+    for (hidden_datasets, query_result_tables, hidden, count) in [
+        (false, false, format!("{RESULTS}[anon1, keep], {staging}"), 10),
+        (false, true, format!("{RESULTS}[keep], {staging}"), 9),
+        (true, false, String::new(), 4),
+        (true, true, String::new(), 4),
+    ] {
         for depth in [Some(ObjectDepth::Columns), None] {
-            let (endpoint, requests) = hidden_project(count);
-            let connection = connection_with(&endpoint, skip_hidden_datasets, skip_query_result_tables);
-            let batch = only_batch(discover_metadata(&connection, depth, None, None, None));
-            let requests = requests.served(count);
-            let reported = reported_names(&batch);
-            if depth.is_some() {
-                assert_eq!(reported, expected, "{skip_hidden_datasets} {skip_query_result_tables}");
-            } else {
-                let datasets: Vec<&str> = reported.iter().map(|(dataset, _)| dataset.as_str()).collect();
-                let expected: Vec<&str> = expected.iter().map(|(dataset, _)| dataset.as_str()).collect();
-                assert_eq!(datasets, expected);
-            }
-            assert_eq!(requests[0].path().contains("all=true"), !skip_hidden_datasets);
-            let result_describe = format!("/datasets/{RESULTS}/tables/anon1?");
+            let (listed, paths) = answering(hidden_project(count), |connection| {
+                skip(connection, hidden_datasets, query_result_tables);
+                listing(connection, depth, None, None, None)
+            });
+            assert_eq!(listed, format!("test-project[{hidden}{VISIBLE}[anon1, keep]]"));
+            assert_eq!(paths[0].contains("all=true"), !hidden_datasets);
+            let result = format!("/datasets/{RESULTS}/tables/anon1?");
             assert_eq!(
-                requests.iter().any(|request| request.path().contains(&result_describe)),
-                !skip_hidden_datasets && !skip_query_result_tables
+                paths.iter().any(|path| path.contains(&result)),
+                !hidden_datasets && !query_result_tables
             );
         }
     }
@@ -110,53 +66,43 @@ fn hidden_objects_are_never_requested() {
 #[test]
 fn exact_names_are_left_out_without_a_lookup() {
     // `_` is a wildcard, so a hidden dataset is exact only with literal filters.
-    let (endpoint, requests) = hidden_project(0);
-    let mut connection = connection_with(&endpoint, true, false);
-    set_option(
-        &mut connection,
-        BigQueryConnectionOption::GetObjectsDisableWildcards,
-        "true",
-    );
+    let literal = BigQueryConnectionOption::GetObjectsDisableWildcards;
     for depth in [ObjectDepth::Schemas, ObjectDepth::Tables, ObjectDepth::Columns] {
-        let batch = objects_batch(&connection, depth, Some(STAGING), None, None);
-        assert!(reported_names(&batch).is_empty());
+        let (listed, _) = answering(Vec::new(), |connection| {
+            skip(connection, true, false);
+            set_option(connection, literal, "true");
+            listing(connection, Some(depth), None, Some(STAGING), None)
+        });
+        assert_eq!(listed, "test-project[]");
     }
-    requests.served(0);
 
     // Dataset listing, then `tables.get` for the two datasets that are not query results.
-    let (endpoint, requests) = hidden_project(3);
-    let connection = connection_with(&endpoint, false, true);
-    let batch = objects_batch(&connection, ObjectDepth::Tables, None, Some("anon1"), None);
+    let (listed, paths) = answering(hidden_project(3), |connection| {
+        skip(connection, false, true);
+        listing(connection, Some(ObjectDepth::Tables), None, None, Some("anon1"))
+    });
     assert_eq!(
-        reported_names(&batch),
-        [
-            (RESULTS.to_owned(), Vec::new()),
-            (STAGING.to_owned(), vec!["anon1".to_owned()]),
-            (VISIBLE.to_owned(), vec!["anon1".to_owned()]),
-        ]
+        listed,
+        format!("test-project[{RESULTS}[], {STAGING}[anon1], {VISIBLE}[anon1]]")
     );
-    assert!(
-        requests
-            .served(3)
-            .iter()
-            .all(|request| !request.path().contains(&format!("/datasets/{RESULTS}/tables")))
-    );
+    assert!(!paths.iter().any(|path| path.contains(RESULTS)), "{paths:?}");
 
     // An exact dataset and table: only `datasets.get` proves the dataset exists.
-    let (endpoint, requests) = hidden_project(1);
-    let mut connection = connection_with(&endpoint, false, true);
-    set_option(
-        &mut connection,
-        BigQueryConnectionOption::GetObjectsDisableWildcards,
-        "true",
-    );
-    let batch = objects_batch(&connection, ObjectDepth::Columns, Some(RESULTS), Some("anon1"), None);
-    assert_eq!(reported_names(&batch), [(RESULTS.to_owned(), Vec::new())]);
-    let requests = requests.served(1);
+    let (listed, paths) = answering(vec![ok(json!({}))], |connection| {
+        skip(connection, false, true);
+        set_option(connection, literal, "true");
+        listing(
+            connection,
+            Some(ObjectDepth::Columns),
+            None,
+            Some(RESULTS),
+            Some("anon1"),
+        )
+    });
+    assert_eq!(listed, format!("test-project[{RESULTS}[]]"));
     assert!(
-        requests[0]
-            .path()
-            .ends_with(&format!("/datasets/{RESULTS}?fields=datasetReference%28datasetId%29"))
+        paths[0].starts_with(&format!("test-project/datasets/{RESULTS}?")),
+        "{paths:?}"
     );
 }
 

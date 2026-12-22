@@ -10,7 +10,7 @@ use adbc_core::{Connection as _, Database as _, Driver as _, Optionable as _, St
 use arrow_array::{Array, BooleanArray, Float64Array, Int16Array, Int64Array, RecordBatchReader, UnionArray};
 use serde_json::json;
 
-use super::table_metadata::{ScannedCatalog, ScannedSchema, ScannedTable, reported_table_type, table_type_name};
+use super::table_metadata::{ScannedCatalog, ScannedSchema, ScannedTable, reported_table_type};
 use super::{table_metadata_error, table_schema_metadata};
 use crate::BigQueryDriver;
 use crate::options::{AuthenticationType, BigQueryDatabaseOption};
@@ -62,6 +62,10 @@ fn paths(requests: &[CapturedRequest]) -> Vec<&str> {
 
 fn not_found_response() -> serde_json::Value {
     error_body("notFound", "Not found")
+}
+
+fn dataset(dataset_id: &str) -> serde_json::Value {
+    json!({"datasetReference": {"datasetId": dataset_id}})
 }
 
 fn listed_table(table_id: &str) -> serde_json::Value {
@@ -137,21 +141,70 @@ fn discover_metadata(
     }
 }
 
-/// The dataset names a metadata batch reports, and for each the names leading its rows: table
-/// names in `get_objects`, and each statistic's table name in `get_statistics`.
-fn reported_names(batch: &arrow_array::RecordBatch) -> Vec<(String, Vec<String>)> {
-    let schemas = child_structs(batch.column(1));
-    let rows = list(schemas.column(1));
-    (0..schemas.len())
-        .map(|index| {
-            let names = if rows.is_null(index) {
-                Vec::new()
+/// The [`outline`] of what [`discover_metadata`] finds.
+#[track_caller]
+fn listing(
+    connection: &crate::BigQueryConnection,
+    depth: Option<ObjectDepth>,
+    catalog: Option<&str>,
+    db_schema: Option<&str>,
+    table_name: Option<&str>,
+) -> String {
+    outline(&only_batch(discover_metadata(
+        connection, depth, catalog, db_schema, table_name,
+    )))
+}
+
+/// The names in a metadata batch, as `project[dataset[table, table], dataset[]]`. A dataset
+/// without brackets has a null list of tables, as a project can of datasets. A table's several
+/// statistics name it once.
+fn outline(batch: &arrow_array::RecordBatch) -> String {
+    fn level(columns: &[arrow_array::ArrayRef], below: usize) -> String {
+        let mut entries = Vec::new();
+        for (row, name) in strings(&columns[0]).into_iter().enumerate() {
+            entries.push(if below == 0 || list(&columns[1]).is_null(row) {
+                name.to_owned()
             } else {
-                let rows = rows.value(index);
-                let rows = typed::<arrow_array::StructArray>(rows.as_ref());
-                strings(rows.column(0)).into_iter().map(str::to_owned).collect()
-            };
-            (string_at(schemas.column(0), index).to_owned(), names)
-        })
-        .collect()
+                let children = list(&columns[1]).value(row);
+                let children = typed::<arrow_array::StructArray>(&children).columns();
+                format!("{name}[{}]", level(children, below - 1))
+            });
+        }
+        entries.dedup();
+        entries.join(", ")
+    }
+    level(batch.columns(), 2)
+}
+
+/// The rows of every table a `get_objects` batch lists.
+fn listed_tables(batch: &arrow_array::RecordBatch) -> &arrow_array::StructArray {
+    child_structs(child_structs(batch.column(1)).column(1))
+}
+
+/// What `call` returns when BigQuery answers its requests with `responses`, all of which it must
+/// use, and the paths requested, after the `/bigquery/v2/projects/` they share.
+#[track_caller]
+fn answering<T>(
+    responses: Vec<(u16, serde_json::Value)>,
+    call: impl FnOnce(&mut crate::BigQueryConnection) -> T,
+) -> (T, Vec<String>) {
+    let count = responses.len();
+    let answered = asking(capture_requests(responses), Some("test-project"), call);
+    assert_eq!(answered.1.len(), count, "{:?}", answered.1);
+    answered
+}
+
+/// [`answering`], for any mock and with or without a project of the connection's own.
+#[track_caller]
+fn asking<T>(
+    (endpoint, requests): (String, CapturedServer),
+    project_id: Option<&str>,
+    call: impl FnOnce(&mut crate::BigQueryConnection) -> T,
+) -> (T, Vec<String>) {
+    let mut connection = anonymous_connection_at_with_defaults(&endpoint, project_id, None);
+    let result = call(&mut connection);
+    let requests = requests.stop();
+    let paths = paths(&requests).into_iter();
+    let paths = paths.map(|path| path.strip_prefix("/bigquery/v2/projects/").unwrap().to_owned());
+    (result, paths.collect())
 }
