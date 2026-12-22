@@ -2,7 +2,7 @@
 
 This page is for maintainers. It records what keeps the shared library small, what that costs, and
 how to measure it. The figures are for x86-64 Linux and Rust 1.100.1. Unless noted, sizes are those
-of commit `35a20cd2`.
+of commit `b116c5eb`.
 
 ## Measuring
 
@@ -39,13 +39,13 @@ distribution leaves the file out, because other linkers refuse the flags.
 
 | Library | Bytes | Difference |
 | --- | ---: | ---: |
-| With all options | 5,849,528 | |
-| Merging identical functions, but not constants | 5,901,432 | +51,904 |
-| Merging neither | 5,948,120 | +98,592 |
-| Without frame pointers | 6,005,848 | +156,320 |
-| With AWS-LC's code for CPUs with ADX | 6,091,960 | +242,432 |
-| With that code and unwind tables for AWS-LC's C code | 6,162,808 | +313,280 |
-| Without any of the options | 6,524,984 | +675,456 |
+| With all options | 5,499,904 | |
+| Merging identical functions, but not constants | 5,552,160 | +52,256 |
+| Merging neither | 5,599,648 | +99,744 |
+| Without frame pointers | 5,639,648 | +139,744 |
+| With AWS-LC's code for CPUs with ADX | 5,742,368 | +242,464 |
+| With that code and unwind tables for AWS-LC's C code | 5,813,216 | +313,312 |
+| Without any of the options | 6,159,968 | +660,064 |
 
 On AArch64 Linux, only AWS-LC's C code is built without unwind tables. GNU ld, the default linker
 there, cannot merge, and frame pointers would make the library larger. Cross-built on top of commit
@@ -102,7 +102,7 @@ These figures are from paired builds at the time of each choice.
 - So is the gRPC [client](../src/storage_api.rs) for the Storage APIs, which uses the HTTP stack of
   the REST client. The `google-cloud-bigquery` crate would add 982,416 bytes.
 - REST messages are read from JSON through a [trait object](../src/rest/json.rs), and not by code
-  that `serde` derives for each type. That saved 85,056 bytes, and a page of `tables.list` takes a
+  that `serde` derives for each type. That saved 123,264 bytes, and a page of `tables.list` takes a
   quarter of the instructions. Result rows have a [reader](../src/rows/rest.rs) of their own, which
   takes a quarter of the CPU cycles that `serde_json` does.
 - Arrow arrays are gathered with `arrow-data`, which does not have a copy of the code for each type,
