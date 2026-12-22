@@ -1,117 +1,60 @@
-use arrow_schema::DataType;
+use arrow_schema::DataType::{Decimal32, Decimal64, Decimal128, Decimal256};
 
-use super::{BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE, BigQueryDecimalType, bigquery_decimal_data_type, decimal_mapping};
-
-/// A parameter-free BIGNUMERIC is the only mapping whose declared parameters would narrow the
-/// BigQuery column below the Arrow values it carries, so it is the only one ingest declares
-/// without them.
-#[test]
-fn only_the_widest_bignumeric_is_bounded() {
-    let mapping = |data_type| decimal_mapping(&data_type, None).unwrap();
-    assert!(mapping(DataType::Decimal256(BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE)).narrows_its_arrow_domain());
-    for data_type in [
-        DataType::Decimal256(75, BIGNUMERIC_SCALE),
-        DataType::Decimal256(38, 0),
-        // Plain NUMERIC has no such gap: `Decimal128(38, 9)` is exactly its domain.
-        DataType::Decimal128(38, 9),
-    ] {
-        assert!(!mapping(data_type.clone()).narrows_its_arrow_domain(), "{data_type}");
-    }
-}
+use super::*;
+use BigQueryType::{BigNumeric, Numeric};
 
 #[test]
-fn classifies_arrow_decimals_by_precision_and_scale() {
-    for (data_type, kind, storage_type) in [
-        (
-            DataType::Decimal32(9, 2),
-            BigQueryDecimalType::Numeric,
-            DataType::Decimal128(9, 2),
-        ),
-        (
-            DataType::Decimal64(18, 0),
-            BigQueryDecimalType::Numeric,
-            DataType::Decimal128(18, 0),
-        ),
-        (
-            DataType::Decimal128(38, 0),
-            BigQueryDecimalType::BigNumeric,
-            DataType::Decimal256(38, 0),
-        ),
-        (
-            DataType::Decimal128(38, 20),
-            BigQueryDecimalType::BigNumeric,
-            DataType::Decimal256(38, 20),
-        ),
-        (
-            DataType::Decimal256(38, 9),
-            BigQueryDecimalType::Numeric,
-            DataType::Decimal128(38, 9),
-        ),
-        (
-            DataType::Decimal64(18, -9),
-            BigQueryDecimalType::Numeric,
-            DataType::Decimal128(27, 0),
-        ),
+fn an_arrow_decimal_takes_the_narrowest_type_or_the_requested_one() {
+    for (data_type, requested, expected) in [
+        (Decimal32(9, 2), None, Decimal128(9, 2)),
+        (Decimal64(18, 0), None, Decimal128(18, 0)),
+        (Decimal128(38, 0), None, Decimal256(38, 0)),
+        (Decimal128(38, 20), None, Decimal256(38, 20)),
+        (Decimal256(38, 9), None, Decimal128(38, 9)),
+        (Decimal64(18, -9), None, Decimal128(27, 0)),
+        (Decimal256(38, 9), Some(BigNumeric), Decimal256(38, 9)),
     ] {
-        let mapping = decimal_mapping(&data_type, None).unwrap();
-        assert_eq!(mapping.bigquery_type, kind);
-        assert_eq!(mapping.storage_data_type(), storage_type);
+        assert_eq!(decimal_mapping(&data_type, requested).unwrap(), expected, "{data_type}");
     }
+    let refusal = decimal_mapping(&Decimal128(38, 20), Some(Numeric)).unwrap_err();
+    assert!(refusal.contains("requested BigQuery NUMERIC"), "{refusal}");
 }
 
 #[test]
 fn rejects_malformed_arrow_decimals() {
     for data_type in [
-        DataType::Decimal128(0, 0),
-        DataType::Decimal32(10, 0),
-        DataType::Decimal64(18, 19),
-        DataType::Decimal256(76, 37),
-        DataType::Decimal128(38, -1),
-        // The widest negative scale an `i8` holds: the implied trailing zeroes move into the
-        // unscaled integer, and 76 + 128 digits fit no BigQuery decimal.
-        DataType::Decimal256(76, -128),
+        Decimal128(0, 0),
+        Decimal32(10, 0),
+        Decimal64(18, 19),
+        Decimal256(76, 37),
+        Decimal128(38, -1),
+        // The most digits that a type can describe: 76, and 128 implied zeros.
+        Decimal256(76, -128),
     ] {
         assert!(decimal_mapping(&data_type, None).unwrap_err().contains("Arrow decimal"));
     }
 }
 
 #[test]
-fn honors_compatible_explicit_bigquery_type() {
-    let mapping = decimal_mapping(&DataType::Decimal256(38, 9), Some(BigQueryDecimalType::BigNumeric)).unwrap();
-    assert_eq!(mapping.bigquery_type, BigQueryDecimalType::BigNumeric);
-    assert_eq!(mapping.storage_data_type(), DataType::Decimal256(38, 9));
-
-    assert!(
-        decimal_mapping(&DataType::Decimal128(38, 20), Some(BigQueryDecimalType::Numeric),)
-            .unwrap_err()
-            .contains("requested BigQuery NUMERIC")
-    );
-}
-
-#[test]
-fn validates_bigquery_decimal_shapes() {
-    assert_eq!(
-        bigquery_decimal_data_type(BigQueryDecimalType::Numeric, 9, 9).unwrap(),
-        DataType::Decimal128(9, 9)
-    );
-    assert_eq!(
-        bigquery_decimal_data_type(BigQueryDecimalType::BigNumeric, 38, 38).unwrap(),
-        DataType::Decimal256(38, 38)
-    );
-    assert!(bigquery_decimal_data_type(BigQueryDecimalType::Numeric, 31, 1).is_err());
-    assert!(bigquery_decimal_data_type(BigQueryDecimalType::BigNumeric, 76, 37).is_err());
-}
-
-/// A precision or scale outside what BigQuery can express reports BigQuery's limit, not the
-/// Rust type the driver happens to store it in.
-#[test]
-fn decimal_parameter_errors_name_the_limits() {
-    assert_eq!(
-        bigquery_decimal_data_type(BigQueryDecimalType::BigNumeric, 300, 1).unwrap_err(),
-        "precision must be between 1 and 76"
-    );
-    assert_eq!(
-        bigquery_decimal_data_type(BigQueryDecimalType::BigNumeric, 76, 300).unwrap_err(),
-        "scale must be between 0 and 38"
-    );
+fn a_declared_shape_fits_its_type() {
+    for (kind, precision, scale, expected) in [
+        (Numeric, 0, 0, Some(Decimal128(38, 9))),
+        (Numeric, 9, 9, Some(Decimal128(9, 9))),
+        (Numeric, 38, 9, Some(Decimal128(38, 9))),
+        (BigNumeric, 0, 0, Some(Decimal256(76, 38))),
+        (BigNumeric, 38, 38, Some(Decimal256(38, 38))),
+        (Numeric, 0, 1, None),
+        (Numeric, 1, 2, None),
+        (Numeric, 10, 10, None),
+        (Numeric, 31, 1, None),
+        (Numeric, 10, -1, None),
+        (Numeric, -1, 0, None),
+        (BigNumeric, 76, 37, None),
+        (BigNumeric, 77, 38, None),
+        (BigNumeric, i64::MAX, i64::MIN, None),
+        (BigNumeric, i64::MIN, 1, None),
+    ] {
+        let declared = declared_decimal(kind, precision, scale);
+        assert_eq!(declared.ok(), expected, "{kind:?}({precision}, {scale})");
+    }
 }

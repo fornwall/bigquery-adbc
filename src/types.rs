@@ -27,10 +27,7 @@ pub(crate) mod decimal;
 pub(crate) mod schema;
 pub(crate) mod temporal;
 
-use decimal::{
-    BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE, BigQueryDecimalType, DecimalMapping, NUMERIC_PRECISION, NUMERIC_SCALE,
-    decimal_mapping,
-};
+use decimal::{BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE, NUMERIC_PRECISION, NUMERIC_SCALE, decimal_mapping};
 
 /// The deepest schema the recursive converters accept. BigQuery caps STRUCT nesting at 15
 /// levels, so any real schema fits; the bound exists because a stack overflow aborts the host
@@ -205,7 +202,7 @@ pub(crate) const INGEST_FIELD: &str = "bulk ingest field";
 pub(crate) const PARAMETER_FIELD: &str = "query parameter field";
 
 macro_rules! bigquery_types {
-    ($($variant:ident => $sql:literal, $rest:literal, [$($alias:literal),*];)+) => {
+    ($($variant:ident => $sql:literal, $rest:literal, $alias:literal;)+) => {
         /// A BigQuery type, independent of how the current namespace spells it.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub(crate) enum BigQueryType {
@@ -215,25 +212,11 @@ macro_rules! bigquery_types {
         impl BigQueryType {
             const ALL: &'static [Self] = &[$(Self::$variant,)+];
 
-            /// The GoogleSQL name, which is what `BIGQUERY:type` metadata carries. For a composite
-            /// type this is only the head: the metadata spells out `STRUCT<...>` or `RANGE<...>`.
-            pub(crate) const fn sql(self) -> &'static str {
+            /// The GoogleSQL name, the REST name, and a REST spelling that BigQuery accepts but
+            /// never reports.
+            const fn names(self) -> [&'static str; 3] {
                 match self {
-                    $(Self::$variant => $sql,)+
-                }
-            }
-
-            /// The REST `TableFieldSchema.type` name, which is what BigQuery's JSON API uses.
-            pub(crate) const fn rest(self) -> &'static str {
-                match self {
-                    $(Self::$variant => $rest,)+
-                }
-            }
-
-            /// Further REST spellings BigQuery accepts for this type but never reports.
-            const fn rest_aliases(self) -> &'static [&'static str] {
-                match self {
-                    $(Self::$variant => &[$($alias,)*],)+
+                    $(Self::$variant => [$sql, $rest, $alias],)+
                 }
             }
         }
@@ -241,28 +224,45 @@ macro_rules! bigquery_types {
 }
 
 bigquery_types! {
-    String     => "STRING",     "STRING",     [];
-    Bytes      => "BYTES",      "BYTES",      [];
-    Int64      => "INT64",      "INTEGER",    [];
-    Float64    => "FLOAT64",    "FLOAT",      [];
-    Bool       => "BOOL",       "BOOLEAN",    [];
-    Timestamp  => "TIMESTAMP",  "TIMESTAMP",  [];
-    Date       => "DATE",       "DATE",       [];
-    Time       => "TIME",       "TIME",       [];
-    DateTime   => "DATETIME",   "DATETIME",   [];
-    Numeric    => "NUMERIC",    "NUMERIC",    ["DECIMAL"];
-    BigNumeric => "BIGNUMERIC", "BIGNUMERIC", ["BIGDECIMAL"];
-    Interval   => "INTERVAL",   "INTERVAL",   [];
-    Geography  => "GEOGRAPHY",  "GEOGRAPHY",  [];
-    Json       => "JSON",       "JSON",       [];
-    Struct     => "STRUCT",     "RECORD",     [];
-    Range      => "RANGE",      "RANGE",      [];
+    String     => "STRING",     "STRING",     "STRING";
+    Bytes      => "BYTES",      "BYTES",      "BYTES";
+    Int64      => "INT64",      "INTEGER",    "INTEGER";
+    Float64    => "FLOAT64",    "FLOAT",      "FLOAT";
+    Bool       => "BOOL",       "BOOLEAN",    "BOOLEAN";
+    Timestamp  => "TIMESTAMP",  "TIMESTAMP",  "TIMESTAMP";
+    Date       => "DATE",       "DATE",       "DATE";
+    Time       => "TIME",       "TIME",       "TIME";
+    DateTime   => "DATETIME",   "DATETIME",   "DATETIME";
+    Numeric    => "NUMERIC",    "NUMERIC",    "DECIMAL";
+    BigNumeric => "BIGNUMERIC", "BIGNUMERIC", "BIGDECIMAL";
+    Interval   => "INTERVAL",   "INTERVAL",   "INTERVAL";
+    Geography  => "GEOGRAPHY",  "GEOGRAPHY",  "GEOGRAPHY";
+    Json       => "JSON",       "JSON",       "JSON";
+    Struct     => "STRUCT",     "RECORD",     "RECORD";
+    Range      => "RANGE",      "RANGE",      "RANGE";
 }
 
 impl BigQueryType {
+    /// The GoogleSQL name, which is what `BIGQUERY:type` metadata carries. For a composite type
+    /// this is only the head: the metadata spells out `STRUCT<...>` or `RANGE<...>`.
+    pub(crate) const fn sql(self) -> &'static str {
+        let [sql, ..] = self.names();
+        sql
+    }
+
+    /// The REST `TableFieldSchema.type` name, which is what BigQuery's JSON API uses.
+    pub(crate) const fn rest(self) -> &'static str {
+        let [_, rest, _] = self.names();
+        rest
+    }
+
     /// Whether the type is complete on its own, rather than parameterized by element types.
     pub(crate) const fn is_scalar(self) -> bool {
         !matches!(self, Self::Struct | Self::Range)
+    }
+
+    pub(crate) const fn is_decimal(self) -> bool {
+        matches!(self, Self::Numeric | Self::BigNumeric)
     }
 
     /// The canonical Arrow type for a scalar BigQuery type: what a query result decodes into and
@@ -303,10 +303,13 @@ impl BigQueryType {
     /// Parses a type name from a BigQuery REST response, which may use either namespace: the API
     /// reports the legacy names but accepts and echoes the GoogleSQL ones.
     pub(crate) fn from_rest(name: &str) -> Option<Self> {
-        Self::ALL
-            .iter()
-            .copied()
-            .find(|kind| kind.rest() == name || kind.sql() == name || kind.rest_aliases().contains(&name))
+        Self::ALL.iter().copied().find(|kind| kind.names().contains(&name))
+    }
+
+    /// Parses the element type of a RANGE, which BigQuery supports only over these three. They
+    /// have the same name in both namespaces.
+    pub(crate) fn range_element(name: &str) -> Option<Self> {
+        Self::from_rest(name).filter(|kind| matches!(kind, Self::Date | Self::DateTime | Self::Timestamp))
     }
 
     /// Whether metadata naming this type may annotate an Arrow field the driver inferred as
@@ -328,23 +331,24 @@ pub(crate) fn metadata_type(
     inferred: Option<BigQueryType>,
     subject: &str,
 ) -> Result<BigQueryType> {
-    if let Some(googlesql) = googlesql_spelling_of(name) {
-        return Err(invalid_argument(format!(
-            "BigQuery type metadata {name:?} for {subject} {:?} is not a GoogleSQL type name; use \
-             {googlesql:?}",
-            field.name()
-        )));
-    }
-    // A composite on a scalar field, bare or parameterized, is a mismatch like `STRING` on an
-    // `Int64`, not an unimplemented type; composites are resolved by their own converters.
-    if is_composite_literal(name) {
-        return Err(incompatible_metadata_error(field, name));
-    }
     let Some(kind) = BigQueryType::from_sql(name) else {
-        return Err(not_implemented(format!(
-            "BigQuery type {name:?} is not implemented for {subject} {:?}",
-            field.name()
-        )));
+        // A composite on a scalar field, bare or parameterized, is a mismatch like `STRING` on an
+        // `Int64`, not an unimplemented type; composites are resolved by their own converters.
+        if is_composite_literal(name) {
+            return Err(incompatible_metadata_error(field, name));
+        }
+        return Err(match BigQueryType::from_rest(name) {
+            Some(kind) => invalid_argument(format!(
+                "BigQuery type metadata {name:?} for {subject} {:?} is not a GoogleSQL type name; use \
+                 {:?}",
+                field.name(),
+                kind.sql()
+            )),
+            None => not_implemented(format!(
+                "BigQuery type {name:?} is not implemented for {subject} {:?}",
+                field.name()
+            )),
+        });
     };
     if !kind.is_scalar() || !inferred.is_some_and(|inferred| kind.annotates(inferred)) {
         return Err(incompatible_metadata_error(field, name));
@@ -394,52 +398,6 @@ pub(crate) fn nested_array_error(list: &Field) -> Error {
     ))
 }
 
-/// A RANGE element type: DATE, DATETIME, and TIMESTAMP are the only ones BigQuery supports, and
-/// a dedicated enum keeps every match exhaustive over exactly those three.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RangeElement {
-    Date,
-    DateTime,
-    Timestamp,
-}
-
-impl RangeElement {
-    const fn bigquery_type(self) -> BigQueryType {
-        match self {
-            Self::Date => BigQueryType::Date,
-            Self::DateTime => BigQueryType::DateTime,
-            Self::Timestamp => BigQueryType::Timestamp,
-        }
-    }
-
-    /// The GoogleSQL element name, exactly as `RANGE<...>` metadata spells it.
-    pub(crate) const fn sql(self) -> &'static str {
-        self.bigquery_type().sql()
-    }
-
-    /// The REST `range_element_type` name.
-    pub(crate) const fn rest(self) -> &'static str {
-        self.bigquery_type().rest()
-    }
-
-    /// Parses a REST `range_element_type` name, in either namespace spelling.
-    pub(crate) fn from_rest(name: &str) -> Option<Self> {
-        match BigQueryType::from_rest(name)? {
-            BigQueryType::Date => Some(Self::Date),
-            BigQueryType::DateTime => Some(Self::DateTime),
-            BigQueryType::Timestamp => Some(Self::Timestamp),
-            _ => None,
-        }
-    }
-
-    /// The canonical Arrow type of a range bound.
-    pub(crate) fn canonical_arrow_type(self) -> DataType {
-        self.bigquery_type()
-            .canonical_data_type()
-            .expect("DATE, DATETIME and TIMESTAMP are scalar types, which all have a canonical Arrow type")
-    }
-}
-
 /// A field's `BIGQUERY:type` metadata when it names a parameterized RANGE. Matching the opening
 /// angle bracket keeps a future type named `RANGEx` from being read as a range.
 pub(crate) fn range_metadata(field: &Field) -> Option<&str> {
@@ -456,72 +414,52 @@ pub(crate) fn range_metadata(field: &Field) -> Option<&str> {
 /// error for other metadata, or for a RANGE whose struct is not exactly `start` and `end` bounds
 /// whose Arrow types both map to the element type. Converting the bound values to that element
 /// type is left to the caller.
-pub(crate) fn range_field_element(field: &Field, fields: &Fields, subject: &str) -> Result<Option<RangeElement>> {
-    let Some(element) = range_element_from_metadata(field, subject)? else {
-        return match field.metadata().get(metadata::TYPE) {
-            Some(rich_type) if !rich_type.starts_with("STRUCT<") => Err(incompatible_metadata_error(field, rich_type)),
-            _ => Ok(None),
-        };
-    };
-    let holds_element = |bound: &Field| inferred_scalar_type(bound.data_type()) == Some(element.bigquery_type());
-    let fields_valid = matches!(
-        &fields[..],
-        [start, end]
-            if start.name() == "start"
-                && end.name() == "end"
-                && holds_element(start)
-                && holds_element(end)
-    );
-    if !fields_valid {
-        return Err(invalid_argument(format!(
-            "BigQuery RANGE<{element}> {subject} {:?} must be an Arrow struct of exactly two \
-             fields, start and end, each of an Arrow {element} type such as {}",
-            field.name(),
-            element.canonical_arrow_type(),
-            element = element.sql(),
-        )));
-    }
-    Ok(Some(element))
-}
-
-/// The element type named by a field's `RANGE<...>` metadata.
-///
-/// `Ok(None)` when the field carries no `BIGQUERY:type` metadata or the metadata names a
-/// non-RANGE type; an error when the metadata is RANGE-shaped but malformed, or names an element
-/// type BigQuery ranges do not support. The element is checked before the struct shape, so an
-/// unsupported element is never reported as a shape problem.
-fn range_element_from_metadata(field: &Field, subject: &str) -> Result<Option<RangeElement>> {
+pub(crate) fn range_field_element(field: &Field, fields: &Fields, subject: &str) -> Result<Option<BigQueryType>> {
     let Some(rich_type) = field.metadata().get(metadata::TYPE) else {
         return Ok(None);
     };
     // Looser than [`range_metadata`], so malformed range metadata such as `RANGE` or `RANGE<DATE`
     // is reported as a bad range rather than treated as some other type.
     if !rich_type.starts_with("RANGE") {
-        return Ok(None);
+        return if rich_type.starts_with("STRUCT<") {
+            Ok(None)
+        } else {
+            Err(incompatible_metadata_error(field, rich_type))
+        };
     }
-    let element_type = rich_type
+    let Some(name) = rich_type
         .strip_prefix("RANGE<")
         .and_then(|value| value.strip_suffix('>'))
-        .ok_or_else(|| {
-            invalid_argument(format!(
-                "BigQuery RANGE type metadata {rich_type:?} is invalid for {subject} {:?}",
-                field.name()
-            ))
-        })?;
-    // The metadata is GoogleSQL, and DATE, DATETIME and TIMESTAMP spell themselves identically
-    // in both namespaces, so the REST parser accepts exactly the GoogleSQL element names here.
-    RangeElement::from_rest(element_type).map(Some).ok_or_else(|| {
-        invalid_argument(format!(
-            "BigQuery RANGE element type {element_type:?} is invalid for {subject} {:?}; use \
-                 DATE, DATETIME, or TIMESTAMP",
+    else {
+        return Err(invalid_argument(format!(
+            "BigQuery RANGE type metadata {rich_type:?} is invalid for {subject} {:?}",
             field.name()
-        ))
-    })
+        )));
+    };
+    // The element is checked before the struct's shape, so an unsupported element is never
+    // reported as a shape problem.
+    let Some(element) = BigQueryType::range_element(name) else {
+        return Err(invalid_argument(format!(
+            "BigQuery RANGE element type {name:?} is invalid for {subject} {:?}; use DATE, DATETIME, or TIMESTAMP",
+            field.name()
+        )));
+    };
+    let is_bound =
+        |bound: &Field, name| bound.name() == name && inferred_scalar_type(bound.data_type()) == Some(element);
+    if !matches!(&fields[..], [start, end] if is_bound(start, "start") && is_bound(end, "end")) {
+        return Err(invalid_argument(format!(
+            "BigQuery RANGE<{element}> {subject} {:?} must be an Arrow struct of exactly two \
+             fields, start and end, each of an Arrow {element} type such as {}",
+            field.name(),
+            element.canonical_data_type().unwrap_or(DataType::Null),
+            element = element.sql(),
+        )));
+    }
+    Ok(Some(element))
 }
 
-/// Resolves a non-decimal scalar Arrow type to its BigQuery type, honouring compatible
-/// `BIGQUERY:type` and Arrow extension metadata. `None` for decimals and composites, which their
-/// callers resolve.
+/// Resolves a scalar Arrow type to its BigQuery type, honouring compatible `BIGQUERY:type` and
+/// Arrow extension metadata. `None` for composites, which their callers resolve.
 ///
 /// Query parameters, bulk ingest and CSV seeds share this mapping and the composite rules in this
 /// module. They differ only where a parameter is one value and a column a declared domain:
@@ -537,6 +475,12 @@ pub(crate) fn scalar_arrow_field_type(
     field: &Field,
     subject: &str,
 ) -> Result<Option<BigQueryType>> {
+    if data_type.is_decimal() {
+        return Ok(Some(match decimal_field_mapping(data_type, field, subject)? {
+            DataType::Decimal128(..) => BigQueryType::Numeric,
+            _ => BigQueryType::BigNumeric,
+        }));
+    }
     let Some(inferred) = inferred_scalar_type(data_type) else {
         return Ok(None);
     };
@@ -609,18 +553,17 @@ pub(crate) fn canonical_scalar_data_type(data_type: &DataType) -> Option<DataTyp
 }
 
 /// The decimal type a decimal field's `BIGQUERY:type` metadata names, if it has any.
-pub(crate) fn requested_decimal_type(field: &Field, subject: &str) -> Result<Option<BigQueryDecimalType>> {
+pub(crate) fn requested_decimal_type(field: &Field, subject: &str) -> Result<Option<BigQueryType>> {
     let Some(name) = field.metadata().get(metadata::TYPE) else {
         return Ok(None);
     };
-    let decimal = BigQueryDecimalType::from_name(name);
-    metadata_type(field, name, decimal.map(BigQueryDecimalType::bigquery_type), subject)?;
-    Ok(decimal)
+    let decimal = BigQueryType::from_sql(name).filter(|kind| kind.is_decimal());
+    metadata_type(field, name, decimal, subject).map(Some)
 }
 
-/// The BigQuery decimal that holds every value of the Arrow decimal `data_type` `field` carries:
-/// the one its metadata names, else the narrowest.
-pub(crate) fn decimal_field_mapping(data_type: &DataType, field: &Field, subject: &str) -> Result<DecimalMapping> {
+/// The Arrow type of the BigQuery decimal that holds every value of the Arrow decimal `data_type`
+/// that `field` carries: the one its metadata names, else the narrowest.
+pub(crate) fn decimal_field_mapping(data_type: &DataType, field: &Field, subject: &str) -> Result<DataType> {
     decimal_mapping(data_type, requested_decimal_type(field, subject)?)
         .map_err(|reason| invalid_argument(format!("Arrow {subject} {:?} is invalid: {reason}", field.name())))
 }
@@ -632,15 +575,6 @@ fn incompatible_metadata_error(field: &Field, name: &str) -> Error {
         field.name(),
         field.data_type()
     ))
-}
-
-/// The GoogleSQL name to use instead of `name`, when `name` is a spelling BigQuery understands but
-/// this driver never emits, such as `FLOAT`, `RECORD` or `DECIMAL`.
-pub(crate) fn googlesql_spelling_of(name: &str) -> Option<&'static str> {
-    if BigQueryType::from_sql(name).is_some() {
-        return None;
-    }
-    BigQueryType::from_rest(name).map(BigQueryType::sql)
 }
 
 #[cfg(test)]

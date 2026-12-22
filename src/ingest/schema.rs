@@ -23,8 +23,8 @@ use crate::metadata;
 use crate::rest::metadata::{Table, TableId};
 use crate::rest::model::{FieldElementType, TableFieldSchema, TableSchema};
 use crate::types::decimal::{
-    BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE, BigQueryDecimalType, NUMERIC_PRECISION, NUMERIC_SCALE,
-    bigquery_decimal_data_type, is_decimal_type, spans_full_physical_domain,
+    BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE, NUMERIC_PRECISION, NUMERIC_SCALE, declared_decimal,
+    spans_full_physical_domain,
 };
 use crate::types::schema::write_fields;
 use crate::types::{
@@ -108,7 +108,7 @@ fn declared_decimal_type(field: &Field) -> Result<Option<DataType>> {
     let metadata = field.metadata();
     let Some(precision) = metadata
         .get(metadata::PRECISION)
-        .filter(|_| is_decimal_type(field.data_type()))
+        .filter(|_| is_decimal(field.data_type()))
     else {
         return Ok(None);
     };
@@ -127,13 +127,21 @@ fn declared_decimal_type(field: &Field) -> Result<Option<DataType>> {
     if precision == 0 {
         return Err(invalid("precision must be at least 1"));
     }
-    let shape_of = |decimal| bigquery_decimal_data_type(decimal, precision, scale);
+    let shape_of = |kind| declared_decimal(kind, precision, scale);
     match requested_decimal_type(field, INGEST_FIELD)? {
         Some(requested) => shape_of(requested),
-        None => shape_of(BigQueryDecimalType::Numeric).or_else(|_| shape_of(BigQueryDecimalType::BigNumeric)),
+        None => shape_of(BigQueryType::Numeric).or_else(|_| shape_of(BigQueryType::BigNumeric)),
     }
     .map(Some)
     .map_err(|reason| invalid(&reason))
+}
+
+/// Whether a field of `data_type` holds decimals, dictionary-encoded or not.
+fn is_decimal(data_type: &DataType) -> bool {
+    match data_type {
+        DataType::Dictionary(key_type, value_type) if key_type.is_dictionary_key_type() => is_decimal(value_type),
+        data_type => data_type.is_decimal(),
+    }
 }
 
 /// Normalizes the item field of an Arrow list, after giving it what the list field's metadata says
@@ -208,10 +216,7 @@ fn normalized_data_type(data_type: &DataType, field: &Field) -> Result<DataType>
                  as a list of key and value structs, ARRAY<STRUCT<key, value>>"
             )));
         }
-        DataType::Decimal32(_, _)
-        | DataType::Decimal64(_, _)
-        | DataType::Decimal128(_, _)
-        | DataType::Decimal256(_, _) => decimal_field_mapping(data_type, field, INGEST_FIELD)?.storage_data_type(),
+        data_type if data_type.is_decimal() => decimal_field_mapping(data_type, field, INGEST_FIELD)?,
         // Everything else BigQuery has a scalar type for normalizes to that type's canonical
         // Arrow layout, which is the same table a query result decodes into.
         data_type => match canonical_scalar_data_type(data_type) {

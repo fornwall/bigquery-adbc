@@ -13,7 +13,7 @@ use arrow_schema::{DataType, Field, Fields, Schema};
 use crate::error::{invalid_argument, invalid_data};
 use crate::metadata;
 use crate::rest::model::{TableFieldSchema, TableSchema};
-use crate::types::decimal::{BigQueryDecimalType, bigquery_decimal_data_type};
+use crate::types::decimal::declared_decimal;
 use crate::types::schema::convert_field;
 use crate::types::{BigQueryType, INGEST_FIELD, scalar_arrow_field_type};
 
@@ -79,15 +79,13 @@ fn align_value(value: &Field, column: &TableFieldSchema) -> Result<Field> {
 /// Adopt the destination decimal type, precision and scale. Normalization checks that values
 /// fit exactly; sending them directly to Storage Write could round them.
 fn with_column_decimal(values: &Field, column: &TableFieldSchema) -> Result<Field> {
-    let family = match BigQueryType::from_rest(&column.r#type) {
-        Some(BigQueryType::Numeric) => BigQueryDecimalType::Numeric,
-        Some(BigQueryType::BigNumeric) => BigQueryDecimalType::BigNumeric,
-        _ => return Ok(values.clone()),
+    let Some(kind) = BigQueryType::from_rest(&column.r#type).filter(|kind| kind.is_decimal()) else {
+        return Ok(values.clone());
     };
-    let data_type = bigquery_decimal_data_type(family, column.precision, column.scale).map_err(|reason| {
+    let data_type = declared_decimal(kind, column.precision, column.scale).map_err(|reason| {
         invalid_data(format!(
             "BigQuery {} column {:?} has an invalid decimal shape: {reason}",
-            family.name(),
+            kind.sql(),
             column.name
         ))
     })?;

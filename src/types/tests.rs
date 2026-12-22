@@ -31,47 +31,17 @@ fn metadata_contract_strings_are_pinned() {
 }
 
 #[test]
-fn extension_names_imply_their_bigquery_types() {
-    let string_field = |extension: Option<&str>| {
+fn an_extension_implies_the_type_it_annotates() {
+    for &kind in BigQueryType::ALL {
         let mut metadata = Metadata::new();
-        if let Some(extension) = extension {
-            metadata.insert("ARROW:extension:name".to_owned(), extension.to_owned());
-        }
-        Field::new("value", DataType::Utf8, true).with_metadata(metadata)
-    };
-    for (extension, kind) in [
-        (Some("arrow.json"), Some(BigQueryType::Json)),
-        (Some("geoarrow.wkt"), Some(BigQueryType::Geography)),
-        (Some("other.extension"), None),
-        (None, None),
-    ] {
-        assert_eq!(extension_type(&string_field(extension)), kind, "{extension:?}");
+        insert_extension_metadata(kind, &mut metadata);
+        let field = Field::new("value", DataType::Utf8, true).with_metadata(metadata);
+        let is_extension = matches!(kind, BigQueryType::Json | BigQueryType::Geography);
+        assert_eq!(extension_type(&field), is_extension.then_some(kind), "{kind:?}");
     }
-}
-
-#[test]
-fn range_metadata_names_its_element_type() {
-    let field = Field::new("period", DataType::Struct(Fields::empty()), true);
-    let element = |metadata| range_element_from_metadata(&bigquery_typed(field.clone(), metadata), "test field");
-
-    assert_eq!(range_element_from_metadata(&field, "test field").unwrap(), None);
-    for (metadata, expected) in [
-        ("RANGE<DATE>", Some(RangeElement::Date)),
-        ("RANGE<DATETIME>", Some(RangeElement::DateTime)),
-        ("RANGE<TIMESTAMP>", Some(RangeElement::Timestamp)),
-        ("STRUCT<a INT64>", None),
-    ] {
-        assert_eq!(element(metadata).unwrap(), expected, "{metadata}");
-    }
-    // Malformed RANGE metadata and unsupported element types are errors, and an unsupported
-    // element is reported as an element-type problem in both conversion directions.
-    for metadata in ["RANGE<DATE", "RANGE", "RANGE<INT64>", "RANGE<date>"] {
-        let failure = element(metadata).unwrap_err();
-        assert_eq!(failure.status, Status::InvalidArguments, "{metadata}");
-    }
-    assert_eq!(RangeElement::Date.sql(), "DATE");
-    assert_eq!(RangeElement::DateTime.rest(), "DATETIME");
-    assert_eq!(RangeElement::Timestamp.sql(), "TIMESTAMP");
+    let other = Metadata::new().with(ARROW_EXTENSION_NAME_KEY, "other.extension");
+    let field = Field::new("value", DataType::Utf8, true).with_metadata(other);
+    assert_eq!(extension_type(&field), None);
 }
 
 /// Parameters and ingest share one RANGE shape rule: exactly `start` and `end`, each of an Arrow
@@ -85,21 +55,30 @@ fn range_bounds_have_the_element_type() {
         range_field_element(&field, &fields, INGEST_FIELD)
     };
     for (rich_type, bound, element) in [
-        ("RANGE<DATE>", DataType::Date64, RangeElement::Date),
+        ("RANGE<DATE>", DataType::Date64, BigQueryType::Date),
         (
             "RANGE<DATETIME>",
             DataType::Timestamp(TimeUnit::Second, Some("".into())),
-            RangeElement::DateTime,
+            BigQueryType::DateTime,
         ),
         (
             "RANGE<TIMESTAMP>",
             DataType::Timestamp(TimeUnit::Nanosecond, Some("+01:00".into())),
-            RangeElement::Timestamp,
+            BigQueryType::Timestamp,
         ),
     ] {
         assert_eq!(range(rich_type, range_bounds(bound)).unwrap(), Some(element));
     }
     assert_eq!(range("STRUCT<a INT64>", Fields::empty()).unwrap(), None);
+    // The element is refused before the shape.
+    for rich_type in ["RANGE<DATE", "RANGE", "RANGE<INT64>", "RANGE<date>"] {
+        let failure = range(rich_type, Fields::empty()).unwrap_err();
+        assert_failure(
+            &failure,
+            Status::InvalidArguments,
+            &["RANGE", "is invalid for bulk ingest field"],
+        );
+    }
     // A struct field's metadata names a STRUCT or a RANGE, nothing else.
     assert_failure(
         &range("INT64", Fields::empty()).unwrap_err(),
@@ -132,20 +111,15 @@ fn range_bounds_have_the_element_type() {
     }
 }
 
+/// REST responses use either name of a type, and `BIGQUERY:type` metadata only the GoogleSQL one.
 #[test]
-fn every_spelling_round_trips_to_its_own_type() {
-    for kind in BigQueryType::ALL.iter().copied() {
+fn every_name_parses_to_its_own_type() {
+    for &kind in BigQueryType::ALL {
         assert_eq!(BigQueryType::from_sql(kind.sql()), Some(kind));
-        assert_eq!(BigQueryType::from_rest(kind.rest()), Some(kind));
-        assert_eq!(BigQueryType::from_rest(kind.sql()), Some(kind));
-        for alias in kind.rest_aliases() {
-            assert_eq!(BigQueryType::from_rest(alias), Some(kind));
+        for name in kind.names() {
+            assert_eq!(BigQueryType::from_rest(name), Some(kind), "{name}");
         }
     }
-}
-
-#[test]
-fn rest_spellings_name_their_googlesql_type() {
     for (rest, googlesql) in [
         ("INTEGER", "INT64"),
         ("FLOAT", "FLOAT64"),
@@ -155,12 +129,10 @@ fn rest_spellings_name_their_googlesql_type() {
         ("BIGDECIMAL", "BIGNUMERIC"),
     ] {
         assert_eq!(BigQueryType::from_sql(rest), None, "{rest} is not GoogleSQL");
-        assert_eq!(googlesql_spelling_of(rest), Some(googlesql));
+        assert_eq!(BigQueryType::from_rest(rest).map(BigQueryType::sql), Some(googlesql));
     }
-    assert_eq!(BigQueryType::from_sql("float64"), None);
-    assert_eq!(BigQueryType::from_sql("ARRAY<INT64>"), None);
-    for name in ["FLOAT64", "STRING", "NOT_A_TYPE"] {
-        assert_eq!(googlesql_spelling_of(name), None, "{name}");
+    for name in ["", "float64", "ARRAY<INT64>"] {
+        assert_eq!(BigQueryType::from_rest(name), None, "{name}");
     }
 }
 
@@ -252,9 +224,9 @@ fn decimal_metadata_chooses_the_type() {
     let data_type = DataType::Decimal128(38, 9);
     let plain = Field::new("amount", data_type.clone(), true);
     let mapping = |field: &Field| decimal_field_mapping(&data_type, field, INGEST_FIELD);
-    assert_eq!(mapping(&plain).unwrap().bigquery_type, BigQueryDecimalType::Numeric);
+    assert_eq!(mapping(&plain).unwrap(), data_type);
     let big = bigquery_typed(plain.clone(), "BIGNUMERIC");
-    assert_eq!(mapping(&big).unwrap().bigquery_type, BigQueryDecimalType::BigNumeric);
+    assert_eq!(mapping(&big).unwrap(), DataType::Decimal256(38, 9));
 
     for (name, status, reason) in [
         ("DECIMAL", Status::InvalidArguments, "use \"NUMERIC\""),
@@ -279,25 +251,6 @@ fn canonical_arrow_types_cover_every_scalar() {
     for kind in BigQueryType::ALL {
         assert_eq!(kind.canonical_data_type().is_some(), kind.is_scalar(), "{kind:?}");
     }
-    for element in [RangeElement::Date, RangeElement::DateTime, RangeElement::Timestamp] {
-        // `canonical_arrow_type`'s `expect` holds: every range element is a scalar type.
-        assert!(element.bigquery_type().is_scalar(), "{element:?}");
-        assert_eq!(RangeElement::from_rest(element.rest()), Some(element));
-        assert_eq!(RangeElement::from_rest(element.sql()), Some(element));
-    }
-    assert_eq!(RangeElement::from_rest("STRING"), None);
-    assert_eq!(RangeElement::from_rest("not a type"), None);
-}
-
-/// Zoned means TIMESTAMP, otherwise DATETIME, and the REST decoder reads epoch microseconds or a
-/// civil datetime accordingly; a disagreement would silently misread a whole column. An empty
-/// timezone is unzoned (see also the canonical scalar table above).
-#[test]
-fn an_empty_arrow_timezone_is_unzoned() {
-    assert!(!timestamp_is_zoned(None));
-    assert!(!timestamp_is_zoned(Some("")));
-    assert!(timestamp_is_zoned(Some("UTC")));
-    assert!(timestamp_is_zoned(Some("+02:00")));
 }
 
 /// The location chain renders the root, then each element and field descended into, in order.

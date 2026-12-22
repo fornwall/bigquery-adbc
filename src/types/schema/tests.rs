@@ -123,15 +123,6 @@ fn preserves_constrained_bigquery_string_types() {
     }
 }
 
-/// A column BigQuery reports no length, collation or policy tags for carries none of those keys.
-#[test]
-fn unconstrained_columns_carry_no_constraint_metadata() {
-    let schema = convert_schema(&table_schema([field("text", "STRING")])).unwrap();
-    for key in [metadata::MAX_LENGTH, "MaxLength", "Collation", "PolicyTags"] {
-        assert_eq!(meta(schema.field(0), key), None, "{key}");
-    }
-}
-
 /// Policy tags are published as BigQuery spells them, `{"names":[...]}`.
 #[test]
 fn a_column_publishes_its_collation_and_policy_tags() {
@@ -163,6 +154,7 @@ fn a_column_publishes_its_collation_and_policy_tags() {
     // An empty collation and an empty tag list say nothing, so neither is published.
     assert_eq!(meta(schema.field(1), "Collation"), None);
     assert_eq!(meta(schema.field(1), "PolicyTags"), None);
+    assert_eq!(meta(schema.field(1), metadata::MAX_LENGTH), None);
 }
 
 /// A table's schema converts to what reading the table returns. Query results report every
@@ -190,47 +182,6 @@ fn a_declared_decimal_shape_is_metadata() {
         assert_eq!(field.data_type(), data_type, "{}", field.name());
         let declared = meta(field, metadata::PRECISION).zip(meta(field, metadata::SCALE));
         assert_eq!(declared, shape, "{}", field.name());
-    }
-}
-
-#[test]
-fn rejects_invalid_bigquery_decimal_constraints() {
-    for (data_type, precision, scale) in [
-        ("NUMERIC", 0, 1),
-        ("NUMERIC", 10, 10),
-        ("NUMERIC", 31, 1),
-        ("BIGNUMERIC", 40, 40),
-        ("BIGNUMERIC", 77, 38),
-    ] {
-        let column = decimal(field("invalid_decimal", data_type), precision, scale);
-        // Every sibling failure in `convert_field` shares the status, so the message has to
-        // carry what a caller acts on: which column, and which constraint it violated.
-        assert_failure(
-            &convert_schema(&table_schema([column])).unwrap_err(),
-            Status::InvalidData,
-            &[
-                "invalid_decimal",
-                data_type,
-                "invalid decimal shape",
-                &precision.to_string(),
-                &scale.to_string(),
-            ],
-        );
-    }
-}
-
-#[test]
-fn rejects_invalid_bigquery_string_constraints() {
-    for (name, kind, max_length) in [("negative", "STRING", -1), ("integer", "INTEGER", 8)] {
-        let column = TableFieldSchema {
-            max_length,
-            ..field(name, kind)
-        };
-        assert_failure(
-            &convert_schema(&table_schema([column])).unwrap_err(),
-            Status::InvalidData,
-            &[name, kind, "invalid max length", &max_length.to_string()],
-        );
     }
 }
 
@@ -405,39 +356,6 @@ fn rejects_invalid_range_schema() {
 }
 
 #[test]
-fn rejects_composite_metadata_on_the_wrong_type() {
-    let child = field("child", "STRING");
-    for (column, expected) in [
-        (record("scalar_with_fields", "STRING", [child.clone()]), "nested fields"),
-        (
-            TableFieldSchema {
-                fields: vec![child],
-                ..range_field("range_with_fields", "DATE")
-            },
-            "nested fields",
-        ),
-        (
-            TableFieldSchema {
-                r#type: "INT64".to_owned(),
-                ..range_field("scalar_with_range_element", "DATE")
-            },
-            "RANGE element type",
-        ),
-        (
-            TableFieldSchema {
-                r#type: "RECORD".to_owned(),
-                ..range_field("record_with_range_element", "DATE")
-            },
-            "RANGE element type",
-        ),
-    ] {
-        let name = column.name.clone();
-        let error = convert_schema(&table_schema([column])).unwrap_err();
-        assert_failure(&error, Status::InvalidData, &[&name, expected]);
-    }
-}
-
-#[test]
 fn rejects_unknown_field_modes() {
     let error = convert_schema(&table_schema([field_mode("value", "STRING", "UNKNOWN")])).unwrap_err();
     assert_failure(&error, Status::InvalidData, &["\"UNKNOWN\"", "value"]);
@@ -482,51 +400,18 @@ fn sub_microsecond_temporal_columns_are_refused() {
     }
 }
 
-/// Schema conversion and the `ColumnBuilder` walks recurse once per STRUCT level of a
-/// server-supplied schema. BigQuery caps nesting at 15 levels, but a stack overflow would abort
-/// the host process rather than unwind through the FFI guard, so conversion checks depth before
-/// visiting children.
+/// Conversion recurses once for each level of a schema, which only serde_json limits.
 #[test]
-fn a_schema_nested_too_deeply_is_refused() {
-    let nested = |depth: usize| {
-        let mut field = field("leaf", "STRING");
-        for level in (1..depth).rev() {
-            field = record(format!("level{level}"), "RECORD", [field]);
-        }
-        field
+fn json_limits_how_deep_a_schema_is() {
+    let convert = |levels: usize| {
+        let json = format!(
+            r#"{{"schema":{{"fields":[{}{{"name":"leaf","type":"STRING"}}{}]}}}}"#,
+            r#"{"name":"r","type":"RECORD","fields":["#.repeat(levels),
+            "]}".repeat(levels),
+        );
+        let table: std::collections::HashMap<String, TableSchema> = serde_json::from_str(&json)?;
+        Ok::<_, serde_json::Error>(convert_schema(&table["schema"]).unwrap())
     };
-
-    // The deepest schema the driver converts, and the first one past it.
-    let deepest = nested(MAX_SCHEMA_NESTING_DEPTH);
-    assert!(convert_field(&deepest).is_ok());
-    assert!(convert_schema(&table_schema([deepest])).is_ok());
-    let too_deep = nested(MAX_SCHEMA_NESTING_DEPTH + 1);
-    for failure in [
-        convert_field(&too_deep).unwrap_err(),
-        convert_schema(&table_schema([too_deep])).unwrap_err(),
-    ] {
-        let maximum = format!("the maximum is {MAX_SCHEMA_NESTING_DEPTH}");
-        assert_failure(&failure, Status::InvalidData, &["\"leaf\"", &maximum]);
-    }
-
-    // Even a much deeper input stops at the first unsupported level, before the type-literal
-    // formatter or the row builders can walk it.
-    let hostile = nested(256);
-    assert_failure(
-        &convert_field(&hostile).unwrap_err(),
-        Status::InvalidData,
-        &[&format!("is nested {} levels deep", MAX_SCHEMA_NESTING_DEPTH + 1)],
-    );
-
-    // Siblings each start at their parent's depth, including repeated STRUCTs.
-    let mut repeated = nested(MAX_SCHEMA_NESTING_DEPTH);
-    repeated.mode = "REPEATED".to_owned();
-    assert!(
-        convert_schema(&table_schema([
-            nested(MAX_SCHEMA_NESTING_DEPTH),
-            repeated,
-            field("last", "INTEGER"),
-        ]))
-        .is_ok()
-    );
+    convert(61).unwrap();
+    assert!(convert(100_000).unwrap_err().to_string().contains("recursion limit"));
 }

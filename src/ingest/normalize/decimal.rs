@@ -13,7 +13,8 @@ use arrow_schema::{ArrowError, DECIMAL128_MAX_PRECISION, DataType, Field};
 use super::Normalized;
 use super::values::check;
 use crate::metadata;
-use crate::types::decimal::{BigQueryDecimalType, spans_full_physical_domain};
+use crate::types::BigQueryType;
+use crate::types::decimal::spans_full_physical_domain;
 
 pub(super) fn normalize_decimal(column: &ArrayRef, field: &Field) -> Normalized {
     use DataType::{Decimal32, Decimal64, Decimal128, Decimal256};
@@ -48,9 +49,9 @@ fn rescale<S: DecimalType, T: DecimalType>(
     convert: impl Fn(S::Native) -> T::Native,
 ) -> Normalized {
     let wire = field.data_type();
-    let (bigquery_type, wire_precision, wire_scale) = match *wire {
-        DataType::Decimal128(precision, scale) => (BigQueryDecimalType::Numeric, precision, scale),
-        DataType::Decimal256(precision, scale) => (BigQueryDecimalType::BigNumeric, precision, scale),
+    let (kind, wire_precision, wire_scale) = match *wire {
+        DataType::Decimal128(precision, scale) => (BigQueryType::Numeric, precision, scale),
+        DataType::Decimal256(precision, scale) => (BigQueryType::BigNumeric, precision, scale),
         _ => return Err(format!("{} cannot become {wire}", column.data_type()).into()),
     };
     // Schema conversion has checked the declared shape.
@@ -60,7 +61,7 @@ fn rescale<S: DecimalType, T: DecimalType>(
         Some(precision) => (precision, declared(metadata::SCALE).unwrap_or(0)),
         None => (i16::from(wire_precision), i16::from(wire_scale)),
     };
-    let column_type = format_args!("its column's {}({precision}, {scale})", bigquery_type.name());
+    let column_type = format_args!("its column's {}({precision}, {scale})", kind.sql());
     let source_scale = i16::from(source_scale);
     let values = column.as_primitive::<S>();
 

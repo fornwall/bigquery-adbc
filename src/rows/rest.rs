@@ -104,7 +104,8 @@ struct Reader<'a> {
     depth: usize,
 }
 
-/// More levels of JSON than a schema of `MAX_SCHEMA_NESTING_DEPTH` levels allows a value.
+/// More levels than a value can have: serde_json limits a schema to 63 levels, each of which is at
+/// most an array of records.
 const MAX_DEPTH: usize = 128;
 
 impl<'a> Reader<'a> {

@@ -7,8 +7,8 @@ use crate::error::{invalid_argument, not_implemented};
 use crate::metadata;
 use crate::rest::model::{QueryParameterStructType, QueryParameterType};
 use crate::types::{
-    BigQueryType, PARAMETER_FIELD, array_item_field, case_duplicate, decimal_field_mapping, folded_name,
-    is_composite_literal, metadata_type, nested_array_error, range_field_element, scalar_arrow_field_type,
+    BigQueryType, PARAMETER_FIELD, array_item_field, case_duplicate, folded_name, is_composite_literal, metadata_type,
+    nested_array_error, range_field_element, scalar_arrow_field_type,
 };
 
 pub(super) fn parameter_type(field: &Field) -> Result<QueryParameterType> {
@@ -61,13 +61,6 @@ fn parameter_type_for(data_type: &DataType, field: &Field) -> Result<QueryParame
         DataType::Duration(_) => Ok(named(
             implied_scalar_type(field, data_type, BigQueryType::Interval)?.sql(),
         )),
-        DataType::Decimal32(_, _)
-        | DataType::Decimal64(_, _)
-        | DataType::Decimal128(_, _)
-        | DataType::Decimal256(_, _) => {
-            let mapping = decimal_field_mapping(data_type, field, PARAMETER_FIELD)?;
-            Ok(named(mapping.bigquery_type.name()))
-        }
         DataType::List(item)
         | DataType::ListView(item)
         | DataType::FixedSizeList(item, _)

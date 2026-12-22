@@ -13,11 +13,7 @@ use crate::error::{invalid_data, not_implemented};
 use crate::identifiers::write_quoted_identifier;
 use crate::metadata;
 use crate::rest::model::{TableFieldSchema, TableSchema};
-use crate::types::decimal::{BigQueryDecimalType, bigquery_decimal_data_type};
-use crate::types::{
-    ARROW_EXTENSION_METADATA_KEY, ARROW_EXTENSION_NAME_KEY, BigQueryType, MAX_SCHEMA_NESTING_DEPTH, RangeElement,
-    insert_extension_metadata,
-};
+use crate::types::{BigQueryType, insert_extension_metadata};
 
 pub(crate) fn convert_schema(table_schema: &TableSchema) -> Result<SchemaRef> {
     let fields = table_schema
@@ -38,22 +34,11 @@ pub(crate) fn convert_schema(table_schema: &TableSchema) -> Result<SchemaRef> {
 /// A decimal is always NUMERIC's or BIGNUMERIC's full type, whatever precision and scale a table
 /// declares: query results never report a declared shape, and a table's schema must match what
 /// reading it returns, which clients such as DuckDB's `adbc_scan_table` check type for type. The
-/// declared shape is metadata instead (see [`field_metadata`]).
+/// declared shape is metadata instead (see [`column_metadata`]).
+///
+/// The recursion is bounded: serde_json, which every REST schema comes from, refuses documents
+/// nested deeper than 128 levels, and a field takes two.
 pub(crate) fn convert_field(field: &TableFieldSchema) -> Result<Field> {
-    convert_field_inner(field, 1)
-}
-
-fn convert_field_inner(field: &TableFieldSchema, depth: usize) -> Result<Field> {
-    // Bound recursion before visiting children: schemas come from the network, and a stack
-    // overflow aborts the host rather than unwinding through the FFI guard. The later type
-    // literal and row-builder walks see only fields that passed this check.
-    if depth > MAX_SCHEMA_NESTING_DEPTH {
-        return Err(invalid_data(format!(
-            "BigQuery result field {:?} is nested {depth} levels deep; the maximum is \
-                 {MAX_SCHEMA_NESTING_DEPTH}",
-            field.name
-        )));
-    }
     if !matches!(field.mode.as_str(), "" | "NULLABLE" | "REQUIRED" | "REPEATED") {
         return Err(invalid_data(format!(
             "BigQuery returned unknown mode {:?} for field {:?}; expected NULLABLE, \
@@ -70,18 +55,6 @@ fn convert_field_inner(field: &TableFieldSchema, depth: usize) -> Result<Field> 
         ))
     })?;
 
-    if kind != BigQueryType::Struct && !field.fields.is_empty() {
-        return Err(invalid_data(format!(
-            "BigQuery field {:?} of type {} unexpectedly has nested fields",
-            field.name, field.r#type
-        )));
-    }
-    if kind != BigQueryType::Range && field.range_element_type.is_some() {
-        return Err(invalid_data(format!(
-            "BigQuery field {:?} of type {} unexpectedly has a RANGE element type",
-            field.name, field.r#type
-        )));
-    }
     // The canonical temporal types are microsecond, so a column declaring more sub-second digits
     // would decode wrongly rather than fail. BigQuery does not yet accept such columns ("Timestamp
     // precision type parameter is not supported"); this covers the field arriving populated.
@@ -110,26 +83,24 @@ fn convert_field_inner(field: &TableFieldSchema, depth: usize) -> Result<Field> 
                         field.name
                     ))
                 })?;
-            let Some(element) = RangeElement::from_rest(element_name) else {
-                return Err(invalid_data(format!(
-                    "BigQuery RANGE field {:?} has unsupported element type \
+            let bound = BigQueryType::range_element(element_name)
+                .and_then(BigQueryType::canonical_data_type)
+                .ok_or_else(|| {
+                    invalid_data(format!(
+                        "BigQuery RANGE field {:?} has unsupported element type \
                          {element_name}; use DATE, DATETIME, or TIMESTAMP",
-                    field.name
-                )));
-            };
-            let element_data_type = element.canonical_arrow_type();
-            let fields: Fields = vec![
-                Field::new("start", element_data_type.clone(), true),
-                Field::new("end", element_data_type, true),
-            ]
-            .into();
-            DataType::Struct(fields)
+                        field.name
+                    ))
+                })?;
+            DataType::Struct(Fields::from_iter(
+                ["start", "end"].map(|name| Field::new(name, bound.clone(), true)),
+            ))
         }
         BigQueryType::Struct => DataType::Struct(
             field
                 .fields
                 .iter()
-                .map(|child| convert_field_inner(child, depth + 1))
+                .map(convert_field)
                 .collect::<Result<Vec<_>>>()?
                 .into(),
         ),
@@ -140,21 +111,15 @@ fn convert_field_inner(field: &TableFieldSchema, depth: usize) -> Result<Field> 
     let mut rich_type = String::new();
     write_element_type(&mut rich_type, field, false)
         .expect("the field and every child were converted, so each has an implemented type");
-    let mut metadata = field_metadata(field, kind, &rich_type)?;
-
+    let mut element = Metadata::new().with(metadata::TYPE, &rich_type);
+    insert_extension_metadata(kind, &mut element);
+    let mut metadata = column_metadata(field, kind);
     let data_type = if field.mode == "REPEATED" {
-        let mut item_metadata = Metadata::new().with(metadata::TYPE, &rich_type);
-        for key in [ARROW_EXTENSION_NAME_KEY, ARROW_EXTENSION_METADATA_KEY] {
-            if let Some(value) = metadata.remove(key) {
-                item_metadata.insert(key.to_owned(), value);
-            }
-        }
-        metadata.insert(metadata::TYPE.to_owned(), format!("ARRAY<{rich_type}>"));
-        metadata.insert("Repeated".to_owned(), "true".to_owned());
-        DataType::List(Arc::new(
-            Field::new("item", data_type, true).with_metadata(item_metadata),
-        ))
+        metadata.insert(metadata::TYPE, format!("ARRAY<{rich_type}>"));
+        metadata.insert("Repeated", "true");
+        DataType::List(Arc::new(Field::new("item", data_type, true).with_metadata(element)))
     } else {
+        metadata.extend(element);
         data_type
     };
 
@@ -207,7 +172,7 @@ fn write_element_type(sql: &mut String, field: &TableFieldSchema, ddl: bool) -> 
     sql.push_str(kind.sql());
     match kind {
         BigQueryType::Range => {
-            let element = RangeElement::from_rest(&field.range_element_type.as_ref()?.r#type)?;
+            let element = BigQueryType::range_element(&field.range_element_type.as_ref()?.r#type)?;
             sql.push('<');
             sql.push_str(element.sql());
             sql.push('>');
@@ -228,35 +193,25 @@ fn write_element_type(sql: &mut String, field: &TableFieldSchema, ddl: bool) -> 
     Some(())
 }
 
-/// The Arrow metadata one converted BigQuery field carries: the `BIGQUERY:*` keys, unprefixed keys
-/// that other clients already read, and the column properties BigQuery reported. Each property key
-/// is present only where BigQuery reported a value.
-fn field_metadata(field: &TableFieldSchema, kind: BigQueryType, rich_type: &str) -> Result<Metadata> {
-    if field.max_length < 0 || (field.max_length > 0 && !matches!(kind, BigQueryType::String | BigQueryType::Bytes)) {
-        return Err(invalid_data(format!(
-            "BigQuery field {:?} of type {} has invalid max length {}",
-            field.name, field.r#type, field.max_length
-        )));
-    }
-
-    let mut metadata = Metadata::new()
-        .with(metadata::TYPE, rich_type)
-        // The REST type name exactly as BigQuery reported it (`INTEGER`, `FLOAT`, `BOOLEAN`,
-        // `RECORD`, ...). dbt 2.0 parses `Type`, `Repeated`, and `Description` to reconstruct
-        // composite type strings and column comments.
-        .with("Type", field.r#type.clone());
+/// The Arrow metadata of a converted column besides its type: unprefixed keys that other clients
+/// already read, and the column properties BigQuery reported. Each property key is present only
+/// where BigQuery reported a value.
+fn column_metadata(field: &TableFieldSchema, kind: BigQueryType) -> Metadata {
+    // The REST type name exactly as BigQuery reported it (`INTEGER`, `FLOAT`, `BOOLEAN`, `RECORD`,
+    // ...). dbt 2.0 parses `Type`, `Repeated`, and `Description` to reconstruct composite type
+    // strings and column comments.
+    let mut metadata = Metadata::new().with("Type", &field.r#type);
     if let Some(description) = field.description.as_ref().filter(|description| !description.is_empty()) {
-        metadata.insert("Description".to_owned(), description.clone());
+        metadata.insert("Description", description);
     }
-    insert_extension_metadata(kind, &mut metadata);
     if field.max_length > 0 {
-        let max_length = field.max_length.to_string();
-        metadata.insert("MaxLength".to_owned(), max_length.clone());
-        metadata.insert(metadata::MAX_LENGTH.to_owned(), max_length);
+        metadata.insert("MaxLength", field.max_length.to_string());
+        metadata.insert(metadata::MAX_LENGTH, field.max_length.to_string());
     }
-    if let Some((precision, scale)) = declared_decimal_shape(field, kind)? {
-        metadata.insert(metadata::PRECISION.to_owned(), precision);
-        metadata.insert(metadata::SCALE.to_owned(), scale);
+    // BigQuery omits a zero scale, so `NUMERIC(10)` reports precision 10 alone.
+    if kind.is_decimal() && field.precision != 0 {
+        metadata.insert(metadata::PRECISION, field.precision.to_string());
+        metadata.insert(metadata::SCALE, field.scale.to_string());
     }
     if let Some(collation) = field
         .collation
@@ -264,7 +219,7 @@ fn field_metadata(field: &TableFieldSchema, kind: BigQueryType, rich_type: &str)
         .and_then(|collation| collation.as_str())
         .filter(|collation| !collation.is_empty())
     {
-        metadata.insert("Collation".to_owned(), collation.to_owned());
+        metadata.insert("Collation", collation);
     }
     // As BigQuery spells them: `{"names":[...]}`.
     if let Some(policy_tags) = field
@@ -273,30 +228,9 @@ fn field_metadata(field: &TableFieldSchema, kind: BigQueryType, rich_type: &str)
         .filter(|policy_tags| !policy_tags.names.is_empty())
         && let Ok(encoded) = serde_json::to_string(policy_tags)
     {
-        metadata.insert("PolicyTags".to_owned(), encoded);
+        metadata.insert("PolicyTags", encoded);
     }
-    Ok(metadata)
-}
-
-/// The precision and scale a NUMERIC or BIGNUMERIC column declares, `None` for one that declares
-/// none. BigQuery omits a zero scale, so `NUMERIC(10)` reports precision 10 alone.
-fn declared_decimal_shape(field: &TableFieldSchema, kind: BigQueryType) -> Result<Option<(String, String)>> {
-    let bigquery_type = match kind {
-        BigQueryType::Numeric => BigQueryDecimalType::Numeric,
-        BigQueryType::BigNumeric => BigQueryDecimalType::BigNumeric,
-        _ => return Ok(None),
-    };
-    if field.precision == 0 && field.scale == 0 {
-        return Ok(None);
-    }
-    bigquery_decimal_data_type(bigquery_type, field.precision, field.scale).map_err(|reason| {
-        invalid_data(format!(
-            "BigQuery {} field {:?} has invalid decimal shape: {reason}",
-            bigquery_type.name(),
-            field.name
-        ))
-    })?;
-    Ok(Some((field.precision.to_string(), field.scale.to_string())))
+    metadata
 }
 
 /// The sub-second digits an Arrow microsecond temporal type holds.

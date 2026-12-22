@@ -8,7 +8,7 @@ use arrow_schema::{DataType, Field, Metadata, Schema};
 use crate::error::{invalid_data, not_implemented};
 use crate::metadata;
 use crate::rest::model::{QueryParameter, QueryParameterType};
-use crate::types::{BigQueryType, RangeElement, insert_extension_metadata};
+use crate::types::{BigQueryType, insert_extension_metadata};
 
 /// Convert BigQuery's server-inferred query parameters to the ADBC parameter schema.
 pub(crate) fn parameter_schema(parameters: &[QueryParameter]) -> Result<Schema> {
@@ -47,7 +47,7 @@ fn parameter_field(name: &str, parameter_type: Option<&QueryParameterType>) -> R
                     "BigQuery inferred RANGE parameter {name:?} has no element type"
                 ))
             })?;
-            let Some(element) = RangeElement::from_rest(&element_type.r#type) else {
+            let Some(element) = BigQueryType::range_element(&element_type.r#type) else {
                 return Err(invalid_data(format!(
                     "BigQuery inferred RANGE parameter {name:?} has unsupported element type \
                      {}; use DATE, DATETIME, or TIMESTAMP",

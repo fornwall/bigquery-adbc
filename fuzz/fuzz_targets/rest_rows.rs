@@ -52,8 +52,7 @@ const SCALARS: &[(u8, &str)] = &[
     (b'x', ""),
 ];
 
-/// Records open at once: one past the driver's nesting limit, so the schema check that guards the
-/// decoder's recursion is reached.
+/// Records open at once, about twice as many as BigQuery allows.
 const MAX_DEPTH: usize = 33;
 
 /// Rows per generated page, which keeps one run fast.

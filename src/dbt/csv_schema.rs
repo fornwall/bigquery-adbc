@@ -1,13 +1,13 @@
 //! The load job's schema for a CSV seed, from the Arrow schema dbt declares its columns with.
 
 use adbc_core::error::Result;
-use arrow_schema::Field;
+use arrow_schema::{DataType, Field};
 
 use crate::arrow_ipc_bigquery::reader::decode_schema as decode_ipc_schema;
 use crate::error::{invalid_argument, not_implemented};
 use crate::metadata;
 use crate::rest::model::{TableFieldSchema, TableSchema};
-use crate::types::decimal::{BigQueryDecimalType, bigquery_decimal_data_type, decimal_mapping};
+use crate::types::decimal::{decimal_mapping, declared_decimal, spans_full_physical_domain};
 use crate::types::{BigQueryType, scalar_arrow_field_type};
 
 /// Decodes `adbc.bigquery.ingest.csv_schema`, an Arrow IPC schema. A column's `BIGQUERY:type`
@@ -48,20 +48,16 @@ fn load_field(field: &Field) -> Result<TableFieldSchema> {
         })?,
         None => implied_type(field, &mut column)?,
     };
-    if let Some(decimal) = BigQueryDecimalType::from_name(kind.sql()) {
-        bigquery_decimal_data_type(decimal, column.precision, column.scale)
-            .map_err(|reason| invalid_decimal(field, &reason))?;
+    if kind.is_decimal() {
+        declared_decimal(kind, column.precision, column.scale).map_err(|reason| {
+            invalid_argument(format!(
+                "BigQuery CSV seed field {:?} has an invalid decimal type: {reason}",
+                field.name()
+            ))
+        })?;
     }
     column.r#type = kind.rest().to_owned();
     Ok(column)
-}
-
-#[cold]
-fn invalid_decimal(field: &Field, reason: &str) -> adbc_core::error::Error {
-    invalid_argument(format!(
-        "BigQuery CSV seed field {:?} has an invalid decimal type: {reason}",
-        field.name()
-    ))
 }
 
 /// Reads a scalar GoogleSQL type or alias in any case, and sets its parameters on `column`. A
@@ -95,21 +91,20 @@ fn declared_type(declared: &str, column: &mut TableFieldSchema) -> Option<BigQue
 /// The type that `field`'s Arrow type implies, with a decimal's parameters set on `column`.
 fn implied_type(field: &Field, column: &mut TableFieldSchema) -> Result<BigQueryType> {
     let data_type = field.data_type();
-    if let Some(kind) = scalar_arrow_field_type(data_type, field, "BigQuery CSV seed field")? {
-        return Ok(kind);
-    }
-    if !data_type.is_decimal() {
+    let Some(kind) = scalar_arrow_field_type(data_type, field, "BigQuery CSV seed field")? else {
         return Err(not_implemented(format!(
             "BigQuery CSV seed field {:?} has unsupported Arrow type {data_type}",
             field.name()
         )));
+    };
+    if let Ok(DataType::Decimal128(precision, scale) | DataType::Decimal256(precision, scale)) =
+        decimal_mapping(data_type, None)
+        && !spans_full_physical_domain(precision, scale)
+    {
+        column.precision = precision.into();
+        column.scale = scale.into();
     }
-    let mapping = decimal_mapping(data_type, None).map_err(|reason| invalid_decimal(field, &reason))?;
-    if !mapping.narrows_its_arrow_domain() {
-        column.precision = mapping.precision.into();
-        column.scale = mapping.scale.into();
-    }
-    Ok(mapping.bigquery_type.bigquery_type())
+    Ok(kind)
 }
 
 #[cfg(test)]

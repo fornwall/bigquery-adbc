@@ -18,7 +18,6 @@ use super::decimal::normalize_decimal;
 use super::{Normalized, refuse};
 use crate::metadata;
 use crate::types::cast::cast_array;
-use crate::types::decimal::is_decimal_type;
 use crate::types::temporal::{
     MICROSECONDS_PER_DAY, MILLISECONDS_PER_DAY, NANOSECONDS_PER_DAY, SECONDS_PER_DAY, check_interval_months_days,
     civil_from_days, truncate_to_microsecond_precision,
@@ -28,7 +27,7 @@ use crate::types::temporal::{
 const CALENDAR: Range<i64> = -719_162..2_932_897;
 
 pub(super) fn normalize_values(column: ArrayRef, field: &Field) -> Normalized {
-    if is_decimal_type(column.data_type()) {
+    if column.data_type().is_decimal() {
         return normalize_decimal(&column, field);
     }
     check_domain(&column)?;
