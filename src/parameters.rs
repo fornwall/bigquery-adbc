@@ -22,9 +22,11 @@ pub(crate) use inferred::parameter_schema;
 use types::parameter_type;
 use values::parameter_value;
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct QueryParameters {
-    pub(crate) mode: ParameterMode,
+    /// `None` when the query is sent without parameters. With a mode and no values, a dry run
+    /// infers the type of each placeholder.
+    pub(crate) mode: Option<ParameterMode>,
     pub(crate) values: Vec<QueryParameter>,
 }
 

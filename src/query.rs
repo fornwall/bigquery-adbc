@@ -49,7 +49,7 @@ pub(crate) use rest_reader::empty_reader;
 pub(crate) fn execute_query(
     context: StatementQueryContext<'_>,
     sql: &Arc<str>,
-    parameters: Option<QueryParameters>,
+    parameters: QueryParameters,
 ) -> Result<(Box<dyn RecordBatchReader + Send + 'static>, Option<i64>)> {
     let complete = execute::execute_statement(
         context,
@@ -79,7 +79,7 @@ pub(crate) struct QueryPartition {
 pub(crate) fn execute_partition(
     context: StatementQueryContext<'_>,
     sql: &Arc<str>,
-    parameters: Option<QueryParameters>,
+    parameters: QueryParameters,
 ) -> Result<QueryPartition> {
     let complete = execute::execute_statement(context, sql, parameters, ResultMode::Job)?;
     let job_reference = complete
@@ -170,7 +170,7 @@ pub(crate) fn execute_driver_statement(
 pub(crate) fn execute_update(
     context: StatementQueryContext<'_>,
     sql: &Arc<str>,
-    parameters: Option<QueryParameters>,
+    parameters: QueryParameters,
 ) -> Result<Option<i64>> {
     let complete = execute::execute_statement(context, sql, parameters, ResultMode::Metadata)?;
     Ok(complete
@@ -182,7 +182,7 @@ pub(crate) fn execute_update(
 pub(crate) fn execute_schema(
     context: StatementQueryContext<'_>,
     sql: &Arc<str>,
-    parameters: Option<QueryParameters>,
+    parameters: QueryParameters,
 ) -> Result<Schema> {
     let metadata = describe_query(context, sql, parameters)?;
     dry_run_schema(&metadata).map(|schema| schema.as_ref().clone())
@@ -196,10 +196,10 @@ pub(crate) fn execute_parameter_schema(
     let metadata = describe_query(
         context,
         sql,
-        Some(QueryParameters {
-            mode,
+        QueryParameters {
+            mode: Some(mode),
             values: Vec::new(),
-        }),
+        },
     )?;
     let parameters = metadata
         .undeclared_query_parameters
@@ -214,7 +214,7 @@ pub(crate) fn execute_parameter_schema(
 fn describe_query(
     context: StatementQueryContext<'_>,
     sql: &Arc<str>,
-    parameters: Option<QueryParameters>,
+    parameters: QueryParameters,
 ) -> Result<response::QueryResponse> {
     let options = StatementQueryOptions {
         dry_run: true,

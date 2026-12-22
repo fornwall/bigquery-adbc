@@ -30,13 +30,13 @@ fn run_commit(endpoint: &str, options: &StatementQueryOptions, transaction: &Tra
     let operation = Cancellation::new(runtime, state, "statement").begin();
     let context = StatementQueryContext {
         execution: &execution,
-        session_id: Some("session"),
         operation: &operation,
         options,
         transaction,
         progress: None,
     };
-    execute_statement(context, &Arc::from("COMMIT TRANSACTION"), None, ResultMode::Metadata).unwrap();
+    let sql = Arc::from("COMMIT TRANSACTION");
+    execute_statement(context, &sql, QueryParameters::default(), ResultMode::Metadata).unwrap();
 }
 
 /// A lost answer, the replay's 409 naming its job, and that job's results.

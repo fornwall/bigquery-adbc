@@ -15,7 +15,7 @@ use serde::Serialize;
 use crate::clients::DatasetKey;
 use crate::error::invalid_state;
 use crate::identifiers::ProjectIdentifier;
-use crate::options::{CreateDisposition, QueryPriority, WriteDisposition};
+use crate::options::{CreateDisposition, ParameterMode, QueryPriority, WriteDisposition};
 use crate::parameters::QueryParameters;
 use crate::rest::jobs::{JobReference, JobRequest, next_identity};
 use crate::rest::json::{JsonInt, encode_failure};
@@ -106,7 +106,7 @@ pub(super) struct QueryPlan {
     pub(super) default_dataset: Option<DatasetKey>,
     pub(super) location: Option<Arc<str>>,
     pub(super) session_id: Option<Arc<str>>,
-    pub(super) parameters: Option<QueryParameters>,
+    pub(super) parameters: QueryParameters,
     /// The statement's options; its default project and dataset are already resolved into
     /// `default_dataset`.
     pub(super) options: StatementQueryOptions,
@@ -115,12 +115,10 @@ pub(super) struct QueryPlan {
 }
 
 impl QueryPlan {
-    /// `parameters` distinguishes no parameters from a parameter mode with no values: dry-run
-    /// parameter discovery sends the mode and omits the empty `queryParameters`.
     pub(super) fn new(
         scope: QueryScope<'_>,
         sql: Arc<str>,
-        parameters: Option<QueryParameters>,
+        parameters: QueryParameters,
         options: &StatementQueryOptions,
         results: ResultMode,
     ) -> Result<Self> {
@@ -284,7 +282,6 @@ struct QueryFields<'a> {
 
 impl<'a> QueryFields<'a> {
     fn new(plan: &'a QueryPlan) -> Self {
-        let parameters = plan.parameters.as_ref();
         let options = &plan.options;
         Self {
             query: &plan.sql,
@@ -299,8 +296,8 @@ impl<'a> QueryFields<'a> {
                     value,
                 }]
             }),
-            parameter_mode: parameters.map(|p| p.mode.as_bigquery_value()),
-            query_parameters: parameters.map_or(&[], |p| p.values.as_ref()),
+            parameter_mode: plan.parameters.mode.map(ParameterMode::as_bigquery_value),
+            query_parameters: &plan.parameters.values,
             maximum_bytes_billed: (options.maximum_bytes_billed != 0).then_some(JsonInt(options.maximum_bytes_billed)),
             create_session: options.create_session.then_some(true),
             use_query_cache: options.disable_query_cache.then_some(false),

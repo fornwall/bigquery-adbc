@@ -43,7 +43,7 @@ pub(in crate::query) fn plan_at(options: StatementQueryOptions, location: Option
             ..QueryScope::default()
         },
         "SELECT 1".into(),
-        None,
+        QueryParameters::default(),
         &options,
         ResultMode::Rows,
     )

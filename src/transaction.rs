@@ -418,8 +418,8 @@ fn uncertain_transaction() -> adbc_core::error::Error {
     )
 }
 
-/// Resolves the session for one query of a statement, including a later bound parameter row; the
-/// first query of a manual-commit transaction begins it. `context.session_id` is not read.
+/// The session one query of a statement, such as a bound parameter row, runs in. The first query
+/// of a manual-commit transaction begins it.
 pub(crate) fn execution_session(context: StatementQueryContext<'_>) -> Result<Option<Arc<str>>> {
     // Describing a query must not open a transaction.
     if context.options.dry_run {

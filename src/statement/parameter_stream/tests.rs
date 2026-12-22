@@ -58,7 +58,6 @@ fn lazy_reader(
         query_options: statement.query_options,
         transaction: statement.transaction,
         sql: "SELECT 1".into(),
-        parameter_mode: ParameterMode::Positional,
         rows,
         current,
         schema,
@@ -67,8 +66,8 @@ fn lazy_reader(
     operation_reader(Box::new(reader), operation)
 }
 
-fn value(parameters: &[QueryParameter]) -> &str {
-    let value = parameters[0].parameter_value.as_ref().unwrap();
+fn value(parameters: &QueryParameters) -> &str {
+    let value = parameters.values[0].parameter_value.as_ref().unwrap();
     value.value.as_deref().unwrap()
 }
 

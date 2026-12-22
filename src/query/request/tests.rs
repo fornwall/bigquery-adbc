@@ -11,7 +11,7 @@ use crate::test_support::identifiers::project;
 
 const SQL: &str = "SELECT @answer AS answer";
 
-fn plan(options: &StatementQueryOptions, parameters: Option<QueryParameters>) -> QueryPlan {
+fn plan(options: &StatementQueryOptions, parameters: QueryParameters) -> QueryPlan {
     let scope = QueryScope {
         billing_project_id: Some(&project("billing-project")),
         ..QueryScope::default()
@@ -30,7 +30,7 @@ fn scoped_plan(options: &StatementQueryOptions, parameters: QueryParameters, res
         location: Some("EU"),
         session_id: Some("session-123"),
     };
-    QueryPlan::new(scope, SQL.into(), Some(parameters), options, results).unwrap()
+    QueryPlan::new(scope, SQL.into(), parameters, options, results).unwrap()
 }
 
 fn identity(plan: &QueryPlan) -> &str {
@@ -67,7 +67,7 @@ fn parameter(name: &str, value: &str) -> QueryParameter {
 
 #[test]
 fn default_query_body() {
-    let plan = plan(&StatementQueryOptions::default(), None);
+    let plan = plan(&StatementQueryOptions::default(), QueryParameters::default());
     assert_eq!(
         body(&plan),
         json!({
@@ -99,7 +99,7 @@ fn full_query_body() {
     let sql = format!("SELECT '{}' AS value, @answer AS answer", "\"\\\n\t中".repeat(1024));
     let value = "parameter \"\\\n\t中".repeat(1024);
     let parameters = QueryParameters {
-        mode: ParameterMode::Named,
+        mode: Some(ParameterMode::Named),
         values: vec![parameter("answer", &value)],
     };
     let mut plan = scoped_plan(&options, parameters, ResultMode::Job);
@@ -150,7 +150,7 @@ fn full_job_body() {
         ..StatementQueryOptions::default()
     };
     let parameters = QueryParameters {
-        mode: ParameterMode::Positional,
+        mode: Some(ParameterMode::Positional),
         values: vec![parameter("", "42")],
     };
     let plan = scoped_plan(&options, parameters, ResultMode::Metadata);
@@ -206,7 +206,7 @@ fn options_that_need_jobs_insert() {
     for set in cases {
         let mut options = StatementQueryOptions::default();
         set(&mut options);
-        let plan = plan(&options, None);
+        let plan = plan(&options, QueryParameters::default());
         assert!(matches!(plan.identity, QueryIdentity::Job(_)), "{options:?}");
     }
 }
@@ -223,10 +223,10 @@ fn empty_parameters_keep_their_mode() {
             ..StatementQueryOptions::default()
         };
         let parameters = QueryParameters {
-            mode,
+            mode: Some(mode),
             values: Vec::new(),
         };
-        let body = body(&plan(&options, Some(parameters)));
+        let body = body(&plan(&options, parameters));
         let query = body.pointer(pointer).unwrap();
         assert_eq!(query["parameterMode"], mode.as_bigquery_value());
         assert!(query.get("queryParameters").is_none(), "{query}");
@@ -243,7 +243,7 @@ fn reissue_changes_only_the_identity() {
             priority,
             ..Default::default()
         };
-        let mut plan = plan(&options, None);
+        let mut plan = plan(&options, QueryParameters::default());
         let mut expected = body(&plan);
         let first = expected.pointer_mut(pointer).unwrap();
         assert!(first.as_str().unwrap().starts_with(prefix));
@@ -259,7 +259,14 @@ fn reissue_changes_only_the_identity() {
 fn a_query_needs_a_billing_project() {
     let secret = "SELECT 'sql-secret-sentinel'";
     let options = StatementQueryOptions::default();
-    let error = QueryPlan::new(QueryScope::default(), secret.into(), None, &options, ResultMode::Rows).unwrap_err();
+    let error = QueryPlan::new(
+        QueryScope::default(),
+        secret.into(),
+        QueryParameters::default(),
+        &options,
+        ResultMode::Rows,
+    )
+    .unwrap_err();
     assert_eq!(error.status, Status::InvalidState);
     assert_message_omits(&error, &[secret]);
 }

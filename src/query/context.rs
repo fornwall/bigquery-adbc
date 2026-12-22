@@ -70,7 +70,6 @@ pub(crate) struct QueryScope<'a> {
 #[derive(Clone, Copy)]
 pub(crate) struct StatementQueryContext<'a> {
     pub(crate) execution: &'a ExecutionContext,
-    pub(crate) session_id: Option<&'a str>,
     pub(crate) operation: &'a Operation,
     pub(crate) options: &'a StatementQueryOptions,
     /// Updated when the caller's SQL commits or rolls back a transaction.

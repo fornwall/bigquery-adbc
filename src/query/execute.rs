@@ -21,7 +21,7 @@ use crate::rest::jobs::{JobReference, QueryAnswer};
 use crate::rest::json::decode_json;
 use crate::rest::model::ErrorProto;
 use crate::runtime::SharedRuntime;
-use crate::transaction::{no_active_transaction, session_expired};
+use crate::transaction::{execution_session, no_active_transaction, session_expired};
 
 use super::request::{QueryIdentity, QueryPlan, ResultMode};
 use super::response::{JobResponse, QueryResponse, decode_response};
@@ -32,30 +32,32 @@ use super::{ExecutionContext, ExecutionProgress, QueryScope, StatementQueryConte
 /// How many times a query may run again after its initial execution.
 const MAX_JOB_REISSUES: u32 = 3;
 
-/// Runs a caller's statement, in its transaction's session if it has one.
+/// Runs a caller's statement in its transaction's session, if autocommit is disabled. The first
+/// query of a transaction begins it.
 pub(super) fn execute_statement(
     context: StatementQueryContext<'_>,
     sql: &Arc<str>,
-    parameters: Option<QueryParameters>,
+    parameters: QueryParameters,
     results: ResultMode,
 ) -> Result<QueryResponse> {
+    let session_id = execution_session(context)?;
     let scope = QueryScope {
         billing_project_id: context.execution.billing_project_id.as_ref(),
         defaults: context.execution.statement_defaults(context.options),
         location: context.execution.location.as_deref(),
-        session_id: context.session_id,
+        session_id: session_id.as_deref(),
     };
     let mut plan = QueryPlan::new(scope, sql.clone(), parameters, context.options, results)?;
-    let (session_id, failure) = match (context.session_id, execute_in_session(context, &mut plan)) {
+    let (session_id, failure) = match (session_id, execute_in_session(context, &mut plan)) {
         (Some(session_id), Err(failure)) => (session_id, failure),
         (_, outcome) => return outcome,
     };
     if no_active_transaction(&failure) {
         // The caller's COMMIT may have ended the transaction even if its answer was lost.
-        context.transaction.ended_by_statement(session_id);
+        context.transaction.ended_by_statement(&session_id);
     } else if context.options.dry_run
         && session_expired(&failure)
-        && context.transaction.forget_ended_session(session_id)
+        && context.transaction.forget_ended_session(&session_id)
     {
         // The idle session a committed transaction left has ended, and the dry run describes the
         // statement as well outside it.
@@ -163,7 +165,13 @@ pub(super) fn execute_driver_query(
     options: &StatementQueryOptions,
     what: &str,
 ) -> Result<QueryResponse> {
-    let mut plan = QueryPlan::new(scope, Arc::from(sql), None, options, ResultMode::Metadata)?;
+    let mut plan = QueryPlan::new(
+        scope,
+        Arc::from(sql),
+        QueryParameters::default(),
+        options,
+        ResultMode::Metadata,
+    )?;
     let client = state.rest_client(runtime)?;
     let execution = Execution {
         runtime,

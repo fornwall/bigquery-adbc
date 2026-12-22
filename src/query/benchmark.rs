@@ -11,6 +11,7 @@ use crate::cancellation::{Cancellation, Operation, operation_reader};
 use crate::clients::ClientState;
 use crate::config::DatabaseConfig;
 use crate::identifiers::ProjectIdentifier;
+use crate::parameters::QueryParameters;
 use crate::rest::retry::Timing;
 
 /// A query submission with dbt-style labels and a configurable SQL length.
@@ -64,7 +65,7 @@ fn dbt_plan(project: &ProjectIdentifier, sql: Arc<str>, options: &StatementQuery
             session_id: None,
         },
         sql,
-        None,
+        QueryParameters::default(),
         options,
         ResultMode::Rows,
     )

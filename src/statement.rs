@@ -11,10 +11,10 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use adbc_core::constants::ADBC_CONNECTION_OPTION_AUTOCOMMIT;
-use adbc_core::error::{Error, Result};
+use adbc_core::error::Result;
 use adbc_core::{CancelHandle, PartitionedResult, Statement};
 use arrow_array::{RecordBatch, RecordBatchIterator, RecordBatchReader};
-use arrow_schema::Schema;
+use arrow_schema::{Schema, SchemaRef};
 
 use crate::cancellation::{Cancellation, Operation, OperationCancelHandle, operation_reader};
 use crate::connection::{CurrentNamespace, Namespace};
@@ -23,20 +23,19 @@ use crate::error::{invalid_state, not_implemented};
 use crate::ingest::{IngestContext, IngestOptions};
 use crate::metadata;
 use crate::options::{BigQueryStatementOption, ParameterMode};
-use crate::parameters::{QueryParameters, explain_untyped_null, parameters_for_schema};
+use crate::parameters::{QueryParameters, parameters_for_schema};
 use crate::query::{
     ExecutionContext, ExecutionProgress, QueryDefaults, StatementQueryContext, StatementQueryOptions, empty_reader,
     execute_parameter_schema, execute_partition, execute_query, execute_schema, execute_update,
 };
-use crate::rest::model::QueryParameter;
-use crate::transaction::{TransactionState, execution_session};
+use crate::transaction::TransactionState;
 use crate::types::validate_schema_nesting;
 
 use operations::OptionOnlyOperation;
 pub(crate) use operations::OptionOnlyOutcome;
 use parameter_stream::{
     BoundStream, ParameterBinding, ParameterRows, ParameterizedRecordBatchReader, add_rows_affected,
-    require_same_result_schema,
+    explain_parameters, require_same_result_schema,
 };
 use sql_text::{normalize_sql, require_sql};
 
@@ -138,15 +137,13 @@ impl BigQueryStatement {
         self.active_option_only_operation()
     }
 
-    /// The SQL a query, update or partitioned execute runs and the binding it consumes, after the
-    /// checks they make before reading a row. A dry run reads no row, so it leaves the binding in
-    /// place.
-    fn take_query(&mut self) -> Result<(Arc<str>, Option<BoundStream>)> {
+    /// The SQL a query, update or partitioned execute runs and the parameters it runs it with, which
+    /// consume the binding unless this is a dry run.
+    fn take_query(&mut self) -> Result<(Arc<str>, ParameterRows)> {
         let sql = require_sql(self.sql.as_ref(), "execute")?.clone();
-        self.parameters.require_available()?;
         self.refuse_session_creation()?;
-        let stream = (!self.query_options.dry_run).then(|| self.parameters.take()).flatten();
-        Ok((sql, stream))
+        let rows = self.parameters.rows(self.parameter_mode, self.query_options.dry_run)?;
+        Ok((sql, rows))
     }
 
     /// Refuses `bigquery.query.create_session` in manual-commit mode, where every query runs in
@@ -169,10 +166,9 @@ impl BigQueryStatement {
         self.context.statement_defaults(&self.query_options)
     }
 
-    fn query_context<'a>(&'a self, session_id: Option<&'a str>, operation: &'a Operation) -> StatementQueryContext<'a> {
+    fn query_context<'a>(&'a self, operation: &'a Operation) -> StatementQueryContext<'a> {
         StatementQueryContext {
             execution: &self.context,
-            session_id,
             operation,
             options: &self.query_options,
             transaction: &self.transaction,
@@ -209,135 +205,64 @@ impl BigQueryStatement {
                 .execute_option_only_operation(operation)
                 .map(OptionOnlyOutcome::into_result);
         }
-        let (sql, stream) = self.take_query()?;
-        let Some(stream) = stream else {
-            let parameters = self.typed_nulls()?;
-            let operation = self.cancellation.begin();
-            // The query completes before this returns, and the completing response carries
-            // `totalRows` for a result and `numDmlAffectedRows` for DML.
-            let (reader, rows_affected) = self.run_query(&operation, &sql, parameters, execute_query)?;
-            // Draining still issues requests (`jobs.getQueryResults` pages, Storage Read
-            // `ReadRows`), so the reader takes prompt cancellation: a cancelled drain must
-            // report itself, not end cleanly over a partial result.
-            return Ok((
-                operation_reader(reader, operation),
-                rows_affected.unwrap_or(UNKNOWN_ROWS_AFFECTED),
-            ));
-        };
+        let (sql, mut rows) = self.take_query()?;
         let operation = self.cancellation.begin();
-        let mut rows = ParameterRows::new(stream, self.parameter_mode)?;
         let Some(parameters) = rows.next(&operation)? else {
             // No parameter row means nothing executed, so the count is known: none, as
             // `execute_update` and `execute_partitions` report it.
-            let schema = self.empty_binding_schema(&rows, &operation, &sql)?;
+            let schema = self.describe(&operation, &sql, rows.schema())?;
             operation.finish();
             return Ok((empty_reader(Arc::new(schema)), 0));
         };
-
-        let (current, rows_affected) = self
-            .run_query(&operation, &sql, Some(parameters), execute_query)
+        // The query completes before this returns, and the completing response carries `totalRows`
+        // for a result and `numDmlAffectedRows` for DML.
+        let (current, mut rows_affected) = execute_query(self.query_context(&operation), &sql, parameters)
             .map_err(|failure| rows.failed_row(failure))?;
-        // A one-row binding, such as a DB-API `execute(sql, parameters)`, ran in full, so its
-        // count is the statement's.
-        if !rows.has_next(&operation)? {
-            return Ok((
-                operation_reader(current, operation),
-                rows_affected.unwrap_or(UNKNOWN_ROWS_AFFECTED),
-            ));
-        }
         let schema = current.schema();
-        // DML, DDL and destination writes return no rows: run every binding before returning,
-        // because callers need not drain an empty stream.
         if self.query_options.destination_table.is_some() || !returns_rows(&schema) {
-            let mut total = rows_affected;
+            // DML, DDL and destination writes return no rows: run every binding before returning,
+            // because callers need not drain an empty stream.
             rows.for_each(&operation, |parameters| {
-                let (reader, affected) = self.run_query(&operation, &sql, Some(parameters), execute_query)?;
+                let (reader, affected) = execute_query(self.query_context(&operation), &sql, parameters)?;
                 require_same_result_schema(&schema, &reader.schema())?;
-                total = add_rows_affected(total, affected);
+                rows_affected = add_rows_affected(rows_affected, affected);
                 Ok(())
             })?;
-            return Ok((
-                operation_reader(current, operation),
-                total.unwrap_or(UNKNOWN_ROWS_AFFECTED),
-            ));
+        } else if rows.has_next(&operation)? {
+            // Later parameter rows execute while the reader is drained, after this call returns, so
+            // the reader owns its SQL, and the total is unknown.
+            let reader = Box::new(ParameterizedRecordBatchReader {
+                context: self.context.clone(),
+                query_options: self.query_options.clone(),
+                transaction: Arc::clone(&self.transaction),
+                sql,
+                rows,
+                current,
+                schema,
+                operation: operation.clone(),
+            });
+            return Ok((operation_reader(reader, operation), UNKNOWN_ROWS_AFFECTED));
         }
-        // Later parameter rows execute while the reader is drained, after this call returns, so
-        // the reader owns its SQL; progress stays the first job's.
-        let reader = Box::new(ParameterizedRecordBatchReader {
-            context: self.context.clone(),
-            query_options: self.query_options.clone(),
-            transaction: Arc::clone(&self.transaction),
-            sql,
-            parameter_mode: self.parameter_mode,
-            rows,
-            current,
-            schema,
-            operation: operation.clone(),
-        });
-        // Later rows have not run yet, so the total is unknown.
-        Ok((operation_reader(reader, operation), UNKNOWN_ROWS_AFFECTED))
+        // Draining still issues requests (`jobs.getQueryResults` pages, Storage Read `ReadRows`), so
+        // the reader takes prompt cancellation: a cancelled drain must report itself, not end cleanly
+        // over a partial result.
+        Ok((
+            operation_reader(current, operation),
+            rows_affected.unwrap_or(UNKNOWN_ROWS_AFFECTED),
+        ))
     }
 
-    /// Runs `query` once in the statement's session.
-    fn run_query<T>(
-        &self,
-        operation: &Operation,
-        sql: &Arc<str>,
-        parameters: Option<Vec<QueryParameter>>,
-        query: impl FnOnce(StatementQueryContext<'_>, &Arc<str>, Option<QueryParameters>) -> Result<T>,
-    ) -> Result<T> {
-        let session_id = execution_session(self.query_context(None, operation))?;
-        let mode = parameters.is_some().then_some(self.parameter_mode);
-        query(
-            self.query_context(session_id.as_deref(), operation),
-            sql,
-            parameters.map(|values| QueryParameters {
-                mode: self.parameter_mode,
-                values,
-            }),
-        )
-        .map_err(|failure| self.explain_typed_nulls(ParameterMode::explain_refusal(mode, failure)))
-    }
-
-    /// Typed nulls from the bound stream's schema, which is all a dry run or a description of the
-    /// statement sends, so no row is read and the binding stays. `None` without a binding.
-    fn typed_nulls(&self) -> Result<Option<Vec<QueryParameter>>> {
-        self.parameters
-            .schema()
-            .map(|schema| parameters_for_schema(&schema, self.parameter_mode))
-            .transpose()
-    }
-
-    /// The result schema a dry run reports for `parameters`.
-    fn describe(&self, operation: &Operation, sql: &Arc<str>, parameters: Vec<QueryParameter>) -> Result<Schema> {
-        let session_id = self.transaction.session_id()?;
-        execute_schema(
-            self.query_context(session_id.as_deref(), operation),
-            sql,
-            Some(QueryParameters {
-                mode: self.parameter_mode,
-                values: parameters,
-            }),
-        )
-        .map_err(|failure| self.explain_typed_nulls(ParameterMode::explain_refusal(Some(self.parameter_mode), failure)))
-    }
-
-    /// The result schema of a statement whose bound parameter stream holds no rows: nothing
-    /// executes, so a dry run with parameters typed from the stream's schema describes it.
-    fn empty_binding_schema(&self, rows: &ParameterRows, operation: &Operation, sql: &Arc<str>) -> Result<Schema> {
-        let parameters = parameters_for_schema(rows.schema().as_ref(), self.parameter_mode)?;
-        self.describe(operation, sql, parameters)
-            .map_err(|failure| explain_untyped_null(rows.schema(), failure))
-    }
-
-    /// Explains a refusal of what [`Self::typed_nulls`] sent for the binding, which a dry run or a
-    /// description leaves in place; any other binding was consumed, and its rows explain their
-    /// own refusals.
-    fn explain_typed_nulls(&self, failure: Error) -> Error {
-        match self.parameters.schema() {
-            Some(schema) => explain_untyped_null(&schema, failure),
-            None => failure,
-        }
+    /// The result schema that a dry run reports for typed nulls of the bound `schema`, so no row is
+    /// read. Without one the placeholders are left undeclared for the dry run to type, as
+    /// `get_parameter_schema` does; without the parameter mode BigQuery refuses `?`.
+    fn describe(&self, operation: &Operation, sql: &Arc<str>, schema: Option<&SchemaRef>) -> Result<Schema> {
+        let mode = Some(self.parameter_mode);
+        let values = match schema {
+            Some(schema) => parameters_for_schema(schema, self.parameter_mode)?,
+            None => Vec::new(),
+        };
+        execute_schema(self.query_context(operation), sql, QueryParameters { mode, values })
+            .map_err(|failure| explain_parameters(mode, schema, failure))
     }
 }
 
@@ -366,16 +291,12 @@ impl Statement for BigQueryStatement {
                 .execute_option_only_operation(operation)
                 .map(|outcome| outcome.rows_affected);
         }
-        let (sql, stream) = self.take_query()?;
-        let parameters = self.typed_nulls()?;
+        let (sql, mut rows) = self.take_query()?;
         self.cancellation.run(|operation| {
-            let Some(stream) = stream else {
-                return self.run_query(operation, &sql, parameters, execute_update);
-            };
             // An empty binding runs nothing, so it affects no row and opens no transaction.
             let mut total = Some(0_i64);
-            ParameterRows::new(stream, self.parameter_mode)?.for_each(operation, |parameters| {
-                let affected = self.run_query(operation, &sql, Some(parameters), execute_update)?;
+            rows.for_each(operation, |parameters| {
+                let affected = execute_update(self.query_context(operation), &sql, parameters)?;
                 total = add_rows_affected(total, affected);
                 Ok(())
             })?;
@@ -398,12 +319,8 @@ impl Statement for BigQueryStatement {
         }
         let sql = require_sql(self.sql.as_ref(), "describe")?;
         self.refuse_session_creation()?;
-        // Describing needs no values: an unbound statement's placeholders, including those of a
-        // binding an earlier execute consumed, are left undeclared for the dry run to type, as
-        // `get_parameter_schema` does. Without the parameter mode BigQuery refuses `?`.
-        let parameters = self.typed_nulls()?.unwrap_or_default();
         self.cancellation
-            .run(|operation| self.describe(operation, sql, parameters))
+            .run(|operation| self.describe(operation, sql, self.parameters.schema().as_ref()))
     }
 
     fn execute_partitions(&mut self) -> Result<PartitionedResult> {
@@ -432,23 +349,13 @@ impl Statement for BigQueryStatement {
                 BigQueryStatementOption::DryRun.as_str()
             )));
         }
-        let (sql, stream) = self.take_query()?;
+        let (sql, mut rows) = self.take_query()?;
         self.cancellation.run(|operation| {
-            let Some(stream) = stream else {
-                let partition = self.run_query(operation, &sql, None, execute_partition)?;
-                return Ok(PartitionedResult {
-                    partitions: vec![partition.descriptor],
-                    schema: partition.schema,
-                    rows_affected: partition.rows_affected.unwrap_or(-1),
-                });
-            };
-
-            let mut rows = ParameterRows::new(stream, self.parameter_mode)?;
             let mut partitions = Vec::new();
             let mut schema: Option<Schema> = None;
             let mut rows_affected = Some(0_i64);
             rows.for_each(operation, |parameters| {
-                let partition = self.run_query(operation, &sql, Some(parameters), execute_partition)?;
+                let partition = execute_partition(self.query_context(operation), &sql, parameters)?;
                 match &schema {
                     Some(first) => require_same_result_schema(first, &partition.schema)?,
                     None => schema = Some(partition.schema),
@@ -457,11 +364,10 @@ impl Statement for BigQueryStatement {
                 rows_affected = add_rows_affected(rows_affected, partition.rows_affected);
                 Ok(())
             })?;
-            // An empty binding runs no job, so a dry run typed from the binding's schema describes
-            // the result.
+            // An empty binding runs no job, so a dry run describes the result.
             let schema = match schema {
                 Some(schema) => schema,
-                None => self.empty_binding_schema(&rows, operation, &sql)?,
+                None => self.describe(operation, &sql, rows.schema())?,
             };
             Ok(PartitionedResult {
                 partitions,
@@ -496,17 +402,20 @@ impl Statement for BigQueryStatement {
         let operation = self.cancellation.begin_concurrent();
         let context = StatementQueryContext {
             execution: &execution,
-            ..self.query_context(session_id.as_deref(), &operation)
+            ..self.query_context(&operation)
         };
         let result = execute_parameter_schema(context, sql, self.parameter_mode)
-            .map_err(|failure| ParameterMode::explain_refusal(Some(self.parameter_mode), failure));
+            .map_err(|failure| explain_parameters(Some(self.parameter_mode), None, failure));
         operation.finish();
         let schema = result?;
-        *self.parameter_schema.borrow_mut() = Some(CachedParameterSchema {
-            namespace,
-            session_id,
-            schema: schema.clone(),
-        });
+        // Another thread may have begun or ended a transaction meanwhile.
+        if self.transaction.session_id().is_ok_and(|current| current == session_id) {
+            *self.parameter_schema.borrow_mut() = Some(CachedParameterSchema {
+                namespace,
+                session_id,
+                schema: schema.clone(),
+            });
+        }
         Ok(schema)
     }
 

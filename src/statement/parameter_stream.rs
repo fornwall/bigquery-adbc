@@ -10,10 +10,9 @@ use arrow_schema::{ArrowError, Schema, SchemaRef};
 use crate::cancellation::Operation;
 use crate::error::{invalid_data, invalid_state};
 use crate::options::ParameterMode;
-use crate::parameters::{ParameterPlan, QueryParameters, explain_untyped_null};
+use crate::parameters::{ParameterPlan, QueryParameters, explain_untyped_null, parameters_for_schema};
 use crate::query::{ExecutionContext, StatementQueryContext, StatementQueryOptions, execute_query};
-use crate::rest::model::QueryParameter;
-use crate::transaction::{TransactionState, execution_session};
+use crate::transaction::TransactionState;
 
 /// Bound Arrow data, as `bind_stream` receives it.
 pub(super) type BoundStream = Box<dyn RecordBatchReader + Send>;
@@ -46,13 +45,30 @@ impl ParameterBinding {
         }
     }
 
-    pub(super) fn require_available(&self) -> Result<()> {
+    /// The parameters an execute runs its query with: those of each bound row, or none without a
+    /// binding. A dry run reads no row. It sends typed nulls instead, and keeps the binding.
+    pub(super) fn rows(&mut self, mode: ParameterMode, dry_run: bool) -> Result<ParameterRows> {
         if matches!(self, Self::Consumed) {
             return Err(invalid_state(
                 "BigQuery parameters were consumed by the previous execute; bind them again with AdbcStatementBind or AdbcStatementBindStream before executing again",
             ));
         }
-        Ok(())
+        if !dry_run && let Some(reader) = self.take() {
+            return ParameterRows::new(reader, mode);
+        }
+        let schema = self.schema();
+        let values = match &schema {
+            Some(schema) => parameters_for_schema(schema, mode)?,
+            None => Vec::new(),
+        };
+        let mode = schema.is_some().then_some(mode);
+        Ok(ParameterRows {
+            single: Some(QueryParameters { mode, values }),
+            bound: None,
+            mode,
+            schema,
+            yielded: 0,
+        })
     }
 
     /// New SQL can run without a previous query's consumed binding, but keeps unread data.
@@ -73,38 +89,46 @@ impl std::fmt::Debug for ParameterBinding {
     }
 }
 
+/// The parameters of each query an execute runs.
 pub(super) struct ParameterRows {
-    batches: Batches,
+    /// The parameters of the only query, if there are no `bound` rows to read them from.
+    single: Option<QueryParameters>,
+    bound: Option<(Batches, ParameterPlan)>,
+    mode: Option<ParameterMode>,
+    /// The schema of the binding that types the parameters.
+    schema: Option<SchemaRef>,
     /// Rows yielded across batches: the stream position of the next row, which errors name.
     yielded: usize,
-    plan: ParameterPlan,
 }
 
 impl ParameterRows {
-    pub(super) fn new(reader: BoundStream, parameter_mode: ParameterMode) -> Result<Self> {
+    fn new(reader: BoundStream, mode: ParameterMode) -> Result<Self> {
         let schema = reader.schema();
-        let plan = ParameterPlan::try_new(schema.as_ref(), parameter_mode)?;
+        let plan = ParameterPlan::try_new(schema.as_ref(), mode)?;
+        let batches = Batches {
+            reader,
+            schema: schema.clone(),
+            current: None,
+            row: 0,
+        };
         Ok(Self {
-            batches: Batches {
-                reader,
-                schema,
-                current: None,
-                row: 0,
-            },
+            single: None,
+            bound: Some((batches, plan)),
+            mode: Some(mode),
+            schema: Some(schema),
             yielded: 0,
-            plan,
         })
     }
 
-    pub(super) fn schema(&self) -> &SchemaRef {
-        &self.batches.schema
+    pub(super) fn schema(&self) -> Option<&SchemaRef> {
+        self.schema.as_ref()
     }
 
-    /// Runs `body` for every remaining parameter row in the stream.
+    /// Runs `body` with the parameters of every remaining query.
     pub(super) fn for_each(
         &mut self,
         operation: &Operation,
-        mut body: impl FnMut(Vec<QueryParameter>) -> Result<()>,
+        mut body: impl FnMut(QueryParameters) -> Result<()>,
     ) -> Result<()> {
         while let Some(parameters) = self.next(operation)? {
             body(parameters).map_err(|failure| self.failed_row(failure))?;
@@ -112,44 +136,62 @@ impl ParameterRows {
         Ok(())
     }
 
-    /// Identifies a failed execution of the last yielded row and the earlier rows that ran, and
-    /// an untyped NULL it bound.
+    /// Explains the failure of the query run last, which names its row and the earlier rows that
+    /// ran.
     pub(super) fn failed_row(&self, failure: Error) -> Error {
         after_executed_rows(
             self.yielded.saturating_sub(1),
-            explain_untyped_null(&self.batches.schema, failure),
+            explain_parameters(self.mode, self.schema(), failure),
         )
     }
 
-    /// Converts the next parameter row, or `None` at the end of the stream.
-    pub(super) fn next(&mut self, operation: &Operation) -> Result<Option<Vec<QueryParameter>>> {
-        let next = match self.batches.peek(operation) {
-            Ok(Some((batch, row))) => self.plan.row(batch, row, self.yielded),
+    /// Converts the parameters of the next query, or `None` after the last one.
+    pub(super) fn next(&mut self, operation: &Operation) -> Result<Option<QueryParameters>> {
+        let Some((batches, plan)) = &mut self.bound else {
+            return Ok(self.single.take());
+        };
+        let next = match batches.peek(operation) {
+            Ok(Some((batch, row))) => plan.row(batch, row, self.yielded),
             Ok(None) => return Ok(None),
             Err(failure) => Err(failure),
         };
-        let parameters = next.map_err(|failure| after_executed_rows(self.yielded, failure))?;
-        self.batches.row += 1;
-        if self
-            .batches
+        let values = next.map_err(|failure| after_executed_rows(self.yielded, failure))?;
+        batches.row += 1;
+        if batches
             .current
             .as_ref()
-            .is_some_and(|batch| self.batches.row == batch.num_rows())
+            .is_some_and(|batch| batches.row == batch.num_rows())
         {
             // Converted values own their data, so the final row's remote execution need not
             // retain its input buffers, including allocations shared by a short Arrow slice.
-            self.batches.current = None;
+            batches.current = None;
         }
         self.yielded += 1;
-        Ok(Some(parameters))
+        Ok(Some(QueryParameters {
+            mode: self.mode,
+            values,
+        }))
     }
 
-    /// Whether the stream holds another row. Reads ahead past empty batches, but converts nothing.
+    /// Whether there is another query to run. Reads ahead past empty batches, but converts nothing.
     pub(super) fn has_next(&mut self, operation: &Operation) -> Result<bool> {
-        match self.batches.peek(operation) {
+        let Some((batches, _)) = &mut self.bound else {
+            return Ok(self.single.is_some());
+        };
+        match batches.peek(operation) {
             Ok(next) => Ok(next.is_some()),
             Err(failure) => Err(after_executed_rows(self.yielded, failure)),
         }
+    }
+}
+
+/// Says what to change when BigQuery refused parameters sent in `mode` and typed by the bound
+/// `schema`.
+pub(super) fn explain_parameters(mode: Option<ParameterMode>, schema: Option<&SchemaRef>, failure: Error) -> Error {
+    let failure = ParameterMode::explain_refusal(mode, failure);
+    match schema {
+        Some(schema) => explain_untyped_null(schema, failure),
+        None => failure,
     }
 }
 
@@ -222,7 +264,6 @@ pub(super) struct ParameterizedRecordBatchReader {
     pub(super) query_options: StatementQueryOptions,
     pub(super) transaction: Arc<TransactionState>,
     pub(super) sql: Arc<str>,
-    pub(super) parameter_mode: ParameterMode,
     pub(super) rows: ParameterRows,
     pub(super) current: Box<dyn RecordBatchReader + Send>,
     pub(super) schema: SchemaRef,
@@ -271,27 +312,13 @@ impl ParameterizedRecordBatchReader {
             };
             let context = StatementQueryContext {
                 execution: &self.context,
-                session_id: None,
                 operation: &self.operation,
                 options: &self.query_options,
                 transaction: &self.transaction,
                 // Keep progress tied to the initial execute call.
                 progress: None,
             };
-            self.current = execution_session(context)
-                .and_then(|session_id| {
-                    execute_query(
-                        StatementQueryContext {
-                            session_id: session_id.as_deref(),
-                            ..context
-                        },
-                        &self.sql,
-                        Some(QueryParameters {
-                            mode: self.parameter_mode,
-                            values: parameters,
-                        }),
-                    )
-                })
+            self.current = execute_query(context, &self.sql, parameters)
                 .and_then(|(reader, _)| {
                     require_same_result_schema(&self.schema, &reader.schema())?;
                     Ok(reader)
