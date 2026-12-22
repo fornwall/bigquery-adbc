@@ -13,7 +13,6 @@ use google_cloud_auth::credentials::Credentials;
 pub(crate) use crate::config::document::ADC_SOURCES;
 pub(crate) use crate::config::endpoints::{ServiceEndpointKind, ServiceEndpoints};
 use crate::config::external_account::ExternalAccountConfig;
-use crate::config::secret::Secret;
 use crate::error::invalid_argument;
 use crate::identifiers::ProjectIdentifier;
 use crate::options::{AuthenticationType, BigQueryDatabaseOption, CredentialsType, StringEnum as _, quoted_list};
@@ -85,7 +84,7 @@ pub(crate) struct DatabaseConfig {
 ///
 /// `Credentials::clone` shares the provider and token cache, so every client built from this
 /// value shares one credential state instead of loading ADC again.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct ClientConfiguration {
     pub(crate) credentials: Credentials,
     /// The service account the credentials act as, if known. Not a secret.
@@ -193,14 +192,30 @@ pub(crate) fn valid_service_account_principal(principal: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'@' | b'.' | b'-' | b'_'))
 }
 
-impl std::fmt::Debug for ClientConfiguration {
+/// A configuration value that `Debug` hides, so that structures holding one can derive it.
+///
+/// It is not zeroized: `serde_json` and the auth library copy the value, so wiping one buffer would
+/// promise a protection the driver does not provide.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Secret(Arc<str>);
+
+impl std::fmt::Debug for Secret {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("ClientConfiguration")
-            .field("credentials", &"<redacted>")
-            .field("execution_principal", &self.execution_principal)
-            .field("endpoints", &self.endpoints)
-            .finish()
+        formatter.write_str("<redacted>")
+    }
+}
+
+impl std::ops::Deref for Secret {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<T: Into<Arc<str>>> From<T> for Secret {
+    fn from(value: T) -> Self {
+        Self(value.into())
     }
 }
 
@@ -209,7 +224,6 @@ mod document;
 pub(crate) mod endpoints;
 mod exchange;
 pub(crate) mod external_account;
-pub(crate) mod secret;
 
 #[cfg(test)]
 mod tests;

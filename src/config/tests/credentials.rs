@@ -182,10 +182,9 @@ fn a_configuration_hides_its_credential_in_debug() {
     let configuration = ClientConfiguration::build(&json_credentials(service_account_json(EMAIL))).unwrap();
     let rendered = format!("{configuration:?}");
     assert!(
-        rendered.contains("<redacted>") && rendered.contains(EMAIL),
+        rendered.contains(EMAIL) && !rendered.contains("PRIVATE KEY"),
         "{rendered}"
     );
-    assert!(!rendered.contains("PRIVATE KEY"), "{rendered}");
 }
 
 /// Whoever wrote a URI must not be able to hang the driver, so a file it names has to be a regular

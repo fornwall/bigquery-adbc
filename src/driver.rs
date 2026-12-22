@@ -12,8 +12,7 @@ use adbc_core::options::{OptionConnection, OptionDatabase, OptionValue};
 use adbc_core::{Database, Driver, Optionable};
 
 use crate::clients::ClientState;
-use crate::config::DatabaseConfig;
-use crate::config::secret::Secret;
+use crate::config::{DatabaseConfig, Secret};
 use crate::connection::BigQueryConnection;
 use crate::rest::client::IdlePools;
 use crate::rest::retry::Timing;
