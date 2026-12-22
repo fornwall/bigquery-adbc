@@ -2,11 +2,10 @@
 
 mod support;
 
-use std::cell::RefCell;
 use std::io::Write;
 use std::sync::Arc;
 
-use adbc_driver_bigquery::internals::{ipc_batch_encoder, ipc_decode_batch};
+use adbc_driver_bigquery::internals::{ipc_decode_batch, ipc_encode_batch};
 use arrow_array::{Array, ArrayRef, BooleanArray, Int64Array, ListArray, RecordBatch, StringArray, StructArray};
 use arrow_buffer::{Buffer, OffsetBuffer};
 use arrow_ipc::{
@@ -53,13 +52,11 @@ fn run_decode(name: &str, batch: &RecordBatch, message: &Buffer) {
 }
 
 fn run_encode(name: &str, batch: &RecordBatch) {
-    let encoder = RefCell::new(ipc_batch_encoder());
-    let encode = || encoder.borrow_mut()(batch).expect("the benchmark batch encodes");
-    run_case(name, batch.num_rows(), || (), |()| encode());
+    run_case(name, batch.num_rows(), || (), |()| encode(batch));
 }
 
 fn encode(batch: &RecordBatch) -> Vec<u8> {
-    ipc_batch_encoder()(batch).expect("the benchmark batch encodes")
+    ipc_encode_batch(batch).expect("the benchmark batch encodes")
 }
 
 /// `rows` rows with two scalar leaves below `depth` layers of `LIST<STRUCT>`, each list with two

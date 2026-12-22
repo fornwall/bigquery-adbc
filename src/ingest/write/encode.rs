@@ -6,13 +6,13 @@
 //! near the 2 GiB that canonical 32-bit offsets address. Chunk sizing reserves room for the schema
 //! and protobuf envelope before allocating payloads.
 
-use adbc_core::error::{Result, Status};
+use adbc_core::error::Result;
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
 use bytes::Bytes;
 
-use crate::arrow_ipc_bigquery::writer::{PlannedBatch, Writer, encode_schema};
-use crate::error::{driver_defect, error, invalid_argument, invalid_data};
+use crate::arrow_ipc_bigquery::writer::{PlannedBatch, encode_schema};
+use crate::error::{invalid_argument, invalid_data};
 use crate::ingest::normalize::normalize_rows;
 
 use super::window::{scaled, window_rows};
@@ -41,27 +41,6 @@ pub(in crate::ingest) fn read_batch(
         )));
     }
     Ok(batch)
-}
-
-/// Verifies that serialization matches the size used to admit the chunk.
-fn admitted_batch_bytes(
-    written: std::result::Result<Vec<u8>, arrow_schema::ArrowError>,
-    serialized_size: usize,
-) -> Result<Vec<u8>> {
-    let bytes = written.map_err(|source| {
-        error(
-            format!("failed to serialize BigQuery ingest Arrow record batch: {source}"),
-            Status::Internal,
-        )
-    })?;
-    if bytes.len() != serialized_size {
-        let actual_size = bytes.len();
-        return Err(driver_defect(format_args!(
-            "BigQuery ingest Arrow record batch framed size was {actual_size} bytes, predicted \
-             {serialized_size}"
-        )));
-    }
-    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -97,10 +76,8 @@ fn append_batch_size_limits(schema_size: usize) -> Result<(usize, usize)> {
     Ok((APPEND_ROWS_TARGET_BATCH_BYTES.min(max_batch_size), max_batch_size))
 }
 
-/// Normalizes and encodes an ingest's batches chunk by chunk, reusing IPC metadata scratch and
-/// the request budgets.
+/// Normalizes and encodes an ingest's batches chunk by chunk.
 pub(super) struct ChunkEncoder {
-    writer: Writer,
     /// The normalized schema every window is converted to before it is sized.
     schema: SchemaRef,
     pub(super) target_batch_bytes: usize,
@@ -117,7 +94,6 @@ impl ChunkEncoder {
         let (target_batch_bytes, max_batch_bytes) = append_batch_size_limits(schema_bytes.len())?;
         Ok((
             Self {
-                writer: Writer::new(),
                 schema,
                 target_batch_bytes,
                 max_batch_bytes,
@@ -155,45 +131,34 @@ impl ChunkEncoder {
     /// Consumes the window so its normalization buffers are released before append can wait.
     /// Oversized candidates are never materialized.
     pub(super) fn encode(&mut self, window: RecordBatch, first_row: usize) -> Result<EncodedBatchChunk> {
-        let result = self.admit(&window, first_row, |planned_batch, row_count, serialized_size| {
-            #[cfg(test)]
-            RECORD_BATCH_SERIALIZATIONS.with(|count| count.set(count.get() + 1));
-            let batch_bytes = admitted_batch_bytes(planned_batch.write(), serialized_size)?;
-            Ok(EncodedBatchChunk {
-                batch: batch_bytes.into(),
-                row_count,
-            })
-        });
+        let (planned_batch, row_count) = self.admit(&window, first_row)?;
         drop(window);
-        result
+        #[cfg(test)]
+        RECORD_BATCH_SERIALIZATIONS.with(|count| count.set(count.get() + 1));
+        Ok(EncodedBatchChunk {
+            batch: planned_batch.write().into(),
+            row_count,
+        })
     }
 
     /// Sizes the prefix of `window` that [`Self::encode`] would send, without materializing it,
     /// and returns its row count.
     pub(super) fn plan(&mut self, window: &RecordBatch, first_row: usize) -> Result<usize> {
-        self.admit(window, first_row, |_, row_count, _| Ok(row_count))
+        self.admit(window, first_row).map(|(_, row_count)| row_count)
     }
 
-    /// Plans the longest prefix of `window` that fits a request, and hands it to `admitted` with
-    /// its row count and framed size.
-    fn admit<T>(
-        &mut self,
-        window: &RecordBatch,
-        first_row: usize,
-        admitted: impl FnOnce(PlannedBatch<'_>, usize, usize) -> Result<T>,
-    ) -> Result<T> {
+    /// Plans the longest prefix of `window` that fits a request, and returns its row count too.
+    fn admit(&mut self, window: &RecordBatch, first_row: usize) -> Result<(PlannedBatch, usize)> {
         let mut row_count = window.num_rows();
         loop {
             let candidate = window.slice(0, row_count);
-            let planned_batch = self
-                .writer
-                .plan_batch(&candidate)
+            let planned_batch = PlannedBatch::new(&candidate)
                 .map_err(|source| invalid_data(format!("failed to serialize BigQuery ingest batch: {source}")))?;
             let serialized_size = planned_batch.framed_size();
             if serialized_size <= self.target_batch_bytes || (row_count == 1 && serialized_size <= self.max_batch_bytes)
             {
                 self.last_chunk = Some((row_count, serialized_size));
-                return admitted(planned_batch, row_count, serialized_size);
+                return Ok((planned_batch, row_count));
             }
             #[cfg(test)]
             REJECTED_CANDIDATE_BYTES.with(|bytes| bytes.set(bytes.get() + serialized_size));

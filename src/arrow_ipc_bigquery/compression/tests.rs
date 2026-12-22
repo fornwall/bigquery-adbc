@@ -1,274 +1,148 @@
+#![allow(clippy::cast_possible_truncation, reason = "the payloads only have to be bytes")]
+
 use std::io::Write;
 
 use lz4_flex::frame::{BlockMode, BlockSize, FrameEncoder, FrameInfo};
 
 use super::*;
 
-/// One Arrow body buffer: the declared length, then `payload` as one LZ4 frame under `info`.
+const PREFIX_LENGTH: usize = size_of::<i64>();
+
+/// The length of `payload`, then its frame.
 fn compressed(info: FrameInfo, payload: &[u8]) -> Vec<u8> {
-    let mut encoded = i64::try_from(payload.len()).unwrap().to_le_bytes().to_vec();
-    let mut encoder = FrameEncoder::with_frame_info(info, &mut encoded);
+    let mut encoder = FrameEncoder::with_frame_info(info, Vec::new());
     encoder.write_all(payload).unwrap();
-    encoder.finish().unwrap();
-    encoded
+    declaring(payload.len(), &encoder.finish().unwrap())
 }
 
-/// `encoded` with its length prefix replaced by `length`.
-fn declaring(mut encoded: Vec<u8>, length: usize) -> Vec<u8> {
-    encoded[..COMPRESSION_PREFIX_LENGTH].copy_from_slice(&i64::try_from(length).unwrap().to_le_bytes());
-    encoded
+fn declaring(length: usize, frame: &[u8]) -> Vec<u8> {
+    [&(length as u64).to_le_bytes(), frame].concat()
 }
 
-/// Text that compresses, longer than one 64 KiB block, whose later blocks repeat earlier ones
-/// so a linked frame's matches reach back into the block before.
-fn multi_block_payload() -> Vec<u8> {
-    (0..200_000_u32)
-        .map(|index| b"Storage Read"[index as usize % 12] ^ u8::try_from(index / 70_000).unwrap())
-        .collect()
+/// Several blocks of 64 KiB, where the later ones repeat the first.
+fn compressible() -> Vec<u8> {
+    let bytes = (0..200_000_u32).map(|index| b"Storage Read"[index as usize % 12] ^ (index / 70_000) as u8);
+    bytes.collect()
 }
 
-/// Pseudo-random bytes, which LZ4 stores verbatim in blocks flagged uncompressed.
-fn incompressible(length: usize) -> Vec<u8> {
+/// Pseudo-random bytes, which LZ4 stores as they are.
+fn incompressible() -> Vec<u8> {
     let mut state = 0x2545_f491_u32;
-    (0..length)
-        .map(|_| {
-            state ^= state << 13;
-            state ^= state >> 17;
-            state ^= state << 5;
-            state.to_le_bytes()[0]
-        })
-        .collect()
+    let bytes = (0..100_000).map(|_| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state as u8
+    });
+    bytes.collect()
 }
 
-/// Every frame option `lz4_flex` writes: both block modes, several block sizes, both checksums
-/// and the content size. BigQuery sends independent 64 KiB blocks without checksums
-/// (observed, not documented); the rest cover other writers the format allows.
+/// BigQuery sends independent blocks of 64 KiB without checksums, which is not documented.
 #[test]
-fn every_frame_layout_decodes_to_its_payload() {
-    let payload = multi_block_payload();
-    for block_mode in [BlockMode::Independent, BlockMode::Linked] {
-        for block_size in [BlockSize::Max64KB, BlockSize::Max256KB, BlockSize::Max4MB] {
-            for checksums in [false, true] {
-                let info = FrameInfo::new()
-                    .block_mode(block_mode)
-                    .block_size(block_size)
-                    .block_checksums(checksums)
-                    .content_checksum(checksums)
-                    .content_size(checksums.then_some(payload.len() as u64));
-                let decoded = decompress_buffer(Buffer::from(compressed(info.clone(), &payload))).unwrap();
-                assert_eq!(decoded.as_slice(), payload.as_slice(), "{info:?}");
+fn every_frame_layout_decodes() {
+    // The first is a block that decodes to less than was zeroed for it, and then a stored one.
+    let mixed = [vec![b'a'; 60_000], incompressible()].concat();
+    for payload in [compressible(), incompressible(), mixed, vec![0; 1 << 20]] {
+        for block_mode in [BlockMode::Independent, BlockMode::Linked] {
+            for block_size in [
+                BlockSize::Max64KB,
+                BlockSize::Max256KB,
+                BlockSize::Max1MB,
+                BlockSize::Max4MB,
+            ] {
+                for checksums in [false, true] {
+                    let info = FrameInfo::new()
+                        .block_mode(block_mode)
+                        .block_size(block_size)
+                        .block_checksums(checksums)
+                        .content_checksum(checksums)
+                        .content_size(checksums.then_some(payload.len() as u64));
+                    let decoded = decompress_buffer(compressed(info.clone(), &payload).into()).unwrap();
+                    assert_eq!(decoded.as_slice(), payload, "{info:?}");
+                }
             }
         }
     }
 }
 
-/// LZ4 stores a block it cannot shrink verbatim, flagged by the block size's high bit.
 #[test]
-fn an_incompressible_block_is_stored_and_copied() {
-    let payload = incompressible(4096);
-    let encoded = compressed(FrameInfo::new(), &payload);
-    // The eight-byte Arrow prefix, then magic, FLG, BD and the header checksum.
-    let block_header = u32::from_le_bytes(encoded[15..19].try_into().unwrap());
-    assert_ne!(block_header & BLOCK_UNCOMPRESSED, 0, "the block must be stored");
-    let decoded = decompress_buffer(Buffer::from(encoded)).unwrap();
-    assert_eq!(decoded.as_slice(), payload.as_slice());
-}
-
-/// The second pair puts a stored 64 KiB block right after a compressed block that decoded
-/// short of the 64 KiB zeroed for it, so the stored block lands partly on that scratch.
-#[test]
-fn concatenated_frames_decode_as_one_buffer() {
-    for (first, second) in [
-        (b"first frame, ".to_vec(), b"second frame".to_vec()),
-        (vec![b'a'; 1000], incompressible(100_000)),
-    ] {
-        let mut encoded = compressed(FrameInfo::new(), &first);
-        let tail = compressed(FrameInfo::new(), &second);
-        encoded.extend_from_slice(&tail[COMPRESSION_PREFIX_LENGTH..]);
-        let encoded = declaring(encoded, first.len() + second.len());
-        let decoded = decompress_buffer(Buffer::from(encoded)).unwrap();
-        assert_eq!(decoded.as_slice(), [first, second].concat());
+fn uncompressed_and_empty_buffers_decode() {
+    let stored = Buffer::from([&(-1_i64).to_le_bytes(), b"payload".as_slice()].concat());
+    let decoded = decompress_buffer(stored.clone()).unwrap();
+    assert_eq!(decoded.as_slice(), b"payload");
+    assert_eq!(decoded.as_ptr(), stored[PREFIX_LENGTH..].as_ptr());
+    for empty in [Vec::new(), declaring(0, b"")] {
+        assert!(decompress_buffer(empty.into()).unwrap().is_empty());
     }
 }
 
-/// A linked block reaches back only within its own frame, so a linked frame decodes the same
-/// whatever frame precedes it in the buffer.
 #[test]
-fn a_linked_frame_does_not_reach_into_the_one_before() {
-    let payload = multi_block_payload();
-    let mut encoded = compressed(FrameInfo::new(), &payload);
-    let second = compressed(FrameInfo::new().block_mode(BlockMode::Linked), &payload);
-    encoded.extend_from_slice(&second[COMPRESSION_PREFIX_LENGTH..]);
-    let encoded = declaring(encoded, payload.len() * 2);
-    let decoded = decompress_buffer(Buffer::from(encoded)).unwrap();
-    assert_eq!(&decoded[..payload.len()], payload.as_slice());
-    assert_eq!(&decoded[payload.len()..], payload.as_slice());
-}
-
-/// Each refusal of a malformed frame, by the message naming what was wrong with it.
-#[test]
-fn each_malformed_frame_is_refused_by_name() {
-    let payload = multi_block_payload();
-    let checked = FrameInfo::new()
+fn malformed_buffers_are_refused() {
+    let payload = compressible();
+    let info = FrameInfo::new()
         .block_checksums(true)
         .content_checksum(true)
         .content_size(Some(payload.len() as u64));
-    let valid = compressed(checked, &payload);
-    // Past the eight-byte Arrow prefix: magic 8..12, FLG 12, BD 13, content size 14..22,
-    // header checksum 22, then the first block's size 23..27 and its data from 27.
-    let first_block = u32::from_le_bytes(valid[23..27].try_into().unwrap()) as usize;
-    let corrupt = |at: usize, value: u8| {
-        let mut encoded = valid.clone();
-        encoded[at] = value;
-        encoded
+    let valid = compressed(info, &payload);
+    let plain = compressed(FrameInfo::new(), b"small")[PREFIX_LENGTH..].to_vec();
+    // After the length: the magic number at 8, flags at 12, block size at 13, content size at 14,
+    // header checksum at 22, and the length of the first block at 23.
+    let block_length = u32::from_le_bytes(*valid[23..].first_chunk().unwrap()) as usize;
+    let changed = |at: usize, bits: u8| {
+        let mut changed = valid.clone();
+        changed[at] ^= bits;
+        changed
     };
-
     for (encoded, expected) in [
+        (vec![1, 2, 3], "truncated"),
+        (changed(8, 1), "not an LZ4 frame"),
+        (changed(12, 0b1000_0000), "unsupported frame flags"),
+        (changed(12, 0b0000_0010), "unsupported frame flags"),
+        (changed(12, 0b0000_0001), "unsupported frame flags"),
+        (changed(13, 0b0111_0000), "unsupported block size"),
+        (changed(13, 0b1000_0000), "unsupported block size"),
+        (changed(14, 1), "two different uncompressed lengths"),
+        (changed(22, 1), "wrong header checksum"),
+        (changed(26, 1), "truncated"),
+        (changed(27 + block_length, 1), "wrong block checksum"),
+        (changed(valid.len() - 1, 1), "wrong content checksum"),
+        (valid[..valid.len() - 1].to_vec(), "truncated"),
+        ([&valid[..], &[0]].concat(), "not the declared length"),
+        (declaring(usize::MAX - 1, &plain), "impossible uncompressed length"),
         (
-            corrupt(8, 0),
-            "LZ4 Arrow IPC buffer holds magic number 0x184d2200 where an LZ4 frame (0x184d2204) belongs",
+            declaring(255 * plain.len() + 1, &plain),
+            "impossible uncompressed length",
         ),
-        (
-            corrupt(12, valid[12] ^ 0b1000_0000),
-            "LZ4 Arrow IPC buffer has unsupported frame version 3",
-        ),
-        (
-            corrupt(12, valid[12] | FLG_RESERVED),
-            "LZ4 Arrow IPC buffer sets reserved frame descriptor bits",
-        ),
-        (
-            corrupt(12, valid[12] | FLG_DICTIONARY_ID),
-            "LZ4 Arrow IPC buffer names a dictionary, which Arrow IPC compression never uses",
-        ),
-        (
-            corrupt(13, 0x30),
-            "LZ4 Arrow IPC buffer has invalid frame block size code 3",
-        ),
-        (
-            corrupt(22, valid[22] ^ 1),
-            "LZ4 Arrow IPC buffer fails its frame header checksum",
-        ),
-        (
-            corrupt(27 + first_block, valid[27 + first_block] ^ 1),
-            "LZ4 Arrow IPC buffer fails a block checksum",
-        ),
-        (
-            corrupt(valid.len() - 1, valid[valid.len() - 1] ^ 1),
-            "LZ4 Arrow IPC buffer fails its content checksum",
-        ),
-        (
-            valid[..valid.len() - 2].to_vec(),
-            "LZ4 Arrow IPC buffer is truncated in its content checksum",
-        ),
-        (
-            // Declaring one byte keeps the expansion bound from refusing the stub first.
-            [&1_i64.to_le_bytes(), &valid[8..30]].concat(),
-            "LZ4 Arrow IPC buffer is truncated in its block",
-        ),
+        (declaring(6, &plain), "not the declared length"),
+        (declaring(4, &plain), "too much data"),
+        (declaring(5, &[&plain[..], &plain].concat()), "not the declared length"),
     ] {
-        let error = decompress_buffer(Buffer::from(encoded)).unwrap_err();
-        assert_eq!(error.to_string(), format!("Ipc error: {expected}"));
+        let error = decompress_buffer(encoded.into()).unwrap_err().to_string();
+        assert_eq!(error, format!("Ipc error: invalid LZ4 buffer: {expected}"));
     }
-
-    // The header checksum covers the content size, so a forged size needs a matching one.
-    let mut wrong_content_size = valid.clone();
-    wrong_content_size[14..22].copy_from_slice(&1_u64.to_le_bytes());
-    let mut hasher = XxHash32::with_seed(0);
-    hasher.write(&wrong_content_size[12..22]);
-    wrong_content_size[22] = hasher.finish_32().to_le_bytes()[1];
-    assert_eq!(
-        decompress_buffer(Buffer::from(wrong_content_size))
-            .unwrap_err()
-            .to_string(),
-        format!(
-            "Ipc error: LZ4 Arrow IPC frame decoded to {} bytes, but its header declares 1",
-            payload.len()
-        )
-    );
-}
-
-#[test]
-fn lz4_uncompressed_sentinel_is_zero_copy() {
-    let payload = Buffer::from(b"not worth compressing".as_slice());
-    let mut encoded = UNCOMPRESSED_BUFFER.to_le_bytes().to_vec();
-    encoded.extend_from_slice(&payload);
-    let decoded = decompress_buffer(Buffer::from(encoded)).unwrap();
-    assert_eq!(decoded.as_slice(), payload.as_slice());
-}
-
-/// The expansion bound still lets a length prefix ask for 255 times its frame, so the output is
-/// zeroed only one block ahead of what has decoded: a prefix that overstates its frame costs
-/// address space, not memory. Both block kinds are covered: a compressible payload, then an
-/// incompressible one that LZ4 stores verbatim.
-#[test]
-fn an_overstated_length_zeroes_one_block_at_most() {
-    for payload in [multi_block_payload(), incompressible(100_000)] {
-        let encoded = compressed(FrameInfo::new(), &payload);
-        let mut input = &encoded[COMPRESSION_PREFIX_LENGTH..];
-        let mut output = Vec::new();
-        let written = decode_frame(&mut input, &mut output, 0, usize::MAX).unwrap();
-        assert_eq!(&output[..written], payload.as_slice());
-        // `FrameInfo::new()` writes 64 KiB blocks.
-        assert!(output.len() < written + (64 << 10), "{}", output.len());
+    let mut long_block = compressed(FrameInfo::new().block_size(BlockSize::Max256KB), &incompressible());
+    long_block[13] = 0x40;
+    long_block[14] = XxHash32::oneshot(0, &long_block[12..14]).to_le_bytes()[1];
+    let error = decompress_buffer(long_block.into()).unwrap_err().to_string();
+    assert!(error.ends_with("too long a block"), "{error}");
+    // A compressed block that has too much data, and one that is not LZ4.
+    let zeros = compressed(FrameInfo::new(), &[0; 1000])[PREFIX_LENGTH..].to_vec();
+    let mut garbage = zeros.clone();
+    garbage[11..].fill(0xff);
+    for encoded in [declaring(999, &zeros), declaring(1000, &garbage)] {
+        assert!(decompress_buffer(encoded.into()).is_err());
     }
 }
 
-/// The companion to the bound above: a buffer compressible to near the format's limit must
-/// still decode, so the ceiling may not be tightened past 255x.
+/// A declared length may be 255 times too large, so only a block more than what has been decoded is
+/// written to.
 #[test]
-fn the_best_lz4_ratio_is_within_the_expansion_bound() {
-    let payload = vec![0_u8; 1 << 20];
-    let encoded = compressed(FrameInfo::new(), &payload);
-    let frame_length = encoded.len() - COMPRESSION_PREFIX_LENGTH;
-    assert!(payload.len() < frame_length * LZ4_MAX_EXPANSION_RATIO);
-
-    let decoded = decompress_buffer(Buffer::from(encoded)).unwrap();
-    assert_eq!(decoded.as_slice(), payload.as_slice());
-}
-
-/// The remaining `decompress_buffer` refusals, by text: a buffer too short to hold its own
-/// length prefix, a negative declared length that is not the uncompressed sentinel, a frame that
-/// decodes short of or past what it declared, and a prefix no payload of that size could reach.
-/// That last bound stops a few hundred wire bytes asking for gibibytes before the frame is read.
-#[test]
-fn every_compressed_buffer_refusal_names_what_was_wrong() {
-    // One byte past what the frame holds and far below the expansion ceiling, so nothing
-    // refuses it before the frame is decoded.
-    let decodes_short = declaring(compressed(FrameInfo::new(), b"five!"), 6);
-    let small = compressed(FrameInfo::new(), b"small");
-    let frame_length = small.len() - COMPRESSION_PREFIX_LENGTH;
-    let ceiling = frame_length * LZ4_MAX_EXPANSION_RATIO;
-
-    for (encoded, expected) in [
-        (
-            b"\x01\x02\x03".to_vec(),
-            format!(
-                "Ipc error: compressed Arrow IPC buffer is shorter than its \
-                 {COMPRESSION_PREFIX_LENGTH}-byte length prefix"
-            ),
-        ),
-        (
-            (-2_i64).to_le_bytes().to_vec(),
-            "Ipc error: compressed Arrow IPC buffer has invalid uncompressed length -2".to_owned(),
-        ),
-        (
-            decodes_short,
-            "Ipc error: LZ4 Arrow IPC buffer decoded to 5 bytes, expected 6".to_owned(),
-        ),
-        (
-            declaring(compressed(FrameInfo::new(), b"longer than declared"), 3),
-            "Ipc error: LZ4 Arrow IPC buffer exceeds its declared uncompressed length 3".to_owned(),
-        ),
-        (
-            declaring(small, ceiling + 1),
-            format!(
-                "Ipc error: LZ4 Arrow IPC buffer declares {} uncompressed bytes, more than the \
-                 {ceiling} its {frame_length} compressed bytes could produce",
-                ceiling + 1,
-            ),
-        ),
-    ] {
-        let error = decompress_buffer(Buffer::from(encoded)).unwrap_err();
-        assert_eq!(error.to_string(), expected);
+fn a_wrong_length_does_not_commit_memory() {
+    for payload in [compressible(), incompressible()] {
+        let encoded = compressed(FrameInfo::new().block_size(BlockSize::Max64KB), &payload);
+        let mut output = MutableBuffer::new(0);
+        decode_frame(&encoded[PREFIX_LENGTH..], &mut output, usize::MAX).unwrap_err();
+        assert_eq!(&output[..payload.len()], payload);
+        assert!(output.len() < payload.len() + (64 << 10));
     }
 }

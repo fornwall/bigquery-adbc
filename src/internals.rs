@@ -23,15 +23,14 @@ pub fn ipc_decode_batch(message: &Buffer, schema: SchemaRef) -> Result<RecordBat
     reader::decode_record_batch_message(message, schema)
 }
 
-/// Decompresses one buffer of a record batch: its eight-byte length and an LZ4 frame.
+/// Decompresses one buffer of a record batch: its length and an LZ4 frame.
 pub fn ipc_decompress_buffer(buffer: &[u8]) -> Result<Buffer, ArrowError> {
     decompress_buffer(Buffer::from(buffer))
 }
 
-/// Returns an encoder of record batch messages, which a Storage Write stream reuses for its batches.
-pub fn ipc_batch_encoder() -> impl FnMut(&RecordBatch) -> Result<Vec<u8>, ArrowError> {
-    let mut writer = writer::Writer::new();
-    move |batch| writer.plan_batch(batch)?.write()
+/// Encodes the Arrow IPC record batch message of an `AppendRowsRequest`.
+pub fn ipc_encode_batch(batch: &RecordBatch) -> Result<Vec<u8>, ArrowError> {
+    writer::PlannedBatch::new(batch).map(|batch| batch.write())
 }
 
 /// Converts the JSON `schema` of a REST result.

@@ -17,234 +17,288 @@
 
 // Adapted from Apache Arrow Rust's IPC reader for BigQuery Storage Read.
 
-//! Arrow IPC stream reader for BigQuery Storage Read.
-//!
-//! Record batches support BigQuery's documented Storage Read types and LZ4 frame buffer
-//! compression. Standalone schemas also accept the scalar physical types used by dbt 2.0
-//! CSV seeds. Extend this subset only when required for BigQuery compatibility.
+//! Decoding of the schema and record batch messages of Storage Read, and of the schemas of dbt's
+//! CSV seeds. Types that neither uses are refused.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use arrow_array::{RecordBatch, RecordBatchOptions, make_array};
-use arrow_buffer::Buffer;
-use arrow_data::{ArrayData, ArrayDataBuilder};
-use arrow_schema::{ArrowError, DataType, Field, FieldRef, Fields, IntervalUnit, Schema, SchemaRef, TimeUnit};
+use arrow_array::{
+    ArrayRef, BinaryArray, ListArray, RecordBatch, RecordBatchOptions, StringArray, StructArray, make_array,
+};
+use arrow_buffer::{BooleanBuffer, Buffer, NullBuffer, OffsetBuffer, ScalarBuffer};
+use arrow_data::ArrayData;
+use arrow_schema::{ArrowError, DataType, Field, IntervalUnit, Schema, SchemaRef, TimeUnit};
 
 use super::compression::decompress_buffer;
-use super::format::{self, FormatError, I64Pairs, IpcType, MessageHeader, RecordBatchMessage};
-use super::ipc_error;
+use super::flatbuffer::{Message, Table, malformed};
+use super::{CONTINUATION_MARKER, RECORD_BATCH, SCHEMA, ipc_error, slot};
+use crate::types::MAX_SCHEMA_NESTING_DEPTH;
 
-#[derive(Debug)]
-struct FramedMessage<'a> {
-    header: MessageHeader<'a>,
-    body_start: usize,
-    body_length: usize,
-    length: usize,
-}
-
-#[derive(Debug)]
-enum Frame<'a> {
-    Message(FramedMessage<'a>),
-    End { length: usize },
-}
-
-/// Splits one complete IPC message from a BigQuery protobuf bytes field without copying it.
-fn parse_frame(encoded: &[u8]) -> Result<Frame<'_>, ArrowError> {
-    let (first, rest) = encoded
-        .split_first_chunk()
-        .ok_or_else(|| ipc_error("truncated Arrow IPC message prefix"))?;
-    let first = u32::from_le_bytes(*first);
-    let (prefix_length, metadata_length) = if first == u32::MAX {
-        let length = rest
-            .first_chunk()
-            .ok_or_else(|| ipc_error("truncated Arrow IPC continuation prefix"))?;
-        let length = u32::from_le_bytes(*length);
-        if length == u32::MAX {
-            return Err(ipc_error("repeated Arrow IPC continuation marker"));
-        }
-        (8_usize, length)
-    } else {
-        (4_usize, first)
-    };
-    if metadata_length == 0 {
-        return Ok(Frame::End { length: prefix_length });
-    }
-
-    let metadata_length = usize::try_from(metadata_length).map_err(|_| {
-        ipc_error(format!(
-            "Arrow IPC metadata length {metadata_length} does not fit in usize"
-        ))
-    })?;
-    let metadata_end = prefix_length
-        .checked_add(metadata_length)
-        .ok_or_else(|| ipc_error("Arrow IPC metadata length overflow"))?;
-    let metadata = encoded.get(prefix_length..metadata_end).ok_or_else(|| {
-        ipc_error(format!(
-            "truncated Arrow IPC metadata: expected {metadata_length} bytes"
-        ))
-    })?;
-    let (header, body_length) = format::decode_message(metadata).map_err(|source| match source {
-        FormatError::Unsupported(message) => ArrowError::NotYetImplemented(message),
-        FormatError::Invalid(message) => ArrowError::ParseError(format!("invalid Arrow IPC metadata: {message}")),
-        FormatError::Schema(message) => ArrowError::SchemaError(message),
-    })?;
-    let body_length = usize::try_from(body_length)
-        .map_err(|_| ipc_error(format!("invalid Arrow IPC message body length {body_length}")))?;
-    let length = metadata_end
-        .checked_add(body_length)
-        .ok_or_else(|| ipc_error("Arrow IPC message length overflow"))?;
-    if length > encoded.len() {
-        return Err(ipc_error(format!(
-            "truncated Arrow IPC body: expected {body_length} bytes"
-        )));
-    }
-    Ok(Frame::Message(FramedMessage {
-        header,
-        body_start: metadata_end,
-        body_length,
-        length,
-    }))
-}
-
-/// Decodes the standalone stream schema returned by `CreateReadSession`.
-pub(crate) fn decode_schema(encoded: &[u8]) -> Result<SchemaRef, ArrowError> {
-    let Frame::Message(frame) = parse_frame(encoded)? else {
-        return Err(ipc_error(
-            "BigQuery read-session schema contained only an Arrow IPC end marker",
-        ));
-    };
-    let MessageHeader::Schema(schema) = frame.header else {
-        return Err(ipc_error("BigQuery read-session schema contained a record batch"));
-    };
-    if frame.body_length != 0 {
-        return Err(ipc_error("Arrow IPC schema message unexpectedly has a body"));
-    }
-    let trailing = encoded
-        .get(frame.length..)
-        .ok_or_else(|| ipc_error("invalid Arrow IPC schema message length"))?;
-    if !trailing.is_empty() && !matches!(parse_frame(trailing)?, Frame::End { length } if length == trailing.len()) {
-        return Err(ipc_error("BigQuery read-session schema contains trailing bytes"));
-    }
-    let fields = schema.fields.into_iter().map(decode_field);
-    Ok(Arc::new(Schema::new_with_metadata(
-        fields.collect::<Fields>(),
-        decode_metadata(schema.metadata),
-    )))
-}
-
-/// Decodes the one complete record-batch message carried by a BigQuery `ReadRowsResponse`.
-pub(crate) fn decode_record_batch_message(encoded: &Buffer, schema: SchemaRef) -> Result<RecordBatch, ArrowError> {
-    let Frame::Message(frame) = parse_frame(encoded)? else {
-        return Err(ipc_error(
-            "BigQuery Storage Read record batch contained an Arrow IPC end marker",
-        ));
-    };
-    if frame.length != encoded.len() {
-        return Err(ipc_error(format!(
-            "BigQuery Storage Read record batch contains {} trailing Arrow IPC bytes",
-            encoded.len() - frame.length
-        )));
-    }
-    let body = encoded.slice_with_length(frame.body_start, frame.body_length);
-    match frame.header {
-        MessageHeader::RecordBatch(batch) => decode_record_batch(&body, &batch, schema),
-        MessageHeader::Schema(_) => Err(ipc_error(
-            "BigQuery Storage Read record batch contained an Arrow IPC schema message",
-        )),
-    }
-}
-
-/// Completes one parsed field's Arrow type from its children, whose count the format parser has
-/// already validated for the type.
-fn decode_field(encoded: format::Field<'_>) -> Field {
-    let mut children = encoded.children.into_iter().map(decode_field);
-    let data_type = match encoded.data_type {
-        IpcType::Leaf(data_type) => data_type,
-        IpcType::List => DataType::List(Arc::new(
-            children
-                .next()
-                .expect("format::validate_child_count admits a List only with one child"),
-        )),
-        IpcType::Struct => DataType::Struct(children.collect()),
-    };
-    Field::new(encoded.name, data_type, encoded.nullable).with_metadata(decode_metadata(encoded.metadata))
-}
-
-fn decode_metadata(encoded: Vec<format::KeyValue<'_>>) -> HashMap<String, String> {
+/// Splits a message into its metadata, which an end marker has none of, and what follows it.
+fn split_message(encoded: &[u8]) -> Result<(&[u8], &[u8]), ArrowError> {
+    // Arrow before 0.15 left out the marker.
+    let encoded = encoded.strip_prefix(&CONTINUATION_MARKER).unwrap_or(encoded);
     encoded
-        .into_iter()
-        .filter_map(|entry| entry.value.map(|value| (entry.key.to_owned(), value.to_owned())))
-        .collect()
+        .split_first_chunk()
+        .and_then(|(length, rest)| rest.split_at_checked(u32::from_le_bytes(*length) as usize))
+        .ok_or_else(|| malformed("truncated"))
 }
 
-fn decode_record_batch(
-    body: &Buffer,
-    encoded: &RecordBatchMessage<'_>,
-    schema: SchemaRef,
-) -> Result<RecordBatch, ArrowError> {
-    let row_count = usize::try_from(encoded.length)
-        .map_err(|_| ipc_error(format!("invalid Arrow IPC record batch length {}", encoded.length)))?;
-    let mut decoder = BatchDecoder {
-        body,
-        nodes: encoded.nodes,
-        node_index: 0,
-        buffers: encoded.buffers,
-        buffer_index: 0,
-        lz4_compressed: encoded.lz4_compressed,
+/// The header of a message, which has to be of type `expected`, and the length of its body.
+fn message_header<'a>(metadata: &'a Message<'a>, expected: u8) -> Result<(Table<'a>, usize), ArrowError> {
+    let message = metadata.root()?;
+    match message.scalar(slot::MESSAGE_VERSION)?.map_or(0, i16::from_le_bytes) {
+        3 | 4 => {}
+        version => return Err(unsupported("metadata version", version)),
+    }
+    let header_type = message.scalar(slot::MESSAGE_HEADER_TYPE)?.map_or(0, u8::from_le_bytes);
+    if header_type != expected {
+        return Err(unsupported("message type", header_type));
+    }
+    let header = message
+        .table(slot::MESSAGE_HEADER)?
+        .ok_or_else(|| malformed("no header"))?;
+    let body_length = message.scalar(slot::MESSAGE_BODY_LENGTH)?.map_or(0, i64::from_le_bytes);
+    let body_length = usize::try_from(body_length).map_err(|_| malformed("a negative body length"))?;
+    Ok((header, body_length))
+}
+
+/// Something that BigQuery never sends. A read session with such a schema falls back to REST.
+#[cold]
+fn unsupported(what: &str, value: impl std::fmt::Display) -> ArrowError {
+    ArrowError::NotYetImplemented(format!("unsupported Arrow IPC {what} {value}"))
+}
+
+/// Decodes a schema message, which an end marker may follow.
+pub(crate) fn decode_schema(encoded: &[u8]) -> Result<SchemaRef, ArrowError> {
+    let (metadata, rest) = split_message(encoded)?;
+    let metadata = Message::new(metadata);
+    let (schema, body_length) = message_header(&metadata, SCHEMA)?;
+    if body_length != 0 || !(rest.is_empty() || matches!(split_message(rest)?, ([], []))) {
+        return Err(malformed("a schema with something after it"));
+    }
+    if schema.scalar(slot::SCHEMA_ENDIANNESS)?.map_or(0, i16::from_le_bytes) != 0 {
+        return Err(unsupported("endianness", "big"));
+    }
+    let fields = decode_fields(&schema, slot::SCHEMA_FIELDS, 0)?;
+    let metadata = decode_metadata(&schema, slot::SCHEMA_METADATA)?;
+    Ok(Arc::new(Schema::new_with_metadata(fields, metadata)))
+}
+
+fn decode_fields(table: &Table<'_>, slot: u16, depth: usize) -> Result<Vec<Field>, ArrowError> {
+    let fields = table.tables(slot)?;
+    // Writers give a leaf an empty list of children, which is not another level.
+    if depth >= MAX_SCHEMA_NESTING_DEPTH && fields.len() != 0 {
+        return Err(malformed("fields nested too deeply"));
+    }
+    fields.map(|field| decode_field(&field?, depth)).collect()
+}
+
+fn decode_field(field: &Table<'_>, depth: usize) -> Result<Field, ArrowError> {
+    let name = field.string(slot::FIELD_NAME)?.unwrap_or_default();
+    let nullable = field.scalar(slot::FIELD_NULLABLE)? == Some([1]);
+    let tag = field.scalar(slot::FIELD_TYPE_TYPE)?.map_or(0, u8::from_le_bytes);
+    let parameters = field.table(slot::FIELD_TYPE)?.ok_or_else(|| malformed("no type"))?;
+    let mut children = decode_fields(field, slot::FIELD_CHILDREN, depth + 1)?.into_iter();
+    let data_type = match tag {
+        12 => DataType::List(Arc::new(
+            children.next().ok_or_else(|| malformed("list without items"))?,
+        )),
+        13 => DataType::Struct(children.by_ref().collect()),
+        _ => decode_leaf_type(tag, &parameters).map_err(|error| match error {
+            ArrowError::NotYetImplemented(what) => {
+                ArrowError::NotYetImplemented(format!("field {name:?} has an {what}"))
+            }
+            error => error,
+        })?,
     };
-    let mut columns = Vec::with_capacity(schema.fields().len());
-    for field in schema.fields() {
-        columns.push(make_array(decoder.decode_array_data(field)?));
+    if children.next().is_some() {
+        return Err(malformed("more children than the type can have"));
     }
-    // The schema is the one the read session declared, so a leftover node or buffer means the
-    // batch describes more arrays than the schema; the error attributes each count to its side.
-    if decoder.node_index != decoder.nodes.len() {
-        return Err(ipc_error(format!(
-            "Arrow IPC record batch declares {} field nodes, but decoding it against this result's schema consumed only {}",
-            decoder.nodes.len(),
-            decoder.node_index
+    if field.table(slot::FIELD_DICTIONARY)?.is_some() {
+        return Err(ArrowError::NotYetImplemented(format!(
+            "field {name:?} is dictionary-encoded"
         )));
     }
-    if decoder.buffer_index != decoder.buffers.len() {
-        return Err(ipc_error(format!(
-            "Arrow IPC record batch declares {} buffers, but decoding it against this result's schema consumed only {}",
-            decoder.buffers.len(),
-            decoder.buffer_index
-        )));
-    }
-
-    RecordBatch::try_new_with_options(
-        schema,
-        columns,
-        &RecordBatchOptions::new().with_row_count(Some(row_count)),
-    )
+    let metadata = decode_metadata(field, slot::FIELD_METADATA)?;
+    Ok(Field::new(name, data_type, nullable).with_metadata(metadata))
 }
 
+fn decode_metadata(table: &Table<'_>, slot: u16) -> Result<HashMap<String, String>, ArrowError> {
+    let entries = table.tables(slot)?.map(|entry| {
+        let entry = entry?;
+        let string = |slot| Ok::<_, ArrowError>(entry.string(slot)?.unwrap_or_default().to_owned());
+        Ok((string(slot::KEY_VALUE_KEY)?, string(slot::KEY_VALUE_VALUE)?))
+    });
+    entries.collect()
+}
+
+fn decode_leaf_type(tag: u8, parameters: &Table<'_>) -> Result<DataType, ArrowError> {
+    const FIRST: u16 = slot::TYPE_VALUE_0;
+    const SECOND: u16 = slot::TYPE_VALUE_1;
+
+    let int = |slot, default| Ok::<_, ArrowError>(parameters.scalar(slot)?.map_or(default, i32::from_le_bytes));
+    let short = |default| Ok::<_, ArrowError>(parameters.scalar(FIRST)?.map_or(default, i16::from_le_bytes));
+    let time_unit = |default| {
+        Ok(match short(default)? {
+            0 => TimeUnit::Second,
+            1 => TimeUnit::Millisecond,
+            2 => TimeUnit::Microsecond,
+            3 => TimeUnit::Nanosecond,
+            unit => return Err(unsupported("time unit", unit)),
+        })
+    };
+    Ok(match tag {
+        2 => match (int(FIRST, 0)?, parameters.scalar(SECOND)? == Some([1])) {
+            (8, true) => DataType::Int8,
+            (16, true) => DataType::Int16,
+            (32, true) => DataType::Int32,
+            (64, true) => DataType::Int64,
+            (8, false) => DataType::UInt8,
+            (16, false) => DataType::UInt16,
+            (32, false) => DataType::UInt32,
+            (64, false) => DataType::UInt64,
+            (width, _) => return Err(unsupported("integer width", width)),
+        },
+        3 => match short(0)? {
+            0 => DataType::Float16,
+            1 => DataType::Float32,
+            2 => DataType::Float64,
+            precision => return Err(unsupported("floating-point precision", precision)),
+        },
+        4 => DataType::Binary,
+        5 => DataType::Utf8,
+        6 => DataType::Boolean,
+        7 => {
+            let (precision, scale) = (int(FIRST, 0)?, int(SECOND, 0)?);
+            let precision = u8::try_from(precision).map_err(|_| unsupported("decimal precision", precision))?;
+            let scale = i8::try_from(scale).map_err(|_| unsupported("decimal scale", scale))?;
+            match int(slot::TYPE_VALUE_2, 128)? {
+                32 => DataType::Decimal32(precision, scale),
+                64 => DataType::Decimal64(precision, scale),
+                128 => DataType::Decimal128(precision, scale),
+                256 => DataType::Decimal256(precision, scale),
+                width => return Err(unsupported("decimal width", width)),
+            }
+        }
+        8 => match short(1)? {
+            0 => DataType::Date32,
+            1 => DataType::Date64,
+            unit => return Err(unsupported("date unit", unit)),
+        },
+        9 => match (time_unit(1)?, int(SECOND, 32)?) {
+            (unit @ (TimeUnit::Second | TimeUnit::Millisecond), 32) => DataType::Time32(unit),
+            (unit @ (TimeUnit::Microsecond | TimeUnit::Nanosecond), 64) => DataType::Time64(unit),
+            (_, width) => return Err(unsupported("width for its time unit", width)),
+        },
+        10 => DataType::Timestamp(time_unit(0)?, parameters.string(SECOND)?.map(Into::into)),
+        11 => DataType::Interval(match short(0)? {
+            0 => IntervalUnit::YearMonth,
+            1 => IntervalUnit::DayTime,
+            2 => IntervalUnit::MonthDayNano,
+            unit => return Err(unsupported("interval unit", unit)),
+        }),
+        15 => DataType::FixedSizeBinary(int(FIRST, 0)?),
+        19 => DataType::LargeBinary,
+        20 => DataType::LargeUtf8,
+        23 => DataType::BinaryView,
+        24 => DataType::Utf8View,
+        _ => return Err(unsupported("type", tag)),
+    })
+}
+
+/// Decodes the record batch message of a `ReadRowsResponse`.
+pub(crate) fn decode_record_batch_message(encoded: &Buffer, schema: SchemaRef) -> Result<RecordBatch, ArrowError> {
+    let (metadata, body) = split_message(encoded)?;
+    let metadata = Message::new(metadata);
+    let (batch, body_length) = message_header(&metadata, RECORD_BATCH)?;
+    if body.len() != body_length {
+        return Err(malformed("a body that is not of the declared length"));
+    }
+    let rows = batch.scalar(slot::RECORD_LENGTH)?.map_or(0, i64::from_le_bytes);
+    let rows = usize::try_from(rows).map_err(|_| malformed("a negative number of rows"))?;
+    let lz4_compressed = match batch.table(slot::RECORD_COMPRESSION)? {
+        None => false,
+        // The codec, of which 0 is LZ4, and the method, of which 0 compresses each buffer.
+        Some(compression) => match (
+            compression.scalar(slot::COMPRESSION_CODEC)?.unwrap_or_default(),
+            compression.scalar(slot::COMPRESSION_METHOD)?.unwrap_or_default(),
+        ) {
+            ([0], [0]) => true,
+            ([codec], [method]) => return Err(unsupported("compression", format_args!("{codec}, {method}"))),
+        },
+    };
+    let mut decoder = BatchDecoder {
+        body: encoded.slice(encoded.len() - body_length),
+        nodes: batch.vector(slot::RECORD_NODES)?.unwrap_or_default().iter(),
+        buffers: batch.vector(slot::RECORD_BUFFERS)?.unwrap_or_default().iter(),
+        end: 0,
+        lz4_compressed,
+    };
+    let columns = schema.fields().iter().map(|field| {
+        decoder.array(field.data_type()).map_err(|error| match error {
+            ArrowError::MemoryError(_) | ArrowError::NotYetImplemented(_) => error,
+            error => ipc_error(format!("column {:?}: {error}", field.name())),
+        })
+    });
+    let columns = columns.collect::<Result<_, _>>()?;
+    if decoder.nodes.len() != 0 || decoder.buffers.len() != 0 {
+        return Err(malformed("more arrays than the schema has"));
+    }
+    let options = RecordBatchOptions::new().with_row_count(Some(rows));
+    RecordBatch::try_new_with_options(schema, columns, &options)
+}
+
+/// Takes the arrays of a record batch from its body. Each has a node and then its buffers: validity,
+/// offsets, values. The arrays of its children follow it.
 struct BatchDecoder<'a> {
-    body: &'a Buffer,
-    nodes: I64Pairs<'a>,
-    node_index: usize,
-    buffers: I64Pairs<'a>,
-    buffer_index: usize,
-    /// Whether every buffer in the body carries an LZ4 frame after its length prefix; the
-    /// metadata parser accepts no other codec.
+    body: Buffer,
+    /// The length and the null count of each array.
+    nodes: std::slice::Iter<'a, [u8; 16]>,
+    /// The position and the length of each buffer.
+    buffers: std::slice::Iter<'a, [u8; 16]>,
+    /// Where the last buffer ended.
+    end: usize,
     lz4_compressed: bool,
 }
 
+/// The two 64-bit integers of a node or a buffer, unless there is none or one is negative.
+fn pair(bytes: Option<&[u8; 16]>) -> Option<(usize, usize)> {
+    let [first, second] = bytes?.as_chunks().0 else {
+        return None;
+    };
+    let size = |bytes: &[u8; 8]| usize::try_from(i64::from_le_bytes(*bytes)).ok();
+    Some((size(first)?, size(second)?))
+}
+
 impl BatchDecoder<'_> {
-    // Children stay validated `ArrayData` until the whole column is materialized once. Building
-    // an `ArrayRef` per child would make every ancestor convert it back and rebuild its wrappers.
-    //
-    // The body holds each array's validity buffer, then its value buffers (offsets before
-    // values), then its children's buffers depth first.
-    fn decode_array_data(&mut self, field: &Field) -> Result<ArrayData, ArrowError> {
-        let (length, null_count) = self.next_node(field)?;
-        let data_type = field.data_type();
-        let (value_buffers, children): (usize, &[FieldRef]) = match data_type {
-            DataType::Utf8 | DataType::Binary => (2, &[]),
-            DataType::List(child) => (1, std::slice::from_ref(child)),
-            DataType::Struct(children) => (0, children),
+    /// Strings and offsets take their own path because the validation of [`ArrayData`] is several
+    /// times slower than that of the typed arrays.
+    fn array(&mut self, data_type: &DataType) -> Result<ArrayRef, ArrowError> {
+        let (length, null_count) = pair(self.nodes.next()).ok_or_else(|| malformed("an invalid length or no array"))?;
+        let validity = self.buffer()?;
+        let nulls = (null_count != 0)
+            .then(|| nulls(validity, length, null_count))
+            .transpose()?;
+        Ok(match data_type {
+            DataType::Utf8 => Arc::new(StringArray::try_new(self.offsets(length)?, self.buffer()?, nulls)?),
+            DataType::Binary => Arc::new(BinaryArray::try_new(self.offsets(length)?, self.buffer()?, nulls)?),
+            DataType::List(item) => {
+                let offsets = self.offsets(length)?;
+                let items = self.array(item.data_type())?;
+                Arc::new(ListArray::try_new(item.clone(), offsets, items, nulls)?)
+            }
+            DataType::Struct(fields) => {
+                let children = fields.iter().map(|field| self.array(field.data_type()));
+                let children = children.collect::<Result<_, _>>()?;
+                Arc::new(StructArray::try_new_with_length(
+                    fields.clone(),
+                    children,
+                    nulls,
+                    length,
+                )?)
+            }
             DataType::Boolean
             | DataType::Int64
             | DataType::Float64
@@ -253,111 +307,70 @@ impl BatchDecoder<'_> {
             | DataType::Timestamp(TimeUnit::Microsecond, _)
             | DataType::Decimal128(_, _)
             | DataType::Decimal256(_, _)
-            | DataType::Interval(IntervalUnit::YearMonth)
-            | DataType::Interval(IntervalUnit::DayTime)
-            | DataType::Interval(IntervalUnit::MonthDayNano) => (1, &[]),
-            unsupported => {
-                return Err(ArrowError::NotYetImplemented(format!(
-                    "Arrow array type {unsupported} is outside the BigQuery Storage Read type \
-                     mapping"
-                )));
+            | DataType::Interval(_) => {
+                let data = ArrayData::builder(data_type.clone())
+                    .len(length)
+                    .nulls(nulls)
+                    .add_buffer(self.buffer()?)
+                    .align_buffers(true);
+                make_array(data.build()?)
             }
-        };
-        let validity = self.next_buffer(field)?;
-        let mut builder = ArrayData::builder(data_type.clone()).len(length);
-        for _ in 0..value_buffers {
-            builder = builder.add_buffer(self.next_buffer(field)?);
-        }
-        for child in children {
-            builder = builder.add_child_data(self.decode_array_data(child)?);
-        }
-        build_nullable(builder, field, validity, length, null_count)
-    }
-
-    /// The next field node's `(length, null_count)`. Metadata parsing validated every node and
-    /// buffer already; the checks here and in [`Self::next_buffer`] keep this decoder sound
-    /// without relying on that.
-    fn next_node(&mut self, field: &Field) -> Result<(usize, usize), ArrowError> {
-        let (length, null_count) = self
-            .nodes
-            .get(self.node_index)
-            .ok_or_else(|| ipc_error(format!("field {:?} has no Arrow IPC field node", field.name())))?;
-        self.node_index += 1;
-        usize::try_from(length)
-            .ok()
-            .zip(usize::try_from(null_count).ok())
-            .filter(|(length, null_count)| null_count <= length)
-            .ok_or_else(|| {
-                ipc_error(format!(
-                    "field {:?} has an invalid Arrow IPC field node of length {length} with \
-                     {null_count} nulls",
-                    field.name()
-                ))
-            })
-    }
-
-    fn next_buffer(&mut self, field: &Field) -> Result<Buffer, ArrowError> {
-        let (offset, length) = self.buffers.get(self.buffer_index).ok_or_else(|| {
-            ipc_error(format!(
-                "field {:?} has no Arrow IPC buffer: the record batch declares only {}",
-                field.name(),
-                self.buffers.len()
-            ))
-        })?;
-        self.buffer_index += 1;
-        let Some((start, length)) = usize::try_from(offset)
-            .ok()
-            .zip(usize::try_from(length).ok())
-            .filter(|&(start, length)| start.checked_add(length).is_some_and(|end| end <= self.body.len()))
-        else {
-            return Err(ipc_error(format!(
-                "field {:?} has an Arrow IPC buffer of {length} bytes at {offset}, beyond the \
-                 {}-byte message body",
-                field.name(),
-                self.body.len()
-            )));
-        };
-        let buffer = self.body.slice_with_length(start, length);
-        if !self.lz4_compressed {
-            return Ok(buffer);
-        }
-        decompress_buffer(buffer).map_err(|error| match error {
-            ArrowError::IpcError(message) => ipc_error(format!("field {:?}: {message}", field.name())),
-            other => other,
+            _ => return Err(unsupported("array type", data_type)),
         })
     }
-}
 
-/// Validates and builds one array, naming `field` in every refusal: Arrow's own validation errors
-/// (invalid UTF-8, out-of-range offsets, a wrong null count) do not say which column they are in.
-fn build_nullable(
-    mut builder: ArrayDataBuilder,
-    field: &Field,
-    validity: Buffer,
-    length: usize,
-    null_count: usize,
-) -> Result<ArrayData, ArrowError> {
-    if null_count != 0 {
-        let required = length.div_ceil(8);
-        if validity.len() < required {
-            return Err(ipc_error(format!(
-                "field {:?} has a {}-byte Arrow IPC validity buffer, expected at least {required} bytes for {length} values",
-                field.name(),
-                validity.len()
-            )));
+    /// The next buffer. Buffers have to follow each other in the body, or a small one could be
+    /// decompressed and validated any number of times. Only empty ones may be anywhere.
+    fn buffer(&mut self) -> Result<Buffer, ArrowError> {
+        let (position, length) =
+            pair(self.buffers.next()).ok_or_else(|| malformed("an invalid length or no buffer"))?;
+        let buffer = self.body.try_slice_with_length(position, length);
+        let buffer = buffer.map_err(|_| malformed("buffer outside the body"))?;
+        if length != 0 {
+            if position < self.end {
+                return Err(malformed("overlapping buffers"));
+            }
+            self.end = position + length;
         }
-        builder = builder.null_bit_buffer(Some(validity));
+        if self.lz4_compressed {
+            decompress_buffer(buffer)
+        } else {
+            Ok(buffer)
+        }
     }
-    // `align_buffers` is required: an uncompressed buffer is a zero-copy slice of the protobuf
-    // frame and may be misaligned, and `ScalarBuffer::from` panics on that. It copies only
-    // fixed-width buffers; aligning the whole body instead copies 1.6x the bytes for no time gain
-    // (`benches/ipc.rs` decode-misaligned).
-    builder
-        .null_count(null_count)
-        .align_buffers(true)
-        .build()
-        .map_err(|source| ipc_error(format!("field {:?} holds invalid Arrow data: {source}", field.name())))
+
+    /// The next buffer as the offsets of `length` values. An empty array may leave them out.
+    fn offsets(&mut self, length: usize) -> Result<OffsetBuffer<i32>, ArrowError> {
+        let buffer = self.buffer()?;
+        if length == 0 {
+            return Ok(OffsetBuffer::new_empty());
+        }
+        if buffer.len() / size_of::<i32>() <= length {
+            return Err(malformed("missing offsets"));
+        }
+        // An uncompressed buffer has the alignment that the message happens to have.
+        let aligned = buffer.as_ptr().cast::<i32>().is_aligned();
+        let buffer = if aligned {
+            buffer
+        } else {
+            Buffer::from(buffer.as_slice())
+        };
+        let offsets = ScalarBuffer::<i32>::new(buffer, 0, length + 1);
+        // Arrow only asserts this.
+        if offsets.first().is_some_and(|first| *first < 0) || !offsets.is_sorted() {
+            return Err(malformed("decreasing or negative offsets"));
+        }
+        Ok(OffsetBuffer::new(offsets))
+    }
 }
 
-#[cfg(test)]
-mod tests;
+fn nulls(validity: Buffer, length: usize, null_count: usize) -> Result<NullBuffer, ArrowError> {
+    if validity.len() < length.div_ceil(8) {
+        return Err(malformed("truncated validity"));
+    }
+    let nulls = NullBuffer::new(BooleanBuffer::new(validity, 0, length));
+    if nulls.null_count() != null_count {
+        return Err(malformed("wrong null count"));
+    }
+    Ok(nulls)
+}

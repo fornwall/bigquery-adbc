@@ -24,7 +24,7 @@ use http::{HeaderMap, Request, Response, request};
 use http_body::Frame;
 
 use crate::arrow_ipc_bigquery::reader::{decode_record_batch_message, decode_schema};
-use crate::arrow_ipc_bigquery::writer::{Writer, encode_schema};
+use crate::arrow_ipc_bigquery::writer::{PlannedBatch, encode_schema};
 use crate::lock;
 use crate::runtime::SharedRuntime;
 
@@ -841,12 +841,8 @@ impl http_body::Body for ScriptedBody {
 /// The Arrow IPC messages a Storage Read session and its responses are made of: the schema
 /// message the session declares, then one record batch message per response.
 pub(crate) fn ipc_messages(schema: &Schema, batches: &[RecordBatch]) -> (Vec<u8>, Vec<Vec<u8>>) {
-    let mut writer = Writer::new();
-    let batch_messages = batches
-        .iter()
-        .map(|batch| writer.plan_batch(batch).unwrap().write().unwrap())
-        .collect();
-    (encode_schema(schema).unwrap(), batch_messages)
+    let batches = batches.iter().map(|batch| PlannedBatch::new(batch).unwrap().write());
+    (encode_schema(schema).unwrap(), batches.collect())
 }
 
 /// Counts the rows in one `schema ++ batch` Arrow IPC pair.

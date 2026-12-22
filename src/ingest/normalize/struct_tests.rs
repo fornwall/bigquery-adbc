@@ -11,7 +11,7 @@ use arrow_buffer::{Buffer, NullBuffer};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 
 use super::normalize_rows;
-use crate::arrow_ipc_bigquery::{reader::decode_record_batch_message, writer::Writer};
+use crate::arrow_ipc_bigquery::{reader::decode_record_batch_message, writer::PlannedBatch};
 use crate::test_support::errors::assert_failure;
 
 fn nullable_record(column: ArrayRef) -> StructArray {
@@ -46,7 +46,7 @@ fn normalize_record(record: StructArray, child_type: DataType) -> RecordBatch {
     )]));
     let batch = RecordBatch::try_new(source, vec![Arc::new(record)]).unwrap();
     let normalized = normalize_rows(batch, target, 0).unwrap();
-    let encoded = Writer::new().plan_batch(&normalized).unwrap().write().unwrap();
+    let encoded = PlannedBatch::new(&normalized).unwrap().write();
     let decoded = decode_record_batch_message(&Buffer::from(encoded), normalized.schema()).unwrap();
     assert_eq!(decoded, normalized);
     normalized

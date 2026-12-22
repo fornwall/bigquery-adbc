@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use adbc_core::error::Status;
 use arrow_array::cast::AsArray as _;
-use arrow_array::types::{Float64Type, Int8Type, Int64Type, IntervalMonthDayNanoType};
+use arrow_array::types::{Float64Type, Int8Type, IntervalMonthDayNanoType};
 use arrow_array::{
     Array as _, ArrayRef, BinaryArray, BinaryViewArray, Date32Array, Decimal32Array, DictionaryArray, Float32Array,
     Int8Array, Int64Array, IntervalMonthDayNanoArray, LargeBinaryArray, LargeListViewArray, LargeStringArray,
@@ -19,7 +19,6 @@ use crate::test_support::errors::assert_message;
 /// An encoder with explicit budgets and a fresh Arrow IPC stream state.
 fn limited_encoder(schema: SchemaRef, target: usize, max: usize) -> ChunkEncoder {
     ChunkEncoder {
-        writer: Writer::new(),
         schema,
         target_batch_bytes: target,
         max_batch_bytes: max,
@@ -63,19 +62,6 @@ fn encoded_chunks_release_their_normalized_window() {
         let values = decoded.column(0).as_primitive::<Float64Type>();
         assert!(values.iter().all(|value| value == Some(1.25)));
     }
-}
-
-/// A materialized batch that differs from the size it was admitted at means the size prediction
-/// drifted from the writer, a driver defect, and the message says so.
-#[test]
-fn a_batch_unlike_its_admitted_size_is_a_defect() {
-    let error = admitted_batch_bytes(Ok(vec![0; 64]), 128).unwrap_err();
-    assert_eq!(error.status, Status::Internal);
-    assert_eq!(
-        error.message,
-        "BigQuery ingest Arrow record batch framed size was 64 bytes, predicted 128; this is a \
-         driver defect, report it at https://github.com/fornwall/bigquery-adbc/issues"
-    );
 }
 
 /// A reader that changes its schema mid-stream is unfixable without knowing which schema arrived.
@@ -177,30 +163,6 @@ fn batches_are_split_by_size_without_losing_rows() {
     }
     assert_eq!(round_trip_values, values);
     assert_eq!(round_trip_intervals, intervals);
-}
-
-#[test]
-fn predicts_exact_framed_size_for_varied_batches() {
-    let strings = [0, 1, 7, 63, 64, 65, 127, 128].map(|length| "x".repeat(length));
-    let scalar = RecordBatch::try_from_iter([
-        ("number", Arc::new(Int64Array::from_iter_values(0_i64..8)) as ArrayRef),
-        ("text", Arc::new(StringArray::from_iter_values(strings)) as ArrayRef),
-    ])
-    .unwrap();
-    let lists = ListArray::from_iter_primitive::<Int64Type, _, _>([
-        Some(vec![Some(1_i64), Some(2), Some(3)]),
-        None,
-        Some(Vec::<Option<i64>>::new()),
-        Some(vec![None, Some(4_i64)]),
-    ]);
-    let nested = RecordBatch::try_from_iter([("items", Arc::new(lists) as ArrayRef)]).unwrap();
-
-    for batch in [&scalar, &nested] {
-        let mut writer = Writer::new();
-        let planned = writer.plan_batch(batch).unwrap();
-        let predicted = planned.framed_size();
-        assert_eq!(planned.write().unwrap().len(), predicted);
-    }
 }
 
 #[test]

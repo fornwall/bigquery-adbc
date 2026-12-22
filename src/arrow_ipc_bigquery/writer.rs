@@ -1,560 +1,295 @@
-//! Arrow IPC encoding specialized for BigQuery Storage Write.
-//!
-//! This is not a general Arrow IPC writer. Ingest normalizes every column before it reaches this
-//! module, so the encoder only accepts BigQuery's canonical physical layouts. It emits one
-//! standalone stream message at a time: metadata V5, an eight-byte continuation prefix, 64-byte
-//! alignment, no dictionaries, and no body compression.
+//! Encoding of the schema and record batch messages of Storage Write. Ingest normalizes every column
+//! first, so there is only one layout for each BigQuery type.
 
-use std::mem::size_of;
+use arrow_array::cast::AsArray;
+use arrow_array::{Array, RecordBatch};
+use arrow_buffer::{Buffer, OffsetBuffer};
+use arrow_schema::{ArrowError, DataType, FieldRef, IntervalUnit, Schema, TimeUnit};
+use flatbuffers::{FlatBufferBuilder, ForwardsUOffset, TableFinishedWIPOffset, Vector, WIPOffset};
 
-use arrow_array::RecordBatch;
-use arrow_buffer::Buffer as ArrowBuffer;
-use arrow_data::ArrayData;
-use arrow_schema::{ArrowError, DataType, IntervalUnit, Schema, TimeUnit};
-use flatbuffers::FlatBufferBuilder;
+use super::{CONTINUATION_MARKER, RECORD_BATCH, SCHEMA, slot};
 
-use super::format::{self, FormatError};
-use super::{CONTINUATION_MARKER, ipc_error};
-
+/// The alignment of each buffer in a message.
 const ALIGNMENT: usize = 64;
-const MESSAGE_PREFIX_BYTES: usize = 8;
 
-// Every schema declares little-endian bodies while the body bytes are arrow's native-endian
-// buffers copied verbatim (hence the `_ne_bytes` offset arithmetic below). arrow-rs does not
-// support big-endian targets anyway; this makes such a build fail here rather than mislabel data.
-const _: () = assert!(
-    cfg!(target_endian = "little"),
-    "the BigQuery Arrow IPC writer declares little-endian bodies and copies arrow's native-endian \
-     buffers into them verbatim; a big-endian target would need byte swapping throughout"
-);
+type Builder = FlatBufferBuilder<'static>;
+type TableOffset = WIPOffset<TableFinishedWIPOffset>;
+type Tables = WIPOffset<Vector<'static, ForwardsUOffset<TableFinishedWIPOffset>>>;
 
-/// Reusable metadata scratch for encoding batches from one Storage Write stream.
-#[derive(Default)]
-pub(crate) struct Writer {
-    /// `(length, null_count)` per array, in the order the metadata lists them.
-    nodes: Vec<(i64, i64)>,
-    /// `(offset, length)` per body buffer, each one's bytes coming from the matching source.
-    buffers: Vec<(i64, i64)>,
-    sources: Vec<BodySource>,
-    body_length: usize,
-    metadata_builder: FlatBufferBuilder<'static>,
-}
+// Arrow's buffers are copied as they are into messages that are declared to be little-endian.
+const _: () = assert!(cfg!(target_endian = "little"));
 
-/// A validated record-batch layout whose body has not been materialized yet.
-///
-/// Admission can inspect the exact framed size and discard this value without copying the Arrow
-/// body. Consuming it writes metadata and body directly into one final allocation.
-pub(crate) struct PlannedBatch<'a> {
-    writer: &'a mut Writer,
-    framed_size: usize,
-}
-
-#[derive(Debug)]
-enum BodySource {
-    /// An omitted validity bitmap needs a descriptor but no reference-counted buffer.
-    Empty,
-    /// An already byte-aligned source range.
-    Slice(ArrowBuffer),
-    /// A sliced bitmap whose first bit is not byte aligned.
-    Bitmap {
-        buffer: ArrowBuffer,
-        bit_offset: usize,
-        bit_length: usize,
-    },
-    /// An i32 offsets buffer whose first logical offset must be subtracted.
-    RebasedOffsets { offsets: ArrowBuffer, first: i32 },
-    /// The required single zero offset for an empty variable-width array with no physical offsets.
-    ZeroOffset,
-}
-
-impl Writer {
-    pub(crate) fn new() -> Self {
-        Self::default()
-    }
-
-    /// Validates and exactly sizes a normalized record batch without materializing its body.
-    pub(crate) fn plan_batch(&mut self, batch: &RecordBatch) -> Result<PlannedBatch<'_>, ArrowError> {
-        self.nodes.clear();
-        self.buffers.clear();
-        self.sources.clear();
-        self.body_length = 0;
-        for array in batch.columns() {
-            self.plan_array_data(&array.to_data())?;
-        }
-
-        let row_count = i64::try_from(batch.num_rows())
-            .map_err(|_| ipc_error("Arrow IPC record-batch row count exceeds i64::MAX"))?;
-        let body_length = i64::try_from(self.body_length)
-            .map_err(|_| ipc_error("Arrow IPC record-batch body exceeds i64::MAX bytes"))?;
-        format::encode_record_batch(
-            &mut self.metadata_builder,
-            row_count,
-            &self.nodes,
-            &self.buffers,
-            body_length,
-        );
-        let framed_size = framed_size(self.metadata_builder.finished_data().len(), self.body_length)?;
-
-        Ok(PlannedBatch {
-            writer: self,
-            framed_size,
-        })
-    }
-
-    fn plan_array_data(&mut self, data: &ArrayData) -> Result<(), ArrowError> {
-        let length = i64::try_from(data.len()).map_err(|_| ipc_error("Arrow IPC array length exceeds i64::MAX"))?;
-        let null_count =
-            i64::try_from(data.null_count()).map_err(|_| ipc_error("Arrow IPC array null count exceeds i64::MAX"))?;
-        self.nodes.push((length, null_count));
-        self.plan_validity(data)?;
-
-        match data.data_type() {
-            DataType::Boolean => {
-                let values = one_buffer(data, "Boolean")?;
-                self.plan_bitmap(values, data.offset(), data.len())?;
-            }
-            DataType::Int64
-            | DataType::Float64
-            | DataType::Time64(TimeUnit::Microsecond)
-            | DataType::Timestamp(TimeUnit::Microsecond, _) => {
-                self.plan_fixed_width(data, 8)?;
-            }
-            DataType::Date32 | DataType::Interval(IntervalUnit::YearMonth) => {
-                self.plan_fixed_width(data, 4)?;
-            }
-            DataType::Decimal128(_, _) | DataType::Interval(IntervalUnit::MonthDayNano) => {
-                self.plan_fixed_width(data, 16)?;
-            }
-            DataType::Decimal256(_, _) => self.plan_fixed_width(data, 32)?,
-            DataType::Binary | DataType::Utf8 => self.plan_bytes(data)?,
-            DataType::List(_) => self.plan_list(data)?,
-            DataType::Struct(fields) => {
-                if !data.buffers().is_empty() || data.child_data().len() != fields.len() {
-                    return Err(invalid_layout(
-                        data,
-                        format!(
-                            "expected no value buffers and {} child arrays, found {} buffers and {} children",
-                            fields.len(),
-                            data.buffers().len(),
-                            data.child_data().len()
-                        ),
-                    ));
-                }
-                for child in data.child_data() {
-                    if child.len() != data.len() {
-                        return Err(invalid_layout(
-                            data,
-                            format!(
-                                "child array has {} values but the struct has {}",
-                                child.len(),
-                                data.len()
-                            ),
-                        ));
-                    }
-                    self.plan_array_data(child)?;
-                }
-            }
-            data_type => {
-                return Err(ArrowError::NotYetImplemented(format::noncanonical_type(data_type)));
-            }
-        }
-        Ok(())
-    }
-
-    fn plan_validity(&mut self, data: &ArrayData) -> Result<(), ArrowError> {
-        if data.null_count() == 0 {
-            // IPC still requires the validity buffer descriptor, but its body region may be empty
-            // when the field node proves every value valid.
-            return self.push_source(BodySource::Empty);
-        }
-
-        let nulls = data
-            .nulls()
-            .ok_or_else(|| invalid_layout(data, "nonzero null count without a validity bitmap"))?;
-        let validity = nulls.inner();
-        self.plan_bitmap(validity.inner(), validity.offset(), validity.len())
-    }
-
-    fn plan_fixed_width(&mut self, data: &ArrayData, byte_width: usize) -> Result<(), ArrowError> {
-        let values = one_buffer(data, "fixed-width")?;
-        let byte_offset = data
-            .offset()
-            .checked_mul(byte_width)
-            .ok_or_else(|| ipc_error("Arrow IPC fixed-width buffer offset overflow"))?;
-        let byte_length = data
-            .len()
-            .checked_mul(byte_width)
-            .ok_or_else(|| ipc_error("Arrow IPC fixed-width buffer length overflow"))?;
-        let end = byte_offset
-            .checked_add(byte_length)
-            .ok_or_else(|| ipc_error("Arrow IPC fixed-width buffer range overflow"))?;
-        values.as_slice().get(byte_offset..end).ok_or_else(|| {
-            invalid_layout(
-                data,
-                format!(
-                    "value buffer has {} bytes but slice needs bytes {byte_offset}..{end}",
-                    values.len()
-                ),
-            )
-        })?;
-        self.push_source(BodySource::Slice(values.slice_with_length(byte_offset, byte_length)))
-    }
-
-    fn plan_bytes(&mut self, data: &ArrayData) -> Result<(), ArrowError> {
-        let [offsets, values] = data.buffers() else {
-            return Err(invalid_layout(
-                data,
-                format!(
-                    "expected two buffers (offsets and values), found {}",
-                    data.buffers().len()
-                ),
-            ));
-        };
-        let (range, selected) = offset_range(data, offsets)?;
-        self.plan_rebased_offsets(selected, data, range.start)?;
-        values.as_slice().get(range.clone()).ok_or_else(|| {
-            invalid_layout(
-                data,
-                format!(
-                    "value buffer has {} bytes but offsets select bytes {}..{}",
-                    values.len(),
-                    range.start,
-                    range.end
-                ),
-            )
-        })?;
-        self.push_source(BodySource::Slice(values.slice_with_length(range.start, range.len())))
-    }
-
-    fn plan_list(&mut self, data: &ArrayData) -> Result<(), ArrowError> {
-        let offsets = one_buffer(data, "List offsets")?;
-        let [child] = data.child_data() else {
-            return Err(invalid_layout(
-                data,
-                format!("expected one child array, found {}", data.child_data().len()),
-            ));
-        };
-        let (range, selected) = offset_range(data, offsets)?;
-        if range.end > child.len() {
-            return Err(invalid_layout(
-                data,
-                format!(
-                    "child array has {} values but offsets select values {}..{}",
-                    child.len(),
-                    range.start,
-                    range.end
-                ),
-            ));
-        }
-        self.plan_rebased_offsets(selected, data, range.start)?;
-        if range.start == 0 && range.end == child.len() {
-            return self.plan_array_data(child);
-        }
-        // Bounds were checked above, avoiding ArrayData::slice's panicking error path.
-        let child = child.slice(range.start, range.len());
-        self.plan_array_data(&child)
-    }
-
-    fn plan_rebased_offsets(
-        &mut self,
-        selected: Option<ArrowBuffer>,
-        data: &ArrayData,
-        first: usize,
-    ) -> Result<(), ArrowError> {
-        let Some(selected) = selected else {
-            return self.push_source(BodySource::ZeroOffset);
-        };
-        if first == 0 {
-            return self.push_source(BodySource::Slice(selected));
-        }
-
-        let first = i32::try_from(first).map_err(|_| invalid_layout(data, "first offset exceeds i32::MAX"))?;
-        let (selected_offsets, remainder) = selected.as_slice().as_chunks::<{ size_of::<i32>() }>();
-        if !remainder.is_empty() {
-            return Err(invalid_layout(data, "incomplete i32 offset"));
-        }
-        // A minimum reduction lets LLVM vectorize the validation scan. Since `first` is
-        // nonnegative, every offset at least `first` rebases without overflow or a negative
-        // result. `offset_range` alone checks only the first and last offsets.
-        let minimum = selected_offsets
-            .iter()
-            .map(|bytes| i32::from_ne_bytes(*bytes))
-            .fold(first, i32::min);
-        if minimum < first {
-            return Err(invalid_layout(
-                data,
-                format!("offset {minimum} precedes first offset {first}"),
-            ));
-        }
-        self.push_source(BodySource::RebasedOffsets {
-            offsets: selected,
-            first,
-        })
-    }
-
-    fn plan_bitmap(&mut self, buffer: &ArrowBuffer, bit_offset: usize, bit_length: usize) -> Result<(), ArrowError> {
-        let end = bit_offset
-            .checked_add(bit_length)
-            .ok_or_else(|| ipc_error("Arrow IPC bitmap range overflow"))?;
-        let available_bits = buffer
-            .len()
-            .checked_mul(8)
-            .ok_or_else(|| ipc_error("Arrow IPC bitmap length overflow"))?;
-        if end > available_bits {
-            return Err(ipc_error(format!(
-                "Arrow IPC bitmap has {available_bits} bits but slice needs bits {bit_offset}..{end}"
-            )));
-        }
-        if bit_offset.is_multiple_of(8) {
-            return self.push_source(BodySource::Slice(
-                buffer.slice_with_length(bit_offset / 8, bit_length.div_ceil(8)),
-            ));
-        }
-        self.push_source(BodySource::Bitmap {
-            buffer: buffer.clone(),
-            bit_offset,
-            bit_length,
-        })
-    }
-
-    fn push_source(&mut self, source: BodySource) -> Result<(), ArrowError> {
-        let length = source.len();
-        let offset =
-            i64::try_from(self.body_length).map_err(|_| ipc_error("Arrow IPC body offset exceeds i64::MAX"))?;
-        let encoded_length =
-            i64::try_from(length).map_err(|_| ipc_error("Arrow IPC buffer length exceeds i64::MAX"))?;
-        let padded_length = length
-            .checked_next_multiple_of(ALIGNMENT)
-            .ok_or_else(|| ipc_error("Arrow IPC buffer padded length overflow"))?;
-        self.body_length = self
-            .body_length
-            .checked_add(padded_length)
-            .ok_or_else(|| ipc_error("Arrow IPC body length overflow"))?;
-        self.buffers.push((offset, encoded_length));
-        self.sources.push(source);
-        Ok(())
-    }
-}
-
-impl BodySource {
-    fn len(&self) -> usize {
-        match self {
-            Self::Empty => 0,
-            Self::Slice(buffer) | Self::RebasedOffsets { offsets: buffer, .. } => buffer.len(),
-            Self::Bitmap { bit_length, .. } => bit_length.div_ceil(8),
-            Self::ZeroOffset => size_of::<i32>(),
-        }
-    }
-
-    fn write(&self, output: &mut Vec<u8>) {
-        match self {
-            Self::Empty => {}
-            Self::Slice(buffer) => output.extend_from_slice(buffer.as_slice()),
-            Self::Bitmap {
-                buffer,
-                bit_offset,
-                bit_length,
-            } => {
-                let source = buffer.as_slice();
-                let byte_offset = bit_offset / 8;
-                let shift = bit_offset % 8;
-                let byte_length = bit_length.div_ceil(8);
-                // `plan_bitmap` bounds the whole byte range. Copying it first lets the shift
-                // loop vectorize without checking capacity or growing the vector per byte.
-                let source = source
-                    .get(byte_offset..)
-                    .expect("the planned bitmap starts inside its buffer");
-                let low = source
-                    .get(..byte_length)
-                    .expect("the planned bitmap's bytes fit its buffer");
-                let start = output.len();
-                output.extend_from_slice(low);
-                let destination = output.split_at_mut(start).1;
-                for (byte, high) in destination.iter_mut().zip(source.iter().skip(1)) {
-                    *byte = (*byte >> shift) | (*high << (8 - shift));
-                }
-                // A slice ending in the buffer's last byte has no following byte to combine.
-                if byte_length == source.len()
-                    && let Some(last) = destination.last_mut()
-                {
-                    *last >>= shift;
-                }
-                if !bit_length.is_multiple_of(8)
-                    && let Some(last) = destination.last_mut()
-                {
-                    *last &= (1_u8 << (bit_length % 8)) - 1;
-                }
-            }
-            Self::RebasedOffsets { offsets, first } => {
-                // `plan_rebased_offsets` proved a whole number of offsets, each at least `first`.
-                // Copy once so the rebase loop can vectorize without growing the vector per
-                // offset. The validated subtraction cannot wrap.
-                let start = output.len();
-                output.extend_from_slice(offsets.as_slice());
-                let (offsets, _) = output.split_at_mut(start).1.as_chunks_mut::<{ size_of::<i32>() }>();
-                for bytes in offsets {
-                    *bytes = i32::from_ne_bytes(*bytes).wrapping_sub(*first).to_ne_bytes();
-                }
-            }
-            Self::ZeroOffset => output.extend_from_slice(&0_i32.to_ne_bytes()),
-        }
-    }
-}
-
-impl PlannedBatch<'_> {
-    /// Exact number of bytes the framed record-batch message will occupy.
-    pub(crate) fn framed_size(&self) -> usize {
-        self.framed_size
-    }
-
-    /// Materializes the planned body directly into its final framed message allocation.
-    pub(crate) fn write(self) -> Result<Vec<u8>, ArrowError> {
-        let ipc_message = self.writer.metadata_builder.finished_data();
-        let mut framed = start_framed_message(ipc_message, self.framed_size)?;
-
-        // `PlannedBatch` borrows the writer, so the plan cannot change between planning and here.
-        for (&(_, length), source) in self.writer.buffers.iter().zip(&self.writer.sources) {
-            let before = framed.len();
-            source.write(&mut framed);
-            // Guards `BodySource::len` and `write` disagreeing, which would shift every later
-            // buffer away from the offset the metadata declares.
-            let written = framed.len() - before;
-            if i64::try_from(written).ok() != Some(length) {
-                return Err(ipc_error(format!(
-                    "Arrow IPC body source wrote {written} bytes into a {length}-byte buffer region"
-                )));
-            }
-            // `push_source` sized this padded region with checked arithmetic, and it fits the
-            // reservation, so neither the rounding nor the sum can overflow.
-            framed.resize(before + written.next_multiple_of(ALIGNMENT), 0);
-        }
-        Ok(framed)
-    }
-}
-
-impl Drop for PlannedBatch<'_> {
-    fn drop(&mut self) {
-        // A plan's buffers can retain the whole input batch behind a small slice. Release them
-        // after writing or discarding the plan, keeping the reusable metadata scratch capacity.
-        self.writer.sources.clear();
-    }
-}
-
-/// The framed V5 schema message that opens a stream of `schema`'s batches. A schema message has
-/// no body; record batches go through [`Writer::plan_batch`], which sizes theirs before writing.
 pub(crate) fn encode_schema(schema: &Schema) -> Result<Vec<u8>, ArrowError> {
-    let ipc_message = format::encode_schema(schema).map_err(|source| match source {
-        FormatError::Unsupported(message) => ArrowError::NotYetImplemented(message),
-        FormatError::Invalid(message) | FormatError::Schema(message) => {
-            ipc_error(format!("failed to encode Arrow IPC metadata: {message}"))
-        }
-    })?;
-    start_framed_message(&ipc_message, framed_size(ipc_message.len(), 0)?)
+    let mut builder = Builder::new();
+    let fields = encode_fields(&mut builder, schema.fields())?;
+    let metadata = encode_metadata(&mut builder, schema.metadata());
+    let start = builder.start_table();
+    builder.push_slot_always(slot::SCHEMA_FIELDS, fields);
+    builder.push_slot_always(slot::SCHEMA_METADATA, metadata);
+    let schema = builder.end_table(start);
+    finish_message(&mut builder, SCHEMA, schema, 0);
+    Ok(start_message(builder.finished_data(), 0))
 }
 
-/// Reserves the exact `framed_size` and writes the message prefix and padded metadata.
-fn start_framed_message(ipc_message: &[u8], framed_size: usize) -> Result<Vec<u8>, ArrowError> {
-    let body_start = body_start(ipc_message.len())?;
-    // The prefix states the padded metadata length, as `arrow-ipc` does.
-    let prefix_length = i32::try_from(body_start - MESSAGE_PREFIX_BYTES)
-        .map_err(|_| ipc_error("Arrow IPC metadata exceeds i32::MAX bytes"))?;
-    let mut framed = Vec::new();
-    framed
-        .try_reserve_exact(framed_size)
-        .map_err(|source| ArrowError::MemoryError(format!("failed to allocate Arrow IPC message: {source}")))?;
-    framed.extend_from_slice(&CONTINUATION_MARKER);
-    framed.extend_from_slice(&prefix_length.to_le_bytes());
-    framed.extend_from_slice(ipc_message);
-    framed.resize(body_start, 0);
-    Ok(framed)
+fn encode_fields(builder: &mut Builder, fields: &[FieldRef]) -> Result<Tables, ArrowError> {
+    let fields = fields.iter().map(|field| {
+        let (tag, parameters) = encode_type(builder, field.data_type())?;
+        let children = match field.data_type() {
+            DataType::List(item) => std::slice::from_ref(item),
+            DataType::Struct(fields) => fields,
+            _ => &[],
+        };
+        let children = encode_fields(builder, children)?;
+        let metadata = encode_metadata(builder, field.metadata());
+        let name = builder.create_string(field.name());
+        let start = builder.start_table();
+        builder.push_slot_always(slot::FIELD_NAME, name);
+        builder.push_slot_always(slot::FIELD_NULLABLE, field.is_nullable());
+        builder.push_slot_always(slot::FIELD_TYPE_TYPE, tag);
+        builder.push_slot_always(slot::FIELD_TYPE, parameters);
+        builder.push_slot_always(slot::FIELD_CHILDREN, children);
+        builder.push_slot_always(slot::FIELD_METADATA, metadata);
+        Ok(builder.end_table(start))
+    });
+    let fields = fields.collect::<Result<Vec<_>, ArrowError>>()?;
+    Ok(builder.create_vector(&fields))
 }
 
-fn framed_size(metadata_length: usize, body_length: usize) -> Result<usize, ArrowError> {
-    body_start(metadata_length)?
-        .checked_add(body_length)
-        .ok_or_else(|| ipc_error("Arrow IPC framed message size overflow"))
-}
+/// The tag of a type and the table of its parameters.
+fn encode_type(builder: &mut Builder, data_type: &DataType) -> Result<(u8, TableOffset), ArrowError> {
+    const FIRST: u16 = slot::TYPE_VALUE_0;
+    const SECOND: u16 = slot::TYPE_VALUE_1;
+    const MICROSECOND: i16 = 2;
 
-/// Where a framed message's body starts: after the prefix and the metadata, padded so that the
-/// body is 64-byte aligned.
-fn body_start(metadata_length: usize) -> Result<usize, ArrowError> {
-    metadata_length
-        .checked_add(MESSAGE_PREFIX_BYTES)
-        .and_then(|end| end.checked_next_multiple_of(ALIGNMENT))
-        .ok_or_else(|| ipc_error("Arrow IPC metadata length overflow"))
-}
-
-fn one_buffer<'a>(data: &'a ArrayData, role: &str) -> Result<&'a ArrowBuffer, ArrowError> {
-    let [buffer] = data.buffers() else {
-        return Err(invalid_layout(
-            data,
-            format!("expected one {role} buffer, found {}", data.buffers().len()),
-        ));
+    let timezone = match data_type {
+        DataType::Timestamp(_, Some(timezone)) => Some(builder.create_string(timezone)),
+        _ => None,
     };
-    Ok(buffer)
-}
-
-/// Returns the value or child range the offsets select, with the offsets slice they occupy.
-///
-/// Arrow permits an empty offsets buffer for an empty variable-width array. IPC still requires the
-/// one logical zero offset, which `plan_rebased_offsets` synthesizes when no slice is returned.
-fn offset_range(
-    data: &ArrayData,
-    offsets: &ArrowBuffer,
-) -> Result<(std::ops::Range<usize>, Option<ArrowBuffer>), ArrowError> {
-    if data.is_empty() && offsets.is_empty() {
-        return Ok((0..0, None));
-    }
-    let count = data
-        .len()
-        .checked_add(1)
-        .ok_or_else(|| ipc_error("Arrow IPC offset count overflow"))?;
-    let byte_offset = data
-        .offset()
-        .checked_mul(size_of::<i32>())
-        .ok_or_else(|| ipc_error("Arrow IPC offset-buffer start overflow"))?;
-    let byte_length = count
-        .checked_mul(size_of::<i32>())
-        .ok_or_else(|| ipc_error("Arrow IPC offset-buffer length overflow"))?;
-    let byte_end = byte_offset
-        .checked_add(byte_length)
-        .ok_or_else(|| ipc_error("Arrow IPC offset-buffer range overflow"))?;
-    let selected = offsets.as_slice().get(byte_offset..byte_end).ok_or_else(|| {
-        invalid_layout(
-            data,
-            format!(
-                "offset buffer has {} bytes but slice needs bytes {byte_offset}..{byte_end}",
-                offsets.len()
-            ),
-        )
-    })?;
-    let first = selected
-        .first_chunk::<{ size_of::<i32>() }>()
-        .map(|bytes| i32::from_ne_bytes(*bytes))
-        .ok_or_else(|| invalid_layout(data, "offset buffer has no first offset"))?;
-    let last = selected
-        .last_chunk::<{ size_of::<i32>() }>()
-        .map(|bytes| i32::from_ne_bytes(*bytes))
-        .ok_or_else(|| invalid_layout(data, "offset buffer has no last offset"))?;
-    let start =
-        usize::try_from(first).map_err(|_| invalid_layout(data, format!("first offset is negative ({first})")))?;
-    let end = usize::try_from(last).map_err(|_| invalid_layout(data, format!("last offset is negative ({last})")))?;
-    if end < start {
-        return Err(invalid_layout(
-            data,
-            format!("last offset {last} precedes first offset {first}"),
-        ));
-    }
-    Ok((start..end, Some(offsets.slice_with_length(byte_offset, byte_length))))
+    let start = builder.start_table();
+    let tag = match data_type {
+        DataType::Int64 => {
+            builder.push_slot_always(FIRST, 64_i32);
+            builder.push_slot_always(SECOND, true);
+            2
+        }
+        DataType::Float64 => {
+            builder.push_slot_always(FIRST, 2_i16);
+            3
+        }
+        DataType::Binary => 4,
+        DataType::Utf8 => 5,
+        DataType::Boolean => 6,
+        DataType::Decimal128(precision, scale) | DataType::Decimal256(precision, scale) => {
+            let width = if matches!(data_type, DataType::Decimal128(..)) {
+                128
+            } else {
+                256
+            };
+            builder.push_slot_always(FIRST, i32::from(*precision));
+            builder.push_slot_always(SECOND, i32::from(*scale));
+            builder.push_slot_always(slot::TYPE_VALUE_2, width);
+            7
+        }
+        DataType::Date32 => {
+            builder.push_slot_always(FIRST, 0_i16);
+            8
+        }
+        DataType::Time64(TimeUnit::Microsecond) => {
+            builder.push_slot_always(FIRST, MICROSECOND);
+            builder.push_slot_always(SECOND, 64_i32);
+            9
+        }
+        DataType::Timestamp(TimeUnit::Microsecond, _) => {
+            builder.push_slot_always(FIRST, MICROSECOND);
+            if let Some(timezone) = timezone {
+                builder.push_slot_always(SECOND, timezone);
+            }
+            10
+        }
+        DataType::Interval(IntervalUnit::YearMonth) => {
+            builder.push_slot_always(FIRST, 0_i16);
+            11
+        }
+        DataType::Interval(IntervalUnit::MonthDayNano) => {
+            builder.push_slot_always(FIRST, 2_i16);
+            11
+        }
+        DataType::List(_) => 12,
+        DataType::Struct(_) => 13,
+        other => return Err(noncanonical_type(other)),
+    };
+    Ok((tag, builder.end_table(start)))
 }
 
 #[cold]
-fn invalid_layout(data: &ArrayData, detail: impl std::fmt::Display) -> ArrowError {
-    ArrowError::InvalidArgumentError(format!(
-        "invalid {} array layout for BigQuery Arrow IPC: {detail}",
-        data.data_type()
+fn noncanonical_type(data_type: &DataType) -> ArrowError {
+    ArrowError::NotYetImplemented(format!(
+        "Arrow IPC encoding of noncanonical BigQuery ingest type {data_type}"
     ))
 }
 
-#[cfg(test)]
-mod tests;
+fn encode_metadata(builder: &mut Builder, metadata: &arrow_schema::Metadata) -> Tables {
+    let entries = metadata.iter().map(|(key, value)| {
+        let key = builder.create_string(key);
+        let value = builder.create_string(value);
+        let start = builder.start_table();
+        builder.push_slot_always(slot::KEY_VALUE_KEY, key);
+        builder.push_slot_always(slot::KEY_VALUE_VALUE, value);
+        builder.end_table(start)
+    });
+    let entries: Vec<_> = entries.collect();
+    builder.create_vector(&entries)
+}
+
+fn finish_message(builder: &mut Builder, header_type: u8, header: TableOffset, body_length: i64) {
+    let start = builder.start_table();
+    builder.push_slot_always(slot::MESSAGE_VERSION, 4_i16);
+    builder.push_slot_always(slot::MESSAGE_HEADER_TYPE, header_type);
+    builder.push_slot_always(slot::MESSAGE_HEADER, header);
+    builder.push_slot_always(slot::MESSAGE_BODY_LENGTH, body_length);
+    let message = builder.end_table(start);
+    builder.finish_minimal(message);
+}
+
+/// A message with its metadata, and room for the body that has to follow.
+fn start_message(metadata: &[u8], body_length: usize) -> Vec<u8> {
+    let length = body_start(metadata) - size_of::<[u32; 2]>();
+    let length = u32::try_from(length).expect("a FlatBuffer has less than 2 GiB");
+    let mut message = Vec::with_capacity(body_start(metadata) + body_length);
+    message.extend_from_slice(&CONTINUATION_MARKER);
+    message.extend_from_slice(&length.to_le_bytes());
+    message.extend_from_slice(metadata);
+    message.resize(body_start(metadata), 0);
+    message
+}
+
+fn body_start(metadata: &[u8]) -> usize {
+    (size_of::<[u32; 2]>() + metadata.len()).next_multiple_of(ALIGNMENT)
+}
+
+/// A record batch message whose body has not been copied yet, so that one that turns out to be too
+/// large costs little.
+pub(crate) struct PlannedBatch {
+    /// The length and the null count of each array.
+    nodes: Vec<[usize; 2]>,
+    /// The position and the length of each buffer.
+    regions: Vec<[usize; 2]>,
+    buffers: Vec<Buffer>,
+    body_length: usize,
+    metadata: Builder,
+}
+
+impl PlannedBatch {
+    pub(crate) fn new(batch: &RecordBatch) -> Result<Self, ArrowError> {
+        let mut plan = Self {
+            nodes: Vec::new(),
+            regions: Vec::new(),
+            buffers: Vec::new(),
+            body_length: 0,
+            metadata: Builder::new(),
+        };
+        for column in batch.columns() {
+            plan.push_array(column.as_ref())?;
+        }
+        let builder = &mut plan.metadata;
+        let nodes = encode_pairs(builder, &plan.nodes);
+        let regions = encode_pairs(builder, &plan.regions);
+        let start = builder.start_table();
+        builder.push_slot_always(slot::RECORD_LENGTH, int64(batch.num_rows()));
+        builder.push_slot_always(slot::RECORD_NODES, nodes);
+        builder.push_slot_always(slot::RECORD_BUFFERS, regions);
+        let batch = builder.end_table(start);
+        finish_message(builder, RECORD_BATCH, batch, int64(plan.body_length));
+        Ok(plan)
+    }
+
+    /// The length of the message that [`Self::write`] results in.
+    pub(crate) fn framed_size(&self) -> usize {
+        body_start(self.metadata.finished_data()) + self.body_length
+    }
+
+    pub(crate) fn write(&self) -> Vec<u8> {
+        let mut message = start_message(self.metadata.finished_data(), self.body_length);
+        for buffer in &self.buffers {
+            message.extend_from_slice(buffer);
+            message.resize(message.len().next_multiple_of(ALIGNMENT), 0);
+        }
+        message
+    }
+
+    fn push_array(&mut self, array: &dyn Array) -> Result<(), ArrowError> {
+        self.nodes.push([array.len(), array.null_count()]);
+        // Without nulls the buffer is empty, but it is still listed.
+        let nulls = array.nulls().filter(|nulls| nulls.null_count() != 0);
+        self.push_buffer(nulls.map_or_else(Buffer::default, |nulls| nulls.inner().sliced()));
+        match array.data_type() {
+            DataType::Boolean => self.push_buffer(array.as_boolean().values().sliced()),
+            DataType::Binary => {
+                let array = array.as_binary::<i32>();
+                self.push_bytes(array.offsets(), array.values());
+            }
+            DataType::Utf8 => {
+                let array = array.as_string::<i32>();
+                self.push_bytes(array.offsets(), array.values());
+            }
+            DataType::List(_) => {
+                let array = array.as_list::<i32>();
+                let (start, length) = self.push_offsets(array.offsets());
+                self.push_array(&array.values().slice(start, length))?;
+            }
+            DataType::Struct(_) => {
+                for column in array.as_struct().columns() {
+                    self.push_array(column)?;
+                }
+            }
+            DataType::Int64
+            | DataType::Float64
+            | DataType::Date32
+            | DataType::Time64(TimeUnit::Microsecond)
+            | DataType::Timestamp(TimeUnit::Microsecond, _)
+            | DataType::Decimal128(..)
+            | DataType::Decimal256(..)
+            | DataType::Interval(IntervalUnit::YearMonth | IntervalUnit::MonthDayNano) => {
+                let data = array.to_data();
+                let width = array.data_type().primitive_width().unwrap_or_default();
+                for values in data.buffers() {
+                    self.push_buffer(values.slice_with_length(data.offset() * width, data.len() * width));
+                }
+            }
+            other => return Err(noncanonical_type(other)),
+        }
+        Ok(())
+    }
+
+    fn push_bytes(&mut self, offsets: &OffsetBuffer<i32>, values: &Buffer) {
+        let (start, length) = self.push_offsets(offsets);
+        self.push_buffer(values.slice_with_length(start, length));
+    }
+
+    /// Adds offsets that start at 0, and returns the range of the values that `offsets` are of.
+    fn push_offsets(&mut self, offsets: &OffsetBuffer<i32>) -> (usize, usize) {
+        let (first, last) = (offsets.first(), offsets.last());
+        self.push_buffer(offsets.clone().subtract(first).into_inner().into_inner());
+        let position = |offset| usize::try_from(offset).expect("an offset is not negative");
+        (position(first), position(last) - position(first))
+    }
+
+    fn push_buffer(&mut self, buffer: Buffer) {
+        self.regions.push([self.body_length, buffer.len()]);
+        self.body_length += buffer.len().next_multiple_of(ALIGNMENT);
+        self.buffers.push(buffer);
+    }
+}
+
+/// Encodes nodes or regions, which are structs of two 64-bit integers.
+fn encode_pairs(builder: &mut Builder, pairs: &[[usize; 2]]) -> WIPOffset<Vector<'static, i64>> {
+    builder.start_vector::<i64>(2 * pairs.len());
+    for value in pairs.as_flattened().iter().rev() {
+        builder.push(int64(*value));
+    }
+    builder.end_vector(pairs.len())
+}
+
+fn int64(value: usize) -> i64 {
+    i64::try_from(value).expect("a length in memory fits into 64 bits")
+}

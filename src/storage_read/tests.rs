@@ -617,7 +617,7 @@ mod mock_reads {
                     panic!("malformed IPC must remain an error");
                 };
                 assert_eq!(failure.status, Status::InvalidData);
-                assert!(failure.message.contains("truncated Arrow IPC message prefix"));
+                assert!(failure.message.contains("malformed Arrow IPC message: truncated"));
             }
             // Both decisions precede reading rows; the completed query remains available to REST.
             assert!(mock.read_offsets().is_empty());
