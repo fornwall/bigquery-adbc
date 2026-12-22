@@ -70,6 +70,9 @@ def test_native_assets_of_a_wheel(tmp_path: Path, tag: str, platform: str, manif
     with zipfile.ZipFile(wheel, "w") as archive:
         archive.writestr(f"bigquery_adbc/{filename}", b"library")
         archive.writestr("bigquery_adbc/__init__.py", b"")
+        # The tools that repair a wheel add entries for its directories.
+        for directory in ("", "licenses/"):
+            archive.writestr(f"bigquery_adbc-1.2.3.dist-info/licenses/{directory}", b"")
         for name in licenses:
             archive.writestr(f"bigquery_adbc-1.2.3.dist-info/licenses/{name}", name)
     command = [sys.executable, ROOT / "tools/package_native.py", wheel, "--output-dir", tmp_path / "out"]

@@ -68,6 +68,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - dbt: the installer prints errors to standard error.
 - Patched dbt is built from dbt main at `29aea7609f`, and with the latest versions of its
   dependencies.
+- Native archives for Linux and macOS unpack into directories that can be opened. Only root could open
+  them, and the macOS archive did not unpack completely.
 - The license notices no longer list optional dependencies that the driver does not use.
 
 ## [0.9.0] - 2026-12-10

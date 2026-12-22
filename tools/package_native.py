@@ -63,7 +63,8 @@ def wheel_contents(wheel: Path) -> tuple[Path, bytes, dict[str, bytes]]:
     """Return the library's name and bytes, and the license files by path."""
 
     with zipfile.ZipFile(wheel) as archive:
-        names = archive.namelist()
+        # Without directories, which would get the permissions of a file and could not be opened.
+        names = [name for name in archive.namelist() if not name.endswith("/")]
         [library] = [name for name in names if re.fullmatch(r"bigquery_adbc/[^/]+\.(so|dylib|dll)", name)]
         licenses = {
             name.partition(".dist-info/licenses/")[2]: archive.read(name)
