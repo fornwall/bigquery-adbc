@@ -115,28 +115,12 @@ fn malformed_response_fields_do_not_echo_values() {
         let failure = QueryResponse::decode(body.as_bytes(), "query response").unwrap_err();
         assert_eq!(failure.status, Status::InvalidData);
         assert!(
-            failure
-                .message
-                .starts_with("failed to decode query response: unexpected JSON structure at line 1 column "),
+            failure.message.starts_with("failed to decode query response: "),
             "{}",
             failure.message,
         );
         assert_message_omits(&failure, &[secret]);
     }
-}
-
-/// The body is validated as UTF-8 up front, so a bad byte is still rejected as invalid data.
-#[test]
-fn a_response_that_is_not_utf8_is_invalid_data() {
-    let failure = QueryResponse::decode(b"{\"statementType\":\"\xff\"}", "query response").unwrap_err();
-    assert_eq!(failure.status, Status::InvalidData);
-    assert!(
-        failure
-            .message
-            .starts_with("failed to decode query response: the response is not UTF-8"),
-        "{}",
-        failure.message
-    );
 }
 
 /// Only `errorResult` marks a job failed (`errors` may hold warnings alone), and it is put first,

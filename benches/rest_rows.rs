@@ -90,6 +90,6 @@ fn run_page(name: &str, row_count: usize, columns: &[Column]) {
     // Production runs the two stages on different threads, so they are timed separately.
     run_case(&format!("{name}/decode"), row_count, || (), |()| decode());
     run_case(&format!("{name}/convert"), row_count, decode, |rows| {
-        rest_convert_rows(rows, schema.clone()).expect("the benchmark rows convert")
+        rest_convert_rows(&rows, &schema).expect("the benchmark rows convert")
     });
 }

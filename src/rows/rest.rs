@@ -1,412 +1,392 @@
-//! Compact positional representation of BigQuery's REST result-row wire format.
+//! The rows of a query response, read from JSON.
 //!
-//! BigQuery sends a row as `{ "f": [{ "v": ... }] }`. A nested record repeats the `f`
-//! envelope and a repeated value is an array of `v`-wrapped cells. Values stay positional, which
-//! is cheaper than name-keyed maps.
+//! BigQuery sends a row as `{"f":[{"v":...}]}`. A nested record repeats the `f` envelope, and an
+//! array holds `v` envelopes. Rows are most of a large response, and this reader is several times
+//! faster than serde_json, which is compiled for size like the driver.
 
-use std::cell::Cell as StateCell;
+use std::borrow::Cow;
 use std::fmt;
 
-use serde::Deserialize;
-use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use crate::pipeline::BATCH_SIZE;
 
-/// The `rows` array of one REST result page.
-///
-/// Decoded as a whole so one row's cell count sizes the next row's vector: every row has the
-/// schema's width, and serde_json's `SeqAccess::size_hint` is always `None`, so an unsized vector
-/// would regrow on every row.
-#[derive(Debug, Default, PartialEq)]
-pub(crate) struct RestRows(pub(crate) Vec<RestRow>);
-
-/// One BigQuery REST result row, with cells in result-schema order.
-#[derive(Debug, PartialEq)]
-pub(crate) struct RestRow {
-    pub(crate) cells: Vec<RestValue>,
+/// At most [`BATCH_SIZE`] rows of a response, whose values share three allocations.
+#[derive(Debug, Default)]
+pub(crate) struct RestRows {
+    /// One [`Cell::Record`] for each row.
+    pub(super) rows: Vec<Cell>,
+    cells: Vec<Cell>,
+    text: Vec<u8>,
 }
 
-impl RestRow {
-    /// Heap allocations owned by this row, including spare cell and nested-value capacity.
-    /// The row itself is stored in its batch's separately charged vector.
-    pub(crate) fn allocated_bytes(&self) -> usize {
-        allocated_value_bytes(&self.cells)
-    }
-}
-
-fn allocated_value_bytes(values: &Vec<RestValue>) -> usize {
-    values.iter().fold(
-        values.capacity().saturating_mul(size_of::<RestValue>()),
-        |bytes, value| {
-            bytes.saturating_add(match value {
-                RestValue::String(value) => value.capacity(),
-                RestValue::Repeated(values) | RestValue::Record(values) => allocated_value_bytes(values),
-                _ => 0,
-            })
-        },
-    )
-}
-
-/// A value after removing only BigQuery's `f` and `v` envelopes.
-///
-/// Scalars retain their JSON primitive shape so malformed-but-decodable responses are diagnosed
-/// against the result schema. Records and arrays own only values: field names already live in the
-/// schema.
-#[derive(Debug, PartialEq)]
-pub(crate) enum RestValue {
+/// A value without its envelope. Its text or cells are in the [`RestRows`] that holds it.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Cell {
     Null,
-    String(String),
-    // BigQuery spells even integers, booleans and temporal values as JSON strings, so most cells
-    // are short enough to live in the enum's own 32 bytes rather than in a heap allocation.
-    ShortString { bytes: [u8; INLINE_CAPACITY], length: u8 },
-    Boolean(bool),
-    Integer(i64),
-    Unsigned(u64),
-    Float(f64),
-    Repeated(Vec<Self>),
-    Record(Vec<Self>),
+    /// The contents of a string, or a number or boolean as it was sent.
+    Text(Span),
+    Array(Span),
+    Record(Span),
 }
 
-/// The longest string [`RestValue::ShortString`] holds: the enum's 32 bytes (set by `String` and
-/// `Vec`) minus the tag and the length. That covers a microsecond DATETIME (26 bytes), a
-/// `RANGE<DATE>` literal (24), and every INT64 and integer TIMESTAMP.
-const INLINE_CAPACITY: usize = 30;
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Span {
+    pub(super) start: usize,
+    pub(super) end: usize,
+}
 
-impl RestValue {
-    fn string(value: &str) -> Self {
-        let mut bytes = [0; INLINE_CAPACITY];
-        if let Some(target) = bytes.get_mut(..value.len()) {
-            target.copy_from_slice(value.as_bytes());
-            Self::ShortString {
-                bytes,
-                length: u8::try_from(value.len()).expect("an inline string fits a u8 length"),
-            }
-        } else {
-            Self::String(value.to_owned())
+impl RestRows {
+    pub(crate) fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub(super) fn cells(&self, span: Span) -> &[Cell] {
+        self.cells.get(span.start..span.end).unwrap_or_default()
+    }
+
+    pub(super) fn text(&self, span: Span) -> &[u8] {
+        self.text.get(span.start..span.end).unwrap_or_default()
+    }
+
+    /// The heap memory the rows hold.
+    pub(crate) fn allocated_bytes(&self) -> usize {
+        (self.rows.capacity() + self.cells.capacity()) * size_of::<Cell>() + self.text.capacity()
+    }
+}
+
+/// Where the rows of a response stop being what BigQuery sends. It never quotes a value.
+#[derive(Debug)]
+pub(crate) struct MalformedRows {
+    expected: &'static str,
+    at: usize,
+}
+
+impl fmt::Display for MalformedRows {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "expected {} at byte {}", self.expected, self.at)
+    }
+}
+
+type Result<T> = std::result::Result<T, MalformedRows>;
+
+/// Reads the `rows` member of a query response, and returns the response without it for serde_json.
+///
+/// Whatever keeps this from finding the rows is an error: serde_json might accept the response, and
+/// its rows would be lost.
+pub(crate) fn take_rows(response: &[u8]) -> Result<(Vec<RestRows>, Cow<'_, [u8]>)> {
+    let mut reader = Reader::new(response);
+    if !reader.enter(b"rows")? {
+        return Ok((Vec::new(), response.into()));
+    }
+    let start = reader.at;
+    let rows = reader.rows()?;
+    let (before, after) = (response.get(..start), response.get(reader.at..));
+    Ok((
+        rows,
+        [before.unwrap_or_default(), b"null", after.unwrap_or_default()]
+            .concat()
+            .into(),
+    ))
+}
+
+/// Reads a JSON array of rows.
+#[cfg(any(test, feature = "internals"))]
+pub(crate) fn read_rows(json: &[u8]) -> Result<Vec<RestRows>> {
+    Reader::new(json).rows()
+}
+
+struct Reader<'a> {
+    json: &'a [u8],
+    at: usize,
+    /// The rows read since the last full batch.
+    batch: RestRows,
+    /// The cells of the arrays and records that are still open, the innermost last.
+    open: Vec<Cell>,
+    depth: usize,
+}
+
+/// More levels of JSON than a schema of `MAX_SCHEMA_NESTING_DEPTH` levels allows a value.
+const MAX_DEPTH: usize = 128;
+
+impl<'a> Reader<'a> {
+    fn new(json: &'a [u8]) -> Self {
+        Self {
+            json,
+            at: 0,
+            batch: RestRows::default(),
+            open: Vec::new(),
+            depth: 0,
         }
     }
 
-    /// The cell's text as raw bytes, without the UTF-8 check [`Self::as_str`] repeats.
-    ///
-    /// Both variants were copied from a `&str`, so the bytes are valid; a STRING column checks
-    /// its bytes once for the whole column instead.
-    pub(crate) fn as_bytes(&self) -> Option<&[u8]> {
-        match self {
-            Self::String(value) => Some(value.as_bytes()),
-            Self::ShortString { bytes, length } => bytes.get(..usize::from(*length)),
+    fn rows(&mut self) -> Result<Vec<RestRows>> {
+        let mut batches = Vec::new();
+        self.expect(b'[', "an array of rows")?;
+        if self.accept(b']') {
+            return Ok(batches);
+        }
+        loop {
+            let row = self.record()?;
+            self.batch.rows.push(row);
+            let last = !self.accept(b',');
+            if last || self.batch.len() == BATCH_SIZE {
+                batches.push(std::mem::take(&mut self.batch));
+            }
+            if last {
+                self.expect(b']', "a comma or the end of the rows")?;
+                return Ok(batches);
+            }
+        }
+    }
+
+    fn record(&mut self) -> Result<Cell> {
+        self.envelope(b'f', Self::cells).map(Cell::Record)
+    }
+
+    fn cell(&mut self) -> Result<Cell> {
+        self.envelope(b'v', |reader| match reader.peek() {
+            Some(b'"') => reader.string().map(Cell::Text),
+            Some(b'[') => reader.cells().map(Cell::Array),
+            Some(b'{') => reader.record(),
+            _ => reader.literal(),
+        })
+    }
+
+    /// Reads an array of cells.
+    fn cells(&mut self) -> Result<Span> {
+        self.expect(b'[', "an array of cells")?;
+        if self.depth == MAX_DEPTH {
+            return self.fail("less nesting");
+        }
+        self.depth += 1;
+        let first = self.open.len();
+        if !self.accept(b']') {
+            loop {
+                let cell = self.cell()?;
+                self.open.push(cell);
+                if !self.accept(b',') {
+                    break;
+                }
+            }
+            self.expect(b']', "a comma or the end of the cells")?;
+        }
+        self.depth -= 1;
+        let start = self.batch.cells.len();
+        let cells = self.open.get(first..).unwrap_or_default();
+        self.batch.cells.extend_from_slice(cells);
+        self.open.truncate(first);
+        let end = self.batch.cells.len();
+        Ok(Span { start, end })
+    }
+
+    /// Reads an object for its member `name`.
+    fn envelope<T>(&mut self, name: u8, value: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        // How BigQuery sends every envelope.
+        if self.rest().first_chunk() == Some(&[b'{', b'"', name, b'"', b':']) {
+            self.at += 5;
+        } else if !self.enter(&[name])? {
+            return self.fail("an object with a member `f` or `v`");
+        }
+        let value = value(self)?;
+        while !self.accept(b'}') {
+            self.expect(b',', "a comma or the end of an object")?;
+            self.name()?;
+            self.skip()?;
+        }
+        Ok(value)
+    }
+
+    /// Moves to the value of an object's member `name`, or past the object if it has none.
+    fn enter(&mut self, name: &[u8]) -> Result<bool> {
+        self.expect(b'{', "an object")?;
+        if self.accept(b'}') {
+            return Ok(false);
+        }
+        loop {
+            if self.name()? == name {
+                return Ok(true);
+            }
+            self.skip()?;
+            if self.accept(b'}') {
+                return Ok(false);
+            }
+            self.expect(b',', "a comma or the end of an object")?;
+        }
+    }
+
+    /// Reads a member's name and its colon.
+    fn name(&mut self) -> Result<Vec<u8>> {
+        if self.peek() != Some(b'"') {
+            return self.fail("a member's name");
+        }
+        let start = self.batch.text.len();
+        self.string()?;
+        let name = self.batch.text.split_off(start);
+        self.expect(b':', "a colon")?;
+        Ok(name)
+    }
+
+    /// Skips a value, without checking more than its strings and that its brackets are balanced.
+    fn skip(&mut self) -> Result<()> {
+        let kept = self.batch.text.len();
+        let mut depth = 0_usize;
+        loop {
+            match self.peek() {
+                Some(b'"') => {
+                    self.string()?;
+                }
+                Some(b'{' | b'[') => {
+                    depth += 1;
+                    self.at += 1;
+                }
+                Some(b'}' | b']') if depth > 0 => {
+                    depth -= 1;
+                    self.at += 1;
+                }
+                Some(b',' | b':') if depth > 0 => self.at += 1,
+                _ => {
+                    self.literal()?;
+                }
+            }
+            self.batch.text.truncate(kept);
+            if depth == 0 {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Reads a `null`, a number or a boolean. BigQuery sends all values except NULL as strings.
+    fn literal(&mut self) -> Result<Cell> {
+        let rest = self.rest();
+        let length = rest
+            .iter()
+            .position(|byte| !matches!(byte, b'0'..=b'9' | b'+' | b'-' | b'.' | b'a'..=b'z' | b'E'))
+            .unwrap_or(rest.len());
+        let literal = rest.get(..length).unwrap_or_default();
+        let cell = match literal {
+            b"null" => Cell::Null,
+            b"true" | b"false" | [b'-' | b'0'..=b'9', ..] => {
+                let start = self.batch.text.len();
+                self.batch.text.extend_from_slice(literal);
+                let end = self.batch.text.len();
+                Cell::Text(Span { start, end })
+            }
+            _ => return self.fail("a JSON value"),
+        };
+        self.at += length;
+        Ok(cell)
+    }
+
+    /// Reads the string at the cursor.
+    fn string(&mut self) -> Result<Span> {
+        let start = self.batch.text.len();
+        self.at += 1;
+        loop {
+            let rest = self.rest();
+            let (plain, rest) = rest.split_at(plain_length(rest));
+            self.batch.text.extend_from_slice(plain);
+            self.at += plain.len();
+            match rest.first() {
+                Some(b'"') => {
+                    self.at += 1;
+                    let end = self.batch.text.len();
+                    return Ok(Span { start, end });
+                }
+                Some(_) => self.escape()?,
+                None => return self.fail("the end of a string"),
+            }
+        }
+    }
+
+    /// Reads the escape sequence at the cursor into the text.
+    fn escape(&mut self) -> Result<()> {
+        let sequence = self.rest();
+        let (character, length) = match sequence {
+            [_, b'u', ..] => match self.utf16_escape() {
+                Some(escape) => escape,
+                None => return self.fail("a Unicode escape"),
+            },
+            [_, byte @ (b'"' | b'\\' | b'/'), ..] => (char::from(*byte), 2),
+            [_, b'n', ..] => ('\n', 2),
+            [_, b't', ..] => ('\t', 2),
+            [_, b'r', ..] => ('\r', 2),
+            [_, b'b', ..] => ('\u{8}', 2),
+            [_, b'f', ..] => ('\u{c}', 2),
+            _ => return self.fail("an escape sequence"),
+        };
+        let mut encoded = [0; 4];
+        self.batch
+            .text
+            .extend_from_slice(character.encode_utf8(&mut encoded).as_bytes());
+        self.at += length;
+        Ok(())
+    }
+
+    /// The character that `\uXXXX`, or a surrogate pair of them, stands for, and their length.
+    fn utf16_escape(&self) -> Option<(char, usize)> {
+        let unit = |escape: &[u8]| match escape {
+            [b'\\', b'u', digits @ ..] => digits.first_chunk::<4>()?.iter().try_fold(0_u16, |unit, &digit| {
+                Some(unit << 4 | u16::try_from(char::from(digit).to_digit(16)?).ok()?)
+            }),
             _ => None,
+        };
+        let escapes = self.rest();
+        let first = unit(escapes)?;
+        if let Some(character) = char::from_u32(first.into()) {
+            return Some((character, 6));
         }
+        let pair = [first, unit(escapes.get(6..)?)?];
+        Some((char::decode_utf16(pair).next()?.ok()?, 12))
     }
 
-    pub(crate) fn as_str(&self) -> Option<&str> {
-        match self {
-            Self::String(value) => Some(value),
-            // The inline bytes were copied from a `&str`, so the check cannot fail.
-            Self::ShortString { .. } => {
-                Some(std::str::from_utf8(self.as_bytes()?).expect("inline strings copy a complete UTF-8 string"))
-            }
-            _ => None,
-        }
+    fn rest(&self) -> &'a [u8] {
+        self.json.get(self.at..).unwrap_or_default()
     }
 
-    pub(crate) const fn is_null(&self) -> bool {
-        matches!(self, Self::Null)
-    }
-
-    pub(crate) const fn kind(&self) -> &'static str {
-        match self {
-            Self::Null => "null",
-            Self::String(_) | Self::ShortString { .. } => "a string",
-            Self::Boolean(_) => "a boolean",
-            Self::Integer(_) | Self::Unsigned(_) | Self::Float(_) => "a number",
-            Self::Repeated(_) => "an array",
-            Self::Record(_) => "an object",
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for RestRows {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        // `deserialize_any`, not `deserialize_seq`: for a non-array, serde_json's
-        // `deserialize_seq` builds an `Unexpected` that echoes the value, which the visitors below
-        // exist to prevent.
-        deserializer.deserialize_any(RowsVisitor)
-    }
-}
-
-impl<'de> Deserialize<'de> for RestValue {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        deserializer.deserialize_any(ValueVisitor)
-    }
-}
-
-/// Override serde's shape errors because its default visitor includes a string's contents in an
-/// `Unexpected::Str`, while result cell values may contain sensitive or unbounded data.
-///
-/// With a message alone it covers every shape for a visitor that decodes only a map; the
-/// `@non_seq` form omits `visit_seq` for a visitor that decodes sequences itself.
-macro_rules! wrong_shape_methods {
-    ($message:literal) => {
-        wrong_shape_methods!(@non_seq $message);
-
-        fn visit_seq<A: SeqAccess<'de>>(self, _sequence: A) -> Result<Self::Value, A::Error> {
-            Err(de::Error::custom($message))
-        }
-    };
-    (@non_seq $message:literal) => {
-        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-            Err(E::custom($message))
-        }
-
-        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-            Err(E::custom($message))
-        }
-
-        fn visit_bool<E: de::Error>(self, _value: bool) -> Result<Self::Value, E> {
-            Err(E::custom($message))
-        }
-
-        fn visit_i64<E: de::Error>(self, _value: i64) -> Result<Self::Value, E> {
-            Err(E::custom($message))
-        }
-
-        fn visit_u64<E: de::Error>(self, _value: u64) -> Result<Self::Value, E> {
-            Err(E::custom($message))
-        }
-
-        fn visit_f64<E: de::Error>(self, _value: f64) -> Result<Self::Value, E> {
-            Err(E::custom($message))
-        }
-
-        fn visit_str<E: de::Error>(self, _value: &str) -> Result<Self::Value, E> {
-            Err(E::custom($message))
-        }
-    };
-}
-
-/// Drives a nested visitor through `deserialize_any`, for the reason [`RestRows`] does.
-struct AnyShape<V>(V);
-
-impl<'de, V: Visitor<'de>> DeserializeSeed<'de> for AnyShape<V> {
-    type Value = V::Value;
-
-    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        deserializer.deserialize_any(self.0)
-    }
-}
-
-struct RowsVisitor;
-
-impl<'de> Visitor<'de> for RowsVisitor {
-    type Value = RestRows;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a BigQuery REST result row array")
-    }
-
-    fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
-    where
-        A: SeqAccess<'de>,
-    {
-        let width = StateCell::new(0);
-        let mut rows = Vec::new();
-        while let Some(row) = sequence.next_element_seed(AnyShape(RowVisitor(&width)))? {
-            rows.push(row);
-        }
-        Ok(RestRows(rows))
-    }
-
-    wrong_shape_methods!(@non_seq "BigQuery REST `rows` field is not a JSON array");
-}
-
-/// Decodes one row, sizing its cells from the width the previous row showed and updating it.
-struct RowVisitor<'a>(&'a StateCell<usize>);
-
-impl<'de> Visitor<'de> for RowVisitor<'_> {
-    type Value = RestRow;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a BigQuery REST row object")
-    }
-
-    fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
-    where
-        A: MapAccess<'de>,
-    {
-        decode_cells(map, "row", Some(self.0)).map(|cells| RestRow { cells })
-    }
-
-    wrong_shape_methods!("BigQuery REST row is not a JSON object");
-}
-
-/// Unwraps one `v`-wrapped cell inside a row or repeated value.
-struct CellVisitor;
-
-impl<'de> Visitor<'de> for CellVisitor {
-    type Value = RestValue;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a BigQuery REST cell object")
-    }
-
-    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-    where
-        A: MapAccess<'de>,
-    {
-        let mut value = None;
-        while let Some(field) = map.next_key::<EnvelopeField>()? {
-            match field {
-                EnvelopeField::Value => {
-                    if value.is_some() {
-                        return Err(de::Error::duplicate_field("v"));
-                    }
-                    value = Some(map.next_value()?);
-                }
-                EnvelopeField::Fields | EnvelopeField::Other => {
-                    map.next_value::<IgnoredAny>()?;
-                }
-            }
-        }
-        value.ok_or_else(|| de::Error::missing_field("v"))
-    }
-
-    wrong_shape_methods!("BigQuery REST cell is not a JSON object");
-}
-
-/// Decodes an `f` array straight into its unwrapped values.
-///
-/// The width is the page-wide row width when this is a row's own `f` array, and `None` for a
-/// nested record, whose width is its own and says nothing about the next row.
-struct CellsVisitor<'a>(Option<&'a StateCell<usize>>);
-
-impl<'de> Visitor<'de> for CellsVisitor<'_> {
-    type Value = Vec<RestValue>;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a BigQuery REST `f` cell array")
-    }
-
-    fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
-    where
-        A: SeqAccess<'de>,
-    {
-        let mut values = Vec::with_capacity(self.0.map_or(0, StateCell::get));
-        while let Some(value) = sequence.next_element_seed(AnyShape(CellVisitor))? {
-            values.push(value);
-        }
-        if let Some(width) = self.0 {
-            width.set(values.len());
-        }
-        Ok(values)
-    }
-
-    wrong_shape_methods!(@non_seq "BigQuery REST `f` field is not a JSON array");
-}
-
-struct ValueVisitor;
-
-impl<'de> Visitor<'de> for ValueVisitor {
-    type Value = RestValue;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a BigQuery REST cell value")
-    }
-
-    fn visit_none<E>(self) -> Result<Self::Value, E> {
-        Ok(RestValue::Null)
-    }
-
-    fn visit_unit<E>(self) -> Result<Self::Value, E> {
-        Ok(RestValue::Null)
-    }
-
-    fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E> {
-        Ok(RestValue::Boolean(value))
-    }
-
-    fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E> {
-        Ok(RestValue::Integer(value))
-    }
-
-    fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
-        Ok(RestValue::Unsigned(value))
-    }
-
-    fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E> {
-        Ok(RestValue::Float(value))
-    }
-
-    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-    where
-        E: de::Error,
-    {
-        Ok(RestValue::string(value))
-    }
-
-    fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
-    where
-        A: SeqAccess<'de>,
-    {
-        let mut values = Vec::new();
-        while let Some(value) = sequence.next_element_seed(AnyShape(CellVisitor))? {
-            values.push(value);
-        }
-        Ok(RestValue::Repeated(values))
-    }
-
-    fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
-    where
-        A: MapAccess<'de>,
-    {
-        decode_cells(map, "record", None).map(RestValue::Record)
-    }
-}
-
-/// Extracts the positional `f` array shared by a top-level row and a nested record.
-///
-/// [`CellVisitor`] keeps its own copy of this loop: one generic loop serving both costs 2-3% more
-/// instructions in the `rest_rows` decode cases.
-fn decode_cells<'de, A>(
-    mut map: A,
-    context: &'static str,
-    width: Option<&StateCell<usize>>,
-) -> Result<Vec<RestValue>, A::Error>
-where
-    A: MapAccess<'de>,
-{
-    let mut cells = None;
-    while let Some(field) = map.next_key::<EnvelopeField>()? {
-        match field {
-            EnvelopeField::Fields => {
-                if cells.is_some() {
-                    return Err(de::Error::duplicate_field("f"));
-                }
-                cells = Some(map.next_value_seed(AnyShape(CellsVisitor(width)))?);
-            }
-            EnvelopeField::Value | EnvelopeField::Other => {
-                map.next_value::<IgnoredAny>()?;
+    /// The next byte that is not whitespace, which this skips.
+    fn peek(&mut self) -> Option<u8> {
+        loop {
+            match self.json.get(self.at) {
+                Some(b' ' | b'\n' | b'\r' | b'\t') => self.at += 1,
+                byte => return byte.copied(),
             }
         }
     }
-    cells.ok_or_else(|| de::Error::custom(format_args!("BigQuery REST {context} is missing field `f`")))
+
+    fn accept(&mut self, byte: u8) -> bool {
+        let accepted = self.peek() == Some(byte);
+        self.at += usize::from(accepted);
+        accepted
+    }
+
+    fn expect(&mut self, byte: u8, expected: &'static str) -> Result<()> {
+        if self.accept(byte) { Ok(()) } else { self.fail(expected) }
+    }
+
+    #[cold]
+    fn fail<T>(&self, expected: &'static str) -> Result<T> {
+        Err(MalformedRows { expected, at: self.at })
+    }
 }
 
-#[derive(Deserialize)]
-#[serde(field_identifier)]
-enum EnvelopeField {
-    #[serde(rename = "f")]
-    Fields,
-    #[serde(rename = "v")]
-    Value,
-    #[serde(other)]
-    Other,
+/// How many bytes come before the first quote or backslash.
+fn plain_length(text: &[u8]) -> usize {
+    const ONES: u64 = u64::from_ne_bytes([1; 8]);
+    let (words, tail) = text.as_chunks::<8>();
+    let mut length = 0;
+    for word in words {
+        let word = u64::from_le_bytes(*word);
+        // Marks the first byte that equals `byte`, and possibly later ones that do not.
+        let matches = |byte: u8| {
+            let differences = word ^ (ONES * u64::from(byte));
+            differences.wrapping_sub(ONES) & !differences & (ONES << 7)
+        };
+        let found = matches(b'"') | matches(b'\\');
+        if found != 0 {
+            return length + found.trailing_zeros() as usize / 8;
+        }
+        length += 8;
+    }
+    length + tail.iter().take_while(|byte| !matches!(byte, b'"' | b'\\')).count()
 }
 
 #[cfg(test)]

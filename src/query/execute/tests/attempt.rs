@@ -23,7 +23,7 @@ fn a_replayed_query_reads_its_first_attempts_job() {
         completed.job_reference,
         Some(JobReference::new("project", Some("EU"), "job_first".to_owned()))
     );
-    assert_eq!(completed.rows.0.len(), 1);
+    assert_eq!(completed.rows.len(), 1);
     let captured = captured.served(3);
     assert_eq!(captured[0].raw_body, captured[1].raw_body);
     assert!(
@@ -100,7 +100,7 @@ fn an_inserted_job_is_read_by_the_id_it_was_given() {
     let completed = run(&endpoint, plan).unwrap();
     assert!(completed.job.is_some());
     assert_eq!(completed.total_bytes_billed, Some(9));
-    assert_eq!(completed.rows.0.len(), 1);
+    assert_eq!(completed.rows.len(), 1);
     assert_eq!(completed.page_token, "next-page");
 
     let captured = captured.served(2);

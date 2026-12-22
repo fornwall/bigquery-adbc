@@ -108,8 +108,8 @@ These figures are from paired builds at the time of each choice.
 - So is the gRPC [client](../src/storage_api.rs) for the Storage APIs, which uses the HTTP stack of
   the REST client. The `google-cloud-bigquery` crate would add 982,416 bytes.
 - Each REST message type has one JSON decoder, which reads nested documents from slices of the
-  response. That saved 113,176 bytes. Result rows are the exception: they are decoded from a string,
-  which checks their UTF-8 only once.
+  response. That saved 113,176 bytes. Result rows have a [reader](../src/rows/rest.rs) of their own,
+  which takes a quarter of the CPU cycles that `serde_json` does at `"z"`.
 - Arrow arrays are gathered with `arrow-data`, which does not have a copy of the code for each type,
   as `arrow-select` does.
 - Trait objects keep generic code from being compiled for every caller: `DriverRuntime::block_on`

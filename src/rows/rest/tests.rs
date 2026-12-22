@@ -1,204 +1,143 @@
+use serde_json::{Value, json};
+
 use super::*;
 
-fn decode_row(json: &str) -> serde_json::Result<RestRow> {
-    let mut page: RestRows = serde_json::from_str(&format!("[{json}]"))?;
-    Ok(page.0.remove(0))
-}
-
-fn decode(json: &str) -> RestRow {
-    decode_row(json).unwrap()
-}
-
-/// Unknown envelope fields are skipped without disturbing positions.
-#[test]
-fn decodes_scalars_nulls_and_empty_composites() {
-    for (json, cells) in [
-        (
-            r#"{"f":[{"v":"text"},{"v":true},{"v":-7},{"v":9},{"v":1.25},{"v":null}]}"#,
-            vec![
-                RestValue::string("text"),
-                RestValue::Boolean(true),
-                RestValue::Integer(-7),
-                RestValue::Unsigned(9),
-                RestValue::Float(1.25),
-                RestValue::Null,
-            ],
-        ),
-        (r#"{"f":[]}"#, Vec::new()),
-        (
-            r#"{"f":[{"v":[]},{"v":{"f":[]}}]}"#,
-            vec![RestValue::Repeated(Vec::new()), RestValue::Record(Vec::new())],
-        ),
-        (
-            r#"{"before":{"large":[1,2]},"f":[{"ignored":"x","v":"ok"}],"after":7}"#,
-            vec![RestValue::string("ok")],
-        ),
-    ] {
-        assert_eq!(decode(json), RestRow { cells }, "{json}");
+/// The JSON that `cell` was read from, without its envelopes and with all scalars as strings.
+fn value(rows: &RestRows, cell: Cell) -> Value {
+    let values = |span| {
+        rows.cells(span)
+            .iter()
+            .map(|&cell| value(rows, cell))
+            .collect::<Vec<_>>()
+    };
+    match cell {
+        Cell::Null => Value::Null,
+        Cell::Text(span) => str::from_utf8(rows.text(span)).unwrap().into(),
+        Cell::Array(span) => values(span).into(),
+        Cell::Record(span) => json!({ "f": values(span) }),
     }
 }
 
+fn read(json: &str) -> std::result::Result<Vec<Value>, String> {
+    let batches = read_rows(json.as_bytes()).map_err(|malformed| malformed.to_string())?;
+    let rows = |batch: &RestRows| batch.rows.iter().map(|&row| value(batch, row)).collect::<Vec<_>>();
+    Ok(batches.iter().flat_map(rows).collect())
+}
+
 #[test]
-fn decodes_nested_repeated_and_positional_records() {
-    let row = decode(
-        r#"{
-            "kind":"bigquery#tableRow",
-            "f":[
-                {"v":[{"v":"a"},{"v":null},{"v":"b"}]},
-                {"v":{"f":[
-                    {"v":"first anonymous"},
-                    {"v":{"f":[{"v":"nested"}]}},
-                    {"v":[{"v":{"f":[{"v":"1"},{"v":"x"}]}}]}
-                ]}}
-            ]
-        }"#,
-    );
-    assert_eq!(
-        row,
-        RestRow {
-            cells: vec![
-                RestValue::Repeated(vec![RestValue::string("a"), RestValue::Null, RestValue::string("b"),]),
-                RestValue::Record(vec![
-                    RestValue::string("first anonymous"),
-                    RestValue::Record(vec![RestValue::string("nested")]),
-                    RestValue::Repeated(vec![RestValue::Record(vec![
-                        RestValue::string("1"),
-                        RestValue::string("x"),
-                    ])]),
-                ]),
-            ]
+fn reads_values_by_position() {
+    for (row, expected) in [
+        (
+            r#"{"f":[{"v":"text"},{"v":true},{"v":-7},{"v":1.25E+2},{"v":null},{"v":""}]}"#,
+            json!(["text", "true", "-7", "1.25E+2", null, ""]),
+        ),
+        (r#"{"f":[]}"#, json!([])),
+        (r#"{"f":[{"v":[]},{"v":{"f":[]}}]}"#, json!([[], {"f": []}])),
+        (
+            r#"{"f":[{"v":[{"v":"a"},{"v":null}]},{"v":{"f":[{"v":"b"},{"v":[{"v":{"f":[{"v":"1"}]}}]}]}}]}"#,
+            json!([["a", null], {"f": ["b", [{"f": ["1"]}]]}]),
+        ),
+        // Whitespace, and members that BigQuery might add.
+        (
+            " { \"kind\" : {\"f\":[1,{\"]\":\"}\"}]} ,\n\"f\" : [ { \"x\":null, \"v\" :\t\"ok\" , \"y\":[] } ] , \"z\":7 } ",
+            json!(["ok"]),
+        ),
+    ] {
+        assert_eq!(read(&format!("[{row}]")).unwrap(), [json!({ "f": expected })], "{row}");
+        // A row leaves nothing behind that moves the values of the next.
+        let twice = [json!({ "f": expected }), json!({ "f": expected })];
+        assert_eq!(read(&format!("[{row},{row}]")).unwrap(), twice, "{row}");
+    }
+    assert_eq!(read(" [ ] ").unwrap(), [json!(null); 0]);
+}
+
+/// Strings are scanned eight bytes at a time, so every offset of an escape and of the end matters.
+#[test]
+fn reads_strings_as_serde_json_does() {
+    for escape in ["", "\"", "\\", "\n\r\t\u{8}\u{c}\0/", "é🦀\u{10ffff}", "\u{a2}\u{dc}"] {
+        for (before, after) in (0..18).flat_map(|before| [0, 1, 8].map(|after| (before, after))) {
+            let text = format!("{}{escape}{}", "x".repeat(before), "y".repeat(after));
+            let ascii: String = text.encode_utf16().map(|unit| format!("\\u{unit:04X}")).collect();
+            for encoded in [serde_json::to_string(&text).unwrap(), format!("\"{ascii}\"")] {
+                let rows = read(&format!(r#"[{{"f":[{{"v":{encoded}}}]}}]"#)).unwrap();
+                assert_eq!(rows, [json!({ "f": [text] })], "{encoded}");
+            }
         }
-    );
-}
-
-/// One row's width sizes the next row's cells; rows of differing widths check that the width is
-/// only a hint.
-#[test]
-fn rows_of_different_widths_share_a_page() {
-    let page: RestRows = serde_json::from_str(
-        r#"[
-            {"f":[{"v":"a"},{"v":"b"},{"v":"c"}]},
-            {"f":[{"v":"d"}]},
-            {"f":[]},
-            {"f":[{"v":"e"},{"v":"f"}]}
-        ]"#,
-    )
-    .unwrap();
-    let widths = page
-        .0
-        .into_iter()
-        .map(|row| {
-            row.cells
-                .into_iter()
-                .map(|value| value.as_str().unwrap().to_owned())
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        widths,
-        vec![vec!["a", "b", "c"], vec!["d"], Vec::<&str>::new(), vec!["e", "f"],]
-    );
+    }
+    assert_eq!(read(r#"[{"f":[{"v":"\/"}]}]"#).unwrap(), [json!({ "f": ["/"] })]);
 }
 
 #[test]
-fn rejects_missing_duplicate_and_malformed_envelopes() {
+fn malformed_rows_are_refused_without_their_values() {
     for (json, expected) in [
-        (r#"{}"#, "row is missing field `f`"),
-        (r#"{"f":null}"#, "`f` field is not a JSON array"),
-        (r#"{"f":[{}]}"#, "missing field `v`"),
-        (r#"{"f":[{"v":1,"v":2}]}"#, "duplicate field `v`"),
-        (r#"{"f":[],"f":[]}"#, "duplicate field `f`"),
-        (r#"{"f":[{"v":{}}]}"#, "record is missing field `f`"),
-        (r#"{"f":[{"v":[{}]}]}"#, "missing field `v`"),
-        (r#"[]"#, "row is not a JSON object"),
-        (r#"{"f":["not a cell"]}"#, "cell is not a JSON object"),
+        ("", "an array of rows at byte 0"),
+        ("null", "an array of rows at byte 0"),
+        (r#""secret""#, "an array of rows at byte 0"),
+        ("[", "an object at byte 1"),
+        ("[[]]", "an object at byte 1"),
+        ("[{}]", "an object with a member `f` or `v` at byte 3"),
+        (r#"[{"f":null}]"#, "an array of cells at byte 6"),
+        (r#"[{"f":["secret"]}]"#, "an object at byte 7"),
+        (r#"[{"f":[{}]}]"#, "an object with a member `f` or `v` at byte 9"),
+        (r#"[{"f":[{"v":secret}]}]"#, "a JSON value at byte 12"),
+        (r#"[{"f":[{"v":}]}]"#, "a JSON value at byte 12"),
+        (r#"[{"f":[{"v":"secret"#, "the end of a string at byte 19"),
+        (r#"[{"f":[{"v":"secret\"#, "an escape sequence at byte 19"),
+        (r#"[{"f":[{"v":"secret\x"}]}]"#, "an escape sequence at byte 19"),
+        (r#"[{"f":[{"v":"\u12G4"}]}]"#, "a Unicode escape at byte 13"),
+        (r#"[{"f":[{"v":"\u+123"}]}]"#, "a Unicode escape at byte 13"),
+        (r#"[{"f":[{"v":"\udc00"}]}]"#, "a Unicode escape at byte 13"),
+        (r#"[{"f":[{"v":"\ud83e\u0041"}]}]"#, "a Unicode escape at byte 13"),
+        (
+            r#"[{"f":[{"v":"1"} {"v":"2"}]}]"#,
+            "a comma or the end of the cells at byte 17",
+        ),
+        (r#"[{"f":[{"v":"1"}]"#, "a comma or the end of an object at byte 17"),
+        (r#"[{"f":[]},]"#, "an object at byte 10"),
+        (r#"[{"f":[]}"#, "a comma or the end of the rows at byte 9"),
     ] {
-        let message = decode_row(json).unwrap_err().to_string();
-        assert!(message.contains(expected), "{json}: {message}");
+        assert_eq!(read(json).unwrap_err(), format!("expected {expected}"), "{json}");
     }
+    let nested = |levels| format!(r#"[{{"f":[{}{}]}}]"#, r#"{"v":["#.repeat(levels), "]}".repeat(levels));
+    read(&nested(MAX_DEPTH - 1)).unwrap();
+    assert!(read(&nested(100_000)).unwrap_err().contains("less nesting"));
 }
 
+/// The rows leave the response in order, in batches of at most [`BATCH_SIZE`], each of which is
+/// charged for its own values.
 #[test]
-fn decoder_errors_never_echo_cell_contents() {
-    let secret = "server-secret-that-must-not-cross-the-ffi-boundary";
-    for json in [format!(r#""{secret}""#), format!(r#"{{"f":["{secret}"]}}"#)] {
-        let message = decode_row(&json).unwrap_err().to_string();
-        assert!(!message.contains(secret), "value was echoed: {message}");
+fn takes_the_rows_out_of_a_response() {
+    const WIDE: usize = 1 << 20;
+    for count in [0, 1, BATCH_SIZE, BATCH_SIZE + 1, 2 * BATCH_SIZE + 1] {
+        let rows: Vec<_> = (0..count)
+            .map(|index| json!({"f": [{"v": index.to_string()}]}))
+            .collect();
+        let body = json!({"kind": {"rows": [1]}, "rows": rows, "totalRows": "7"}).to_string();
+        let (batches, rest) = take_rows(body.as_bytes()).unwrap();
+        assert!(batches.iter().rev().skip(1).all(|batch| batch.len() == BATCH_SIZE));
+        assert!(batches.iter().all(|batch| (1..=BATCH_SIZE).contains(&batch.len())));
+        let values = batches
+            .iter()
+            .flat_map(|batch| batch.rows.iter().map(|&row| value(batch, row)));
+        assert!(values.eq((0..count).map(|index| json!({ "f": [index.to_string()] }))));
+        let expected = json!({"kind": {"rows": [1]}, "rows": null, "totalRows": "7"});
+        assert_eq!(serde_json::from_slice::<Value>(&rest).unwrap(), expected);
     }
-    let message = serde_json::from_str::<RestRows>(&format!(r#""{secret}""#))
-        .unwrap_err()
-        .to_string();
-    assert!(!message.contains(secret), "value was echoed: {message}");
-    assert!(message.contains("`rows` field is not a JSON array"), "{message}");
-}
-
-#[test]
-fn deep_nesting_fails_at_the_json_recursion_limit() {
-    let mut value = "null".to_owned();
-    for _ in 0..256 {
-        value = format!(r#"[{{"v":{value}}}]"#);
+    for body in ["{}", r#"{"jobComplete":true}"#] {
+        let (rows, rest) = take_rows(body.as_bytes()).unwrap();
+        assert!(rows.is_empty() && rest == body.as_bytes(), "{body}");
     }
-    let json = format!(r#"{{"f":[{{"v":{value}}}]}}"#);
-    let message = decode_row(&json).unwrap_err().to_string();
-    assert!(message.contains("recursion limit exceeded"), "{message}");
-}
+    // serde_json accepts the last one, whose rows must not go missing.
+    for body in ["", "[]", r#"{"a":"#, r#"{"a":"\ud800","rows":[{"f":[]}]}"#] {
+        take_rows(body.as_bytes()).unwrap_err();
+    }
 
-/// The inline string rides in space the heap variants already occupy; growing it past that would
-/// grow every cell of every page.
-#[test]
-fn a_rest_value_stays_32_bytes() {
-    assert_eq!(size_of::<RestValue>(), 32);
-}
-
-#[test]
-fn retained_bytes_include_nested_and_spare_capacity() {
-    let mut text = String::with_capacity(128);
-    text.push_str("short but heap allocated");
-    let text_bytes = text.capacity();
-    let mut repeated = Vec::with_capacity(8);
-    repeated.push(RestValue::String(text));
-    repeated.push(RestValue::string("inline"));
-    let repeated_bytes = repeated.capacity() * size_of::<RestValue>();
-    let mut record = Vec::with_capacity(4);
-    record.push(RestValue::Repeated(repeated));
-    let record_bytes = record.capacity() * size_of::<RestValue>();
-    let mut cells = Vec::with_capacity(16);
-    cells.push(RestValue::Record(record));
-    cells.push(RestValue::Null);
-    let cell_bytes = cells.capacity() * size_of::<RestValue>();
-
-    assert_eq!(
-        RestRow { cells }.allocated_bytes(),
-        cell_bytes + record_bytes + repeated_bytes + text_bytes,
+    let body = format!(
+        r#"{{"rows":[{{"f":[{{"v":"{}"}}]}}{}]}}"#,
+        "x".repeat(WIDE),
+        r#",{"f":[{"v":null}]}"#.repeat(2 * BATCH_SIZE - 1),
     );
-    assert_eq!(RestRow { cells: Vec::new() }.allocated_bytes(), 0);
-}
-
-#[test]
-fn inline_and_heap_strings_keep_their_text() {
-    for text in [
-        String::new(),
-        "x".repeat(INLINE_CAPACITY - 1),
-        "x".repeat(INLINE_CAPACITY),
-        "x".repeat(INLINE_CAPACITY + 1),
-        "é".repeat(INLINE_CAPACITY / 2),
-        format!("{}x", "é".repeat(INLINE_CAPACITY / 2)),
-        "é".repeat(INLINE_CAPACITY / 2 + 1),
-        "🦀".repeat(INLINE_CAPACITY / 4 + 1),
-        "\0\n\r\t\"\\".to_owned(),
-        "a long string with escaped \"quotes\" and 🦀".to_owned(),
-    ] {
-        let value = {
-            let wire = serde_json::to_string(&text).unwrap();
-            serde_json::from_str::<RestValue>(&wire).unwrap()
-        };
-        assert_eq!(value.as_str(), Some(text.as_str()));
-        assert_eq!(value.kind(), "a string");
-        assert_eq!(
-            matches!(value, RestValue::ShortString { .. }),
-            text.len() <= INLINE_CAPACITY
-        );
-    }
-    let value: RestValue = serde_json::from_str(r#""\ud83e\udd80\u0000""#).unwrap();
-    assert_eq!(value.as_str(), Some("🦀\0"));
+    let (batches, _) = take_rows(body.as_bytes()).unwrap();
+    let charges: Vec<_> = batches.iter().map(RestRows::allocated_bytes).collect();
+    assert!(charges[0] > WIDE && charges[1] < WIDE / 16, "{charges:?}");
 }

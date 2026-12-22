@@ -451,16 +451,16 @@ fuzz_target!(|data: &[u8]| {
         (None, body)
     };
 
-    let batch = rest_schema(schema.as_bytes()).and_then(|schema| {
+    let batches = rest_schema(schema.as_bytes()).and_then(|schema| {
         let rows = rest_decode_rows(page)?;
-        rest_convert_rows(rows, schema).map_err(|failure| failure.to_string())
+        rest_convert_rows(&rows, &schema).map_err(|failure| failure.to_string())
     });
-    match batch {
-        Ok(batch) => {
+    match batches {
+        Ok(batches) => {
             if let Some(rows) = rows {
-                assert_eq!(batch.num_rows(), rows);
+                assert_eq!(batches.iter().map(|batch| batch.num_rows()).sum::<usize>(), rows);
             }
-            for column in batch.columns() {
+            for column in batches.iter().flat_map(|batch| batch.columns()) {
                 column.to_data().validate_full().unwrap();
                 check_values(column);
             }

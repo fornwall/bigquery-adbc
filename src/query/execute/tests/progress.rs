@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::cancellation::UNCANCELLABLE;
+use crate::rows::RestRows;
 use crate::test_support::http::{capture_requests_responding, job_reference, ok};
 
 #[test]
@@ -45,7 +46,8 @@ fn row_pages_wait_for_the_decode_permit() {
         thread::sleep(Duration::from_millis(100));
         assert!(!execute.is_finished(), "decoded a page without a permit (poll={poll})");
         drop(permit);
-        assert_eq!(execute.join().unwrap().unwrap().rows.0.len(), row_count);
+        let rows = execute.join().unwrap().unwrap().rows;
+        assert_eq!(rows.iter().map(RestRows::len).sum::<usize>(), row_count);
     }
 }
 
@@ -75,7 +77,7 @@ fn a_response_without_rows_needs_no_decode_permit() {
     let completed = completed.expect("the query waited for the decode permit").unwrap();
 
     assert!(completed.schema.is_some());
-    assert!(completed.rows.0.is_empty());
+    assert!(completed.rows.is_empty());
     assert!(completed.page_token.is_empty());
     assert_eq!(captured.served(1)[0].body["maxResults"], 0);
 }

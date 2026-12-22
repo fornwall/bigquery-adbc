@@ -9,7 +9,7 @@ use arrow_schema::{ArrowError, SchemaRef};
 
 use crate::arrow_ipc_bigquery::{decompress_buffer, reader, writer};
 use crate::cancellation::CancelFlag;
-use crate::rows::{RestRows, rest_rows_to_record_batch};
+use crate::rows::{RestRows, read_rows, rest_rows_to_record_batch};
 
 pub use crate::query::benchmark::{QueryRequestFixture, QueryResultFixture, QueryResultInput};
 
@@ -39,23 +39,24 @@ pub fn rest_schema(schema: &[u8]) -> Result<SchemaRef, String> {
     crate::types::schema::convert_schema(&schema).map_err(|source| source.message)
 }
 
-/// The decoded rows of a REST result page.
+/// The decoded rows of a REST result page, in batches.
 #[derive(Debug)]
-pub struct DecodedRows(RestRows);
+pub struct DecodedRows(Vec<RestRows>);
 
 /// Decodes the JSON `rows` of a REST result page.
-///
-/// The error is serde's own, which the driver redacts: the decoder must not put a cell in it either.
 pub fn rest_decode_rows(rows: &[u8]) -> Result<DecodedRows, String> {
-    let rows = std::str::from_utf8(rows).map_err(|source| source.to_string())?;
-    serde_json::from_str(rows)
-        .map(DecodedRows)
-        .map_err(|source| source.to_string())
+    read_rows(rows).map(DecodedRows).map_err(|source| source.to_string())
 }
 
-/// Converts the decoded rows of a REST result page into a batch of `schema`.
-pub fn rest_convert_rows(rows: DecodedRows, schema: SchemaRef) -> Result<RecordBatch, ArrowError> {
-    rest_rows_to_record_batch(rows.0.0, 0, schema, &CancelFlag::default())
+/// Converts the decoded rows of a REST result page into batches of `schema`.
+pub fn rest_convert_rows(rows: &DecodedRows, schema: &SchemaRef) -> Result<Vec<RecordBatch>, ArrowError> {
+    let mut first_row = 0;
+    let convert = |rows: &RestRows| {
+        let batch = rest_rows_to_record_batch(rows, first_row, schema.clone(), &CancelFlag::default());
+        first_row += rows.len();
+        batch
+    };
+    rows.0.iter().map(convert).collect()
 }
 
 /// Normalizes a batch to the `schema` of an ingest.

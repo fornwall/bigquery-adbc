@@ -286,6 +286,14 @@ impl BigQueryType {
         })
     }
 
+    /// The type whose canonical Arrow type is `data_type`; `STRING` for the three that share one.
+    pub(crate) fn of_canonical(data_type: &DataType) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|kind| kind.canonical_data_type().as_ref() == Some(data_type))
+    }
+
     /// Parses a GoogleSQL type name: the only spelling the driver emits, and therefore the only
     /// one it accepts in caller-supplied `BIGQUERY:type` metadata.
     pub(crate) fn from_sql(name: &str) -> Option<Self> {

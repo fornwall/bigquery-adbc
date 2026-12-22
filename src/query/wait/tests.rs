@@ -378,7 +378,7 @@ fn a_wait_outlasts_failed_requests() {
         );
 
         assert!(outcome.is_ok(), "{what} ended the wait");
-        assert_eq!(complete.rows.0.len(), 1, "{what}");
+        assert_eq!(complete.rows.len(), 1, "{what}");
         // Delivers synchronously any cancellation still claimable, so none can be missed below.
         OperationCancelHandle(cancellation).try_cancel().unwrap();
         operation.finish();
@@ -523,7 +523,7 @@ fn a_transient_verification_failure_is_retried() {
     ]);
 
     outcome.unwrap();
-    assert_eq!(complete.rows.0.len(), 1);
+    assert_eq!(complete.rows.len(), 1);
     assert_eq!(complete.total_rows, Some(1));
     assert_eq!(requests.len(), 3, "the results read and two job fetches");
 }
@@ -609,7 +609,7 @@ fn a_row_too_large_for_rest_is_left_to_storage_read() {
 
     assert!(completed.rows_exceed_rest);
     assert_eq!(completed.total_rows, Some(2));
-    assert!(completed.rows.0.is_empty() && completed.page_token.is_empty());
+    assert!(completed.rows.is_empty() && completed.page_token.is_empty());
     let captured = captured.served(4);
     assert_eq!(captured[0].raw_body, captured[1].raw_body);
     assert!(

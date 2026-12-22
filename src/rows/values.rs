@@ -1,700 +1,340 @@
-//! REST JSON rows, decoded into Arrow record batches against the converted schema.
+//! Result rows, converted into Arrow column by column.
 //!
-//! One [`ColumnBuilder`] per result column decodes its cells, dispatching on the Arrow field that
-//! [`crate::types::schema`] produced; the REST schema is not consulted again.
+//! The Arrow schema that [`crate::types::schema`] converted decides how a value is read. The REST
+//! schema is not consulted again.
 
+use std::fmt::Display;
+use std::iter::StepBy;
 use std::sync::Arc;
 
-use arrow_array::builder::{
-    BinaryBuilder, BooleanBuilder, Date32Builder, Decimal128Builder, Decimal256Builder, Float64Builder, Int64Builder,
-    IntervalMonthDayNanoBuilder, PrimitiveBuilder, Time64MicrosecondBuilder, TimestampMicrosecondBuilder,
-};
-use arrow_array::types::{ArrowPrimitiveType, Date32Type, TimestampMicrosecondType};
-use arrow_array::{ArrayRef, ListArray, RecordBatch, RecordBatchOptions, StringArray, StructArray};
-use arrow_buffer::{NullBuffer, NullBufferBuilder, OffsetBufferBuilder, i256};
-use arrow_schema::{ArrowError, DataType, Field, Fields, IntervalUnit, SchemaRef, TimeUnit};
+use arrow_array::{Array as _, ArrayRef, ListArray, RecordBatch, RecordBatchOptions, StructArray, make_array};
+use arrow_buffer::{ArrowNativeType, BooleanBufferBuilder, Buffer, NullBuffer, NullBufferBuilder, OffsetBuffer};
+use arrow_data::ArrayData;
+use arrow_schema::{ArrowError, DataType, Field, Fields, SchemaRef};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
-use crate::cancellation::CancelFlag;
-use crate::types::decimal::{BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE, NUMERIC_PRECISION, NUMERIC_SCALE};
-use crate::types::{ValueAt, range_metadata, timestamp_is_zoned};
-
+use super::rest::{Cell, RestRows, Span};
 use super::scalars::{
-    invalid_scalar, parse_date, parse_datetime, parse_interval, parse_scaled_decimal, parse_signed, parse_time_of_day,
-    parse_timestamp,
+    parse_bignumeric, parse_boolean, parse_date, parse_datetime, parse_float, parse_integer, parse_interval,
+    parse_numeric, parse_time, parse_timestamp,
 };
-use super::{RestRow, RestValue};
+use crate::cancellation::CancelFlag;
+use crate::types::{BigQueryType, range_metadata};
 
-/// How many array elements one cancellation poll covers. An array is the only part of a row the
-/// schema does not bound, so it is the only place polled below the per-row check; polling every
-/// element would cost more than appending it.
-const CANCELLATION_STRIDE: usize = 64;
-
-/// How many elements one row of an ARRAY column is guessed to hold when sizing its child
-/// builder: small enough that an all-empty array column wastes little, large enough to skip the
-/// first few growth doublings.
-const ESTIMATED_ARRAY_LENGTH: usize = 4;
-
-/// The cap on that guess for one nested builder, since it compounds once per nesting level.
-const MAX_ESTIMATED_ELEMENTS: usize = 16_384;
-
-/// The capacity a list's child builder is sized with: [`ESTIMATED_ARRAY_LENGTH`] per row, capped
-/// at [`MAX_ESTIMATED_ELEMENTS`], but never below one element per row.
-fn estimated_child_capacity(capacity: usize) -> usize {
-    capacity
-        .saturating_mul(ESTIMATED_ARRAY_LENGTH)
-        .min(MAX_ESTIMATED_ELEMENTS.max(capacity))
-}
-
-/// Converts compact, positional REST rows into one Arrow record batch.
-///
-/// Values stay positional from the JSON decoder through Arrow construction, preserving duplicate
-/// and anonymous nested fields without rebuilding name-keyed maps. `first_row` is the result row
-/// number of `rows[0]`, so a failure names the row within the whole result, not within the batch. A
-/// conversion that `cancellation` ends fails too.
+/// Converts rows into a batch of `schema`. A failure names its row in the result, in which `rows`
+/// starts at `first_row`. A conversion that `cancellation` ends fails too.
 pub(crate) fn rest_rows_to_record_batch(
-    rows: Vec<RestRow>,
+    rows: &RestRows,
     first_row: usize,
     schema: SchemaRef,
     cancellation: &CancelFlag,
 ) -> Result<RecordBatch, ArrowError> {
-    let capacity = rows.len();
+    let converter = Converter { rows, cancellation };
     let fields = schema.fields();
-    let mut builders = fields
-        .iter()
-        .map(|field| ColumnBuilder::new(field, capacity))
-        .collect::<Result<Vec<_>, ArrowError>>()?;
-    for (row, RestRow { cells }) in (first_row..).zip(rows) {
-        if cancellation.is_set() {
-            return Err(conversion_cancelled());
+    let columns = converter
+        .records(rows.rows.iter().step_by(1), fields.len(), false)
+        .and_then(|(cells, _)| converter.columns("column", fields, &cells, None));
+    match columns {
+        Ok(columns) => {
+            let options = RecordBatchOptions::new().with_row_count(Some(rows.len()));
+            RecordBatch::try_new_with_options(schema, columns, &options)
         }
-        if cells.len() != builders.len() {
-            return Err(row_width_error(row, builders.len(), cells.len()));
-        }
-        for ((builder, field), value) in builders.iter_mut().zip(fields).zip(cells) {
-            append_cell(builder, field, &value, row, cancellation)?;
-        }
+        // Nobody reads the result any more.
+        Err(_) if cancellation.is_set() => Err(ArrowError::ComputeError(
+            "BigQuery result conversion was cancelled".to_owned(),
+        )),
+        Err(Failure { row, path, reason }) => Err(ArrowError::ParseError(format!(
+            "failed to decode BigQuery result row {}{path}: {reason}",
+            first_row + row
+        ))),
     }
-    let arrays = builders
-        .into_iter()
-        .zip(fields)
-        .map(|(builder, field)| {
-            builder.finish().map_err(|source| {
-                let column = ColumnAt {
-                    name: field.name(),
-                    row: None,
-                };
-                value_error(&ValueAt::Root(&column), &source)
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let options = RecordBatchOptions::new().with_row_count(Some(capacity));
-    RecordBatch::try_new_with_options(schema, arrays, &options)
 }
 
-/// Ends a conversion whose result nobody reads any more.
-fn conversion_cancelled() -> ArrowError {
-    ArrowError::ComputeError("BigQuery result conversion was cancelled".to_owned())
-}
+/// The cells of one column, a row apart in a table.
+type Cells<'a> = StepBy<std::slice::Iter<'a, Cell>>;
 
-/// Appends one cell of a result row to its column.
-///
-/// A scalar cell, the common case, goes straight to its [`LeafColumn`]: the composite arms of
-/// [`ColumnBuilder::append`] make that a far heavier call. Arrow would refuse a NULL in a REQUIRED
-/// column only when assembling the batch, without the row.
-fn append_cell(
-    builder: &mut ColumnBuilder,
-    field: &Field,
-    value: &RestValue,
+/// Why a value cannot be converted. `row` is its index in the column being converted, and `path`
+/// leads from there to the value.
+#[derive(Default)]
+struct Failure {
     row: usize,
-    cancellation: &CancelFlag,
-) -> Result<(), ArrowError> {
-    let column = ColumnAt {
-        name: field.name(),
-        row: Some(row),
-    };
-    let at = ValueAt::Root(&column);
-    if value.is_null() && !field.is_nullable() {
-        return Err(value_error(&at, &required_null()));
-    }
-    match builder {
-        ColumnBuilder::Leaf(leaf) if value.is_null() => {
-            leaf.append_null();
-            Ok(())
-        }
-        ColumnBuilder::Leaf(leaf) => leaf.append_value(value).map_err(|source| value_error(&at, &source)),
-        composite => composite.append(value, &at, cancellation),
-    }
+    path: String,
+    reason: String,
 }
 
-/// A column each of whose values is one unnested REST cell: every type but ARRAY and STRUCT.
-///
-/// A row's cell reaches it through one small virtual call. An array's elements arrive as one run,
-/// which [`Self::append_run`] appends in a loop monomorphized per column type.
-trait LeafColumn {
-    /// Appends one non-null value.
-    fn append_value(&mut self, value: &RestValue) -> Result<(), ArrowError>;
-    fn append_null(&mut self);
-    fn finish(&mut self) -> Result<ArrayRef, ArrowError>;
-
-    /// Appends a run of values, failing with the index of the first one that cannot be decoded.
-    fn append_run(&mut self, values: &[RestValue]) -> Result<(), (usize, ArrowError)> {
-        for (index, value) in values.iter().enumerate() {
-            if value.is_null() {
-                self.append_null();
-            } else {
-                self.append_value(value).map_err(|source| (index, source))?;
-            }
-        }
-        Ok(())
-    }
-}
-
-/// A primitive column and how one cell becomes its value.
-struct Primitive<T: ArrowPrimitiveType, P> {
-    builder: PrimitiveBuilder<T>,
-    parse: P,
-}
-
-impl<T, P> LeafColumn for Primitive<T, P>
-where
-    T: ArrowPrimitiveType,
-    P: Fn(&RestValue) -> Result<T::Native, ArrowError>,
-{
-    fn append_value(&mut self, value: &RestValue) -> Result<(), ArrowError> {
-        self.builder.append_value((self.parse)(value)?);
-        Ok(())
-    }
-
-    fn append_null(&mut self) {
-        self.builder.append_null();
-    }
-
-    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
-        Ok(Arc::new(self.builder.finish()))
-    }
-}
-
-fn primitive<T: ArrowPrimitiveType>(
-    builder: PrimitiveBuilder<T>,
-    parse: impl Fn(&RestValue) -> Result<T::Native, ArrowError> + 'static,
-) -> Box<dyn LeafColumn> {
-    Box::new(Primitive { builder, parse })
-}
-
-impl LeafColumn for BooleanBuilder {
-    fn append_value(&mut self, value: &RestValue) -> Result<(), ArrowError> {
-        Self::append_value(self, boolean_value(value)?);
-        Ok(())
-    }
-
-    fn append_null(&mut self) {
-        Self::append_null(self);
-    }
-
-    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
-        Ok(Arc::new(Self::finish(self)))
-    }
-}
-
-/// A STRING, JSON or GEOGRAPHY column, built from the cells' bytes and checked as UTF-8 once at
-/// `finish`: checking each short cell costs more than its copy.
-struct Utf8Column(BinaryBuilder);
-
-impl LeafColumn for Utf8Column {
-    fn append_value(&mut self, value: &RestValue) -> Result<(), ArrowError> {
-        let text = bytes_value(value, "STRING")?;
-        check_offset_room(self.0.values_slice().len(), text.len(), "STRING")?;
-        self.0.append_value(text);
-        Ok(())
-    }
-
-    fn append_null(&mut self) {
-        self.0.append_null();
-    }
-
-    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
-        StringArray::try_from_binary(self.0.finish())
-            .map(|array| Arc::new(array) as ArrayRef)
-            .map_err(|source| malformed_column(&source))
-    }
-}
-
-/// A BYTES column. Cells decode into a scratch buffer the column keeps, so the column costs one
-/// allocation rather than one per cell.
-struct BytesColumn {
-    builder: BinaryBuilder,
-    scratch: Vec<u8>,
-}
-
-impl LeafColumn for BytesColumn {
-    fn append_value(&mut self, value: &RestValue) -> Result<(), ArrowError> {
-        let encoded = bytes_value(value, "BYTES")?;
-        self.scratch.clear();
-        BASE64
-            .decode_vec(encoded, &mut self.scratch)
-            .map_err(|_| invalid_scalar("BYTES encoded as base64"))?;
-        check_offset_room(self.builder.values_slice().len(), self.scratch.len(), "BYTES")?;
-        self.builder.append_value(&self.scratch);
-        Ok(())
-    }
-
-    fn append_null(&mut self) {
-        self.builder.append_null();
-    }
-
-    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
-        Ok(Arc::new(self.builder.finish()))
-    }
-}
-
-/// A RANGE column: its `start` and `end` builders, and the parser for its bounds, which is all
-/// that differs between element types.
-struct RangeColumn<T: ArrowPrimitiveType> {
-    fields: Fields,
-    start: PrimitiveBuilder<T>,
-    end: PrimitiveBuilder<T>,
-    nulls: NullBufferBuilder,
-    parse: fn(&[u8]) -> Result<T::Native, ArrowError>,
-}
-
-impl<T: ArrowPrimitiveType> RangeColumn<T> {
-    /// `bound_type` is the Arrow type of the `start` and `end` fields, so it is `T`'s by
-    /// construction and carries the timezone that tells a TIMESTAMP bound from a DATETIME one.
-    fn new(
-        fields: &Fields,
-        bound_type: &DataType,
-        capacity: usize,
-        parse: fn(&[u8]) -> Result<T::Native, ArrowError>,
-    ) -> Self {
-        let bound = || PrimitiveBuilder::<T>::with_capacity(capacity).with_data_type(bound_type.clone());
+impl Failure {
+    #[cold]
+    fn new(row: usize, reason: impl Into<String>) -> Self {
         Self {
-            fields: fields.clone(),
-            start: bound(),
-            end: bound(),
-            nulls: NullBufferBuilder::new(capacity),
-            parse,
+            row,
+            path: String::new(),
+            reason: reason.into(),
         }
     }
-}
 
-impl<T: ArrowPrimitiveType> LeafColumn for RangeColumn<T> {
-    /// Appends the two bounds of one `[start, end)` RANGE literal, parsed exactly as the scalar
-    /// column of the element type is.
-    fn append_value(&mut self, value: &RestValue) -> Result<(), ArrowError> {
-        let (start, end) = split_range(string_value(value, "RANGE")?)?;
-        let parse = |bound: &str| (self.parse)(bound.as_bytes());
-        self.start.append_option(start.map(parse).transpose()?);
-        self.end.append_option(end.map(parse).transpose()?);
-        self.nulls.append_non_null();
-        Ok(())
-    }
-
-    fn append_null(&mut self) {
-        self.start.append_null();
-        self.end.append_null();
-        self.nulls.append_null();
-    }
-
-    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
-        let bounds: Vec<ArrayRef> = vec![Arc::new(self.start.finish()), Arc::new(self.end.finish())];
-        finish_struct(self.fields.clone(), bounds, self.nulls.finish())
+    /// The failure of a nested value, seen from the column that contains it.
+    #[cold]
+    fn inside(mut self, row: usize, step: impl Display) -> Self {
+        self.row = row;
+        self.path = format!(", {step}{}", self.path);
+        self
     }
 }
 
-/// Splits a `[start, end)` RANGE literal into its bounds, `None` for an unbounded one: BigQuery
-/// spells that `UNBOUNDED`, and an empty bound is accepted as the same.
-fn split_range(literal: &str) -> Result<(Option<&str>, Option<&str>), ArrowError> {
-    fn bound(text: &str) -> Option<&str> {
-        let text = text.trim();
-        (!text.is_empty() && text != "UNBOUNDED").then_some(text)
+struct Converter<'a> {
+    rows: &'a RestRows,
+    cancellation: &'a CancelFlag,
+}
+
+impl Converter<'_> {
+    /// Converts a table of `cells`, one row after the other. A row that `parents` marks as NULL has
+    /// only NULLs, which its fields need not allow.
+    fn columns(
+        &self,
+        kind: &str,
+        fields: &Fields,
+        cells: &[Cell],
+        parents: Option<&NullBuffer>,
+    ) -> Result<Vec<ArrayRef>, Failure> {
+        let convert = |(index, field): (usize, &Arc<Field>)| {
+            let cells = cells.get(index..).unwrap_or_default().iter().step_by(fields.len());
+            let array = self.column(field, cells.clone())?;
+            if !field.is_nullable() && array.null_count() > parents.map_or(0, NullBuffer::null_count) {
+                let is_missing = |(row, cell): (usize, &Cell)| {
+                    matches!(cell, Cell::Null) && parents.is_none_or(|parents| parents.is_valid(row))
+                };
+                let row = cells.enumerate().position(is_missing).unwrap_or_default();
+                return Err(Failure::new(row, "BigQuery returned a NULL for a REQUIRED field"));
+            }
+            Ok(array)
+        };
+        fields
+            .iter()
+            .enumerate()
+            .map(|(index, field)| {
+                convert((index, field)).map_err(|failure| {
+                    let row = failure.row;
+                    failure.inside(row, format_args!("{kind} {:?}", field.name()))
+                })
+            })
+            .collect()
     }
-    literal
-        .trim()
-        .strip_prefix('[')
-        .and_then(|inner| inner.strip_suffix(')'))
-        .and_then(|inner| inner.split_once(','))
-        .map(|(start, end)| (bound(start), bound(end)))
-        .ok_or_else(|| invalid_scalar("RANGE"))
-}
 
-enum ColumnBuilder {
-    Leaf(Box<dyn LeafColumn>),
-    List {
-        item_field: Arc<Field>,
-        offsets: OffsetBufferBuilder<i32>,
-        values: Box<Self>,
-    },
-    Struct {
-        fields: Fields,
-        children: Vec<Self>,
-        nulls: NullBufferBuilder,
-    },
-}
-
-impl ColumnBuilder {
-    /// Builds the decoder for one converted result field, dispatching on the field itself.
-    ///
-    /// Only shapes [`crate::types::schema`]'s field conversion produces are accepted; anything
-    /// else is a defect in this module and is reported rather than decoded wrongly.
-    fn new(field: &Field, capacity: usize) -> Result<Self, ArrowError> {
+    fn column(&self, field: &Field, cells: Cells<'_>) -> Result<ArrayRef, Failure> {
+        // A response is small enough that no single column needs further checks.
+        if self.cancellation.is_set() {
+            return Err(Failure::default());
+        }
         let data_type = field.data_type();
-        let leaf: Box<dyn LeafColumn> = match data_type {
-            DataType::Utf8 => Box::new(Utf8Column(BinaryBuilder::with_capacity(
-                capacity,
-                16_usize.saturating_mul(capacity),
-            ))),
-            DataType::Binary => Box::new(BytesColumn {
-                builder: BinaryBuilder::with_capacity(capacity, 16_usize.saturating_mul(capacity)),
-                scratch: Vec::new(),
-            }),
-            DataType::Int64 => primitive(Int64Builder::with_capacity(capacity), integer_value),
-            DataType::Float64 => primitive(Float64Builder::with_capacity(capacity), float_value),
-            DataType::Boolean => Box::new(BooleanBuilder::with_capacity(capacity)),
-            DataType::Date32 => primitive(Date32Builder::with_capacity(capacity), |value| {
-                parse_date(bytes_value(value, "DATE")?)
-            }),
-            DataType::Time64(TimeUnit::Microsecond) => {
-                primitive(Time64MicrosecondBuilder::with_capacity(capacity), |value| {
-                    parse_time_of_day(bytes_value(value, "TIME")?)
-                })
-            }
-            // A zoned timestamp is a BigQuery TIMESTAMP; an unzoned one is a DATETIME, which
-            // arrives in a different REST spelling.
-            DataType::Timestamp(TimeUnit::Microsecond, timezone) => {
-                let builder = TimestampMicrosecondBuilder::with_capacity(capacity).with_data_type(data_type.clone());
-                if timestamp_is_zoned(timezone.as_deref()) {
-                    primitive(builder, |value| parse_timestamp(bytes_value(value, "TIMESTAMP")?))
-                } else {
-                    primitive(builder, |value| parse_datetime(bytes_value(value, "DATETIME")?))
-                }
-            }
-            DataType::Decimal128(NUMERIC_PRECISION, NUMERIC_SCALE) => primitive(
-                Decimal128Builder::with_capacity(capacity).with_data_type(data_type.clone()),
-                |value| parse_scaled_decimal::<i128>(bytes_value(value, "NUMERIC")?),
-            ),
-            DataType::Decimal256(BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE) => primitive(
-                Decimal256Builder::with_capacity(capacity).with_data_type(data_type.clone()),
-                |value| parse_scaled_decimal::<i256>(bytes_value(value, "BIGNUMERIC")?),
-            ),
-            DataType::Interval(IntervalUnit::MonthDayNano) => {
-                primitive(IntervalMonthDayNanoBuilder::with_capacity(capacity), |value| {
-                    parse_interval(bytes_value(value, "INTERVAL")?)
-                })
-            }
-            DataType::Struct(fields) => return Self::new_struct(field, fields, capacity),
-            DataType::List(item_field) => {
-                return Ok(Self::List {
-                    item_field: item_field.clone(),
-                    offsets: OffsetBufferBuilder::new(capacity),
-                    values: Box::new(Self::new(item_field, estimated_child_capacity(capacity))?),
-                });
-            }
-            _ => return Err(unsupported_column(field)),
-        };
-        Ok(Self::Leaf(leaf))
-    }
-
-    /// A struct field is either a BigQuery RANGE, marked by its `BIGQUERY:type` metadata and
-    /// decoded from a `[start, end)` literal, or a STRUCT decoded from a JSON object.
-    fn new_struct(field: &Field, fields: &Fields, capacity: usize) -> Result<Self, ArrowError> {
-        if range_metadata(field).is_none() {
-            let children = fields
-                .iter()
-                .map(|child| Self::new(child, capacity))
-                .collect::<Result<Vec<_>, ArrowError>>()?;
-            return Ok(Self::Struct {
-                fields: fields.clone(),
-                children,
-                nulls: NullBufferBuilder::new(capacity),
-            });
-        }
-        let range: Box<dyn LeafColumn> = match fields.first().map(|bound| bound.data_type()) {
-            Some(bound @ DataType::Date32) => {
-                Box::new(RangeColumn::<Date32Type>::new(fields, bound, capacity, parse_date))
-            }
-            Some(bound @ DataType::Timestamp(TimeUnit::Microsecond, timezone)) => {
-                let parse = if timestamp_is_zoned(timezone.as_deref()) {
-                    parse_timestamp
-                } else {
-                    parse_datetime
-                };
-                Box::new(RangeColumn::<TimestampMicrosecondType>::new(
-                    fields, bound, capacity, parse,
-                ))
-            }
-            _ => return Err(unsupported_column(field)),
-        };
-        Ok(Self::Leaf(range))
-    }
-
-    /// Appends the elements of the array at `at`.
-    ///
-    /// An array is the only part of a row the schema does not bound, so cancellation is polled
-    /// once per [`CANCELLATION_STRIDE`] elements; the batch converter polls once per row.
-    fn append_elements(
-        &mut self,
-        elements: &[RestValue],
-        at: &ValueAt<'_>,
-        cancellation: &CancelFlag,
-    ) -> Result<(), ArrowError> {
-        for (chunk_index, chunk) in elements.chunks(CANCELLATION_STRIDE).enumerate() {
-            if cancellation.is_set() {
-                return Err(conversion_cancelled());
-            }
-            let first = chunk_index * CANCELLATION_STRIDE;
-            if let Self::Leaf(leaf) = self {
-                leaf.append_run(chunk)
-                    .map_err(|(index, source)| value_error(&at.element(first + index), &source))?;
-            } else {
-                for (index, value) in chunk.iter().enumerate() {
-                    self.append(value, &at.element(first + index), cancellation)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Appends one REST value.
-    fn append(&mut self, value: &RestValue, at: &ValueAt<'_>, cancellation: &CancelFlag) -> Result<(), ArrowError> {
-        if value.is_null() {
-            self.append_null();
-            return Ok(());
-        }
-
-        // Every failure below is raised where it happens, so `at` already names the whole path
-        // down to it; a child's failure travels up already located and is never wrapped twice.
-        let located = |source: ArrowError| value_error(at, &source);
-        match self {
-            Self::Leaf(leaf) => leaf.append_value(value).map_err(located)?,
-            Self::List { offsets, values, .. } => {
-                let RestValue::Repeated(items) = value else {
-                    return Err(located(type_mismatch("array", value)));
-                };
-                values.append_elements(items, at, cancellation)?;
-                offsets.push_length(items.len());
-            }
-            Self::Struct {
-                fields,
-                children,
-                nulls,
-            } => {
-                let RestValue::Record(items) = value else {
-                    return Err(located(type_mismatch("object", value)));
-                };
-                if items.len() != children.len() {
-                    return Err(located(record_width_error(children.len(), items.len())));
-                }
-                for ((child, field), item) in children.iter_mut().zip(fields.iter()).zip(items) {
-                    let at = at.member(field.name());
-                    if item.is_null() && !field.is_nullable() {
-                        return Err(value_error(&at, &required_null()));
-                    }
-                    child.append(item, &at, cancellation)?;
-                }
-                nulls.append_non_null();
-            }
-        }
-        Ok(())
-    }
-
-    fn append_null(&mut self) {
-        match self {
-            Self::Leaf(leaf) => leaf.append_null(),
-            // BigQuery arrays themselves are never NULL: a NULL array expression is returned as
-            // an empty array. Normalize the same shape defensively if a REST-compatible endpoint
-            // sends a literal JSON null instead of BigQuery's canonical `[]`.
-            Self::List { offsets, .. } => offsets.push_length(0),
-            Self::Struct { children, nulls, .. } => {
-                for child in children {
-                    child.append_null();
-                }
-                nulls.append_null();
-            }
-        }
-    }
-
-    /// Assembles the column. Arrow's checked constructors stay in use, so a shape the decoding
-    /// above failed to refuse is an error rather than a panic across the FFI boundary.
-    fn finish(self) -> Result<ArrayRef, ArrowError> {
-        match self {
-            Self::Leaf(mut leaf) => leaf.finish(),
-            Self::List {
-                item_field,
-                offsets,
-                values,
-            } => {
-                let offsets = offsets.try_finish().map_err(|_| offsets_overflow("ARRAY"))?;
-                ListArray::try_new(item_field, offsets, values.finish()?, None)
+        let length = cells.len();
+        match data_type {
+            DataType::List(item) => return self.list(item, cells),
+            DataType::Struct(fields) => {
+                let (cells, nulls) = self.records(cells, fields.len(), range_metadata(field).is_some())?;
+                let columns = self.columns("field", fields, &cells, nulls.as_ref())?;
+                return StructArray::try_new_with_length(fields.clone(), columns, nulls, length)
                     .map(|array| Arc::new(array) as ArrayRef)
-                    .map_err(|source| malformed_column(&source))
+                    .map_err(|source| Failure::new(0, source.to_string()));
             }
-            Self::Struct {
-                fields,
-                children,
-                mut nulls,
-            } => {
-                let columns = children.into_iter().map(Self::finish).collect::<Result<Vec<_>, _>>()?;
-                finish_struct(fields, columns, nulls.finish())
+            _ => {}
+        }
+        let Some(kind) = BigQueryType::of_canonical(data_type) else {
+            return Err(Failure::new(0, format!("no REST decoder for Arrow type {data_type}")));
+        };
+        let (buffers, nulls) = match kind {
+            BigQueryType::Int64 => self.primitive(kind, cells.clone(), parse_integer),
+            BigQueryType::Float64 => self.primitive(kind, cells.clone(), parse_float),
+            BigQueryType::Date => self.primitive(kind, cells.clone(), parse_date),
+            BigQueryType::Time => self.primitive(kind, cells.clone(), parse_time),
+            BigQueryType::DateTime => self.primitive(kind, cells.clone(), parse_datetime),
+            BigQueryType::Timestamp => self.primitive(kind, cells.clone(), parse_timestamp),
+            BigQueryType::Numeric => self.primitive(kind, cells.clone(), parse_numeric),
+            BigQueryType::BigNumeric => self.primitive(kind, cells.clone(), parse_bignumeric),
+            BigQueryType::Interval => self.primitive(kind, cells.clone(), parse_interval),
+            BigQueryType::Bool => {
+                let mut bits = BooleanBufferBuilder::new(length);
+                let nulls = self.read(kind, cells.clone(), |text| {
+                    bits.append(text.map_or(Some(false), parse_boolean)?);
+                    Some(())
+                })?;
+                Ok((vec![bits.finish().into_inner()], nulls))
+            }
+            BigQueryType::Bytes => self.bytes(kind, cells.clone(), |text, data| BASE64.decode_vec(text, data).ok()),
+            _ => self.bytes(kind, cells.clone(), |text, data| {
+                data.extend_from_slice(text);
+                Some(())
+            }),
+        }?;
+        ArrayData::builder(data_type.clone())
+            .len(length)
+            .buffers(buffers)
+            .nulls(nulls)
+            .build()
+            .map(make_array)
+            .map_err(|_| {
+                // What Arrow checks of these buffers, and nothing has yet, is a string's UTF-8.
+                let is_invalid =
+                    |cell: &Cell| matches!(cell, Cell::Text(span) if str::from_utf8(self.rows.text(*span)).is_err());
+                let row = cells.clone().position(is_invalid).unwrap_or_default();
+                Failure::new(row, "the value is not UTF-8")
+            })
+    }
+
+    /// Calls `read` with the text of each cell, `None` for a NULL, and returns which are NULL.
+    fn read(
+        &self,
+        kind: BigQueryType,
+        cells: Cells<'_>,
+        mut read: impl FnMut(Option<&[u8]>) -> Option<()>,
+    ) -> Result<Option<NullBuffer>, Failure> {
+        let mut nulls = NullBufferBuilder::new(cells.len());
+        for (row, cell) in cells.enumerate() {
+            let text = match cell {
+                Cell::Null => None,
+                Cell::Text(span) => Some(self.rows.text(*span)),
+                Cell::Array(_) | Cell::Record(_) => {
+                    let reason = format!("expected the text of a {}, not an array or object", kind.sql());
+                    return Err(Failure::new(row, reason));
+                }
+            };
+            nulls.append(text.is_some());
+            if read(text).is_none() {
+                return Err(Failure::new(row, invalid(kind)));
             }
         }
+        Ok(nulls.finish())
     }
-}
 
-fn finish_struct(fields: Fields, columns: Vec<ArrayRef>, nulls: Option<NullBuffer>) -> Result<ArrayRef, ArrowError> {
-    StructArray::try_new(fields, columns, nulls)
-        .map(|array| Arc::new(array) as ArrayRef)
-        .map_err(|source| malformed_column(&source))
-}
+    fn primitive<N: ArrowNativeType>(
+        &self,
+        kind: BigQueryType,
+        cells: Cells<'_>,
+        parse: fn(&[u8]) -> Option<N>,
+    ) -> Result<(Vec<Buffer>, Option<NullBuffer>), Failure> {
+        let mut values = Vec::with_capacity(cells.len());
+        let nulls = self.read(kind, cells, |text| {
+            values.push(text.map_or_else(|| Some(N::default()), parse)?);
+            Some(())
+        })?;
+        Ok((vec![Buffer::from_vec(values)], nulls))
+    }
 
-/// A NULL where the result schema declares a REQUIRED column or STRUCT field; the caller locates
-/// it.
-#[cold]
-fn required_null() -> ArrowError {
-    ArrowError::ParseError("BigQuery returned a NULL for a REQUIRED field".to_owned())
-}
+    fn bytes(
+        &self,
+        kind: BigQueryType,
+        cells: Cells<'_>,
+        append: fn(&[u8], &mut Vec<u8>) -> Option<()>,
+    ) -> Result<(Vec<Buffer>, Option<NullBuffer>), Failure> {
+        let text_length = |cell: &Cell| match cell {
+            Cell::Text(span) => span.end - span.start,
+            _ => 0,
+        };
+        let mut data = Vec::with_capacity(cells.clone().map(text_length).sum());
+        let mut offsets = Vec::with_capacity(cells.len() + 1);
+        offsets.push(0_i32);
+        let nulls = self.read(kind, cells, |text| {
+            append(text.unwrap_or_default(), &mut data)?;
+            offsets.push(i32::try_from(data.len()).ok()?);
+            Some(())
+        })?;
+        Ok((vec![Buffer::from_vec(offsets), Buffer::from_vec(data)], nulls))
+    }
 
-/// Reports a column the response's values cannot be assembled into. A NULL in a REQUIRED field is
-/// refused where it arrives, so this is only the assembly's own refusal, carried rather than
-/// restated.
-fn malformed_column(source: &ArrowError) -> ArrowError {
-    ArrowError::ParseError(format!(
-        "BigQuery returned values the result column's declared shape cannot hold: {source}"
-    ))
-}
-
-/// The bytes of a string cell, which every column but FLOAT64 and RANGE decodes from.
-fn bytes_value<'a>(value: &'a RestValue, kind: &str) -> Result<&'a [u8], ArrowError> {
-    value
-        .as_bytes()
-        .ok_or_else(|| type_mismatch(&format!("string for {kind}"), value))
-}
-
-fn string_value<'a>(value: &'a RestValue, kind: &str) -> Result<&'a str, ArrowError> {
-    value
-        .as_str()
-        .ok_or_else(|| type_mismatch(&format!("string for {kind}"), value))
-}
-
-fn integer_value(value: &RestValue) -> Result<i64, ArrowError> {
-    match *value {
-        RestValue::Integer(value) => Ok(value),
-        RestValue::Unsigned(value) => i64::try_from(value).map_err(|_| invalid_scalar("INT64")),
-        // A JSON number that is not an integer is a value failure rather than a shape one:
-        // `type_mismatch` would report that the column wanted a number and was handed one.
-        RestValue::Float(_) => Err(invalid_scalar("INT64")),
-        // BigQuery spells every INT64 cell as a JSON string, so this is the common arm.
-        // `str::parse` would reach `from_ascii_radix`, an out-of-line generic over the radix.
-        RestValue::String(_) | RestValue::ShortString { .. } => {
-            parse_signed(bytes_value(value, "INT64")?).ok_or_else(|| invalid_scalar("INT64"))
+    fn list(&self, item: &Arc<Field>, cells: Cells<'_>) -> Result<ArrayRef, Failure> {
+        let mut elements = Vec::new();
+        let mut offsets = Vec::with_capacity(cells.len() + 1);
+        offsets.push(0_i32);
+        for (row, cell) in cells.enumerate() {
+            match cell {
+                // BigQuery has no NULL arrays and sends an empty one instead.
+                Cell::Null => {}
+                Cell::Array(span) => elements.extend_from_slice(self.rows.cells(*span)),
+                Cell::Text(_) | Cell::Record(_) => return Err(Failure::new(row, "expected an array")),
+            }
+            offsets.push(i32::try_from(elements.len()).map_err(|_| Failure::new(row, "too many array elements"))?);
         }
-        _ => Err(type_mismatch("number or string for INT64", value)),
+        let values = self.column(item, elements.iter().step_by(1)).map_err(|failure| {
+            let row = offsets
+                .partition_point(|offset| offset.as_usize() <= failure.row)
+                .saturating_sub(1);
+            let first = offsets.get(row).map_or(0, |offset| offset.as_usize());
+            let element = failure.row - first;
+            failure.inside(row, format_args!("element {element}"))
+        })?;
+        ListArray::try_new(item.clone(), OffsetBuffer::new(offsets.into()), values, None)
+            .map(|array| Arc::new(array) as ArrayRef)
+            .map_err(|source| Failure::new(0, source.to_string()))
     }
-}
 
-fn float_value(value: &RestValue) -> Result<f64, ArrowError> {
-    match *value {
-        RestValue::Integer(value) => Ok(value as f64),
-        RestValue::Unsigned(value) => Ok(value as f64),
-        RestValue::Float(value) => Ok(value),
-        RestValue::String(_) | RestValue::ShortString { .. } => string_value(value, "FLOAT64")?
-            .parse()
-            .map_err(|_| invalid_scalar("FLOAT64")),
-        _ => Err(type_mismatch("number or string for FLOAT64", value)),
-    }
-}
-
-fn boolean_value(value: &RestValue) -> Result<bool, ArrowError> {
-    match *value {
-        RestValue::Boolean(value) => Ok(value),
-        RestValue::String(_) | RestValue::ShortString { .. } => match bytes_value(value, "BOOL")? {
-            b"true" => Ok(true),
-            b"false" => Ok(false),
-            _ => Err(invalid_scalar("BOOL")),
-        },
-        _ => Err(type_mismatch("boolean or string for BOOL", value)),
-    }
-}
-
-/// The result column a decode failure came from, and the row being decoded, as the root of the
-/// [`ValueAt`] path an error names. `finish` fails over a whole column, so it has no row.
-struct ColumnAt<'a> {
-    name: &'a str,
-    row: Option<usize>,
-}
-
-impl std::fmt::Display for ColumnAt<'_> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "failed to decode BigQuery result column {:?}", self.name)?;
-        match self.row {
-            Some(row) => write!(formatter, ", row {row}"),
-            None => Ok(()),
+    /// The cells of RECORD or RANGE values of `width` fields, one value after the other, and which
+    /// values are NULL.
+    fn records(
+        &self,
+        values: Cells<'_>,
+        width: usize,
+        is_range: bool,
+    ) -> Result<(Vec<Cell>, Option<NullBuffer>), Failure> {
+        let mut cells = Vec::with_capacity(values.len() * width);
+        let mut nulls = NullBufferBuilder::new(values.len());
+        for (row, value) in values.enumerate() {
+            let fits = match value {
+                Cell::Null => {
+                    cells.extend(std::iter::repeat_n(Cell::Null, width));
+                    true
+                }
+                Cell::Text(span) if is_range => {
+                    let bounds = self.range_bounds(*span);
+                    cells.extend(bounds.into_iter().flatten());
+                    bounds.is_some() && width == 2
+                }
+                Cell::Record(span) if !is_range => {
+                    let fields = self.rows.cells(*span);
+                    cells.extend_from_slice(fields);
+                    fields.len() == width
+                }
+                _ => false,
+            };
+            if !fits {
+                let expected = if is_range { "a RANGE" } else { "an object" };
+                return Err(Failure::new(row, format!("expected {expected} of {width} values")));
+            }
+            nulls.append(!matches!(value, Cell::Null));
         }
+        Ok((cells, nulls.finish()))
+    }
+
+    /// The bounds of a `[start, end)` literal. One that is `UNBOUNDED` or empty is NULL.
+    fn range_bounds(&self, literal: Span) -> Option<[Cell; 2]> {
+        let text = self.rows.text(literal);
+        let bounds = text.trim_ascii().strip_prefix(b"[")?.strip_suffix(b")")?;
+        let comma = bounds.iter().position(|&byte| byte == b',')?;
+        let bound = |bound: &[u8]| {
+            let bound = bound.trim_ascii();
+            if bound.is_empty() || bound == b"UNBOUNDED" {
+                return Some(Cell::Null);
+            }
+            let range = text.subslice_range(bound)?;
+            Some(Cell::Text(Span {
+                start: literal.start + range.start,
+                end: literal.start + range.end,
+            }))
+        };
+        Some([bound(bounds.get(..comma)?)?, bound(bounds.get(comma + 1..)?)?])
     }
 }
 
-/// Attaches where a decode failure happened (column, row and nested path) to its message.
-///
-/// A `ParseError` source contributes its bare message, so the result's own `Parser error: `
-/// prefix is not repeated mid-message.
 #[cold]
-fn value_error(at: &ValueAt<'_>, source: &ArrowError) -> ArrowError {
-    match source {
-        ArrowError::ParseError(message) => ArrowError::ParseError(format!("{at}: {message}")),
-        source => ArrowError::ParseError(format!("{at}: {source}")),
+fn invalid(kind: BigQueryType) -> String {
+    match kind {
+        // BigQuery's range is wider than Arrow's. Moving hours into the days would change what
+        // EXTRACT returns.
+        BigQueryType::Interval => "the value is not an INTERVAL that Arrow can hold, whose time part ends at \
+                                   2562047:47:16.854775807; select it as CAST(x AS STRING) or as the EXTRACT parts \
+                                   you need"
+            .to_owned(),
+        _ => format!("the value is not a valid {}", kind.sql()),
     }
-}
-
-/// Reports a REST value whose JSON shape cannot be decoded against its column, by its JSON kind
-/// only: the value is server-supplied and unbounded (one ARRAY cell can be megabytes), and the
-/// kind is the whole diagnosis of a schema/row disagreement.
-#[cold]
-fn type_mismatch(expected: &str, value: &RestValue) -> ArrowError {
-    ArrowError::ParseError(format!(
-        "BigQuery result value is {}, but its column is decoded from a JSON {expected}",
-        value.kind()
-    ))
-}
-
-fn row_width_error(row: usize, expected: usize, actual: usize) -> ArrowError {
-    ArrowError::ParseError(format!(
-        "BigQuery REST result row {row} has {actual} cells, but its schema has {expected} fields"
-    ))
-}
-
-fn record_width_error(expected: usize, actual: usize) -> ArrowError {
-    ArrowError::ParseError(format!(
-        "BigQuery REST record has {actual} cells, but its schema has {expected} fields"
-    ))
-}
-
-/// Refuses an append that would push a 32-bit Arrow offset past `i32::MAX`, where Arrow's
-/// `GenericByteBuilder::append_value` panics with no fallible form. `BATCH_SIZE` makes that
-/// pathological, not impossible.
-fn check_offset_room(appended: usize, additional: usize, kind: &str) -> Result<(), ArrowError> {
-    if appended
-        .checked_add(additional)
-        .is_none_or(|total| i32::try_from(total).is_err())
-    {
-        return Err(offsets_overflow(kind));
-    }
-    Ok(())
-}
-
-#[cold]
-fn offsets_overflow(kind: &str) -> ArrowError {
-    ArrowError::ParseError(format!(
-        "BigQuery {kind} column exceeds the 32-bit Arrow offsets of one result batch"
-    ))
-}
-
-fn unsupported_column(field: &Field) -> ArrowError {
-    ArrowError::SchemaError(format!(
-        "BigQuery result field {:?} has no REST decoder for Arrow type {}",
-        field.name(),
-        field.data_type()
-    ))
 }
 
 #[cfg(test)]

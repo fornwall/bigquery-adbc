@@ -8,29 +8,29 @@ use arrow_schema::{DataType, Field, Schema};
 use serde_json::json;
 
 use super::*;
-use crate::pipeline::QUERY_RESULT_BUFFER_SIZE;
-use crate::rows::RestValue;
+use crate::pipeline::{BATCH_SIZE, QUERY_RESULT_BUFFER_SIZE};
+use crate::rows::read_rows;
 use crate::runtime::new_runtime;
-use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::cancellation::job_client;
 use crate::test_support::http::{
     accept, capture_requests, capture_requests_gated, mock_listener, ok, read_captured_request, retire, write_response,
 };
 
-fn row(value: impl Copy + ToString) -> RestRow {
-    RestRow {
-        cells: vec![RestValue::String(value.to_string())],
-    }
+/// Rows of one column that counts up from zero.
+fn rows(count: usize) -> Vec<RestRows> {
+    let rows = (0..count).map(|value| json!({"f": [{"v": value.to_string()}]}));
+    read_rows(&serde_json::to_vec(&rows.collect::<Vec<_>>()).unwrap()).unwrap()
 }
 
-fn values(rows: Vec<RestRow>) -> Vec<String> {
-    rows.into_iter()
-        .map(|row| row.cells.into_iter().next().unwrap().as_str().unwrap().to_owned())
-        .collect()
+/// The integers of the pager's next batch.
+fn next_values(runtime: &SharedRuntime, pager: &mut Pager) -> Result<Option<Vec<i64>>, ArrowError> {
+    let rows = runtime.block_on(pager.next_batch(&ResultSink::for_test()))?;
+    let convert = |rows| rest_rows_to_record_batch(&rows, 0, integer_schema(), &Default::default()).unwrap();
+    Ok(rows.map(|rows| convert(rows).column(0).as_primitive::<Int64Type>().values().to_vec()))
 }
 
 /// A pager over `rows` and, with a token, further pages of job `project:EU.job`.
-fn pager(client: RestClient, rows: Vec<RestRow>, page_token: Option<&str>) -> Pager {
+fn pager(client: RestClient, rows: Vec<RestRows>, page_token: Option<&str>) -> Pager {
     Pager {
         client,
         reference: page_token.map(|_| JobReference::new("project", Some("EU"), "job".to_owned())),
@@ -52,45 +52,12 @@ fn integer_schema() -> Arc<Schema> {
 }
 
 #[test]
-fn a_short_page_reuses_its_row_allocation() {
-    let (runtime, client) = job_client(UNREACHABLE_ENDPOINT);
-    let rows = vec![row("first"), row("second")];
-    let allocation = rows.as_ptr();
-    let mut pager = pager(client, rows, None);
-    let sink = ResultSink::for_test();
-    let batch = runtime.block_on(pager.next_batch(&sink)).unwrap();
-    assert_eq!(batch.as_ptr(), allocation);
-    assert_eq!(values(batch), ["first", "second"]);
-}
-
-#[test]
-fn a_page_splits_into_batches_in_order() {
-    for row_count in [BATCH_SIZE - 1, BATCH_SIZE, BATCH_SIZE + 1, 2 * BATCH_SIZE + 1] {
-        let (runtime, client) = job_client(UNREACHABLE_ENDPOINT);
-        let mut pager = pager(client, (0..row_count).map(row).collect(), None);
-        let sink = ResultSink::for_test();
-        let mut actual = Vec::new();
-        loop {
-            let batch = runtime.block_on(pager.next_batch(&sink)).unwrap();
-            if batch.is_empty() {
-                assert_eq!(batch.capacity(), 0);
-                break;
-            }
-            assert!(batch.len() <= BATCH_SIZE);
-            actual.extend(values(batch));
-        }
-        let expected = (0..row_count).map(|index| index.to_string());
-        assert_eq!(actual, expected.collect::<Vec<_>>());
-    }
-}
-
-#[test]
 fn further_pages_follow_their_tokens() {
     let (endpoint, captured) = capture_requests(vec![
         ok(json!({
             "jobComplete":true,
             "jobReference":{"projectId":"project","jobId":"job","location":"EU"},
-            "rows":[{"f":[{"v":"second"}]}],
+            "rows":[{"f":[{"v":"1"}]}],
             "pageToken":"next +/token"
         })),
         ok(json!({
@@ -101,19 +68,15 @@ fn further_pages_follow_their_tokens() {
         })),
         ok(json!({
             "jobComplete":true,
-            "rows":[{"f":[{"v":"third"}]}],
+            "rows":[{"f":[{"v":"2"}]}],
             "errors":[{"reason":"warning","message":"successful page warning"}]
         })),
     ]);
     let (runtime, client) = job_client(&endpoint);
-    let mut pager = pager(client, vec![row("first")], Some("first/token ?"));
-    let sink = ResultSink::for_test();
-    for expected in ["first", "second", "third"] {
-        let rows = runtime.block_on(pager.next_batch(&sink)).unwrap();
-        assert_eq!(values(rows), [expected]);
+    let mut pager = pager(client, rows(1), Some("first/token ?"));
+    for expected in [Some(vec![0]), Some(vec![1]), Some(vec![2]), None] {
+        assert_eq!(next_values(&runtime, &mut pager).unwrap(), expected);
     }
-    let rows = runtime.block_on(pager.next_batch(&sink)).unwrap();
-    assert!(rows.is_empty(), "the last page has no token to follow");
 
     let captured = captured.served(3);
     let expected_prefix = "/bigquery/v2/projects/project/queries/job?maxResults=100000&timeoutMs=45000&formatOptions.useInt64Timestamp=true&location=EU&pageToken=";
@@ -130,11 +93,9 @@ fn a_repeated_page_token_is_rejected() {
         "pageToken":"same"
     }))]);
     let (runtime, client) = job_client(&endpoint);
-    let mut pager = pager(client, vec![row("first")], Some("same"));
-    let sink = ResultSink::for_test();
-    let rows = runtime.block_on(pager.next_batch(&sink)).unwrap();
-    assert_eq!(values(rows), ["first"]);
-    let failure = runtime.block_on(pager.next_batch(&sink)).unwrap_err();
+    let mut pager = pager(client, rows(1), Some("same"));
+    assert_eq!(next_values(&runtime, &mut pager).unwrap(), Some(vec![0]));
+    let failure = next_values(&runtime, &mut pager).unwrap_err();
     assert!(failure.to_string().contains("repeated a query result page token"));
     let failure = driver_error(&failure);
     assert_eq!(failure.status, adbc_core::error::Status::InvalidData);
@@ -153,8 +114,7 @@ fn a_page_of_another_job_is_rejected() {
     }))]);
     let (runtime, client) = job_client(&endpoint);
     let mut pager = pager(client, Vec::new(), Some("next"));
-    let sink = ResultSink::for_test();
-    let failure = runtime.block_on(pager.next_batch(&sink)).unwrap_err();
+    let failure = next_values(&runtime, &mut pager).unwrap_err();
     assert!(
         failure
             .to_string()
@@ -166,8 +126,7 @@ fn a_page_of_another_job_is_rejected() {
 
     // The refusal comes before the page is handed on: the rejected page's rows are dropped
     // rather than buffered, so the pager has nothing left to deliver and no token to follow.
-    let rows = runtime.block_on(pager.next_batch(&sink)).unwrap();
-    assert!(rows.is_empty(), "a rejected page delivered its rows");
+    assert_eq!(next_values(&runtime, &mut pager).unwrap(), None);
     captured.served(1);
 }
 
@@ -188,8 +147,7 @@ fn rows_at_hand_do_not_wait_for_the_next_page() {
                 },
             );
             let runtime = new_runtime().unwrap();
-            let rows = (0..row_count).map(row).collect();
-            let pager = pager(RestClient::for_test(&endpoint), rows, Some("next"));
+            let pager = pager(RestClient::for_test(&endpoint), rows(row_count), Some("next"));
             let schema = integer_schema();
             let (sink, mut batches) = ResultSink::for_test_reading(schema);
             let options = QueryResultOptions {
@@ -232,7 +190,7 @@ fn a_bad_value_is_named_by_its_result_row() {
     let page = json!({"jobComplete": true, "rows": [{"f": [{"v": "1"}]}, {"f": [{"v": "x"}]}]});
     let (endpoint, captured) = capture_requests(vec![ok(page)]);
     let (runtime, client) = job_client(&endpoint);
-    let pager = pager(client, (0..=BATCH_SIZE).map(row).collect(), Some("next"));
+    let pager = pager(client, rows(BATCH_SIZE + 1), Some("next"));
     let (sink, _batches) = ResultSink::for_test_reading(integer_schema());
     let failure = runtime
         .block_on(deliver_pages(pager, sink, QueryResultOptions::default()))
@@ -253,7 +211,7 @@ fn a_started_conversion_stops_on_cancel() {
         while !operation.is_cancelled() {
             std::thread::yield_now();
         }
-        rest_rows_to_record_batch(vec![row(1)], 0, schema, operation.flag())
+        rest_rows_to_record_batch(&RestRows::default(), 0, schema, operation.flag())
     });
     started.recv_timeout(Duration::from_secs(5)).unwrap();
     sink.operation.finish();
@@ -283,32 +241,6 @@ fn the_conversion_window_bounds_count_and_bytes() {
     runtime.block_on(conversions.next()).unwrap().unwrap().unwrap();
     assert!(conversions.is_empty());
     assert_eq!(conversions.bytes, 0);
-}
-
-#[test]
-fn a_skewed_page_charges_its_wide_batch() {
-    const PAYLOAD_BYTES: usize = 8 * 1024 * 1024;
-    const ROWS: usize = 16 * BATCH_SIZE;
-    let body = format!(
-        r#"{{"rows":[{{"f":[{{"v":"{}"}}]}}{}]}}"#,
-        "x".repeat(PAYLOAD_BYTES),
-        r#",{"f":[{"v":null}]}"#.repeat(ROWS - 1),
-    );
-    let page = crate::query::response::QueryResponse::decode(body.as_bytes(), "skewed fixture").unwrap();
-    let previous_charge = (page.encoded_len / ROWS) * BATCH_SIZE;
-    let runtime = new_runtime().unwrap();
-    let mut pager = pager(RestClient::for_test(UNREACHABLE_ENDPOINT), page.rows.0, None);
-    let batch = runtime.block_on(pager.next_batch(&ResultSink::for_test())).unwrap();
-    assert_eq!(batch.len(), BATCH_SIZE);
-    // The first row's initially unsized cell vector has capacity four; every later row learns
-    // its single-cell width. Inline nulls allocate nothing outside those vectors.
-    let expected = PAYLOAD_BYTES + (BATCH_SIZE + 3) * size_of::<RestValue>() + BATCH_SIZE * size_of::<RestRow>();
-    let charged = conversion_input_bytes(&batch);
-    assert_eq!(charged, expected);
-    assert!(previous_charge < PAYLOAD_BYTES / 8);
-
-    assert!(8 * charged >= CONVERSION_WINDOW_BYTES);
-    assert!(8 * previous_charge < CONVERSION_WINDOW_BYTES);
 }
 
 /// A conversion that panicked reaches the reader as the driver defect it is, not as a bare
@@ -381,7 +313,7 @@ fn a_paused_reader_does_not_repeat_a_page_request() {
         .build()
         .unwrap();
     let client = RestClient::for_test(&endpoint);
-    let pager = pager(client, vec![row(1)], Some("next"));
+    let pager = pager(client, rows(1), Some("next"));
     let schema = integer_schema();
     let filler = RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(vec![0]))]).unwrap();
     let (sink, mut batches) = ResultSink::for_test_reading(schema);
@@ -416,7 +348,7 @@ fn a_paused_reader_does_not_repeat_a_page_request() {
         values
     });
     assert_eq!(values.len(), QUERY_RESULT_BUFFER_SIZE + 2);
-    assert_eq!(values[QUERY_RESULT_BUFFER_SIZE..], [1, 2]);
+    assert_eq!(values[QUERY_RESULT_BUFFER_SIZE..], [0, 2]);
     stop.send(()).unwrap();
     assert_eq!(server.join().unwrap(), 1, "the page was requested again");
 }

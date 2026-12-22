@@ -12,7 +12,7 @@ use crate::pipeline::spawn_result_reader;
 use crate::rest::jobs::JobReference;
 use crate::storage_read::{self, Opened, ResultTable};
 
-use super::response::{INLINE_RESULT_BYTES, INLINE_RESULT_ROWS, JobResponse, QueryResponse};
+use super::response::{INLINE_RESULT_BYTES, JobResponse, QueryResponse};
 use super::rest_reader::{Pager, ResidentReader, deliver_pages, empty_reader};
 use super::wait::fetch_job;
 use super::{ExecutionContext, ExecutionProgress};
@@ -63,7 +63,7 @@ fn open(
         complete.absorb_job(job);
     }
     let schema = complete.described_schema()?;
-    let rows = complete.rows.0;
+    let mut rows = complete.rows;
 
     // DML, DDL, metadata-only and empty SELECT results need no producer, queue or conversion
     // permits. An empty page with a continuation token can still lead to rows.
@@ -92,14 +92,16 @@ fn open(
         diag!(Warn, "reading BigQuery results over REST: {}", reason.message);
     }
 
-    // Only a terminal page proves that all rows are resident; totalRows may be stale. Bound
-    // both rows and encoded bytes so a wide single row still uses the buffered pipeline.
-    if last_page && rows.len() <= INLINE_RESULT_ROWS && complete.encoded_len <= INLINE_RESULT_BYTES {
+    // Only a terminal page proves that all rows are resident; totalRows may be stale.
+    if last_page
+        && let [batch] = rows.as_slice()
+        && batch.allocated_bytes() <= INLINE_RESULT_BYTES
+    {
         return Ok(Box::new(ResidentReader {
             runtime: execution.runtime.clone(),
             schema,
             operation: operation.clone(),
-            rows: Some(rows),
+            rows: rows.pop(),
         }));
     }
 

@@ -14,9 +14,9 @@ use crate::error::{driver_defect, invalid_data};
 use crate::metadata::{self, legacy};
 use crate::pipeline::conversion_permit;
 use crate::rest::jobs::JobReference;
-use crate::rest::json::{decode_failure, optional_json_int};
+use crate::rest::json::{decode_json, optional_json_int};
 use crate::rest::model::{ErrorProto, JobStatus, QueryParameter, TableReference, TableSchema};
-use crate::rows::RestRows;
+use crate::rows::{RestRows, take_rows};
 use crate::runtime::run_bounded_result_work;
 use crate::types::schema::convert_schema;
 
@@ -25,9 +25,6 @@ use super::request::ResultMode;
 /// Small response envelopes can be decoded without handing work to the blocking pool.
 pub(super) const INLINE_RESULT_BYTES: usize = 4 * 1024;
 
-/// The most rows a complete result can hold and still skip the buffered pipeline.
-pub(super) const INLINE_RESULT_ROWS: usize = 32;
-
 /// What BigQuery has said about a query so far, with its first page of rows.
 ///
 /// Decodes the answers of `jobs.query` and `jobs.getQueryResults`. Neither they nor the job's
@@ -35,9 +32,9 @@ pub(super) const INLINE_RESULT_ROWS: usize = 32;
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct QueryResponse {
-    #[serde(default, deserialize_with = "from_slice")]
+    #[serde(default)]
     pub(super) schema: Option<TableSchema>,
-    #[serde(default, deserialize_with = "from_slice")]
+    #[serde(default)]
     pub(super) job_reference: Option<JobReference>,
     #[serde(default)]
     pub(super) query_id: String,
@@ -48,8 +45,8 @@ pub(super) struct QueryResponse {
     /// Empty when no further page follows.
     #[serde(default)]
     pub(super) page_token: String,
-    #[serde(default)]
-    pub(super) rows: RestRows,
+    #[serde(skip)]
+    pub(super) rows: Vec<RestRows>,
     #[serde(default, deserialize_with = "optional_json_int")]
     pub(super) total_bytes_processed: Option<i64>,
     #[serde(default, deserialize_with = "optional_json_int")]
@@ -58,19 +55,16 @@ pub(super) struct QueryResponse {
     pub(super) total_slot_ms: Option<i64>,
     #[serde(default)]
     pub(super) job_complete: bool,
-    #[serde(default, deserialize_with = "from_slice")]
+    #[serde(default)]
     pub(super) errors: Vec<ErrorProto>,
     #[serde(default, deserialize_with = "optional_json_int")]
     pub(super) num_dml_affected_rows: Option<i64>,
-    #[serde(default, deserialize_with = "from_slice")]
+    #[serde(default)]
     pub(super) session_info: Option<SessionInfo>,
     #[serde(default)]
     pub(super) statement_type: String,
     #[serde(skip)]
     pub(super) undeclared_query_parameters: Option<Vec<QueryParameter>>,
-    /// The size of the response with the rows, which bounds what the resident reader takes.
-    #[serde(skip)]
-    pub(super) encoded_len: usize,
     /// BigQuery refused to return a page of the result because a row exceeds its 20 MiB response
     /// limit, so only Storage Read can return the rows.
     #[serde(skip)]
@@ -84,24 +78,13 @@ pub(super) struct QueryResponse {
     pub(super) job: Option<JobResponse>,
 }
 
-/// Decodes a field of the `from_str` row page with the slice reader its type uses elsewhere, so the
-/// binary does not link a second, `StrRead` copy of that decoder.
-fn from_slice<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
-    deserializer: D,
-) -> std::result::Result<T, D::Error> {
-    let raw = <&serde_json::value::RawValue>::deserialize(deserializer)?;
-    serde_json::from_slice(raw.get().as_bytes()).map_err(serde::de::Error::custom)
-}
-
 impl QueryResponse {
     pub(super) fn decode(body: &[u8], what: &str) -> Result<Self> {
-        // One UTF-8 check over the whole body, then `from_str`: `from_slice` validates each JSON
-        // string separately, and a row page has thousands.
-        let body = std::str::from_utf8(body)
-            .map_err(|source| invalid_data(format!("failed to decode {what}: the response is not UTF-8: {source}")))?;
-        let mut response: Self = serde_json::from_str(body).map_err(|source| decode_failure(what, &source))?;
-        response.encoded_len = body.len();
-        Ok(response)
+        let (rows, rest) =
+            take_rows(body).map_err(|malformed| invalid_data(format!("failed to decode {what}: {malformed}")))?;
+        // A failure is reported at its position in the whole response.
+        let response: Self = decode_json(&rest, what).or_else(|_| decode_json(body, what))?;
+        Ok(Self { rows, ..response })
     }
 
     /// An incomplete response naming only `job`, for a job whose own response was lost.

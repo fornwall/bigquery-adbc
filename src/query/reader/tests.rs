@@ -86,7 +86,7 @@ fn a_resident_result_reports_an_invalid_cell_once() {
     let mut reader = read(&execution, complete).expect("row conversion errors belong to the result stream");
     assert_eq!(reader.schema().field(0).data_type(), &DataType::Int64);
     let failure = reader.next().unwrap().unwrap_err().to_string();
-    assert!(failure.contains("column \"value\", row 0"), "{failure}");
+    assert!(failure.contains("result row 0, column \"value\""), "{failure}");
     assert!(!failure.contains("private-invalid-integer"), "{failure}");
     assert!(reader.next().is_none());
 }
@@ -94,7 +94,7 @@ fn a_resident_result_reports_an_invalid_cell_once() {
 #[test]
 fn the_resident_limit_loses_no_row() {
     let execution = offline_execution();
-    for row_count in [1, 32, 33] {
+    for row_count in [1, 100, 300, 3_000] {
         let values = (0..row_count).map(|value| value.to_string()).collect::<Vec<_>>();
         let values = values.iter().map(String::as_str).collect::<Vec<_>>();
         let reader = read(&execution, integer_result(&values)).unwrap();
@@ -290,7 +290,7 @@ fn only_a_missing_statement_type_fetches_the_job() {
 /// as is, and only rows still to page through justify the job lookup a read session starts with.
 #[test]
 fn only_further_pages_justify_a_storage_read() {
-    const ROWS: usize = 2 * INLINE_RESULT_ROWS;
+    const ROWS: usize = INLINE_RESULT_BYTES;
     let runtime = crate::runtime::new_runtime().unwrap();
     for further_pages in [false, true] {
         let (endpoint, server) = capture_requests_until_stopped(vec![ok(json!({

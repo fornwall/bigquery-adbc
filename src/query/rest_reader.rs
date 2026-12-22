@@ -9,10 +9,10 @@ use tokio::task::JoinHandle;
 
 use crate::cancellation::Operation;
 use crate::error::{failure_reason, invalid_data, stream_error, with_job_link, with_remedy};
-use crate::pipeline::{BATCH_SIZE, QueryResultOptions, ResultSink, conversion_permit, task_failure};
+use crate::pipeline::{QueryResultOptions, ResultSink, conversion_permit, task_failure};
 use crate::rest::client::RestClient;
 use crate::rest::jobs::{JobReference, QueryResultsRead};
-use crate::rows::{RestRow, rest_rows_to_record_batch};
+use crate::rows::{RestRows, rest_rows_to_record_batch};
 use crate::runtime::SharedRuntime;
 
 use super::reader::storage_read_remedy;
@@ -37,7 +37,7 @@ pub(super) struct ResidentReader {
     pub(super) runtime: SharedRuntime,
     pub(super) schema: SchemaRef,
     pub(super) operation: Operation,
-    pub(super) rows: Option<Vec<RestRow>>,
+    pub(super) rows: Option<RestRows>,
 }
 
 impl Iterator for ResidentReader {
@@ -57,7 +57,7 @@ impl Iterator for ResidentReader {
         // Convert on the caller's thread: even a small page can inherit a large schema from an
         // earlier response, and its builders must not occupy an asynchronous runtime worker.
         Some(crate::runtime::block_in_place(|| {
-            rest_rows_to_record_batch(rows, 0, self.schema.clone(), self.operation.flag())
+            rest_rows_to_record_batch(&rows, 0, self.schema.clone(), self.operation.flag())
         }))
     }
 }
@@ -74,32 +74,25 @@ impl RecordBatchReader for ResidentReader {
 pub(super) struct Pager {
     pub(super) client: RestClient,
     pub(super) reference: Option<JobReference>,
-    pub(super) rows: std::vec::IntoIter<RestRow>,
+    pub(super) rows: std::vec::IntoIter<RestRows>,
     /// Empty after the last page.
     pub(super) page_token: String,
 }
 
 impl Pager {
-    /// Takes at most [`BATCH_SIZE`] rows from the current page, fetching only when it is empty.
-    /// Short pages must be delivered before waiting for another network response. An empty batch
-    /// ends the result.
+    /// Takes a batch of the current page, fetching the next page only when there is none: a short
+    /// page must be delivered before waiting for another network response.
     ///
     /// `sink` supplies the operation and the driver-wide conversion permit for page decoding; the
     /// pager delivers nothing itself.
-    async fn next_batch(&mut self, sink: &ResultSink) -> Result<Vec<RestRow>, ArrowError> {
+    async fn next_batch(&mut self, sink: &ResultSink) -> Result<Option<RestRows>, ArrowError> {
         loop {
-            if self.rows.len() != 0 {
-                return Ok(if self.rows.len() <= BATCH_SIZE {
-                    // An intact short page reuses its allocation, avoiding a second row vector
-                    // and space for a full-sized batch.
-                    std::mem::take(&mut self.rows).collect()
-                } else {
-                    self.rows.by_ref().take(BATCH_SIZE).collect()
-                });
+            if let Some(rows) = self.rows.next() {
+                return Ok(Some(rows));
             }
             let page_token = std::mem::take(&mut self.page_token);
             if page_token.is_empty() {
-                return Ok(Vec::new());
+                return Ok(None);
             }
             self.fetch(&page_token, sink)
                 .await
@@ -147,7 +140,7 @@ impl Pager {
             return Err(invalid_data("BigQuery repeated a query result page token"));
         }
         self.reference = Some(canonical);
-        self.rows = response.rows.0.into_iter();
+        self.rows = response.rows.into_iter();
         self.page_token = response.page_token;
         Ok(())
     }
@@ -197,21 +190,19 @@ pub(super) async fn deliver_pages(
                     }
                 }
             };
-            if rows.is_empty() {
+            let Some(rows) = rows else {
                 exhausted = true;
                 break;
-            }
+            };
             let batch_first_row = first_row;
             first_row += rows.len();
 
             let permit = sink.conversion_permit().await?;
-            // A single ARRAY cell can contain millions of values. Account for those allocations
-            // under the CPU permit without holding an asynchronous runtime worker.
-            let bytes = crate::runtime::block_in_place(|| conversion_input_bytes(&rows));
+            let bytes = rows.allocated_bytes();
             let (schema, operation) = (sink.schema.clone(), sink.operation.clone());
             let conversion = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                rest_rows_to_record_batch(rows, batch_first_row, schema, operation.flag())
+                rest_rows_to_record_batch(&rows, batch_first_row, schema, operation.flag())
             });
             conversions.push(conversion, bytes);
         }
@@ -234,15 +225,6 @@ async fn deliver_conversion(conversion: Option<Conversion>, sink: &ResultSink) -
 
 /// How a spawned conversion ended.
 type Conversion = Result<Result<RecordBatch, ArrowError>, tokio::task::JoinError>;
-
-/// The allocations a conversion owns. Page-average wire bytes undercount decoded cells and
-/// batches containing disproportionately wide rows; neither describes the retained input.
-fn conversion_input_bytes(rows: &Vec<RestRow>) -> usize {
-    rows.iter()
-        .fold(rows.capacity().saturating_mul(size_of::<RestRow>()), |bytes, row| {
-            bytes.saturating_add(row.allocated_bytes())
-        })
-}
 
 /// Pending conversions in delivery order, charged by retained input allocations. Dropping them
 /// aborts those that have not started; the operation's end stops the others.

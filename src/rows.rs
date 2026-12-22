@@ -1,16 +1,14 @@
 //! Decoding of BigQuery REST JSON result rows into Arrow.
 //!
-//! [`crate::query`] fetches rows and runs the buffered pipeline; this module decodes JSON rows
-//! against the canonical Arrow schema [`crate::types::schema`] converts a REST `TableSchema` into.
-//! [`crate::storage_read`] reshapes its batches into the same canonical schema, so both paths
-//! produce identical results.
-//!
-//! [`rest`] reads a page's `rows` into positional cells, [`values`] decodes cells into Arrow
-//! arrays, and [`scalars`] parses BigQuery scalar spellings.
+//! [`rest`] reads a response's rows into cells, before the schema is known. [`values`] converts
+//! the cells into the canonical Arrow schema of [`crate::types::schema`], with the parsers of
+//! [`scalars`]. [`crate::storage_read`] converts to the same schema.
 
 mod rest;
 mod scalars;
 mod values;
 
-pub(crate) use rest::{RestRow, RestRows, RestValue};
+#[cfg(any(test, feature = "internals"))]
+pub(crate) use rest::read_rows;
+pub(crate) use rest::{RestRows, take_rows};
 pub(crate) use values::rest_rows_to_record_batch;
