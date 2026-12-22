@@ -7,7 +7,7 @@ Connections and cursors are those of :mod:`adbc_driver_manager.dbapi`, which add
 from __future__ import annotations
 
 from collections.abc import Mapping
-from contextlib import suppress
+from contextlib import ExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -142,33 +142,19 @@ def connect(
             f"conn_kwargs must not set {ConnectionOptions.AUTOCOMMIT.value!r}; pass autocommit= to connect() instead"
         )
 
-    db = None
-    conn = None
-    try:
-        db = _driver_connect(
-            uri,
-            db_kwargs,
-            project=project,
-            dataset=dataset,
-            location=location,
-            credentials_file=credentials_file,
+    # Unless pop_all() is reached, leaving the block closes the handles opened so far.
+    with ExitStack() as handles:
+        database = handles.enter_context(
+            _driver_connect(
+                uri, db_kwargs, project=project, dataset=dataset, location=location, credentials_file=credentials_file
+            )
         )
-        conn = adbc_driver_manager.AdbcConnection(db, **connection_options)
-        return Connection(
-            db,
-            conn,
-            conn_kwargs=connection_options,
-            autocommit=autocommit,
-            backend=backend,
+        handle = handles.enter_context(adbc_driver_manager.AdbcConnection(database, **connection_options))
+        connection = Connection(
+            database, handle, conn_kwargs=connection_options, autocommit=autocommit, backend=backend
         )
-    except BaseException:
-        # Close every handle opened so far, and re-raise the original failure
-        # (including KeyboardInterrupt) even if a close fails.
-        for resource in (conn, db):
-            if resource is not None:
-                with suppress(BaseException):
-                    resource.close()
-        raise
+        handles.pop_all()
+    return connection
 
 
 __all__ = [

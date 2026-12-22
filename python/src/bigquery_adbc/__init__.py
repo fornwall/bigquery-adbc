@@ -28,15 +28,16 @@ from ._options import (
 
 ENTRYPOINT = "AdbcDriverBigqueryInit"
 
-_DISTRIBUTION_NAME = "bigquery-adbc"
 _LIBRARY_ENV = "BIGQUERY_ADBC_LIBRARY"
 _LIBRARY_NAMES = {"darwin": "libadbc_driver_bigquery.dylib", "win32": "adbc_driver_bigquery.dll"}
 _BUNDLED_LIBRARY = Path(__file__).resolve().parent / _LIBRARY_NAMES.get(sys.platform, "libadbc_driver_bigquery.so")
 # The option values adbc_driver_manager accepts: a bool becomes "true" or "false", an int,
 # float or bytes value sets a typed option, and a path is passed as its string.
 _OptionValue = str | bytes | int | float | Path
-# The options each keyword of connect() sets, in every spelling the driver accepts.
+# The option that each keyword of connect() sets, then the others that conflict with it: other
+# spellings, and the authentication type that a credential file implies.
 _KEYWORD_OPTIONS = {
+    "uri": ("uri",),
     "project": ("bigquery.project_id", "adbc.bigquery.sql.project_id"),
     "dataset": ("bigquery.dataset_id", "adbc.bigquery.sql.dataset_id"),
     "location": ("bigquery.location", "adbc.bigquery.sql.location"),
@@ -57,7 +58,7 @@ def __getattr__(name: str) -> str:
     import importlib.metadata
 
     try:
-        version = importlib.metadata.version(_DISTRIBUTION_NAME)
+        version = importlib.metadata.version("bigquery-adbc")
     except importlib.metadata.PackageNotFoundError:
         # Only an uninstalled source tree lacks distribution metadata.
         version = "0.0.0+unknown"
@@ -111,13 +112,13 @@ def connect(
     options: dict[str, _OptionValue] = dict(db_kwargs.items()) if db_kwargs else {}
     # Where each option comes from. The driver ignores the case of its own option names, but not of uri.
     sources = {key.lower(): f"db_kwargs['{key}']" for key in options}
-    if uri is not None:
-        if "uri" in sources:
-            raise ValueError(f"uri and {sources['uri']} cannot both be set")
-        sources["uri"] = "uri"
-        options[DatabaseOptions.URI] = uri
-
-    keywords = {"project": project, "dataset": dataset, "location": location, "credentials_file": credentials_file}
+    keywords = {
+        "uri": uri,
+        "project": project,
+        "dataset": dataset,
+        "location": location,
+        "credentials_file": credentials_file,
+    }
     for keyword, value in keywords.items():
         if value is None:
             continue
@@ -126,6 +127,7 @@ def connect(
             if option in sources:
                 raise ValueError(f"{keyword} and {sources[option]} cannot both be set")
         options[_KEYWORD_OPTIONS[keyword][0]] = value
+        sources[keyword] = keyword
     if credentials_file is not None:
         options[DatabaseOptions.AUTHENTICATION_TYPE] = AuthenticationType.JSON_CREDENTIAL_FILE
     return adbc_driver_manager.AdbcDatabase(driver=driver_path(), entrypoint=ENTRYPOINT, **options)
