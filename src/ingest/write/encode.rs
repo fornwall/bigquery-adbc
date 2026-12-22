@@ -114,7 +114,9 @@ impl ChunkEncoder {
         stream_row: usize,
         target_size: usize,
     ) -> Result<RecordBatch> {
-        let suggested = self.last_chunk.map(|(rows, size)| scaled(rows, target_size, size));
+        let suggested = self
+            .last_chunk
+            .map_or(usize::MAX, |(rows, size)| scaled(rows, target_size, size));
         let rows = window_rows(input, &self.schema, offset, suggested, target_size);
         #[cfg(test)]
         NORMALIZED_ROWS.with(|count| count.set(count.get() + rows));

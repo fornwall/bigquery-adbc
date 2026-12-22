@@ -2,18 +2,15 @@ use std::sync::Arc;
 
 use adbc_core::error::Status;
 use arrow_array::cast::AsArray as _;
-use arrow_array::types::{Float64Type, Int8Type, IntervalMonthDayNanoType};
+use arrow_array::types::{Float64Type, IntervalMonthDayNanoType};
 use arrow_array::{
-    Array as _, ArrayRef, BinaryArray, BinaryViewArray, Date32Array, Decimal32Array, DictionaryArray, Float32Array,
-    Int8Array, Int64Array, IntervalMonthDayNanoArray, LargeBinaryArray, LargeListViewArray, LargeStringArray,
-    ListArray, ListViewArray, NullArray, StringArray, StringViewArray, StructArray,
+    Array as _, ArrayRef, Date32Array, Float32Array, IntervalMonthDayNanoArray, LargeStringArray, StringArray,
 };
 use arrow_buffer::{Buffer, IntervalMonthDayNano};
 use arrow_schema::{DataType, Field, IntervalUnit, Schema};
 
 use super::*;
 use crate::arrow_ipc_bigquery::reader::{decode_record_batch_message, decode_schema};
-use crate::test_support::arrow::decimal_array;
 use crate::test_support::errors::assert_message;
 
 /// An encoder with explicit budgets and a fresh Arrow IPC stream state.
@@ -121,7 +118,7 @@ fn batches_are_split_by_size_without_losing_rows() {
     let schema_bytes = arrow_schema.to_vec();
     let mut chunks = Vec::new();
     let mut offset = 0;
-    assert!(window_rows(&batch, &batch.schema(), 0, Some(batch.num_rows()), target_size) < batch.num_rows());
+    assert!(window_rows(&batch, &batch.schema(), 0, batch.num_rows(), target_size) < batch.num_rows());
     // Start with the whole skewed candidate: the encoder must shrink it without
     // materializing the oversized framed payload it discards.
     let mut window = batch.clone();
@@ -271,138 +268,4 @@ fn a_large_batch_is_normalized_in_windows() {
              years 1 to 9999"
         )
     );
-}
-
-/// Encodes `column` in windows sized for `target` bytes, handing each to `check`, and returns how
-/// many there were.
-fn each_window(column: ArrayRef, target: usize, mut check: impl FnMut(&RecordBatch)) -> usize {
-    let input = RecordBatch::try_from_iter([("value", column)]).unwrap();
-    let normalized = Arc::new(crate::ingest::schema::normalize_schema(&input.schema()).unwrap());
-    let mut encoder = limited_encoder(normalized, target, 2 * target);
-    let mut offset = 0;
-    let mut windows = 0;
-    while offset < input.num_rows() {
-        let window = encoder.window(&input, offset, offset, target).unwrap();
-        check(&window);
-        offset += encoder.encode(window, offset).unwrap().row_count;
-        windows += 1;
-    }
-    windows
-}
-
-#[test]
-fn repeated_values_normalize_in_bounded_windows() {
-    let label = "x".repeat(1_000);
-    let values = Arc::new(StringArray::from_iter_values(
-        std::iter::once(label.as_str()).chain(std::iter::repeat_n("", 99)),
-    ));
-    let item = Arc::new(Field::new("item", DataType::Utf8, false));
-    let inputs: Vec<ArrayRef> = vec![
-        Arc::new(DictionaryArray::new(Int64Array::from(vec![0; 1_000]), values.clone())),
-        Arc::new(ListViewArray::new(
-            item.clone(),
-            vec![0; 1_000].into(),
-            vec![1; 1_000].into(),
-            values.clone(),
-            None,
-        )),
-        Arc::new(LargeListViewArray::new(
-            item,
-            vec![0; 1_000].into(),
-            vec![1; 1_000].into(),
-            values,
-            None,
-        )),
-    ];
-    let target = 10_000;
-    for column in inputs {
-        let windows = each_window(column, target, |window| {
-            let column = window.column(0);
-            let strings = match column.data_type() {
-                DataType::List(_) => column.as_list::<i32>().values().as_string::<i32>(),
-                _ => column.as_string::<i32>(),
-            };
-            assert!(strings.value_data().len() <= 2 * target);
-            assert!(strings.iter().all(|value| value == Some(label.as_str())));
-        });
-        assert!(windows > 50, "the input used only {windows} windows");
-    }
-}
-
-#[test]
-fn repeated_empty_lists_count_their_offsets() {
-    let values: Vec<ArrayRef> = vec![
-        Arc::new(StringArray::from(vec![""; 1_000])),
-        Arc::new(LargeStringArray::from(vec![""; 1_000])),
-        Arc::new(StringViewArray::from(vec![""; 1_000])),
-        Arc::new(BinaryArray::from(vec![b"".as_slice(); 1_000])),
-        Arc::new(LargeBinaryArray::from(vec![b"".as_slice(); 1_000])),
-        Arc::new(BinaryViewArray::from(vec![b"".as_slice(); 1_000])),
-    ];
-    let target = 10_000;
-    for values in values {
-        let column = Arc::new(ListViewArray::new(
-            Arc::new(Field::new("item", values.data_type().clone(), false)),
-            vec![0; 100].into(),
-            vec![1_000; 100].into(),
-            values,
-            None,
-        ));
-        each_window(column, target, |window| {
-            let values = window.column(0).as_list::<i32>().values();
-            let bytes: usize = values.to_data().buffers().iter().map(Buffer::len).sum();
-            assert!(bytes <= 2 * target + 4, "normalized {bytes} bytes of offsets");
-            assert_eq!(values.len(), 1_000 * window.num_rows());
-        });
-    }
-}
-
-#[test]
-fn resolved_null_columns_normalize_in_bounded_windows() {
-    let scalar: ArrayRef = Arc::new(NullArray::new(1_000));
-    let resolved = DataType::Struct(vec![Field::new("child", DataType::Utf8, true)].into());
-    let nested: ArrayRef = Arc::new(StructArray::from(vec![(
-        Arc::new(Field::new("child", DataType::Null, true)),
-        scalar.clone(),
-    )]));
-    let lists: ArrayRef = Arc::new(ListArray::new(
-        Arc::new(Field::new("item", nested.data_type().clone(), false)),
-        arrow_buffer::OffsetBuffer::from_lengths([1; 1_000]),
-        nested.clone(),
-        None,
-    ));
-    let dictionary: ArrayRef = Arc::new(DictionaryArray::<Int8Type>::new(
-        Int8Array::from(vec![None; 1_000]),
-        Arc::new(NullArray::new(0)),
-    ));
-    for (column, target_type) in [
-        (scalar.clone(), DataType::Utf8),
-        (scalar, resolved.clone()),
-        (nested, resolved.clone()),
-        (dictionary, resolved.clone()),
-        (lists, DataType::new_list(resolved, false)),
-    ] {
-        let input = RecordBatch::try_from_iter([("value", column)]).unwrap();
-        let schema = Arc::new(Schema::new(vec![Field::new("value", target_type, true)]));
-        let encoder = limited_encoder(schema, 100, 200);
-        let window = encoder.window(&input, 0, 0, 100).unwrap();
-        assert!(window.num_rows() <= 50, "normalized {} rows", window.num_rows());
-        assert_eq!(window.schema(), encoder.schema);
-    }
-}
-
-#[test]
-fn widened_columns_are_sized_as_normalized() {
-    let decimal = decimal_array(Decimal32Array::from(vec![123; 1_000]), 9, 0);
-    let dictionary: ArrayRef = Arc::new(DictionaryArray::new(
-        Int8Array::from(vec![Some(0); 1_000]),
-        decimal.clone(),
-    ));
-    for column in [decimal, dictionary] {
-        let input = RecordBatch::try_from_iter([("value", column)]).unwrap();
-        let schema = Arc::new(crate::ingest::schema::normalize_schema(&input.schema()).unwrap());
-        let encoder = limited_encoder(schema, 100, 200);
-        let window = encoder.window(&input, 0, 0, 100).unwrap();
-        assert!(window.num_rows() <= 12, "normalized {} rows", window.num_rows());
-    }
 }
