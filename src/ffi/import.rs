@@ -19,7 +19,7 @@ use arrow_schema::{ArrowError, DataType, Schema, SchemaRef};
 
 use super::guard::{missing_argument, panic_message};
 use crate::error::invalid_argument;
-use crate::types::MAX_SCHEMA_NESTING_DEPTH;
+use crate::types::{MAX_SCHEMA_NESTING_DEPTH, child_fields};
 
 /// The result of importing a descriptor, with what is wrong with it.
 type Imported<T> = std::result::Result<T, String>;
@@ -201,18 +201,7 @@ unsafe fn check_array(array: &FFI_ArrowArray, data_type: &DataType) -> Imported<
         return Err(format!("the {data_type} array has a missing or negative buffer size"));
     }
 
-    let children: Vec<&DataType> = match data_type {
-        DataType::Struct(fields) => fields.iter().map(|field| field.data_type()).collect(),
-        DataType::Union(fields, _) => fields.iter().map(|(_, field)| field.data_type()).collect(),
-        DataType::List(item)
-        | DataType::LargeList(item)
-        | DataType::ListView(item)
-        | DataType::LargeListView(item)
-        | DataType::FixedSizeList(item, _)
-        | DataType::Map(item, _) => vec![item.data_type()],
-        DataType::RunEndEncoded(run_ends, values) => vec![run_ends.data_type(), values.data_type()],
-        _ => vec![],
-    };
+    let children = child_fields(data_type);
     if array.num_children() != children.len() {
         return Err(format!(
             "the {data_type} array has {} children, but its type has {}",
@@ -222,7 +211,7 @@ unsafe fn check_array(array: &FFI_ArrowArray, data_type: &DataType) -> Imported<
     }
     for (index, child) in children.into_iter().enumerate() {
         // SAFETY: The caller's contract covers the array's children.
-        unsafe { check_array(array.child(index), child) }?;
+        unsafe { check_array(array.child(index), child.data_type()) }?;
     }
     if let (DataType::Dictionary(_, values), Some(dictionary)) = (data_type, array.dictionary()) {
         // SAFETY: The caller's contract covers the array's dictionary.

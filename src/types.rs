@@ -80,38 +80,32 @@ pub(crate) fn validate_schema_nesting(fields: &Fields, context: &str) -> Result<
                  {MAX_SCHEMA_NESTING_DEPTH}"
             )));
         }
-        match data_type {
-            DataType::List(item)
-            | DataType::LargeList(item)
-            | DataType::ListView(item)
-            | DataType::LargeListView(item)
-            | DataType::FixedSizeList(item, _)
-            | DataType::Map(item, _) => {
-                stack.push((item.name().as_str(), item.data_type(), depth + 1));
-            }
-            DataType::Struct(fields) => {
-                for field in fields {
-                    stack.push((field.name().as_str(), field.data_type(), depth + 1));
-                }
-            }
-            DataType::Union(fields, _) => {
-                for (_, field) in fields.iter() {
-                    stack.push((field.name().as_str(), field.data_type(), depth + 1));
-                }
-            }
-            DataType::Dictionary(_, value) => {
-                // A dictionary adds no BigQuery nesting, but the recursive converters still
-                // descend into its value type, so it counts toward the recursion bound.
-                stack.push((name, value, depth + 1));
-            }
-            DataType::RunEndEncoded(run_ends, values) => {
-                stack.push((run_ends.name().as_str(), run_ends.data_type(), depth + 1));
-                stack.push((values.name().as_str(), values.data_type(), depth + 1));
-            }
-            _ => {}
+        // A dictionary adds no BigQuery nesting, but the recursive converters still descend into its
+        // values.
+        if let DataType::Dictionary(_, values) = data_type {
+            stack.push((name, values, depth + 1));
+        }
+        for child in child_fields(data_type) {
+            stack.push((child.name().as_str(), child.data_type(), depth + 1));
         }
     }
     Ok(())
+}
+
+/// The fields of the child arrays of `data_type`. A dictionary's values are not a child.
+pub(crate) fn child_fields(data_type: &DataType) -> Vec<&Field> {
+    match data_type {
+        DataType::Struct(fields) => fields.iter().map(AsRef::as_ref).collect(),
+        DataType::Union(fields, _) => fields.iter().map(|(_, field)| field.as_ref()).collect(),
+        DataType::List(item)
+        | DataType::LargeList(item)
+        | DataType::ListView(item)
+        | DataType::LargeListView(item)
+        | DataType::FixedSizeList(item, _)
+        | DataType::Map(item, _) => vec![item],
+        DataType::RunEndEncoded(run_ends, values) => vec![run_ends, values],
+        _ => vec![],
+    }
 }
 
 /// Where inside a nested value a conversion failed: a caller-specific root, then each array
