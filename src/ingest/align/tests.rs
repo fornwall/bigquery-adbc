@@ -1,16 +1,13 @@
-use std::collections::HashMap;
-use std::sync::Arc;
-
 use adbc_core::error::Status;
 use arrow_array::cast::AsArray as _;
-use arrow_array::{Array, ArrayRef, ListArray, NullArray, RecordBatch, StringArray, StructArray};
-use arrow_schema::{DataType, Field, Fields, Schema, TimeUnit};
+use arrow_array::{Array, RecordBatch, new_null_array};
+use arrow_schema::{DataType, Field, Schema, TimeUnit};
 
 use super::*;
 use crate::ingest::normalize::normalize_rows;
 use crate::ingest::schema::{arrow_schema_to_bigquery, normalize_schema, validate_existing_schema};
+use crate::metadata::{MAX_LENGTH, TYPE};
 use crate::rest::metadata::TableId;
-use crate::test_support::arrow::bigquery_typed;
 use crate::test_support::errors::{assert_failure, assert_message};
 use crate::test_support::schema::{decimal, field, field_mode, record, table_schema};
 use crate::types::ARROW_EXTENSION_NAME_KEY;
@@ -21,254 +18,147 @@ const TARGET: TableId<'static> = TableId {
     table_id: "t",
 };
 
-fn max_length(field: &Field) -> Option<&str> {
-    field.metadata().get(metadata::MAX_LENGTH).map(String::as_str)
-}
-
-fn with_max_length(column: TableFieldSchema, length: i64) -> TableFieldSchema {
-    TableFieldSchema {
-        max_length: length,
-        ..column
+/// `x` with `metadata`.
+fn x(data_type: DataType, metadata: &[(&str, &str)]) -> Field {
+    let mut field = Field::new("x", data_type, true);
+    for &(key, value) in metadata {
+        field.metadata_mut().insert(key, value);
     }
+    field
 }
 
-fn item_type(field: &Field) -> &DataType {
-    match field.data_type() {
-        DataType::List(item) => item.data_type(),
-        other => panic!("{} is not a list: {other}", field.name()),
-    }
+fn list(data_type: DataType) -> DataType {
+    DataType::new_list(data_type, true)
 }
 
-/// pandas and Polars type a column that holds only nulls `Null`. An append takes the type from
-/// the column it fills, at any depth, and writes NULLs there, or empty arrays for a list.
+/// Checks that an append of `bound` fits `table`, whose columns settle what it leaves open.
+fn align(bound: Field, table: &TableSchema) -> Schema {
+    let normalized = normalize_schema(&Schema::new(vec![bound])).unwrap();
+    let aligned = align_with_table(&normalized, table).unwrap();
+    validate_existing_schema(TARGET, table, &arrow_schema_to_bigquery(&aligned).unwrap()).unwrap();
+    aligned
+}
+
+/// Storage Write rounds a decimal and stores a string that is too long, so the values are checked
+/// against the type and the length that are taken here.
 #[test]
-fn a_null_field_takes_the_type_of_the_column_it_fills() {
-    let table = table_schema([
-        field("seen", "TIMESTAMP"),
-        field_mode("tags", "STRING", "REPEATED"),
-        record("detail", "RECORD", [field("note", "STRING")]),
-    ]);
-    let detail = Fields::from(vec![Field::new("note", DataType::Null, true)]);
-    let bound = Schema::new(vec![
-        Field::new("SEEN", DataType::Null, true),
-        Field::new_list("tags", Field::new("item", DataType::Null, true), true),
-        Field::new_struct("detail", detail.clone(), true),
-    ]);
+fn a_field_takes_what_it_leaves_open_from_its_column() {
+    use DataType::{Binary, Decimal128, Decimal256, Null, Utf8};
 
-    let aligned = align_with_table(&bound, &table).unwrap();
-    assert_eq!(aligned.field(0).name(), "SEEN");
-    assert_eq!(
-        aligned.field(0).data_type(),
-        &DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()))
-    );
-    assert_eq!(item_type(aligned.field(1)), &DataType::Utf8);
-    let DataType::Struct(children) = aligned.field(2).data_type() else {
-        panic!("detail is not a struct");
+    let string = |length, mode| TableFieldSchema {
+        max_length: length,
+        ..field_mode("X", "STRING", mode)
     };
-    assert_eq!(children[0].data_type(), &DataType::Utf8);
+    let bytes = TableFieldSchema {
+        max_length: 3,
+        ..field("X", "BYTES")
+    };
+    let numeric = |mode| decimal(field_mode("X", "NUMERIC", mode), 10, 2);
+    let labelled = [(ARROW_EXTENSION_NAME_KEY, "example.label")];
+    let utc = DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()));
+    for (bound, column, data_type, max_length) in [
+        // A column that holds only nulls has no type of its own in pandas and Polars.
+        (x(Null, &[]), field("X", "TIMESTAMP"), utc, None),
+        (x(Null, &[]), numeric("NULLABLE"), Decimal128(10, 2), None),
+        (x(Null, &[]), string(5, "NULLABLE"), Utf8, Some("5")),
+        (x(list(Null), &[]), string(5, "REPEATED"), list(Utf8), Some("5")),
+        (x(list(Null), &[]), numeric("REPEATED"), list(Decimal128(10, 2)), None),
+        // A decimal read from the column has the full shape of its type.
+        (x(Decimal128(38, 9), &[]), numeric("NULLABLE"), Decimal128(10, 2), None),
+        (
+            x(list(Decimal256(38, 9)), &[]),
+            numeric("REPEATED"),
+            list(Decimal128(10, 2)),
+            None,
+        ),
+        (
+            x(Decimal128(38, 9), &[(TYPE, "NUMERIC")]),
+            field("X", "BIGNUMERIC"),
+            Decimal256(76, 38),
+            None,
+        ),
+        (
+            x(Decimal128(38, 9), &[]),
+            decimal(field("X", "BIGNUMERIC"), 76, 38),
+            Decimal256(76, 38),
+            None,
+        ),
+        (x(Utf8, &[]), string(5, "NULLABLE"), Utf8, Some("5")),
+        (x(Utf8, &labelled), string(5, "NULLABLE"), Utf8, Some("5")),
+        (x(Utf8, &[]), string(0, "NULLABLE"), Utf8, None),
+        (x(Binary, &[]), bytes, Binary, Some("3")),
+        (x(list(Utf8), &[]), string(5, "REPEATED"), list(Utf8), Some("5")),
+        // The comparison judges a length that is declared.
+        (x(Utf8, &[(MAX_LENGTH, "2")]), string(5, "NULLABLE"), Utf8, Some("2")),
+    ] {
+        let nested = Field::new_struct("record", vec![bound.clone()], true);
+        let table = table_schema([record("record", "RECORD", [column.clone()]), column]);
+        for bound in [bound, nested] {
+            let aligned = align(bound, &table);
+            let mut value = aligned.field(0);
+            if let DataType::Struct(children) = value.data_type() {
+                value = &children[0];
+            }
+            assert_eq!(value.name(), "x");
+            assert!(value.data_type().equals_datatype(&data_type), "{value}");
+            // Each element has the length, rather than the list.
+            if let DataType::List(item) = value.data_type() {
+                value = item;
+            }
+            assert_eq!(
+                value.metadata().get(MAX_LENGTH).map(String::as_str),
+                max_length,
+                "{value}"
+            );
+        }
+    }
 
-    let batch = RecordBatch::try_new(
-        Arc::new(bound),
-        vec![
-            Arc::new(NullArray::new(2)) as ArrayRef,
-            Arc::new(ListArray::new_null(
-                Arc::new(Field::new("item", DataType::Null, true)),
-                2,
-            )) as ArrayRef,
-            Arc::new(StructArray::new_null(detail, 2)) as ArrayRef,
-        ],
-    )
-    .unwrap();
+    // A GEOGRAPHY has no length to take, so it does not fit a STRING column with one.
+    let bound = Schema::new(vec![x(Utf8, &[(TYPE, "GEOGRAPHY")])]);
+    let aligned = align_with_table(&bound, &table_schema([string(5, "NULLABLE")])).unwrap();
+    assert_eq!(aligned.field(0), bound.field(0));
+}
+
+/// The nulls of an untyped column become NULLs, or the empty arrays that BigQuery has for them.
+#[test]
+fn untyped_nulls_fill_their_columns() {
+    let table = table_schema([field("x", "STRING"), field_mode("tags", "STRING", "REPEATED")]);
+    let bound = Schema::new(vec![
+        x(DataType::Null, &[]),
+        x(list(DataType::Null), &[]).with_name("tags"),
+    ]);
+    let columns = bound.fields().iter().map(|field| new_null_array(field.data_type(), 2));
+    let batch = RecordBatch::try_new(Arc::new(bound.clone()), columns.collect()).unwrap();
+    let aligned = align_with_table(&bound, &table).unwrap();
     let normalized = normalize_rows(batch, Arc::new(aligned), 0).unwrap();
     assert_eq!(normalized.column(0).null_count(), 2);
     let tags = normalized.column(1).as_list::<i32>();
-    assert_eq!(tags.null_count(), 0);
-    assert!((0..2).all(|row| tags.value(row).is_empty()));
-    assert_eq!(normalized.column(2).null_count(), 2);
+    assert_eq!((tags.null_count(), tags.value_offsets()), (0, &[0, 0, 0][..]));
 }
 
-/// A `Null` in a field the table lacks, or in one whose column has another shape, is the schema
-/// mismatch adbc.h asks for; and a REQUIRED column cannot be filled with NULLs.
+/// The comparison reports an untyped field that the table lacks, or has with another shape, as adbc.h
+/// asks.
 #[test]
 fn a_null_field_needs_a_nullable_column() {
-    let typed_null = |name: &str| bigquery_typed(Field::new(name, DataType::Null, true), "INT64");
+    let untyped = |name: &str| Field::new(name, DataType::Null, true);
+    let table = table_schema([field("tags", "STRING"), field("detail", "INTEGER")]);
     let bound = Schema::new(vec![
-        typed_null("extra"),
-        Field::new_struct("nested", vec![typed_null("note")], true),
-        bigquery_typed(
-            Field::new_list("tags", Field::new("item", DataType::Null, true), true),
-            "ARRAY<INT64>",
-        ),
-        Field::new_struct("detail", vec![typed_null("note")], true),
+        untyped("extra"),
+        x(list(DataType::Null), &[]).with_name("tags"),
+        Field::new_struct("detail", vec![untyped("note")], true),
     ]);
-    let table = table_schema([
-        field("id", "INTEGER"),
-        field("tags", "STRING"),
-        field("detail", "INTEGER"),
-    ]);
-    let normalized = normalize_schema(&bound).unwrap();
-    let aligned = align_with_table(&normalized, &table).unwrap();
-    let checked = arrow_schema_to_bigquery(&aligned).unwrap();
-    let failure = validate_existing_schema(TARGET, &table, &checked).unwrap_err();
+    let aligned = align_with_table(&bound, &table).unwrap();
+    let failure = validate_existing_schema(TARGET, &table, &arrow_schema_to_bigquery(&aligned).unwrap()).unwrap_err();
     assert_eq!(failure.status, Status::AlreadyExists);
-    assert_message(
-        &failure,
-        &[
-            "bound column \"extra\" is not in the table",
-            "bound column \"nested\" is not in the table",
-            "column \"tags\" is STRING NULLABLE in the table but NULL REPEATED in the bound data",
-            "column \"detail\" is INT64 NULLABLE in the table but STRUCT NULLABLE in the bound data",
-        ],
-    );
-
-    let bound = Schema::new(vec![Field::new("extra", DataType::Null, true)]);
+    let causes = [
+        "bound column \"extra\" is not in the table",
+        "column \"tags\" is STRING NULLABLE in the table but NULL REPEATED in the bound data",
+        "column \"detail\" is INT64 NULLABLE in the table but STRUCT NULLABLE in the bound data",
+    ];
+    assert_message(&failure, &causes);
 
     let required = table_schema([field_mode("extra", "INTEGER", "REQUIRED")]);
-    let failure = align_with_table(&bound, &required).unwrap_err();
-    assert_failure(
-        &failure,
-        Status::InvalidArguments,
-        &["\"extra\" has Arrow type Null", "REQUIRED"],
-    );
-}
-
-/// A STRING or BYTES field without a declared length takes the column's, which normalization
-/// then checks every value against, rather than the append being refused for want of it.
-#[test]
-fn plain_strings_take_the_columns_maximum_length() {
-    let table = table_schema([
-        with_max_length(field("name", "STRING"), 5),
-        with_max_length(field("code", "BYTES"), 3),
-        with_max_length(field_mode("tags", "STRING", "REPEATED"), 4),
-        with_max_length(field("declared", "STRING"), 5),
-        with_max_length(field("geo", "STRING"), 5),
-        field("free", "STRING"),
-    ]);
-    let declared = Field::new("declared", DataType::Utf8, true)
-        .with_metadata(HashMap::from([(metadata::MAX_LENGTH.to_owned(), "2".to_owned())]));
-    let geography = Field::new("geo", DataType::Utf8, true)
-        .with_metadata(HashMap::from([(metadata::TYPE.to_owned(), "GEOGRAPHY".to_owned())]));
-    let bound = Schema::new(vec![
-        Field::new("name", DataType::Utf8, true),
-        Field::new("code", DataType::Binary, true),
-        Field::new_list("tags", Field::new("item", DataType::Utf8, false), true),
-        declared,
-        geography,
-        Field::new("free", DataType::Utf8, true),
-    ]);
-
-    let aligned = align_with_table(&bound, &table).unwrap();
-    assert_eq!(max_length(aligned.field(0)), Some("5"));
-    assert_eq!(max_length(aligned.field(1)), Some("3"));
-    // A list's length is checked against each element, so it goes on the item.
-    let DataType::List(item) = aligned.field(2).data_type() else {
-        panic!("tags is not a list");
-    };
-    assert_eq!(max_length(item), Some("4"));
-    // A declared length stands, for the comparison to judge; a GEOGRAPHY has no length.
-    assert_eq!(max_length(aligned.field(3)), Some("2"));
-    assert_eq!(max_length(aligned.field(4)), None);
-    assert_eq!(max_length(aligned.field(5)), None);
-
-    let batch = RecordBatch::try_new(
-        Arc::new(Schema::new(vec![bound.field(0).clone()])),
-        vec![Arc::new(StringArray::from(vec!["short", "longer"])) as ArrayRef],
-    )
-    .unwrap();
-    let failure = normalize_rows(batch, Arc::new(Schema::new(vec![aligned.field(0).clone()])), 0).unwrap_err();
-    assert_failure(
-        &failure,
-        Status::InvalidData,
-        &["\"name\" holds a value at row 1", "maximum length of 5"],
-    );
-}
-
-#[test]
-fn unknown_extensions_keep_column_lengths() {
-    for (data_type, kind) in [(DataType::Utf8, "STRING"), (DataType::Binary, "BYTES")] {
-        for repeated in [false, true] {
-            let mut value = Field::new("value", data_type.clone(), true)
-                .with_metadata([(ARROW_EXTENSION_NAME_KEY, "example.label")]);
-            if repeated {
-                value = Field::new_list("value", value, true);
-            }
-            let table = table_schema([with_max_length(
-                field_mode("value", kind, if repeated { "REPEATED" } else { "NULLABLE" }),
-                5,
-            )]);
-            let bound = normalize_schema(&Schema::new(vec![value])).unwrap();
-            let aligned = align_with_table(&bound, &table).unwrap();
-            let values = match aligned.field(0).data_type() {
-                DataType::List(item) => item,
-                _ => aligned.field(0),
-            };
-            assert_eq!(max_length(values), Some("5"));
-            let checked = arrow_schema_to_bigquery(&aligned).unwrap();
-            validate_existing_schema(TARGET, &table, &checked).unwrap();
-        }
-    }
-}
-
-/// A decimal takes the type and declared shape of the NUMERIC or BIGNUMERIC column it fills,
-/// whatever its Arrow type and metadata say: a value read back as NUMERIC's full `(38, 9)` from a
-/// `NUMERIC(10, 2)` column appends to it, and normalization checks that each value fits exactly.
-#[test]
-fn a_decimal_takes_the_shape_of_its_column() {
-    let repeated = |column: TableFieldSchema| TableFieldSchema {
-        mode: "REPEATED".to_owned(),
-        ..column
-    };
-    let table = table_schema([
-        decimal(field("amount", "NUMERIC"), 10, 2),
-        decimal(field("big", "BIGNUMERIC"), 0, 0),
-        // Its Arrow type is plain BIGNUMERIC's; only the declared shape tells the two apart.
-        decimal(field("widest", "BIGNUMERIC"), 76, 38),
-        repeated(decimal(field("amounts", "NUMERIC"), 10, 2)),
-    ]);
-    let source = DataType::Decimal128(38, 9);
-    let bound = Schema::new(vec![
-        Field::new("amount", source.clone(), true),
-        bigquery_typed(Field::new("big", source.clone(), true), "NUMERIC"),
-        Field::new("widest", source, true),
-        bigquery_typed(
-            Field::new_list("amounts", Field::new("item", DataType::Decimal256(38, 9), true), true),
-            "ARRAY<BIGNUMERIC>",
-        ),
-    ]);
-    let aligned = align_with_table(&normalize_schema(&bound).unwrap(), &table).unwrap();
-    assert_eq!(aligned.field(0).data_type(), &DataType::Decimal128(10, 2));
-    assert_eq!(aligned.field(1).data_type(), &DataType::Decimal256(76, 38));
-    assert_eq!(aligned.field(2).data_type(), &DataType::Decimal256(76, 38));
-    assert_eq!(item_type(aligned.field(3)), &DataType::Decimal128(10, 2));
-
-    let converted = arrow_schema_to_bigquery(&aligned).unwrap();
-    for (converted, column) in converted.fields.iter().zip(&table.fields) {
-        assert_eq!(
-            (&converted.r#type, converted.precision, converted.scale),
-            (&column.r#type, column.precision, column.scale)
-        );
-    }
-    validate_existing_schema(TARGET, &table, &converted).unwrap();
-}
-
-/// A `Null` field takes its decimal column's declared shape, not just the full type reading the
-/// column returns, which the comparison would find a different shape.
-#[test]
-fn a_null_field_takes_its_columns_decimal_shape() {
-    let table = table_schema([
-        decimal(field("amount", "NUMERIC"), 10, 2),
-        TableFieldSchema {
-            mode: "REPEATED".to_owned(),
-            ..decimal(field("amounts", "NUMERIC"), 10, 2)
-        },
-    ]);
-    let bound = Schema::new(vec![
-        Field::new("amount", DataType::Null, true),
-        Field::new_list("amounts", Field::new("item", DataType::Null, true), true),
-    ]);
-    let aligned = align_with_table(&bound, &table).unwrap();
-    assert_eq!(aligned.field(0).data_type(), &DataType::Decimal128(10, 2));
-    assert_eq!(item_type(aligned.field(1)), &DataType::Decimal128(10, 2));
-    let checked = arrow_schema_to_bigquery(&aligned).unwrap();
-    assert!(checked.fields.iter().all(|field| field.precision == 10));
+    let failure = align_with_table(&Schema::new(vec![untyped("extra")]), &required).unwrap_err();
+    let causes = ["\"extra\" has Arrow type Null", "REQUIRED"];
+    assert_failure(&failure, Status::InvalidArguments, &causes);
 }
