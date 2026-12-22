@@ -66,6 +66,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - dbt: a seed column declared as `NUMERIC(0)` or `BIGNUMERIC(0)` is refused with `NOT_IMPLEMENTED`,
   as `STRING(0)` is, and not with `INVALID_ARGUMENT`.
 - dbt: the installer prints errors to standard error.
+- Patched dbt is built from dbt main at `29aea7609f`, and with the latest versions of its
+  dependencies.
 - The license notices no longer list optional dependencies that the driver does not use.
 
 ## [0.9.0] - 2026-12-10

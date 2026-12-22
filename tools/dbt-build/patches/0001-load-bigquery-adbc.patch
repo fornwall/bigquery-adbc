@@ -9,11 +9,11 @@ BIGQUERY_ADBC_USE_DBT_DRIVER=1 resolves BigQuery exactly as stock dbt does, incl
 selection. The two drivers are cached under different names, so runs can switch back and forth.
 
 diff --git a/crates/dbt-adbc/src/driver.rs b/crates/dbt-adbc/src/driver.rs
-index 27d018d..f0eea74 100644
+index e75ff05..7d27e7b 100644
 --- a/crates/dbt-adbc/src/driver.rs
 +++ b/crates/dbt-adbc/src/driver.rs
-@@ -461,6 +461,20 @@ impl AdbcDriver {
-     ) -> Result<ManagedAdbcDriver> {
+@@ -490,6 +490,20 @@ impl AdbcDriver {
+     ) -> Result<AdbcDriver> {
          use Backend::*;
          use LoadStrategy::*;
 +        // bigquery-adbc never resolves BigQuery through stock dbt's lib/dbt/, which may hold dbt's
@@ -33,7 +33,7 @@ index 27d018d..f0eea74 100644
          let final_strategy = match (load_strategy, backend) {
              // Drivers installed with dbt take precedence.
              (CdnCache | SystemThenCdnCache, _)
-@@ -550,6 +564,7 @@ Second error:\n\
+@@ -579,6 +593,7 @@ Second error:\n\
              Bridge => Self::prepare_for_bridge_driver(backend, adbc_version),
              Bundled => {
                  let name = backend.adbc_library_name().unwrap();
@@ -41,7 +41,7 @@ index 27d018d..f0eea74 100644
                  // don't search system paths, only the provided
                  // additional paths (e.g. sibling lib/dbt/ directory)
                  let load_flags = 0;
-@@ -558,6 +573,32 @@ Second error:\n\
+@@ -587,6 +602,37 @@ Second error:\n\
          }
      }
  
@@ -50,7 +50,7 @@ index 27d018d..f0eea74 100644
 +    fn try_load_installed_bigquery_adbc(
 +        backend: Backend,
 +        adbc_version: AdbcVersion,
-+    ) -> Result<ManagedAdbcDriver> {
++    ) -> Result<AdbcDriver> {
 +        const LIB_HEIGHT_MAX: usize = 1;
 +        let subpath: PathBuf = ["lib", "bigquery-adbc"].iter().collect();
 +        let name = backend.adbc_library_name().unwrap();
@@ -63,12 +63,17 @@ index 27d018d..f0eea74 100644
 +        };
 +        let path = dir.join(libloading::library_filename(name));
 +        tracing::debug!("{backend} driver resolved: installed {}", path.display());
-+        ManagedAdbcDriver::load_dynamic_from_filename(
++        let managed_driver = ManagedAdbcDriver::load_dynamic_from_filename(
 +            backend,
 +            &path,
 +            backend.adbc_driver_entrypoint(),
 +            adbc_version,
-+        )
++        )?;
++        Ok(AdbcDriver {
++            backend,
++            origin: DriverOrigin::LibraryName,
++            managed_driver,
++        })
 +    }
 +
      /// Load the driver using the [LoadStrategy::System] or [LoadStrategy::Bundled] strategies.
