@@ -1,6 +1,7 @@
 //! What is sent again and when, and what a failure tells.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -13,7 +14,8 @@ use super::{MAX_ATTEMPTS, RetryClass, RetryDelays, Schedule, Timing, retry_class
 use crate::cancellation::{OperationCancelHandle, UNCANCELLABLE};
 use crate::error::error;
 use crate::rest::rejection::service_error;
-use crate::rest::request::Request;
+use crate::rest::request::{Body, Request};
+use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::cancellation::{job_client, operation_at};
 use crate::test_support::http::{capture_requests, capture_requests_responding, error_body};
 
@@ -166,10 +168,8 @@ fn an_attempt_that_may_have_taken_effect_is_replayed_only_if_harmless() {
             None => Some((200, json!({}))),
         });
         let (runtime, client) = job_client(&endpoint);
-        let request = || {
-            let request = Request::post_json(&endpoint, "{}", "");
-            if replayable { request.replayable() } else { request }
-        };
+        let mut request = Request::post_json(&endpoint, "{}");
+        request.replayable = replayable;
         let failure = runtime
             .block_on(client.call(&UNCANCELLABLE, &request, client.timing.service))
             .expect_err(&what);
@@ -181,11 +181,16 @@ fn an_attempt_that_may_have_taken_effect_is_replayed_only_if_harmless() {
 }
 
 /// A connection that is never established sends nothing, so even a request that must not run twice
-/// is tried again, and in the end changed nothing.
+/// is tried again, each time with a body of its own, and in the end changed nothing.
 #[test]
 fn an_attempt_that_never_left_is_settled() {
-    let (runtime, mut client) = job_client(crate::test_support::UNREACHABLE_ENDPOINT);
-    let request = || Request::post_json(crate::test_support::UNREACHABLE_ENDPOINT, "{}", "");
+    let (runtime, mut client) = job_client(UNREACHABLE_ENDPOINT);
+    let opened = AtomicU32::new(0);
+    let open = || {
+        opened.fetch_add(1, Ordering::Relaxed);
+        Ok(bytes::Bytes::from_static(b"{}").into())
+    };
+    let request = Request::post_media(UNREACHABLE_ENDPOINT, "text/csv", Body::Stream(&open));
     let pause = Duration::from_millis(20);
     client.timing.service = RetryDelays::uniform(Schedule::new(pause, pause, 1.0));
     let failure = runtime
@@ -193,6 +198,40 @@ fn an_attempt_that_never_left_is_settled() {
         .unwrap_err();
     assert_eq!(failure.error.status, Status::IO);
     assert!(failure.rejection.is_none() && !failure.unsettled && !failure.replayed);
+    assert_eq!(opened.into_inner(), MAX_ATTEMPTS);
+}
+
+/// A body that cannot be opened is the caller's mistake: nothing is sent, then or later.
+#[test]
+fn an_unreadable_body_ends_the_request() {
+    let (endpoint, server) = capture_requests(vec![(200, json!({}))]);
+    let (runtime, client) = job_client(&endpoint);
+    let opened = AtomicU32::new(0);
+    let open = || {
+        opened.fetch_add(1, Ordering::Relaxed);
+        Err(error("no such file", Status::InvalidArguments))
+    };
+    let request = Request::post_media(&endpoint, "text/csv", Body::Stream(&open)).replayable();
+    let failure = runtime
+        .block_on(client.call(&UNCANCELLABLE, &request, client.timing.service))
+        .unwrap_err();
+    assert_eq!(failure.error.message, "no such file");
+    assert!(!failure.unsettled);
+    assert_eq!(opened.into_inner(), 1);
+    assert!(server.stop().is_empty());
+}
+
+/// A deadline ends the attempts, not the one in flight, and the failure is the service's.
+#[test]
+fn no_attempt_starts_after_the_deadline() {
+    let (endpoint, server) = capture_requests(vec![(503, error_body("backendError", "later")); 2]);
+    let (runtime, client) = job_client(&endpoint);
+    let request = Request::get(&endpoint).until(Some(tokio::time::Instant::now()));
+    let failure = runtime
+        .block_on(client.call(&UNCANCELLABLE, &request, client.timing.service))
+        .unwrap_err();
+    assert_eq!(server.stop().len(), 1);
+    assert_eq!(failure.error.message, "backendError: later (HTTP 503)");
 }
 
 /// A cancel ends the wait for an answer at once, unless only the answer says what was started.
@@ -211,14 +250,8 @@ fn a_cancel_ends_a_request_in_flight() {
         let (runtime, client) = job_client(&endpoint);
         let (cancellation, operation) = operation_at(&runtime, &endpoint);
         submitting.send(OperationCancelHandle(cancellation)).unwrap();
-        let request = || {
-            let request = Request::post_json(&endpoint, "{}", "");
-            if run_to_answer {
-                request.run_to_answer()
-            } else {
-                request
-            }
-        };
+        let mut request = Request::post_json(&endpoint, "{}");
+        request.run_to_answer = run_to_answer;
         let answer = runtime.block_on(client.call(&operation, &request, client.timing.service));
         let _ = returning.send(());
         if run_to_answer {
@@ -241,14 +274,8 @@ fn a_cancel_ends_the_wait_between_attempts() {
         let (runtime, client) = job_client(&endpoint);
         let (cancellation, operation) = operation_at(&runtime, &endpoint);
         let hour = Duration::from_secs(3600);
-        let request = || {
-            let request = Request::post_json(&endpoint, "{}", "").replayable();
-            if run_to_answer {
-                request.run_to_answer()
-            } else {
-                request
-            }
-        };
+        let mut request = Request::post_json(&endpoint, "{}").replayable();
+        request.run_to_answer = run_to_answer;
         let sending = client.call(
             &operation,
             &request,

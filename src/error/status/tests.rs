@@ -295,15 +295,8 @@ fn a_transport_failure_names_its_underlying_cause() {
             .expect_err("nothing serves the reserved port 1")
     });
 
-    let failure = request_error("submit the BigQuery jobs.query request", &source);
+    let failure = request_error(&source);
     assert_eq!(failure.status, Status::IO);
-    assert!(
-        failure
-            .message
-            .starts_with("failed to submit the BigQuery jobs.query request: "),
-        "{}",
-        failure.message
-    );
     // The operating system words the refusal, and differently on each platform.
     let refusal = std::net::TcpStream::connect("127.0.0.1:1").unwrap_err();
     assert_eq!(refusal.kind(), std::io::ErrorKind::ConnectionRefused);

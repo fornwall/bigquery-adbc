@@ -343,8 +343,8 @@ fn a_token_service_outage_is_not_a_refused_credential() {
         let settings = user_authentication_via(token_endpoint, true);
         let credentials = ClientConfiguration::build(&settings).unwrap().credentials;
         let client = RestClient::for_test_with(credentials, UNREACHABLE_ENDPOINT);
-        let request = Request::get("http://127.0.0.1:1/unused", "describe it");
-        runtime.block_on(client.send(&UNCANCELLABLE, request)).unwrap_err()
+        let request = Request::get("http://127.0.0.1:1/unused");
+        runtime.block_on(client.send_once(&UNCANCELLABLE, request)).unwrap_err()
     };
     for (status, code, expected, fact, exchanges) in [
         (503, "backend_error", Status::IO, "HTTP 503", 1),
@@ -358,7 +358,7 @@ fn a_token_service_outage_is_not_a_refused_credential() {
     ] {
         let (endpoint, captured) = capture_requests(vec![(status, json!({"error": code})); exchanges]);
         let error = failure(&format!("{endpoint}/token"));
-        assert_failure(&error, expected, &["failed to authenticate to describe it", fact]);
+        assert_failure(&error, expected, &["failed to authenticate: ", fact]);
         captured.served(exchanges);
     }
     let error = failure("http://127.0.0.1:1/token");

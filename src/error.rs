@@ -59,15 +59,6 @@ pub(crate) fn named(context: &str, detail: impl std::fmt::Display) -> String {
     }
 }
 
-/// `detail` under `failed to {action}`, or alone when `action` is empty. See [`named`].
-pub(crate) fn failed_to(action: &str, detail: impl std::fmt::Display) -> String {
-    if action.is_empty() {
-        detail.to_string()
-    } else {
-        format!("failed to {action}: {detail}")
-    }
-}
-
 pub(crate) fn invalid_argument(message: impl Into<String>) -> Error {
     error(message, Status::InvalidArguments)
 }

@@ -16,7 +16,7 @@ use std::time::Duration;
 use adbc_core::error::{Result, Status};
 use serde_json::Value as JsonValue;
 
-use super::lro::{Delivery, LroPoller, PollBackoff, operation_failure, resource_name, resource_url};
+use super::lro::{LroPoller, PollBackoff, operation_failure, resource_name, resource_url};
 use super::resource::{region_segment, resource_path, resource_segment};
 use super::statement::Run;
 use crate::error::{error, invalid_argument, invalid_data};
@@ -110,7 +110,7 @@ fn submit(run: &Run<'_>, target: &str, path: &str, body: &JsonValue, verdict: &V
     let key = Key::DataprocComputeRegion;
     // Region is part of the host: reject values that could redirect credentials.
     let region = region_segment(run.required(key)?, key)?;
-    let body = bytes::Bytes::from(encode_json(body, "the BigQuery Dataproc request")?);
+    let body = encode_json(body, "the BigQuery Dataproc request")?;
     let configuration = run.context.state.configuration(&run.context.runtime)?;
     let endpoint = configuration.endpoints.dataproc(region, key)?;
     let url = format!("{endpoint}/v1/{path}");
@@ -120,10 +120,8 @@ fn submit(run: &Run<'_>, target: &str, path: &str, body: &JsonValue, verdict: &V
 
     run.context.runtime.block_on(Box::pin(async move {
         let context = format!("submit the BigQuery {what} {target}");
-        let submitted = Box::pin(poller.request(Delivery::Deduplicated, &|| {
-            Request::post_json(&url, body.clone(), &context)
-        }))
-        .await?;
+        let request = Request::post_json(&url, body).replayable().run_to_answer();
+        let submitted = Box::pin(poller.request(request, &context)).await?;
 
         let name = resource_name(&submitted, what)?;
         poller.name = Some(name.clone());

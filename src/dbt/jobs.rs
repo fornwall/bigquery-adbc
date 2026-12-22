@@ -190,7 +190,7 @@ async fn wait_for_job(
             operation.register_job(reference, true)?;
             return Ok(job);
         }
-        backoff.pause(operation, Duration::ZERO).await?;
+        backoff.pause(operation).await?;
         let started = tokio::time::Instant::now();
         match client.poll_job(operation, reference, what).await {
             Ok(body) => {

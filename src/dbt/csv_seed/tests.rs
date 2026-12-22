@@ -12,13 +12,12 @@ use crate::error::{DETAIL_JOB_ID, DETAIL_JOB_VERDICT};
 use crate::options::{BigQueryStatementOption as Key, CreateDisposition, WriteDisposition};
 use crate::query::{QualifiedTableName, StatementQueryOptions};
 use crate::rest::client::RestClient;
-use crate::rest::jobs::JobReference;
+use crate::rest::jobs::{JobReference, JobRequest};
 use crate::rest::model::{TableFieldSchema, TableSchema};
-use crate::rest::request::Request;
+use crate::rest::request::{Body, Request};
 use crate::rest::retry::MAX_ATTEMPTS;
 use crate::rest::upload::{RequestBody, multipart_related, multipart_related_file};
 use crate::runtime::{SharedRuntime, new_runtime};
-use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::arrow::ipc_schema;
 use crate::test_support::cancellation::operation_at;
 use crate::test_support::driver::test_statement;
@@ -60,32 +59,17 @@ impl Load {
         }
     }
 
-    /// Uploads `body` to the endpoints in turn, one per attempt, and answers the rows loaded. An
-    /// attempt past the last one fails the test.
-    fn submit_body(&self, endpoints: &[&str], body: impl Fn() -> RequestBody) -> Result<Option<i64>> {
-        let urls: Vec<_> = endpoints.iter().map(|endpoint| format!("{endpoint}/upload")).collect();
-        let mut urls = urls.iter();
-        let loaded = self.runtime.block_on(submit_csv_load(
-            &self.operation,
-            &self.client,
-            &mut || {
-                let url = urls.next().expect("the upload was resent");
-                let content_type = "multipart/related; boundary=test";
-                Ok(Request::post_media(
-                    url,
-                    content_type,
-                    body(),
-                    "submit the BigQuery CSV load job",
-                ))
-            },
-            &reference(),
-            "CSV load job",
-        ));
-        loaded.map(|job| job.rows())
+    /// Uploads what `open` opens to `endpoint`, and answers the rows loaded.
+    fn upload(&self, endpoint: &str, open: &(dyn Fn() -> Result<RequestBody> + Sync)) -> Result<Option<i64>> {
+        let url = format!("{endpoint}/upload");
+        let upload = Request::post_media(&url, "multipart/related; boundary=test", Body::Stream(open));
+        let job = JobRequest::new(reference(), &json!({}), "the test job")?;
+        let loaded = submit_csv_load(&self.operation, &self.client, &upload, &job);
+        self.runtime.block_on(loaded).map(|job| job.rows())
     }
 
-    fn submit(&self, endpoints: &[&str]) -> Result<Option<i64>> {
-        self.submit_body(endpoints, || bytes::Bytes::from_static(b"media").into())
+    fn submit(&self, endpoint: &str) -> Result<Option<i64>> {
+        self.upload(endpoint, &|| Ok(bytes::Bytes::from_static(b"media").into()))
     }
 
     fn cancel(&self) {
@@ -163,9 +147,9 @@ fn an_accepted_upload_is_polled_until_its_job_is_done() {
     let path = std::env::temp_dir().join(format!("bigquery-adbc-csv-{}.csv", std::process::id()));
     std::fs::write(&path, csv).unwrap();
 
-    let rows = Load::at(&endpoint).submit_body(&[&endpoint], || {
-        let (file, length) = open_seed(path.to_str().unwrap()).unwrap();
-        multipart_related_file("test", metadata, file, length, "text/csv").unwrap()
+    let rows = Load::at(&endpoint).upload(&endpoint, &|| {
+        let (file, length) = open_seed(path.to_str().unwrap())?;
+        multipart_related_file("test", metadata, file, length, "text/csv")
     });
     std::fs::remove_file(&path).unwrap();
     assert_eq!(rows.unwrap(), Some(42));
@@ -193,7 +177,7 @@ fn an_ambiguous_upload_is_not_sent_again() {
         (500, error_body("backendError", "later")),
         job("DONE", &json!({"load": {"outputRows": 7}})),
     ]);
-    assert_eq!(Load::at(&endpoint).submit(&[&endpoint]).unwrap(), Some(7));
+    assert_eq!(Load::at(&endpoint).submit(&endpoint).unwrap(), Some(7));
     let captured = captured.served(2);
     assert_eq!(captured[0].raw_body, b"media");
     assert!(captured[1].line.starts_with("GET "), "{}", captured[1].line);
@@ -211,7 +195,7 @@ fn a_cancel_during_reconciliation_cancels_the_job() {
     load.client = RestClient::for_test(&jobs_endpoint);
     let (upload_endpoint, uploads) = capture_requests(vec![(500, error_body("backendError", "ambiguous"))]);
 
-    let failure = load.submit(&[&upload_endpoint]).unwrap_err();
+    let failure = load.submit(&upload_endpoint).unwrap_err();
 
     assert_eq!(failure.status, Status::Cancelled);
     uploads.served(1);
@@ -241,7 +225,7 @@ fn an_unrecovered_upload_says_its_job_may_still_run() {
         load.client = RestClient::for_test(&jobs_endpoint);
         let (upload_endpoint, uploads) = capture_requests(vec![upload]);
 
-        let failure = load.submit(&[&upload_endpoint]).unwrap_err();
+        let failure = load.submit(&upload_endpoint).unwrap_err();
         load.operation.finish();
 
         assert_message(
@@ -273,7 +257,7 @@ fn a_refused_upload_leaves_no_job_to_cancel() {
         let (endpoint, server) = capture_requests(vec![(code, error_body(reason, "refused")); uploads]);
         let load = Load::at(&endpoint);
 
-        let failure = load.submit(&vec![endpoint.as_str(); uploads]).unwrap_err();
+        let failure = load.submit(&endpoint).unwrap_err();
 
         assert_failure(&failure, status, &["BigQuery rejected the CSV load job", reason]);
         assert_message_omits(&failure, &["may still run"]);
@@ -283,15 +267,14 @@ fn a_refused_upload_leaves_no_job_to_cancel() {
     }
 }
 
-/// An upload that could not connect, or that BigQuery refused as rate-limited, created no job, so
-/// it is sent again, and the job a later upload creates is the one waited for.
+/// An upload that BigQuery refused as rate-limited created no job, so it is sent again, and the job a later upload creates is the one waited for.
 #[test]
 fn an_upload_that_created_no_job_is_resent() {
     let (endpoint, server) = capture_requests(vec![
         (429, error_body("rateLimitExceeded", "slow down")),
         job("DONE", &json!({"load": {"outputRows": "3"}})),
     ]);
-    let rows = Load::at(&endpoint).submit(&[UNREACHABLE_ENDPOINT, &endpoint, &endpoint]);
+    let rows = Load::at(&endpoint).submit(&endpoint);
     assert_eq!(rows.unwrap(), Some(3));
     for upload in server.served(2) {
         assert_eq!(upload.raw_body, b"media");
@@ -328,7 +311,7 @@ fn a_resend_that_finds_its_job_reports_that_job() {
         let (endpoint, server) = capture_requests(responses);
         let load = Load::at(&endpoint);
 
-        let failure = load.submit(&[&endpoint, &endpoint]).unwrap_err();
+        let failure = load.submit(&endpoint).unwrap_err();
 
         assert_failure(&failure, status, &[reported, "j=bq:EU:csv-job"]);
         assert_detail(&failure, DETAIL_JOB_ID, b"example-project:EU.csv-job");

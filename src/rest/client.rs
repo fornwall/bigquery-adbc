@@ -8,7 +8,7 @@ use adbc_core::error::{Error, Result, Status};
 use google_cloud_auth::credentials::Credentials;
 use reqwest::header::{HeaderValue, USER_AGENT as USER_AGENT_HEADER};
 
-use crate::error::{driver_defect, error, failed_to, invalid_data, request_error};
+use crate::error::{driver_defect, error, invalid_data, request_error};
 use crate::rest::retry::Timing;
 
 #[cfg(test)]
@@ -199,13 +199,12 @@ impl RestClient {
     #[cold]
     pub(super) fn transport_error(
         &self,
-        context: &str,
         source: &reqwest::Error,
         budget: TimeoutBudget,
         started: tokio::time::Instant,
     ) -> Error {
         if !source.is_timeout() {
-            return request_error(context, source);
+            return request_error(source);
         }
         let (limit, what) = if source.is_connect() {
             (Some(CONNECT_TIMEOUT), "connect")
@@ -213,47 +212,40 @@ impl RestClient {
             (self.deadline(budget), "request")
         };
         match limit {
-            Some(limit) if started.elapsed() >= limit => timeout_error(context, limit, what),
-            _ if source.is_connect() => request_error(context, source),
-            _ => error(failed_to(context, "the connection stopped responding"), Status::Timeout),
+            Some(limit) if started.elapsed() >= limit => timeout_error(limit, what),
+            _ if source.is_connect() => request_error(source),
+            _ => error("the connection stopped responding", Status::Timeout),
         }
     }
 }
 
 #[cold]
-pub(super) fn upload_stalled_error(context: &str, timeout: Duration) -> Error {
-    let detail = format_args!(
-        "the driver's fixed {} s HTTP upload progress timeout elapsed; the upload sent \
-         nothing, or got no answer, for that long",
-        timeout.as_secs()
-    );
-    error(failed_to(context, detail), Status::Timeout)
+pub(super) fn upload_stalled_error(timeout: Duration) -> Error {
+    let mut failure = timeout_error(timeout, "upload progress");
+    failure
+        .message
+        .push_str("; the upload sent nothing, or got no answer, for that long");
+    failure
 }
 
 /// `declared` is an oversized `Content-Length`, or `None` if the body exceeded the limit while read.
 #[cold]
-pub(super) fn oversized_response_error(context: &str, declared: Option<u64>, budget: TimeoutBudget) -> Error {
+pub(super) fn oversized_response_error(declared: Option<u64>, budget: TimeoutBudget) -> Error {
     let detail = match declared {
         Some(declared) => format!("the service announced a {declared}-byte response body"),
         None => "the response body kept arriving".to_owned(),
     };
-    invalid_data(failed_to(
-        context,
-        format_args!(
-            "{detail}, over the driver's fixed {}-byte limit on a buffered response body",
-            budget.response_limit()
-        ),
+    invalid_data(format!(
+        "{detail}, over the driver's fixed {}-byte limit on a buffered response body",
+        budget.response_limit()
     ))
 }
 
 /// The driver's fixed `timeout` for `what` ("response-body", "query response-header", ...) elapsed.
 #[cold]
-pub(super) fn timeout_error(context: &str, timeout: Duration, what: &str) -> Error {
+pub(super) fn timeout_error(timeout: Duration, what: &str) -> Error {
     error(
-        failed_to(
-            context,
-            format_args!("the driver's fixed {} s HTTP {what} timeout elapsed", timeout.as_secs()),
-        ),
+        format!("the driver's fixed {} s HTTP {what} timeout elapsed", timeout.as_secs()),
         Status::Timeout,
     )
 }

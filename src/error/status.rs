@@ -6,7 +6,7 @@ use google_cloud_gax::error::rpc::Code;
 use serde_json::{Value as Json, json};
 
 use super::credentials::{chain, credentials_error};
-use super::{DETAIL_RPC_CODE, error, failed_to, invalid_data, record_code, record_json_status_details};
+use super::{DETAIL_RPC_CODE, error, invalid_data, record_code, record_json_status_details};
 use crate::rest::retry::retryable_failure;
 use crate::storage_api::{RpcError, Status as RpcStatus};
 
@@ -87,18 +87,14 @@ pub(crate) fn storage_error_status(code: &str) -> Option<Status> {
     })
 }
 
-/// Converts a REST request that got no answer. An empty `context` leaves the request unnamed; see
-/// [`super::named`].
-pub(crate) fn request_error(context: &str, source: &reqwest::Error) -> Error {
+/// Converts a REST request that got no answer.
+pub(crate) fn request_error(source: &reqwest::Error) -> Error {
     let status = if source.is_timeout() {
         Status::Timeout
     } else {
         Status::IO
     };
-    error(
-        failed_to(context, format_args!("{source}{}", transport_causes(source))),
-        status,
-    )
+    error(format!("{source}{}", transport_causes(source)), status)
 }
 
 /// Appends transport causes that reqwest's Display omits, such as DNS, TLS and connection errors.

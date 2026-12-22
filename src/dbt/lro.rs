@@ -9,20 +9,18 @@ use tokio::time::Instant;
 
 use super::statement::Run;
 use crate::cancellation::{Operation, UNCANCELLABLE};
-use crate::diag::diag;
 use crate::error::{DETAIL_RPC_CODE, error, invalid_data, record_code, record_json_status_details, rpc_code_status};
 use crate::options::BigQueryStatementOption;
 use crate::rest::client::RestClient;
 use crate::rest::escape_resource_path;
 use crate::rest::json::decode_json;
-use crate::rest::request::{Request, Submission};
-use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, classify};
+use crate::rest::request::Request;
+use crate::rest::retry::retryable_failure;
 
 #[cfg(test)]
 mod tests;
 
 /// Exponential poll backoff, bounded by an optional deadline and interruptible by cancellation.
-#[derive(Default)]
 pub(super) struct PollBackoff {
     delay: Duration,
     maximum: Duration,
@@ -53,9 +51,9 @@ impl PollBackoff {
     }
 
     /// Sleeps and doubles the backoff, clamped to the deadline. Returns whether time remains
-    /// for another poll. `floor` applies a quota delay without extending the deadline.
-    pub(super) async fn pause(&mut self, operation: &Operation, floor: Duration) -> Result<bool> {
-        let mut nap = self.delay.max(floor);
+    /// for another poll.
+    pub(super) async fn pause(&mut self, operation: &Operation) -> Result<bool> {
+        let mut nap = self.delay;
         if let Some(deadline) = self.deadline {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -67,19 +65,6 @@ impl PollBackoff {
         self.delay = (self.delay * 2).min(self.maximum);
         Ok(!self.expired())
     }
-}
-
-/// How [`LroPoller::request`] sends a request and what it may resend.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Delivery {
-    /// A read or a repeatable write: resent after a transient failure, dropped on cancellation.
-    Idempotent,
-    /// A submission the service deduplicates by request ID: resent likewise, but never dropped
-    /// in flight, because only its answer names the work a cancel has to stop.
-    Deduplicated,
-    /// A submission without a request ID: like [`Self::Deduplicated`], but a transient failure
-    /// may have started the work, so only a rate-limit rejection, which applied nothing, resends.
-    Once,
 }
 
 /// A cancellable poll loop and shared client for one regional service.
@@ -156,90 +141,35 @@ impl<'a> LroPoller<'a> {
         failure
     }
 
-    /// Sends `request` under `delivery`, within the deadline and the [`MAX_ATTEMPTS`] limit. A
-    /// submission that ends without a verdict says the work may have started, since nothing names
-    /// it yet, unless no attempt that failed transiently left the client. Errors must not expose
-    /// raw response bodies. The factory is a `dyn` so that one retry loop serves every caller.
-    pub(super) async fn request<'r>(&self, delivery: Delivery, request: &dyn Fn() -> Request<'r>) -> Result<JsonValue> {
-        let mut failures = 0;
-        let mut unsettled = false;
-        let answer: Result<JsonValue> = async {
-            loop {
-                self.operation.check()?;
-                if self.backoff.expired() {
-                    return Err(self.timeout());
-                }
-                let (sent, answer) = Box::pin(self.attempt(delivery, request())).await;
-                let (class, failure) = match answer {
-                    Ok(answer) => return Ok(answer),
-                    Err(rejected) => rejected,
-                };
-                failures += 1;
-                // A submission whose connection could not be established, or that never reached
-                // the network, sent nothing: it started no work, so even `Once` may resend it.
-                unsettled |= class == RetryClass::Transient && sent;
-                let resend = match class {
-                    RetryClass::Final => false,
-                    RetryClass::Transient => delivery != Delivery::Once || !sent,
-                    RetryClass::RateLimited => true,
-                };
-                if !resend || failures >= MAX_ATTEMPTS || self.backoff.expired() {
-                    return Err(failure);
-                }
-                diag!(
-                    Debug,
-                    "resending a request after transient failure {failures}: {}",
-                    failure.message
-                );
-                let delay = self.client.timing.service.delay(class, failures);
-                let wake = Instant::now() + delay;
-                let wake = self.backoff.deadline.map_or(wake, |deadline| wake.min(deadline));
-                self.operation.wait(tokio::time::sleep_until(wake)).await?;
+    /// Sends `request` unless the deadline has passed, and answers its JSON object. The failure of a
+    /// submission, a request that [runs to its answer](Request::run_to_answer), says that the work may
+    /// have started if any attempt may have started it, since nothing names it yet.
+    pub(super) async fn request(&self, request: Request<'_>, context: &str) -> Result<JsonValue> {
+        if self.backoff.expired() {
+            return Err(self.timeout());
+        }
+        let request = request.until(self.backoff.deadline);
+        let send = || Box::pin(self.client.call(self.operation, &request, self.client.timing.service));
+        let mut answer = send().await.and_then(|body| Ok(decode(&body)?));
+        // An answer that cannot be read may have been cut short, and a repeated submission is
+        // answered with the work the first one started.
+        if request.replayable
+            && !self.backoff.expired()
+            && matches!(&answer, Err(failure) if unreadable(&failure.error) && failure.rejection.is_none())
+        {
+            answer = send().await.and_then(|body| Ok(decode(&body)?));
+            if let Err(failure) = &mut answer {
+                failure.unsettled = true;
             }
         }
-        .await;
-        answer.map_err(|mut failure| {
-            if unsettled && delivery != Delivery::Idempotent {
+        answer.map_err(|failure| {
+            let may_have_started = failure.unsettled && request.run_to_answer;
+            let mut failure = failure.into_error(&format!("failed to {context}"));
+            if may_have_started {
                 let _ = write!(failure.message, "; the BigQuery {} may have started", self.running());
             }
             failure
         })
-    }
-
-    /// One send, with whether the request may have left and the failure classified for a retry
-    /// loop. A cancel stops a submission only until it has left: afterwards its answer alone names
-    /// the work.
-    async fn attempt(
-        &self,
-        delivery: Delivery,
-        request: Request<'_>,
-    ) -> (bool, std::result::Result<JsonValue, (RetryClass, Error)>) {
-        let context = request.context;
-        let request = match delivery {
-            Delivery::Idempotent => request,
-            Delivery::Deduplicated | Delivery::Once => request.run_to_answer(),
-        };
-        let Submission { answer, sent } = self.client.submit(self.operation, request).await;
-        (sent, Self::decode(context, answer))
-    }
-
-    /// A 2xx body that does not decode may be cut short, so it is transient; a JSON document of the
-    /// wrong shape is final.
-    fn decode(
-        context: &str,
-        answer: Result<(reqwest::StatusCode, bytes::Bytes)>,
-    ) -> std::result::Result<JsonValue, (RetryClass, Error)> {
-        let body = classify(answer, &format!("failed to {context}"))?;
-        let value: JsonValue = decode_json(&body, &format!("the response to {context}"))
-            .map_err(|failure| (RetryClass::Transient, failure))?;
-        if value.is_object() {
-            Ok(value)
-        } else {
-            Err((
-                RetryClass::Final,
-                invalid_data(format!("the response to {context} is not a JSON object")),
-            ))
-        }
     }
 
     /// Polls until `done`, starting with the submission response to avoid polling completed work.
@@ -271,33 +201,24 @@ impl<'a> LroPoller<'a> {
         Err(Box::pin(self.cancel(cancel_url, failure)).await)
     }
 
+    /// Reads `url` after the next delay. A failed read says nothing about the work, so reads go on
+    /// until they have failed for [`Timing::outage`](crate::rest::retry::Timing::outage).
     pub(super) async fn poll(&mut self, url: &str, context: &str) -> Result<JsonValue> {
-        let mut transient = 0_u32;
-        let mut quota = Duration::ZERO;
         let started = Instant::now();
         loop {
-            if !self.backoff.pause(self.operation, quota).await? {
+            if !self.backoff.pause(self.operation).await? {
                 return Err(self.timeout());
             }
-            let poll = self.attempt(Delivery::Idempotent, Request::get(url, context));
-            let (class, failure) = match Box::pin(poll).await.1 {
+            let request = Request::get(url).until(self.backoff.deadline);
+            let answer = Box::pin(self.client.call(self.operation, &request, self.client.timing.poll)).await;
+            let failure = match answer.and_then(|body| Ok(decode(&body)?)) {
                 Ok(polled) => return Ok(polled),
-                Err(rejected) => rejected,
+                Err(failure) => failure.into_error(&format!("failed to {context}")),
             };
-            transient += 1;
-            let spent = transient >= MAX_ATTEMPTS && started.elapsed() >= self.client.timing.outage;
-            if class == RetryClass::Final || spent {
+            let passing = retryable_failure(failure.status) || unreadable(&failure);
+            if !passing || started.elapsed() >= self.client.timing.outage {
                 return Err(self.left_running(failure));
             }
-            quota = match class {
-                RetryClass::RateLimited => self.client.timing.poll.delay(RetryClass::RateLimited, transient),
-                _ => Duration::ZERO,
-            };
-            diag!(
-                Debug,
-                "retrying a poll of {url} after transient failure {transient}: {}",
-                failure.message
-            );
         }
     }
 
@@ -307,27 +228,14 @@ impl<'a> LroPoller<'a> {
     pub(super) async fn cancel(&self, url: &str, mut abandoned: Error) -> Error {
         let what = self.running();
         let context = format!("cancel the BigQuery {what}");
-        let stop = async {
-            let mut failures = 0;
-            loop {
-                let request = Request::post_json(url, &b"{}"[..], &context);
-                let answer = self.client.send(&UNCANCELLABLE, request).await;
-                let Err((class, failure)) = classify(answer, "") else {
-                    return None;
-                };
-                failures += 1;
-                if class == RetryClass::Final || failures >= MAX_ATTEMPTS {
-                    return Some(failure.message);
-                }
-                tokio::time::sleep(self.client.timing.prompt.delay(class, failures)).await;
-            }
-        };
+        let request = Request::post_json(url, &b"{}"[..]).replayable();
+        let stop = self.client.call(&UNCANCELLABLE, &request, self.client.timing.prompt);
         let detail = match tokio::time::timeout(REMOTE_CANCEL_TIMEOUT, Box::pin(stop)).await {
-            Ok(None) => {
+            Ok(Ok(_)) => {
                 let _ = write!(abandoned.message, "; the BigQuery {what} was asked to stop");
                 return abandoned;
             }
-            Ok(Some(detail)) => detail,
+            Ok(Err(failure)) => failure.error.message,
             Err(_) => format!("no answer within {} s", REMOTE_CANCEL_TIMEOUT.as_secs()),
         };
         let _ = write!(
@@ -335,6 +243,19 @@ impl<'a> LroPoller<'a> {
             "; {context} failed ({detail}), so it may keep running"
         );
         abandoned
+    }
+}
+
+fn unreadable(failure: &Error) -> bool {
+    failure.status == Status::InvalidData
+}
+
+fn decode(body: &[u8]) -> Result<JsonValue> {
+    let value: JsonValue = decode_json(body, "the response")?;
+    if value.is_object() {
+        Ok(value)
+    } else {
+        Err(invalid_data("the response is not a JSON object"))
     }
 }
 

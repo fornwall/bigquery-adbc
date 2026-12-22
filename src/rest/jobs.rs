@@ -19,7 +19,7 @@ mod reference;
 mod submission;
 
 pub(crate) use reference::{JobReference, duplicate, next_identity};
-pub(crate) use submission::{JobRequest, QueryAnswer, existing_job, may_still_run};
+pub(crate) use submission::{JobRequest, QueryAnswer, may_still_run, submission_error};
 
 /// The server-side wait for a query whose job reference is already registered.
 ///
@@ -142,7 +142,7 @@ impl RestClient {
         read: QueryResultsRead,
     ) -> Result<bytes::Bytes> {
         let url = self.query_results_url(reference, page_token, max_results);
-        let request = || Request::get(&url, "").with_query_result().of_existing_job();
+        let request = Request::get(&url).with_query_result().of_existing_job();
         self.call(operation, &request, self.timing.service)
             .await
             .map_err(|failure| {
@@ -167,7 +167,7 @@ impl RestClient {
         what: &str,
     ) -> Result<bytes::Bytes> {
         let url = self.job_url(reference, "");
-        let request = || Request::get(&url, "").of_existing_job();
+        let request = Request::get(&url).of_existing_job();
         self.call(operation, &request, self.timing.poll)
             .await
             .map_err(|failure| {
@@ -186,7 +186,7 @@ impl RestClient {
             self.jobs_url(parent),
             escape_url_component(&parent.job_id)
         );
-        self.call(operation, &|| Request::get(&url, ""), self.timing.poll)
+        self.call(operation, &Request::get(&url), self.timing.poll)
             .await
             .map_err(|failure| {
                 failure.into_error(&format!(
@@ -202,11 +202,9 @@ impl RestClient {
         let url = self.job_url(reference, "/cancel");
         // BigQuery answers an unframed POST with 411 Length Required; an empty body makes reqwest
         // send `Content-Length: 0`.
-        let request = || {
-            Request::post_json(&url, bytes::Bytes::new(), "")
-                .replayable()
-                .of_existing_job()
-        };
+        let request = Request::post_json(&url, bytes::Bytes::new())
+            .replayable()
+            .of_existing_job();
         match self.call(&UNCANCELLABLE, &request, self.timing.prompt).await {
             Ok(_) => Ok(()),
             Err(failure) => Err(failure.into_error(&format!("failed to cancel the BigQuery {what} job"))),

@@ -1,93 +1,90 @@
-//! One authenticated request: credential, cancellation, and the raw response.
-//!
-//! [`RestClient::send`] answers with the response alone. [`RestClient::submit`] also tells whether a
-//! request that creates something may have done so.
+//! One authenticated request, sent once. [`RestClient::call`] sends it for as often as it takes.
 
 use adbc_core::error::Result;
 use google_cloud_auth::credentials::CacheableResource;
+use tokio::time::Instant;
 
 use crate::cancellation::{Operation, UNCANCELLABLE};
-use crate::error::{credentials_error, driver_defect, with_remedy};
+use crate::error::{credentials_error, driver_defect};
 use crate::rest::client::{
     MEDIA_RESPONSE_BODY_TIMEOUT, RestClient, TimeoutBudget, oversized_response_error, timeout_error,
     upload_stalled_error,
 };
-use crate::rest::rejection::service_error;
 use crate::rest::upload::{RequestBody, UploadProgress};
 
-/// One directly issued authenticated request.
-///
-/// `context` is the verb phrase that names the request in its failures ("authorize view v"), or
-/// empty when the caller names them itself (see [`crate::error::named`]); it never carries the
-/// body.
+/// One authenticated request. Its failures do not name it: the caller does, with
+/// [`RequestFailure::into_error`](crate::rest::retry::RequestFailure::into_error).
 pub(crate) struct Request<'a> {
     method: reqwest::Method,
-    pub(crate) url: &'a str,
+    pub(super) url: &'a str,
     /// The `Content-Type` and body, or `None` to send neither.
-    body: Option<(&'a str, RequestBody)>,
+    body: Option<(&'a str, Body<'a>)>,
     /// An `If-Match` precondition, or the empty string to send none.
     etag: &'a str,
-    pub(crate) context: &'a str,
     timeout: TimeoutBudget,
     /// See [`Self::run_to_answer`].
-    run_to_answer: bool,
+    pub(crate) run_to_answer: bool,
     /// See [`Self::replayable`].
-    pub(super) replayable: bool,
+    pub(crate) replayable: bool,
     /// See [`Self::of_existing_job`].
     pub(super) existing_job: bool,
+    /// See [`Self::until`].
+    pub(super) deadline: Option<Instant>,
+}
+
+/// What a request carries. Every attempt sends it from the start.
+pub(crate) enum Body<'a> {
+    Bytes(bytes::Bytes),
+    /// A stream can be read only once, so each attempt opens one.
+    Stream(&'a (dyn Fn() -> Result<RequestBody> + Sync)),
 }
 
 impl<'a> Request<'a> {
     /// A bodyless `GET` on the [`TimeoutBudget::Request`] budget, which the other constructors
     /// start from.
-    pub(crate) fn get(url: &'a str, context: &'a str) -> Self {
+    pub(crate) fn get(url: &'a str) -> Self {
         Self {
             method: reqwest::Method::GET,
             url,
             body: None,
             etag: "",
-            context,
             timeout: TimeoutBudget::Request,
             run_to_answer: false,
             replayable: true,
             existing_job: false,
+            deadline: None,
         }
     }
 
     /// A `PATCH` of a JSON document, guarded by `etag` when the caller has one.
-    pub(crate) fn patch(url: &'a str, etag: &'a str, body: impl Into<bytes::Bytes>, context: &'a str) -> Self {
+    pub(crate) fn patch(url: &'a str, etag: &'a str, body: impl Into<bytes::Bytes>) -> Self {
         Self {
             method: reqwest::Method::PATCH,
             etag,
             // A replay of a guarded patch that took effect unseen would be refused with 412.
             replayable: etag.is_empty(),
-            ..Self::post_json(url, body, context)
+            ..Self::post_json(url, body)
         }
     }
 
     /// A `POST` of a JSON document.
-    pub(crate) fn post_json(url: &'a str, body: impl Into<bytes::Bytes>, context: &'a str) -> Self {
+    pub(crate) fn post_json(url: &'a str, body: impl Into<bytes::Bytes>) -> Self {
         Self {
             method: reqwest::Method::POST,
-            body: Some(("application/json", RequestBody::from(body))),
+            body: Some(("application/json", Body::Bytes(body.into()))),
             replayable: false,
-            ..Self::get(url, context)
+            ..Self::get(url)
         }
     }
 
     /// A buffered or streamed media `POST`, without the normal whole-request deadline.
-    pub(crate) fn post_media(
-        url: &'a str,
-        content_type: &'a str,
-        body: impl Into<RequestBody>,
-        context: &'a str,
-    ) -> Self {
+    pub(crate) fn post_media(url: &'a str, content_type: &'a str, body: Body<'a>) -> Self {
         Self {
             method: reqwest::Method::POST,
-            body: Some((content_type, body.into())),
+            body: Some((content_type, body)),
             timeout: TimeoutBudget::MediaUpload,
             replayable: false,
-            ..Self::get(url, context)
+            ..Self::get(url)
         }
     }
 
@@ -100,7 +97,7 @@ impl<'a> Request<'a> {
 
     /// Says that sending this `POST` twice does no more than sending it once, as every `GET` and
     /// every `PATCH` without a precondition does.
-    pub(super) fn replayable(mut self) -> Self {
+    pub(crate) fn replayable(mut self) -> Self {
         self.replayable = true;
         self
     }
@@ -112,32 +109,16 @@ impl<'a> Request<'a> {
         self
     }
 
+    /// Starts no attempt after `deadline`. One in flight then still runs to its end.
+    pub(crate) fn until(mut self, deadline: Option<Instant>) -> Self {
+        self.deadline = deadline;
+        self
+    }
+
     /// A potentially large query result body may outlast the header deadline while bytes arrive.
     pub(super) fn with_query_result(mut self) -> Self {
         self.timeout = TimeoutBudget::QueryResult;
         self
-    }
-}
-
-/// The outcome of a request that creates something.
-pub(crate) struct Submission {
-    pub(crate) answer: Result<(reqwest::StatusCode, bytes::Bytes)>,
-    /// Whether any of the request may have reached the service. One whose token could not be
-    /// minted or whose connection could not be established sent nothing.
-    pub(crate) sent: bool,
-}
-
-impl Submission {
-    /// Whether the request may have created what it asked for. It did not if it was never sent, or
-    /// if the service refused it: a 4xx other than 409 (the resource exists) and 408 (the request
-    /// may have been read whole). A 5xx or a lost answer settles nothing.
-    pub(crate) fn may_have_created(&self) -> bool {
-        self.sent
-            && match &self.answer {
-                Ok((status, _)) => !refused(*status),
-                // `exchange` turns a 401 into an error, to add its remedy.
-                Err(failure) => failure.vendor_code != 401,
-            }
     }
 }
 
@@ -150,53 +131,37 @@ pub(super) fn refused(status: reqwest::StatusCode) -> bool {
 
 impl RestClient {
     /// Sends one authenticated request and returns the response status and body uninterpreted. A
-    /// rejection body may reach an error only through [`service_error`], which never echoes it.
+    /// rejection body may reach an error only through
+    /// [`service_error`](crate::rest::rejection::service_error), which never echoes it.
     ///
-    /// `operation` gates every await, up to the limit [`Request::run_to_answer`] sets.
+    /// `operation` gates every await, up to the limit [`Request::run_to_answer`] sets. `sent` tells
+    /// whether any of the request may have reached the service.
     pub(crate) async fn send(
         &self,
         operation: &Operation,
-        request: Request<'_>,
-    ) -> Result<(reqwest::StatusCode, bytes::Bytes)> {
-        self.submit(operation, request).await.answer
-    }
-
-    /// [`Self::send`], also telling whether the request may have reached the service.
-    pub(crate) async fn submit(&self, operation: &Operation, request: Request<'_>) -> Submission {
-        let mut sent = false;
-        let answer = self.exchange(operation, request, &mut sent).await;
-        Submission { answer, sent }
-    }
-
-    async fn exchange(
-        &self,
-        operation: &Operation,
-        request: Request<'_>,
+        request: &Request<'_>,
         sent: &mut bool,
     ) -> Result<(reqwest::StatusCode, bytes::Bytes)> {
-        let Request {
-            method,
-            url,
-            body,
-            etag,
-            context,
-            timeout,
-            run_to_answer,
-            ..
-        } = request;
+        let timeout = request.timeout;
+        let body = match &request.body {
+            Some((content_type, Body::Bytes(bytes))) => Some((*content_type, RequestBody::from(bytes.clone()))),
+            Some((content_type, Body::Stream(open))) => Some((*content_type, open()?)),
+            None => None,
+        };
         let headers = operation
             .wait(self.credentials.headers(http::Extensions::new()))
             .await?
-            .map_err(|source| credentials_error(&naming("failed to authenticate", context), &source))?;
+            .map_err(|source| credentials_error("failed to authenticate", &source))?;
         let CacheableResource::New { data: headers, .. } = headers else {
             return Err(driver_defect(format_args!(
-                "{}",
-                naming("BigQuery credentials returned no headers for a fresh request", context)
+                "BigQuery credentials returned no headers for a fresh request"
             )));
         };
         // A media upload has no whole-request deadline, so it is bounded by its progress instead.
         let progress = (timeout == TimeoutBudget::MediaUpload).then(UploadProgress::start);
-        let mut builder = self.request(method, url, timeout).headers(headers);
+        let mut builder = self
+            .request(request.method.clone(), request.url, timeout)
+            .headers(headers);
         if let Some((content_type, body)) = body {
             let RequestBody { body, content_length } = body;
             let body = match &progress {
@@ -208,12 +173,16 @@ impl RestClient {
                 .header(reqwest::header::CONTENT_LENGTH, content_length)
                 .body(body);
         }
-        if !etag.is_empty() {
-            builder = builder.header(reqwest::header::IF_MATCH, etag);
+        if !request.etag.is_empty() {
+            builder = builder.header(reqwest::header::IF_MATCH, request.etag);
         }
         operation.check()?;
-        let operation = if run_to_answer { &UNCANCELLABLE } else { operation };
-        let started = tokio::time::Instant::now();
+        let operation = if request.run_to_answer {
+            &UNCANCELLABLE
+        } else {
+            operation
+        };
+        let started = Instant::now();
         let network_send = async {
             *sent = true;
             builder.send().await.map_err(|source| {
@@ -222,7 +191,7 @@ impl RestClient {
                 if source.is_connect() {
                     *sent = false;
                 }
-                self.transport_error(context, &source, timeout, started)
+                self.transport_error(&source, timeout, started)
             })
         };
         let response = operation
@@ -231,7 +200,7 @@ impl RestClient {
                     let window = self.timing.request;
                     return tokio::time::timeout(window, network_send)
                         .await
-                        .map_err(|_| timeout_error(context, window, "query response-header"))?;
+                        .map_err(|_| timeout_error(window, "query response-header"))?;
                 }
                 let Some(progress) = progress else {
                     return network_send.await;
@@ -240,30 +209,19 @@ impl RestClient {
                 tokio::select! {
                     biased;
                     response = network_send => response,
-                    () = progress.stalled(window) => Err(upload_stalled_error(context, window)),
+                    () = progress.stalled(window) => Err(upload_stalled_error(window)),
                 }
             })
             .await??;
         let status = response.status();
         let body = operation
-            .wait(read_body(context, response, timeout, self, started))
-            .await??;
-        if status == reqwest::StatusCode::UNAUTHORIZED
-            && let Some(remedy) = self.unauthenticated_remedy.as_deref()
-        {
-            let failure = service_error(&naming("BigQuery refused the credentials", context), status, &body);
-            return Err(with_remedy(failure, remedy));
-        }
+            .wait(read_body(response, timeout, self, started))
+            .await?
+            .map_err(|mut failure| {
+                failure.message.insert_str(0, "failed to read the response: ");
+                failure
+            })?;
         Ok((status, body))
-    }
-}
-
-/// `lead` naming the request as `{lead} to {context}`, or alone for an unnamed request.
-fn naming(lead: &str, context: &str) -> String {
-    if context.is_empty() {
-        lead.to_owned()
-    } else {
-        format!("{lead} to {context}")
     }
 }
 
@@ -273,26 +231,23 @@ fn naming(lead: &str, context: &str) -> String {
 /// request deadline. An announced `Content-Length` over the limit is refused before reading; a
 /// body without one (common over HTTP/2) is stopped as it streams.
 async fn read_body(
-    context: &str,
     mut response: reqwest::Response,
     budget: TimeoutBudget,
     client: &RestClient,
-    started: tokio::time::Instant,
+    started: Instant,
 ) -> Result<bytes::Bytes> {
     let limit = budget.response_limit();
     let declared = response.content_length();
     if let Some(declared) = declared
         && declared > limit as u64
     {
-        return Err(oversized_response_error(context, Some(declared), budget));
+        return Err(oversized_response_error(Some(declared), budget));
     }
 
     // One chunk is handed on untouched; only a body that arrives in pieces is concatenated.
     let mut first: Option<bytes::Bytes> = None;
     let mut collected: Option<bytes::BytesMut> = None;
     let mut total = 0_usize;
-    // Formatted lazily; only a failed read uses it.
-    let read_context = || naming("read the response", context);
     // A whole-request deadline already bounds a `Request` body. A small media-upload reply has one
     // fixed deadline; a query result page a window that only nonempty data renews, independent of
     // the time spent waiting for its headers.
@@ -301,15 +256,15 @@ async fn read_body(
         TimeoutBudget::QueryResult => Some((client.timing.request, "query response-body progress")),
         TimeoutBudget::MediaUpload => Some((MEDIA_RESPONSE_BODY_TIMEOUT, "response-body")),
     }
-    .map(|(window, what)| (tokio::time::Instant::now() + window, window, what));
+    .map(|(window, what)| (Instant::now() + window, window, what));
     loop {
         let chunk = match deadline {
             Some((at, window, what)) => tokio::time::timeout_at(at, response.chunk())
                 .await
-                .map_err(|_| timeout_error(&read_context(), window, what))?,
+                .map_err(|_| timeout_error(window, what))?,
             None => response.chunk().await,
         }
-        .map_err(|source| client.transport_error(&read_context(), &source, budget, started))?;
+        .map_err(|source| client.transport_error(&source, budget, started))?;
         let Some(chunk) = chunk else { break };
         if chunk.is_empty() {
             continue;
@@ -317,13 +272,13 @@ async fn read_body(
         if budget == TimeoutBudget::QueryResult
             && let Some((at, window, _)) = &mut deadline
         {
-            *at = tokio::time::Instant::now() + *window;
+            *at = Instant::now() + *window;
         }
 
         total = total.saturating_add(chunk.len());
         if total > limit {
             // Not `declared`: it was under the limit, so it does not describe what arrived.
-            return Err(oversized_response_error(context, None, budget));
+            return Err(oversized_response_error(None, budget));
         }
         if let Some(collected) = collected.as_mut() {
             collected.extend_from_slice(&chunk);
@@ -358,13 +313,15 @@ mod tests {
         let runtime = crate::runtime::new_runtime().unwrap();
         let client = RestClient::for_test(UNREACHABLE_ENDPOINT);
         let (endpoint, server) = crate::test_support::http::capture_requests_responding(1, |_| None);
-        for (endpoint, sent) in [(UNREACHABLE_ENDPOINT, false), (&endpoint, true)] {
+        for (endpoint, expected) in [(UNREACHABLE_ENDPOINT, false), (&endpoint, true)] {
             let url = format!("{endpoint}/submitted");
-            let request = Request::post_json(&url, "{}", "submit it");
-            let submission = runtime.block_on(client.submit(&UNCANCELLABLE, request));
-            assert_eq!(submission.sent, sent, "{endpoint}");
-            assert_eq!(submission.may_have_created(), sent, "{endpoint}");
-            assert_eq!(submission.answer.unwrap_err().status, Status::IO, "{endpoint}");
+            let request = Request::post_json(&url, "{}");
+            let mut sent = false;
+            let failure = runtime
+                .block_on(client.send(&UNCANCELLABLE, &request, &mut sent))
+                .unwrap_err();
+            assert_eq!(sent, expected, "{endpoint}");
+            assert_eq!(failure.status, Status::IO, "{endpoint}");
         }
         server.served(1);
     }
@@ -381,18 +338,17 @@ mod tests {
         )]);
         let client =
             RestClient::for_test(&endpoint).with_unauthenticated_remedy(Some("send some credentials".to_owned()));
+        let url = format!("{endpoint}/unused");
         let failure = runtime
-            .block_on(client.send(
-                &UNCANCELLABLE,
-                Request::get(&format!("{endpoint}/unused"), "describe it"),
-            ))
+            .block_on(client.call(&UNCANCELLABLE, &Request::get(&url), client.timing.service))
             .unwrap_err();
-        assert_eq!(captured.join().unwrap().len(), 1);
-        assert_eq!(failure.status, Status::Unauthenticated);
+        captured.served(1);
+        assert!(failure.answered(reqwest::StatusCode::UNAUTHORIZED).is_some() && !failure.unsettled);
+        assert_eq!(failure.error.status, Status::Unauthenticated);
         assert_eq!(
-            failure.message,
-            "BigQuery refused the credentials to describe it: required: Login Required. (field: \
-             Authorization) (HTTP 401); send some credentials"
+            failure.error.message,
+            "BigQuery refused the credentials: required: Login Required. (field: Authorization) \
+             (HTTP 401); send some credentials"
         );
     }
 }

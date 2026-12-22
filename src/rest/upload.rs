@@ -296,7 +296,7 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap_err();
-            let failure = crate::error::request_error("upload CSV", &failure);
+            let failure = crate::error::request_error(&failure);
             assert_eq!(failure.status, Status::IO);
             assert!(failure.message.contains("file may have been truncated"));
             assert!(body.is_end_stream());

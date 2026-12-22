@@ -2,19 +2,20 @@
 
 use std::time::Duration;
 
-use adbc_core::error::{Error, Result, Status};
+use adbc_core::error::{Error, Status};
 use bytes::Bytes;
 use google_cloud_gax::backoff_policy::BackoffPolicy;
 use google_cloud_gax::exponential_backoff::ExponentialBackoffBuilder;
 use google_cloud_gax::retry_state::RetryState;
 use reqwest::StatusCode;
+use tokio::time::Instant;
 
 use crate::cancellation::Operation;
 use crate::diag::diag;
-use crate::error::{failure_reason, named};
+use crate::error::{failure_reason, named, with_remedy};
 use crate::rest::client::RestClient;
 use crate::rest::rejection::service_error;
-use crate::rest::request::{Request, Submission, refused};
+use crate::rest::request::{Request, refused};
 
 #[cfg(test)]
 mod tests;
@@ -56,19 +57,6 @@ fn retry_class(failure: &Error) -> RetryClass {
         403 => RetryClass::Final,
         _ => RetryClass::Transient,
     }
-}
-
-/// Return a successful response body or a classified failure, rendered under `context`.
-pub(crate) fn classify(
-    answer: Result<(StatusCode, Bytes)>,
-    context: &str,
-) -> std::result::Result<Bytes, (RetryClass, Error)> {
-    let failure = match answer {
-        Ok((status, body)) if status.is_success() => return Ok(body),
-        Ok((status, body)) => service_error(context, status, &body),
-        Err(failure) => failure,
-    };
-    Err((retry_class(&failure), failure))
 }
 
 /// Why a request came to nothing.
@@ -136,55 +124,58 @@ impl RestClient {
     ///
     /// A cancel of `operation` ends the wait for an answer, within the limit
     /// [`Request::run_to_answer`] sets, and the wait between attempts.
-    pub(crate) async fn call<'r>(
+    pub(crate) async fn call(
         &self,
         operation: &Operation,
-        request: &(dyn Fn() -> Request<'r> + Sync),
+        request: &Request<'_>,
         delays: RetryDelays,
-    ) -> std::result::Result<Bytes, RequestFailure> {
+    ) -> Result<Bytes, RequestFailure> {
         let (mut unsettled, mut replayed) = (false, false);
         let mut attempt = 1;
         loop {
-            let request = request();
-            let Request {
-                url,
-                replayable,
-                existing_job,
-                ..
-            } = request;
-            let Submission { answer, sent } = self.submit(operation, request).await;
-            let mut failure = match answer {
+            let mut sent = false;
+            let mut failure = match self.send(operation, request, &mut sent).await {
                 Ok((status, body)) if status.is_success() => return Ok(body),
                 Ok((status, body)) => RequestFailure::rejected(status, body),
                 Err(error) => RequestFailure {
-                    // `exchange` turns a 401 into an error, to add its remedy.
-                    unsettled: sent && error.vendor_code != 401,
-                    rejection: None,
-                    replayed: false,
                     error,
+                    rejection: None,
+                    unsettled: sent,
+                    replayed: false,
                 },
             };
+            if failure.answered(StatusCode::UNAUTHORIZED).is_some()
+                && let Some(remedy) = self.unauthenticated_remedy.as_deref()
+            {
+                failure.error.message = named("BigQuery refused the credentials", &failure.error.message);
+                failure.error = with_remedy(failure.error, remedy);
+            }
             let class = match failure.error.vendor_code {
                 // BigQuery accepted the job, which can take a moment to appear.
-                404 if existing_job => RetryClass::Transient,
+                404 if request.existing_job => RetryClass::Transient,
                 // The job's own failure, mapped onto the read: asking again only repeats it.
-                400 if existing_job => RetryClass::Final,
+                400 if request.existing_job => RetryClass::Final,
                 _ => retry_class(&failure.error),
             };
-            let resend = class != RetryClass::Final && (replayable || !failure.unsettled);
+            let resend = class != RetryClass::Final && (request.replayable || !failure.unsettled);
             unsettled |= failure.unsettled;
             failure.unsettled = unsettled;
             failure.replayed = replayed;
             replayed |= sent;
-            if !resend || attempt == MAX_ATTEMPTS {
+            let delay = delays.delay(class, attempt);
+            let late = request
+                .deadline
+                .is_some_and(|deadline| Instant::now() + delay >= deadline);
+            if !resend || late || attempt == MAX_ATTEMPTS {
                 return Err(failure);
             }
             diag!(
                 Debug,
-                "resending a BigQuery request to {url} after attempt {attempt} ({:?})",
+                "resending a BigQuery request to {} after attempt {attempt} ({:?})",
+                request.url,
                 failure.error.status
             );
-            if let Err(cancelled) = operation.sleep(delays.delay(class, attempt)).await {
+            if let Err(cancelled) = operation.sleep(delay).await {
                 failure.error = cancelled;
                 failure.rejection = None;
                 return Err(failure);

@@ -1,4 +1,3 @@
-use std::cell::Cell;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,12 +10,12 @@ use serde_json::{Value as JsonValue, json};
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use super::{Delivery, LroPoller, PollBackoff, operation_failure, resource_name};
+use super::{LroPoller, PollBackoff, operation_failure, resource_name};
 use crate::cancellation::{Cancellation, Operation, OperationCancelHandle};
 use crate::clients::ClientState;
 use crate::rest::client::RestClient;
 use crate::rest::request::Request;
-use crate::rest::retry::{MAX_ATTEMPTS, Timing};
+use crate::rest::retry::MAX_ATTEMPTS;
 use crate::runtime::SharedRuntime;
 use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::cancellation::operation;
@@ -48,6 +47,12 @@ fn test_poller<'a>(operation: &'a Operation, client: &'a RestClient, endpoint: &
     }
 }
 
+/// A submission, whose answer alone names the work it starts.
+fn submission(url: &str, replayable: bool) -> Request<'_> {
+    let request = Request::post_json(url, &b"{}"[..]).run_to_answer();
+    if replayable { request.replayable() } else { request }
+}
+
 /// A runtime whose clock only the test advances.
 fn paused_runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
@@ -68,15 +73,15 @@ fn the_poll_backoff_doubles_up_to_the_deadline() {
         let mut backoff = PollBackoff::new(Duration::from_millis(1), Duration::from_millis(4), 0);
         for expected in [1, 2, 4, 4] {
             let before = Instant::now();
-            assert!(backoff.pause(&operation, Duration::ZERO).await.unwrap());
+            assert!(backoff.pause(&operation).await.unwrap());
             assert_eq!(before.elapsed(), Duration::from_millis(expected));
         }
 
-        // A quota delay does not extend the deadline.
+        // A nap ends at the deadline.
         let mut backoff = PollBackoff::new(Duration::from_secs(10), Duration::from_secs(10), 5);
         let before = Instant::now();
-        assert!(!backoff.pause(&operation, Duration::from_secs(60)).await.unwrap());
-        assert!(!backoff.pause(&operation, Duration::ZERO).await.unwrap());
+        assert!(!backoff.pause(&operation).await.unwrap());
+        assert!(!backoff.pause(&operation).await.unwrap());
         assert_eq!(before.elapsed(), Duration::from_secs(5));
     });
     // Some clocks cannot represent the deadline and others can, but it never passes.
@@ -84,39 +89,16 @@ fn the_poll_backoff_doubles_up_to_the_deadline() {
 }
 
 #[test]
-fn resends_stop_at_the_deadline() {
-    use std::future::Future as _;
-    use std::task::{Context, Waker};
-
-    let (_driver_runtime, _cancellation, operation, mut client) = fixture();
-    client.timing = Timing::default();
-    paused_runtime().block_on(async {
-        let mut poller = test_poller(&operation, &client, UNREACHABLE_ENDPOINT);
-        // Tokio rounds sleep deadlines to milliseconds. Start between ticks so even zero
-        // retry jitter yields a pending timer, then expire on the next tick.
-        tokio::time::advance(Duration::from_micros(1)).await;
-        let started = Instant::now();
-        let budget = Duration::from_micros(999);
-        poller.backoff.deadline = Some(started + budget);
-        let attempts = Cell::new(0);
-        // An invalid URL fails synchronously as a retryable transport error, so the first
-        // pending poll is the retry sleep. No sockets or wall-clock timing are involved.
-        let factory = || {
-            attempts.set(attempts.get() + 1);
-            Request::get("invalid-url", "test the retry deadline")
-        };
-        let request = poller.request(Delivery::Idempotent, &factory);
-        tokio::pin!(request);
-        let mut context = Context::from_waker(Waker::noop());
-        assert!(request.as_mut().poll(&mut context).is_pending());
-        assert_eq!(attempts.get(), 1);
-
-        tokio::time::advance(budget).await;
-        let failure = request.await.unwrap_err();
-        assert_failure(&failure, Status::Timeout, &["pooling_timeout"]);
-        assert_eq!(attempts.get(), 1);
-        assert_eq!(started.elapsed(), budget);
-    });
+fn nothing_is_sent_after_the_deadline() {
+    let (runtime, _cancellation, operation, client) = fixture();
+    let (endpoint, server) = capture_requests(vec![ok(json!({}))]);
+    let mut poller = test_poller(&operation, &client, &endpoint);
+    poller.backoff.deadline = Some(Instant::now());
+    let failure = runtime
+        .block_on(poller.request(Request::get(&endpoint), "test the deadline"))
+        .unwrap_err();
+    assert_failure(&failure, Status::Timeout, &["pooling_timeout"]);
+    assert!(server.stop().is_empty());
 }
 
 /// A malformed `done` fails without a poll; an absent, null or false one polls until true.
@@ -171,10 +153,40 @@ fn a_wait_outlasts_gateway_timeouts() {
     }
 }
 
+/// Valid JSON to the mock, which serializes it, but nested past the decoder's limit, like an answer
+/// that was cut short.
+fn unreadable() -> (u16, JsonValue) {
+    ok((0..200).fold(json!(0), |value, _| json!([value])))
+}
+
+/// An unreadable answer says nothing about the work: a poll is repeated, and so is a submission that
+/// may be, but what the first one started is not undone by the refusal of the second.
+#[test]
+fn an_unreadable_answer_settles_nothing() {
+    let (runtime, _cancellation, operation, mut client) = fixture();
+    client.timing.outage = Duration::from_secs(60);
+    let (endpoint, server) = capture_requests(vec![unreadable(), ok(json!({"done": true}))]);
+    let polled = runtime.block_on(test_poller(&operation, &client, &endpoint).poll(&endpoint, "poll it"));
+    assert_eq!(polled.unwrap(), json!({"done": true}));
+    server.served(2);
+
+    let denied = || (403, error_body("accessDenied", "denied"));
+    for (replayable, status, sends) in [(true, Status::Unauthorized, 2), (false, Status::InvalidData, 1)] {
+        let (endpoint, server) = capture_requests(vec![unreadable(), denied()]);
+        let poller = test_poller(&operation, &client, &endpoint);
+        let failure = runtime
+            .block_on(poller.request(submission(&endpoint, replayable), "submit the work"))
+            .unwrap_err();
+        assert_failure(&failure, status, &["may have started"]);
+        assert_eq!(server.stop().len(), sends);
+    }
+}
+
 /// The poll count depends on jitter, so only the deadline's hold on the quota delay is checked.
 #[test]
 fn a_rate_limited_poll_does_not_outlive_the_deadline() {
-    let (runtime, _cancellation, operation, client) = fixture();
+    let (runtime, _cancellation, operation, mut client) = fixture();
+    client.timing.outage = Duration::from_secs(60);
     let slow_down = (429, error_body("rateLimitExceeded", "slow down"));
     let (endpoint, server) = capture_requests(vec![slow_down; MAX_ATTEMPTS as usize]);
     let url = format!("{endpoint}/v1/operations/1");
@@ -239,14 +251,15 @@ impl CredentialsProvider for HeldToken {
 /// token arrives late enough that a request outliving the cancel would go on to send.
 #[test]
 fn a_cancel_during_the_token_mint_sends_nothing() {
-    for delivery in [Delivery::Idempotent, Delivery::Deduplicated, Delivery::Once] {
+    for (replayable, run_to_answer) in [(true, false), (true, true), (false, true)] {
         let (runtime, _cancellation, operation, _) = fixture();
         let token = Arc::new(Notify::new());
         let client = RestClient::for_test_with(Credentials::from(HeldToken(token.clone())), UNREACHABLE_ENDPOINT);
         let (endpoint, server) = capture_requests(vec![ok(json!({"name": "operations/1"}))]);
         let poller = test_poller(&operation, &client, &endpoint);
         let url = format!("{endpoint}/v1/submit");
-        let factory = || Request::post_json(&url, &b"{}"[..], "submit the work");
+        let mut request = submission(&url, replayable);
+        request.run_to_answer = run_to_answer;
 
         let answer = runtime.block_on(async {
             let cancel = async {
@@ -255,7 +268,7 @@ fn a_cancel_during_the_token_mint_sends_nothing() {
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 token.notify_one();
             };
-            tokio::join!(poller.request(delivery, &factory), cancel).0
+            tokio::join!(poller.request(request, "submit the work"), cancel).0
         });
 
         assert_eq!(answer.unwrap_err().status, Status::Cancelled);
@@ -268,19 +281,20 @@ fn a_cancel_during_the_token_mint_sends_nothing() {
 /// so the caller sees the cancellation.
 #[test]
 fn a_cancel_outranks_a_failed_connection() {
-    for delivery in [Delivery::Once, Delivery::Deduplicated] {
+    for replayable in [false, true] {
         let (runtime, cancellation, operation, client) = fixture();
         let (endpoint, connecting, release) = crate::test_support::http::stalled_tls_handshake();
         let poller = test_poller(&operation, &client, &endpoint);
         let url = format!("{endpoint}/v1/submit");
-        let factory = || Request::post_json(&url, &b"{}"[..], "submit the work");
         let canceller = std::thread::spawn(move || {
             connecting.recv().unwrap();
             OperationCancelHandle(cancellation).try_cancel().unwrap();
             release.send(()).unwrap();
         });
 
-        let failure = runtime.block_on(poller.request(delivery, &factory)).unwrap_err();
+        let failure = runtime
+            .block_on(poller.request(submission(&url, replayable), "submit the work"))
+            .unwrap_err();
         canceller.join().unwrap();
 
         assert_eq!(failure.status, Status::Cancelled, "{}", failure.message);
@@ -289,37 +303,28 @@ fn a_cancel_outranks_a_failed_connection() {
 }
 
 /// A failed submission may have started work only if it was sent, and one the service cannot
-/// deduplicate is resent only if it was not.
+/// deduplicate is then not sent again.
 #[test]
 fn a_submission_that_was_sent_may_have_started() {
-    for (delivery, sent, attempts) in [
-        (Delivery::Deduplicated, true, MAX_ATTEMPTS),
-        (Delivery::Once, true, 1),
-        (Delivery::Deduplicated, false, MAX_ATTEMPTS),
-        (Delivery::Once, false, MAX_ATTEMPTS),
-    ] {
+    for (replayable, reachable, sends) in [(true, true, MAX_ATTEMPTS as usize), (false, true, 1), (false, false, 0)] {
         let (runtime, _cancellation, operation, client) = fixture();
-        let (reachable, server) = capture_requests(vec![unavailable(503); MAX_ATTEMPTS as usize]);
-        let endpoint = if sent { &reachable } else { UNREACHABLE_ENDPOINT };
+        let (endpoint, server) = capture_requests(vec![unavailable(503); MAX_ATTEMPTS as usize]);
+        let endpoint = if reachable { &endpoint } else { UNREACHABLE_ENDPOINT };
         let poller = test_poller(&operation, &client, endpoint);
         let url = format!("{endpoint}/v1/submit");
-        let sends = Cell::new(0);
-        let factory = || {
-            sends.set(sends.get() + 1);
-            Request::post_json(&url, &b"{}"[..], "submit the work")
-        };
 
-        let failure = runtime.block_on(poller.request(delivery, &factory)).unwrap_err();
+        let failure = runtime
+            .block_on(poller.request(submission(&url, replayable), "submit the work"))
+            .unwrap_err();
 
-        assert_eq!(failure.status, Status::IO, "{}", failure.message);
+        assert_failure(&failure, Status::IO, &["failed to submit the work: "]);
         assert_eq!(
             failure.message.contains("may have started"),
-            sent,
+            reachable,
             "{}",
             failure.message
         );
-        assert_eq!(sends.get(), attempts, "{}", failure.message);
-        server.stop();
+        assert_eq!(server.stop().len(), sends, "{}", failure.message);
     }
 }
 

@@ -4,8 +4,8 @@
 //! request ID for `jobs.query`. Every attempt at one submission sends the same bytes, so when an
 //! answer is lost, the next attempt is refused with a 409 that names the job the first created.
 //!
-//! An attempt that was sent and not refused *may have created* the job
-//! ([`may_have_created`](crate::rest::request::Submission::may_have_created)). From then on no later refusal says what became of the
+//! An attempt that was sent and not refused may have created the job
+//! ([`unsettled`](RequestFailure::unsettled)). From then on no later refusal says what became of the
 //! submission: [`RestClient::insert_job`] looks for the job, and a failure says that it may still run.
 //! A failed `jobs.insert` with no such attempt carries the `not_created` verdict instead.
 //!
@@ -32,7 +32,6 @@ use crate::options::BigQueryDatabaseOption;
 use crate::rest::client::RestClient;
 use crate::rest::escape_url_component;
 use crate::rest::json::{decode_json, encode_json};
-use crate::rest::rejection::service_error;
 use crate::rest::request::Request;
 use crate::rest::retry::{MAX_ATTEMPTS, RequestFailure, RetryClass};
 
@@ -99,7 +98,7 @@ impl JobRequest {
     }
 
     /// `job`, with the table it writes.
-    fn named(&self, mut job: String) -> String {
+    pub(crate) fn named(&self, mut job: String) -> String {
         if let Some(destination) = &self.destination {
             write!(job, " into {destination}").expect("writing to a String cannot fail");
         }
@@ -117,10 +116,9 @@ pub(crate) enum QueryAnswer {
     Response(Bytes),
     /// The job an earlier attempt created, which a replay's 409 named instead of answering.
     Replayed(JobReference),
-    /// BigQuery's own answer that the query failed: a 4xx that counts as a refusal (see
-    /// [`may_have_created`](crate::rest::request::Submission::may_have_created)), with no earlier
-    /// attempt that may have run the query. The query is over, but not undone: a script can commit
-    /// before the error that this reports.
+    /// BigQuery's own answer that the query failed: a refusal, with no
+    /// [`unsettled`](RequestFailure::unsettled) attempt. The query is over, but not undone: a script
+    /// can commit before the error that this reports.
     Rejected(Error),
 }
 
@@ -131,10 +129,13 @@ impl RestClient {
     /// about what the job would write, such as a `CREATE TABLE` of an existing table.
     pub(crate) async fn dry_run(&self, operation: &Operation, request: &JobRequest, what: &str) -> Result<Bytes> {
         let url = self.jobs_url(&request.reference);
-        let sending = || Request::post_json(&url, request.body.clone(), "").replayable();
+        let sending = Request::post_json(&url, request.body.clone()).replayable();
         self.call(operation, &sending, self.timing.service)
             .await
-            .map_err(|failure| submission_error(failure, &request.named(format!("dry-run {what} job")), false))
+            .map_err(|failure| {
+                let job = request.named(format!("dry-run {what} job"));
+                explain_oversized(submission_error(failure, &job, false))
+            })
     }
 
     /// Submits a job, which is registered with `operation` once BigQuery has it.
@@ -170,12 +171,10 @@ impl RestClient {
     /// job then, so the attempts continue, for a caller that uses [`Operation::submit`].
     pub(crate) async fn query(&self, operation: &Operation, project_id: &str, body: Bytes) -> Result<QueryAnswer> {
         let url = format!("{}/{}/queries", self.projects, escape_url_component(project_id));
-        let request = || {
-            Request::post_json(&url, body.clone(), "")
-                .with_query_result()
-                .replayable()
-                .run_to_answer()
-        };
+        let request = Request::post_json(&url, body)
+            .with_query_result()
+            .replayable()
+            .run_to_answer();
         let delays = self.timing.service;
         let mut answer = self.call(operation, &request, delays).await;
         if let Err(failure) = &answer {
@@ -244,21 +243,17 @@ impl RestClient {
     /// `jobs.get` of a job that may exist, retrying a 404 for as long as a job takes to appear.
     async fn find_job(&self, operation: &Operation, reference: &JobReference, what: &str) -> Result<Bytes> {
         let url = self.job_url(reference, "");
-        self.call(
-            operation,
-            &|| Request::get(&url, "").of_existing_job(),
-            self.timing.prompt,
-        )
-        .await
-        .map_err(|failure| {
-            let job = job_name(reference);
-            diag!(
-                Debug,
-                "did not find BigQuery {what} job {job} (status {:?})",
-                failure.error.status
-            );
-            failure.into_error(&format!("failed to look for BigQuery {what} job {job}"))
-        })
+        self.call(operation, &Request::get(&url).of_existing_job(), self.timing.prompt)
+            .await
+            .map_err(|failure| {
+                let job = job_name(reference);
+                diag!(
+                    Debug,
+                    "did not find BigQuery {what} job {job} (status {:?})",
+                    failure.error.status
+                );
+                failure.into_error(&format!("failed to look for BigQuery {what} job {job}"))
+            })
     }
 }
 
@@ -280,11 +275,9 @@ impl Insertion {
         } = &self;
         let url = client.jobs_url(&request.reference);
         let submitted_at = SystemTime::now();
-        let sending = || {
-            Request::post_json(&url, request.body.clone(), "")
-                .replayable()
-                .run_to_answer()
-        };
+        let sending = Request::post_json(&url, request.body.clone())
+            .replayable()
+            .run_to_answer();
         let answer = client.call(operation, &sending, client.timing.service).await;
         let created = answer.and_then(|body| {
             let reference = located_by(&request.reference, &body, "the BigQuery jobs.insert response")?;
@@ -301,7 +294,7 @@ impl Insertion {
         let named = conflict.and_then(|body| duplicate(body, &request.reference));
         let may_exist = failure.unsettled || conflict.is_some();
         let job = request.named(format!("{what} job {}", job_name(&request.reference)));
-        let failure = submission_error(failure, &job, may_exist);
+        let failure = explain_oversized(submission_error(failure, &job, may_exist));
         if !may_exist {
             return Err(with_job_verdict(failure, JobVerdict::NotCreated));
         }
@@ -361,7 +354,7 @@ impl Insertion {
             let mut url = base.clone();
             loop {
                 let page = client
-                    .call(&UNCANCELLABLE, &|| Request::get(&url, ""), client.timing.prompt)
+                    .call(&UNCANCELLABLE, &Request::get(&url), client.timing.prompt)
                     .await
                     .and_then(|body| Ok(decode_json::<RecentJobs>(&body, "the BigQuery jobs.list response")?))
                     .inspect_err(|failure| {
@@ -416,26 +409,17 @@ fn located_by(requested: &JobReference, body: &[u8], response: &str) -> Result<J
 
 /// The failure to submit `job`: BigQuery's rejection of it, unless it `may_exist`. A 409 then says that
 /// an earlier attempt created it, and what became of it is unknown until it is fetched.
-fn submission_error(failure: RequestFailure, job: &str, may_exist: bool) -> Error {
+pub(crate) fn submission_error(failure: RequestFailure, job: &str, may_exist: bool) -> Error {
     let exists = may_exist && failure.answered(StatusCode::CONFLICT).is_some();
     let lead = if failure.rejection.is_some() && !may_exist {
         format!("BigQuery rejected the {job}")
     } else {
         format!("failed to submit the BigQuery {job}")
     };
-    let mut failure = explain_oversized(failure.into_error(&lead));
+    let mut failure = failure.into_error(&lead);
     if exists {
         failure.status = Status::Unknown;
     }
-    failure
-}
-
-/// A submission's 409: BigQuery says the job exists, created by an earlier attempt whose answer
-/// was lost. That is no rejection, and what became of the job is unknown until it is fetched, so
-/// it reads as a failure to submit, with [`Status::Unknown`]. `send_context` names the attempt.
-pub(crate) fn existing_job(send_context: &str, body: &[u8]) -> Error {
-    let mut failure = service_error(&format!("failed to {send_context}"), StatusCode::CONFLICT, body);
-    failure.status = Status::Unknown;
     failure
 }
 

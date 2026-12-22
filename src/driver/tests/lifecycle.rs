@@ -107,7 +107,7 @@ fn a_database_reuses_a_closed_ones_connections() {
     let get = |database: &BigQueryDatabase| {
         let client = database.clients().rest_client(&database.runtime).unwrap();
         runtime
-            .block_on(client.send(&UNCANCELLABLE, Request::get(&format!("{endpoint}/ping"), "ping")))
+            .block_on(client.send_once(&UNCANCELLABLE, Request::get(&format!("{endpoint}/ping"))))
             .unwrap();
     };
 
@@ -140,7 +140,7 @@ fn sequential_databases_measurement() {
         let client = database.clients().rest_client(&database.runtime).unwrap();
         database
             .runtime
-            .block_on(client.send(&UNCANCELLABLE, Request::get(&format!("{endpoint}/ping"), "ping")))
+            .block_on(client.send_once(&UNCANCELLABLE, Request::get(&format!("{endpoint}/ping"))))
             .unwrap();
         drop((connection, database));
     }

@@ -15,7 +15,7 @@ use std::time::Duration;
 use adbc_core::error::{Result, Status};
 use serde_json::Value as JsonValue;
 
-use super::lro::{Delivery, LroPoller, PollBackoff, operation_failure, resource_name, rpc_status_error};
+use super::lro::{LroPoller, PollBackoff, operation_failure, resource_name, rpc_status_error};
 use super::resource::{region_segment, resource_path, resource_segment};
 use super::statement::Run;
 use crate::error::{error, invalid_data, not_found};
@@ -99,9 +99,10 @@ async fn execute(poller: &mut LroPoller<'_>, parent: &str, display_name: &str, j
     let what = poller.what;
     let url = poller.resource_url(parent, "/notebookExecutionJobs");
     let context = format!("create the BigQuery {what} {display_name} in {parent}");
-    let body = bytes::Bytes::from(encode_json(job, "the BigQuery Vertex AI notebook execution job")?);
-    let submitted =
-        Box::pin(poller.request(Delivery::Once, &|| Request::post_json(&url, body.clone(), &context))).await?;
+    let body = encode_json(job, "the BigQuery Vertex AI notebook execution job")?;
+    // No request ID deduplicates a second create, which would run the notebook again.
+    let request = Request::post_json(&url, body).run_to_answer();
+    let submitted = Box::pin(poller.request(request, &context)).await?;
     let operation_name = resource_name(&submitted, "Vertex AI notebook execution operation")?;
     // The operation is nested under the job it created. Under any other resource, polling that
     // resource would find no `jobState` and might never end.
@@ -173,7 +174,7 @@ async fn one_click_template(poller: &LroPoller<'_>, parent: &str) -> Result<Stri
     let mut page_tokens = HashSet::new();
     let context = format!("list the BigQuery Vertex AI notebook runtime templates in {parent}");
     loop {
-        let listed = Box::pin(poller.request(Delivery::Idempotent, &|| Request::get(&url, &context))).await?;
+        let listed = Box::pin(poller.request(Request::get(&url), &context)).await?;
         let templates = match listed.get("notebookRuntimeTemplates") {
             None | Some(JsonValue::Null) => None,
             Some(JsonValue::Array(templates)) => templates.first(),

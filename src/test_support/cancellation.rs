@@ -2,11 +2,15 @@
 
 use std::sync::Arc;
 
+use adbc_core::error::Result;
+use bytes::Bytes;
 use google_cloud_auth::credentials::{Credentials, anonymous};
+use reqwest::StatusCode;
 
 use crate::cancellation::{Cancellation, Operation};
 use crate::clients::ClientState;
 use crate::rest::client::{RestClient, USER_AGENT};
+use crate::rest::request::Request;
 use crate::runtime::{SharedRuntime, new_runtime};
 
 impl RestClient {
@@ -20,6 +24,11 @@ impl RestClient {
         // Building any reqwest client needs the rustls provider the driver runtime installs.
         crate::runtime::install_crypto_provider();
         Self::new(credentials, endpoint, USER_AGENT, None, super::short_timing()).unwrap()
+    }
+
+    /// Sends `request` once.
+    pub(crate) async fn send_once(&self, operation: &Operation, request: Request<'_>) -> Result<(StatusCode, Bytes)> {
+        self.send(operation, &request, &mut false).await
     }
 }
 

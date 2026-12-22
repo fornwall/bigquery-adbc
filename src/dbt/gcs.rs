@@ -3,14 +3,13 @@
 
 use adbc_core::error::Result;
 
-use super::lro::{Delivery, LroPoller, PollBackoff};
 use super::resource::resource_segment;
 use super::statement::Run;
 use crate::options::BigQueryStatementOption as Key;
 use crate::rest::escape_url_component;
 use crate::rest::jobs::next_identity;
 use crate::rest::json::encode_json;
-use crate::rest::request::Request;
+use crate::rest::request::{Body, Request};
 use crate::rest::upload::multipart_related;
 use crate::statement::OptionOnlyOutcome;
 
@@ -40,23 +39,26 @@ pub(crate) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
         "the Cloud Storage object metadata",
     )?;
     let boundary = next_identity("adbc_gcs_");
-    let body = bytes::Bytes::from(multipart_related(
+    let body = multipart_related(
         &boundary,
         &metadata,
         // Python source, or a notebook's JSON.
         content.as_bytes(),
         "text/plain; charset=utf-8",
-    ));
+    );
     let content_type = format!("multipart/related; boundary={boundary}");
-    let label = format!("write Cloud Storage object gs://{bucket}/{object_name}");
-    let poller = LroPoller::new(run, endpoint.to_owned(), PollBackoff::default())?;
     // The object's size is whatever the model compiled to, so the request omits the normal
     // whole-request deadline.
+    let request = Request::post_media(&url, &content_type, Body::Bytes(body.into())).replayable();
+    let client = context.state.rest_client(&context.runtime)?;
     context
         .runtime
-        .block_on(Box::pin(poller.request(Delivery::Idempotent, &|| {
-            Request::post_media(&url, &content_type, body.clone(), &label)
-        })))?;
+        .block_on(Box::pin(client.call(run.operation, &request, client.timing.service)))
+        .map_err(|failure| {
+            failure.into_error(&format!(
+                "failed to write Cloud Storage object gs://{bucket}/{object_name}"
+            ))
+        })?;
     Ok(OptionOnlyOutcome::rows(None))
 }
 

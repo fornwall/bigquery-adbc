@@ -4,24 +4,23 @@
 //! The upload has no whole-request deadline; reconciliation, polling, and cancellation use the
 //! normal JSON deadline.
 
-use adbc_core::error::{Result, Status};
+use adbc_core::error::Result;
+use reqwest::StatusCode;
 use serde::Serialize;
 
 use super::csv_schema::load_schema;
 use super::jobs::{JobConfiguration, JobOperation, LoadOrCopyJob, in_job_location, wait_for_submitted};
 use super::statement::Run;
 use crate::cancellation::Operation;
-use crate::diag::diag;
 use crate::error::{JobVerdict, invalid_argument, job_name, unreadable_file, with_job_verdict};
 use crate::options::BigQueryStatementOption as Key;
 use crate::query::{QualifiedTableName, StatementQueryOptions};
 use crate::rest::client::RestClient;
 use crate::rest::escape_url_component;
-use crate::rest::jobs::{JobReference, JobRequest, duplicate, existing_job};
+use crate::rest::jobs::{JobReference, JobRequest, duplicate, submission_error};
 use crate::rest::metadata::TableId;
 use crate::rest::model::TableSchema;
-use crate::rest::request::Request;
-use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, classify};
+use crate::rest::request::{Body, Request};
 use crate::rest::upload::multipart_related_file;
 use crate::statement::OptionOnlyOutcome;
 
@@ -42,7 +41,8 @@ pub(crate) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
     let context = run.context;
     in_job_location(run, destination, "csv", |reference| {
         let delimiter = run.required(Key::CsvDelimiter)?;
-        let request = build_load_request(run.query_options, destination, &schema, delimiter, reference)?;
+        let request = build_load_request(run.query_options, destination, &schema, delimiter, reference)?
+            .writing(destination.id());
         let configuration = context.state.configuration(&context.runtime)?;
         let endpoint = configuration.endpoints.bigquery();
         let url = format!(
@@ -51,26 +51,15 @@ pub(crate) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
         );
         let boundary = format!("adbc_csv_boundary_{}", request.reference().job_id);
         let content_type = format!("multipart/related; boundary={boundary}");
-        let job = format!(
-            "{} job {} into {}",
-            run.what,
-            job_name(request.reference()),
-            destination.id()
-        );
-        let send_context = format!("submit the BigQuery {job}");
-        let mut upload_request = || {
+        let open = || {
             let (file, length) = open_seed(path)?;
-            let body = multipart_related_file(&boundary, request.body(), file, length, "text/csv")?;
-            Ok(Request::post_media(&url, &content_type, body, &send_context))
+            multipart_related_file(&boundary, request.body(), file, length, "text/csv")
         };
-
-        let loaded = context.runtime.block_on(submit_csv_load(
-            run.operation,
-            context.state.rest_client(&context.runtime)?,
-            &mut upload_request,
-            request.reference(),
-            &job,
-        ))?;
+        let upload = Request::post_media(&url, &content_type, Body::Stream(&open));
+        let client = context.state.rest_client(&context.runtime)?;
+        let loaded = context
+            .runtime
+            .block_on(submit_csv_load(run.operation, client, &upload, &request))?;
         Ok(OptionOnlyOutcome::job(
             loaded.rows(),
             request.reference().job_id.clone(),
@@ -108,72 +97,34 @@ const WHAT: &str = "CSV load";
 
 /// Sends the media `jobs.insert` and waits for the load it submitted.
 ///
-/// A replay resends the whole seed, so `requested` carries a regional identity from
-/// [`in_job_location`], and an outcome that may have created the job (a transport failure after
-/// sending, a 5xx or a 408) is reconciled by fetching it. As `jobs.insert` does, an upload that
-/// sent nothing (it could not connect or mint a token) or that BigQuery refused with a retryable
-/// reason (a rate limit, or a 400 such as `jobInternalError`) is sent again under the same job
-/// ID, each time from a fresh `upload_request`. A 400 job failure may come from a job it created,
-/// which the resend's 409 then names. `job` names the job in a refusal's message, as `jobs.insert`
-/// names it.
-async fn submit_csv_load<'r>(
+/// A replay sends the whole seed again, so `upload` is not replayable: once it may have created the
+/// job, that job is fetched instead, by the regional identity [`in_job_location`] gave it.
+async fn submit_csv_load(
     operation: &Operation,
     client: &RestClient,
-    upload_request: &mut dyn FnMut() -> Result<Request<'r>>,
-    requested: &JobReference,
-    job: &str,
+    upload: &Request<'_>,
+    job: &JobRequest,
 ) -> Result<LoadOrCopyJob> {
-    let rejected = format!("BigQuery rejected the {job}");
-    let mut attempt = 0;
-    let (failure, may_exist) = loop {
-        attempt += 1;
-        let request = match upload_request() {
-            Ok(request) => request,
-            Err(failure) => break (failure, false),
-        };
-        let context = request.context;
-        let submission = client.submit(operation, request).await;
-        let may_have_created = submission.may_have_created();
-        let answer = submission.answer;
-        // A 409 naming this job says an earlier attempt created it. Any other creates no job:
-        // BigQuery refuses a `WRITE_EMPTY` load into a table with rows with `duplicate: Already
-        // Exists: Table` before creating one.
-        let (existing, refused) = match &answer {
-            Ok((reqwest::StatusCode::CONFLICT, body)) => {
-                let existing = duplicate(body, requested).is_some();
-                (existing, !existing)
-            }
-            _ => (false, false),
-        };
-        let may_exist = may_have_created && !refused;
-        // A refusal is BigQuery's verdict on the job; an answer that may come from a job it
-        // created is only a failure to submit.
-        let failed = format!("failed to {context}");
-        let (class, failure) = match answer {
-            Ok((_, body)) if existing => (RetryClass::Final, existing_job(context, &body)),
-            answer => match classify(answer, if may_exist { &failed } else { &rejected }) {
-                Ok(body) => {
-                    operation.register_job(requested, false)?;
-                    return wait_for_submitted(client, operation, requested, &body, WHAT).await;
-                }
-                Err(rejected) => rejected,
-            },
-        };
-        let resend =
-            !may_exist && class != RetryClass::Final && failure.status != Status::Cancelled && attempt < MAX_ATTEMPTS;
-        if !resend {
-            break (failure, may_exist);
+    let requested = job.reference();
+    let failure = match client.call(operation, upload, client.timing.service).await {
+        Ok(body) => {
+            operation.register_job(requested, false)?;
+            return wait_for_submitted(client, operation, requested, &body, WHAT).await;
         }
-        diag!(
-            Debug,
-            "resending a BigQuery CSV load upload that created no job after attempt {attempt} \
-             ({:?})",
-            failure.status
-        );
-        if let Err(cancelled) = operation.sleep(client.timing.service.delay(class, attempt)).await {
-            break (cancelled, false);
-        }
+        Err(failure) => failure,
     };
+    // A 400 job failure may come from a job the upload created, which the resend's 409 then names.
+    // A 409 that names no job creates none: BigQuery refuses a `WRITE_EMPTY` load into a table with
+    // rows with `duplicate: Already Exists: Table`.
+    let exists = failure
+        .answered(StatusCode::CONFLICT)
+        .is_some_and(|body| duplicate(body, requested).is_some());
+    let may_exist = failure.unsettled || exists;
+    let failure = submission_error(
+        failure,
+        &job.named(format!("{WHAT} job {}", job_name(requested))),
+        may_exist,
+    );
     if !may_exist {
         return Err(with_job_verdict(failure, JobVerdict::NotCreated));
     }

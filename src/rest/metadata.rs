@@ -219,10 +219,7 @@ impl RestClient {
             )));
         }
         let url = response_fields(self.dataset_url(dataset), ETAG_FIELDS);
-        let body = bytes::Bytes::from(body);
-        let patched = self
-            .write(operation, &|| Request::patch(&url, etag, body.clone(), ""))
-            .await;
+        let patched = self.write(operation, &Request::patch(&url, etag, body)).await;
         patched.map_err(|mut failure| {
             // The resource changed between the read and the write: say what to do about that.
             if failure.answered(StatusCode::PRECONDITION_FAILED).is_some() {
@@ -239,11 +236,10 @@ impl RestClient {
     }
 
     async fn read(&self, operation: &Operation, url: &str) -> MetadataResult<bytes::Bytes> {
-        self.call(operation, &|| Request::get(url, ""), self.timing.service)
-            .await
+        self.call(operation, &Request::get(url), self.timing.service).await
     }
 
-    async fn write<'r>(&self, operation: &Operation, request: &(dyn Fn() -> Request<'r> + Sync)) -> MetadataResult<()> {
+    async fn write(&self, operation: &Operation, request: &Request<'_>) -> MetadataResult<()> {
         self.call(operation, request, self.timing.service).await.map(|_| ())
     }
 
@@ -294,9 +290,8 @@ impl RestClient {
             table_reference: Some(table),
             schema,
         };
-        let body = bytes::Bytes::from(encode_json(&definition, "the BigQuery table definition")?);
-        self.write(operation, &|| Request::post_json(&url, body.clone(), ""))
-            .await
+        let body = encode_json(&definition, "the BigQuery table definition")?;
+        self.write(operation, &Request::post_json(&url, body)).await
     }
 
     /// `tables.patch` of the table schema alone, sent blind: see the caller for why it carries no
@@ -331,9 +326,7 @@ impl RestClient {
     /// One `tables.patch` without a precondition, resent like a read.
     async fn patch_table(&self, operation: &Operation, table: TableId<'_>, body: Vec<u8>) -> MetadataResult<()> {
         let url = response_fields(self.table_url(table), ETAG_FIELDS);
-        let body = bytes::Bytes::from(body);
-        self.write(operation, &|| Request::patch(&url, "", body.clone(), ""))
-            .await
+        self.write(operation, &Request::patch(&url, "", body)).await
     }
 
     /// One page of `datasets.list`, continuing `page_token` when the caller has one.
