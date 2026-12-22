@@ -23,6 +23,7 @@ fn a_rejected_completion_read_names_a_failed_job() {
     let reference = JobReference::new("billing", Some("EU"), "job_1".to_owned());
     let failed = "BigQuery query job billing:EU.job_1 failed";
     let read = "failed to get the BigQuery query results";
+    let page = "failed to get the BigQuery query result page";
     for (status, reason, lead, expected) in [
         (400, "invalidQuery", failed, Status::InvalidArguments),
         (400, "bytesBilledLimitExceeded", failed, Status::InvalidArguments),
@@ -34,11 +35,18 @@ fn a_rejected_completion_read_names_a_failed_job() {
         (400, "jobBackendError", read, Status::IO),
         (400, "jobInternalError", read, Status::IO),
         (400, "tableUnavailable", read, Status::IO),
+        // A page of a finished query can be refused for its token.
+        (400, "invalid", page, Status::InvalidArguments),
     ] {
+        let kind = if lead == page {
+            QueryResultsRead::Page
+        } else {
+            QueryResultsRead::Completion
+        };
         let (endpoint, captured) = capture_requests(vec![(status, error_body(reason, "late failure"))]);
         let (runtime, client) = job_client(&endpoint);
         let failure = runtime
-            .block_on(client.get_query_results(&UNCANCELLABLE, &reference, None, 0, QueryResultsRead::Completion))
+            .block_on(client.get_query_results(&UNCANCELLABLE, &reference, None, 0, kind))
             .unwrap_err();
         assert_eq!(captured.join().unwrap().len(), 1, "{reason}");
         assert_eq!(
