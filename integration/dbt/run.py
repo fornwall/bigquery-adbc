@@ -280,7 +280,7 @@ def main() -> None:
     drivers = [args.compare, "local"] if args.compare else [args.driver]
     datasets = {driver: f"bigquery_adbc_integration_{run_id}_{driver}" for driver in drivers}
     names = [f"{name}{suffix}" for name in datasets.values() for suffix in ("", "_authorized_source")]
-    with owned_datasets(client, names, run_id=run_id, keep=args.keep_datasets):
+    with owned_datasets(client, names, keep=args.keep_datasets):
         suites = [Suite(client, dbt, driver=driver, dataset=dataset) for driver, dataset in datasets.items()]
         for suite in suites:
             run_suite(suite)

@@ -61,6 +61,5 @@ REST page.
 
 ## Benchmarks
 
-[benchmark.py](benchmark.py) compares the build times of the drivers, and
-[benchmark_metadata.py](benchmark_metadata.py) the speed of BigQuery's metadata views. Commands and
-results are in the [performance guide](../../docs/PERFORMANCE.md#dbt-builds).
+[benchmark.py](benchmark.py) compares the build times of the drivers. Commands and results are in the
+[performance guide](../../docs/PERFORMANCE.md#dbt-builds).

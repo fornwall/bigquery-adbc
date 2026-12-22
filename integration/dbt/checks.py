@@ -17,27 +17,12 @@ EPHEMERAL_MODEL = f"{NODE_PREFIX}int_order_items"
 REFRESHED_VIEW = "exotic_refreshed_materialized_view"
 # Column types after the seeds load, where the driver declares them, and of the flexible column names.
 COLUMN_TYPES = {
-    "customers": {
-        "customer_id": "INTEGER",
-        "customer_name": "STRING",
-        "region": "STRING",
-        "signup_date": "DATE",
-        "is_active": "BOOLEAN",
-    },
     "orders": {
         "order_id": "INTEGER",
         "customer_id": "INTEGER",
         "ordered_at": "TIMESTAMP",
         "status": "STRING",
         "shipping_amount": "NUMERIC",
-    },
-    "order_items": {
-        "order_id": "INTEGER",
-        "line_number": "INTEGER",
-        "sku": "STRING",
-        "quantity": "INTEGER",
-        "unit_price": "NUMERIC",
-        "discount_amount": "NUMERIC",
     },
     "exotic_wide_types": {
         "row_id": "INTEGER",

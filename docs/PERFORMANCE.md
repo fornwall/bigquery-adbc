@@ -26,7 +26,7 @@ uv run --directory integration/dbt --locked benchmark.py --existing
 
 [benchmark.py](../integration/dbt/benchmark.py) uses 50,000 rows, eight threads and three rounds,
 and alternates the order of the drivers. Each sample is a new dbt process. The time does not include
-creating the datasets, and the script checks the jobs, cache hits and results.
+creating the datasets. The script requires every expected job, and none answered from the cache.
 
 | Option | Meaning |
 | --- | --- |
@@ -36,14 +36,8 @@ creating the datasets, and the script checks the jobs, cache hits and results.
 | `--dbt-archive` | Use a dbt that is already built |
 | `--local-library` | Use another build of this driver |
 
-`DBT_BIGQUERY_LOCATION` selects the location. Samples, the hashes of the drivers and dbt's artifacts
-are written to `integration/dbt/logs/performance/`.
-
-A second script compares `tables.get` requests for `BASIC` and `FULL` metadata on the same tables:
-
-```sh
-uv run --directory integration/dbt --locked benchmark_metadata.py --include-materialized-view
-```
+`DBT_BIGQUERY_LOCATION` selects the location. The samples and dbt's artifacts are written to
+`integration/dbt/logs/performance/`.
 
 ## First page
 

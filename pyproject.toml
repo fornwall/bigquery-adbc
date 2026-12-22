@@ -105,7 +105,6 @@ project-includes = [
     "integration/duckdb/profiles.py",
     "integration/duckdb/sql.py",
     "integration/dbt/benchmark.py",
-    "integration/dbt/benchmark_metadata.py",
     "integration/dbt/checks.py",
     "integration/dbt/common.py",
     "integration/dbt/compare.py",

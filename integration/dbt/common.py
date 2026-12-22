@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import secrets
 import shlex
 import shutil
 import signal
@@ -16,7 +17,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from google.api_core.exceptions import NotFound
 from google.cloud import bigquery
 
 PROJECT_DIR = Path(__file__).resolve().parent
@@ -48,8 +48,8 @@ def require_project() -> str:
 
 
 def new_run_id() -> str:
-    """Names a run in its datasets, whose names and labels allow only these characters."""
-    return f"{datetime.now(UTC):%Y%m%d_%H%M%S}_{os.getpid()}"
+    """Names a run and its datasets, so that no other run uses the same ones."""
+    return f"{datetime.now(UTC):%Y%m%d_%H%M%S}_{secrets.token_hex(4)}"
 
 
 @dataclass(frozen=True)
@@ -125,53 +125,43 @@ def loaded_driver(driver: str, logs: Iterable[Path], env: Mapping[str, str]) -> 
 
 
 @contextmanager
-def owned_datasets(client: bigquery.Client, names: Sequence[str], *, run_id: str, keep: bool) -> Generator[None]:
-    """Create this run's datasets and delete them when it ends: on success, failure, Ctrl-C or SIGTERM."""
-    signals = (signal.SIGINT, signal.SIGTERM)
+def owned_datasets(client: bigquery.Client, names: Sequence[str], *, keep: bool = False) -> Generator[None]:
+    """Create datasets and delete them when the run ends: on success, failure, Ctrl-C or SIGTERM.
 
-    def finish_uninterrupted() -> None:
-        for signum in signals:
-            signal.signal(signum, signal.SIG_IGN)
+    The names must be this run's own, as with new_run_id(), because every one of them is deleted.
+    """
+
+    def ignore_signals() -> None:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
     def stop(signum: int, _frame: object) -> None:
         # A second Ctrl-C must not end the cleanup halfway.
-        finish_uninterrupted()
+        ignore_signals()
         raise SystemExit(128 + signum)
 
-    previous = {signum: signal.signal(signum, stop) for signum in signals}
-    leaked = False
+    previous = {signum: signal.signal(signum, stop) for signum in (signal.SIGINT, signal.SIGTERM)}
+    leaked = []
     try:
         for name in names:
             dataset = bigquery.Dataset(f"{client.project}.{name}")
             dataset.location = client.location
-            dataset.labels = {"bigquery_adbc": "dbt_integration", "run_id": run_id}
             client.create_dataset(dataset)
         yield
     finally:
-        finish_uninterrupted()
+        ignore_signals()
         if keep:
             note(f"kept {', '.join(names)} in {client.project}")
         else:
             # Every name, because a creation that failed here can still have reached BigQuery.
             for name in names:
                 try:
-                    delete_owned_dataset(client, f"{client.project}.{name}", run_id)
+                    client.delete_dataset(f"{client.project}.{name}", delete_contents=True, not_found_ok=True)
                 except Exception as error:  # noqa: BLE001 - the other datasets must still be deleted
-                    leaked = True
+                    leaked.append(name)
                     print(f"failed to delete the dataset {client.project}.{name}: {error}", file=sys.stderr)
         for signum, handler in previous.items():
             signal.signal(signum, handler)
     # Not reached when the run itself failed, whose error must stay the one reported.
     if leaked:
-        raise RuntimeError("the checks passed, but datasets remain in BigQuery")
-
-
-def delete_owned_dataset(client: bigquery.Client, name: str, run_id: str) -> None:
-    """Delete a dataset and its contents if it carries this run's label."""
-    try:
-        dataset = client.get_dataset(name)
-    except NotFound:
-        return
-    if dataset.labels.get("run_id") != run_id:
-        raise RuntimeError(f"it is not labelled as created by run {run_id}")
-    client.delete_dataset(dataset, delete_contents=True, not_found_ok=True)
+        raise RuntimeError(f"the run passed, but {', '.join(leaked)} remain in {client.project}")
