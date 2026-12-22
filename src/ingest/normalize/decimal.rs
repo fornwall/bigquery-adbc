@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use arrow_array::cast::AsArray as _;
 use arrow_array::types::{Decimal32Type, Decimal64Type, Decimal128Type, Decimal256Type, DecimalType};
-use arrow_array::{Array, ArrayRef, ArrowNativeTypeOp, PrimitiveArray};
+use arrow_array::{Array, ArrayRef, ArrowNativeTypeOp};
 use arrow_buffer::i256;
-use arrow_schema::{ArrowError, DECIMAL128_MAX_PRECISION, DataType, Field};
+use arrow_schema::{ArrowError, DataType, Field};
 
 use super::Normalized;
 use super::values::check;
@@ -18,21 +18,28 @@ use crate::types::decimal::spans_full_physical_domain;
 
 pub(super) fn normalize_decimal(column: &ArrayRef, field: &Field) -> Normalized {
     use DataType::{Decimal32, Decimal64, Decimal128, Decimal256};
-    fn widened<S: DecimalType<Native: Into<i128>>>(column: &ArrayRef, scale: i8) -> ArrayRef {
-        let values = column.as_primitive::<S>().unary::<_, Decimal128Type>(Into::into);
-        Arc::new(values.with_data_type(Decimal128(DECIMAL128_MAX_PRECISION, scale)))
+    fn widened<S, T>(column: &ArrayRef, scale: i8, field: &Field) -> Normalized
+    where
+        S: DecimalType<Native: Into<T::Native>>,
+        T: DecimalType,
+    {
+        let values = column.as_primitive::<S>().unary::<_, T>(Into::into);
+        let data_type = T::TYPE_CONSTRUCTOR(T::MAX_PRECISION, scale);
+        normalize_decimal(&(Arc::new(values.with_data_type(data_type)) as ArrayRef), field)
     }
     match (column.data_type(), field.data_type()) {
-        (&Decimal32(_, scale), _) => normalize_decimal(&widened::<Decimal32Type>(column, scale), field),
-        (&Decimal64(_, scale), _) => normalize_decimal(&widened::<Decimal64Type>(column, scale), field),
-        (&Decimal128(_, scale), Decimal128(_, _)) => {
-            rescale::<Decimal128Type, Decimal128Type>(column, scale, field, |value| value)
-        }
-        (&Decimal128(_, scale), _) => rescale::<Decimal128Type, Decimal256Type>(column, scale, field, i256::from_i128),
+        (&Decimal32(_, scale), _) => widened::<Decimal32Type, Decimal128Type>(column, scale, field),
+        (&Decimal64(_, scale), _) => widened::<Decimal64Type, Decimal128Type>(column, scale, field),
+        (&Decimal128(_, scale), Decimal128(_, _)) => rescale::<Decimal128Type>(column, scale, field),
+        (&Decimal128(_, scale), _) => widened::<Decimal128Type, Decimal256Type>(column, scale, field),
         (&Decimal256(_, scale), Decimal128(_, _)) => {
-            rescale::<Decimal256Type, Decimal128Type>(column, scale, field, i256::as_i128)
+            let values = rescale::<Decimal256Type>(column, scale, field)?;
+            let values = values
+                .as_primitive::<Decimal256Type>()
+                .unary::<_, Decimal128Type>(i256::as_i128);
+            Ok(Arc::new(values.with_data_type(field.data_type().clone())))
         }
-        (&Decimal256(_, scale), _) => rescale::<Decimal256Type, Decimal256Type>(column, scale, field, |value| value),
+        (&Decimal256(_, scale), _) => rescale::<Decimal256Type>(column, scale, field),
         (source, _) => Err(format!("{source} is not a decimal type").into()),
     }
 }
@@ -41,13 +48,8 @@ fn power_of_ten<N: ArrowNativeTypeOp>(exponent: i16) -> Result<N, ArrowError> {
     N::usize_as(10).pow_checked(exponent.unsigned_abs().into())
 }
 
-/// `convert` widens a value, or narrows one that has been found to fit.
-fn rescale<S: DecimalType, T: DecimalType>(
-    column: &ArrayRef,
-    source_scale: i8,
-    field: &Field,
-    convert: impl Fn(S::Native) -> T::Native,
-) -> Normalized {
+/// Brings a column of `T` to the precision and scale of the wire type.
+fn rescale<T: DecimalType>(column: &ArrayRef, source_scale: i8, field: &Field) -> Normalized {
     let wire = field.data_type();
     let (kind, wire_precision, wire_scale) = match *wire {
         DataType::Decimal128(precision, scale) => (BigQueryType::Numeric, precision, scale),
@@ -63,7 +65,7 @@ fn rescale<S: DecimalType, T: DecimalType>(
     };
     let column_type = format_args!("its column's {}({precision}, {scale})", kind.sql());
     let source_scale = i16::from(source_scale);
-    let values = column.as_primitive::<S>();
+    let values = column.as_primitive::<T>();
 
     let change = i16::from(wire_scale) - source_scale;
     // Overflows for a scale far below zero, at which only zeros fit.
@@ -75,39 +77,35 @@ fn rescale<S: DecimalType, T: DecimalType>(
         if change > 0 {
             let [low, high] = [T::Native::MIN_TOTAL_ORDER, T::Native::MAX_TOTAL_ORDER]
                 .map(|bound| bound.div_checked(factor).unwrap_or_default());
-            let outside = |value| {
-                let value = convert(value);
-                value.is_lt(low) || value.is_gt(high)
-            };
+            let outside = |value: T::Native| value.is_lt(low) || value.is_gt(high);
             check(column, values.values(), outside, reason)?;
         }
-    } else if let Ok(limit) = power_of_ten::<S::Native>((precision + source_scale - scale).max(0)) {
+    } else if let Ok(limit) = power_of_ten::<T::Native>((precision + source_scale - scale).max(0)) {
         // A limit that does not fit the source type is above all of its values.
-        let outside = |value: S::Native| value.is_ge(limit) || value.is_le(limit.neg_wrapping());
+        let outside = |value: T::Native| value.is_ge(limit) || value.is_le(limit.neg_wrapping());
         check(column, values.values(), outside, reason)?;
     }
     // A power to divide by fits: a scale is at most the 38 or 76 digits of its type.
     if source_scale > scale {
-        let unit = power_of_ten::<S::Native>(source_scale - scale)?;
-        let fractional = |value: S::Native| !value.mod_wrapping(unit).is_zero();
+        let unit = power_of_ten::<T::Native>(source_scale - scale)?;
+        let fractional = |value: T::Native| !value.mod_wrapping(unit).is_zero();
         let reason =
             format_args!("with more than {scale} fractional digits, which {column_type} cannot store without rounding");
         check(column, values.values(), fractional, reason)?;
     }
 
     // The values fit now, so only those behind NULLs can wrap.
-    let values: PrimitiveArray<T> = if change < 0 {
-        let divisor = power_of_ten::<S::Native>(change)?;
-        values.unary(|value| convert(value.div_wrapping(divisor)))
-    } else if let Some(values) = column.as_primitive_opt::<T>().filter(|_| change == 0) {
-        if column.data_type() == wire {
-            return Ok(column.clone());
+    let data_type = T::TYPE_CONSTRUCTOR(wire_precision, wire_scale);
+    let values = match change {
+        0 if *column.data_type() == data_type => return Ok(column.clone()),
+        0 => values.clone(),
+        1.. => values.unary(|value| value.mul_wrapping(factor)),
+        _ => {
+            let divisor = power_of_ten::<T::Native>(change)?;
+            values.unary(|value| value.div_wrapping(divisor))
         }
-        values.clone()
-    } else {
-        values.unary(|value| convert(value).mul_wrapping(factor))
     };
-    Ok(Arc::new(values.with_data_type(wire.clone())))
+    Ok(Arc::new(values.with_data_type(data_type)))
 }
 
 #[cfg(test)]
