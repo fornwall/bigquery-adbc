@@ -9,6 +9,7 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - The error for an unknown option suggests misspelled standard ADBC options too, and otherwise links
   to the list of options.
 - The dbt installer prints errors to standard error.
+- The license notices no longer list optional dependencies that the driver does not use.
 
 ## [0.9.0] - 2026-12-10
 

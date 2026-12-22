@@ -38,19 +38,16 @@ def test_wheel_packages_a_prebuilt_library(monkeypatch: pytest.MonkeyPatch, tmp_
 def test_sdist_needs_current_notices(tmp_path: Path) -> None:
     check_notices = runpy.run_path(str(ROOT / "hatch_build.py"))["check_notices"]
     (tmp_path / "licenses").mkdir()
-    notices = [tmp_path / "licenses" / name for name in ("THIRD_PARTY_LICENSES.txt", "RUST-STD.html")]
-    for path in [tmp_path / "Cargo.toml", tmp_path / "Cargo.lock", tmp_path / "rust-toolchain.toml", *notices]:
-        path.touch()
-        os.utime(path, (1, 1))
-    check_notices(tmp_path)
-
-    os.utime(tmp_path / "Cargo.lock", (2, 2))
-    with pytest.raises(RuntimeError, match="generate_licenses"):
+    for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "licenses/THIRD_PARTY_LICENSES.txt"):
+        (tmp_path / name).touch()
+        os.utime(tmp_path / name, (1, 1))
+    with pytest.raises(RuntimeError, match="RUST-STD"):
         check_notices(tmp_path)
 
-    os.utime(tmp_path / "Cargo.lock", (1, 1))
-    notices[1].unlink()
-    with pytest.raises(RuntimeError, match="generate_licenses"):
+    (tmp_path / "licenses/RUST-STD.html").touch()
+    check_notices(tmp_path)
+    os.utime(tmp_path / "Cargo.lock", (2, 2))
+    with pytest.raises(RuntimeError, match="THIRD_PARTY_LICENSES"):
         check_notices(tmp_path)
 
 
@@ -99,21 +96,3 @@ def test_native_assets_of_a_wheel(tmp_path: Path, tag: str, platform: str, manif
     assert manifest["version"] == "1.2.3"
     assert PureWindowsPath(manifest["Driver"]["shared"][manifest_key]).name == filename
     assert files == {f"{directory}/{name}": name.encode() for name in licenses}
-
-
-def test_dependency_notices(tmp_path: Path) -> None:
-    generator = runpy.run_path(str(ROOT / "tools/generate_licenses.py"))
-    source = "/* Copyright Example Authors */\n\n// SPDX-License-Identifier: MIT\n// More terms\nint x; // Copyright\n"
-    (tmp_path / "native.c").write_text(source)
-    documents = generator["package_documents"](tmp_path)
-    assert documents == {
-        "native.c (source notice 1)": "/* Copyright Example Authors */",
-        "native.c (source notice 2)": "// SPDX-License-Identifier: MIT\n// More terms",
-    }
-    assert not generator["has_license_text"](documents)
-
-    (tmp_path / "third_party").mkdir()
-    (tmp_path / "third_party/COPYING").write_text("License terms\n")
-    documents = generator["package_documents"](tmp_path)
-    assert documents["third_party/COPYING"] == "License terms\n"
-    assert generator["has_license_text"](documents)

@@ -23,6 +23,7 @@ TARGETS = (
     "aarch64-unknown-linux-gnu",
     "aarch64-apple-darwin",
     "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
 )
 DOCUMENT_PREFIXES = ("LICENSE", "LICENCE", "UNLICENSE", "COPYING", "NOTICE", "COPYRIGHT")
 SOURCE_SUFFIXES = {".rs", ".c", ".h", ".cc", ".cpp", ".inc", ".s", ".asm", ".pl"}
@@ -52,20 +53,13 @@ def normalized(text: str) -> str:
 def dependencies() -> list[dict]:
     """Return the locked normal and build dependencies of the driver on every release platform."""
 
-    packages = {}
-    for target in TARGETS:
-        arguments = ("--locked", "--format-version", "1", "--filter-platform", target)
-        metadata = json.loads(run("cargo", "metadata", *arguments))
-        by_id = {package["id"]: package for package in metadata["packages"]}
-        nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
-        pending, visited = [metadata["resolve"]["root"]], set()
-        while pending:
-            visited.add(package := pending.pop())
-            for dependency in nodes[package]["deps"]:
-                if dependency["pkg"] not in visited and any(kind["kind"] != "dev" for kind in dependency["dep_kinds"]):
-                    packages[dependency["pkg"]] = by_id[dependency["pkg"]]
-                    pending.append(dependency["pkg"])
-    return sorted(packages.values(), key=lambda package: (package["name"], package["version"]))
+    targets = [f"--target={target}" for target in TARGETS]
+    tree = run("cargo", "tree", "--locked", "--edges=normal,build", "--prefix=none", "--format={p}", *targets)
+    built = {tuple(line.split()[:2]) for line in tree.splitlines()}
+    packages = json.loads(run("cargo", "metadata", "--locked", "--format-version=1"))["packages"]
+    # Only the driver itself has no source.
+    packages = [p for p in packages if p["source"] and (p["name"], f"v{p['version']}") in built]
+    return sorted(packages, key=lambda package: (package["name"], package["version"]))
 
 
 def source_notices(path: Path) -> list[str]:
@@ -89,11 +83,11 @@ def package_documents(directory: Path) -> dict[str, str]:
     documents = {}
     for path in sorted(path for path in directory.rglob("*") if path.is_file()):
         relative = path.relative_to(directory)
-        if any(part.upper().startswith(DOCUMENT_PREFIXES) for part in relative.parts):
-            documents[relative.as_posix()] = path.read_text(encoding="utf-8")
-        elif path.suffix.lower() in SOURCE_SUFFIXES:
+        if path.suffix.lower() in SOURCE_SUFFIXES:
             for index, notice in enumerate(source_notices(path), 1):
                 documents[f"{relative.as_posix()} (source notice {index})"] = notice
+        elif any(part.upper().startswith(DOCUMENT_PREFIXES) for part in relative.parts):
+            documents[relative.as_posix()] = path.read_text(encoding="utf-8")
     return documents
 
 
