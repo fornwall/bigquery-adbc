@@ -29,9 +29,8 @@ mod write;
 
 use align::align_with_table;
 use schema::{
-    appendable_schema, arrow_schema_to_bigquery, create_or_replace_table_ddl, normalize_schema,
-    reject_repeated_timestamps, reject_untyped_fields, schemas_match, storage_write_schema, validate_existing_schema,
-    validate_ingestible_target,
+    appendable_schema, arrow_schema_to_bigquery, create_or_replace_table_ddl, normalize_schema, reject_untyped_fields,
+    schemas_match, storage_write_schema, validate_existing_schema, validate_ingestible_target,
 };
 #[cfg(feature = "internals")]
 pub(crate) use write::encode_for_benchmark;
@@ -226,7 +225,7 @@ impl<'a> Target<'a> {
     fn settle_schema(&self, schema: &Schema) -> Result<IngestSchema> {
         let table = self.table;
         let mut normalized = normalize_schema(schema)?;
-        let mut table_schema = checked_table_schema(&normalized)?;
+        let mut table_schema = arrow_schema_to_bigquery(&normalized)?;
         let appends = matches!(self.mode, IngestMode::Append | IngestMode::CreateAppend);
         let plan = match if appends { self.fetch()? } else { None } {
             Some(existing) => {
@@ -234,7 +233,7 @@ impl<'a> Target<'a> {
                 // its columns make of the bound fields.
                 let actual = appendable_schema(table, &existing)?;
                 normalized = align_with_table(&normalized, actual)?;
-                table_schema = checked_table_schema(&normalized)?;
+                table_schema = arrow_schema_to_bigquery(&normalized)?;
                 validate_existing_schema(table, actual, &table_schema)?;
                 Some(TablePlan::Reuse)
             }
@@ -285,7 +284,7 @@ impl<'a> Target<'a> {
                 validate_ingestible_target(table, &existing.table_type)?;
                 let unchanged = existing
                     .schema
-                    .is_some_and(|actual| schemas_match(&actual, expected_schema));
+                    .is_some_and(|actual| schemas_match(&actual.fields, &expected_schema.fields));
                 Ok(if unchanged {
                     TablePlan::Truncate
                 } else {
@@ -460,14 +459,6 @@ fn resolve_table<'a>(defaults: &'a Namespace, options: &'a IngestOptions) -> Res
         dataset_id,
         table_id,
     })
-}
-
-/// The BigQuery schema a normalized schema is written under, checked for what Storage Write
-/// cannot append.
-fn checked_table_schema(normalized_schema: &Schema) -> Result<TableSchema> {
-    let table_schema = arrow_schema_to_bigquery(normalized_schema)?;
-    reject_repeated_timestamps(&table_schema)?;
-    Ok(table_schema)
 }
 
 /// Whether a request that failed with `status` may still have been carried out: BigQuery can

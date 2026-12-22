@@ -17,7 +17,7 @@ use crate::types::decimal::declared_decimal;
 use crate::types::schema::convert_field;
 use crate::types::{BigQueryType, INGEST_FIELD, scalar_arrow_field_type};
 
-use super::schema::{canonical_mode, resolve_column};
+use super::schema::resolve_column;
 
 /// Fill unspecified types and constraints in an append's schema from the destination table.
 pub(super) fn align_with_table(schema: &Schema, table: &TableSchema) -> Result<Schema> {
@@ -39,7 +39,7 @@ fn align_fields(fields: &Fields, columns: &[TableFieldSchema]) -> Result<Fields>
 }
 
 fn align_field(field: &Field, column: &TableFieldSchema) -> Result<Field> {
-    let mode = canonical_mode(&column.mode);
+    let mode = column.mode.as_str();
     // A converted column has the Arrow type reading it returns, so align that in turn to take the
     // column's declared decimal shapes and lengths.
     let as_column = || align_field(&convert_field(column)?.with_name(field.name()), column);

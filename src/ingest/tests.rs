@@ -817,6 +817,7 @@ fn an_array_of_timestamps_sends_no_request() {
     };
     for (path, data_type) in refused {
         let schema = column(path, data_type);
+        let field = path.rsplit('.').next().unwrap();
         for mode in MODES {
             let options = target_options(mode);
             let batch =
@@ -831,7 +832,7 @@ fn an_array_of_timestamps_sends_no_request() {
                 assert_eq!(
                     failure.message,
                     format!(
-                        "ingest field {path:?} is ARRAY<TIMESTAMP>, which BigQuery Storage Write \
+                        "ingest field {field:?} is ARRAY<TIMESTAMP>, which BigQuery Storage Write \
                          cannot append; ingest it as ARRAY<STRUCT<ts TIMESTAMP>> into a staging \
                          table and convert it with SQL"
                     )

@@ -17,8 +17,8 @@ use crate::test_support::schema::{decimal, field, field_mode, record, table_sche
 use crate::types::MAX_SCHEMA_NESTING_DEPTH;
 
 use super::{
-    appendable_schema, arrow_schema_to_bigquery, canonical_mode, create_or_replace_table_ddl, normalize_schema,
-    reject_untyped_fields, schemas_match, storage_write_schema, validate_existing_schema, validate_ingestible_target,
+    appendable_schema, arrow_schema_to_bigquery, create_or_replace_table_ddl, normalize_schema, reject_untyped_fields,
+    schemas_match, storage_write_schema, validate_existing_schema, validate_ingestible_target,
 };
 use crate::test_support::errors::assert_failure;
 

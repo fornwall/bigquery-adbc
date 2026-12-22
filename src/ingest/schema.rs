@@ -279,12 +279,6 @@ pub(super) fn create_or_replace_table_ddl(quoted_table: &str, schema: &TableSche
     ddl
 }
 
-fn no_columns(owner: &str) -> adbc_core::error::Error {
-    invalid_argument(format!(
-        "{owner} has no fields; a BigQuery table or STRUCT needs at least one"
-    ))
-}
-
 /// The type of the column an Arrow `Null` field converts to, which no table column has. Comparison
 /// with an append's table reports it, and [`reject_untyped_fields`] refuses to create it.
 const UNTYPED: &str = "NULL";
@@ -296,24 +290,6 @@ pub(crate) fn arrow_schema_to_bigquery(normalized: &Schema) -> Result<TableSchem
         fields: arrow_fields_to_bigquery(normalized.fields(), "the bound data")?,
         ..Default::default()
     })
-}
-
-/// Refuses a `REPEATED TIMESTAMP` field at any depth: Storage Write fails every append carrying
-/// one with `INTERNAL`, and only after its retries run out. In `ARRAY<STRUCT<ts
-/// TIMESTAMP>>` the timestamp field itself is not repeated, and appends to it succeed.
-pub(super) fn reject_repeated_timestamps(schema: &TableSchema) -> Result<()> {
-    let repeated_timestamp = |field: &TableFieldSchema| {
-        (field.mode == "REPEATED" && BigQueryType::from_rest(&field.r#type) == Some(BigQueryType::Timestamp))
-            .then_some(())
-    };
-    match find_field(&schema.fields, &repeated_timestamp) {
-        Some((path, ())) => Err(not_implemented(format!(
-            "ingest field {path:?} is ARRAY<TIMESTAMP>, which BigQuery Storage Write cannot \
-             append; ingest it as ARRAY<STRUCT<ts TIMESTAMP>> into a staging table and convert \
-             it with SQL"
-        ))),
-        None => Ok(()),
-    }
 }
 
 /// Refuses to create a column for a `Null` field, the type pandas, pyarrow and Polars infer for a
@@ -349,6 +325,15 @@ fn arrow_field_to_bigquery(field: &Field) -> Result<TableFieldSchema> {
             let element = arrow_field_to_bigquery(&item.as_ref().clone().with_name(field.name()))?;
             if element.mode == "REPEATED" {
                 return Err(nested_array_error(field));
+            }
+            // Storage Write fails every append of one with `INTERNAL`, after all retries. It takes a
+            // TIMESTAMP inside an array of STRUCTs.
+            if element.r#type == BigQueryType::Timestamp.rest() {
+                return Err(not_implemented(format!(
+                    "ingest field {:?} is ARRAY<TIMESTAMP>, which BigQuery Storage Write cannot append; ingest it as \
+                     ARRAY<STRUCT<ts TIMESTAMP>> into a staging table and convert it with SQL",
+                    field.name()
+                )));
             }
             return Ok(TableFieldSchema {
                 mode: "REPEATED".to_owned(),
@@ -396,7 +381,9 @@ fn arrow_field_to_bigquery(field: &Field) -> Result<TableFieldSchema> {
 /// Storage Write resolves sibling names case-insensitively.
 fn arrow_fields_to_bigquery(fields: &Fields, owner: &str) -> Result<Vec<TableFieldSchema>> {
     if fields.is_empty() {
-        return Err(no_columns(owner));
+        return Err(invalid_argument(format!(
+            "{owner} has no fields; a BigQuery table or STRUCT needs at least one"
+        )));
     }
     if let Some(((_, first), (_, second))) = case_duplicate(fields, folded_name) {
         return Err(invalid_argument(format!(
@@ -499,18 +486,13 @@ pub(super) fn appendable_schema<'a>(table: TableId<'_>, existing: &'a Table) -> 
 }
 
 /// Whether `replace` can keep the table it found by truncating it: the same columns, in the same
-/// order, under the same names and modes. Anything less is not the table `replace` would have
-/// created from the bound data, so it is recreated instead.
-pub(super) fn schemas_match(actual: &TableSchema, expected: &TableSchema) -> bool {
-    fields_match_exactly(&actual.fields, &expected.fields)
-}
-
-fn fields_match_exactly(actual: &[TableFieldSchema], expected: &[TableFieldSchema]) -> bool {
+/// order, under the same names and modes. Anything less is recreated.
+pub(super) fn schemas_match(actual: &[TableFieldSchema], expected: &[TableFieldSchema]) -> bool {
     actual.len() == expected.len()
         && actual.iter().zip(expected).all(|(actual, expected)| {
             actual.name == expected.name
                 && field_shape(actual) == field_shape(expected)
-                && fields_match_exactly(&actual.fields, &expected.fields)
+                && schemas_match(&actual.fields, &expected.fields)
         })
 }
 
@@ -568,7 +550,7 @@ fn collect_append_differences(
     // Storage Write fills an omitted NULLABLE or REPEATED column with its default value, but
     // refuses an append that omits a REQUIRED one even when it has a default (observed).
     for (index, actual) in actual.iter().enumerate() {
-        if canonical_mode(&actual.mode) == "REQUIRED" && resolve_column(expected, index, &actual.name).is_none() {
+        if actual.mode == "REQUIRED" && resolve_column(expected, index, &actual.name).is_none() {
             let column = quoted_column(path, &actual.name);
             differences.push(if actual.default_value_expression.is_some() {
                 format!(
@@ -658,7 +640,7 @@ fn field_shape(field: &TableFieldSchema) -> FieldShape<'_> {
             .map(|element| googlesql_type_name(&element.r#type)),
         decimal: decimal_shape(field),
         max_length: field.max_length,
-        mode: canonical_mode(&field.mode),
+        mode: if field.mode.is_empty() { "NULLABLE" } else { &field.mode },
     }
 }
 
@@ -669,10 +651,6 @@ fn googlesql_type_name(value: &str) -> &str {
         Some(kind) => kind.sql(),
         None => value,
     }
-}
-
-pub(super) fn canonical_mode(value: &str) -> &str {
-    if value.is_empty() { "NULLABLE" } else { value }
 }
 
 /// Decimal constraints, treating plain NUMERIC as (38, 9). Plain BIGNUMERIC has no

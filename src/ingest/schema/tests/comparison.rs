@@ -1,6 +1,8 @@
 //! Comparing an ingest schema against the table BigQuery already has, and what a mismatch
 //! reports.
 
+use std::slice;
+
 use super::*;
 
 const ORDERS: TableId<'static> = TableId {
@@ -10,7 +12,7 @@ const ORDERS: TableId<'static> = TableId {
 };
 
 fn fields_match(actual: &TableFieldSchema, expected: &TableFieldSchema) -> bool {
-    schemas_match(&table_schema([actual.clone()]), &table_schema([expected.clone()]))
+    schemas_match(slice::from_ref(actual), slice::from_ref(expected))
 }
 
 fn admits(table: TableFieldSchema, data: TableFieldSchema) -> bool {
@@ -150,16 +152,10 @@ fn appending_resolves_columns_by_name() {
 
     // `replace` still recreates rather than truncates a table that is not the one the bound data
     // describes: it would keep columns, an order and a spelling the data does not have.
-    assert!(!schemas_match(&actual, &expected));
-    let reordered = table_schema([field("b", "STRING"), field("a", "INT64")]);
-    assert!(!schemas_match(
-        &table_schema([field("a", "INT64"), field("b", "STRING")]),
-        &reordered
-    ));
-    assert!(!schemas_match(
-        &table_schema([field("A", "INT64")]),
-        &table_schema([field("a", "INT64")])
-    ));
+    assert!(!schemas_match(&actual.fields, &expected.fields));
+    let [a, b] = [field("a", "INT64"), field("b", "STRING")];
+    assert!(!schemas_match(&[a.clone(), b.clone()], &[b, a.clone()]));
+    assert!(!fields_match(&field("A", "INT64"), &a));
 }
 
 /// A target with no schema is not a table at all, since BigQuery gives every real table one. The
@@ -287,10 +283,7 @@ fn appending_admits_strings_storage_write_parses() {
             "{kind}"
         );
         // `replace` still recreates the table: the bound data describes a STRING column.
-        assert!(!schemas_match(
-            &table_schema([field("value", kind)]),
-            &table_schema([field("value", "STRING")])
-        ));
+        assert!(!fields_match(&field("value", kind), &field("value", "STRING")));
     }
     assert!(admits(field("value", "STRING"), field("value", "GEOGRAPHY")));
     assert!(!admits(field("value", "STRING"), field("value", "JSON")));
@@ -308,10 +301,10 @@ fn appending_admits_strings_storage_write_parses() {
 fn plain_bignumeric_is_the_widest() {
     let plain = table_schema([field("amount", "BIGNUMERIC")]);
     let bounded = table_schema([decimal(field("amount", "BIGNUMERIC"), 76, 38)]);
-    assert!(!schemas_match(&plain, &bounded));
-    assert!(!schemas_match(&bounded, &plain));
-    assert!(schemas_match(&plain, &plain));
-    assert!(schemas_match(&bounded, &bounded));
+    assert!(!schemas_match(&plain.fields, &bounded.fields));
+    assert!(!schemas_match(&bounded.fields, &plain.fields));
+    assert!(schemas_match(&plain.fields, &plain.fields));
+    assert!(schemas_match(&bounded.fields, &bounded.fields));
     validate_existing_schema(ORDERS, &plain, &bounded).unwrap();
     validate_existing_schema(ORDERS, &plain, &plain).unwrap();
     assert_eq!(

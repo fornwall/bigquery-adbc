@@ -126,17 +126,10 @@ fn the_widest_bignumeric_has_no_parameters() {
     );
 
     // Replace must recreate a parameterized target to preserve the full input domain.
-    let column = |precision, scale| {
-        table_schema([TableFieldSchema {
-            precision,
-            scale,
-            ..field_mode("widest", "BIGNUMERIC", "REQUIRED")
-        }])
-    };
-    let expected = table_schema([bigquery.fields[0].clone()]);
-    assert!(schemas_match(&column(0, 0), &expected));
-    assert!(!schemas_match(&column(76, 38), &expected));
-    assert!(!schemas_match(&column(75, 38), &expected));
+    for (precision, scale, matches) in [(0, 0, true), (76, 38, false), (75, 38, false)] {
+        let column = decimal(field_mode("widest", "BIGNUMERIC", "REQUIRED"), precision, scale);
+        assert_eq!(schemas_match(&[column], &bigquery.fields[..1]), matches, "{precision}");
+    }
 }
 
 /// Storage Write reads a REPEATED NUMERIC or BIGNUMERIC element at the type's full scale,

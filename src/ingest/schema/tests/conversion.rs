@@ -27,26 +27,10 @@ fn a_query_schema_ingests_into_the_same_types() {
     let arrow = crate::types::schema::convert_schema(&original).unwrap();
     let round_tripped = created_table(&arrow).unwrap();
 
-    let shape = |schema: &TableSchema| {
-        schema
-            .fields
-            .iter()
-            .map(|field| {
-                (
-                    field.name.clone(),
-                    field.r#type.clone(),
-                    canonical_mode(&field.mode).to_owned(),
-                    field
-                        .fields
-                        .iter()
-                        .map(|child| (child.name.clone(), child.r#type.clone()))
-                        .collect::<Vec<_>>(),
-                    field.range_element_type.as_ref().map(|element| element.r#type.clone()),
-                )
-            })
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(shape(&round_tripped), shape(&original));
+    assert!(
+        schemas_match(&round_tripped.fields, &original.fields),
+        "{round_tripped:?}"
+    );
 }
 
 /// The depth bound must reject a chain of structs before a recursive walk overflows the stack.
