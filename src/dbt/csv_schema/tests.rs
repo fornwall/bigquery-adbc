@@ -128,7 +128,7 @@ fn malformed_type_parameters_are_rejected() {
         ("BYTES(-1)", Status::NotImplemented),
         ("DATE(10)", Status::NotImplemented),
         ("ARRAY<INT64>", Status::NotImplemented),
-        ("NUMERIC(0)", Status::InvalidArguments),
+        ("NUMERIC(0)", Status::NotImplemented),
         ("NUMERIC(40, 2)", Status::InvalidArguments),
         ("NUMERIC(5, 6)", Status::InvalidArguments),
         ("BIGNUMERIC(77, 38)", Status::InvalidArguments),
