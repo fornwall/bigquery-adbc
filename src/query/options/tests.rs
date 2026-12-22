@@ -93,7 +93,7 @@ fn a_destination_project_keeps_its_spelling() {
         for (path, dataset) in [("dataset", "dataset"), ("catalog.namespace", "catalog.namespace")] {
             let table = parse(&format!("{value}.{path}.table"), None, None).unwrap();
             assert_eq!(table.project_id().as_str(), value);
-            assert_eq!(table.dataset_id(), dataset);
+            assert_eq!(table.id().dataset_id, dataset);
             assert_eq!(table.id().table_id, "table");
         }
     }
@@ -120,7 +120,7 @@ fn a_four_part_name_has_a_namespace_dataset() {
     ] {
         let table = parse(value, Some(&project("default-project")), Some("default")).unwrap();
         assert_eq!(table.project_id().as_str(), project_id, "{value}");
-        assert_eq!(table.dataset_id(), dataset_id, "{value}");
+        assert_eq!(table.id().dataset_id, dataset_id, "{value}");
         assert_eq!(table.id().table_id, "table", "{value}");
         assert_eq!(table.as_option_value(), value);
         assert_eq!(
@@ -251,7 +251,7 @@ fn a_partition_decorator_survives_the_table_check() {
         let default_project = project("analytics.example.com:project");
         let table = parse(value, Some(&default_project), None).unwrap();
         assert_eq!(table.project_id().as_str(), "analytics.example.com:project");
-        assert_eq!(table.dataset_id(), "dataset");
+        assert_eq!(table.id().dataset_id, "dataset");
         assert_eq!(table.id().table_id, "table$20240101");
     }
 }

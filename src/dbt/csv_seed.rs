@@ -72,7 +72,7 @@ pub(crate) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
             &job,
         ))?;
         Ok(OptionOnlyOutcome::job(
-            loaded.output_rows(),
+            loaded.rows(),
             request.reference().job_id.clone(),
         ))
     })

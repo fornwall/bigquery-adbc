@@ -1,6 +1,5 @@
 //! Submission, polling, and result checks shared by CSV load and table copy jobs.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use adbc_core::error::Result;
@@ -17,15 +16,14 @@ use crate::query::{QualifiedTableName, StatementQueryOptions};
 use crate::rest::client::RestClient;
 use crate::rest::jobs::{JobReference, may_still_run, next_identity};
 use crate::rest::json::decode_json;
-use crate::rest::metadata::DatasetId;
 use crate::rest::model::{JobOptions, JobStatus};
 
 /// Submits a fresh job billed to the connection's billing project, or the destination's project.
 ///
-/// Without `bigquery.location`, look up and cache the destination dataset's location: polling,
-/// reconciliation and cancellation need it outside US/EU. Any failure forgets the cached
-/// location, in case the dataset was recreated elsewhere, so the next job looks it up again. The
-/// failed job is not resubmitted, since a failure does not show that the location was wrong.
+/// Without `bigquery.location` it runs in the destination dataset's location, which polling,
+/// reconciliation and cancellation need outside US/EU. Any failure forgets the cached location, in
+/// case the dataset was recreated elsewhere, so the next job looks it up again. The failed job is
+/// not resubmitted, since a failure does not show that the location was wrong.
 pub(super) fn in_job_location<T>(
     run: &Run<'_>,
     destination: &QualifiedTableName,
@@ -33,47 +31,36 @@ pub(super) fn in_job_location<T>(
     submit: impl FnOnce(JobReference) -> Result<T>,
 ) -> Result<T> {
     let context = run.context;
-    let project_id = context
-        .billing_project_id
-        .as_ref()
-        .unwrap_or_else(|| destination.project_id())
-        .as_str();
-    let job_id = next_identity(&format!("adbc_{kind}_"));
-    if let Some(location) = context.location.as_deref() {
-        return submit(JobReference::new(project_id, Some(location), job_id));
-    }
     let dataset = destination.dataset_key();
-    let location = dataset_location(run, destination)?;
+    let location = match &context.location {
+        Some(location) => location.clone(),
+        None => {
+            let location = context
+                .state
+                .find_dataset_location(&context.runtime, run.operation, &dataset);
+            context.runtime.block_on(location).map_err(|failure| {
+                with_remedy(
+                    failure.into_error(&format!(
+                        "failed to find the location of BigQuery dataset {}.{} for the {} job",
+                        dataset.0.as_str(),
+                        dataset.1,
+                        run.what
+                    )),
+                    &format!(
+                        "set BigQuery option {} to submit the job without this lookup",
+                        BigQueryDatabaseOption::Location.as_str()
+                    ),
+                )
+            })?
+        }
+    };
+    let project_id = context.billing_project_id.as_ref().unwrap_or(&dataset.0).as_str();
+    let job_id = next_identity(&format!("adbc_{kind}_"));
     let result = submit(JobReference::new(project_id, Some(&location), job_id));
     if result.is_err() {
         context.state.forget_dataset_location(&dataset);
     }
     result
-}
-
-fn dataset_location(run: &Run<'_>, destination: &QualifiedTableName) -> Result<Arc<str>> {
-    let context = run.context;
-    let dataset = DatasetId {
-        project_id: destination.project_id().as_str(),
-        dataset_id: destination.dataset_id(),
-    };
-    let key = destination.dataset_key();
-    let location = context
-        .state
-        .find_dataset_location(&context.runtime, run.operation, &key);
-    context.runtime.block_on(location).map_err(|failure| {
-        let failure = failure.into_error(&format!(
-            "failed to find the location of BigQuery dataset {dataset} for the {} job",
-            run.what
-        ));
-        with_remedy(
-            failure,
-            &format!(
-                "set BigQuery option {} to submit the job without this lookup",
-                BigQueryDatabaseOption::Location.as_str()
-            ),
-        )
-    })
 }
 
 /// BigQuery accepts `reservation` for both operations: loads use it; copies only record it.
@@ -86,7 +73,8 @@ pub(super) struct JobConfiguration<'a> {
     options: JobOptions<'a>,
 }
 
-/// Exactly one operation block is required in a submitted job's configuration.
+/// Exactly one operation block is required in a submitted job's configuration. The variants hold
+/// structs because serde buffers a flattened struct variant, with 10 KB more code.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum JobOperation<'a> {
@@ -118,35 +106,27 @@ pub(super) struct LoadOrCopyJob {
 
 #[derive(Debug, Deserialize)]
 struct JobStatistics {
-    load: Option<LoadStatistics>,
-    copy: Option<CopyStatistics>,
+    load: Option<RowStatistics>,
+    copy: Option<RowStatistics>,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LoadStatistics {
-    #[serde(default, deserialize_with = "crate::rest::json::optional_json_int")]
-    output_rows: Option<i64>,
+struct RowStatistics {
+    #[serde(
+        default,
+        alias = "outputRows",
+        alias = "copiedRows",
+        deserialize_with = "crate::rest::json::optional_json_int"
+    )]
+    rows: Option<i64>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CopyStatistics {
-    #[serde(default, deserialize_with = "crate::rest::json::optional_json_int")]
-    copied_rows: Option<i64>,
-}
-
-/// The row counts below become adbc.h's `rows_affected`, a count or -1 for unknown, so a negative
-/// count from the wire is unknown.
 impl LoadOrCopyJob {
-    pub(super) fn output_rows(&self) -> Option<i64> {
-        let rows = self.statistics.as_ref()?.load.as_ref()?.output_rows?;
-        (rows >= 0).then_some(rows)
-    }
-
-    /// BigQuery omits the count for metadata-only copies.
-    pub(super) fn copied_rows(&self) -> Option<i64> {
-        let rows = self.statistics.as_ref()?.copy.as_ref()?.copied_rows?;
+    /// The rows a load or copy wrote, which become adbc.h's `rows_affected`. BigQuery omits the
+    /// count for a metadata-only copy, and a negative count is as unknown as an absent one.
+    pub(super) fn rows(&self) -> Option<i64> {
+        let statistics = self.statistics.as_ref()?;
+        let rows = statistics.load.as_ref().or(statistics.copy.as_ref())?.rows?;
         (rows >= 0).then_some(rows)
     }
 }

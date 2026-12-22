@@ -83,7 +83,7 @@ impl Load {
             &reference(),
             "CSV load job",
         ));
-        loaded.map(|job| job.output_rows())
+        loaded.map(|job| job.rows())
     }
 
     fn submit(&self, endpoints: &[&str]) -> Result<Option<i64>> {

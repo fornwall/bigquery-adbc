@@ -195,19 +195,15 @@ fn a_completed_job_reports_its_authoritative_error_first() {
 
 #[test]
 fn a_completed_job_reports_the_row_count_if_known() {
-    for (statistics, loaded, copied) in [
-        (r#"{"load":{"outputRows":"9"}}"#, Some(9), None),
-        (r#"{"copy":{"copiedRows":"7"}}"#, None, Some(7)),
-        (
-            r#"{"load":{"outputRows":"0"},"copy":{"copiedRows":"0"}}"#,
-            Some(0),
-            Some(0),
-        ),
-        (r#"{"load":{},"copy":{}}"#, None, None),
-        (r#"{"load":{"outputRows":"-5"},"copy":{"copiedRows":"-1"}}"#, None, None),
+    for (statistics, rows) in [
+        (json!({"load": {"outputRows": "9"}}), Some(9)),
+        (json!({"copy": {"copiedRows": "7"}}), Some(7)),
+        (json!({"copy": {"copiedRows": "0"}}), Some(0)),
+        (json!({"copy": {}}), None),
+        (json!({"load": {"outputRows": "-5"}}), None),
     ] {
-        let job: LoadOrCopyJob = serde_json::from_str(&format!(r#"{{"statistics":{statistics}}}"#)).unwrap();
-        assert_eq!((job.output_rows(), job.copied_rows()), (loaded, copied));
+        let job: LoadOrCopyJob = serde_json::from_value(json!({"statistics": statistics})).unwrap();
+        assert_eq!(job.rows(), rows);
     }
 }
 
