@@ -21,7 +21,7 @@ use crate::runtime::SharedRuntime;
 use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::cancellation::operation;
 use crate::test_support::errors::{assert_failure, assert_message_omits};
-use crate::test_support::http::{capture_requests, capture_requests_until_stopped, error_body, ok};
+use crate::test_support::http::{capture_requests, error_body, ok};
 
 /// A runtime, an operation begun on it that is cancelled when the returned scope drops, and an
 /// anonymous client.
@@ -155,7 +155,7 @@ fn a_wait_outlasts_gateway_timeouts() {
         client.timing.outage = outage;
         let mut responses = vec![unavailable(504); failures];
         responses.push(ok(json!({"done": true})));
-        let (endpoint, server) = capture_requests_until_stopped(responses);
+        let (endpoint, server) = capture_requests(responses);
         let mut poller = test_poller(&operation, &client, &endpoint);
 
         let url = format!("{endpoint}/v1/operations/1");
@@ -176,7 +176,7 @@ fn a_wait_outlasts_gateway_timeouts() {
 fn a_rate_limited_poll_does_not_outlive_the_deadline() {
     let (runtime, _cancellation, operation, client) = fixture();
     let slow_down = (429, error_body("rateLimitExceeded", "slow down"));
-    let (endpoint, server) = capture_requests_until_stopped(vec![slow_down; MAX_ATTEMPTS as usize]);
+    let (endpoint, server) = capture_requests(vec![slow_down; MAX_ATTEMPTS as usize]);
     let url = format!("{endpoint}/v1/operations/1");
 
     let (failure, waited) = runtime.block_on(async {
@@ -206,7 +206,7 @@ fn a_remote_cancel_says_what_became_of_the_work() {
         let (runtime, _cancellation, operation, client) = fixture();
         let count = responses.len();
         responses.resize(count + MAX_ATTEMPTS as usize, denied());
-        let (endpoint, server) = capture_requests_until_stopped(responses);
+        let (endpoint, server) = capture_requests(responses);
         let poller = test_poller(&operation, &client, &endpoint);
         let url = format!("{endpoint}/v1/operations/1:cancel");
 
@@ -243,7 +243,7 @@ fn a_cancel_during_the_token_mint_sends_nothing() {
         let (runtime, _cancellation, operation, _) = fixture();
         let token = Arc::new(Notify::new());
         let client = RestClient::for_test_with(Credentials::from(HeldToken(token.clone())), UNREACHABLE_ENDPOINT);
-        let (endpoint, server) = capture_requests_until_stopped(vec![ok(json!({"name": "operations/1"}))]);
+        let (endpoint, server) = capture_requests(vec![ok(json!({"name": "operations/1"}))]);
         let poller = test_poller(&operation, &client, &endpoint);
         let url = format!("{endpoint}/v1/submit");
         let factory = || Request::post_json(&url, &b"{}"[..], "submit the work");
@@ -299,7 +299,7 @@ fn a_submission_that_was_sent_may_have_started() {
         (Delivery::Once, false, MAX_ATTEMPTS),
     ] {
         let (runtime, _cancellation, operation, client) = fixture();
-        let (reachable, server) = capture_requests_until_stopped(vec![unavailable(503); MAX_ATTEMPTS as usize]);
+        let (reachable, server) = capture_requests(vec![unavailable(503); MAX_ATTEMPTS as usize]);
         let endpoint = if sent { &reachable } else { UNREACHABLE_ENDPOINT };
         let poller = test_poller(&operation, &client, endpoint);
         let url = format!("{endpoint}/v1/submit");

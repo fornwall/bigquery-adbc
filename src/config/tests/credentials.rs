@@ -10,7 +10,7 @@ use crate::rest::request::Request;
 use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::credentials::{authorized_user_json, headers};
 use crate::test_support::errors::{assert_failure, assert_message, assert_message_omits};
-use crate::test_support::http::{capture_requests, capture_requests_until_stopped};
+use crate::test_support::http::capture_requests;
 
 const EMAIL: &str = "dbt-runner@data-project.iam.gserviceaccount.com";
 /// The largest credential or subject-token file that is read.
@@ -372,7 +372,7 @@ fn a_token_service_outage_is_not_a_refused_credential() {
 fn a_refused_ambient_credential_is_rebuilt_from_its_file() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
-    let (endpoint, server) = capture_requests_until_stopped(vec![(400, json!({"error": "invalid_grant"})); 5]);
+    let (endpoint, server) = capture_requests(vec![(400, json!({"error": "invalid_grant"})); 5]);
     let document = |refresh_token: &str| -> Value {
         let document = with_field(authorized_user_json(), "refresh_token", refresh_token);
         with_field(document, "token_uri", format!("{endpoint}/token"))

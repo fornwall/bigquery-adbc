@@ -12,8 +12,7 @@ use crate::clients::ClientState;
 use crate::rest::jobs::JobReference;
 use crate::runtime::new_runtime;
 use crate::test_support::http::{
-    CapturedServer, capture_requests, capture_requests_gated, capture_requests_until_stopped, error_body,
-    mock_listener, ok, retire,
+    CapturedServer, capture_requests, capture_requests_gated, error_body, mock_listener, ok, retire,
 };
 
 use super::{CANCEL_TIMEOUT, Cancellation, OperationCancelHandle, operation_reader};
@@ -365,7 +364,7 @@ fn a_cancel_stops_the_last_unfinished_job() {
         (vec![("first", true), ("second", false)], Some("second")),
         (vec![("first", false), ("second", true)], None),
     ] {
-        let (endpoint, requests) = capture_requests_until_stopped(vec![ok(json!({})); 2]);
+        let (endpoint, requests) = capture_requests(vec![ok(json!({})); 2]);
         let cancellation = cancellation_at(&endpoint);
         let operation = cancellation.begin();
         for (id, finished) in registrations {

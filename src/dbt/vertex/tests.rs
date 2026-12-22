@@ -9,7 +9,7 @@ use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::credentials::service_account_json;
 use crate::test_support::driver::{execute_option_only, test_connection_with};
 use crate::test_support::errors::{assert_failure, assert_message_omits};
-use crate::test_support::http::{capture_requests, capture_requests_until_stopped, error_body, ok};
+use crate::test_support::http::{capture_requests, error_body, ok};
 use crate::test_support::options::{assert_string_option, set_option};
 
 const PARENT: &str = "projects/data-project/locations/us-central1";
@@ -169,7 +169,7 @@ fn a_refused_request_names_the_resource_it_addressed() {
     ] {
         let count = responses.len();
         responses.push(job("JOB_STATE_SUCCEEDED"));
-        let (endpoint, server) = capture_requests_until_stopped(responses);
+        let (endpoint, server) = capture_requests(responses);
         let outcome = notebook(&endpoint, [], template_id, "0").execute_update();
         assert_eq!(server.stop().len(), count, "a request followed {expected:?}");
         let failure = outcome.unwrap_err();
@@ -183,7 +183,7 @@ fn a_refused_request_names_the_resource_it_addressed() {
 #[test]
 fn a_create_that_may_have_started_is_not_resent() {
     let unavailable = (503, error_body("backendError", "unavailable"));
-    let (endpoint, server) = capture_requests_until_stopped(vec![unavailable; 2]);
+    let (endpoint, server) = capture_requests(vec![unavailable; 2]);
     let failure = templated(&endpoint).execute_update().unwrap_err();
     assert_eq!(server.stop().len(), 1, "the create was sent again");
     assert_failure(&failure, Status::IO, &["may have started"]);
@@ -210,7 +210,7 @@ fn a_deadline_cancels_only_a_job_being_created() {
     ] {
         let mut responses = vec![lro(created)];
         responses.resize(32, polled);
-        let (endpoint, server) = capture_requests_until_stopped(responses);
+        let (endpoint, server) = capture_requests(responses);
 
         let failure = notebook(&endpoint, [], "4242", "1").execute_update().unwrap_err();
 

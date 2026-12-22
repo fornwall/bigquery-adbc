@@ -11,7 +11,7 @@ use crate::cancellation::{Cancellation, OperationCancelHandle, operation_reader}
 use crate::clients::ClientState;
 use crate::pipeline::QueryResultOptions;
 use crate::runtime::SharedRuntime;
-use crate::test_support::http::{capture_requests_until_stopped, ok};
+use crate::test_support::http::{capture_requests, ok};
 
 use super::*;
 
@@ -189,7 +189,7 @@ fn a_wait_for_the_conversion_permit_can_be_cancelled() {
 #[test]
 fn a_transient_failure_describing_the_job_is_retried() {
     let runtime = crate::runtime::new_runtime().unwrap();
-    let (endpoint, server) = capture_requests_until_stopped(vec![
+    let (endpoint, server) = capture_requests(vec![
         (
             503,
             json!({"error":{"code":503,"message":"unavailable","errors":[{"reason":"backendError","message":"unavailable"}]}}),
@@ -216,8 +216,7 @@ fn a_transient_failure_describing_the_job_is_retried() {
 fn an_empty_page_follows_its_token() {
     let runtime = crate::runtime::new_runtime().unwrap();
     for paginated in [false, true] {
-        let (endpoint, server) =
-            capture_requests_until_stopped(vec![ok(json!({"jobComplete":true,"rows":[{"f":[{"v":"7"}]}]}))]);
+        let (endpoint, server) = capture_requests(vec![ok(json!({"jobComplete":true,"rows":[{"f":[{"v":"7"}]}]}))]);
         let mut execution = execution_at(&runtime, &endpoint);
         execution.result_options.use_storage_read = false;
         let mut body = json!({
@@ -261,7 +260,7 @@ fn only_a_missing_statement_type_fetches_the_job() {
             "status":{"state":"DONE"},
             "statistics":{"query":statistics}
         }));
-        let (endpoint, server) = capture_requests_until_stopped(vec![job; 2]);
+        let (endpoint, server) = capture_requests(vec![job; 2]);
         let execution = execution_at(&runtime, &endpoint);
         let mut body = statistics;
         for statistic in omitted {
@@ -292,7 +291,7 @@ fn only_further_pages_justify_a_storage_read() {
     const ROWS: usize = INLINE_RESULT_BYTES;
     let runtime = crate::runtime::new_runtime().unwrap();
     for further_pages in [false, true] {
-        let (endpoint, server) = capture_requests_until_stopped(vec![ok(json!({
+        let (endpoint, server) = capture_requests(vec![ok(json!({
             "jobReference":{"projectId":"project","jobId":"job","location":"US"},
             "status":{"state":"DONE"}
         }))]);
@@ -370,7 +369,7 @@ fn a_select_takes_its_schema_from_either_response() {
         if job_schema {
             job["statistics"]["query"]["schema"] = json!({"fields":[{"name":"job_result","type":"STRING"}]});
         }
-        let (endpoint, server) = capture_requests_until_stopped(vec![(200, job)]);
+        let (endpoint, server) = capture_requests(vec![(200, job)]);
         let execution = execution_at(&runtime, &endpoint);
         let mut body = json!({
             "jobComplete":true,
@@ -414,7 +413,7 @@ fn a_result_is_read_over_further_rest_pages() {
         }
         (200, page)
     };
-    let (endpoint, server) = capture_requests_until_stopped(vec![page("8", Some("third")), page("9", None)]);
+    let (endpoint, server) = capture_requests(vec![page("8", Some("third")), page("9", None)]);
     let mut execution = execution_at(&runtime, &endpoint);
     execution.result_options.use_storage_read = false;
     let complete = completed(
@@ -518,7 +517,7 @@ fn read_through_storage_read(statistics: &serde_json::Value) -> (usize, crate::t
         },
     );
     // The job lookup names the destination table the read session reads.
-    let (endpoint, server) = capture_requests_until_stopped(vec![ok(json!({
+    let (endpoint, server) = capture_requests(vec![ok(json!({
         "jobReference":{"projectId":"project","jobId":"storage-diag","location":"US"},
         "status":{"state":"DONE"},
         "statistics":statistics,

@@ -292,11 +292,6 @@ pub(crate) fn capture_requests_responding(
     serve(count, false, respond)
 }
 
-/// [`capture_requests`], for a test that calls [`CapturedServer::stop`].
-pub(crate) fn capture_requests_until_stopped(responses: Vec<(u16, JsonValue)>) -> (String, CapturedServer) {
-    capture_requests(responses)
-}
-
 /// A staged 200 `jobs.get` answer for done job `job_id` of `fixture-project`: `fields`, usually
 /// `json!({})` or `statistics`, plus its `jobReference` and `status.state`.
 pub(crate) fn done_job(job_id: &str, mut fields: JsonValue) -> (u16, JsonValue) {

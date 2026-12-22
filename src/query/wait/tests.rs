@@ -17,7 +17,7 @@ use crate::rest::retry::MAX_ATTEMPTS;
 use crate::runtime::SharedRuntime;
 use crate::test_support::cancellation::{job_client, operation_at};
 use crate::test_support::errors::unique_detail;
-use crate::test_support::http::{CapturedRequest, capture_requests, capture_requests_until_stopped, error_body, ok};
+use crate::test_support::http::{CapturedRequest, capture_requests, error_body, ok};
 
 /// The job every fixture below polls.
 fn reference() -> JobReference {
@@ -116,7 +116,7 @@ fn a_rejected_read_reports_the_jobs_own_failure() {
 #[test]
 fn verified_terminal_jobs_are_not_cancelled_again() {
     for (state, failed) in [("DONE", false), ("DONE", true), ("RUNNING", false)] {
-        let (endpoint, server) = capture_requests_until_stopped(vec![
+        let (endpoint, server) = capture_requests(vec![
             ok(json!({
                 "jobReference": {"projectId": "project", "jobId": "polled-job", "location": "EU"},
                 "status": {
@@ -365,7 +365,7 @@ fn a_wait_outlasts_failed_requests() {
     ] {
         responses.push(complete.clone());
         let staged = responses.len();
-        let (endpoint, server) = capture_requests_until_stopped(responses);
+        let (endpoint, server) = capture_requests(responses);
         let (runtime, mut client) = job_client(&endpoint);
         client.timing.outage = Duration::from_secs(600);
         let (cancellation, operation) = tracked_job(&runtime, &endpoint);

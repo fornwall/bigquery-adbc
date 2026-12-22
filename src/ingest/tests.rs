@@ -28,9 +28,7 @@ use crate::test_support::errors::{assert_failure, assert_message, assert_message
 use crate::test_support::grpc::{
     ABORTED, Gate, INVALID_ARGUMENT, MockPlan, NOT_FOUND, StorageMock, UNAVAILABLE, UNKNOWN,
 };
-use crate::test_support::http::{
-    CapturedRequest, capture_requests, capture_requests_gated, capture_requests_until_stopped, error_body, ok,
-};
+use crate::test_support::http::{CapturedRequest, capture_requests, capture_requests_gated, error_body, ok};
 use crate::test_support::schema::{field_mode, table_schema};
 
 /// [`TARGET`] for an ingest in `mode`, reached through `context`.
@@ -197,7 +195,7 @@ fn ingest_cancelled_at(
     mode: IngestMode,
     reader: Box<dyn RecordBatchReader + Send>,
 ) -> (adbc_core::error::Result<i64>, Vec<CapturedRequest>, StorageMock) {
-    let (endpoint, server) = capture_requests_until_stopped(responses);
+    let (endpoint, server) = capture_requests(responses);
     let runtime = new_runtime().unwrap();
     let storage = StorageMock::start(&runtime, plan);
     let mut config = crate::clients::test_config();
@@ -456,7 +454,7 @@ fn a_refused_configuration_changes_no_table() {
         (IngestMode::Create, vec![ok(json!({}))]),
         (IngestMode::Replace, vec![ok(differing), ddl_answer()]),
     ] {
-        let (endpoint, server) = capture_requests_until_stopped(answers);
+        let (endpoint, server) = capture_requests(answers);
         let mut config = crate::clients::other_universe_config();
         config.endpoints.bigquery = Some(endpoint.into());
         let clients = ClientState::for_test_with(&config);

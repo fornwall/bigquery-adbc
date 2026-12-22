@@ -5,7 +5,7 @@ use serde_json::json;
 use super::*;
 use crate::config::document::application_default_credentials;
 use crate::test_support::credentials::headers;
-use crate::test_support::http::{capture_requests_until_stopped, ok};
+use crate::test_support::http::{capture_requests, ok};
 
 /// Set in a child process, to what its case expects.
 const EXPECTED: &str = "BIGQUERY_ADBC_DISCOVERY_TEST_EXPECTED";
@@ -86,7 +86,7 @@ fn adc_comes_from_the_first_source_there_is() {
 
     let token = json!({"access_token": "metadata-token", "expires_in": 3600, "token_type": "Bearer"});
     let answers = vec![[ok(token), ok(json!("apis.example"))]; cases.len()];
-    let (metadata_server, requests) = capture_requests_until_stopped(answers.concat());
+    let (metadata_server, requests) = capture_requests(answers.concat());
     for (home, variable, expected) in cases {
         run_in_child("discovery::adc_comes_from_the_first_source_there_is", |child| {
             child

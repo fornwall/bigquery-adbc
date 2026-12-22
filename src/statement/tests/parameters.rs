@@ -1,7 +1,7 @@
 //! Bound parameters: what each row sends, when the rows run, and what an error says about them.
 
 use super::*;
-use crate::test_support::http::{capture_requests_until_stopped, error_body};
+use crate::test_support::http::{capture_requests, error_body};
 use crate::types::MAX_SCHEMA_NESTING_DEPTH;
 
 /// Check the serialized parameter values, types, and mode. Positional is the default;
@@ -237,7 +237,7 @@ fn dml_without_a_statement_type_still_runs_every_row() {
         json!({"schema": integer_schema("a"), "numDmlAffectedRows": "1"}),
     );
     let denied = (403, error_body("accessDenied", "Access Denied"));
-    let (endpoint, server) = capture_requests_until_stopped([dml, denied].iter().cycle().take(6).cloned().collect());
+    let (endpoint, server) = capture_requests([dml, denied].iter().cycle().take(6).cloned().collect());
     let mut statement = test_query_at(&endpoint, "INSERT INTO dataset.table (a) VALUES (?)");
     statement.bind(int64_column("a", vec![1, 2, 3])).unwrap();
     let (_, affected) = statement.execute_with_rows_affected().unwrap();

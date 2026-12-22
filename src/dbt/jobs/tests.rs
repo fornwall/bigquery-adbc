@@ -20,7 +20,7 @@ use crate::test_support::cancellation::{job_client, operation_at};
 use crate::test_support::driver::{test_connection_at, unlocated_connection_at};
 use crate::test_support::errors::{assert_detail, assert_failure};
 use crate::test_support::http::{
-    CapturedRequest, CapturedServer, capture_requests_responding, capture_requests_until_stopped, error_body, ok,
+    CapturedRequest, CapturedServer, capture_requests, capture_requests_responding, error_body, ok,
 };
 use crate::test_support::options::set_option;
 use crate::{BigQueryConnection, BigQueryStatement};
@@ -108,7 +108,7 @@ fn a_wait_outlasts_failed_polls_and_leaves_the_job_alone() {
     let mut responses = vec![unavailable; 2 * MAX_ATTEMPTS as usize + 1];
     responses.push(ok(json!({"jobReference": requested(), "status": {"state": "DONE"}})));
     let staged = responses.len();
-    let (endpoint, server) = capture_requests_until_stopped(responses);
+    let (endpoint, server) = capture_requests(responses);
     let (runtime, mut client) = job_client(&endpoint);
     client.timing.outage = Duration::from_secs(600);
     let (cancellation, operation) = operation_at(&runtime, &endpoint);
@@ -144,7 +144,7 @@ fn a_failed_wait_links_its_job() {
         let mut responses = polls;
         let polled = responses.len();
         responses.push(ok(json!({})));
-        let (endpoint, server) = capture_requests_until_stopped(responses);
+        let (endpoint, server) = capture_requests(responses);
         let (runtime, client) = job_client(&endpoint);
         let (cancellation, operation) = operation_at(&runtime, &endpoint);
 

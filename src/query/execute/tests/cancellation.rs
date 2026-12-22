@@ -3,9 +3,7 @@
 
 use super::*;
 use crate::test_support::cancellation::cancellation_at;
-use crate::test_support::http::{
-    CapturedRequest, capture_requests_until_stopped, job_reference, mock_listener, ok, retire,
-};
+use crate::test_support::http::{CapturedRequest, capture_requests, job_reference, mock_listener, ok, retire};
 
 fn assert_no_request(listener: TcpListener) {
     thread::sleep(Duration::from_millis(100));
@@ -165,7 +163,7 @@ fn a_cancelled_query_cancels_the_job_it_created() {
 /// stop, and a refused cancel would make `AdbcConnectionCancel` report `UNKNOWN`.
 #[test]
 fn a_partition_reader_never_cancels_the_job_it_reads() {
-    let (endpoint, server) = capture_requests_until_stopped(vec![
+    let (endpoint, server) = capture_requests(vec![
         (403, error_body("accessDenied", "no access to the job's results")),
         ok(json!({
             "jobReference": {"projectId": "project", "jobId": "partition-job", "location": "EU"},

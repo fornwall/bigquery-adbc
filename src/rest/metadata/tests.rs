@@ -3,9 +3,7 @@ use std::collections::BTreeMap;
 
 use super::{DatasetId, RestClient, TableId, TableView};
 use crate::cancellation::UNCANCELLABLE;
-use crate::test_support::http::{
-    capture_requests, capture_requests_responding, capture_requests_until_stopped, error_body, ok,
-};
+use crate::test_support::http::{capture_requests, capture_requests_responding, error_body, ok};
 
 const DATASET: DatasetId<'_> = DatasetId {
     project_id: "p",
@@ -321,7 +319,7 @@ fn only_a_harmless_write_is_repeated() {
         (blind, "/bigquery/v2/projects/p/datasets/d/tables/t?fields=etag", true),
     ] {
         let runtime = crate::runtime::new_runtime().unwrap();
-        let (endpoint, server) = capture_requests_until_stopped(vec![
+        let (endpoint, server) = capture_requests(vec![
             (429, error_body("rateLimitExceeded", "slow down")),
             (503, error_body("backendError", "unavailable")),
             ok(serde_json::json!({"etag": "e"})),

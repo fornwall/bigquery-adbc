@@ -10,9 +10,7 @@ use crate::identifiers::ProjectIdentifier;
 use crate::options::AuthenticationType;
 use crate::test_support::credentials::{IMPERSONATION_URL, headers};
 use crate::test_support::errors::{assert_failure, assert_message, assert_message_omits};
-use crate::test_support::http::{
-    CapturedRequest, capture_requests, capture_requests_responding, capture_requests_until_stopped, ok,
-};
+use crate::test_support::http::{CapturedRequest, capture_requests, capture_requests_responding, ok};
 
 const AUDIENCE: &str =
     "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/pool/providers/provider";
@@ -201,7 +199,7 @@ fn failures_are_explained_but_not_echoed() {
 
 #[test]
 fn provider_redirects_are_not_followed() {
-    let (redirect, target) = capture_requests_until_stopped(vec![ok(json!({}))]);
+    let (redirect, target) = capture_requests(vec![ok(json!({}))]);
     let (endpoint, server) = capture_requests(vec![(307, format!("{redirect}/capture-secret").into())]);
     let failure = crate::runtime::new_runtime().unwrap().block_on(failure(&endpoint));
     assert_message(&failure, &["HTTP 307"]);

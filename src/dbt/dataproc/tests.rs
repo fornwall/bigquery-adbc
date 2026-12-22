@@ -11,9 +11,7 @@ use crate::options::{BigQueryDatabaseOption, BigQueryStatementOption as Key};
 use crate::statement::OptionOnlyOperation::{self, DataprocBatch, DataprocJob};
 use crate::test_support::driver::{execute_option_only, test_connection_with};
 use crate::test_support::errors::{assert_failure, assert_message_omits};
-use crate::test_support::http::{
-    capture_requests, capture_requests_gated, capture_requests_until_stopped, error_body, ok,
-};
+use crate::test_support::http::{capture_requests, capture_requests_gated, error_body, ok};
 use crate::test_support::options::set_option;
 
 /// A batch document as dbt writes one. Its quotes decide string or number, and Dataproc takes
@@ -208,7 +206,7 @@ fn a_fatal_poll_says_the_job_may_still_run() {
         (DataprocJob, JOB_OPERATION, ok(json!([])), Status::InvalidData),
     ] {
         // The last response answers a repeated poll or a cancel, which must never be sent.
-        let (endpoint, server) = capture_requests_until_stopped(vec![running(operation), poll, ok(json!({}))]);
+        let (endpoint, server) = capture_requests(vec![running(operation), poll, ok(json!({}))]);
         let failure = submit(&endpoint, submission, "0").execute_update().unwrap_err();
         assert_failure(&failure, status, &[&format!("{operation} may still be running")]);
         assert_eq!(server.stop().len(), 2);

@@ -23,9 +23,7 @@ use crate::test_support::arrow::ipc_schema;
 use crate::test_support::cancellation::operation_at;
 use crate::test_support::driver::test_statement;
 use crate::test_support::errors::{assert_detail, assert_failure, assert_message, assert_message_omits};
-use crate::test_support::http::{
-    capture_requests, capture_requests_gated, capture_requests_until_stopped, error_body, job_reference, ok,
-};
+use crate::test_support::http::{capture_requests, capture_requests_gated, error_body, job_reference, ok};
 use crate::test_support::options::{assert_string_option, set_option, set_option_error};
 
 fn reference() -> JobReference {
@@ -236,7 +234,7 @@ fn an_unrecovered_upload_says_its_job_may_still_run() {
         // The fetched job is read like an accepted answer, which is reconciled once more.
         (lost, vec![malformed.clone(), malformed], "unexpected JSON structure"),
     ] {
-        let (cancel_endpoint, cancels) = capture_requests_until_stopped(vec![ok(json!({}))]);
+        let (cancel_endpoint, cancels) = capture_requests(vec![ok(json!({}))]);
         let mut load = Load::at(&cancel_endpoint);
         let fetches = fetched.len();
         let (jobs_endpoint, reconciliations) = capture_requests(fetched);
@@ -272,7 +270,7 @@ fn a_refused_upload_leaves_no_job_to_cancel() {
         (409, "duplicate", Status::AlreadyExists, 1),
         (429, "rateLimitExceeded", Status::IO, MAX_ATTEMPTS as usize),
     ] {
-        let (endpoint, server) = capture_requests_until_stopped(vec![(code, error_body(reason, "refused")); uploads]);
+        let (endpoint, server) = capture_requests(vec![(code, error_body(reason, "refused")); uploads]);
         let load = Load::at(&endpoint);
 
         let failure = load.submit(&vec![endpoint.as_str(); uploads]).unwrap_err();
@@ -327,7 +325,7 @@ fn a_resend_that_finds_its_job_reports_that_job() {
             (409, error_body("duplicate", exists)),
         ];
         responses.extend(fetched);
-        let (endpoint, server) = capture_requests_until_stopped(responses);
+        let (endpoint, server) = capture_requests(responses);
         let load = Load::at(&endpoint);
 
         let failure = load.submit(&[&endpoint, &endpoint]).unwrap_err();
