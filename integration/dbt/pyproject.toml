@@ -2,7 +2,7 @@
 name = "bigquery-adbc-dbt-integration"
 version = "0.0.0"
 requires-python = ">=3.11"
-dependencies = ["google-cloud-bigquery==3.47.1"]
+dependencies = ["google-cloud-bigquery==3.47.2"]
 
 [tool.uv]
 package = false

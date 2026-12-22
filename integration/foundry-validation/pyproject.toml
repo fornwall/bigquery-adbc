@@ -4,7 +4,7 @@ version = "0.0.0"
 requires-python = ">=3.15,<3.16"
 dependencies = [
     "adbc-driver-manager==1.13.0",
-    "adbc-drivers-validation @ git+https://github.com/adbc-drivers/validation.git@be81844a613410ef4497b1c9149a790382478d43",
+    "adbc-drivers-validation @ git+https://github.com/adbc-drivers/validation.git@e679886ef6a1d3d9ed7f57922b6d44e96c0aff37",
 ]
 
 [tool.uv]

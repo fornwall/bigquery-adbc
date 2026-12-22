@@ -61,7 +61,7 @@ dev = [
     "pyarrow>=26.0.1",
     "pyrefly>=1.5.3",
     "pytest>=9.2.0",
-    "ruff>=0.17.6",
+    "ruff>=0.17.8",
 ]
 
 [tool.hatch.version]
