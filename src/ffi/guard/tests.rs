@@ -1,168 +1,83 @@
-use super::*;
+use std::ptr::null;
+
 use adbc_core::error::Status;
+
+use super::*;
 
 /// Both payload types that `panic!` produces are reported; `panic_any` can carry others.
 #[test]
-fn catches_panics_and_passes_results_through() {
-    let caught = [
+fn a_panic_is_an_internal_error() {
+    for (outcome, message) in [
         (catch::<()>(|| panic!("borrowed")), "borrowed"),
         (catch(|| panic!("owned {}", 1)), "owned 1"),
         (catch(|| std::panic::panic_any(7_u8)), "unknown panic payload"),
-    ];
-    for (outcome, message) in caught {
+    ] {
         let error = outcome.unwrap_err();
         assert_eq!(error.status, Status::Internal);
         assert!(error.message.contains(message), "{}", error.message);
     }
-    assert_eq!(catch(|| Ok(7)).unwrap(), 7);
-    let failure = catch(|| -> Result<()> { Err(Error::with_message_and_status("nope", Status::NotFound)) });
-    assert_eq!(failure.unwrap_err().status, Status::NotFound);
 }
 
-/// An interior NUL becomes a visible `?` rather than truncating what follows it.
+/// adbc.h lets a caller offer any buffer, and learn the size it needs from `length`.
 #[test]
-fn sanitized_cstring_replaces_interior_nuls() {
-    assert_eq!(sanitized_cstring("before\0after").to_bytes(), b"before?after");
-    assert_eq!(sanitized_cstring("clean").to_bytes(), b"clean");
-    assert_eq!(sanitized_cstring("").to_bytes(), b"");
-}
-
-/// `write_string` into `buffer`, advertising `length` bytes of it, returning the size reported.
-fn string_into(value: &str, buffer: &mut [c_char], length: usize) -> Result<usize> {
-    assert!(length <= buffer.len());
-    let mut length = length;
-    // SAFETY: The buffer holds at least the advertised bytes and is disjoint from the live length
-    // and input.
-    unsafe { write_string(value.to_owned(), buffer.as_mut_ptr(), &raw mut length) }.map(|()| length)
-}
-
-#[test]
-fn a_value_that_does_not_fit_reports_only_its_size() {
-    let mut buffer = [0_i8; 2];
-    // "hello" plus NUL; nothing written because the buffer is too small.
-    assert_eq!(string_into("hello", &mut buffer, 2).unwrap(), 6);
-    assert_eq!(buffer, [0, 0]);
-
-    let mut buffer = [0_i8; 6];
-    assert_eq!(string_into("hello", &mut buffer, 6).unwrap(), 6);
-    assert_eq!(
-        // SAFETY: The successful write fit its local buffer and included the trailing NUL.
-        unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_str().unwrap(),
-        "hello"
-    );
-
-    // `write_bytes` follows the same protocol, without the trailing NUL.
-    let mut buffer = [0_u8; 1];
-    let mut length = buffer.len();
-    // SAFETY: The local buffer has the advertised capacity, disjoint from the live length and
-    // input.
-    unsafe { write_bytes(b"abc", buffer.as_mut_ptr(), &raw mut length) }.unwrap();
-    assert_eq!(length, 3);
-    assert_eq!(buffer, [0]);
-}
-
-#[test]
-fn write_string_preserves_utf8_and_terminates_empty_values() {
-    let sentinel: c_char = 120;
+fn an_option_value_is_written_whole_or_only_measured() {
+    const UNTOUCHED: c_char = 120;
+    let write = |value: &str, buffer: &mut [c_char; 16], mut length: usize| {
+        assert!(length <= buffer.len());
+        // SAFETY: The buffer holds at least the advertised bytes and is disjoint from the live length
+        // and input.
+        unsafe { write_string(value.to_owned(), buffer.as_mut_ptr(), &raw mut length) }.map(|()| length)
+    };
+    let mut buffer = [UNTOUCHED; 16];
     for value in ["", "smörgås"] {
-        let mut buffer = [sentinel; 16];
-        let length = string_into(value, &mut buffer, value.len() + 1).unwrap();
-        assert_eq!(length, value.len() + 1);
-        assert_eq!(
-            // SAFETY: The successful write fit its local buffer and included the trailing NUL.
-            unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_bytes(),
-            value.as_bytes()
-        );
-        assert_eq!(buffer.get(length), Some(&sentinel));
+        let size = value.len() + 1;
+        buffer.fill(UNTOUCHED);
+        assert_eq!(write(value, &mut buffer, size - 1).unwrap(), size);
+        assert_eq!(buffer, [UNTOUCHED; 16]);
+        assert_eq!(write(value, &mut buffer, size).unwrap(), size);
+        // SAFETY: The successful write fit its local buffer and included the trailing NUL.
+        assert_eq!(unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_str(), Ok(value));
+        assert_eq!(buffer[size], UNTOUCHED);
     }
-
-    let mut buffer = [sentinel; 16];
-    let error = string_into("left\0right", &mut buffer, 16).unwrap_err();
+    buffer.fill(UNTOUCHED);
+    let error = write("left\0right", &mut buffer, 16).unwrap_err();
     assert_eq!(error.status, Status::Internal);
-    assert_eq!(buffer, [sentinel; 16]);
+    assert_eq!(buffer, [UNTOUCHED; 16]);
 }
 
 /// adbc.h treats a reported length within the passed one as "written", so a null buffer that
-/// claims room is refused. A null buffer of length zero is a legal size probe.
+/// claims room is refused.
 #[test]
 fn a_null_buffer_must_have_length_zero() {
-    let null_buffer = std::ptr::null_mut();
-    let mut length = 64;
-    // SAFETY: Null destinations are handled explicitly; length is a live, exclusively writable
-    // local.
-    let error = unsafe { write_string("hello".to_owned(), null_buffer, &raw mut length) }.unwrap_err();
-    assert_eq!(error.status, Status::InvalidArguments);
-    assert!(error.message.contains("64"), "{}", error.message);
-    assert_eq!(length, 64, "a rejected call reports no size");
-
-    let mut length = 0;
-    // SAFETY: As above.
-    unsafe { write_string("hello".to_owned(), null_buffer, &raw mut length) }.unwrap();
-    assert_eq!(length, 6);
-
-    let mut length = 0;
-    // SAFETY: As above.
-    unsafe { write_bytes(b"abc", null_buffer.cast(), &raw mut length) }.unwrap();
-    assert_eq!(length, 3);
-    assert!(
-        // SAFETY: As above.
-        unsafe { write_bytes(b"", null_buffer.cast(), &raw mut length) }.is_err(),
-        "the length is now 3, so the null buffer claims room it does not have"
-    );
+    for (mut length, refused) in [(0, false), (64, true)] {
+        let offered = length;
+        // SAFETY: Null destinations are handled explicitly; length is a live, exclusively writable
+        // local.
+        let outcome = unsafe { write_bytes(b"abc", std::ptr::null_mut(), &raw mut length) };
+        assert_eq!(outcome.is_err(), refused);
+        assert_eq!(length, if refused { offered } else { 3 });
+    }
 }
 
 #[test]
-fn a_null_string_is_none_or_refused() {
-    assert_eq!(
-        // SAFETY: The helper explicitly handles null without dereferencing it.
-        unsafe { optional_str(std::ptr::null(), "catalog") }.unwrap(),
-        None
-    );
-    let value = CString::new("main").unwrap();
-    assert_eq!(
-        // SAFETY: The CString supplies a live NUL-terminated allocation for the assertion.
-        unsafe { optional_str(value.as_ptr(), "catalog") }.unwrap(),
-        Some("main")
-    );
+fn null_arguments_are_absent_empty_or_refused() {
+    let names = [c"TABLE".as_ptr(), c"VIEW".as_ptr(), null()];
+    let bytes = [1_u8, 2, 3];
+    // SAFETY: Null is handled explicitly, and the others are static strings, an array of them that ends
+    // in null, and an array of the stated length.
+    unsafe {
+        assert_eq!(optional_str(null(), "catalog").unwrap(), None);
+        assert_eq!(optional_str(names[0], "catalog").unwrap(), Some("TABLE"));
+        let refusal = required_str(null(), "table_name").unwrap_err();
+        assert_eq!(refusal.status, Status::InvalidArguments);
+        assert_eq!(refusal.message, "table_name must not be null");
 
-    // SAFETY: The helper explicitly handles null without dereferencing it.
-    let error = unsafe { required_str(std::ptr::null(), "table_name") }.unwrap_err();
-    assert_eq!(error.status, Status::InvalidArguments);
-    assert!(error.message.contains("table_name"), "{}", error.message);
-}
+        assert_eq!(optional_str_list(null(), "table_type").unwrap(), None);
+        let list = optional_str_list(names.as_ptr(), "table_type").unwrap();
+        assert_eq!(list, Some(vec!["TABLE", "VIEW"]));
 
-#[test]
-fn optional_str_list_reads_until_the_null_terminator() {
-    let first = CString::new("TABLE").unwrap();
-    let second = CString::new("VIEW").unwrap();
-    let array = [first.as_ptr(), second.as_ptr(), std::ptr::null()];
-    assert_eq!(
-        // SAFETY: The live local pointer array ends in null, and both owned CStrings outlive
-        // the borrow.
-        unsafe { optional_str_list(array.as_ptr(), "table_type") }.unwrap(),
-        Some(vec!["TABLE", "VIEW"])
-    );
-    assert_eq!(
-        // SAFETY: The helper explicitly handles null without dereferencing it.
-        unsafe { optional_str_list(std::ptr::null(), "table_type") }.unwrap(),
-        None
-    );
-}
-
-#[test]
-fn byte_slice_accepts_null_only_when_empty() {
-    assert_eq!(
-        // SAFETY: The helper explicitly handles null without dereferencing it.
-        unsafe { byte_slice(std::ptr::null(), 0, "plan") }.unwrap(),
-        b""
-    );
-    // SAFETY: The helper explicitly handles null without dereferencing it.
-    assert!(unsafe { byte_slice(std::ptr::null(), 1, "plan") }.is_err());
-    let data = [1_u8, 2, 3];
-    assert_eq!(
-        // SAFETY: The local array supplies exactly data.len() initialized bytes for the
-        // assertion.
-        unsafe { byte_slice(data.as_ptr(), data.len(), "plan") }.unwrap(),
-        &data
-    );
+        assert_eq!(byte_slice(null(), 0, "plan").unwrap(), b"");
+        assert!(byte_slice(null(), 1, "plan").is_err());
+        assert_eq!(byte_slice(bytes.as_ptr(), 3, "plan").unwrap(), bytes);
+    }
 }

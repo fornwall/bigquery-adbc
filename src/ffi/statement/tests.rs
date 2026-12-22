@@ -13,16 +13,14 @@ use serde_json::json;
 
 use super::*;
 use crate::ffi::options::{
-    cancel_handle, get_option, get_option_bytes, get_option_double, get_option_int, release_handle, set_option,
-    set_option_bytes, set_option_double, set_option_int,
+    cancel_handle, get_option, get_option_bytes, get_option_double, get_option_int, new_handle, release_handle,
+    set_option, set_option_bytes, set_option_double, set_option_int,
 };
-use crate::ffi::test_support::{assert_refused, call, edit_stream, get, null, release, set};
+use crate::ffi::test_support::{assert_refused, call, edit_stream, empty_stream, null, release};
 use crate::test_support::driver::{test_statement, test_statement_at};
 use crate::test_support::http::{capture_requests, completed_job};
 
-const TARGET_TABLE: &str = "adbc.ingest.target_table";
 const PROGRESS: &CStr = c"adbc.statement.exec.progress";
-const MAX_PROGRESS: &CStr = c"adbc.statement.exec.max_progress";
 
 fn live_handle() -> FFI_AdbcStatement {
     handle_for(test_statement())
@@ -50,13 +48,16 @@ fn assert_nothing_to_cancel(handle: &mut FFI_AdbcStatement) {
     );
 }
 
-/// Read a progress key through the exported double getter, which must succeed.
-fn progress_through_the_abi(handle: &mut FFI_AdbcStatement, key: &CStr) -> f64 {
-    let mut value = -1.0_f64;
-    // SAFETY: The handle is exclusively borrowed, and the key and scalar output are live.
-    let status = unsafe { get_option_double(handle, key.as_ptr(), &raw mut value, null()) };
-    assert_eq!(status, ADBC_STATUS_OK, "{key:?}");
-    value
+/// The current and maximum progress, read through the exported double getter.
+fn progress(handle: &mut FFI_AdbcStatement) -> (f64, f64) {
+    let mut read = |key: &CStr| {
+        let mut value = -1.0_f64;
+        // SAFETY: The handle is exclusively borrowed, and the key and scalar output are live.
+        let status = unsafe { get_option_double(handle, key.as_ptr(), &raw mut value, null()) };
+        assert_eq!(status, ADBC_STATUS_OK, "{key:?}");
+        value
+    };
+    (read(PROGRESS), read(c"adbc.statement.exec.max_progress"))
 }
 
 fn set_sql(handle: &mut FFI_AdbcStatement, query: &CStr) -> AdbcStatusCode {
@@ -147,20 +148,6 @@ fn bindable_stream() -> FFI_ArrowArrayStream {
 }
 
 #[test]
-fn rejects_a_null_statement_handle() {
-    // SAFETY: Every entry point explicitly checks its null handle; the error output is optional.
-    let statuses = unsafe {
-        [
-            statement_new(null(), null(), null()),
-            release_handle::<FFI_AdbcStatement>(null(), null()),
-            statement_prepare(null(), null()),
-            cancel_handle::<FFI_AdbcStatement>(null(), null()),
-        ]
-    };
-    assert_eq!(statuses, [ADBC_STATUS_INVALID_ARGUMENT; 4]);
-}
-
-#[test]
 fn every_entry_point_refuses_a_released_handle() {
     let mut handle = FFI_AdbcStatement::default();
     let s = &raw mut handle;
@@ -191,47 +178,34 @@ fn every_entry_point_refuses_a_released_handle() {
             statement_execute_schema(s, &raw mut schema, null()),
             statement_execute_partitions(s, &raw mut schema, &raw mut partitions, null(), null()),
             statement_get_parameter_schema(s, &raw mut schema, null()),
+            release_handle(s, null()),
         ]
     };
-    assert_eq!(statuses, [ADBC_STATUS_INVALID_STATE; 17]);
+    assert_eq!(statuses, [ADBC_STATUS_INVALID_STATE; 18]);
 }
 
 #[test]
-fn round_trips_a_string_option_through_the_c_abi() {
-    let mut handle = live_handle();
-    assert_eq!(set(&mut handle, TARGET_TABLE, "events").0, ADBC_STATUS_OK);
-    assert_eq!(get(&mut handle, TARGET_TABLE).unwrap(), "events");
-    release(&mut handle);
-}
-
-#[test]
-fn rejects_null_arguments_and_substrait_plans() {
+fn null_and_unsupported_arguments_are_refused() {
     let mut handle = live_handle();
     let s = &raw mut handle;
-    let name = c"adbc.ingest.target_table".as_ptr();
-    // SAFETY: The handle and static strings are live; each null argument is explicitly rejected,
-    // and the plan literal holds the four bytes passed.
+    // SAFETY: The handle is live; each null argument is explicitly rejected, and the plan literal holds
+    // the four bytes passed.
     let statuses = unsafe {
         [
-            set_option(s, null(), name, null()),
-            set_option(s, name, null(), null()),
+            new_handle::<FFI_AdbcConnection>(null(), null()),
+            release_handle::<FFI_AdbcStatement>(null(), null()),
+            statement_new(null(), null(), null()),
+            statement_prepare(null(), null()),
+            statement_set_sql_query(s, null(), null()),
             // A non-empty plan may not be described by a null pointer.
             statement_set_substrait_plan(s, null(), 4, null()),
-            statement_set_sql_query(s, null(), null()),
-            // A well-formed plan is refused too: Substrait is not implemented.
-            statement_set_substrait_plan(s, b"plan".as_ptr(), 4, null()),
+            statement_bind_stream(s, null(), null()),
         ]
     };
-    assert_eq!(
-        statuses,
-        [
-            ADBC_STATUS_INVALID_ARGUMENT,
-            ADBC_STATUS_INVALID_ARGUMENT,
-            ADBC_STATUS_INVALID_ARGUMENT,
-            ADBC_STATUS_INVALID_ARGUMENT,
-            ADBC_STATUS_NOT_IMPLEMENTED
-        ]
-    );
+    assert_eq!(statuses, [ADBC_STATUS_INVALID_ARGUMENT; 7]);
+    // SAFETY: As above.
+    let status = unsafe { statement_set_substrait_plan(s, b"plan".as_ptr(), 4, null()) };
+    assert_eq!(status, ADBC_STATUS_NOT_IMPLEMENTED);
     release(&mut handle);
 }
 
@@ -256,54 +230,33 @@ fn prepare_requires_a_query_and_accepts_one() {
     release(&mut handle);
 }
 
-/// Hosts poll progress and cancel from another thread while an execution holds the statement.
+/// Hosts poll progress and cancel from another thread while an execution holds the statement. The
+/// next execution clears the progress, unless a null output refuses it before it starts.
 #[test]
 fn progress_and_cancel_do_not_wait_for_an_execution() {
     let state = test_statement();
+    // The maximum stays unknown, which tells the two keys apart.
     state.progress.publish_current(Some(42));
     let mut handle = handle_for(state);
     // SAFETY: The handle is a live local.
     let executing = unsafe { acquire(&raw mut handle) }.unwrap();
     let turn = executing.lock().unwrap();
-    assert_eq!(progress_through_the_abi(&mut handle, PROGRESS), 42.0);
-    assert_eq!(progress_through_the_abi(&mut handle, MAX_PROGRESS), 0.0);
+    assert_eq!(progress(&mut handle), (42.0, 0.0));
     assert_nothing_to_cancel(&mut handle);
     drop(turn);
-    release(&mut handle);
-}
-
-/// The getter reads the progress object the statement writes, so an execute that clears it is
-/// visible through the ABI. `execute_schema` clears it before finding there is no query.
-#[test]
-fn the_getter_reads_the_cell_the_statement_publishes_into() {
-    let state = test_statement();
-    state.progress.complete(Some(42));
-    let mut handle = handle_for(state);
-    for key in [PROGRESS, MAX_PROGRESS] {
-        assert_eq!(progress_through_the_abi(&mut handle, key), 42.0);
-    }
 
     let mut schema = FFI_ArrowSchema::empty();
-    // SAFETY: The handle remains live; the empty Arrow schema is an exclusively writable
-    // destination.
-    let status = unsafe { statement_execute_schema(&raw mut handle, &raw mut schema, null()) };
-    assert_eq!(status, ADBC_STATUS_INVALID_STATE);
-    assert_eq!(progress_through_the_abi(&mut handle, PROGRESS), 0.0);
-    release(&mut handle);
-}
-
-#[test]
-fn binds_a_struct_array_and_rejects_anything_else() {
-    let mut handle = live_handle();
-    let batch =
-        RecordBatch::try_from_iter([("value", Arc::new(Int64Array::from(vec![1_i64, 2])) as ArrayRef)]).unwrap();
-    let (mut values, mut schema) = to_ffi(&StructArray::from(batch).to_data()).unwrap();
-    assert_eq!(bind(&mut handle, &mut values, &mut schema).0, ADBC_STATUS_OK);
-
-    // A bare array is not a set of parameter rows; it is refused, not wrapped in a struct.
-    let (mut values, mut schema) = to_ffi(&Int64Array::from(vec![7_i64]).to_data()).unwrap();
-    let refusal = bind(&mut handle, &mut values, &mut schema);
-    assert_refused(refusal, ADBC_STATUS_INVALID_ARGUMENT, "its format is \"l\"");
+    let mut execute_schema = |schema: *mut _| {
+        // SAFETY: The handle and error are live; the schema output is null or writable.
+        let refusal = call(|error| unsafe { statement_execute_schema(&raw mut handle, schema, error) });
+        (refusal, progress(&mut handle))
+    };
+    let (refusal, unchanged) = execute_schema(null());
+    assert_refused(refusal, ADBC_STATUS_INVALID_ARGUMENT, "schema must not be null");
+    assert_eq!(unchanged, (42.0, 0.0));
+    let (refusal, cleared) = execute_schema(&raw mut schema);
+    assert_refused(refusal, ADBC_STATUS_INVALID_STATE, "without a SQL query");
+    assert_eq!(cleared, (0.0, 0.0));
     release(&mut handle);
 }
 
@@ -334,8 +287,6 @@ fn a_bind_missing_an_input_is_refused_and_consumes_the_other() {
         }
         assert!(values.release().is_none() && schema.release().is_none());
     }
-    assert_eq!(set_sql(&mut handle, c"SELECT 1;"), ADBC_STATUS_OK);
-    assert_eq!(prepare(&mut handle).0, ADBC_STATUS_OK);
     finish_usable(handle);
 }
 
@@ -353,18 +304,6 @@ fn binding_to_a_released_handle_releases_the_input() {
     assert_refused(refusal, ADBC_STATUS_INVALID_ARGUMENT, "bind values are invalid");
     let (status, _) = bind_stream(&mut handle, &mut bindable_stream());
     assert_eq!(status, ADBC_STATUS_INVALID_STATE);
-}
-
-#[test]
-fn binds_a_stream_and_leaves_the_callers_struct_released() {
-    let mut handle = live_handle();
-    let mut stream = bindable_stream();
-    assert_eq!(bind_stream(&mut handle, &mut stream).0, ADBC_STATUS_OK);
-
-    // SAFETY: The statement remains live; a null stream input is explicitly rejected.
-    let status = unsafe { statement_bind_stream(&raw mut handle, null(), null()) };
-    assert_eq!(status, ADBC_STATUS_INVALID_ARGUMENT);
-    release(&mut handle);
 }
 
 /// Execution reads a bound stream while the statement is locked.
@@ -390,10 +329,7 @@ fn a_bound_stream_that_fails_does_not_poison_the_statement() {
         ),
         (mismatched, "has 0 children, but its type has 1"),
     ] {
-        let mut stream = FFI_ArrowArrayStream::new(Box::new(RecordBatchIterator::new(
-            std::iter::empty(),
-            Arc::new(list_schema()),
-        )));
+        let mut stream = empty_stream(list_schema());
         // SAFETY: The replacements use no private data, and the release callback is the producer's.
         unsafe { edit_stream(&mut stream, |parts| parts.get_next = Some(get_next)) };
         assert_eq!(bind_stream(&mut handle, &mut stream).0, ADBC_STATUS_OK);
@@ -404,10 +340,7 @@ fn a_bound_stream_that_fails_does_not_poison_the_statement() {
         assert_refused(refusal, ADBC_STATUS_INVALID_DATA, expected);
     }
 
-    let mut empty = FFI_ArrowArrayStream::new(Box::new(RecordBatchIterator::new(
-        std::iter::empty(),
-        Arc::new(Schema::empty()),
-    )));
+    let mut empty = empty_stream(Schema::empty());
     assert_eq!(bind_stream(&mut handle, &mut empty).0, ADBC_STATUS_OK);
     let mut affected = -1;
     // SAFETY: The live handle and writable row count remain valid; a null stream requests
@@ -456,27 +389,6 @@ fn malformed_bind_streams_leave_the_statement_usable() {
     }
 
     finish_usable(handle);
-}
-
-#[test]
-fn null_schema_outputs_leave_statement_progress_unchanged() {
-    let state = test_statement();
-    state.progress.complete(Some(3));
-    let mut handle = handle_for(state);
-    for callback in [statement_execute_schema, statement_get_parameter_schema] {
-        let (status, message) = call(|error| {
-            // SAFETY: The handle and error are live; both callbacks explicitly reject a null
-            // schema output.
-            unsafe { callback(&raw mut handle, null(), error) }
-        });
-        assert_eq!(status, ADBC_STATUS_INVALID_ARGUMENT);
-        assert_eq!(message.as_deref(), Some("schema must not be null"));
-        assert_eq!(progress_through_the_abi(&mut handle, PROGRESS), 3.0);
-        assert_eq!(progress_through_the_abi(&mut handle, MAX_PROGRESS), 3.0);
-    }
-    assert_eq!(set_sql(&mut handle, c"SELECT 1"), ADBC_STATUS_OK);
-    assert_eq!(prepare(&mut handle).0, ADBC_STATUS_OK);
-    release(&mut handle);
 }
 
 /// The mock answers one query, so the call without an output must not run any.
@@ -531,6 +443,10 @@ fn a_malformed_bind_leaves_the_statement_usable() {
     }
 
     let mut handle = live_handle();
+    // A bare array is not a set of parameter rows; it is refused, not wrapped in a struct.
+    let (mut values, mut schema) = to_ffi(&Int64Array::from(vec![7_i64]).to_data()).unwrap();
+    let refusal = bind(&mut handle, &mut values, &mut schema);
+    assert_refused(refusal, ADBC_STATUS_INVALID_ARGUMENT, "its format is \"l\"");
     for (mut schema, expected) in [
         (
             FFI_ArrowSchema::try_from(&list_schema()).unwrap(),

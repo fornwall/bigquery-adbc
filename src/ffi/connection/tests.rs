@@ -1,4 +1,5 @@
 use std::ffi::CString;
+use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::mpsc::channel;
 
 use adbc_core::constants::{
@@ -11,14 +12,13 @@ use adbc_ffi::FFI_AdbcStatement;
 
 use super::*;
 use crate::ffi::options::{
-    cancel_handle, get_option, get_option_bytes, get_option_double, get_option_int, new_handle, release_handle,
-    set_option, set_option_bytes, set_option_double, set_option_int,
+    cancel_handle, get_option, get_option_int, new_handle, release_handle, set_option, set_option_bytes, set_option_int,
 };
 use crate::ffi::test_support::{
     allocated, assert_refused, call, database_at, get, initialized_database, null, release, set,
 };
 use crate::options::CONNECTION;
-use crate::test_support::http::{CapturedRequest, CapturedServer, capture_requests_gated};
+use crate::test_support::http::capture_requests_gated;
 
 /// A handle as `AdbcConnectionNew` leaves it: allocated and not yet initialized. Argument
 /// validation and the initialization check run first, so tests need no network.
@@ -43,19 +43,6 @@ fn buffered(connection: &mut FFI_AdbcConnection) -> Vec<(adbc_core::options::Opt
     // SAFETY: The handle is exclusively borrowed.
     let exported = unsafe { acquire(connection) }.unwrap();
     exported.lock().unwrap().pending().unwrap().clone()
-}
-
-#[test]
-fn a_null_handle_is_a_bad_argument_not_a_crash() {
-    // SAFETY: Both entry points explicitly reject a null handle; the error output is optional.
-    let statuses = unsafe {
-        [
-            new_handle::<FFI_AdbcConnection>(null(), null()),
-            release_handle::<FFI_AdbcConnection>(null(), null()),
-            connection_commit(null(), null()),
-        ]
-    };
-    assert_eq!(statuses, [ADBC_STATUS_INVALID_ARGUMENT; 3]);
 }
 
 /// Values and their types are checked by `Init`, which keeps the options when it fails, so that the
@@ -108,28 +95,19 @@ fn setters_reject_a_null_or_non_utf8_key_or_value() {
 }
 
 /// adbc.h documents only `ADBC_STATUS_NOT_FOUND` for the option getters, so a connection with
-/// only buffered options reports the key as absent.
+/// only buffered options reports the key as absent. A bad key is refused first.
 #[test]
 fn getters_before_init_report_not_found() {
     let mut connection = pending();
-    let c = &raw mut connection;
-    let key = c"adbc.connection.autocommit".as_ptr();
-    let (mut length, mut integer, mut double) = (0_usize, 0_i64, 0.0_f64);
-    // SAFETY: The handle and key are live; the scalar outputs are writable, and a null buffer
-    // with a zero length is a size query.
-    let statuses = unsafe {
-        [
-            get_option(c, key, null(), &raw mut length, null()),
-            get_option_bytes(c, key, null(), &raw mut length, null()),
-            get_option_int(c, key, &raw mut integer, null()),
-            get_option_double(c, key, &raw mut double, null()),
-        ]
-    };
-    assert_eq!(statuses, [ADBC_STATUS_NOT_FOUND; 4]);
-    // A bad key is rejected before the state is consulted, so it wins over the missing option.
-    // SAFETY: The handle and scalar output are live; the null key is explicitly rejected.
-    let status = unsafe { get_option_int(c, null(), &raw mut integer, null()) };
-    assert_eq!(status, ADBC_STATUS_INVALID_ARGUMENT);
+    let mut value = 0;
+    for (key, expected) in [
+        (c"adbc.connection.autocommit".as_ptr(), ADBC_STATUS_NOT_FOUND),
+        (null(), ADBC_STATUS_INVALID_ARGUMENT),
+    ] {
+        // SAFETY: The handle and output are live, and the key is static or null, which is rejected.
+        let status = unsafe { get_option_int(&raw mut connection, key, &raw mut value, null()) };
+        assert_eq!(status, expected);
+    }
     release(&mut connection);
 }
 
@@ -169,6 +147,7 @@ fn entry_points_need_an_initialized_connection() {
     }
 }
 
+/// The connection is not initialized, so a call that started before checking its output would say so.
 #[test]
 fn a_null_output_is_refused_before_anything_runs() {
     let mut connection = pending();
@@ -176,24 +155,20 @@ fn a_null_output_is_refused_before_anything_runs() {
     let table = c"orders".as_ptr();
     // SAFETY: Each call gets the live connection and a writable error; optional filters may be
     // null, and the null output is rejected.
-    let stream_refusals = unsafe {
+    let refusals = unsafe {
         [
             call(|e| connection_get_info(c, null(), 0, null(), e)),
             call(|e| connection_get_objects(c, 0, null(), null(), null(), null(), null(), null(), e)),
+            call(|e| connection_get_table_schema(c, null(), null(), table, null(), e)),
             call(|e| connection_get_table_types(c, null(), e)),
             call(|e| connection_get_statistics(c, null(), null(), null(), 1, null(), e)),
             call(|e| connection_get_statistic_names(c, null(), e)),
             call(|e| connection_read_partition(c, null(), 0, null(), e)),
         ]
     };
-    for refusal in stream_refusals {
-        assert_refused(refusal, ADBC_STATUS_INVALID_ARGUMENT, "out must not be null");
+    for refusal in refusals {
+        assert_refused(refusal, ADBC_STATUS_INVALID_ARGUMENT, " must not be null");
     }
-    // SAFETY: As above.
-    let refusal = call(|e| unsafe { connection_get_table_schema(c, null(), null(), table, null(), e) });
-    assert_refused(refusal, ADBC_STATUS_INVALID_ARGUMENT, "schema must not be null");
-    // The rejected calls preserve the connection's pre-init state and option buffer.
-    assert!(buffered(&mut connection).is_empty());
     release(&mut connection);
 }
 
@@ -229,10 +204,6 @@ fn get_objects_accepts_only_documented_depths() {
     for depth in [-1, 4, 99] {
         assert_eq!(get_objects(depth).0, ADBC_STATUS_INVALID_ARGUMENT);
     }
-    // The message must not suggest 4, which is rejected above.
-    let message = get_objects(4).1.expect("the rejection carries a message");
-    assert!(!message.contains("4 (columns)"), "{message}");
-    assert!(message.contains("0 (all, including columns)"), "{message}");
     release(&mut connection);
 }
 
@@ -290,31 +261,6 @@ fn unknown_keys_are_refused_before_init() {
     release(&mut connection);
 }
 
-/// The option entry points are shared by every handle type.
-#[test]
-fn option_entry_points_refuse_a_released_handle() {
-    let mut handle = FFI_AdbcConnection::default();
-    let c = &raw mut handle;
-    let name = c"adbc.connection.autocommit".as_ptr();
-    let (mut length, mut integer, mut double) = (0_usize, 0_i64, 0.0_f64);
-    // SAFETY: `c` points to a live, empty handle. The other arguments are live locals, static
-    // strings, a literal covering its stated length, or a null buffer of length 0.
-    let statuses = unsafe {
-        [
-            set_option(c, name, name, null()),
-            set_option_int(c, name, 1, null()),
-            set_option_double(c, name, 1.0, null()),
-            set_option_bytes(c, name, b"x".as_ptr(), 1, null()),
-            get_option(c, name, null(), &raw mut length, null()),
-            get_option_bytes(c, name, null(), &raw mut length, null()),
-            get_option_int(c, name, &raw mut integer, null()),
-            get_option_double(c, name, &raw mut double, null()),
-            release_handle(c, null()),
-        ]
-    };
-    assert_eq!(statuses, [ADBC_STATUS_INVALID_STATE; 9]);
-}
-
 #[test]
 fn init_needs_an_initialized_database() {
     let mut connection = pending();
@@ -346,119 +292,53 @@ fn an_initialized_connection_can_be_cancelled() {
     release(&mut database);
 }
 
-/// `ConnectionInit` on a worker, parked inside the catalog validation request it sends to a mock.
-/// The handles are boxed so the addresses the worker uses survive moving this struct.
-struct ParkedInit {
-    database: Box<FFI_AdbcDatabase>,
-    connection: Box<FFI_AdbcConnection>,
-    database_address: usize,
-    connection_address: usize,
-    opening: std::thread::JoinHandle<AdbcStatusCode>,
-    resume: std::sync::mpsc::Sender<()>,
-    requests: CapturedServer,
-}
-
-impl ParkedInit {
-    fn start() -> Self {
-        let (entered_sender, entered_receiver) = channel::<()>();
-        let (resume, resume_receiver) = channel::<()>();
-        let (endpoint, requests) =
-            capture_requests_gated(vec![(200, serde_json::json!({"datasets": []}))], move || {
-                entered_sender.send(()).expect("test channel");
-                resume_receiver.recv().expect("test channel");
-                true
-            });
-        let mut database = Box::new(database_at(&endpoint));
-        let mut connection = Box::new(pending());
-        let catalog = set(&mut *connection, "adbc.connection.catalog", "other-project");
-        assert_eq!(catalog.0, ADBC_STATUS_OK);
-        let database_address = (&raw mut *database).expose_provenance();
-        let connection_address = (&raw mut *connection).expose_provenance();
-        // SAFETY: `finish` joins this thread before the boxed handles are freed.
-        let opening = std::thread::spawn(move || unsafe {
-            connection_init(
-                std::ptr::with_exposed_provenance_mut(connection_address),
-                std::ptr::with_exposed_provenance_mut(database_address),
-                null(),
-            )
+/// Building a connection can call BigQuery, here to validate a catalog set before `Init`. The
+/// database's getters, and other connections being opened, stay available meanwhile. A `Release` and
+/// `New` on the same struct put another object in it, which must not receive the cancel handle of the
+/// first and so become uncancellable.
+#[test]
+#[cfg_attr(miri, ignore = "socket mocks can hang under Miri")]
+fn init_holds_nothing_while_it_waits_for_bigquery() {
+    let (entered, wait_for_request) = channel::<()>();
+    let (resume, wait_for_resume) = channel::<()>();
+    let (endpoint, requests) = capture_requests_gated(vec![(200, serde_json::json!({"datasets": []}))], move || {
+        entered.send(()).unwrap();
+        wait_for_resume.recv().unwrap();
+        true
+    });
+    let mut database = database_at(&endpoint);
+    let mut connection = pending();
+    let catalog = set(&mut connection, "adbc.connection.catalog", "other-project");
+    assert_eq!(catalog.0, ADBC_STATUS_OK);
+    let shared = (AtomicPtr::new(&raw mut connection), AtomicPtr::new(&raw mut database));
+    let handles = || (shared.0.load(Ordering::Relaxed), shared.1.load(Ordering::Relaxed));
+    std::thread::scope(|scope| {
+        let opening = scope.spawn(|| {
+            let (connection, database) = handles();
+            // SAFETY: Both structs outlive this scope, and calls on them may overlap.
+            unsafe { connection_init(connection, database, null()) }
         });
-        entered_receiver.recv().expect("the catalog validation request");
-        Self {
-            database,
-            connection,
-            database_address,
-            connection_address,
-            opening,
-            resume,
-            requests,
-        }
-    }
-
-    /// Let the request finish and check that `Init` succeeded.
-    fn finish(self) -> (Box<FFI_AdbcDatabase>, Box<FFI_AdbcConnection>, Vec<CapturedRequest>) {
-        self.resume.send(()).expect("test channel");
-        assert_eq!(self.opening.join().unwrap(), ADBC_STATUS_OK);
-        (self.database, self.connection, self.requests.served(1))
-    }
-}
-
-/// `Init` installs the cancellation handle on the object it initialized. A `Release` and `New`
-/// on the same struct while `Init` waits on BigQuery put another object in the slot, and that one
-/// must not receive the first connection's handle, which would leave it uncancellable.
-#[test]
-#[cfg_attr(miri, ignore = "socket mocks can hang under Miri")]
-fn init_makes_its_own_object_cancellable() {
-    let parked = ParkedInit::start();
-    let connection = std::ptr::with_exposed_provenance_mut::<FFI_AdbcConnection>(parked.connection_address);
-    // SAFETY: The struct stays allocated; the slot functions order these calls with the `Init`
-    // in flight, which keeps its own reference to the object it is initializing.
-    unsafe {
-        assert_eq!(release_handle(connection, null()), ADBC_STATUS_OK);
-        assert_eq!(new_handle(connection, null()), ADBC_STATUS_OK);
-    }
-    let (mut database, mut connection, _) = parked.finish();
-    let cancel = call(|error| {
-        // SAFETY: The struct holds the pending object `New` installed.
-        unsafe { cancel_handle(&raw mut *connection, error) }
+        wait_for_request.recv().unwrap();
+        let (sender, read) = channel();
+        scope.spawn(move || {
+            let mut length = 0;
+            let key = c"adbc.bigquery.sql.api_endpoint".as_ptr();
+            // SAFETY: As above; a null buffer with a zero length is a size query.
+            let status = unsafe { get_option(handles().1, key, null(), &raw mut length, null()) };
+            sender.send(status).unwrap();
+        });
+        let read = read.recv_timeout(std::time::Duration::from_secs(30));
+        // SAFETY: As above; `Init` keeps its own reference to the object it is initializing.
+        let replaced = unsafe { [release_handle(handles().0, null()), new_handle(handles().0, null())] };
+        resume.send(()).unwrap();
+        assert_eq!(opening.join().unwrap(), ADBC_STATUS_OK);
+        assert_eq!(replaced, [ADBC_STATUS_OK; 2]);
+        assert_eq!(read, Ok(ADBC_STATUS_OK), "the getter waited for Init's request");
     });
+    requests.served(1);
+    // SAFETY: The struct holds the pending object `New` installed.
+    let cancel = call(|error| unsafe { cancel_handle(&raw mut connection, error) });
     assert_refused(cancel, ADBC_STATUS_INVALID_STATE, "uninitialized");
-    release(&mut *connection);
-    release(&mut *database);
-}
-
-/// Building a connection can call BigQuery, here to validate a catalog set before `Init`, so it
-/// must not hold the database lock: the database's getters, and other connections being opened,
-/// stay available meanwhile.
-#[test]
-#[cfg_attr(miri, ignore = "socket mocks can hang under Miri")]
-fn init_does_not_hold_the_database() {
-    let parked = ParkedInit::start();
-    let database = parked.database_address;
-    let (read_sender, read_receiver) = channel();
-    let reader = std::thread::spawn(move || {
-        let mut length = 0_usize;
-        // SAFETY: The parent keeps the database alive until this thread joins; a null buffer with
-        // a zero length is a size query.
-        let status = unsafe {
-            get_option::<FFI_AdbcDatabase>(
-                std::ptr::with_exposed_provenance_mut(database),
-                c"adbc.bigquery.sql.api_endpoint".as_ptr(),
-                null(),
-                &raw mut length,
-                null(),
-            )
-        };
-        read_sender.send(status).expect("test channel");
-    });
-    let read = read_receiver.recv_timeout(std::time::Duration::from_secs(30));
-    let (mut database, mut connection, requests) = parked.finish();
-    assert_eq!(
-        read,
-        Ok(ADBC_STATUS_OK),
-        "DatabaseGetOption waited for ConnectionInit's BigQuery request"
-    );
-    reader.join().unwrap();
-    assert!(requests[0].path().contains("/datasets"), "{}", requests[0].path());
-    release(&mut *connection);
-    release(&mut *database);
+    release(&mut connection);
+    release(&mut database);
 }

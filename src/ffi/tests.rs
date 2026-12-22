@@ -3,7 +3,7 @@ use adbc_core::constants::{
 };
 
 use super::*;
-use crate::ffi::test_support::{call, get, null};
+use crate::ffi::test_support::{assert_refused, call, get, null};
 
 /// Every function slot in the vtable, in header order: the words after `private_data`,
 /// `private_manager` and `release`. A null slot is a null pointer the host will call, so the
@@ -35,22 +35,15 @@ fn init_zeroed(version: c_int) -> (AdbcStatusCode, FFI_AdbcDriver, Option<String
     (status, unsafe { table.assume_init() }, message)
 }
 
-#[test]
-fn populates_a_1_1_0_vtable() {
-    let (status, table, _) = init_zeroed(ADBC_VERSION_1_1_0);
-    assert_eq!(status, ADBC_STATUS_OK);
-    for (index, slot) in slots(&table).iter().enumerate() {
-        assert!(!slot.is_null(), "slot {index} is a null the host would call");
-    }
-}
-
 /// A 1.0.0 caller gets every slot it knows about, and the tail is left alone.
 #[test]
-fn populates_every_slot_a_1_0_0_caller_can_see() {
-    let (status, table, _) = init_zeroed(ADBC_VERSION_1_0_0);
-    assert_eq!(status, ADBC_STATUS_OK);
-    for (index, slot) in slots(&table).iter().enumerate() {
-        assert_eq!(!slot.is_null(), index < PREFIX_SLOTS, "slot {index}");
+fn populates_every_slot_of_the_callers_version() {
+    for (version, seen) in [(ADBC_VERSION_1_0_0, PREFIX_SLOTS), (ADBC_VERSION_1_1_0, usize::MAX)] {
+        let (status, table, _) = init_zeroed(version);
+        assert_eq!(status, ADBC_STATUS_OK);
+        for (index, slot) in slots(&table).iter().enumerate() {
+            assert_eq!(!slot.is_null(), index < seen, "slot {index} of {version}");
+        }
     }
 }
 
@@ -110,11 +103,11 @@ fn a_1_0_0_vtable_needs_only_its_prefix() {
     // SAFETY: Successful init initialized release within the allocated prefix; field access creates
     // no full-table reference.
     let release = unsafe { (*driver).release }.unwrap();
-    // SAFETY: The initialized callback accesses only the allocated prefix, and no driver handles
-    // were created.
-    assert_eq!(unsafe { release(driver, null()) }, ADBC_STATUS_OK);
-    // SAFETY: Release leaves this prefix field initialized; the allocation remains live.
-    assert!(unsafe { (*driver).release }.is_none());
+    // SAFETY: The initialized callback accesses only the allocated prefix, which stays live, and
+    // checks for a released driver.
+    let [first, second] = [(), ()].map(|()| call(|error| unsafe { release(driver, error) }));
+    assert_eq!(first, (ADBC_STATUS_OK, None));
+    assert_refused(second, ADBC_STATUS_INVALID_STATE, "driver is already released");
     // SAFETY: This pointer was allocated with exactly `layout` and is no longer used after
     // deallocation.
     unsafe { std::alloc::dealloc(driver.cast(), layout) };
@@ -123,59 +116,17 @@ fn a_1_0_0_vtable_needs_only_its_prefix() {
 /// adbc.h tells a caller to retry at another revision on `NOT_IMPLEMENTED`, so an unknown version
 /// must not be reported as a bad argument.
 #[test]
-fn rejects_an_unknown_version_as_not_implemented() {
+fn rejects_an_unknown_version_and_a_null_vtable() {
     let (status, _, message) = init_zeroed(999);
-    assert_eq!(status, ADBC_STATUS_NOT_IMPLEMENTED);
-    let message = message.unwrap();
-    assert!(message.contains("unsupported ADBC version 999"), "{message}");
+    assert_refused(
+        (status, message),
+        ADBC_STATUS_NOT_IMPLEMENTED,
+        "unsupported ADBC version 999",
+    );
+    // SAFETY: Init explicitly rejects a null table; the error destination is fresh.
+    let refusal = call(|error| unsafe { AdbcDriverInit(ADBC_VERSION_1_1_0, null(), error) });
+    assert_refused(refusal, ADBC_STATUS_INVALID_ARGUMENT, "driver must not be null");
 }
-
-#[test]
-fn rejects_a_null_vtable() {
-    let refusal = call(|error| {
-        // SAFETY: Init explicitly rejects a null table; the error destination is fresh.
-        unsafe { AdbcDriverBigqueryInit(ADBC_VERSION_1_1_0, null(), error) }
-    });
-    let expected = Some("driver must not be null".to_owned());
-    assert_eq!(refusal, (ADBC_STATUS_INVALID_ARGUMENT, expected));
-}
-
-#[test]
-fn releasing_the_driver_twice_reports_invalid_state() {
-    let (_, mut table, _) = init_zeroed(ADBC_VERSION_1_1_0);
-    let release = table.release.unwrap();
-    // SAFETY: The table owns the initialized callback and no database/connection handles were
-    // created.
-    assert_eq!(unsafe { release(&raw mut table, null()) }, ADBC_STATUS_OK);
-    // SAFETY: The table remains allocated with its release field cleared; this callback checks
-    // the released state. The error destination is fresh.
-    let refusal = call(|error| unsafe { release(&raw mut table, error) });
-    let expected = Some("driver is already released".to_owned());
-    assert_eq!(refusal, (ADBC_STATUS_INVALID_STATE, expected));
-}
-
-/// Set by the child of [`a_worker_may_need_tls_during_exit`] once its worker waits for the exit.
-#[cfg(all(target_os = "linux", not(miri)))]
-static WORKER_WAITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-#[cfg(all(target_os = "linux", not(miri)))]
-static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Runs after the destructors of default priority, AWS-LC's among them, as C's
-/// `__attribute__((destructor(101)))` would.
-// SAFETY: The section holds the pointers of functions without arguments that the C runtime calls
-// at exit, and this is one.
-#[cfg(all(target_os = "linux", not(miri)))]
-#[used]
-#[unsafe(link_section = ".fini_array.00101")]
-static LATE_DESTRUCTOR: extern "C" fn() = {
-    extern "C" fn late() {
-        if WORKER_WAITING.load(std::sync::atomic::Ordering::SeqCst) {
-            EXITING.store(true, std::sync::atomic::Ordering::SeqCst);
-            std::thread::sleep(std::time::Duration::from_millis(500));
-        }
-    }
-    late
-};
 
 /// A host can exit without releasing the driver, while a worker opens a TLS connection. Here the
 /// worker first draws randomness after AWS-LC's destructors have run, which must not abort the
@@ -183,8 +134,29 @@ static LATE_DESTRUCTOR: extern "C" fn() = {
 #[cfg(all(target_os = "linux", not(miri)))]
 #[test]
 fn a_worker_may_need_tls_during_exit() {
+    use std::sync::atomic::AtomicBool;
     use std::sync::atomic::Ordering::SeqCst;
+    use std::thread::sleep;
     use std::time::Duration;
+
+    /// Set by the child once its worker waits for the exit.
+    static WORKER_WAITING: AtomicBool = AtomicBool::new(false);
+    static EXITING: AtomicBool = AtomicBool::new(false);
+
+    extern "C" fn late() {
+        if WORKER_WAITING.load(SeqCst) {
+            EXITING.store(true, SeqCst);
+            sleep(Duration::from_millis(500));
+        }
+    }
+
+    /// Runs after the destructors of default priority, AWS-LC's among them, as C's
+    /// `__attribute__((destructor(101)))` would.
+    // SAFETY: The section holds the pointers of functions without arguments that the C runtime calls
+    // at exit, and this is one.
+    #[used]
+    #[unsafe(link_section = ".fini_array.00101")]
+    static LATE_DESTRUCTOR: extern "C" fn() = late;
 
     const CHILD: &str = "BIGQUERY_ADBC_TEST_EXIT_CHILD";
     if std::env::var_os(CHILD).is_some() {
@@ -192,13 +164,13 @@ fn a_worker_may_need_tls_during_exit() {
         runtime.spawn(async {
             WORKER_WAITING.store(true, SeqCst);
             while !EXITING.load(SeqCst) {
-                std::thread::sleep(Duration::from_millis(1));
+                sleep(Duration::from_millis(1));
             }
             let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
             provider.secure_random.fill(&mut [0; 16]).unwrap();
         });
         while !WORKER_WAITING.load(SeqCst) {
-            std::thread::sleep(Duration::from_millis(1));
+            sleep(Duration::from_millis(1));
         }
         #[expect(clippy::mem_forget, reason = "the host exits without releasing the driver")]
         std::mem::forget(runtime);
@@ -210,10 +182,5 @@ fn a_worker_may_need_tls_during_exit() {
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && stdout.contains("1 passed"),
-        "{}: {stdout}{}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert!(output.status.success() && stdout.contains("1 passed"), "{output:?}");
 }

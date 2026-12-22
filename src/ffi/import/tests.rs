@@ -7,10 +7,10 @@ use arrow_array::{
     RecordBatchIterator, StringArray, StringViewArray,
 };
 use arrow_buffer::{ArrowNativeType, Buffer, MutableBuffer, OffsetBuffer};
-use arrow_schema::{Field, Fields, UnionMode};
+use arrow_schema::{Field, FieldRef, Fields, UnionFields, UnionMode};
 
 use super::*;
-use crate::ffi::test_support::{edit_stream, null};
+use crate::ffi::test_support::{edit_stream, empty_stream, null};
 use crate::test_support::errors::assert_failure;
 
 /// An Arrow C array's fields, which `FFI_ArrowArray` keeps private, for [`import_edited`].
@@ -95,53 +95,33 @@ fn malformed_arrays_are_refused() {
     let size = "missing or negative buffer size";
     let malformed = "malformed array";
     let cases: [(&ArrayRef, Edit<'_>, &str); 25] = [
-        (&ints, &|column| column.length = -1, length),
-        (&ints, &|column| column.offset = -1, length),
-        (&ints, &|column| column.length = i64::MAX, length),
-        (&ints, &|column| column.length = 1, "has length smaller than expected"),
+        (&ints, &|c| c.length = -1, length),
+        (&ints, &|c| c.offset = -1, length),
+        (&ints, &|c| c.length = i64::MAX, length),
+        (&ints, &|c| c.length = 1, "has length smaller than expected"),
         // The size of this buffer in bits overflows.
-        (&ints, &|column| column.length = 1 << 58, malformed),
-        (
-            &ints,
-            &|column| column.n_buffers = -1,
-            "has -1 buffers, but its type has 2",
-        ),
-        (
-            &ints,
-            &|column| column.n_buffers = 1,
-            "has 1 buffers, but its type has 2",
-        ),
-        (
-            &ints,
-            &|column| column.n_buffers = 3,
-            "has 3 buffers, but its type has 2",
-        ),
-        (&views, &|column| column.n_buffers = -1, "has -1 buffers"),
-        (&views, &|column| column.n_buffers = 2, "has 2 buffers"),
-        (&ints, &|column| column.buffers = null(), malformed),
-        (&ints, &|column| column.set_buffer::<i64>(1, null()), "is null"),
+        (&ints, &|c| c.length = 1 << 58, malformed),
+        (&ints, &|c| c.n_buffers = -1, "-1 buffers, but its type has 2"),
+        (&ints, &|c| c.n_buffers = 1, "has 1 buffers"),
+        (&ints, &|c| c.n_buffers = 3, "has 3 buffers"),
+        (&views, &|c| c.n_buffers = -1, "has -1 buffers"),
+        (&views, &|c| c.n_buffers = 2, "has 2 buffers"),
+        (&ints, &|c| c.buffers = null(), malformed),
+        (&ints, &|c| c.set_buffer::<i64>(1, null()), "is null"),
         // Arrow would import these nulls as values.
-        (&ints, &|column| column.null_count = 1, "no validity bitmap"),
-        (&nullable, &|column| column.null_count = 3, "null_count"),
-        (&strings, &|column| column.set_buffer::<i32>(1, null()), "is null"),
-        (&strings, &|column| column.set_buffer(1, offsets.as_ptr()), size),
-        (
-            &large_strings,
-            &|column| column.set_buffer(1, large_offsets.as_ptr()),
-            size,
-        ),
-        (&views, &|column| column.set_buffer(3, view_lengths.as_ptr()), size),
-        (&views, &|column| column.set_buffer::<i64>(3, null()), size),
-        (&ints, &|column| column.n_children = -1, "has -1 children"),
-        (
-            &lists,
-            &|column| column.n_children = 0,
-            "has 0 children, but its type has 1",
-        ),
-        (&lists, &|column| column.children = null(), malformed),
-        (&dictionary, &|column| column.dictionary = null(), "dictionary"),
-        (&nested, &|column| column.child().length = -1, length),
-        (&dictionary, &|column| column.dictionary().length = -1, length),
+        (&ints, &|c| c.null_count = 1, "no validity bitmap"),
+        (&nullable, &|c| c.null_count = 3, "null_count"),
+        (&strings, &|c| c.set_buffer::<i32>(1, null()), "is null"),
+        (&strings, &|c| c.set_buffer(1, offsets.as_ptr()), size),
+        (&large_strings, &|c| c.set_buffer(1, large_offsets.as_ptr()), size),
+        (&views, &|c| c.set_buffer(3, view_lengths.as_ptr()), size),
+        (&views, &|c| c.set_buffer::<i64>(3, null()), size),
+        (&ints, &|c| c.n_children = -1, "has -1 children"),
+        (&lists, &|c| c.n_children = 0, "0 children, but its type has 1"),
+        (&lists, &|c| c.children = null(), malformed),
+        (&dictionary, &|c| c.dictionary = null(), "dictionary"),
+        (&nested, &|c| c.child().length = -1, length),
+        (&dictionary, &|c| c.dictionary().length = -1, length),
     ];
     for (index, (column, edit, expected)) in cases.into_iter().enumerate() {
         let failure = import_edited(column.clone(), edit).unwrap_err();
@@ -244,7 +224,7 @@ fn misaligned_buffers_are_imported() {
 #[test]
 fn every_layout_arrow_exports_is_imported() {
     use arrow_array::new_null_array;
-    use arrow_schema::{IntervalUnit, TimeUnit, UnionFields};
+    use arrow_schema::{IntervalUnit, TimeUnit};
 
     let item = || Arc::new(Field::new("item", DataType::Int32, true));
     let entries = Arc::new(Field::new_struct(
@@ -463,69 +443,38 @@ fn a_batch_at_the_nesting_limit_is_imported() {
     assert_eq!(import_edited(batch.column(0).clone(), &|_| ()), Ok(batch));
 }
 
-/// `inner` under one more level of the Arrow nesting type numbered `kind`.
-fn nest(kind: usize, inner: DataType) -> DataType {
-    let item = Arc::new(Field::new("item", inner.clone(), true));
-    match kind {
-        0 => DataType::Struct(vec![item].into()),
-        1 => DataType::List(item),
-        2 => DataType::LargeList(item),
-        3 => DataType::FixedSizeList(item, 1),
-        4 => DataType::ListView(item),
-        5 => DataType::LargeListView(item),
-        6 => DataType::Union(
-            arrow_schema::UnionFields::try_new([0], [item.as_ref().clone()]).unwrap(),
-            UnionMode::Sparse,
-        ),
-        7 => DataType::Dictionary(Box::new(DataType::Int32), Box::new(inner)),
-        8 => DataType::RunEndEncoded(Arc::new(Field::new("run_ends", DataType::Int32, false)), item),
-        // Two levels at once: the entries struct, then its key and value.
-        9 => DataType::Map(
-            Arc::new(Field::new(
-                "entries",
-                DataType::Struct(
-                    vec![
-                        Arc::new(Field::new("key", DataType::Utf8, false)),
-                        Arc::new(Field::new("value", inner, true)),
-                    ]
-                    .into(),
-                ),
-                false,
-            )),
-            false,
-        ),
-        _ => unreachable!("kind is below NESTING_KINDS"),
-    }
-}
-
-const NESTING_KINDS: usize = 10;
-
-/// A schema that passes Bind must not fail the check that execution repeats. Compare the two on every
-/// nesting type, alone and mixed, across the limit. Miri runs only the mixed chain.
+/// A schema that passes Bind must not fail the check that execution repeats. Compare the two on a
+/// chain of every nesting type, across the limit.
 #[test]
 fn the_nesting_limit_agrees_with_validate_schema_nesting() {
-    for kinds in (0..NESTING_KINDS)
-        .filter(|_| !cfg!(miri))
-        .map(|kind| vec![kind])
-        .chain([(0..NESTING_KINDS).collect()])
-    {
-        let mut data_type = DataType::Int64;
-        let (mut accepted, mut refused) = (false, false);
-        for level in 0..=MAX_SCHEMA_NESTING_DEPTH + 1 {
-            let fields = Fields::from(vec![Field::new("c", data_type.clone(), true)]);
-            let expected = crate::types::validate_schema_nesting(&fields, "bound").is_ok();
-            let exported = FFI_ArrowSchema::try_from(&DataType::Struct(fields)).unwrap();
-            assert_eq!(
-                import_schema(&exported).is_ok(),
-                expected,
-                "{kinds:?} at {level}: {data_type}"
-            );
-            accepted |= expected;
-            refused |= !expected;
-            data_type = nest(kinds[level % kinds.len()], data_type);
-        }
-        assert!(accepted && refused, "{kinds:?} never crossed the limit");
+    let nesting: [fn(FieldRef) -> DataType; 10] = [
+        |item| DataType::Struct(vec![item].into()),
+        DataType::List,
+        DataType::LargeList,
+        |item| DataType::FixedSizeList(item, 1),
+        DataType::ListView,
+        DataType::LargeListView,
+        |item| DataType::Union(UnionFields::try_new([0], [item]).unwrap(), UnionMode::Sparse),
+        |item| DataType::Dictionary(Box::new(DataType::Int32), Box::new(item.data_type().clone())),
+        |item| DataType::RunEndEncoded(Arc::new(Field::new("run_ends", DataType::Int32, false)), item),
+        // Two levels at once: the entries struct, then its key and value.
+        |item| {
+            let key = Arc::new(Field::new("key", DataType::Utf8, false));
+            DataType::Map(Arc::new(Field::new_struct("entries", vec![key, item], false)), false)
+        },
+    ];
+    let mut data_type = DataType::Int64;
+    let (mut accepted, mut refused) = (false, false);
+    for level in 0..=MAX_SCHEMA_NESTING_DEPTH + 1 {
+        let fields = Fields::from(vec![Field::new("c", data_type.clone(), true)]);
+        let expected = crate::types::validate_schema_nesting(&fields, "bound").is_ok();
+        let exported = FFI_ArrowSchema::try_from(&DataType::Struct(fields)).unwrap();
+        assert_eq!(import_schema(&exported).is_ok(), expected, "level {level}: {data_type}");
+        accepted |= expected;
+        refused |= !expected;
+        data_type = nesting[level % nesting.len()](Arc::new(Field::new("item", data_type, true)));
     }
+    assert!(accepted && refused, "the chain never crossed the limit");
 }
 
 /// Take `stream` as a bind does, and validate it into a reader.
@@ -578,16 +527,13 @@ fn a_failed_get_schema_is_reported_and_the_stream_released() {
         (negative_children, no_description, "negative number of children"),
     ] {
         let lifetime = Arc::new(());
-        let retained = lifetime.clone();
-        let schema = Arc::new(Schema::empty());
-        let batch = RecordBatch::new_empty(schema.clone());
-        let mut stream = FFI_ArrowArrayStream::new(Box::new(RecordBatchIterator::new(
-            std::iter::once_with(move || {
-                drop(retained);
-                Ok(batch)
-            }),
-            schema,
-        )));
+        let held = lifetime.clone();
+        let batches = std::iter::from_fn(move || {
+            let _ = &held;
+            None
+        });
+        let mut stream =
+            FFI_ArrowArrayStream::new(Box::new(RecordBatchIterator::new(batches, Arc::new(Schema::empty()))));
         // SAFETY: Replacement callbacks access no private data and return static or null messages.
         // The original release callback retains the producer's ownership; the deliberately empty
         // schema is rejected before any schema-dependent data access.
@@ -663,10 +609,7 @@ fn a_stream_released_mid_read_is_not_called_again() {
         (releases, 1, "was released"),
         (releases_and_fails, 0, "producer supplied no error description"),
     ] {
-        let mut stream = FFI_ArrowArrayStream::new(Box::new(RecordBatchIterator::new(
-            std::iter::empty(),
-            Arc::new(Schema::empty()),
-        )));
+        let mut stream = empty_stream(Schema::empty());
         // SAFETY: The replacements export valid owned arrays and read no private data.
         unsafe { edit_stream(&mut stream, |parts| parts.get_next = Some(get_next)) };
         let mut reader = bound_reader(&mut stream).unwrap();
@@ -734,10 +677,7 @@ fn null_rows_and_unexpected_columns_are_refused() {
         (vec![], "the array has 1 columns, but its schema declares 0"),
         (vec![Field::new("value", DataType::Int64, true)], "top-level null rows"),
     ] {
-        let mut stream = FFI_ArrowArrayStream::new(Box::new(RecordBatchIterator::new(
-            std::iter::empty(),
-            Arc::new(Schema::new(fields)),
-        )));
+        let mut stream = empty_stream(Schema::new(fields));
         // SAFETY: The replacement exports a valid owned array into the reader's output; the
         // original private data and release callback remain paired.
         unsafe { edit_stream(&mut stream, |parts| parts.get_next = Some(null_row)) };

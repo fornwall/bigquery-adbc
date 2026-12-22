@@ -1,12 +1,15 @@
 //! Helpers shared by the test modules across this export layer.
 
 use std::ffi::{CStr, CString, c_char, c_void};
+use std::sync::Arc;
 
 use adbc_core::constants::ADBC_STATUS_OK;
 use adbc_core::error::AdbcStatusCode;
 use adbc_ffi::{FFI_AdbcDatabase, FFI_AdbcError};
+use arrow_array::RecordBatchIterator;
 use arrow_array::ffi::FFI_ArrowSchema;
 use arrow_array::ffi_stream::FFI_ArrowArrayStream;
+use arrow_schema::Schema;
 
 use super::database::database_init;
 use super::error::{error_get_detail, error_get_detail_count};
@@ -153,6 +156,11 @@ pub(super) unsafe fn c_string(ptr: *const c_char) -> Option<String> {
 /// `*mut T` coerces to `*const T` at a call site, so this spells both.
 pub(super) fn null<T>() -> *mut T {
     std::ptr::null_mut()
+}
+
+/// A producer's stream of `schema` without batches.
+pub(super) fn empty_stream(schema: Schema) -> FFI_ArrowArrayStream {
+    FFI_ArrowArrayStream::new(Box::new(RecordBatchIterator::new([], Arc::new(schema))))
 }
 
 /// An Arrow C stream's callback table and private data, for [`edit_stream`].

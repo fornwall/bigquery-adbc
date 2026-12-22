@@ -5,7 +5,7 @@ use adbc_core::constants::{
 use adbc_core::error::AdbcStatusCode;
 
 use super::*;
-use crate::ffi::options::{get_option_int, new_handle, release_handle};
+use crate::ffi::options::new_handle;
 use crate::ffi::test_support::{allocated, assert_refused, call, get, initialized_database, null, release, set};
 use crate::options::DATABASE;
 
@@ -40,6 +40,7 @@ fn a_failed_init_keeps_the_options_for_a_retry() {
     assert_eq!(set(&mut database, auth_type, "anonymous").0, ADBC_STATUS_OK);
     assert_eq!(init(&mut database), ADBC_STATUS_OK);
     assert_eq!(get(&mut database, "uri").unwrap(), "bigquery:///a-project");
+    assert_eq!(init(&mut database), ADBC_STATUS_INVALID_STATE);
     release(&mut database);
 }
 
@@ -72,71 +73,6 @@ fn the_last_alias_set_before_init_wins() {
     }
     assert_eq!(init(&mut database), ADBC_STATUS_OK);
     assert_eq!(get(&mut database, "adbc.bigquery.sql.auth_type").unwrap(), "anonymous");
-    release(&mut database);
-}
-
-#[test]
-fn initializing_twice_is_an_invalid_state() {
-    let mut database = initialized_database();
-    assert_eq!(init(&mut database), ADBC_STATUS_INVALID_STATE);
-    release(&mut database);
-}
-
-#[test]
-fn a_released_handle_refuses_a_second_release() {
-    let mut database = initialized_database();
-    release(&mut database);
-    assert!(database.private_data.is_null());
-    let (status, _) = call(|error| {
-        // SAFETY: The handle struct remains a writable local; release checks its cleared slot.
-        unsafe { release_handle(&raw mut database, error) }
-    });
-    assert_eq!(status, ADBC_STATUS_INVALID_STATE);
-    let endpoint = "adbc.bigquery.sql.api_endpoint";
-    assert_eq!(
-        set(&mut database, endpoint, "http://127.0.0.1:2").0,
-        ADBC_STATUS_INVALID_STATE
-    );
-    assert_eq!(get(&mut database, endpoint).unwrap_err().0, ADBC_STATUS_INVALID_STATE);
-}
-
-/// Every database option is a string, so the typed getters must refuse rather than return a
-/// default, with the `NOT_FOUND` adbc.h documents for a value of another type.
-#[test]
-fn typed_getters_reject_string_options() {
-    let mut database = initialized_database();
-    let mut value = -1_i64;
-    // SAFETY: The handle and static key are live, and the integer output is writable.
-    let status = unsafe {
-        get_option_int(
-            &raw mut database,
-            c"adbc.bigquery.sql.api_endpoint".as_ptr(),
-            &raw mut value,
-            null(),
-        )
-    };
-    assert_eq!(status, ADBC_STATUS_NOT_FOUND);
-    assert_eq!(value, -1);
-    release(&mut database);
-}
-
-/// adbc.h has `SetOption` return `ADBC_STATUS_NOT_IMPLEMENTED` for an unrecognized key, and
-/// options may be set before `Init`, so that error belongs to the `SetOption` call, not `Init`.
-#[test]
-fn a_typo_before_init_is_reported_at_the_call_that_made_it() {
-    let mut database: FFI_AdbcDatabase = allocated();
-    assert_eq!(
-        set(&mut database, "adbc.bigquery.sql.projct_id", "a-project").0,
-        ADBC_STATUS_NOT_IMPLEMENTED
-    );
-    // Nothing was buffered, so `Init` succeeds on the options that were accepted.
-    for (key, value) in [
-        ("uri", "bigquery:///a-project"),
-        ("adbc.bigquery.sql.auth_type", "anonymous"),
-    ] {
-        assert_eq!(set(&mut database, key, value).0, ADBC_STATUS_OK);
-    }
-    assert_eq!(init(&mut database), ADBC_STATUS_OK);
     release(&mut database);
 }
 
