@@ -1045,6 +1045,8 @@ fn an_append_into_a_mismatched_table_reads_no_rows() {
     assert_eq!(storage.write_calls(), (0, 0));
 }
 
+/// An input without rows does the same to its table, but needs no stream, and a cancel can still stop
+/// its `TRUNCATE`.
 #[test]
 fn every_mode_prepares_its_table_and_commits() {
     let existing = table(&json!([{"name": "id", "type": "INTEGER", "mode": "REQUIRED"}]));
@@ -1059,11 +1061,18 @@ fn every_mode_prepares_its_table_and_commits() {
         (IngestMode::Create, vec![ok(json!({}))], &["POST"]),
         (IngestMode::Replace, vec![ok(existing), ddl_answer()], &["GET", "POST"]),
     ] {
-        let (outcome, requests, storage) =
-            ingest_against_mocks(responses, MockPlan::default(), mode, reading(one_id_batch()));
-        assert_eq!(outcome.unwrap(), 1, "{mode:?}");
-        assert_eq!(methods(&requests), sent, "{mode:?}");
-        assert_eq!(storage.finalized(), (Some(1), true), "{mode:?}");
+        for (rows, finalized) in [(1, (Some(1), true)), (0, (None, false))] {
+            let input = reading(one_id_batch().slice(0, rows));
+            let (outcome, requests, storage) =
+                ingest_against_mocks(responses.clone(), MockPlan::default(), mode, input);
+            assert_eq!(outcome.unwrap(), finalized.0.unwrap_or(0), "{mode:?}");
+            assert_eq!(methods(&requests), sent, "{mode:?}");
+            assert_eq!(storage.finalized(), finalized, "{mode:?}");
+            if mode == IngestMode::Replace {
+                assert_eq!(requests[1].sql(), "TRUNCATE TABLE `project.dataset.events`");
+                assert_eq!(requests[1].body["jobTimeoutMs"].is_null(), rows == 0);
+            }
+        }
     }
 }
 

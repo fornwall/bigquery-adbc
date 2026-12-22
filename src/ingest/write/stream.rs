@@ -51,12 +51,22 @@ enum AppendError {
     Rows(Vec<RowError>),
 }
 
-/// A commit that did not succeed.
+/// Why an ingest did not commit its rows.
 pub(in crate::ingest) struct CommitFailure {
     pub(in crate::ingest) error: Error,
     /// The commit ended without BigQuery's verdict, so every row may be committed. A caller must
     /// then not suggest writing the rows again.
     pub(in crate::ingest) outcome_unknown: bool,
+}
+
+/// A failure before the commit.
+impl From<Error> for CommitFailure {
+    fn from(error: Error) -> Self {
+        Self {
+            error,
+            outcome_unknown: false,
+        }
+    }
 }
 
 pub(in crate::ingest) struct PendingStream<'a> {

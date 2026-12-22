@@ -115,97 +115,57 @@ pub(crate) fn execute_ingest(
     let plan = target.prepare(&table_schema, plan)?;
     let table = target.table;
     let table_path = table.storage_path();
+    let runtime = &context.execution.runtime;
 
-    // New rows become visible only at commit; Recreate has already removed the old rows.
-    let staged: Result<_> = (|| {
-        context.operation.check()?;
-        let Some((write_client, first)) = first else {
-            if plan == TablePlan::Truncate {
-                target.truncate(context.operation)?;
+    let mut emptied = false;
+    let load = || -> std::result::Result<i64, CommitFailure> {
+        let mut operation = context.operation;
+        let stream = match first {
+            Some((client, first)) => {
+                Some(runtime.block_on(upload(client, operation, &table_path, encoder, first, reader))?)
             }
-            return Ok(None);
+            None => None,
         };
-        let uploading = upload(write_client, context.operation, &table_path, encoder, first, reader);
-        context.execution.runtime.block_on(uploading).map(Some)
-    })();
-    let stream = match staged {
-        Ok(Some(stream)) => stream,
-        Ok(None) => return Ok(0),
-        Err(failure) if options.mode == IngestMode::Create => {
-            // Even an empty-table check followed by DROP can race a concurrent writer's commit.
-            // Keep the table; this ingest has not committed any rows, so retrying append is safe.
-            return Err(kept_created_table(failure, table, "committed no rows but kept", false));
-        }
-        Err(failure) if plan == TablePlan::Recreate => return Err(recreated(failure, table)),
-        Err(failure) => return Err(failure),
-    };
-
-    if plan == TablePlan::Truncate {
-        // The target is emptied only once every row is on the finalized stream (which TRUNCATE
-        // leaves intact), so a replace that fails while uploading keeps the old rows. From here the
-        // ingest runs to its commit uncancellable, and repeats it: to stop after the TRUNCATE would
-        // leave the table empty with the new rows uncommitted.
-        target
-            .truncate(&UNCANCELLABLE)
-            .map_err(|failure| with_remedy(failure, "none of this ingest's rows were committed"))?;
-    }
-    let operation = if plan == TablePlan::Truncate {
-        &UNCANCELLABLE
-    } else {
-        context.operation
-    };
-    context
-        .execution
-        .runtime
-        .block_on(stream.commit(operation))
-        .map_err(|failure: CommitFailure| match plan {
-            TablePlan::Truncate => with_remedy(failure.error, &format!("this replace had already emptied {table}")),
-            TablePlan::Recreate => recreated(failure.error, table),
-            // The commit says whether its rows can be retried, but not that a `create` retry
-            // would only meet the table this one created.
-            TablePlan::Create if options.mode == IngestMode::Create => {
-                kept_created_table(failure.error, table, "kept", failure.outcome_unknown)
+        if plan == TablePlan::Truncate {
+            // The target is emptied only once every row is on the finalized stream (which TRUNCATE
+            // leaves intact), so a replace that fails while uploading keeps the old rows. From here
+            // the ingest runs to its commit uncancellable, and repeats it: to stop after the TRUNCATE
+            // would leave the table empty with the new rows uncommitted.
+            if stream.is_some() {
+                operation = &UNCANCELLABLE;
             }
-            TablePlan::Reuse | TablePlan::Create => failure.error,
-        })
-}
-
-/// Tells the caller of a failed `create` that the table it created remains, so a retry in that
-/// mode would only meet it. `outcome` is what the ingest did, ending in the table being kept.
-///
-/// Appending is the retry only when none of the rows can have been committed: after a commit that
-/// ended without BigQuery's verdict, every row may already be in the table, and appending them
-/// again would write each twice.
-fn kept_created_table(
-    failure: adbc_core::error::Error,
-    table: TableId<'_>,
-    outcome: &str,
-    rows_may_be_committed: bool,
-) -> adbc_core::error::Error {
-    let remedy = if rows_may_be_committed {
-        "check its rows before any retry, since appending them again could duplicate them".to_owned()
-    } else {
-        format!(
-            "retry with {ADBC_INGEST_OPTION_MODE}={ADBC_INGEST_OPTION_MODE_APPEND:?}, or drop the \
-             table and retry"
-        )
+            target
+                .truncate(operation)
+                .map_err(|failure| with_remedy(failure, "none of this ingest's rows were committed"))?;
+            emptied = true;
+        }
+        stream.map_or(Ok(0), |stream| runtime.block_on(stream.commit(operation)))
     };
-    with_remedy(
-        failure,
-        &format!("the ingest {outcome} the table it created, {table}; {remedy}"),
-    )
-}
-
-/// Tells the caller of a `replace` that failed after recreating its target that the old table's
-/// rows are gone, since nothing else in the failure would.
-fn recreated(failure: adbc_core::error::Error, table: TableId<'_>) -> adbc_core::error::Error {
-    with_remedy(
-        failure,
-        &format!(
-            "this replace had already recreated {table} with the bound schema, so its previous \
-             rows are gone"
-        ),
-    )
+    load().map_err(|CommitFailure { error, outcome_unknown }| {
+        // What the ingest changed, which nothing else in the failure tells.
+        let left_behind = match plan {
+            // The table stays: even a DROP after a check that it is empty can race another writer's
+            // commit. A retry in this mode would only meet it, and one that appends would write each
+            // row twice if they were committed after all.
+            TablePlan::Create if options.mode == IngestMode::Create => {
+                let (outcome, remedy) = if outcome_unknown {
+                    let remedy = "check its rows before any retry, since appending them again could duplicate them";
+                    ("kept", remedy.to_owned())
+                } else {
+                    let retry = format!("{ADBC_INGEST_OPTION_MODE}={ADBC_INGEST_OPTION_MODE_APPEND:?}");
+                    let remedy = format!("retry with {retry}, or drop the table and retry");
+                    ("committed no rows but kept", remedy)
+                };
+                format!("the ingest {outcome} the table it created, {table}; {remedy}")
+            }
+            TablePlan::Recreate => format!(
+                "this replace had already recreated {table} with the bound schema, so its previous rows are gone"
+            ),
+            TablePlan::Truncate if emptied => format!("this replace had already emptied {table}"),
+            TablePlan::Reuse | TablePlan::Create | TablePlan::Truncate => return error,
+        };
+        with_remedy(error, &left_behind)
+    })
 }
 
 /// How long BigQuery may take over ingest DDL nothing can cancel, counted from the job's creation.
