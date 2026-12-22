@@ -14,7 +14,7 @@ use crate::rest::model::{QueryParameterType, QueryParameterValue, RangeValue};
 use crate::types::cast::cast_array;
 use crate::types::decimal::spans_full_physical_domain;
 use crate::types::temporal::{MICROSECONDS_PER_DAY, civil_from_days, interval_holds};
-use crate::types::{canonical_scalar_data_type, timestamp_is_zoned};
+use crate::types::{canonical_scalar_data_type, timestamp_is_zoned, values_buffer};
 
 /// The error follows the name of the parameter: the path to a value inside it, if it is nested, and
 /// what is wrong with that value, which the error must not contain.
@@ -138,7 +138,7 @@ fn scalar_value(array: &ArrayRef) -> Rendered<String> {
         DataType::Decimal256(_, _) => return decimal_value::<Decimal256Type>(array),
         // BigQuery does not move hours into the days of an INTERVAL, so all of it is time.
         DataType::Duration(unit) => {
-            let value = *array.to_data().buffer::<i64>(0).first().ok_or(UNPLANNED)?;
+            let value = *values_buffer(array).typed_data::<i64>().first().ok_or(UNPLANNED)?;
             // What saturates is far outside an INTERVAL.
             let micros = match unit {
                 TimeUnit::Second => value.saturating_mul(1_000_000),
