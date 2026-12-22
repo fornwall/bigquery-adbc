@@ -14,6 +14,7 @@ use arrow_array::{
     Array, ArrayRef, Int64Array, ListArray, PrimitiveArray, RecordBatch, RecordBatchReader, StringArray, StructArray,
 };
 use arrow_schema::{ArrowError, Field, Schema};
+use google_cloud_auth::credentials::{Builder, CacheableResource};
 
 pub(crate) fn project() -> &'static str {
     static PROJECT: OnceLock<String> = OnceLock::new();
@@ -29,10 +30,38 @@ pub(crate) fn project() -> &'static str {
 pub(crate) const COUNTRY_CODE_ROWS: i64 = 278;
 pub(crate) const SCRATCH_DATASET: &str = "sq_scratch";
 
-/// Installs the rustls provider the driver uses, for tests that reach Google APIs before creating a
-/// driver runtime.
-pub(crate) fn install_crypto_provider() {
+/// Sends one request to a Google API and returns its status and body: `forwarded` headers and body,
+/// or else no body and ADC. Those name the test project for quota, since a developer's own quota
+/// project may lack the billing that Cloud Storage requires.
+///
+/// Returns errors rather than panicking, so guards can use it while unwinding.
+pub(crate) fn google_api(
+    method: &str,
+    url: &str,
+    forwarded: Option<(http::HeaderMap, Vec<u8>)>,
+) -> Result<(u16, Vec<u8>), Box<dyn std::error::Error>> {
+    // The driver installs its provider with its runtime, which may not exist yet.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    runtime.block_on(async {
+        let (headers, body) = match forwarded {
+            Some(forwarded) => forwarded,
+            None => {
+                let credentials = Builder::default().with_quota_project_id(project()).build()?;
+                let CacheableResource::New { data, .. } = credentials.headers(http::Extensions::new()).await? else {
+                    return Err("ADC returned no headers for a fresh request".into());
+                };
+                (data, Vec::new())
+            }
+        };
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(60))
+            .build()?;
+        let request = client.request(method.parse()?, url).headers(headers).body(body);
+        let response = request.send().await?;
+        Ok((response.status().as_u16(), response.bytes().await?.to_vec()))
+    })
 }
 
 /// Cloud Storage bucket for dbt 2.0 object-write tests. Each test deletes its own objects.
