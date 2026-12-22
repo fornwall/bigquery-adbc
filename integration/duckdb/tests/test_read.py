@@ -117,12 +117,12 @@ def test_profiles_have_separate_options(duck: Duck, make_profile: MakeProfile) -
 @pytest.mark.parametrize(
     ("option", "value", "message"),
     [
-        ("bigquery.datasset_id", "d", 'unknown BigQuery database option "bigquery.datasset_id"'),
+        ("bigquery.datasset_id", "d", r'unknown BigQuery database option "bigquery\.datasset_id"'),
         # The manager passes a TOML integer as one, and no database option takes it.
-        ("bigquery.allow_untrusted_endpoint", 1, "requires a string value, received integer"),
+        ("bigquery.allow_untrusted_endpoint", 1, r"bigquery\.allow_untrusted_endpoint .*string.* integer"),
     ],
 )
 def test_an_invalid_option_is_reported(make_profile: MakeProfile, option: str, value: str | int, message: str) -> None:
     profile = make_profile(uri="bigquery:///project", **{option: value})
-    with closing(connect()) as connection, pytest.raises(duckdb.Error, match=re.escape(message)):
+    with closing(connect()) as connection, pytest.raises(duckdb.Error, match=message):
         Duck(connection, profile).query("SELECT 1")
