@@ -3,215 +3,110 @@
 
 use super::*;
 use crate::query::response::QueryResponse;
-use crate::test_support::errors::{assert_failure, assert_message_omits};
+use crate::test_support::errors::assert_message_omits;
 
+/// Whether the query fails at once or when its job is polled, only a failure that a job is known for
+/// links to it, once, where BigQuery says that it runs.
 #[test]
-fn failed_jobs_link_to_their_server_returned_location() {
+fn a_failure_after_submission_links_to_its_job() {
+    const LINK: &str =
+        " (Query: https://console.cloud.google.com/bigquery?project=project&j=bq:us-central1:job&page=queryresults)";
+    let reference = json!({"projectId": "project", "jobId": "job", "location": "us-central1"});
+    let error = json!({"reason": "invalidQuery", "message": "division by zero", "location": "query"});
+    let failed = [
+        ok(json!({"jobComplete": true, "jobReference": reference, "errors": [error]})),
+        ok(json!({"jobReference": reference, "status": {"state": "DONE", "errorResult": error}})),
+    ];
+    let denied = [(403, error_body("accessDenied", "access denied"))];
     for polled in [false, true] {
-        let reference = json!({"projectId":"project","jobId":"failed-job","location":"us-central1"});
-        let mut responses = Vec::new();
-        if polled {
-            responses.push(ok(json!({"jobComplete":false,"jobReference":reference})));
-        }
-        responses.extend([
-            ok(json!({
-                "jobComplete":true,"jobReference":reference,
-                "errors":[{"reason":"invalidQuery","message":"division by zero","location":"query"}]
-            })),
-            ok(json!({
-                "jobReference":reference,
-                "status":{"state":"DONE","errorResult":{"reason":"invalidQuery","message":"division by zero","location":"query"}}
-            })),
-        ]);
-        let (endpoint, captured) = capture_requests(responses);
-        let failure = run(&endpoint, plan_at(&StatementQueryOptions::default(), None)).unwrap_err();
-        assert_failure(
-            &failure,
-            Status::InvalidArguments,
-            &["invalidQuery: division by zero (field: query)"],
-        );
-        assert!(failure.message.ends_with(" (Query: https://console.cloud.google.com/bigquery?project=project&j=bq:us-central1:failed-job&page=queryresults)"));
-        assert_eq!(failure.sqlstate, [0x34, 0x32, 0x30, 0x30, 0x30]);
-        assert_eq!(failure.message.matches("https://console.cloud.google.com/").count(), 1);
-        captured.served(if polled { 3 } else { 2 });
-    }
-}
+        let after_submission = |answers: &[(u16, serde_json::Value)]| {
+            let mut responses = Vec::new();
+            if polled {
+                responses.push(ok(json!({"jobComplete": false, "jobReference": reference})));
+            }
+            responses.extend_from_slice(answers);
+            let staged = responses.len();
+            let (endpoint, captured) = capture_requests(responses);
+            let failure = run(&endpoint, plan_at(&StatementQueryOptions::default(), None)).unwrap_err();
+            captured.served(staged);
+            failure
+        };
+        let failure = after_submission(&failed);
+        let message = "invalidQuery: division by zero (field: query)";
+        assert_failure(&failure, Status::InvalidArguments, &[message]);
+        assert_eq!(failure.sqlstate, b"42000".map(|byte| byte.cast_signed()));
+        assert!(failure.message.ends_with(LINK), "{failure}");
+        assert_eq!(failure.message.matches("https://").count(), 1);
 
-#[test]
-fn only_a_failure_after_submission_links_to_a_job() {
-    for polled in [false, true] {
-        let mut responses = Vec::new();
-        if polled {
-            responses.push(ok(json!({
-                "jobComplete":false,
-                "jobReference":{"projectId":"project","jobId":"running-job","location":"EU"}
-            })));
-        }
-        responses.push((
-            403,
-            json!({"error":{"errors":[{"reason":"accessDenied","message":"access denied"}]}}),
-        ));
-        let (endpoint, captured) = capture_requests(responses);
-        let failure = run(&endpoint, plan(&StatementQueryOptions::default())).unwrap_err();
+        let failure = after_submission(&denied);
         assert_failure(&failure, Status::Unauthorized, &["access denied"]);
         if polled {
-            assert!(failure.message.ends_with(" (Query: https://console.cloud.google.com/bigquery?project=project&j=bq:EU:running-job&page=queryresults)"));
+            assert!(failure.message.ends_with(LINK), "{failure}");
         } else {
-            assert_message_omits(&failure, &["https://console.cloud.google.com/"]);
-        }
-        captured.served(if polled { 2 } else { 1 });
-    }
-}
-
-/// On either route, later requests address the job by the location BigQuery returned (`US`), not
-/// the configured one (`us`).
-#[test]
-fn both_routes_use_the_location_bigquery_returns() {
-    for priority in [QueryPriority::Interactive, QueryPriority::Batch] {
-        let options = StatementQueryOptions {
-            priority,
-            ..StatementQueryOptions::default()
-        };
-        let plan = plan_at(&options, Some("us"));
-        // Assert each priority's route rather than reading it off the plan, so a routing
-        // regression cannot send both cases down the same arm.
-        let inserts = priority == QueryPriority::Batch;
-        assert_eq!(matches!(plan.identity, QueryIdentity::Job(_)), inserts, "{priority:?}");
-        // Only the insert route names its job before submitting, which is also the only route
-        // that has a second request to check the canonical casing on.
-        let job_id = inserts.then(|| job_id(&plan));
-        let reference = json!({
-            "projectId": "project",
-            "jobId": job_id.as_deref().unwrap_or("job-1"),
-            "location": "US"
-        });
-        let results = json!({
-            "jobComplete": true,
-            "jobReference": reference,
-            "schema": {"fields":[]}
-        });
-        let responses = if inserts {
-            vec![
-                ok(json!({"jobReference": reference, "status": {"state":"DONE"}})),
-                (200, results),
-            ]
-        } else {
-            vec![(200, results)]
-        };
-        let (endpoint, captured) = capture_requests(responses);
-        let completed = run(&endpoint, plan).unwrap();
-
-        assert_eq!(
-            completed
-                .job_reference
-                .as_ref()
-                .and_then(|reference| reference.location.as_deref()),
-            Some("US")
-        );
-        let captured = captured.join().unwrap();
-        if inserts {
-            let job_id = job_id.expect("the insert route names its job before submitting");
-            assert_eq!(captured.len(), 2);
-            assert_eq!(captured[0].body["jobReference"]["location"], "us");
-            assert_eq!(captured[0].body["jobReference"]["jobId"], job_id);
-            assert!(captured[1].path().contains("&location=US"));
-        } else {
-            assert_eq!(captured.len(), 1);
-            assert_eq!(captured[0].body["location"], "us");
+            assert_message_omits(&failure, &["https://"]);
         }
     }
 }
 
-/// jobs.insert echoes the requested project number, whereas jobs.query/getQueryResults resolve
-/// it to the project ID. Once resolved, later polls must address and verify that canonical ID.
+/// Later requests address a job as BigQuery last named it: by the location it returned (`US`), not
+/// the configured one (`us`), and by a project ID where a project number was configured. Only
+/// `jobs.query` and `jobs.getQueryResults` resolve the number; `jobs.insert` echoes it.
 #[test]
-fn both_routes_use_the_project_id_bigquery_returns() {
-    for priority in [QueryPriority::Interactive, QueryPriority::Batch] {
-        let options = StatementQueryOptions {
-            priority,
-            ..StatementQueryOptions::default()
-        };
-        let mut plan = plan(&options);
+fn both_routes_use_the_reference_bigquery_returns() {
+    for options in [StatementQueryOptions::default(), batch()] {
+        let mut plan = plan_at(&options, Some("us"));
         plan.project_id = "123456789";
-        let job_id = match priority {
-            QueryPriority::Batch => job_id(&plan),
-            QueryPriority::Interactive => "query-job".to_owned(),
-        };
-        let canonical = json!({
-            "projectId": "canonical-project", "jobId": job_id, "location": "EU"
-        });
+        let inserted = (options.priority == QueryPriority::Batch).then(|| job_id(&plan));
+        let job_id = inserted.as_deref().unwrap_or("query-job");
+        let named = |project: &str| json!({"projectId": project, "jobId": job_id, "location": "US"});
+
         let mut responses = Vec::new();
-        if priority == QueryPriority::Batch {
-            responses.push(ok(json!({
-                "jobReference": {"projectId": "123456789", "jobId": job_id, "location": "EU"},
-                "status": {"state": "RUNNING"},
-                "statistics": {"query": {"statementType": "SELECT"}}
-            })));
+        if inserted.is_some() {
+            responses.push(ok(
+                json!({"jobReference": named("123456789"), "status": {"state": "RUNNING"}}),
+            ));
         }
+        let canonical = named("canonical-project");
         responses.extend([
-            ok(json!({
-                "jobComplete": false, "jobReference": canonical,
-                "statementType": "SELECT"
-            })),
-            ok(json!({
-                "jobComplete": true, "jobReference": canonical,
-                "statementType": "SELECT", "schema": {"fields": []}
-            })),
+            ok(json!({"jobComplete": false, "jobReference": canonical})),
+            ok(json!({"jobComplete": true, "jobReference": canonical})),
         ]);
         let (endpoint, captured) = capture_requests(responses);
         let completed = run(&endpoint, plan).unwrap();
         assert_eq!(
             completed.job_reference.unwrap(),
-            JobReference::new("canonical-project", Some("EU"), job_id.clone())
+            JobReference::new("canonical-project", Some("US"), job_id.to_owned())
         );
 
-        let captured = captured.join().unwrap();
-        let first_route = if priority == QueryPriority::Batch {
-            assert_eq!(captured.len(), 3);
-            assert_eq!(
-                captured[1].path(),
-                format!(
-                    "/bigquery/v2/projects/123456789/queries/{job_id}?maxResults=1000&timeoutMs=45000&formatOptions.useInt64Timestamp=true&location=EU"
-                )
-            );
-            "jobs"
-        } else {
-            assert_eq!(captured.len(), 2);
-            "queries"
-        };
-        assert_eq!(
-            captured[0].path(),
-            format!("/bigquery/v2/projects/123456789/{first_route}")
-        );
-        assert_eq!(
-            captured.last().unwrap().path(),
+        let poll = |project: &str| {
             format!(
-                "/bigquery/v2/projects/canonical-project/queries/{job_id}?maxResults=1000&timeoutMs=45000&formatOptions.useInt64Timestamp=true&location=EU"
+                "/bigquery/v2/projects/{project}/queries/{job_id}?maxResults=1000&timeoutMs=45000&formatOptions.useInt64Timestamp=true&location=US"
             )
-        );
+        };
+        let captured = captured.join().unwrap();
+        let paths = captured.iter().map(CapturedRequest::path).collect::<Vec<_>>();
+        if inserted.is_some() {
+            let insert = "/bigquery/v2/projects/123456789/jobs";
+            assert_eq!(paths, [insert, &poll("123456789"), &poll("canonical-project")]);
+            assert_eq!(captured[0].body["jobReference"]["location"], "us");
+        } else {
+            let query = "/bigquery/v2/projects/123456789/queries";
+            assert_eq!(paths, [query, &poll("canonical-project")]);
+            assert_eq!(captured[0].body["location"], "us");
+        }
     }
 }
 
 #[test]
 fn a_query_answer_must_name_the_requested_project() {
-    let mut default_location = QueryResponse::decode(
-        br#"{"jobComplete":false,"jobReference":{"projectId":"project","jobId":"job"}}"#,
-        "locationless response",
-    )
-    .unwrap();
-    default_location.confirm_submitted_job("project", None).unwrap();
-    assert!(default_location.job_reference.unwrap().location.is_none());
-
-    let mut wrong_project = QueryResponse::decode(
-        br#"{"jobComplete":false,"jobReference":{"projectId":"other","jobId":"job","location":"EU"}}"#,
-        "wrong project response",
-    )
-    .unwrap();
-    assert_eq!(
-        wrong_project
-            .confirm_submitted_job("project", Some("EU"))
-            .unwrap_err()
-            .status,
-        Status::InvalidData
-    );
+    let confirm = |reference: serde_json::Value, location| {
+        let (_, body) = ok(json!({"jobComplete": false, "jobReference": reference}));
+        let mut response = QueryResponse::decode(body.to_string().as_bytes(), "response").unwrap();
+        response.confirm_submitted_job("project", location)?;
+        Ok::<_, Error>(response.job_reference.unwrap().location)
+    };
+    let unplaced = confirm(json!({"projectId": "project", "jobId": "job"}), None);
+    assert_eq!(unplaced.unwrap(), None);
+    let foreign = confirm(job_reference("other", "job"), Some("EU"));
+    assert_eq!(foreign.unwrap_err().status, Status::InvalidData);
 }

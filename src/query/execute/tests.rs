@@ -12,11 +12,14 @@ use serde_json::json;
 
 use super::*;
 use crate::cancellation::{Cancellation, OperationCancelHandle, UNCANCELLABLE};
+use crate::error::DETAIL_JOB_ERROR_REASON;
 use crate::options::QueryPriority;
 use crate::query::StatementQueryOptions;
 use crate::runtime::single_conversion_runtime;
-use crate::test_support::errors::assert_failure;
-use crate::test_support::http::{CapturedRequest, capture_requests, capture_requests_gated, error_body, ok};
+use crate::test_support::errors::{assert_failure, unique_detail};
+use crate::test_support::http::{
+    CapturedRequest, capture_requests, capture_requests_gated, error_body, job_reference, ok,
+};
 
 mod attempt;
 mod cancellation;
@@ -46,12 +49,26 @@ pub(in crate::query) fn plan(options: &StatementQueryOptions) -> QueryPlan<'_> {
     plan_at(options, Some("EU"))
 }
 
+/// Options that send a query through `jobs.insert`.
+fn batch() -> StatementQueryOptions {
+    StatementQueryOptions {
+        priority: QueryPriority::Batch,
+        ..StatementQueryOptions::default()
+    }
+}
+
 /// Connection settings whose results are decoded one at a time.
 fn execution_with_one_result_worker(endpoint: &str) -> ExecutionContext {
     ExecutionContext {
         runtime: single_conversion_runtime(),
         ..ExecutionContext::for_test(endpoint)
     }
+}
+
+/// An answer about job `job_id` in `EU`: `fields` plus its reference.
+pub(in crate::query) fn about(job_id: &str, mut fields: serde_json::Value) -> (u16, serde_json::Value) {
+    fields["jobReference"] = job_reference("project", job_id);
+    ok(fields)
 }
 
 /// The ID of the job `plan` inserts.

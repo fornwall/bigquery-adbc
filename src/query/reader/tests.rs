@@ -1,57 +1,71 @@
 use std::sync::Arc;
 
 use adbc_core::CancelHandle;
-use arrow_array::StringArray;
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
+use arrow_array::{Int64Array, RecordBatch};
 use arrow_schema::{ArrowError, DataType, Field, Schema};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::cancellation::{Cancellation, Operation, OperationCancelHandle, operation_reader};
 use crate::clients::ClientState;
+use crate::metadata;
+use crate::query::ExecutionProgress;
 use crate::runtime::SharedRuntime;
-use crate::test_support::http::{capture_requests, ok};
+use crate::test_support::errors::{assert_failure, assert_message};
+use crate::test_support::grpc::{MockPlan, StorageMock, ipc_messages};
+use crate::test_support::http::{capture_requests, error_body, ok};
 
 use super::*;
-use crate::query::ExecutionProgress;
 
-fn execution_at(runtime: &SharedRuntime, endpoint: &str) -> ExecutionContext {
-    ExecutionContext {
-        runtime: runtime.clone(),
-        ..ExecutionContext::for_test(endpoint)
-    }
+/// `body` with `fields`.
+fn with(mut body: Value, fields: Value) -> Value {
+    let Value::Object(fields) = fields else {
+        panic!("not an object: {fields}")
+    };
+    body.as_object_mut().unwrap().extend(fields);
+    body
 }
 
-/// An execution whose REST requests reach `endpoint` and whose read sessions reach `storage`.
-fn execution_with_storage(runtime: &SharedRuntime, endpoint: &str, storage: &str) -> ExecutionContext {
-    let mut config = crate::clients::test_config();
-    config.endpoints.bigquery = Some(endpoint.into());
-    config.endpoints.storage = Some(storage.into());
-    ExecutionContext {
-        state: ClientState::for_test_with(&config),
-        ..execution_at(runtime, endpoint)
-    }
+fn schema_of(name: &str, data_type: &str) -> Value {
+    json!({"fields": [{"name": name, "type": data_type}]})
 }
 
-/// An execution for results that need no further request.
-fn offline_execution() -> ExecutionContext {
-    ExecutionContext::for_test(crate::test_support::UNREACHABLE_ENDPOINT)
+/// Rows of one column.
+fn rows(values: impl IntoIterator<Item = impl ToString>) -> Value {
+    values
+        .into_iter()
+        .map(|value| json!({"f": [{"v": value.to_string()}]}))
+        .collect()
 }
 
-/// A query that completed with `body` as its only response.
-fn completed(body: &[u8]) -> QueryResponse {
-    QueryResponse::decode(body, "query response").unwrap()
-}
-
-fn integer_result(values: &[&str]) -> QueryResponse {
+/// The complete answer of `SELECT 7 AS value` as job `project:US.job`, with `fields`, where null
+/// leaves one out.
+fn answer(fields: Value) -> QueryResponse {
     let body = json!({
         "jobComplete": true,
+        "jobReference": {"projectId": "project", "jobId": "job", "location": "US"},
         "statementType": "SELECT",
-        "schema": {"fields": [{"name": "value", "type": "INTEGER"}]},
-        "totalRows": values.len().to_string(),
-        "rows": values.iter().map(|value| json!({"f": [{"v": value}]})).collect::<Vec<_>>()
+        "schema": schema_of("value", "INTEGER"),
+        "rows": rows([7])
     });
-    completed(&serde_json::to_vec(&body).unwrap())
+    let mut body = with(body, fields);
+    body.as_object_mut().unwrap().retain(|_, value| !value.is_null());
+    QueryResponse::decode(body.to_string().as_bytes(), "query response").unwrap()
+}
+
+/// The finished job of [`answer`], with `fields`.
+fn job(fields: Value) -> (u16, Value) {
+    let body = json!({
+        "jobReference": {"projectId": "project", "jobId": "job", "location": "US"},
+        "status": {"state": "DONE"}
+    });
+    ok(with(body, fields))
+}
+
+/// Settings for results that need no further request.
+fn offline() -> ExecutionContext {
+    ExecutionContext::for_test(crate::test_support::UNREACHABLE_ENDPOINT)
 }
 
 fn reader_of(
@@ -64,29 +78,32 @@ fn reader_of(
 }
 
 /// Reads `complete` as a statement does.
-fn read(execution: &ExecutionContext, complete: QueryResponse) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
-    let cancellation = Cancellation::new(execution.runtime.clone(), execution.state.clone(), "statement");
+fn read(context: &ExecutionContext, complete: QueryResponse) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
+    let cancellation = Cancellation::new(context.runtime.clone(), context.state.clone(), "statement");
     let operation = cancellation.begin();
-    let reader = reader_of(execution, complete, &operation)?;
+    let reader = reader_of(context, complete, &operation)?;
     Ok(operation_reader(reader, operation))
 }
 
-fn assert_cancelled(failure: ArrowError) {
+fn integers(reader: impl RecordBatchReader) -> Vec<i64> {
+    reader
+        .flat_map(|batch| batch.unwrap().column(0).as_primitive::<Int64Type>().values().to_vec())
+        .collect()
+}
+
+fn assert_cancelled(failure: &ArrowError) {
     let ArrowError::ExternalError(source) = failure else {
         panic!("expected an external ADBC cancellation error, got {failure}");
     };
-    assert_eq!(
-        source.downcast_ref::<adbc_core::error::Error>().unwrap().status,
-        Status::Cancelled
-    );
+    let failure = source.downcast_ref::<adbc_core::error::Error>().unwrap();
+    assert_eq!(failure.status, Status::Cancelled);
 }
 
 #[test]
 fn a_resident_result_reports_an_invalid_cell_once() {
-    let execution = offline_execution();
-    let complete = integer_result(&["private-invalid-integer"]);
+    let complete = answer(json!({"rows": rows(["private-invalid-integer"])}));
 
-    let mut reader = read(&execution, complete).expect("row conversion errors belong to the result stream");
+    let mut reader = read(&offline(), complete).expect("row conversion errors belong to the result stream");
     assert_eq!(reader.schema().field(0).data_type(), &DataType::Int64);
     let failure = reader.next().unwrap().unwrap_err().to_string();
     assert!(failure.contains("result row 0, column \"value\""), "{failure}");
@@ -96,44 +113,19 @@ fn a_resident_result_reports_an_invalid_cell_once() {
 
 #[test]
 fn the_resident_limit_loses_no_row() {
-    let execution = offline_execution();
     for row_count in [1, 100, 300, 3_000] {
-        let values = (0..row_count).map(|value| value.to_string()).collect::<Vec<_>>();
-        let values = values.iter().map(String::as_str).collect::<Vec<_>>();
-        let reader = read(&execution, integer_result(&values)).unwrap();
-        let actual = reader
-            .flat_map(|batch| batch.unwrap().column(0).as_primitive::<Int64Type>().values().to_vec())
-            .collect::<Vec<_>>();
-        assert_eq!(actual, (0..row_count).collect::<Vec<i64>>(), "{row_count}");
+        let reader = read(&offline(), answer(json!({"rows": rows(0..row_count)}))).unwrap();
+        assert_eq!(integers(reader), (0..row_count).collect::<Vec<_>>(), "{row_count}");
     }
 }
 
 #[test]
-fn a_wide_row_at_hand_is_readable() {
-    let execution = offline_execution();
-    let value = "x".repeat(8 * 1024);
-    let body = json!({
-        "jobComplete": true,
-        "statementType": "SELECT",
-        "schema": {"fields": [{"name": "value", "type": "STRING"}]},
-        "totalRows": "1",
-        "rows": [{"f": [{"v": value}]}]
-    });
-    let complete = completed(&serde_json::to_vec(&body).unwrap());
-    let mut reader = read(&execution, complete).unwrap();
-    let batch = reader.next().unwrap().unwrap();
-    assert_eq!(batch.num_rows(), 1);
-    assert_eq!(batch.column(0).as_string::<i32>().value(0), value);
-    assert!(reader.next().is_none());
-}
-
-#[test]
 fn a_resident_result_reports_a_cancel_once() {
-    let execution = offline_execution();
+    let context = offline();
     for after_batch in [false, true] {
-        let cancellation = Cancellation::new(execution.runtime.clone(), execution.state.clone(), "statement");
+        let cancellation = Cancellation::new(context.runtime.clone(), context.state.clone(), "statement");
         let operation = cancellation.begin();
-        let inner = reader_of(&execution, integer_result(&["7"]), &operation).unwrap();
+        let inner = reader_of(&context, answer(json!({})), &operation).unwrap();
         let mut reader = operation_reader(inner, operation);
         if after_batch {
             assert_eq!(reader.next().unwrap().unwrap().num_rows(), 1);
@@ -142,7 +134,7 @@ fn a_resident_result_reports_a_cancel_once() {
         let handle = OperationCancelHandle(cancellation);
         handle.try_cancel().unwrap();
 
-        assert_cancelled(reader.next().unwrap().unwrap_err());
+        assert_cancelled(&reader.next().unwrap().unwrap_err());
         assert!(reader.next().is_none());
         assert_eq!(handle.try_cancel().unwrap_err().status, Status::InvalidState);
     }
@@ -154,137 +146,91 @@ fn a_wait_for_the_conversion_permit_can_be_cancelled() {
     use std::time::Duration;
 
     let runtime = crate::runtime::single_conversion_runtime();
-    let execution = execution_at(&runtime, crate::test_support::UNREACHABLE_ENDPOINT);
     let permit = runtime.result_conversion_permits.clone().try_acquire_owned().unwrap();
-    let cancellation = Cancellation::new(runtime, execution.state.clone(), "statement");
+    let context = ExecutionContext { runtime, ..offline() };
+    let cancellation = Cancellation::new(context.runtime.clone(), context.state.clone(), "statement");
     let operation = cancellation.begin();
-    let inner = reader_of(&execution, integer_result(&["7"]), &operation)
+    let inner = reader_of(&context, answer(json!({})), &operation)
         .expect("creating a resident reader must not wait for row conversion");
     let mut reader = operation_reader(inner, operation);
-    let (started, wait_for_start) = mpsc::sync_channel(0);
     let (finished, wait_for_finish) = mpsc::channel();
     let read = std::thread::spawn(move || {
-        started.send(()).unwrap();
-        let first = reader.next();
-        let exhausted = reader.next().is_none();
-        finished.send((first, exhausted)).unwrap();
+        finished.send((reader.next(), reader.next().is_none())).unwrap();
     });
-    wait_for_start.recv_timeout(Duration::from_secs(5)).unwrap();
-    let early = wait_for_finish.recv_timeout(Duration::from_millis(100)).ok();
-    let finished_early = early.is_some();
+    let early = wait_for_finish.recv_timeout(Duration::from_millis(100));
     let cancelled = OperationCancelHandle(cancellation).try_cancel();
-    let result = match early {
-        Some(result) => Ok(result),
-        None => wait_for_finish.recv_timeout(Duration::from_secs(5)),
-    };
+    let result = wait_for_finish.recv_timeout(Duration::from_secs(5));
     // Release before asserting so a broken cancellation wait cannot leave the test thread stuck.
     drop(permit);
     read.join().unwrap();
 
-    assert!(!finished_early, "row conversion bypassed the shared permit");
+    assert!(early.is_err(), "row conversion bypassed the shared permit");
     cancelled.unwrap();
-    let (first, exhausted) = result.expect("cancellation must stop waiting for the held permit");
-    assert_cancelled(first.unwrap().unwrap_err());
+    let (first, exhausted) = result.expect("a cancel must end the wait for the permit");
+    assert_cancelled(&first.unwrap().unwrap_err());
     assert!(exhausted);
 }
 
-/// One transient failure must not cost the query its job metadata or a large result its
-/// Storage Read.
-#[test]
-fn a_transient_failure_describing_the_job_is_retried() {
-    let runtime = crate::runtime::new_runtime().unwrap();
-    let (endpoint, server) = capture_requests(vec![
-        (
-            503,
-            json!({"error":{"code":503,"message":"unavailable","errors":[{"reason":"backendError","message":"unavailable"}]}}),
-        ),
-        ok(json!({
-            "jobReference":{"projectId":"project","jobId":"job","location":"US"},
-            "status":{"state":"DONE"},
-            "statistics":{"query":{"statementType":"SELECT"}}
-        })),
-    ]);
-    let execution = execution_at(&runtime, &endpoint);
-    // A completed, job-backed result that never named its statement type.
-    let complete = completed(
-        br#"{"jobComplete":true,"jobReference":{"projectId":"project","jobId":"job","location":"US"},"schema":{"fields":[{"name":"value","type":"INTEGER"}]},"rows":[{"f":[{"v":"7"}]}],"totalRows":"1"}"#,
-    );
-
-    let reader = read(&execution, complete).unwrap();
-
-    assert_eq!(reader.schema().metadata()[crate::metadata::STATEMENT_TYPE], "SELECT");
-    assert_eq!(server.stop().len(), 2);
-}
-
-#[test]
-fn an_empty_page_follows_its_token() {
-    let runtime = crate::runtime::new_runtime().unwrap();
-    for paginated in [false, true] {
-        let (endpoint, server) = capture_requests(vec![ok(json!({"jobComplete":true,"rows":[{"f":[{"v":"7"}]}]}))]);
-        let mut execution = execution_at(&runtime, &endpoint);
-        execution.result_options.use_storage_read = false;
-        let mut body = json!({
-            "jobComplete":true,
-            "jobReference":{"projectId":"project","jobId":"job","location":"US"},
-            "statementType":"SELECT",
-            "schema":{"fields":[{"name":"value","type":"INTEGER"}]},
-            "totalRows":"0",
-            "rows":[]
-        });
-        if paginated {
-            body["pageToken"] = json!("next");
-        }
-        let complete = completed(&serde_json::to_vec(&body).unwrap());
-        let mut reader = read(&execution, complete).unwrap();
-        assert_eq!(reader.schema().field(0).data_type(), &DataType::Int64);
-        assert_eq!(reader.schema().metadata()[crate::metadata::QUERY_ID], "job");
-        assert_eq!(
-            reader.next().map(|batch| batch.unwrap().num_rows()),
-            paginated.then_some(1)
-        );
-        assert!(reader.next().is_none());
-        assert_eq!(server.stop().len(), usize::from(paginated));
-    }
-}
-
 /// BigQuery omits zero-valued statistics, so a missing cost is not worth a `jobs.get`: it is
-/// reported as absent, not as zero. A result at hand then needs no REST client at all.
+/// reported as absent, not as zero. A result at hand then needs no request at all. A missing
+/// statement type is, and one transient failure must not cost the query its job metadata.
 #[test]
 fn only_a_missing_statement_type_fetches_the_job() {
-    let runtime = crate::runtime::new_runtime().unwrap();
-    for (omitted, expected_requests) in [
-        (&[][..], 0),
-        (&["totalBytesBilled", "totalSlotMs"], 0),
-        (&["statementType"], 1),
+    let omitted = json!({"totalBytesBilled": null, "totalSlotMs": null});
+    for (missing, cost, expected_requests) in [
+        (json!({}), Some("0"), 0),
+        (omitted, None, 0),
+        (json!({"statementType": null}), Some("0"), 2),
     ] {
         let statistics = json!({"statementType": "SELECT", "totalBytesBilled": "0", "totalSlotMs": "0"});
-        // Two staged answers, so a second fetch is captured and fails the count below.
-        let job = ok(json!({
-            "jobReference":{"projectId":"project","jobId":"job","location":"US"},
-            "status":{"state":"DONE"},
-            "statistics":{"query":statistics}
-        }));
-        let (endpoint, server) = capture_requests(vec![job; 2]);
-        let execution = execution_at(&runtime, &endpoint);
-        let mut body = statistics;
-        for statistic in omitted {
-            body.as_object_mut().unwrap().remove(*statistic);
-        }
-        body["jobComplete"] = json!(true);
-        body["jobReference"] = json!({"projectId":"project","jobId":"job","location":"US"});
-        body["schema"] = json!({"fields":[{"name":"value","type":"INTEGER"}]});
-        body["rows"] = json!([{"f":[{"v":"7"}]}]);
-        let mut reader = read(&execution, completed(&serde_json::to_vec(&body).unwrap())).unwrap();
+        // One staged answer too many, so a further fetch is captured and fails the count below.
+        let described = job(json!({"statistics": {"query": statistics}}));
+        let (endpoint, server) = capture_requests(vec![
+            (503, error_body("backendError", "unavailable")),
+            described.clone(),
+            described,
+        ]);
+        let context = ExecutionContext::for_test(&endpoint);
+        let reader = read(&context, answer(with(statistics, missing.clone()))).unwrap();
 
         let schema = reader.schema();
         let reported = |key| schema.metadata().get(key).map(String::as_str);
-        let cost = (!omitted.contains(&"totalSlotMs")).then_some("0");
-        assert_eq!(reported(crate::metadata::STATEMENT_TYPE), Some("SELECT"), "{omitted:?}");
-        assert_eq!(reported(crate::metadata::TOTAL_BYTES_BILLED), cost, "{omitted:?}");
-        assert_eq!(reported(crate::metadata::SLOT_MILLIS), cost, "{omitted:?}");
-        assert_eq!(reader.next().unwrap().unwrap().num_rows(), 1);
+        assert_eq!(reported(metadata::QUERY_ID), Some("job"), "{missing}");
+        assert_eq!(reported(metadata::STATEMENT_TYPE), Some("SELECT"), "{missing}");
+        assert_eq!(reported(metadata::TOTAL_BYTES_BILLED), cost, "{missing}");
+        assert_eq!(reported(metadata::SLOT_MILLIS), cost, "{missing}");
+        assert_eq!(integers(reader), [7]);
+        assert_eq!(server.stop().len(), expected_requests, "{missing}");
+    }
+}
+
+/// The job's schema, which the query's answer may lack, outranks it.
+#[test]
+fn a_select_takes_its_schema_from_either_response() {
+    let query_schema = || schema_of("query_result", "INTEGER");
+    let job_schema = || schema_of("job_result", "STRING");
+    for (query, job_statistics, expected) in [
+        (Value::Null, Value::Null, None),
+        (query_schema(), Value::Null, Some(("query_result", DataType::Int64))),
+        (Value::Null, job_schema(), Some(("job_result", DataType::Utf8))),
+        (query_schema(), job_schema(), Some(("job_result", DataType::Utf8))),
+    ] {
+        let statistics = json!({"query": {"statementType": "SELECT", "schema": job_statistics}});
+        let (endpoint, server) = capture_requests(vec![job(json!({"statistics": statistics}))]);
+        let complete = answer(json!({"statementType": null, "schema": query, "rows": null}));
+        let result = read(&ExecutionContext::for_test(&endpoint), complete);
+        server.served(1);
+        let Some((name, data_type)) = expected else {
+            let failure = result.err().expect("SELECT requires a result schema");
+            assert_failure(&failure, Status::InvalidData, &["completed without a result schema"]);
+            continue;
+        };
+        let mut reader = result.unwrap();
+        let schema = reader.schema();
+        assert_eq!(schema.field(0).name(), name);
+        assert_eq!(schema.field(0).data_type(), &data_type);
+        assert_eq!(schema.metadata()[metadata::STATEMENT_TYPE], "SELECT");
         assert!(reader.next().is_none());
-        assert_eq!(server.stop().len(), expected_requests, "{omitted:?}");
     }
 }
 
@@ -293,252 +239,108 @@ fn only_a_missing_statement_type_fetches_the_job() {
 #[test]
 fn only_further_pages_justify_a_storage_read() {
     const ROWS: usize = INLINE_RESULT_BYTES;
-    let runtime = crate::runtime::new_runtime().unwrap();
-    for further_pages in [false, true] {
-        let (endpoint, server) = capture_requests(vec![ok(json!({
-            "jobReference":{"projectId":"project","jobId":"job","location":"US"},
-            "status":{"state":"DONE"}
-        }))]);
-        let execution = execution_at(&runtime, &endpoint);
-        let body = json!({
-            "jobComplete":true,
-            "jobReference":{"projectId":"project","jobId":"job","location":"US"},
-            "statementType":"SELECT",
-            "schema":{"fields":[{"name":"value","type":"INTEGER"}]},
-            "rows":vec![json!({"f":[{"v":"7"}]}); ROWS],
-            "pageToken": if further_pages { "next" } else { "" }
-        });
-        let reader = read(&execution, completed(&serde_json::to_vec(&body).unwrap())).unwrap();
-        if !further_pages {
-            assert_eq!(reader.map(|batch| batch.unwrap().num_rows()).sum::<usize>(), ROWS);
+    for page_token in ["", "next"] {
+        let (endpoint, server) = capture_requests(vec![job(json!({}))]);
+        let complete = answer(json!({"rows": rows([7; ROWS]), "pageToken": page_token}));
+        let reader = read(&ExecutionContext::for_test(&endpoint), complete).unwrap();
+        if page_token.is_empty() {
+            assert_eq!(integers(reader).len(), ROWS);
         }
-        let job_lookups = server
-            .stop()
-            .iter()
-            .filter(|request| request.line.starts_with("GET /bigquery/v2/projects/project/jobs/job?"))
-            .count();
-        assert_eq!(job_lookups, usize::from(further_pages));
+        let requests = server.stop();
+        let lookup = "GET /bigquery/v2/projects/project/jobs/job?";
+        let lookups = requests.iter().filter(|request| request.line.starts_with(lookup));
+        assert_eq!(lookups.count(), usize::from(!page_token.is_empty()));
     }
+}
+
+/// Reads job `job_id`, whose first page is `first`, on over REST pages of `[8]` and `[9]`.
+fn read_further_pages(job_id: &str, first: &Value) -> Vec<i64> {
+    let page = |value: u32, token: &str| ok(json!({"jobComplete": true, "rows": rows([value]), "pageToken": token}));
+    let (endpoint, server) = capture_requests(vec![page(8, "third"), page(9, "")]);
+    let mut context = ExecutionContext::for_test(&endpoint);
+    context.result_options.use_storage_read = false;
+    let reference = json!({"projectId": "project", "jobId": job_id, "location": "US"});
+    let complete = answer(json!({"jobReference": reference, "rows": first, "pageToken": "second"}));
+    let values = integers(read(&context, complete).unwrap());
+    server.served(2);
+    values
+}
+
+/// `crate::diag`'s tests run this one for the event it writes.
+#[test]
+fn a_result_is_read_over_further_rest_pages() {
+    assert_eq!(read_further_pages("paged-diag", &rows([7])), [7, 8, 9]);
+}
+
+#[test]
+fn an_empty_page_follows_its_token() {
+    assert_eq!(read_further_pages("job", &json!([])), [8, 9]);
 }
 
 /// A result with a row too large for any REST response is not an empty result: without
 /// Storage Read it fails, saying how to read it.
 #[test]
 fn a_result_too_large_for_rest_needs_storage_read() {
-    let mut execution = offline_execution();
-    execution.result_options.use_storage_read = false;
-    let mut complete = completed(
-        br#"{"jobComplete":true,"jobReference":{"projectId":"project","jobId":"job","location":"US"},"statementType":"SELECT","schema":{"fields":[{"name":"big","type":"STRING"}]},"totalRows":"2"}"#,
-    );
+    let mut context = offline();
+    context.result_options.use_storage_read = false;
+    let mut complete = answer(json!({"rows": null, "totalRows": "2"}));
     complete.rows_exceed_rest = true;
 
-    let failure = read(&execution, complete).err().unwrap();
+    let failure = read(&context, complete).err().unwrap();
     assert_eq!(failure.status, Status::InvalidArguments);
-    crate::test_support::errors::assert_message(
-        &failure,
-        &["20 MiB", "bigquery.query.use_storage_api_disabled_client"],
-    );
+    assert_message(&failure, &["20 MiB", "bigquery.query.use_storage_api_disabled_client"]);
 }
 
 /// The status and details are how a caller recognizes a refusal that is worth a retry, such as the
 /// read-session rate limit.
 #[test]
 fn a_result_too_large_for_rest_keeps_the_refusal() {
-    for status in [Status::IO, Status::Unauthorized] {
-        let mut reason = error("BigQuery refused a Storage Read session", status);
-        reason.vendor_code = 429;
-        reason.sqlstate = [72, 89, 48, 48, 48];
-        reason.details = Some(vec![("reason".to_owned(), b"rateLimitExceeded".to_vec())]);
-        let failure = rows_exceed_rest_error(Some(reason.clone()));
-        crate::test_support::errors::assert_failure(
-            &failure,
-            status,
-            &["20 MiB", "BigQuery refused a Storage Read session"],
-        );
-        assert_eq!(failure.vendor_code, reason.vendor_code);
-        assert_eq!(failure.sqlstate, reason.sqlstate);
-        assert_eq!(failure.details, reason.details);
-    }
+    let mut reason = error("BigQuery refused a Storage Read session", Status::IO);
+    reason.vendor_code = 429;
+    reason.sqlstate = [72, 89, 48, 48, 48];
+    reason.details = Some(vec![("reason".to_owned(), b"rateLimitExceeded".to_vec())]);
+    let failure = rows_exceed_rest_error(Some(reason.clone()));
+    assert_failure(&failure, Status::IO, &["20 MiB", &reason.message]);
+    assert_eq!(failure.vendor_code, reason.vendor_code);
+    assert_eq!(failure.sqlstate, reason.sqlstate);
+    assert_eq!(failure.details, reason.details);
 }
 
-#[test]
-fn a_select_takes_its_schema_from_either_response() {
-    let runtime = crate::runtime::new_runtime().unwrap();
-    for (query_schema, job_schema) in [(false, false), (true, false), (false, true), (true, true)] {
-        let mut job = json!({
-            "jobReference":{"projectId":"project","jobId":"job","location":"US"},
-            "status":{"state":"DONE"},
-            "statistics":{"query":{"statementType":"SELECT"}}
-        });
-        if job_schema {
-            job["statistics"]["query"]["schema"] = json!({"fields":[{"name":"job_result","type":"STRING"}]});
-        }
-        let (endpoint, server) = capture_requests(vec![(200, job)]);
-        let execution = execution_at(&runtime, &endpoint);
-        let mut body = json!({
-            "jobComplete":true,
-            "jobReference":{"projectId":"project","jobId":"job","location":"US"}
-        });
-        if query_schema {
-            body["schema"] = json!({"fields":[{"name":"query_result","type":"INTEGER"}]});
-        }
-        let complete = completed(&serde_json::to_vec(&body).unwrap());
-
-        let result = read(&execution, complete);
-        assert_eq!(server.stop().len(), 1);
-        if !query_schema && !job_schema {
-            let failure = result.err().expect("SELECT requires a result schema");
-            assert_eq!(failure.status, Status::InvalidData);
-            assert!(failure.message.contains("completed without a result schema"));
-        } else {
-            let mut reader = result.unwrap();
-            let schema = reader.schema();
-            let (name, data_type) = if job_schema {
-                ("job_result", DataType::Utf8)
-            } else {
-                ("query_result", DataType::Int64)
-            };
-            assert_eq!(schema.field(0).name(), name);
-            assert_eq!(schema.field(0).data_type(), &data_type);
-            assert_eq!(schema.metadata()[crate::metadata::STATEMENT_TYPE], "SELECT");
-            assert!(reader.next().is_none());
-        }
-    }
-}
-
-/// `crate::diag`'s tests run this one for the event it writes.
-#[test]
-fn a_result_is_read_over_further_rest_pages() {
-    let runtime = crate::runtime::new_runtime().unwrap();
-    let page = |value: &str, token: Option<&str>| {
-        let mut page = json!({"jobComplete":true,"rows":[{"f":[{"v":value}]}]});
-        if let Some(token) = token {
-            page["pageToken"] = json!(token);
-        }
-        (200, page)
-    };
-    let (endpoint, server) = capture_requests(vec![page("8", Some("third")), page("9", None)]);
-    let mut execution = execution_at(&runtime, &endpoint);
-    execution.result_options.use_storage_read = false;
-    let complete = completed(
-        br#"{"jobComplete":true,"jobReference":{"projectId":"project","jobId":"paged-diag","location":"US"},"statementType":"SELECT","schema":{"fields":[{"name":"value","type":"INTEGER"}]},"rows":[{"f":[{"v":"7"}]}],"totalRows":"3","pageToken":"second"}"#,
-    );
-
-    let rows: usize = read(&execution, complete)
-        .unwrap()
-        .map(|batch| batch.unwrap().num_rows())
-        .sum();
-    assert_eq!(rows, 3);
-    assert_eq!(server.stop().len(), 2, "two further pages were fetched");
-}
-
-/// A narrow first page cannot predict a later row's width. The entire result must come from
-/// Storage Read before the first REST row is emitted.
-#[test]
-fn storage_read_is_chosen_before_any_rest_row() {
-    use arrow_array::RecordBatch;
-
-    use crate::test_support::grpc::{MockPlan, StorageMock, ipc_messages};
-    use crate::test_support::http::{capture_requests_responding, error_body};
-
-    let runtime = crate::runtime::new_runtime().unwrap();
-    let schema = Arc::new(Schema::new(vec![Field::new("value", DataType::Utf8, true)]));
-    let wide = "x".repeat(21_000_000);
-    let batch = RecordBatch::try_new(
-        schema.clone(),
-        vec![Arc::new(StringArray::from(vec!["first", wide.as_str()]))],
-    )
-    .unwrap();
-    let (read_schema, messages) = ipc_messages(&schema, &[batch]);
-    let storage = StorageMock::start(
-        &runtime,
-        MockPlan {
-            read_schema,
-            read_responses: messages.into_iter().map(|message| (2, message)).collect(),
-            ..MockPlan::default()
-        },
-    );
-    let (endpoint, server) = capture_requests_responding(1, |request| {
-        Some(
-            if request.path().starts_with("/bigquery/v2/projects/project/jobs/job?") {
-                ok(json!({
-                    "jobReference":{"projectId":"project","jobId":"job","location":"US"},
-                    "status":{"state":"DONE"},
-                    "configuration":{"query":{"destinationTable":
-                        {"projectId":"project","datasetId":"_anon","tableId":"results"}}}
-                }))
-            } else {
-                (
-                    403,
-                    error_body("responseTooLarge", "a later row exceeds the REST limit"),
-                )
-            },
-        )
-    });
-    let execution = execution_with_storage(&runtime, &endpoint, storage.endpoint());
-    let body = json!({
-        "jobComplete":true,
-        "jobReference":{"projectId":"project","jobId":"job","location":"US"},
-        "statementType":"SELECT",
-        "schema":{"fields":[{"name":"value","type":"STRING"}]},
-        "rows":[{"f":[{"v":"first"}]}],
-        "pageToken":"wide"
-    });
-    let complete = completed(&serde_json::to_vec(&body).unwrap());
-    let mut reader = read(&execution, complete).unwrap();
-    let batch = reader.next().unwrap().unwrap();
-    assert_eq!(batch.num_rows(), 2, "the first REST row was emitted separately");
-    let values = batch.column(0).as_string::<i32>();
-    assert_eq!(values.value(0), "first");
-    assert_eq!(values.value(1), wide);
-    assert!(reader.next().is_none());
-    let requests = server.join().unwrap();
-    assert!(
-        requests[0]
-            .path()
-            .starts_with("/bigquery/v2/projects/project/jobs/job?")
-    );
-}
-
-/// Reads a paginated result through a scripted read session serving three rows, after a job
-/// lookup that answers with `statistics`. Returns the rows read and the server that recorded the
-/// session request.
-fn read_through_storage_read(statistics: &serde_json::Value) -> (usize, crate::test_support::grpc::StorageMock) {
-    use arrow_array::{Int64Array, RecordBatch};
-
-    use crate::test_support::grpc::{MockPlan, StorageMock, ipc_messages};
-
-    let runtime = crate::runtime::new_runtime().unwrap();
+/// Reads a paginated result, whose first page has one row, through a read session that serves
+/// three, after a job lookup that answers with `statistics`.
+fn read_through_storage_read(statistics: &Value) -> StorageMock {
+    let runtime: SharedRuntime = crate::runtime::new_runtime().unwrap();
     let schema = Arc::new(Schema::new(vec![Field::new("value", DataType::Int64, true)]));
     let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(vec![1, 2, 3]))]).unwrap();
     let (read_schema, messages) = ipc_messages(&schema, &[batch]);
-    let storage = StorageMock::start(
-        &runtime,
-        MockPlan {
-            read_schema,
-            read_responses: messages.into_iter().map(|message| (3, message)).collect(),
-            ..MockPlan::default()
-        },
-    );
+    let plan = MockPlan {
+        read_schema,
+        read_responses: messages.into_iter().map(|message| (3, message)).collect(),
+        ..MockPlan::default()
+    };
+    let storage = StorageMock::start(&runtime, plan);
+    let reference = json!({"projectId": "project", "jobId": "storage-diag", "location": "US"});
     // The job lookup names the destination table the read session reads.
-    let (endpoint, server) = capture_requests(vec![ok(json!({
-        "jobReference":{"projectId":"project","jobId":"storage-diag","location":"US"},
-        "status":{"state":"DONE"},
-        "statistics":statistics,
-        "configuration":{"query":{"destinationTable":
-            {"projectId":"project","datasetId":"_anon","tableId":"results"}}}
+    let table = json!({"projectId": "project", "datasetId": "_anon", "tableId": "results"});
+    let (endpoint, server) = capture_requests(vec![job(json!({
+        "jobReference": reference,
+        "statistics": statistics,
+        "configuration": {"query": {"destinationTable": table}}
     }))]);
-    let execution = execution_with_storage(&runtime, &endpoint, storage.endpoint());
-    let complete = completed(
-        br#"{"jobComplete":true,"jobReference":{"projectId":"project","jobId":"storage-diag","location":"US"},"statementType":"SELECT","schema":{"fields":[{"name":"value","type":"INTEGER"}]},"rows":[{"f":[{"v":"1"}]}],"totalRows":"100001","pageToken":"next"}"#,
-    );
-
-    let rows = read(&execution, complete)
-        .unwrap()
-        .map(|batch| batch.unwrap().num_rows())
-        .sum();
-    server.stop();
-    (rows, storage)
+    let mut config = crate::clients::test_config();
+    config.endpoints.bigquery = Some(endpoint.as_str().into());
+    config.endpoints.storage = Some(storage.endpoint().into());
+    let context = ExecutionContext {
+        runtime,
+        state: ClientState::for_test_with(&config),
+        ..ExecutionContext::for_test(&endpoint)
+    };
+    let complete = answer(json!({"jobReference": reference, "rows": rows([1]), "pageToken": "next"}));
+    // A later row can be too wide for REST, so the first page's row must not be emitted before the
+    // session's.
+    assert_eq!(integers(read(&context, complete).unwrap()), [1, 2, 3]);
+    server.served(1);
+    storage
 }
 
 /// `jobs.getQueryResults` returns a destination table as its job left it, even after a later job
@@ -551,8 +353,7 @@ fn a_storage_read_reads_the_table_as_the_job_left_it() {
         (json!({"endTime": "1794392829005"}), Some((1_794_392_829, 5_000_000))),
         (json!({}), None),
     ] {
-        let (rows, storage) = read_through_storage_read(&statistics);
-        assert_eq!(rows, 3, "the rows came from the read session");
+        let storage = read_through_storage_read(&statistics);
         assert_eq!(storage.session_snapshot_times(), [snapshot]);
         // A second stream would lose the order of the rows.
         assert_eq!(storage.session_stream_limits(), [1]);

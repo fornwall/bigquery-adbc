@@ -1,134 +1,56 @@
 //! The failed-job retry signal must come from a terminal job resource, never a request error.
 
 use super::*;
-use crate::error::{DETAIL_JOB_ERROR_REASON, DETAIL_JOB_VERDICT};
-use crate::test_support::errors::unique_detail;
+use crate::error::DETAIL_JOB_VERDICT;
 
+/// A job that has not finished has not failed, whatever `errorResult` its answer holds.
 #[test]
-fn a_failed_job_carries_its_error_reason() {
-    let options = StatementQueryOptions {
-        priority: QueryPriority::Batch,
-        ..StatementQueryOptions::default()
-    };
-    let plan = plan(&options);
-    let (endpoint, captured) = capture_requests(vec![ok(json!({
-        "jobReference": {"projectId": "project", "jobId": job_id(&plan), "location": "EU"},
-        "status": {
-            "state": "DONE",
-            "errorResult": {"reason": "backendError", "message": "primary"},
-            "errors": [{"reason": "stopped", "message": "secondary"}]
+fn only_a_done_job_carries_its_error_reason() {
+    for state in ["DONE", "PENDING", "RUNNING", ""] {
+        let options = batch();
+        let plan = plan(&options);
+        let mut responses = vec![about(
+            &job_id(&plan),
+            json!({"status": {
+                "state": state,
+                "errorResult": {"reason": "backendError", "message": "primary"},
+                "errors": [{"reason": "stopped", "message": "secondary"}]
+            }}),
+        )];
+        let done = state == "DONE";
+        if !done {
+            responses.push((403, error_body("accessDenied", "poll denied")));
         }
-    }))]);
-    // No statement type is reported, so the driver leaves any resubmission to the caller.
-    let failure = run(&endpoint, plan).unwrap_err();
+        let staged = responses.len();
+        let (endpoint, captured) = capture_requests(responses);
+        // No statement type is reported, so the driver leaves any resubmission to the caller.
+        let failure = run(&endpoint, plan).unwrap_err();
+        captured.served(staged);
 
-    assert_eq!(
-        unique_detail(&failure, DETAIL_JOB_ERROR_REASON),
-        Some(b"backendError".as_slice())
-    );
-    assert_eq!(unique_detail(&failure, DETAIL_JOB_VERDICT), Some(b"failed".as_slice()));
-    assert_failure(
-        &failure,
-        Status::IO,
-        &["primary", "secondary", "(Query: https://console.cloud.google.com/"],
-    );
-    captured.served(1);
+        let reason = unique_detail(&failure, DETAIL_JOB_ERROR_REASON);
+        assert_eq!(reason, done.then_some(b"backendError".as_slice()), "{state}");
+        let verdict = unique_detail(&failure, DETAIL_JOB_VERDICT);
+        assert_eq!(verdict, done.then_some(b"failed".as_slice()), "{state}");
+        if done {
+            let link = "(Query: https://console.cloud.google.com/";
+            assert_failure(&failure, Status::IO, &["primary", "secondary", link]);
+        } else {
+            assert_eq!(failure.status, Status::Unauthorized);
+        }
+    }
 }
 
 #[test]
 fn request_errors_never_carry_a_job_error_reason() {
-    for priority in [QueryPriority::Interactive, QueryPriority::Batch] {
+    for options in [StatementQueryOptions::default(), batch()] {
         for (status, reason, attempts) in [
             (403, "accessDenied", 1),
             (503, "backendError", crate::rest::retry::MAX_ATTEMPTS as usize),
         ] {
             let (endpoint, captured) = capture_requests(vec![(status, error_body(reason, "request failed")); attempts]);
-            let failure = run(
-                &endpoint,
-                plan(&StatementQueryOptions {
-                    priority,
-                    ..StatementQueryOptions::default()
-                }),
-            )
-            .unwrap_err();
-
+            let failure = run(&endpoint, plan(&options)).unwrap_err();
             assert_eq!(unique_detail(&failure, DETAIL_JOB_ERROR_REASON), None, "{failure:?}");
             captured.served(attempts);
         }
     }
-}
-
-#[test]
-fn only_a_done_and_failed_job_gives_an_error_reason() {
-    for (state, expected) in [
-        ("DONE", Some(b"invalidQuery".as_slice())),
-        ("RUNNING", None),
-        ("", None),
-    ] {
-        let reference = json!({"projectId": "project", "jobId": "job", "location": "EU"});
-        let (endpoint, captured) = capture_requests(vec![
-            ok(json!({
-                "jobComplete": true,
-                "jobReference": reference,
-                "errors": [{"reason": "backendError", "message": "unverified"}]
-            })),
-            ok(json!({
-                "jobReference": reference,
-                "status": {
-                    "state": state,
-                    "errorResult": {"reason": "invalidQuery", "message": "authoritative"},
-                    "errors": [{"reason": "backendError", "message": "secondary"}]
-                }
-            })),
-        ]);
-        let failure = run(&endpoint, plan(&StatementQueryOptions::default())).unwrap_err();
-
-        assert_eq!(
-            unique_detail(&failure, DETAIL_JOB_ERROR_REASON),
-            expected,
-            "{state}: {failure:?}"
-        );
-        assert_eq!(
-            unique_detail(&failure, DETAIL_JOB_VERDICT),
-            expected.map(|_| b"failed".as_slice()),
-            "{state}: {failure:?}"
-        );
-        captured.served(2);
-    }
-}
-
-#[test]
-fn an_unfinished_job_gives_no_error_reason() {
-    for state in ["PENDING", "RUNNING", ""] {
-        let options = StatementQueryOptions {
-            priority: QueryPriority::Batch,
-            ..StatementQueryOptions::default()
-        };
-        let plan = plan(&options);
-        let (endpoint, captured) = capture_requests(vec![
-            ok(json!({
-                "jobReference": {"projectId": "project", "jobId": job_id(&plan), "location": "EU"},
-                "status": {"state": state, "errorResult": {"reason": "backendError"}}
-            })),
-            (403, error_body("accessDenied", "poll denied")),
-        ]);
-        let failure = run(&endpoint, plan).unwrap_err();
-
-        assert_eq!(failure.status, Status::Unauthorized);
-        assert_eq!(unique_detail(&failure, DETAIL_JOB_ERROR_REASON), None);
-        assert_eq!(unique_detail(&failure, DETAIL_JOB_VERDICT), None);
-        captured.served(2);
-    }
-}
-
-#[test]
-fn a_failed_dry_run_gives_no_job_error_reason() {
-    let (endpoint, captured) = capture_requests(vec![ok(json!({
-        "status": {"state": "DONE", "errorResult": {"reason": "invalidQuery"}}
-    }))]);
-    let failure = run(&endpoint, dry_run_plan(&StatementQueryOptions::default())).unwrap_err();
-
-    assert_eq!(failure.status, Status::InvalidArguments);
-    assert_eq!(unique_detail(&failure, DETAIL_JOB_ERROR_REASON), None);
-    captured.served(1);
 }

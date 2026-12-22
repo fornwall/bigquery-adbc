@@ -1,25 +1,18 @@
 //! The reissue loop: which failures earn another attempt, and what a fresh attempt changes.
 
 use super::*;
-use crate::test_support::errors::unique_detail;
 
 /// One failed attempt: the `jobs.query` response carrying the errors, then the `jobs.get` whose
-/// `status.errorResult` confirms them. `statement_type` feeds `reissuable_statement`.
+/// `status.errorResult` confirms them. `statement_type` decides whether the job
+/// can have committed anything.
 fn failed_attempt(job_id: &str, reason: &str, statement_type: &str) -> Vec<(u16, serde_json::Value)> {
+    let error = json!({"reason": reason, "message": "temporary"});
     vec![
-        ok(json!({
-            "jobComplete": true,
-            "jobReference": {"projectId":"project","jobId":job_id,"location":"EU"},
-            "statementType": statement_type,
-            "errors": [{"reason":reason,"message":"temporary"}]
-        })),
-        ok(json!({
-            "jobReference": {"projectId":"project","jobId":job_id,"location":"EU"},
-            "status": {
-                "state":"DONE",
-                "errorResult":{"reason":reason,"message":"temporary"}
-            }
-        })),
+        about(
+            job_id,
+            json!({"jobComplete": true, "statementType": statement_type, "errors": [error]}),
+        ),
+        about(job_id, json!({"status": {"state": "DONE", "errorResult": error}})),
     ]
 }
 
@@ -36,17 +29,14 @@ fn a_transient_job_failure_is_rerun_three_times() {
         responses.extend(failed_attempt(&job_id, reason, "SELECT"));
     }
     let (endpoint, captured) = capture_requests(responses);
-    let failure = run(
-        &endpoint,
-        plan(&StatementQueryOptions {
-            reservation: Some(Arc::from("none")),
-            ..StatementQueryOptions::default()
-        }),
-    )
-    .unwrap_err();
+    let options = StatementQueryOptions {
+        reservation: Some(Arc::from("none")),
+        ..StatementQueryOptions::default()
+    };
+    let failure = run(&endpoint, plan(&options)).unwrap_err();
     assert_eq!(failure.status, Status::IO);
     assert_eq!(
-        unique_detail(&failure, crate::error::DETAIL_JOB_ERROR_REASON),
+        unique_detail(&failure, DETAIL_JOB_ERROR_REASON),
         Some(b"tableUnavailable".as_slice()),
         "only the final attempt's reason is exported"
     );
@@ -70,8 +60,8 @@ fn a_transient_job_failure_is_rerun_three_times() {
 
 /// A reissue reruns the whole SQL, which is safe only for a single statement: a script's earlier
 /// statements autocommit, so rerunning `CREATE TEMP TABLE ...; INSERT ...; INSERT ...;` after the
-/// last statement fails would apply the middle `INSERT` twice. A missing statement type is not
-/// reissued either, because `reissuable_statement` is an allowlist.
+/// last statement fails would apply the middle `INSERT` twice. A missing statement type may
+/// hide such a script.
 #[test]
 fn a_failed_script_is_reported_rather_than_run_again() {
     for (what, statement_type) in [

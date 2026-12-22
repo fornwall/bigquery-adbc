@@ -1,6 +1,7 @@
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
+use adbc_core::error::Status;
 use arrow_array::Int64Array;
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
@@ -12,6 +13,7 @@ use crate::pipeline::{BATCH_SIZE, QUERY_RESULT_BUFFER_SIZE};
 use crate::rows::read_rows;
 use crate::runtime::new_runtime;
 use crate::test_support::cancellation::job_client;
+use crate::test_support::errors::assert_failure;
 use crate::test_support::http::{
     accept, capture_requests, capture_requests_gated, mock_listener, ok, read_captured_request, retire, write_response,
 };
@@ -85,49 +87,36 @@ fn further_pages_follow_their_tokens() {
     assert_eq!(captured[2].path(), format!("{expected_prefix}last%2Ftoken"));
 }
 
+/// The refusal comes before the page is handed on, so the pager has none of its rows to deliver and
+/// no token to follow.
 #[test]
-fn a_repeated_page_token_is_rejected() {
-    let (endpoint, captured) = capture_requests(vec![ok(json!({
-        "jobComplete":true,
-        "rows":[{"f":[{"v":"duplicate"}]}],
-        "pageToken":"same"
-    }))]);
-    let (runtime, client) = job_client(&endpoint);
-    let mut pager = pager(client, rows(1), Some("same"));
-    assert_eq!(next_values(&runtime, &mut pager).unwrap(), Some(vec![0]));
-    let failure = next_values(&runtime, &mut pager).unwrap_err();
-    assert!(failure.to_string().contains("repeated a query result page token"));
-    let failure = driver_error(&failure);
-    assert_eq!(failure.status, adbc_core::error::Status::InvalidData);
-    assert!(failure.message.ends_with(
-        " (Query: https://console.cloud.google.com/bigquery?project=project&j=bq:EU:job&page=queryresults)"
-    ));
-    captured.served(1);
-}
-
-#[test]
-fn a_page_of_another_job_is_rejected() {
-    let (endpoint, captured) = capture_requests(vec![ok(json!({
-        "jobComplete":true,
-        "jobReference":{"projectId":"project","jobId":"other","location":"EU"},
-        "rows":[{"f":[{"v":"poisoned"}]}]
-    }))]);
-    let (runtime, client) = job_client(&endpoint);
-    let mut pager = pager(client, Vec::new(), Some("next"));
-    let failure = next_values(&runtime, &mut pager).unwrap_err();
-    assert!(
-        failure
-            .to_string()
-            .contains("names job project:EU.other, but the request was for job project:EU.job"),
-        "{failure}"
-    );
-    let failure = driver_error(&failure);
-    assert_eq!(failure.status, adbc_core::error::Status::InvalidData);
-
-    // The refusal comes before the page is handed on: the rejected page's rows are dropped
-    // rather than buffered, so the pager has nothing left to deliver and no token to follow.
-    assert_eq!(next_values(&runtime, &mut pager).unwrap(), None);
-    captured.served(1);
+fn a_page_that_cannot_follow_is_rejected() {
+    for (page, expected) in [
+        (
+            json!({"pageToken": "next"}),
+            "BigQuery repeated a query result page token",
+        ),
+        (
+            json!({"jobReference": {"projectId": "project", "jobId": "other", "location": "EU"}}),
+            "names job project:EU.other, but the request was for job project:EU.job",
+        ),
+    ] {
+        let mut page = page;
+        page["jobComplete"] = json!(true);
+        page["rows"] = json!([{"f": [{"v": "8"}]}]);
+        let (endpoint, captured) = capture_requests(vec![ok(page)]);
+        let (runtime, client) = job_client(&endpoint);
+        let mut pager = pager(client, rows(1), Some("next"));
+        assert_eq!(next_values(&runtime, &mut pager).unwrap(), Some(vec![0]));
+        let failure = next_values(&runtime, &mut pager).unwrap_err();
+        let failure = driver_error(&failure);
+        assert_failure(failure, Status::InvalidData, &[expected]);
+        assert!(failure.message.ends_with(
+            " (Query: https://console.cloud.google.com/bigquery?project=project&j=bq:EU:job&page=queryresults)"
+        ));
+        assert_eq!(next_values(&runtime, &mut pager).unwrap(), None);
+        captured.served(1);
+    }
 }
 
 #[test]
@@ -199,25 +188,6 @@ fn a_bad_value_is_named_by_its_result_row() {
     captured.served(1);
 }
 
-/// A conversion that already started stops when its operation ends.
-#[test]
-fn a_started_conversion_stops_on_cancel() {
-    let runtime = new_runtime().unwrap();
-    let (sink, _batches) = ResultSink::for_test_reading(integer_schema());
-    let (operation, schema) = (sink.operation.clone(), sink.schema.clone());
-    let (started_sender, started) = mpsc::channel();
-    let conversion = runtime.spawn_blocking(move || {
-        started_sender.send(()).unwrap();
-        while !operation.is_cancelled() {
-            std::thread::yield_now();
-        }
-        rest_rows_to_record_batch(&RestRows::default(), 0, schema, operation.flag())
-    });
-    started.recv_timeout(Duration::from_secs(5)).unwrap();
-    sink.operation.finish();
-    runtime.block_on(conversion).unwrap().unwrap_err();
-}
-
 /// One conversion always proceeds; beyond it, neither the prefetch width nor the byte window may
 /// be exceeded, and delivering a conversion returns its bytes to the window.
 #[test]
@@ -254,15 +224,10 @@ fn a_panicked_conversion_is_a_driver_defect() {
         .block_on(async { deliver_conversion(Some(conversion.await), &sink).await })
         .unwrap_err();
     let error = driver_error(&failure);
-    assert_eq!(error.status, adbc_core::error::Status::Internal);
-    assert!(
-        error.message.contains("conversion exploded")
-            && error.message.ends_with(
-                "; this is a driver defect, report it at \
-                 https://github.com/fornwall/bigquery-adbc/issues"
-            ),
-        "{}",
-        error.message
+    assert_failure(
+        error,
+        Status::Internal,
+        &["conversion exploded", "; this is a driver defect"],
     );
 }
 

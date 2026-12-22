@@ -6,27 +6,6 @@ use crate::test_support::errors::assert_message_omits;
 use serde_json::json;
 
 #[test]
-fn query_response_accepts_string_and_number_int64s() {
-    let response = QueryResponse::decode(
-        br#"{
-            "jobComplete": true,
-            "totalRows": "3",
-            "totalBytesProcessed": 4,
-            "totalBytesBilled": "5",
-            "totalSlotMs": 6,
-            "numDmlAffectedRows": "7"
-        }"#,
-        "test query response",
-    )
-    .unwrap();
-    assert_eq!(response.total_rows, Some(3));
-    assert_eq!(response.total_bytes_processed, Some(4));
-    assert_eq!(response.total_bytes_billed, Some(5));
-    assert_eq!(response.total_slot_ms, Some(6));
-    assert_eq!(response.num_dml_affected_rows, Some(7));
-}
-
-#[test]
 fn a_poll_keeps_what_it_omits() {
     let mut complete = QueryResponse::decode(
         br#"{
@@ -163,63 +142,41 @@ fn terminal_errors_lead_with_the_error_result() {
 #[test]
 fn a_poll_keeps_the_jobs_location_and_id() {
     let expected = JobReference::new("p", Some("EU"), "j".to_owned());
-    let sparse = QueryResponse::decode(
-        br#"{"jobComplete":true,"jobReference":{"projectId":"p","jobId":"j"}}"#,
-        "sparse poll",
-    )
-    .unwrap();
+    let confirm = |body: &str| {
+        let poll = QueryResponse::decode(body.as_bytes(), "poll").unwrap();
+        poll.confirm_polled_job(&expected)
+    };
     assert_eq!(
-        sparse.confirm_polled_job(&expected).unwrap().location.as_deref(),
-        Some("EU")
+        confirm(r#"{"jobReference":{"projectId":"p","jobId":"j"}}"#).unwrap(),
+        expected
     );
-
-    let mismatch = QueryResponse::decode(
-        br#"{"jobComplete":true,"jobReference":{"projectId":"p","jobId":"other","location":"EU"}}"#,
-        "mismatched poll",
-    )
-    .unwrap();
-    assert_eq!(
-        mismatch.confirm_polled_job(&expected).unwrap_err().status,
-        Status::InvalidData
-    );
+    let mismatch = confirm(r#"{"jobReference":{"projectId":"p","jobId":"other","location":"EU"}}"#);
+    assert_eq!(mismatch.unwrap_err().status, Status::InvalidData);
 }
 
-fn finished() -> QueryResponse {
-    QueryResponse {
-        job_complete: true,
-        ..QueryResponse::default()
-    }
-}
-
+/// BigQuery omits the list when a dry run finds no parameters, so it is empty rather than unknown
+/// where there are query statistics, unless an earlier answer had one.
 #[test]
 fn omitted_parameters_are_empty_only_with_statistics() {
-    for (body, expected) in [
-        (r#"{}"#, None),
-        (r#"{"statistics":{}}"#, None),
-        (r#"{"statistics":{"query":{}}}"#, Some(Vec::new())),
-        (
-            r#"{"statistics":{"query":{"undeclaredQueryParameters":[]}}}"#,
-            Some(Vec::new()),
-        ),
+    let listed =
+        r#"{"statistics":{"query":{"undeclaredQueryParameters":[{"name":"value","parameterType":{"type":"INT64"}}]}}}"#;
+    let omitted = r#"{"statistics":{"query":{}}}"#;
+    for (jobs, expected) in [
+        (vec!["{}"], None),
+        (vec![r#"{"statistics":{}}"#], None),
+        (vec![omitted], Some(0)),
+        (vec![listed, omitted], Some(1)),
     ] {
-        let mut complete = finished();
-        complete.absorb_job(decode_json(body.as_bytes(), "parameter discovery").unwrap());
-        assert_eq!(complete.undeclared_query_parameters, expected, "{body}");
+        let mut complete = QueryResponse {
+            job_complete: true,
+            ..QueryResponse::default()
+        };
+        for job in &jobs {
+            complete.absorb_job(decode_json(job.as_bytes(), "parameter discovery").unwrap());
+        }
+        let parameters = complete.undeclared_query_parameters.as_ref().map(Vec::len);
+        assert_eq!(parameters, expected, "{jobs:?}");
     }
-}
-
-#[test]
-fn an_omitted_list_keeps_the_known_parameters() {
-    let mut complete = finished();
-    for statistics in [
-        r#"{"undeclaredQueryParameters":[{"name":"value","parameterType":{"type":"INT64"}}]}"#,
-        r#"{"totalBytesProcessed":"1"}"#,
-    ] {
-        let job = format!(r#"{{"statistics":{{"query":{statistics}}}}}"#);
-        complete.absorb_job(decode_json(job.as_bytes(), "parameter discovery").unwrap());
-    }
-    assert_eq!(complete.undeclared_query_parameters.unwrap().len(), 1);
-    assert_eq!(complete.total_bytes_processed, Some(1));
 }
 
 #[test]

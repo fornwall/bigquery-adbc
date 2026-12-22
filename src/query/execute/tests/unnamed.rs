@@ -34,34 +34,19 @@ fn run_commit(endpoint: &str, options: &StatementQueryOptions, transaction: &Tra
     execute_statement(context, "COMMIT TRANSACTION", parameters, ResultMode::Metadata).unwrap();
 }
 
-/// A lost answer, the replay's 409 naming its job, and that job's results.
-fn replayed(then: Vec<(u16, serde_json::Value)>) -> Vec<(u16, serde_json::Value)> {
-    let mut responses = vec![
-        (503, error_body("backendError", "lost")),
-        (409, error_body("duplicate", "Already Exists: Job project:EU.job_first")),
-        ok(json!({
-            "jobComplete": true,
-            "jobReference": {"projectId":"project","jobId":"job_first","location":"EU"}
-        })),
-    ];
-    responses.extend(then);
-    responses
-}
-
-fn job_first(statistics: &serde_json::Value) -> (u16, serde_json::Value) {
-    ok(json!({
-        "jobReference": {"projectId":"project","jobId":"job_first","location":"EU"},
-        "status": {"state":"DONE"},
-        "statistics": statistics
-    }))
-}
-
 /// The replay names only the job, so one `jobs.get` learns that it committed.
 #[test]
 fn a_replayed_commit_ends_the_transaction() {
-    let (endpoint, captured) = capture_requests(replayed(vec![job_first(
-        &json!({"query": {"statementType": "COMMIT_TRANSACTION"}}),
-    )]));
+    let committed = json!({"query": {"statementType": "COMMIT_TRANSACTION"}});
+    let (endpoint, captured) = capture_requests(vec![
+        (503, error_body("backendError", "lost")),
+        (409, error_body("duplicate", "Already Exists: Job project:EU.job_first")),
+        about("job_first", json!({"jobComplete": true})),
+        about(
+            "job_first",
+            json!({"status": {"state": "DONE"}, "statistics": committed}),
+        ),
+    ]);
     let transaction = active_transaction();
     run_commit(&endpoint, &StatementQueryOptions::default(), &transaction);
 
@@ -92,11 +77,7 @@ fn a_running_commit_job_ends_the_transaction() {
         })
     });
     let transaction = active_transaction();
-    let options = StatementQueryOptions {
-        priority: QueryPriority::Batch,
-        ..StatementQueryOptions::default()
-    };
-    run_commit(&endpoint, &options, &transaction);
+    run_commit(&endpoint, &batch(), &transaction);
 
     captured.served(2);
     assert!(!is_open_in(&transaction, "session"));
