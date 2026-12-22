@@ -49,7 +49,7 @@ pub(super) fn parameter_value(
         DataType::LargeListView(_) => array.as_list_view::<i64>(),
         DataType::FixedSizeList(_, _) => array.as_fixed_size_list(),
         DataType::Dictionary(_, value_type) => {
-            return parameter_value(parameter_type, &cast_array(&array.slice(row, 1), value_type)?, 0);
+            return parameter_value(parameter_type, &cast(&array.slice(row, 1), value_type)?, 0);
         }
         DataType::Struct(_) => return struct_value(parameter_type, array, row),
         _ => return scalar_value(&array.slice(row, 1)).map(text),
@@ -115,6 +115,11 @@ fn struct_value(parameter_type: &QueryParameterType, array: &ArrayRef, row: usiz
     })
 }
 
+fn cast(array: &ArrayRef, data_type: &DataType) -> Rendered<ArrayRef> {
+    cast_array(array, data_type)
+        .map_err(|reason| format!(" is an Arrow {} that BigQuery cannot hold: {reason}", array.data_type()))
+}
+
 /// Renders the only value of `array`, which is not NULL.
 fn scalar_value(array: &ArrayRef) -> Rendered<String> {
     let data_type = array.data_type();
@@ -145,8 +150,7 @@ fn scalar_value(array: &ArrayRef) -> Rendered<String> {
         }
         data_type => canonical_scalar_data_type(data_type).ok_or(UNPLANNED)?,
     };
-    let array = cast_array(array, &canonical)
-        .map_err(|reason| format!(" is an Arrow {data_type} that BigQuery cannot hold: {reason}"))?;
+    let array = cast(array, &canonical)?;
     match canonical {
         DataType::Boolean => Ok(array.as_boolean().value(0).to_string()),
         DataType::Int64 => Ok(array.as_primitive::<Int64Type>().value(0).to_string()),
