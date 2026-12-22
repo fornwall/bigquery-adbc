@@ -4,6 +4,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-22
+
 ### Breaking changes
 
 - Partition descriptors have a new format, and a descriptor from an earlier version is refused.
@@ -18,9 +20,9 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   for a list of 1,000 tables.
 - Bulk ingest takes 27% to 76% fewer instructions to convert decimals, and 31% to 68% fewer to encode
   large batches.
-- The first database that a process opens is ready in under 1 ms instead of about 24 ms. AWS-LC takes
+- The first database that a process opens is ready in about 1 ms instead of about 24 ms. AWS-LC takes
   the seeds of its random numbers from the operating system, and no longer times the CPU for them.
-- The library is 388 KB, or 7%, smaller on x86-64 Linux.
+- The library is 373 KB, or 6%, smaller on x86-64 Linux.
 - Bulk ingest checks a decimal only against the precision and scale of its column. It used to refuse
   a value beyond the precision of its Arrow type even if the column could store it, such as the
   largest `BIGNUMERIC` values.
@@ -340,7 +342,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - First public release. Python wheels cover Linux x86-64 and AArch64, macOS x86-64 and arm64, and
   Windows x86-64.
 
-[Unreleased]: https://github.com/fornwall/bigquery-adbc/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/fornwall/bigquery-adbc/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/fornwall/bigquery-adbc/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/fornwall/bigquery-adbc/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/fornwall/bigquery-adbc/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/fornwall/bigquery-adbc/compare/v0.6.0...v0.7.0

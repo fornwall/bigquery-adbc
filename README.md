@@ -62,7 +62,7 @@ This project is strictly an ADBC driver. It is also published as a
 [client library](https://docs.rs/google-cloud-bigquery) instead.
 
 ```toml
-bigquery-adbc = { version = "0.9", default-features = false }
+bigquery-adbc = { version = "0.10", default-features = false }
 ```
 
 Without its default features, the crate leaves out the C interface, which would turn off the `log`
