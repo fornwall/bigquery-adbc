@@ -9,6 +9,7 @@ use serde::Serialize;
 
 use super::jobs::{JobConfiguration, JobOperation, in_job_location, wait_for_submitted};
 use super::statement::Run;
+use crate::connection::Namespace;
 use crate::options::BigQueryStatementOption as Key;
 use crate::query::QualifiedTableName;
 use crate::rest::jobs::JobRequest;
@@ -18,7 +19,8 @@ use crate::statement::OptionOnlyOutcome;
 /// Submits the copy job and waits for it, answering the rows BigQuery reports copying, if any, and
 /// the job.
 pub(crate) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
-    let table = |option: Key| QualifiedTableName::parse_option(option.as_str(), run.required(option)?, None, None);
+    let table =
+        |option: Key| QualifiedTableName::parse_option(option.as_str(), run.required(option)?, &Namespace::default());
     let source = table(Key::CopyTableSource)?;
     let destination = table(Key::CopyTableDestination)?;
     // The copy runs where its destination is; a source elsewhere fails with BigQuery's own error.

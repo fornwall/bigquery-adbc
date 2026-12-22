@@ -512,7 +512,7 @@ fn names_are_validated_when_they_are_set() {
     }
     assert!(statement.ingest.target_db_schema.is_none());
     assert!(statement.ingest.target_table.is_none());
-    assert!(statement.query_options.default_dataset_id.is_none());
+    assert!(statement.defaults.schema.is_none());
 }
 
 /// A refusal names the key the caller set, alias spellings included, and a removed option is

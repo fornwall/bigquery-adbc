@@ -43,7 +43,7 @@ pub(super) fn execute_statement(
         (results, execution_session(context)?)
     };
     let mut plan = QueryPlan {
-        default_dataset: context.execution.statement_defaults(context.options).dataset(),
+        default_dataset: context.execution.namespace.dataset(),
         session_id: session_id.as_deref(),
         parameters,
         ..QueryPlan::new(context.execution, sql, context.options, results)?
@@ -169,7 +169,7 @@ pub(super) fn execute_driver_query(
     }
     if session_id.is_some() {
         plan.session_id = session_id;
-        plan.default_dataset = context.statement_defaults(options).dataset();
+        plan.default_dataset = context.namespace.dataset();
     }
     let progress = ExecutionProgress::default();
     let execution = Execution::new(context, operation, &progress, what)?;

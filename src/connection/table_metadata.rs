@@ -148,12 +148,13 @@ impl PageTokens {
 impl BigQueryConnection {
     /// The catalog `listing` covers, or `None` if it covers none.
     ///
-    /// A filter without wildcards can name any project. Any other considers only
-    /// [`Self::name_catalog`], which `adbc.connection.catalog` reads back: discovering projects needs
-    /// the Resource Manager API.
+    /// A filter without wildcards can name any project. Any other considers only the current
+    /// catalog: discovering projects needs the Resource Manager API.
     pub(super) fn list(&self, operation: &Operation, listing: Listing<'_>) -> Result<Option<ScannedCatalog>> {
-        let current = self
-            .name_catalog()
+        let namespace = &self.context.namespace;
+        let current = namespace
+            .catalog
+            .as_ref()
             .filter(|name| listing.catalog.is_none_or(|pattern| pattern.matches(name)));
         let named = || ProjectIdentifier::try_new(listing.catalog?.exact()?);
         let Some(project_id) = current.cloned().or_else(named) else {

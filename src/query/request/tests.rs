@@ -4,8 +4,8 @@ use adbc_core::error::Status;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::connection::Namespace;
 use crate::options::ParameterMode;
-use crate::query::QueryDefaults;
 use crate::rest::model::{QueryParameterType, QueryParameterValue};
 use crate::test_support::errors::assert_message_omits;
 use crate::test_support::http::job_reference;
@@ -49,6 +49,10 @@ fn body(plan: &QueryPlan<'_>) -> Value {
         QueryIdentity::Request(id) => serde_json::from_slice(&plan.query_request(id).unwrap()).unwrap(),
         QueryIdentity::Job(id) => serde_json::from_slice(plan.job_request(id).unwrap().body()).unwrap(),
     }
+}
+
+fn destination(table: &str) -> QualifiedTableName {
+    QualifiedTableName::parse_option("destination", table, &Namespace::default()).unwrap()
 }
 
 /// Two job labels, whose request order is the sorted map's.
@@ -142,9 +146,7 @@ fn full_query_body() {
 #[test]
 fn full_job_body() {
     let options = StatementQueryOptions {
-        destination_table: QueryDefaults::default()
-            .table_option("destination", "other-project.other_dataset.table")
-            .unwrap(),
+        destination_table: Some(destination("other-project.other_dataset.table")),
         create_disposition: CreateDisposition::CreateNever,
         write_disposition: WriteDisposition::WriteAppend,
         maximum_bytes_billed: 123,
@@ -199,9 +201,7 @@ fn full_job_body() {
 fn options_that_need_jobs_insert() {
     let cases: [fn(&mut StatementQueryOptions); 4] = [
         |options| {
-            options.destination_table = QueryDefaults::default()
-                .table_option("destination", "project.dataset.table")
-                .unwrap();
+            options.destination_table = Some(destination("project.dataset.table"));
         },
         |options| options.create_disposition = CreateDisposition::CreateNever,
         |options| options.write_disposition = WriteDisposition::WriteAppend,

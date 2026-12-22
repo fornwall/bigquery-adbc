@@ -336,17 +336,13 @@ mod tests {
             };
             let context = crate::ingest::IngestContext {
                 execution: &execution,
-                defaults: crate::query::QueryDefaults {
-                    catalog: None,
-                    db_schema: Some("d"),
-                },
                 operation,
             };
             let project = project("data-project");
             let options = crate::ingest::IngestOptions {
                 mode: IngestMode::Create,
                 target_catalog: Some(project),
-                target_db_schema: None,
+                target_db_schema: Some("d".into()),
                 target_table: Some("t".into()),
             };
             let id = arrow_schema::Field::new("id", arrow_schema::DataType::Int64, false);

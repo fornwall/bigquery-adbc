@@ -20,12 +20,12 @@ use crate::cancellation::{Cancellation, Operation, OperationCancelHandle, operat
 use crate::connection::{CurrentNamespace, Namespace};
 use crate::dbt::statement::DbtOptions;
 use crate::error::{invalid_state, not_implemented};
-use crate::ingest::{IngestContext, IngestOptions};
+use crate::ingest::IngestOptions;
 use crate::metadata;
 use crate::options::{BigQueryStatementOption, ParameterMode};
 use crate::parameters::{QueryParameters, parameters_for_schema};
 use crate::query::{
-    ExecutionContext, ExecutionProgress, QueryDefaults, StatementQueryContext, StatementQueryOptions, empty_reader,
+    ExecutionContext, ExecutionProgress, StatementQueryContext, StatementQueryOptions, empty_reader,
     execute_parameter_schema, execute_partition, execute_query, execute_schema, execute_update,
 };
 use crate::transaction::TransactionState;
@@ -48,10 +48,12 @@ struct CachedParameterSchema {
 ///
 /// Created by [`Connection::new_statement`](adbc_core::Connection::new_statement).
 pub struct BigQueryStatement {
-    /// A snapshot of the connection's context, which statement options shadow. Its current
-    /// catalog and schema are refreshed from `namespace` on each use.
+    /// A snapshot of the connection's context, which statement options shadow. Its namespace is
+    /// brought up to date on each use (see [`Self::current_namespace`]).
     context: ExecutionContext,
     namespace: Arc<CurrentNamespace>,
+    /// The statement's own default project and dataset, which outrank the connection's.
+    defaults: Namespace,
     query_options: StatementQueryOptions,
     transaction: Arc<TransactionState>,
     cancellation: Arc<Cancellation>,
@@ -77,6 +79,7 @@ impl std::fmt::Debug for BigQueryStatement {
         formatter
             .debug_struct("BigQueryStatement")
             .field("context", &self.context)
+            .field("defaults", &self.defaults)
             .field("query_options", &self.query_options)
             .field("sql", &self.sql)
             .field("ingest", &self.ingest)
@@ -99,6 +102,7 @@ impl BigQueryStatement {
         Self {
             context,
             namespace,
+            defaults: Namespace::default(),
             query_options: StatementQueryOptions::default(),
             transaction,
             cancellation,
@@ -113,23 +117,22 @@ impl BigQueryStatement {
         }
     }
 
-    /// Brings the context up to date with the connection's current catalog and schema. Every
-    /// `&mut self` entry point that resolves a name calls this first.
-    fn refresh_namespace(&mut self) {
-        self.context.namespace = self.namespace.get();
-    }
-
-    /// The context as [`Self::refresh_namespace`] would leave it, for the `&self` entry points.
-    fn current_context(&self) -> ExecutionContext {
-        ExecutionContext {
-            namespace: self.namespace.get(),
-            ..self.context.clone()
+    /// Where an unqualified name in this statement resolves now.
+    fn current_namespace(&self) -> Namespace {
+        let (own, connection) = (self.defaults.clone(), self.namespace.get());
+        Namespace {
+            catalog: own.catalog.or(connection.catalog),
+            schema: own.schema.or(connection.schema),
         }
     }
 
-    /// Begins every execute entry point: the previous execution's progress no longer applies, and
-    /// names resolve in the connection's current namespace. Returns the option-only operation that
-    /// runs instead of SQL, if any.
+    /// Every `&mut self` entry point that resolves a name calls this first.
+    fn refresh_namespace(&mut self) {
+        self.context.namespace = self.current_namespace();
+    }
+
+    /// Begins every execute entry point: the previous execution's progress no longer applies.
+    /// Returns the option-only operation that runs instead of SQL, if any.
     fn start_execution(&mut self) -> Option<OptionOnlyOperation> {
         self.progress.reset();
         self.refresh_namespace();
@@ -161,10 +164,6 @@ impl BigQueryStatement {
         Ok(())
     }
 
-    fn query_defaults(&self) -> QueryDefaults<'_> {
-        self.context.statement_defaults(&self.query_options)
-    }
-
     fn query_context<'a>(&'a self, operation: &'a Operation) -> StatementQueryContext<'a> {
         StatementQueryContext {
             execution: &self.context,
@@ -172,16 +171,6 @@ impl BigQueryStatement {
             options: &self.query_options,
             transaction: &self.transaction,
             progress: Some(&self.progress),
-        }
-    }
-
-    /// An unqualified ingest target lands where an unqualified name in this statement's SQL
-    /// resolves, so the statement's default project and dataset shadow the connection's.
-    fn ingest_context<'a>(&'a self, operation: &'a Operation) -> IngestContext<'a> {
-        IngestContext {
-            execution: &self.context,
-            defaults: self.query_defaults(),
-            operation,
         }
     }
 
@@ -376,7 +365,7 @@ impl Statement for BigQueryStatement {
     /// `set_option` or `set_sql_query`, or until the connection's current catalog or schema
     /// or BigQuery session changes.
     fn get_parameter_schema(&self) -> Result<Schema> {
-        let namespace = self.namespace.get();
+        let namespace = self.current_namespace();
         self.refuse_session_creation()?;
         let session_id = self.transaction.session_id()?;
         if let Some(cached) = &*self.parameter_schema.borrow()

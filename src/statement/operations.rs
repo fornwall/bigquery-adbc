@@ -11,7 +11,7 @@ use crate::dbt::{
     csv_seed, dataproc, dataset_authorization, dataset_location, gcs, table_copy, table_mutation, vertex,
 };
 use crate::error::{invalid_state, not_implemented};
-use crate::ingest::{execute_ingest, validate_ingest};
+use crate::ingest::{IngestContext, execute_ingest, validate_ingest};
 use crate::metadata;
 use crate::options::BigQueryStatementOption as Key;
 use crate::query::empty_reader;
@@ -209,18 +209,19 @@ impl BigQueryStatement {
     }
 
     fn execute_ingest(&mut self) -> Result<i64> {
+        let execution = &self.context;
         // A dry run borrows the bound reader for its schema, so the statement stays bound for
         // the real ingest.
         if self.query_options.dry_run {
             let schema = self.parameters.schema().ok_or_else(unbound_ingest_data)?;
             return self
                 .cancellation
-                .run(|operation| validate_ingest(self.ingest_context(operation), &self.ingest, &schema))
+                .run(|operation| validate_ingest(IngestContext { execution, operation }, &self.ingest, &schema))
                 .map(|()| 0);
         }
         let parameters = self.parameters.take().ok_or_else(unbound_ingest_data)?;
         self.cancellation
-            .run(|operation| execute_ingest(self.ingest_context(operation), &self.ingest, parameters))
+            .run(|operation| execute_ingest(IngestContext { execution, operation }, &self.ingest, parameters))
     }
 
     /// Makes `selected` the statement's one execution mode, `None` being a SQL query, by clearing

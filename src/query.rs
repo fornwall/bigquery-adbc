@@ -36,7 +36,7 @@ use reader::result_reader;
 use request::ResultMode;
 
 pub(crate) use context::{ExecutionContext, StatementQueryContext};
-pub(crate) use options::{QualifiedTableName, QueryDefaults, StatementQueryOptions};
+pub(crate) use options::{QualifiedTableName, StatementQueryOptions};
 pub(crate) use progress::ExecutionProgress;
 pub(crate) use rest_reader::empty_reader;
 

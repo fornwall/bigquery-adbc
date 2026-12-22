@@ -110,8 +110,7 @@ pub(super) struct QueryPlan<'a> {
     pub(super) location: Option<&'a str>,
     pub(super) session_id: Option<&'a str>,
     pub(super) parameters: QueryParameters,
-    /// The statement's options. `default_dataset` already resolves its default project and dataset,
-    /// and `results` its dry run.
+    /// The statement's options. `results` already says whether this is a dry run.
     pub(super) options: &'a StatementQueryOptions,
     pub(super) results: ResultMode,
     pub(super) identity: QueryIdentity,

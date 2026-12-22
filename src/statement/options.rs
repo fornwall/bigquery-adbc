@@ -33,14 +33,14 @@ impl Optionable for BigQueryStatement {
         self.refresh_namespace();
         let name = key.as_ref();
         match &key {
-            key if is_bind_by_name_option(key) => {
+            OptionStatement::Other(_) if name == OPTION_BIND_BY_NAME => {
                 self.parameter_mode = if boolean_value(name, value)? {
                     ParameterMode::Named
                 } else {
                     ParameterMode::Positional
                 };
             }
-            key if let Some(option) = statement_option_key(key) => {
+            OptionStatement::Other(_) if let Some(option) = BqOption::from_name(name) => {
                 self.set_bigquery_option(option, name, value)?;
             }
             OptionStatement::IngestMode => self.ingest.mode = ingest_mode_value(name, value)?,
@@ -84,9 +84,14 @@ impl Optionable for BigQueryStatement {
     }
 
     fn get_option_string(&self, key: Self::Option) -> Result<String> {
+        let name = key.as_ref();
         let value = match &key {
-            key if is_bind_by_name_option(key) => Some((self.parameter_mode == ParameterMode::Named).to_string()),
-            key if let Some(option) = statement_option_key(key) => self.bigquery_option_string(option, key.as_ref())?,
+            OptionStatement::Other(_) if name == OPTION_BIND_BY_NAME => {
+                Some((self.parameter_mode == ParameterMode::Named).to_string())
+            }
+            OptionStatement::Other(_) if let Some(option) = BqOption::from_name(name) => {
+                self.bigquery_option_string(option, name)?
+            }
             OptionStatement::IngestMode => Some(String::from(self.ingest.mode)),
             OptionStatement::TargetTable => self.ingest.target_table.clone(),
             OptionStatement::TargetCatalog => self.ingest.target_catalog.as_deref().map(str::to_owned),
@@ -98,7 +103,7 @@ impl Optionable for BigQueryStatement {
     }
 
     fn get_option_bytes(&self, key: Self::Option) -> Result<Vec<u8>> {
-        match statement_option_key(&key) {
+        match BqOption::from_name(key.as_ref()) {
             Some(BqOption::CsvSchema) => self
                 .dbt
                 .csv_schema()
@@ -110,7 +115,7 @@ impl Optionable for BigQueryStatement {
 
     fn get_option_int(&self, key: Self::Option) -> Result<i64> {
         let results = &self.context.result_options;
-        match statement_option_key(&key) {
+        match BqOption::from_name(key.as_ref()) {
             Some(BqOption::MaximumBytesBilled) => Ok(self.query_options.maximum_bytes_billed),
             Some(BqOption::JobTimeout) => Ok(self.query_options.job_timeout_ms),
             Some(BqOption::MaximumBillingTier) => Err(not_found(maximum_billing_tier_unsupported(key.as_ref()))),
@@ -141,15 +146,13 @@ impl BigQueryStatement {
             BqOption::ParameterMode => self.parameter_mode = enum_value(name, value)?,
             BqOption::DestinationTable => {
                 let value = string_value(name, value)?;
-                self.query_options.destination_table = self.query_defaults().table_option(name, &value)?;
+                query.destination_table = (!value.is_empty())
+                    .then(|| QualifiedTableName::parse_option(name, &value, &self.context.namespace))
+                    .transpose()?;
             }
             BqOption::DefaultProjectId => {
                 let project = ProjectIdentifier::from_option(name, string_value(name, value)?)?;
-                if project.is_none()
-                    && query.default_dataset_id.is_some()
-                    && self.context.namespace.catalog.is_none()
-                    && self.context.billing_project_id.is_none()
-                {
+                if project.is_none() && self.defaults.schema.is_some() && self.namespace.get().catalog.is_none() {
                     let dataset = BqOption::DefaultDatasetId.as_str();
                     return Err(invalid_state(format!(
                         "BigQuery option {name} cannot be cleared while the statement option \
@@ -158,11 +161,11 @@ impl BigQueryStatement {
                          database option bigquery.project_id",
                     )));
                 }
-                query.default_project_id = project;
+                self.defaults.catalog = project;
             }
             BqOption::DefaultDatasetId => {
                 let value = string_value(name, value)?;
-                if !value.is_empty() && self.query_defaults().catalog.is_none() {
+                if !value.is_empty() && self.context.namespace.catalog.is_none() {
                     return Err(dataset_needs_a_project(
                         &format!("the statement option {name}"),
                         &[
@@ -173,7 +176,7 @@ impl BigQueryStatement {
                     ));
                 }
                 validate_dataset_id(&format!("BigQuery option {name}"), &value)?;
-                self.query_options.default_dataset_id = (!value.is_empty()).then(|| Arc::from(value));
+                self.defaults.schema = (!value.is_empty()).then(|| Arc::from(value));
             }
             BqOption::CreateDisposition => query.create_disposition = enum_value(name, value)?,
             BqOption::WriteDisposition => query.write_disposition = enum_value(name, value)?,
@@ -209,8 +212,7 @@ impl BigQueryStatement {
             BqOption::DisableQueryCache => query.disable_query_cache = boolean_value(name, value)?,
             BqOption::DryRun => query.dry_run = boolean_value(name, value)?,
             _ => {
-                let defaults = self.context.statement_defaults(&self.query_options);
-                if let Some(selected) = self.dbt.set(option, value, defaults)? {
+                if let Some(selected) = self.dbt.set(option, value, &self.context.namespace)? {
                     self.enter_mode(Some(selected));
                 }
             }
@@ -230,16 +232,8 @@ impl BigQueryStatement {
                 .as_ref()
                 .map(QualifiedTableName::as_option_value),
             // The defaults a query resolves names against, the connection's included.
-            BqOption::DefaultProjectId => self
-                .current_context()
-                .statement_defaults(query)
-                .catalog
-                .map(|project_id| project_id.as_str().to_owned()),
-            BqOption::DefaultDatasetId => self
-                .current_context()
-                .statement_defaults(query)
-                .db_schema
-                .map(str::to_owned),
+            BqOption::DefaultProjectId => self.current_namespace().catalog.as_ref().map(ToString::to_string),
+            BqOption::DefaultDatasetId => self.current_namespace().schema.as_ref().map(ToString::to_string),
             BqOption::CreateDisposition => Some(query.create_disposition.as_str().to_owned()),
             BqOption::WriteDisposition => Some(query.write_disposition.as_str().to_owned()),
             BqOption::Priority => Some(query.priority.as_str().to_owned()),
@@ -278,17 +272,6 @@ fn override_value(key: &str, value: OptionValue) -> Result<i64> {
         )));
     }
     Ok(value)
-}
-
-fn statement_option_key(key: &OptionStatement) -> Option<BqOption> {
-    let OptionStatement::Other(name) = key else {
-        return None;
-    };
-    BqOption::from_name(name)
-}
-
-fn is_bind_by_name_option(key: &OptionStatement) -> bool {
-    matches!(key, OptionStatement::Other(name) if name == OPTION_BIND_BY_NAME)
 }
 
 /// The deprecated option's refusal: `NOT_IMPLEMENTED` from the setter, and `NOT_FOUND` from the

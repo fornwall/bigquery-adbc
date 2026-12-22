@@ -1,6 +1,7 @@
 use adbc_core::error::Status;
 
 use super::QualifiedTableName;
+use crate::connection::Namespace;
 use crate::options::{BigQueryDatabaseOption, BigQueryStatementOption};
 use crate::test_support::errors::{assert_message, assert_message_omits};
 use crate::test_support::identifiers::project;
@@ -14,8 +15,10 @@ fn parse(
     QualifiedTableName::parse_option(
         BigQueryStatementOption::DestinationTable.as_str(),
         value,
-        default_project_id,
-        default_dataset_id,
+        &Namespace {
+            catalog: default_project_id.cloned(),
+            schema: default_dataset_id.map(std::sync::Arc::from),
+        },
     )
 }
 

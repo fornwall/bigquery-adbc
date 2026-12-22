@@ -16,10 +16,11 @@ use tokio::sync::Notify;
 use super::write::{FirstBatch, NORMALIZED_ROWS, write_batches};
 use crate::cancellation::{Cancellation, Operation, OperationCancelHandle, UNCANCELLABLE};
 use crate::clients::ClientState;
+use crate::connection::Namespace;
 use crate::error::{DETAIL_HTTP_STATUS, DETAIL_REASON};
 use crate::identifiers::ProjectIdentifier;
 use crate::ingest::{IngestContext, IngestOptions, TablePlan, Target, execute_ingest, resolve_table, validate_ingest};
-use crate::query::{ExecutionContext, QueryDefaults};
+use crate::query::ExecutionContext;
 use crate::rest::metadata::TableId;
 use crate::rest::model::TableSchema;
 use crate::runtime::{SharedRuntime, new_runtime};
@@ -97,10 +98,6 @@ fn in_context<T>(
     };
     run(&IngestContext {
         execution: &execution,
-        defaults: QueryDefaults {
-            catalog: execution.billing_project_id.as_ref(),
-            db_schema: None,
-        },
         operation,
     })
 }
@@ -1632,8 +1629,13 @@ fn ingest_options_override_statement_defaults() {
         target_table: Some("target table".to_owned()),
         ..IngestOptions::default()
     };
+    let defaults = |catalog: Option<&ProjectIdentifier>, schema: Option<&str>| Namespace {
+        catalog: catalog.cloned(),
+        schema: schema.map(Arc::from),
+    };
     let resolve = |options: &IngestOptions| {
-        resolve_table(Some(&default_project), Some("default_dataset"), options).map(|table| table.to_string())
+        let defaults = defaults(Some(&default_project), Some("default_dataset"));
+        resolve_table(&defaults, options).map(|table| table.to_string())
     };
     assert_eq!(
         resolve(&options).unwrap(),
@@ -1673,7 +1675,7 @@ fn ingest_options_override_statement_defaults() {
             target_table: table.map(str::to_owned),
             ..IngestOptions::default()
         };
-        let failure = resolve_table(catalog, schema, &options).unwrap_err();
+        let failure = resolve_table(&defaults(catalog, schema), &options).unwrap_err();
         assert_eq!(failure.status, Status::InvalidState);
         assert_eq!(failure.message, message);
     }

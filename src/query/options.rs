@@ -1,46 +1,21 @@
-//! Query defaults, statement options and qualified table names.
+//! Statement options and qualified table names.
 
 use std::sync::Arc;
 
 use adbc_core::error::Result;
 
 use crate::clients::DatasetKey;
+use crate::connection::Namespace;
 use crate::error::invalid_argument;
 use crate::identifiers::{ProjectIdentifier, validate_catalog_component, validate_dataset_id, validate_table_id};
 use crate::options::{
     BigQueryDatabaseOption, BigQueryStatementOption, CreateDisposition, QueryPriority, WriteDisposition,
 };
-use crate::rest::metadata::{DatasetId, TableId};
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct QueryDefaults<'a> {
-    pub(crate) catalog: Option<&'a ProjectIdentifier>,
-    pub(crate) db_schema: Option<&'a str>,
-}
-
-impl<'a> QueryDefaults<'a> {
-    /// The dataset in which a query resolves unqualified names, if there is one.
-    pub(crate) fn dataset(self) -> Option<DatasetId<'a>> {
-        Some(DatasetId {
-            project_id: self.catalog?.as_str(),
-            dataset_id: self.db_schema?,
-        })
-    }
-
-    /// Resolves a table option against these defaults; an empty value clears it.
-    pub(crate) fn table_option(self, key: &str, value: &str) -> Result<Option<QualifiedTableName>> {
-        if value.is_empty() {
-            return Ok(None);
-        }
-        QualifiedTableName::parse_option(key, value, self.catalog, self.db_schema).map(Some)
-    }
-}
+use crate::rest::metadata::TableId;
 
 /// How to run one query.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct StatementQueryOptions {
-    pub(crate) default_project_id: Option<ProjectIdentifier>,
-    pub(crate) default_dataset_id: Option<Arc<str>>,
     pub(crate) destination_table: Option<QualifiedTableName>,
     /// Effective creation behavior, omitted from query requests at its default so it does not
     /// select the `jobs.insert` path.
@@ -72,19 +47,13 @@ pub(crate) struct QualifiedTableName {
 
 impl QualifiedTableName {
     /// Parses a `[[project.]dataset.]table` or `project.catalog.namespace.table` reference set
-    /// through `key`. Errors name `key`, so a copy endpoint is never reported as a bad
-    /// destination table.
+    /// through `key`, which errors name, and completes it from `defaults`.
     ///
     /// The four-part form names a table in a BigLake Iceberg catalog. Its dataset ID is
     /// `catalog.namespace`, the dataset BigQuery's SQL resolves the same path to. Project validity
     /// belongs to BigQuery; only resource-segment safety is checked locally. The table ID gets
     /// [`validate_table_id`]'s checks, which admit partition decorators (`model$20240101`).
-    pub(crate) fn parse_option(
-        key: &str,
-        value: &str,
-        default_project_id: Option<&ProjectIdentifier>,
-        default_dataset_id: Option<&str>,
-    ) -> Result<Self> {
+    pub(crate) fn parse_option(key: &str, value: &str, defaults: &Namespace) -> Result<Self> {
         let (path, table_id) = match value.rsplit_once('.') {
             Some((path, table_id)) => (Some(path), table_id),
             None => (None, value),
@@ -110,8 +79,9 @@ impl QualifiedTableName {
 
         let project_id = match project_id {
             Some(project_id) => ProjectIdentifier::try_new_from(&format!("the {key} option"), project_id)?,
-            None => default_project_id
-                .cloned()
+            None => defaults
+                .catalog
+                .clone()
                 .ok_or_else(|| missing_table_default(key, MissingDefault::Project))?,
         };
         let dataset_id = match dataset_id {
@@ -125,7 +95,10 @@ impl QualifiedTableName {
                 }
                 dataset_id
             }
-            None => default_dataset_id.ok_or_else(|| missing_table_default(key, MissingDefault::Dataset))?,
+            None => defaults
+                .schema
+                .as_deref()
+                .ok_or_else(|| missing_table_default(key, MissingDefault::Dataset))?,
         };
         validate_table_id(&format!("the table ID in BigQuery option {key}"), table_id)?;
         Ok(Self {

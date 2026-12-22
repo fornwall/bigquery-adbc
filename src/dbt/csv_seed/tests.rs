@@ -95,7 +95,8 @@ fn a_load_job_has_its_schema_and_job_options() {
         reservation: Some(Arc::from("projects/p/locations/EU/reservations/r")),
         ..StatementQueryOptions::default()
     };
-    let destination = QualifiedTableName::parse_option("seed", "example-project.sq_scratch.seed", None, None).unwrap();
+    let destination =
+        QualifiedTableName::parse_option("seed", "example-project.sq_scratch.seed", &Default::default()).unwrap();
     let request = build_load_request(&options, &destination, &schema, ";", reference()).unwrap();
     let body: JsonValue = serde_json::from_slice(request.body()).unwrap();
 

@@ -9,10 +9,9 @@ use adbc_core::error::{Result, Status};
 use tokio::sync::oneshot;
 
 use crate::cancellation::{Operation, UNCANCELLABLE};
-use crate::clients::DatasetKey;
 use crate::diag::diag;
 use crate::error::{driver_defect, error, invalid_state, job_verdict, with_remedy};
-use crate::query::{self, ExecutionContext, QueryDefaults, StatementQueryContext, execute_driver_statement};
+use crate::query::{self, ExecutionContext, StatementQueryContext, execute_driver_statement};
 use crate::rest::retry::retryable_failure;
 
 #[derive(Debug, Default)]
@@ -341,13 +340,14 @@ fn googlesql_string_literal(value: &str) -> String {
 /// query names no table in the US, where a query on data elsewhere fails with `Access Denied`.
 /// Unqualified names resolve in the default dataset, so its location is the likeliest home of the
 /// transaction's data. Without one, or when it cannot be read, BigQuery's default applies.
-fn dataset_location(context: &ExecutionContext, dataset: &DatasetKey) -> Option<Arc<str>> {
+fn dataset_location(context: &ExecutionContext) -> Option<Arc<str>> {
+    let dataset = (context.namespace.catalog.clone()?, context.namespace.schema.clone()?);
     context
         .runtime
         .block_on(
             context
                 .state
-                .find_dataset_location(&context.runtime, &UNCANCELLABLE, dataset),
+                .find_dataset_location(&context.runtime, &UNCANCELLABLE, &dataset),
         )
         .map_err(|failure| failure.into_error(""))
         .inspect_err(|failure| {
@@ -473,8 +473,7 @@ fn start(context: StatementQueryContext<'_>, previous: Option<Arc<str>>) -> (Opt
             settled => return (Some(session_id), settled),
         }
     }
-    let defaults = execution.statement_defaults(context.options);
-    match begin_in_new_session(execution, defaults, context.operation, CONTROL_TIMEOUT) {
+    match begin_in_new_session(execution, context.operation, CONTROL_TIMEOUT) {
         Ok(session_id) => (Some(session_id), Ok(())),
         Err(source) => (None, Err(source)),
     }
@@ -482,7 +481,7 @@ fn start(context: StatementQueryContext<'_>, previous: Option<Arc<str>>) -> (Opt
 
 /// Begins the transaction in a new session, with one job that creates the session, and returns
 /// the session for the caller, or ends it if the caller stops waiting first. The session's
-/// location falls back to that of the dataset `defaults` name.
+/// location falls back to that of the default dataset.
 ///
 /// A `BEGIN` that fails, or whose outcome is unknown, returns no session to keep or end: BigQuery
 /// expires the session it may have created, which holds at most an empty transaction and so no
@@ -491,20 +490,11 @@ fn start(context: StatementQueryContext<'_>, previous: Option<Arc<str>>) -> (Opt
 /// A failure keeps its own status, unlike one in an existing session (see [`run_within`]): no
 /// caller acts on whether this `BEGIN` took effect, and a failure before it is sent, such as a
 /// missing project, names what to fix.
-fn begin_in_new_session(
-    execution: &ExecutionContext,
-    defaults: QueryDefaults<'_>,
-    operation: &Operation,
-    timeout: Duration,
-) -> Result<Arc<str>> {
+fn begin_in_new_session(execution: &ExecutionContext, operation: &Operation, timeout: Duration) -> Result<Arc<str>> {
     operation.check()?;
-    let default_dataset = defaults
-        .catalog
-        .zip(defaults.db_schema)
-        .map(|(project_id, dataset_id)| (project_id.clone(), Arc::from(dataset_id)));
     let begin = |mut context: ExecutionContext| {
         if context.location.is_none() {
-            context.location = default_dataset.and_then(|dataset| dataset_location(&context, &dataset));
+            context.location = dataset_location(&context);
         }
         query::begin_in_new_session(&context)
     };

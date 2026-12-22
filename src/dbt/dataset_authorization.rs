@@ -7,11 +7,12 @@ use serde_json::{Map, Value as JsonValue, json};
 use super::statement::Run;
 use super::{dataset_reference, parse_json_object};
 use crate::cancellation::Operation;
+use crate::connection::Namespace;
 use crate::diag::diag;
 use crate::error::{invalid_argument, invalid_data, option_value_json};
 use crate::identifiers::{ProjectIdentifier, validate_dataset_id};
 use crate::options::BigQueryStatementOption;
-use crate::query::{QualifiedTableName, QueryDefaults};
+use crate::query::QualifiedTableName;
 use crate::rest::client::RestClient;
 use crate::rest::json::{encode_failure, encode_json};
 use crate::rest::metadata::{DatasetId, TableId};
@@ -29,7 +30,7 @@ pub(crate) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
     let client = run.context.state.rest_client(runtime)?;
     runtime.block_on(async {
         for (view, datasets) in &views {
-            let view = QualifiedTableName::parse_option(OPTION.as_str(), view, None, None)?;
+            let view = QualifiedTableName::parse_option(OPTION.as_str(), view, &Namespace::default())?;
             let project = canonical_view_project(client, run.operation, &view).await?;
             let view = TableId {
                 project_id: project.as_str(),
@@ -194,13 +195,13 @@ fn authorized_view(entry: &serde_json::value::RawValue) -> Option<TableReference
 /// spellings of one view merged.
 ///
 /// An empty payload clears the option, as does one whose every view lists no source dataset.
-pub(super) fn checked(payload: &str, defaults: QueryDefaults<'_>) -> Result<String> {
+pub(super) fn checked(payload: &str, defaults: &Namespace) -> Result<String> {
     if payload.is_empty() {
         return Ok(String::new());
     }
     let mut views = Map::new();
     for (name, datasets) in parse_json_object(payload, OPTION, invalid_payload)? {
-        let view = QualifiedTableName::parse_option(OPTION.as_str(), &name, defaults.catalog, defaults.db_schema)?;
+        let view = QualifiedTableName::parse_option(OPTION.as_str(), &name, defaults)?;
         let datasets = datasets.as_array().ok_or_else(invalid_payload)?;
         // A view with no source datasets grants nothing. Dropping it keeps an all-empty payload
         // from selecting this operation (deselecting any other one configured) only to send no

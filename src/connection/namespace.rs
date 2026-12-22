@@ -21,8 +21,20 @@ pub(crate) struct CurrentNamespace(RwLock<Namespace>);
 /// The value of a [`CurrentNamespace`] at one point in time.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Namespace {
+    /// The billing project unless another is set, since BigQuery requires a project alongside a
+    /// default dataset.
     pub(crate) catalog: Option<ProjectIdentifier>,
     pub(crate) schema: Option<Arc<str>>,
+}
+
+impl Namespace {
+    /// The dataset in which a query resolves unqualified names, if there is one.
+    pub(crate) fn dataset(&self) -> Option<DatasetId<'_>> {
+        Some(DatasetId {
+            project_id: self.catalog.as_ref()?.as_str(),
+            dataset_id: self.schema.as_deref()?,
+        })
+    }
 }
 
 impl CurrentNamespace {
@@ -39,13 +51,14 @@ impl CurrentNamespace {
 
 impl BigQueryConnection {
     /// Sets the current catalog after a one-dataset listing proves that the project exists and is
-    /// readable. The empty string clears it.
+    /// readable. The empty string selects the billing project.
     pub(super) fn set_current_catalog(&mut self, operation: &Operation, project_id: String) -> Result<()> {
-        if self.context.namespace.catalog.as_deref().unwrap_or_default() == project_id {
+        let named = ProjectIdentifier::from_option("adbc.connection.catalog", project_id)?;
+        let catalog = named.clone().or_else(|| self.context.billing_project_id.clone());
+        if catalog == self.context.namespace.catalog {
             return Ok(());
         }
-        let catalog = ProjectIdentifier::from_option("adbc.connection.catalog", project_id)?;
-        if let Some(project_id) = &catalog {
+        if let Some(project_id) = &named {
             let probe = self.rest_client()?.list_datasets(operation, project_id, 1, "", true);
             self.context.runtime.block_on(probe).map_err(|source| {
                 source.into_error(&format!("failed to validate the current BigQuery catalog {project_id}"))
@@ -57,8 +70,8 @@ impl BigQueryConnection {
         Ok(())
     }
 
-    /// Sets the current schema after proving the dataset exists in [`Self::name_catalog`]. The
-    /// empty string clears it.
+    /// Sets the current schema after proving the dataset exists in the current catalog. The empty
+    /// string clears it.
     pub(super) fn set_current_schema(&mut self, operation: &Operation, dataset_id: String) -> Result<()> {
         validate_dataset_id("BigQuery option adbc.connection.db_schema", &dataset_id)?;
         if self.context.namespace.schema.as_deref().unwrap_or_default() == dataset_id
@@ -67,7 +80,7 @@ impl BigQueryConnection {
             return Ok(());
         }
         if !dataset_id.is_empty() {
-            let project_id = self.name_catalog().ok_or_else(|| {
+            let project_id = self.context.namespace.catalog.as_ref().ok_or_else(|| {
                 dataset_needs_a_project(
                     "the connection option adbc.connection.db_schema",
                     &[
@@ -89,15 +102,5 @@ impl BigQueryConnection {
         self.schema_predates_catalog = false;
         self.namespace.set(self.context.namespace.clone());
         Ok(())
-    }
-
-    /// The project an unqualified dataset resolves in: the current catalog, else the billing
-    /// project, as for a statement's query defaults.
-    pub(super) fn name_catalog(&self) -> Option<&ProjectIdentifier> {
-        self.context
-            .namespace
-            .catalog
-            .as_ref()
-            .or(self.context.billing_project_id.as_ref())
     }
 }

@@ -13,9 +13,10 @@ use arrow_array::RecordBatchReader;
 use arrow_schema::{Schema, SchemaRef};
 
 use crate::cancellation::{Operation, UNCANCELLABLE};
+use crate::connection::Namespace;
 use crate::error::{error, invalid_state, not_found, with_remedy};
 use crate::identifiers::{ProjectIdentifier, write_quoted_identifier};
-use crate::query::{ExecutionContext, QueryDefaults, execute_driver_statement};
+use crate::query::{ExecutionContext, execute_driver_statement};
 use crate::rest::client::RestClient;
 use crate::rest::metadata::{Table, TableId, TableView};
 use crate::rest::model::TableSchema;
@@ -58,8 +59,6 @@ impl Default for IngestOptions {
 #[derive(Clone, Copy)]
 pub(crate) struct IngestContext<'a> {
     pub(crate) execution: &'a ExecutionContext,
-    /// Where an unqualified target lands.
-    pub(crate) defaults: QueryDefaults<'a>,
     pub(crate) operation: &'a Operation,
 }
 
@@ -266,7 +265,7 @@ struct Target<'a> {
 impl<'a> Target<'a> {
     fn resolve(context: IngestContext<'a>, options: &'a IngestOptions) -> Result<Self> {
         context.operation.check()?;
-        let table = resolve_table(context.defaults.catalog, context.defaults.db_schema, options)?;
+        let table = resolve_table(&context.execution.namespace, options)?;
         Ok(Self {
             context,
             client: context.execution.state.rest_client(&context.execution.runtime)?,
@@ -492,23 +491,20 @@ impl<'a> Target<'a> {
 }
 
 /// The table an ingest writes to. Each part comes from the ingest options, else from the
-/// statement's defaults, which already fall back to the connection's current catalog and schema
-/// and the billing project. Every name was validated when the option holding it was set.
-fn resolve_table<'a>(
-    default_catalog: Option<&'a ProjectIdentifier>,
-    default_schema: Option<&'a str>,
-    options: &'a IngestOptions,
-) -> Result<TableId<'a>> {
-    let project_id = options.target_catalog.as_ref().or(default_catalog).ok_or_else(|| {
+/// statement's defaults. Every name was validated when the option holding it was set.
+fn resolve_table<'a>(defaults: &'a Namespace, options: &'a IngestOptions) -> Result<TableId<'a>> {
+    let project_id = options.target_catalog.as_ref().or(defaults.catalog.as_ref());
+    let project_id = project_id.ok_or_else(|| {
         invalid_state(
             "bulk ingest needs a BigQuery project; set adbc.ingest.target_catalog or \
-                 bigquery.project_id",
+             bigquery.project_id",
         )
     })?;
-    let dataset_id = options.target_db_schema.as_deref().or(default_schema).ok_or_else(|| {
+    let dataset_id = options.target_db_schema.as_deref().or(defaults.schema.as_deref());
+    let dataset_id = dataset_id.ok_or_else(|| {
         invalid_state(
             "bulk ingest needs a BigQuery dataset; set adbc.ingest.target_db_schema or \
-                 bigquery.dataset_id",
+             bigquery.dataset_id",
         )
     })?;
     let table_id = options

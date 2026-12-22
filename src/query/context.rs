@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::pipeline::QueryResultOptions;
 
-use super::{QueryDefaults, StatementQueryOptions};
+use super::StatementQueryOptions;
 use crate::cancellation::Operation;
 use crate::clients::ClientState;
 use crate::connection::Namespace;
@@ -26,26 +26,6 @@ pub(crate) struct ExecutionContext {
     pub(crate) namespace: Namespace,
     pub(crate) location: Option<Arc<str>>,
     pub(crate) result_options: QueryResultOptions,
-}
-
-impl ExecutionContext {
-    /// Resolves statement overrides against connection defaults.
-    ///
-    /// The billing project is the final catalog fallback: BigQuery requires a project alongside
-    /// a default dataset, even when no catalog was selected.
-    pub(crate) fn statement_defaults<'a>(&'a self, options: &'a StatementQueryOptions) -> QueryDefaults<'a> {
-        QueryDefaults {
-            catalog: options
-                .default_project_id
-                .as_ref()
-                .or(self.namespace.catalog.as_ref())
-                .or(self.billing_project_id.as_ref()),
-            db_schema: options
-                .default_dataset_id
-                .as_deref()
-                .or(self.namespace.schema.as_deref()),
-        }
-    }
 }
 
 /// Settings, cancellation and transaction state for a user statement.

@@ -8,7 +8,7 @@ use super::{
     FinishAction, State, TransactionState, Transition, begin_in_new_session, googlesql_string_literal, outcome_unknown,
 };
 use crate::error::{JobVerdict, error, with_job_verdict};
-use crate::query::{ExecutionContext, QueryDefaults};
+use crate::query::ExecutionContext;
 use crate::test_support::cancellation::operation_at;
 use crate::test_support::errors::assert_failure;
 use crate::test_support::http::{CapturedRequest, capture_statements_responding, completed_job};
@@ -225,13 +225,7 @@ fn a_begin_past_its_deadline_ends_its_session() {
     let context = ExecutionContext::for_test(&endpoint);
     let (_cancellation, operation) = operation_at(&context.runtime, &endpoint);
 
-    let failure = begin_in_new_session(
-        &context,
-        QueryDefaults::default(),
-        &operation,
-        Duration::from_millis(200),
-    )
-    .unwrap_err();
+    let failure = begin_in_new_session(&context, &operation, Duration::from_millis(200)).unwrap_err();
     assert_failure(&failure, Status::Timeout, &["did not finish BEGIN TRANSACTION"]);
     release.send(()).unwrap();
 

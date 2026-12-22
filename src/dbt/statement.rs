@@ -6,11 +6,12 @@ use adbc_core::options::OptionValue;
 use super::csv_schema::load_schema;
 use super::{dataset_authorization, dataset_location, table_mutation};
 use crate::cancellation::Operation;
+use crate::connection::Namespace;
 use crate::error::{invalid_argument, invalid_state};
 use crate::options::{
     BigQueryStatementOption as Key, WriteDisposition, bytes_value, enum_value, integer_value, string_value,
 };
-use crate::query::{ExecutionContext, QualifiedTableName, QueryDefaults, StatementQueryOptions};
+use crate::query::{ExecutionContext, QualifiedTableName, StatementQueryOptions};
 use crate::statement::OptionOnlyOperation;
 use crate::statement::sql_text::{has_no_statement, skip_comments};
 
@@ -27,7 +28,7 @@ impl DbtOptions {
         &mut self,
         option: Key,
         value: OptionValue,
-        defaults: QueryDefaults<'_>,
+        defaults: &Namespace,
     ) -> Result<Option<OptionOnlyOperation>> {
         let key = option.as_str();
         let value = match option {
@@ -202,13 +203,12 @@ fn configured_by(option: Key) -> (OptionOnlyOperation, bool) {
 }
 
 /// Checks the value of a text option and returns it as it reads back, empty if it clears the option.
-fn checked_text(option: Key, text: String, defaults: QueryDefaults<'_>) -> Result<String> {
+fn checked_text(option: Key, text: String, defaults: &Namespace) -> Result<String> {
     let key = option.as_str();
     match option {
         Key::AuthorizeViewToDatasets => return dataset_authorization::checked(&text, defaults),
-        Key::CopyTableSource | Key::CopyTableDestination => {
-            let table = defaults.table_option(key, &text)?;
-            return Ok(table.map_or_default(|table| table.as_option_value()));
+        Key::CopyTableSource | Key::CopyTableDestination if !text.is_empty() => {
+            return Ok(QualifiedTableName::parse_option(key, &text, defaults)?.as_option_value());
         }
         Key::UpdateColumnsDescription => return table_mutation::checked::<String>(option, &text),
         Key::UpdateColumnsPolicyTags => return table_mutation::checked::<Vec<String>>(option, &text),

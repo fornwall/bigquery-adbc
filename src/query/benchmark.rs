@@ -56,7 +56,7 @@ impl QueryRequestFixture {
     pub fn encode(&self) -> Vec<u8> {
         let mut plan = QueryPlan::new(&self.context, &self.sql, &self.options, ResultMode::Rows)
             .expect("the benchmark query plans");
-        plan.default_dataset = self.context.statement_defaults(&self.options).dataset();
+        plan.default_dataset = self.context.namespace.dataset();
         plan.query_request("benchmark-request")
             .expect("the benchmark query serializes")
     }
