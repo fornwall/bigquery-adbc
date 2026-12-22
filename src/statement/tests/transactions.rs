@@ -385,14 +385,16 @@ fn a_failed_job_blocks_later_queries_unless_it_was_one_statement() {
 /// statement type.
 #[test]
 fn a_transaction_survives_sql_that_cannot_end_it() {
-    for (sql, priority) in [
-        ("SELEC 1", "INTERACTIVE"),
-        (
-            "INSERT dataset.table VALUES (1); SELECT ERROR('committed')",
-            "INTERACTIVE",
-        ),
-        ("SELEC 1", "BATCH"),
+    let invalid = google_rejection(400, "INVALID_ARGUMENT", "invalidQuery", "refused");
+    let expired = google_rejection(401, "UNAUTHENTICATED", "authError", "refused");
+    let script = "INSERT dataset.table VALUES (1); SELECT ERROR('committed')";
+    for (sql, priority, rejection, status) in [
+        ("SELEC 1", "INTERACTIVE", &invalid, Status::InvalidArguments),
+        (script, "INTERACTIVE", &invalid, Status::InvalidArguments),
+        ("SELEC 1", "BATCH", &invalid, Status::InvalidArguments),
+        (INSERT, "INTERACTIVE", &expired, Status::Unauthenticated),
     ] {
+        let rejection = rejection.clone();
         let mut index = 0;
         let (endpoint, requests) = capture_requests_responding(2, move |request| {
             index += 1;
@@ -401,7 +403,7 @@ fn a_transaction_survives_sql_that_cannot_end_it() {
                     "jobReference": request.body["jobReference"],
                     "status": {"state": "DONE", "errorResult": {"reason": "invalidQuery", "message": "refused"}},
                 })),
-                (1, _) => google_rejection(400, "INVALID_ARGUMENT", "invalidQuery", "refused"),
+                (1, _) => rejection.clone(),
                 _ => finished(),
             })
         });
@@ -409,7 +411,7 @@ fn a_transaction_survives_sql_that_cannot_end_it() {
         statement.set_sql_query(sql).unwrap();
         set_option(&mut statement, BqOption::Priority, priority);
         let failure = statement.execute_update().unwrap_err();
-        assert_failure(&failure, Status::InvalidArguments, &["refused"]);
+        assert_failure(&failure, status, &["refused"]);
         assert!(!failure.message.contains("transaction"), "{}", failure.message);
 
         set_option(&mut statement, BqOption::Priority, "INTERACTIVE");

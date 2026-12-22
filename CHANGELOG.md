@@ -33,6 +33,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   change that never left the machine is sent again.
 - A result whose Storage Read schema does not decode is read over REST, with a warning, instead of
   failing.
+- A query refused because `bigquery.auth.access_token` has expired leaves an open transaction open, as
+  other refusals do. The driver used to call the state of the transaction unknown.
 - Errors say more:
   - An unknown option gets a suggestion if it resembles a standard ADBC option too, and otherwise a
     link to the list of options.
