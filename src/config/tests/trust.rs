@@ -125,6 +125,39 @@ fn documents_as_google_issues_them_are_accepted() {
     }
 }
 
+/// Any host may be the identity provider, but not one that is written so that it hides which: the
+/// first of these is `bigquery.googleapis.com.evil.example`. The auth library would panic on the last
+/// in a debug build.
+#[test]
+fn a_credential_source_url_needs_a_plain_host() {
+    for field in [
+        "url",
+        "region_url",
+        "regional_cred_verification_url",
+        "imdsv2_session_token_url",
+    ] {
+        for url in [
+            "https://bigquery.googleapis.com%2eevil.example/secret",
+            "https://b\u{fc}.googleapis.com/secret",
+            "https://B\u{fc}.example/secret",
+        ] {
+            let source = with_field(json!({}), field, url);
+            let document = with_field(external_account_document(), "credential_source", source);
+            for (prefix, document) in [
+                ("", document.clone()),
+                ("source_credentials.", impersonated_document(document)),
+            ] {
+                let mut settings = json_credentials(&document);
+                settings.allow_untrusted_endpoint = true;
+                let error = ClientConfiguration::build(&settings).unwrap_err();
+                let named = format!("the {prefix}credential_source.{field} field");
+                assert_failure(&error, Status::InvalidArguments, &[&named, "Punycode"]);
+                assert_message_omits(&error, &["secret"]);
+            }
+        }
+    }
+}
+
 /// With `bigquery.impersonate.target_principal`, the auth library sends the source token to
 /// `iamcredentials.{universe_domain}`. Without it, the field selects no destination.
 #[test]

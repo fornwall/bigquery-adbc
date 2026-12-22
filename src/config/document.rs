@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use super::DatabaseConfig;
 use super::credentials::{scope_list, with};
-use super::endpoints::{GOOGLE_APIS, OAUTH};
+use super::endpoints::{GOOGLE_APIS, OAUTH, plain_authority};
 use super::exchange::token_exchange;
 use super::external_account::impersonation_principal;
 use crate::error::{ADC_REMEDY, TokenSource, chain, error, invalid_argument, unreadable_file};
@@ -224,8 +224,8 @@ fn check_type(settings: &DatabaseConfig, document: &Value) -> Result<()> {
 /// the same for the `source_credentials` in it, whose fields an error names with the `prefix`.
 ///
 /// A field that is not a string is left to the auth library, which refuses it. A `credential_source`
-/// may name any host: it is the caller's identity provider, which hands out a token rather than
-/// receiving one.
+/// may name any host, written plainly: it is the caller's identity provider, which hands out a token
+/// rather than receiving one.
 fn check_document(settings: &DatabaseConfig, document: &Value, prefix: &str) -> Result<()> {
     let name = |field: &str| {
         format!(
@@ -250,27 +250,39 @@ fn check_document(settings: &DatabaseConfig, document: &Value, prefix: &str) -> 
         let url = format!("https://iamcredentials.{universe}");
         settings.check_destination(&name("universe_domain"), &url, GOOGLE_APIS)?;
     }
-    // An application often builds a URI from input it does not control. `bigquery.allow_untrusted_endpoint`
-    // is about hosts and does not lift this.
-    if settings.credentials_from_uri
-        && let Some(source) = document.get("credential_source")
-    {
-        let refusal = |field: &str, reason: &str| {
+    if let Some(source) = document.get("credential_source") {
+        let refusal = |field: &str, reason: &str, remedy: &str| {
             let field = name(&format!("credential_source.{field}"));
-            invalid_argument(format!(
-                "{field} {reason} (value not echoed); set the document as a database option instead"
-            ))
+            Err(invalid_argument(format!(
+                "{field} {reason} (value not echoed); {remedy}"
+            )))
         };
-        if source.get("executable").is_some_and(|executable| !executable.is_null()) {
-            let reason = "names a command, which a connection URI cannot make the driver run";
-            return Err(refusal("executable", reason));
+        for field in [
+            "url",
+            "region_url",
+            "regional_cred_verification_url",
+            "imdsv2_session_token_url",
+        ] {
+            if text(source, field).is_some_and(|url| plain_authority(url).is_none()) {
+                let reason = "has a host that is not ASCII or is percent-encoded";
+                return refusal(field, reason, "write an internationalized host in Punycode (xn--)");
+            }
         }
-        // The library reads the file whole at every token request.
-        let small = |path: &str| fs::metadata(path).is_ok_and(|file| file.is_file() && file.len() <= FILE_LIMIT);
-        if text(source, "file").is_some_and(|path| !small(path)) {
-            let reason = "does not name a regular file of at most 1 MiB, the only kind a connection URI can make the \
-                          driver read";
-            return Err(refusal("file", reason));
+        // An application often builds a URI from input it does not control.
+        // `bigquery.allow_untrusted_endpoint` is about hosts and does not lift this.
+        if settings.credentials_from_uri {
+            const REMEDY: &str = "set the document as a database option instead";
+            if source.get("executable").is_some_and(|executable| !executable.is_null()) {
+                let reason = "names a command, which a connection URI cannot make the driver run";
+                return refusal("executable", reason, REMEDY);
+            }
+            // The library reads the file whole at every token request.
+            let small = |path: &str| fs::metadata(path).is_ok_and(|file| file.is_file() && file.len() <= FILE_LIMIT);
+            if text(source, "file").is_some_and(|path| !small(path)) {
+                let reason = "does not name a regular file of at most 1 MiB, the only kind a connection URI can make \
+                              the driver read";
+                return refusal("file", reason, REMEDY);
+            }
         }
     }
     match document.get("source_credentials") {

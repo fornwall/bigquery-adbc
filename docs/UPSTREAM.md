@@ -46,7 +46,7 @@ redirects. The library would have to refuse them too, or let us supply the HTTP 
 
 | Issue | What we do |
 | --- | --- |
-| The `idna_adapter` stub that the driver pins can panic on a host with mixed case and non-ASCII letters, in debug builds. | Require ASCII hosts in URLs the driver checks. Application Default Credentials and a `credential_source` are not checked. |
+| The `idna_adapter` stub that the driver pins can panic on a host with mixed case and non-ASCII letters, in debug builds. | Require ASCII hosts in URLs the driver checks. Application Default Credentials are not checked. |
 | `arrow-schema` takes a negative number of children in a C schema for a huge one, and reads past the end of the array of children. | Check the number at every level before importing a bound schema. |
 | When an upload is dropped while the server accepts no more data, `hyper` keeps the connection and the unsent batch until the server accepts them or closes the connection. | Nothing. The ingest has already returned. |
 | On a busy machine, `hyper` sometimes does not ping a silent HTTP/2 connection, because it checks for open requests before it has counted the new one. | Nothing. The driver's own time limits still end the request, but later than a ping would. |

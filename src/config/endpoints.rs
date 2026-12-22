@@ -111,17 +111,9 @@ impl DatabaseConfig {
 
 /// Parses an absolute HTTP or HTTPS URL as the HTTP client will, so that the host checked is the
 /// host a request reaches.
-///
-/// The host must be ASCII without percent-escapes. The driver builds the `idna` crate without its
-/// Unicode tables: the URL parser refuses a host that needs them, but in a debug build panics on some,
-/// such as `https://Bü/`.
 pub(crate) fn parse_url(value: &str) -> Option<Url> {
-    // As the URL parser finds it, which skips slashes, backslashes, tabs and newlines after the
-    // scheme, and drops the `@` of empty user information.
-    let (_, rest) = value.split_once(':')?;
-    let rest = rest.trim_start_matches(['/', '\\', '\t', '\n', '\r']);
-    let authority = rest.split(['/', '\\', '?', '#']).next()?;
-    if !authority.is_ascii() || authority.contains(['%', '@']) || value.contains(char::is_whitespace) {
+    // The URL parser drops the `@` of empty user information.
+    if plain_authority(value)?.contains('@') || value.contains(char::is_whitespace) {
         return None;
     }
     let url = Url::parse(value).ok()?;
@@ -132,6 +124,20 @@ pub(crate) fn parse_url(value: &str) -> Option<Url> {
     let plain =
         matches!(url.scheme(), "http" | "https") && url.host_str().is_some_and(is_host) && url.fragment().is_none();
     plain.then_some(url)
+}
+
+/// The authority of a URL, or `None` if it has non-ASCII characters or percent-escapes, which hide the
+/// host that a request reaches.
+///
+/// The driver builds the `idna` crate without its Unicode tables. The URL parser then refuses a host
+/// that needs them, but in a debug build panics on some, such as `https://Bü/`, so no URL that a caller
+/// supplies may reach it unchecked.
+pub(super) fn plain_authority(url: &str) -> Option<&str> {
+    // As the URL parser finds it, which skips slashes, backslashes, tabs and newlines after the scheme.
+    let (_, rest) = url.split_once(':').unwrap_or_default();
+    let rest = rest.trim_start_matches(['/', '\\', '\t', '\n', '\r']);
+    let authority = rest.split(['/', '\\', '?', '#']).next()?;
+    (authority.is_ascii() && !authority.contains('%')).then_some(authority)
 }
 
 /// Normalizes `[scheme://]host[:port]` to a URL without a trailing slash, with HTTPS as the default
