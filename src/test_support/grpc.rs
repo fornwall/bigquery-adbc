@@ -1,18 +1,12 @@
-//! A scripted `google.cloud.bigquery.storage.v1` server on a loopback socket.
+//! A scripted `google.cloud.bigquery.storage.v1` server on a loopback socket, over cleartext HTTP/2.
 //!
-//! Exercises [`crate::storage_api`] over HTTP/2 on 127.0.0.1. Tests can interrupt a stream and
-//! verify its resumption.
+//! [`pb`] shares no code with the driver's codec, so an error in one does not hide in the other.
 //!
-//! Supports cleartext HTTP/2 with a five-byte message prefix and `grpc-status` trailers. [`pb`]
-//! encodes and decodes the protobuf fields used by these tests. It shares no code with the driver's
-//! codec, so an error in one does not hide in the other.
+//! The write side keeps a cursor, accepts appends only at that cursor, and returns
+//! `ALREADY_EXISTS` for earlier offsets. The finalized row count then shows whether recovery wrote
+//! each row exactly once.
 //!
-//! The write side maintains a cursor, accepts appends only at that cursor, and returns
-//! `ALREADY_EXISTS` for earlier offsets. The finalized row count independently checks that
-//! recovery writes each row exactly once.
-//!
-//! Read and write requests must name a stream issued by this server; other names return
-//! `NOT_FOUND`. This verifies that recovery resumes the original stream.
+//! Requests must name a stream that this server issued, so recovery has to resume the original one.
 
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -26,7 +20,7 @@ use arrow_schema::Schema;
 use bytes::Bytes;
 use h2::RecvStream;
 use h2::server::SendResponse;
-use http::{HeaderMap, Request, Response};
+use http::{HeaderMap, Request, Response, request};
 use http_body::Frame;
 
 use crate::arrow_ipc_bigquery::reader::{decode_record_batch_message, decode_schema};
@@ -46,9 +40,6 @@ pub(crate) const NOT_FOUND: u32 = 5;
 const ALREADY_EXISTS: u32 = 6;
 const OUT_OF_RANGE: u32 = 11;
 const UNIMPLEMENTED: u32 = 12;
-/// The mock could not read a request it was sent. That is a defect in the mock or in the framing,
-/// never something a test scripts, so it must not share a code with anything a test asserts on.
-const INTERNAL: u32 = 13;
 pub(crate) const UNAVAILABLE: u32 = 14;
 /// Not a gRPC status: end the call with an HTTP/2 `RST_STREAM` instead of trailers, as a dropped
 /// proxy or load-balancer connection does. The client sees a transport error with no status.
@@ -67,15 +58,7 @@ pub(crate) enum ReadEvent {
     Closed(usize),
 }
 
-/// Names a read stream issued by the scripted session. `ReadRows` rejects other names.
-fn read_stream_name(index: usize) -> String {
-    format!("projects/p/locations/l/sessions/mock/streams/{index}")
-}
-
 /// What one mock server does with the calls it receives.
-///
-/// Everything is optional: a read test leaves the append fields alone and a write test leaves the
-/// read ones alone, so `..MockPlan::default()` names only what the test is about.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MockPlan {
     /// The serialized Arrow IPC schema message the read session declares.
@@ -90,14 +73,10 @@ pub(crate) struct MockPlan {
     /// with this gRPC status, [`RESET`], [`GOAWAY`] or [`SILENCE`]. Calls past the end of the list
     /// run to the end of the stream.
     pub(crate) read_breaks: Vec<(usize, u32)>,
-    /// How many read streams `CreateReadSession` grants, whatever the request allows. The default
-    /// is one.
+    /// How many read streams `CreateReadSession` grants, if not one.
     pub(crate) read_stream_count: Option<usize>,
-    /// One entry per `ReadRows` call, in call order: refuse the call with this gRPC status before
-    /// any response headers, which is how gRPC reports a failure to open a server stream (the
-    /// client's open future resolves to an error). `OK` opens the call normally, and calls past
-    /// the end of the list are never refused. [`read_breaks`](Self::read_breaks) instead ends an
-    /// established stream, failing its first `next()`.
+    /// Status of each `ReadRows` call; later calls open. [`read_breaks`](Self::read_breaks) instead
+    /// ends an established stream, failing its first `next()`.
     pub(crate) read_open_refusals: Vec<u32>,
     /// Observe actual HTTP/2 backpressure instead of queueing every response in the server.
     pub(crate) read_events: Option<tokio::sync::mpsc::UnboundedSender<ReadEvent>>,
@@ -113,11 +92,10 @@ pub(crate) struct MockPlan {
     /// is one the driver must replay. Everything queued behind it is then past the stream's
     /// cursor, which is what the service answers `OUT_OF_RANGE` for.
     ///
-    /// A later refusal is held until the next append on the call has arrived and been recorded
-    /// (or [`HELD_REFUSAL_TIMEOUT`] passes): otherwise the driver can act on the refusal and return
-    /// before this server has even read the successors it pipelined, and whether a competing
-    /// rejection existed would depend on scheduling. Offset zero has none: the first append is sent
-    /// alone and awaited.
+    /// A later refusal is held until the next append on the call has been answered too (or
+    /// [`HELD_REFUSAL_TIMEOUT`] passes): otherwise the driver can return before this server has read
+    /// the successors it pipelined, and whether a competing rejection existed would depend on
+    /// scheduling. Offset zero has none: the first append is sent alone and awaited.
     pub(crate) reject_at: Option<(i64, u32)>,
     /// End the `AppendRows` call with this gRPC status at an append at this offset, once for each
     /// entry.
@@ -152,49 +130,49 @@ pub(crate) type Gate = Arc<(tokio::sync::Notify, tokio::sync::Notify)>;
 /// What the server saw, and the pending write stream it is keeping.
 #[derive(Debug, Default)]
 struct MockState {
-    /// The `offset` of every `ReadRows` request, in call order.
-    read_offsets: Vec<i64>,
-    /// The stream name of every `ReadRows` request, in the same order. A name appearing twice is
-    /// a reopened stream: a resume, or a task that outlived an abort.
-    read_stream_calls: Vec<String>,
-    /// The `user-agent` header of every `CreateReadSession` request.
-    session_user_agents: Vec<String>,
-    /// The table snapshot every `CreateReadSession` request asked for, as seconds and nanos.
-    session_snapshot_times: Vec<Option<(u64, u64)>>,
-    /// The most streams every `CreateReadSession` request asked for.
-    session_stream_limits: Vec<i64>,
-    /// The `user-agent` header of every `ReadRows` request, including refused opens and resumes.
-    read_user_agents: Vec<String>,
-    /// The `offset` of every `AppendRows` request, in arrival order.
-    append_offsets: Vec<i64>,
+    /// Every call, in arrival order.
+    calls: Vec<request::Parts>,
+    /// The method and message of every request, in arrival order.
+    requests: Vec<(String, Vec<u8>)>,
     /// The offsets answered `ALREADY_EXISTS`, which the driver has to absorb rather than report.
     already_exists: Vec<i64>,
     /// The offsets answered `OUT_OF_RANGE`: appends that arrived past the stream's cursor because
     /// an earlier one was refused. The driver must report the refusal instead of these.
     out_of_range: Vec<i64>,
-    /// Rows actually written to the pending stream, which is also its next free offset.
+    /// Rows written to the pending stream, which is also its next free offset.
     written_rows: i64,
     /// The row count the last `FinalizeWriteStream` reported.
     finalized_rows: Option<i64>,
-    finalize_calls: usize,
     committed: bool,
-    commit_calls: usize,
     /// Appends written so far, which is what [`MockPlan::torn_appends`] counts.
     applied_appends: usize,
-    /// Whether [`MockPlan::reject_at`] has fired.
-    rejected: bool,
-    /// `CreateWriteStream` and `AppendRows` calls: recovery must resume the stream in a new call,
-    /// not create another stream.
-    created_streams: usize,
-    append_calls: usize,
-    /// The `x-goog-request-params` header of every call, in arrival order.
-    routing: Vec<String>,
-    /// The `:authority` of every call, in arrival order.
-    authorities: Vec<String>,
-    /// The write stream name this server issued, and the only one it answers for. Every later
-    /// call naming a stream is checked against it, so the server enforces that recovery resumes
-    /// the same stream.
+    /// The only write stream this server answers for.
     write_stream: Option<String>,
+}
+
+impl MockState {
+    fn calls_to(&self, method: &str) -> usize {
+        self.calls.iter().filter(|call| method_of(call) == method).count()
+    }
+
+    fn record(&mut self, method: &str, request: &[u8]) {
+        self.requests.push((method.to_owned(), request.to_vec()));
+    }
+
+    /// How many appends arrived at `offset`.
+    fn sends(&self, offset: i64) -> usize {
+        let appends = self.requests.iter().filter(|(method, _)| method == "AppendRows");
+        appends.filter(|(_, request)| append_offset(request) == offset).count()
+    }
+
+    /// Refuses any name but that of the stream this server issued.
+    fn check_write_stream(&self, named: Option<&str>) -> Result<(), u32> {
+        if named.is_some() && named == self.write_stream.as_deref() {
+            Ok(())
+        } else {
+            Err(NOT_FOUND)
+        }
+    }
 }
 
 /// A running mock server. Dropping it leaves the serving task to end with the runtime.
@@ -218,48 +196,74 @@ impl StorageMock {
         &self.endpoint
     }
 
-    /// The `offset` every `ReadRows` call asked to start at, in call order.
-    pub(crate) fn read_offsets(&self) -> Vec<i64> {
-        lock(&self.state).read_offsets.clone()
+    fn calls(&self, method: &str) -> usize {
+        lock(&self.state).calls_to(method)
     }
 
-    /// The stream every `ReadRows` call named, in call order.
+    /// The header `name` of every call to `method`, or of every call.
+    fn headers(&self, method: Option<&str>, name: &str) -> Vec<String> {
+        let state = lock(&self.state);
+        let calls = state.calls.iter();
+        calls
+            .filter(|call| method.is_none_or(|method| method_of(call) == method))
+            .map(|call| call.headers[name].to_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// What `read` finds in every request to `method`.
+    fn requests<T>(&self, method: &str, read: impl Fn(&[u8]) -> T) -> Vec<T> {
+        let state = lock(&self.state);
+        let requests = state.requests.iter().filter(|(called, _)| called == method);
+        requests.map(|(_, request)| read(request)).collect()
+    }
+
+    /// The `offset` every `ReadRows` call asked to start at.
+    pub(crate) fn read_offsets(&self) -> Vec<i64> {
+        self.requests("ReadRows", read_offset)
+    }
+
+    /// The stream every `ReadRows` call named.
     pub(crate) fn read_stream_calls(&self) -> Vec<String> {
-        lock(&self.state).read_stream_calls.clone()
+        self.requests("ReadRows", |request| pb::field_string(request, 1).unwrap().to_owned())
     }
 
     /// The `user-agent` every `CreateReadSession` call sent.
     pub(crate) fn session_user_agents(&self) -> Vec<String> {
-        lock(&self.state).session_user_agents.clone()
+        self.headers(Some("CreateReadSession"), "user-agent")
     }
 
     /// The `table_modifiers.snapshot_time` every `CreateReadSession` call asked for, as seconds
     /// and nanos; `None` reads the table as it is now.
     pub(crate) fn session_snapshot_times(&self) -> Vec<Option<(u64, u64)>> {
-        lock(&self.state).session_snapshot_times.clone()
+        self.requests("CreateReadSession", |request| {
+            let modifiers = pb::field_bytes(pb::field_bytes(request, 2)?, 7)?;
+            let time = pb::field_bytes(modifiers, 1)?;
+            let part = |number| pb::field_varint(time, number).unwrap_or_default();
+            Some((part(1), part(2)))
+        })
     }
 
     /// The `max_stream_count` of every `CreateReadSession` call.
     pub(crate) fn session_stream_limits(&self) -> Vec<i64> {
-        lock(&self.state).session_stream_limits.clone()
+        self.requests("CreateReadSession", |request| pb::field_int64(request, 3))
     }
 
     /// The `user-agent` every `ReadRows` call sent, including refused opens and resumes.
     pub(crate) fn read_user_agents(&self) -> Vec<String> {
-        lock(&self.state).read_user_agents.clone()
+        self.headers(Some("ReadRows"), "user-agent")
     }
 
-    /// The `offset` every `AppendRows` request carried, in arrival order.
+    /// The `offset` every `AppendRows` request carried.
     pub(crate) fn append_offsets(&self) -> Vec<i64> {
-        lock(&self.state).append_offsets.clone()
+        self.requests("AppendRows", append_offset)
     }
 
-    /// The offsets the server answered `ALREADY_EXISTS` for, in arrival order.
+    /// The offsets the server answered `ALREADY_EXISTS` for.
     pub(crate) fn already_exists_offsets(&self) -> Vec<i64> {
         lock(&self.state).already_exists.clone()
     }
 
-    /// The offsets the server answered `OUT_OF_RANGE` for, in arrival order.
+    /// The offsets the server answered `OUT_OF_RANGE` for.
     pub(crate) fn out_of_range_offsets(&self) -> Vec<i64> {
         lock(&self.state).out_of_range.clone()
     }
@@ -276,28 +280,35 @@ impl StorageMock {
     }
 
     pub(crate) fn finalize_calls(&self) -> usize {
-        lock(&self.state).finalize_calls
+        self.calls("FinalizeWriteStream")
     }
 
     pub(crate) fn commit_calls(&self) -> usize {
-        lock(&self.state).commit_calls
+        self.calls("BatchCommitWriteStreams")
     }
 
-    /// How many write streams were created, and how many `AppendRows` calls were opened.
+    /// How many write streams were asked for, and how many `AppendRows` calls were opened: recovery
+    /// must resume the stream in a new call, not create another stream.
     pub(crate) fn write_calls(&self) -> (usize, usize) {
-        let state = lock(&self.state);
-        (state.created_streams, state.append_calls)
+        (self.calls("CreateWriteStream"), self.calls("AppendRows"))
     }
 
-    /// The host and port every call named, in arrival order.
+    /// The host and port every call named.
     pub(crate) fn authorities(&self) -> Vec<String> {
-        lock(&self.state).authorities.clone()
+        let state = lock(&self.state);
+        let authority = |call: &request::Parts| call.uri.authority().unwrap().to_string();
+        state.calls.iter().map(authority).collect()
     }
 
-    /// The routing header every call sent, in arrival order.
+    /// The routing header every call sent.
     pub(crate) fn routing(&self) -> Vec<String> {
-        lock(&self.state).routing.clone()
+        self.headers(None, "x-goog-request-params")
     }
+}
+
+/// The last segment of a gRPC path, `/package.Service/Method`.
+fn method_of(call: &request::Parts) -> &str {
+    call.uri.path().rsplit('/').next().unwrap()
 }
 
 async fn serve(listener: std::net::TcpListener, plan: Arc<MockPlan>, state: Arc<Mutex<MockState>>) {
@@ -327,8 +338,7 @@ async fn serve(listener: std::net::TcpListener, plan: Arc<MockPlan>, state: Arc<
 }
 
 /// Serves one gRPC call: response headers, then whatever the method produces, then the trailers
-/// that carry its status. Every method answers on the same shape, so a streaming break is just a
-/// non-`OK` status after some data.
+/// that carry its status.
 async fn serve_call(
     request: Request<RecvStream>,
     mut responder: SendResponse<Bytes>,
@@ -336,166 +346,61 @@ async fn serve_call(
     plan: Arc<MockPlan>,
     state: Arc<Mutex<MockState>>,
 ) {
-    let method = request.uri().path().rsplit('/').next().unwrap_or_default().to_owned();
-    {
-        let header = |name| {
-            let value = request.headers().get(name).and_then(|value| value.to_str().ok());
-            value.unwrap_or_default().to_owned()
-        };
+    let (parts, mut body) = request.into_parts();
+    let method = method_of(&parts).to_owned();
+    // The index of this call among those to its method.
+    let call = {
         let mut state = lock(&state);
-        state.routing.push(header("x-goog-request-params"));
-        let authority = request.uri().authority();
-        state.authorities.extend(authority.map(ToString::to_string));
-        match method.as_str() {
-            "CreateReadSession" => state.session_user_agents.push(header("user-agent")),
-            "ReadRows" => state.read_user_agents.push(header("user-agent")),
-            "AppendRows" => state.append_calls += 1,
-            _ => {}
-        }
-    }
+        state.calls.push(parts);
+        state.calls_to(&method) - 1
+    };
     if let Some((_, gate)) = plan.call_gate.as_ref().filter(|(gated, _)| *gated == method) {
         gate.0.notify_one();
         gate.1.notified().await;
     }
-    let mut body = request.into_body();
-    if method == "AppendRows" && plan.lose_first_call && lock(&state).append_calls == 1 {
-        let request = next_message(&mut body, &mut Vec::new()).await.unwrap_or_default();
-        {
-            let mut state = lock(&state);
-            state.append_offsets.push(append_offset(&request));
-            state.written_rows += appended_row_count(&request, &mut None).unwrap_or_default();
+    let mut buffer = Vec::new();
+    let Some(request) = next_message(&mut body, &mut buffer).await else {
+        return;
+    };
+    lock(&state).record(&method, &request);
+    let refusals = match method.as_str() {
+        "CreateReadSession" => &plan.session_refusals,
+        "ReadRows" => &plan.read_open_refusals,
+        "CreateWriteStream" => &plan.create_refusals,
+        "FinalizeWriteStream" => &plan.finalize_refusals,
+        "AppendRows" if plan.lose_first_call && call == 0 => {
+            lock(&state).written_rows += appended_row_count(&request, &mut None).unwrap();
+            &vec![UNAVAILABLE]
         }
-        refuse_call(responder, UNAVAILABLE);
+        _ => &vec![],
+    };
+    if let Some(&status) = refusals.get(call) {
+        // Headers that end the call carry its status.
+        let mut refusal = Response::new(());
+        *refusal.headers_mut() = trailers(status);
+        refusal.headers_mut().insert("content-type", GRPC);
+        let _ = responder.send_response(refusal, true);
         return;
     }
-    // `ReadRows` reads its request before answering, because a plan can refuse it at the open,
-    // which gRPC reports as a trailers-only response. Every other call answers headers first and
-    // carries its status in the trailers.
-    let read_call = if method == "ReadRows" {
-        let Some(request) = next_message(&mut body, &mut Vec::new()).await else {
-            return;
-        };
-        let call = {
-            let mut state = lock(&state);
-            state.read_offsets.push(read_offset(&request));
-            state
-                .read_stream_calls
-                .push(pb::field_string(&request, 1).unwrap_or_default().to_owned());
-            state.read_offsets.len() - 1
-        };
-        match plan.read_open_refusals.get(call) {
-            Some(&status) if status != OK => {
-                refuse_call(responder, status);
-                return;
-            }
-            _ => Some((request, call)),
-        }
-    } else {
-        None
-    };
     let mut response = Response::new(());
-    response
-        .headers_mut()
-        .insert("content-type", "application/grpc".parse().unwrap());
+    response.headers_mut().insert("content-type", GRPC);
     let Ok(mut sender) = responder.send_response(response, false) else {
         return;
     };
 
     let status = match method.as_str() {
-        "CreateReadSession" => {
-            let call = lock(&state).session_user_agents.len() - 1;
-            unary(&mut body, &mut sender, |request| {
-                let snapshot_time = pb::field_bytes(&request, 2)
-                    .and_then(|session| pb::field_bytes(session, 7))
-                    .and_then(|modifiers| pb::field_bytes(modifiers, 1))
-                    .map(|time| {
-                        (
-                            pb::field_varint(time, 1).unwrap_or_default(),
-                            pb::field_varint(time, 2).unwrap_or_default(),
-                        )
-                    });
-                {
-                    let mut state = lock(&state);
-                    state.session_snapshot_times.push(snapshot_time);
-                    let limit = pb::field_varint(&request, 3).map_or(0, u64::cast_signed);
-                    state.session_stream_limits.push(limit);
-                }
-                match plan.session_refusals.get(call) {
-                    Some(&status) => Err(status),
-                    None => Ok(create_read_session(&plan, &request)),
-                }
-            })
-            .await
-        }
-        "ReadRows" => match read_call {
-            Some((request, call)) => {
-                let status = read_rows(&request, &mut sender, &plan, call).await;
-                if let Some(events) = &plan.read_events {
-                    let _ = events.send(ReadEvent::Closed(call));
-                }
-                status
+        "ReadRows" => {
+            let status = read_rows(&request, &mut sender, &plan, call).await;
+            if let Some(events) = &plan.read_events {
+                let _ = events.send(ReadEvent::Closed(call));
             }
-            // Unreachable: the block above builds this for exactly this method.
-            None => INTERNAL,
-        },
-        "CreateWriteStream" => {
-            unary(&mut body, &mut sender, |request| {
-                let mut state = lock(&state);
-                state.created_streams += 1;
-                if let Some(&status) = plan.create_refusals.get(state.created_streams - 1) {
-                    return Err(status);
-                }
-                let name = format!("{}/streams/mock", pb::field_string(&request, 1).unwrap_or_default());
-                state.write_stream = Some(name.clone());
-                Ok(write_stream(&name))
-            })
-            .await
+            status
         }
-        "AppendRows" => append_rows(&mut body, &mut sender, &plan, &state).await,
-        "FinalizeWriteStream" => {
-            unary(&mut body, &mut sender, |request| {
-                let mut state = lock(&state);
-                issued_stream(&state, pb::field_string(&request, 1))?;
-                let call = state.finalize_calls;
-                state.finalize_calls += 1;
-                if let Some(&status) = plan.finalize_refusals.get(call)
-                    && status != OK
-                {
-                    return Err(status);
-                }
-                let rows = plan.finalized_row_count.unwrap_or(state.written_rows);
-                state.finalized_rows = Some(rows);
-                Ok(pb::int64_message(1, rows))
-            })
-            .await
+        "AppendRows" => append_rows(request, buffer, &mut body, &mut sender, &plan, &state).await,
+        _ => {
+            let answer = answer_unary(&method, &request, &plan, &mut lock(&state), call);
+            answer.map_or_else(|status| status, |message| send(&mut sender, &message))
         }
-        "BatchCommitWriteStreams" => {
-            unary(&mut body, &mut sender, |request| {
-                let mut state = lock(&state);
-                // `write_streams` is repeated; this ingest commits the one stream it opened.
-                issued_stream(&state, pb::field_string(&request, 2))?;
-                state.commit_calls += 1;
-                if let Some(&status) = plan.commit_failures.get(state.commit_calls - 1) {
-                    state.committed = true;
-                    return Err(status);
-                }
-                if let Some(errors) = &plan.commit_errors {
-                    let mut response = Vec::new();
-                    for (code, message) in errors {
-                        let mut entry = pb::int64_message(1, *code);
-                        pb::string_field(&mut entry, 2, state.write_stream.as_deref().unwrap_or_default());
-                        pb::string_field(&mut entry, 3, message);
-                        response.extend(pb::message(2, &entry));
-                    }
-                    return Ok(response);
-                }
-                state.committed = true;
-                // `commit_time`, whose absence the driver reads as an uncommitted stream.
-                Ok(pb::message(1, &pb::int64_message(1, 1)))
-            })
-            .await
-        }
-        _ => UNIMPLEMENTED,
     };
     match status {
         RESET => sender.send_reset(h2::Reason::INTERNAL_ERROR),
@@ -509,57 +414,76 @@ async fn serve_call(
     }
 }
 
-/// Ends a call with its response headers, which carry the status.
-fn refuse_call(mut responder: SendResponse<Bytes>, status: u32) {
-    let mut refusal = Response::new(());
-    *refusal.headers_mut() = trailers(status);
-    refusal
-        .headers_mut()
-        .insert("content-type", "application/grpc".parse().unwrap());
-    let _ = responder.send_response(refusal, true);
+/// Sends one message, and answers the status to end the call with.
+fn send(sender: &mut h2::SendStream<Bytes>, message: &[u8]) -> u32 {
+    sender.send_data(frame(message), false).map_or(UNAVAILABLE, |()| OK)
 }
 
-/// Reads one request message and answers with one response message, or with the responder's
-/// refusal status (as for a resource this server never issued).
-async fn unary(
-    body: &mut RecvStream,
-    sender: &mut h2::SendStream<Bytes>,
-    respond: impl FnOnce(Vec<u8>) -> Result<Vec<u8>, u32>,
-) -> u32 {
-    let Some(request) = next_message(body, &mut Vec::new()).await else {
-        return INTERNAL;
-    };
-    let response = match respond(request) {
-        Ok(response) => response,
-        Err(status) => return status,
-    };
-    match sender.send_data(frame(&response), false) {
-        Ok(()) => OK,
-        Err(_) => UNAVAILABLE,
+/// The response message of a call with one request, or the status that refuses it.
+fn answer_unary(
+    method: &str,
+    request: &[u8],
+    plan: &MockPlan,
+    state: &mut MockState,
+    call: usize,
+) -> Result<Vec<u8>, u32> {
+    match method {
+        "CreateReadSession" => Ok(create_read_session(plan, request)),
+        "CreateWriteStream" => {
+            let name = format!("{}/streams/mock", pb::field_string(request, 1).unwrap());
+            let mut stream = pb::message(1, name.as_bytes());
+            pb::int64_field(&mut stream, 2, 2); // WriteStream::Type::PENDING
+            state.write_stream = Some(name);
+            Ok(stream)
+        }
+        "FinalizeWriteStream" => {
+            state.check_write_stream(pb::field_string(request, 1))?;
+            let rows = plan.finalized_row_count.unwrap_or(state.written_rows);
+            state.finalized_rows = Some(rows);
+            Ok(pb::int64_message(1, rows))
+        }
+        "BatchCommitWriteStreams" => {
+            // `write_streams` is repeated; an ingest commits the one stream it opened.
+            state.check_write_stream(pb::field_string(request, 2))?;
+            let failure = plan.commit_failures.get(call);
+            state.committed |= failure.is_some() || plan.commit_errors.is_none();
+            if let Some(&status) = failure {
+                return Err(status);
+            }
+            let Some(errors) = &plan.commit_errors else {
+                // `commit_time`, whose absence the driver reads as an uncommitted stream.
+                return Ok(pb::message(1, &pb::int64_message(1, 1)));
+            };
+            let mut response = Vec::new();
+            for (code, message) in errors {
+                let mut entry = pb::int64_message(1, *code);
+                pb::string_field(&mut entry, 2, state.write_stream.as_deref().unwrap());
+                pb::string_field(&mut entry, 3, message);
+                response.extend(pb::message(2, &entry));
+            }
+            Ok(response)
+        }
+        _ => Err(UNIMPLEMENTED),
     }
 }
 
 fn create_read_session(plan: &MockPlan, request: &[u8]) -> Vec<u8> {
-    let table = pb::field_bytes(request, 2)
-        .and_then(|session| pb::field_string(session, 6))
-        .unwrap_or_default();
-    let mut session = Vec::new();
-    pb::string_field(&mut session, 1, "projects/p/locations/l/sessions/mock");
+    let table = pb::field_string(pb::field_bytes(request, 2).unwrap(), 6).unwrap();
+    let mut session = pb::message(1, b"projects/p/locations/l/sessions/mock");
     pb::int64_field(&mut session, 3, 2); // DataFormat::ARROW
     // The oneof's `ArrowSchema` arm, whose sole field is the serialized schema.
     pb::bytes_field(&mut session, 5, &pb::message(1, &plan.read_schema));
     pb::string_field(&mut session, 6, table);
-    for index in 0..granted_read_streams(plan) {
-        let mut stream = Vec::new();
-        pb::string_field(&mut stream, 1, &read_stream_name(index));
-        pb::bytes_field(&mut session, 10, &stream);
+    for name in read_streams(plan) {
+        pb::bytes_field(&mut session, 10, &pb::message(1, name.as_bytes()));
     }
     session
 }
 
-/// How many read streams this plan's session hands out.
-fn granted_read_streams(plan: &MockPlan) -> usize {
-    plan.read_stream_count.unwrap_or(1)
+/// The names of the read streams that this plan's session hands out.
+fn read_streams(plan: &MockPlan) -> impl Iterator<Item = String> {
+    (0..plan.read_stream_count.unwrap_or(1))
+        .map(|index| format!("projects/p/locations/l/sessions/mock/streams/{index}"))
 }
 
 /// Serves one `ReadRows` call from the offset it asked for, breaking where the plan says to.
@@ -567,10 +491,8 @@ fn granted_read_streams(plan: &MockPlan) -> usize {
 /// The offset is resolved against the plan's own row counts, so a driver that resumed at the
 /// wrong row gets `OUT_OF_RANGE` rather than a plausible-looking stream.
 async fn read_rows(request: &[u8], sender: &mut h2::SendStream<Bytes>, plan: &MockPlan, call: usize) -> u32 {
-    // Only a stream the session handed out is served, so a resume that lost or rewrote the name
-    // is refused rather than answered from the same script as the original call.
     let name = pb::field_string(request, 1).unwrap_or_default();
-    if !(0..granted_read_streams(plan)).any(|index| read_stream_name(index) == name) {
+    if !read_streams(plan).any(|granted| granted == name) {
         return NOT_FOUND;
     }
     let Some(start) = response_index(plan, read_offset(request)) else {
@@ -578,7 +500,6 @@ async fn read_rows(request: &[u8], sender: &mut h2::SendStream<Bytes>, plan: &Mo
     };
 
     let (limit, status) = plan.read_breaks.get(call).copied().unwrap_or((usize::MAX, OK));
-    let mut reported_blocked = false;
     for (rows, batch) in plan.read_responses.iter().skip(start).take(limit) {
         let mut response = Vec::new();
         pb::int64_field(&mut response, 6, *rows);
@@ -586,7 +507,7 @@ async fn read_rows(request: &[u8], sender: &mut h2::SendStream<Bytes>, plan: &Mo
             pb::bytes_field(&mut response, 4, &pb::message(1, batch));
         }
         let sent = match &plan.read_events {
-            Some(events) => send_read_frame(sender, frame(&response), events, call, &mut reported_blocked).await,
+            Some(events) => send_read_frame(sender, frame(&response), events, call).await,
             None => sender.send_data(frame(&response), false),
         };
         if sent.is_err() {
@@ -606,39 +527,26 @@ async fn send_read_frame(
     mut frame: Bytes,
     events: &tokio::sync::mpsc::UnboundedSender<ReadEvent>,
     call: usize,
-    reported_blocked: &mut bool,
 ) -> Result<(), h2::Error> {
     while !frame.is_empty() {
         sender.reserve_capacity(frame.len());
-        let capacity = {
-            let mut pending = std::pin::pin!(std::future::poll_fn(|cx| sender.poll_capacity(cx)));
-            if *reported_blocked {
+        let mut pending = std::pin::pin!(std::future::poll_fn(|cx| sender.poll_capacity(cx)));
+        let capacity = match tokio::time::timeout(Duration::from_millis(100), &mut pending).await {
+            Ok(capacity) => capacity,
+            Err(_) => {
+                let _ = events.send(ReadEvent::Blocked(call));
                 pending.await
-            } else {
-                match tokio::time::timeout(Duration::from_millis(100), &mut pending).await {
-                    Ok(capacity) => capacity,
-                    Err(_) => {
-                        *reported_blocked = true;
-                        let _ = events.send(ReadEvent::Blocked(call));
-                        pending.await
-                    }
-                }
             }
         };
-        let Some(capacity) = capacity else {
-            return Err(h2::Reason::CANCEL.into());
-        };
-        let count = capacity?.min(frame.len());
-        if count != 0 {
-            sender.send_data(frame.split_to(count), false)?;
-        }
+        let count = capacity.ok_or(h2::Reason::CANCEL)??.min(frame.len());
+        sender.send_data(frame.split_to(count), false)?;
     }
     Ok(())
 }
 
 /// The row a `ReadRowsRequest` asks to start at. An absent `offset` is the start of the stream.
 fn read_offset(request: &[u8]) -> i64 {
-    pb::field_varint(request, 2).map_or(0, u64::cast_signed)
+    pb::field_int64(request, 2)
 }
 
 /// The response index whose first row sits at `offset`, or `None` when no response starts there.
@@ -657,59 +565,32 @@ fn response_index(plan: &MockPlan, offset: i64) -> Option<usize> {
 /// arrives as a present but empty wrapper; reading the missing inner field as an absent offset would
 /// misplace every stream's first append.
 fn append_offset(request: &[u8]) -> i64 {
-    pb::field_bytes(request, 2).map_or(-1, |wrapper| pb::field_varint(wrapper, 1).map_or(0, u64::cast_signed))
+    pb::field_bytes(request, 2).map_or(-1, |wrapper| pb::field_int64(wrapper, 1))
 }
 
-/// How long [`MockPlan::reject_at`] waits for a successor before answering the refusal anyway, so a
-/// driver that pipelines nothing behind the refused append gets its answer instead of hanging.
+/// How long [`MockPlan::reject_at`] waits for a successor, in case the driver sends none.
 const HELD_REFUSAL_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Serves one `AppendRows` call as a pending stream with a write cursor.
+/// Serves one `AppendRows` call, whose first message is `request`, as a pending stream with a write
+/// cursor.
 async fn append_rows(
+    mut request: Vec<u8>,
+    mut buffer: Vec<u8>,
     body: &mut RecvStream,
     sender: &mut h2::SendStream<Bytes>,
     plan: &MockPlan,
-    state: &Arc<Mutex<MockState>>,
+    state: &Mutex<MockState>,
 ) -> u32 {
-    let mut buffer = Vec::new();
-    let mut named_stream = false;
-    let mut call_schema: Option<Vec<u8>> = None;
-    let mut held_refusal: Option<Vec<u8>> = None;
+    // Like the writer schema, the stream is named in a call's first request, and later ones may omit
+    // it.
+    let named = pb::field_string(&request, 1);
+    if let Err(status) = lock(state).check_write_stream(named) {
+        return status;
+    }
+    let mut call_schema = None;
+    let mut held_refusal = None;
     loop {
-        let next = next_message(body, &mut buffer);
-        let request = match held_refusal.take() {
-            None => next.await,
-            // `next_message` is cancel-safe: a partial message stays in `buffer`.
-            Some(refusal) => match tokio::time::timeout(HELD_REFUSAL_TIMEOUT, next).await {
-                Ok(request) => {
-                    held_refusal = Some(refusal);
-                    request
-                }
-                Err(_) => {
-                    if sender.send_data(frame(&refusal), false).is_err() {
-                        return UNAVAILABLE;
-                    }
-                    continue;
-                }
-            },
-        };
-        let Some(request) = request else { break };
-        // `write_stream` identifies the stream the whole call appends to, so BigQuery requires it
-        // on the first request and ignores it afterwards. A call that names a stream this server
-        // never issued, such as a recreated one, is refused.
-        match pb::field_string(&request, 1) {
-            Some(named) => {
-                if issued_stream(&lock(state), Some(named)).is_err() {
-                    return NOT_FOUND;
-                }
-                named_stream = true;
-            }
-            None if !named_stream => return NOT_FOUND,
-            None => {}
-        }
         let offset = append_offset(&request);
-        // The writer schema follows the same rule as `write_stream`: required on the call's first
-        // request, then omitted by a client that has nothing new to declare.
         let Some(rows) = appended_row_count(&request, &mut call_schema) else {
             return INVALID_ARGUMENT;
         };
@@ -717,67 +598,87 @@ async fn append_rows(
             gate.0.notify_one();
             gate.1.notified().await;
         }
-
-        let mut state = lock(state);
-        state.append_offsets.push(offset);
-        let sends = state.append_offsets.iter().filter(|&&sent| sent == offset).count();
-        let mut refusals = plan.append_refusals.iter().filter(|(at, _)| *at == offset);
-        if let Some((_, code)) = refusals.nth(sends - 1) {
-            return *code;
-        }
-        let refusal = plan.reject_at.filter(|&(at, _)| at == offset && !state.rejected);
-        let response = if let Some((_, code)) = refusal {
-            state.rejected = true;
-            let mut response = append_status(code);
-            for (index, message) in &plan.rejected_rows {
-                let mut entry = pb::int64_message(1, *index);
-                pb::int64_field(&mut entry, 2, 1); // RowErrorCode::FIELDS_ERROR
-                pb::string_field(&mut entry, 3, message);
-                response.extend(pb::message(4, &entry));
+        let rejected = plan
+            .reject_at
+            .filter(|&(at, _)| at == offset && lock(state).sends(offset) == 1);
+        let answer = answer_append(offset, rows, rejected, plan, &mut lock(state));
+        match answer {
+            Err(status) => return status,
+            Ok(None) => {}
+            Ok(Some(response)) if rejected.is_some() && offset != 0 => held_refusal = Some(response),
+            Ok(Some(response)) => {
+                for response in held_refusal.take().into_iter().chain([response]) {
+                    if send(sender, &response) != OK {
+                        return UNAVAILABLE;
+                    }
+                }
             }
-            response
-        } else if offset < state.written_rows {
-            // Behind the cursor: these rows are already on the stream, which is what a replay of
-            // an append whose acknowledgement was lost must be told.
-            state.already_exists.push(offset);
-            append_status(ALREADY_EXISTS)
-        } else if offset > state.written_rows {
-            state.out_of_range.push(offset);
-            append_status(OUT_OF_RANGE)
+        }
+        let next = next_message(body, &mut buffer);
+        let next = if held_refusal.is_none() {
+            next.await
         } else {
-            state.written_rows += rows;
-            state.applied_appends += 1;
-            if let Some(torn) = &plan.torn_appends {
-                if state.applied_appends == torn.end {
-                    return UNAVAILABLE;
-                }
-                if torn.contains(&(state.applied_appends - 1)) {
-                    continue;
-                }
-            }
-            if plan.already_exists_at == Some(offset) {
-                state.already_exists.push(offset);
-                append_status(ALREADY_EXISTS)
-            } else {
-                let acknowledged = plan.acknowledge_as.filter(|(at, _)| *at == offset);
-                append_result(acknowledged.map_or(Some(offset), |(_, acknowledged)| acknowledged))
-            }
+            tokio::time::timeout(HELD_REFUSAL_TIMEOUT, next).await.unwrap_or(None)
         };
-        drop(state);
-        if refusal.is_some() && offset != 0 {
-            held_refusal = Some(response);
-            continue;
+        match next {
+            Some(next) => request = next,
+            None => return held_refusal.map_or(OK, |response| send(sender, &response)),
         }
-        for response in held_refusal.take().into_iter().chain([response]) {
-            if sender.send_data(frame(&response), false).is_err() {
-                return UNAVAILABLE;
+        lock(state).record("AppendRows", &request);
+    }
+}
+
+/// The answer to an append of `rows` at `offset`, if it gets one, or the status that ends its call.
+fn answer_append(
+    offset: i64,
+    rows: i64,
+    rejected: Option<(i64, u32)>,
+    plan: &MockPlan,
+    state: &mut MockState,
+) -> Result<Option<Vec<u8>>, u32> {
+    let mut refusals = plan.append_refusals.iter().filter(|(at, _)| *at == offset);
+    if let Some((_, code)) = refusals.nth(state.sends(offset) - 1) {
+        return Err(*code);
+    }
+    if let Some((_, code)) = rejected {
+        let mut response = append_status(code);
+        for (index, message) in &plan.rejected_rows {
+            let mut entry = pb::int64_message(1, *index);
+            pb::int64_field(&mut entry, 2, 1); // RowErrorCode::FIELDS_ERROR
+            pb::string_field(&mut entry, 3, message);
+            response.extend(pb::message(4, &entry));
+        }
+        return Ok(Some(response));
+    }
+    if offset > state.written_rows {
+        state.out_of_range.push(offset);
+        return Ok(Some(append_status(OUT_OF_RANGE)));
+    }
+    // Behind the cursor, these rows are already on the stream, which is what a replay of an append
+    // whose acknowledgement was lost must be told.
+    let replay = offset < state.written_rows;
+    if !replay {
+        state.written_rows += rows;
+        state.applied_appends += 1;
+        if let Some(torn) = &plan.torn_appends {
+            if state.applied_appends == torn.end {
+                return Err(UNAVAILABLE);
+            }
+            if torn.contains(&(state.applied_appends - 1)) {
+                return Ok(None);
             }
         }
     }
-    match held_refusal {
-        Some(response) if sender.send_data(frame(&response), false).is_err() => UNAVAILABLE,
-        _ => OK,
+    if replay || plan.already_exists_at == Some(offset) {
+        state.already_exists.push(offset);
+        return Ok(Some(append_status(ALREADY_EXISTS)));
     }
+    let acknowledged = plan.acknowledge_as.filter(|(at, _)| *at == offset);
+    let acknowledged = acknowledged.map_or(Some(offset), |(_, acknowledged)| acknowledged);
+    // The acknowledged offset is a `google.protobuf.Int64Value`, so it nests one message deeper than
+    // the field it sits in.
+    let result = acknowledged.map_or_default(|offset| pb::message(1, &pb::int64_message(1, offset)));
+    Ok(Some(pb::message(1, &result)))
 }
 
 /// The rows one `AppendRowsRequest` carries, counted by decoding its own Arrow payload against
@@ -795,31 +696,6 @@ fn appended_row_count(request: &[u8], call_schema: &mut Option<Vec<u8>>) -> Opti
     Some(ipc_row_count(call_schema.as_deref()?, batch))
 }
 
-/// The write stream name this server issued, if `named` is that name.
-///
-/// Every call naming a stream goes through here, so a recreated, stale or invented name is
-/// refused.
-fn issued_stream(state: &MockState, named: Option<&str>) -> Result<String, u32> {
-    match (state.write_stream.as_deref(), named) {
-        (Some(issued), Some(named)) if issued == named => Ok(issued.to_owned()),
-        _ => Err(NOT_FOUND),
-    }
-}
-
-fn write_stream(name: &str) -> Vec<u8> {
-    let mut stream = Vec::new();
-    pb::string_field(&mut stream, 1, name);
-    pb::int64_field(&mut stream, 2, 2); // WriteStream::Type::PENDING
-    stream
-}
-
-/// An `AppendRowsResponse` acknowledging an append at `offset`. The acknowledged offset is a
-/// `google.protobuf.Int64Value`, so it nests one message deeper than the field it sits in.
-fn append_result(offset: Option<i64>) -> Vec<u8> {
-    let offset = offset.map(|offset| pb::message(1, &pb::int64_message(1, offset)));
-    pb::message(1, &offset.unwrap_or_default())
-}
-
 /// An `AppendRowsResponse` whose `error` arm carries `code`, which is how BigQuery reports a
 /// per-append failure without ending the call. Its message quotes a row, as BigQuery's can, and its
 /// `StorageError` has no code, so that only `code` says what happened.
@@ -831,7 +707,7 @@ fn append_status(code: u32) -> Vec<u8> {
     pb::message(2, &status)
 }
 
-// -- transport ------------------------------------------------------------------------------
+const GRPC: http::HeaderValue = http::HeaderValue::from_static("application/grpc");
 
 /// One gRPC message on the wire: an uncompressed flag, a length, and the encoded message.
 pub(crate) fn frame(message: &[u8]) -> Bytes {
@@ -962,8 +838,6 @@ impl http_body::Body for ScriptedBody {
     }
 }
 
-// -- Arrow IPC ------------------------------------------------------------------------------
-
 /// The Arrow IPC messages a Storage Read session and its responses are made of: the schema
 /// message the session declares, then one record batch message per response.
 pub(crate) fn ipc_messages(schema: &Schema, batches: &[RecordBatch]) -> (Vec<u8>, Vec<Vec<u8>>) {
@@ -982,13 +856,8 @@ fn ipc_row_count(schema: &[u8], batch: &[u8]) -> i64 {
     i64::try_from(batch.num_rows()).unwrap()
 }
 
-// -- protobuf -------------------------------------------------------------------------------
-
-/// Just enough protobuf to build and read the messages these two services exchange.
-///
-/// `*_field` and `*_message` build; `field_*` read. Only length-delimited and varint fields appear
-/// in these messages, so those are the only two wire types encoded; anything else met on the wire
-/// is skipped as an unknown field.
+/// Just enough protobuf to build and read the messages these two services exchange, which hold only
+/// varint and length-delimited fields. `*_field` and `*_message` build; `field_*` read.
 pub(crate) mod pb {
     fn varint(out: &mut Vec<u8>, mut value: u64) {
         while value >= 0x80 {
@@ -1031,11 +900,10 @@ pub(crate) mod pb {
         out
     }
 
-    fn read_varint(message: &[u8], cursor: &mut usize) -> Option<u64> {
+    fn read_varint(message: &mut &[u8]) -> Option<u64> {
         let mut value = 0_u64;
         for shift in (0..64).step_by(7) {
-            let byte = *message.get(*cursor)?;
-            *cursor += 1;
+            let byte = *message.split_off_first()?;
             value |= u64::from(byte & 0x7f) << shift;
             if byte < 0x80 {
                 return Some(value);
@@ -1044,53 +912,48 @@ pub(crate) mod pb {
         None
     }
 
-    /// Calls `visit` with every field's number and payload until one of them answers.
-    fn find<'a, T>(message: &'a [u8], mut visit: impl FnMut(u32, WireValue<'a>) -> Option<T>) -> Option<T> {
-        let mut cursor = 0;
-        while cursor < message.len() {
-            let key = read_varint(message, &mut cursor)?;
-            let (number, wire_type) = (u32::try_from(key >> 3).ok()?, key & 7);
-            let value = match wire_type {
-                0 => WireValue::Varint(read_varint(message, &mut cursor)?),
-                1 | 5 => {
-                    let width = if wire_type == 1 { 8 } else { 4 };
-                    cursor += width;
-                    WireValue::Skipped
-                }
+    enum Value<'a> {
+        Varint(u64),
+        Bytes(&'a [u8]),
+    }
+
+    /// The first field numbered `number`.
+    fn field(mut message: &[u8], number: u32) -> Option<Value<'_>> {
+        while !message.is_empty() {
+            let key = read_varint(&mut message)?;
+            let value = match key & 7 {
+                0 => Value::Varint(read_varint(&mut message)?),
                 2 => {
-                    let length = usize::try_from(read_varint(message, &mut cursor)?).ok()?;
-                    let bytes = message.get(cursor..cursor + length)?;
-                    cursor += length;
-                    WireValue::Bytes(bytes)
+                    let length = usize::try_from(read_varint(&mut message)?).ok()?;
+                    Value::Bytes(message.split_off(..length)?)
                 }
-                _ => return None,
+                wire_type => panic!("unexpected wire type {wire_type}"),
             };
-            if let Some(found) = visit(number, value) {
-                return Some(found);
+            if key >> 3 == u64::from(number) {
+                return Some(value);
             }
         }
         None
     }
 
-    enum WireValue<'a> {
-        Varint(u64),
-        Bytes(&'a [u8]),
-        Skipped,
+    pub(crate) fn field_varint(message: &[u8], number: u32) -> Option<u64> {
+        match field(message, number)? {
+            Value::Varint(value) => Some(value),
+            Value::Bytes(_) => None,
+        }
     }
 
-    pub(crate) fn field_varint(message: &[u8], number: u32) -> Option<u64> {
-        find(message, |field, value| match value {
-            WireValue::Varint(value) if field == number => Some(value),
-            _ => None,
-        })
+    /// An `int64` field, which is zero when it is absent.
+    pub(crate) fn field_int64(message: &[u8], number: u32) -> i64 {
+        field_varint(message, number).unwrap_or_default().cast_signed()
     }
 
     /// The payload of a length-delimited field: a nested message, a string, or bytes.
     pub(crate) fn field_bytes(message: &[u8], number: u32) -> Option<&[u8]> {
-        find(message, |field, value| match value {
-            WireValue::Bytes(bytes) if field == number => Some(bytes),
-            _ => None,
-        })
+        match field(message, number)? {
+            Value::Bytes(bytes) => Some(bytes),
+            Value::Varint(_) => None,
+        }
     }
 
     pub(crate) fn field_string(message: &[u8], number: u32) -> Option<&str> {
