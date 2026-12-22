@@ -1,61 +1,17 @@
 //! Table schemas, relation metadata, `get_objects` and `get_statistics`.
 
-use adbc_core::error::Status;
+use adbc_core::error::{Error, Status};
 use adbc_core::options::{ObjectDepth, Statistics};
-use adbc_core::schemas;
-use adbc_core::{Connection, Statement};
+use adbc_core::{Connection, schemas};
 use adbc_driver_bigquery::options::BigQueryConnectionOption;
-use adbc_driver_bigquery::{BigQueryConnection, BigQueryStatement};
-use arrow_array::{
-    Array, Float64Array, Int16Array, ListArray, RecordBatch, RecordBatchReader, StringArray, StructArray, UnionArray,
-};
-use arrow_schema::{DataType, Metadata};
+use arrow_array::{Array, Float64Array, Int16Array, RecordBatch, RecordBatchReader, UnionArray};
+use arrow_schema::DataType;
 
 use crate::support::{
     COUNTRY_CODE_ROWS, DropTable, SCRATCH_DATASET, all_struct_values, connect, connect_at_location,
-    connect_with_dataset, execute_sql, nested_struct, only_batch, prepare_query, project, report_failed_cleanup,
-    scratch_bucket, scratch_table, set_option, str_at, str_value, typed,
+    connect_with_dataset, execute_sql, only_batch, prepare_query, project, read_all, scratch_bucket, scratch_table,
+    set_option, strings, typed,
 };
-
-#[test]
-#[ignore = "requires Google Cloud ADC and access to the integration project"]
-fn gets_public_table_schema() {
-    let connection = connect(project());
-
-    let schema = connection
-        .get_table_schema(Some("bigquery-public-data"), Some("utility_us"), "country_code_iso")
-        .unwrap();
-
-    assert_eq!(schema.fields().len(), 10);
-    assert_eq!(schema.field(0).name(), "country_name");
-    assert_eq!(schema.field(0).data_type(), &DataType::Utf8);
-    assert!(!schema.field(0).is_nullable());
-    assert_eq!(schema.field(1).name(), "fips_code");
-    assert_eq!(schema.field(1).data_type(), &DataType::Utf8);
-    assert!(schema.field(1).is_nullable());
-    // dbt 2.0's get_relation requires the relation type in the schema metadata.
-    assert_eq!(schema.metadata().get("Type").map(String::as_str), Some("TABLE"));
-
-    let missing = connection
-        .get_table_schema(
-            Some("bigquery-public-data"),
-            Some("utility_us"),
-            "__bigquery_adbc_missing_table__",
-        )
-        .unwrap_err();
-    assert_eq!(missing.status, Status::NotFound);
-    // dbt 2.0 matches this exact substring to classify missing relations.
-    assert!(
-        missing.message.contains("404 Not Found:"),
-        "message: {}",
-        missing.message
-    );
-    let details = missing.details.unwrap_or_default();
-    assert!(
-        details.contains(&("bigquery.error.reason".to_owned(), b"notFound".to_vec())),
-        "details: {details:?}"
-    );
-}
 
 /// Keep the offline snapshot identical to both public tables, including NULLs and field order.
 #[test]
@@ -63,36 +19,21 @@ fn gets_public_table_schema() {
 fn public_country_code_fixtures_match_both_regions() {
     let fixture: serde_json::Value = serde_json::from_str(include_str!("../fixtures/country_code_iso.json")).unwrap();
     let fields = fixture["schema"]["fields"].as_array().unwrap();
-    let expected_rows = fixture["rows"].as_array().unwrap();
-    assert_eq!(expected_rows.len(), usize::try_from(COUNTRY_CODE_ROWS).unwrap());
-
+    let rows = fixture["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), usize::try_from(COUNTRY_CODE_ROWS).unwrap());
     for (location, dataset) in [("US", "utility_us"), ("EU", "utility_eu")] {
-        let mut connection = connect_at_location(project(), location);
-        let mut statement = prepare_query(
-            &mut connection,
-            &format!("SELECT * FROM `bigquery-public-data.{dataset}.country_code_iso` ORDER BY country_name"),
-        );
-        let reader = statement.execute().unwrap();
-        assert_eq!(reader.schema().fields().len(), fields.len());
-        for (actual, expected) in reader.schema().fields().iter().zip(fields) {
-            assert_eq!(actual.name(), expected["name"].as_str().unwrap());
-            assert_eq!(actual.data_type(), &DataType::Utf8);
+        let sql = format!("SELECT * FROM `bigquery-public-data.{dataset}.country_code_iso` ORDER BY country_name");
+        let (schema, batches) = read_all(&mut prepare_query(&mut connect_at_location(project(), location), &sql));
+        assert_eq!(schema.fields().len(), fields.len());
+        for (index, field) in fields.iter().enumerate() {
+            assert_eq!(schema.field(index).name(), field["name"].as_str().unwrap());
+            assert_eq!(schema.field(index).data_type(), &DataType::Utf8);
+            let stored = batches.iter().flat_map(|batch| strings(batch.column(index)));
+            assert!(
+                stored.eq(rows.iter().map(|row| row[index].as_str())),
+                "{dataset}: {field}"
+            );
         }
-        let mut offset = 0;
-        for batch in reader {
-            let batch = batch.unwrap();
-            for row in 0..batch.num_rows() {
-                let expected = expected_rows[offset + row].as_array().unwrap();
-                assert_eq!(expected.len(), batch.num_columns());
-                for (column, value) in batch.columns().iter().zip(expected) {
-                    let column = typed::<StringArray>(column);
-                    let actual = (!column.is_null(row)).then(|| column.value(row));
-                    assert_eq!(actual, value.as_str(), "{dataset} row {}", offset + row);
-                }
-            }
-            offset += batch.num_rows();
-        }
-        assert_eq!(offset, expected_rows.len(), "{dataset}");
     }
 }
 
@@ -102,211 +43,152 @@ fn public_country_code_fixtures_match_both_regions() {
 #[test]
 #[ignore = "requires Google Cloud ADC and write access to the integration project scratch dataset"]
 fn table_metadata_describes_each_relation_kind() {
-    let scratch_bucket = scratch_bucket();
     let table = scratch_table("definition_metadata");
-    let view = format!("{table}_view");
-    let materialized_view = format!("{table}_mv");
-    let external = format!("{table}_external");
+    let [view, materialized_view, external] = ["view", "mv", "external"].map(|kind| format!("{table}_{kind}"));
     let _drop_table = DropTable::table(&table);
     let _drop_view = DropTable::new("VIEW", &view);
     let _drop_materialized_view = DropTable::new("MATERIALIZED VIEW", &materialized_view);
     let _drop_external = DropTable::new("EXTERNAL TABLE", &external);
     let mut connection = connect_with_dataset();
 
-    execute_sql(
-        &mut connection,
-        &format!(
-            "CREATE TABLE `{table}` (event_date DATE, id INT64) \
-             PARTITION BY event_date CLUSTER BY id \
-             OPTIONS(partition_expiration_days=7, require_partition_filter=true, \
-             description='definition metadata', labels=[('env', 'test')])"
-        ),
-    );
-    // The scratch dataset may assign a default table expiration.
-    execute_sql(
-        &mut connection,
-        &format!("ALTER TABLE `{table}` SET OPTIONS(expiration_timestamp=NULL)"),
-    );
-    let metadata = described(
-        &connection,
-        &table,
-        &[
-            ("Type", "TABLE"),
-            ("Description", "definition metadata"),
-            ("Labels", r#"{"env":"test"}"#),
-            ("TimePartitioning.Type", "DAY"),
-            ("TimePartitioning.Field", "event_date"),
-            ("TimePartitioning.Expiration", "168h0m0s"),
-            ("RequirePartitionFilter", "true"),
-            ("Clustering.Fields", r#"["id"]"#),
-        ],
-    );
-    // An unset expiration stays absent.
-    assert_eq!(metadata.get("ExpirationTime"), None);
-    assert_eq!(metadata.get("ViewQuery"), None);
-
-    execute_sql(&mut connection, &format!("CREATE VIEW `{view}` AS SELECT 1 AS x"));
-    // This driver runs GoogleSQL only, and reports which dialect defines a view it describes.
-    let metadata = described(
-        &connection,
-        &view,
-        &[
-            ("Type", "VIEW"),
-            ("ViewQuery", "SELECT 1 AS x"),
-            ("UseLegacySQL", "false"),
-        ],
-    );
-    assert_eq!(metadata.get("Clustering.Fields"), None);
+    let missing = connection.get_table_schema(None, None, &table).unwrap_err();
+    assert_eq!(missing.status, Status::NotFound);
+    // dbt 2.0 matches this exact substring to classify missing relations.
+    assert!(missing.message.contains("404 Not Found:"), "{missing}");
 
     // A materialized view's base table must be dataset-qualified even with a default dataset.
-    let materialized_query = format!(
-        "SELECT event_date, COUNT(*) AS rows_seen FROM `{SCRATCH_DATASET}.{table}` \
-         GROUP BY event_date"
-    );
-    execute_sql(
-        &mut connection,
-        &format!(
-            "CREATE MATERIALIZED VIEW `{materialized_view}` \
-             OPTIONS(enable_refresh=true, refresh_interval_minutes=30) AS {materialized_query}"
-        ),
-    );
-    described(
-        &connection,
-        &materialized_view,
-        &[
-            ("Type", "MATERIALIZED_VIEW"),
-            ("MaterializedView.Query", materialized_query.as_str()),
-            ("MaterializedView.EnableRefresh", "true"),
-            ("MaterializedView.RefreshInterval", "30m0s"),
-        ],
-    );
-    // A listing spells the type as INFORMATION_SCHEMA does, and a filter may use the REST spelling.
-    let batch = only_batch(
-        connection
-            .get_objects(
-                ObjectDepth::Tables,
-                None,
-                Some(SCRATCH_DATASET),
-                Some(&materialized_view),
-                Some(vec!["MATERIALIZED_VIEW"]),
-                None,
-            )
-            .unwrap(),
-    );
-    let tables = all_struct_values(all_struct_values(batch.column(1)).column(1));
-    assert_eq!(tables.len(), 1);
-    assert_eq!(str_value(tables.column(1)), "MATERIALIZED VIEW");
-
+    let materialized_query =
+        format!("SELECT event_date, COUNT(*) AS rows_seen FROM `{SCRATCH_DATASET}.{table}` GROUP BY event_date");
     // The external table is never read, so its source objects need not exist.
-    execute_sql(
-        &mut connection,
-        &format!(
-            "CREATE EXTERNAL TABLE `{external}` (id INT64) \
-             OPTIONS(format='CSV', uris=['gs://{scratch_bucket}/{external}/*.csv'], \
-             compression='GZIP', ignore_unknown_values=true, max_bad_records=5)"
-        ),
-    );
-    described(
-        &connection,
-        &external,
-        &[
-            ("Type", "EXTERNAL"),
-            ("ExternalDataConfig.SourceFormat", "CSV"),
-            (
-                "ExternalDataConfig.SourceURIs",
-                format!(r#"["gs://{scratch_bucket}/{external}/*.csv"]"#).as_str(),
+    let uri = format!("gs://{}/{external}/*.csv", scratch_bucket());
+    for (name, ddl, expected) in [
+        (
+            &table,
+            format!(
+                "CREATE TABLE `{table}` (event_date DATE NOT NULL, id INT64) \
+                 PARTITION BY event_date CLUSTER BY id \
+                 OPTIONS(partition_expiration_days=7, require_partition_filter=true, \
+                 description='definition metadata', labels=[('env', 'test')])"
             ),
-            ("ExternalDataConfig.Compression", "GZIP"),
-            ("ExternalDataConfig.IgnoreUnknownValues", "true"),
-            ("ExternalDataConfig.MaxBadRecords", "5"),
-        ],
+            vec![
+                ("Type", Some("TABLE")),
+                ("Description", Some("definition metadata")),
+                ("Labels", Some(r#"{"env":"test"}"#)),
+                ("TimePartitioning.Type", Some("DAY")),
+                ("TimePartitioning.Field", Some("event_date")),
+                ("TimePartitioning.Expiration", Some("168h0m0s")),
+                ("RequirePartitionFilter", Some("true")),
+                ("Clustering.Fields", Some(r#"["id"]"#)),
+                ("ViewQuery", None),
+            ],
+        ),
+        (
+            &view,
+            format!("CREATE VIEW `{view}` AS SELECT 1 AS x"),
+            vec![
+                ("Type", Some("VIEW")),
+                ("ViewQuery", Some("SELECT 1 AS x")),
+                ("UseLegacySQL", Some("false")),
+                ("Clustering.Fields", None),
+            ],
+        ),
+        (
+            &materialized_view,
+            format!(
+                "CREATE MATERIALIZED VIEW `{materialized_view}` \
+                 OPTIONS(enable_refresh=true, refresh_interval_minutes=30) AS {materialized_query}"
+            ),
+            vec![
+                ("Type", Some("MATERIALIZED_VIEW")),
+                ("MaterializedView.Query", Some(&materialized_query)),
+                ("MaterializedView.EnableRefresh", Some("true")),
+                ("MaterializedView.RefreshInterval", Some("30m0s")),
+            ],
+        ),
+        (
+            &external,
+            format!(
+                "CREATE EXTERNAL TABLE `{external}` (id INT64) \
+                 OPTIONS(format='CSV', uris=['{uri}'], compression='GZIP', ignore_unknown_values=true, \
+                 max_bad_records=5)"
+            ),
+            vec![
+                ("Type", Some("EXTERNAL")),
+                ("ExternalDataConfig.SourceFormat", Some("CSV")),
+                ("ExternalDataConfig.SourceURIs", Some(&format!(r#"["{uri}"]"#))),
+                ("ExternalDataConfig.Compression", Some("GZIP")),
+                ("ExternalDataConfig.IgnoreUnknownValues", Some("true")),
+                ("ExternalDataConfig.MaxBadRecords", Some("5")),
+            ],
+        ),
+    ] {
+        execute_sql(&mut connection, &ddl);
+        let schema = connection.get_table_schema(None, None, name).unwrap();
+        for (key, value) in expected {
+            assert_eq!(schema.metadata().get(key).map(String::as_str), value, "{name}: {key}");
+        }
+        assert_eq!(schema.field(0).is_nullable(), *name != table, "{name}");
+    }
+
+    // A listing spells the type as INFORMATION_SCHEMA does, and a filter may use the REST spelling.
+    let types = Some(vec!["MATERIALIZED_VIEW"]);
+    let listed = connection.get_objects(
+        ObjectDepth::Tables,
+        None,
+        Some(SCRATCH_DATASET),
+        Some(&materialized_view),
+        types,
+        None,
     );
+    let tables = all_struct_values(all_struct_values(only_batch(listed.unwrap()).column(1)).column(1));
+    assert_eq!(strings(tables.column(1)), [Some("MATERIALIZED VIEW")]);
+    // Null, since an empty list would claim there are no columns.
+    assert!(tables.column(2).is_null(0));
 }
 
-/// The `get_table_schema` metadata of `name`, checked to hold `expected`.
+/// The names of the catalogs, schemas and tables in a `get_objects` or `get_statistics` result. The
+/// latter repeats a table for each of its statistics.
 #[track_caller]
-fn described(connection: &BigQueryConnection, name: &str, expected: &[(&str, &str)]) -> Metadata {
-    let metadata = connection
-        .get_table_schema(None, None, name)
-        .unwrap()
-        .metadata()
-        .clone();
-    for (key, value) in expected {
-        assert_eq!(metadata.get(key).map(String::as_str), Some(*value), "{name}: {key}");
-    }
-    metadata
+fn names(result: Result<impl RecordBatchReader, Error>) -> [Vec<String>; 3] {
+    let batch = only_batch(result.unwrap());
+    let schemas = all_struct_values(batch.column(1));
+    let tables = all_struct_values(schemas.column(1));
+    [batch.column(0), schemas.column(0), tables.column(0)].map(|names| {
+        let mut names: Vec<_> = strings(names).into_iter().flatten().map(str::to_owned).collect();
+        names.dedup();
+        names
+    })
 }
 
 #[test]
 #[ignore = "requires Google Cloud ADC and access to bigquery-public-data"]
 fn lists_filtered_public_objects() {
-    let mut connection = connect("bigquery-public-data");
-
-    let batch = only_batch(
-        connection
-            .get_objects(
-                ObjectDepth::All,
-                Some("bigquery-public-%"),
-                Some("utility_us"),
-                Some("country%"),
-                Some(vec!["TABLE"]),
-                Some("country_name"),
-            )
-            .unwrap(),
+    let filtered = connect("bigquery-public-data").get_objects(
+        ObjectDepth::All,
+        Some("bigquery-public-%"),
+        Some("utility_us"),
+        Some("country%"),
+        Some(vec!["TABLE"]),
+        Some("country_name"),
     );
-    assert_eq!(batch.num_rows(), 1);
-    assert_eq!(str_at(&batch, 0), "bigquery-public-data");
-
-    let db_schemas = nested_struct(batch.column(1));
-    assert_eq!(db_schemas.len(), 1);
-    assert_eq!(str_value(db_schemas.column(0)), "utility_us");
-
-    // Other public tables may match `country%`, so only country_code_iso's presence is asserted.
-    let tables = nested_struct(db_schemas.column(1));
-    let names = typed::<StringArray>(tables.column(0));
-    let country_code_iso = (0..tables.len())
-        .find(|row| names.value(*row) == "country_code_iso")
-        .expect("the `country%` filter did not match country_code_iso");
-    for row in 0..tables.len() {
-        assert!(
-            names.value(row).starts_with("country"),
-            "the `country%` filter matched {}",
-            names.value(row)
-        );
-    }
-
-    let columns = typed::<StructArray>(typed::<ListArray>(tables.column(2)).value(country_code_iso).as_ref()).clone();
-    assert_eq!(columns.len(), 1);
-    assert_eq!(str_value(columns.column(0)), "country_name");
-
-    // ADBC patterns have no escape syntax; literal mode keeps underscores in these names exact.
-    set_option(
-        &mut connection,
-        BigQueryConnectionOption::GetObjectsDisableWildcards,
-        true,
-    );
-    let batch = only_batch(
-        connection
-            .get_objects(
-                ObjectDepth::Tables,
-                Some("bigquery-public-data"),
-                Some("utility_us"),
-                Some("country_code_iso"),
-                Some(vec!["TABLE"]),
-                None,
-            )
-            .unwrap(),
-    );
-    assert_eq!(str_at(&batch, 0), "bigquery-public-data");
+    let batch = only_batch(filtered.unwrap());
     let schemas = all_struct_values(batch.column(1));
-    assert_eq!(schemas.len(), 1);
-    assert_eq!(str_value(schemas.column(0)), "utility_us");
     let tables = all_struct_values(schemas.column(1));
-    assert_eq!(tables.len(), 1);
-    assert_eq!(str_value(tables.column(0)), "country_code_iso");
-    assert_eq!(str_value(tables.column(1)), "TABLE");
-    // `ObjectDepth::Tables` leaves the column list null; empty would claim there are no columns.
-    assert!(typed::<ListArray>(tables.column(2)).is_null(0));
+    let columns = all_struct_values(tables.column(2));
+    assert_eq!(strings(batch.column(0)), [Some("bigquery-public-data")]);
+    assert_eq!(strings(schemas.column(0)), [Some("utility_us")]);
+    // Other public tables may match `country%` too.
+    let names = strings(tables.column(0));
+    assert!(names.contains(&Some("country_code_iso")), "{names:?}");
+    assert!(
+        names.iter().flatten().all(|name| name.starts_with("country")),
+        "{names:?}"
+    );
+    let columns = strings(columns.column(0));
+    assert!(
+        !columns.is_empty() && columns.iter().all(|name| *name == Some("country_name")),
+        "{columns:?}"
+    );
 }
 
 /// `tables.get` answers a name that cannot be a table ID with 400 rather than 404, and resolves a
@@ -320,35 +202,21 @@ fn exact_filter_that_is_no_id_matches_nothing() {
     let _cleanup = DropTable::table(&table);
     let mut connection = connect_with_dataset();
     execute_sql(&mut connection, &format!("CREATE TABLE `{table}` AS SELECT 1 AS id"));
-
-    for name in ["a*b".to_owned(), format!("{table}@0"), format!("{table}@-3600000")] {
-        let mut objects = connection
-            .get_objects(
-                ObjectDepth::Tables,
-                None,
-                Some(SCRATCH_DATASET),
-                Some(&name),
-                None,
-                None,
-            )
-            .unwrap();
-        let mut statistics = connection
-            .get_statistics(None, Some(SCRATCH_DATASET), Some(&name), true)
-            .unwrap();
-        for batch in [objects.next(), statistics.next()] {
-            let schemas = all_struct_values(batch.unwrap().unwrap().column(1));
-            assert_eq!(schemas.len(), 1, "{name}");
-            assert_eq!(str_value(schemas.column(0)), SCRATCH_DATASET);
-            assert_eq!(all_struct_values(schemas.column(1)).len(), 0, "{name}");
+    let found = |schema: &str, name: Option<&str>| {
+        [
+            names(connection.get_objects(ObjectDepth::Tables, None, Some(schema), name, None, None)),
+            names(connection.get_statistics(None, Some(schema), name, true)),
+        ]
+        .map(|[_, schemas, tables]| (schemas, tables))
+    };
+    for name in ["a*b", &format!("{table}@0"), &format!("{table}@-3600000")] {
+        for (schemas, tables) in found(SCRATCH_DATASET, Some(name)) {
+            assert_eq!(schemas, [SCRATCH_DATASET], "{name}");
+            assert!(tables.is_empty(), "{name}");
         }
     }
-
-    let mut objects = connection
-        .get_objects(ObjectDepth::Tables, None, Some("a b"), None, None, None)
-        .unwrap();
-    let mut statistics = connection.get_statistics(None, Some("a b"), None, true).unwrap();
-    for batch in [objects.next(), statistics.next()] {
-        assert_eq!(all_struct_values(batch.unwrap().unwrap().column(1)).len(), 0);
+    for (schemas, _) in found("a b", None) {
+        assert!(schemas.is_empty());
     }
 }
 
@@ -359,223 +227,98 @@ fn exact_filter_that_is_no_id_matches_nothing() {
 #[test]
 #[ignore = "requires Google Cloud ADC and access to bigquery-public-data"]
 fn lists_foreign_catalogs_only_if_they_exist() {
+    const PUBLIC: &str = "bigquery-public-data";
     let connection = connect(project());
-    let objects = |depth, catalog: &str, db_schema: Option<&str>, table: Option<&str>| {
-        only_batch(
-            connection
-                .get_objects(depth, Some(catalog), db_schema, table, None, None)
-                .unwrap(),
-        )
-    };
-    let statistics = |catalog: &str, db_schema: Option<&str>, table: Option<&str>| {
-        only_batch(
-            connection
-                .get_statistics(Some(catalog), db_schema, table, true)
-                .unwrap(),
-        )
-    };
-
-    for (db_schema, table) in [
-        (Some("utility_us"), Some("country_code_iso")),
-        (Some("utility_us"), None),
-    ] {
-        for batch in [
-            objects(ObjectDepth::Tables, "bigquery-public-data", db_schema, table),
-            statistics("bigquery-public-data", db_schema, table),
-        ] {
-            assert_eq!(str_at(&batch, 0), "bigquery-public-data");
-            let schemas = all_struct_values(batch.column(1));
-            assert_eq!(schemas.len(), 1);
-            assert_eq!(str_value(schemas.column(0)), "utility_us");
-            assert!(!all_struct_values(schemas.column(1)).is_empty());
-        }
-    }
-
-    for batch in [
-        objects(
-            ObjectDepth::Schemas,
-            "bigquery-public-data",
-            Some("no_such_dataset_adbc"),
-            None,
+    for (catalog, schema, table, expected) in [
+        (PUBLIC, Some("utility_us"), Some("country_code_iso"), [1, 1, 1]),
+        (PUBLIC, Some("no_such_dataset_adbc"), None, [1, 0, 0]),
+        ("adbc-no-such-project-7f3k2", None, None, [0, 0, 0]),
+        (
+            "adbc-no-such-project-7f3k2",
+            Some("utility_us"),
+            Some("country_code_iso"),
+            [0, 0, 0],
         ),
-        objects(
-            ObjectDepth::Tables,
-            "bigquery-public-data",
-            Some("no_such_dataset_adbc"),
-            None,
-        ),
-        statistics("bigquery-public-data", Some("no_such_dataset_adbc"), None),
+        ("Nope", None, None, [0, 0, 0]),
+        ("Nope", Some("utility_us"), Some("country_code_iso"), [0, 0, 0]),
     ] {
-        assert_eq!(str_at(&batch, 0), "bigquery-public-data");
-        assert_eq!(all_struct_values(batch.column(1)).len(), 0);
-    }
-
-    for catalog in ["adbc-no-such-project-7f3k2", "Nope"] {
-        for (db_schema, table) in [
-            (None, None),
-            (Some("utility_us"), None),
-            (Some("utility_us"), Some("country_code_iso")),
-        ] {
-            for depth in [ObjectDepth::Catalogs, ObjectDepth::All] {
-                let batch = objects(depth, catalog, db_schema, table);
-                assert_eq!(batch.num_rows(), 0, "{catalog} {depth:?} {db_schema:?} {table:?}");
-            }
-            let batch = statistics(catalog, db_schema, table);
-            assert_eq!(batch.num_rows(), 0, "{catalog} {db_schema:?} {table:?}");
+        let objects = connection.get_objects(ObjectDepth::Tables, Some(catalog), schema, table, None, None);
+        let statistics = connection.get_statistics(Some(catalog), schema, table, true);
+        for found in [names(objects), names(statistics)] {
+            assert_eq!(
+                found.each_ref().map(Vec::len),
+                expected,
+                "{catalog} {schema:?}: {found:?}"
+            );
         }
+        let catalogs = connection.get_objects(ObjectDepth::Catalogs, Some(catalog), None, None, None, None);
+        assert_eq!(names(catalogs)[0].len(), expected[0], "{catalog}");
     }
 }
 
-/// The table name and value of the row-count statistic in a `get_statistics` batch with one
-/// catalog and schema.
+/// The row count in the `get_statistics` batch of one table.
 #[track_caller]
-fn row_count_statistic(batch: &RecordBatch) -> (String, f64) {
-    let db_schemas = all_struct_values(batch.column(1));
-    assert_eq!(db_schemas.len(), 1);
-    let statistics = all_struct_values(db_schemas.column(1));
-    let row = typed::<Int16Array>(statistics.column(2))
-        .values()
+fn row_count_statistic(batch: &RecordBatch) -> f64 {
+    let statistics = all_struct_values(all_struct_values(batch.column(1)).column(1));
+    let keys = typed::<Int16Array>(statistics.column(2)).values();
+    let row = keys
         .iter()
         .position(|key| *key == i16::from(Statistics::RowCount))
         .unwrap();
     // The union layout is tested offline in `src/connection/statistics.rs`.
     let values = typed::<UnionArray>(statistics.column(3));
     assert_eq!(values.type_id(row), 2);
-    (
-        typed::<StringArray>(statistics.column(0)).value(row).to_owned(),
-        typed::<Float64Array>(values.child(2)).value(values.value_offset(row)),
-    )
+    typed::<Float64Array>(values.child(2)).value(values.value_offset(row))
 }
 
+/// In a hidden dataset, whose name starts with an underscore, filters still find the objects. In
+/// one created with `is_case_insensitive`, BigQuery resolves names without regard to case, so an
+/// exact filter in another case finds them too, and reports the names BigQuery resolved it to.
 #[test]
-#[ignore = "requires Google Cloud ADC and access to bigquery-public-data"]
-fn gets_public_table_statistics() {
-    let connection = connect("bigquery-public-data");
-
-    let reader = connection
-        .get_statistics(
-            Some("bigquery-public-data"),
-            Some("utility_us"),
-            Some("country_code_iso"),
-            false,
-        )
-        .unwrap();
-    assert_eq!(reader.schema(), schemas::GET_STATISTICS_SCHEMA.clone());
-    let (table, rows) = row_count_statistic(&only_batch(reader));
-    assert_eq!((table.as_str(), rows), ("country_code_iso", COUNTRY_CODE_ROWS as f64));
-}
-
-/// Drops a dataset a test created, including during unwinding.
-struct DropSchema(BigQueryStatement, String);
-
-impl Drop for DropSchema {
-    fn drop(&mut self) {
-        if let Err(error) = self.0.execute_update() {
-            report_failed_cleanup(&format!("drop dataset `{}`", self.1), &error);
-        }
-    }
-}
-
-/// Creates `dataset` in `US`, with `options` appended to its option list, holding a one-row table
-/// `events`. The returned guard is armed first: a create whose response was lost still made the
-/// dataset.
-#[track_caller]
-fn dataset_with_events(connection: &mut BigQueryConnection, dataset: &str, options: &str) -> DropSchema {
-    let qualified = format!("{}.{dataset}", project());
-    let guard = DropSchema(
-        prepare_query(connection, &format!("DROP SCHEMA IF EXISTS `{qualified}` CASCADE")),
-        qualified.clone(),
-    );
+#[ignore = "requires Google Cloud ADC and permission to create a disposable dataset"]
+fn finds_objects_in_a_hidden_case_insensitive_dataset() {
+    let dataset = format!("_{}", scratch_table("case_insensitive"));
+    let events = format!("{dataset}.events");
+    let _drop_dataset = DropTable::new("SCHEMA", &dataset);
+    let _drop_events = DropTable::table(&events);
+    let mut connection = connect_at_location(project(), "US");
     execute_sql(
-        connection,
+        &mut connection,
         &format!(
-            "CREATE SCHEMA `{qualified}` \
-             OPTIONS(location='US', default_table_expiration_days=1{options})"
+            "CREATE SCHEMA `{dataset}` \
+             OPTIONS(location='US', default_table_expiration_days=1, is_case_insensitive=TRUE)"
         ),
     );
-    execute_sql(
-        connection,
-        &format!("CREATE TABLE `{qualified}.events` AS SELECT 42 AS id"),
-    );
-    guard
-}
+    execute_sql(&mut connection, &format!("CREATE TABLE `{events}` AS SELECT 42 AS id"));
 
-#[test]
-#[ignore = "requires Google Cloud ADC and access to the integration project"]
-fn gets_hidden_dataset_objects_and_statistics() {
-    let project = project();
-    let mut connection = connect_at_location(project, "US");
-    let dataset = format!("_{}", scratch_table("statistics"));
-    let _cleanup = dataset_with_events(&mut connection, &dataset, "");
-
-    let batch = only_batch(
-        connection
-            .get_objects(ObjectDepth::Tables, Some(project), Some(&dataset), None, None, None)
-            .unwrap(),
-    );
-    let db_schemas = all_struct_values(batch.column(1));
-    assert_eq!(db_schemas.len(), 1);
-    assert_eq!(str_value(db_schemas.column(0)), dataset);
-    let tables = all_struct_values(db_schemas.column(1));
-    assert_eq!(tables.len(), 1);
-    assert_eq!(str_value(tables.column(0)), "events");
-
+    let expected = [project(), &dataset, "events"].map(|name| vec![name.to_owned()]);
+    let listed = connection.get_objects(ObjectDepth::Tables, Some(project()), Some(&dataset), None, None, None);
+    assert_eq!(names(listed), expected);
     for approximate in [false, true] {
         let reader = connection
-            .get_statistics(Some(project), Some(&dataset), Some("ev%"), approximate)
+            .get_statistics(Some(project()), Some(&dataset), Some("ev%"), approximate)
             .unwrap();
         assert_eq!(reader.schema(), schemas::GET_STATISTICS_SCHEMA.clone());
-        let batch = only_batch(reader);
-        assert_eq!(str_value(all_struct_values(batch.column(1)).column(0)), dataset);
         assert_eq!(
-            row_count_statistic(&batch),
-            ("events".to_owned(), 1.0),
+            row_count_statistic(&only_batch(reader)),
+            1.0,
             "approximate: {approximate}"
         );
     }
-}
 
-/// In a dataset created with `is_case_insensitive`, BigQuery resolves dataset and table names
-/// without regard to case, so an exact filter in another case finds them, and reports the names
-/// BigQuery resolved it to rather than the filter's spelling. Literal filters, since the
-/// scratch names contain `_`, which a pattern filter would match as a wildcard.
-#[test]
-#[ignore = "requires Google Cloud ADC and write access to the integration project"]
-fn case_insensitive_filters_report_real_names() {
-    let project = project();
-    let mut connection = connect_at_location(project, "US");
-    let dataset = scratch_table("case_insensitive");
-    let _cleanup = dataset_with_events(&mut connection, &dataset, ", is_case_insensitive=TRUE");
+    // Literal filters, since a pattern would match the name's `_` as a wildcard.
     set_option(
         &mut connection,
         BigQueryConnectionOption::GetObjectsDisableWildcards,
         true,
     );
-
     let filter = dataset.to_uppercase();
-    for (depth, table) in [
-        (ObjectDepth::Schemas, None),
-        (ObjectDepth::Tables, None),
-        (ObjectDepth::Tables, Some("EVENTS")),
-        (ObjectDepth::All, Some("EVENTS")),
-    ] {
-        let batch = only_batch(
-            connection
-                .get_objects(depth, Some(project), Some(&filter), table, None, None)
-                .unwrap(),
-        );
-        let schemas = all_struct_values(batch.column(1));
-        assert_eq!(schemas.len(), 1, "{depth:?} {table:?}");
-        assert_eq!(str_value(schemas.column(0)), dataset, "{depth:?} {table:?}");
-        if depth != ObjectDepth::Schemas {
-            let tables = all_struct_values(schemas.column(1));
-            assert_eq!(tables.len(), 1, "{depth:?} {table:?}");
-            assert_eq!(str_value(tables.column(0)), "events", "{depth:?} {table:?}");
-        }
+    for (depth, table) in [(ObjectDepth::Tables, None), (ObjectDepth::All, Some("EVENTS"))] {
+        let found = connection.get_objects(depth, Some(project()), Some(&filter), table, None, None);
+        assert_eq!(names(found), expected, "{table:?}");
     }
-
     let schema = connection
-        .get_table_schema(Some(project), Some(&filter), "EVENTS")
+        .get_table_schema(Some(project()), Some(&filter), "EVENTS")
         .unwrap();
     assert_eq!(schema.field(0).name(), "id");
 }

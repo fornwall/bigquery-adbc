@@ -195,7 +195,6 @@ impl DropTable {
 
 impl Drop for DropTable {
     fn drop(&mut self) {
-        let project = project();
         let dropped = || -> Result<(), Error> {
             let mut connection = try_open_database(project_and_dataset_options())?.new_connection()?;
             let mut statement = connection.new_statement()?;
@@ -205,7 +204,12 @@ impl Drop for DropTable {
         };
         if let Err(error) = dropped() {
             report_failed_cleanup(
-                &format!("drop {} `{project}.{SCRATCH_DATASET}.{}`", self.object, self.name),
+                &format!(
+                    "drop {} `{}` from {}.{SCRATCH_DATASET}",
+                    self.object,
+                    self.name,
+                    project()
+                ),
                 &error,
             );
         }
@@ -335,13 +339,6 @@ pub(crate) fn struct_at(batch: &RecordBatch, column: usize) -> &StructArray {
 #[track_caller]
 pub(crate) fn list_at(batch: &RecordBatch, column: usize) -> &ListArray {
     typed::<ListArray>(batch.column(column))
-}
-
-/// The struct items of a list column's first row.
-#[track_caller]
-pub(crate) fn nested_struct(array: &ArrayRef) -> StructArray {
-    assert!(array.is_valid(0), "expected a non-null list");
-    typed::<StructArray>(typed::<ListArray>(array).value(0).as_ref()).clone()
 }
 
 /// The struct items of a list column, flattened across every row.
