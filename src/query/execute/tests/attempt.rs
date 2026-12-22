@@ -2,16 +2,19 @@
 
 use super::*;
 
-/// A partition names its job, and an incomplete query is polled through it.
+/// A partition names its job, and an incomplete query is polled through it. The statement of an answer
+/// that cannot be read may have run.
 #[test]
-fn a_needed_job_reference_must_be_returned() {
-    for (results, complete, expected) in [
-        (ResultMode::Job, false, "returned without a job reference"),
-        (ResultMode::Job, true, "returned without a job reference"),
-        (ResultMode::Rows, false, "no job reference to poll"),
+fn an_unusable_query_answer_is_an_error() {
+    let jobless = |complete: bool| json!({"jobComplete": complete, "queryId": "jobless-query"});
+    let unnamed = "returned without a job reference";
+    for (results, answer, expected) in [
+        (ResultMode::Job, jobless(false), unnamed),
+        (ResultMode::Job, jobless(true), unnamed),
+        (ResultMode::Rows, jobless(false), "no job reference to poll"),
+        (ResultMode::Rows, json!("not a response"), "may still have run"),
     ] {
-        let (endpoint, captured) =
-            capture_requests(vec![ok(json!({"jobComplete": complete, "queryId": "jobless-query"}))]);
+        let (endpoint, captured) = capture_requests(vec![ok(answer)]);
         let options = StatementQueryOptions::default();
         let plan = QueryPlan {
             results,

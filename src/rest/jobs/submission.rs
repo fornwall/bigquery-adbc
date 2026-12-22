@@ -208,12 +208,8 @@ impl RestClient {
             (false, false) => "failed to submit the BigQuery jobs.query request",
         }));
         if unsettled && !stopped {
-            // The last answer is about the last attempt alone, and a caller that resubmits uses a new
-            // request ID, which would run the statement again.
-            failure = with_remedy(
-                failure,
-                "BigQuery may still have run this statement; check before running it again",
-            );
+            // The last answer is about the last attempt alone.
+            failure = may_have_run(failure);
         }
         if over {
             Ok(QueryAnswer::Rejected(failure))
@@ -435,6 +431,15 @@ fn explain_oversized(mut failure: Error) -> Error {
         );
     }
     failure
+}
+
+/// `failure` ended a `jobs.query` whose statement may have run. A caller that sends it again does so
+/// under a new request ID, which would run it a second time.
+pub(crate) fn may_have_run(failure: Error) -> Error {
+    with_remedy(
+        failure,
+        "BigQuery may still have run this statement; check before running it again",
+    )
 }
 
 /// `failure` ended the submission of job `reference`, which may still run and could not be found.

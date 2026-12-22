@@ -13,7 +13,7 @@ use crate::error::{JobVerdict, failure_reason, invalid_data, job_error, job_verd
 use crate::options::BigQueryStatementOption;
 use crate::parameters::QueryParameters;
 use crate::rest::client::RestClient;
-use crate::rest::jobs::{JobReference, QueryAnswer};
+use crate::rest::jobs::{JobReference, QueryAnswer, may_have_run};
 use crate::rest::json::decode_message;
 use crate::rest::model::ErrorProto;
 use crate::transaction::{execution_session, no_active_transaction, session_expired};
@@ -300,16 +300,15 @@ impl<'a> Execution<'a> {
         let results = plan.results;
         let submission = async move {
             let mut response = match client.query(&operation, &project_id, body).await? {
-                QueryAnswer::Response(body) => {
-                    decode_response(
-                        &permits,
-                        results,
-                        body,
-                        "the BigQuery jobs.query response",
-                        &UNCANCELLABLE,
-                    )
-                    .await?
-                }
+                QueryAnswer::Response(body) => decode_response(
+                    &permits,
+                    results,
+                    body,
+                    "the BigQuery jobs.query response",
+                    &UNCANCELLABLE,
+                )
+                .await
+                .map_err(may_have_run)?,
                 // The job an earlier attempt created, whose results the wait reads instead.
                 QueryAnswer::Replayed(job) => QueryResponse::naming(job),
                 QueryAnswer::Rejected(failure) => return Ok(Err(QueryFailure::Rejected(failure))),
