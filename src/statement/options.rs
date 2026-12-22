@@ -147,7 +147,7 @@ impl BigQueryStatement {
                 let project = ProjectIdentifier::from_option(name, string_value(name, value)?)?;
                 if project.is_none()
                     && query.default_dataset_id.is_some()
-                    && self.context.current_catalog.is_none()
+                    && self.context.namespace.catalog.is_none()
                     && self.context.billing_project_id.is_none()
                 {
                     let dataset = BqOption::DefaultDatasetId.as_str();

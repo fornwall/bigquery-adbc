@@ -23,8 +23,7 @@ fn run_commit(endpoint: &str, options: &StatementQueryOptions, transaction: &Tra
         runtime: runtime.clone(),
         state: state.clone(),
         billing_project_id: Some(ProjectIdentifier::try_new_from("test", "project").unwrap()),
-        current_catalog: None,
-        current_schema: None,
+        namespace: Default::default(),
         location: Some(Arc::from("EU")),
         result_options: crate::pipeline::QueryResultOptions::default(),
     };

@@ -7,6 +7,7 @@ use crate::pipeline::QueryResultOptions;
 use super::{QueryDefaults, StatementQueryOptions};
 use crate::cancellation::Operation;
 use crate::clients::ClientState;
+use crate::connection::Namespace;
 use crate::identifiers::ProjectIdentifier;
 use crate::query::ExecutionProgress;
 use crate::runtime::SharedRuntime;
@@ -22,8 +23,7 @@ pub(crate) struct ExecutionContext {
     /// Shared clients, per-project Storage Read availability, and cached dataset locations.
     pub(crate) state: Arc<ClientState>,
     pub(crate) billing_project_id: Option<ProjectIdentifier>,
-    pub(crate) current_catalog: Option<ProjectIdentifier>,
-    pub(crate) current_schema: Option<Arc<str>>,
+    pub(crate) namespace: Namespace,
     pub(crate) location: Option<Arc<str>>,
     pub(crate) result_options: QueryResultOptions,
 }
@@ -32,8 +32,8 @@ impl ExecutionContext {
     /// The connection's default catalog and schema.
     pub(crate) fn defaults(&self) -> QueryDefaults<'_> {
         QueryDefaults {
-            catalog: self.current_catalog.as_ref(),
-            db_schema: self.current_schema.as_deref(),
+            catalog: self.namespace.catalog.as_ref(),
+            db_schema: self.namespace.schema.as_deref(),
         }
     }
 
@@ -46,9 +46,12 @@ impl ExecutionContext {
             catalog: options
                 .default_project_id
                 .as_ref()
-                .or(self.current_catalog.as_ref())
+                .or(self.namespace.catalog.as_ref())
                 .or(self.billing_project_id.as_ref()),
-            db_schema: options.default_dataset_id.as_deref().or(self.current_schema.as_deref()),
+            db_schema: options
+                .default_dataset_id
+                .as_deref()
+                .or(self.namespace.schema.as_deref()),
         }
     }
 }
@@ -98,8 +101,7 @@ mod tests {
             runtime,
             state,
             billing_project_id: None,
-            current_catalog: None,
-            current_schema: None,
+            namespace: Namespace::default(),
             location: None,
             result_options: QueryResultOptions::default(),
         };

@@ -178,8 +178,7 @@ fn a_partition_reader_never_cancels_the_job_it_reads() {
         runtime: runtime.clone(),
         state: ClientState::for_test_at(ServiceEndpointKind::BigQuery, &endpoint),
         billing_project_id: None,
-        current_catalog: None,
-        current_schema: None,
+        namespace: Default::default(),
         location: None,
         result_options: crate::pipeline::QueryResultOptions::default(),
     };

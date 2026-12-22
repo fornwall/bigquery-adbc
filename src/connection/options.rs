@@ -104,7 +104,7 @@ impl Optionable for BigQueryConnection {
             OptionConnection::AutoCommit => Some(self.transaction.is_autocommit()?.to_string()),
             // The effective value: a cleared catalog resolves names in the billing project.
             OptionConnection::CurrentCatalog => self.name_catalog().map(ToString::to_string),
-            OptionConnection::CurrentSchema => self.context.current_schema.as_deref().map(str::to_owned),
+            OptionConnection::CurrentSchema => self.context.namespace.schema.as_deref().map(str::to_owned),
             OptionConnection::ReadOnly => Some(ADBC_OPTION_VALUE_DISABLED.to_owned()),
             OptionConnection::IsolationLevel => Some(ADBC_OPTION_ISOLATION_LEVEL_SNAPSHOT.to_owned()),
             _ => return Err(option_get_refusal(&CONNECTION, key.as_ref(), OptionKind::String)),

@@ -9,7 +9,6 @@ use super::BigQueryConnection;
 use crate::cancellation::Operation;
 use crate::identifiers::{ProjectIdentifier, validate_dataset_id};
 use crate::options::dataset_needs_a_project;
-use crate::query::ExecutionContext;
 use crate::rest::metadata::DatasetId;
 
 /// The connection's current catalog and schema, shared with every statement it created.
@@ -22,8 +21,8 @@ pub(crate) struct CurrentNamespace(RwLock<Namespace>);
 /// The value of a [`CurrentNamespace`] at one point in time.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Namespace {
-    catalog: Option<ProjectIdentifier>,
-    schema: Option<Arc<str>>,
+    pub(crate) catalog: Option<ProjectIdentifier>,
+    pub(crate) schema: Option<Arc<str>>,
 }
 
 impl CurrentNamespace {
@@ -33,18 +32,8 @@ impl CurrentNamespace {
         self.0.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    pub(super) fn publish(&self, context: &ExecutionContext) {
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = Namespace {
-            catalog: context.current_catalog.clone(),
-            schema: context.current_schema.clone(),
-        };
-    }
-}
-
-impl Namespace {
-    pub(crate) fn apply_to(self, context: &mut ExecutionContext) {
-        context.current_catalog = self.catalog;
-        context.current_schema = self.schema;
+    pub(super) fn set(&self, namespace: Namespace) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = namespace;
     }
 }
 
@@ -52,7 +41,7 @@ impl BigQueryConnection {
     /// Sets the current catalog after a one-dataset listing proves that the project exists and is
     /// readable. The empty string clears it.
     pub(super) fn set_current_catalog(&mut self, operation: &Operation, project_id: String) -> Result<()> {
-        if self.context.current_catalog.as_deref().unwrap_or_default() == project_id {
+        if self.context.namespace.catalog.as_deref().unwrap_or_default() == project_id {
             return Ok(());
         }
         let catalog = ProjectIdentifier::from_option("adbc.connection.catalog", project_id)?;
@@ -62,9 +51,9 @@ impl BigQueryConnection {
                 source.into_error(&format!("failed to validate the current BigQuery catalog {project_id}"))
             })?;
         }
-        self.context.current_catalog = catalog;
-        self.schema_predates_catalog = self.context.current_schema.is_some();
-        self.namespace.publish(&self.context);
+        self.context.namespace.catalog = catalog;
+        self.schema_predates_catalog = self.context.namespace.schema.is_some();
+        self.namespace.set(self.context.namespace.clone());
         Ok(())
     }
 
@@ -72,7 +61,7 @@ impl BigQueryConnection {
     /// empty string clears it.
     pub(super) fn set_current_schema(&mut self, operation: &Operation, dataset_id: String) -> Result<()> {
         validate_dataset_id("BigQuery option adbc.connection.db_schema", &dataset_id)?;
-        if self.context.current_schema.as_deref().unwrap_or_default() == dataset_id
+        if self.context.namespace.schema.as_deref().unwrap_or_default() == dataset_id
             && (dataset_id.is_empty() || !self.schema_predates_catalog)
         {
             return Ok(());
@@ -96,9 +85,9 @@ impl BigQueryConnection {
                 source.into_error(&format!("failed to validate the current BigQuery schema {dataset}"))
             })?;
         }
-        self.context.current_schema = (!dataset_id.is_empty()).then(|| Arc::from(dataset_id));
+        self.context.namespace.schema = (!dataset_id.is_empty()).then(|| Arc::from(dataset_id));
         self.schema_predates_catalog = false;
-        self.namespace.publish(&self.context);
+        self.namespace.set(self.context.namespace.clone());
         Ok(())
     }
 
@@ -106,7 +95,8 @@ impl BigQueryConnection {
     /// project, as for a statement's query defaults.
     pub(super) fn name_catalog(&self) -> Option<&ProjectIdentifier> {
         self.context
-            .current_catalog
+            .namespace
+            .catalog
             .as_ref()
             .or(self.context.billing_project_id.as_ref())
     }

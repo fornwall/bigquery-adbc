@@ -95,13 +95,15 @@ impl BigQueryConnection {
             runtime,
             state,
             billing_project_id: config.project_id.clone(),
-            current_catalog: config.project_id.clone(),
-            current_schema: config.dataset_id.clone(),
+            namespace: Namespace {
+                catalog: config.project_id.clone(),
+                schema: config.dataset_id.clone(),
+            },
             location: config.location.clone(),
             result_options: QueryResultOptions::default(),
         };
         let namespace = Arc::new(CurrentNamespace::default());
-        namespace.publish(&context);
+        namespace.set(context.namespace.clone());
         Self {
             context,
             namespace,

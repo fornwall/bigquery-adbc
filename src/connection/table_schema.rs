@@ -136,7 +136,7 @@ impl BigQueryConnection {
             }),
         };
         let current_catalog = self.name_catalog().map(ProjectIdentifier::as_str);
-        let current_schema = self.context.current_schema.as_deref();
+        let current_schema = self.context.namespace.schema.as_deref();
         let project_id = component("catalog", catalog, current_catalog, "project", "bigquery.project_id")?;
         let dataset_id = component("db_schema", db_schema, current_schema, "dataset", "bigquery.dataset_id")?;
         ProjectIdentifier::try_new_from("the catalog argument", project_id)?;

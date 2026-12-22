@@ -231,8 +231,7 @@ fn a_begin_past_its_deadline_ends_its_session() {
         runtime: new_runtime().unwrap(),
         state: ClientState::for_test_at(ServiceEndpointKind::BigQuery, &endpoint),
         billing_project_id: Some(ProjectIdentifier::try_new_from("test", "project").unwrap()),
-        current_catalog: None,
-        current_schema: None,
+        namespace: Default::default(),
         location: Some(Arc::from("EU")),
         result_options: QueryResultOptions::default(),
     };

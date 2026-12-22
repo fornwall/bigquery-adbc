@@ -118,14 +118,15 @@ impl BigQueryStatement {
     /// Brings the context up to date with the connection's current catalog and schema. Every
     /// `&mut self` entry point that resolves a name calls this first.
     fn refresh_namespace(&mut self) {
-        self.namespace.get().apply_to(&mut self.context);
+        self.context.namespace = self.namespace.get();
     }
 
     /// The context as [`Self::refresh_namespace`] would leave it, for the `&self` entry points.
     fn current_context(&self) -> ExecutionContext {
-        let mut context = self.context.clone();
-        self.namespace.get().apply_to(&mut context);
-        context
+        ExecutionContext {
+            namespace: self.namespace.get(),
+            ..self.context.clone()
+        }
     }
 
     /// Begins every execute entry point: the previous execution's progress no longer applies, and
@@ -485,8 +486,10 @@ impl Statement for BigQueryStatement {
             return Ok(cached.schema.clone());
         }
         let sql = require_sql(self.sql.as_ref(), "describe the parameters of")?;
-        let mut execution = self.context.clone();
-        namespace.clone().apply_to(&mut execution);
+        let execution = ExecutionContext {
+            namespace: namespace.clone(),
+            ..self.context.clone()
+        };
         // Concurrent, not superseding: adbc.h lets only ExecuteQuery, ExecuteSchema and Prepare
         // invalidate prior result sets, and a parameterized execute's lazy reader may still be
         // draining.

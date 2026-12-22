@@ -21,8 +21,7 @@ fn execution_at(runtime: &SharedRuntime, endpoint: &str) -> ExecutionContext {
         runtime: runtime.clone(),
         state: ClientState::for_test_at(ServiceEndpointKind::BigQuery, endpoint),
         billing_project_id: None,
-        current_catalog: None,
-        current_schema: None,
+        namespace: Default::default(),
         location: None,
         result_options: QueryResultOptions::default(),
     }
