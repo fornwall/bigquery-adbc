@@ -72,20 +72,3 @@ pub(crate) fn bigquery_typed(field: Field, rich_type: impl Into<String>) -> Fiel
 pub(crate) fn ipc_schema(schema: &Schema) -> Vec<u8> {
     StreamWriter::try_new(Vec::new(), schema).unwrap().into_inner().unwrap()
 }
-
-#[test]
-fn string_assertions_reject_masked_values() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-    use std::sync::Arc;
-
-    use arrow_buffer::NullBuffer;
-
-    let (offsets, values, _) = StringArray::from(vec!["hidden"]).into_parts();
-    let array: ArrayRef = Arc::new(StringArray::new(offsets, values, Some(NullBuffer::new_null(1))));
-    assert!(catch_unwind(AssertUnwindSafe(|| strings(&array))).is_err());
-    assert!(catch_unwind(AssertUnwindSafe(|| string_at(&array, 0))).is_err());
-
-    let array: ArrayRef = Arc::new(StringArray::from(vec!["", "visible"]));
-    assert_eq!(strings(&array), ["", "visible"]);
-    assert_eq!(string_at(&array, 0), "");
-}

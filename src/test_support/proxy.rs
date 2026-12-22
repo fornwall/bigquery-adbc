@@ -4,16 +4,11 @@ use std::io::{ErrorKind, Read as _, Write as _};
 use std::net::TcpListener;
 use std::process::Command;
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
 
-use super::http::loopback_listener;
+use super::http::{accept, mock_listener};
 
 /// The endpoint for the child process to send its request to.
 const ENDPOINT: &str = "BIGQUERY_ADBC_PROXY_TEST_ENDPOINT";
-
-/// Deadlock guard for accepting a connection and capturing its first bytes. Allows time for the
-/// child process, its runtime and a TLS handshake to start under load.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Asserts that `request`, which sends a request with the secret `secret` to the HTTPS endpoint it
 /// is given, goes through `HTTPS_PROXY` without showing the proxy the secret, and straight to a
@@ -27,11 +22,10 @@ pub(crate) fn assert_follows_proxy_environment(test: &str, secret: &str, request
         return request(endpoint);
     }
 
-    let proxy = loopback_listener();
-    let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+    let (proxy, proxy_url) = mock_listener();
     let captured = capture_connection(proxy);
     run_child(test, "https://service.invalid", &proxy_url, None);
-    let captured = captured.join().unwrap().expect("nothing connected to the proxy");
+    let captured = captured.join().unwrap();
     let captured = String::from_utf8_lossy(&captured);
     assert!(
         captured.starts_with("CONNECT service.invalid:443 HTTP/1.1\r\n"),
@@ -39,11 +33,10 @@ pub(crate) fn assert_follows_proxy_environment(test: &str, secret: &str, request
     );
     assert!(!captured.contains(secret), "{captured}");
 
-    let endpoint = loopback_listener();
-    let endpoint_url = format!("https://{}", endpoint.local_addr().unwrap());
+    let (endpoint, endpoint_url) = mock_listener();
     let captured = capture_connection(endpoint);
-    run_child_beside_proxy(test, &endpoint_url, Some("127.0.0.1"));
-    let captured = captured.join().unwrap().expect("nothing connected to the endpoint");
+    run_child_beside_proxy(test, &endpoint_url.replacen("http", "https", 1), Some("127.0.0.1"));
+    let captured = captured.join().unwrap();
     assert_eq!(captured.first(), Some(&0x16), "expected a TLS ClientHello");
 }
 
@@ -58,9 +51,7 @@ pub(crate) fn assert_bypasses_proxies(test: &str, requests: impl FnOnce()) {
 
 /// Runs the child process, and asserts that it does not connect to its proxy.
 fn run_child_beside_proxy(test: &str, endpoint: &str, no_proxy: Option<&str>) {
-    let proxy = loopback_listener();
-    proxy.set_nonblocking(true).unwrap();
-    let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+    let (proxy, proxy_url) = mock_listener();
     run_child(test, endpoint, &proxy_url, no_proxy);
     assert!(
         matches!(proxy.accept(), Err(source) if source.kind() == ErrorKind::WouldBlock),
@@ -69,30 +60,15 @@ fn run_child_beside_proxy(test: &str, endpoint: &str, no_proxy: Option<&str>) {
 }
 
 /// The first bytes of the first connection to `listener`: the plaintext `CONNECT` to a proxy, or the
-/// TLS ClientHello to an HTTPS endpoint. `None` if nothing connects in time.
-fn capture_connection(listener: TcpListener) -> JoinHandle<Option<Vec<u8>>> {
-    listener.set_nonblocking(true).unwrap();
+/// TLS ClientHello to an HTTPS endpoint.
+fn capture_connection(listener: TcpListener) -> JoinHandle<Vec<u8>> {
     std::thread::spawn(move || {
-        let deadline = Instant::now() + CONNECT_TIMEOUT;
-        while Instant::now() < deadline {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    // On Windows the stream inherits the listener's non-blocking mode.
-                    stream.set_nonblocking(false).unwrap();
-                    stream.set_read_timeout(Some(CONNECT_TIMEOUT)).unwrap();
-                    let mut bytes = vec![0; 4_096];
-                    let count = stream.read(&mut bytes).unwrap_or(0);
-                    bytes.truncate(count);
-                    let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
-                    return Some(bytes);
-                }
-                Err(source) if source.kind() == ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(source) => panic!("failed to accept a connection: {source}"),
-            }
-        }
-        None
+        let mut stream = accept(&listener, None).unwrap();
+        let mut bytes = vec![0; 4_096];
+        let count = stream.read(&mut bytes).unwrap_or(0);
+        bytes.truncate(count);
+        let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+        bytes
     })
 }
 
