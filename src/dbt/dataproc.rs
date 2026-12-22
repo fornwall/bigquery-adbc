@@ -16,7 +16,7 @@ use std::time::Duration;
 use adbc_core::error::{Result, Status};
 use serde_json::Value as JsonValue;
 
-use super::lro::{LroPoller, PollBackoff, operation_failure, resource_name, resource_url};
+use super::lro::{LroPoller, operation_failure, resource_name, resource_url};
 use super::resource::{region_segment, resource_path, resource_segment};
 use super::statement::Run;
 use crate::error::{error, invalid_argument, invalid_data};
@@ -24,6 +24,7 @@ use crate::options::BigQueryStatementOption as Key;
 use crate::rest::jobs::next_identity;
 use crate::rest::json::encode_json;
 use crate::rest::request::Request;
+use crate::rest::retry::Schedule;
 use crate::rest::{escape_resource_path, escape_url_component};
 use crate::statement::OptionOnlyOutcome;
 
@@ -32,8 +33,7 @@ use crate::statement::OptionOnlyOutcome;
 const REQUEST_ID_PREFIX: &str = "adbc_";
 
 /// Poll from 1 s to 10 s; Spark jobs often run for minutes or hours.
-const INITIAL_POLL_DELAY: Duration = Duration::from_secs(1);
-const MAX_POLL_DELAY: Duration = Duration::from_secs(10);
+const POLL_DELAYS: Schedule = Schedule::new(Duration::from_secs(1), Duration::from_secs(10), 2);
 
 /// Where a completed operation says how its work ended, and the one state that is a success.
 struct Verdict {
@@ -115,8 +115,7 @@ fn submit(run: &Run<'_>, target: &str, path: &str, body: &JsonValue, verdict: &V
     let endpoint = configuration.endpoints.dataproc(region, key)?;
     let url = format!("{endpoint}/v1/{path}");
     // The timeout starts here and covers submission and polling.
-    let backoff = PollBackoff::new(INITIAL_POLL_DELAY, MAX_POLL_DELAY, run.options.pooling_timeout());
-    let mut poller = LroPoller::new(run, endpoint, backoff)?;
+    let mut poller = LroPoller::new(run, endpoint, POLL_DELAYS)?;
 
     run.context.runtime.block_on(Box::pin(async move {
         let context = format!("submit the BigQuery {what} {target}");
@@ -124,7 +123,7 @@ fn submit(run: &Run<'_>, target: &str, path: &str, body: &JsonValue, verdict: &V
         let submitted = Box::pin(poller.request(request, &context)).await?;
 
         let name = resource_name(&submitted, what)?;
-        poller.name = Some(name.clone());
+        poller.work = format!("{what} {name}");
         let poll_url = poller.resource_url(&name, "");
         let poll_context = format!("poll the BigQuery {what} {name}");
         // Only a cluster job has an ID of its own.

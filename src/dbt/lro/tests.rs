@@ -10,12 +10,12 @@ use serde_json::{Value as JsonValue, json};
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use super::{LroPoller, PollBackoff, operation_failure, resource_name};
+use super::{LroPoller, deadline, operation_failure, resource_name};
 use crate::cancellation::{Cancellation, Operation, OperationCancelHandle};
 use crate::clients::ClientState;
 use crate::rest::client::RestClient;
 use crate::rest::request::Request;
-use crate::rest::retry::MAX_ATTEMPTS;
+use crate::rest::retry::{MAX_ATTEMPTS, Schedule};
 use crate::runtime::SharedRuntime;
 use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::cancellation::operation;
@@ -41,9 +41,11 @@ fn test_poller<'a>(operation: &'a Operation, client: &'a RestClient, endpoint: &
         operation,
         client,
         endpoint: endpoint.to_owned(),
-        backoff: PollBackoff::new(Duration::from_millis(1), Duration::from_millis(1), 0),
-        what: "test wait",
-        name: None,
+        delays: Schedule::new(Duration::from_millis(1), Duration::from_millis(1), 1),
+        polls: 0,
+        pooling_timeout: 5,
+        deadline: None,
+        work: "test wait".to_owned(),
     }
 }
 
@@ -53,39 +55,16 @@ fn submission(url: &str, replayable: bool) -> Request<'_> {
     if replayable { request.replayable() } else { request }
 }
 
-/// A runtime whose clock only the test advances.
-fn paused_runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .start_paused(true)
-        .build()
-        .unwrap()
-}
-
 fn unavailable(status: u16) -> (u16, JsonValue) {
     (status, error_body("backendError", "unavailable"))
 }
 
 #[test]
-fn the_poll_backoff_doubles_up_to_the_deadline() {
-    let (_driver_runtime, _cancellation, operation, _) = fixture();
-    paused_runtime().block_on(async {
-        let mut backoff = PollBackoff::new(Duration::from_millis(1), Duration::from_millis(4), 0);
-        for expected in [1, 2, 4, 4] {
-            let before = Instant::now();
-            assert!(backoff.pause(&operation).await.unwrap());
-            assert_eq!(before.elapsed(), Duration::from_millis(expected));
-        }
-
-        // A nap ends at the deadline.
-        let mut backoff = PollBackoff::new(Duration::from_secs(10), Duration::from_secs(10), 5);
-        let before = Instant::now();
-        assert!(!backoff.pause(&operation).await.unwrap());
-        assert!(!backoff.pause(&operation).await.unwrap());
-        assert_eq!(before.elapsed(), Duration::from_secs(5));
-    });
-    // Some clocks cannot represent the deadline and others can, but it never passes.
-    assert!(!PollBackoff::new(Duration::ZERO, Duration::ZERO, i64::MAX).expired());
+fn a_timeout_beyond_the_clock_never_passes() {
+    assert!(deadline(0).is_none());
+    assert!(deadline(1).unwrap() <= Instant::now() + Duration::from_secs(1));
+    // Some clocks cannot represent it and others can.
+    assert!(deadline(i64::MAX).is_none_or(|deadline| deadline > Instant::now()));
 }
 
 #[test]
@@ -93,7 +72,7 @@ fn nothing_is_sent_after_the_deadline() {
     let (runtime, _cancellation, operation, client) = fixture();
     let (endpoint, server) = capture_requests(vec![ok(json!({}))]);
     let mut poller = test_poller(&operation, &client, &endpoint);
-    poller.backoff.deadline = Some(Instant::now());
+    poller.deadline = Some(Instant::now());
     let failure = runtime
         .block_on(poller.request(Request::get(&endpoint), "test the deadline"))
         .unwrap_err();
@@ -194,7 +173,7 @@ fn a_rate_limited_poll_does_not_outlive_the_deadline() {
     let (failure, waited) = runtime.block_on(async {
         let mut poller = test_poller(&operation, &client, &endpoint);
         let started = Instant::now();
-        poller.backoff.deadline = Some(started + Duration::from_millis(20));
+        poller.deadline = Some(started + Duration::from_millis(20));
         let failure = poller.poll(&url, "poll it").await.unwrap_err();
         (failure, started.elapsed())
     });

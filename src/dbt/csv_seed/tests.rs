@@ -327,42 +327,15 @@ fn a_resend_that_finds_its_job_reports_that_job() {
 /// retrying cannot fix it.
 #[test]
 fn an_unusable_seed_file_is_an_invalid_argument() {
-    let path = std::env::temp_dir().join(format!("adbc-missing-seed-{}.csv", std::process::id()));
-    let _ = std::fs::remove_file(&path);
-    let name = path.to_str().unwrap().to_owned();
-    // The message quotes the path, which doubles a Windows path's backslashes.
-    assert_failure(
-        &open_seed(&name).unwrap_err(),
-        Status::InvalidArguments,
-        &[&format!("{name:?}")],
-    );
     let directory = std::env::temp_dir();
-    let failure = open_seed(directory.to_str().unwrap()).unwrap_err();
-    assert_eq!(failure.status, Status::InvalidArguments, "{}", failure.message);
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(&path)
-                .status()
-                .unwrap()
-                .success()
+    for path in [directory.join("adbc-no-such-seed.csv"), directory] {
+        let name = path.to_str().unwrap();
+        // The message quotes the path, which doubles a Windows path's backslashes.
+        assert_failure(
+            &open_seed(name).unwrap_err(),
+            Status::InvalidArguments,
+            &[&format!("{name:?}")],
         );
-        let (send, receive) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || send.send(open_seed(&name).unwrap_err()).unwrap());
-        let failure = receive.recv_timeout(std::time::Duration::from_secs(1));
-        // Release a blocking reader before asserting, so a regression cannot hang the suite.
-        let _writer = std::fs::OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(&path);
-        std::fs::remove_file(&path).unwrap();
-        let failure = failure.expect("opening a FIFO must not wait for a writer");
-        assert_eq!(failure.status, Status::InvalidArguments);
-        worker.join().unwrap();
     }
 }
 

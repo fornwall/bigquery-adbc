@@ -15,80 +15,41 @@ use crate::rest::client::RestClient;
 use crate::rest::escape_resource_path;
 use crate::rest::json::decode_json;
 use crate::rest::request::Request;
-use crate::rest::retry::retryable_failure;
+use crate::rest::retry::{Schedule, retryable_failure};
 
 #[cfg(test)]
 mod tests;
 
-/// Exponential poll backoff, bounded by an optional deadline and interruptible by cancellation.
-pub(super) struct PollBackoff {
-    delay: Duration,
-    maximum: Duration,
-    /// The `adbc.bigquery.dataproc.pooling_timeout` deadline, or `None` to wait indefinitely.
-    deadline: Option<Instant>,
-    /// The `pooling_timeout` in seconds, which an expired deadline names.
-    seconds: i64,
-}
-
-impl PollBackoff {
-    /// Doubles from `initial` up to `maximum` until a `pooling_timeout` of `seconds` from now
-    /// passes. Zero, like a deadline the clock cannot represent, waits indefinitely rather than
-    /// panicking.
-    pub(super) fn new(initial: Duration, maximum: Duration, seconds: i64) -> Self {
-        let deadline = (seconds != 0)
-            .then(|| Instant::now().checked_add(Duration::from_secs(seconds.unsigned_abs())))
-            .flatten();
-        Self {
-            delay: initial,
-            maximum,
-            deadline,
-            seconds,
-        }
-    }
-
-    fn expired(&self) -> bool {
-        self.deadline.is_some_and(|deadline| Instant::now() >= deadline)
-    }
-
-    /// Sleeps and doubles the backoff, clamped to the deadline. Returns whether time remains
-    /// for another poll.
-    pub(super) async fn pause(&mut self, operation: &Operation) -> Result<bool> {
-        let mut nap = self.delay;
-        if let Some(deadline) = self.deadline {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Ok(false);
-            }
-            nap = nap.min(remaining);
-        }
-        operation.wait(tokio::time::sleep(nap)).await?;
-        self.delay = (self.delay * 2).min(self.maximum);
-        Ok(!self.expired())
-    }
-}
-
-/// A cancellable poll loop and shared client for one regional service.
+/// A cancellable wait for the work one regional service does.
 pub(super) struct LroPoller<'a> {
     operation: &'a Operation,
     client: &'a RestClient,
     /// The regional host every URL is built on, without its trailing slash.
     pub(super) endpoint: String,
-    backoff: PollBackoff,
-    /// The kind of work waited on, such as "Dataproc batch".
-    pub(super) what: &'a str,
-    /// The submitted resource, once the submission response names it.
-    pub(super) name: Option<String>,
+    /// Between polls, of which there were `polls`.
+    delays: Schedule,
+    polls: u32,
+    /// `adbc.bigquery.dataproc.pooling_timeout` in seconds, and when it ends the wait, if it does.
+    pooling_timeout: i64,
+    deadline: Option<Instant>,
+    /// What messages call the work: its kind, such as "Dataproc batch", and its resource name once
+    /// the submission response tells it.
+    pub(super) work: String,
 }
 
 impl<'a> LroPoller<'a> {
-    pub(super) fn new(run: &Run<'a>, endpoint: String, backoff: PollBackoff) -> Result<Self> {
+    /// The `pooling_timeout` starts here.
+    pub(super) fn new(run: &Run<'a>, endpoint: String, delays: Schedule) -> Result<Self> {
+        let pooling_timeout = run.options.pooling_timeout();
         Ok(Self {
             operation: run.operation,
             client: run.context.state.rest_client(&run.context.runtime)?,
             endpoint,
-            backoff,
-            what: run.what,
-            name: None,
+            delays,
+            polls: 0,
+            pooling_timeout,
+            deadline: deadline(pooling_timeout),
+            work: run.what.to_owned(),
         })
     }
 
@@ -96,48 +57,37 @@ impl<'a> LroPoller<'a> {
         resource_url(&self.endpoint, name, suffix)
     }
 
-    /// Only statement cancellation or an expired deadline justifies cancelling remote work.
-    /// A gateway timeout also has [`Status::Timeout`], but may leave a healthy job running.
-    pub(super) fn abandoned(&self, failure: &Error) -> bool {
-        match failure.status {
-            Status::Cancelled => self.operation.is_cancelled(),
-            Status::Timeout => self.backoff.expired(),
-            _ => false,
-        }
+    fn expired(&self) -> bool {
+        self.deadline.is_some_and(|deadline| Instant::now() >= deadline)
     }
 
-    pub(super) fn running(&self) -> String {
-        match &self.name {
-            Some(name) => format!("{} {name}", self.what),
-            None => self.what.to_owned(),
+    /// Only statement cancellation or an expired deadline justifies cancelling remote work.
+    /// A gateway timeout also has [`Status::Timeout`], but may leave a healthy job running.
+    fn abandoned(&self, failure: &Error) -> bool {
+        match failure.status {
+            Status::Cancelled => self.operation.is_cancelled(),
+            Status::Timeout => self.expired(),
+            _ => false,
         }
     }
 
     /// What an expired `pooling_timeout` reports; [`Self::cancel`] appends whether the work was
     /// stopped.
-    pub(super) fn timeout(&self) -> Error {
+    fn timeout(&self) -> Error {
         error(
             format!(
                 "the BigQuery {} did not complete within the {} option's {} s",
-                self.running(),
+                self.work,
                 BigQueryStatementOption::DataprocPoolingTimeout.as_str(),
-                self.backoff.seconds
+                self.pooling_timeout
             ),
             Status::Timeout,
         )
     }
 
-    /// Says the named work may still be running after a failure that ends the wait. An abandoned
-    /// wait is left alone: [`Self::wait_until_done`] cancels the work, and a caller that cannot
-    /// cancel it says so itself.
-    fn left_running(&self, mut failure: Error) -> Error {
-        if self.name.is_some() && !self.abandoned(&failure) {
-            let _ = write!(
-                failure.message,
-                "; the BigQuery {} may still be running",
-                self.running()
-            );
-        }
+    /// Says that the work may still be running after `failure` ended the wait.
+    pub(super) fn left_running(&self, mut failure: Error) -> Error {
+        let _ = write!(failure.message, "; the BigQuery {} may still be running", self.work);
         failure
     }
 
@@ -145,16 +95,16 @@ impl<'a> LroPoller<'a> {
     /// submission, a request that [runs to its answer](Request::run_to_answer), says that the work may
     /// have started if any attempt may have started it, since nothing names it yet.
     pub(super) async fn request(&self, request: Request<'_>, context: &str) -> Result<JsonValue> {
-        if self.backoff.expired() {
+        if self.expired() {
             return Err(self.timeout());
         }
-        let request = request.until(self.backoff.deadline);
+        let request = request.until(self.deadline);
         let send = || Box::pin(self.client.call(self.operation, &request, self.client.timing.service));
         let mut answer = send().await.and_then(|body| Ok(decode(&body)?));
         // An answer that cannot be read may have been cut short, and a repeated submission is
         // answered with the work the first one started.
         if request.replayable
-            && !self.backoff.expired()
+            && !self.expired()
             && matches!(&answer, Err(failure) if unreadable(&failure.error) && failure.rejection.is_none())
         {
             answer = send().await.and_then(|body| Ok(decode(&body)?));
@@ -166,7 +116,7 @@ impl<'a> LroPoller<'a> {
             let may_have_started = failure.unsettled && request.run_to_answer;
             let mut failure = failure.into_error(&format!("failed to {context}"));
             if may_have_started {
-                let _ = write!(failure.message, "; the BigQuery {} may have started", self.running());
+                let _ = write!(failure.message, "; the BigQuery {} may have started", self.work);
             }
             failure
         })
@@ -188,17 +138,14 @@ impl<'a> LroPoller<'a> {
                     Ok(polled) => latest = polled,
                     Err(failure) => break failure,
                 },
-                Some(_) => {
-                    return Err(self.left_running(invalid_data(format!(
-                        "the response to {context} has a non-boolean done field"
-                    ))));
-                }
+                Some(_) => break invalid_data(format!("the response to {context} has a non-boolean done field")),
             }
         };
-        if !self.abandoned(&failure) {
-            return Err(failure);
-        }
-        Err(Box::pin(self.cancel(cancel_url, failure)).await)
+        Err(if self.abandoned(&failure) {
+            Box::pin(self.cancel(cancel_url, failure)).await
+        } else {
+            self.left_running(failure)
+        })
     }
 
     /// Reads `url` after the next delay. A failed read says nothing about the work, so reads go on
@@ -206,10 +153,14 @@ impl<'a> LroPoller<'a> {
     pub(super) async fn poll(&mut self, url: &str, context: &str) -> Result<JsonValue> {
         let started = Instant::now();
         loop {
-            if !self.backoff.pause(self.operation).await? {
+            self.polls += 1;
+            let wake = Instant::now() + self.delays.limit(self.polls);
+            let wake = self.deadline.map_or(wake, |deadline| wake.min(deadline));
+            self.operation.wait(tokio::time::sleep_until(wake)).await?;
+            if self.expired() {
                 return Err(self.timeout());
             }
-            let request = Request::get(url).until(self.backoff.deadline);
+            let request = Request::get(url).until(self.deadline);
             let answer = Box::pin(self.client.call(self.operation, &request, self.client.timing.poll)).await;
             let failure = match answer.and_then(|body| Ok(decode(&body)?)) {
                 Ok(polled) => return Ok(polled),
@@ -217,7 +168,7 @@ impl<'a> LroPoller<'a> {
             };
             let passing = retryable_failure(failure.status) || unreadable(&failure);
             if !passing || started.elapsed() >= self.client.timing.outage {
-                return Err(self.left_running(failure));
+                return Err(failure);
             }
         }
     }
@@ -225,8 +176,8 @@ impl<'a> LroPoller<'a> {
     /// Attempts remote cancellation within [`REMOTE_CANCEL_TIMEOUT`], bypassing local
     /// cancellation and resending after transient failures. Appends the outcome without changing
     /// the original status: a failed cancellation may leave work running and billing.
-    pub(super) async fn cancel(&self, url: &str, mut abandoned: Error) -> Error {
-        let what = self.running();
+    async fn cancel(&self, url: &str, mut abandoned: Error) -> Error {
+        let what = &self.work;
         let context = format!("cancel the BigQuery {what}");
         let request = Request::post_json(url, &b"{}"[..]).replayable();
         let stop = self.client.call(&UNCANCELLABLE, &request, self.client.timing.prompt);
@@ -244,6 +195,13 @@ impl<'a> LroPoller<'a> {
         );
         abandoned
     }
+}
+
+/// When a `pooling_timeout` of `seconds` ends. Zero never does, nor does an end the clock cannot
+/// represent.
+fn deadline(seconds: i64) -> Option<Instant> {
+    let timeout = Duration::from_secs(seconds.unsigned_abs());
+    (seconds != 0).then(|| Instant::now().checked_add(timeout)).flatten()
 }
 
 fn unreadable(failure: &Error) -> bool {

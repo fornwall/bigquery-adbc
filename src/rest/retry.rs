@@ -200,8 +200,9 @@ impl Schedule {
         }
     }
 
-    /// The longest [`Self::delay`] after `failures` failed attempts.
-    fn limit(self, failures: u32) -> Duration {
+    /// The longest [`Self::delay`] after `failures` failed attempts, and the plain delay of a poll that
+    /// follows `failures` others.
+    pub(crate) fn limit(self, failures: u32) -> Duration {
         let scaled = self.scaling.saturating_pow(failures.saturating_sub(1));
         self.initial.saturating_mul(scaled).min(self.maximum)
     }

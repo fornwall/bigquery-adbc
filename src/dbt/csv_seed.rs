@@ -4,6 +4,9 @@
 //! The upload has no whole-request deadline; reconciliation, polling, and cancellation use the
 //! normal JSON deadline.
 
+use std::fs::File;
+use std::path::Path;
+
 use adbc_core::error::Result;
 use reqwest::StatusCode;
 use serde::Serialize;
@@ -12,7 +15,8 @@ use super::csv_schema::load_schema;
 use super::jobs::{JobConfiguration, JobOperation, LoadOrCopyJob, in_job_location, wait_for_submitted};
 use super::statement::Run;
 use crate::cancellation::Operation;
-use crate::error::{JobVerdict, invalid_argument, job_name, unreadable_file, with_job_verdict};
+use crate::config::document::open_regular_file;
+use crate::error::{JobVerdict, job_name, unreadable_file, with_job_verdict};
 use crate::options::BigQueryStatementOption as Key;
 use crate::query::{QualifiedTableName, StatementQueryOptions};
 use crate::rest::client::RestClient;
@@ -69,27 +73,17 @@ pub(crate) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
 
 /// Opens the seed at `path` without reading it, with the length that frames the streamed upload.
 /// The bytes are sent unmodified; BigQuery owns CSV parsing (quoting, nulls, numbers, temporals,
-/// malformed rows). A path naming something other than a regular file is refused here rather than
-/// failing mid-upload.
-fn open_seed(path: &str) -> Result<(std::fs::File, u64)> {
-    let unreadable = |source: std::io::Error| {
-        unreadable_file(
-            format!("failed to read BigQuery CSV seed file {path:?}: {source}"),
-            &source,
-        )
+/// malformed rows).
+fn open_seed(path: &str) -> Result<(File, u64)> {
+    let open = || {
+        let file = open_regular_file(Path::new(path))?;
+        let length = file.metadata()?.len();
+        Ok((file, length))
     };
-    let mut options = std::fs::File::options();
-    // Opening a FIFO must not wait for a writer before the regular-file check.
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
-    let file = options.read(true).open(path).map_err(unreadable)?;
-    let metadata = file.metadata().map_err(unreadable)?;
-    if !metadata.is_file() {
-        return Err(invalid_argument(format!(
-            "BigQuery CSV seed file {path:?} is not a regular file"
-        )));
-    }
-    Ok((file, metadata.len()))
+    open().map_err(|source| {
+        let message = format!("failed to read BigQuery CSV seed file {path:?}: {source}");
+        unreadable_file(message, &source)
+    })
 }
 
 /// The job's name in the messages of [`submit_csv_load`].

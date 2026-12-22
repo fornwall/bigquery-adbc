@@ -15,7 +15,7 @@ use std::time::Duration;
 use adbc_core::error::{Result, Status};
 use serde_json::Value as JsonValue;
 
-use super::lro::{LroPoller, PollBackoff, operation_failure, resource_name, rpc_status_error};
+use super::lro::{LroPoller, operation_failure, resource_name, rpc_status_error};
 use super::resource::{region_segment, resource_path, resource_segment};
 use super::statement::Run;
 use crate::error::{error, invalid_data, not_found};
@@ -23,12 +23,12 @@ use crate::options::BigQueryStatementOption as Key;
 use crate::rest::escape_url_component;
 use crate::rest::json::encode_json;
 use crate::rest::request::Request;
+use crate::rest::retry::Schedule;
 use crate::statement::OptionOnlyOutcome;
 
 /// Detect startup failures quickly, then back off to avoid exhausting the polling quota
 /// when several dbt threads run notebooks concurrently.
-const INITIAL_POLL_DELAY: Duration = Duration::from_millis(100);
-const MAX_POLL_DELAY: Duration = Duration::from_secs(10);
+const POLL_DELAYS: Schedule = Schedule::new(Duration::from_millis(100), Duration::from_secs(10), 2);
 
 const NO_FAILURE_DETAIL: &str = "the service reported no failure detail";
 
@@ -63,8 +63,7 @@ pub(crate) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
     let runtime = &run.context.runtime;
     let configuration = run.context.state.configuration(runtime)?;
     let endpoint = configuration.endpoints.vertex(region, Key::NotebookExecuteJobRegion)?;
-    let backoff = PollBackoff::new(INITIAL_POLL_DELAY, MAX_POLL_DELAY, run.options.pooling_timeout());
-    let mut poller = LroPoller::new(run, endpoint, backoff)?;
+    let mut poller = LroPoller::new(run, endpoint, POLL_DELAYS)?;
     let job = runtime.block_on(Box::pin(async {
         let template = match template {
             Some(template) => template,
@@ -88,15 +87,20 @@ pub(crate) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
         {
             fields.insert("serviceAccount".to_owned(), service_account.into());
         }
-        execute(&mut poller, parent, display_name, &job).await
+        execute(run.what, &mut poller, parent, display_name, &job).await
     }))?;
     // The model's own writes are not reported, so the row count is unknown.
     Ok(OptionOnlyOutcome::job(None, job))
 }
 
 /// Creates `job` in `parent` and waits until it succeeded, answering its resource name.
-async fn execute(poller: &mut LroPoller<'_>, parent: &str, display_name: &str, job: &JsonValue) -> Result<String> {
-    let what = poller.what;
+async fn execute(
+    what: &str,
+    poller: &mut LroPoller<'_>,
+    parent: &str,
+    display_name: &str,
+    job: &JsonValue,
+) -> Result<String> {
     let url = poller.resource_url(parent, "/notebookExecutionJobs");
     let context = format!("create the BigQuery {what} {display_name} in {parent}");
     let body = encode_json(job, "the BigQuery Vertex AI notebook execution job")?;
@@ -117,7 +121,7 @@ async fn execute(poller: &mut LroPoller<'_>, parent: &str, display_name: &str, j
             ))
         })?
         .to_owned();
-    poller.name = Some(job_name.clone());
+    poller.work = format!("{what} {job_name}");
     // Until the create operation is done, cancelling it is the only way to stop the job.
     let created = Box::pin(poller.wait_until_done(
         &poller.resource_url(&operation_name, ""),
@@ -133,25 +137,17 @@ async fn execute(poller: &mut LroPoller<'_>, parent: &str, display_name: &str, j
     )?;
     // A done operation cannot be cancelled, and Vertex AI has no method that cancels a notebook
     // execution job, so nothing can be asked to stop it.
-    Box::pin(wait_for_job(poller, &job_name)).await.map_err(|mut failure| {
-        if poller.abandoned(&failure) {
-            let _ = write!(
-                failure.message,
-                "; the BigQuery {} may still be running",
-                poller.running()
-            );
-        }
-        failure
-    })?;
+    Box::pin(wait_for_job(poller, &job_name)).await?;
     Ok(job_name)
 }
 
 async fn wait_for_job(poller: &mut LroPoller<'_>, job_name: &str) -> Result<()> {
     let url = poller.resource_url(job_name, "");
-    let what = format!("the BigQuery {} {job_name}", poller.what);
+    let what = format!("the BigQuery {}", poller.work);
     let context = format!("read {what}");
     loop {
-        let job = poller.poll(&url, &context).await?;
+        let job = poller.poll(&url, &context).await;
+        let job = job.map_err(|failure| poller.left_running(failure))?;
         // Proto3 JSON omits an enum's zero value and reads `null` as it, so either is the
         // unspecified state.
         let state = match job.get("jobState") {

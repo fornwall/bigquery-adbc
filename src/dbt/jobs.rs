@@ -6,7 +6,6 @@ use adbc_core::error::Result;
 use serde::{Deserialize, Serialize};
 
 use super::csv_seed::LoadConfiguration;
-use super::lro::PollBackoff;
 use super::statement::Run;
 use super::table_copy::CopyConfiguration;
 use crate::cancellation::Operation;
@@ -17,6 +16,7 @@ use crate::rest::client::RestClient;
 use crate::rest::jobs::{JobReference, may_still_run, next_identity};
 use crate::rest::json::decode_json;
 use crate::rest::model::{JobOptions, JobStatus};
+use crate::rest::retry::Schedule;
 
 /// Submits a fresh job billed to the connection's billing project, or the destination's project.
 ///
@@ -173,6 +173,8 @@ fn decode_resolved_job(body: &[u8], requested: &JobReference, what: &str) -> Res
     Ok((job, reference))
 }
 
+const POLL_DELAYS: Schedule = Schedule::new(Duration::from_millis(100), Duration::from_secs(1), 2);
+
 /// [`RestClient::poll_job`] handles transient failures, including a newly submitted job's 404, for one
 /// poll. This loop sets the polling cadence and outlasts polls that run out of retries, since
 /// ending the wait cancels the job.
@@ -183,14 +185,15 @@ async fn wait_for_job(
     mut job: LoadOrCopyJob,
     what: &str,
 ) -> Result<LoadOrCopyJob> {
-    let mut backoff = PollBackoff::new(Duration::from_millis(100), Duration::from_secs(1), 0);
+    let mut polls = 0;
     let mut outage = client.wait_outage(operation);
     loop {
         if job.status.as_ref().is_some_and(JobStatus::is_done) {
             operation.register_job(reference, true)?;
             return Ok(job);
         }
-        backoff.pause(operation).await?;
+        polls += 1;
+        operation.sleep(POLL_DELAYS.limit(polls)).await?;
         let started = tokio::time::Instant::now();
         match client.poll_job(operation, reference, what).await {
             Ok(body) => {
