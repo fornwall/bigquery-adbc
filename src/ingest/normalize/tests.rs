@@ -1,428 +1,177 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use adbc_core::error::Status;
+use adbc_core::error::{Result, Status};
 use arrow_array::cast::AsArray;
-use arrow_array::types::{Date32Type, Decimal256Type, Int64Type, IntervalMonthDayNanoType, Time64MicrosecondType};
+use arrow_array::types::{Date32Type, Int8Type, Int64Type};
 use arrow_array::{
-    Array, ArrayRef, Date32Array, Date64Array, Decimal128Array, Decimal256Array, Int64Array, IntervalMonthDayNanoArray,
-    LargeListArray, LargeListViewArray, ListArray, RecordBatch, StructArray, Time64MicrosecondArray,
+    Array, ArrayRef, Date32Array, Date64Array, DictionaryArray, Int8Array, Int64Array, ListArray, RecordBatch,
+    StringArray, StructArray,
 };
-use arrow_buffer::{IntervalMonthDayNano, OffsetBuffer, i256};
-use arrow_schema::{DataType as ArrowDataType, Field as ArrowField, Schema, SchemaRef, TimeUnit};
+use arrow_buffer::NullBuffer;
+use arrow_schema::{DataType, Field, Schema};
 
 use super::normalize_rows;
-use crate::test_support::arrow::decimal_array;
-use crate::test_support::errors::assert_failure;
+use crate::ingest::schema::normalize_schema;
 
-fn one_field(name: &str, data_type: ArrowDataType, nullable: bool) -> SchemaRef {
-    Arc::new(Schema::new(vec![ArrowField::new(name, data_type, nullable)]))
+/// Normalizes `column` to `target`, as the only column of a window from row 100 of its stream.
+pub(super) fn normalize_to(column: ArrayRef, target: Field) -> Result<ArrayRef> {
+    let source = Field::new(target.name(), column.data_type().clone(), true);
+    let batch = RecordBatch::try_new(Arc::new(Schema::new(vec![source])), vec![column]).unwrap();
+    normalize_rows(batch, Arc::new(Schema::new(vec![target])), 100).map(|batch| batch.column(0).clone())
 }
 
-/// Canonical columns pass through by identity; only a column that needs rewriting is replaced.
+/// Normalizes `column` to what the driver makes of the type and metadata of `source`.
+pub(super) fn normalize_as(column: ArrayRef, source: Field) -> Result<ArrayRef> {
+    let schema = normalize_schema(&Schema::new(vec![source])).unwrap();
+    normalize_to(column, schema.field(0).clone())
+}
+
+pub(super) fn normalize(column: ArrayRef) -> Result<ArrayRef> {
+    let source = Field::new("value", column.data_type().clone(), true);
+    normalize_as(column, source)
+}
+
+/// Checks that the value at `row` of the stream is refused for `reason`, which does not repeat it.
+#[track_caller]
+pub(super) fn assert_refused(result: Result<ArrayRef>, field: &str, row: usize, reason: &str) {
+    let failure = result.unwrap_err();
+    assert_eq!(failure.status, Status::InvalidData);
+    assert_eq!(
+        failure.message,
+        format!("BigQuery ingest field {field:?} holds a value at row {row} {reason}")
+    );
+}
+
+pub(super) const CALENDAR: &str = "outside BigQuery's calendar, years 1 to 9999";
+
+/// A struct with NULLs in rows 0 and 2, over a child that has none.
+fn record(child: ArrayRef) -> StructArray {
+    let field = Field::new("child", child.data_type().clone(), false);
+    let nulls = NullBuffer::from(vec![false, true, false, true]);
+    StructArray::new(vec![field].into(), vec![child], Some(nulls))
+}
+
 #[test]
-fn only_rewritten_columns_are_replaced() {
-    let interval = Arc::new(IntervalMonthDayNanoArray::from(vec![IntervalMonthDayNano::new(
-        1, 2, 3_999,
-    )])) as ArrayRef;
-    let columns: Vec<ArrayRef> = vec![
-        Arc::new(Time64MicrosecondArray::from(vec![3_723_000_004])),
-        decimal_array(Decimal128Array::from(vec![12_345_i128]), 10, 2),
-        interval,
-        Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(vec![Some(vec![
-            Some(1),
-            Some(2),
-        ])])),
+fn unchanged_arrays_are_shared() {
+    let days: ArrayRef = Arc::new(Date32Array::from(vec![Some(0), None, Some(1)]));
+    // Its NULL struct hides a value, which is not worth a copy because any STRING can be stored.
+    let labels: ArrayRef = Arc::new(StringArray::from(vec!["a", "hidden", "c"]));
+    let fields = vec![
+        Field::new("day", DataType::Date32, true),
+        Field::new("label", DataType::Utf8, false),
     ];
-    let schema = Arc::new(Schema::new(
-        columns
-            .iter()
-            .enumerate()
-            .map(|(index, column)| ArrowField::new(format!("column_{index}"), column.data_type().clone(), false))
-            .collect::<Vec<_>>(),
-    ));
-    let batch = RecordBatch::try_new(schema.clone(), columns.clone()).unwrap();
+    let nulls = NullBuffer::from(vec![true, false, true]);
+    let mut column: ArrayRef = Arc::new(StructArray::new(fields.into(), vec![days, labels], Some(nulls)));
+    let inner = Field::new("inner", column.data_type().clone(), true);
+    column = Arc::new(StructArray::new(vec![inner].into(), vec![column], None));
+    assert!(Arc::ptr_eq(&normalize(column.clone()).unwrap(), &column));
 
-    let normalized = normalize_rows(batch, schema.clone(), 0).unwrap();
+    // New metadata needs a new struct, but not new children.
+    let described = Field::new("day", DataType::Date32, false)
+        .with_metadata(HashMap::from([("description".to_owned(), "Calendar day".to_owned())]));
+    let days: ArrayRef = Arc::new(Date32Array::from(vec![0, 1]));
+    let plain = Field::new("day", DataType::Date32, false);
+    let column = Arc::new(StructArray::new(vec![plain].into(), vec![days.clone()], None));
+    let target = Field::new("value", DataType::Struct(vec![described].into()), false);
+    let normalized = normalize_to(column, target.clone()).unwrap();
+    assert_eq!(normalized.data_type(), target.data_type());
+    assert!(Arc::ptr_eq(normalized.as_struct().column(0), &days));
+}
 
-    assert!(Arc::ptr_eq(normalized.schema_ref(), &schema));
-    for (index, (normalized, original)) in normalized.columns().iter().zip(&columns).enumerate() {
-        assert_eq!(Arc::ptr_eq(normalized, original), index != 2, "column {index}");
+#[test]
+fn null_structs_hide_the_values_of_their_children() {
+    let cases: [(ArrayRef, DataType); 3] = [
+        (
+            Arc::new(Date32Array::from(vec![i32::MAX, 0, i32::MIN, 1])),
+            DataType::Date32,
+        ),
+        // The cast would refuse the hidden values too.
+        (
+            Arc::new(Date64Array::from(vec![i64::MAX, 0, i64::MIN, 86_400_000])),
+            DataType::Date32,
+        ),
+        (
+            Arc::new(DictionaryArray::<Int8Type>::new(
+                Int8Array::from(vec![0, 1, 0, 2]),
+                Arc::new(Date32Array::from(vec![i32::MAX, 0, 1])),
+            )),
+            DataType::Date32,
+        ),
+    ];
+    for (child, target) in cases {
+        let normalized = normalize(Arc::new(record(child).slice(1, 3))).unwrap();
+        let child = normalized.as_struct().column(0);
+        assert_eq!(child.data_type(), &target);
+        assert_eq!(child.as_ref(), &Date32Array::from(vec![Some(0), None, Some(1)]));
     }
-    assert_eq!(
-        normalized.column(2).as_primitive::<IntervalMonthDayNanoType>().value(0),
-        IntervalMonthDayNano::new(1, 2, 3_000)
-    );
+
+    let visible = record(Arc::new(Date32Array::from(vec![0, 0, i32::MAX, i32::MAX])));
+    assert_refused(normalize(Arc::new(visible)), "child", 103, CALENDAR);
 }
 
+/// A NULL struct also hides what is in the structs and lists below it, NULL elements included.
 #[test]
-fn a_changed_schema_reuses_unchanged_columns() {
-    let column = Arc::new(Int64Array::from(vec![1, 2, 3])) as ArrayRef;
-    let input_schema = one_field("value", ArrowDataType::Int64, false);
-    let target_schema = Arc::new(Schema::new(vec![
-        ArrowField::new("value", ArrowDataType::Int64, false)
-            .with_metadata(HashMap::from([("normalized".to_owned(), "true".to_owned())])),
-    ]));
-    let batch = RecordBatch::try_new(input_schema, vec![column.clone()]).unwrap();
-
-    let normalized = normalize_rows(batch, target_schema.clone(), 0).unwrap();
-
-    assert!(Arc::ptr_eq(normalized.schema_ref(), &target_schema));
-    assert!(Arc::ptr_eq(normalized.column(0), &column));
-    assert_eq!(
-        normalized
-            .schema()
-            .field(0)
-            .metadata()
-            .get("normalized")
-            .map(String::as_str),
-        Some("true")
-    );
-}
-
-fn single_column_batch(name: &str, column: ArrayRef) -> (RecordBatch, SchemaRef) {
-    let schema = one_field(name, column.data_type().clone(), false);
-    let batch = RecordBatch::try_new(schema.clone(), vec![column]).unwrap();
-    (batch, schema)
-}
-
-#[test]
-fn only_plain_bignumeric_spans_the_full_domain() {
-    let one_e38 = i256::from_string(&format!("1{}", "0".repeat(76))).unwrap();
-    let column = decimal_array(Decimal256Array::from(vec![i256::MIN, one_e38, i256::MAX]), 76, 38);
-    let (batch, schema) = single_column_batch("value", column);
-    let normalized = normalize_rows(batch, schema, 0).unwrap();
-    let values = normalized.column(0).as_primitive::<Decimal256Type>();
-    assert_eq!(values.values(), &[i256::MIN, one_e38, i256::MAX]);
-
-    // Any other Decimal256 keeps its declared precision, though its physical integer fits.
-    let outside_precision = i256::from_string(&format!("1{}", "0".repeat(75))).unwrap();
-    let column = decimal_array(Decimal256Array::from(vec![outside_precision]), 75, 38);
-    let (batch, schema) = single_column_batch("ordinary", column);
-    let error = normalize_rows(batch, schema, 0).unwrap_err();
-    assert_failure(&error, Status::InvalidData, &["declared precision"]);
-}
-
-/// BigQuery arrays cannot contain NULL, and an ingest array is described to the service only
-/// as a `REPEATED` field, so the driver has to reject the element itself.
-#[test]
-fn rejects_null_elements_inside_ingested_arrays() {
-    let canonical = Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(vec![
-        Some(vec![Some(1), Some(2)]),
-        Some(vec![Some(3), None]),
-    ])) as ArrayRef;
-    let large = Arc::new(LargeListArray::from_iter_primitive::<Int64Type, _, _>(vec![Some(
-        vec![Some(1), None],
-    )])) as ArrayRef;
-    let view = Arc::new(LargeListViewArray::new(
-        Arc::new(ArrowField::new("item", ArrowDataType::Int64, true)),
-        vec![1_i64].into(),
-        vec![2_i64].into(),
-        Arc::new(Int64Array::from(vec![Some(1), Some(2), None])),
-        None,
-    )) as ArrayRef;
-    let list = ArrowDataType::new_list(ArrowDataType::Int64, true);
-    let schema = one_field("values", list, false);
-    // The layouts that have to be rebuilt are held to the same rule as one passed through.
-    for (column, row) in [(canonical, 1), (large, 0), (view, 0)] {
-        let (batch, _) = single_column_batch("values", column);
-        let error = normalize_rows(batch, schema.clone(), 0).unwrap_err();
-        assert_failure(
-            &error,
-            Status::InvalidData,
-            &["\"values\"", &format!("NULL array element at row {row};")],
-        );
-    }
-}
-
-#[test]
-fn mismatched_batch_column_counts_are_rejected() {
-    let schema = |count| {
-        Arc::new(Schema::new(
-            (0..count)
-                .map(|index| ArrowField::new(format!("field_{index}"), ArrowDataType::Int64, false))
-                .collect::<Vec<_>>(),
-        ))
-    };
-    for (source_count, target_count) in [(1, 2), (2, 1)] {
-        let batch = RecordBatch::try_new(
-            schema(source_count),
-            (0..source_count)
-                .map(|_| Arc::new(Int64Array::from(vec![1])) as ArrayRef)
-                .collect(),
-        )
-        .unwrap();
-        let failure = normalize_rows(batch, schema(target_count), 0).unwrap_err();
-        assert_failure(
-            &failure,
-            Status::InvalidData,
-            &["failed to normalize BigQuery ingest batch"],
-        );
-    }
-}
-
-#[test]
-fn mismatched_struct_child_counts_are_rejected() {
-    let fields = |count| {
-        (0..count)
-            .map(|index| ArrowField::new(format!("field_{index}"), ArrowDataType::Int64, false))
-            .collect::<Vec<_>>()
-            .into()
-    };
-    // Too few children must not panic; too many must not silently discard input fields.
-    for (source_count, target_count) in [(1, 2), (2, 1)] {
-        let record = Arc::new(StructArray::new(
-            fields(source_count),
-            (0..source_count)
-                .map(|_| Arc::new(Int64Array::from(vec![1])) as ArrayRef)
-                .collect(),
-            None,
-        )) as ArrayRef;
-        let (batch, _) = single_column_batch("record", record);
-        let schema = one_field("record", ArrowDataType::Struct(fields(target_count)), false);
-        let error = normalize_rows(batch, schema, 0).unwrap_err();
-        assert_failure(
-            &error,
-            Status::InvalidData,
-            &[
-                "BigQuery ingest struct field \"record\" is invalid: ",
-                "the bound column needs one child array per struct field",
-            ],
-        );
-    }
-}
-
-/// Every value-domain rejection names the offending row, not just the column: a caller binding
-/// a batch of thousands of rows cannot act on "this column has a bad value somewhere".
-#[test]
-fn value_domain_rejections_name_the_offending_row() {
-    let span = IntervalMonthDayNanoArray::from(vec![
-        IntervalMonthDayNano::new(0, 0, 0),
-        IntervalMonthDayNano::new(120_001, 0, 0),
+fn null_structs_hide_nested_values() {
+    let list = ListArray::from_iter_primitive::<Date32Type, _, _>([
+        Some(vec![Some(i32::MAX)]),
+        Some(vec![Some(0)]),
+        Some(vec![None, Some(i32::MIN)]),
+        Some(vec![Some(1)]),
     ]);
-    for (name, column, reason) in [
-        (
-            "clock",
-            Arc::new(Time64MicrosecondArray::from(vec![0, 1, 86_400_000_000])) as ArrayRef,
-            "out-of-range value at row 2;",
-        ),
-        ("span", Arc::new(span), "month component at row 1,"),
-        (
-            "amount",
-            decimal_array(Decimal128Array::from(vec![1_i128, 100_000_i128]), 5, 2),
-            "declared precision 5 at row 1",
-        ),
-    ] {
-        let (batch, schema) = single_column_batch(name, column);
-        let failure = normalize_rows(batch, schema, 0).unwrap_err();
-        assert_failure(&failure, Status::InvalidData, &[&format!("{name:?}"), reason]);
-    }
+    let days = Field::new("days", list.data_type().clone(), false);
+    let inner = StructArray::new(vec![days].into(), vec![Arc::new(list)], None);
+    let normalized = normalize(Arc::new(record(Arc::new(inner)).slice(1, 3))).unwrap();
+    let list = normalized.as_struct().column(0).as_struct().column(0).as_list::<i32>();
+    assert_eq!((list.value_offsets(), list.null_count()), (&[0, 1, 1, 2][..], 0));
+    assert_eq!(list.values().as_ref(), &Date32Array::from(vec![0, 1]));
 }
 
-/// A `Date64` outside the BigQuery calendar is rejected before the cast that would let it
-/// through, so nothing reaches Storage Write after a create or replace has mutated the target.
+/// A NULL column of an unknown type takes the type of its target, so its NULL lists become empty.
 #[test]
-fn rejects_date64_outside_the_calendar() {
-    for value in [253_402_300_800_000_i64, -62_167_219_200_000 - 86_400_000] {
-        let (batch, _) = single_column_batch("day", Arc::new(Date64Array::from(vec![value])));
-        let schema = one_field("day", ArrowDataType::Date32, false);
-        let error = normalize_rows(batch, schema, 0).unwrap_err();
-        assert_failure(&error, Status::InvalidData, &["\"day\"", "row 0;", "years 1 to 9999"]);
-    }
-
-    // Both ends of the calendar still normalize to their `Date32` day counts.
-    let (batch, _) = single_column_batch(
-        "day",
-        Arc::new(Date64Array::from(vec![-62_135_596_800_000, 253_402_214_400_000])),
-    );
-    let schema = one_field("day", ArrowDataType::Date32, false);
-    let normalized = normalize_rows(batch, schema, 0).unwrap();
-    assert_eq!(
-        normalized.column(0).as_primitive::<Date32Type>().values(),
-        &[-719_162, 2_932_896]
-    );
+fn untyped_nulls_take_the_target_type() {
+    let target = DataType::new_list(DataType::Int64, true);
+    let nulls = arrow_array::new_null_array(&DataType::Null, 2);
+    let normalized = normalize_to(nulls, Field::new("value", target, true)).unwrap();
+    assert_eq!(normalized.as_list::<i32>().value_offsets(), [0, 0, 0]);
 }
 
-/// A `Date64` partway through a day has no DATE, and the refusal names its row in the bound
-/// stream as every other value check does, including one behind a NULL in the same column.
+/// Neither a column nor a struct field may get lost.
 #[test]
-fn a_date64_that_is_not_a_whole_day_is_refused_by_row() {
-    let days = Date64Array::from(vec![Some(86_400_000), None, Some(-86_400_000 + 1)]);
-    let batch = RecordBatch::try_new(one_field("day", ArrowDataType::Date64, true), vec![Arc::new(days)]).unwrap();
-    let schema = one_field("day", ArrowDataType::Date32, true);
-    let error = normalize_rows(batch, schema, 40).unwrap_err();
-    assert_failure(
-        &error,
-        Status::InvalidData,
-        &["Arrow Date64 ingest field \"day\" holds a value at row 42 that is not a whole day"],
-    );
-}
-
-/// A sliced canonical list is judged only by the child values its offsets address, and passes
-/// through unchanged when those are valid.
-#[test]
-fn a_sliced_list_checks_only_its_own_values() {
-    let dates = Date32Array::from(vec![3_000_000, 0, 1]);
-    let item = Arc::new(ArrowField::new("item", ArrowDataType::Date32, true));
-    let list = ListArray::new(
-        item,
-        OffsetBuffer::new(arrow_buffer::ScalarBuffer::from(vec![0, 1, 3])),
-        Arc::new(dates) as ArrayRef,
-        None,
-    );
-    let sliced = Arc::new(list.slice(1, 1)) as ArrayRef;
-    let (batch, schema) = single_column_batch("days", sliced.clone());
-    let normalized = normalize_rows(batch, schema, 0).unwrap();
-    assert!(Arc::ptr_eq(normalized.column(0), &sliced));
-}
-
-#[test]
-fn nested_sliced_lists_report_batch_rows() {
-    // Empty entries repeat offsets at both levels. Only the final date is invalid within the
-    // selected outer window; the earlier invalid date belongs to a different batch window.
-    let dates: ArrayRef = Arc::new(Date32Array::from(vec![3_000_000, 0, 3_000_000]));
-    let inner: ArrayRef = Arc::new(ListArray::new(
-        Arc::new(ArrowField::new("item", ArrowDataType::Date32, false)),
-        OffsetBuffer::new(vec![0, 1, 1, 2, 3].into()),
-        dates,
-        None,
-    ));
-    let records: ArrayRef = Arc::new(StructArray::new(
-        vec![ArrowField::new("days", inner.data_type().clone(), false)].into(),
-        vec![inner],
-        None,
-    ));
-    let outer = ListArray::new(
-        Arc::new(ArrowField::new("item", records.data_type().clone(), false)),
-        OffsetBuffer::new(vec![0, 1, 1, 3, 4].into()),
-        records,
-        None,
-    );
-    let (batch, schema) = single_column_batch("records", Arc::new(outer.slice(1, 3)));
-    let error = normalize_rows(batch, schema, 100).unwrap_err();
-    assert_failure(&error, Status::InvalidData, &["\"days\"", "row 102;"]);
-}
-
-/// Values only a NULL list entry addresses are gathered away before validation, in the
-/// canonical layout as in the non-canonical ones.
-#[test]
-fn values_behind_a_null_list_are_not_checked() {
-    let item = Arc::new(ArrowField::new("item", ArrowDataType::Date32, true));
-    // The second date is year 10186, outside the BigQuery calendar, and addressed only by the
-    // NULL entry.
-    let dates = Arc::new(Date32Array::from(vec![0, 3_000_000])) as ArrayRef;
-    let entries = arrow_buffer::NullBuffer::from(vec![true, false]);
-    let canonical = Arc::new(ListArray::new(
-        item.clone(),
-        OffsetBuffer::new(arrow_buffer::ScalarBuffer::from(vec![0_i32, 1, 2])),
-        dates.clone(),
-        Some(entries.clone()),
-    )) as ArrayRef;
-    let large = Arc::new(LargeListArray::new(
-        item.clone(),
-        OffsetBuffer::new(arrow_buffer::ScalarBuffer::from(vec![0_i64, 1, 2])),
-        dates,
-        Some(entries),
-    )) as ArrayRef;
-
-    let schema: SchemaRef = one_field("days", ArrowDataType::List(item), true);
-    let normalize = |column: ArrayRef| {
-        let source = one_field("days", column.data_type().clone(), true);
-        let batch = RecordBatch::try_new(source, vec![column]).unwrap();
-        let normalized = normalize_rows(batch, schema.clone(), 0).unwrap();
-        normalized.column(0).clone()
+fn a_different_number_of_fields_is_refused() {
+    let fields = |count: usize| -> Vec<_> {
+        let name = |index| Field::new(format!("field_{index}"), DataType::Int64, false);
+        (0..count).map(name).collect()
     };
-    let canonical = normalize(canonical);
-    let large = normalize(large);
-    assert_eq!(&canonical, &large, "the two list layouts must agree");
-
-    let list = canonical.as_list::<i32>();
-    assert_eq!(list.len(), 2);
-    assert_eq!(list.value(0).len(), 1);
-    assert!(list.value(1).is_empty());
-}
-
-#[test]
-fn sliced_lists_gather_only_visible_ranges() {
-    let item = Arc::new(ArrowField::new("item", ArrowDataType::Date32, true));
-    for visible in [Some(2), None, Some(3_000_000)] {
-        // Exclude the outer rows and the NULL middle row, even though their children are invalid.
-        let dates = Date32Array::from(vec![Some(3_000_000), Some(1), None, visible, None]);
-        let list = ListArray::new(
-            item.clone(),
-            OffsetBuffer::from_lengths([1, 1, 1, 1, 1]),
-            Arc::new(dates),
-            Some(arrow_buffer::NullBuffer::from(vec![true, true, false, true, true])),
+    for (source, target) in [(1, 2), (2, 1)] {
+        let columns = vec![Arc::new(Int64Array::from(vec![1])) as ArrayRef; source];
+        let batch = RecordBatch::try_new(Arc::new(Schema::new(fields(source))), columns.clone()).unwrap();
+        let failure = normalize_rows(batch, Arc::new(Schema::new(fields(target))), 0).unwrap_err();
+        let reason = format!("it has {source} fields, not {target}");
+        assert_eq!(
+            failure.message,
+            format!("failed to convert BigQuery ingest batch: {reason}")
         );
-        let schema = one_field("days", list.data_type().clone(), true);
-        let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(list.slice(1, 3))]).unwrap();
-        let normalized = normalize_rows(batch, schema, 0);
-        if visible == Some(2) {
-            let normalized = normalized.unwrap();
-            let list = normalized.column(0).as_list::<i32>();
-            assert_eq!(list.value_offsets(), &[0, 1, 1, 2]);
-            assert_eq!(list.null_count(), 0);
-            assert_eq!(list.values().as_primitive::<Date32Type>().values(), &[1, 2]);
-        } else {
-            let failure = normalized.unwrap_err();
-            assert_failure(&failure, Status::InvalidData, &["\"days\"", "row 2"]);
-        }
+
+        let record = Arc::new(StructArray::new(fields(source).into(), columns, None));
+        let target = Field::new("record", DataType::Struct(fields(target).into()), false);
+        let failure = normalize_to(record, target).unwrap_err();
+        assert_eq!(
+            failure.message,
+            format!("failed to convert BigQuery ingest field \"record\": {reason}")
+        );
     }
 }
 
-/// A value-domain rejection inside a list names the caller's column and the batch row whose
-/// entry holds the offending element, not the synthetic `"item"` field and a position in the
-/// flattened child array.
 #[test]
-fn a_bad_list_element_names_the_batch_row() {
-    const MIDNIGHT: i64 = 86_400_000_000;
-    let entries = vec![Some(vec![Some(0), Some(0), Some(0)]), Some(vec![Some(MIDNIGHT)])];
-    let item = Arc::new(ArrowField::new(
-        "item",
-        ArrowDataType::Time64(TimeUnit::Microsecond),
-        true,
-    ));
-    let schema: SchemaRef = one_field("clock", ArrowDataType::List(item), false);
-    let check = |column: ArrayRef, row: &str| {
-        let source = one_field("clock", column.data_type().clone(), false);
-        let batch = RecordBatch::try_new(source, vec![column]).unwrap();
-        let failure = normalize_rows(batch, schema.clone(), 0).unwrap_err();
-        assert_failure(&failure, Status::InvalidData, &["field \"clock\"", row]);
-    };
+fn a_dictionary_is_unpacked() {
+    let categories: DictionaryArray<Int8Type> = vec![Some("first"), None].into_iter().collect();
+    let expected = StringArray::from(vec![Some("first"), None]);
+    assert_eq!(normalize(Arc::new(categories)).unwrap().as_ref(), &expected);
 
-    // A canonical list passes its child through untouched, so an element index addresses the
-    // caller's own array.
-    let canonical = Arc::new(ListArray::from_iter_primitive::<Time64MicrosecondType, _, _>(
-        entries.clone(),
-    )) as ArrayRef;
-    check(canonical, "row 1;");
-
-    // A `LargeList` gathers its child first, so the index does not address the caller's array
-    // at all.
-    let large = Arc::new(LargeListArray::from_iter_primitive::<Time64MicrosecondType, _, _>(
-        entries.clone(),
-    )) as ArrayRef;
-    check(large, "row 1;");
-
-    // A sliced list is judged only by the window its offsets address, and reports the row
-    // within the slice.
-    let sliced = ListArray::from_iter_primitive::<Time64MicrosecondType, _, _>(
-        std::iter::once(Some(vec![Some(0)])).chain(entries),
-    );
-    check(Arc::new(sliced.slice(1, 2)), "row 1;");
-
-    // A list view may address its child out of order, so the gathered child's own order is the
-    // rows', and neither is the caller's child order: the same value now sits in row 0.
-    let view = Arc::new(LargeListViewArray::new(
-        Arc::new(ArrowField::new(
-            "item",
-            ArrowDataType::Time64(TimeUnit::Microsecond),
-            true,
-        )),
-        vec![3_i64, 0].into(),
-        vec![1_i64, 3].into(),
-        Arc::new(Time64MicrosecondArray::from(vec![0, 0, 0, MIDNIGHT])),
-        None,
-    )) as ArrayRef;
-    check(view, "row 0;");
+    let lists = ListArray::from_iter_primitive::<Int64Type, _, _>([Some(vec![Some(1)]), None]);
+    let keys = Int8Array::from(vec![1, 0]);
+    let dictionary = DictionaryArray::new(keys, Arc::new(lists));
+    let normalized = normalize(Arc::new(dictionary)).unwrap();
+    assert_eq!(normalized.as_list::<i32>().value_offsets(), [0, 0, 1]);
 }

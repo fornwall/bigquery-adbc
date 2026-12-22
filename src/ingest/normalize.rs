@@ -1,229 +1,158 @@
-//! Converts Arrow batches to the canonical ingest schema, preserving unchanged arrays.
+//! Converts Arrow batches to the canonical ingest schema, sharing every column that is already in
+//! it.
 //!
-//! [`list`] canonicalizes list layouts; [`validate`] checks BigQuery value domains; [`encode`]
-//! handles duration, interval and datetime-range wire encodings. [`site`] maps nested failures
-//! back to the caller's field and stream row.
+//! [`list`] rewrites the list layouts, and [`values`] and [`decimal`] check the values against what
+//! their columns can hold and convert them to the wire.
 
-use std::borrow::Cow;
 use std::sync::Arc;
 
 use adbc_core::error::Result;
 use arrow_array::cast::AsArray as _;
-use arrow_array::{
-    Array, ArrayRef, FixedSizeListArray, LargeListArray, LargeListViewArray, ListArray, ListViewArray, RecordBatch,
-    StructArray, new_null_array,
-};
-use arrow_buffer::{ArrowNativeType, NullBuffer};
-use arrow_schema::{DataType, Field, IntervalUnit, SchemaRef};
+use arrow_array::{Array, ArrayRef, RecordBatch, StructArray, new_null_array};
+use arrow_buffer::NullBuffer;
+use arrow_schema::{ArrowError, DataType, Field, Fields, SchemaRef};
 
-use crate::error::{driver_defect, invalid_data};
-use crate::types::cast::cast_column;
+use crate::error::invalid_data;
+use crate::types::cast::cast_array;
 use crate::types::range_metadata;
 
 mod decimal;
-mod encode;
-mod list;
-mod site;
-mod validate;
+pub(super) mod list;
+mod values;
 
-use encode::{encode_datetime_bounds, encode_duration_column, truncate_interval_precision};
-use list::{normalize_list_column, normalize_list_view_column, normalize_noncanonical_list_column, offset_value_range};
-use site::ValueSite;
-use validate::{declared_max_length, validate_max_length, validate_range_values, validate_scalar_values};
-
-/// Views a normalized column as the concrete Arrow array its field type promises.
-///
-/// Every normalization step below has already agreed on the column's `DataType`, so a failed
-/// downcast is a driver defect rather than anything the caller can act on.
-fn downcast_array<'a, A: Array + 'static>(column: &'a ArrayRef, name: &str) -> Result<&'a A> {
-    column
-        .as_any()
-        .downcast_ref::<A>()
-        .ok_or_else(|| normalized_array_type_error(name, column.data_type()))
+/// Why a batch cannot be written. The field and row are filled in on the way out, so that valid
+/// columns need not keep track of them.
+#[derive(Debug)]
+struct Refusal {
+    /// The innermost column or struct field. The elements of a list go by its name.
+    field: Option<String>,
+    /// The index of the refused value in the array at hand, unless the whole array is refused.
+    row: Option<usize>,
+    /// Follows "holds a value at row N", if there is a row.
+    reason: String,
 }
+
+impl From<String> for Refusal {
+    fn from(reason: String) -> Self {
+        Self {
+            field: None,
+            row: None,
+            reason,
+        }
+    }
+}
+
+impl From<ArrowError> for Refusal {
+    fn from(source: ArrowError) -> Self {
+        source.to_string().into()
+    }
+}
+
+/// Refuses the value at `row`, if the search for one found any.
+fn refuse(row: Option<usize>, reason: std::fmt::Arguments<'_>) -> Normalized<()> {
+    match row {
+        Some(_) => Err(Refusal {
+            row,
+            ..reason.to_string().into()
+        }),
+        None => Ok(()),
+    }
+}
+
+type Normalized<T = ArrayRef> = std::result::Result<T, Refusal>;
 
 /// Converts a window of the bound stream to `schema`, the one Storage Write receives. A refused
 /// value is reported by its row in the stream, where the window starts at `first_row`.
 pub(crate) fn normalize_rows(batch: RecordBatch, schema: SchemaRef, first_row: usize) -> Result<RecordBatch> {
-    let mut columns = Cow::Borrowed(batch.columns());
-    for (index, (column, field)) in batch.columns().iter().zip(schema.fields()).enumerate() {
-        let normalized = normalize_column(column, field, &ValueSite::column(field.name(), first_row))?;
-        if !Arc::ptr_eq(column, &normalized) {
-            *columns
-                .to_mut()
-                .get_mut(index)
-                .expect("index enumerates the original batch columns") = normalized;
+    let normalized = normalize_fields(batch.columns(), schema.fields(), None).and_then(|columns| {
+        if batch.schema_ref() == &schema && same_arrays(batch.columns(), &columns) {
+            return Ok(batch);
         }
-    }
-    if batch.schema_ref() == &schema && matches!(columns, Cow::Borrowed(_)) {
-        return Ok(batch);
-    }
-    // Keep every source column so a narrower schema cannot silently discard input data.
-    RecordBatch::try_new(schema, columns.into_owned())
-        .map_err(|source| invalid_data(format!("failed to normalize BigQuery ingest batch: {source}")))
+        Ok(RecordBatch::try_new(schema, columns)?)
+    });
+    normalized.map_err(|Refusal { field, row, reason }| {
+        let subject = field.map_or_else(|| "batch".to_owned(), |name| format!("field {name:?}"));
+        invalid_data(match row {
+            Some(row) => format!(
+                "BigQuery ingest {subject} holds a value at row {} {reason}",
+                first_row + row
+            ),
+            None => format!("failed to convert BigQuery ingest {subject}: {reason}"),
+        })
+    })
 }
 
-/// Whether [`normalize_column`] can refuse or change a value of `column`, which already has its
-/// field's type.
-fn depends_on_values(column: &ArrayRef, field: &Field) -> bool {
+fn same_arrays(before: &[ArrayRef], after: &[ArrayRef]) -> bool {
+    before
+        .iter()
+        .zip(after)
+        .all(|(before, after)| Arc::ptr_eq(before, after))
+}
+
+/// Normalizes the columns of a batch, or the children of a struct whose NULLs are `hidden`.
+fn normalize_fields(columns: &[ArrayRef], fields: &Fields, hidden: Option<&NullBuffer>) -> Normalized<Vec<ArrayRef>> {
+    if columns.len() != fields.len() {
+        return Err(format!("it has {} fields, not {}", columns.len(), fields.len()).into());
+    }
+    let named = |(column, field): (_, &Arc<Field>)| {
+        normalize_column(column, field, hidden).map_err(|mut refusal| {
+            refusal.field.get_or_insert_with(|| field.name().clone());
+            refusal
+        })
+    };
+    columns.iter().zip(fields).map(named).collect()
+}
+
+/// `hidden` has the NULLs of the structs around `column`. The values behind them are arbitrary, so
+/// they are neither checked nor sent.
+fn normalize_column(column: &ArrayRef, field: &Field, hidden: Option<&NullBuffer>) -> Normalized {
+    match (column.data_type(), field.data_type()) {
+        (source, target) if source == target && holds_any_value(field) => Ok(column.clone()),
+        // The table settled the type of an all-NULL column. Its NULLs are normalized like any
+        // others: a NULL list becomes an empty array.
+        (DataType::Null, target) => normalize_column(&new_null_array(target, column.len()), field, None),
+        (DataType::Dictionary(_, value_type), _) => {
+            normalize_column(&cast_array(&masked(column, hidden)?, value_type)?, field, None)
+        }
+        (DataType::Struct(_), DataType::Struct(fields)) => {
+            let array = column.as_struct();
+            let nulls = NullBuffer::union(array.nulls(), hidden);
+            let mut columns = normalize_fields(array.columns(), fields, nulls.as_ref())?;
+            if let (Some(range), [start, end]) = (range_metadata(field), columns.as_mut_slice()) {
+                values::check_bounds(start, end)?;
+                if range == "RANGE<DATETIME>" {
+                    *start = values::pack_datetimes(start);
+                    *end = values::pack_datetimes(end);
+                }
+            }
+            if column.data_type() == field.data_type() && same_arrays(array.columns(), &columns) {
+                return Ok(column.clone());
+            }
+            Ok(Arc::new(StructArray::try_new(fields.clone(), columns, nulls)?))
+        }
+        (source, DataType::List(item)) if source.is_list() => list::normalize_list(column, item, hidden),
+        _ => values::normalize_values(masked(column, hidden)?, field),
+    }
+}
+
+/// Whether a column can store every value of its Arrow type.
+fn holds_any_value(field: &Field) -> bool {
     match field.data_type() {
-        DataType::Date32
-        | DataType::Timestamp(_, _)
-        | DataType::Time32(_)
-        | DataType::Time64(_)
-        | DataType::Decimal128(_, _)
-        | DataType::Decimal256(_, _)
-        | DataType::Interval(_) => true,
-        DataType::Utf8 | DataType::Binary => declared_max_length(field).is_some(),
-        // The bounds of a RANGE are temporal types.
-        DataType::Struct(fields) => column.as_struct_opt().is_none_or(|array| {
-            array
-                .columns()
-                .iter()
-                .zip(fields)
-                .any(|(column, field)| depends_on_values(column, field))
-        }),
-        // NULL entries become empty arrays, and NULL elements are refused.
-        DataType::List(item) => column.as_list_opt::<i32>().is_none_or(|list| {
-            list.null_count() != 0 || list.values().null_count() != 0 || depends_on_values(list.values(), item)
-        }),
+        DataType::Boolean | DataType::Int64 | DataType::Float64 | DataType::Null => true,
+        DataType::Utf8 | DataType::Binary => values::max_length(field).is_none(),
         _ => false,
     }
 }
 
-fn mask_struct_child(column: &ArrayRef, field: &Field, parent_nulls: &NullBuffer, name: &str) -> Result<ArrayRef> {
-    // A `Null` array hides no values and cannot carry a validity buffer. A child that normalizes
-    // to itself unchecked has nothing to hide, and rebuilding it would revalidate every value,
-    // such as all of a string's UTF-8.
-    if column.data_type() == &DataType::Null
-        || (column.data_type() == field.data_type() && !depends_on_values(column, field))
-        || column.nulls().is_some_and(|nulls| nulls.contains(parent_nulls))
-    {
+/// `column` with the values that NULL structs hide made NULL.
+fn masked(column: &ArrayRef, hidden: Option<&NullBuffer>) -> Normalized {
+    let Some(hidden) = hidden.filter(|hidden| !column.nulls().is_some_and(|nulls| nulls.contains(hidden))) else {
         return Ok(column.clone());
-    }
-    // A NULL struct hides its child values, including values outside BigQuery's domain.
-    // Share their buffers and combine only the validity bits before validating or casting.
-    let data = column
-        .to_data()
-        .into_builder()
-        .nulls(NullBuffer::union(column.nulls(), Some(parent_nulls)))
-        .build()
-        .map_err(|source| {
-            invalid_data(format!(
-                "BigQuery ingest struct child field {name:?} is invalid: {source}"
-            ))
-        })?;
+    };
+    let nulls = NullBuffer::union(column.nulls(), Some(hidden));
+    let data = column.to_data().into_builder().nulls(nulls).build()?;
     Ok(arrow_array::make_array(data))
-}
-
-fn normalize_column(column: &ArrayRef, field: &Field, site: &ValueSite<'_>) -> Result<ArrayRef> {
-    match (column.data_type(), field.data_type()) {
-        // An all-null column whose type the target table settled: NULLs of that type, which
-        // normalize further like any others (a NULL list becomes an empty array).
-        (DataType::Null, data_type) if data_type != &DataType::Null => {
-            normalize_column(&new_null_array(data_type, column.len()), field, site)
-        }
-        (DataType::Dictionary(_, value_type), _) => {
-            let values = cast_column(column, value_type, site.name())?;
-            normalize_column(&values, field, site)
-        }
-        (DataType::Struct(_), DataType::Struct(fields)) => {
-            let encode_datetime_range = range_metadata(field).is_some_and(|value| value == "RANGE<DATETIME>");
-            let array = downcast_array::<StructArray>(column, site.name())?;
-            // Most canonical structs need validation only. Clone child references only when a
-            // child changes or the target schema requires rebuilding the struct.
-            let mut columns = Cow::Borrowed(array.columns());
-            for (index, (column, field)) in array.columns().iter().zip(fields).enumerate() {
-                let site = site.field(field.name());
-                let masked = array
-                    .nulls()
-                    .map(|nulls| mask_struct_child(column, field, nulls, site.name()))
-                    .transpose()?;
-                let mut normalized = normalize_column(masked.as_ref().unwrap_or(column), field, &site)?;
-                if encode_datetime_range {
-                    normalized = encode_datetime_bounds(&normalized, &site)?;
-                }
-                if !Arc::ptr_eq(column, &normalized) {
-                    *columns
-                        .to_mut()
-                        .get_mut(index)
-                        .expect("index enumerates the original child arrays") = normalized;
-                }
-            }
-            if range_metadata(field).is_some() {
-                validate_range_values(&columns, site)?;
-            }
-            if column.data_type() == field.data_type() && matches!(columns, Cow::Borrowed(_)) {
-                return Ok(column.clone());
-            }
-            // Keep every source child so mismatched field counts fail instead of dropping data.
-            StructArray::try_new(fields.clone(), columns.into_owned(), array.nulls().cloned())
-                .map(|array| Arc::new(array) as ArrayRef)
-                .map_err(|source| {
-                    invalid_data(format!(
-                        "BigQuery ingest struct field {:?} is invalid: {source}; the bound \
-                         column needs one child array per struct field",
-                        site.name()
-                    ))
-                })
-        }
-        (DataType::List(_), DataType::List(item)) => {
-            let array = downcast_array::<ListArray>(column, site.name())?;
-            normalize_list_column(column, array, item, site)
-        }
-        (DataType::LargeList(_), DataType::List(item)) => {
-            let array = downcast_array::<LargeListArray>(column, site.name())?;
-            normalize_noncanonical_list_column(array.values(), array.len(), item, site, |index| {
-                offset_value_range(array, index)
-            })
-        }
-        (DataType::ListView(_), DataType::List(item)) => {
-            let array = downcast_array::<ListViewArray>(column, site.name())?;
-            normalize_list_view_column(array, item, site)
-        }
-        (DataType::LargeListView(_), DataType::List(item)) => {
-            let array = downcast_array::<LargeListViewArray>(column, site.name())?;
-            normalize_list_view_column(array, item, site)
-        }
-        (DataType::FixedSizeList(_, size), DataType::List(item)) => {
-            let array = downcast_array::<FixedSizeListArray>(column, site.name())?;
-            let size = size.as_usize();
-            normalize_noncanonical_list_column(array.values(), array.len(), item, site, |index| {
-                array.is_valid(index).then(|| (index * size, (index + 1) * size))
-            })
-        }
-        (DataType::Duration(unit), DataType::Interval(IntervalUnit::MonthDayNano)) => {
-            encode_duration_column(column, *unit, site)
-        }
-        (DataType::Interval(IntervalUnit::MonthDayNano), DataType::Interval(IntervalUnit::MonthDayNano)) => {
-            validate_scalar_values(column, site)?;
-            truncate_interval_precision(column, site)
-        }
-        (source, _) if let Some(target) = decimal::Target::for_rescale(source, field) => {
-            validate_scalar_values(column, site)?;
-            target.rescale(column, field.data_type(), site)
-        }
-        _ => {
-            validate_scalar_values(column, site)?;
-            let column = if column.data_type() == field.data_type() {
-                column.clone()
-            } else {
-                cast_column(column, field.data_type(), site.name())?
-            };
-            validate_max_length(&column, field, site)?;
-            Ok(column)
-        }
-    }
-}
-
-fn normalized_array_type_error(name: &str, actual: &DataType) -> adbc_core::error::Error {
-    driver_defect(format_args!(
-        "normalized BigQuery ingest field {name:?} has unexpected Arrow array type {actual}"
-    ))
 }
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod struct_tests;

@@ -267,8 +267,8 @@ fn a_large_batch_is_normalized_in_windows() {
     assert_eq!(
         failure.message,
         format!(
-            "Arrow date ingest field \"day\" contains an out-of-range value at row \
-             {BAD_ROW}; BigQuery supports years 1 to 9999"
+            "BigQuery ingest field \"day\" holds a value at row {BAD_ROW} outside BigQuery's calendar, \
+             years 1 to 9999"
         )
     );
 }

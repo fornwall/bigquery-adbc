@@ -400,7 +400,7 @@ fn converts_interval_and_duration_ingest_schemas() {
         "ARRAY<INTERVAL>",
     );
     let repeated_durations =
-        ListArray::from_iter_primitive::<DurationSecondType, _, _>(vec![Some(vec![Some(1), None])]);
+        ListArray::from_iter_primitive::<arrow_array::types::DurationSecondType, _, _>(vec![Some(vec![Some(1), None])]);
     let schema = Schema::new(vec![
         Field::new("year_month", DataType::Interval(IntervalUnit::YearMonth), false),
         Field::new("day_time", DataType::Interval(IntervalUnit::DayTime), true),

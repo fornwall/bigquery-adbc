@@ -314,54 +314,6 @@ fn an_invalid_declared_decimal_shape_names_its_field() {
     }
 }
 
-#[test]
-fn zero_fits_at_extreme_source_scales() {
-    for value in [0, 1, -1] {
-        let column = decimal_array(Decimal128Array::from(vec![Some(value), None]), 1, i8::MIN);
-        let schema = Arc::new(Schema::new(vec![declaring(
-            Field::new("amount", column.data_type().clone(), true),
-            "10",
-            "2",
-        )]));
-        let result = normalize_own(RecordBatch::try_new(schema, vec![column]).unwrap());
-        if value == 0 {
-            let batch = result.unwrap();
-            let column = column_as::<Decimal128Array>(&batch, 0);
-            assert_eq!(column.data_type(), &DataType::Decimal128(10, 2));
-            assert_eq!(column.iter().collect::<Vec<_>>(), [Some(0), None]);
-        } else {
-            assert_eq!(result.unwrap_err().status, Status::InvalidData);
-        }
-    }
-}
-
-#[test]
-fn declared_decimals_still_check_their_precision() {
-    let columns: Vec<ArrayRef> = vec![
-        decimal_array(Decimal32Array::from(vec![Some(0), None, Some(10)]), 1, 0),
-        decimal_array(Decimal64Array::from(vec![Some(0), None, Some(10)]), 1, 0),
-        decimal_array(Decimal128Array::from(vec![Some(0), None, Some(10)]), 1, 0),
-        decimal_array(
-            Decimal256Array::from(vec![Some(i256::ZERO), None, Some(i256::from_i128(10))]),
-            1,
-            0,
-        ),
-    ];
-    for column in columns {
-        let schema = Arc::new(Schema::new(vec![declaring(
-            Field::new("amount", column.data_type().clone(), true),
-            "2",
-            "0",
-        )]));
-        let failure = normalize_own(RecordBatch::try_new(schema, vec![column]).unwrap()).unwrap_err();
-        assert_failure(
-            &failure,
-            Status::InvalidData,
-            &["\"amount\"", "declared precision 1 at row 2"],
-        );
-    }
-}
-
 /// Each column's type, mode and declared precision and scale.
 fn table_schema_shapes(table: &TableSchema) -> Vec<(&str, &str, i64, i64)> {
     table

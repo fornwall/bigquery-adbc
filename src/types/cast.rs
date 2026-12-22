@@ -7,7 +7,6 @@
 
 use std::sync::Arc;
 
-use adbc_core::error::Result;
 use arrow_array::builder::GenericByteBuilder;
 use arrow_array::cast::AsArray;
 use arrow_array::types::{
@@ -29,22 +28,11 @@ use arrow_data::ArrayData;
 use arrow_data::transform::MutableArrayData;
 use arrow_schema::{DataType, IntervalUnit, TimeUnit};
 
-use crate::error::invalid_data;
 use crate::types::decimal::spans_full_physical_domain;
 use crate::types::temporal::{MILLISECONDS_PER_DAY, nanoseconds_to_microseconds};
 
-/// A cast failure, phrased as the reason clause of the [`cast_column`] message.
-type CastResult = std::result::Result<ArrayRef, String>;
-
-/// Casts an ingest column to `data_type`, the normalized BigQuery Arrow type of its field.
-pub(crate) fn cast_column(column: &ArrayRef, data_type: &DataType, name: &str) -> Result<ArrayRef> {
-    cast_array(column, data_type).map_err(|reason| {
-        invalid_data(format!(
-            "failed to normalize BigQuery ingest column {name:?} from {} to {data_type}: {reason}",
-            column.data_type()
-        ))
-    })
-}
+/// The failure is a reason, which the callers put after the name of the column.
+type CastResult = Result<ArrayRef, String>;
 
 /// Casts a query result column to `data_type`, the canonical BigQuery Arrow type of its field.
 ///
@@ -55,7 +43,7 @@ pub(crate) fn cast_result_column(
     column: &ArrayRef,
     data_type: &DataType,
     name: &str,
-) -> std::result::Result<ArrayRef, arrow_schema::ArrowError> {
+) -> Result<ArrayRef, arrow_schema::ArrowError> {
     cast_array(column, data_type).map_err(|reason| {
         arrow_schema::ArrowError::CastError(format!(
             "failed to normalize BigQuery Storage Read column {name:?} from {} to {data_type}: {reason}",
@@ -64,7 +52,8 @@ pub(crate) fn cast_result_column(
     })
 }
 
-fn cast_array(column: &ArrayRef, data_type: &DataType) -> CastResult {
+/// Casts `column` to `data_type`, a canonical BigQuery Arrow type.
+pub(crate) fn cast_array(column: &ArrayRef, data_type: &DataType) -> CastResult {
     if column.data_type() == data_type {
         return Ok(column.clone());
     }
@@ -219,11 +208,7 @@ const NULL_ROW: usize = usize::MAX;
 /// Every key is checked before anything is copied, so a bad one fails first, naming its row:
 /// Arrow validates dictionary keys on construction, but arrays imported over the C data interface
 /// arrive with whatever keys the producer wrote.
-fn resolve_indices(
-    indices: &mut [usize],
-    key_nulls: Option<&NullBuffer>,
-    values: &ArrayRef,
-) -> std::result::Result<(), usize> {
+fn resolve_indices(indices: &mut [usize], key_nulls: Option<&NullBuffer>, values: &ArrayRef) -> Result<(), usize> {
     let value_count = values.len();
     let key_nulls = key_nulls.filter(|nulls| nulls.null_count() > 0);
     let value_nulls = values.nulls().filter(|nulls| nulls.null_count() > 0);
@@ -595,7 +580,7 @@ fn to_timestamp_micros(column: &ArrayRef, unit: TimeUnit, timezone: Option<Arc<s
     Ok(Arc::new(values.with_timezone_opt(timezone)))
 }
 
-fn scale_up<T>(column: &ArrayRef, scale: i64) -> std::result::Result<PrimitiveArray<TimestampMicrosecondType>, String>
+fn scale_up<T>(column: &ArrayRef, scale: i64) -> Result<PrimitiveArray<TimestampMicrosecondType>, String>
 where
     T: ArrowPrimitiveType<Native = i64>,
 {

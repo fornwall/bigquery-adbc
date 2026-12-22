@@ -560,7 +560,7 @@ fn oversized_data_is_refused_before_table_changes() {
     for (batch, status, cause) in [
         (oversized_row, Status::InvalidArguments, "input row 1 serializes"),
         (oversized_schema, Status::InvalidArguments, "Arrow schema serializes"),
-        (late_invalid_value, Status::InvalidData, "out-of-range value at row 1"),
+        (late_invalid_value, Status::InvalidData, "value at row 1 outside"),
         (invalid_range, Status::InvalidData, "lower bound"),
     ] {
         for (mode, responses) in [
@@ -1132,7 +1132,7 @@ fn a_later_bad_value_commits_nothing() {
     assert_failure(
         &outcome.unwrap_err(),
         Status::InvalidData,
-        &["\"day\"", "out-of-range value at row 1"],
+        &["\"day\"", "value at row 1 outside"],
     );
     assert_eq!(methods(&requests), ["GET"]);
     assert_eq!(storage.append_offsets(), [0]);
@@ -1570,7 +1570,7 @@ fn a_refused_row_is_named_by_its_stream_row() {
     let day = Arc::new(Date32Array::from(vec![0, 3_000_000])) as ArrayRef;
     let label = Arc::new(StringArray::from(vec!["x".to_owned(), "x".repeat(10_000_000)]));
     for (column, cause) in [
-        (day, "out-of-range value at row 4"),
+        (day, "value at row 4 outside"),
         (label as ArrayRef, "input row 4 serializes"),
     ] {
         let later = RecordBatch::try_from_iter([("value", column)]).unwrap();

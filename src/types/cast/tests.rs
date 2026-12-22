@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use adbc_core::error::Status;
 use arrow_array::types::{Float16Type, Int8Type, Int16Type, Int32Type, UInt8Type, UInt16Type, UInt32Type};
 use arrow_array::{
     Array, ArrayRef, BinaryArray, BinaryViewArray, Date32Array, Date64Array, Decimal128Array, Decimal256Array,
@@ -13,15 +12,14 @@ use arrow_array::{
 use arrow_buffer::{IntervalDayTime, IntervalMonthDayNano, NullBuffer, i256};
 use arrow_schema::{DataType, TimeUnit};
 
-use super::{ArrowPrimitiveType, MILLISECONDS_PER_DAY, cast_column};
+use super::{ArrowPrimitiveType, MILLISECONDS_PER_DAY, cast_array};
 use crate::test_support::arrow::{decimal_array, typed};
 
 /// `half::f16`, reached through arrow rather than through a dev-dependency on `half`.
 type F16 = <Float16Type as ArrowPrimitiveType>::Native;
 
-/// Casts `column` the way ingest does, panicking with the driver message on failure.
 fn cast(column: impl Array + 'static, data_type: &DataType) -> ArrayRef {
-    cast_column(&(Arc::new(column) as ArrayRef), data_type, "field").unwrap()
+    cast_array(&(Arc::new(column) as ArrayRef), data_type).unwrap()
 }
 
 #[track_caller]
@@ -29,11 +27,8 @@ fn assert_casts(column: impl Array + 'static, data_type: &DataType, expected: &d
     assert_eq!(cast(column, data_type).as_ref(), expected);
 }
 
-/// Returns the driver message for a cast ingest must reject.
 fn cast_error(column: impl Array + 'static, data_type: &DataType) -> String {
-    let error = cast_column(&(Arc::new(column) as ArrayRef), data_type, "field").unwrap_err();
-    assert_eq!(error.status, Status::InvalidData);
-    error.message
+    cast_array(&(Arc::new(column) as ArrayRef), data_type).unwrap_err()
 }
 
 #[test]
@@ -57,7 +52,6 @@ fn rejected_cast_values_do_not_appear_in_errors() {
     ];
     for (column, target, secret, reason) in cases {
         let message = cast_error(column, &target);
-        assert!(message.contains("\"field\""), "{message}");
         assert!(message.contains(reason), "{message}");
         assert!(!message.contains(secret), "{message}");
     }
@@ -82,11 +76,8 @@ fn integers_whose_complete_domain_fits_widen_to_int64() {
     widens::<UInt16Type>(0, u16::MAX);
     widens::<UInt32Type>(0, u32::MAX);
 
-    let message = cast_error(UInt64Array::from(vec![0]), &DataType::Int64);
-    assert!(
-        message.ends_with("\"field\" from UInt64 to Int64: the cast is not supported"),
-        "{message}"
-    );
+    let refused = cast_error(UInt64Array::from(vec![0]), &DataType::Int64);
+    assert_eq!(refused, "the cast is not supported");
 }
 
 #[test]

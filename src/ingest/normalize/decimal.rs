@@ -1,231 +1,112 @@
-//! Storage Write rounds decimals to the destination scale. Check each value against the column's
-//! declared precision and scale before encoding it at the wire scale used for appends and arrays.
+//! Storage Write rounds a decimal to the scale of its column, so the driver refuses the values that
+//! do not fit the column exactly. The rest are written at the scale of the wire type, which is wider
+//! than the column's for the elements of an array.
 
 use std::sync::Arc;
 
-use adbc_core::error::{Error, Result};
+use arrow_array::cast::AsArray as _;
 use arrow_array::types::{Decimal32Type, Decimal64Type, Decimal128Type, Decimal256Type, DecimalType};
-use arrow_array::{Array, ArrayRef, PrimitiveArray};
+use arrow_array::{Array, ArrayRef, ArrowNativeTypeOp, PrimitiveArray};
 use arrow_buffer::i256;
-use arrow_schema::{DataType, Field};
+use arrow_schema::{ArrowError, DECIMAL128_MAX_PRECISION, DataType, Field};
 
-use super::downcast_array;
-use super::site::ValueSite;
-use crate::error::invalid_data;
+use super::Normalized;
+use super::values::check;
 use crate::metadata;
 use crate::types::decimal::{BigQueryDecimalType, spans_full_physical_domain};
 
-/// The shape a decimal column's values must fit exactly, and the arithmetic that checks them
-/// against it and takes them to the shape they are written in.
-pub(super) struct Target {
-    bigquery_type: BigQueryDecimalType,
-    /// The column's declared precision and scale.
-    precision: u8,
-    scale: i8,
-    /// Whether `precision` limits the values; plain BIGNUMERIC spans all of `i256`.
-    bounded: bool,
-    to_declared: PowerOfTen,
-    to_wire: PowerOfTen,
-}
-
-impl Target {
-    /// The target of `field` for values of type `source`, `None` for a type that is not a decimal
-    /// and for values that need only the check of their own precision.
-    pub(super) fn for_rescale(source: &DataType, field: &Field) -> Option<Self> {
-        let source_scale = decimal_scale(source)?;
-        let (bigquery_type, precision, scale) = match *field.data_type() {
-            DataType::Decimal128(p, s) => (BigQueryDecimalType::Numeric, p, s),
-            DataType::Decimal256(p, s) => (BigQueryDecimalType::BigNumeric, p, s),
-            _ => return None,
-        };
-        // Schema normalization has checked the declared shape.
-        let metadata = field.metadata();
-        let declared = metadata
-            .get(metadata::PRECISION)
-            .and_then(|value| value.parse().ok())
-            .map(|precision| {
-                let scale = metadata
-                    .get(metadata::SCALE)
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or(0);
-                (precision, scale)
-            });
-        // An explicit BIGNUMERIC(76, 38) is narrower than plain BIGNUMERIC on the same wire type.
-        let full_domain = spans_full_physical_domain(precision, scale);
-        if source == field.data_type() && declared.is_none_or(|declared| declared == (precision, scale) && !full_domain)
-        {
-            return None;
+pub(super) fn normalize_decimal(column: &ArrayRef, field: &Field) -> Normalized {
+    use DataType::{Decimal32, Decimal64, Decimal128, Decimal256};
+    fn widened<S: DecimalType<Native: Into<i128>>>(column: &ArrayRef, scale: i8) -> ArrayRef {
+        let values = column.as_primitive::<S>().unary::<_, Decimal128Type>(Into::into);
+        Arc::new(values.with_data_type(Decimal128(DECIMAL128_MAX_PRECISION, scale)))
+    }
+    match (column.data_type(), field.data_type()) {
+        (&Decimal32(_, scale), _) => normalize_decimal(&widened::<Decimal32Type>(column, scale), field),
+        (&Decimal64(_, scale), _) => normalize_decimal(&widened::<Decimal64Type>(column, scale), field),
+        (&Decimal128(_, scale), Decimal128(_, _)) => {
+            rescale::<Decimal128Type, Decimal128Type>(column, scale, field, |value| value)
         }
-        let (declared_precision, declared_scale) = declared.unwrap_or((precision, scale));
-        Some(Self {
-            bigquery_type,
-            precision: declared_precision,
-            scale: declared_scale,
-            bounded: declared.is_some() || !full_domain,
-            to_declared: PowerOfTen::between(source_scale, declared_scale),
-            to_wire: PowerOfTen::between(declared_scale, scale),
-        })
-    }
-
-    /// Converts `column` to `wire`, the data type of the field this target was made for.
-    pub(super) fn rescale(&self, column: &ArrayRef, wire: &DataType, site: &ValueSite<'_>) -> Result<ArrayRef> {
-        match self.bigquery_type {
-            BigQueryDecimalType::Numeric => self.rescale_to::<Decimal128Type>(column, wire, site, i256::to_i128),
-            BigQueryDecimalType::BigNumeric => self.rescale_to::<Decimal256Type>(column, wire, site, Some),
+        (&Decimal128(_, scale), _) => rescale::<Decimal128Type, Decimal256Type>(column, scale, field, i256::from_i128),
+        (&Decimal256(_, scale), Decimal128(_, _)) => {
+            rescale::<Decimal256Type, Decimal128Type>(column, scale, field, i256::as_i128)
         }
+        (&Decimal256(_, scale), _) => rescale::<Decimal256Type, Decimal256Type>(column, scale, field, |value| value),
+        (source, _) => Err(format!("{source} is not a decimal type").into()),
     }
+}
 
-    /// `value` at the declared scale, if it fits the declared shape.
-    fn declared(&self, value: i256) -> std::result::Result<i256, Misfit> {
-        let value = self.to_declared.scale(value)?;
-        if self.bounded && !Decimal256Type::is_valid_decimal_precision(value, self.precision) {
-            return Err(Misfit::IntegerDigits);
+fn power_of_ten<N: ArrowNativeTypeOp>(exponent: i16) -> Result<N, ArrowError> {
+    N::usize_as(10).pow_checked(exponent.unsigned_abs().into())
+}
+
+/// `convert` widens a value, or narrows one that has been found to fit.
+fn rescale<S: DecimalType, T: DecimalType>(
+    column: &ArrayRef,
+    source_scale: i8,
+    field: &Field,
+    convert: impl Fn(S::Native) -> T::Native,
+) -> Normalized {
+    let wire = field.data_type();
+    let (bigquery_type, wire_precision, wire_scale) = match *wire {
+        DataType::Decimal128(precision, scale) => (BigQueryDecimalType::Numeric, precision, scale),
+        DataType::Decimal256(precision, scale) => (BigQueryDecimalType::BigNumeric, precision, scale),
+        _ => return Err(format!("{} cannot become {wire}", column.data_type()).into()),
+    };
+    // Schema conversion has checked the declared shape.
+    let declared = |key| field.metadata().get(key).and_then(|value| value.parse().ok());
+    let declared_precision = declared(metadata::PRECISION);
+    let (precision, scale) = match declared_precision {
+        Some(precision) => (precision, declared(metadata::SCALE).unwrap_or(0)),
+        None => (i16::from(wire_precision), i16::from(wire_scale)),
+    };
+    let column_type = format_args!("its column's {}({precision}, {scale})", bigquery_type.name());
+    let source_scale = i16::from(source_scale);
+    let values = column.as_primitive::<S>();
+
+    let change = i16::from(wire_scale) - source_scale;
+    // Overflows for a scale far below zero, at which only zeros fit.
+    let factor = power_of_ten::<T::Native>(change).unwrap_or_default();
+
+    let reason = format_args!("with more integer digits than {column_type} holds");
+    if declared_precision.is_none() && spans_full_physical_domain(wire_precision, wire_scale) {
+        // A plain BIGNUMERIC holds more than its precision says: all that fits 256 bits at its scale.
+        if change > 0 {
+            let [low, high] = [T::Native::MIN_TOTAL_ORDER, T::Native::MAX_TOTAL_ORDER]
+                .map(|bound| bound.div_checked(factor).unwrap_or_default());
+            let outside = |value| {
+                let value = convert(value);
+                value.is_lt(low) || value.is_gt(high)
+            };
+            check(column, values.values(), outside, reason)?;
         }
-        Ok(value)
+    } else if let Ok(limit) = power_of_ten::<S::Native>((precision + source_scale - scale).max(0)) {
+        // A limit that does not fit the source type is above all of its values.
+        let outside = |value: S::Native| value.is_ge(limit) || value.is_le(limit.neg_wrapping());
+        check(column, values.values(), outside, reason)?;
     }
-}
-
-impl std::fmt::Display for Target {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "{}({}, {})",
-            self.bigquery_type.name(),
-            self.precision,
-            self.scale
-        )
+    // A power to divide by fits: a scale is at most the 38 or 76 digits of its type.
+    if source_scale > scale {
+        let unit = power_of_ten::<S::Native>(source_scale - scale)?;
+        let fractional = |value: S::Native| !value.mod_wrapping(unit).is_zero();
+        let reason =
+            format_args!("with more than {scale} fractional digits, which {column_type} cannot store without rounding");
+        check(column, values.values(), fractional, reason)?;
     }
-}
 
-fn decimal_scale(data_type: &DataType) -> Option<i8> {
-    match data_type {
-        DataType::Decimal32(_, scale)
-        | DataType::Decimal64(_, scale)
-        | DataType::Decimal128(_, scale)
-        | DataType::Decimal256(_, scale) => Some(*scale),
-        _ => None,
-    }
-}
-
-/// Why a value does not fit its column.
-#[derive(Clone, Copy)]
-enum Misfit {
-    FractionalDigits,
-    IntegerDigits,
-}
-
-/// An exact change of scale. A power of ten past `i256` is `None`, which only zero survives.
-enum PowerOfTen {
-    Unchanged,
-    Multiply(Option<i256>),
-    Divide(Option<i256>),
-}
-
-impl PowerOfTen {
-    fn between(from: i8, to: i8) -> Self {
-        let change = i16::from(to) - i16::from(from);
-        let power = i256::from_i128(10).checked_pow(change.unsigned_abs().into());
-        match change {
-            0 => Self::Unchanged,
-            1.. => Self::Multiply(power),
-            _ => Self::Divide(power),
+    // The values fit now, so only those behind NULLs can wrap.
+    let values: PrimitiveArray<T> = if change < 0 {
+        let divisor = power_of_ten::<S::Native>(change)?;
+        values.unary(|value| convert(value.div_wrapping(divisor)))
+    } else if let Some(values) = column.as_primitive_opt::<T>().filter(|_| change == 0) {
+        if column.data_type() == wire {
+            return Ok(column.clone());
         }
-    }
-
-    #[inline]
-    fn scale(&self, value: i256) -> std::result::Result<i256, Misfit> {
-        match self {
-            Self::Unchanged => Ok(value),
-            Self::Multiply(Some(factor)) => value.checked_mul(*factor).ok_or(Misfit::IntegerDigits),
-            Self::Divide(Some(divisor)) => match value.checked_div_rem(*divisor) {
-                Some((quotient, i256::ZERO)) => Ok(quotient),
-                _ => Err(Misfit::FractionalDigits),
-            },
-            Self::Multiply(None) | Self::Divide(None) if value == i256::ZERO => Ok(value),
-            Self::Multiply(None) => Err(Misfit::IntegerDigits),
-            Self::Divide(None) => Err(Misfit::FractionalDigits),
-        }
-    }
-}
-
-impl Target {
-    /// Rescales every valid value of `column` into `T`; null slots, whose payloads are arbitrary,
-    /// are left alone.
-    fn rescale_to<T>(
-        &self,
-        column: &ArrayRef,
-        wire: &DataType,
-        site: &ValueSite<'_>,
-        narrow: impl Fn(i256) -> Option<T::Native>,
-    ) -> Result<ArrayRef>
-    where
-        T: DecimalType,
-        i256: From<T::Native>,
-    {
-        // With unchanged width and scale the values are written as they are, once they fit.
-        if decimal_scale(column.data_type()) == decimal_scale(wire)
-            && let Some(array) = column.as_any().downcast_ref::<PrimitiveArray<T>>()
-        {
-            for (index, value) in array.iter().enumerate() {
-                if let Some(value) = value {
-                    self.declared(value.into())
-                        .map_err(|misfit| self.misfit_error(misfit, site, index))?;
-                }
-            }
-            if column.data_type() == wire {
-                return Ok(column.clone());
-            }
-            return Ok(Arc::new(array.clone().with_data_type(wire.clone())));
-        }
-        let convert = |value| {
-            let value = self.to_wire.scale(self.declared(value)?)?;
-            narrow(value).ok_or(Misfit::IntegerDigits)
-        };
-        let values = match column.data_type() {
-            DataType::Decimal32(_, _) => self.convert_each::<Decimal32Type, T>(column, site, convert),
-            DataType::Decimal64(_, _) => self.convert_each::<Decimal64Type, T>(column, site, convert),
-            DataType::Decimal128(_, _) => self.convert_each::<Decimal128Type, T>(column, site, convert),
-            _ => self.convert_each::<Decimal256Type, T>(column, site, convert),
-        }?;
-        Ok(Arc::new(values.with_data_type(wire.clone())))
-    }
-
-    /// A failure is located by scanning again for the first value that fails.
-    fn convert_each<S, T>(
-        &self,
-        column: &ArrayRef,
-        site: &ValueSite<'_>,
-        convert: impl Fn(i256) -> std::result::Result<T::Native, Misfit>,
-    ) -> Result<PrimitiveArray<T>>
-    where
-        S: DecimalType,
-        T: DecimalType,
-        i256: From<S::Native>,
-    {
-        let array = downcast_array::<PrimitiveArray<S>>(column, site.name())?;
-        let convert = |value: S::Native| convert(value.into());
-        array.try_unary::<_, T, _>(&convert).map_err(|misfit| {
-            let index = (0..array.len())
-                .find(|&index| array.is_valid(index) && convert(array.value(index)).is_err())
-                .unwrap_or_default();
-            self.misfit_error(misfit, site, index)
-        })
-    }
-
-    fn misfit_error(&self, misfit: Misfit, site: &ValueSite<'_>, index: usize) -> Error {
-        let (name, row) = (site.name(), site.row(index));
-        let reason = match misfit {
-            Misfit::FractionalDigits => format!(
-                "more than {} fractional digits, which its column's {self} cannot store without \
-                 rounding",
-                self.scale
-            ),
-            Misfit::IntegerDigits => format!("more integer digits than its column's {self} holds"),
-        };
-        invalid_data(format!(
-            "Arrow decimal ingest field {name:?} holds a value at row {row} with {reason}"
-        ))
-    }
+        values.clone()
+    } else {
+        values.unary(|value| convert(value).mul_wrapping(factor))
+    };
+    Ok(Arc::new(values.with_data_type(wire.clone())))
 }
 
 #[cfg(test)]

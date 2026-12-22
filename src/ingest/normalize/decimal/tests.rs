@@ -1,184 +1,178 @@
-use std::collections::HashMap;
+use arrow_array::{Decimal32Array, Decimal64Array, Decimal128Array, Decimal256Array};
+use arrow_buffer::NullBuffer;
 
-use arrow_array::ArrowNativeTypeOp as _;
-use arrow_array::cast::AsArray as _;
-use arrow_array::types::Decimal128Type;
-use arrow_array::{Decimal32Array, Decimal128Array, Decimal256Array};
-use arrow_schema::Field;
-
-use adbc_core::error::Status;
-
+use super::super::tests::{assert_refused, normalize_to};
 use super::*;
 use crate::test_support::arrow::decimal_array;
 
-fn decimal128(values: Vec<Option<i128>>, precision: u8, scale: i8) -> ArrayRef {
+/// 10^`exponent` times `value`.
+fn scaled(value: i128, exponent: u32) -> i256 {
+    i256::from_i128(value) * i256::from_i128(10).pow_wrapping(exponent)
+}
+
+fn numeric(values: Vec<Option<i128>>, precision: u8, scale: i8) -> ArrayRef {
     decimal_array(Decimal128Array::from(values), precision, scale)
 }
 
-/// A field of `data_type` declaring `(precision, scale)` in its metadata.
-fn declaring(data_type: DataType, precision: u8, scale: i8) -> Field {
-    Field::new("amount", data_type, true).with_metadata(HashMap::from([
+fn bignumeric(value: i256, precision: u8, scale: i8) -> ArrayRef {
+    decimal_array(Decimal256Array::from(vec![Some(value)]), precision, scale)
+}
+
+fn plain(data_type: DataType) -> Field {
+    Field::new("amount", data_type, true)
+}
+
+/// A field with the wire type `data_type` whose column is declared narrower.
+fn declared(data_type: DataType, precision: u8, scale: i8) -> Field {
+    plain(data_type).with_metadata([
         (metadata::PRECISION.to_owned(), precision.to_string()),
         (metadata::SCALE.to_owned(), scale.to_string()),
-    ]))
+    ])
 }
 
-fn rescale(column: &ArrayRef, field: &Field) -> Result<ArrayRef> {
-    super::super::normalize_column(column, field, &ValueSite::column("amount", 0))
-}
-
-#[test]
-fn a_wider_decimal_narrows_exactly() {
-    let column = decimal128(vec![Some(1_230_000_000), None, Some(-99_999_999_990_000_000)], 38, 9);
-    let narrowed = rescale(&column, &Field::new("amount", DataType::Decimal128(10, 2), true)).unwrap();
-    let narrowed = narrowed.as_primitive::<Decimal128Type>();
-    assert_eq!(narrowed.data_type(), &DataType::Decimal128(10, 2));
-    assert_eq!(
-        narrowed.iter().collect::<Vec<_>>(),
-        [Some(123), None, Some(-9_999_999_999)]
-    );
-}
+const NUMERIC: DataType = DataType::Decimal128(38, 9);
+const BIGNUMERIC: DataType = DataType::Decimal256(76, 38);
 
 #[test]
-fn a_misfit_decimal_is_refused_by_row() {
-    let field = Field::new("amount", DataType::Decimal128(10, 2), true);
-    for (value, reason) in [
+fn decimals_are_rescaled_exactly() {
+    let cases: Vec<(ArrayRef, Field, ArrayRef)> = vec![
         (
-            1_234_000_000,
-            "more than 2 fractional digits, which its column's NUMERIC(10, 2) cannot store \
-             without rounding",
+            numeric(vec![Some(1_230_000_000), None, Some(-99_999_999_990_000_000)], 38, 9),
+            plain(DataType::Decimal128(10, 2)),
+            numeric(vec![Some(123), None, Some(-9_999_999_999)], 10, 2),
         ),
         (
-            100_000_000_000_000_000,
-            "more integer digits than its column's NUMERIC(10, 2) holds",
+            numeric(vec![Some(123)], 10, 2),
+            declared(NUMERIC, 10, 2),
+            numeric(vec![Some(1_230_000_000)], 38, 9),
         ),
-    ] {
-        let column = decimal128(vec![Some(0), None, Some(value)], 38, 9);
-        let failure = rescale(&column, &field).unwrap_err();
-        assert_eq!(failure.status, Status::InvalidData);
-        assert_eq!(
-            failure.message,
-            format!("Arrow decimal ingest field \"amount\" holds a value at row 2 with {reason}")
-        );
+        (
+            decimal_array(Decimal32Array::from(vec![-12_345]), 7, 3),
+            plain(BIGNUMERIC),
+            bignumeric(scaled(-12_345, 35), 76, 38),
+        ),
+        (
+            decimal_array(Decimal64Array::from(vec![-12]), 2, -3),
+            plain(DataType::Decimal128(5, 0)),
+            numeric(vec![Some(-12_000)], 5, 0),
+        ),
+        (
+            bignumeric(scaled(5, 37), 76, 38),
+            plain(NUMERIC),
+            numeric(vec![Some(500_000_000)], 38, 9),
+        ),
+        // Zero fits whatever its scale.
+        (
+            numeric(vec![Some(0)], 1, i8::MIN),
+            plain(NUMERIC),
+            numeric(vec![Some(0)], 38, 9),
+        ),
+    ];
+    for (column, field, expected) in cases {
+        assert_eq!(&normalize_to(column, field).unwrap(), &expected);
     }
 }
 
 #[test]
-fn a_list_element_keeps_its_declared_shape() {
-    let wire = declaring(DataType::Decimal128(38, 9), 10, 2);
-    let column = decimal128(vec![Some(123)], 10, 2);
-    let widened = rescale(&column, &wire).unwrap();
-    assert_eq!(widened.as_primitive::<Decimal128Type>().value(0), 1_230_000_000);
-}
+fn decimals_that_do_not_fit_are_refused() {
+    let rounded = "with more than 2 fractional digits, which its column's NUMERIC(10, 2) cannot store without rounding";
+    let large = "with more integer digits than its column's NUMERIC(10, 2) holds";
+    for (value, reason) in [
+        (1_234_000_000, rounded),
+        (100_000_000_000_000_000, large),
+        (-100_000_000_000_000_000, large),
+        (i128::MIN, large),
+    ] {
+        for field in [plain(DataType::Decimal128(10, 2)), declared(NUMERIC, 10, 2)] {
+            // The same value behind a NULL is no reason to refuse the column.
+            let nulls = NullBuffer::from(vec![true, false, true]);
+            let values = Decimal128Array::new(vec![0, value, value].into(), Some(nulls));
+            let column = decimal_array(values, 38, 9);
+            normalize_to(column.slice(0, 2), field.clone()).unwrap();
+            assert_refused(normalize_to(column, field), "amount", 102, reason);
+        }
+    }
 
-#[test]
-fn decimals_cross_widths_both_ways() {
-    let narrow = decimal_array(Decimal32Array::from(vec![Some(-12_345)]), 7, 3);
-    let widened = rescale(&narrow, &Field::new("amount", DataType::Decimal256(76, 38), true)).unwrap();
-    assert_eq!(
-        widened.as_primitive::<Decimal256Type>().value(0),
-        i256::from_i128(-12_345) * i256::from_i128(10).pow_wrapping(35)
-    );
-
-    let huge = i256::MAX;
-    let wide = decimal_array(Decimal256Array::from(vec![Some(huge)]), 76, 38);
-    let numeric = Field::new("amount", DataType::Decimal128(38, 9), true);
-    assert!(rescale(&wide, &numeric).is_err());
-    let small = decimal_array(
-        Decimal256Array::from(vec![Some(i256::from_i128(5) * i256::from_i128(10).pow_wrapping(37))]),
-        76,
-        38,
-    );
-    assert_eq!(
-        rescale(&small, &numeric)
-            .unwrap()
-            .as_primitive::<Decimal128Type>()
-            .value(0),
-        500_000_000
-    );
-}
-
-#[test]
-fn a_declared_bignumeric_76_38_is_bounded() {
-    let ten = i256::from_i128(10);
-    // A value with `digits` integer digits, 2 followed by zeroes.
-    let column = |digits: u32| -> ArrayRef {
-        decimal_array(
-            Decimal256Array::from(vec![Some(
-                i256::from_i128(2) * ten.pow_wrapping(digits - 1) * ten.pow_wrapping(38),
-            )]),
-            76,
-            38,
-        )
+    let refused = |column: ArrayRef, target: DataType, column_type: &str| {
+        let reason = format!("with more integer digits than its column's {column_type} holds");
+        assert_refused(normalize_to(column, plain(target)), "amount", 100, &reason);
     };
-    let plain = Field::new("amount", DataType::Decimal256(76, 38), true);
-    let declared = declaring(DataType::Decimal256(76, 38), 76, 38);
-
-    let huge = column(39);
-    assert!(Arc::ptr_eq(&rescale(&huge, &plain).unwrap(), &huge));
-    assert!(rescale(&column(38), &declared).is_ok());
-    let failure = rescale(&column(39), &declared).unwrap_err();
-    assert_eq!(
-        failure.message,
-        "Arrow decimal ingest field \"amount\" holds a value at row 0 with more integer digits \
-         than its column's BIGNUMERIC(76, 38) holds"
+    refused(bignumeric(i256::MAX, 76, 38), NUMERIC, "NUMERIC(38, 9)");
+    refused(
+        numeric(vec![Some(1_000)], 3, 0),
+        DataType::Decimal128(3, 0),
+        "NUMERIC(3, 0)",
+    );
+    refused(numeric(vec![Some(1)], 1, i8::MIN), NUMERIC, "NUMERIC(38, 9)");
+    refused(
+        bignumeric(scaled(1, 75), 75, 38),
+        DataType::Decimal256(75, 38),
+        "BIGNUMERIC(75, 38)",
     );
 }
 
+/// BIGNUMERIC has part of a 39th integer digit, which BIGNUMERIC(76, 38) does not.
 #[test]
-fn unchanged_decimal_scales_share_values() {
-    let numeric = decimal128(vec![Some(0), Some(123), None, Some(-456)], 38, 2).slice(1, 3);
-    let bignumeric = decimal_array(
-        Decimal256Array::from(vec![
-            Some(i256::ZERO),
-            Some(i256::from_i128(123)),
-            None,
-            Some(i256::from_i128(-456)),
-        ]),
-        76,
-        2,
-    )
-    .slice(1, 3);
-    for (column, data_type) in [
-        (numeric, DataType::Decimal128(10, 2)),
-        (bignumeric, DataType::Decimal256(10, 2)),
-    ] {
-        let field = Field::new("amount", data_type, true);
-        let normalized = rescale(&column, &field).unwrap();
-        assert_eq!(normalized.data_type(), field.data_type());
-        assert_eq!(normalized.len(), 3);
-        assert_eq!(normalized.nulls(), column.nulls());
-        assert_eq!(
-            normalized.to_data().buffers()[0].as_ptr(),
-            column.to_data().buffers()[0].as_ptr()
+fn only_a_plain_bignumeric_holds_every_value() {
+    let refusal = "with more integer digits than its column's BIGNUMERIC(76, 38) holds";
+    for value in [i256::MIN, scaled(1, 76), i256::MAX] {
+        let column = bignumeric(value, 76, 38);
+        assert!(Arc::ptr_eq(
+            &normalize_to(column.clone(), plain(BIGNUMERIC)).unwrap(),
+            &column
+        ));
+        assert_refused(
+            normalize_to(column, declared(BIGNUMERIC, 76, 38)),
+            "amount",
+            100,
+            refusal,
         );
+    }
+    normalize_to(bignumeric(scaled(9, 75), 76, 38), declared(BIGNUMERIC, 76, 38)).unwrap();
+
+    // A source of another scale can have such values too, up to what 256 bits hold at scale 38.
+    let (lowest, highest) = (i256::MIN / scaled(1, 38), i256::MAX / scaled(1, 38));
+    for (column, written) in [
+        (bignumeric(scaled(2, 38), 76, 0), Some(scaled(2, 76))),
+        (bignumeric(highest, 76, 0), Some(highest * scaled(1, 38))),
+        (bignumeric(highest + i256::ONE, 76, 0), None),
+        (bignumeric(lowest, 76, 0), Some(lowest * scaled(1, 38))),
+        (bignumeric(lowest - i256::ONE, 76, 0), None),
+        // At scale 38 this is 2^256 times 5^38, which would wrap to zero.
+        (bignumeric(i256::ONE << 218, 76, 0), None),
+        (bignumeric(scaled(2, 75), 76, 37), Some(scaled(2, 76))),
+        (bignumeric(scaled(-2, 75), 76, 37), Some(scaled(-2, 76))),
+        (bignumeric(scaled(6, 75), 76, 37), None),
+        (bignumeric(scaled(5, 76), 76, 39), Some(scaled(5, 75))),
+        (numeric(vec![Some(i128::MAX)], 38, 0), Some(scaled(i128::MAX, 38))),
+        (numeric(vec![Some(i128::MAX)], 38, -1), None),
+        (numeric(vec![Some(1)], 1, i8::MIN), None),
+        (numeric(vec![Some(0)], 1, i8::MIN), Some(i256::ZERO)),
+    ] {
+        let result = normalize_to(column, plain(BIGNUMERIC));
+        match written {
+            Some(value) => assert_eq!(&result.unwrap(), &bignumeric(value, 76, 38)),
+            None => assert_refused(result, "amount", 100, refusal),
+        }
     }
 }
 
 #[test]
-fn narrower_decimal_metadata_reuses_the_array() {
-    let values = arrow_buffer::ScalarBuffer::from(vec![0, 1_230_000_000, i128::MAX, -4_560_000_000]);
-    let column = decimal_array(
-        Decimal128Array::new(
-            values,
-            Some(arrow_buffer::NullBuffer::from(vec![true, true, false, true])),
+fn decimals_of_the_same_scale_are_not_copied() {
+    for (column, target) in [
+        (
+            numeric(vec![Some(0), Some(123), None], 38, 2),
+            DataType::Decimal128(10, 2),
         ),
-        38,
-        9,
-    )
-    .slice(1, 3);
-    let field = declaring(DataType::Decimal128(38, 9), 10, 2);
-    let normalized = rescale(&column, &field).unwrap();
-    assert!(Arc::ptr_eq(&normalized, &column));
-
-    for (value, reason) in [
-        (1_234_000_000, "fractional digits"),
-        (100_000_000_000_000_000, "integer digits"),
+        (bignumeric(scaled(1, 2), 76, 2), DataType::Decimal256(10, 2)),
     ] {
-        let column = decimal128(vec![Some(0), None, Some(value)], 38, 9).slice(1, 2);
-        let failure = rescale(&column, &field).unwrap_err();
-        assert_eq!(failure.status, Status::InvalidData);
-        assert!(failure.message.contains("row 1"));
-        assert!(failure.message.contains(reason));
+        let normalized = normalize_to(column.clone(), plain(target.clone())).unwrap();
+        assert_eq!(normalized.data_type(), &target);
+        assert!(normalized.to_data().buffers()[0].ptr_eq(&column.to_data().buffers()[0]));
     }
+    let column = numeric(vec![Some(1_230_000_000)], 38, 9);
+    assert!(Arc::ptr_eq(
+        &normalize_to(column.clone(), declared(NUMERIC, 10, 2)).unwrap(),
+        &column
+    ));
 }

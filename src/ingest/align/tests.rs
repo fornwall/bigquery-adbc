@@ -179,7 +179,7 @@ fn plain_strings_take_the_columns_maximum_length() {
     assert_failure(
         &failure,
         Status::InvalidData,
-        &["\"name\"", "6 characters at row 1", "maximum length of 5"],
+        &["\"name\" holds a value at row 1", "maximum length of 5"],
     );
 }
 
