@@ -200,6 +200,7 @@ manager. The Go library can also be linked directly, through the ADBC functions 
 | `Init` after a failed `Init` | Can be retried | `INVALID_STATE` |
 | `GetOption` before `Init` | `NOT_FOUND` | `INVALID_STATE` |
 | `AdbcConnectionCancel` with nothing running | `INVALID_STATE`, as ADBC specifies | `OK` |
+| `AdbcConnectionCancel` with an open `GetObjects`, `GetInfo` or similar stream | The stream ends with `ECANCELED`, as ADBC specifies | The stream stays readable |
 | `AdbcErrorFromArrayStream` without an error | An empty error with status `OK` | NULL |
 
 ## dbt operations

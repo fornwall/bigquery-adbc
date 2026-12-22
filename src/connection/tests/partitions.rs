@@ -54,6 +54,22 @@ fn cancelling_ends_every_partition_reader() {
     assert_eq!(cancelled, 0);
 }
 
+#[test]
+fn metadata_streams_outlast_later_calls_until_a_cancel() {
+    let connection = anonymous_connection_at(crate::test_support::UNREACHABLE_ENDPOINT);
+    let mut read = connection.get_table_types().unwrap();
+    let mut unread = connection.get_info(None).unwrap();
+    assert!(read.next().unwrap().is_ok());
+
+    let cancel = connection.get_cancel_handle();
+    cancel.try_cancel().unwrap();
+    let error = unread.next().unwrap().unwrap_err().to_string();
+    assert!(error.contains("cancelled"), "{error}");
+    assert!(unread.next().is_none());
+    drop(read);
+    assert_eq!(cancel.try_cancel().unwrap_err().status, Status::InvalidState);
+}
+
 /// Partitions may be fetched in parallel, so threads call `read_partition` on one connection at
 /// once. A failed read drops its unfinished operation while another thread starts one; that start
 /// must not deadlock on the connection's operation list. The race window is narrow, so the threads

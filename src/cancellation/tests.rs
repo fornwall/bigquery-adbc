@@ -16,7 +16,7 @@ use crate::test_support::http::{
     mock_listener, ok, retire,
 };
 
-use super::{CANCEL_TIMEOUT, Cancellation, OperationCancelHandle, buffered_operation_reader, operation_reader};
+use super::{CANCEL_TIMEOUT, Cancellation, OperationCancelHandle, operation_reader};
 use crate::test_support::errors::assert_failure;
 
 /// How long a test waits for an event that must happen: a deadlock guard, not a timing assertion,
@@ -154,22 +154,6 @@ fn dropping_an_incomplete_reader_cancels_it() {
     assert_status(OperationCancelHandle(cancellation).try_cancel(), Status::InvalidState);
 }
 
-#[test]
-fn a_buffered_reader_outlasts_cancellation() {
-    let cancellation = cancellation();
-    let operation = cancellation.begin();
-    let schema = Arc::new(Schema::empty());
-    let batch = arrow_array::RecordBatch::new_empty(schema.clone());
-    let inner: Box<dyn RecordBatchReader + Send> =
-        Box::new(RecordBatchIterator::new(std::iter::once(Ok(batch.clone())), schema));
-    let mut reader = buffered_operation_reader(inner, operation);
-
-    OperationCancelHandle(cancellation).try_cancel().unwrap();
-
-    assert_eq!(reader.next().unwrap().unwrap(), batch);
-    assert!(reader.next().is_none());
-}
-
 fn retained_result_batch() -> (arrow_array::RecordBatch, arrow_buffer::Buffer) {
     let values = arrow_array::Int64Array::from(vec![7; 1024 * 1024]).slice(0, 1);
     let batch =
@@ -181,34 +165,27 @@ fn retained_result_batch() -> (arrow_array::RecordBatch, arrow_buffer::Buffer) {
 
 #[test]
 fn an_ended_reader_releases_its_buffers() {
-    for buffered in [false, true] {
-        for fails in [false, true] {
-            let (batch, observer) = retained_result_batch();
-            let schema = batch.schema();
-            let inner = Box::new(RecordBatchIterator::new(
-                std::iter::from_fn(move || {
-                    assert_eq!(batch.num_rows(), 1);
-                    fails.then(|| Err(arrow_schema::ArrowError::ComputeError("failed".into())))
-                }),
-                schema.clone(),
-            ));
-            let operation = cancellation().begin();
-            let mut reader = if buffered {
-                buffered_operation_reader(inner, operation)
-            } else {
-                operation_reader(inner, operation)
-            };
-            assert!(observer.strong_count() > 1);
-            let next = reader.next();
-            if fails {
-                assert_eq!(next.unwrap().unwrap_err().to_string(), "Compute error: failed");
-            } else {
-                assert!(next.is_none());
-            }
-            assert_eq!(observer.strong_count(), 1, "buffered={buffered}, fails={fails}");
-            assert_eq!(reader.schema(), schema);
-            assert!(reader.next().is_none());
+    for fails in [false, true] {
+        let (batch, observer) = retained_result_batch();
+        let schema = batch.schema();
+        let inner = Box::new(RecordBatchIterator::new(
+            std::iter::from_fn(move || {
+                assert_eq!(batch.num_rows(), 1);
+                fails.then(|| Err(arrow_schema::ArrowError::ComputeError("failed".into())))
+            }),
+            schema.clone(),
+        ));
+        let mut reader = operation_reader(inner, cancellation().begin());
+        assert!(observer.strong_count() > 1);
+        let next = reader.next();
+        if fails {
+            assert_eq!(next.unwrap().unwrap_err().to_string(), "Compute error: failed");
+        } else {
+            assert!(next.is_none());
         }
+        assert_eq!(observer.strong_count(), 1, "fails={fails}");
+        assert_eq!(reader.schema(), schema);
+        assert!(reader.next().is_none());
     }
 }
 

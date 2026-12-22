@@ -23,9 +23,7 @@ use adbc_core::{CancelHandle, Connection};
 use arrow_array::RecordBatchReader;
 use arrow_schema::Schema;
 
-use crate::cancellation::{
-    Cancellation, Operation, OperationCancelHandle, buffered_operation_reader, operation_reader,
-};
+use crate::cancellation::{Cancellation, Operation, OperationCancelHandle, operation_reader};
 use crate::clients::ClientState;
 use crate::config::DatabaseConfig;
 use crate::connection::info::{MATERIALIZED_VIEW, SNAPSHOT, TABLE, info_reader, table_types_reader};
@@ -125,9 +123,9 @@ impl BigQueryConnection {
         &self,
         build: impl FnOnce(&Operation) -> Result<Box<dyn RecordBatchReader + Send>>,
     ) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
-        let operation = self.cancellation.begin();
+        let operation = self.cancellation.begin_concurrent();
         let reader = build(&operation)?;
-        Ok(buffered_operation_reader(reader, operation))
+        Ok(operation_reader(reader, operation))
     }
 }
 

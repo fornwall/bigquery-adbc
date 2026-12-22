@@ -293,7 +293,7 @@ fn exported_driver_cancels_connection_stream() {
 
     let mut info = connection.get_info(None).unwrap();
     cancellation.try_cancel().unwrap();
-    assert!(info.next().unwrap().is_ok());
+    assert!(info.next().unwrap().is_err());
     assert!(info.next().is_none());
     assert_eq!(cancellation.try_cancel().unwrap_err().status, Status::InvalidState);
 }

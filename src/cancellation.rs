@@ -63,7 +63,7 @@ impl Cancellation {
     /// Begins an operation that runs alongside every other operation on this object.
     ///
     /// adbc.h lets partitions be "fetched in parallel" from one connection, so a later call must
-    /// not cut a partition stream short. Cancel still ends them.
+    /// not cut a partition or metadata stream short. Cancel still ends them.
     pub(crate) fn begin_concurrent(self: &Arc<Self>) -> Operation {
         self.start(false)
     }
@@ -378,34 +378,16 @@ impl CancelFlag {
     }
 }
 
+/// Wraps every reader handed out, so that a cancel ends the stream with `ECANCELED`, as adbc.h
+/// requires, and the operation lasts as long as the stream.
 pub(crate) fn operation_reader(
     inner: Box<dyn RecordBatchReader + Send>,
     operation: Operation,
 ) -> Box<dyn RecordBatchReader + Send + 'static> {
-    tracked_operation_reader(inner, operation, true)
-}
-
-pub(crate) fn buffered_operation_reader(
-    inner: Box<dyn RecordBatchReader + Send>,
-    operation: Operation,
-) -> Box<dyn RecordBatchReader + Send + 'static> {
-    // ADBC lets cancellation leave an already-produced stream readable, so this reader keeps
-    // yielding but holds the operation until it is consumed or dropped. Readers that can do more
-    // remote work must use `operation_reader`.
-    tracked_operation_reader(inner, operation, false)
-}
-
-fn tracked_operation_reader(
-    inner: Box<dyn RecordBatchReader + Send>,
-    operation: Operation,
-    return_cancellation: bool,
-) -> Box<dyn RecordBatchReader + Send + 'static> {
-    let schema = inner.schema();
     Box::new(OperationReader {
+        schema: inner.schema(),
         inner: Some(inner),
         operation,
-        schema,
-        return_cancellation,
     })
 }
 
@@ -413,7 +395,6 @@ struct OperationReader {
     inner: Option<Box<dyn RecordBatchReader + Send>>,
     operation: Operation,
     schema: SchemaRef,
-    return_cancellation: bool,
 }
 
 impl OperationReader {
@@ -424,12 +405,8 @@ impl OperationReader {
         self.inner = None;
     }
 
-    /// Ends a cancellation-returning reader when its operation was cancelled, yielding the item
-    /// that reports the cancellation.
+    /// Ends the stream if its operation was cancelled, with the item that says so.
     fn cancellation_item(&mut self) -> Option<std::result::Result<RecordBatch, ArrowError>> {
-        if !self.return_cancellation {
-            return None;
-        }
         let source = self.operation.check().err()?;
         self.finish();
         Some(Err(ArrowError::ExternalError(Box::new(source))))
@@ -441,8 +418,8 @@ impl Iterator for OperationReader {
 
     fn next(&mut self) -> Option<Self::Item> {
         self.inner.as_ref()?;
-        // Every reader handed out passes here. In a `fork` child, nothing can feed or close a
-        // buffered reader's channel, and any other wait on the runtime would panic.
+        // In a `fork` child, nothing can feed or close a buffered reader's channel, and any other
+        // wait on the runtime would panic.
         if self.operation.orphaned() {
             let failure = invalid_state(INHERITED_ACROSS_FORK);
             return Some(Err(ArrowError::ExternalError(Box::new(failure))));

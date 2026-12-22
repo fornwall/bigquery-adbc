@@ -10,6 +10,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   to the list of options.
 - The dbt installer prints errors to standard error.
 - The license notices no longer list optional dependencies that the driver does not use.
+- Cancelling a connection ends its open metadata streams, such as an unread `GetObjects` result, with
+  `ECANCELED`, as ADBC specifies. They used to accept the cancel and stay readable.
 
 ## [0.9.0] - 2026-12-10
 
