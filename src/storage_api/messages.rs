@@ -72,9 +72,9 @@ struct ArrowSerializationOptions {
 #[derive(Clone, PartialEq, Message)]
 pub(crate) struct Timestamp {
     #[prost(int64, tag = "1")]
-    seconds: i64,
+    pub(super) seconds: i64,
     #[prost(int32, tag = "2")]
-    nanos: i32,
+    pub(super) nanos: i32,
 }
 
 impl CreateReadSessionRequest {
@@ -283,26 +283,30 @@ pub(crate) struct StorageError {
 }
 
 impl StorageError {
-    /// The name of its `StorageErrorCode`, or the number of one newer than this driver.
     pub(crate) fn code(&self) -> Cow<'static, str> {
-        const NAMES: [&str; 15] = [
-            "STORAGE_ERROR_CODE_UNSPECIFIED",
-            "TABLE_NOT_FOUND",
-            "STREAM_ALREADY_COMMITTED",
-            "STREAM_NOT_FOUND",
-            "INVALID_STREAM_TYPE",
-            "INVALID_STREAM_STATE",
-            "STREAM_FINALIZED",
-            "SCHEMA_MISMATCH_EXTRA_FIELDS",
-            "OFFSET_ALREADY_EXISTS",
-            "OFFSET_OUT_OF_RANGE",
-            "CMEK_NOT_PROVIDED",
-            "INVALID_CMEK_PROVIDED",
-            "CMEK_ENCRYPTION_ERROR",
-            "KMS_SERVICE_ERROR",
-            "KMS_PERMISSION_DENIED",
-        ];
-        let name = usize::try_from(self.code).ok().and_then(|code| NAMES.get(code));
-        name.map_or_else(|| self.code.to_string().into(), |name| (*name).into())
+        storage_error_code(self.code)
     }
+}
+
+/// The name of a `StorageErrorCode`, or the number of one newer than this driver.
+pub(super) fn storage_error_code(code: i32) -> Cow<'static, str> {
+    const NAMES: [&str; 15] = [
+        "STORAGE_ERROR_CODE_UNSPECIFIED",
+        "TABLE_NOT_FOUND",
+        "STREAM_ALREADY_COMMITTED",
+        "STREAM_NOT_FOUND",
+        "INVALID_STREAM_TYPE",
+        "INVALID_STREAM_STATE",
+        "STREAM_FINALIZED",
+        "SCHEMA_MISMATCH_EXTRA_FIELDS",
+        "OFFSET_ALREADY_EXISTS",
+        "OFFSET_OUT_OF_RANGE",
+        "CMEK_NOT_PROVIDED",
+        "INVALID_CMEK_PROVIDED",
+        "CMEK_ENCRYPTION_ERROR",
+        "KMS_SERVICE_ERROR",
+        "KMS_PERMISSION_DENIED",
+    ];
+    let name = usize::try_from(code).ok().and_then(|code| NAMES.get(code));
+    name.map_or_else(|| code.to_string().into(), |name| (*name).into())
 }

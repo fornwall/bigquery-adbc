@@ -1,7 +1,5 @@
 //! `google.rpc.Status`: the service's verdict on a call or an append, and its typed details.
 
-use std::collections::BTreeMap;
-
 use base64::Engine as _;
 use base64::alphabet::STANDARD;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
@@ -9,10 +7,10 @@ use bytes::Bytes;
 use google_cloud_gax::error::rpc::Code;
 use http::HeaderMap;
 use prost::Message;
-use serde::{Serialize, Serializer};
-use serde_json::Value as Json;
+use prost::encoding::{DecodeContext, WireType, decode_key, decode_varint, skip_field};
+use serde_json::{Map, Value as Json};
 
-use super::messages::StorageError;
+use super::messages::{StorageError, Timestamp, storage_error_code};
 
 /// gRPC sends binary metadata with or without base64 padding.
 const METADATA_BASE64: GeneralPurpose = GeneralPurpose::new(
@@ -77,31 +75,29 @@ impl Status {
         })
     }
 
-    /// The details of type `T`, whose full name is `name`.
-    fn details<T: Message + Default>(&self, name: &str) -> impl Iterator<Item = T> {
-        self.details
-            .iter()
-            .filter(move |detail| detail.type_name() == name)
-            .filter_map(|detail| T::decode(detail.value.clone()).ok())
-    }
-
     /// The Storage API's own code for the failure, which says more than `code`.
     pub(crate) fn storage_error(&self) -> Option<StorageError> {
-        self.details(STORAGE_ERROR).next()
+        let mut details = self.details.iter().filter(|detail| detail.type_name() == STORAGE_ERROR);
+        details.find_map(|detail| StorageError::decode(detail.value.clone()).ok())
     }
 
     /// Whether a `google.rpc.ErrorInfo` detail gives `reason`.
     pub(crate) fn has_reason(&self, reason: &str) -> bool {
-        self.details("google.rpc.ErrorInfo")
-            .any(|info: ErrorInfo| info.reason == reason)
+        self.details
+            .iter()
+            .filter(|detail| detail.type_name() == "google.rpc.ErrorInfo")
+            .any(|detail| {
+                detail
+                    .json()
+                    .is_some_and(|info| info.get("reason").is_some_and(|value| value == reason))
+            })
     }
 
     /// Each detail of a known type, as its type name and its ProtoJSON, `@type` included.
     pub(crate) fn json_details(&self) -> impl Iterator<Item = (String, Vec<u8>)> {
         self.details.iter().filter_map(|detail| {
             let mut json = detail.json()?;
-            json.as_object_mut()?
-                .insert("@type".to_owned(), detail.type_url.clone().into());
+            json.insert("@type".to_owned(), detail.type_url.clone().into());
             Some((detail.type_name().to_owned(), serde_json::to_vec(&json).ok()?))
         })
     }
@@ -115,222 +111,183 @@ impl Any {
             .map_or(self.type_url.as_str(), |(_, name)| name)
     }
 
-    fn json(&self) -> Option<Json> {
-        fn json<T: Message + Default + Serialize>(value: &Bytes) -> Option<Json> {
-            let mut json = serde_json::to_value(T::decode(value.clone()).ok()?).ok()?;
-            remove_defaults(&mut json);
-            Some(json)
-        }
-
-        match self.type_name() {
-            "google.rpc.ErrorInfo" => json::<ErrorInfo>(&self.value),
-            "google.rpc.RetryInfo" => json::<RetryInfo>(&self.value),
-            "google.rpc.DebugInfo" => json::<DebugInfo>(&self.value),
-            "google.rpc.QuotaFailure" => json::<QuotaFailure>(&self.value),
-            "google.rpc.PreconditionFailure" => json::<PreconditionFailure>(&self.value),
-            "google.rpc.BadRequest" => json::<BadRequest>(&self.value),
-            "google.rpc.RequestInfo" => json::<RequestInfo>(&self.value),
-            "google.rpc.ResourceInfo" => json::<ResourceInfo>(&self.value),
-            "google.rpc.Help" => json::<Help>(&self.value),
-            "google.rpc.LocalizedMessage" => json::<LocalizedMessage>(&self.value),
-            STORAGE_ERROR => {
-                let error = StorageError::decode(self.value.clone()).ok()?;
-                let mut json = serde_json::json!({
-                    "code": error.code(),
-                    "entity": error.entity,
-                    "errorMessage": error.error_message,
-                });
-                remove_defaults(&mut json);
-                Some(json)
-            }
-            _ => None,
-        }
-    }
-}
-
-/// ProtoJSON leaves out fields that have their default value.
-fn remove_defaults(json: &mut Json) {
-    match json {
-        Json::Object(fields) => {
-            fields.values_mut().for_each(remove_defaults);
-            fields.retain(|_, value| match value {
-                Json::Null => false,
-                Json::String(text) => !text.is_empty(),
-                Json::Array(values) => !values.is_empty(),
-                Json::Object(fields) => !fields.is_empty(),
-                _ => true,
-            });
-        }
-        Json::Array(values) => values.iter_mut().for_each(remove_defaults),
-        _ => {}
+    fn json(&self) -> Option<Map<String, Json>> {
+        let name = self.type_name();
+        let (_, fields) = DETAILS.iter().find(|(known, _)| *known == name)?;
+        message_json(self.value.clone(), fields)
     }
 }
 
 const STORAGE_ERROR: &str = "google.cloud.bigquery.storage.v1.StorageError";
 
-// The types of https://github.com/googleapis/googleapis/blob/master/google/rpc/error_details.proto
+/// A field's number, its name in ProtoJSON and its type.
+type Field = (u32, &'static str, Type);
 
-#[derive(Clone, PartialEq, Message, Serialize)]
-struct ErrorInfo {
-    #[prost(string, tag = "1")]
-    reason: String,
-    #[prost(string, tag = "2")]
-    domain: String,
-    #[prost(btree_map = "string, string", tag = "3")]
-    metadata: BTreeMap<String, String>,
+enum Type {
+    String,
+    Int64,
+    Duration,
+    StorageErrorCode,
+    /// A `map<string, string>`.
+    Map,
+    Message(&'static [Field]),
+    Repeated(&'static Self),
 }
 
-#[derive(Clone, PartialEq, Message, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct RetryInfo {
-    #[prost(message, optional, tag = "1")]
-    retry_delay: Option<Duration>,
-}
+/// The details to report: the types of [error_details.proto] and the Storage API's own.
+///
+/// [error_details.proto]: https://github.com/googleapis/googleapis/blob/master/google/rpc/error_details.proto
+const DETAILS: &[(&str, &[Field])] = &[
+    (
+        "google.rpc.ErrorInfo",
+        &[
+            (1, "reason", Type::String),
+            (2, "domain", Type::String),
+            (3, "metadata", Type::Map),
+        ],
+    ),
+    ("google.rpc.RetryInfo", &[(1, "retryDelay", Type::Duration)]),
+    (
+        "google.rpc.DebugInfo",
+        &[
+            (1, "stackEntries", Type::Repeated(&Type::String)),
+            (2, "detail", Type::String),
+        ],
+    ),
+    (
+        "google.rpc.QuotaFailure",
+        &[(
+            1,
+            "violations",
+            Type::Repeated(&Type::Message(&[
+                (1, "subject", Type::String),
+                (2, "description", Type::String),
+                (3, "apiService", Type::String),
+                (4, "quotaMetric", Type::String),
+                (5, "quotaId", Type::String),
+                (6, "quotaDimensions", Type::Map),
+                (7, "quotaValue", Type::Int64),
+                (8, "futureQuotaValue", Type::Int64),
+            ])),
+        )],
+    ),
+    (
+        "google.rpc.PreconditionFailure",
+        &[(
+            1,
+            "violations",
+            Type::Repeated(&Type::Message(&[
+                (1, "type", Type::String),
+                (2, "subject", Type::String),
+                (3, "description", Type::String),
+            ])),
+        )],
+    ),
+    (
+        "google.rpc.BadRequest",
+        &[(
+            1,
+            "fieldViolations",
+            Type::Repeated(&Type::Message(&[
+                (1, "field", Type::String),
+                (2, "description", Type::String),
+                (3, "reason", Type::String),
+                (4, "localizedMessage", Type::Message(LOCALIZED_MESSAGE)),
+            ])),
+        )],
+    ),
+    (
+        "google.rpc.RequestInfo",
+        &[(1, "requestId", Type::String), (2, "servingData", Type::String)],
+    ),
+    (
+        "google.rpc.ResourceInfo",
+        &[
+            (1, "resourceType", Type::String),
+            (2, "resourceName", Type::String),
+            (3, "owner", Type::String),
+            (4, "description", Type::String),
+        ],
+    ),
+    (
+        "google.rpc.Help",
+        &[(
+            1,
+            "links",
+            Type::Repeated(&Type::Message(&[
+                (1, "description", Type::String),
+                (2, "url", Type::String),
+            ])),
+        )],
+    ),
+    ("google.rpc.LocalizedMessage", LOCALIZED_MESSAGE),
+    (
+        STORAGE_ERROR,
+        &[
+            (1, "code", Type::StorageErrorCode),
+            (2, "entity", Type::String),
+            (3, "errorMessage", Type::String),
+        ],
+    ),
+];
 
-#[derive(Clone, PartialEq, Message)]
-struct Duration {
-    #[prost(int64, tag = "1")]
-    seconds: i64,
-    #[prost(int32, tag = "2")]
-    nanos: i32,
-}
+const LOCALIZED_MESSAGE: &[Field] = &[(1, "locale", Type::String), (2, "message", Type::String)];
 
-impl Serialize for Duration {
-    /// Such as `1.5s`.
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let sign = if self.seconds < 0 || self.nanos < 0 { "-" } else { "" };
-        let (seconds, nanos) = (self.seconds.unsigned_abs(), self.nanos.unsigned_abs());
-        let decimal = format!("{seconds}.{nanos:09}");
-        let decimal = decimal.trim_end_matches('0').trim_end_matches('.');
-        serializer.collect_str(&format_args!("{sign}{decimal}s"))
+/// The ProtoJSON of a message, or `None` if it does not decode. Unknown fields are left out.
+fn message_json(mut message: Bytes, fields: &[Field]) -> Option<Map<String, Json>> {
+    let mut json = Map::new();
+    while !message.is_empty() {
+        let (number, wire_type) = decode_key(&mut message).ok()?;
+        let Some((_, name, field)) = fields.iter().find(|field| field.0 == number) else {
+            skip_field(wire_type, number, &mut message, DecodeContext::default()).ok()?;
+            continue;
+        };
+        // The value itself, or the length of the bytes that hold it.
+        let value = decode_varint(&mut message).ok()?;
+        let content = match (field, wire_type) {
+            (Type::Int64 | Type::StorageErrorCode, WireType::Varint) => Bytes::new(),
+            (Type::Int64 | Type::StorageErrorCode, _) => return None,
+            (_, WireType::LengthDelimited) => {
+                let length = usize::try_from(value).ok().filter(|length| *length <= message.len())?;
+                message.split_to(length)
+            }
+            _ => return None,
+        };
+        let slot = json.entry(*name).or_insert(Json::Null);
+        match field {
+            Type::Map => {
+                let entry = message_json(content, &[(1, "key", Type::String), (2, "value", Type::String)])?;
+                let text = |name| entry.get(name).and_then(Json::as_str).unwrap_or_default();
+                slot[text("key")] = text("value").into();
+            }
+            Type::Repeated(element) => {
+                let element = value_json(value, content, element)?;
+                match slot {
+                    Json::Array(elements) => elements.push(element),
+                    _ => *slot = vec![element].into(),
+                }
+            }
+            field => *slot = value_json(value, content, field)?,
+        }
     }
+    Some(json)
 }
 
-#[derive(Clone, PartialEq, Message, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct DebugInfo {
-    #[prost(string, repeated, tag = "1")]
-    stack_entries: Vec<String>,
-    #[prost(string, tag = "2")]
-    detail: String,
-}
-
-#[derive(Clone, PartialEq, Message, Serialize)]
-struct QuotaFailure {
-    #[prost(message, repeated, tag = "1")]
-    violations: Vec<QuotaViolation>,
-}
-
-#[derive(Clone, PartialEq, Message, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct QuotaViolation {
-    #[prost(string, tag = "1")]
-    subject: String,
-    #[prost(string, tag = "2")]
-    description: String,
-    #[prost(string, tag = "3")]
-    api_service: String,
-    #[prost(string, tag = "4")]
-    quota_metric: String,
-    #[prost(string, tag = "5")]
-    quota_id: String,
-    #[prost(btree_map = "string, string", tag = "6")]
-    quota_dimensions: BTreeMap<String, String>,
-    #[prost(int64, tag = "7")]
-    #[serde(serialize_with = "int64")]
-    quota_value: i64,
-    #[prost(int64, optional, tag = "8")]
-    #[serde(serialize_with = "optional_int64")]
-    future_quota_value: Option<i64>,
-}
-
-/// ProtoJSON spells 64-bit integers as strings.
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde passes a reference")]
-fn int64<S: Serializer>(value: &i64, serializer: S) -> Result<S::Ok, S::Error> {
-    optional_int64(&Some(*value).filter(|value| *value != 0), serializer)
-}
-
-#[expect(clippy::ref_option, reason = "serde passes a reference")]
-fn optional_int64<S: Serializer>(value: &Option<i64>, serializer: S) -> Result<S::Ok, S::Error> {
-    value.map(|value| value.to_string()).serialize(serializer)
-}
-
-#[derive(Clone, PartialEq, Message, Serialize)]
-struct PreconditionFailure {
-    #[prost(message, repeated, tag = "1")]
-    violations: Vec<PreconditionViolation>,
-}
-
-#[derive(Clone, PartialEq, Message, Serialize)]
-struct PreconditionViolation {
-    #[prost(string, tag = "1")]
-    r#type: String,
-    #[prost(string, tag = "2")]
-    subject: String,
-    #[prost(string, tag = "3")]
-    description: String,
-}
-
-#[derive(Clone, PartialEq, Message, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct BadRequest {
-    #[prost(message, repeated, tag = "1")]
-    field_violations: Vec<FieldViolation>,
-}
-
-#[derive(Clone, PartialEq, Message, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct FieldViolation {
-    #[prost(string, tag = "1")]
-    field: String,
-    #[prost(string, tag = "2")]
-    description: String,
-    #[prost(string, tag = "3")]
-    reason: String,
-    #[prost(message, optional, tag = "4")]
-    localized_message: Option<LocalizedMessage>,
-}
-
-#[derive(Clone, PartialEq, Message, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct RequestInfo {
-    #[prost(string, tag = "1")]
-    request_id: String,
-    #[prost(string, tag = "2")]
-    serving_data: String,
-}
-
-#[derive(Clone, PartialEq, Message, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ResourceInfo {
-    #[prost(string, tag = "1")]
-    resource_type: String,
-    #[prost(string, tag = "2")]
-    resource_name: String,
-    #[prost(string, tag = "3")]
-    owner: String,
-    #[prost(string, tag = "4")]
-    description: String,
-}
-
-#[derive(Clone, PartialEq, Message, Serialize)]
-struct Help {
-    #[prost(message, repeated, tag = "1")]
-    links: Vec<Link>,
-}
-
-#[derive(Clone, PartialEq, Message, Serialize)]
-struct Link {
-    #[prost(string, tag = "1")]
-    description: String,
-    #[prost(string, tag = "2")]
-    url: String,
-}
-
-#[derive(Clone, PartialEq, Message, Serialize)]
-struct LocalizedMessage {
-    #[prost(string, tag = "1")]
-    locale: String,
-    #[prost(string, tag = "2")]
-    message: String,
+/// The ProtoJSON of one value: the number `value`, or what `content` holds.
+fn value_json(value: u64, content: Bytes, r#type: &Type) -> Option<Json> {
+    Some(match r#type {
+        Type::String => String::from_utf8(content.into()).ok()?.into(),
+        // ProtoJSON writes 64-bit integers as strings.
+        Type::Int64 => value.cast_signed().to_string().into(),
+        Type::StorageErrorCode => storage_error_code(i32::try_from(value).ok()?).into(),
+        Type::Message(fields) => message_json(content, fields)?.into(),
+        Type::Duration => {
+            // Such as `1.5s`. A `Timestamp` has the same fields.
+            let Timestamp { seconds, nanos } = Timestamp::decode(content).ok()?;
+            let sign = if seconds < 0 || nanos < 0 { "-" } else { "" };
+            let decimal = format!("{sign}{}.{:09}", seconds.unsigned_abs(), nanos.unsigned_abs());
+            format!("{}s", decimal.trim_end_matches('0').trim_end_matches('.')).into()
+        }
+        Type::Map | Type::Repeated(_) => return None,
+    })
 }

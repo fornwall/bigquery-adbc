@@ -437,6 +437,10 @@ fn status_details_are_rendered_as_proto_json() {
     pb::int64_field(&mut delay, 2, 500_000_000);
     let mut violation = text(&[(1, "project:p")]);
     pb::int64_field(&mut violation, 7, 100);
+    let mut field_violation = text(&[(1, "rows"), (9, "a field added later")]);
+    field_violation.extend(pb::message(4, &text(&[(1, "en"), (2, "bad")])));
+    let mut bad_request = pb::message(1, &field_violation);
+    bad_request.extend(pb::message(1, &text(&[(1, "schema")])));
     let mut storage = pb::int64_message(1, 3);
     storage.extend(text(&[(2, "streams/s"), (3, "gone")]));
 
@@ -447,6 +451,10 @@ fn status_details_are_rendered_as_proto_json() {
         ("google.rpc.QuotaFailure", pb::message(1, &violation)),
         ("example.Unknown", text(&[(1, "x")])),
         ("google.rpc.Help", vec![0xff]),
+        // A string field that holds a number, and a length beyond the end.
+        ("google.rpc.DebugInfo", pb::int64_message(2, 1)),
+        ("google.rpc.RequestInfo", vec![0x0a, 5, b'x']),
+        ("google.rpc.BadRequest", bad_request),
         ("google.cloud.bigquery.storage.v1.StorageError", storage),
     ] {
         status.extend(detail(name, &value));
@@ -469,6 +477,10 @@ fn status_details_are_rendered_as_proto_json() {
         (
             "google.rpc.QuotaFailure",
             r#""violations":[{"quotaValue":"100","subject":"project:p"}]"#,
+        ),
+        (
+            "google.rpc.BadRequest",
+            r#""fieldViolations":[{"field":"rows","localizedMessage":{"locale":"en","message":"bad"}},{"field":"schema"}]"#,
         ),
         (
             "google.cloud.bigquery.storage.v1.StorageError",
