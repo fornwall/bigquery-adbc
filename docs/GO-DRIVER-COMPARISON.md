@@ -41,7 +41,7 @@ Reasons to choose this driver:
 | Read credentials back from options | Keep them elsewhere. Reading a secret or an option that is not set returns `NOT_FOUND`, not an empty string. |
 | Use a Storage, OAuth or other endpoint outside Google | Set `bigquery.allow_untrusted_endpoint=true`. See [where credentials may be sent](AUTHENTICATION.md#where-credentials-may-be-sent). |
 | Use an emulator over HTTP | Write `http://` in the endpoint. A bare host means HTTPS here, but plaintext for a Storage host in the Go driver. |
-| Branch on error statuses | Check the [table below](#errors). Quota and rate limit errors are `IO` here and `INTERNAL` there. |
+| Branch on error statuses | Check the [table below](#errors). |
 | Rely on case-insensitive metadata filters | Match the case. |
 | Expect constraints when listing tables | Set `bigquery.get_objects.skip_table_metadata=false`. The default saves a request for each table. |
 | Run statements again with the same parameters | Bind them again, or the driver returns `INVALID_STATE`. The Go driver can reuse the last row after a bound `ExecuteUpdate`. |
@@ -210,7 +210,7 @@ The Go driver has none of these, so this compares with dbt's fork.
 | Topic | This driver | dbt's fork |
 | --- | --- | --- |
 | Python model timeout | One deadline covers submission and waiting. Zero means no limit. | Zero fails at once. For notebooks, the time starts again after creation. |
-| Cancelling a Python model | Asks Dataproc or Vertex AI to cancel the work | Leaves the work running, and a notebook wait does not react |
+| Cancelling a Python model | Asks the service to stop the work, which Vertex AI cannot do once the notebook runs | Leaves the work running, and a notebook wait does not react |
 | Notebook operations | Must belong to their execution job | Polls whatever precedes `/operations/` |
 | Identity of a notebook | [A known service account](DBT.md#python-models), or else the template's. An impersonation target comes before the credentials. | The account or user that Google names for the token. With JSON credentials it is their `client_email`, even when impersonating. |
 | Location of seeds and table copies | The destination dataset's | Left to BigQuery |

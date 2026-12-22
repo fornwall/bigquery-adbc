@@ -26,18 +26,9 @@ uv run --directory integration/dbt --locked benchmark.py --existing
 
 [benchmark.py](../integration/dbt/benchmark.py) uses 50,000 rows, eight threads and three rounds,
 and alternates the order of the drivers. Each sample is a new dbt process. The time does not include
-creating the datasets. The script requires every expected job, and none answered from the cache.
-
-| Option | Meaning |
-| --- | --- |
-| `--existing` | Create the tables before timing |
-| `--mode` | Drivers to time: `both` (Foundry's and this one), `local`, `foundry` or `canonical` |
-| `--rounds`, `--models`, `--rows`, `--threads` | Size of the workload |
-| `--dbt-archive` | Use a dbt that is already built |
-| `--local-library` | Use another build of this driver |
-
-`DBT_BIGQUERY_LOCATION` selects the location. The samples and dbt's artifacts are written to
-`integration/dbt/logs/performance/`.
+creating the datasets. `--help` lists the options, which select the drivers and the size of the
+workload, and `DBT_BIGQUERY_LOCATION` selects the location. The samples and dbt's artifacts are
+written to `integration/dbt/logs/performance/`.
 
 ## First page
 
@@ -67,20 +58,11 @@ and bold marks what the smaller page makes slower.
 
 A page of 1,000 rows from `jobs.query` would also be faster for large results, but 2,000 mixed rows
 would take 1.88 s instead of 0.55 s: BigQuery has to create a job for a result that does not fit in
-the answer.
+the answer. With Storage Read turned off, the smaller first page costs one more request, which took
+up to 0.7 s.
 
-With Storage Read turned off, the smaller first page costs one more request:
-
-| Rows | Columns | Existing job, 100,000 | Existing job, 1,000 | `jobs.query`, 100,000 | `jobs.query`, 10,000 |
-| ---: | --- | ---: | ---: | ---: | ---: |
-| 10,001 | integer | 0.66 | **1.08** | 0.47 | **1.06** |
-| 10,001 | mixed | 2.04 | **2.54** | 2.55 | **3.00** |
-| 50,000 | integer | 1.21 | **1.56** | 1.13 | **1.66** |
-| 50,000 | mixed | 9.05 | **9.71** | 9.89 | 9.78 |
-
-Each time is the median of eight runs that alternated between the sizes, in the `US` location. The
-machine has 32 threads and was busy with other work: the load average was about 60 for the existing
-jobs in the first table, and between 5 and 25 for the rest.
+Each time is the median of eight runs that alternated between the sizes, in the `US` location, on a
+machine with 32 threads that was busy with other work.
 
 To repeat it, build the driver with other page sizes in [query/request.rs](../src/query/request.rs)
 and alternate between the builds. For `jobs.query`, execute the statement with
@@ -112,8 +94,8 @@ A closed database passes its HTTP connections on to the next one that the same d
 The second row is the median of four runs with eleven databases each. Both were measured on Linux
 x86-64.
 
-To repeat the measurement without reuse, change `pooled_rest_client` in
-[rest/client.rs](../src/rest/client.rs) so that it always creates a new pool. For each build, run:
+To repeat the measurement without reuse, change `RestClient::new` in
+[rest/client.rs](../src/rest/client.rs) so that it always builds a new pool. For each build, run:
 
 ```sh
 cargo test --locked --release --lib --no-run

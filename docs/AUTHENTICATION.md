@@ -26,8 +26,7 @@ over REST.
 
 Python's `connect` has the keywords `project`, `dataset`, `location` and `credentials_file`, and
 takes all other [options](OPTIONS.md#database-options) in `db_kwargs`. A [URI](#connection-uris) can
-replace the keywords. Setting the same thing twice raises `ValueError`: a keyword together with a
-URI or with its own option in `db_kwargs`, or two URIs.
+replace the keywords. Setting the same thing twice raises `ValueError`.
 
 ## Project, dataset and location
 
@@ -98,8 +97,7 @@ expect. A file can be at most 1 MiB.
 ### User OAuth
 
 `user_authentication` exchanges a refresh token for access tokens, using the OAuth client the token
-was issued to. All three options are required. `bigquery.auth.access_token_endpoint` overrides the
-token service, which is `https://oauth2.googleapis.com/token`.
+was issued to. All three options are required.
 
 ### Workload identity federation
 
@@ -149,11 +147,10 @@ connection = dbapi.connect(
 )
 ```
 
-`bigquery.impersonate.delegates` lists intermediate service accounts, separated by commas.
-`bigquery.impersonate.lifetime` sets the token's lifetime as a duration such as `30m` or `1h30m`.
-The default is one hour. Up to 12 hours are possible if the organization policy
-`constraints/iam.allowServiceAccountCredentialLifetimeExtension` permits it. Both options require a
-target principal. The driver renews the token when it expires.
+[Other options](OPTIONS.md#impersonation) name intermediate service accounts and set the token's
+lifetime, and require a target principal. A lifetime of more than an hour needs the organization
+policy `constraints/iam.allowServiceAccountCredentialLifetimeExtension`. The driver renews the token
+when it expires.
 
 ## Quota project
 
@@ -270,15 +267,15 @@ unencrypted.
 
 - Do not let untrusted users choose `bigquery.endpoint`. Whoever sets it can receive the
   credentials.
-- Endpoints take a host and optional port, without a path. No destination may contain user
-  information (`user@host`) or a fragment, and hosts must be ASCII, with internationalized names in
-  Punycode. This holds even when untrusted endpoints are allowed.
+- Endpoints take a host and optional port, without a path. No destination in the table may contain
+  user information (`user@host`) or a fragment, and hosts must be ASCII, with internationalized names
+  in Punycode. This holds even when untrusted endpoints are allowed.
 - With option-configured impersonation, a credential document's `universe_domain` must be
   `googleapis.com` unless untrusted endpoints are allowed.
-- A credential document's `credential_source` names the identity provider and may use any host. If
-  the document came from a URI, the source may not run an executable, and a file source must be a
-  regular file of at most 1 MiB. The credential file itself must be a regular file too. These file
-  rules stay in force when untrusted endpoints are allowed.
+- A credential document's `credential_source` names the identity provider, and its host is not
+  checked. If the document came from a URI, the source may not run an executable, and a file source
+  must be a regular file of at most 1 MiB. The credential file itself must be a regular file too.
+  These file rules stay in force when untrusted endpoints are allowed.
 - ADC comes from the machine's own configuration and is trusted as it is.
 - The driver refuses redirects on its own REST, Storage and identity provider requests. Google's
   authentication library follows them during OAuth and STS exchanges, so for those the rules above
@@ -295,8 +292,7 @@ can stay open for 90 seconds after the database is closed.
 
 ## Credentials in errors and options
 
-Options that hold secrets are write-only: reading one returns `NOT_FOUND`. These are
-`bigquery.auth.credentials`, `.client_secret`, `.refresh_token`, `.access_token`, and
-`external_account`'s `request_url` and `request_data`. Error messages name the option at fault and
-leave out secrets and the paths of credential files. They can quote other settings, such as the host
-of a destination that the driver refused or the scopes that Google refused.
+[Options](OPTIONS.md#authentication) marked as secret cannot be read back. Error messages name the
+option at fault and leave out secrets and the paths of credential files. They can quote other
+settings, such as the host of a destination that the driver refused or the scopes that Google
+refused.

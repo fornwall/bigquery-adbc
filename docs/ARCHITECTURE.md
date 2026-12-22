@@ -33,17 +33,18 @@ objects of a driver share runs the asynchronous part, and each call waits for it
    operation. [parameters](../src/parameters.rs) turns a row of Arrow values into query parameters.
 3. **Transaction.** With autocommit off, [transaction.rs](../src/transaction.rs) begins a
    transaction if none is open, and supplies the session that the query must run in.
-4. **Request.** [query/request.rs](../src/query/request.rs) chooses between `jobs.query` and
-   `jobs.insert` and assigns the ID that makes retries safe.
-5. **Execution.** [query/execute.rs](../src/query/execute.rs) runs the request, and is the only
-   place that runs a query a second time. First,
-   [rest/jobs/submission.rs](../src/rest/jobs/submission.rs) sends the request, repeats it after a
-   network failure and looks for the job if the answer was lost. Then
-   [query/wait.rs](../src/query/wait.rs) waits for the job to finish.
+4. **Request.** [query/request.rs](../src/query/request.rs) plans the query from the connection's
+   settings and the statement's options, chooses between `jobs.query` and `jobs.insert`, and assigns
+   the ID that makes retries safe.
+5. **Execution.** [query/execute.rs](../src/query/execute.rs) runs the plan, and is the only place
+   that runs a query a second time. [rest/jobs/submission.rs](../src/rest/jobs/submission.rs) submits
+   the job and looks for it if the answer was lost. [query/wait.rs](../src/query/wait.rs) waits for
+   it to finish.
 6. **Choosing a reader.** [query/reader.rs](../src/query/reader.rs) uses the first page if it holds
    the whole result. Otherwise it tries Storage Read, and falls back to REST pages, which
    [query/rest_reader.rs](../src/query/rest_reader.rs) fetches.
-7. **Decoding.** [rows](../src/rows) converts JSON rows to Arrow.
+7. **Decoding.** For REST, [rows/rest.rs](../src/rows/rest.rs) scans the JSON rows and
+   [rows/values.rs](../src/rows/values.rs) converts them to Arrow, one column at a time.
    [storage_read.rs](../src/storage_read.rs) receives Arrow messages, which
    [arrow_ipc_bigquery](../src/arrow_ipc_bigquery.rs) decodes. Both produce the schema that
    [types/schema.rs](../src/types/schema.rs) derives from BigQuery's table schema.
@@ -56,6 +57,10 @@ which learns of the job once BigQuery is known to have it. A cancellation stops 
 the operation and asks BigQuery to cancel the job. A submission that is already on its way finishes
 in the background first.
 
+Every REST request, also those of ingests and dbt operations, goes through `RestClient::call` in
+[rest/retry.rs](../src/rest/retry.rs). It sends the request, repeats it if that is safe, and
+classifies the failure.
+
 ## The life of an ingest
 
 1. [ingest.rs](../src/ingest.rs) finds the target table and converts the Arrow schema to a BigQuery
@@ -65,7 +70,8 @@ in the background first.
    batch with rows is checked completely. Only then is a table created or replaced, so that an
    unusable configuration or invalid data does not cost the old rows.
 3. [ingest/normalize](../src/ingest/normalize.rs) converts the data to the types that Storage Write
-   accepts and checks the values. It works on one piece at a time, to save memory.
+   accepts and checks the values, with one kernel for each Arrow layout. It works on one piece at a
+   time, to save memory.
 4. [ingest/write](../src/ingest/write.rs) encodes each piece as an Arrow message that fits a request
    and appends it to a *pending* stream, whose rows are invisible. Appends are repeated at their
    offset after a failure.
@@ -76,26 +82,27 @@ in the background first.
 
 | To change | Look in |
 | --- | --- |
-| An option's name, aliases or values | [options](../src/options.rs). The Python enums are [generated](../src/python_options.rs) from it. |
+| An option's name, aliases, type or documentation | [options/keys.rs](../src/options/keys.rs), and [options/values.rs](../src/options/values.rs) for its values. The Python enums are [generated](../src/python_options.rs) from them. |
 | What setting an option does | `options.rs` under [driver](../src/driver), [connection](../src/connection) and [statement](../src/statement) |
 | URI parsing | [driver/uri.rs](../src/driver/uri.rs) |
 | Credentials and impersonation | [config/credentials.rs](../src/config/credentials.rs), with ADC and JSON documents in [config/document.rs](../src/config/document.rs) |
 | Token requests and their errors | [config/exchange.rs](../src/config/exchange.rs), with the messages in [error/credentials.rs](../src/error/credentials.rs) |
 | Which hosts may receive credentials | [config/endpoints.rs](../src/config/endpoints.rs) |
-| HTTP connections and proxies | [rest/client.rs](../src/rest/client.rs), and [clients.rs](../src/clients.rs) for sharing them |
+| REST connections, proxies, time limits and response sizes | [rest/client.rs](../src/rest/client.rs), and [clients.rs](../src/clients.rs) for sharing clients |
+| What a REST request sends, and whether it may be repeated | [rest/request.rs](../src/rest/request.rs) |
+| Retries, their delays and every waiting time | [rest/retry.rs](../src/rest/retry.rs) |
 | The gRPC client for Storage Read and Storage Write | [storage_api](../src/storage_api.rs) |
-| Timeouts and retries of a REST request | [rest/request.rs](../src/rest/request.rs), [rest/retry.rs](../src/rest/retry.rs) |
 | The status and text of an error | [error](../src/error.rs), with the mapping in [error/status.rs](../src/error/status.rs) |
 | Type mappings and casts | [types](../src/types.rs) |
-| `GetObjects`, `GetTableSchema`, `GetStatistics`, `GetInfo` | [connection](../src/connection.rs), with the requests in [rest/metadata.rs](../src/rest/metadata.rs) |
+| `GetObjects` and `GetStatistics` | [connection/table_metadata.rs](../src/connection/table_metadata.rs) walks the datasets and tables. [objects.rs](../src/connection/objects.rs) and [statistics.rs](../src/connection/statistics.rs) turn what it found into Arrow. |
+| `GetTableSchema` and `GetInfo` | [connection/table_schema.rs](../src/connection/table_schema.rs) and [connection/info.rs](../src/connection/info.rs) |
 | Commit, rollback and autocommit | [transaction.rs](../src/transaction.rs) |
 | Partition descriptors | [query/partition.rs](../src/query/partition.rs) |
 | Result metadata and statistics | [query/response.rs](../src/query/response.rs) |
-| Seeds, table copies, Python models and other dbt operations | [dbt](../src/dbt.rs) |
+| Seeds, table copies, Python models and other dbt operations | [dbt](../src/dbt.rs). [statement/operations.rs](../src/statement/operations.rs) decides which one a statement runs. |
 | C handles, locking and `fork` | [ffi/handle.rs](../src/ffi/handle.rs) |
 | Checks on Arrow data from C | [ffi/import.rs](../src/ffi/import.rs) |
 | Logging | [diag.rs](../src/diag.rs) |
-| The Python package | [python/src](../python/src) |
 
 ## Rules the code keeps
 
@@ -110,7 +117,4 @@ in the background first.
 ## Tests
 
 Unit tests and tests against a mock server are next to the code they cover, in `tests.rs` files and
-`tests` directories. [tests/bigquery](../tests/bigquery) runs against BigQuery.
-[integration](../integration) runs other projects' test suites and clients against the C library,
-and [fuzz](../fuzz) feeds malformed data to the decoders. [Contributing](../CONTRIBUTING.md)
-explains how to run them.
+`tests` directories. [Contributing](../CONTRIBUTING.md) lists the other suites and how to run them.

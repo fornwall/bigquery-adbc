@@ -25,9 +25,10 @@ cursor.adbc_statement.set_options(**{StatementOptions.QUERY_JOB_TIMEOUT: 60_000}
 - Integers can be set as an integer or a decimal string. C programs read them with the
   `GetOptionInt` functions.
 - An empty string clears an optional text value. `{}` also clears a JSON object.
-- Reading an option that is not set and has no default returns `NOT_FOUND`. So does reading a
-  secret.
-- An unknown key, or a key set on the wrong kind of object, returns `NOT_IMPLEMENTED`.
+- Setting an unknown key, or a key of another kind of object, returns `NOT_IMPLEMENTED`. The error
+  suggests a similar name if there is one.
+- Reading such a key returns `NOT_FOUND`. So does reading a secret, or an option that is not set and
+  has no default.
 
 ## Database options
 
@@ -113,15 +114,15 @@ endpoint reads back with its scheme, in lowercase and without a default port.
 
 A change of catalog or schema also reaches statements that already exist, unless they set their own.
 
-These control the [metadata calls](METADATA.md). The two `skip` options can also be set on the
-database, as the default for its connections.
+These control the [metadata calls](METADATA.md). The last two can also be set on the database, as the
+default for its connections.
 
 | Option | Meaning | Default |
 | --- | --- | --- |
 | `bigquery.get_objects.skip_table_metadata` | Leave constraints out at table depth, which saves a request per table | `true` |
 | `bigquery.get_objects.disable_wildcards` | Take `GetObjects` filters as exact names | `false` |
 | `bigquery.skip_hidden_datasets` | Leave out [datasets that start with an underscore](METADATA.md#hidden-datasets) | `false` |
-| `bigquery.skip_query_result_tables` | Leave out cached query results | `false` |
+| `bigquery.skip_query_result_tables` | Leave out [cached query results](METADATA.md#hidden-datasets) | `false` |
 
 These can be set on a connection, as the default for new statements, or on a statement:
 

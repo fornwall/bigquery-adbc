@@ -77,11 +77,10 @@ writes timestamped lines to standard error, which Jupyter shows in the kernel's 
 
 | Level | Adds |
 | --- | --- |
-| `warn` | Fallbacks from Storage Read to REST, refused credentials that could not be loaded again, and failed metadata reads, cancellations and cleanup |
+| `warn` or `info` | Fallbacks from Storage Read to REST, sessions that BigQuery ended, and failures that no call returns, such as of a cancellation, of cleanup or of loading refused credentials again |
 | `debug` | How results are read, and every retry |
 
-`error` and `info` are accepted, but no message uses them. Case does not matter. Logging is off by
-default.
+`error` shows nothing. Case does not matter. Logging is off by default.
 
 In Google Cloud's audit logs, requests appear with the user agent `bigquery-adbc/<version>`. Text in
 `bigquery.user_agent`, such as `my-app/1.0`, is added to it.

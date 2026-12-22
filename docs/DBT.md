@@ -133,7 +133,7 @@ contains `404 Not Found:` or `notFound:`, which the adapter looks for.
 
 The driver uploads the file as a load job with one header row, and values may contain line breaks if
 they are quoted. By default, the table is created if needed and must be empty, or the operation
-returns `ALREADY_EXISTS`. Seeds are separate from ADBC's [bulk ingest](INGEST.md).
+returns `ALREADY_EXISTS`.
 
 If BigQuery refuses the upload for a temporary reason, or no data was sent, the driver starts it
 again with the same job ID. If the outcome is unclear, it looks the job up.
@@ -141,8 +141,9 @@ again with the same job ID. If the outcome is unclear, it looks the job up.
 ### Python models
 
 `adbc.bigquery.dataproc.pooling_timeout` limits submission, waiting and retries together, in
-seconds, for Dataproc and Vertex AI. Zero means no limit. If the response to a submission is lost,
-cancelling can leave the work running.
+seconds, for Dataproc and Vertex AI. Zero means no limit. When the time is up, or you cancel, the
+driver asks the service to stop the work. A notebook that already runs cannot be stopped, nor can
+work whose submission got no answer. The error says if the work may still be running.
 
 A BigQuery DataFrames notebook needs a batch ID, and either a template ID or an existing `ONE_CLICK`
 runtime template. It runs as the first of these that is known: the service account set for

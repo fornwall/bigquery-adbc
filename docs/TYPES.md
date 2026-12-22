@@ -66,12 +66,14 @@ losing its types.
 
 ### Decimals
 
-`NUMERIC` holds up to 29 digits before the decimal point and 9 after it. `BIGNUMERIC` holds up to 38
-of each. The driver picks the smaller type that fits the Arrow type's precision and scale, whatever
-its width in bits. `BIGQUERY:type` overrides the choice. Values must fit the precision the Arrow
-type declares. A negative scale is converted exactly to scale zero.
+`NUMERIC` holds up to 29 digits before the decimal point and 9 after it. `BIGNUMERIC` holds 38 of
+each, and values up to about 5.8 × 10³⁸. The driver picks the smaller type that fits the Arrow
+type's precision and scale, whatever its width in bits. `BIGQUERY:type` overrides the choice. A
+negative scale is converted exactly to scale zero.
 
-Appending to a table uses the [column's own type](INGEST.md#appending-to-an-existing-table) instead.
+Values must fit the precision that the Arrow type declares, but `Decimal256(76, 38)` takes everything
+that `BIGNUMERIC` holds. An append goes by the
+[column's own type](INGEST.md#appending-to-an-existing-table) instead.
 
 ## Field metadata
 
