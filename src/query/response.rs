@@ -6,8 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use adbc_core::error::Result;
 use arrow_schema::{Schema, SchemaRef};
 use bytes::Bytes;
-use serde::Deserialize;
-use serde::de::IgnoredAny;
+use serde_json::value::RawValue;
 use tokio::sync::Semaphore;
 
 use crate::cancellation::Operation;
@@ -15,7 +14,7 @@ use crate::error::{driver_defect, invalid_data};
 use crate::metadata::{self, legacy};
 use crate::pipeline::conversion_permit;
 use crate::rest::jobs::JobReference;
-use crate::rest::json::{decode_json, optional_json_int};
+use crate::rest::json::{decode_message, messages};
 use crate::rest::model::{ErrorProto, JobStatus, QueryParameter, TableReference, TableSchema};
 use crate::rows::{RestRows, take_rows};
 use crate::runtime::run_bounded_result_work;
@@ -26,48 +25,39 @@ use super::request::ResultMode;
 /// Small response envelopes can be decoded without handing work to the blocking pool.
 pub(super) const INLINE_RESULT_BYTES: usize = 4 * 1024;
 
-/// What BigQuery has said about a query so far, with its first page of rows.
-///
-/// Decodes the answers of `jobs.query` and `jobs.getQueryResults`. Neither they nor the job's
-/// resource report everything, so [`Self::absorb`] and [`Self::absorb_job`] combine them.
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub(super) struct QueryResponse {
-    pub(super) schema: Option<TableSchema>,
-    pub(super) job_reference: Option<JobReference>,
-    pub(super) query_id: String,
-    pub(super) location: String,
-    #[serde(deserialize_with = "optional_json_int")]
-    pub(super) total_rows: Option<u64>,
-    /// Empty when no further page follows.
-    pub(super) page_token: String,
-    #[serde(skip)]
-    pub(super) rows: Vec<RestRows>,
-    #[serde(deserialize_with = "optional_json_int")]
-    pub(super) total_bytes_processed: Option<i64>,
-    #[serde(deserialize_with = "optional_json_int")]
-    pub(super) total_bytes_billed: Option<i64>,
-    #[serde(deserialize_with = "optional_json_int")]
-    pub(super) total_slot_ms: Option<i64>,
-    pub(super) job_complete: bool,
-    pub(super) errors: Vec<ErrorProto>,
-    #[serde(deserialize_with = "optional_json_int")]
-    pub(super) num_dml_affected_rows: Option<i64>,
-    pub(super) session_info: Option<SessionInfo>,
-    pub(super) statement_type: String,
-    #[serde(skip)]
-    pub(super) undeclared_query_parameters: Option<Vec<QueryParameter>>,
-    /// BigQuery refused to return a page of the result because a row exceeds its 20 MiB response
-    /// limit, so only Storage Read can return the rows.
-    #[serde(skip)]
-    pub(super) rows_exceed_rest: bool,
-    /// The job completed through `jobs.getQueryResults`, which reports neither its billed bytes
-    /// nor its slot time, so a result that reports them describes the job.
-    #[serde(skip)]
-    pub(super) completed_by_poll: bool,
-    /// The finished job's resource, if it was received.
-    #[serde(skip)]
-    pub(super) job: Option<JobResponse>,
+messages! {
+    /// What BigQuery has said about a query so far, with its first page of rows.
+    ///
+    /// Decodes the answers of `jobs.query` and `jobs.getQueryResults`. Neither they nor the job's
+    /// resource report everything, so [`Self::absorb`] and [`Self::absorb_job`] combine them.
+    #[derive(Debug, Default)]
+    pub(super) struct QueryResponse {
+        "schema" => schema: Option<TableSchema>,
+        "jobReference" => job_reference: Option<JobReference>,
+        "queryId" => query_id: String,
+        "location" => location: String,
+        "totalRows" => total_rows: Option<u64>,
+        /// Empty when no further page follows.
+        "pageToken" => page_token: String,
+        rows: Vec<RestRows>,
+        "totalBytesProcessed" => total_bytes_processed: Option<i64>,
+        "totalBytesBilled" => total_bytes_billed: Option<i64>,
+        "totalSlotMs" => total_slot_ms: Option<i64>,
+        "jobComplete" => job_complete: bool,
+        "errors" => errors: Vec<ErrorProto>,
+        "numDmlAffectedRows" => num_dml_affected_rows: Option<i64>,
+        "sessionInfo" => session_info: SessionInfo,
+        "statementType" => statement_type: String,
+        undeclared_query_parameters: Option<Vec<QueryParameter>>,
+        /// BigQuery refused to return a page of the result because a row exceeds its 20 MiB
+        /// response limit, so only Storage Read can return the rows.
+        rows_exceed_rest: bool,
+        /// The job completed through `jobs.getQueryResults`, which reports neither its billed
+        /// bytes nor its slot time, so a result that reports them describes the job.
+        completed_by_poll: bool,
+        /// The finished job's resource, if it was received.
+        job: Option<JobResponse>,
+    }
 }
 
 impl QueryResponse {
@@ -75,7 +65,7 @@ impl QueryResponse {
         let (rows, rest) =
             take_rows(body).map_err(|malformed| invalid_data(format!("failed to decode {what}: {malformed}")))?;
         // A failure is reported at its position in the whole response.
-        let response: Self = decode_json(&rest, what).or_else(|_| decode_json(body, what))?;
+        let response: Self = decode_message(&rest, what).or_else(|_| decode_message(body, what))?;
         Ok(Self { rows, ..response })
     }
 
@@ -144,32 +134,31 @@ impl QueryResponse {
     /// session, which `jobs.getQueryResults` does not carry.
     pub(super) fn absorb_job(&mut self, mut job: JobResponse) {
         let finished = job.is_done() || self.job_complete;
-        if let Some(statistics) = job.statistics.as_mut() {
-            if statistics.session_info.as_ref().is_some_and(SessionInfo::is_named) {
-                self.session_info = statistics.session_info.take();
+        let statistics = &mut job.statistics;
+        if !statistics.session_info.session_id.is_empty() {
+            self.session_info = std::mem::take(&mut statistics.session_info);
+        }
+        if finished {
+            update(&mut self.total_bytes_processed, statistics.total_bytes_processed);
+            update(&mut self.total_slot_ms, statistics.total_slot_ms);
+        }
+        if let Some(query) = &mut statistics.query {
+            if !query.statement_type.is_empty() {
+                self.statement_type.clone_from(&query.statement_type);
             }
             if finished {
-                update(&mut self.total_bytes_processed, statistics.total_bytes_processed);
-                update(&mut self.total_slot_ms, statistics.total_slot_ms);
-            }
-            if let Some(query) = statistics.query.as_mut() {
-                if !query.statement_type.is_empty() {
-                    self.statement_type.clone_from(&query.statement_type);
-                }
-                if finished {
-                    update(&mut self.schema, query.schema.take());
-                    update(&mut self.total_bytes_processed, query.total_bytes_processed);
-                    update(&mut self.total_bytes_billed, query.total_bytes_billed);
-                    update(&mut self.total_slot_ms, query.total_slot_ms);
-                    update(&mut self.num_dml_affected_rows, query.num_dml_affected_rows);
-                    update(
-                        &mut self.undeclared_query_parameters,
-                        query.undeclared_query_parameters.take(),
-                    );
-                    // BigQuery omits this list when a dry run finds no parameters. Only missing
-                    // query statistics mean parameter discovery is unavailable.
-                    self.undeclared_query_parameters.get_or_insert_default();
-                }
+                update(&mut self.schema, query.schema.take());
+                update(&mut self.total_bytes_processed, query.total_bytes_processed);
+                update(&mut self.total_bytes_billed, query.total_bytes_billed);
+                update(&mut self.total_slot_ms, query.total_slot_ms);
+                update(&mut self.num_dml_affected_rows, query.num_dml_affected_rows);
+                update(
+                    &mut self.undeclared_query_parameters,
+                    query.undeclared_query_parameters.take(),
+                );
+                // BigQuery omits this list when a dry run finds no parameters. Only missing
+                // query statistics mean parameter discovery is unavailable.
+                self.undeclared_query_parameters.get_or_insert_default();
             }
         }
         if finished {
@@ -178,8 +167,7 @@ impl QueryResponse {
     }
 
     pub(super) fn session_id(&self) -> Option<&str> {
-        let session = self.session_info.as_ref().filter(|session| session.is_named())?;
-        Some(&session.session_id)
+        Some(self.session_info.session_id.as_str()).filter(|id| !id.is_empty())
     }
 
     /// The result's Arrow schema. Only a `SELECT` must have one; the result of any other statement
@@ -274,114 +262,90 @@ pub(super) async fn decode_response(
     Ok(response)
 }
 
-/// A query job's resource, as `jobs.insert`, `jobs.get` and `jobs.list` return it. Load and copy jobs read
-/// their own projection, `crate::dbt::jobs::LoadOrCopyJob`.
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub(super) struct JobResponse {
-    pub(super) job_reference: Option<JobReference>,
-    pub(super) configuration: Option<JobConfiguration>,
-    pub(super) statistics: Option<JobStatistics>,
-    pub(super) status: Option<JobStatus>,
+messages! {
+    /// A query job's resource, as `jobs.insert`, `jobs.get` and `jobs.list` return it. Load and copy
+    /// jobs read their own projection, `crate::dbt::jobs::LoadOrCopyJob`.
+    #[derive(Debug, Default)]
+    pub(super) struct JobResponse {
+        "jobReference" => job_reference: Option<JobReference>,
+        "configuration" => configuration: JobConfiguration,
+        "statistics" => statistics: JobStatistics,
+        "status" => status: JobStatus,
+    }
 }
 
 impl JobResponse {
     pub(super) fn is_done(&self) -> bool {
-        self.status.as_ref().is_some_and(JobStatus::is_done)
+        self.status.is_done()
     }
 
     /// The job resource's processed-byte count. Query-specific statistics win when both levels
     /// are present, as in [`QueryResponse::absorb_job`].
     pub(super) fn total_bytes_processed(&self) -> Option<i64> {
-        self.statistics.as_ref().and_then(|statistics| {
-            statistics
-                .query
-                .as_ref()
-                .and_then(|query| query.total_bytes_processed)
-                .or(statistics.total_bytes_processed)
-        })
+        let query = self.statistics.query.as_ref();
+        query
+            .and_then(|query| query.total_bytes_processed)
+            .or(self.statistics.total_bytes_processed)
     }
 
     /// See [`JobStatus::take_terminal_errors`].
     pub(super) fn take_terminal_errors(&mut self) -> Option<Vec<ErrorProto>> {
-        self.status.as_mut()?.take_terminal_errors()
+        self.status.take_terminal_errors()
     }
 
     /// The `statementType` this job resource names, empty where it carries no query
     /// statistics. It distinguishes a single statement from a multi-statement script.
     pub(super) fn statement_type(&self) -> &str {
-        self.statistics
-            .as_ref()
-            .and_then(|statistics| statistics.query.as_ref())
-            .map_or("", |query| query.statement_type.as_str())
+        self.statistics.query.as_ref().map_or("", |query| &query.statement_type)
     }
 
     pub(super) fn destination_table(&self) -> Option<&TableReference> {
-        self.configuration
-            .as_ref()
-            .and_then(|configuration| configuration.query.as_ref())
-            .and_then(|query| query.destination_table.as_ref())
+        self.configuration.query.destination_table.as_ref()
     }
 
     /// When the job finished, which every `DONE` job reports, to the millisecond.
     pub(super) fn end_time(&self) -> Option<SystemTime> {
-        let millis = u64::try_from(self.statistics.as_ref()?.end_time?).ok()?;
+        let millis = u64::try_from(self.statistics.end_time?).ok()?;
         UNIX_EPOCH.checked_add(Duration::from_millis(millis))
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub(super) struct JobConfiguration {
-    pub(super) query: Option<JobQueryConfiguration>,
-}
+messages! {
+    #[derive(Debug, Default)]
+    pub(super) struct JobConfiguration {
+        "query" => query: JobQueryConfiguration,
+    }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub(super) struct JobQueryConfiguration {
-    pub(super) destination_table: Option<TableReference>,
-}
+    #[derive(Debug, Default)]
+    pub(super) struct JobQueryConfiguration {
+        "destinationTable" => destination_table: Option<TableReference>,
+    }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub(super) struct JobStatistics {
-    #[serde(deserialize_with = "optional_json_int")]
-    end_time: Option<i64>,
-    #[serde(deserialize_with = "optional_json_int")]
-    total_bytes_processed: Option<i64>,
-    #[serde(deserialize_with = "optional_json_int")]
-    total_slot_ms: Option<i64>,
-    pub(super) query: Option<QueryStatistics>,
-    session_info: Option<SessionInfo>,
-    /// Present on a statement of a script that ran inside a transaction.
-    pub(super) transaction_info: Option<IgnoredAny>,
-}
+    #[derive(Debug, Default)]
+    pub(super) struct JobStatistics {
+        "endTime" => end_time: Option<i64>,
+        "totalBytesProcessed" => total_bytes_processed: Option<i64>,
+        "totalSlotMs" => total_slot_ms: Option<i64>,
+        "query" => query: Option<QueryStatistics>,
+        "sessionInfo" => session_info: SessionInfo,
+        /// Present on a statement of a script that ran inside a transaction.
+        "transactionInfo" => transaction_info: Option<Box<RawValue>>,
+    }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub(super) struct QueryStatistics {
-    #[serde(deserialize_with = "optional_json_int")]
-    total_bytes_processed: Option<i64>,
-    #[serde(deserialize_with = "optional_json_int")]
-    total_bytes_billed: Option<i64>,
-    #[serde(deserialize_with = "optional_json_int")]
-    total_slot_ms: Option<i64>,
-    #[serde(deserialize_with = "optional_json_int")]
-    num_dml_affected_rows: Option<i64>,
-    pub(super) statement_type: String,
-    pub(super) schema: Option<TableSchema>,
-    pub(super) undeclared_query_parameters: Option<Vec<QueryParameter>>,
-}
+    #[derive(Debug, Default)]
+    pub(super) struct QueryStatistics {
+        "totalBytesProcessed" => total_bytes_processed: Option<i64>,
+        "totalBytesBilled" => total_bytes_billed: Option<i64>,
+        "totalSlotMs" => total_slot_ms: Option<i64>,
+        "numDmlAffectedRows" => num_dml_affected_rows: Option<i64>,
+        "statementType" => statement_type: String,
+        "schema" => schema: Option<TableSchema>,
+        "undeclaredQueryParameters" => undeclared_query_parameters: Option<Vec<QueryParameter>>,
+    }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub(super) struct SessionInfo {
-    session_id: String,
-}
-
-impl SessionInfo {
-    fn is_named(&self) -> bool {
-        !self.session_id.is_empty()
+    #[derive(Debug, Default)]
+    pub(super) struct SessionInfo {
+        "sessionId" => session_id: String,
     }
 }
 

@@ -13,7 +13,7 @@ use tokio::time::Instant;
 use crate::diag::diag;
 use crate::error::{failure_reason, invalid_data, query_error, with_job_link};
 use crate::rest::jobs::{JobReference, QueryResultsRead};
-use crate::rest::json::decode_json;
+use crate::rest::json::decode_message;
 use crate::rest::retry::retryable_failure;
 
 use super::execute::{Execution, JobFailure, QueryFailure};
@@ -222,7 +222,7 @@ impl Execution<'_> {
     async fn fetch_job(self, reference: &JobReference, what: &str) -> Result<JobResponse> {
         const RESPONSE: &str = "the BigQuery jobs.get response";
         let body = self.client.poll_job(self.operation, reference, what).await?;
-        let mut job: JobResponse = decode_json(&body, RESPONSE)?;
+        let mut job: JobResponse = decode_message(&body, RESPONSE)?;
         let reference = reference.confirm(job.job_reference.as_ref(), RESPONSE)?;
         self.operation.register_job(&reference, job.is_done())?;
         job.job_reference = Some(reference);

@@ -11,7 +11,7 @@
 use serde::Serialize;
 use serde_json::Value as JsonValue;
 
-use crate::rest::json::{Decoded, FromJson, Json, JsonInt, messages};
+use crate::rest::json::{JsonInt, messages};
 
 /// Job settings accepted by `jobs.query` and by the query, load and copy configurations in
 /// `jobs.insert`. Borrowed so building a request does not copy labels or the reservation name.
@@ -144,8 +144,9 @@ messages! {
         #[serde(skip_serializing_if = "Option::is_none")]
         "parameterType" => parameter_type: Option<QueryParameterType>,
         /// The parameter value. An `Option` because an empty value is SQL `NULL` and must be sent.
+        /// Not read, because BigQuery returns only the undeclared parameters of a dry run.
         #[serde(skip_serializing_if = "Option::is_none")]
-        "parameterValue" => parameter_value: Option<QueryParameterValue>,
+        parameter_value: Option<QueryParameterValue>,
     }
 
     /// The type of one query parameter, recursive through `ARRAY`, `STRUCT` and `RANGE`.
@@ -191,13 +192,6 @@ pub(crate) struct QueryParameterValue {
     pub(crate) struct_values: std::collections::HashMap<String, Self>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) range_value: Option<Box<RangeValue>>,
-}
-
-/// The only parameters BigQuery returns are the undeclared ones of a dry run, which have no value.
-impl FromJson for QueryParameterValue {
-    fn from_json(_: &mut dyn Json<'_>) -> Decoded<Self> {
-        Ok(Self::default())
-    }
 }
 
 /// The two bounds of a `RANGE` parameter value; an absent bound is unbounded.

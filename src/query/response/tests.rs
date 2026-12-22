@@ -1,7 +1,6 @@
 use adbc_core::error::Status;
 
 use super::*;
-use crate::rest::json::decode_json;
 use crate::test_support::errors::assert_message_omits;
 use serde_json::json;
 
@@ -49,7 +48,7 @@ fn a_poll_keeps_what_it_omits() {
 
 #[test]
 fn a_job_response_reads_what_the_driver_uses() {
-    let response = decode_json::<JobResponse>(
+    let response = decode_message::<JobResponse>(
         br#"{
             "jobReference":{"projectId":"p","jobId":"j","location":"us"},
             "configuration":{"dryRun":true,"query":{"destinationTable":{"projectId":"p","datasetId":"d","tableId":"t"}}},
@@ -130,7 +129,7 @@ fn terminal_errors_lead_with_the_error_result() {
     ] {
         status["state"] = json!("DONE");
         let body = serde_json::to_vec(&json!({"status": status})).unwrap();
-        let mut response = decode_json::<JobResponse>(&body, "job response").unwrap();
+        let mut response = decode_message::<JobResponse>(&body, "job response").unwrap();
         let errors = response.take_terminal_errors();
         let reasons = errors
             .as_ref()
@@ -172,7 +171,7 @@ fn omitted_parameters_are_empty_only_with_statistics() {
             ..QueryResponse::default()
         };
         for job in &jobs {
-            complete.absorb_job(decode_json(job.as_bytes(), "parameter discovery").unwrap());
+            complete.absorb_job(decode_message(job.as_bytes(), "parameter discovery").unwrap());
         }
         let parameters = complete.undeclared_query_parameters.as_ref().map(Vec::len);
         assert_eq!(parameters, expected, "{jobs:?}");

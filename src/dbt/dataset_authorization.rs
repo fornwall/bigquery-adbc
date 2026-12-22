@@ -14,7 +14,7 @@ use crate::identifiers::{ProjectIdentifier, validate_dataset_id};
 use crate::options::BigQueryStatementOption;
 use crate::query::QualifiedTableName;
 use crate::rest::client::RestClient;
-use crate::rest::json::{encode_failure, encode_json};
+use crate::rest::json::{decode_message, encode_failure, encode_json, messages};
 use crate::rest::metadata::{DatasetId, TableId};
 use crate::rest::model::TableReference;
 use crate::rest::retry::retryable_failure;
@@ -176,17 +176,17 @@ struct AccessList<'a> {
     access: &'a [Box<serde_json::value::RawValue>],
 }
 
-/// The table one existing access entry authorizes, or `None` when it authorizes something else.
-///
-/// Only `view` is decoded; the raw entry is what is sent back.
-fn authorized_view(entry: &serde_json::value::RawValue) -> Option<TableReference> {
-    #[derive(serde::Deserialize)]
-    struct Entry {
-        #[serde(default)]
-        view: Option<TableReference>,
+messages! {
+    /// What is read of an existing access entry. The raw entry is what is sent back.
+    #[derive(Default)]
+    struct ExistingEntry {
+        "view" => view: Option<TableReference>,
     }
+}
 
-    serde_json::from_slice::<Entry>(entry.get().as_bytes()).ok()?.view
+/// The table one existing access entry authorizes, or `None` when it authorizes something else.
+fn authorized_view(entry: &serde_json::value::RawValue) -> Option<TableReference> {
+    decode_message::<ExistingEntry>(entry.get().as_bytes(), "").ok()?.view
 }
 
 /// Checks `{"[[project.]dataset.]view": [{"project": ..., "dataset": ...}, ...]}`, where a view may

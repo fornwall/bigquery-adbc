@@ -9,7 +9,9 @@ use arrow_schema::{ArrowError, SchemaRef};
 
 use crate::arrow_ipc_bigquery::{decompress_buffer, reader, writer};
 use crate::cancellation::CancelFlag;
+use crate::rest::json::decode_message;
 use crate::rows::{RestRows, read_rows, rest_rows_to_record_batch};
+use crate::types::schema::convert_schema;
 
 pub use crate::query::benchmark::{QueryRequestFixture, QueryResultFixture, QueryResultInput};
 
@@ -35,8 +37,8 @@ pub fn ipc_encode_batch(batch: &RecordBatch) -> Result<Vec<u8>, ArrowError> {
 
 /// Converts the JSON `schema` of a REST result.
 pub fn rest_schema(schema: &[u8]) -> Result<SchemaRef, String> {
-    let schema = serde_json::from_slice(schema).map_err(|source| source.to_string())?;
-    crate::types::schema::convert_schema(&schema).map_err(|source| source.message)
+    let schema = decode_message(schema, "the schema").and_then(|schema| convert_schema(&schema));
+    schema.map_err(|source| source.message)
 }
 
 /// The decoded rows of a REST result page, in batches.

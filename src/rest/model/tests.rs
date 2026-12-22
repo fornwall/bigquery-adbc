@@ -1,6 +1,7 @@
 //! Round-trip tests for the driver's own REST message shapes.
 
 use super::*;
+use crate::rest::json::decode_message;
 use crate::test_support::schema::{decimal, field, field_mode, record, table_schema};
 
 /// The exact JSON is the `tables.insert` and `tables.patch` contract: defaulted fields are
@@ -40,7 +41,7 @@ fn a_schema_omits_its_defaulted_fields() {
 #[test]
 fn unknown_column_properties_round_trip() {
     let body = r#"{"fields":[{"name":"c","type":"STRING","collation":"und:ci","roundingMode":"ROUND_HALF_EVEN","defaultValueExpression":"'x'","timestampPrecision":"12","dataPolicies":[{"name":"p"}],"dataPolicyList":{"dataPolicies":[]},"dataGovernanceTagsInfo":{"tags":[]},"foreignTypeDefinition":"d","generatedColumn":{"expression":"1"},"somethingNew":{"a":1}}],"foreignTypeInfo":{"typeSystem":"HIVE"},"newTop":1}"#;
-    let mut schema: TableSchema = serde_json::from_str(body).unwrap();
+    let mut schema: TableSchema = decode_message(body.as_bytes(), "it").unwrap();
     // What `persist_docs` does between the get and the patch.
     schema.fields[0].description = Some("Documented.".to_owned());
     let mut expected = serde_json::from_str::<serde_json::Value>(body).unwrap();
@@ -71,9 +72,10 @@ fn a_null_parameter_has_an_empty_value() {
 /// with `timestampPrecision` spelled as a decimal string.
 #[test]
 fn inferred_parameter_types_decode_from_a_response() {
-    let parameters: Vec<QueryParameter> = serde_json::from_str(
-        r#"[{"name":"t","parameterType":{"type":"TIMESTAMP","timestampPrecision":"12"}},
+    let parameters: Vec<QueryParameter> = decode_message(
+        br#"[{"name":"t","parameterType":{"type":"TIMESTAMP","timestampPrecision":"12"}},
             {"parameterType":{"type":"ARRAY","arrayType":{"type":"STRING"}},"parameterValue":null}]"#,
+        "it",
     )
     .unwrap();
     assert_eq!(parameters[0].name, "t");

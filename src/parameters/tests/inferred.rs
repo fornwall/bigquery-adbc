@@ -1,9 +1,10 @@
 //! The Arrow schema of the parameters a dry run infers.
 
 use super::*;
+use crate::rest::json::decode_message;
 
 fn inferred_schema(parameters: &serde_json::Value) -> adbc_core::error::Result<Schema> {
-    let parameters: Vec<QueryParameter> = serde_json::from_str(&parameters.to_string()).unwrap();
+    let parameters: Vec<QueryParameter> = decode_message(parameters.to_string().as_bytes(), "it").unwrap();
     parameter_schema(&parameters)
 }
 

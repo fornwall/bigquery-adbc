@@ -6,12 +6,13 @@
 //! apply to its partitions as to its `ExecuteQuery` results, whichever connection reads them.
 
 use adbc_core::error::Result;
+use serde_json::value::RawValue;
 
 use crate::error::invalid_argument;
 use crate::identifiers::{ProjectIdentifier, is_dot_segment};
 use crate::pipeline::QueryResultOptions;
 use crate::rest::jobs::JobReference;
-use crate::rest::json::encode_failure;
+use crate::rest::json::{decode_json, decode_message, encode_failure};
 
 /// The prefix of every partition descriptor, before its JSON. Its last byte is the format version,
 /// so a descriptor in another layout is refused rather than misread.
@@ -28,8 +29,9 @@ pub(super) fn decode_partition(partition: &[u8]) -> Result<(JobReference, QueryR
     let body = partition
         .strip_prefix(PARTITION_MAGIC)
         .ok_or_else(|| invalid_partition("invalid header"))?;
-    let (reference, options): (JobReference, QueryResultOptions) =
-        serde_json::from_slice(body).map_err(|_| invalid_partition("damaged contents"))?;
+    let damaged = |_| invalid_partition("damaged contents");
+    let (reference, options): (&RawValue, QueryResultOptions) = decode_json(body, "").map_err(damaged)?;
+    let reference: JobReference = decode_message(reference.get().as_bytes(), "").map_err(damaged)?;
     // Percent-encoding leaves dots intact, and the HTTP URL parser resolves dot segments.
     if reference.job_id.is_empty() || is_dot_segment(&reference.job_id) {
         return Err(invalid_partition("job ID must not be empty, \".\" or \"..\""));

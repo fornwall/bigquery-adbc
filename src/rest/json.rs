@@ -283,14 +283,14 @@ pub(crate) fn read<T: FromJson>(field: &mut T, json: &mut dyn Json<'_>) -> Decod
     Ok(())
 }
 
-/// Defines the messages of a response, giving each field's name in JSON. A field that is absent
-/// keeps its default. Other fields are ignored, or kept in the map named after `..`. The fields
-/// are `pub(crate)`.
+/// Defines the messages of a response, giving each field's name in JSON, if it is read. A field
+/// that is absent keeps its default. Other fields are ignored, or kept in the map named after `..`.
+/// The fields are `pub(crate)`.
 macro_rules! messages {
     ($(
         $(#[$attribute:meta])*
         $visibility:vis struct $message:ident {
-            $($(#[$field_attribute:meta])* $($name:literal)|+ => $field:ident: $type:ty,)*
+            $($(#[$field_attribute:meta])* $($($name:literal)|+ =>)? $field:ident: $type:ty,)*
             $(..$others:ident)?
         }
     )*) => {$(
@@ -305,7 +305,7 @@ macro_rules! messages {
                 let mut message = Self::default();
                 json.fields(&mut |name, value| {
                     match name {
-                        $($($name)|+ => return $crate::rest::json::read(&mut message.$field, value),)*
+                        $($($($name)|+ => return $crate::rest::json::read(&mut message.$field, value),)?)*
                         _ => {}
                     }
                     $(
@@ -317,28 +317,9 @@ macro_rules! messages {
                 Ok(message)
             }
         }
-
-        /// For the types that serde derives.
-        impl<'de> serde::Deserialize<'de> for $message {
-            fn deserialize<D: serde::Deserializer<'de>>(json: D) -> std::result::Result<Self, D::Error> {
-                $crate::rest::json::FromJson::from_json(&mut Some(json)).map_err(serde::de::Error::custom)
-            }
-        }
     )*};
 }
 pub(crate) use messages;
-
-/// A 64-bit integer field for `deserialize_with`.
-pub(crate) fn optional_json_int<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: FromJson,
-{
-    let json = Option::<serde_json::Value>::deserialize(deserializer)?.map(|json| json.to_string());
-    json.map(|json| T::from_json(&mut Some(&mut serde_json::Deserializer::from_str(&json))))
-        .transpose()
-        .map_err(serde::de::Error::custom)
-}
 
 /// Writes a 64-bit integer as a string, as the REST API does.
 #[derive(Clone, Copy, Debug)]

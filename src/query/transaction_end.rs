@@ -10,14 +10,13 @@
 //! the driver's commit or rollback then ends.
 
 use adbc_core::error::{Result, Status};
-use serde::Deserialize;
 
 use crate::cancellation::Operation;
 use crate::diag::diag;
 use crate::error::{job_name, with_job_link};
 use crate::rest::client::RestClient;
 use crate::rest::jobs::JobReference;
-use crate::rest::json::decode_json;
+use crate::rest::json::{decode_message, messages};
 
 use super::response::{JobResponse, QueryResponse};
 
@@ -71,7 +70,7 @@ async fn script_ended_transaction(
     let children = client
         .latest_child_job(operation, script)
         .await
-        .and_then(|body| decode_json::<ChildJobs>(&body, "the BigQuery jobs.list response"));
+        .and_then(|body| decode_message::<ChildJobs>(&body, "the BigQuery jobs.list response"));
     match children {
         Ok(children) => Ok(children.jobs.first().and_then(child_ended_transaction)),
         Err(failure) if failure.status == Status::Cancelled => Err(with_job_link(failure, Some(script))),
@@ -88,11 +87,12 @@ async fn script_ended_transaction(
     }
 }
 
-/// A `jobs.list` page, newest job first.
-#[derive(Deserialize)]
-struct ChildJobs {
-    #[serde(default)]
-    jobs: Vec<JobResponse>,
+messages! {
+    /// A `jobs.list` page, newest job first.
+    #[derive(Default)]
+    struct ChildJobs {
+        "jobs" => jobs: Vec<JobResponse>,
+    }
 }
 
 /// Whether the newest statement of a script left no transaction active; `None` means unknown.
@@ -100,7 +100,7 @@ fn child_ended_transaction(child: &JobResponse) -> Option<bool> {
     match child.statement_type() {
         "" => None,
         "COMMIT_TRANSACTION" | "ROLLBACK_TRANSACTION" => Some(true),
-        _ => Some(child.statistics.as_ref()?.transaction_info.is_none()),
+        _ => Some(child.statistics.transaction_info.is_none()),
     }
 }
 

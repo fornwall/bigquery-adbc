@@ -14,7 +14,7 @@ use crate::options::BigQueryStatementOption;
 use crate::parameters::QueryParameters;
 use crate::rest::client::RestClient;
 use crate::rest::jobs::{JobReference, QueryAnswer};
-use crate::rest::json::decode_json;
+use crate::rest::json::decode_message;
 use crate::rest::model::ErrorProto;
 use crate::transaction::{execution_session, no_active_transaction, session_expired};
 
@@ -336,7 +336,7 @@ impl<'a> Execution<'a> {
             let (reference, body) = self.client.insert_job(self.operation, request, "query").await?;
             (Some(reference), body)
         };
-        let mut job: JobResponse = decode_json(&body, "the BigQuery jobs.insert response")
+        let mut job: JobResponse = decode_message(&body, "the BigQuery jobs.insert response")
             .map_err(|failure| with_job_link(failure, reference.as_ref()))?;
         if let Some(reference) = &reference {
             self.operation
