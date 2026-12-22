@@ -57,9 +57,7 @@ impl BigQueryConnection {
         }
         let catalog = ProjectIdentifier::from_option("adbc.connection.catalog", project_id)?;
         if let Some(project_id) = &catalog {
-            let probe = self
-                .rest_client()?
-                .list_datasets(Some(operation), project_id, 1, "", true);
+            let probe = self.rest_client()?.list_datasets(operation, project_id, 1, "", true);
             self.context.runtime.block_on(probe).map_err(|source| {
                 source.into_error(&format!("failed to validate the current BigQuery catalog {project_id}"))
             })?;
@@ -93,7 +91,7 @@ impl BigQueryConnection {
                 project_id,
                 dataset_id: &dataset_id,
             };
-            let probe = self.rest_client()?.get_dataset(Some(operation), dataset);
+            let probe = self.rest_client()?.get_dataset(operation, dataset);
             self.context.runtime.block_on(probe).map_err(|source| {
                 source.into_error(&format!("failed to validate the current BigQuery schema {dataset}"))
             })?;

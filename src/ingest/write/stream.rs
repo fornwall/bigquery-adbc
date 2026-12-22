@@ -11,7 +11,7 @@ use adbc_core::error::{Error, Result};
 use bytes::Bytes;
 use google_cloud_gax::error::rpc::Code;
 
-use crate::cancellation::{self, Operation};
+use crate::cancellation::Operation;
 use crate::diag::diag;
 use crate::error::{driver_defect, invalid_data, rpc_error, summarize_errors};
 use crate::rest::retry::Schedule;
@@ -264,7 +264,7 @@ async fn await_visibility(operation: &Operation, table_path: &str, waits: &mut u
          (wait {waits} of {})",
         VISIBILITY_ATTEMPTS - 1
     );
-    cancellation::sleep(Some(operation), delay).await?;
+    operation.sleep(delay).await?;
     Ok(true)
 }
 

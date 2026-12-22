@@ -10,7 +10,7 @@ use super::csv_seed::LoadConfiguration;
 use super::lro::PollBackoff;
 use super::statement::Run;
 use super::table_copy::CopyConfiguration;
-use crate::cancellation::{Operation, register_job};
+use crate::cancellation::Operation;
 use crate::error::{invalid_data, job_error, job_name, with_job_link, with_remedy};
 use crate::options::BigQueryDatabaseOption;
 use crate::query::{QualifiedTableName, StatementQueryOptions};
@@ -60,7 +60,7 @@ fn dataset_location(run: &Run<'_>, destination: &QualifiedTableName) -> Result<A
     let key = destination.dataset_key();
     let location = context
         .state
-        .find_dataset_location(&context.runtime, Some(run.operation), &key);
+        .find_dataset_location(&context.runtime, run.operation, &key);
     context.runtime.block_on(location).map_err(|failure| {
         let failure = failure.into_error(&format!(
             "failed to find the location of BigQuery dataset {dataset} for the {} job",
@@ -167,12 +167,12 @@ pub(super) async fn wait_for_submitted(
     let (job, reference) = match decode_resolved_job(body, requested, what) {
         Ok(resolved) => resolved,
         Err(failure) => {
-            let recovered = client.recover_job(Some(operation), requested, what, failure).await?;
+            let recovered = client.recover_job(operation, requested, what, failure).await?;
             decode_resolved_job(&recovered, requested, what).map_err(|failure| may_still_run(failure, requested))?
         }
     };
     // Retain the canonical identity before polling or a later cancellation addresses it.
-    register_job(Some(operation), &reference, false)?;
+    operation.register_job(&reference, false)?;
     let mut job = Box::pin(wait_for_job(client, operation, &reference, job, what))
         .await
         .map_err(|failure| with_job_link(failure, Some(&reference)))?;
@@ -204,15 +204,15 @@ async fn wait_for_job(
     what: &str,
 ) -> Result<LoadOrCopyJob> {
     let mut backoff = PollBackoff::new(Duration::from_millis(100), Duration::from_secs(1), 0);
-    let mut outage = client.wait_outage(Some(operation));
+    let mut outage = client.wait_outage(operation);
     loop {
         if job.status.as_ref().is_some_and(JobStatus::is_done) {
-            register_job(Some(operation), reference, true)?;
+            operation.register_job(reference, true)?;
             return Ok(job);
         }
         backoff.pause(operation, Duration::ZERO).await?;
         let started = tokio::time::Instant::now();
-        match client.poll_job(Some(operation), reference, what).await {
+        match client.poll_job(operation, reference, what).await {
             Ok(body) => {
                 outage.end();
                 job = decode_polled_job(&body, reference, what)?;

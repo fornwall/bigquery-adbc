@@ -9,7 +9,7 @@ use adbc_core::CancelHandle as _;
 use serde_json::json;
 
 use super::*;
-use crate::cancellation::{Cancellation, OperationCancelHandle, register_job};
+use crate::cancellation::{Cancellation, OperationCancelHandle, UNCANCELLABLE};
 use crate::query::ExecutionProgress;
 use crate::query::StatementQueryOptions;
 use crate::query::execute::tests::{plan, plan_at, run};
@@ -32,7 +32,7 @@ fn poll_through(
     runtime: &SharedRuntime,
     client: &RestClient,
     results: ResultMode,
-    operation: Option<&Operation>,
+    operation: &Operation,
     progress: &ExecutionProgress,
 ) -> (Outcome, QueryResponse) {
     let execution = Execution {
@@ -56,7 +56,13 @@ fn poll(responses: Vec<(u16, serde_json::Value)>) -> Polled {
 fn poll_in(results: ResultMode, responses: Vec<(u16, serde_json::Value)>) -> Polled {
     let (endpoint, requests) = capture_requests(responses);
     let (runtime, client) = job_client(&endpoint);
-    let (outcome, complete) = poll_through(&runtime, &client, results, None, &ExecutionProgress::default());
+    let (outcome, complete) = poll_through(
+        &runtime,
+        &client,
+        results,
+        &UNCANCELLABLE,
+        &ExecutionProgress::default(),
+    );
     (outcome, requests.join().unwrap(), complete)
 }
 
@@ -123,11 +129,11 @@ fn verified_terminal_jobs_are_not_cancelled_again() {
         let (runtime, client) = job_client(&endpoint);
         let (cancellation, operation) = operation_at(&runtime, &endpoint);
         let reference = JobReference::new("project", None, "polled-job".to_owned());
-        register_job(Some(&operation), &reference, false).unwrap();
+        operation.register_job(&reference, false).unwrap();
         let execution = Execution {
             runtime: &runtime,
             client: &client,
-            operation: Some(&operation),
+            operation: &operation,
             progress: &ExecutionProgress::default(),
             what: "test",
         };
@@ -317,7 +323,7 @@ fn a_job_finished_without_a_read_publishes_its_cost() {
     }))));
     let (runtime, client) = job_client(&endpoint);
     let progress = ExecutionProgress::default();
-    let (outcome, _) = poll_through(&runtime, &client, ResultMode::Metadata, None, &progress);
+    let (outcome, _) = poll_through(&runtime, &client, ResultMode::Metadata, &UNCANCELLABLE, &progress);
 
     assert!(outcome.is_ok());
     assert_eq!((progress.current(), progress.maximum()), (42.0, 42.0));
@@ -327,7 +333,7 @@ fn a_job_finished_without_a_read_publishes_its_cost() {
 /// A cancellable operation on the fixture job, whose cancellation reaches `endpoint`.
 fn tracked_job(runtime: &SharedRuntime, endpoint: &str) -> (Arc<Cancellation>, Operation) {
     let (cancellation, operation) = operation_at(runtime, endpoint);
-    register_job(Some(&operation), &reference(), false).unwrap();
+    operation.register_job(&reference(), false).unwrap();
     (cancellation, operation)
 }
 
@@ -367,7 +373,7 @@ fn a_wait_outlasts_failed_requests() {
             &runtime,
             &client,
             ResultMode::Rows,
-            Some(&operation),
+            &operation,
             &ExecutionProgress::default(),
         );
 
@@ -418,7 +424,7 @@ fn an_abandoned_wait_says_the_job_may_still_run() {
         &runtime,
         &client,
         ResultMode::Rows,
-        Some(&operation),
+        &operation,
         &ExecutionProgress::default(),
     );
 

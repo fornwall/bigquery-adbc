@@ -22,7 +22,7 @@ fn submit_query(runtime: &SharedRuntime, client: &RestClient, operation: &Operat
     let execution = Execution {
         runtime,
         client,
-        operation: Some(operation),
+        operation,
         progress: &ExecutionProgress::default(),
         what: "test",
     };
@@ -142,8 +142,7 @@ fn a_cancelled_query_cancels_the_job_it_created() {
     });
 
     let plan = plan(StatementQueryOptions::default());
-    let failure =
-        complete_reporting(&runtime, &client, plan, Some(&operation), &ExecutionProgress::default()).unwrap_err();
+    let failure = complete_reporting(&runtime, &client, plan, &operation, &ExecutionProgress::default()).unwrap_err();
     drop(decode_permit);
     operation.finish();
     cancel.join().unwrap();

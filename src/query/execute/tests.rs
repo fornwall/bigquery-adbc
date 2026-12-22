@@ -11,7 +11,7 @@ use http::HeaderMap;
 use serde_json::json;
 
 use super::*;
-use crate::cancellation::{Cancellation, OperationCancelHandle};
+use crate::cancellation::{Cancellation, OperationCancelHandle, UNCANCELLABLE};
 use crate::clients::ClientState;
 use crate::config::ServiceEndpointKind;
 use crate::identifiers::ProjectIdentifier;
@@ -70,14 +70,14 @@ fn job_id(plan: &QueryPlan) -> &str {
 }
 
 fn complete(runtime: &SharedRuntime, client: &RestClient, plan: QueryPlan) -> Result<QueryResponse> {
-    complete_reporting(runtime, client, plan, None, &ExecutionProgress::default())
+    complete_reporting(runtime, client, plan, &UNCANCELLABLE, &ExecutionProgress::default())
 }
 
 fn complete_reporting(
     runtime: &SharedRuntime,
     client: &RestClient,
     mut plan: QueryPlan,
-    operation: Option<&Operation>,
+    operation: &Operation,
     progress: &ExecutionProgress,
 ) -> Result<QueryResponse> {
     let execution = Execution {

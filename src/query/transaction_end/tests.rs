@@ -2,7 +2,7 @@ use adbc_core::CancelHandle as _;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::cancellation::{Cancellation, OperationCancelHandle};
+use crate::cancellation::{Cancellation, OperationCancelHandle, UNCANCELLABLE};
 use crate::clients::ClientState;
 use crate::config::ServiceEndpointKind;
 use crate::runtime::new_runtime;
@@ -31,7 +31,11 @@ fn child(statement_type: &str, in_transaction: bool) -> Value {
 fn decide(metadata: &QueryResponse, responses: Vec<(u16, Value)>) -> (Result<Option<bool>>, usize) {
     let (endpoint, captured) = capture_requests(responses);
     let runtime = new_runtime().unwrap();
-    let decision = runtime.block_on(ended_transaction(&RestClient::for_test(&endpoint), None, metadata));
+    let decision = runtime.block_on(ended_transaction(
+        &RestClient::for_test(&endpoint),
+        &UNCANCELLABLE,
+        metadata,
+    ));
     (decision, captured.join().unwrap().len())
 }
 
@@ -128,7 +132,7 @@ fn a_cancelled_listing_reports_the_cancellation() {
     let failure = runtime
         .block_on(ended_transaction(
             &RestClient::for_test(UNREACHABLE_ENDPOINT),
-            Some(&operation),
+            &operation,
             &metadata("SCRIPT", true),
         ))
         .unwrap_err();

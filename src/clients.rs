@@ -158,7 +158,7 @@ impl ClientState {
     pub(crate) async fn find_dataset_location(
         &self,
         runtime: &SharedRuntime,
-        operation: Option<&Operation>,
+        operation: &Operation,
         dataset: &DatasetKey,
     ) -> std::result::Result<Arc<str>, MetadataError> {
         if let Some(location) = self.dataset_location(dataset) {
@@ -274,7 +274,7 @@ mod tests {
     use google_cloud_gax::error::CredentialsError;
 
     use super::{ClientState, DATASET_LOCATION_CACHE_ENTRIES, test_config};
-    use crate::cancellation::{Operation, OperationCancelHandle};
+    use crate::cancellation::{Operation, OperationCancelHandle, UNCANCELLABLE};
     use crate::config::{ClientConfiguration, ServiceEndpointKind, ServiceEndpoints};
     use crate::options::AuthenticationType;
     use crate::runtime::{SharedRuntime, new_runtime};
@@ -391,10 +391,10 @@ mod tests {
                 .map_err(|failure| failure.into_error("lookup"))
         };
 
-        assert_eq!(find(Some(&cancelled)).unwrap_err().status, Status::Cancelled);
-        let found = find(None).unwrap();
+        assert_eq!(find(&cancelled).unwrap_err().status, Status::Cancelled);
+        let found = find(&UNCANCELLABLE).unwrap();
         assert_eq!(&*found, "asia-northeast1");
-        assert!(Arc::ptr_eq(&found, &find(None).unwrap()));
+        assert!(Arc::ptr_eq(&found, &find(&UNCANCELLABLE).unwrap()));
         assert_eq!(
             requests.served(1)[0].path(),
             "/bigquery/v2/projects/data-project/datasets/reporting?fields=location"

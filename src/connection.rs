@@ -120,7 +120,7 @@ impl BigQueryConnection {
         self.context.state.rest_client(&self.context.runtime)
     }
 
-    /// Builds a metadata result under a superseding operation, which the returned stream holds.
+    /// Builds a metadata result under an operation that the returned stream holds.
     fn metadata_reader(
         &self,
         build: impl FnOnce(&Operation) -> Result<Box<dyn RecordBatchReader + Send>>,
@@ -191,7 +191,7 @@ impl Connection for BigQueryConnection {
             let table_id = self.table_id(catalog, db_schema, table_name)?;
             let request = self
                 .rest_client()?
-                .get_table(Some(operation), table_id, TableView::Configuration);
+                .get_table(operation, table_id, TableView::Configuration);
             let table = self
                 .context
                 .runtime

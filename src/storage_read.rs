@@ -290,7 +290,7 @@ where
         // single queued payload still waits for decoding.
         let slot = tokio::select! {
             biased;
-            () = sink.operation.cancelled() => return Ok(()),
+            _ = sink.operation.cancelled() => return Ok(()),
             slot = sender.reserve() => match slot {
                 Ok(slot) => slot,
                 Err(_) => return Ok(()),
@@ -298,7 +298,7 @@ where
         };
         let response = tokio::select! {
             biased;
-            () = sink.operation.cancelled() => Ok(None),
+            _ = sink.operation.cancelled() => Ok(None),
             () = sender.closed() => Ok(None),
             response = next_response(&mut responses, sink, &mut retries) => response,
         };
@@ -387,7 +387,7 @@ where
     };
     tokio::select! {
         biased;
-        () = sink.operation.cancelled() => Ok(None),
+        _ = sink.operation.cancelled() => Ok(None),
         opened = opening => opened,
     }
 }
@@ -422,7 +422,7 @@ async fn decode_batches(
     loop {
         let serialized = tokio::select! {
             biased;
-            () = sink.operation.cancelled() => return Ok(()),
+            _ = sink.operation.cancelled() => return Ok(()),
             serialized = batches.recv() => serialized,
         };
         let Some((serialized, row_count)) = serialized else {

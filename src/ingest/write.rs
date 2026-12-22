@@ -6,7 +6,7 @@ use arrow_array::{RecordBatch, RecordBatchReader};
 use arrow_schema::SchemaRef;
 use bytes::Bytes;
 
-use crate::cancellation::{Operation, gate};
+use crate::cancellation::Operation;
 use crate::error::{error, invalid_data, rpc_error, storage_error_status, summarize_errors, with_remedy};
 use crate::storage_api::{Retries, StorageClient, StorageError, retrying};
 
@@ -251,7 +251,7 @@ impl FinalizedStream {
     pub(super) async fn commit(
         &self,
         table_path: &str,
-        operation: Option<&Operation>,
+        operation: &Operation,
     ) -> std::result::Result<i64, CommitFailure> {
         let Self {
             client,
@@ -268,7 +268,7 @@ impl FinalizedStream {
         let response = retrying(
             || client.commit_write_stream(table_path, stream),
             async |retries, source| {
-                repeated = gate(operation, retries.again(source)).await.unwrap_or(false);
+                repeated = operation.wait(retries.again(source)).await.unwrap_or(false);
                 repeated
             },
         )

@@ -11,7 +11,7 @@ use adbc_core::error::Result;
 use arrow_array::RecordBatchReader;
 use arrow_schema::Schema;
 
-use crate::cancellation::Operation;
+use crate::cancellation::{Operation, UNCANCELLABLE};
 use crate::clients::ClientState;
 use crate::error::invalid_data;
 use crate::identifiers::ProjectIdentifier;
@@ -146,7 +146,7 @@ pub(crate) fn execute_driver_statement(
     runtime: &SharedRuntime,
     state: &Arc<ClientState>,
     scope: QueryScope<'_>,
-    operation: Option<&Operation>,
+    operation: &Operation,
     sql: &str,
     job_timeout_ms: i64,
 ) -> Result<()> {
@@ -264,7 +264,7 @@ pub(crate) fn begin_in_new_session(
             location,
             ..QueryScope::default()
         },
-        None,
+        &UNCANCELLABLE,
         "BEGIN TRANSACTION",
         &options,
         "beginning a BigQuery transaction in a new session failed",

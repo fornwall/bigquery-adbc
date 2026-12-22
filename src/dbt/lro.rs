@@ -8,7 +8,7 @@ use serde_json::Value as JsonValue;
 use tokio::time::Instant;
 
 use super::statement::Run;
-use crate::cancellation::Operation;
+use crate::cancellation::{Operation, UNCANCELLABLE};
 use crate::diag::diag;
 use crate::error::{DETAIL_RPC_CODE, error, invalid_data, record_code, record_json_status_details, rpc_code_status};
 use crate::options::BigQueryStatementOption;
@@ -219,7 +219,7 @@ impl<'a> LroPoller<'a> {
             Delivery::Idempotent => request,
             Delivery::Deduplicated | Delivery::Once => request.run_to_answer(),
         };
-        let Submission { answer, sent } = self.client.submit(Some(self.operation), request).await;
+        let Submission { answer, sent } = self.client.submit(self.operation, request).await;
         (sent, Self::decode(context, answer))
     }
 
@@ -311,7 +311,7 @@ impl<'a> LroPoller<'a> {
             let mut failures = 0;
             loop {
                 let request = Request::post_json(url, &b"{}"[..], &context);
-                let answer = self.client.send(None, request).await;
+                let answer = self.client.send(&UNCANCELLABLE, request).await;
                 let Err((class, failure)) = classify(answer, "") else {
                     return None;
                 };

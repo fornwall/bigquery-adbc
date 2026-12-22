@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use adbc_core::CancelHandle;
-use adbc_core::error::{Result, Status};
+use adbc_core::error::{Error, Result, Status};
 use arrow_array::{RecordBatch, RecordBatchReader};
 use arrow_schema::{ArrowError, SchemaRef};
 use tokio::sync::Notify;
@@ -107,7 +107,7 @@ impl Cancellation {
                 self.cancel_in_background(previous.take_job());
             }
         }
-        Operation { inner }
+        Operation(Some(inner))
     }
 
     /// Asks BigQuery to cancel `job`, if there is one, with no caller to report a failure to.
@@ -192,74 +192,62 @@ impl CancelHandle for OperationCancelHandle {
     }
 }
 
-/// Awaits `future` under the caller's cancellation, or plainly when it has none to observe.
+/// A call in progress. A cancel ends its waits and stops the job it registered.
 ///
-/// Every await this driver makes on behalf of an operation goes through here, so a statement that
-/// is cancelled stops waiting the same way whether it is waiting on the network, on a backoff, or
-/// on a driver-wide result-work permit.
-pub(crate) async fn gate<F: Future>(operation: Option<&Operation>, future: F) -> Result<F::Output> {
-    match operation {
-        Some(operation) => operation.wait(future).await,
-        None => Ok(future.await),
-    }
-}
-
-/// Sleeps `delay` under the caller's cancellation. See [`gate`].
-pub(crate) async fn sleep(operation: Option<&Operation>, delay: Duration) -> Result<()> {
-    gate(operation, tokio::time::sleep(delay)).await
-}
-
-/// Registers the job BigQuery runs for the caller's operation, if any, replacing the one before it.
-/// A `finished` job needs no cancel. A job registered once the operation was cancelled is cancelled
-/// at once, and the cancellation returned.
-pub(crate) fn register_job(operation: Option<&Operation>, reference: &JobReference, finished: bool) -> Result<()> {
-    let Some(Operation { inner }) = operation else {
-        return Ok(());
-    };
-    *lock(&inner.job) = (!finished).then(|| reference.clone());
-    // A cancel sets its flag before it takes the job, so either it finds this one or this sees the
-    // flag.
-    if inner.cancelled.is_set() {
-        inner.owner.cancel_in_background(inner.take_job());
-        return Err(inner.cancelled_error());
-    }
-    Ok(())
-}
-
+/// Every await the driver makes for a call goes through its operation, so that a cancel ends it
+/// whether it waits on the network, on a backoff or on a driver-wide permit.
 #[derive(Clone)]
-pub(crate) struct Operation {
-    inner: Arc<OperationInner>,
-}
+pub(crate) struct Operation(Option<Arc<OperationInner>>);
+
+/// Work that no cancel reaches: what must run to its end once begun, and requests that a cancel
+/// itself causes.
+pub(crate) static UNCANCELLABLE: Operation = Operation(None);
 
 impl Operation {
+    pub(crate) fn is_cancellable(&self) -> bool {
+        self.0.is_some()
+    }
+
     pub(crate) fn is_cancelled(&self) -> bool {
         self.flag().is_set()
     }
 
     /// The signal alone, for work that needs nothing else of the operation.
     pub(crate) fn flag(&self) -> &CancelFlag {
-        &self.inner.cancelled
+        static NEVER_SET: CancelFlag = CancelFlag {
+            set: AtomicBool::new(false),
+            notify: Notify::const_new(),
+        };
+        self.0.as_ref().map_or(&NEVER_SET, |inner| &inner.cancelled)
     }
 
     pub(crate) fn check(&self) -> Result<()> {
-        if self.is_cancelled() {
-            Err(self.cancelled_error())
-        } else {
-            Ok(())
+        match &self.0 {
+            Some(inner) if inner.cancelled.is_set() => Err(inner.cancelled_error()),
+            _ => Ok(()),
         }
+    }
+
+    /// Returns once the operation is cancelled, with the error that says so.
+    pub(crate) async fn cancelled(&self) -> Error {
+        let Some(inner) = &self.0 else {
+            return std::future::pending().await;
+        };
+        inner.cancelled.wait().await;
+        inner.cancelled_error()
     }
 
     pub(crate) async fn wait<F: Future>(&self, future: F) -> Result<F::Output> {
         self.check()?;
         tokio::select! {
             biased;
-            () = self.cancelled() => Err(self.cancelled_error()),
+            cancelled = self.cancelled() => Err(cancelled),
             result = future => Ok(result),
         }
     }
 
-    pub(crate) async fn cancelled(&self) {
-        self.flag().wait().await;
+    pub(crate) async fn sleep(&self, delay: Duration) -> Result<()> {
+        self.wait(tokio::time::sleep(delay)).await
     }
 
     /// Awaits `submission`, which registers the job it starts. A cancel ends only this wait: the
@@ -270,25 +258,45 @@ impl Operation {
     ) -> Result<T> {
         tokio::select! {
             biased;
-            () = self.cancelled() => {
+            cancelled = self.cancelled() => {
                 let rest: DetachedTask = Box::pin(async move {
                     let _ = submission.await;
                 });
                 tokio::spawn(rest);
-                Err(self.cancelled_error())
+                Err(cancelled)
             }
             answer = &mut submission => answer,
         }
     }
 
-    pub(crate) fn cancelled_error(&self) -> adbc_core::error::Error {
-        self.inner.cancelled_error()
+    /// Registers the job BigQuery runs for this operation, replacing the one before it. A
+    /// `finished` job needs no cancel. A job registered once the operation was cancelled is
+    /// cancelled at once, and the cancellation returned.
+    pub(crate) fn register_job(&self, reference: &JobReference, finished: bool) -> Result<()> {
+        let Some(inner) = &self.0 else {
+            return Ok(());
+        };
+        *lock(&inner.job) = (!finished).then(|| reference.clone());
+        // A cancel sets its flag before it takes the job, so either it finds this one or this sees
+        // the flag.
+        if inner.cancelled.is_set() {
+            inner.owner.cancel_in_background(inner.take_job());
+            return Err(inner.cancelled_error());
+        }
+        Ok(())
     }
 
     /// Ends the operation. A call that returned, even with an error or the end of its stream, does
     /// not prove that its job finished, so a job still registered is cancelled.
     pub(crate) fn finish(&self) {
-        self.inner.finish();
+        if let Some(inner) = &self.0 {
+            inner.finish();
+        }
+    }
+
+    /// Whether this process is a `fork` child that inherited the operation.
+    fn orphaned(&self) -> bool {
+        self.0.as_ref().is_some_and(|inner| inner.owner.runtime.orphaned())
     }
 }
 
@@ -319,7 +327,7 @@ impl OperationInner {
         lock(&self.job).get_or_insert(job);
     }
 
-    fn cancelled_error(&self) -> adbc_core::error::Error {
+    fn cancelled_error(&self) -> Error {
         error(
             format!("BigQuery {} operation was cancelled", self.owner.scope),
             Status::Cancelled,
@@ -435,7 +443,7 @@ impl Iterator for OperationReader {
         self.inner.as_ref()?;
         // Every reader handed out passes here. In a `fork` child, nothing can feed or close a
         // buffered reader's channel, and any other wait on the runtime would panic.
-        if self.operation.inner.owner.runtime.orphaned() {
+        if self.operation.orphaned() {
             let failure = invalid_state(INHERITED_ACROSS_FORK);
             return Some(Err(ArrowError::ExternalError(Box::new(failure))));
         }

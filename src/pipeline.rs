@@ -13,7 +13,7 @@ use arrow_schema::{ArrowError, SchemaRef};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::task::JoinHandle;
 
-use crate::cancellation::{Operation, gate};
+use crate::cancellation::Operation;
 use crate::error::{driver_defect, stream_error};
 use crate::runtime::{SharedRuntime, block_in_place};
 
@@ -83,7 +83,7 @@ impl ResultSink {
 
     /// See [`conversion_permit`].
     pub(crate) async fn conversion_permit(&self) -> Result<OwnedSemaphorePermit, ArrowError> {
-        conversion_permit(&self.conversion_permits, Some(&self.operation))
+        conversion_permit(&self.conversion_permits, &self.operation)
             .await
             .map_err(stream_error)
     }
@@ -103,7 +103,7 @@ impl ResultSink {
         };
         match self.operation.wait(delivery).await {
             Ok(Ok(())) => Ok(()),
-            Ok(Err(_)) => Err(stream_error(self.operation.cancelled_error())),
+            Ok(Err(_)) => Err(ArrowError::ComputeError("the result stream was released".into())),
             Err(cancelled) => Err(stream_error(cancelled)),
         }
     }
@@ -113,9 +113,9 @@ impl ResultSink {
 /// concurrent readers.
 pub(crate) async fn conversion_permit(
     permits: &Arc<Semaphore>,
-    operation: Option<&Operation>,
+    operation: &Operation,
 ) -> adbc_core::error::Result<OwnedSemaphorePermit> {
-    let permit = gate(operation, permits.clone().acquire_owned()).await?;
+    let permit = operation.wait(permits.clone().acquire_owned()).await?;
     Ok(permit.expect("nothing closes the conversion permits"))
 }
 

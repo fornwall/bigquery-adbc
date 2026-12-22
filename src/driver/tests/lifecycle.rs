@@ -2,6 +2,7 @@
 //! database replaces atomically.
 
 use super::*;
+use crate::cancellation::UNCANCELLABLE;
 use crate::test_support::options::set_option;
 
 #[test]
@@ -74,7 +75,7 @@ fn existing_clients_keep_their_configuration() {
     ] {
         database
             .runtime
-            .block_on(client.poll_job(None, &reference, "configuration test"))
+            .block_on(client.poll_job(&UNCANCELLABLE, &reference, "configuration test"))
             .unwrap();
     }
     for requests in [first_requests, second_requests] {
@@ -106,7 +107,7 @@ fn a_database_reuses_a_closed_ones_connections() {
     let get = |database: &BigQueryDatabase| {
         let client = database.clients().rest_client(&database.runtime).unwrap();
         runtime
-            .block_on(client.send(None, Request::get(&format!("{endpoint}/ping"), "ping")))
+            .block_on(client.send(&UNCANCELLABLE, Request::get(&format!("{endpoint}/ping"), "ping")))
             .unwrap();
     };
 
@@ -139,7 +140,7 @@ fn sequential_databases_measurement() {
         let client = database.clients().rest_client(&database.runtime).unwrap();
         database
             .runtime
-            .block_on(client.send(None, Request::get(&format!("{endpoint}/ping"), "ping")))
+            .block_on(client.send(&UNCANCELLABLE, Request::get(&format!("{endpoint}/ping"), "ping")))
             .unwrap();
         drop((connection, database));
     }

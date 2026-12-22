@@ -14,7 +14,7 @@ use serde_json::{Value as JsonValue, json};
 use tokio::sync::Notify;
 
 use super::write::{FirstBatch, NORMALIZED_ROWS, write_batches};
-use crate::cancellation::{Cancellation, Operation, OperationCancelHandle};
+use crate::cancellation::{Cancellation, Operation, OperationCancelHandle, UNCANCELLABLE};
 use crate::clients::ClientState;
 use crate::config::ServiceEndpointKind;
 use crate::error::{DETAIL_HTTP_STATUS, DETAIL_REASON};
@@ -441,7 +441,7 @@ fn a_cancel_ends_the_wait_to_repeat_a_commit() {
             }
         };
         tokio::select! {
-            outcome = stream.commit(TABLE, Some(&operation)) => outcome.err().unwrap(),
+            outcome = stream.commit(TABLE, &operation) => outcome.err().unwrap(),
             () = cancelling => panic!("the commit is still waiting"),
         }
     });
@@ -658,7 +658,7 @@ fn a_cancelled_replace_warns_about_the_old_rows() {
     let recreate: Statement = |context| {
         target(context, IngestMode::Replace).recreate(&table_schema([field_mode("id", "INTEGER", "REQUIRED")]))
     };
-    let truncate: Statement = |context| target(context, IngestMode::Replace).truncate(Some(context.operation));
+    let truncate: Statement = |context| target(context, IngestMode::Replace).truncate(context.operation);
     for (statement, label, hedge) in [
         (
             recreate,
@@ -716,7 +716,10 @@ fn a_cancelled_replace_warns_about_the_old_rows() {
 #[test]
 fn a_lost_truncate_warns_about_the_old_rows() {
     let (endpoint, captured) = capture_requests_gated(vec![ddl_answer()], || false);
-    let failure = at_bigquery(&endpoint, |context| target(context, IngestMode::Replace).truncate(None)).unwrap_err();
+    let failure = at_bigquery(&endpoint, |context| {
+        target(context, IngestMode::Replace).truncate(&UNCANCELLABLE)
+    })
+    .unwrap_err();
     captured.join().unwrap();
     assert_failure(
         &failure,

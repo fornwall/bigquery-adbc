@@ -10,6 +10,7 @@ use super::{
     CONNECT_TIMEOUT, IdlePools, MEDIA_RESPONSE_BODY_TIMEOUT, MEDIA_RESPONSE_LIMIT, REQUEST_RESPONSE_LIMIT, RestClient,
     TimeoutBudget, Transport, build_http, http_builder,
 };
+use crate::cancellation::UNCANCELLABLE;
 use crate::rest::request::Request;
 use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::errors::{assert_failure, assert_message};
@@ -110,7 +111,7 @@ fn redirects_are_not_followed() {
         let (target, redirected) = capture_requests(vec![ok(serde_json::json!({}))]);
         let (endpoint, server) = capture_requests(vec![(status, format!("{target}/untrusted").into())]);
         let result = runtime.block_on(client.send(
-            None,
+            &UNCANCELLABLE,
             Request::post_json(&endpoint, r#"{"query":"SELECT 'private data'"}"#, "run query"),
         ));
         assert!(redirected.stop().is_empty(), "HTTP {status} followed a redirect");
@@ -173,7 +174,10 @@ fn json_and_media_requests_share_one_http2_connection() {
 
         let client = http2_client();
         let (status, body) = client
-            .send(None, Request::get(&format!("{endpoint}/prime"), "prime the connection"))
+            .send(
+                &UNCANCELLABLE,
+                Request::get(&format!("{endpoint}/prime"), "prime the connection"),
+            )
             .await
             .unwrap();
         assert!(status.is_success());
@@ -181,10 +185,13 @@ fn json_and_media_requests_share_one_http2_connection() {
 
         let first_url = format!("{endpoint}/first");
         let second_url = format!("{endpoint}/second");
-        let first = client.send(None, Request::get(&first_url, "send the first concurrent request"));
+        let first = client.send(
+            &UNCANCELLABLE,
+            Request::get(&first_url, "send the first concurrent request"),
+        );
         let media_client = client.clone();
         let second = media_client.send(
-            None,
+            &UNCANCELLABLE,
             Request::post_media(
                 &second_url,
                 "application/octet-stream",
@@ -223,9 +230,9 @@ fn a_retry_leaves_a_silent_http2_connection() {
 
         let client = at(impatient_http2_client(), &endpoint);
         let job = crate::rest::jobs::JobReference::new("p", None, "job".to_owned());
-        client.poll_job(None, &job, "copy").await.unwrap();
+        client.poll_job(&UNCANCELLABLE, &job, "copy").await.unwrap();
 
-        tokio::time::timeout(Duration::from_secs(30), client.poll_job(None, &job, "copy"))
+        tokio::time::timeout(Duration::from_secs(30), client.poll_job(&UNCANCELLABLE, &job, "copy"))
             .await
             .expect("the retries stayed on the stalled connection")
             .unwrap();
@@ -252,7 +259,7 @@ fn a_silent_connection_names_no_limit() {
         });
         let failure = async |request| {
             let client = impatient_http2_client();
-            client.send(None, request).await.unwrap_err()
+            client.send(&UNCANCELLABLE, request).await.unwrap_err()
         };
         let upload = Request::post_media(&endpoint, "text/csv", bytes::Bytes::new(), "reach it");
         let (plain, query, upload) = tokio::join!(
@@ -275,7 +282,7 @@ fn a_stalled_handshake_names_the_connect_timeout() {
         let url = endpoint.replace("http:", "https:");
         let client = http1_client();
         let (result, ()) = tokio::join!(
-            client.send(None, Request::get(&url, "reach it")),
+            client.send(&UNCANCELLABLE, Request::get(&url, "reach it")),
             tokio::time::advance(CONNECT_TIMEOUT)
         );
         assert_failure(
@@ -350,7 +357,7 @@ fn an_oversized_response_is_refused() {
             let url = format!("{endpoint}{path}");
             let failure = client
                 .send(
-                    None,
+                    &UNCANCELLABLE,
                     Request::post_media(&url, "application/octet-stream", bytes::Bytes::new(), "upload the seed"),
                 )
                 .await
@@ -430,7 +437,10 @@ fn arriving_results_outlast_the_request_timeout() {
         let mut client = at(http1_client(), &endpoint);
         client.timing.request = window;
         let began = tokio::time::Instant::now();
-        let QueryAnswer::Response(first) = client.query(None, "p", bytes::Bytes::from_static(b"{}")).await.unwrap()
+        let QueryAnswer::Response(first) = client
+            .query(&UNCANCELLABLE, "p", bytes::Bytes::from_static(b"{}"))
+            .await
+            .unwrap()
         else {
             panic!("unexpected replay of the initial query");
         };
@@ -439,7 +449,7 @@ fn arriving_results_outlast_the_request_timeout() {
         let reference = JobReference::new("p", None, "job".to_owned());
         let began = tokio::time::Instant::now();
         let page = client
-            .get_query_results(None, &reference, Some("next"), 10, QueryResultsRead::Page)
+            .get_query_results(&UNCANCELLABLE, &reference, Some("next"), 10, QueryResultsRead::Page)
             .await
             .unwrap();
         assert_eq!(page.as_ref(), body);
@@ -483,7 +493,7 @@ fn a_stalled_query_response_times_out_or_is_cancelled() {
             let (cancellation, operation) =
                 crate::test_support::cancellation::operation(&runtime, crate::clients::ClientState::for_test());
             let request = Request::get(&url, "read query results").with_query_result();
-            let sending = client.send(Some(&operation), request);
+            let sending = client.send(&operation, request);
             let cancelling = async {
                 ready.await.unwrap();
                 if cancel {
@@ -536,7 +546,7 @@ fn a_stalled_reply_body_fails_at_its_budgets_deadline() {
                 Request::get(&url, "describe it")
             };
             let started = tokio::time::Instant::now();
-            let mut sending = std::pin::pin!(client.send(None, request));
+            let mut sending = std::pin::pin!(client.send(&UNCANCELLABLE, request));
             tokio::select! {
                 biased;
                 result = &mut sending => panic!("answered before the body stalled: {result:?}"),
@@ -619,7 +629,7 @@ fn upload_through(
         client.timing.upload_progress = progress_timeout;
         let answer = client
             .send(
-                None,
+                &UNCANCELLABLE,
                 Request::post_media(
                     &url,
                     "application/octet-stream",
@@ -683,7 +693,7 @@ fn requests_name_the_driver_and_ask_for_compact_json() {
     for target in ["/agent", "/agent?fields=etag"] {
         let url = format!("{endpoint}{target}");
         runtime
-            .block_on(client.send(None, Request::get(&url, "describe it")))
+            .block_on(client.send(&UNCANCELLABLE, Request::get(&url, "describe it")))
             .unwrap();
     }
     let captured = captured.join().unwrap();
@@ -710,7 +720,10 @@ fn a_closed_databases_pool_serves_the_next_one() {
     let (endpoint, finish) = keep_alive_server();
     let get = |client: &RestClient| {
         runtime
-            .block_on(client.send(None, Request::get(&format!("{endpoint}/agent"), "describe it")))
+            .block_on(client.send(
+                &UNCANCELLABLE,
+                Request::get(&format!("{endpoint}/agent"), "describe it"),
+            ))
             .unwrap();
     };
 

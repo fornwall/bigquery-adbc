@@ -50,7 +50,7 @@ pub(super) fn may_end_transaction(sql: &str) -> bool {
 /// statement into a failed one that callers might replay; only cancellation propagates.
 pub(super) async fn ended_transaction(
     client: &RestClient,
-    operation: Option<&Operation>,
+    operation: &Operation,
     complete: &QueryResponse,
 ) -> Result<Option<bool>> {
     match complete.statement_type.as_str() {
@@ -66,7 +66,7 @@ pub(super) async fn ended_transaction(
 
 async fn script_ended_transaction(
     client: &RestClient,
-    operation: Option<&Operation>,
+    operation: &Operation,
     script: &JobReference,
 ) -> Result<Option<bool>> {
     let children = client

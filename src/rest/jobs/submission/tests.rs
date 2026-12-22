@@ -12,7 +12,7 @@ use http::HeaderMap;
 use serde_json::{Value as JsonValue, json};
 
 use super::{JOB_SEARCH_CLOCK_SKEW, JOB_SEARCH_TIMEOUT, JobRequest, QueryAnswer, SubmittedJob};
-use crate::cancellation::{Cancellation, OperationCancelHandle};
+use crate::cancellation::{Cancellation, OperationCancelHandle, UNCANCELLABLE};
 use crate::error::{DETAIL_JOB_ID, JobVerdict, job_verdict};
 use crate::rest::client::RestClient;
 use crate::rest::jobs::JobReference;
@@ -178,7 +178,7 @@ fn insert_with(
     location: Option<&str>,
 ) -> Result<SubmittedJob> {
     let (cancellation, operation) = operation_at(runtime, endpoint);
-    let answer = runtime.block_on(client.insert_job(Some(&operation), request(location), "query"));
+    let answer = runtime.block_on(client.insert_job(&operation, request(location), "query"));
     let _ = OperationCancelHandle(cancellation).try_cancel();
     answer
 }
@@ -380,7 +380,9 @@ fn a_project_number_resolves_to_its_id() {
         let script = Script::new(steps);
         let (runtime, client) = job_client(&script.endpoint);
         let request = request_in("123456789", None);
-        let (reference, _) = runtime.block_on(client.insert_job(None, request, "query")).unwrap();
+        let (reference, _) = runtime
+            .block_on(client.insert_job(&UNCANCELLABLE, request, "query"))
+            .unwrap();
         assert_eq!(reference.project_id, "domain:canonical");
         script.played();
     }
@@ -593,7 +595,9 @@ fn a_rejection_names_the_table_the_job_writes() {
     let script = Script::new(vec![(1, "POST", refused(400, "invalid", "Bad table"))]);
     let (runtime, client) = job_client(&script.endpoint);
     let request = request(Some("EU")).writing("p.d.t");
-    let failure = runtime.block_on(client.insert_job(None, request, "copy")).unwrap_err();
+    let failure = runtime
+        .block_on(client.insert_job(&UNCANCELLABLE, request, "copy"))
+        .unwrap_err();
     assert_eq!(
         failure.message,
         "BigQuery rejected the copy job billing/project:EU.job-a into p.d.t: invalid: Bad table (HTTP 400)"
@@ -682,7 +686,7 @@ fn an_attempt_that_was_not_sent_created_nothing() {
     };
     let query = |runtime: &crate::runtime::SharedRuntime, client: &RestClient| {
         runtime
-            .block_on(client.query(None, "p", Bytes::from_static(b"{}")))
+            .block_on(client.query(&UNCANCELLABLE, "p", Bytes::from_static(b"{}")))
             .unwrap_err()
     };
 
@@ -760,7 +764,7 @@ fn a_job_submitted_while_cancelling_is_cancelled() {
         let (cancellation, operation) = operation_at(&runtime, &script.endpoint);
         submitting.send(cancellation).unwrap();
         let failure = runtime
-            .block_on(client.insert_job(Some(&operation), request(location), "query"))
+            .block_on(client.insert_job(&operation, request(location), "query"))
             .unwrap_err();
         assert_eq!(failure.status, Status::Cancelled);
         returning.send(()).unwrap();
@@ -787,7 +791,7 @@ fn a_cancelled_submission_is_not_sent() {
             });
             for _ in 0..2 {
                 let failure = runtime
-                    .block_on(client.insert_job(Some(&operation), request(location), "query"))
+                    .block_on(client.insert_job(&operation, request(location), "query"))
                     .unwrap_err();
                 assert_eq!(failure.status, Status::Cancelled);
             }
@@ -807,7 +811,7 @@ fn a_dry_run_leaves_no_job_behind() {
         if let Some(submitting) = submitting {
             submitting.send(cancellation.clone()).unwrap();
         }
-        let answer = runtime.block_on(client.dry_run(Some(&operation), &request(None), "query"));
+        let answer = runtime.block_on(client.dry_run(&operation, &request(None), "query"));
         let _ = OperationCancelHandle(cancellation).try_cancel();
         answer
     };
@@ -910,7 +914,7 @@ fn the_search_for_a_job_ends_at_its_deadline() {
     let client = RestClient::for_test(&script.endpoint);
     crate::test_support::block_on_paused_clock(async {
         let started = tokio::time::Instant::now();
-        let mut insertion = std::pin::pin!(client.insert_job(None, request(None), "query"));
+        let mut insertion = std::pin::pin!(client.insert_job(&UNCANCELLABLE, request(None), "query"));
         let failure = loop {
             tokio::select! {
                 biased;
@@ -957,7 +961,7 @@ fn a_replayed_query_names_the_job_it_started() {
         let script = Script::new(steps);
         let (runtime, client) = job_client(&script.endpoint);
         let answer = runtime
-            .block_on(client.query(None, "p", Bytes::from_static(b"{}")))
+            .block_on(client.query(&UNCANCELLABLE, "p", Bytes::from_static(b"{}")))
             .unwrap();
         let replayed = match answer {
             QueryAnswer::Response(_) => None,
@@ -1058,7 +1062,7 @@ fn a_failed_query_says_whether_it_may_have_run() {
         let steps = steps.into_iter().map(|(count, answer)| (count, QUERIES, answer));
         let script = Script::new(steps.collect());
         let (runtime, client) = job_client(&script.endpoint);
-        let (failure, rejected) = match runtime.block_on(client.query(None, "p", Bytes::from_static(b"{}"))) {
+        let (failure, rejected) = match runtime.block_on(client.query(&UNCANCELLABLE, "p", Bytes::from_static(b"{}"))) {
             Ok(QueryAnswer::Rejected(failure)) => (failure, true),
             Err(failure) => (failure, false),
             Ok(answer) => panic!("unexpected {answer:?}"),
@@ -1109,7 +1113,7 @@ fn a_cancelled_query_is_replayed_only_to_name_its_job() {
         let (runtime, client) = job_client(&script.endpoint);
         let (cancellation, operation) = operation_at(&runtime, &script.endpoint);
         submitting.send(cancellation).unwrap();
-        match runtime.block_on(client.query(Some(&operation), "p", Bytes::from_static(b"{}"))) {
+        match runtime.block_on(client.query(&operation, "p", Bytes::from_static(b"{}"))) {
             Ok(QueryAnswer::Replayed(job)) => assert!(recovered && job.job_id == "job-a", "{job:?}"),
             Ok(answer) => panic!("unexpected {answer:?}"),
             Err(failure) => assert!(!recovered && failure.status == Status::Cancelled, "{failure:?}"),

@@ -57,7 +57,7 @@ pub(super) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
     let descriptions = descriptions(text(Key::UpdateColumnsDescription))?;
     let policy_tags = policy_tags(text(Key::UpdateColumnsPolicyTags))?;
     let context = run.context;
-    let operation = Some(run.operation);
+    let operation = run.operation;
     let client = context.state.rest_client(&context.runtime)?;
     context.runtime.block_on(async {
         if descriptions.is_some() || policy_tags.is_some() {

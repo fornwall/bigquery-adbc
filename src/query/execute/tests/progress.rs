@@ -2,6 +2,7 @@
 //! an extra request on it.
 
 use super::*;
+use crate::cancellation::UNCANCELLABLE;
 use crate::test_support::http::{capture_requests_responding, job_reference, ok};
 
 #[test]
@@ -103,7 +104,7 @@ fn every_response_publishes_its_progress() {
     let executing_progress = Arc::clone(&progress);
     let execute = thread::spawn(move || {
         let plan = plan(StatementQueryOptions::default());
-        complete_reporting(&runtime, &client, plan, None, &executing_progress)
+        complete_reporting(&runtime, &client, plan, &UNCANCELLABLE, &executing_progress)
     });
 
     for current in [17.0, 23.0] {

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use adbc_core::error::{Result, Status};
 
-use crate::cancellation::{self, Operation};
+use crate::cancellation::{Operation, UNCANCELLABLE};
 use crate::diag::diag;
 use crate::error::{failure_reason, job_name, with_remedy};
 use crate::rest::client::RestClient;
@@ -125,11 +125,11 @@ impl RestClient {
     }
 
     /// The outage state of a new wait for a job to finish.
-    pub(crate) fn wait_outage(&self, operation: Option<&Operation>) -> WaitOutage {
+    pub(crate) fn wait_outage(&self, operation: &Operation) -> WaitOutage {
         WaitOutage {
             limit: self.timing.outage,
             since: None,
-            cancels: operation.is_some(),
+            cancels: operation.is_cancellable(),
         }
     }
 
@@ -139,7 +139,7 @@ impl RestClient {
     /// metadata-only completion passes zero `max_results` so the service serializes no rows.
     pub(crate) async fn get_query_results(
         &self,
-        operation: Option<&Operation>,
+        operation: &Operation,
         reference: &JobReference,
         page_token: Option<&str>,
         max_results: u32,
@@ -173,7 +173,7 @@ impl RestClient {
     /// visible, so both are retried on [`Timing::poll`](crate::rest::retry::Timing::poll).
     pub(crate) async fn poll_job(
         &self,
-        operation: Option<&Operation>,
+        operation: &Operation,
         reference: &JobReference,
         what: &str,
     ) -> Result<bytes::Bytes> {
@@ -187,11 +187,7 @@ impl RestClient {
 
     /// Lists the most recent child job of a script or procedure job; `jobs.list` sorts newest
     /// first. The full projection includes `statementType` and `transactionInfo`.
-    pub(crate) async fn latest_child_job(
-        &self,
-        operation: Option<&Operation>,
-        parent: &JobReference,
-    ) -> Result<bytes::Bytes> {
+    pub(crate) async fn latest_child_job(&self, operation: &Operation, parent: &JobReference) -> Result<bytes::Bytes> {
         let url = format!(
             "{}?parentJobId={}&maxResults=1&projection=full",
             self.jobs_url(parent),
@@ -213,7 +209,7 @@ impl RestClient {
         let plan = Retry::for_job(self.timing.prompt, &error_context);
         // BigQuery answers an unframed POST with 411 Length Required; an empty body makes reqwest
         // send `Content-Length: 0`.
-        self.retrying(None, plan, &mut || {
+        self.retrying(&UNCANCELLABLE, plan, &mut || {
             Request::post_json(&url, bytes::Bytes::new(), &send_context)
         })
         .await
@@ -225,7 +221,7 @@ impl RestClient {
     /// For requests that start nothing; those that may are in [`submission`].
     async fn retrying<'r>(
         &self,
-        operation: Option<&Operation>,
+        operation: &Operation,
         plan: Retry<'_>,
         request: &mut (dyn FnMut() -> Request<'r> + Send),
     ) -> Result<bytes::Bytes> {
@@ -257,7 +253,7 @@ impl RestClient {
                 "resending a BigQuery request to {url} after attempt {attempt} ({:?})",
                 failure.status
             );
-            cancellation::sleep(operation, plan.delays.delay(class, attempt)).await?;
+            operation.sleep(plan.delays.delay(class, attempt)).await?;
         }
         unreachable!("the bounded retry loop returns on its final attempt")
     }

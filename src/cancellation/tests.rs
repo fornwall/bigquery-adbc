@@ -16,9 +16,7 @@ use crate::test_support::http::{
     mock_listener, ok, retire,
 };
 
-use super::{
-    CANCEL_TIMEOUT, Cancellation, OperationCancelHandle, buffered_operation_reader, operation_reader, register_job,
-};
+use super::{CANCEL_TIMEOUT, Cancellation, OperationCancelHandle, buffered_operation_reader, operation_reader};
 use crate::test_support::errors::assert_failure;
 
 /// How long a test waits for an event that must happen: a deadlock guard, not a timing assertion,
@@ -101,7 +99,7 @@ fn completed_work_cancels_its_unfinished_job() {
         let mut retained = None;
         let result = cancellation.run(|operation| {
             assert!(previous.is_cancelled());
-            register_job(Some(operation), &job("unfinished"), false)?;
+            operation.register_job(&job("unfinished"), false)?;
             retained = Some(operation.clone());
             if succeeds {
                 Ok(42)
@@ -133,7 +131,7 @@ fn a_job_can_be_cancelled_after_its_statement_is_gone() {
     OperationCancelHandle(cancellation.clone()).try_cancel().unwrap();
     drop(cancellation);
 
-    let error = register_job(Some(&operation), &job("query-job"), false).unwrap_err();
+    let error = operation.register_job(&job("query-job"), false).unwrap_err();
     assert_eq!(error.status, Status::Cancelled);
     let requests = requests.served(1);
     assert_eq!(
@@ -225,7 +223,7 @@ fn a_cancelled_reader_releases_its_buffers() {
         let inner = Box::new(RecordBatchIterator::new(
             std::iter::from_fn(move || {
                 assert!(during_read, "a cancelled reader must not be polled");
-                reading_operation.inner.cancelled.set();
+                reading_operation.0.as_ref().unwrap().cancelled.set();
                 Some(Ok(batch.clone()))
             }),
             schema.clone(),
@@ -251,7 +249,7 @@ fn a_cancel_from_a_tokio_thread_is_delivered() {
     let cancellation = cancellation_at(&endpoint);
     let operation = cancellation.begin();
     let reference = job("query-job");
-    register_job(Some(&operation), &reference, false).unwrap();
+    operation.register_job(&reference, false).unwrap();
 
     cancel_from_a_runtime_thread(&cancellation);
     assert_one_cancel(requests, "query-job");
@@ -263,7 +261,7 @@ fn a_delivered_cancel_is_sent_once() {
     let cancellation = cancellation_at(&endpoint);
     let operation = cancellation.begin();
     let reference = JobReference::new("billing-project", Some("europe-north1"), "query-job".to_owned());
-    register_job(Some(&operation), &reference, false).unwrap();
+    operation.register_job(&reference, false).unwrap();
 
     let handle = OperationCancelHandle(cancellation);
     handle.try_cancel().unwrap();
@@ -291,9 +289,7 @@ fn registering_a_cancelled_job_does_not_wait() {
     let (result, completed) = mpsc::channel();
     let late = operation;
     std::thread::spawn(move || {
-        result
-            .send(register_job(Some(&late), &job("late-query-job"), false))
-            .unwrap();
+        result.send(late.register_job(&job("late-query-job"), false)).unwrap();
     });
     let failure = completed
         .recv_timeout(EVENT_TIMEOUT)
@@ -348,8 +344,8 @@ fn every_operation_stops_before_the_first_request() {
     let cancellation = cancellation_at(&endpoint);
     let first = cancellation.begin_concurrent();
     let second = cancellation.begin_concurrent();
-    register_job(Some(&first), &job("first"), false).unwrap();
-    register_job(Some(&second), &job("second"), false).unwrap();
+    first.register_job(&job("first"), false).unwrap();
+    second.register_job(&job("second"), false).unwrap();
 
     let handle = OperationCancelHandle(cancellation);
     let cancel = std::thread::spawn(move || handle.try_cancel());
@@ -370,7 +366,7 @@ fn a_superseded_or_dropped_operation_cancels_its_job() {
         let (endpoint, requests) = capture_requests(vec![ok(json!({}))]);
         let cancellation = cancellation_at(&endpoint);
         let operation = cancellation.begin();
-        register_job(Some(&operation), &job("query-job"), false).unwrap();
+        operation.register_job(&job("query-job"), false).unwrap();
         if supersede {
             cancellation.begin().finish();
             assert_status(operation.check(), Status::Cancelled);
@@ -396,7 +392,7 @@ fn a_cancel_stops_the_last_unfinished_job() {
         let cancellation = cancellation_at(&endpoint);
         let operation = cancellation.begin();
         for (id, finished) in registrations {
-            register_job(Some(&operation), &job(id), finished).unwrap();
+            operation.register_job(&job(id), finished).unwrap();
         }
         let inner = Box::new(RecordBatchIterator::new(std::iter::empty(), Arc::new(Schema::empty())));
         let mut reader = operation_reader(inner, operation);
@@ -424,7 +420,7 @@ fn an_undelivered_cancel_is_unknown_and_sent_again() {
     let (endpoint, requests) = capture_requests(vec![denied(), denied(), ok(json!({}))]);
     let cancellation = cancellation_at(&endpoint);
     let operation = cancellation.begin();
-    register_job(Some(&operation), &job("query-job"), false).unwrap();
+    operation.register_job(&job("query-job"), false).unwrap();
 
     let handle = OperationCancelHandle(cancellation);
     for _ in 0..2 {

@@ -2,6 +2,7 @@ use adbc_core::error::Status;
 use std::collections::BTreeMap;
 
 use super::{DatasetId, RestClient, TableId, TableView};
+use crate::cancellation::UNCANCELLABLE;
 use crate::test_support::http::{
     capture_requests, capture_requests_responding, capture_requests_until_stopped, error_body, ok,
 };
@@ -40,13 +41,16 @@ fn a_listing_page_has_entries_and_a_continuation() {
     let client = RestClient::for_test(&endpoint);
 
     let page = runtime
-        .block_on(client.list_datasets(None, "p", 1, "", true))
+        .block_on(client.list_datasets(&UNCANCELLABLE, "p", 1, "", true))
         .ok()
         .unwrap();
     assert_eq!(page.items, ["first".to_owned(), String::new()]);
     assert_eq!(page.next_page_token, "page-2");
 
-    let page = runtime.block_on(client.list_tables(None, DATASET, "")).ok().unwrap();
+    let page = runtime
+        .block_on(client.list_tables(&UNCANCELLABLE, DATASET, ""))
+        .ok()
+        .unwrap();
     let reference = page.items[0].reference.as_ref().unwrap();
     assert_eq!(
         (reference.dataset_id.as_str(), reference.table_id.as_str()),
@@ -75,7 +79,10 @@ fn a_dataset_lookup_decodes_the_name_bigquery_resolved() {
             project_id: "p",
             dataset_id: "D",
         };
-        let resolved = runtime.block_on(client.get_dataset(None, dataset)).ok().unwrap();
+        let resolved = runtime
+            .block_on(client.get_dataset(&UNCANCELLABLE, dataset))
+            .ok()
+            .unwrap();
         assert_eq!(resolved, expected);
         assert_eq!(
             captured.join().unwrap()[0].path(),
@@ -99,7 +106,7 @@ fn a_dataset_location_lookup_requires_a_location() {
     ] {
         let (endpoint, captured) = capture_requests(vec![(200, response)]);
         let client = RestClient::for_test(&endpoint);
-        let location = runtime.block_on(client.get_dataset_location(None, DATASET));
+        let location = runtime.block_on(client.get_dataset_location(&UNCANCELLABLE, DATASET));
         captured.join().unwrap();
         match (location, expected) {
             (Ok(location), Ok(expected)) => assert_eq!(location, expected),
@@ -254,7 +261,7 @@ fn a_read_retries_transient_failures_only() {
         let (endpoint, captured) = capture_requests(responses);
         let client = RestClient::for_test(&endpoint);
         let status = runtime
-            .block_on(client.get_dataset(None, DATASET))
+            .block_on(client.get_dataset(&UNCANCELLABLE, DATASET))
             .err()
             .map(|failure| failure.into_error("failed to check p.d").status);
         assert_eq!(status, expected);
@@ -302,7 +309,7 @@ fn a_patch_can_be_cancelled_during_its_backoff() {
     let patch_operation = operation.clone();
     let patch = std::thread::spawn(move || {
         let outcome =
-            runtime.block_on(client.patch_table_description(Some(&patch_operation), TABLE, "A documented relation."));
+            runtime.block_on(client.patch_table_description(&patch_operation, TABLE, "A documented relation."));
         finished
             .send(outcome.err().map(|failure| failure.into_error("update p.d.t")))
             .unwrap();
@@ -332,7 +339,7 @@ fn an_unanswered_read_is_named_once() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let client = RestClient::for_test(&endpoint);
     let failure = runtime
-        .block_on(client.get_dataset(None, DATASET))
+        .block_on(client.get_dataset(&UNCANCELLABLE, DATASET))
         .expect_err("an unanswered read must fail")
         .into_error("failed to check p.d");
     assert_eq!(failure.status, Status::IO);
@@ -377,7 +384,7 @@ fn a_table_insert_is_resent_only_after_a_rate_limit() {
         let requests = responses.len();
         responses.push(limited());
         let (endpoint, server) = capture_requests_until_stopped(responses);
-        let answer = runtime.block_on(RestClient::for_test(&endpoint).insert_table(None, TABLE, &schema));
+        let answer = runtime.block_on(RestClient::for_test(&endpoint).insert_table(&UNCANCELLABLE, TABLE, &schema));
         let failure = answer.err().map(|failure| {
             let may_have_applied = failure.may_have_applied();
             (failure.into_error("failed to create p.d.t").status, may_have_applied)
@@ -399,7 +406,7 @@ fn a_write_refused_as_too_large_is_not_explained() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let (endpoint, captured) = capture_requests(vec![(413, serde_json::json!("<!DOCTYPE html>"))]);
     let failure = runtime
-        .block_on(RestClient::for_test(&endpoint).patch_table_description(None, TABLE, "described"))
+        .block_on(RestClient::for_test(&endpoint).patch_table_description(&UNCANCELLABLE, TABLE, "described"))
         .map_err(|failure| failure.into_error("failed to describe p.d.t"))
         .unwrap_err();
     assert_eq!(captured.join().unwrap().len(), 1);

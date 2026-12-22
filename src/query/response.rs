@@ -9,7 +9,7 @@ use bytes::Bytes;
 use serde::Deserialize;
 use tokio::sync::Semaphore;
 
-use crate::cancellation::{Operation, gate};
+use crate::cancellation::Operation;
 use crate::error::{driver_defect, invalid_data};
 use crate::metadata::{self, legacy};
 use crate::pipeline::conversion_permit;
@@ -277,9 +277,8 @@ pub(super) async fn decode_response(
     results: ResultMode,
     body: Bytes,
     what: &'static str,
-    operation: Option<&Operation>,
+    operation: &Operation,
 ) -> Result<QueryResponse> {
-    let check = || operation.map_or(Ok(()), Operation::check);
     let response = if results == ResultMode::Rows {
         let permit = conversion_permit(conversion_permits, operation).await?;
         if body.len() <= INLINE_RESULT_BYTES {
@@ -287,15 +286,16 @@ pub(super) async fn decode_response(
             QueryResponse::decode(&body, what)?
         } else {
             let decoding = run_bounded_result_work(permit, move || QueryResponse::decode(&body, what));
-            gate(operation, decoding)
+            operation
+                .wait(decoding)
                 .await?
                 .map_err(|source| driver_defect(format_args!("the driver's task decoding {what} failed: {source}")))??
         }
     } else {
-        check()?;
+        operation.check()?;
         QueryResponse::decode(&body, what)?
     };
-    check()?;
+    operation.check()?;
     Ok(response)
 }
 

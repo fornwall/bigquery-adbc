@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use super::reference::{duplicate, duplicate_in};
 use super::{JobReference, MAX_LOOKUP_ATTEMPTS, Retry, relead};
-use crate::cancellation::{self, Operation, register_job};
+use crate::cancellation::{Operation, UNCANCELLABLE};
 use crate::diag::diag;
 use crate::error::{
     JobVerdict, failure_reason, invalid_argument, invalid_data, job_name, with_job_link, with_job_verdict, with_remedy,
@@ -129,12 +129,7 @@ impl RestClient {
     ///
     /// No job is created, so nothing is registered for cancellation or looked for, and a 409 is
     /// about what the job would write, such as a `CREATE TABLE` of an existing table.
-    pub(crate) async fn dry_run(
-        &self,
-        operation: Option<&Operation>,
-        request: &JobRequest,
-        what: &str,
-    ) -> Result<Bytes> {
+    pub(crate) async fn dry_run(&self, operation: &Operation, request: &JobRequest, what: &str) -> Result<Bytes> {
         let job = request.named(format!("dry-run {what} job"));
         let send_context = format!("submit the BigQuery {job}");
         let error_context = format!("BigQuery rejected the {job}");
@@ -153,20 +148,17 @@ impl RestClient {
     /// names that location, which every later request about the job must carry.
     pub(crate) async fn insert_job(
         &self,
-        operation: Option<&Operation>,
+        operation: &Operation,
         request: JobRequest,
         what: &'static str,
     ) -> Result<SubmittedJob> {
         let insertion = Insertion {
             client: self.clone(),
-            operation: operation.cloned(),
+            operation: operation.clone(),
             request,
             what,
         };
-        match operation {
-            Some(operation) => operation.submit(Box::pin(insertion.run())).await,
-            None => insertion.run().await,
-        }
+        operation.submit(Box::pin(insertion.run())).await
     }
 
     /// Submits one encoded `jobs.query` request.
@@ -181,12 +173,7 @@ impl RestClient {
     ///
     /// A cancel ends the attempts until one may have run the statement. Only a replay names the
     /// job then, so the attempts continue, for a caller that uses [`Operation::submit`].
-    pub(crate) async fn query(
-        &self,
-        operation: Option<&Operation>,
-        project_id: &str,
-        body: Bytes,
-    ) -> Result<QueryAnswer> {
+    pub(crate) async fn query(&self, operation: &Operation, project_id: &str, body: Bytes) -> Result<QueryAnswer> {
         let url = format!("{}/{}/queries", self.projects, escape_url_component(project_id));
         let send_context = "submit the BigQuery jobs.query request";
         let rejected = "BigQuery rejected the query";
@@ -195,7 +182,7 @@ impl RestClient {
         let mut attempt = 0;
         loop {
             attempt += 1;
-            let operation = operation.filter(|_| !may_have_run);
+            let operation = if may_have_run { &UNCANCELLABLE } else { operation };
             let request = Request::post_json(&url, body.clone(), send_context)
                 .with_query_result()
                 .run_to_answer();
@@ -242,8 +229,8 @@ impl RestClient {
                  after attempt {attempt} ({:?})",
                 failure.status
             );
-            let operation = operation.filter(|_| !may_have_run);
-            cancellation::sleep(operation, self.timing.service.delay(class, attempt)).await?;
+            let operation = if may_have_run { &UNCANCELLABLE } else { operation };
+            operation.sleep(self.timing.service.delay(class, attempt)).await?;
         }
     }
 
@@ -252,7 +239,7 @@ impl RestClient {
     /// cannot be fetched.
     pub(crate) async fn recover_job(
         &self,
-        operation: Option<&Operation>,
+        operation: &Operation,
         reference: &JobReference,
         what: &str,
         failure: Error,
@@ -266,7 +253,7 @@ impl RestClient {
     }
 
     /// `jobs.get` of a job that may exist, retrying a 404 for as long as a job takes to appear.
-    async fn find_job(&self, operation: Option<&Operation>, reference: &JobReference, what: &str) -> Result<Bytes> {
+    async fn find_job(&self, operation: &Operation, reference: &JobReference, what: &str) -> Result<Bytes> {
         let url = self.job_url(reference, "");
         let send_context = format!("look for BigQuery {what} job {}", job_name(reference));
         let error_context = format!("failed to {send_context}");
@@ -290,7 +277,7 @@ impl RestClient {
 /// One `jobs.insert`, owning its state so that it can outlive a cancelled caller.
 struct Insertion {
     client: RestClient,
-    operation: Option<Operation>,
+    operation: Operation,
     request: JobRequest,
     what: &'static str,
 }
@@ -303,7 +290,6 @@ impl Insertion {
             request,
             what,
         } = &self;
-        let operation = operation.as_ref();
         let job = request.named(format!("{what} job {}", job_name(&request.reference)));
         let send_context = format!("submit the BigQuery {job}");
         let failed = format!("failed to {send_context}");
@@ -328,7 +314,7 @@ impl Insertion {
             let (class, failure) = match answer {
                 Ok(body) => match located_by(&request.reference, &body, "the BigQuery jobs.insert response") {
                     Ok(reference) => {
-                        register_job(operation, &reference, false)?;
+                        operation.register_job(&reference, false)?;
                         return Ok((reference, body));
                     }
                     Err(failure) => break (failure, None),
@@ -345,7 +331,7 @@ impl Insertion {
                 failure.status
             );
             // A cancelled submission is not sent again: that could only start a job to cancel.
-            if let Err(cancelled) = cancellation::sleep(operation, client.timing.service.delay(class, attempt)).await {
+            if let Err(cancelled) = operation.sleep(client.timing.service.delay(class, attempt)).await {
                 break (cancelled, None);
             }
         };
@@ -357,7 +343,7 @@ impl Insertion {
             .unwrap_or_else(|| request.reference.clone());
         let found = self.recover(&mut reference, submitted_at).await;
         // A job that was not found may run all the same, so it is cancelled like any other.
-        let _ = register_job(operation, &reference, false);
+        let _ = operation.register_job(&reference, false);
         match found {
             Some(body) => Ok((reference, body)),
             None => Err(may_still_run(failure, &reference)),
@@ -368,12 +354,12 @@ impl Insertion {
     /// about it. No step waits on the operation: a cancelled one needs the job to cancel it.
     async fn recover(&self, reference: &mut JobReference, submitted_at: SystemTime) -> Option<Bytes> {
         // Without a location, `jobs.get` looks in the US and EU multi-regions.
-        let mut body = self.client.find_job(None, reference, self.what).await.ok();
+        let mut body = self.client.find_job(&UNCANCELLABLE, reference, self.what).await.ok();
         if body.is_none() && reference.location.is_none() {
             *reference = tokio::time::timeout(JOB_SEARCH_TIMEOUT, self.find_location(submitted_at))
                 .await
                 .ok()??;
-            body = self.client.find_job(None, reference, self.what).await.ok();
+            body = self.client.find_job(&UNCANCELLABLE, reference, self.what).await.ok();
         }
         let body = body?;
         *reference = located_by(reference, &body, "the BigQuery jobs.get response").ok()?;
@@ -411,7 +397,7 @@ impl Insertion {
             loop {
                 let plan = Retry::new(client.timing.prompt, &error_context);
                 let page = client
-                    .retrying(None, plan, &mut || Request::get(&url, &send_context))
+                    .retrying(&UNCANCELLABLE, plan, &mut || Request::get(&url, &send_context))
                     .await
                     .and_then(|body| decode_json::<RecentJobs>(&body, "the BigQuery jobs.list response"))
                     .inspect_err(|failure| diag!(Debug, "{error_context} (status {:?})", failure.status))

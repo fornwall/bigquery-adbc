@@ -62,7 +62,7 @@ async fn canonical_view_project(
     }
     let project = client
         .get_dataset_project(
-            Some(operation),
+            operation,
             DatasetId {
                 project_id: view.project_id,
                 dataset_id: view.dataset_id,
@@ -112,7 +112,7 @@ async fn authorize(
     let action = format!("authorize view {view_name} on BigQuery dataset {dataset}");
     let mut round = 1;
     loop {
-        let metadata = Box::pin(client.get_dataset_access(Some(operation), dataset))
+        let metadata = Box::pin(client.get_dataset_access(operation, dataset))
             .await
             .map_err(|source| {
                 source.into_error(&format!(

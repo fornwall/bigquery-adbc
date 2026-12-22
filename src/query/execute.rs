@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use adbc_core::error::{Error, Result, Status};
 
-use crate::cancellation::{self, Operation};
+use crate::cancellation::{Operation, UNCANCELLABLE};
 use crate::clients::ClientState;
 use crate::diag::diag;
 use crate::error::{JobVerdict, failure_reason, invalid_data, job_error, job_verdict, with_job_link, with_remedy};
@@ -77,7 +77,7 @@ fn execute_in_session(context: StatementQueryContext<'_>, plan: &mut QueryPlan) 
     let execution = Execution {
         runtime,
         client,
-        operation: Some(context.operation),
+        operation: context.operation,
         progress: context.progress.filter(|_| !dry_run).unwrap_or(&unreported),
         what: if dry_run {
             "BigQuery dry run failed"
@@ -91,7 +91,7 @@ fn execute_in_session(context: StatementQueryContext<'_>, plan: &mut QueryPlan) 
     let outcome: std::result::Result<_, QueryFailure> = runtime.block_on(async {
         let complete = execution.run(plan).await?;
         if let Some(session_id) = &session_id {
-            match ended_transaction(client, Some(context.operation), &complete).await? {
+            match ended_transaction(client, context.operation, &complete).await? {
                 Some(true) => context.transaction.ended_by_statement(session_id),
                 Some(false) => {}
                 None => context.transaction.mark_uncertain(session_id),
@@ -158,7 +158,7 @@ pub(super) fn execute_driver_query(
     runtime: &SharedRuntime,
     state: &Arc<ClientState>,
     scope: QueryScope<'_>,
-    operation: Option<&Operation>,
+    operation: &Operation,
     sql: &str,
     options: &StatementQueryOptions,
     what: &str,
@@ -192,7 +192,7 @@ pub(super) fn attach(
     let execution = Execution {
         runtime: &context.runtime,
         client,
-        operation: Some(operation),
+        operation,
         progress: &ExecutionProgress::default(),
         what: "reading BigQuery query partition failed",
     };
@@ -209,7 +209,7 @@ pub(super) fn attach(
 pub(super) struct Execution<'a> {
     pub(super) runtime: &'a SharedRuntime,
     pub(super) client: &'a RestClient,
-    pub(super) operation: Option<&'a Operation>,
+    pub(super) operation: &'a Operation,
     pub(super) progress: &'a ExecutionProgress,
     /// How a failed job's error starts.
     pub(super) what: &'a str,
@@ -218,7 +218,7 @@ pub(super) struct Execution<'a> {
 impl Execution<'_> {
     /// Runs `plan` to completion, again under a fresh identity after a failure that permits it.
     async fn run(self, plan: &mut QueryPlan) -> std::result::Result<QueryResponse, QueryFailure> {
-        self.operation.map_or(Ok(()), Operation::check)?;
+        self.operation.check()?;
         self.progress.begin_job();
         let mut reissues = 0;
         loop {
@@ -240,7 +240,8 @@ impl Execution<'_> {
                 }
                 Err(QueryFailure::Job(failed)) if reissues < MAX_JOB_REISSUES && failed.may_reissue() => {
                     self.progress.restart_job();
-                    cancellation::sleep(self.operation, self.client.reissue_delay(reissues))
+                    self.operation
+                        .sleep(self.client.reissue_delay(reissues))
                         .await
                         .map_err(|failure| with_job_link(failure, failed.job.as_ref()))?;
                     plan.reissue();
@@ -281,13 +282,19 @@ impl Execution<'_> {
     ) -> std::result::Result<QueryResponse, QueryFailure> {
         let body = plan.query_request(request_id)?.into();
         let permits = self.runtime.result_conversion_permits.clone();
-        let (client, registrant) = (self.client.clone(), self.operation.cloned());
+        let (client, operation) = (self.client.clone(), self.operation.clone());
         let (project_id, location, results) = (plan.project_id.clone(), plan.location.clone(), plan.results);
         let submission = async move {
-            let operation = registrant.as_ref();
-            let mut response = match client.query(operation, project_id.as_str(), body).await? {
+            let mut response = match client.query(&operation, project_id.as_str(), body).await? {
                 QueryAnswer::Response(body) => {
-                    decode_response(&permits, results, body, "the BigQuery jobs.query response", None).await?
+                    decode_response(
+                        &permits,
+                        results,
+                        body,
+                        "the BigQuery jobs.query response",
+                        &UNCANCELLABLE,
+                    )
+                    .await?
                 }
                 // The job an earlier attempt created, whose results the wait reads instead.
                 QueryAnswer::Replayed(job) => QueryResponse::naming(job),
@@ -295,15 +302,13 @@ impl Execution<'_> {
             };
             response.confirm_submitted_job(project_id.as_str(), location.as_deref())?;
             if let Some(reference) = &response.job_reference {
-                cancellation::register_job(operation, reference, response.job_complete)
+                operation
+                    .register_job(reference, response.job_complete)
                     .map_err(|failure| with_job_link(failure, Some(reference)))?;
             }
             Ok(Ok(response))
         };
-        match self.operation {
-            Some(operation) => operation.submit(Box::pin(submission)).await?,
-            None => submission.await?,
-        }
+        self.operation.submit(Box::pin(submission)).await?
     }
 
     /// One `jobs.insert` submission: the only route that can dry-run, and the only one whose
@@ -319,7 +324,8 @@ impl Execution<'_> {
         let mut job: JobResponse = decode_json(&body, "the BigQuery jobs.insert response")
             .map_err(|failure| with_job_link(failure, reference.as_ref()))?;
         if let Some(reference) = &reference {
-            cancellation::register_job(self.operation, reference, job.is_done())
+            self.operation
+                .register_job(reference, job.is_done())
                 .map_err(|failure| with_job_link(failure, Some(reference)))?;
         }
         self.progress.publish_current(job.total_bytes_processed());

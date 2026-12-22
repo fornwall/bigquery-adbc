@@ -5,7 +5,7 @@
 use adbc_core::error::{Error, Result};
 
 use super::model::{DatasetReference, TableReference, TableSchema};
-use crate::cancellation::{self, Operation};
+use crate::cancellation::Operation;
 use crate::diag::diag;
 use crate::error::{invalid_data, named};
 use crate::rest::client::RestClient;
@@ -307,7 +307,7 @@ impl RestClient {
         let body = bytes::Bytes::from(body);
         let context = format!("failed to {action}");
         match self
-            .send_with_retry(Some(operation), &url, Call::Patch { etag, body: &body })
+            .send_with_retry(operation, &url, Call::Patch { etag, body: &body })
             .await
         {
             Ok(_) => Ok(()),
@@ -321,7 +321,7 @@ impl RestClient {
     /// Backs off before `round` + 1 of a read-modify-write the caller repeats itself.
     pub(crate) async fn back_off(&self, operation: &Operation, round: u32) -> Result<()> {
         let delay = self.timing.service.delay(RetryClass::Transient, round);
-        cancellation::sleep(Some(operation), delay).await
+        operation.sleep(delay).await
     }
 
     /// The body of one successful `call`, resent after failures that say nothing about the
@@ -332,12 +332,7 @@ impl RestClient {
     /// rejection, which applied nothing. BigQuery allows about five metadata updates per table or
     /// dataset every ten seconds, and dbt sends them back to back, such as one access-list patch
     /// per authorized view.
-    async fn send_with_retry(
-        &self,
-        operation: Option<&Operation>,
-        url: &str,
-        call: Call<'_>,
-    ) -> MetadataResult<bytes::Bytes> {
+    async fn send_with_retry(&self, operation: &Operation, url: &str, call: Call<'_>) -> MetadataResult<bytes::Bytes> {
         let mut attempt = 1;
         let mut may_have_applied = false;
         loop {
@@ -379,7 +374,8 @@ impl RestClient {
                 Debug,
                 "resending a BigQuery metadata request to {url} after attempt {attempt} ({cause:?})"
             );
-            cancellation::sleep(operation, self.timing.service.delay(class, attempt))
+            operation
+                .sleep(self.timing.service.delay(class, attempt))
                 .await
                 .map_err(|error| MetadataError::Failed {
                     error,
@@ -392,7 +388,7 @@ impl RestClient {
     /// `tables.get`, asking BigQuery for exactly the fields `view`'s consumer reads.
     pub(crate) async fn get_table(
         &self,
-        operation: Option<&Operation>,
+        operation: &Operation,
         table: TableId<'_>,
         view: TableView,
     ) -> MetadataResult<Table> {
@@ -406,7 +402,7 @@ impl RestClient {
     /// the caller handles an empty dataset or a missing project reference without guessing.
     pub(crate) async fn get_dataset_project(
         &self,
-        operation: Option<&Operation>,
+        operation: &Operation,
         dataset: DatasetId<'_>,
     ) -> MetadataResult<Option<String>> {
         let url = response_fields(
@@ -426,7 +422,7 @@ impl RestClient {
     /// rejection. The response is ignored.
     pub(crate) async fn insert_table(
         &self,
-        operation: Option<&Operation>,
+        operation: &Operation,
         table: TableId<'_>,
         schema: &TableSchema,
     ) -> MetadataResult<()> {
@@ -446,7 +442,7 @@ impl RestClient {
     /// `If-Match`.
     pub(crate) async fn patch_table_schema(
         &self,
-        operation: Option<&Operation>,
+        operation: &Operation,
         table: TableId<'_>,
         schema: &TableSchema,
     ) -> MetadataResult<()> {
@@ -462,7 +458,7 @@ impl RestClient {
     /// carries no `If-Match`.
     pub(crate) async fn patch_table_description(
         &self,
-        operation: Option<&Operation>,
+        operation: &Operation,
         table: TableId<'_>,
         description: &str,
     ) -> MetadataResult<()> {
@@ -473,12 +469,7 @@ impl RestClient {
 
     /// One `tables.patch` without a precondition, resent like a read, with the last rejection
     /// handed back whole. See [`Self::send_with_retry`].
-    async fn patch_table(
-        &self,
-        operation: Option<&Operation>,
-        table: TableId<'_>,
-        body: Vec<u8>,
-    ) -> MetadataResult<()> {
+    async fn patch_table(&self, operation: &Operation, table: TableId<'_>, body: Vec<u8>) -> MetadataResult<()> {
         let url = response_fields(self.table_url(table), ETAG_FIELDS);
         let body = body.into();
         self.send_with_retry(operation, &url, Call::Patch { etag: "", body: &body })
@@ -492,7 +483,7 @@ impl RestClient {
     /// project is readable. `hidden` includes the datasets whose names start with an underscore.
     pub(crate) async fn list_datasets(
         &self,
-        operation: Option<&Operation>,
+        operation: &Operation,
         project_id: &str,
         max_results: u32,
         page_token: &str,
@@ -511,7 +502,7 @@ impl RestClient {
     /// One page of `tables.list`, continuing `page_token` when the caller has one.
     pub(crate) async fn list_tables(
         &self,
-        operation: Option<&Operation>,
+        operation: &Operation,
         dataset: DatasetId<'_>,
         page_token: &str,
     ) -> MetadataResult<Page<ListedTable>> {
@@ -530,11 +521,7 @@ impl RestClient {
     ///
     /// Returns the `datasetReference.datasetId` BigQuery resolved the name to, which differs from
     /// the request only in case, in a case-insensitive dataset; empty if the response omits it.
-    pub(crate) async fn get_dataset(
-        &self,
-        operation: Option<&Operation>,
-        dataset: DatasetId<'_>,
-    ) -> MetadataResult<String> {
+    pub(crate) async fn get_dataset(&self, operation: &Operation, dataset: DatasetId<'_>) -> MetadataResult<String> {
         let url = response_fields(self.dataset_url(dataset), "datasetReference(datasetId)");
         let body = self.send_with_retry(operation, &url, Call::Get).await?;
         let reference =
@@ -545,7 +532,7 @@ impl RestClient {
     /// `datasets.get` of the dataset's location, such as `US` or `asia-northeast1`.
     pub(crate) async fn get_dataset_location(
         &self,
-        operation: Option<&Operation>,
+        operation: &Operation,
         dataset: DatasetId<'_>,
     ) -> MetadataResult<String> {
         let url = response_fields(self.dataset_url(dataset), "location");
@@ -560,7 +547,7 @@ impl RestClient {
     /// `datasets.get` for the access-list read half of a guarded read-modify-write.
     pub(crate) async fn get_dataset_access(
         &self,
-        operation: Option<&Operation>,
+        operation: &Operation,
         dataset: DatasetId<'_>,
     ) -> MetadataResult<Dataset> {
         let url = response_fields(self.dataset_url(dataset), "access,etag");

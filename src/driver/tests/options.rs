@@ -1,6 +1,7 @@
 //! Database option read-back, client invalidation and credential redaction.
 
 use super::*;
+use crate::cancellation::UNCANCELLABLE;
 use crate::options::StringEnum as _;
 use crate::test_support::errors::{assert_failure, assert_message_omits};
 use crate::test_support::http::ok;
@@ -258,7 +259,10 @@ fn the_user_agent_option_extends_the_drivers_own() {
     let client = database.clients().rest_client(&database.runtime).unwrap();
     database
         .runtime
-        .block_on(client.send(None, Request::get(&format!("{endpoint}/agent"), "describe it")))
+        .block_on(client.send(
+            &UNCANCELLABLE,
+            Request::get(&format!("{endpoint}/agent"), "describe it"),
+        ))
         .unwrap();
     assert_eq!(
         captured.join().unwrap()[0].header("user-agent"),

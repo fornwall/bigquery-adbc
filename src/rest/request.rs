@@ -6,7 +6,7 @@
 use adbc_core::error::Result;
 use google_cloud_auth::credentials::CacheableResource;
 
-use crate::cancellation::{Operation, gate};
+use crate::cancellation::{Operation, UNCANCELLABLE};
 use crate::error::{credentials_error, driver_defect, with_remedy};
 use crate::rest::client::{
     MEDIA_RESPONSE_BODY_TIMEOUT, RestClient, TimeoutBudget, oversized_response_error, timeout_error,
@@ -128,18 +128,17 @@ impl RestClient {
     /// Sends one authenticated request and returns the response status and body uninterpreted. A
     /// rejection body may reach an error only through [`service_error`], which never echoes it.
     ///
-    /// `operation` gates every await, up to the limit [`Request::run_to_answer`] sets. `None` sends
-    /// ungated, for a request that outlives a cancelled operation.
+    /// `operation` gates every await, up to the limit [`Request::run_to_answer`] sets.
     pub(crate) async fn send(
         &self,
-        operation: Option<&Operation>,
+        operation: &Operation,
         request: Request<'_>,
     ) -> Result<(reqwest::StatusCode, bytes::Bytes)> {
         self.submit(operation, request).await.answer
     }
 
     /// [`Self::send`], also telling whether the request may have reached the service.
-    pub(crate) async fn submit(&self, operation: Option<&Operation>, request: Request<'_>) -> Submission {
+    pub(crate) async fn submit(&self, operation: &Operation, request: Request<'_>) -> Submission {
         let mut sent = false;
         let answer = self.exchange(operation, request, &mut sent).await;
         Submission { answer, sent }
@@ -147,7 +146,7 @@ impl RestClient {
 
     async fn exchange(
         &self,
-        operation: Option<&Operation>,
+        operation: &Operation,
         request: Request<'_>,
         sent: &mut bool,
     ) -> Result<(reqwest::StatusCode, bytes::Bytes)> {
@@ -160,7 +159,8 @@ impl RestClient {
             timeout,
             run_to_answer,
         } = request;
-        let headers = gate(operation, self.credentials.headers(http::Extensions::new()))
+        let headers = operation
+            .wait(self.credentials.headers(http::Extensions::new()))
             .await?
             .map_err(|source| credentials_error(&naming("failed to authenticate", context), &source))?;
         let CacheableResource::New { data: headers, .. } = headers else {
@@ -186,8 +186,8 @@ impl RestClient {
         if !etag.is_empty() {
             builder = builder.header(reqwest::header::IF_MATCH, etag);
         }
-        operation.map_or(Ok(()), Operation::check)?;
-        let operation = operation.filter(|_| !run_to_answer);
+        operation.check()?;
+        let operation = if run_to_answer { &UNCANCELLABLE } else { operation };
         let started = tokio::time::Instant::now();
         let network_send = async {
             *sent = true;
@@ -200,26 +200,29 @@ impl RestClient {
                 self.transport_error(context, &source, timeout, started)
             })
         };
-        let response = gate(operation, async {
-            if timeout == TimeoutBudget::QueryResult {
-                let window = self.timing.request;
-                return tokio::time::timeout(window, network_send)
-                    .await
-                    .map_err(|_| timeout_error(context, window, "query response-header"))?;
-            }
-            let Some(progress) = progress else {
-                return network_send.await;
-            };
-            let window = self.timing.upload_progress;
-            tokio::select! {
-                biased;
-                response = network_send => response,
-                () = progress.stalled(window) => Err(upload_stalled_error(context, window)),
-            }
-        })
-        .await??;
+        let response = operation
+            .wait(async {
+                if timeout == TimeoutBudget::QueryResult {
+                    let window = self.timing.request;
+                    return tokio::time::timeout(window, network_send)
+                        .await
+                        .map_err(|_| timeout_error(context, window, "query response-header"))?;
+                }
+                let Some(progress) = progress else {
+                    return network_send.await;
+                };
+                let window = self.timing.upload_progress;
+                tokio::select! {
+                    biased;
+                    response = network_send => response,
+                    () = progress.stalled(window) => Err(upload_stalled_error(context, window)),
+                }
+            })
+            .await??;
         let status = response.status();
-        let body = gate(operation, read_body(context, response, timeout, self, started)).await??;
+        let body = operation
+            .wait(read_body(context, response, timeout, self, started))
+            .await??;
         if status == reqwest::StatusCode::UNAUTHORIZED
             && let Some(remedy) = self.unauthenticated_remedy.as_deref()
         {
@@ -323,7 +326,7 @@ mod tests {
     use http::Extensions;
     use http::header::HeaderMap;
 
-    use super::Request;
+    use super::{Request, UNCANCELLABLE};
     use crate::rest::client::RestClient;
     use crate::test_support::UNREACHABLE_ENDPOINT;
 
@@ -337,7 +340,7 @@ mod tests {
         for (endpoint, sent) in [(UNREACHABLE_ENDPOINT, false), (&endpoint, true)] {
             let url = format!("{endpoint}/submitted");
             let request = Request::post_json(&url, "{}", "submit it");
-            let submission = runtime.block_on(client.submit(None, request));
+            let submission = runtime.block_on(client.submit(&UNCANCELLABLE, request));
             assert_eq!(submission.sent, sent, "{endpoint}");
             assert_eq!(submission.may_have_created(), sent, "{endpoint}");
             assert_eq!(submission.answer.unwrap_err().status, Status::IO, "{endpoint}");
@@ -377,7 +380,10 @@ mod tests {
         let client =
             RestClient::for_test(&endpoint).with_unauthenticated_remedy(Some("send some credentials".to_owned()));
         let failure = runtime
-            .block_on(client.send(None, Request::get(&format!("{endpoint}/unused"), "describe it")))
+            .block_on(client.send(
+                &UNCANCELLABLE,
+                Request::get(&format!("{endpoint}/unused"), "describe it"),
+            ))
             .unwrap_err();
         assert_eq!(captured.join().unwrap().len(), 1);
         assert_eq!(failure.status, Status::Unauthenticated);
@@ -396,7 +402,7 @@ mod tests {
         let client = RestClient::for_test_with(Credentials::from(UnusableCredentials), UNREACHABLE_ENDPOINT);
         let failure = runtime
             .block_on(client.send(
-                None,
+                &UNCANCELLABLE,
                 Request::get("https://bigquery.googleapis.com/unused", "describe it"),
             ))
             .unwrap_err();

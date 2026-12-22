@@ -10,7 +10,7 @@ use std::time::Duration;
 use adbc_core::error::{Result, Status};
 use tokio::time::Instant;
 
-use crate::cancellation::{self, Operation};
+use crate::cancellation::Operation;
 use crate::error::{failure_reason, invalid_data, query_error};
 use crate::rest::client::RestClient;
 use crate::rest::jobs::{JobReference, QueryResultsRead};
@@ -117,7 +117,7 @@ impl Execution<'_> {
                 complete.absorb(response);
                 self.progress.publish_current(processed);
                 if complete.job_complete || canonical != reference {
-                    cancellation::register_job(self.operation, &canonical, complete.job_complete)?;
+                    self.operation.register_job(&canonical, complete.job_complete)?;
                 }
                 reference = canonical;
                 self.check_errors(complete).await?;
@@ -136,7 +136,7 @@ impl Execution<'_> {
     /// Paces only an answer that came back early.
     async fn pace(self, started: Instant) -> Result<()> {
         match MINIMUM_POLL_INTERVAL.checked_sub(started.elapsed()) {
-            Some(remaining) => cancellation::sleep(self.operation, remaining).await,
+            Some(remaining) => self.operation.sleep(remaining).await,
             None => Ok(()),
         }
     }
@@ -220,7 +220,7 @@ enum JobOutcome {
 /// the resource is that job before recording its canonical identity and terminal status.
 pub(super) async fn fetch_job(
     client: &RestClient,
-    operation: Option<&Operation>,
+    operation: &Operation,
     reference: &JobReference,
     what: &str,
 ) -> Result<JobResponse> {
@@ -228,7 +228,7 @@ pub(super) async fn fetch_job(
     let body = client.poll_job(operation, reference, what).await?;
     let mut job: JobResponse = decode_json(&body, RESPONSE)?;
     let reference = reference.confirm(job.job_reference.as_ref(), RESPONSE)?;
-    cancellation::register_job(operation, &reference, job.is_done())?;
+    operation.register_job(&reference, job.is_done())?;
     job.job_reference = Some(reference);
     Ok(job)
 }

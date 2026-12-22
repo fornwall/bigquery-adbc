@@ -12,7 +12,7 @@ use adbc_core::options::IngestMode;
 use arrow_array::RecordBatchReader;
 use arrow_schema::{Schema, SchemaRef};
 
-use crate::cancellation::Operation;
+use crate::cancellation::{Operation, UNCANCELLABLE};
 use crate::clients::ClientState;
 use crate::error::{error, invalid_state, not_found, with_remedy};
 use crate::identifiers::{ProjectIdentifier, write_quoted_identifier};
@@ -139,7 +139,7 @@ pub(crate) fn execute_ingest(
         context.operation.check()?;
         let Some((write_client, first)) = first else {
             if plan == TablePlan::Truncate {
-                target.truncate(Some(context.operation))?;
+                target.truncate(context.operation)?;
             }
             return Ok(None);
         };
@@ -173,10 +173,14 @@ pub(crate) fn execute_ingest(
         // ingest runs to its commit uncancellable, and repeats it: to stop after the TRUNCATE would
         // leave the table empty with the new rows uncommitted.
         target
-            .truncate(None)
+            .truncate(&UNCANCELLABLE)
             .map_err(|failure| with_remedy(failure, "none of this ingest's rows were committed"))?;
     }
-    let operation = (plan != TablePlan::Truncate).then_some(context.operation);
+    let operation = if plan == TablePlan::Truncate {
+        &UNCANCELLABLE
+    } else {
+        context.operation
+    };
     context
         .runtime
         .block_on(stream.commit(&table_path, operation))
@@ -321,7 +325,7 @@ impl<'a> Target<'a> {
         // Basic includes the object type, needed to reject views and external tables.
         match context
             .runtime
-            .block_on(self.client.get_table(Some(context.operation), *table, TableView::Basic))
+            .block_on(self.client.get_table(context.operation, *table, TableView::Basic))
         {
             Ok(existing) => Ok(Some(existing)),
             Err(source) if source.is_not_found() => Ok(None),
@@ -393,7 +397,7 @@ impl<'a> Target<'a> {
         quoted
     }
 
-    fn truncate(&self, operation: Option<&Operation>) -> Result<()> {
+    fn truncate(&self, operation: &Operation) -> Result<()> {
         let statement = format!("TRUNCATE TABLE {}", self.quoted_name());
         self.run_ddl(operation, &statement, ("empty", "emptied"))
     }
@@ -401,26 +405,24 @@ impl<'a> Target<'a> {
     /// Atomically replaces a target whose schema differs, avoiding a delete/create gap.
     fn recreate(&self, expected_schema: &TableSchema) -> Result<()> {
         let ddl = create_or_replace_table_ddl(&self.quoted_name(), expected_schema);
-        self.run_ddl(Some(self.context.operation), &ddl, ("replace", "replaced"))
+        self.run_ddl(self.context.operation, &ddl, ("replace", "replaced"))
     }
 
     /// Runs ingest DDL with only the configured location. User query options such as
     /// destination tables, batch priority and session creation do not apply to these statements.
-    /// `verb` and `done` say what the statement does to its target's rows. With no `operation` to
-    /// cancel it, the statement carries [`UNCANCELLABLE_DDL_TIMEOUT_MS`].
+    /// `verb` and `done` say what the statement does to its target's rows. A statement that no
+    /// cancel can stop carries [`UNCANCELLABLE_DDL_TIMEOUT_MS`].
     ///
     /// A statement that was sent and then cancelled or left unanswered cannot say the target is
     /// untouched: BigQuery can finish a statement it was asked to cancel, or whose answer was
     /// lost. A cancel that arrived before it was sent changed nothing, and says nothing more.
-    fn run_ddl(&self, operation: Option<&Operation>, statement: &str, (verb, done): (&str, &str)) -> Result<()> {
+    fn run_ddl(&self, operation: &Operation, statement: &str, (verb, done): (&str, &str)) -> Result<()> {
         let Self { context, table, .. } = self;
         let labelled = |mut source: adbc_core::error::Error| {
             source.message = format!("failed to {verb} BigQuery ingest target {table}: {}", source.message);
             source
         };
-        if let Some(operation) = operation {
-            operation.check().map_err(labelled)?;
-        }
+        operation.check().map_err(labelled)?;
         execute_driver_statement(
             context.runtime,
             context.state,
@@ -431,7 +433,7 @@ impl<'a> Target<'a> {
             },
             operation,
             statement,
-            if operation.is_some() {
+            if operation.is_cancellable() {
                 0
             } else {
                 UNCANCELLABLE_DDL_TIMEOUT_MS
@@ -460,7 +462,7 @@ impl<'a> Target<'a> {
         } = self;
         match context
             .runtime
-            .block_on(self.client.insert_table(Some(context.operation), *table, schema))
+            .block_on(self.client.insert_table(context.operation, *table, schema))
         {
             Ok(()) => Ok(true),
             Err(MetadataError::Rejected(status, body)) if status == reqwest::StatusCode::CONFLICT => {

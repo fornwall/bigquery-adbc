@@ -221,11 +221,7 @@ impl TableWalk<'_> {
     /// is missing or that its name cannot be a project ID.
     async fn catalog_exists(&self) -> Result<bool> {
         let project_id = self.project_id;
-        match self
-            .client
-            .list_datasets(Some(self.operation), project_id, 1, "", true)
-            .await
-        {
+        match self.client.list_datasets(self.operation, project_id, 1, "", true).await {
             Ok(_) => Ok(true),
             Err(source) if source.is_not_found() || source.is_invalid_project() => Ok(false),
             Err(source) => {
@@ -289,7 +285,7 @@ impl TableWalk<'_> {
             project_id: self.project_id,
             dataset_id,
         };
-        match self.client.get_dataset(Some(self.operation), dataset).await {
+        match self.client.get_dataset(self.operation, dataset).await {
             Ok(reported) => Ok(listable.then(|| ScannedSchema {
                 name: resolved_name(reported, dataset_id),
                 tables,
@@ -307,7 +303,7 @@ impl TableWalk<'_> {
             let page = self
                 .client
                 .list_datasets(
-                    Some(self.operation),
+                    self.operation,
                     project_id,
                     METADATA_PAGE_SIZE,
                     tokens.current(),
@@ -364,9 +360,7 @@ impl TableWalk<'_> {
         loop {
             let page = {
                 let _permit = self.permits.acquire().await;
-                self.client
-                    .list_tables(Some(self.operation), dataset, tokens.current())
-                    .await
+                self.client.list_tables(self.operation, dataset, tokens.current()).await
             };
             let page = match page {
                 Ok(page) => page,
@@ -439,7 +433,7 @@ impl TableWalk<'_> {
             table_id,
         };
         let view = self.listing.describe.unwrap_or(TableView::Type);
-        let mut metadata = match self.client.get_table(Some(self.operation), table, view).await {
+        let mut metadata = match self.client.get_table(self.operation, table, view).await {
             Ok(metadata) => Box::new(metadata),
             // A filter can name what cannot be a table ID, which matches no table.
             Err(source) if self.listing.exact_table().is_some() && rejected_as_invalid(&source) => return Ok(None),

@@ -54,7 +54,7 @@ pub(super) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
     // whether the dataset exists now.
     let location = context
         .runtime
-        .block_on(Box::pin(client.get_dataset_location(Some(run.operation), dataset)));
+        .block_on(Box::pin(client.get_dataset_location(run.operation, dataset)));
     let location = match location {
         Ok(location) => Some(location),
         Err(source) if source.is_missing_dataset() => None,

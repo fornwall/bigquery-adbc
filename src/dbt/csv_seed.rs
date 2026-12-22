@@ -10,7 +10,7 @@ use serde::Serialize;
 use super::csv_schema::load_schema;
 use super::jobs::{JobConfiguration, JobOperation, LoadOrCopyJob, in_job_location, wait_for_submitted};
 use super::statement::Run;
-use crate::cancellation::{self, Operation};
+use crate::cancellation::Operation;
 use crate::diag::diag;
 use crate::error::{JobVerdict, invalid_argument, job_name, unreadable_file, with_job_verdict};
 use crate::options::BigQueryStatementOption as Key;
@@ -132,7 +132,7 @@ async fn submit_csv_load<'r>(
             Err(failure) => break (failure, false),
         };
         let context = request.context;
-        let submission = client.submit(Some(operation), request).await;
+        let submission = client.submit(operation, request).await;
         let may_have_created = submission.may_have_created();
         let answer = submission.answer;
         // A 409 naming this job says an earlier attempt created it. Any other creates no job:
@@ -153,7 +153,7 @@ async fn submit_csv_load<'r>(
             Ok((_, body)) if existing => (RetryClass::Final, existing_job(context, &body)),
             answer => match classify(answer, if may_exist { &failed } else { &rejected }) {
                 Ok(body) => {
-                    cancellation::register_job(Some(operation), requested, false)?;
+                    operation.register_job(requested, false)?;
                     return wait_for_submitted(client, operation, requested, &body, WHAT).await;
                 }
                 Err(rejected) => rejected,
@@ -170,8 +170,7 @@ async fn submit_csv_load<'r>(
              ({:?})",
             failure.status
         );
-        if let Err(cancelled) = cancellation::sleep(Some(operation), client.timing.service.delay(class, attempt)).await
-        {
+        if let Err(cancelled) = operation.sleep(client.timing.service.delay(class, attempt)).await {
             break (cancelled, false);
         }
     };
@@ -179,8 +178,8 @@ async fn submit_csv_load<'r>(
         return Err(with_job_verdict(failure, JobVerdict::NotCreated));
     }
     // A cancelled upload may still have created the job, which registering it then cancels.
-    cancellation::register_job(Some(operation), requested, false)?;
-    let recovered = client.recover_job(Some(operation), requested, WHAT, failure).await?;
+    operation.register_job(requested, false)?;
+    let recovered = client.recover_job(operation, requested, WHAT, failure).await?;
     wait_for_submitted(client, operation, requested, &recovered, WHAT).await
 }
 

@@ -8,7 +8,7 @@ use adbc_core::constants::ADBC_CONNECTION_OPTION_AUTOCOMMIT;
 use adbc_core::error::{Result, Status};
 use tokio::sync::oneshot;
 
-use crate::cancellation::Operation;
+use crate::cancellation::{Operation, UNCANCELLABLE};
 use crate::clients::DatasetKey;
 use crate::diag::diag;
 use crate::error::{driver_defect, error, invalid_state, job_verdict, with_remedy};
@@ -346,7 +346,11 @@ fn googlesql_string_literal(value: &str) -> String {
 fn dataset_location(context: &ExecutionContext, dataset: &DatasetKey) -> Option<Arc<str>> {
     context
         .runtime
-        .block_on(context.state.find_dataset_location(&context.runtime, None, dataset))
+        .block_on(
+            context
+                .state
+                .find_dataset_location(&context.runtime, &UNCANCELLABLE, dataset),
+        )
         .map_err(|failure| failure.into_error(""))
         .inspect_err(|failure| {
             diag!(
@@ -574,7 +578,7 @@ fn run_within(execution: &ExecutionContext, timeout: Duration, session_id: &Arc<
                 location: context.location.as_deref(),
                 session_id: Some(&session_id),
             },
-            None,
+            &UNCANCELLABLE,
             &statement,
             0,
         );

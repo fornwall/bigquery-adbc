@@ -49,7 +49,7 @@ impl Iterator for ResidentReader {
         // An available permit needs no runtime entry.
         let _permit = match permits.clone().try_acquire_owned() {
             Ok(permit) => permit,
-            Err(_) => match self.runtime.block_on(conversion_permit(permits, Some(&self.operation))) {
+            Err(_) => match self.runtime.block_on(conversion_permit(permits, &self.operation)) {
                 Ok(permit) => permit,
                 Err(cancelled) => return Some(Err(stream_error(cancelled))),
             },
@@ -116,7 +116,7 @@ impl Pager {
         let body = self
             .client
             .get_query_results(
-                Some(&sink.operation),
+                &sink.operation,
                 reference,
                 Some(page_token),
                 FURTHER_PAGE_ROWS,
@@ -132,7 +132,7 @@ impl Pager {
             ResultMode::Rows,
             body,
             "the BigQuery jobs.getQueryResults page response",
-            Some(&sink.operation),
+            &sink.operation,
         )
         .await?;
         if !response.job_complete {

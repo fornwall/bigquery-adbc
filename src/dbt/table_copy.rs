@@ -37,7 +37,7 @@ pub(super) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
         let context = run.context;
         context.runtime.block_on(async {
             let client = context.state.rest_client(&context.runtime)?;
-            let (reference, body) = client.insert_job(Some(run.operation), request, run.what).await?;
+            let (reference, body) = client.insert_job(run.operation, request, run.what).await?;
             let job = wait_for_submitted(client, run.operation, &reference, &body, run.what).await?;
             Ok(OptionOnlyOutcome::job(job.copied_rows(), reference.job_id))
         })

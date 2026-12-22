@@ -187,7 +187,7 @@ fn describe_job(
     reference: &JobReference,
 ) -> Result<Option<JobResponse>> {
     let client = execution.state.rest_client(&execution.runtime)?;
-    let job = fetch_job(client, Some(operation), reference, "query metadata");
+    let job = fetch_job(client, operation, reference, "query metadata");
     match execution.runtime.block_on(job) {
         Ok(job) => Ok(Some(job)),
         Err(source) if source.status == Status::Cancelled => Err(source),

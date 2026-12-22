@@ -145,7 +145,7 @@ impl QueryResultFixture {
             ResultMode::Rows,
             self.body.clone(),
             "benchmark response",
-            Some(&operation),
+            &operation,
         );
         let response = runtime.block_on(decode).expect("the benchmark response decodes");
         QueryResultInput(response, operation)
