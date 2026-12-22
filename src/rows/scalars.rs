@@ -121,7 +121,7 @@ fn parse_clock(text: &[u8]) -> Option<(i64, i64)> {
 /// Parses `H:M:S[.F]` into microseconds since midnight.
 pub(super) fn parse_time(text: &[u8]) -> Option<i64> {
     let (seconds, nanoseconds) = parse_clock(text)?;
-    (seconds < SECONDS_PER_DAY).then_some(seconds * 1_000_000 + nanoseconds / 1_000)
+    (seconds < SECONDS_PER_DAY).then(|| seconds * 1_000_000 + nanoseconds / 1_000)
 }
 
 /// Parses `YYYY-MM-DDTH:M:S[.F]` into microseconds since the epoch.

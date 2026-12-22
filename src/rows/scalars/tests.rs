@@ -123,6 +123,8 @@ fn parses_only_bigquerys_temporal_spellings() {
             "24:00:00",
             "23:60:00",
             "23:59:60",
+            // Its microseconds overflow, and in the next one already its seconds.
+            "2562047788015215:30:00",
             "9223372036854775807:0:0",
         ],
     );
@@ -140,6 +142,7 @@ fn parses_only_bigquerys_temporal_spellings() {
             "2020-07-02T12:34",
             "2020-02-30T00:00:00",
             "2020-07-02T24:00:00",
+            "2020-07-02T2562047788015215:30:00",
         ],
     );
     check(

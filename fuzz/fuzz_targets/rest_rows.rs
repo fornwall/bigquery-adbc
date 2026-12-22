@@ -332,7 +332,8 @@ fn near(u: &mut Unstructured, low: i64, high: i64) -> i64 {
         3 => high.saturating_add(1),
         4 => i64::MIN,
         5 => i64::MAX,
-        6 => u.arbitrary().unwrap_or_default(),
+        // Of any magnitude, since a product of it can overflow where the value itself does not.
+        6 => u.arbitrary::<i64>().unwrap_or_default() >> u.int_in_range(0..=63_u8).unwrap_or(0),
         _ => u.int_in_range(low..=high).unwrap_or(low),
     }
 }
