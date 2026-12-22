@@ -3,6 +3,8 @@
 use adbc_core::options::{OptionDatabase, OptionValue};
 use adbc_driver_bigquery::options::{AuthenticationType, BigQueryDatabaseOption};
 
+use crate::support::db_option;
+
 const REST_ENV: &str = "ADBC_BIGQUERY_EMULATOR_REST_ENDPOINT";
 const STORAGE_ENV: &str = "ADBC_BIGQUERY_EMULATOR_STORAGE_ENDPOINT";
 
@@ -15,16 +17,16 @@ pub(crate) fn database_options() -> Vec<(OptionDatabase, OptionValue)> {
     };
     let rest = rest.as_str();
     vec![
-        (
-            BigQueryDatabaseOption::AuthenticationType.into(),
-            AuthenticationType::Anonymous.into(),
+        db_option(
+            BigQueryDatabaseOption::AuthenticationType,
+            AuthenticationType::Anonymous,
         ),
-        (BigQueryDatabaseOption::Endpoint.into(), rest.into()),
-        (BigQueryDatabaseOption::StorageEndpoint.into(), storage.as_str().into()),
+        db_option(BigQueryDatabaseOption::StorageEndpoint, storage),
+        db_option(BigQueryDatabaseOption::Endpoint, rest),
         // Services the emulator lacks must not reach Google either.
-        (BigQueryDatabaseOption::GcsEndpoint.into(), rest.into()),
-        (BigQueryDatabaseOption::DataprocEndpoint.into(), rest.into()),
-        (BigQueryDatabaseOption::VertexEndpoint.into(), rest.into()),
+        db_option(BigQueryDatabaseOption::GcsEndpoint, rest),
+        db_option(BigQueryDatabaseOption::DataprocEndpoint, rest),
+        db_option(BigQueryDatabaseOption::VertexEndpoint, rest),
     ]
 }
 

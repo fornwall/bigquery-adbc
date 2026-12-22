@@ -5,6 +5,7 @@ use std::sync::Arc;
 use adbc_core::error::Status;
 use adbc_core::{Connection, Statement};
 use adbc_driver_bigquery::options::{BigQueryStatementOption, QueryPriority, WriteDisposition};
+use adbc_driver_bigquery::{BigQueryConnection, BigQueryStatement};
 use arrow_array::types::Int64Type;
 use arrow_array::{
     Array, BooleanArray, Int64Array, ListArray, NullArray, RecordBatch, RecordBatchReader, StructArray, new_null_array,
@@ -13,16 +14,22 @@ use arrow_buffer::NullBuffer;
 
 use crate::support::{
     TYPE_SAMPLES, batch_of, column, connect, connect_at_location, connect_with_dataset_at, count_rows, execute_failure,
-    execute_sql, int64_batch, int64_column, list_at, named_parameter_query, prepare_query, project, query_batch,
-    read_single_string, schema_without_job_metadata, scratch_tables, set_option, single_batch, typed,
+    execute_sql, int64_batch, int64_column, prepare_query, project, query_batch, schema_without_job_metadata,
+    scratch_tables, set_option, single_batch, strings, typed,
 };
+
+fn named_parameter_query(connection: &mut BigQueryConnection, sql: &str) -> BigQueryStatement {
+    let mut statement = prepare_query(connection, sql);
+    set_option(&mut statement, BigQueryStatementOption::ParameterMode, "named");
+    statement
+}
 
 /// A result binds back as parameters BigQuery reads as the same values and types, whether they are
 /// sent to `jobs.query` or, for a batch query, to `jobs.insert`.
 #[test]
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
 fn results_bind_back_as_equal_parameters() {
-    let mut connection = connect_at_location(project(), "US");
+    let mut connection = connect_at_location("US");
     let original = query_batch(&mut connection, &format!("SELECT {TYPE_SAMPLES}"));
     let schema = original.schema();
     let echo = schema.fields().iter().map(|field| format!("@{0} AS {0}", field.name()));
@@ -84,7 +91,7 @@ fn inferred_schemas_bind_back_as_typed_nulls() {
         statement
             .bind(RecordBatch::try_new(schema.clone(), nulls.collect()).unwrap())
             .unwrap();
-        let comparisons = list_at(&single_batch(&mut statement), 0).value(0);
+        let comparisons = typed::<ListArray>(single_batch(&mut statement).column(0)).value(0);
         assert_eq!(typed::<BooleanArray>(&comparisons).null_count(), 18, "{schema:?}");
     }
 }
@@ -109,7 +116,10 @@ fn empty_and_null_composites_stay_distinct() {
         column("null_record", StructArray::new_empty_fields(1, Some(null))),
     ]);
     statement.bind(parameters).unwrap();
-    assert_eq!(read_single_string(&mut statement), "[true,true,true,true,true]");
+    assert_eq!(
+        strings(single_batch(&mut statement).column(0)),
+        [Some("[true,true,true,true,true]")]
+    );
 }
 
 /// BigQuery counts no parameters: it ignores bound ones that the SQL never references. It matches
@@ -126,7 +136,7 @@ fn placeholders_find_their_parameters() {
         prepare_query(&mut connection, "SELECT [?, ?, ?, ?, ?]"),
     ] {
         statement.bind(parameters.clone()).unwrap();
-        let values = list_at(&single_batch(&mut statement), 0).value(0);
+        let values = typed::<ListArray>(single_batch(&mut statement).column(0)).value(0);
         assert_eq!(typed::<Int64Array>(&values).values(), &[1, 2, 3, 4, 5]);
     }
 }

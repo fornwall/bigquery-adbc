@@ -11,7 +11,7 @@ use arrow_schema::ArrowError;
 
 use crate::storage_read::storage_read_row_sequence;
 use crate::support::{
-    connect, outcome, prepare_query, project, read_all, read_single_i64, scratch_table, set_option, str_at,
+    connect, int64_column, outcome, prepare_query, project, read_all, scratch_table, set_option, single_batch, strings,
 };
 
 /// Runs for hours but scans no bytes, so on-demand pricing bills nothing. BigQuery answers a plain
@@ -32,7 +32,7 @@ fn await_labelled_job(connection: &mut BigQueryConnection, label: &str, states: 
     loop {
         let (_, batches) = read_all(&mut prepare_query(connection, &sql));
         if let Some(job) = batches.iter().find(|batch| batch.num_rows() > 0) {
-            return str_at(job, 0).to_owned();
+            return strings(job.column(0))[0].unwrap().to_owned();
         }
         assert!(Instant::now() < deadline, "no job labelled {label} reached {states}");
         std::thread::sleep(Duration::from_secs(1));
@@ -92,7 +92,7 @@ fn cancels_a_result_stream_mid_read() {
         let mut superseded = statement.execute().unwrap();
         assert!(superseded.next().unwrap().unwrap().num_rows() > 0);
         statement.set_sql_query("SELECT 1").unwrap();
-        assert_eq!(read_single_i64(&mut statement), 1);
+        assert_eq!(int64_column(&[single_batch(&mut statement)]), [1]);
         assert_cancelled(Box::new(superseded));
     }
 }

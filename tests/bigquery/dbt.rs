@@ -392,7 +392,7 @@ fn writes_a_dbt_python_model_source_to_cloud_storage() {
     let object = format!("{SCRATCH_DATASET}/{}.py", scratch_table("write_gcs"));
     let _delete_object = DeleteObject(object.clone());
     // An object write has no row count: `None` here, -1 over the C ABI.
-    assert_eq!(upload(scratch_bucket(), &object).unwrap(), None);
+    assert_eq!(upload(&scratch_bucket(), &object).unwrap(), None);
     let (status, stored) = google_api("GET", &format!("{}?alt=media", object_url(&object)), None).unwrap();
     assert_eq!((status, std::str::from_utf8(&stored)), (200, Ok(CONTENT)));
 

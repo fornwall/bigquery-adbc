@@ -72,7 +72,7 @@ fn refused_query_has_sqlstate_and_details() {
 #[test]
 #[ignore = "requires Google Cloud ADC and access to the integration project"]
 fn a_failed_query_job_includes_its_console_link() {
-    let mut connection = connect_at_location(project(), "US");
+    let mut connection = connect_at_location("US");
     let mut statement = prepare_query(&mut connection, "SELECT 1 / 0");
     // Batch priority uses jobs.insert, so the failure has a job. `jobs.query` can reject this SQL
     // without returning any job reference.

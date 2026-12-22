@@ -23,7 +23,7 @@ fn public_country_code_fixtures_match_both_regions() {
     assert_eq!(rows.len(), usize::try_from(COUNTRY_CODE_ROWS).unwrap());
     for (location, dataset) in [("US", "utility_us"), ("EU", "utility_eu")] {
         let sql = format!("SELECT * FROM `bigquery-public-data.{dataset}.country_code_iso` ORDER BY country_name");
-        let (schema, batches) = read_all(&mut prepare_query(&mut connect_at_location(project(), location), &sql));
+        let (schema, batches) = read_all(&mut prepare_query(&mut connect_at_location(location), &sql));
         assert_eq!(schema.fields().len(), fields.len());
         for (index, field) in fields.iter().enumerate() {
             assert_eq!(schema.field(index).name(), field["name"].as_str().unwrap());
@@ -281,7 +281,7 @@ fn finds_objects_in_a_hidden_case_insensitive_dataset() {
     let events = format!("{dataset}.events");
     let _drop_dataset = DropTable::new("SCHEMA", &dataset);
     let _drop_events = DropTable::table(&events);
-    let mut connection = connect_at_location(project(), "US");
+    let mut connection = connect_at_location("US");
     execute_sql(
         &mut connection,
         &format!(

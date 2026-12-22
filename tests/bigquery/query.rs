@@ -8,16 +8,16 @@ use adbc_driver_bigquery::metadata;
 use adbc_driver_bigquery::options::{BigQueryStatementOption, CreateDisposition, QueryPriority, WriteDisposition};
 use arrow_array::{
     Array, ArrayRef, BinaryArray, BooleanArray, Date32Array, Decimal128Array, Decimal256Array, Float64Array,
-    Int64Array, IntervalMonthDayNanoArray, ListArray, RecordBatchReader, StringArray, Time64MicrosecondArray,
-    TimestampMicrosecondArray,
+    Int64Array, IntervalMonthDayNanoArray, ListArray, RecordBatchReader, StringArray, StructArray,
+    Time64MicrosecondArray, TimestampMicrosecondArray,
 };
 use arrow_buffer::{IntervalMonthDayNano, i256};
 
 use crate::cancellation::CANCELLABLE_QUERY;
 use crate::support::{
-    DropTable, SCRATCH_DATASET, assert_harvested_job_statistics, assert_matches_dry_run, concatenated, connect,
-    connect_at_location, connect_with_dataset, count_rows, decimal_array, execute_failure, int64_column, list_at,
-    prepare_query, project, read_all, row_count, scratch_fixture, scratch_table, set_option, struct_at, typed,
+    DropTable, SCRATCH_DATASET, assert_harvested_job_statistics, concatenated, connect, connect_at_location,
+    connect_with_dataset, count_rows, decimal_array, execute_failure, int64_column, prepare_query, project, read_all,
+    row_count, schema_without_job_metadata, scratch_fixture, scratch_table, set_option, typed,
 };
 
 /// Each GoogleSQL type arrives as its Arrow type and value, and as a dry run describes it.
@@ -101,15 +101,19 @@ fn reads_every_type_as_its_dry_run_describes() {
     assert_eq!(type_names.collect::<Vec<_>>(), types);
 
     let (schema, batches) = read_all(&mut statement);
-    assert_matches_dry_run(&described, &schema);
+    assert!(described.metadata().contains_key(metadata::TOTAL_BYTES_PROCESSED));
+    assert_eq!(
+        schema_without_job_metadata(&schema),
+        schema_without_job_metadata(&described)
+    );
     for (index, (sql, _, expected)) in scalars.iter().enumerate() {
         assert_eq!(batches[0].column(index), expected, "{sql}");
     }
     let day: ArrayRef = Arc::new(Date32Array::from(vec![1]));
     let (range, array, record) = (
-        struct_at(&batches[0], 14),
-        list_at(&batches[0], 15),
-        struct_at(&batches[0], 16),
+        typed::<StructArray>(batches[0].column(14)),
+        typed::<ListArray>(batches[0].column(15)),
+        typed::<StructArray>(batches[0].column(16)),
     );
     assert!(range.column(0) == &day && range.column(1).is_null(0));
     assert_eq!(typed::<Int64Array>(&array.value(0)).values(), &[1, 2]);
@@ -155,7 +159,7 @@ fn a_query_run_as_a_job_reports_its_statistics() {
     let (schema, batches) = read_all(&mut batch);
     assert_eq!(row_count(&batches), 100);
     assert_eq!(schema.metadata()[metadata::STATEMENT_TYPE], "SELECT");
-    assert_harvested_job_statistics(schema.metadata(), "the batch query");
+    assert_harvested_job_statistics(schema.metadata());
 
     let mut write = prepare_query(&mut connection, sql);
     set_option(&mut write, BigQueryStatementOption::DestinationTable, table.as_str());
@@ -167,7 +171,7 @@ fn a_query_run_as_a_job_reports_its_statistics() {
         set_option(&mut write, BigQueryStatementOption::WriteDisposition, disposition);
         let (schema, batches) = read_all(&mut write);
         assert!(batches.is_empty());
-        assert_harvested_job_statistics(schema.metadata(), "the destination query");
+        assert_harvested_job_statistics(schema.metadata());
         assert_eq!(count_rows(&mut connection, &table), rows);
     }
 }
@@ -180,7 +184,7 @@ fn a_query_run_as_a_job_reports_its_statistics() {
 fn four_part_destination_resolves_like_sql() {
     let path = format!("{}.adbc_missing_catalog.adbc_missing_namespace.t", project());
     let dataset = format!("Dataset {}:adbc_missing_catalog.adbc_missing_namespace ", project());
-    let mut connection = connect_at_location(project(), "US");
+    let mut connection = connect_at_location("US");
     let mut write = prepare_query(&mut connection, "SELECT 1 AS value");
     set_option(&mut write, BigQueryStatementOption::DestinationTable, path.as_str());
     set_option(
@@ -281,7 +285,7 @@ fn result_schemas_report_the_job_statistics() {
         let affected = statistics.get(metadata::NUM_DML_AFFECTED_ROWS).map(String::as_str);
         assert_eq!(affected, affected_rows, "{sql}");
         match statement_type {
-            "SELECT" => assert_harvested_job_statistics(statistics, &sql),
+            "SELECT" => assert_harvested_job_statistics(statistics),
             "SCRIPT" => assert_eq!(int64_column(&batches), [9]),
             _ => assert_eq!(row_count(&batches), 0, "{sql}"),
         }

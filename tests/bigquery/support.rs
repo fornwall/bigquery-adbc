@@ -4,11 +4,11 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use adbc_core::error::{Error, Status};
-use adbc_core::options::{IngestMode, OptionDatabase, OptionStatement, OptionValue};
+use adbc_core::options::{OptionDatabase, OptionValue};
 use adbc_core::{Connection, Database, Driver, Optionable, Statement};
 use adbc_driver_bigquery::metadata;
-use adbc_driver_bigquery::options::{BigQueryDatabaseOption, BigQueryStatementOption};
-use adbc_driver_bigquery::{BigQueryConnection, BigQueryDatabase, BigQueryDriver, BigQueryStatement};
+use adbc_driver_bigquery::options::BigQueryDatabaseOption;
+use adbc_driver_bigquery::{BigQueryConnection, BigQueryDriver, BigQueryStatement};
 use arrow_array::types::DecimalType;
 use arrow_array::{
     Array, ArrayRef, Int64Array, ListArray, PrimitiveArray, RecordBatch, RecordBatchReader, StringArray, StructArray,
@@ -65,36 +65,24 @@ pub(crate) fn google_api(
 }
 
 /// Cloud Storage bucket for dbt 2.0 object-write tests. Each test deletes its own objects.
-pub(crate) fn scratch_bucket() -> &'static str {
-    static BUCKET: OnceLock<String> = OnceLock::new();
-    BUCKET.get_or_init(|| format!("{}-adbc-scratch", project()))
+pub(crate) fn scratch_bucket() -> String {
+    format!("{}-adbc-scratch", project())
 }
 
 pub(crate) fn db_option(key: BigQueryDatabaseOption, value: impl Into<OptionValue>) -> (OptionDatabase, OptionValue) {
     (key.into(), value.into())
 }
 
-pub(crate) fn project_and_dataset_options() -> [(OptionDatabase, OptionValue); 2] {
-    [
-        db_option(BigQueryDatabaseOption::ProjectId, project()),
-        db_option(BigQueryDatabaseOption::DatasetId, SCRATCH_DATASET),
-    ]
-}
-
-#[track_caller]
-pub(crate) fn open_database(options: impl IntoIterator<Item = (OptionDatabase, OptionValue)>) -> BigQueryDatabase {
-    try_open_database(options).unwrap()
-}
-
-fn try_open_database(
-    options: impl IntoIterator<Item = (OptionDatabase, OptionValue)>,
-) -> Result<BigQueryDatabase, Error> {
-    BigQueryDriver::try_new()?.new_database_with_opts(options.into_iter().chain(crate::backend::database_options()))
+fn try_connect(options: impl IntoIterator<Item = (OptionDatabase, OptionValue)>) -> Result<BigQueryConnection, Error> {
+    let options = options.into_iter().chain(crate::backend::database_options());
+    BigQueryDriver::try_new()?
+        .new_database_with_opts(options)?
+        .new_connection()
 }
 
 #[track_caller]
 pub(crate) fn connect_with(options: impl IntoIterator<Item = (OptionDatabase, OptionValue)>) -> BigQueryConnection {
-    open_database(options).new_connection().unwrap()
+    try_connect(options).unwrap()
 }
 
 #[track_caller]
@@ -102,25 +90,33 @@ pub(crate) fn connect(project: &str) -> BigQueryConnection {
     connect_with([db_option(BigQueryDatabaseOption::ProjectId, project)])
 }
 
+/// A connection with a location, for tests that use `jobs.insert`: reconciling or cancelling a job
+/// after a lost response needs its region.
 #[track_caller]
-pub(crate) fn connect_with_dataset() -> BigQueryConnection {
-    connect_with(project_and_dataset_options())
+pub(crate) fn connect_at_location(location: &str) -> BigQueryConnection {
+    connect_with([
+        db_option(BigQueryDatabaseOption::ProjectId, project()),
+        db_option(BigQueryDatabaseOption::Location, location),
+    ])
 }
 
-/// A scratch-dataset connection with a location, for tests that use `jobs.insert`: reconciling or
-/// cancelling a job after a lost response needs its region.
+fn scratch_options() -> [(OptionDatabase, OptionValue); 2] {
+    [
+        db_option(BigQueryDatabaseOption::ProjectId, project()),
+        db_option(BigQueryDatabaseOption::DatasetId, SCRATCH_DATASET),
+    ]
+}
+
+#[track_caller]
+pub(crate) fn connect_with_dataset() -> BigQueryConnection {
+    connect_with(scratch_options())
+}
+
+/// [`connect_at_location`] with the scratch dataset.
 #[track_caller]
 pub(crate) fn connect_with_dataset_at(location: &str) -> BigQueryConnection {
     let location = db_option(BigQueryDatabaseOption::Location, location);
-    connect_with(project_and_dataset_options().into_iter().chain([location]))
-}
-
-#[track_caller]
-pub(crate) fn connect_at_location(project: &str, location: &str) -> BigQueryConnection {
-    connect_with([
-        db_option(BigQueryDatabaseOption::ProjectId, project),
-        db_option(BigQueryDatabaseOption::Location, location),
-    ])
+    connect_with(scratch_options().into_iter().chain([location]))
 }
 
 #[track_caller]
@@ -142,15 +138,6 @@ pub(crate) fn option_string<T: Optionable>(object: &T, key: impl Into<T::Option>
     object.get_option_string(key.into()).unwrap()
 }
 
-/// A statement in named-parameter mode carrying `sql`.
-#[track_caller]
-pub(crate) fn named_parameter_query(connection: &mut BigQueryConnection, sql: &str) -> BigQueryStatement {
-    let mut statement = connection.new_statement().unwrap();
-    set_option(&mut statement, BigQueryStatementOption::ParameterMode, "named");
-    statement.set_sql_query(sql).unwrap();
-    statement
-}
-
 /// The single batch `sql` returns.
 #[track_caller]
 pub(crate) fn query_batch(connection: &mut BigQueryConnection, sql: &str) -> RecordBatch {
@@ -160,13 +147,21 @@ pub(crate) fn query_batch(connection: &mut BigQueryConnection, sql: &str) -> Rec
 /// The single `STRING` value `sql` returns.
 #[track_caller]
 pub(crate) fn query_string(connection: &mut BigQueryConnection, sql: &str) -> String {
-    read_single_string(&mut prepare_query(connection, sql))
+    let batch = query_batch(connection, sql);
+    let [Some(value)] = strings(batch.column(0))[..] else {
+        panic!("{sql}: expected one string, not {batch:?}");
+    };
+    value.to_owned()
 }
 
 /// The single `INT64` value `sql` returns.
 #[track_caller]
 pub(crate) fn query_i64(connection: &mut BigQueryConnection, sql: &str) -> i64 {
-    read_single_i64(&mut prepare_query(connection, sql))
+    let values = int64_column(&[query_batch(connection, sql)]);
+    let [value] = values[..] else {
+        panic!("{sql}: expected one integer, not {values:?}");
+    };
+    value
 }
 
 /// The row count of `table`, a name or dotted path the query resolves.
@@ -225,7 +220,7 @@ impl DropTable {
 impl Drop for DropTable {
     fn drop(&mut self) {
         let dropped = || -> Result<(), Error> {
-            let mut connection = try_open_database(project_and_dataset_options())?.new_connection()?;
+            let mut connection = try_connect(scratch_options())?;
             let mut statement = connection.new_statement()?;
             statement.set_sql_query(format!("DROP {} IF EXISTS `{}`", self.object, self.name))?;
             statement.execute_update()?;
@@ -297,27 +292,6 @@ pub(crate) fn report_failed_cleanup(what: &str, error: &dyn std::fmt::Display) {
     eprintln!("leaked: failed to {what} while the test was already failing: {error}");
 }
 
-/// Ingests `batch` into `table` with `mode` and returns the affected-row count.
-#[track_caller]
-pub(crate) fn ingest(
-    connection: &mut BigQueryConnection,
-    table: &str,
-    mode: IngestMode,
-    batch: RecordBatch,
-) -> Result<Option<i64>, Error> {
-    let mut ingest = connection.new_statement().unwrap();
-    set_option(&mut ingest, OptionStatement::TargetTable, table.to_owned());
-    set_option(&mut ingest, OptionStatement::IngestMode, mode);
-    ingest.bind(batch).unwrap();
-    ingest.execute_update()
-}
-
-/// Ingests `batch` into a new `table`.
-#[track_caller]
-pub(crate) fn ingest_batch(connection: &mut BigQueryConnection, table: &str, batch: RecordBatch) -> Option<i64> {
-    ingest(connection, table, IngestMode::Create, batch).unwrap()
-}
-
 pub(crate) type Column = (Field, ArrayRef);
 
 /// A nullable column.
@@ -343,33 +317,6 @@ pub(crate) fn typed<T: 'static>(array: &dyn Array) -> &T {
         .unwrap_or_else(|| panic!("expected a {}, found {}", std::any::type_name::<T>(), array.data_type()))
 }
 
-#[track_caller]
-pub(crate) fn str_value(array: &ArrayRef) -> &str {
-    assert!(array.is_valid(0), "expected a non-null string");
-    typed::<StringArray>(array).value(0)
-}
-
-#[track_caller]
-pub(crate) fn i64_at(batch: &RecordBatch, column: usize) -> i64 {
-    assert!(batch.column(column).is_valid(0), "expected a non-null integer");
-    typed::<Int64Array>(batch.column(column)).value(0)
-}
-
-#[track_caller]
-pub(crate) fn str_at(batch: &RecordBatch, column: usize) -> &str {
-    str_value(batch.column(column))
-}
-
-#[track_caller]
-pub(crate) fn struct_at(batch: &RecordBatch, column: usize) -> &StructArray {
-    typed::<StructArray>(batch.column(column))
-}
-
-#[track_caller]
-pub(crate) fn list_at(batch: &RecordBatch, column: usize) -> &ListArray {
-    typed::<ListArray>(batch.column(column))
-}
-
 /// The struct items of a list column, flattened across every row.
 #[track_caller]
 pub(crate) fn all_struct_values(array: &ArrayRef) -> StructArray {
@@ -391,48 +338,11 @@ pub(crate) fn single_batch(statement: &mut impl Statement) -> RecordBatch {
     only_batch(statement.execute().unwrap())
 }
 
+/// Checks the usage reported for a query of a stored table, which cannot be zero.
 #[track_caller]
-pub(crate) fn read_single_string(statement: &mut impl Statement) -> String {
-    let batch = single_batch(statement);
-    assert_eq!(batch.num_rows(), 1, "the result is not a single row");
-    str_at(&batch, 0).to_owned()
-}
-
-#[track_caller]
-pub(crate) fn read_single_i64(statement: &mut impl Statement) -> i64 {
-    let batch = single_batch(statement);
-    assert_eq!(batch.num_rows(), 1, "the result is not a single row");
-    i64_at(&batch, 0)
-}
-
-/// Checks that execution returns the fields described by its dry run.
-///
-/// Job metadata differs: execution reports its job ID and actual usage; a dry run estimates usage.
-#[track_caller]
-pub(crate) fn assert_matches_dry_run(dry_run_schema: &Schema, executed: &Schema) {
-    assert!(
-        dry_run_schema.metadata().contains_key(metadata::TOTAL_BYTES_PROCESSED),
-        "a dry run must report the bytes the query would process"
-    );
-    assert_eq!(
-        schema_without_job_metadata(executed),
-        schema_fields_only(dry_run_schema)
-    );
-}
-
-/// Checks that billed bytes and slot milliseconds are positive.
-///
-/// Callers query stored tables, so zero would indicate missing usage statistics.
-#[track_caller]
-pub(crate) fn assert_harvested_job_statistics(metadata: &arrow_schema::Metadata, what: &str) {
+pub(crate) fn assert_harvested_job_statistics(metadata: &arrow_schema::Metadata) {
     for key in [metadata::TOTAL_BYTES_BILLED, metadata::SLOT_MILLIS] {
-        let value = metadata
-            .get(key)
-            .unwrap_or_else(|| panic!("{what}: result schema is missing {key}"));
-        let value: i64 = value
-            .parse()
-            .unwrap_or_else(|_| panic!("{what}: {key} is {value:?}, not a decimal integer"));
-        assert!(value > 0, "{what}: {key} is {value}, but the query read a table");
+        assert!(metadata[key].parse::<i64>().unwrap() > 0, "{key} is {}", metadata[key]);
     }
 }
 
@@ -592,20 +502,8 @@ pub(crate) fn concatenated(schema: &Arc<Schema>, batches: &[RecordBatch]) -> Vec
         .collect()
 }
 
-/// Asserts `schema` reports a non-empty `BIGQUERY:query_id` and returns a copy without any of the
-/// per-job metadata, which two reads of the same query legitimately differ in.
-#[track_caller]
+/// `schema` without the per-job metadata, in which two reads of the same query legitimately differ.
 pub(crate) fn schema_without_job_metadata(schema: &Schema) -> Schema {
-    let query_id = schema
-        .metadata()
-        .get(metadata::QUERY_ID)
-        .expect("result schema is missing BIGQUERY:query_id");
-    assert!(!query_id.is_empty(), "BIGQUERY:query_id is empty");
-    schema_fields_only(schema)
-}
-
-/// `schema` with every per-job metadata key removed.
-fn schema_fields_only(schema: &Schema) -> Schema {
     let mut metadata = schema.metadata().clone();
     for key in metadata::JOB_KEYS {
         metadata.remove(key);

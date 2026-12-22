@@ -28,7 +28,7 @@ fn regional_recovery_survives_lost_submission_responses() {
     let dataset = scratch_table("regional_recovery");
     let _delete_dataset = DeleteDataset(format!("/bigquery/v2/projects/{}/datasets/{dataset}", project()));
     let table = format!("{}.{dataset}.markers", project());
-    let mut control = connect_at_location(project(), REGION);
+    let mut control = connect_at_location(REGION);
     execute_sql(
         &mut control,
         &format!("CREATE SCHEMA `{dataset}` OPTIONS(location='{REGION}', default_table_expiration_days=1)"),

@@ -10,7 +10,7 @@ use adbc_driver_bigquery::options::{BigQueryDatabaseOption, BigQueryStatementOpt
 
 use crate::support::{
     COUNTRY_CODE_ROWS, connect, connect_with, connect_with_dataset, count_rows, db_option, execute_failure,
-    execute_sql, i64_at, int64_batch, option_string, prepare_query, project, query_i64, query_string, read_all,
+    execute_sql, int64_batch, int64_column, option_string, prepare_query, project, query_i64, query_string, read_all,
     scratch_fixture, set_option,
 };
 
@@ -87,9 +87,9 @@ fn manages_transactions_in_a_bigquery_session() {
     let mut rows = prepare_query(&mut connection, sql);
     rows.bind(int64_batch("value", vec![5, 6])).unwrap();
     let mut reader = rows.execute().unwrap();
-    assert_eq!(i64_at(&reader.next().unwrap().unwrap(), 0), 4);
+    assert_eq!(int64_column(&[reader.next().unwrap().unwrap()]), [4]);
     connection.commit().unwrap();
-    assert_eq!(i64_at(&reader.next().unwrap().unwrap(), 0), 5);
+    assert_eq!(int64_column(&[reader.next().unwrap().unwrap()]), [5]);
     connection.rollback().unwrap();
     assert_eq!(count_rows(&mut connection, "adbc_values"), 4);
     assert_eq!(query_string(&mut connection, SESSION), session);

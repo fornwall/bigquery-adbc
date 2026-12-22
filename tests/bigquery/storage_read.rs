@@ -7,13 +7,13 @@ use adbc_core::{Connection, Statement};
 use adbc_driver_bigquery::metadata;
 use adbc_driver_bigquery::options::{BigQueryStatementOption, WriteDisposition};
 use adbc_driver_bigquery::{BigQueryConnection, BigQueryStatement};
-use arrow_array::{Array, RecordBatch, StringArray};
+use arrow_array::{Array, RecordBatch, StringArray, StructArray};
 use arrow_schema::{ArrowError, Schema};
 
 use crate::support::{
     DropTable, TYPE_SAMPLES, all_struct_values, assert_harvested_job_statistics, concatenated, connect,
     connect_with_dataset_at, execute_failure, execute_sql, int64_column, prepare_query, project, read_all,
-    schema_without_job_metadata, scratch_fixture, scratch_table, set_option, struct_at, typed,
+    schema_without_job_metadata, scratch_fixture, scratch_table, set_option, typed,
 };
 
 const ROWS: i64 = 30_000;
@@ -112,7 +112,7 @@ fn storage_read_matches_rest_for_a_stored_table() {
     );
     let schema = assert_paths_match(&mut connection, &format!("SELECT * FROM `{table}` ORDER BY n"));
     assert_eq!(schema.metadata()[metadata::STATEMENT_TYPE], "SELECT");
-    assert_harvested_job_statistics(schema.metadata(), "the Storage Read query");
+    assert_harvested_job_statistics(schema.metadata());
 }
 
 /// The default single stream preserves `ORDER BY`, also inside a host's own runtime, and the
@@ -219,7 +219,11 @@ fn partitions_read_the_table_their_job_left() {
     };
     let storage_read = write(&mut connection, 1, ROWS, WriteDisposition::WriteAppend, true);
     let batch = read_partition(&connection, &storage_read).swap_remove(0);
-    let (schema, s, r) = (batch.schema(), struct_at(&batch, 1), all_struct_values(batch.column(2)));
+    let (schema, s, r) = (
+        batch.schema(),
+        typed::<StructArray>(batch.column(1)),
+        all_struct_values(batch.column(2)),
+    );
     assert_eq!(schema.field(3).name(), "flexible name-é");
     for field in [schema.field(0), schema.field(1), &s.fields()[0], &r.fields()[0]] {
         assert!(!field.is_nullable(), "{field}");

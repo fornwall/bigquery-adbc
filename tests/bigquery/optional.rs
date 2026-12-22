@@ -21,9 +21,9 @@ use arrow_schema::DataType;
 
 use crate::storage_read::{ascending, storage_read_row_sequence};
 use crate::support::{
-    SCRATCH_DATASET, TempFile, connect_with, db_option, execute_sql, int64_column, open_database, option_string,
-    prepare_query, project, query_batch, query_i64, query_string, read_all, row_count, scratch_fixture, scratch_table,
-    scratch_tables, set_option,
+    SCRATCH_DATASET, TempFile, connect_with, db_option, execute_sql, int64_column, option_string, prepare_query,
+    project, query_batch, query_i64, query_string, read_all, row_count, scratch_fixture, scratch_table, scratch_tables,
+    set_option,
 };
 
 /// BigQuery resolves a numeric project to its assigned ID in returned job references. Both
@@ -70,20 +70,14 @@ fn numeric_project() {
 /// `SESSION_USER()` on the integration project, authenticated by `authentication` and `options`.
 #[track_caller]
 fn session_user(
-    what: &str,
     authentication: AuthenticationType,
     options: impl IntoIterator<Item = (OptionDatabase, OptionValue)>,
 ) -> String {
-    let mut connection = open_database(
-        [
-            db_option(BigQueryDatabaseOption::ProjectId, project()),
-            db_option(BigQueryDatabaseOption::AuthenticationType, authentication),
-        ]
-        .into_iter()
-        .chain(options),
-    )
-    .new_connection()
-    .unwrap_or_else(|error| panic!("{what}: {error}"));
+    let authentication = [
+        db_option(BigQueryDatabaseOption::ProjectId, project()),
+        db_option(BigQueryDatabaseOption::AuthenticationType, authentication),
+    ];
+    let mut connection = connect_with(authentication.into_iter().chain(options));
     query_string(&mut connection, "SELECT SESSION_USER()")
 }
 
@@ -114,7 +108,6 @@ fn user_oauth() {
     let field = |name: &str| authorized_user[name].as_str().unwrap().to_owned();
 
     let expected_principal = session_user(
-        "discrete OAuth credentials",
         AuthenticationType::UserAuthentication,
         [
             db_option(BigQueryDatabaseOption::AuthenticationClientId, field("client_id")),
@@ -146,7 +139,6 @@ fn user_oauth() {
         ),
     ] {
         let principal = session_user(
-            credential_form,
             authentication_type,
             [
                 db_option(BigQueryDatabaseOption::AuthenticationCredentials, credentials),
@@ -175,7 +167,6 @@ fn user_oauth() {
             .token
     });
     let principal = session_user(
-        "temporary access token",
         AuthenticationType::TemporaryAccessToken,
         [db_option(
             BigQueryDatabaseOption::AuthenticationAccessToken,
@@ -205,7 +196,6 @@ fn service_account_key() {
         ),
     ] {
         let principal = session_user(
-            credential_form,
             authentication_type,
             [
                 db_option(BigQueryDatabaseOption::AuthenticationCredentials, credentials),

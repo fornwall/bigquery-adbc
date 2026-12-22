@@ -21,8 +21,8 @@ use arrow_schema::ArrowError;
 
 use crate::support::{
     Column, DropTable, SCRATCH_DATASET, batch_of, column, connect, connect_with_dataset, decimal_array, execute_sql,
-    i64_at, ingest, ingest_batch, int64_batch, project, query_batch, query_i64, query_string, scratch_fixture,
-    scratch_table, scratch_tables, set_option, str_value, strings,
+    int64_batch, project, query_batch, query_i64, query_string, scratch_fixture, scratch_table, scratch_tables,
+    set_option, strings,
 };
 
 fn annotated((mut field, values): Column, key: &str, value: &str) -> Column {
@@ -42,6 +42,21 @@ fn list(values: impl Array + 'static) -> ListArray {
 
 fn text(value: &str) -> StringArray {
     StringArray::from(vec![value])
+}
+
+/// Ingests `batch` into `table` with `mode` and returns the affected-row count.
+#[track_caller]
+fn ingest(
+    connection: &mut BigQueryConnection,
+    table: &str,
+    mode: IngestMode,
+    batch: RecordBatch,
+) -> Result<Option<i64>, Error> {
+    let mut ingest = connection.new_statement().unwrap();
+    set_option(&mut ingest, OptionStatement::TargetTable, table);
+    set_option(&mut ingest, OptionStatement::IngestMode, mode);
+    ingest.bind(batch).unwrap();
+    ingest.execute_update()
 }
 
 #[test]
@@ -167,7 +182,12 @@ fn ingests_and_copies_every_type() {
     let assert_stored = |connection: &mut BigQueryConnection, table: &str| {
         let stored = query_batch(connection, &format!("SELECT {literals} FROM `{table}`"));
         assert_eq!(
-            stored.columns().iter().map(str_value).collect::<Vec<_>>(),
+            stored
+                .columns()
+                .iter()
+                .flat_map(|column| strings(column))
+                .flatten()
+                .collect::<Vec<_>>(),
             [
                 r#"name "naïve""#,
                 r#"category "odd""#,
@@ -199,7 +219,7 @@ fn ingests_and_copies_every_type() {
             ]
         );
     };
-    assert_eq!(ingest_batch(&mut connection, &source, rows), Some(1));
+    ingest(&mut connection, &source, IngestMode::Create, rows).unwrap();
     assert_stored(&mut connection, &source);
 
     let schema = connection.get_table_schema(None, None, &source).unwrap();
@@ -223,7 +243,7 @@ fn ingests_and_copies_every_type() {
         make_array(column.build().unwrap())
     });
     let rows = RecordBatch::try_new(Arc::new(schema.clone()), columns.collect()).unwrap();
-    assert_eq!(ingest_batch(&mut connection, &copy, rows.clone()), Some(1));
+    ingest(&mut connection, &copy, IngestMode::Create, rows.clone()).unwrap();
     assert_stored(&mut connection, &copy);
     let copied = connection.get_table_schema(None, None, &copy).unwrap();
     assert_eq!(copied.fields(), schema.fields());
@@ -254,12 +274,9 @@ fn ingests_batches_over_the_request_limit() {
         .unwrap();
     assert_eq!(ingest.execute_update().unwrap(), Some(323));
 
-    let sql = format!("SELECT COUNT(*), SUM(BYTE_LENGTH(payload)) FROM `{table}`");
-    let stored = query_batch(&mut connection, &sql);
-    assert_eq!(
-        [i64_at(&stored, 0), i64_at(&stored, 1)],
-        [323, 3 * 8_000_000 + 320 * 32 * 1024]
-    );
+    let sql = format!("SELECT FORMAT('%d %d', COUNT(*), SUM(BYTE_LENGTH(payload))) FROM `{table}`");
+    let expected = format!("323 {}", 3 * 8_000_000 + 320 * 32 * 1024);
+    assert_eq!(query_string(&mut connection, &sql), expected);
 }
 
 /// The Python driver manager's `adbc_ingest(..., mode="create_append", catalog_name=...,
