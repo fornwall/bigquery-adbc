@@ -88,7 +88,7 @@ jobs:
         # fuzz.yml fuzzes pushes to main, for longer.
         check: ${{ fromJSON(github.ref == 'refs/heads/main' && '["miri"]' || '["miri", "fuzz"]') }}
     env:
-      RUSTUP_TOOLCHAIN: nightly-2026-12-09
+      RUSTUP_TOOLCHAIN: nightly-2026-12-22
 
     steps:
       - *checkout
@@ -140,7 +140,7 @@ jobs:
       - &setup-uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.13"
+          version: "0.14.0"
 
       # The integration suites pin `3.15+gil`, a request uv can satisfy but will not download.
       - name: Install the newest supported Python

@@ -87,7 +87,7 @@ nightly toolchain that [CI](.github/workflows/ci.yml) uses, and fuzzing needs
 | `src/storage_api` | `storage_responses` |
 
 ```sh
-nightly=nightly-2026-12-09
+nightly=nightly-2026-12-22
 (cd fuzz && cargo +"$nightly" fuzz run ipc_batch -- -max_total_time=60)
 ```
 
