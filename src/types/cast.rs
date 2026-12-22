@@ -1,56 +1,34 @@
-//! The Arrow casts BigQuery bulk ingest and Storage Read results need.
+//! The Arrow casts that bulk ingest and Storage Read results need.
 //!
-//! Ingest only casts into the small closed set of types `normalized_data_type` produces, and
-//! Storage Read only the pairs its reshape plan accepts. `arrow-cast` would link every string,
-//! decimal and temporal parsing kernel to reach a handful of type pairs; these kernels cover
-//! exactly those pairs.
+//! `arrow-cast` would link every string, decimal and temporal parsing kernel to reach a handful of
+//! type pairs; these kernels cover exactly those pairs. They trust their input arrays, which
+//! `crate::ffi::import::import_batch` and the IPC reader validate in full.
 
 use std::sync::Arc;
 
 use arrow_array::builder::GenericByteBuilder;
 use arrow_array::cast::AsArray;
 use arrow_array::types::{
-    BinaryType, BinaryViewType, ByteArrayType, ByteViewType, Date32Type, Date64Type, Decimal128Type, Decimal256Type,
-    DecimalType, Float16Type, Float32Type, Float64Type, Int8Type, Int16Type, Int32Type, Int64Type, IntervalDayTimeType,
-    IntervalMonthDayNanoType, IntervalYearMonthType, LargeBinaryType, LargeUtf8Type, StringViewType,
-    Time32MillisecondType, Time32SecondType, Time64MicrosecondType, Time64NanosecondType, TimestampMicrosecondType,
-    TimestampMillisecondType, TimestampNanosecondType, TimestampSecondType, UInt8Type, UInt16Type, UInt32Type,
-    Utf8Type,
+    ArrowDictionaryKeyType, BinaryType, BinaryViewType, ByteArrayType, ByteViewType, Date32Type, Date64Type,
+    Decimal128Type, Decimal256Type, DecimalType, Float16Type, Float32Type, Float64Type, Int8Type, Int16Type, Int32Type,
+    Int64Type, IntervalDayTimeType, IntervalMonthDayNanoType, IntervalYearMonthType, LargeBinaryType, LargeUtf8Type,
+    StringViewType, Time32MillisecondType, Time32SecondType, Time64MicrosecondType, Time64NanosecondType,
+    TimestampMicrosecondType, TimestampMillisecondType, TimestampNanosecondType, TimestampSecondType, UInt8Type,
+    UInt16Type, UInt32Type, Utf8Type,
 };
 use arrow_array::{
     Array, ArrayRef, ArrowNativeTypeOp, ArrowPrimitiveType, BinaryArray, FixedSizeBinaryArray, GenericByteArray,
-    GenericByteViewArray, OffsetSizeTrait, PrimitiveArray, downcast_dictionary_array,
+    GenericByteViewArray, PrimitiveArray, downcast_dictionary_array, make_array,
 };
-use arrow_buffer::{
-    BooleanBuffer, Buffer, IntervalMonthDayNano, MutableBuffer, NullBuffer, OffsetBuffer, ScalarBuffer,
-};
+use arrow_buffer::{ArrowNativeType, Buffer, IntervalMonthDayNano, MutableBuffer, NullBuffer, OffsetBuffer};
 use arrow_data::ArrayData;
 use arrow_data::transform::MutableArrayData;
 use arrow_schema::{DataType, IntervalUnit, TimeUnit};
 
-use crate::types::decimal::spans_full_physical_domain;
 use crate::types::temporal::{MILLISECONDS_PER_DAY, nanoseconds_to_microseconds};
 
 /// The failure is a reason, which the callers put after the name of the column.
 type CastResult = Result<ArrayRef, String>;
-
-/// Casts a query result column to `data_type`, the canonical BigQuery Arrow type of its field.
-///
-/// Storage Read results use the service's Arrow spelling, which differs from the canonical one in
-/// ways the caller has already vetted. The kernels are ingest's; only the failure wording differs,
-/// since the value came from BigQuery rather than the caller.
-pub(crate) fn cast_result_column(
-    column: &ArrayRef,
-    data_type: &DataType,
-    name: &str,
-) -> Result<ArrayRef, arrow_schema::ArrowError> {
-    cast_array(column, data_type).map_err(|reason| {
-        arrow_schema::ArrowError::CastError(format!(
-            "failed to normalize BigQuery Storage Read column {name:?} from {} to {data_type}: {reason}",
-            column.data_type()
-        ))
-    })
-}
 
 /// Casts `column` to `data_type`, a canonical BigQuery Arrow type.
 pub(crate) fn cast_array(column: &ArrayRef, data_type: &DataType) -> CastResult {
@@ -79,13 +57,13 @@ pub(crate) fn cast_array(column: &ArrayRef, data_type: &DataType) -> CastResult 
         (DataType::FixedSizeBinary(_), DataType::Binary) => from_fixed_size_binary(column.as_fixed_size_binary())?,
         (DataType::Date64, DataType::Date32) => to_date32(column)?,
         (DataType::Decimal128(_, source_scale), DataType::Decimal128(precision, scale)) => {
-            to_decimal::<Decimal128Type, Decimal128Type>(column, *source_scale, *precision, *scale)?
+            widen_decimal::<Decimal128Type, Decimal128Type>(column, *source_scale, *precision, *scale)?
         }
         (DataType::Decimal128(_, source_scale), DataType::Decimal256(precision, scale)) => {
-            to_decimal::<Decimal128Type, Decimal256Type>(column, *source_scale, *precision, *scale)?
+            widen_decimal::<Decimal128Type, Decimal256Type>(column, *source_scale, *precision, *scale)?
         }
         (DataType::Decimal256(_, source_scale), DataType::Decimal256(precision, scale)) => {
-            to_decimal::<Decimal256Type, Decimal256Type>(column, *source_scale, *precision, *scale)?
+            widen_decimal::<Decimal256Type, Decimal256Type>(column, *source_scale, *precision, *scale)?
         }
         // Ingest validates a time of day against the BigQuery TIME range before rescaling it.
         (DataType::Time32(TimeUnit::Second), DataType::Time64(TimeUnit::Microsecond)) => {
@@ -133,11 +111,7 @@ fn out_of_range() -> String {
 
 /// Materializes a dictionary as its value type, the shape the Storage Write API expects.
 ///
-/// This is `arrow_select::take::take(values, keys)` narrowed to the one gather the driver needs,
-/// without linking arrow-select's per-type take kernels. Primitive values (those with a
-/// `primitive_width`) are copied a run of ascending keys at a time and byte values row by row;
-/// other value types, Boolean and `FixedSizeBinary` included, and byte values in long runs, go
-/// through `MutableArrayData`, one type-erased extend per run.
+/// This is `arrow_select::take::take(values, keys)`, without linking its kernels for each type.
 fn unpack_dictionary(column: &ArrayRef) -> CastResult {
     downcast_dictionary_array!(
         column => expand_dictionary(column.values(), column.keys()),
@@ -145,241 +119,117 @@ fn unpack_dictionary(column: &ArrayRef) -> CastResult {
     )
 }
 
-fn expand_dictionary<K>(values: &ArrayRef, keys: &PrimitiveArray<K>) -> CastResult
-where
-    K: arrow_array::types::ArrowDictionaryKeyType,
-    K::Native: std::fmt::Display,
-{
-    use arrow_buffer::ArrowNativeType;
-
-    // Consecutive keys already describe an Arrow slice. Preserve its buffers and nulls
-    // instead of allocating a gather, including for sliced and empty dictionaries.
-    if keys.null_count() == 0 {
-        let start = keys.values().first().and_then(|key| key.to_usize()).unwrap_or(0);
-        if start.checked_add(keys.len()).is_some_and(|end| end <= values.len())
-            && keys
-                .values()
-                .iter()
-                .enumerate()
-                .all(|(row, key)| key.to_usize() == Some(start + row))
-        {
-            return Ok(values.slice(start, keys.len()));
-        }
-    }
-    // Only reading the keys is generic, so every gather below is instantiated once.
-    let mut indices = keys
-        .values()
-        .iter()
-        .map(|key| key.to_usize().unwrap_or(NULL_ROW))
-        .collect::<Vec<_>>();
-    if let Err(row) = resolve_indices(&mut indices, keys.nulls(), values) {
-        return Err(key_out_of_bounds(&keys.value(row), values.len()));
-    }
-    match values.data_type() {
-        DataType::Utf8 => {
-            let text = values.as_string::<i32>();
-            gather_bytes(values, text.value_offsets(), text.value_data(), &indices)
-        }
-        DataType::LargeUtf8 => {
-            let text = values.as_string::<i64>();
-            gather_bytes(values, text.value_offsets(), text.value_data(), &indices)
-        }
-        DataType::Binary => {
-            let bytes = values.as_binary::<i32>();
-            gather_bytes(values, bytes.value_offsets(), bytes.value_data(), &indices)
-        }
-        DataType::LargeBinary => {
-            let bytes = values.as_binary::<i64>();
-            gather_bytes(values, bytes.value_offsets(), bytes.value_data(), &indices)
-        }
-        data_type if data_type.primitive_width().is_some() => gather_fixed_width(values, &indices),
-        _ => gather_runs(values, &indices),
-    }
-}
-
-/// A row whose key, or the value its key names, is NULL, among the indices a gather copies.
+/// The index of a NULL row, among those of the values that a gather copies.
 const NULL_ROW: usize = usize::MAX;
 
-/// Turns each row's key, read as an index ([`NULL_ROW`] for one that does not fit `usize`, such as
-/// a negative one; a `u64::MAX` key reads the same), into the value index the gathers copy, or
-/// [`NULL_ROW`] where the key or its value is NULL. A non-NULL key read as [`NULL_ROW`] is out of
-/// bounds and refused as such.
-///
-/// Every key is checked before anything is copied, so a bad one fails first, naming its row:
-/// Arrow validates dictionary keys on construction, but arrays imported over the C data interface
-/// arrive with whatever keys the producer wrote.
-fn resolve_indices(indices: &mut [usize], key_nulls: Option<&NullBuffer>, values: &ArrayRef) -> Result<(), usize> {
-    let value_count = values.len();
-    let key_nulls = key_nulls.filter(|nulls| nulls.null_count() > 0);
-    let value_nulls = values.nulls().filter(|nulls| nulls.null_count() > 0);
-    for (row, index) in indices.iter_mut().enumerate() {
-        if key_nulls.is_some_and(|nulls| nulls.is_null(row)) {
-            *index = NULL_ROW;
-        } else if *index >= value_count {
-            return Err(row);
-        } else if value_nulls.is_some_and(|nulls| nulls.is_null(*index)) {
-            *index = NULL_ROW;
-        }
-    }
-    Ok(())
-}
-
-#[cold]
-fn key_out_of_bounds(key: &dyn std::fmt::Display, value_count: usize) -> String {
-    format!("dictionary key {key} is out of bounds for {value_count} dictionary values")
-}
-
-/// How many rows from `row` on continue the ascending run of value indices `row` starts; one for
-/// a lone index, and for a [`NULL_ROW`].
-fn run_length(indices: &[usize], row: usize) -> usize {
-    match indices.get(row..) {
-        Some([first, rest @ ..]) if *first != NULL_ROW => {
-            1 + rest
-                .iter()
-                .zip(first + 1..)
-                .take_while(|&(&index, expected)| index == expected)
-                .count()
-        }
-        _ => 1,
-    }
-}
-
-/// Gathers any value type by its value indices, one `MutableArrayData` extend per run of
-/// ascending indices and one per run of [`NULL_ROW`]s.
-fn gather_runs(values: &ArrayRef, indices: &[usize]) -> CastResult {
-    let data = values.to_data();
-    let mut expanded = MutableArrayData::new(vec![&data], indices.contains(&NULL_ROW), indices.len());
-    let mut row = 0;
-    while let Some(&index) = indices.get(row) {
-        let extended = if index == NULL_ROW {
-            let nulls = indices
-                .get(row..)
-                .unwrap_or_default()
-                .iter()
-                .take_while(|&&index| index == NULL_ROW)
-                .count();
-            row += nulls;
-            expanded.try_extend_nulls(nulls)
-        } else {
-            let length = run_length(indices, row);
-            row += length;
-            expanded.try_extend(0, index, index + length)
-        };
-        extended.map_err(|source| format!("failed to expand the dictionary: {source}"))?;
-    }
-    Ok(arrow_array::make_array(expanded.freeze()))
-}
-
-/// The average run of ascending keys from which one `MutableArrayData` extend per run beats
-/// appending a run's byte values one at a time.
+/// The average run from which a type-erased `MutableArrayData` extend for each run is faster than
+/// copying the values one at a time.
 const MIN_RUN_ROWS: usize = 8;
 
-/// Gathers the string or binary `values`, whose offsets and bytes these are, refusing an expansion
-/// past `O`'s offsets before copying any. Building the array checks it again, UTF-8 included,
-/// which only a constructor without the checks, and so `unsafe`, would skip.
-fn gather_bytes<O: OffsetSizeTrait>(values: &ArrayRef, offsets: &[O], bytes: &[u8], indices: &[usize]) -> CastResult {
-    let value = |index: usize| {
-        let start = offsets.get(index)?.as_usize();
-        bytes.get(start..offsets.get(index + 1)?.as_usize())
-    };
-    let mut length = 0_usize;
-    let mut runs = 0_usize;
-    let mut previous = NULL_ROW;
-    for &index in indices {
-        if index != NULL_ROW {
-            let value = value(index).ok_or_else(out_of_range)?;
-            length = length.checked_add(value.len()).ok_or_else(out_of_range)?;
-            // `previous + 1` cannot overflow: a value index is below the value count.
-            runs += usize::from(previous == NULL_ROW || index != previous + 1);
+/// Only reading the keys is generic, so each gather is compiled once.
+fn expand_dictionary<K: ArrowDictionaryKeyType>(values: &ArrayRef, keys: &PrimitiveArray<K>) -> CastResult {
+    let indices = keys.values().iter().map(|key| key.to_usize().unwrap_or(NULL_ROW));
+    gather(values, indices.collect(), keys.nulls())
+}
+
+/// Splits indices into runs that ascend by one and runs of [`NULL_ROW`].
+fn runs(indices: &[usize]) -> impl Iterator<Item = &[usize]> {
+    indices.chunk_by(|&index, &next| next == if index == NULL_ROW { NULL_ROW } else { index + 1 })
+}
+
+fn gather(values: &ArrayRef, mut indices: Vec<usize>, nulls: Option<&NullBuffer>) -> CastResult {
+    for (row, index) in indices.iter_mut().enumerate() {
+        if nulls.is_some_and(|nulls| nulls.is_null(row)) {
+            *index = NULL_ROW;
+        } else if *index >= values.len() {
+            return Err("a dictionary key is out of bounds".to_owned());
         }
-        previous = index;
     }
-    if O::from_usize(length).is_none() {
+    let run_count = runs(&indices).count();
+    // One run is a slice, which shares its buffers.
+    if let Some(&first) = indices.first()
+        && first != NULL_ROW
+        && run_count == 1
+    {
+        return Ok(values.slice(first, indices.len()));
+    }
+    let scattered = run_count * MIN_RUN_ROWS > indices.len();
+    match values.data_type() {
+        DataType::Utf8 => gather_bytes::<Utf8Type>(values, &indices, scattered),
+        DataType::LargeUtf8 => gather_bytes::<LargeUtf8Type>(values, &indices, scattered),
+        DataType::Binary => gather_bytes::<BinaryType>(values, &indices, scattered),
+        DataType::LargeBinary => gather_bytes::<LargeBinaryType>(values, &indices, scattered),
+        data_type => match data_type.primitive_width() {
+            Some(width) if scattered => gather_fixed_width(&values.to_data(), &indices, width),
+            _ => gather_runs(values, &indices),
+        },
+    }
+}
+
+fn gather_runs(values: &ArrayRef, indices: &[usize]) -> CastResult {
+    let values = values.to_data();
+    let mut gathered = MutableArrayData::new(vec![&values], indices.contains(&NULL_ROW), indices.len());
+    for run in runs(indices) {
+        match run.first() {
+            Some(&first) if first != NULL_ROW => gathered.try_extend(0, first, first + run.len()),
+            _ => gathered.try_extend_nulls(run.len()),
+        }
+        .map_err(|source| format!("failed to expand the dictionary: {source}"))?;
+    }
+    Ok(make_array(gathered.freeze()))
+}
+
+/// Gathers strings or binary values, refusing more bytes than their offsets can address before
+/// copying any.
+fn gather_bytes<T: ByteArrayType>(values: &ArrayRef, indices: &[usize], scattered: bool) -> CastResult {
+    let array = values.as_bytes::<T>();
+    let length = indices
+        .iter()
+        .filter(|&&index| index != NULL_ROW)
+        .map(|&index| array.value_length(index).as_usize())
+        .sum::<usize>();
+    if T::Offset::from_usize(length).is_none() {
         return Err(format!(
             "{length} bytes of expanded dictionary values do not fit {}-bit offsets",
-            size_of::<O>() * 8
+            size_of::<T::Offset>() * 8
         ));
     }
-    if runs.saturating_mul(MIN_RUN_ROWS) <= indices.len() {
+    if !scattered {
         return gather_runs(values, indices);
     }
-    let mut gathered_offsets = Vec::with_capacity(indices.len() + 1);
-    let mut gathered = Vec::with_capacity(length);
-    gathered_offsets.push(O::usize_as(0));
+    let mut gathered = GenericByteBuilder::<T>::with_capacity(indices.len(), length);
     for &index in indices {
-        if index != NULL_ROW {
-            gathered.extend_from_slice(value(index).unwrap_or_default());
-        }
-        // Every prefix of the checked total fits `O`.
-        gathered_offsets.push(O::usize_as(gathered.len()));
-    }
-    ArrayData::builder(values.data_type().clone())
-        .len(indices.len())
-        .add_buffer(Buffer::from_vec(gathered_offsets))
-        .add_buffer(Buffer::from_vec(gathered))
-        .nulls(gathered_nulls(indices))
-        .build()
-        .map(arrow_array::make_array)
-        .map_err(|source| format!("failed to expand the dictionary: {source}"))
-}
-
-/// The NULL rows of a gather by `indices`.
-fn gathered_nulls(indices: &[usize]) -> Option<NullBuffer> {
-    // Sixty-four rows a word, the first in the lowest bit, as Arrow's bitmaps order them.
-    let words = indices
-        .chunks(64)
-        .map(|rows| {
-            rows.iter()
-                .rev()
-                .fold(0_u64, |word, &index| word << 1 | u64::from(index != NULL_ROW))
-                .to_le()
-        })
-        .collect::<Vec<_>>();
-    let valid = BooleanBuffer::new(Buffer::from_vec(words), 0, indices.len());
-    Some(NullBuffer::new(valid)).filter(|nulls| nulls.null_count() > 0)
-}
-
-/// Gathers primitive values, which share one layout per byte width whatever their type, copying
-/// each run of ascending value indices at once.
-fn gather_fixed_width(values: &ArrayRef, indices: &[usize]) -> CastResult {
-    let data = values.to_data();
-    let width = data.data_type().primitive_width().ok_or_else(unsupported)?;
-    let source = data
-        .buffers()
-        .first()
-        .and_then(|buffer| buffer.as_slice().get(data.offset().checked_mul(width)?..))
-        .ok_or_else(out_of_range)?;
-    let values_at = |index: usize, count: usize| {
-        source.get(index.checked_mul(width)?..index.checked_add(count)?.checked_mul(width)?)
-    };
-    let mut gathered = MutableBuffer::new(indices.len().checked_mul(width).ok_or_else(out_of_range)?);
-    let mut row = 0;
-    while let Some(&index) = indices.get(row) {
-        if index == NULL_ROW {
-            gathered.extend_zeros(width);
-            row += 1;
-            continue;
-        }
-        // A lone index, as scattered keys make every one, skips measuring a run.
-        let length = if indices.get(row + 1) == Some(&(index + 1)) {
-            run_length(indices, row)
+        if index == NULL_ROW || array.is_null(index) {
+            gathered.append_null();
         } else {
-            1
-        };
-        gathered.extend_from_slice(values_at(index, length).ok_or_else(out_of_range)?);
-        row += length;
+            gathered.append_value(array.value(index));
+        }
     }
+    Ok(Arc::new(gathered.finish()))
+}
+
+/// Gathers primitive values, whose layout only depends on their `width` in bytes.
+fn gather_fixed_width(values: &ArrayData, indices: &[usize], width: usize) -> CastResult {
+    let source = values.buffers().first().map_or(&[][..], Buffer::as_slice);
+    let mut gathered = MutableBuffer::from_len_zeroed(indices.len() * width);
+    for (value, &index) in gathered.chunks_exact_mut(width).zip(indices) {
+        if index != NULL_ROW {
+            let start = (values.offset() + index) * width;
+            value.copy_from_slice(source.get(start..start + width).ok_or_else(out_of_range)?);
+        }
+    }
+    let valid = NullBuffer::from_iter(indices.iter().map(|&index| index != NULL_ROW && values.is_valid(index)));
     ArrayData::builder(values.data_type().clone())
         .len(indices.len())
         .add_buffer(gathered.into())
-        .nulls(gathered_nulls(indices))
+        .nulls(Some(valid).filter(|nulls| nulls.null_count() > 0))
         .build()
-        .map(arrow_array::make_array)
+        .map(make_array)
         .map_err(|source| format!("failed to expand the dictionary: {source}"))
 }
 
-/// Rebases 64-bit offsets onto the values they address so they fit 32-bit offsets whenever the
-/// addressed range does, without copying the values themselves.
+/// Rebases 64-bit offsets onto the values they address, so that they fit 32 bits whenever those
+/// values do. The values are shared.
 fn narrow_offsets<F, T>(array: &GenericByteArray<F>) -> CastResult
 where
     F: ByteArrayType<Offset = i64>,
@@ -387,124 +237,44 @@ where
 {
     let (offsets, values, nulls) = array.clone().into_parts();
     let first = offsets.first();
-    let last = offsets.last();
-    // Narrowing can fail even for valid offsets: a `LargeUtf8` column may address more than
-    // `i32::MAX` bytes, and a sliced one starts partway into its values. The checks also hold
-    // without `crate::ffi::import::import_batch`: wild offsets would otherwise overflow `i64`
-    // or panic in `Buffer::slice_with_length` instead of returning an ADBC error.
-    let span = last.checked_sub(first).ok_or_else(out_of_range)?;
-    let start = usize::try_from(first).map_err(|_| out_of_range())?;
-    let length = usize::try_from(span).map_err(|_| out_of_range())?;
+    let length = offsets.last() - first;
     if i32::try_from(length).is_err() {
         return Err(format!("{length} bytes of values do not fit 32-bit offsets"));
     }
-    if start.checked_add(length).is_none_or(|end| end > values.len()) {
-        return Err(format!(
-            "{length} bytes of values at offset {start} are outside the {} bytes the array holds",
-            values.len()
-        ));
-    }
-    // Check the whole window before narrowing. A reduction has no per-offset error branch,
-    // allowing validation and rebasing to vectorize; the payload remains shared.
-    let (minimum, maximum) = offsets.iter().fold((first, last), |(minimum, maximum), &offset| {
-        (minimum.min(offset), maximum.max(offset))
-    });
-    if minimum < first || maximum > last {
-        return Err(out_of_range());
-    }
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "every offset is in first..=last, whose nonnegative span fits i32"
-    )]
+    let values = values.slice_with_length(first.as_usize(), length.as_usize());
+    #[expect(clippy::cast_possible_truncation, reason = "offsets ascend, and the last one fits")]
     let offsets = offsets
         .iter()
-        // The validated subtraction cannot wrap, including with release overflow checks.
+        // A checked subtraction would keep the loop from vectorizing.
         .map(|offset| offset.wrapping_sub(first) as i32)
         .collect::<Vec<_>>();
-    let values = values.slice_with_length(start, length);
-    GenericByteArray::<T>::try_new(OffsetBuffer::new(ScalarBuffer::from(offsets)), values, nulls)
+    GenericByteArray::<T>::try_new(OffsetBuffer::new(offsets.into()), values, nulls)
         .map(|array| Arc::new(array) as ArrayRef)
         .map_err(|source| format!("failed to narrow the offsets: {source}"))
 }
 
-/// Materializes a view array as the contiguous 32-bit-offset array of the same value type.
-///
-/// `V` is the source view type and `T` the contiguous target, sharing a `Native` value type. A view
-/// array with no nulls is copied by index, skipping the iterator's validity checks.
-///
-/// Unlike the offset kernels, this cannot fail closed: reading a view uses `Buffer::get_unchecked`
-/// and `from_bytes_unchecked`, so a malformed view is undefined behavior. Every view array reaching
-/// here must already be validated, by `crate::ffi::import::import_batch` at the C data
-/// interface or by `ArrayDataBuilder::build` in the Storage Read IPC reader.
+/// Copies the values of a view array, which can repeat a few bytes past what 32-bit offsets address.
 fn from_view<V, T>(array: &GenericByteViewArray<V>) -> CastResult
 where
     V: ByteViewType,
     T: ByteArrayType,
     V::Native: AsRef<T::Native>,
 {
-    // Repeated views can expand a small source buffer beyond the target's i32 offsets. Check
-    // before allocating, and ignore null slots because their payloads are never copied.
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "the low 32 bits of an Arrow view are the value's length by definition"
-    )]
-    let values_length = array
-        .views()
-        .iter()
-        .enumerate()
-        .try_fold(0_i32, |length, (index, view)| {
-            if array.is_null(index) {
-                return Some(length);
-            }
-            length.checked_add(i32::try_from(*view as u32).ok()?)
-        })
-        .ok_or_else(|| "view values do not fit 32-bit offsets".to_owned())?;
-    let values_length = usize::try_from(values_length).map_err(|_| out_of_range())?;
-    let mut builder = GenericByteBuilder::<T>::with_capacity(array.len(), values_length);
-    if array.null_count() == 0 {
-        for index in 0..array.len() {
-            builder.append_value(array.value(index));
-        }
-    } else {
-        for value in array {
-            builder.append_option(value);
-        }
+    let length = array.total_bytes_len();
+    if i32::try_from(length).is_err() {
+        return Err("view values do not fit 32-bit offsets".to_owned());
     }
+    let mut builder = GenericByteBuilder::<T>::with_capacity(array.len(), length);
+    builder.extend(array);
     Ok(Arc::new(builder.finish()))
 }
 
-/// Reinterprets fixed-width values as variable-width ones by generating their implied offsets.
 fn from_fixed_size_binary(array: &FixedSizeBinaryArray) -> CastResult {
     let (width, values, nulls) = array.clone().into_parts();
-    let width = usize::try_from(width).map_err(|_| out_of_range())?;
-    let length = array
-        .len()
-        .checked_mul(width)
-        .filter(|length| i32::try_from(*length).is_ok())
-        .ok_or_else(|| format!("{} values of {width} bytes do not fit 32-bit offsets", array.len()))?;
-    // Check the implied span, since slicing past the values panics; see `narrow_offsets`.
-    if length > values.len() {
-        return Err(format!(
-            "{} values of {width} bytes are outside the {} bytes the array holds",
-            array.len(),
-            values.len()
-        ));
-    }
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_possible_wrap,
-        reason = "index * width <= length, and length fits i32 per the check above"
-    )]
-    let offsets = (0..=array.len())
-        .map(|index| (index * width) as i32)
-        .collect::<Vec<_>>();
-    BinaryArray::try_new(
-        OffsetBuffer::new(ScalarBuffer::from(offsets)),
-        values.slice_with_length(0, length),
-        nulls,
-    )
-    .map(|array| Arc::new(array) as ArrayRef)
-    .map_err(|source| format!("failed to generate the offsets: {source}"))
+    OffsetBuffer::try_from_repeated_length(width.as_usize(), array.len())
+        .map_err(|_| format!("{} values of {width} bytes do not fit 32-bit offsets", array.len()))
+        .and_then(|offsets| BinaryArray::try_new(offsets, values, nulls).map_err(|source| source.to_string()))
+        .map(|array| Arc::new(array) as ArrayRef)
 }
 
 fn to_date32(column: &ArrayRef) -> CastResult {
@@ -519,51 +289,24 @@ fn to_date32(column: &ArrayRef) -> CastResult {
     Ok(Arc::new(values))
 }
 
-/// Widens a decimal into `T`, padding it to `scale` and validating every value against
-/// `precision`. Only a Storage Read column gets here: ingest rescales decimals to their field's
-/// declared shape itself.
-///
-/// A target whose physical domain outruns its declared precision is not validated, because no
-/// precision expresses that domain; see `spans_full_physical_domain`.
-fn to_decimal<S, T>(column: &ArrayRef, source_scale: i8, precision: u8, scale: i8) -> CastResult
+/// Pads a decimal with zeros to `scale`. Only a Storage Read column gets here, whose plan has
+/// checked that `precision` holds it: ingest rescales decimals to their declared shape itself.
+fn widen_decimal<S, T>(column: &ArrayRef, source_scale: i8, precision: u8, scale: i8) -> CastResult
 where
     S: DecimalType,
     T: DecimalType<Native: From<i32> + From<S::Native>>,
 {
-    let scale_up = u32::try_from(i16::from(scale) - i16::from(source_scale)).map_err(|_| unsupported())?;
-    let multiplier = T::Native::from(10_i32)
-        .pow_checked(scale_up)
-        .map_err(|_| format!("decimal scale increase {scale_up} overflows {}", T::PREFIX))?;
-    let validate = !spans_full_physical_domain(precision, scale);
-    let invalid_precision = |_| format!("value exceeds decimal precision {precision}");
-    // A same-width source at the target scale is only relabelled: validate in place and reuse
-    // the buffers. As in the rescaling kernel, only non-null values are validated, since a null
-    // slot's payload is arbitrary after an FFI import or a `MutableArrayData` gather.
-    if scale_up == 0
-        && let Some(array) = column.as_primitive_opt::<T>()
-    {
-        if validate {
-            array.validate_decimal_precision(precision).map_err(invalid_precision)?;
-        }
-        return with_precision_and_scale(array.clone(), precision, scale);
-    }
-    let values = column.as_primitive::<S>().try_unary::<_, T, _>(|value| {
-        let value = T::Native::from(value)
-            .mul_checked(multiplier)
-            .map_err(|_| out_of_range())?;
-        if validate {
-            T::validate_decimal_precision(value, precision, scale).map_err(invalid_precision)?;
-        }
-        Ok::<_, String>(value)
-    })?;
-    with_precision_and_scale(values, precision, scale)
-}
-
-fn with_precision_and_scale<T: DecimalType>(array: PrimitiveArray<T>, precision: u8, scale: i8) -> CastResult {
-    array
-        .with_precision_and_scale(precision, scale)
+    let added = u32::try_from(i16::from(scale) - i16::from(source_scale)).map_err(|_| unsupported())?;
+    T::Native::from(10_i32)
+        .pow_checked(added)
+        .and_then(|factor| {
+            let widen = |value| T::Native::from(value).mul_checked(factor);
+            column.as_primitive::<S>().try_unary::<_, T, _>(widen)
+        })
+        .and_then(|values| values.with_precision_and_scale(precision, scale))
         .map(|array| Arc::new(array) as ArrayRef)
-        .map_err(|source| source.to_string())
+        // Arrow's error holds the value.
+        .map_err(|_| out_of_range())
 }
 
 /// Rescales an instant. Timestamp values are absolute, so the target time zone is metadata only:

@@ -33,19 +33,23 @@ fn cast_error(column: impl Array + 'static, data_type: &DataType) -> String {
 
 #[test]
 fn rejected_cast_values_do_not_appear_in_errors() {
-    let decimal = || decimal_array(Decimal128Array::from(vec![654_321]), 6, 0);
-    let cases = [
-        (decimal(), DataType::Decimal128(3, 0), "654321", "precision 3"),
-        (decimal(), DataType::Decimal256(3, 0), "654321", "precision 3"),
+    let microseconds = DataType::Timestamp(TimeUnit::Microsecond, None);
+    let cases: [(ArrayRef, _, _, _); 3] = [
         (
-            Arc::new(Date64Array::from(vec![86_411_223])) as ArrayRef,
+            decimal_array(Decimal128Array::from(vec![i128::MAX]), 38, 0),
+            DataType::Decimal128(38, 9),
+            "17014118346",
+            "out of range",
+        ),
+        (
+            Arc::new(Date64Array::from(vec![86_411_223])),
             DataType::Date32,
             "86411223",
             "not aligned",
         ),
         (
-            Arc::new(TimestampSecondArray::from(vec![i64::MAX])) as ArrayRef,
-            DataType::Timestamp(TimeUnit::Microsecond, None),
+            Arc::new(TimestampSecondArray::from(vec![i64::MAX])),
+            microseconds,
             "9223372036854775807",
             "out of range",
         ),
@@ -219,71 +223,45 @@ fn date64_requires_exact_days_in_range() {
     );
 }
 
+/// Rescaling reaches all of `i256`, which is what a BIGNUMERIC holds: one digit more than any
+/// precision allows. The payload of a null slot is arbitrary and must not fail the cast.
 #[test]
 fn decimals_widen_in_type_and_scale() {
-    let decimal128 = decimal_array(Decimal128Array::from(vec![Some(123), None]), 38, 20);
-    let decimal256 = cast(decimal128, &DataType::Decimal256(38, 20));
-    let decimal256 = typed::<Decimal256Array>(&decimal256);
-    assert_eq!(decimal256.value(0), i256::from_i128(123));
-    assert!(decimal256.is_null(1));
+    for (column, target, expected) in [
+        (
+            decimal_array(Decimal128Array::from(vec![-12]), 2, -3),
+            DataType::Decimal128(5, 0),
+            i256::from_i128(-12_000),
+        ),
+        (
+            decimal_array(Decimal128Array::from(vec![123]), 38, 20),
+            DataType::Decimal256(38, 20),
+            i256::from_i128(123),
+        ),
+        (
+            decimal_array(Decimal128Array::from(vec![i128::MAX]), 38, 0),
+            DataType::Decimal256(76, 38),
+            i256::from_i128(i128::MAX) * i256::from_i128(10).checked_pow(38).unwrap(),
+        ),
+        (
+            decimal_array(Decimal256Array::from(vec![i256::MIN]), 38, 38),
+            DataType::Decimal256(76, 38),
+            i256::MIN,
+        ),
+    ] {
+        let widened = cast(column, &target);
+        assert_eq!(widened.data_type(), &target);
+        let value = match target {
+            DataType::Decimal128(..) => i256::from_i128(typed::<Decimal128Array>(&widened).value(0)),
+            _ => typed::<Decimal256Array>(&widened).value(0),
+        };
+        assert_eq!(value, expected, "{target}");
+    }
 
-    let negative_scale = decimal_array(Decimal128Array::from(vec![-12]), 2, -3);
-    let normalized = cast(negative_scale, &DataType::Decimal128(5, 0));
-    assert_eq!(typed::<Decimal128Array>(&normalized).value(0), -12_000);
-}
-
-/// A null slot's payload is arbitrary after an FFI import or a `MutableArrayData` gather.
-/// Widening a decimal's precision at an unchanged scale keeps the buffers, so its validation must
-/// skip null slots like the rescaling kernels do.
-#[test]
-fn decimal_relabelling_ignores_null_payloads() {
-    let with_garbage_null = Decimal128Array::new(
-        vec![123_i128, i128::MAX].into(),
-        Some(NullBuffer::from(vec![true, false])),
-    )
-    .with_precision_and_scale(10, 2)
-    .unwrap();
-    let widened = cast(with_garbage_null, &DataType::Decimal128(38, 2));
+    let garbage = Decimal128Array::new(vec![123, i128::MAX].into(), Some(NullBuffer::from(vec![true, false])));
+    let widened = cast(decimal_array(garbage, 10, 2), &DataType::Decimal128(38, 9));
     let widened = typed::<Decimal128Array>(&widened);
-    assert_eq!(widened.value(0), 123);
-    assert!(widened.is_null(1));
-
-    let with_garbage_null = Decimal256Array::new(
-        vec![i256::from_i128(123), i256::MAX].into(),
-        Some(NullBuffer::from(vec![true, false])),
-    )
-    .with_precision_and_scale(10, 2)
-    .unwrap();
-    let widened = cast(with_garbage_null, &DataType::Decimal256(38, 2));
-    let widened = typed::<Decimal256Array>(&widened);
-    assert_eq!(widened.value(0), i256::from_i128(123));
-    assert!(widened.is_null(1));
-}
-
-/// A parameter-free BIGNUMERIC's domain is the whole `i256`, one digit past
-/// `Decimal256(76, 38)`, which no precision `validate_decimal_precision` accepts can express. Both
-/// the relabelling and the rescaling kernels skip the per-value check for that shape, so the
-/// driver never rejects a value BigQuery stores.
-#[test]
-fn bignumeric_casts_span_its_full_physical_domain() {
-    let relabelled = cast(
-        decimal_array(Decimal256Array::from(vec![i256::MIN, i256::MAX]), 38, 38),
-        &DataType::Decimal256(76, 38),
-    );
-    let relabelled = typed::<Decimal256Array>(&relabelled);
-    assert_eq!(relabelled.value(0), i256::MIN);
-    assert_eq!(relabelled.value(1), i256::MAX);
-
-    // Rescaling reaches the same domain: 10^38 times `i128::MAX` overruns precision 76 and
-    // still fits an `i256`.
-    let rescaled = cast(
-        decimal_array(Decimal128Array::from(vec![i128::MAX]), 38, 0),
-        &DataType::Decimal256(76, 38),
-    );
-    assert_eq!(
-        typed::<Decimal256Array>(&rescaled).value(0),
-        i256::from_i128(i128::MAX) * i256::from_string(&format!("1{}", "0".repeat(38))).unwrap()
-    );
+    assert_eq!((widened.value(0), widened.is_null(1)), (1_230_000_000, true));
 }
 
 /// These casts only widen: dropping a fractional digit or an integer one could change the value,
@@ -484,8 +462,7 @@ fn contiguous_dictionary_keys_reuse_buffers() {
     ]));
     let dictionary = DictionaryArray::<Int32Type>::new(Int32Array::from(vec![4, 1, 2, 3, 0]), values.clone());
     let expanded = cast(dictionary.slice(1, 3), &DataType::Utf8);
-    let expected = values.slice(1, 3);
-    assert_eq!(expanded.as_ref(), expected.as_ref());
+    assert_eq!(expanded.as_ref(), values.slice(1, 3).as_ref());
     assert_eq!(
         typed::<StringArray>(&expanded).value_data().as_ptr(),
         typed::<StringArray>(&values).value_data().as_ptr(),
@@ -496,22 +473,7 @@ fn contiguous_dictionary_keys_reuse_buffers() {
 }
 
 #[test]
-fn noncontiguous_dictionary_keys_match_arrow_take() {
-    let values: ArrayRef = Arc::new(StringArray::from(vec![Some("a"), None, Some("c")]));
-    for keys in [
-        vec![Some(0), Some(1), Some(2), Some(0)],
-        vec![Some(0), Some(1), Some(1)],
-        vec![Some(0), None, Some(2)],
-    ] {
-        let keys = Int32Array::from(keys);
-        let expanded = super::expand_dictionary(&values, &keys).unwrap();
-        let expected = arrow_select::take::take(values.as_ref(), &keys, None).unwrap();
-        assert_eq!(expanded.as_ref(), expected.as_ref());
-    }
-}
-
-#[test]
-fn nullable_dictionary_runs_match_arrow_take() {
+fn dictionary_runs_match_arrow_take() {
     // Five values make ascending key runs too short for `MutableArrayData`, so they are copied row
     // by row; sixty-four make them long enough for it. A NULL value inside a run ends it.
     let text = |count: usize| -> ArrayRef {
@@ -524,26 +486,21 @@ fn nullable_dictionary_runs_match_arrow_take() {
             (0..count).map(|index| (index % 7 != 1).then(|| i64::try_from(index).unwrap())),
         ))
     };
+    let valid: [fn(usize) -> bool; 4] = [|_| true, |_| false, |row| row % 32 < 28, |row| row % 2 == 0];
     for values in [text(5), numbers(5), text(64), numbers(64)] {
-        for valid in [
-            vec![false; 160],
-            (0..160).map(|row| row % 32 < 28).collect(),
-            (0..160).map(|row| row % 2 == 0).collect(),
-        ] {
+        for valid in valid {
+            // An invalid key behind a NULL is never read.
             let keys = Int32Array::new(
-                valid
-                    .iter()
-                    .enumerate()
-                    .map(|(row, &valid)| {
-                        if valid {
+                (0..160)
+                    .map(|row| {
+                        if valid(row) {
                             i32::try_from(row % values.len()).unwrap()
                         } else {
                             -1
                         }
                     })
-                    .collect::<Vec<_>>()
-                    .into(),
-                Some(NullBuffer::from(valid)),
+                    .collect(),
+                Some(NullBuffer::from_iter((0..160).map(valid))),
             );
             for start in [0, 1, 7, 8, 31, 63, 64] {
                 for length in [0, 1, 3, 32, 65] {
@@ -578,14 +535,10 @@ fn oversized_dictionary_expansion_is_refused() {
 #[test]
 fn out_of_bounds_dictionary_keys_are_rejected() {
     let values: ArrayRef = Arc::new(StringArray::from(vec!["a"]));
-    for key in [5, -1] {
-        // Invalid live keys cannot be hidden by an earlier null run or a coalesced valid run.
+    for key in [5, 1, -1] {
         for keys in [vec![Some(key)], vec![None, Some(0), Some(key), None]] {
             let message = super::expand_dictionary(&values, &Int32Array::from(keys)).unwrap_err();
-            assert_eq!(
-                message,
-                format!("dictionary key {key} is out of bounds for 1 dictionary values")
-            );
+            assert_eq!(message, "a dictionary key is out of bounds");
         }
     }
 }

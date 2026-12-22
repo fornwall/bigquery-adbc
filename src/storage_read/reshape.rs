@@ -9,7 +9,7 @@ use arrow_array::cast::AsArray as _;
 use arrow_array::{ArrayRef, ListArray, RecordBatch, RecordBatchOptions, StructArray};
 use arrow_schema::{ArrowError, DataType, Field, IntervalUnit, Schema, SchemaRef, TimeUnit};
 
-use crate::types::cast::cast_result_column;
+use crate::types::cast::cast_array;
 use crate::types::timestamp_is_zoned;
 
 /// Converts a batch of a session whose schema passed [`check_schema`].
@@ -40,7 +40,12 @@ fn convert(column: &ArrayRef, target: &DataType, name: &str) -> Result<ArrayRef,
             }
             Arc::new(StructArray::try_new(fields.clone(), children, nulls)?)
         }
-        _ => cast_result_column(column, target, name)?,
+        _ => cast_array(column, target).map_err(|reason| {
+            ArrowError::CastError(format!(
+                "failed to normalize BigQuery Storage Read column {name:?} from {} to {target}: {reason}",
+                column.data_type()
+            ))
+        })?,
     })
 }
 
