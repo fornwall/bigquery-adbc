@@ -29,9 +29,13 @@ pub(crate) mod temporal;
 
 use decimal::{BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE, NUMERIC_PRECISION, NUMERIC_SCALE, decimal_mapping};
 
-/// The deepest schema the recursive converters accept. BigQuery caps STRUCT nesting at 15
-/// levels, so any real schema fits; the bound exists because a stack overflow aborts the host
-/// process instead of unwinding through the FFI `catch_unwind` guard.
+/// The deepest schema that the driver accepts from a caller or in Arrow IPC. BigQuery caps STRUCT
+/// nesting at 15 levels, so any real schema fits; the bound exists because a stack overflow aborts
+/// the host process instead of unwinding through the FFI `catch_unwind` guard.
+///
+/// What BigQuery sends as JSON is bounded by the JSON instead. serde_json refuses more than 128
+/// levels, which a schema of 63 levels reaches. The row scanner has no schema to go by, so it has a
+/// limit of its own, `MAX_DEPTH`: enough for each of those levels to be an array of records.
 pub(crate) const MAX_SCHEMA_NESTING_DEPTH: usize = 32;
 
 /// A field's position in its field list, and its name.

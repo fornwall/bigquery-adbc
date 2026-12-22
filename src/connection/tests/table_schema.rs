@@ -411,3 +411,41 @@ fn table_references_take_configured_components() {
         assert_failure(&error, Status::InvalidState, &options);
     }
 }
+
+/// Converting a schema recurses over it, and a stack overflow would abort the host process. The
+/// JSON parser must therefore refuse a schema that is nested far deeper than BigQuery's 15 levels.
+#[test]
+fn a_schema_nested_too_deeply_is_an_error() {
+    let table = |levels: usize| {
+        let field = (0..levels).fold(
+            json!({"name": "leaf", "type": "STRING"}),
+            |field, _| json!({"name": "level", "type": "RECORD", "fields": [field]}),
+        );
+        json!({"type": "TABLE", "schema": {"fields": [field]}})
+    };
+    let query = |levels: usize| {
+        json!({
+            "status": {"state": "DONE"},
+            "statistics": {"query": {"statementType": "SELECT", "schema": table(levels)["schema"]}}
+        })
+    };
+    let (endpoint, requests) = capture_requests(vec![
+        (200, table(20)),
+        (200, table(200)),
+        (200, query(20)),
+        (200, query(200)),
+    ]);
+    let mut connection = anonymous_connection_at(&endpoint);
+    connection.get_table_schema(None, Some("dataset"), "events").unwrap();
+    let failure = connection
+        .get_table_schema(None, Some("dataset"), "events")
+        .unwrap_err();
+    assert_failure(&failure, Status::InvalidData, &["failed to decode"]);
+
+    let mut statement = connection.new_statement().unwrap();
+    statement.set_sql_query("SELECT * FROM dataset.events").unwrap();
+    statement.execute_schema().unwrap();
+    let failure = statement.execute_schema().unwrap_err();
+    assert_failure(&failure, Status::InvalidData, &["failed to decode"]);
+    requests.served(4);
+}

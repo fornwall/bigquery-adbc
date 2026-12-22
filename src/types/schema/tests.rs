@@ -399,19 +399,3 @@ fn sub_microsecond_temporal_columns_are_refused() {
         );
     }
 }
-
-/// Conversion recurses once for each level of a schema, which only serde_json limits.
-#[test]
-fn json_limits_how_deep_a_schema_is() {
-    let convert = |levels: usize| {
-        let json = format!(
-            r#"{{"schema":{{"fields":[{}{{"name":"leaf","type":"STRING"}}{}]}}}}"#,
-            r#"{"name":"r","type":"RECORD","fields":["#.repeat(levels),
-            "]}".repeat(levels),
-        );
-        let table: std::collections::HashMap<String, TableSchema> = serde_json::from_str(&json)?;
-        Ok::<_, serde_json::Error>(convert_schema(&table["schema"]).unwrap())
-    };
-    convert(61).unwrap();
-    assert!(convert(100_000).unwrap_err().to_string().contains("recursion limit"));
-}

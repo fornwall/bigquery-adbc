@@ -36,8 +36,7 @@ pub(crate) fn convert_schema(table_schema: &TableSchema) -> Result<SchemaRef> {
 /// reading it returns, which clients such as DuckDB's `adbc_scan_table` check type for type. The
 /// declared shape is metadata instead (see [`column_metadata`]).
 ///
-/// The recursion is bounded: serde_json, which every REST schema comes from, refuses documents
-/// nested deeper than 128 levels, and a field takes two.
+/// The parser of the response bounds the recursion; see [`crate::types::MAX_SCHEMA_NESTING_DEPTH`].
 pub(crate) fn convert_field(field: &TableFieldSchema) -> Result<Field> {
     if !matches!(field.mode.as_str(), "" | "NULLABLE" | "REQUIRED" | "REPEATED") {
         return Err(invalid_data(format!(
