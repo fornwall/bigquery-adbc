@@ -88,24 +88,19 @@ pub(crate) fn validate_table_id(subject: &str, table_id: &str) -> Result<()> {
             "{subject} is {length} bytes long in UTF-8; it cannot exceed 1,024 bytes"
         )));
     }
-    if table_id.contains('/') || table_id.chars().any(char::is_control) {
-        return Err(invalid_argument(format!(
-            "{subject} cannot contain slashes or control characters"
-        )));
-    }
-    if is_dot_segment(table_id) {
-        return Err(invalid_argument(format!("{subject} cannot be \".\" or \"..\"")));
-    }
-    Ok(())
+    validate_path_segment(subject, table_id)
 }
 
-/// BigLake accepts hyphens in `catalog.namespace`. Check each nonempty component
-/// as a resource path segment.
-pub(crate) fn validate_catalog_component(subject: &str, component: &str) -> Result<()> {
-    if component.contains('/') || component.chars().any(char::is_control) {
+/// Checks a part of a resource path only for what would make it something else, as BigQuery knows
+/// best which names are valid: BigLake accepts hyphens in `catalog.namespace`.
+pub(crate) fn validate_path_segment(subject: &str, segment: &str) -> Result<()> {
+    if segment.contains('/') || segment.chars().any(char::is_control) {
         return Err(invalid_argument(format!(
             "{subject} cannot contain slashes or control characters"
         )));
+    }
+    if is_dot_segment(segment) {
+        return Err(invalid_argument(format!("{subject} cannot be \".\" or \"..\"")));
     }
     Ok(())
 }

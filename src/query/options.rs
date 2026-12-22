@@ -7,7 +7,7 @@ use adbc_core::error::Result;
 use crate::clients::DatasetKey;
 use crate::connection::Namespace;
 use crate::error::invalid_argument;
-use crate::identifiers::{ProjectIdentifier, validate_catalog_component, validate_dataset_id, validate_table_id};
+use crate::identifiers::{ProjectIdentifier, validate_dataset_id, validate_path_segment, validate_table_id};
 use crate::options::{
     BigQueryDatabaseOption, BigQueryStatementOption, CreateDisposition, QueryPriority, WriteDisposition,
 };
@@ -89,8 +89,8 @@ impl QualifiedTableName {
                 match catalog_namespace {
                     None => validate_dataset_id(&format!("the dataset ID in BigQuery option {key}"), dataset_id)?,
                     Some((catalog, namespace)) => {
-                        validate_catalog_component(&format!("the catalog in BigQuery option {key}"), catalog)?;
-                        validate_catalog_component(&format!("the namespace in BigQuery option {key}"), namespace)?;
+                        validate_path_segment(&format!("the catalog in BigQuery option {key}"), catalog)?;
+                        validate_path_segment(&format!("the namespace in BigQuery option {key}"), namespace)?;
                     }
                 }
                 dataset_id
