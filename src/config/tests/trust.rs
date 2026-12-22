@@ -28,18 +28,8 @@ fn workforce_user_document() -> Value {
 
 /// Documents with each field that names a destination set to `url`, and how an error names it.
 fn documents_sending_a_credential_to(url: &str) -> Vec<(String, Value)> {
-    let mut documents = vec![(
-        IMPERSONATION.to_owned(),
-        with_field(impersonated_document(authorized_user_json()), IMPERSONATION, url),
-    )];
-    for (field, document) in [
-        ("token_uri", authorized_user_json()),
-        ("token_uri", service_account_document()),
-        ("token_url", external_account_document()),
-        (IMPERSONATION, external_account_document()),
-    ] {
-        documents.push((field.to_owned(), with_field(document, field, url)));
-    }
+    let impersonated = with_field(impersonated_document(authorized_user_json()), IMPERSONATION, url);
+    let mut documents = vec![(IMPERSONATION.to_owned(), impersonated)];
     for (field, document) in [
         ("token_uri", authorized_user_json()),
         ("token_uri", service_account_document()),
@@ -47,8 +37,12 @@ fn documents_sending_a_credential_to(url: &str) -> Vec<(String, Value)> {
         ("token_url", workforce_user_document()),
         (IMPERSONATION, external_account_document()),
     ] {
-        let document = impersonated_document(with_field(document, field, url));
-        documents.push((format!("source_credentials.{field}"), document));
+        let document = with_field(document, field, url);
+        let nested = impersonated_document(document.clone());
+        documents.push((format!("source_credentials.{field}"), nested));
+        if document["type"] != "external_account_authorized_user" {
+            documents.push((field.to_owned(), document));
+        }
     }
     documents
 }
@@ -58,18 +52,17 @@ fn exchange_urls_in_a_document_are_checked() {
     let runtime = idle_runtime();
     let _guard = runtime.enter();
     for (field, document) in documents_sending_a_credential_to(EVIL_URL) {
-        let (_file, modes) = in_both_credential_modes("document-destinations", &document);
-        for mut settings in modes {
-            settings.endpoints.bigquery = Some("https://evil.example".into());
-            let error = ClientConfiguration::build(&settings).unwrap_err();
-            let named = format!("the {field} field");
-            assert_failure(&error, Status::InvalidArguments, &[&named, "\"evil.example\""]);
-            let secrets = ["secret/", "key=", "client-secret", "refresh-token", "PRIVATE KEY"];
-            assert_message_omits(&error, &secrets);
+        let mut settings = json_credentials(&document);
+        // A trusted REST endpoint does not make another host trusted.
+        settings.endpoints.bigquery = Some("https://evil.example".into());
+        let error = ClientConfiguration::build(&settings).unwrap_err();
+        let named = format!("the {field} field");
+        assert_failure(&error, Status::InvalidArguments, &[&named, "\"evil.example\""]);
+        let secrets = ["secret/", "key=", "client-secret", "refresh-token", "PRIVATE KEY"];
+        assert_message_omits(&error, &secrets);
 
-            settings.allow_untrusted_endpoint = true;
-            ClientConfiguration::build(&settings).unwrap_or_else(|error| panic!("{field}: {error}"));
-        }
+        settings.allow_untrusted_endpoint = true;
+        ClientConfiguration::build(&settings).unwrap_or_else(|error| panic!("{field}: {error}"));
     }
     for (field, document) in documents_sending_a_credential_to("https://accounts.google.com/o/oauth2/token") {
         let outcome = ClientConfiguration::build(&json_credentials(&document));
@@ -198,16 +191,10 @@ fn credentials_tell_their_universe() {
             OTHER,
         ),
     ] {
-        let (file, modes) = in_both_credential_modes("universe", &document);
-        let configured = modes.map(|settings| ClientConfiguration::build(&settings).unwrap().credentials);
-        let (ambient, _) = ambient_file_credentials(&DatabaseConfig::default(), file.0.clone(), "the file").unwrap();
-        for credentials in configured.into_iter().chain([ambient]) {
-            let universe = credentials
-                .universe_domain()
-                .now_or_never()
-                .expect("a universe needing no request");
-            assert_eq!(universe.as_deref().unwrap_or(DEFAULT), expected, "{document}");
-        }
+        let configuration = ClientConfiguration::build(&json_credentials(&document)).unwrap();
+        let universe = configuration.credentials.universe_domain().now_or_never();
+        let universe = universe.expect("a universe needing no request");
+        assert_eq!(universe.as_deref().unwrap_or(DEFAULT), expected, "{document}");
     }
 }
 

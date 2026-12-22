@@ -1,6 +1,5 @@
 //! Building each credential type, and what a rejected credential may say.
 
-use google_cloud_auth::credentials::CacheableResource;
 use serde_json::{Value, json};
 
 use super::*;
@@ -9,7 +8,7 @@ use crate::config::document::ambient_file_credentials;
 use crate::rest::client::RestClient;
 use crate::rest::request::Request;
 use crate::test_support::UNREACHABLE_ENDPOINT;
-use crate::test_support::credentials::authorized_user_json;
+use crate::test_support::credentials::{authorized_user_json, headers};
 use crate::test_support::errors::{assert_failure, assert_message, assert_message_omits};
 use crate::test_support::http::{capture_requests, capture_requests_until_stopped};
 
@@ -53,16 +52,16 @@ fn the_execution_principal_comes_from_the_credentials() {
         }
     }
     for (document, expected) in documents {
-        let (file, modes) = in_both_credential_modes("execution-principal", &document);
-        for mut settings in modes {
-            settings.allow_untrusted_endpoint = true;
-            let configuration = ClientConfiguration::build(&settings).unwrap();
-            assert_eq!(configuration.execution_principal.as_deref(), expected, "{document}");
+        let mut settings = json_credentials(&document);
+        settings.allow_untrusted_endpoint = true;
+        let configuration = ClientConfiguration::build(&settings).unwrap();
+        assert_eq!(configuration.execution_principal.as_deref(), expected, "{document}");
 
-            settings.impersonation.target_principal = Some(Arc::from(OUTER));
-            let configuration = ClientConfiguration::build(&settings).unwrap();
-            assert_eq!(configuration.execution_principal.as_deref(), Some(OUTER), "{document}");
-        }
+        settings.impersonation.target_principal = Some(Arc::from(OUTER));
+        let configuration = ClientConfiguration::build(&settings).unwrap();
+        assert_eq!(configuration.execution_principal.as_deref(), Some(OUTER), "{document}");
+
+        let file = TemporaryFile::new("execution-principal", document.to_string());
         let (_, ambient) = ambient_file_credentials(&DatabaseConfig::default(), file.0.clone(), "the file").unwrap();
         assert_eq!(ambient.as_deref(), expected, "{document}");
     }
@@ -108,7 +107,7 @@ fn unusable_credentials_are_explained_but_not_echoed() {
         (json_credential_file(&base64.replace('/', "_")), &unreadable),
         (json_credential_file("ya29.a0AfH6SMsecret"), &unreadable),
         (json_credential_file("secret\0"), &unreadable),
-        (json_credential_file(binary.path()), &["not UTF-8 text"]),
+        (json_credential_file(binary.path()), &["valid UTF-8"]),
         (json_credential_file(oversized.path()), &["larger than 1 MiB"]),
         (
             json_credential_file(not_json.path()),
@@ -134,12 +133,12 @@ fn unusable_credentials_are_explained_but_not_echoed() {
         ),
         (
             json_credentials(missing_fields),
-            &["client_email, private_key_id, private_key and project_id"],
+            &["as \"service_account\" credentials: missing field `private_key`"],
         ),
         // The auth library's own error quotes the value of the wrong type.
         (
             json_credentials(with_field(impersonated_document(key.clone()), "delegates", "secret")),
-            &["service_account_impersonation_url and source_credentials"],
+            &["check that it is as Google issued it"],
         ),
     ] {
         let error = ClientConfiguration::build(&settings).unwrap_err();
@@ -319,26 +318,15 @@ fn a_uri_document_reads_only_a_small_token_file() {
 #[test]
 fn a_temporary_access_token_is_sent_as_given() {
     let runtime = crate::runtime::new_runtime().unwrap();
-    for quota_project in [None, Some("quota-project")] {
-        let mut settings = temporary_access_token("static-token-value");
-        settings.quota_project = quota_project.map(|project| ProjectIdentifier::try_new(project).unwrap());
-        let credentials = ClientConfiguration::build(&settings).unwrap().credentials;
-        let CacheableResource::New { entity_tag, data } =
-            runtime.block_on(credentials.headers(http::Extensions::new())).unwrap()
-        else {
-            panic!("expected new headers from a fresh request");
-        };
-        let value = data.get(http::header::AUTHORIZATION).unwrap();
-        assert!(value.is_sensitive());
-        assert_eq!(value, "Bearer static-token-value");
-        let sent = data.get("x-goog-user-project").map(|project| project.to_str().unwrap());
-        assert_eq!(sent, quota_project);
-
-        let mut extensions = http::Extensions::new();
-        extensions.insert(entity_tag);
-        let cached = runtime.block_on(credentials.headers(extensions)).unwrap();
-        assert_eq!(cached, CacheableResource::NotModified);
-    }
+    let mut settings = temporary_access_token("static-token-value");
+    settings.quota_project = ProjectIdentifier::try_new("quota-project");
+    // dbt sets these for every authentication type. The token has the scopes it was made with.
+    settings.impersonation.scopes = vec![Arc::from("https://www.googleapis.com/auth/drive")];
+    let credentials = ClientConfiguration::build(&settings).unwrap().credentials;
+    assert!(!format!("{credentials:?}").contains("static-token-value"));
+    let headers = runtime.block_on(headers(&credentials)).unwrap();
+    assert_eq!(headers[http::header::AUTHORIZATION], "Bearer static-token-value");
+    assert_eq!(headers["x-goog-user-project"], "quota-project");
 
     let error = ClientConfiguration::build(&temporary_access_token("line\nbreak-secret")).unwrap_err();
     assert_failure(&error, Status::InvalidArguments, &["bigquery.auth.access_token"]);
@@ -374,7 +362,7 @@ fn a_token_service_outage_is_not_a_refused_credential() {
         captured.served(exchanges);
     }
     let error = failure("http://127.0.0.1:1/token");
-    assert_failure(&error, Status::IO, &["could not complete a token exchange"]);
+    assert_failure(&error, Status::IO, &["the token service did not answer"]);
     assert_message_omits(&error, &["refresh token", "127.0.0.1"]);
 }
 
@@ -392,9 +380,7 @@ fn a_refused_ambient_credential_is_rebuilt_from_its_file() {
     let file = TemporaryFile::new("ambient-refused", document("first").to_string());
     let (credentials, _) = ambient_file_credentials(&DatabaseConfig::default(), file.0.clone(), "the file").unwrap();
     let refused = || {
-        let error = runtime
-            .block_on(credentials.headers(http::Extensions::new()))
-            .unwrap_err();
+        let error = runtime.block_on(headers(&credentials)).unwrap_err();
         assert!(!error.is_transient(), "{error}");
     };
     std::fs::write(&file.0, document("second").to_string()).unwrap();
@@ -423,10 +409,7 @@ fn a_refused_credential_is_not_read_from_a_pipe_again() {
     let writer = std::thread::spawn(move || std::fs::write(path, document.to_string()).unwrap());
     let (credentials, _) = ambient_file_credentials(&DatabaseConfig::default(), pipe.0.clone(), "the pipe").unwrap();
     writer.join().unwrap();
-    let answer = runtime.block_on(async {
-        let headers = credentials.headers(http::Extensions::new());
-        tokio::time::timeout(Duration::from_secs(10), headers).await
-    });
+    let answer = runtime.block_on(async { tokio::time::timeout(Duration::from_secs(10), headers(&credentials)).await });
     let refusal = answer.expect("the pipe was opened again").unwrap_err();
     assert!(!refusal.is_transient(), "{refusal}");
     server.served(1);

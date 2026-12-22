@@ -17,7 +17,7 @@ mod options;
 mod status;
 
 pub(crate) use credentials::{
-    CREDENTIAL_TYPES, CredentialFailure, CredentialLayer, TokenFailure, chain, credentials_error,
+    ADC_REMEDY, TokenSource, chain, credential_refused, credentials_error, redacted, token_service_outage,
 };
 pub(crate) use options::{option_get_refusal, option_not_set, option_set_refusal};
 pub(crate) use status::{request_error, rpc_code_status, rpc_error, service_status, storage_error_status};

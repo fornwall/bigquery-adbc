@@ -346,10 +346,6 @@ async fn read_body(
 #[cfg(test)]
 mod tests {
     use adbc_core::error::Status;
-    use google_cloud_auth::credentials::{CacheableResource, Credentials, CredentialsProvider};
-    use google_cloud_gax::error::CredentialsError;
-    use http::Extensions;
-    use http::header::HeaderMap;
 
     use super::{Request, UNCANCELLABLE};
     use crate::rest::client::RestClient;
@@ -371,25 +367,6 @@ mod tests {
             assert_eq!(submission.answer.unwrap_err().status, Status::IO, "{endpoint}");
         }
         server.served(1);
-    }
-
-    /// Stands in for an environment with no usable Application Default Credentials: the token
-    /// fetch fails before any request leaves the process.
-    #[derive(Debug)]
-    struct UnusableCredentials;
-
-    impl CredentialsProvider for UnusableCredentials {
-        async fn headers(&self, _extensions: Extensions) -> Result<CacheableResource<HeaderMap>, CredentialsError> {
-            Err(CredentialsError::new(
-                true,
-                "Fetching the token resulted in transient errors.",
-                std::io::Error::other("failed to lookup address information"),
-            ))
-        }
-
-        async fn universe_domain(&self) -> Option<String> {
-            Some("googleapis.com".to_owned())
-        }
     }
 
     /// Credentials that never mint a token get no token diagnosis, so a 401 carries the client's
@@ -417,30 +394,5 @@ mod tests {
             "BigQuery refused the credentials to describe it: required: Login Required. (field: \
              Authorization) (HTTP 401); send some credentials"
         );
-    }
-
-    /// An unmintable credential is `Unauthenticated` with the gRPC path's remedy, not a
-    /// retryable `IO`.
-    #[test]
-    fn unusable_credentials_fail_with_their_remedy() {
-        let runtime = crate::runtime::new_runtime().unwrap();
-        let client = RestClient::for_test_with(Credentials::from(UnusableCredentials), UNREACHABLE_ENDPOINT);
-        let failure = runtime
-            .block_on(client.send(
-                &UNCANCELLABLE,
-                Request::get("https://bigquery.googleapis.com/unused", "describe it"),
-            ))
-            .unwrap_err();
-
-        assert_eq!(failure.status, Status::Unauthenticated);
-        assert!(
-            failure.message.starts_with(
-                "failed to authenticate to describe it: no usable Google Cloud \
-                 Application Default Credentials, which are read from "
-            ),
-            "{}",
-            failure.message
-        );
-        assert!(failure.message.contains("bigquery.auth_type"), "{}", failure.message);
     }
 }

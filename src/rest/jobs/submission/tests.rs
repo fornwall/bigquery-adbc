@@ -665,16 +665,6 @@ fn minting_client(
     (RestClient::for_test_with(credentials, endpoint), requests)
 }
 
-/// The failure of a token service that is unavailable, which is worth a retry.
-fn no_token() -> CredentialsError {
-    let unavailable = crate::error::CredentialFailure {
-        layer: crate::error::CredentialLayer::Impersonation,
-        failure: crate::error::TokenFailure::Unavailable(Some(503)),
-        detail: None,
-    };
-    CredentialsError::from_source(true, unavailable)
-}
-
 /// An attempt that could not connect or mint its token was never sent, so it leaves what is known
 /// about the job as it was, before any other attempt or after a refused one.
 #[test]
@@ -701,10 +691,13 @@ fn an_attempt_that_was_not_sent_created_nothing() {
 
     let refused_then_no_token = |route| {
         let script = Script::new(vec![(1, route, limited())]);
-        let (client, mints) = minting_client(
-            &script.endpoint,
-            |attempt| if attempt == 0 { Ok(()) } else { Err(no_token()) },
-        );
+        let (client, mints) = minting_client(&script.endpoint, |attempt| {
+            if attempt == 0 {
+                Ok(())
+            } else {
+                Err(crate::error::token_service_outage("no token"))
+            }
+        });
         (script, client, mints)
     };
     let (script, client, mints) = refused_then_no_token("POST /bigquery/v2/projects/p/queries");

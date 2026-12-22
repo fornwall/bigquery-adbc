@@ -10,7 +10,6 @@ use std::time::Duration;
 use adbc_core::error::Result;
 use google_cloud_auth::credentials::Credentials;
 
-pub(crate) use crate::config::document::ADC_SOURCES;
 pub(crate) use crate::config::endpoints::ServiceEndpoints;
 use crate::config::external_account::ExternalAccountConfig;
 use crate::error::invalid_argument;
@@ -220,7 +219,7 @@ impl<T: Into<Arc<str>>> From<T> for Secret {
 }
 
 mod credentials;
-mod document;
+pub(crate) mod document;
 pub(crate) mod endpoints;
 mod exchange;
 pub(crate) mod external_account;

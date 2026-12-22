@@ -1,6 +1,17 @@
 //! Synthetic credential material shared by credential and token-signing tests.
 
+use google_cloud_auth::credentials::{CacheableResource, Credentials};
+use google_cloud_gax::error::CredentialsError;
+use http::HeaderMap;
 use serde_json::{Value as JsonValue, json};
+
+/// The headers that `credentials` give a request.
+pub(crate) async fn headers(credentials: &Credentials) -> Result<HeaderMap, CredentialsError> {
+    match credentials.headers(http::Extensions::new()).await? {
+        CacheableResource::New { data, .. } => Ok(data),
+        CacheableResource::NotModified => panic!("no cached version was named"),
+    }
+}
 
 /// A service-account key document for `client_email` that can really sign a token.
 pub(crate) fn service_account_json(client_email: &str) -> JsonValue {

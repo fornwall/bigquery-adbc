@@ -32,13 +32,6 @@ string_enum! {
     into OptionValue::String;
 }
 
-impl AuthenticationType {
-    /// Whether this resolves Application Default Credentials, under either name.
-    pub(crate) const fn is_application_default(self) -> bool {
-        matches!(self, Self::Default | Self::ApplicationDefault)
-    }
-}
-
 string_enum! {
     /// The `type` of a Google Cloud JSON credential document: the values of
     /// `bigquery.auth.credentials_type`.

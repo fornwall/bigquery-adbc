@@ -18,6 +18,11 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - `bigquery.error.reason` is also set when a Google API gives its reason only as `google.rpc.ErrorInfo`.
 - A query that was sent once, and whose answer the driver could not read, also says that BigQuery may
   still have run it.
+- If the token service does not answer, Application Default Credentials from a file fail with a
+  temporary `IO` error, which the driver retries, and not with a message that there are none.
+- When IAM refuses a token for the service account that a credential document impersonates, the error
+  gives IAM's reason, as it does with `bigquery.impersonate.target_principal`.
+- The error for a credential document without a required field names that field.
 
 ## [0.9.0] - 2026-12-10
 
