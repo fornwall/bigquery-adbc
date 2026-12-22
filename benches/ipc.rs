@@ -2,18 +2,14 @@
 
 mod support;
 
-use std::io::Write;
 use std::sync::Arc;
 
 use adbc_driver_bigquery::internals::{ipc_decode_batch, ipc_encode_batch};
 use arrow_array::{Array, ArrayRef, BooleanArray, Int64Array, ListArray, RecordBatch, StringArray, StructArray};
 use arrow_buffer::{Buffer, OffsetBuffer};
-use arrow_ipc::{
-    BodyCompressionBuilder, CompressionType, MessageBuilder, MessageHeader, MetadataVersion, RecordBatchBuilder,
-};
+use arrow_ipc::CompressionType;
+use arrow_ipc::writer::{IpcWriteOptions, StreamWriter};
 use arrow_schema::Field;
-use flatbuffers::FlatBufferBuilder;
-use lz4_flex::frame::FrameEncoder;
 
 use support::{print_header, run_case};
 
@@ -27,7 +23,7 @@ fn main() {
             let message = encode(&batch);
             run_decode(&format!("{name}/decode"), &batch, &message.clone().into());
             run_decode(&format!("{name}/decode-misaligned"), &batch, &misaligned(&message));
-            run_decode(&format!("{name}/decode-lz4"), &batch, &bigquery_lz4(&message).into());
+            run_decode(&format!("{name}/decode-lz4"), &batch, &encode_lz4(&batch).into());
             run_encode(&format!("{name}/encode"), &batch);
         }
     }
@@ -97,77 +93,14 @@ fn misaligned(message: &[u8]) -> Buffer {
     message
 }
 
-/// `message`, an uncompressed record-batch message, with its buffers compressed as BigQuery
-/// compresses them: each nonempty buffer becomes its length and one LZ4 frame of independent
-/// 64 KiB blocks without checksums, with a block LZ4 cannot shrink stored verbatim. Unlike
-/// `arrow-ipc`, BigQuery never falls back to the uncompressed sentinel.
-fn bigquery_lz4(message: &[u8]) -> Vec<u8> {
-    let (prefix, rest) = message
-        .split_first_chunk::<8>()
-        .expect("a framed message starts with its eight-byte prefix");
-    let [_, _, _, _, a, b, c, d] = *prefix;
-    let metadata_length = usize::try_from(u32::from_le_bytes([a, b, c, d])).expect("a u32 fits");
-    let (metadata, body) = rest
-        .split_at_checked(metadata_length)
-        .expect("the writer wrote the metadata its prefix declares");
-    let batch = arrow_ipc::root_as_message(metadata)
-        .expect("the writer wrote a valid message")
-        .header_as_record_batch()
-        .expect("the message is a record batch");
-
-    let mut compressed = Vec::new();
-    let mut buffers = Vec::new();
-    for buffer in batch.buffers().expect("a record batch lists its buffers") {
-        let start = usize::try_from(buffer.offset()).expect("a valid buffer offset");
-        let length = usize::try_from(buffer.length()).expect("a valid buffer length");
-        let raw = body.get(start..start + length).expect("the buffer lies in the body");
-        let offset = compressed.len();
-        if !raw.is_empty() {
-            compressed.extend_from_slice(&i64::try_from(length).expect("fits").to_le_bytes());
-            let mut encoder = FrameEncoder::new(&mut compressed);
-            encoder.write_all(raw).expect("writing to a vector cannot fail");
-            encoder.finish().expect("writing to a vector cannot fail");
-        }
-        let written = compressed.len() - offset;
-        compressed.resize(compressed.len().next_multiple_of(8), 0);
-        buffers.push(arrow_ipc::Buffer::new(
-            i64::try_from(offset).expect("fits"),
-            i64::try_from(written).expect("fits"),
-        ));
-    }
-
-    let mut builder = FlatBufferBuilder::new();
-    let nodes: Vec<_> = batch
-        .nodes()
-        .expect("a record batch lists its nodes")
-        .iter()
-        .copied()
-        .collect();
-    let nodes = builder.create_vector(&nodes);
-    let buffers = builder.create_vector(&buffers);
-    let mut compression = BodyCompressionBuilder::new(&mut builder);
-    compression.add_codec(CompressionType::LZ4_FRAME);
-    let compression = compression.finish();
-    let mut header = RecordBatchBuilder::new(&mut builder);
-    header.add_length(batch.length());
-    header.add_nodes(nodes);
-    header.add_buffers(buffers);
-    header.add_compression(compression);
-    let header = header.finish();
-    let mut envelope = MessageBuilder::new(&mut builder);
-    envelope.add_version(MetadataVersion::V5);
-    envelope.add_header_type(MessageHeader::RecordBatch);
-    envelope.add_header(header.as_union_value());
-    envelope.add_bodyLength(i64::try_from(compressed.len()).expect("fits"));
-    let envelope = envelope.finish();
-    builder.finish(envelope, None);
-
-    let metadata = builder.finished_data();
-    let padded = metadata.len().next_multiple_of(8);
-    let mut framed = vec![0xff; 4];
-    framed.extend_from_slice(&u32::try_from(padded).expect("fits").to_le_bytes());
-    framed.extend_from_slice(metadata);
-    framed.resize(8 + padded, 0);
-    framed.extend_from_slice(&compressed);
-    framed
+/// The message for `batch` with its buffers compressed by LZ4, as BigQuery sends them.
+fn encode_lz4(batch: &RecordBatch) -> Vec<u8> {
+    let options = IpcWriteOptions::default().try_with_compression(Some(CompressionType::LZ4_FRAME));
+    let options = options.expect("LZ4 is a compression of the current format");
+    let mut writer =
+        StreamWriter::try_new_with_options(Vec::new(), &batch.schema(), options).expect("the benchmark schema encodes");
+    // Drops the schema message.
+    writer.get_mut().clear();
+    writer.write(batch).expect("the benchmark batch encodes");
+    std::mem::take(writer.get_mut())
 }
