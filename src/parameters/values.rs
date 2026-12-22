@@ -1,421 +1,201 @@
-//! One bound row's values, rendered the way BigQuery spells its query parameter literals.
+//! One bound row's values, in the text that BigQuery takes for query parameters.
 
-use adbc_core::error::{Error, Result};
-use arrow_array::downcast_dictionary_array;
+use arrow_array::cast::AsArray as _;
 use arrow_array::types::{
-    ArrowDictionaryKeyType, ArrowPrimitiveType, DecimalType, DurationMicrosecondType, DurationMillisecondType,
-    DurationNanosecondType, DurationSecondType, TimestampMicrosecondType, TimestampMillisecondType,
-    TimestampNanosecondType, TimestampSecondType,
+    Date32Type, Decimal32Type, Decimal64Type, Decimal128Type, Decimal256Type, DecimalType, Float64Type, Int64Type,
+    IntervalMonthDayNanoType, Time64MicrosecondType, TimestampMicrosecondType, UInt64Type,
 };
-use arrow_array::{
-    Array, BinaryArray, BinaryViewArray, BooleanArray, Date32Array, Date64Array, Decimal32Array, Decimal64Array,
-    Decimal128Array, Decimal256Array, DictionaryArray, FixedSizeBinaryArray, FixedSizeListArray, Float16Array,
-    Float32Array, Float64Array, GenericListArray, GenericListViewArray, Int8Array, Int16Array, Int32Array, Int64Array,
-    IntervalDayTimeArray, IntervalMonthDayNanoArray, IntervalYearMonthArray, LargeBinaryArray, LargeListArray,
-    LargeListViewArray, LargeStringArray, ListArray, ListViewArray, OffsetSizeTrait, PrimitiveArray, StringArray,
-    StringViewArray, StructArray, Time32MillisecondArray, Time32SecondArray, Time64MicrosecondArray,
-    Time64NanosecondArray, UInt8Array, UInt16Array, UInt32Array, UInt64Array,
-};
-use arrow_buffer::ArrowNativeType;
-use arrow_schema::{DataType, IntervalUnit, TimeUnit};
+use arrow_array::{Array, ArrayRef, ListLikeArray};
+use arrow_schema::{DataType, TimeUnit};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
-use crate::error::{driver_defect, invalid_data, not_implemented};
 use crate::rest::model::{QueryParameterType, QueryParameterValue, RangeValue};
+use crate::types::cast::cast_array;
 use crate::types::decimal::spans_full_physical_domain;
-use crate::types::temporal::{
-    IntervalOutOfRange, MICROSECONDS_PER_DAY, MILLISECONDS_PER_DAY, NANOSECONDS_PER_DAY, check_interval_micros,
-    check_interval_months_days, civil_from_days, nanoseconds_to_microseconds,
-};
-use crate::types::{ValueAt, timestamp_is_zoned};
+use crate::types::temporal::{MICROSECONDS_PER_DAY, civil_from_days, interval_holds};
+use crate::types::{canonical_scalar_data_type, timestamp_is_zoned};
 
-/// Renders row `row` of `array` as a value of `parameter_type`, the type the plan derived from the
-/// array's field, which decides what a nested value is: a RANGE and a STRUCT share an Arrow layout.
-pub(super) fn parameter_value(
-    at: &ValueAt<'_>,
-    parameter_type: &QueryParameterType,
-    array: &dyn Array,
-    row: usize,
-) -> Result<QueryParameterValue> {
-    // A NullArray's every row is null, though it has no validity buffer to say so.
-    if array.is_null(row) || matches!(array.data_type(), DataType::Null) {
-        return Ok(QueryParameterValue::default());
-    }
-    match array.data_type() {
-        DataType::List(_) => offset_list_value(at, parameter_type, downcast::<ListArray>(array)?, row),
-        DataType::LargeList(_) => offset_list_value(at, parameter_type, downcast::<LargeListArray>(array)?, row),
-        DataType::ListView(_) => list_view_value(at, parameter_type, downcast::<ListViewArray>(array)?, row),
-        DataType::LargeListView(_) => list_view_value(at, parameter_type, downcast::<LargeListViewArray>(array)?, row),
-        DataType::FixedSizeList(_, _) => {
-            let list = downcast::<FixedSizeListArray>(array)?;
-            let length = list.value_length().as_usize();
-            // `value_offset_at` multiplies unchecked; a saturated span is refused by `list_value`.
-            let start = row.saturating_mul(length);
-            let end = start.saturating_add(length);
-            list_value(at, parameter_type, list.values().as_ref(), start, end)
-        }
-        DataType::Dictionary(_, _) => downcast_dictionary_array! {
-            array => dictionary_value(at, parameter_type, array, row),
-            _ => Err(mismatched_array(array))
-        },
-        DataType::Struct(_) if parameter_type.range_element_type.is_some() => range_value(at, downcast(array)?, row),
-        DataType::Struct(_) => struct_value(at, parameter_type, downcast(array)?, row),
-        _ => Ok(QueryParameterValue {
-            value: Some(scalar_value(at, array, row)?),
-            ..Default::default()
-        }),
+/// The error follows the name of the parameter: the path to a value inside it, if it is nested, and
+/// what is wrong with that value, which the error must not contain.
+type Rendered<T> = Result<T, String>;
+
+/// The plan derives a type from the same schema for every array, so this is never seen.
+const UNPLANNED: &str = " does not have the type of its field";
+
+fn text(value: impl Into<String>) -> QueryParameterValue {
+    QueryParameterValue {
+        value: Some(value.into()),
+        ..Default::default()
     }
 }
 
-/// Renders one non-null scalar as the `value` string a `QueryParameterValue` carries.
-fn scalar_value(at: &ValueAt<'_>, array: &dyn Array, row: usize) -> Result<String> {
-    Ok(match array.data_type() {
-        DataType::Boolean => downcast::<BooleanArray>(array)?.value(row).to_string(),
-        DataType::Int8 => downcast::<Int8Array>(array)?.value(row).to_string(),
-        DataType::Int16 => downcast::<Int16Array>(array)?.value(row).to_string(),
-        DataType::Int32 => downcast::<Int32Array>(array)?.value(row).to_string(),
-        DataType::Int64 => downcast::<Int64Array>(array)?.value(row).to_string(),
-        DataType::UInt8 => downcast::<UInt8Array>(array)?.value(row).to_string(),
-        DataType::UInt16 => downcast::<UInt16Array>(array)?.value(row).to_string(),
-        DataType::UInt32 => downcast::<UInt32Array>(array)?.value(row).to_string(),
+/// Renders row `row` of `array` as a value of `parameter_type`, the type the plan derived from the
+/// array's field, which decides what a nested value is: a RANGE and a STRUCT share an Arrow layout.
+/// A NULL is the default value.
+pub(super) fn parameter_value(
+    parameter_type: &QueryParameterType,
+    array: &ArrayRef,
+    row: usize,
+) -> Rendered<QueryParameterValue> {
+    // A NullArray has no validity buffer to say that its rows are NULL.
+    if array.is_null(row) || array.data_type().is_null() {
+        return Ok(QueryParameterValue::default());
+    }
+    let list: &dyn ListLikeArray = match array.data_type() {
+        DataType::List(_) => array.as_list::<i32>(),
+        DataType::LargeList(_) => array.as_list::<i64>(),
+        DataType::ListView(_) => array.as_list_view::<i32>(),
+        DataType::LargeListView(_) => array.as_list_view::<i64>(),
+        DataType::FixedSizeList(_, _) => array.as_fixed_size_list(),
+        DataType::Dictionary(_, value_type) => {
+            return parameter_value(parameter_type, &cast_array(&array.slice(row, 1), value_type)?, 0);
+        }
+        DataType::Struct(_) => return struct_value(parameter_type, array, row),
+        _ => return scalar_value(&array.slice(row, 1)).map(text),
+    };
+    let elements = list.element_range(row);
+    if elements.is_empty() {
+        // BigQuery takes an empty `arrayValues` or `structValues` for an absent one, which means
+        // NULL. A scalar value beside a composite type is what makes it empty instead.
+        return Ok(text("[]"));
+    }
+    let element_type = parameter_type.array_type.as_deref().ok_or(UNPLANNED)?;
+    let element = |(index, position)| match parameter_value(element_type, list.values(), position) {
+        // Checked on the converted value, so a dictionary entry pointing at NULL is caught too.
+        Ok(value) if value == QueryParameterValue::default() => Err(format!(
+            ", element {index} is NULL; a BigQuery array cannot contain NULL"
+        )),
+        value => value.map_err(|failure| format!(", element {index}{failure}")),
+    };
+    Ok(QueryParameterValue {
+        array_values: elements.enumerate().map(element).collect::<Result<_, _>>()?,
+        ..Default::default()
+    })
+}
+
+fn struct_value(parameter_type: &QueryParameterType, array: &ArrayRef, row: usize) -> Rendered<QueryParameterValue> {
+    let array = array.as_struct();
+    let field = |name: &str, field_type: Option<&QueryParameterType>, column| {
+        parameter_value(field_type.ok_or(UNPLANNED)?, column, row)
+            .map_err(|failure| format!(", field {name:?}{failure}"))
+    };
+    if let Some(element_type) = parameter_type.range_element_type.as_deref() {
+        let [start, end] = array.columns() else {
+            return Err(UNPLANNED.to_owned());
+        };
+        // An absent bound is unbounded, as a NULL one is.
+        let bound = |name, column| {
+            let value = field(name, Some(element_type), column)?;
+            Ok::<_, String>((value != QueryParameterValue::default()).then(|| Box::new(value)))
+        };
+        return Ok(QueryParameterValue {
+            range_value: Some(Box::new(RangeValue {
+                start: bound("start", start)?,
+                end: bound("end", end)?,
+            })),
+            ..Default::default()
+        });
+    }
+    if array.num_columns() == 0 {
+        // As for an empty array.
+        return Ok(text("{}"));
+    }
+    let members = array.columns().iter().zip(&parameter_type.struct_types);
+    Ok(QueryParameterValue {
+        struct_values: members
+            .map(|(column, member)| {
+                Ok((
+                    member.name.clone(),
+                    field(&member.name, member.r#type.as_deref(), column)?,
+                ))
+            })
+            .collect::<Rendered<_>>()?,
+        ..Default::default()
+    })
+}
+
+/// Renders the only value of `array`, which is not NULL.
+fn scalar_value(array: &ArrayRef) -> Rendered<String> {
+    let data_type = array.data_type();
+    let canonical = match data_type {
         DataType::UInt64 => {
-            let value = downcast::<UInt64Array>(array)?.value(row);
-            i64::try_from(value)
+            return i64::try_from(array.as_primitive::<UInt64Type>().value(0))
+                .map(|value| value.to_string())
                 .map_err(|_| {
-                    invalid_value(format!(
-                        "{at} is an Arrow UInt64 that exceeds BigQuery INT64; \
-                         bind it as a STRING or NUMERIC parameter instead"
-                    ))
-                })?
-                .to_string()
+                    " is an Arrow UInt64 that exceeds BigQuery INT64; bind it as a STRING or NUMERIC parameter instead"
+                        .to_owned()
+                });
         }
-        DataType::Float16 => float_value(f32::from(downcast::<Float16Array>(array)?.value(row))),
-        DataType::Float32 => float_value(downcast::<Float32Array>(array)?.value(row)),
-        DataType::Float64 => float_value(downcast::<Float64Array>(array)?.value(row)),
-        DataType::Utf8 => downcast::<StringArray>(array)?.value(row).to_owned(),
-        DataType::LargeUtf8 => downcast::<LargeStringArray>(array)?.value(row).to_owned(),
-        DataType::Utf8View => downcast::<StringViewArray>(array)?.value(row).to_owned(),
-        DataType::Binary => BASE64.encode(downcast::<BinaryArray>(array)?.value(row)),
-        DataType::LargeBinary => BASE64.encode(downcast::<LargeBinaryArray>(array)?.value(row)),
-        DataType::BinaryView => BASE64.encode(downcast::<BinaryViewArray>(array)?.value(row)),
-        DataType::FixedSizeBinary(_) => BASE64.encode(downcast::<FixedSizeBinaryArray>(array)?.value(row)),
-        DataType::Date32 => format_date(at, i64::from(downcast::<Date32Array>(array)?.value(row)))?,
-        DataType::Date64 => {
-            let millis = downcast::<Date64Array>(array)?.value(row);
-            if millis.rem_euclid(MILLISECONDS_PER_DAY) != 0 {
-                return Err(invalid_value(format!(
-                    "{at} is an Arrow Date64 not aligned to a UTC day; a BigQuery DATE carries \
-                     no time of day"
-                )));
-            }
-            format_date(at, millis.div_euclid(MILLISECONDS_PER_DAY))?
+        DataType::Decimal32(_, _) => return decimal_value::<Decimal32Type>(array),
+        DataType::Decimal64(_, _) => return decimal_value::<Decimal64Type>(array),
+        DataType::Decimal128(_, _) => return decimal_value::<Decimal128Type>(array),
+        DataType::Decimal256(_, _) => return decimal_value::<Decimal256Type>(array),
+        // BigQuery does not move hours into the days of an INTERVAL, so all of it is time.
+        DataType::Duration(unit) => {
+            let value = *array.to_data().buffer::<i64>(0).first().ok_or(UNPLANNED)?;
+            // What saturates is far outside an INTERVAL.
+            let micros = match unit {
+                TimeUnit::Second => value.saturating_mul(1_000_000),
+                TimeUnit::Millisecond => value.saturating_mul(1_000),
+                TimeUnit::Microsecond => value,
+                TimeUnit::Nanosecond => value / 1_000,
+            };
+            return format_interval(0, 0, micros);
         }
-        DataType::Time32(TimeUnit::Second) => format_time(
-            at,
-            i64::from(downcast::<Time32SecondArray>(array)?.value(row)) * 1_000_000,
-        )?,
-        DataType::Time32(TimeUnit::Millisecond) => format_time(
-            at,
-            i64::from(downcast::<Time32MillisecondArray>(array)?.value(row)) * 1_000,
-        )?,
-        DataType::Time64(TimeUnit::Microsecond) => {
-            format_time(at, downcast::<Time64MicrosecondArray>(array)?.value(row))?
-        }
-        DataType::Time64(TimeUnit::Nanosecond) => {
-            let nanoseconds = downcast::<Time64NanosecondArray>(array)?.value(row);
-            if !(0..NANOSECONDS_PER_DAY).contains(&nanoseconds) {
-                return Err(invalid_value(format!(
-                    "{at} is an Arrow Time64(Nanosecond) outside a day"
-                )));
-            }
-            format_time(at, nanoseconds_to_microseconds(nanoseconds))?
-        }
-        DataType::Timestamp(unit, timezone) => {
-            let micros = temporal_micros::<
-                TimestampSecondType,
-                TimestampMillisecondType,
-                TimestampMicrosecondType,
-                TimestampNanosecondType,
-            >(
-                at,
-                array,
-                row,
-                *unit,
-                "timestamp",
-                crate::types::temporal::instant_nanoseconds_to_microseconds,
-            )?;
-            let suffix = if timestamp_is_zoned(timezone.as_deref()) {
+        data_type => canonical_scalar_data_type(data_type).ok_or(UNPLANNED)?,
+    };
+    let array = cast_array(array, &canonical)
+        .map_err(|reason| format!(" is an Arrow {data_type} that BigQuery cannot hold: {reason}"))?;
+    match canonical {
+        DataType::Boolean => Ok(array.as_boolean().value(0).to_string()),
+        DataType::Int64 => Ok(array.as_primitive::<Int64Type>().value(0).to_string()),
+        DataType::Float64 => Ok(match array.as_primitive::<Float64Type>().value(0) {
+            f64::INFINITY => "Infinity".to_owned(),
+            f64::NEG_INFINITY => "-Infinity".to_owned(),
+            value => value.to_string(),
+        }),
+        DataType::Utf8 => Ok(array.as_string::<i32>().value(0).to_owned()),
+        DataType::Binary => Ok(BASE64.encode(array.as_binary::<i32>().value(0))),
+        DataType::Date32 => format_date(array.as_primitive::<Date32Type>().value(0).into()),
+        DataType::Time64(_) => format_time(array.as_primitive::<Time64MicrosecondType>().value(0)),
+        DataType::Timestamp(_, timezone) => {
+            let micros = array.as_primitive::<TimestampMicrosecondType>().value(0);
+            let date = format_date(micros.div_euclid(MICROSECONDS_PER_DAY))?;
+            let time = format_time(micros.rem_euclid(MICROSECONDS_PER_DAY))?;
+            let zone = if timestamp_is_zoned(timezone.as_deref()) {
                 "Z"
             } else {
                 ""
             };
-            format!(
-                "{}T{}{suffix}",
-                format_date(at, micros.div_euclid(MICROSECONDS_PER_DAY))?,
-                format_time(at, micros.rem_euclid(MICROSECONDS_PER_DAY))?
-            )
+            Ok(format!("{date}T{time}{zone}"))
         }
-        DataType::Decimal32(_, _) => decimal_value(at, downcast::<Decimal32Array>(array)?, row)?,
-        DataType::Decimal64(_, _) => decimal_value(at, downcast::<Decimal64Array>(array)?, row)?,
-        DataType::Decimal128(_, _) => decimal_value(at, downcast::<Decimal128Array>(array)?, row)?,
-        DataType::Decimal256(_, _) => decimal_value(at, downcast::<Decimal256Array>(array)?, row)?,
-        // A duration has no month or day component of its own: BigQuery normalizes the whole
-        // span, so handing it over as hours:minutes:seconds is exact.
-        DataType::Duration(unit) => {
-            let micros = temporal_micros::<
-                DurationSecondType,
-                DurationMillisecondType,
-                DurationMicrosecondType,
-                DurationNanosecondType,
-            >(at, array, row, *unit, "duration", nanoseconds_to_microseconds)?;
-            format_interval(at, 0, 0, micros)?
+        DataType::Interval(_) => {
+            let value = array.as_primitive::<IntervalMonthDayNanoType>().value(0);
+            format_interval(value.months, value.days, value.nanoseconds / 1_000)
         }
-        DataType::Interval(IntervalUnit::YearMonth) => {
-            format_interval(at, downcast::<IntervalYearMonthArray>(array)?.value(row), 0, 0)?
-        }
-        DataType::Interval(IntervalUnit::DayTime) => {
-            let value = downcast::<IntervalDayTimeArray>(array)?.value(row);
-            format_interval(at, 0, value.days, i64::from(value.milliseconds) * 1_000)?
-        }
-        DataType::Interval(IntervalUnit::MonthDayNano) => {
-            let value = downcast::<IntervalMonthDayNanoArray>(array)?.value(row);
-            format_interval(
-                at,
-                value.months,
-                value.days,
-                nanoseconds_to_microseconds(value.nanoseconds),
-            )?
-        }
-        data_type => {
-            return Err(not_implemented(format!(
-                "{at} has Arrow type {data_type}, which no BigQuery query parameter type covers"
-            )));
-        }
-    })
-}
-
-fn decimal_value<T: DecimalType>(at: &ValueAt<'_>, array: &PrimitiveArray<T>, row: usize) -> Result<String> {
-    if !spans_full_physical_domain(array.precision(), array.scale()) {
-        // Arrow's precision error includes the value. Report only the declared constraint.
-        T::validate_decimal_precision(array.value(row), array.precision(), array.scale()).map_err(|_| {
-            invalid_value(format!(
-                "{at} is an Arrow {} outside its declared precision {}",
-                T::PREFIX,
-                array.precision()
-            ))
-        })?;
-    }
-    Ok(array.value_as_string(row))
-}
-
-fn dictionary_value<K: ArrowDictionaryKeyType>(
-    at: &ValueAt<'_>,
-    parameter_type: &QueryParameterType,
-    array: &DictionaryArray<K>,
-    row: usize,
-) -> Result<QueryParameterValue> {
-    let key = array
-        .key(row)
-        .ok_or_else(|| invalid_value(format!("{at} is a non-null Arrow dictionary value with a null key")))?;
-    parameter_value(at, parameter_type, array.values().as_ref(), key)
-}
-
-/// Renders the elements at `start..end` of `values`. The Arrow layouts feed their offsets in
-/// unconverted, so this bounds check also refuses a negative offset, which is a huge `usize`.
-fn list_value(
-    at: &ValueAt<'_>,
-    parameter_type: &QueryParameterType,
-    values: &dyn Array,
-    start: usize,
-    end: usize,
-) -> Result<QueryParameterValue> {
-    if start > end || end > values.len() {
-        return Err(invalid_value(format!(
-            "{at} spans {start}..{end}, outside its child array of length {}",
-            values.len()
-        )));
-    }
-    if start == end {
-        // BigQuery treats empty `arrayValues` and `structValues` collections as absent, which
-        // means SQL NULL. For a typed composite parameter, a present scalar marker instead
-        // denotes the non-null empty value. The marker contents are self-describing even though
-        // the parameter type determines how BigQuery interprets them.
-        return Ok(QueryParameterValue {
-            value: Some("[]".to_owned()),
-            ..Default::default()
-        });
-    }
-    let element_type = planned(parameter_type.array_type.as_deref(), values)?;
-    let mut array_values = Vec::with_capacity(end - start);
-    for (index, position) in (start..end).enumerate() {
-        let element = at.element(index);
-        let value = parameter_value(&element, element_type, values, position)?;
-        // Checked on the converted value, so a dictionary entry pointing at NULL is caught too.
-        if value == QueryParameterValue::default() {
-            return Err(invalid_value(format!(
-                "{element} is NULL; a BigQuery array cannot contain NULL"
-            )));
-        }
-        array_values.push(value);
-    }
-    Ok(QueryParameterValue {
-        array_values,
-        ..Default::default()
-    })
-}
-
-fn struct_value(
-    at: &ValueAt<'_>,
-    parameter_type: &QueryParameterType,
-    array: &StructArray,
-    row: usize,
-) -> Result<QueryParameterValue> {
-    if array.num_columns() == 0 {
-        // The zero-field counterpart of an empty array's marker.
-        return Ok(QueryParameterValue {
-            value: Some("{}".to_owned()),
-            ..Default::default()
-        });
-    }
-    let struct_values = array
-        .fields()
-        .iter()
-        .zip(array.columns())
-        .zip(&parameter_type.struct_types)
-        .map(|((field, column), member)| {
-            let member_type = planned(member.r#type.as_deref(), column.as_ref())?;
-            let value = parameter_value(&at.member(field.name()), member_type, column, row)?;
-            Ok((field.name().clone(), value))
-        })
-        .collect::<Result<_>>()?;
-    Ok(QueryParameterValue {
-        struct_values,
-        ..Default::default()
-    })
-}
-
-/// A RANGE's bounds, of which a null one is unbounded. The plan admitted only a `{start, end}`
-/// struct of scalar bounds.
-fn range_value(at: &ValueAt<'_>, array: &StructArray, row: usize) -> Result<QueryParameterValue> {
-    let [start, end] = array.columns() else {
-        return Err(mismatched_array(array));
-    };
-    let bound = |name: &str, column: &dyn Array| -> Result<Option<Box<QueryParameterValue>>> {
-        if column.is_null(row) {
-            return Ok(None);
-        }
-        Ok(Some(Box::new(QueryParameterValue {
-            value: Some(scalar_value(&at.member(name), column, row)?),
-            ..Default::default()
-        })))
-    };
-    Ok(QueryParameterValue {
-        range_value: Some(Box::new(RangeValue {
-            start: bound("start", start.as_ref())?,
-            end: bound("end", end.as_ref())?,
-        })),
-        ..Default::default()
-    })
-}
-
-/// One row of either offset-encoded list layout, `List` or `LargeList`.
-fn offset_list_value<O: OffsetSizeTrait>(
-    at: &ValueAt<'_>,
-    parameter_type: &QueryParameterType,
-    list: &GenericListArray<O>,
-    row: usize,
-) -> Result<QueryParameterValue> {
-    let offsets = list.value_offsets();
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "a list array stores len + 1 offsets, and row < len"
-    )]
-    let (start, end) = (offsets[row].as_usize(), offsets[row + 1].as_usize());
-    list_value(at, parameter_type, list.values().as_ref(), start, end)
-}
-
-/// One row of either list-view layout, which addresses its values by start and size rather than
-/// by consecutive offsets.
-fn list_view_value<O: OffsetSizeTrait>(
-    at: &ValueAt<'_>,
-    parameter_type: &QueryParameterType,
-    list: &GenericListViewArray<O>,
-    row: usize,
-) -> Result<QueryParameterValue> {
-    let start = list.value_offset(row).as_usize();
-    let end = start.saturating_add(list.value_size(row).as_usize());
-    list_value(at, parameter_type, list.values().as_ref(), start, end)
-}
-
-/// Views a parameter column as the concrete Arrow array its `DataType` promises.
-fn downcast<T: Array + 'static>(array: &dyn Array) -> Result<&T> {
-    array.as_any().downcast_ref().ok_or_else(|| mismatched_array(array))
-}
-
-/// The type the plan derived for a child of a nested value; it derives one for every child.
-fn planned<'a>(parameter_type: Option<&'a QueryParameterType>, array: &dyn Array) -> Result<&'a QueryParameterType> {
-    parameter_type.ok_or_else(|| mismatched_array(array))
-}
-
-/// A bound value BigQuery has no room for. Like an out-of-range ingested value or a NULL array
-/// element, it is `INVALID_DATA`: the value is at fault rather than how the statement was set up,
-/// which DB-API reports as `DataError`, the error PEP 249 names for a value out of range.
-fn invalid_value(message: String) -> Error {
-    invalid_data(message)
-}
-
-/// An Arrow array whose layout is not the one its own `DataType` or its planned parameter type
-/// promises: a driver defect, reported rather than panicking.
-#[cold]
-fn mismatched_array(array: &dyn Array) -> Error {
-    driver_defect(format_args!(
-        "Arrow parameter array of type {} does not have the layout its type promises",
-        array.data_type()
-    ))
-}
-
-fn float_value<T: Into<f64>>(value: T) -> String {
-    match value.into() {
-        value if value.is_nan() => "NaN".to_owned(),
-        f64::INFINITY => "Infinity".to_owned(),
-        f64::NEG_INFINITY => "-Infinity".to_owned(),
-        value => value.to_string(),
+        _ => Err(UNPLANNED.to_owned()),
     }
 }
 
-/// Scales one row of a four-unit Arrow temporal family (timestamp or duration) to microseconds.
-fn temporal_micros<Second, Milli, Micro, Nano>(
-    at: &ValueAt<'_>,
-    array: &dyn Array,
-    row: usize,
-    unit: TimeUnit,
-    kind: &str,
-    narrow_nanoseconds: fn(i64) -> i64,
-) -> Result<i64>
-where
-    Second: ArrowPrimitiveType<Native = i64>,
-    Milli: ArrowPrimitiveType<Native = i64>,
-    Micro: ArrowPrimitiveType<Native = i64>,
-    Nano: ArrowPrimitiveType<Native = i64>,
-{
-    match unit {
-        TimeUnit::Second => downcast::<PrimitiveArray<Second>>(array)?
-            .value(row)
-            .checked_mul(1_000_000),
-        TimeUnit::Millisecond => downcast::<PrimitiveArray<Milli>>(array)?.value(row).checked_mul(1_000),
-        TimeUnit::Microsecond => Some(downcast::<PrimitiveArray<Micro>>(array)?.value(row)),
-        TimeUnit::Nanosecond => Some(narrow_nanoseconds(downcast::<PrimitiveArray<Nano>>(array)?.value(row))),
+fn decimal_value<T: DecimalType>(array: &ArrayRef) -> Rendered<String> {
+    let array = array.as_primitive::<T>();
+    let (precision, scale) = (array.precision(), array.scale());
+    if !spans_full_physical_domain(precision, scale)
+        && T::validate_decimal_precision(array.value(0), precision, scale).is_err()
+    {
+        return Err(format!(
+            " is an Arrow {} outside its declared precision {precision}",
+            T::PREFIX
+        ));
     }
-    .ok_or_else(|| invalid_value(format!("{at} is an Arrow {kind} that overflows microsecond precision")))
+    Ok(array.value_as_string(0))
 }
 
-fn format_date(at: &ValueAt<'_>, days: i64) -> Result<String> {
+fn format_date(days: i64) -> Rendered<String> {
     let (year, month, day) = civil_from_days(days);
     if !(1..=9_999).contains(&year) {
-        return Err(invalid_value(format!(
-            "{at} is outside BigQuery's supported year range 1 to 9999"
-        )));
+        return Err(" is outside BigQuery's supported year range 1 to 9999".to_owned());
     }
     Ok(format!("{year:04}-{month:02}-{day:02}"))
 }
@@ -435,33 +215,29 @@ fn clock_parts(micros: u64) -> (u64, u64, u64, String) {
     )
 }
 
-fn format_time(at: &ValueAt<'_>, micros: i64) -> Result<String> {
+fn format_time(micros: i64) -> Rendered<String> {
     if !(0..MICROSECONDS_PER_DAY).contains(&micros) {
-        return Err(invalid_value(format!("{at} is a time outside a day")));
+        return Err(" is a time outside a day".to_owned());
     }
     let (hours, minutes, seconds, fraction) = clock_parts(micros.unsigned_abs());
     Ok(format!("{hours:02}:{minutes:02}:{seconds:02}{fraction}"))
 }
 
-fn format_interval(at: &ValueAt<'_>, months: i32, days: i32, micros: i64) -> Result<String> {
-    let out_of_range = |component: IntervalOutOfRange| {
-        invalid_value(format!(
-            "{at} has a {component} outside BigQuery's supported interval range"
-        ))
-    };
-    check_interval_months_days(months, days).map_err(out_of_range)?;
-    check_interval_micros(micros).map_err(out_of_range)?;
-
-    // GoogleSQL's canonical interval spelling is `[sign]Y-M [sign]D [sign]H:M:S[.F]`, and each
-    // sign governs its whole group: ZetaSQL prints -1 microsecond as `0-0 0 -0:0:0.000001`. A
-    // negative sub-hour interval therefore carries its sign on a zero hour.
-    let absolute_months = months.unsigned_abs();
-    let year_month_sign = if months < 0 { "-" } else { "" };
-    let time_sign = if micros < 0 { "-" } else { "" };
+/// GoogleSQL's canonical interval is `[sign]Y-M [sign]D [sign]H:M:S[.F]`, where each sign governs its
+/// whole group: ZetaSQL prints -1 microsecond as `0-0 0 -0:0:0.000001`.
+fn format_interval(months: i32, days: i32, micros: i64) -> Rendered<String> {
+    if !interval_holds(months, days, micros) {
+        return Err(
+            " is outside BigQuery's INTERVAL, which holds 120000 months, 3660000 days and 87840000 hours".to_owned(),
+        );
+    }
+    let sign = |negative| if negative { "-" } else { "" };
     let (hours, minutes, seconds, fraction) = clock_parts(micros.unsigned_abs());
+    let (month_sign, time_sign) = (sign(months < 0), sign(micros < 0));
+    let months = months.unsigned_abs();
     Ok(format!(
-        "{year_month_sign}{}-{} {days} {time_sign}{hours}:{minutes}:{seconds}{fraction}",
-        absolute_months / 12,
-        absolute_months % 12,
+        "{month_sign}{}-{} {days} {time_sign}{hours}:{minutes}:{seconds}{fraction}",
+        months / 12,
+        months % 12,
     ))
 }

@@ -253,21 +253,6 @@ fn canonical_arrow_types_cover_every_scalar() {
     }
 }
 
-/// The location chain renders the root, then each element and field descended into, in order.
-#[test]
-fn a_value_location_renders_every_step() {
-    let root = ValueAt::Root(&"bound BigQuery parameter 0 \"orders\" at row 7");
-    assert_eq!(root.to_string(), "bound BigQuery parameter 0 \"orders\" at row 7");
-    let element = root.element(3);
-    let member = element.member("shipment");
-    let leaf = member.member("delivered_on");
-    assert_eq!(
-        leaf.to_string(),
-        "bound BigQuery parameter 0 \"orders\" at row 7, element 3, field \"shipment\", field \
-         \"delivered_on\""
-    );
-}
-
 #[test]
 fn case_duplicates_are_reported_in_scan_order() {
     let duplicate = |names: &[&str]| {

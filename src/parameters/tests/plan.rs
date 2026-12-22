@@ -41,17 +41,11 @@ fn validates_named_parameter_field_names() {
     let too_long_beyond_u_ffff = snake.repeat(64);
     let duplicate = "\"a\" at parameter 2 duplicates \"a\" at parameter 0";
     let case_duplicate = "\"A\" at parameter 2 duplicates \"a\" at parameter 0";
-    let length = "128 characters long; it cannot exceed 127 characters";
+    let length = "128 characters long; it cannot exceed 127 characters, counting each beyond U+FFFF as two";
     let refusals: [(&[&str], &[&str]); 5] = [
         (&[&too_long], &[&too_long, length]),
         // BigQuery refuses 64 such characters as too long (observed).
-        (
-            &[&too_long_beyond_u_ffff],
-            &[
-                "128 characters long, counting each character beyond U+FFFF as two; it cannot \
-                 exceed 127 characters",
-            ],
-        ),
+        (&[&too_long_beyond_u_ffff], &[length]),
         (&["a", ""], &["parameter 1 has an empty field name"]),
         (&["a", "b", "a"], &[duplicate]),
         // BigQuery matches parameter names ignoring ASCII case ("Duplicate parameter name a").

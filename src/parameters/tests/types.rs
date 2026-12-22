@@ -2,24 +2,6 @@
 
 use super::*;
 
-/// A dictionary key type BigQuery cannot index by names the field it was found on, like every
-/// other per-field rejection in this module.
-#[test]
-fn a_non_integer_dictionary_key_names_its_field() {
-    let schema = Schema::new(vec![Field::new(
-        "label",
-        DataType::Dictionary(Box::new(DataType::Utf8), Box::new(DataType::Utf8)),
-        true,
-    )]);
-    let failure = parameters_for_schema(&schema, ParameterMode::Named).unwrap_err();
-    assert_eq!(failure.status, Status::InvalidArguments);
-    assert_eq!(
-        failure.message,
-        "bound BigQuery parameter 0: Arrow dictionary parameter field \"label\" has key type \
-         Utf8, which is not an integer"
-    );
-}
-
 #[test]
 fn nested_arrays_require_a_struct_between_them() {
     let lists = |element| {

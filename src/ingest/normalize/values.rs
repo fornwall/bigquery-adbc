@@ -19,8 +19,8 @@ use super::{Normalized, refuse};
 use crate::metadata;
 use crate::types::cast::cast_array;
 use crate::types::temporal::{
-    MICROSECONDS_PER_DAY, MILLISECONDS_PER_DAY, NANOSECONDS_PER_DAY, SECONDS_PER_DAY, check_interval_months_days,
-    civil_from_days, truncate_to_microsecond_precision,
+    MICROSECONDS_PER_DAY, MILLISECONDS_PER_DAY, NANOSECONDS_PER_DAY, SECONDS_PER_DAY, civil_from_days, interval_holds,
+    truncate_to_microsecond_precision,
 };
 
 /// 0001-01-01 to 9999-12-31, as days since the epoch.
@@ -135,9 +135,9 @@ fn values_buffer(column: &dyn Array) -> &Buffer {
     )
 }
 
-/// Checks months and days. No Arrow interval has too long a time (see [`check_interval_months_days`]).
+/// Checks months and days. No Arrow interval has too long a time (see [`interval_holds`]).
 fn check_intervals(column: &ArrayRef, unit: IntervalUnit) -> Normalized<()> {
-    let outside = |months, days| check_interval_months_days(months, days).is_err();
+    let outside = |months, days| !interval_holds(months, days, 0);
     let reason = format_args!("outside BigQuery's INTERVAL, which holds 120000 months and 3660000 days");
     match unit {
         IntervalUnit::YearMonth => {

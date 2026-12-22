@@ -112,44 +112,6 @@ pub(crate) fn child_fields(data_type: &DataType) -> Vec<&Field> {
     }
 }
 
-/// Where inside a nested value a conversion failed: a caller-specific root, then each array
-/// element and struct field descended into.
-///
-/// The chain is borrowed rather than formatted, so descending costs nothing until a failure
-/// renders it. Bound parameters and REST result columns share it, each with its own `Root`.
-#[derive(Clone, Copy)]
-pub(crate) enum ValueAt<'a> {
-    Root(&'a dyn std::fmt::Display),
-    Element {
-        outer: &'a dyn std::fmt::Display,
-        index: usize,
-    },
-    Member {
-        outer: &'a dyn std::fmt::Display,
-        name: &'a str,
-    },
-}
-
-impl ValueAt<'_> {
-    pub(crate) fn element(&self, index: usize) -> ValueAt<'_> {
-        ValueAt::Element { outer: self, index }
-    }
-
-    pub(crate) fn member<'b>(&'b self, name: &'b str) -> ValueAt<'b> {
-        ValueAt::Member { outer: self, name }
-    }
-}
-
-impl std::fmt::Display for ValueAt<'_> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match *self {
-            Self::Root(root) => root.fmt(formatter),
-            Self::Element { outer, index } => write!(formatter, "{outer}, element {index}"),
-            Self::Member { outer, name } => write!(formatter, "{outer}, field {name:?}"),
-        }
-    }
-}
-
 /// The Arrow extension-type metadata keys defined by the Arrow specification.
 pub(crate) const ARROW_EXTENSION_NAME_KEY: &str = "ARROW:extension:name";
 /// See [`ARROW_EXTENSION_NAME_KEY`].

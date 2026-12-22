@@ -12,11 +12,11 @@ use adbc_core::error::{Error, Result, Status};
 use arrow_array::RecordBatch;
 use arrow_schema::{DataType, Field, Fields, Schema};
 
-use crate::error::{invalid_argument, with_remedy};
+use crate::error::{invalid_argument, invalid_data, with_remedy};
 use crate::metadata;
 use crate::options::ParameterMode;
 use crate::rest::model::{QueryParameter, QueryParameterType, QueryParameterValue};
-use crate::types::{ValueAt, case_duplicate, validate_schema_nesting};
+use crate::types::{case_duplicate, validate_schema_nesting};
 
 pub(crate) use inferred::parameter_schema;
 use types::parameter_type;
@@ -116,20 +116,16 @@ impl ParameterPlan {
             .zip(&self.types)
             .enumerate()
             .map(|(index, ((field, array), parameter_type))| {
-                let root = ParameterRoot {
-                    index,
-                    name: field.name(),
-                    row: stream_row,
-                };
+                let value = parameter_value(parameter_type, array, row).map_err(|failure| {
+                    invalid_data(format!(
+                        "bound BigQuery parameter {index} {:?} at row {stream_row}{failure}",
+                        field.name()
+                    ))
+                })?;
                 Ok(QueryParameter {
                     name: self.mode.name_of(field),
                     parameter_type: Some(parameter_type.clone()),
-                    parameter_value: Some(parameter_value(
-                        &ValueAt::Root(&root),
-                        parameter_type,
-                        array.as_ref(),
-                        row,
-                    )?),
+                    parameter_value: Some(value),
                 })
             })
             .collect()
@@ -205,14 +201,9 @@ fn validate_parameter_fields(fields: &Fields, mode: ParameterMode) -> Result<()>
         }
         let characters = field.name().encode_utf16().count();
         if characters > MAX_PARAMETER_NAME_CHARACTERS {
-            let counting = if characters == field.name().chars().count() {
-                ""
-            } else {
-                ", counting each character beyond U+FFFF as two"
-            };
             return Err(invalid_argument(format!(
-                "named BigQuery parameter field {:?} is {characters} characters long{counting}; \
-                 it cannot exceed {MAX_PARAMETER_NAME_CHARACTERS} characters",
+                "named BigQuery parameter field {:?} is {characters} characters long; it cannot exceed \
+                 {MAX_PARAMETER_NAME_CHARACTERS} characters, counting each beyond U+FFFF as two",
                 field.name()
             )));
         }
@@ -225,24 +216,6 @@ fn validate_parameter_fields(fields: &Fields, mode: ParameterMode) -> Result<()>
         )));
     }
     Ok(())
-}
-
-/// The [`ValueAt`] root of the parameter walk: the bound parameter's position, its field name and
-/// the row.
-struct ParameterRoot<'a> {
-    index: usize,
-    name: &'a str,
-    row: usize,
-}
-
-impl std::fmt::Display for ParameterRoot<'_> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "bound BigQuery parameter {} {:?} at row {}",
-            self.index, self.name, self.row
-        )
-    }
 }
 
 #[cfg(test)]

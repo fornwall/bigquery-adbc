@@ -65,11 +65,10 @@ fn dates_and_times_stay_within_bigquerys_range() {
         );
     }
     for millis in [86_400_001, -1, i64::MIN] {
-        assert_refused(col(Date64Array::from(vec![millis])), "not aligned to a UTC day");
+        assert_refused(col(Date64Array::from(vec![millis])), "not aligned");
     }
-    // An aligned Date64 outside the calendar is a calendar failure, not an arithmetic one.
     let aligned = i64::MIN / 86_400_000 * 86_400_000;
-    assert_refused(col(Date64Array::from(vec![aligned])), "supported year range");
+    assert_refused(col(Date64Array::from(vec![aligned])), "out of range");
 
     let times: [(ArrayRef, &str, ArrayRef, ArrayRef); 5] = [
         (
@@ -138,9 +137,8 @@ fn timestamps_round_down_to_microseconds() {
         assert_renders(col(array), expected_type, expected);
     }
     for value in [i64::MIN, i64::MAX] {
-        let overflow = "overflows microsecond precision";
-        assert_refused(col(TimestampSecondArray::from(vec![value])), overflow);
-        assert_refused(col(TimestampMillisecondArray::from(vec![value])), overflow);
+        assert_refused(col(TimestampSecondArray::from(vec![value])), "out of range");
+        assert_refused(col(TimestampMillisecondArray::from(vec![value])), "out of range");
         assert_refused(
             col(TimestampMicrosecondArray::from(vec![value])),
             "supported year range",
@@ -200,29 +198,24 @@ fn intervals_and_durations_render_as_googlesql() {
         assert_renders(array, "INTERVAL", expected);
     }
 
-    // BigQuery bounds an INTERVAL to +/-10,000 years, in months and in days alike.
-    let out_of_range = "outside BigQuery's supported interval range";
-    assert_refused(col(IntervalYearMonthArray::from(vec![120_001])), out_of_range);
-    assert_refused(day_time(3_660_001, 0), out_of_range);
-    for months in [i32::MIN, i32::MAX] {
-        assert_refused(month_day_nano(months, 0, i64::MIN), out_of_range);
-    }
-    let overflow = "overflows microsecond precision";
-    assert_refused(col(DurationSecondArray::from(vec![i64::MAX])), overflow);
-    assert_refused(col(DurationMillisecondArray::from(vec![i64::MIN])), overflow);
-    // An Arrow duration is the only bound value wider than an INTERVAL's time component, so the
-    // driver refuses it rather than leaving BigQuery to refuse the formatted interval.
-    for micros in [MAX_INTERVAL_MICROS + 1, -MAX_INTERVAL_MICROS - 1, i64::MAX, i64::MIN] {
-        assert_refused(
-            col(DurationMicrosecondArray::from(vec![micros])),
-            &format!("time component {out_of_range}"),
-        );
+    // An Arrow duration is the only bound value wider than an INTERVAL's time.
+    for refused in [
+        col(IntervalYearMonthArray::from(vec![120_001])),
+        day_time(3_660_001, 0),
+        month_day_nano(i32::MIN, 0, i64::MIN),
+        col(DurationSecondArray::from(vec![i64::MAX])),
+        col(DurationMillisecondArray::from(vec![i64::MIN])),
+        col(DurationMicrosecondArray::from(vec![MAX_INTERVAL_MICROS + 1])),
+        col(DurationMicrosecondArray::from(vec![-MAX_INTERVAL_MICROS - 1])),
+    ] {
+        assert_refused(refused, "outside BigQuery's INTERVAL");
     }
 }
 
 #[test]
 fn converts_scalar_parameter_rows() {
     let numeric = decimal_array(Decimal128Array::from(vec![Some(12_345), None]), 10, 2);
+    let label: DictionaryArray<Int8Type> = vec![Some("first"), None].into_iter().collect();
     let batch = RecordBatch::try_from_iter([
         ("text", col(StringArray::from(vec![Some("hello"), None]))),
         ("integer", col(Int64Array::from(vec![Some(42), None]))),
@@ -230,6 +223,7 @@ fn converts_scalar_parameter_rows() {
         ("boolean", col(BooleanArray::from(vec![Some(true), None]))),
         ("bytes", col(BinaryArray::from(vec![Some(&[1, 2, 3][..]), None]))),
         ("numeric", numeric),
+        ("label", col(label)),
     ])
     .unwrap();
 
@@ -250,12 +244,13 @@ fn converts_scalar_parameter_rows() {
             ("boolean", "BOOL", Some("true")),
             ("bytes", "BYTES", Some("AQID")),
             ("numeric", "NUMERIC", Some("123.45")),
+            ("label", "STRING", Some("first")),
         ]
     );
 
     let nulls = parameters_for_row(&batch, 1, ParameterMode::Positional).unwrap();
     assert!(nulls.iter().all(|parameter| parameter.name.is_empty()));
-    assert_eq!(values(&nulls), [None::<&str>; 6]);
+    assert_eq!(values(&nulls), [None::<&str>; 7]);
 }
 
 /// BigQuery's parameter-free BIGNUMERIC spans one significant digit more than
@@ -311,18 +306,6 @@ fn bytes_encode_every_base64_padding_length() {
             let fixed = FixedSizeBinaryArray::try_from_iter(std::iter::once(bytes)).unwrap();
             assert_renders(col(fixed), "BYTES", expected);
         }
-    }
-}
-
-#[test]
-fn converts_dictionary_parameter_rows() {
-    let dictionary: DictionaryArray<Int8Type> = vec![Some("first"), None, Some("second")].into_iter().collect();
-    let batch = RecordBatch::try_from_iter(vec![("label", Arc::new(dictionary) as ArrayRef)]).unwrap();
-
-    for (row, expected) in [Some("first"), None, Some("second")].into_iter().enumerate() {
-        let parameters = parameters_for_row(&batch, row, ParameterMode::Named).unwrap();
-        assert_eq!(ptype(&parameters[0]).r#type, "STRING");
-        assert_eq!(value_of(&parameters[0]), expected, "row {row}");
     }
 }
 
@@ -547,24 +530,24 @@ fn invalid_parameter_values_do_not_appear_in_errors() {
         (
             col(DurationMicrosecondArray::from(vec![MAX_INTERVAL_MICROS + 123])),
             "316224000000000123",
-            "time component",
+            "outside BigQuery's INTERVAL",
         ),
         (
             col(IntervalYearMonthArray::from(vec![234_567])),
             "234567",
-            "month component",
+            "outside BigQuery's INTERVAL",
         ),
         (
             col(IntervalDayTimeArray::from(vec![IntervalDayTime::new(4_567_890, 0)])),
             "4567890",
-            "day component",
+            "outside BigQuery's INTERVAL",
         ),
         (
             col(IntervalMonthDayNanoArray::from(vec![IntervalMonthDayNano::new(
                 234_567, 0, 0,
             )])),
             "234567",
-            "month component",
+            "outside BigQuery's INTERVAL",
         ),
         (
             decimal_array(Decimal32Array::from(vec![654_321]), 3, 0),

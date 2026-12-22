@@ -25,7 +25,7 @@ use arrow_data::ArrayData;
 use arrow_data::transform::MutableArrayData;
 use arrow_schema::{DataType, IntervalUnit, TimeUnit};
 
-use crate::types::temporal::{MILLISECONDS_PER_DAY, nanoseconds_to_microseconds};
+use crate::types::temporal::MILLISECONDS_PER_DAY;
 
 /// The failure is a reason, which the callers put after the name of the column.
 type CastResult = Result<ArrayRef, String>;
@@ -73,7 +73,7 @@ pub(crate) fn cast_array(column: &ArrayRef, data_type: &DataType) -> CastResult 
             unary::<Time32MillisecondType, Time64MicrosecondType>(column, |value| i64::from(value) * 1_000)
         }
         (DataType::Time64(TimeUnit::Nanosecond), DataType::Time64(TimeUnit::Microsecond)) => {
-            unary::<Time64NanosecondType, Time64MicrosecondType>(column, nanoseconds_to_microseconds)
+            unary::<Time64NanosecondType, Time64MicrosecondType>(column, floor_to_microseconds)
         }
         (DataType::Timestamp(unit, _), DataType::Timestamp(TimeUnit::Microsecond, timezone)) => {
             to_timestamp_micros(column, *unit, timezone.clone())?
@@ -309,6 +309,12 @@ where
         .map_err(|_| out_of_range())
 }
 
+/// Rounding a time towards zero instead would move an instant before 1970 into a later microsecond,
+/// and make a time just before midnight valid.
+const fn floor_to_microseconds(nanoseconds: i64) -> i64 {
+    nanoseconds.div_euclid(1_000)
+}
+
 /// Rescales an instant. Timestamp values are absolute, so the target time zone is metadata only:
 /// ingest only ever relabels a zoned timestamp as UTC or drops an empty zone.
 fn to_timestamp_micros(column: &ArrayRef, unit: TimeUnit, timezone: Option<Arc<str>>) -> CastResult {
@@ -318,7 +324,7 @@ fn to_timestamp_micros(column: &ArrayRef, unit: TimeUnit, timezone: Option<Arc<s
         TimeUnit::Microsecond => column.as_primitive::<TimestampMicrosecondType>().clone(),
         TimeUnit::Nanosecond => column
             .as_primitive::<TimestampNanosecondType>()
-            .unary::<_, TimestampMicrosecondType>(crate::types::temporal::instant_nanoseconds_to_microseconds),
+            .unary::<_, TimestampMicrosecondType>(floor_to_microseconds),
     };
     Ok(Arc::new(values.with_timezone_opt(timezone)))
 }

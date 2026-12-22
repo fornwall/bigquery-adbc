@@ -22,28 +22,33 @@ fn named(name: &str) -> QueryParameterType {
     }
 }
 
-/// Resolves a field's `BIGQUERY:type` metadata against the BigQuery type its Arrow type implies,
-/// for the `Null` and `Duration` types [`scalar_arrow_field_type`] leaves to this module; without
-/// it their metadata would be silently dropped rather than honored or refused.
+/// The type of a `Null` or `Duration` field, which [`scalar_arrow_field_type`] leaves to this module.
 ///
 /// A `Null` array holds only NULLs, which every scalar type has, so its metadata may name any
-/// scalar type: a typed NULL needs no typed array. Unannotated, it binds as a `STRING` NULL.
-fn implied_scalar_type(field: &Field, data_type: &DataType, implied: BigQueryType) -> Result<BigQueryType> {
+/// scalar type: a typed NULL needs no typed array. Unannotated, it binds as a `STRING` NULL. Bulk
+/// ingest stores a duration as an INTERVAL, so one must bind as that to be compared with it.
+fn implied_scalar_type(field: &Field, data_type: &DataType) -> Result<BigQueryType> {
+    let is_null = data_type == &DataType::Null;
     let Some(name) = field.metadata().get(metadata::TYPE) else {
-        return Ok(implied);
+        return Ok(if is_null {
+            BigQueryType::String
+        } else {
+            BigQueryType::Interval
+        });
     };
     // BigQuery takes a NULL of a composite type, but nothing parses one out of metadata; a null
     // List or Struct field carries its shape instead.
-    if data_type == &DataType::Null && is_composite_literal(name) {
+    if is_null && is_composite_literal(name) {
         return Err(not_implemented(format!(
             "Arrow parameter field {:?} has type Null, which binds only a scalar BigQuery type, \
              not {name:?}; bind a null List or Struct field of that type instead",
             field.name()
         )));
     }
-    let implied = match data_type {
-        DataType::Null => BigQueryType::from_sql(name),
-        _ => Some(implied),
+    let implied = if is_null {
+        BigQueryType::from_sql(name)
+    } else {
+        Some(BigQueryType::Interval)
     };
     metadata_type(field, name, implied, PARAMETER_FIELD)
 }
@@ -53,14 +58,7 @@ fn parameter_type_for(data_type: &DataType, field: &Field) -> Result<QueryParame
         return Ok(named(kind.sql()));
     }
     match data_type {
-        DataType::Null => Ok(named(
-            implied_scalar_type(field, data_type, BigQueryType::String)?.sql(),
-        )),
-        // Bulk ingest maps every Arrow duration to INTERVAL, so a column the caller ingested has
-        // to be bindable as a parameter to filter against it.
-        DataType::Duration(_) => Ok(named(
-            implied_scalar_type(field, data_type, BigQueryType::Interval)?.sql(),
-        )),
+        DataType::Null | DataType::Duration(_) => Ok(named(implied_scalar_type(field, data_type)?.sql())),
         DataType::List(item)
         | DataType::ListView(item)
         | DataType::FixedSizeList(item, _)
@@ -76,14 +74,7 @@ fn parameter_type_for(data_type: &DataType, field: &Field) -> Result<QueryParame
                 ..named("ARRAY")
             })
         }
-        DataType::Dictionary(key_type, value_type) if key_type.is_dictionary_key_type() => {
-            parameter_type_for(value_type, field)
-        }
-        DataType::Dictionary(key_type, _) => Err(invalid_argument(format!(
-            "Arrow dictionary parameter field {:?} has key type {key_type}, which is not an \
-             integer",
-            field.name()
-        ))),
+        DataType::Dictionary(_, value_type) => parameter_type_for(value_type, field),
         DataType::Struct(fields) => match range_field_element(field, fields, PARAMETER_FIELD)? {
             Some(element) => Ok(QueryParameterType {
                 range_element_type: Some(Box::new(named(element.sql()))),
