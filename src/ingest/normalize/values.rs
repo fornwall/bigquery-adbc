@@ -10,8 +10,8 @@ use arrow_array::cast::AsArray as _;
 use arrow_array::types::{
     ArrowPrimitiveType, Date32Type, IntervalDayTimeType, IntervalMonthDayNanoType, TimestampMicrosecondType,
 };
-use arrow_array::{Array, ArrayRef, IntervalMonthDayNanoArray};
-use arrow_buffer::IntervalMonthDayNano;
+use arrow_array::{Array, ArrayRef, IntervalMonthDayNanoArray, downcast_primitive_array};
+use arrow_buffer::{Buffer, IntervalMonthDayNano};
 use arrow_schema::{DataType, Field, IntervalUnit, TimeUnit};
 
 use super::decimal::normalize_decimal;
@@ -42,14 +42,19 @@ pub(super) fn normalize_values(column: ArrayRef, field: &Field) -> Normalized {
 
 /// Refuses the first value that is `invalid`, for `reason`. The values behind NULLs are arbitrary.
 ///
-/// Almost every column is valid, so one pass without branches looks at all its values first.
+/// Almost every column is valid, so one pass without branches looks at all its values first, four at
+/// a time because the compiler does not unroll loops when it optimizes for size.
 pub(super) fn check<T: Copy>(
     column: &ArrayRef,
     values: &[T],
     invalid: impl Fn(T) -> bool,
     reason: std::fmt::Arguments<'_>,
 ) -> Normalized<()> {
-    if !values.iter().fold(false, |found, &value| found | invalid(value)) {
+    let (fours, rest) = values.as_chunks();
+    let found = fours.iter().fold(false, |found, &[a, b, c, d]| {
+        found | invalid(a) | invalid(b) | invalid(c) | invalid(d)
+    });
+    if !rest.iter().fold(found, |found, &value| found | invalid(value)) {
         return Ok(());
     }
     let mut rows = values.iter().zip(0..column.len());
@@ -104,16 +109,30 @@ fn check_domain(column: &ArrayRef) -> Normalized<()> {
         DataType::Interval(unit) => return check_intervals(column, *unit),
         _ => return Ok(()),
     };
-    let data = column.to_data();
+    let values = values_buffer(column);
     let reason = format_args!("{reason}");
     // One comparison tells both ends of the range.
     let span = range.end.abs_diff(range.start);
     let outside = |value: i64| value.wrapping_sub(range.start).cast_unsigned() >= span;
-    if data.data_type().primitive_width() == Some(size_of::<i32>()) {
-        check(column, data.buffer::<i32>(0), |value| outside(value.into()), reason)
+    if column.data_type().primitive_width() == Some(size_of::<i32>()) {
+        check(
+            column,
+            values.typed_data::<i32>(),
+            |value| outside(value.into()),
+            reason,
+        )
     } else {
-        check(column, data.buffer::<i64>(0), outside, reason)
+        check(column, values.typed_data::<i64>(), outside, reason)
     }
+}
+
+/// The values of a primitive column of any type. `Array::to_data` has them too, but costs as much
+/// as a small batch does.
+fn values_buffer(column: &dyn Array) -> &Buffer {
+    downcast_primitive_array!(
+        column => column.values().inner(),
+        data_type => unreachable!("{data_type} is not a primitive type"),
+    )
 }
 
 /// Checks months and days. No Arrow interval has too long a time (see [`check_interval_months_days`]).
@@ -148,8 +167,7 @@ fn duration_intervals(column: &ArrayRef, unit: TimeUnit) -> ArrayRef {
         let nanoseconds = value.wrapping_mul(nanoseconds(unit));
         IntervalMonthDayNano::new(0, 0, truncate_to_microsecond_precision(nanoseconds))
     };
-    let data = column.to_data();
-    let intervals = data.buffer::<i64>(0).iter().map(interval).collect();
+    let intervals = values_buffer(column).typed_data().iter().map(interval).collect();
     Arc::new(IntervalMonthDayNanoArray::new(intervals, column.nulls().cloned()))
 }
 

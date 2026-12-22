@@ -4,6 +4,7 @@
 //! [`list`] rewrites the list layouts, and [`values`] and [`decimal`] check the values against what
 //! their columns can hold and convert them to the wire.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use adbc_core::error::Result;
@@ -64,43 +65,47 @@ type Normalized<T = ArrayRef> = std::result::Result<T, Refusal>;
 /// Converts a window of the bound stream to `schema`, the one Storage Write receives. A refused
 /// value is reported by its row in the stream, where the window starts at `first_row`.
 pub(crate) fn normalize_rows(batch: RecordBatch, schema: SchemaRef, first_row: usize) -> Result<RecordBatch> {
-    let normalized = normalize_fields(batch.columns(), schema.fields(), None).and_then(|columns| {
-        if batch.schema_ref() == &schema && same_arrays(batch.columns(), &columns) {
-            return Ok(batch);
-        }
-        Ok(RecordBatch::try_new(schema, columns)?)
+    let normalized = normalize_fields(batch.columns(), schema.fields(), None).and_then(|columns| match columns {
+        Cow::Borrowed(_) if batch.schema_ref() == &schema => Ok(None),
+        columns => Ok(Some(RecordBatch::try_new(schema, columns.into_owned())?)),
     });
-    normalized.map_err(|Refusal { field, row, reason }| {
-        let subject = field.map_or_else(|| "batch".to_owned(), |name| format!("field {name:?}"));
-        invalid_data(match row {
-            Some(row) => format!(
-                "BigQuery ingest {subject} holds a value at row {} {reason}",
-                first_row + row
-            ),
-            None => format!("failed to convert BigQuery ingest {subject}: {reason}"),
+    normalized
+        .map(|changed| changed.unwrap_or(batch))
+        .map_err(|Refusal { field, row, reason }| {
+            let subject = field.map_or_else(|| "batch".to_owned(), |name| format!("field {name:?}"));
+            invalid_data(match row {
+                Some(row) => format!(
+                    "BigQuery ingest {subject} holds a value at row {} {reason}",
+                    first_row + row
+                ),
+                None => format!("failed to convert BigQuery ingest {subject}: {reason}"),
+            })
         })
-    })
 }
 
-fn same_arrays(before: &[ArrayRef], after: &[ArrayRef]) -> bool {
-    before
-        .iter()
-        .zip(after)
-        .all(|(before, after)| Arc::ptr_eq(before, after))
-}
-
-/// Normalizes the columns of a batch, or the children of a struct whose NULLs are `hidden`.
-fn normalize_fields(columns: &[ArrayRef], fields: &Fields, hidden: Option<&NullBuffer>) -> Normalized<Vec<ArrayRef>> {
+/// Normalizes the columns of a batch, or the children of a struct whose NULLs are `hidden`. They are
+/// borrowed if none of them changed.
+fn normalize_fields<'a>(
+    columns: &'a [ArrayRef],
+    fields: &Fields,
+    hidden: Option<&NullBuffer>,
+) -> Normalized<Cow<'a, [ArrayRef]>> {
     if columns.len() != fields.len() {
         return Err(format!("it has {} fields, not {}", columns.len(), fields.len()).into());
     }
-    let named = |(column, field): (_, &Arc<Field>)| {
-        normalize_column(column, field, hidden).map_err(|mut refusal| {
+    let mut normalized = Cow::Borrowed(columns);
+    for (index, (column, field)) in columns.iter().zip(fields).enumerate() {
+        let changed = normalize_column(column, field, hidden).map_err(|mut refusal| {
             refusal.field.get_or_insert_with(|| field.name().clone());
             refusal
-        })
-    };
-    columns.iter().zip(fields).map(named).collect()
+        })?;
+        if !Arc::ptr_eq(column, &changed)
+            && let Some(column) = normalized.to_mut().get_mut(index)
+        {
+            *column = changed;
+        }
+    }
+    Ok(normalized)
 }
 
 /// `hidden` has the NULLs of the structs around `column`. The values behind them are arbitrary, so
@@ -118,17 +123,20 @@ fn normalize_column(column: &ArrayRef, field: &Field, hidden: Option<&NullBuffer
             let array = column.as_struct();
             let nulls = NullBuffer::union(array.nulls(), hidden);
             let mut columns = normalize_fields(array.columns(), fields, nulls.as_ref())?;
-            if let (Some(range), [start, end]) = (range_metadata(field), columns.as_mut_slice()) {
+            if let (Some(range), [start, end]) = (range_metadata(field), columns.as_ref()) {
                 values::check_bounds(start, end)?;
                 if range == "RANGE<DATETIME>" {
-                    *start = values::pack_datetimes(start);
-                    *end = values::pack_datetimes(end);
+                    columns = vec![values::pack_datetimes(start), values::pack_datetimes(end)].into();
                 }
             }
-            if column.data_type() == field.data_type() && same_arrays(array.columns(), &columns) {
-                return Ok(column.clone());
+            match columns {
+                Cow::Borrowed(_) if column.data_type() == field.data_type() => Ok(column.clone()),
+                columns => Ok(Arc::new(StructArray::try_new(
+                    fields.clone(),
+                    columns.into_owned(),
+                    nulls,
+                )?)),
             }
-            Ok(Arc::new(StructArray::try_new(fields.clone(), columns, nulls)?))
         }
         (source, DataType::List(item)) if source.is_list() => list::normalize_list(column, item, hidden),
         _ => values::normalize_values(masked(column, hidden)?, field),
