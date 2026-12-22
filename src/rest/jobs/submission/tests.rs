@@ -56,6 +56,12 @@ impl Script {
         Self::observed(steps, |_| {})
     }
 
+    /// `steps`, followed by the request `cancel`.
+    fn cancelled(mut steps: Vec<Step>, cancel: &'static str) -> Self {
+        steps.push((1, cancel, Json(200, json!({}))));
+        Self::new(steps)
+    }
+
     /// Calls `observe` with the index of each request before answering it.
     fn observed(steps: Vec<Step>, mut observe: impl FnMut(usize) + Send + 'static) -> Self {
         let (routes, answers): (Vec<_>, Vec<_>) = steps
@@ -135,6 +141,19 @@ fn too_large() -> Answer {
     Json(413, json!(page))
 }
 
+/// How an error reports `answer`.
+fn reported(answer: &Answer) -> String {
+    match answer {
+        Lost => String::new(),
+        Json(413, _) => format!("Payload Too Large (HTTP 413){REQUEST_CAP}"),
+        Json(status, body) => {
+            let detail = &body["error"]["errors"][0];
+            let [reason, message] = ["reason", "message"].map(|field| detail[field].as_str().unwrap());
+            format!("{reason}: {message} (HTTP {status})")
+        }
+    }
+}
+
 const REQUEST_CAP: &str = "; BigQuery accepts at most 10 MB per query request, SQL and parameter \
     values included; shorten the SQL, bind smaller values, or load large values with bulk ingest";
 
@@ -147,6 +166,25 @@ fn resource(project_id: &str, job_id: &str, location: &str) -> JsonValue {
 
 fn job_in(location: &str) -> Answer {
     Json(200, resource("billing/project", "job-a", location))
+}
+
+/// The step that finds the job in the EU, and the one that does in [`REGION`].
+fn found_in_eu() -> Step {
+    (1, GET_IN_EU, job_in("EU"))
+}
+
+fn found_in_region() -> Step {
+    (1, GET_IN_REGION, job_in(REGION))
+}
+
+/// A submission's attempts, all answered alike.
+fn attempts(answer: Answer) -> Step {
+    (MAX_ATTEMPTS, "POST", answer)
+}
+
+/// The lookups, by `route`, of a job that never appears.
+fn unseen(route: &'static str) -> Step {
+    (MAX_ATTEMPTS, route, invisible())
 }
 
 fn listed(jobs: &[JsonValue], next_page_token: &str) -> Answer {
@@ -234,37 +272,29 @@ fn a_temporary_failure_is_resubmitted() {
 #[test]
 fn a_job_whose_answer_was_lost_is_found() {
     let eu = Some("EU");
+    let unnamed = json!({"jobReference": {"projectId": "billing/project", "jobId": "job-a"}});
+    let page = [
+        json!({}),
+        resource("billing/project", "job-a-prefixed", "EU"),
+        resource("other-project", "job-a", "EU"),
+        resource("billing/project", "job-a", ""),
+    ];
+    let last_page = [resource("billing/project", "job-a", REGION)];
     for (location, steps) in [
         // Every answer lost.
-        (eu, vec![(MAX_ATTEMPTS, "POST", Lost), (1, GET_IN_EU, job_in("EU"))]),
+        (eu, vec![attempts(Lost), found_in_eu()]),
         // Without a location, `jobs.get` finds a job in the US or EU.
-        (None, vec![(MAX_ATTEMPTS, "POST", Lost), (1, GET, job_in("EU"))]),
+        (None, vec![attempts(Lost), (1, GET, job_in("EU"))]),
         // An answer that names no job, another one or no location is no better than a lost one.
-        (
-            eu,
-            vec![(1, "POST", Json(200, json!({}))), (1, GET_IN_EU, job_in("EU"))],
-        ),
+        (eu, vec![(1, "POST", Json(200, json!({}))), found_in_eu()]),
         (
             eu,
             vec![
                 (1, "POST", Json(200, resource("billing/project", "job-b", "EU"))),
-                (1, GET_IN_EU, job_in("EU")),
+                found_in_eu(),
             ],
         ),
-        (
-            None,
-            vec![
-                (
-                    1,
-                    "POST",
-                    Json(
-                        200,
-                        json!({"jobReference": {"projectId": "billing/project", "jobId": "job-a"}}),
-                    ),
-                ),
-                (1, GET, job_in("EU")),
-            ],
-        ),
+        (None, vec![(1, "POST", Json(200, unnamed)), (1, GET, job_in("EU"))]),
         // The refusal of a replay says nothing about the attempt before it. A replayed COMMIT, for
         // one, finds no transaction.
         (
@@ -272,17 +302,13 @@ fn a_job_whose_answer_was_lost_is_found() {
             vec![
                 (1, "POST", unavailable()),
                 (1, "POST", refused(400, "invalidQuery", "No active transaction found")),
-                (1, GET_IN_EU, job_in("EU")),
+                found_in_eu(),
             ],
         ),
         // A 409 says the job exists, and where if the request did not.
         (
             None,
-            vec![
-                (1, "POST", Lost),
-                (1, "POST", exists_in_region()),
-                (1, GET_IN_REGION, job_in(REGION)),
-            ],
+            vec![(1, "POST", Lost), (1, "POST", exists_in_region()), found_in_region()],
         ),
         // A job can take a moment to appear. The configured location wins over the 409's.
         (
@@ -291,7 +317,7 @@ fn a_job_whose_answer_was_lost_is_found() {
                 (1, "POST", exists_in_region()),
                 (1, GET_IN_EU, invisible()),
                 (1, GET_IN_EU, unavailable()),
-                (1, GET_IN_EU, job_in("EU")),
+                found_in_eu(),
             ],
         ),
         // Elsewhere, the job is looked for in the caller's recent jobs, every page of them, and
@@ -301,40 +327,20 @@ fn a_job_whose_answer_was_lost_is_found() {
             vec![
                 (1, "POST", unavailable()),
                 (1, "POST", exists("something")),
-                (MAX_ATTEMPTS, GET, invisible()),
+                unseen(GET),
                 (1, "LIST", listed(&[], "")),
                 (1, "LIST", unavailable()),
-                (
-                    1,
-                    "LIST",
-                    listed(
-                        &[
-                            json!({}),
-                            resource("billing/project", "job-a-prefixed", "EU"),
-                            resource("other-project", "job-a", "EU"),
-                            resource("billing/project", "job-a", ""),
-                        ],
-                        "next /+?",
-                    ),
-                ),
-                (
-                    1,
-                    "LIST next%20%2F%2B%3F",
-                    listed(&[resource("billing/project", "job-a", REGION)], ""),
-                ),
-                (1, GET_IN_REGION, job_in(REGION)),
+                (1, "LIST", listed(&page, "next /+?")),
+                (1, "LIST next%20%2F%2B%3F", listed(&last_page, "")),
+                found_in_region(),
             ],
         ),
     ] {
         let Some((_, _, Json(_, found))) = steps.last().cloned() else {
             panic!("a search that succeeds ends with the job");
         };
-        let cancel = if found["jobReference"]["location"] == "EU" {
-            CANCEL_IN_EU
-        } else {
-            CANCEL_IN_REGION
-        };
-        let script = Script::new([steps, vec![(1, cancel, Json(200, json!({})))]].concat());
+        let in_eu = found["jobReference"]["location"] == "EU";
+        let script = Script::cancelled(steps, if in_eu { CANCEL_IN_EU } else { CANCEL_IN_REGION });
         let (reference, body) = insert(&script.endpoint, location).unwrap();
         assert_eq!(json!(reference), found["jobReference"]);
         assert_eq!(body, serde_json::to_vec(&found).unwrap());
@@ -392,23 +398,20 @@ fn a_project_number_resolves_to_its_id() {
 #[test]
 fn a_job_that_cannot_be_found_may_still_run() {
     let eu = Some("EU");
-    let found_in_region = || listed(&[resource("billing/project", "job-a", REGION)], "");
-    for (location, steps, status, reported, named) in [
+    let denied = || refused(403, "accessDenied", "denied");
+    let other_job = Json(200, resource("billing/project", "job-b", REGION));
+    let in_region = listed(&[resource("billing/project", "job-a", REGION)], "");
+    for (location, steps, status, named) in [
         (
             eu,
-            vec![
-                (MAX_ATTEMPTS, "POST", unavailable()),
-                (MAX_ATTEMPTS, GET_IN_EU, invisible()),
-            ],
+            vec![attempts(unavailable()), unseen(GET_IN_EU)],
             Status::IO,
-            "backendError: try later (HTTP 503)",
             "EU.job-a",
         ),
         (
             eu,
-            vec![(MAX_ATTEMPTS, "POST", unavailable()), (MAX_ATTEMPTS, GET_IN_EU, Lost)],
+            vec![attempts(unavailable()), (MAX_ATTEMPTS, GET_IN_EU, Lost)],
             Status::IO,
-            "backendError: try later (HTTP 503)",
             "EU.job-a",
         ),
         // The refusal that ends the attempts is no verdict on those before it.
@@ -417,93 +420,67 @@ fn a_job_that_cannot_be_found_may_still_run() {
             vec![
                 (MAX_ATTEMPTS - 1, "POST", unavailable()),
                 (1, "POST", limited()),
-                (MAX_ATTEMPTS, GET_IN_EU, invisible()),
+                unseen(GET_IN_EU),
             ],
             Status::IO,
-            "rateLimitExceeded: slow down (HTTP 429)",
             "EU.job-a",
         ),
         (
             eu,
-            vec![
-                (1, "POST", unavailable()),
-                (1, "POST", refused(403, "accessDenied", "denied")),
-                (MAX_ATTEMPTS, GET_IN_EU, invisible()),
-            ],
+            vec![(1, "POST", unavailable()), (1, "POST", denied()), unseen(GET_IN_EU)],
             Status::Unauthorized,
-            "accessDenied: denied (HTTP 403)",
             "EU.job-a",
         ),
         // A job that exists was not rejected; its outcome is unknown.
         (
             None,
-            vec![
-                (1, "POST", exists_in_region()),
-                (1, GET_IN_REGION, refused(403, "accessDenied", "denied")),
-            ],
+            vec![(1, "POST", exists_in_region()), (1, GET_IN_REGION, denied())],
             Status::Unknown,
-            "duplicate: Already Exists: Job billing/project:asia-northeast1.job-a (HTTP 409)",
             "asia-northeast1.job-a",
         ),
         (
             None,
-            vec![
-                (1, "POST", exists_in_region()),
-                (
-                    1,
-                    GET_IN_REGION,
-                    Json(200, resource("billing/project", "job-b", REGION)),
-                ),
-            ],
+            vec![(1, "POST", exists_in_region()), (1, GET_IN_REGION, other_job)],
             Status::Unknown,
-            "duplicate: Already Exists: Job billing/project:asia-northeast1.job-a (HTTP 409)",
             "asia-northeast1.job-a",
         ),
         // Found by the listing alone.
         (
             None,
             vec![
-                (MAX_ATTEMPTS, "POST", unavailable()),
-                (MAX_ATTEMPTS, GET, invisible()),
-                (1, "LIST", found_in_region()),
-                (1, GET_IN_REGION, refused(403, "accessDenied", "denied")),
+                attempts(unavailable()),
+                unseen(GET),
+                (1, "LIST", in_region),
+                (1, GET_IN_REGION, denied()),
             ],
             Status::IO,
-            "backendError: try later (HTTP 503)",
             "asia-northeast1.job-a",
         ),
         // Found nowhere, or nowhere that answers.
         (
             None,
             vec![
-                (MAX_ATTEMPTS, "POST", unavailable()),
-                (MAX_ATTEMPTS, GET, invisible()),
+                attempts(unavailable()),
+                unseen(GET),
                 (MAX_ATTEMPTS, "LIST", listed(&[], "")),
             ],
             Status::IO,
-            "backendError: try later (HTTP 503)",
             "job-a",
         ),
         (
             None,
-            vec![
-                (MAX_ATTEMPTS, "POST", unavailable()),
-                (MAX_ATTEMPTS, GET, invisible()),
-                (1, "LIST", refused(403, "accessDenied", "denied")),
-            ],
+            vec![attempts(unavailable()), unseen(GET), (1, "LIST", denied())],
             Status::IO,
-            "backendError: try later (HTTP 503)",
             "job-a",
         ),
         (
             None,
             vec![
-                (MAX_ATTEMPTS, "POST", unavailable()),
-                (MAX_ATTEMPTS, GET, invisible()),
+                attempts(unavailable()),
+                unseen(GET),
                 (1, "LIST", Json(200, json!({"jobs": "invalid"}))),
             ],
             Status::IO,
-            "backendError: try later (HTTP 503)",
             "job-a",
         ),
     ] {
@@ -512,7 +489,9 @@ fn a_job_that_cannot_be_found_may_still_run() {
             "job-a" => ("POST /job-a/cancel", ", or set bigquery.location"),
             _ => (CANCEL_IN_REGION, ""),
         };
-        let script = Script::new([steps, vec![(1, cancel, Json(200, json!({})))]].concat());
+        let last_answer = steps.iter().rev().find(|(_, route, _)| *route == "POST").unwrap();
+        let reported = reported(&last_answer.2);
+        let script = Script::cancelled(steps, cancel);
         let failure = insert(&script.endpoint, location).unwrap_err();
         script.played();
         let requested = location.map_or("job-a", |_| "EU.job-a");
@@ -532,55 +511,22 @@ fn a_job_that_cannot_be_found_may_still_run() {
 /// cancelled, and the error says so.
 #[test]
 fn a_refused_submission_created_no_job() {
-    for (answer, count, status, reported) in [
-        (
-            refused(400, "invalidQuery", "Syntax error"),
-            1,
-            Status::InvalidArguments,
-            "invalidQuery: Syntax error (HTTP 400)",
-        ),
-        (
-            refused(403, "accessDenied", "denied"),
-            1,
-            Status::Unauthorized,
-            "accessDenied: denied (HTTP 403)",
-        ),
-        (
-            refused(403, "blocked", "denied by policy"),
-            1,
-            Status::Unauthorized,
-            "blocked: denied by policy (HTTP 403)",
-        ),
-        (
-            refused(403, "responseTooLarge", "too large"),
-            1,
-            Status::InvalidArguments,
-            "responseTooLarge: too large (HTTP 403)",
-        ),
+    use Status::{InvalidArguments, Unauthorized};
+
+    for (answer, count, status) in [
+        (refused(400, "invalidQuery", "Syntax error"), 1, InvalidArguments),
+        (refused(403, "accessDenied", "denied"), 1, Unauthorized),
+        (refused(403, "blocked", "denied by policy"), 1, Unauthorized),
+        (refused(403, "responseTooLarge", "too large"), 1, InvalidArguments),
         // A copy from a missing table.
-        (
-            refused(404, "notFound", "Not found: Table"),
-            1,
-            Status::NotFound,
-            "notFound: Not found: Table (HTTP 404)",
-        ),
-        (
-            limited(),
-            MAX_ATTEMPTS,
-            Status::IO,
-            "rateLimitExceeded: slow down (HTTP 429)",
-        ),
-        (
-            too_large(),
-            1,
-            Status::InvalidArguments,
-            &format!("Payload Too Large (HTTP 413){REQUEST_CAP}"),
-        ),
+        (refused(404, "notFound", "Not found: Table"), 1, Status::NotFound),
+        (limited(), MAX_ATTEMPTS, Status::IO),
+        (too_large(), 1, InvalidArguments),
     ] {
-        for location in [Some("EU"), None] {
+        for (location, named) in [(Some("EU"), "EU.job-a"), (None, "job-a")] {
             let script = Script::new(vec![(count, "POST", answer.clone())]);
             let failure = insert(&script.endpoint, location).unwrap_err();
-            let named = location.map_or("job-a", |_| "EU.job-a");
+            let reported = reported(&answer);
             assert_eq!(
                 failure.message,
                 format!("BigQuery rejected the query job billing/project:{named}: {reported}")
@@ -818,38 +764,20 @@ fn a_dry_run_leaves_no_job_behind() {
     dry_run(&script, None).unwrap();
     script.played();
 
-    for (count, answer, status, reported) in [
+    for (count, answer, status) in [
         (
             1,
             refused(400, "invalidQuery", "Syntax error"),
             Status::InvalidArguments,
-            "invalidQuery: Syntax error (HTTP 400)",
         ),
-        (
-            1,
-            exists("Table p:d.existing"),
-            Status::AlreadyExists,
-            "duplicate: Already Exists: Table p:d.existing (HTTP 409)",
-        ),
-        (
-            1,
-            too_large(),
-            Status::InvalidArguments,
-            &format!("Payload Too Large (HTTP 413){REQUEST_CAP}"),
-        ),
-        (
-            MAX_ATTEMPTS,
-            unavailable(),
-            Status::IO,
-            "backendError: try later (HTTP 503)",
-        ),
+        (1, exists("Table p:d.existing"), Status::AlreadyExists),
+        (1, too_large(), Status::InvalidArguments),
+        (MAX_ATTEMPTS, unavailable(), Status::IO),
     ] {
+        let rejected = format!("BigQuery rejected the dry-run query job: {}", reported(&answer));
         let script = Script::new(vec![(count, "POST", answer)]);
         let failure = dry_run(&script, None).unwrap_err();
-        assert_eq!(
-            failure.message,
-            format!("BigQuery rejected the dry-run query job: {reported}")
-        );
+        assert_eq!(failure.message, rejected);
         assert_eq!(failure.status, status);
         assert_eq!(job_verdict(&failure), None);
         script.played();
@@ -997,90 +925,42 @@ fn a_failed_query_says_whether_it_may_have_run() {
     const REJECTED: &str = "BigQuery rejected the query: ";
     const SUBMIT: &str = "failed to submit the BigQuery jobs.query request: ";
     const MAY_HAVE_RUN: &str = "; BigQuery may still have run this statement; check before running it again";
-    let too_large_row = || refused(403, "responseTooLarge", "exceeds max row limit");
-    for (steps, status, lead, reported) in [
-        (
-            vec![(1, refused(400, "invalidQuery", "Syntax error"))],
-            Status::InvalidArguments,
-            REJECTED,
-            "invalidQuery: Syntax error (HTTP 400)",
-        ),
+    use Status::{AlreadyExists, InvalidArguments};
+    let invalid = |message| refused(400, "invalidQuery", message);
+    let mut limited_last = vec![unavailable(); MAX_ATTEMPTS];
+    limited_last[MAX_ATTEMPTS - 1] = limited();
+    for (answers, status, lead) in [
+        (vec![invalid("Syntax error")], InvalidArguments, REJECTED),
         // The statement's own failure: only a replay's 409 can be about its job.
-        (
-            vec![(1, exists("Job p:US.job-a"))],
-            Status::AlreadyExists,
-            REJECTED,
-            "duplicate: Already Exists: Job p:US.job-a (HTTP 409)",
-        ),
+        (vec![exists("Job p:US.job-a")], AlreadyExists, REJECTED),
         // The refused attempt started no job, or the 409 would name it.
+        (vec![limited(), exists("Table p:d.t")], AlreadyExists, REJECTED),
+        (vec![too_large()], InvalidArguments, REJECTED),
+        (vec![limited(); MAX_ATTEMPTS], Status::IO, REJECTED),
         (
-            vec![(1, limited()), (1, exists("Table p:d.t"))],
-            Status::AlreadyExists,
-            REJECTED,
-            "duplicate: Already Exists: Table p:d.t (HTTP 409)",
-        ),
-        (
-            vec![(1, too_large())],
-            Status::InvalidArguments,
-            REJECTED,
-            &format!("Payload Too Large (HTTP 413){REQUEST_CAP}"),
-        ),
-        (
-            vec![(MAX_ATTEMPTS, limited())],
-            Status::IO,
-            REJECTED,
-            "rateLimitExceeded: slow down (HTTP 429)",
-        ),
-        (
-            vec![(1, refused(400, "stopped", "Job timed out"))],
-            Status::InvalidArguments,
+            vec![refused(400, "stopped", "Job timed out")],
+            InvalidArguments,
             "BigQuery stopped the query: ",
-            "stopped: Job timed out (HTTP 400)",
         ),
+        (vec![unavailable(); MAX_ATTEMPTS], Status::IO, SUBMIT),
+        (vec![Lost; MAX_ATTEMPTS], Status::IO, SUBMIT),
+        (limited_last, Status::IO, SUBMIT),
         (
-            vec![(MAX_ATTEMPTS, unavailable())],
-            Status::IO,
+            vec![unavailable(), invalid("No active transaction found")],
+            InvalidArguments,
             SUBMIT,
-            "backendError: try later (HTTP 503)",
         ),
-        (vec![(MAX_ATTEMPTS, Lost)], Status::IO, SUBMIT, ""),
-        (
-            vec![(MAX_ATTEMPTS - 1, unavailable()), (1, limited())],
-            Status::IO,
-            SUBMIT,
-            "rateLimitExceeded: slow down (HTTP 429)",
-        ),
-        (
-            vec![
-                (1, unavailable()),
-                (1, refused(400, "invalidQuery", "No active transaction found")),
-            ],
-            Status::InvalidArguments,
-            SUBMIT,
-            "invalidQuery: No active transaction found (HTTP 400)",
-        ),
-        (
-            vec![(1, unavailable()), (1, exists("Job other:US.job-a"))],
-            Status::AlreadyExists,
-            SUBMIT,
-            "duplicate: Already Exists: Job other:US.job-a (HTTP 409)",
-        ),
-        (
-            vec![(1, unavailable()), (1, exists("Job p:US.job a"))],
-            Status::AlreadyExists,
-            SUBMIT,
-            "duplicate: Already Exists: Job p:US.job a (HTTP 409)",
-        ),
+        (vec![unavailable(), exists("Job other:US.job-a")], AlreadyExists, SUBMIT),
+        (vec![unavailable(), exists("Job p:US.job a")], AlreadyExists, SUBMIT),
         // Replayed once.
         (
-            vec![(2, too_large_row())],
-            Status::InvalidArguments,
+            vec![refused(403, "responseTooLarge", "exceeds max row limit"); 2],
+            InvalidArguments,
             SUBMIT,
-            "responseTooLarge: exceeds max row limit (HTTP 403)",
         ),
     ] {
-        let steps = steps.into_iter().map(|(count, answer)| (count, QUERIES, answer));
-        let script = Script::new(steps.collect());
+        let reported = reported(answers.last().unwrap());
+        let script = Script::new(answers.into_iter().map(|answer| (1, QUERIES, answer)).collect());
         let (runtime, client) = job_client(&script.endpoint);
         let (failure, rejected) = match runtime.block_on(client.query(&UNCANCELLABLE, "p", Bytes::from_static(b"{}"))) {
             Ok(QueryAnswer::Rejected(failure)) => (failure, true),
@@ -1088,21 +968,13 @@ fn a_failed_query_says_whether_it_may_have_run() {
             Ok(answer) => panic!("unexpected {answer:?}"),
         };
         script.played();
+        let message = &failure.message;
         // A 409 never counts as a refusal, though the first attempt's is the statement's failure.
-        assert_eq!(
-            rejected,
-            lead != SUBMIT && status != Status::AlreadyExists,
-            "{}",
-            failure.message
-        );
+        assert_eq!(rejected, lead != SUBMIT && status != AlreadyExists, "{message}");
         let suffix = if lead == SUBMIT { MAY_HAVE_RUN } else { "" };
-        assert_eq!(failure.status, status, "{}", failure.message);
-        assert!(failure.message.starts_with(lead), "{}", failure.message);
-        assert!(
-            failure.message.ends_with(&format!("{reported}{suffix}")),
-            "{}",
-            failure.message
-        );
+        assert_eq!(failure.status, status, "{message}");
+        assert!(message.starts_with(lead), "{message}");
+        assert!(message.ends_with(&format!("{reported}{suffix}")), "{message}");
     }
 }
 

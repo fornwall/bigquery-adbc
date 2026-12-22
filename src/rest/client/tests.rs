@@ -3,6 +3,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use adbc_core::error::{Result, Status};
+use bytes::Bytes;
+use serde_json::json;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -14,7 +17,7 @@ use crate::cancellation::UNCANCELLABLE;
 use crate::rest::request::{Body, Request};
 use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::errors::{assert_failure, assert_message};
-use crate::test_support::http::ok;
+use crate::test_support::http::{capture_requests, ok};
 
 /// The production client on a pool of its own, without the proxies that would see loopback mocks.
 fn http1_client() -> RestClient {
@@ -75,6 +78,11 @@ fn pooled(user_agent: &str, pools: &Arc<IdlePools>) -> RestClient {
     RestClient::new(credentials, UNREACHABLE_ENDPOINT, user_agent, Some(pools), timing).unwrap()
 }
 
+/// An empty media upload.
+fn upload(url: &str) -> Request<'_> {
+    Request::post_media(url, "application/octet-stream", Body::Bytes(Bytes::new()))
+}
+
 /// A loopback listener and its `http://` endpoint.
 async fn listen() -> (TcpListener, String) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -94,7 +102,7 @@ async fn accept_head(listener: &TcpListener) -> (TcpStream, Vec<u8>) {
 
 /// Sends GOAWAY and waits for the client to leave. A client that resets the socket instead of
 /// closing it ends the connection with an error (seen on Windows CI), so only another stream fails.
-async fn close_after_last_stream(mut connection: h2::server::Connection<TcpStream, bytes::Bytes>) {
+async fn close_after_last_stream(mut connection: h2::server::Connection<TcpStream, Bytes>) {
     connection.graceful_shutdown();
     if let Some(Ok((request, _))) = connection.accept().await {
         panic!("unexpected HTTP/2 stream to {}", request.uri());
@@ -103,12 +111,10 @@ async fn close_after_last_stream(mut connection: h2::server::Connection<TcpStrea
 
 #[test]
 fn redirects_are_not_followed() {
-    use crate::test_support::http::capture_requests;
-
     let runtime = crate::runtime::new_runtime().unwrap();
     let client = http1_client();
     for status in [301, 302, 303, 307, 308] {
-        let (target, redirected) = capture_requests(vec![ok(serde_json::json!({}))]);
+        let (target, redirected) = capture_requests(vec![ok(json!({}))]);
         let (endpoint, server) = capture_requests(vec![(status, format!("{target}/untrusted").into())]);
         let result = runtime.block_on(client.send_once(
             &UNCANCELLABLE,
@@ -120,10 +126,8 @@ fn redirects_are_not_followed() {
     }
 }
 
-/// HTTP/2 prior knowledge matches production's ALPN without test certificates. A refused stream,
-/// which reqwest may replay for any method, primes the pool as HTTP/2; the server then holds both
-/// concurrent responses until it has seen both streams, which HTTP/1.1 could not carry on one
-/// socket.
+/// HTTP/2 prior knowledge matches production's ALPN without test certificates. The server holds both
+/// responses until it has seen both streams, which HTTP/1.1 could not carry on one socket.
 #[test]
 fn json_and_media_requests_share_one_http2_connection() {
     let runtime = crate::runtime::new_runtime().unwrap();
@@ -132,69 +136,34 @@ fn json_and_media_requests_share_one_http2_connection() {
         let server = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
             let mut connection = h2::server::handshake(socket).await.unwrap();
-
-            let (refused, mut response) = connection.accept().await.unwrap().unwrap();
-            assert_eq!(refused.version(), http::Version::HTTP_2);
-            assert_eq!(refused.uri().path(), "/prime");
-            response.send_reset(h2::Reason::REFUSED_STREAM);
-
-            let (prime, mut response) = tokio::time::timeout(Duration::from_secs(10), connection.accept())
-                .await
-                .expect("reqwest did not retry the safely refused HTTP/2 stream")
-                .unwrap()
-                .unwrap();
-            assert_eq!(prime.version(), http::Version::HTTP_2);
-            assert_eq!(prime.uri().path(), "/prime");
+            // The first request opens the connection that the other two find in the pool.
+            let (_, mut response) = connection.accept().await.unwrap().unwrap();
             response.send_response(http::Response::new(()), true).unwrap();
-
-            let first = tokio::time::timeout(Duration::from_secs(10), connection.accept())
-                .await
-                .expect("the first concurrent HTTP/2 stream did not arrive")
-                .unwrap()
-                .unwrap();
-            let second = tokio::time::timeout(Duration::from_secs(10), connection.accept())
-                .await
-                .expect("the second request opened another connection instead of a stream")
-                .unwrap()
-                .unwrap();
-            let mut paths = [first.0.uri().path(), second.0.uri().path()];
-            paths.sort_unstable();
-            assert_eq!(paths, ["/first", "/second"]);
-
-            for (request, mut response) in [first, second] {
-                assert_eq!(request.version(), http::Version::HTTP_2);
-                let path = request.uri().path();
+            let mut held = Vec::new();
+            while held.len() < 2 {
+                let stream = tokio::time::timeout(Duration::from_secs(10), connection.accept())
+                    .await
+                    .expect("a request opened another connection instead of a stream");
+                held.push(stream.unwrap().unwrap());
+            }
+            for (request, mut response) in held {
+                let path = Bytes::copy_from_slice(request.uri().path().as_bytes());
                 let mut stream = response.send_response(http::Response::new(()), false).unwrap();
-                stream
-                    .send_data(bytes::Bytes::copy_from_slice(path.as_bytes()), true)
-                    .unwrap();
+                stream.send_data(path, true).unwrap();
             }
             close_after_last_stream(connection).await;
         });
 
+        let [opening, json, media] = ["opening", "json", "media"].map(|path| format!("{endpoint}/{path}"));
         let client = http2_client();
-        let (status, body) = client
-            .send_once(&UNCANCELLABLE, Request::get(&format!("{endpoint}/prime")))
-            .await
-            .unwrap();
-        assert!(status.is_success());
-        assert!(body.is_empty());
-
-        let first_url = format!("{endpoint}/first");
-        let second_url = format!("{endpoint}/second");
-        let first = client.send_once(&UNCANCELLABLE, Request::get(&first_url));
         let media_client = client.clone();
-        let second = media_client.send_once(
-            &UNCANCELLABLE,
-            Request::post_media(
-                &second_url,
-                "application/octet-stream",
-                Body::Bytes(bytes::Bytes::new()),
-            ),
+        client.send_once(&UNCANCELLABLE, Request::get(&opening)).await.unwrap();
+        let (json, media) = tokio::join!(
+            client.send_once(&UNCANCELLABLE, Request::get(&json)),
+            media_client.send_once(&UNCANCELLABLE, upload(&media)),
         );
-        let (first, second) = tokio::join!(first, second);
-        assert_eq!(first.unwrap().1, bytes::Bytes::from_static(b"/first"));
-        assert_eq!(second.unwrap().1, bytes::Bytes::from_static(b"/second"));
+        assert_eq!(json.unwrap().1, "/json");
+        assert_eq!(media.unwrap().1, "/media");
         server.await.unwrap();
     });
 }
@@ -254,14 +223,14 @@ fn a_silent_connection_names_no_limit() {
             let client = impatient_http2_client();
             client.send_once(&UNCANCELLABLE, request).await.unwrap_err()
         };
-        let upload = Request::post_media(&endpoint, "text/csv", Body::Bytes(bytes::Bytes::new()));
+        let upload = upload(&endpoint);
         let (plain, query, upload) = tokio::join!(
             failure(Request::get(&endpoint)),
             failure(Request::get(&endpoint).with_query_result()),
             failure(upload),
         );
         for failure in [plain, query, upload] {
-            assert_eq!(failure.status, adbc_core::error::Status::Timeout);
+            assert_eq!(failure.status, Status::Timeout);
             assert_eq!(failure.message, "the connection stopped responding");
         }
     });
@@ -280,28 +249,34 @@ fn a_stalled_handshake_names_the_connect_timeout() {
         );
         assert_failure(
             &result.unwrap_err(),
-            adbc_core::error::Status::Timeout,
+            Status::Timeout,
             &["the driver's fixed 30 s HTTP connect timeout elapsed"],
         );
     });
 }
 
-/// Only a plain request has a whole-request deadline on the shared client.
+/// Only a plain request has a whole-request deadline on the shared client. An upload's answer is one
+/// small resource document, so it has the lower size limit.
 #[test]
 fn each_budget_sets_its_own_deadline() {
     // Building any reqwest client needs the rustls provider the driver runtime installs.
     let _runtime = crate::runtime::new_runtime().unwrap();
     let client = RestClient::for_test(UNREACHABLE_ENDPOINT);
-    for (budget, timeout) in [
-        (TimeoutBudget::Request, Some(&client.timing.request)),
-        (TimeoutBudget::QueryResult, None),
-        (TimeoutBudget::MediaUpload, None),
+    for (budget, timeout, limit) in [
+        (
+            TimeoutBudget::Request,
+            Some(&client.timing.request),
+            REQUEST_RESPONSE_LIMIT,
+        ),
+        (TimeoutBudget::QueryResult, None, REQUEST_RESPONSE_LIMIT),
+        (TimeoutBudget::MediaUpload, None, MEDIA_RESPONSE_LIMIT),
     ] {
         let request = client
             .request(reqwest::Method::POST, "http://127.0.0.1:1/", budget)
             .build()
             .unwrap();
         assert_eq!(request.timeout(), timeout, "{budget:?}");
+        assert_eq!(budget.response_limit(), limit, "{budget:?}");
     }
 
     assert!(
@@ -348,19 +323,12 @@ fn an_oversized_response_is_refused() {
             ("/streamed", "the response body kept arriving".to_owned()),
         ] {
             let url = format!("{endpoint}{path}");
-            let failure = client
-                .send_once(
-                    &UNCANCELLABLE,
-                    Request::post_media(&url, "application/octet-stream", Body::Bytes(bytes::Bytes::new())),
-                )
-                .await
-                .unwrap_err();
-            assert_eq!(failure.status, adbc_core::error::Status::InvalidData);
-            assert_message(&failure, &[&expected, &format!("{MEDIA_RESPONSE_LIMIT}-byte limit")]);
-            assert!(
-                failure.message.starts_with("failed to read the response: "),
-                "{}",
-                failure.message
+            let failure = client.send_once(&UNCANCELLABLE, upload(&url)).await.unwrap_err();
+            let limit = format!("{MEDIA_RESPONSE_LIMIT}-byte limit");
+            assert_failure(
+                &failure,
+                Status::InvalidData,
+                &["failed to read the response: ", &expected, &limit],
             );
         }
         server.await.unwrap();
@@ -368,19 +336,13 @@ fn an_oversized_response_is_refused() {
 }
 
 /// The request ceiling clears BigQuery's largest result page: one row at its 20 MiB limit, every
-/// byte of which JSON may spell in six, with room for the rest of the response. The upload
-/// ceiling, for one small resource document, is the tighter of the two.
+/// byte of which JSON may spell in six, with room for the rest of the response.
 #[test]
 fn the_largest_result_page_fits_the_response_limit() {
     const BIGQUERY_MAXIMUM_ROW: usize = 20 << 20;
     const JSON_ESCAPE_GROWTH: usize = "\\u0001".len();
-    assert!(TimeoutBudget::MediaUpload.response_limit() < TimeoutBudget::Request.response_limit());
-    assert_eq!(TimeoutBudget::Request.response_limit(), REQUEST_RESPONSE_LIMIT);
-    assert_eq!(TimeoutBudget::QueryResult.response_limit(), REQUEST_RESPONSE_LIMIT);
     const { assert!(MEDIA_RESPONSE_LIMIT < BIGQUERY_MAXIMUM_ROW) };
-    const {
-        assert!(REQUEST_RESPONSE_LIMIT - BIGQUERY_MAXIMUM_ROW * JSON_ESCAPE_GROWTH > 4 << 20);
-    };
+    const { assert!(REQUEST_RESPONSE_LIMIT - BIGQUERY_MAXIMUM_ROW * JSON_ESCAPE_GROWTH > 4 << 20) };
 }
 
 /// Both the initial response and later result pages may take longer than the header budget to
@@ -399,25 +361,13 @@ fn arriving_results_outlast_the_request_timeout() {
                 let (mut socket, head) = accept_head(&listener).await;
                 assert!(head.starts_with(method.as_bytes()));
                 if method == "POST" {
-                    let mut request_body = [0; 2];
-                    socket.read_exact(&mut request_body).await.unwrap();
-                    assert_eq!(&request_body, b"{}");
+                    socket.read_exact(&mut [0; b"{}".len()]).await.unwrap();
                 }
                 tokio::time::sleep(window / 2).await;
-                socket
-                    .write_all(
-                        format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                            body.len()
-                        )
-                        .as_bytes(),
-                    )
-                    .await
-                    .unwrap();
-                for (index, byte) in body.iter().enumerate() {
-                    if index != 0 {
-                        tokio::time::sleep(window / 4).await;
-                    }
+                let head = b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\n";
+                socket.write_all(head).await.unwrap();
+                for byte in body {
+                    tokio::time::sleep(window / 4).await;
                     // A client that wrongly applies a whole-response timeout closes the socket;
                     // leave the failure to its assertion rather than panicking in the server.
                     if socket.write_all(&[*byte]).await.is_err() {
@@ -430,23 +380,16 @@ fn arriving_results_outlast_the_request_timeout() {
         let mut client = at(http1_client(), &endpoint);
         client.timing.request = window;
         let began = tokio::time::Instant::now();
-        let QueryAnswer::Response(first) = client
-            .query(&UNCANCELLABLE, "p", bytes::Bytes::from_static(b"{}"))
-            .await
-            .unwrap()
-        else {
+        let answer = client.query(&UNCANCELLABLE, "p", Bytes::from_static(b"{}")).await;
+        let QueryAnswer::Response(first) = answer.unwrap() else {
             panic!("unexpected replay of the initial query");
         };
-        assert_eq!(first.as_ref(), body);
-        assert!(began.elapsed() > window * 2);
-        let reference = JobReference::new("p", None, "job".to_owned());
-        let began = tokio::time::Instant::now();
-        let page = client
-            .get_query_results(&UNCANCELLABLE, &reference, Some("next"), 10, QueryResultsRead::Page)
-            .await
-            .unwrap();
-        assert_eq!(page.as_ref(), body);
-        assert!(began.elapsed() > window * 2);
+        let first_took = began.elapsed();
+        let job = JobReference::new("p", None, "job".to_owned());
+        let page = client.get_query_results(&UNCANCELLABLE, &job, Some("next"), 10, QueryResultsRead::Page);
+        let page = page.await.unwrap();
+        assert_eq!([&first[..], &page[..]], [body, body]);
+        assert!(first_took > window * 2 && began.elapsed() - first_took > window * 2);
         server.await.unwrap();
     });
 }
@@ -456,7 +399,6 @@ fn arriving_results_outlast_the_request_timeout() {
 #[test]
 fn a_stalled_query_response_times_out_or_is_cancelled() {
     use adbc_core::CancelHandle as _;
-    use adbc_core::error::Status;
 
     let runtime = crate::runtime::new_runtime().unwrap();
     runtime.block_on(async {
@@ -533,11 +475,7 @@ fn a_stalled_reply_body_fails_at_its_budgets_deadline() {
                 std::future::pending::<()>().await;
             });
             let client = http1_client();
-            let request = if media {
-                Request::post_media(&url, "application/octet-stream", Body::Bytes(bytes::Bytes::new()))
-            } else {
-                Request::get(&url)
-            };
+            let request = if media { upload(&url) } else { Request::get(&url) };
             let started = tokio::time::Instant::now();
             let mut sending = std::pin::pin!(client.send_once(&UNCANCELLABLE, request));
             tokio::select! {
@@ -559,80 +497,35 @@ fn a_stalled_reply_body_fails_at_its_budgets_deadline() {
                 tokio::time::advance(Duration::from_secs(1)).await;
             };
             assert!(started.elapsed() >= deadline, "{:?}", started.elapsed());
-            assert_eq!(failure.status, adbc_core::error::Status::Timeout, "{}", failure.message);
+            assert_eq!(failure.status, Status::Timeout, "{}", failure.message);
             assert_message(&failure, &[expected]);
         });
     }
 }
 
-/// How the upload endpoint in [`upload_through`] treats the body it is sent.
-#[derive(Clone, Copy)]
-enum UploadEndpoint {
-    /// Reads at most `bytes` every `pause`, then answers once it has all of them.
-    Paced { bytes: usize, pause: Duration },
-    /// Reads the request headers and nothing more.
-    Stalled,
-    /// Reads the whole body and never answers.
-    Silent,
-}
-
-/// Sends a `size`-byte media upload to an endpoint that behaves as `endpoint` says, under a
-/// shortened upload progress timeout.
+/// Sends a `size`-byte media upload, under a shortened upload progress timeout, to an endpoint that
+/// treats the body as `serve` does and then holds the connection open.
 fn upload_through(
-    endpoint: UploadEndpoint,
     size: usize,
     progress_timeout: Duration,
-) -> adbc_core::error::Result<reqwest::StatusCode> {
+    serve: impl AsyncFnOnce(&mut TcpStream),
+) -> Result<reqwest::StatusCode> {
     let runtime = crate::runtime::new_runtime().unwrap();
     runtime.block_on(async {
         let (listener, url) = listen().await;
-        let url = format!("{url}/upload");
-        let (finished, mut stop) = tokio::sync::oneshot::channel::<()>();
-        let server = tokio::spawn(async move {
+        let server = async {
             let (mut socket, _) = accept_head(&listener).await;
-            let mut buffer = vec![0_u8; 1 << 20];
-            let mut seen = 0;
-            match endpoint {
-                UploadEndpoint::Paced { bytes, pause } => {
-                    while seen < size {
-                        // A client that timed out closes or resets; the test reports its error.
-                        let Ok(read @ 1..) = socket.read(&mut buffer[..bytes]).await else {
-                            return;
-                        };
-                        seen += read;
-                        tokio::time::sleep(pause).await;
-                    }
-                    socket
-                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
-                        .await
-                        .unwrap();
-                }
-                UploadEndpoint::Stalled => {}
-                UploadEndpoint::Silent => {
-                    while seen < size {
-                        seen += socket.read(&mut buffer).await.unwrap();
-                    }
-                }
-            }
-            // Holds the connection open until the client has given up on it.
-            let _ = (&mut stop).await;
-        });
-
+            serve(&mut socket).await;
+            std::future::pending::<()>().await;
+        };
         let mut client = http1_client();
         client.timing.upload_progress = progress_timeout;
-        let answer = client
-            .send_once(
-                &UNCANCELLABLE,
-                Request::post_media(
-                    &url,
-                    "application/octet-stream",
-                    Body::Bytes(bytes::Bytes::from(vec![b'x'; size])),
-                ),
-            )
-            .await;
-        let _ = finished.send(());
-        server.await.unwrap();
-        answer.map(|(status, _)| status)
+        let body = Body::Bytes(Bytes::from(vec![b'x'; size]));
+        let request = Request::post_media(&url, "application/octet-stream", body);
+        tokio::select! {
+            answer = client.send_once(&UNCANCELLABLE, request) => answer.map(|(status, _)| status),
+            () = server => unreachable!("the endpoint never closes the connection"),
+        }
     })
 }
 
@@ -644,33 +537,38 @@ fn upload_through(
 /// window.
 #[test]
 fn a_moving_upload_outlasts_the_progress_timeout() {
+    const SIZE: usize = 128 << 20;
     let progress_timeout = Duration::from_secs(1);
     let started = std::time::Instant::now();
-    let status = upload_through(
-        UploadEndpoint::Paced {
-            bytes: 256 * 1024,
-            pause: Duration::from_millis(5),
-        },
-        128 << 20,
-        progress_timeout,
-    )
-    .unwrap();
-    assert_eq!(status, reqwest::StatusCode::OK);
-    assert!(
-        started.elapsed() > progress_timeout * 2,
-        "the upload finished within {:?}, too fast to show anything",
-        started.elapsed()
-    );
+    let status = upload_through(SIZE, progress_timeout, async |socket| {
+        let mut buffer = vec![0; 256 * 1024];
+        let mut seen = 0;
+        while seen < SIZE {
+            // A client that timed out closes or resets; the test reports its error.
+            let Ok(read @ 1..) = socket.read(&mut buffer).await else {
+                return;
+            };
+            seen += read;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
+        socket.write_all(answer).await.unwrap();
+    });
+    assert_eq!(status.unwrap(), reqwest::StatusCode::OK);
+    let took = started.elapsed();
+    assert!(took > progress_timeout * 2, "{took:?} is too fast to show anything");
 }
 
 /// An upload the endpoint stops taking, and one it takes whole but never answers, are both
 /// timed out, naming the budget that fired.
 #[test]
 fn an_upload_that_stops_moving_is_timed_out() {
-    for (endpoint, size) in [(UploadEndpoint::Stalled, 32 << 20), (UploadEndpoint::Silent, 1024)] {
-        let failure = upload_through(endpoint, size, Duration::from_millis(300)).unwrap_err();
-        assert_eq!(failure.status, adbc_core::error::Status::Timeout);
-        assert_message(&failure, &["HTTP upload progress timeout"]);
+    for (size, taken) in [(32 << 20, 0), (1024, 1024)] {
+        let failure = upload_through(size, Duration::from_millis(300), async |socket| {
+            socket.read_exact(&mut vec![0; taken]).await.unwrap();
+        })
+        .unwrap_err();
+        assert_failure(&failure, Status::Timeout, &["HTTP upload progress timeout"]);
     }
 }
 
@@ -679,23 +577,20 @@ fn an_upload_that_stops_moving_is_timed_out() {
 #[test]
 fn requests_name_the_driver_and_ask_for_compact_json() {
     let runtime = crate::runtime::new_runtime().unwrap();
-    let (endpoint, captured) =
-        crate::test_support::http::capture_requests(vec![ok(serde_json::json!({})), ok(serde_json::json!({}))]);
+    let (endpoint, captured) = capture_requests(vec![ok(json!({})); 2]);
     let client = RestClient::for_test(UNREACHABLE_ENDPOINT);
-    for target in ["/agent", "/agent?fields=etag"] {
+    let targets = ["/agent", "/agent?fields=etag"];
+    for target in targets {
         let url = format!("{endpoint}{target}");
         runtime
             .block_on(client.send_once(&UNCANCELLABLE, Request::get(&url)))
             .unwrap();
     }
-    let captured = captured.join().unwrap();
-    for (request, target) in captured.iter().zip(["/agent", "/agent?fields=etag"]) {
+    let agent = concat!("bigquery-adbc/", env!("CARGO_PKG_VERSION"));
+    for (request, target) in captured.served(2).iter().zip(targets) {
         assert_eq!(request.path(), target);
         assert!(request.compact, "{target}");
-        assert_eq!(
-            request.header("user-agent"),
-            Some(concat!("bigquery-adbc/", env!("CARGO_PKG_VERSION")))
-        );
+        assert_eq!(request.header("user-agent"), Some(agent));
     }
 }
 

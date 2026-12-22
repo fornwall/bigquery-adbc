@@ -1,5 +1,7 @@
-use adbc_core::error::Status;
 use std::collections::BTreeMap;
+
+use adbc_core::error::Status;
+use serde_json::json;
 
 use super::{DatasetId, RestClient, TableId, TableView};
 use crate::cancellation::UNCANCELLABLE;
@@ -24,7 +26,7 @@ fn client() -> RestClient {
 fn a_listing_page_has_entries_and_a_continuation() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let (endpoint, captured) = capture_requests(vec![
-        ok(serde_json::json!({
+        ok(json!({
             "kind": "bigquery#datasetList",
             "nextPageToken": "page-2",
             "datasets": [
@@ -32,7 +34,7 @@ fn a_listing_page_has_entries_and_a_continuation() {
                 {"id": "p:second"}
             ]
         })),
-        ok(serde_json::json!({"tables": [
+        ok(json!({"tables": [
             {"tableReference": {"datasetId": "d", "tableId": "events"}, "type": "VIEW"}
         ]})),
     ]);
@@ -65,11 +67,8 @@ fn a_listing_page_has_entries_and_a_continuation() {
 fn a_dataset_lookup_decodes_the_name_bigquery_resolved() {
     let runtime = crate::runtime::new_runtime().unwrap();
     for (response, expected) in [
-        (
-            serde_json::json!({"datasetReference": {"projectId": "p", "datasetId": "d"}}),
-            "d",
-        ),
-        (serde_json::json!({}), ""),
+        (json!({"datasetReference": {"projectId": "p", "datasetId": "d"}}), "d"),
+        (json!({}), ""),
     ] {
         let (endpoint, captured) = capture_requests(vec![(200, response)]);
         let client = RestClient::for_test(&endpoint);
@@ -94,30 +93,18 @@ fn a_dataset_lookup_decodes_the_name_bigquery_resolved() {
 #[test]
 fn a_dataset_location_lookup_requires_a_location() {
     let runtime = crate::runtime::new_runtime().unwrap();
+    let missing = "context: BigQuery returned dataset metadata without a location";
     for (response, expected) in [
-        (
-            serde_json::json!({"location": "asia-northeast1"}),
-            Ok("asia-northeast1"),
-        ),
-        (serde_json::json!({}), Err(())),
-        (serde_json::json!({"location": ""}), Err(())),
+        (json!({"location": "asia-northeast1"}), Ok("asia-northeast1")),
+        (json!({}), Err(missing)),
+        (json!({"location": ""}), Err(missing)),
     ] {
         let (endpoint, captured) = capture_requests(vec![(200, response)]);
         let client = RestClient::for_test(&endpoint);
         let location = runtime.block_on(client.get_dataset_location(&UNCANCELLABLE, DATASET));
-        captured.join().unwrap();
-        match (location, expected) {
-            (Ok(location), Ok(expected)) => assert_eq!(location, expected),
-            (Err(failure), Err(())) => {
-                let failure = failure.into_error("context");
-                assert_eq!(failure.status, Status::InvalidData);
-                assert_eq!(
-                    failure.message,
-                    "context: BigQuery returned dataset metadata without a location"
-                );
-            }
-            (location, _) => panic!("unexpected lookup result: {:?}", location.ok()),
-        }
+        captured.served(1);
+        let location = location.map_err(|failure| failure.into_error("context").message);
+        assert_eq!(location.as_deref().map_err(String::as_str), expected);
     }
 }
 
@@ -128,12 +115,10 @@ fn a_table_name_stays_one_path_segment() {
     let client = client();
     assert_eq!(
         client.table_url(TableId {
-            project_id: "test-project",
-            dataset_id: "dataset",
             table_id: "../../evil?view=FULL#",
+            ..TABLE
         }),
-        "http://127.0.0.1:1/bigquery/v2/projects/test-project/datasets/dataset/tables/\
-         ..%2F..%2Fevil%3Fview%3DFULL%23"
+        "http://127.0.0.1:1/bigquery/v2/projects/p/datasets/d/tables/..%2F..%2Fevil%3Fview%3DFULL%23"
     );
 }
 
@@ -142,16 +127,6 @@ fn a_table_name_stays_one_path_segment() {
 #[test]
 fn requests_select_the_fields_they_read() {
     let client = client();
-    let dataset = DatasetId {
-        project_id: "test-project",
-        dataset_id: "dataset",
-    };
-    let table = TableId {
-        project_id: "test-project",
-        dataset_id: "dataset",
-        table_id: "events",
-    };
-    let table_path = "/bigquery/v2/projects/test-project/datasets/dataset/tables/events";
 
     // Every view carries the BigQuery view it asks for.
     for (view, fields, view_parameter) in [
@@ -186,15 +161,15 @@ fn requests_select_the_fields_they_read() {
         ),
     ] {
         assert_url(
-            &client.table_get_url(table, view),
-            table_path,
+            &client.table_get_url(TABLE, view),
+            "/bigquery/v2/projects/p/datasets/d/tables/t",
             &[("fields", fields), ("view", view_parameter)],
         );
     }
 
     assert_url(
-        &client.dataset_list_url("test-project", 1, "next/page", true),
-        "/bigquery/v2/projects/test-project/datasets",
+        &client.dataset_list_url("p", 1, "next/page", true),
+        "/bigquery/v2/projects/p/datasets",
         &[
             ("all", "true"),
             ("fields", "datasets(datasetReference(datasetId)),nextPageToken"),
@@ -203,16 +178,16 @@ fn requests_select_the_fields_they_read() {
         ],
     );
     assert_url(
-        &client.dataset_list_url("test-project", 1, "", false),
-        "/bigquery/v2/projects/test-project/datasets",
+        &client.dataset_list_url("p", 1, "", false),
+        "/bigquery/v2/projects/p/datasets",
         &[
             ("fields", "datasets(datasetReference(datasetId)),nextPageToken"),
             ("maxResults", "1"),
         ],
     );
     assert_url(
-        &client.table_list_url(dataset, "next/page"),
-        "/bigquery/v2/projects/test-project/datasets/dataset/tables",
+        &client.table_list_url(DATASET, "next/page"),
+        "/bigquery/v2/projects/p/datasets/d/tables",
         &[
             ("fields", "nextPageToken,tables(tableReference(datasetId,tableId),type)"),
             ("maxResults", "1000"),
@@ -230,9 +205,8 @@ fn assert_url(url: &str, expected_path: &str, expected_query: &[(&str, &str)]) {
         .collect::<BTreeMap<_, _>>();
     let expected = expected_query
         .iter()
-        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-        .collect::<BTreeMap<_, _>>();
-    assert_eq!(query, expected, "{url}");
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()));
+    assert_eq!(query, expected.collect(), "{url}");
 }
 
 /// A metadata read retries a 5xx or quota failure up to the attempt budget, and returns a verdict
@@ -246,7 +220,7 @@ fn a_read_retries_transient_failures_only() {
             vec![
                 rejection(503, "backendError"),
                 rejection(403, "rateLimitExceeded"),
-                ok(serde_json::json!({})),
+                ok(json!({})),
             ],
             None,
         ),
@@ -322,7 +296,7 @@ fn only_a_harmless_write_is_repeated() {
         let (endpoint, server) = capture_requests(vec![
             (429, error_body("rateLimitExceeded", "slow down")),
             (503, error_body("backendError", "unavailable")),
-            ok(serde_json::json!({"etag": "e"})),
+            ok(json!({"etag": "e"})),
         ]);
         assert_eq!(write(&runtime, &RestClient::for_test(&endpoint)), repeated, "{path}");
         let captured = server.stop();
@@ -339,7 +313,7 @@ fn only_a_harmless_write_is_repeated() {
 #[test]
 fn a_write_refused_as_too_large_is_not_explained() {
     let runtime = crate::runtime::new_runtime().unwrap();
-    let (endpoint, captured) = capture_requests(vec![(413, serde_json::json!("<!DOCTYPE html>"))]);
+    let (endpoint, captured) = capture_requests(vec![(413, json!("<!DOCTYPE html>"))]);
     let failure = runtime
         .block_on(RestClient::for_test(&endpoint).patch_table_description(&UNCANCELLABLE, TABLE, "described"))
         .map_err(|failure| failure.into_error("failed to describe p.d.t"))

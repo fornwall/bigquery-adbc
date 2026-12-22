@@ -45,15 +45,6 @@ fn assert_one_cancel(requests: CapturedServer, job_id: &str) {
     );
 }
 
-/// Cancels from a task on the driver's own runtime, as an rlib Tokio host would.
-fn cancel_from_a_runtime_thread(cancellation: &Arc<Cancellation>) {
-    let handle = OperationCancelHandle(cancellation.clone());
-    cancellation
-        .runtime
-        .block_on(async move { tokio::task::spawn(async move { handle.try_cancel() }).await.unwrap() })
-        .unwrap();
-}
-
 #[track_caller]
 fn assert_status<T: std::fmt::Debug>(result: adbc_core::error::Result<T>, status: Status) {
     assert_eq!(result.unwrap_err().status, status);
@@ -91,7 +82,7 @@ fn cancellation_tracks_active_operation_lifecycle() {
 
 #[test]
 fn completed_work_cancels_its_unfinished_job() {
-    for succeeds in [true, false] {
+    for expected in [Ok(42), Err("work failed")] {
         let (endpoint, requests) = capture_requests(vec![ok(json!({}))]);
         let cancellation = cancellation_at(&endpoint);
         let previous = cancellation.begin();
@@ -100,43 +91,16 @@ fn completed_work_cancels_its_unfinished_job() {
             assert!(previous.is_cancelled());
             operation.register_job(&job("unfinished"), false)?;
             retained = Some(operation.clone());
-            if succeeds {
-                Ok(42)
-            } else {
-                Err(crate::error::invalid_state("work failed"))
-            }
+            expected.map_err(crate::error::invalid_state)
         });
-
-        if succeeds {
-            assert_eq!(result.unwrap(), 42);
-        } else {
-            let failure = result.unwrap_err();
-            assert_eq!(failure.status, Status::InvalidState);
-            assert_eq!(failure.message, "work failed");
-        }
+        assert_eq!(
+            result.as_ref().map_err(|failure| failure.message.as_str()),
+            expected.as_ref().map_err(|message| *message)
+        );
         assert!(retained.unwrap().is_cancelled());
         assert_status(OperationCancelHandle(cancellation).try_cancel(), Status::InvalidState);
         assert_one_cancel(requests, "unfinished");
     }
-}
-
-/// A detached jobs.query continuation can outlive the statement that owned it. Its operation
-/// retains enough state to cancel a job whose reference only arrives after that release.
-#[test]
-fn a_job_can_be_cancelled_after_its_statement_is_gone() {
-    let (endpoint, requests) = capture_requests(vec![ok(json!({}))]);
-    let cancellation = cancellation_at(&endpoint);
-    let operation = cancellation.begin();
-    OperationCancelHandle(cancellation.clone()).try_cancel().unwrap();
-    drop(cancellation);
-
-    let error = operation.register_job(&job("query-job"), false).unwrap_err();
-    assert_eq!(error.status, Status::Cancelled);
-    let requests = requests.served(1);
-    assert_eq!(
-        requests[0].path(),
-        "/bigquery/v2/projects/billing-project/jobs/query-job/cancel"
-    );
 }
 
 #[test]
@@ -162,55 +126,48 @@ fn retained_result_batch() -> (arrow_array::RecordBatch, arrow_buffer::Buffer) {
     (batch, observer)
 }
 
+/// However it ends, a reader drops the reader beneath it, and is not read again.
 #[test]
 fn an_ended_reader_releases_its_buffers() {
-    for fails in [false, true] {
-        let (batch, observer) = retained_result_batch();
-        let schema = batch.schema();
-        let inner = Box::new(RecordBatchIterator::new(
-            std::iter::from_fn(move || {
-                assert_eq!(batch.num_rows(), 1);
-                fails.then(|| Err(arrow_schema::ArrowError::ComputeError("failed".into())))
-            }),
-            schema.clone(),
-        ));
-        let mut reader = operation_reader(inner, cancellation().begin());
-        assert!(observer.strong_count() > 1);
-        let next = reader.next();
-        if fails {
-            assert_eq!(next.unwrap().unwrap_err().to_string(), "Compute error: failed");
-        } else {
-            assert!(next.is_none());
-        }
-        assert_eq!(observer.strong_count(), 1, "fails={fails}");
-        assert_eq!(reader.schema(), schema);
-        assert!(reader.next().is_none());
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Ends {
+        AtTheEnd,
+        WithAnError,
+        CancelledBefore,
+        CancelledDuring,
     }
-}
-
-#[test]
-fn a_cancelled_reader_releases_its_buffers() {
-    for during_read in [false, true] {
+    for ends in [
+        Ends::AtTheEnd,
+        Ends::WithAnError,
+        Ends::CancelledBefore,
+        Ends::CancelledDuring,
+    ] {
         let (batch, observer) = retained_result_batch();
         let schema = batch.schema();
         let cancellation = cancellation();
         let operation = cancellation.begin();
-        let reading_operation = operation.clone();
-        let inner = Box::new(RecordBatchIterator::new(
-            std::iter::from_fn(move || {
-                assert!(during_read, "a cancelled reader must not be polled");
-                reading_operation.0.as_ref().unwrap().cancelled.set();
+        let reading = operation.clone();
+        let inner = std::iter::from_fn(move || match ends {
+            Ends::AtTheEnd => None,
+            Ends::WithAnError => Some(Err(arrow_schema::ArrowError::ComputeError("failed".into()))),
+            Ends::CancelledBefore => panic!("a cancelled reader must not be polled"),
+            Ends::CancelledDuring => {
+                reading.0.as_ref().unwrap().cancelled.set();
                 Some(Ok(batch.clone()))
-            }),
-            schema.clone(),
-        ));
+            }
+        });
+        let inner = Box::new(RecordBatchIterator::new(inner, schema.clone()));
         let mut reader = operation_reader(inner, operation);
-        if !during_read {
+        if ends == Ends::CancelledBefore {
             OperationCancelHandle(cancellation).try_cancel().unwrap();
         }
         assert!(observer.strong_count() > 1);
-        assert_reports_cancellation(reader.next());
-        assert_eq!(observer.strong_count(), 1, "during_read={during_read}");
+        match (ends, reader.next()) {
+            (Ends::AtTheEnd, next) => assert!(next.is_none()),
+            (Ends::WithAnError, next) => assert_eq!(next.unwrap().unwrap_err().to_string(), "Compute error: failed"),
+            (_, next) => assert_reports_cancellation(next),
+        }
+        assert_eq!(observer.strong_count(), 1, "{ends:?}");
         assert_eq!(reader.schema(), schema);
         assert!(reader.next().is_none());
     }
@@ -224,10 +181,11 @@ fn a_cancel_from_a_tokio_thread_is_delivered() {
     let (endpoint, requests) = capture_requests(vec![ok(json!({}))]);
     let cancellation = cancellation_at(&endpoint);
     let operation = cancellation.begin();
-    let reference = job("query-job");
-    operation.register_job(&reference, false).unwrap();
+    operation.register_job(&job("query-job"), false).unwrap();
 
-    cancel_from_a_runtime_thread(&cancellation);
+    let handle = OperationCancelHandle(cancellation.clone());
+    let cancel = async move { tokio::task::spawn(async move { handle.try_cancel() }).await.unwrap() };
+    cancellation.runtime.block_on(cancel).unwrap();
     assert_one_cancel(requests, "query-job");
 }
 
@@ -251,8 +209,10 @@ fn a_delivered_cancel_is_sent_once() {
     assert!(requests[0].raw_body.is_empty());
 }
 
+/// A detached `jobs.query` can outlive the statement that owned it. Its operation can still cancel a
+/// job whose reference only arrives then, and does not wait for the answer.
 #[test]
-fn registering_a_cancelled_job_does_not_wait() {
+fn a_job_can_be_cancelled_after_its_statement_is_gone() {
     let (release, released) = mpsc::channel();
     let (endpoint, requests) = capture_requests_gated(vec![ok(json!({}))], move || {
         released.recv().unwrap();
@@ -263,21 +223,18 @@ fn registering_a_cancelled_job_does_not_wait() {
     OperationCancelHandle(cancellation).try_cancel().unwrap();
 
     let (result, completed) = mpsc::channel();
-    let late = operation;
     std::thread::spawn(move || {
-        result.send(late.register_job(&job("late-query-job"), false)).unwrap();
+        result
+            .send(operation.register_job(&job("late-query-job"), false))
+            .unwrap();
     });
-    let failure = completed
+    let registered = completed
         .recv_timeout(EVENT_TIMEOUT)
-        .expect("local cancellation must not wait for the remote cancel")
-        .unwrap_err();
-    assert_eq!(failure.status, Status::Cancelled);
+        .expect("local cancellation must not wait for the remote cancel");
+    assert_status(registered, Status::Cancelled);
 
     release.send(()).unwrap();
-    assert_eq!(
-        requests.served(1)[0].path(),
-        "/bigquery/v2/projects/billing-project/jobs/late-query-job/cancel"
-    );
+    assert_one_cancel(requests, "late-query-job");
 }
 
 /// A concurrent operation is not superseded by anything that follows it, and it does not

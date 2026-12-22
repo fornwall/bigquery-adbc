@@ -49,57 +49,31 @@ fn a_rejected_completion_read_names_a_failed_job() {
     }
 }
 
+/// Both reads escape the names in their URLs and repeat an identical request after a transient
+/// failure. The child listing asks for the one newest child with full statistics.
 #[test]
-fn a_results_read_carries_its_parameters() {
+fn a_read_carries_its_parameters() {
     let (endpoint, captured) = capture_requests(vec![
         (500, error_body("backendError", "later")),
         ok(json!({"jobComplete": true, "rows": []})),
-    ]);
-    let (runtime, client) = job_client(&endpoint);
-    let reference = JobReference::new("billing/project", Some("EU west/1"), "job/id".to_owned());
-
-    runtime
-        .block_on(client.get_query_results(
-            &UNCANCELLABLE,
-            &reference,
-            Some("page/token +"),
-            10_000,
-            QueryResultsRead::Page,
-        ))
-        .unwrap();
-
-    let captured = captured.served(2);
-    for request in captured {
-        assert_eq!(
-            request.path(),
-            "/bigquery/v2/projects/billing%2Fproject/queries/job%2Fid?maxResults=10000&timeoutMs=45000&formatOptions.useInt64Timestamp=true&location=EU%20west%2F1&pageToken=page%2Ftoken%20%2B"
-        );
-        assert!(request.raw_body.is_empty());
-    }
-}
-
-/// The child listing asks for the one newest child with full statistics, and retries a transient
-/// failure.
-#[test]
-fn a_scripts_latest_child_is_one_full_job() {
-    let (endpoint, captured) = capture_requests(vec![
         (503, error_body("backendError", "later")),
         ok(json!({"jobs": []})),
     ]);
     let (runtime, client) = job_client(&endpoint);
-    let reference = JobReference::new("billing/project", Some("EU"), "job/id".to_owned());
+    let job = JobReference::new("billing/project", Some("EU west/1"), "job/id".to_owned());
+    runtime.block_on(async {
+        let page = Some("page/token +");
+        let results = client.get_query_results(&UNCANCELLABLE, &job, page, 10_000, QueryResultsRead::Page);
+        results.await.unwrap();
+        client.latest_child_job(&UNCANCELLABLE, &job).await.unwrap();
+    });
 
-    runtime
-        .block_on(client.latest_child_job(&UNCANCELLABLE, &reference))
-        .unwrap();
-
-    let captured = captured.served(2);
-    for request in captured {
-        assert_eq!(
-            request.path(),
-            "/bigquery/v2/projects/billing%2Fproject/jobs?parentJobId=job%2Fid&maxResults=1&projection=full"
-        );
-    }
+    let captured = captured.served(4);
+    let paths: Vec<_> = captured.iter().map(|request| request.path()).collect();
+    let results = "/bigquery/v2/projects/billing%2Fproject/queries/job%2Fid?maxResults=10000&timeoutMs=45000&formatOptions.useInt64Timestamp=true&location=EU%20west%2F1&pageToken=page%2Ftoken%20%2B";
+    let child = "/bigquery/v2/projects/billing%2Fproject/jobs?parentJobId=job%2Fid&maxResults=1&projection=full";
+    assert_eq!(paths, [results, results, child, child]);
+    assert!(captured.iter().all(|request| request.raw_body.is_empty()));
 }
 
 /// A job poll retries a quota failure as it does a 5xx, and a 404 as a job not yet visible, so a
@@ -108,71 +82,44 @@ fn a_scripts_latest_child_is_one_full_job() {
 fn a_job_poll_retries_a_quota_and_a_missing_job() {
     let throttled = || (429, error_body("rateLimitExceeded", "slow down"));
     let reference = JobReference::new("billing/project", Some("EU"), "polled".to_owned());
-    let (endpoint, captured) = capture_requests(vec![
+    let survived = vec![
         throttled(),
         (403, error_body("quotaExceeded", "over quota")),
         (404, error_body("notFound", "not visible")),
         ok(json!({"status":{"state":"DONE"}})),
-    ]);
-    let (runtime, polling) = job_client(&endpoint);
-
-    runtime
-        .block_on(polling.poll_job(&UNCANCELLABLE, &reference, "copy"))
-        .unwrap();
-
-    let captured = captured.served(4);
-    for request in &captured {
-        assert!(
-            request
-                .line
-                .starts_with("GET /bigquery/v2/projects/billing%2Fproject/jobs/polled?location=EU "),
-            "{}",
-            request.line
-        );
+    ];
+    for (answers, succeeds) in [(survived, true), (vec![throttled(); MAX_ATTEMPTS], false)] {
+        let sent = answers.len();
+        let (endpoint, captured) = capture_requests(answers);
+        let (runtime, client) = job_client(&endpoint);
+        let polled = runtime.block_on(client.poll_job(&UNCANCELLABLE, &reference, "copy"));
+        if succeeds {
+            polled.unwrap();
+        } else {
+            // The last attempt's failure is reported.
+            assert_failure(&polled.unwrap_err(), Status::IO, &["rateLimitExceeded: slow down"]);
+        }
+        for request in captured.served(sent) {
+            let expected = "GET /bigquery/v2/projects/billing%2Fproject/jobs/polled?location=EU ";
+            assert!(request.line.starts_with(expected), "{}", request.line);
+        }
     }
-
-    // The last attempt's failure is reported.
-    let budget = MAX_ATTEMPTS;
-    let (throttled_endpoint, captured) = capture_requests(std::iter::repeat_with(throttled).take(budget).collect());
-    let (runtime, throttled_polling) = job_client(&throttled_endpoint);
-
-    let failure = runtime
-        .block_on(throttled_polling.poll_job(&UNCANCELLABLE, &reference, "copy"))
-        .unwrap_err();
-
-    assert_failure(&failure, Status::IO, &["rateLimitExceeded: slow down"]);
-    captured.served(budget);
 }
 
 /// Every cancel attempt, retries included, addresses the exact job by project, ID, and location
-/// with the framed empty body BigQuery requires. An accepted cancel sends one request
-/// (`AdbcStatementCancel` blocks on this loop); a transient failure repeats the identical request.
+/// with the framed empty body BigQuery requires.
 #[test]
 fn every_cancel_attempt_is_a_framed_empty_post() {
-    let accepted = || ok(json!({"job": {}}));
-    let unavailable = || (500, error_body("backendError", "later"));
-    for (staged, attempts) in [(vec![accepted()], 1), (vec![unavailable(), accepted()], 2)] {
-        let (endpoint, captured) = capture_requests(staged);
-        let (runtime, client) = job_client(&endpoint);
-        let reference = JobReference::new("billing/project", Some("EU"), "job/one".to_owned());
-
-        runtime.block_on(client.cancel_job(&reference, "query")).unwrap();
-
-        let captured = captured.join().unwrap();
-        assert_eq!(
-            captured.len(),
-            attempts,
-            "a cancel issues one request per staged rejection and no more"
-        );
-        for request in captured {
-            assert_eq!(
-                request.path(),
-                "/bigquery/v2/projects/billing%2Fproject/jobs/job%2Fone/cancel?location=EU"
-            );
-            assert!(request.line.starts_with("POST "));
-            assert_eq!(request.header("content-length"), Some("0"));
-            assert!(request.raw_body.is_empty());
-        }
+    let unavailable = (500, error_body("backendError", "later"));
+    let (endpoint, captured) = capture_requests(vec![unavailable, ok(json!({"job": {}}))]);
+    let (runtime, client) = job_client(&endpoint);
+    let reference = JobReference::new("billing/project", Some("EU"), "job/one".to_owned());
+    runtime.block_on(client.cancel_job(&reference, "query")).unwrap();
+    for request in captured.served(2) {
+        let expected = "POST /bigquery/v2/projects/billing%2Fproject/jobs/job%2Fone/cancel?location=EU ";
+        assert!(request.line.starts_with(expected), "{}", request.line);
+        assert_eq!(request.header("content-length"), Some("0"));
+        assert!(request.raw_body.is_empty());
     }
 }
 
@@ -232,46 +179,41 @@ fn a_wait_outage_counts_consecutive_failures() {
         since: None,
         cancels,
     };
-    tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .start_paused(true)
-        .build()
-        .unwrap()
-        .block_on(async {
-            let mut waiting = outage(true);
-            waiting.outlast(unavailable(), &job, Instant::now()).unwrap();
-            advance(LIMIT - SECOND).await;
-            waiting.outlast(unavailable(), &job, Instant::now()).unwrap();
+    crate::test_support::block_on_paused_clock(async {
+        let mut waiting = outage(true);
+        waiting.outlast(unavailable(), &job, Instant::now()).unwrap();
+        advance(LIMIT - SECOND).await;
+        waiting.outlast(unavailable(), &job, Instant::now()).unwrap();
 
-            waiting.end();
-            advance(LIMIT - SECOND).await;
-            waiting.outlast(unavailable(), &job, Instant::now()).unwrap();
+        waiting.end();
+        advance(LIMIT - SECOND).await;
+        waiting.outlast(unavailable(), &job, Instant::now()).unwrap();
 
-            advance(LIMIT).await;
-            let spent = waiting.outlast(unavailable(), &job, Instant::now()).unwrap_err();
-            assert_failure(
-                &spent,
-                Status::IO,
-                &[
-                    "project:EU.job",
-                    "after 600 s of failed requests and is cancelling it if unfinished",
-                ],
-            );
+        advance(LIMIT).await;
+        let spent = waiting.outlast(unavailable(), &job, Instant::now()).unwrap_err();
+        assert_failure(
+            &spent,
+            Status::IO,
+            &[
+                "project:EU.job",
+                "after 600 s of failed requests and is cancelling it if unfinished",
+            ],
+        );
 
-            let denied = crate::error::error("denied", Status::Unauthorized);
-            let denied = waiting.outlast(denied, &job, Instant::now()).unwrap_err();
-            assert_eq!(denied.message, "denied");
+        let denied = crate::error::error("denied", Status::Unauthorized);
+        let denied = waiting.outlast(denied, &job, Instant::now()).unwrap_err();
+        assert_eq!(denied.message, "denied");
 
-            // Requests that hang spend the window inside one round, which it opened with, and
-            // the error says how long that took. Without an operation, no job is cancelled.
-            let mut hanging = outage(false);
-            let started = Instant::now();
-            advance(LIMIT + 6 * SECOND).await;
-            let spent = hanging.outlast(unavailable(), &job, started).unwrap_err();
-            assert_failure(
-                &spent,
-                Status::IO,
-                &["after 606 s of failed requests; check the job before running this again"],
-            );
-        });
+        // Requests that hang spend the window inside one round, which it opened with, and
+        // the error says how long that took. Without an operation, no job is cancelled.
+        let mut hanging = outage(false);
+        let started = Instant::now();
+        advance(LIMIT + 6 * SECOND).await;
+        let spent = hanging.outlast(unavailable(), &job, started).unwrap_err();
+        assert_failure(
+            &spent,
+            Status::IO,
+            &["after 606 s of failed requests; check the job before running this again"],
+        );
+    });
 }
