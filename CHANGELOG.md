@@ -4,38 +4,54 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 ## [Unreleased]
 
-### Changed
+### Breaking changes
 
-- The error for an unknown option suggests misspelled standard ADBC options too, and otherwise links
-  to the list of options.
-- The dbt installer prints errors to standard error.
-- The license notices no longer list optional dependencies that the driver does not use.
-- Cancelling a connection ends its open metadata streams, such as an unread `GetObjects` result, with
-  `ECANCELED`, as ADBC specifies. They used to accept the cancel and stay readable.
-- A result whose Storage Read schema does not decode is read over REST, with a warning, instead of
-  failing.
-- Reading results over REST takes a third to a half of the CPU time that it did, depending on the
-  columns.
-- The error for a result value that cannot be decoded names the row before the column.
-- The error for table or dataset metadata that cannot be decoded names the field.
-- `bigquery.error.reason` is also set when a Google API gives its reason only as `google.rpc.ErrorInfo`.
-- A query that was sent once, and whose answer the driver could not read, also says that BigQuery may
-  still have run it.
-- If the token service does not answer, Application Default Credentials from a file fail with a
-  temporary `IO` error, which the driver retries, and not with a message that there are none.
-- When IAM refuses a token for the service account that a credential document impersonates, the error
-  gives IAM's reason, as it does with `bigquery.impersonate.target_principal`.
-- The error for a credential document without a required field names that field.
-- A dbt seed column declared as `NUMERIC(0)` or `BIGNUMERIC(0)` is refused with `NOT_IMPLEMENTED`, as
-  `STRING(0)` is, and not with `INVALID_ARGUMENTS`.
-- The errno of a failed read from a result stream always follows its ADBC status. Two kinds of Arrow
-  errors had `ENOSYS` and `ENOMEM`, and now have `ENOTSUP` and `EIO`.
-- Bulk ingest refuses a value in the same words for every type: `BigQuery ingest field "day" holds a
-  value at row 4 outside BigQuery's calendar, years 1 to 9999`.
-- Bulk ingest checks a decimal against the precision and scale of its column only. It used to refuse
-  a value beyond the precision of its Arrow type even if the column could store it.
 - Partition descriptors have a new format, and a descriptor from an earlier version is refused.
   Machines that divide the partitions of a query need the same driver version.
+
+### Changed
+
+- Reading results takes less CPU time. Over REST it takes a third to a half of what it did,
+  depending on the columns. Decoding nested columns from Storage Read takes 16% to 33% fewer
+  instructions, depending on how much of the data is compressed.
+- Decoding table metadata takes 58% fewer instructions for a table of 1,000 columns, and 77% fewer
+  for a list of 1,000 tables.
+- Bulk ingest takes 27% to 76% fewer instructions to convert decimals, and 31% to 68% fewer to encode
+  large batches.
+- The library is TODO-SIZE smaller.
+- Bulk ingest checks a decimal only against the precision and scale of its column. It used to refuse
+  a value beyond the precision of its Arrow type even if the column could store it, such as the
+  largest `BIGNUMERIC` values.
+- Cancelling a connection ends its open metadata streams, such as an unread `GetObjects` result, with
+  `ECANCELED`, as ADBC specifies. They used to accept the cancel and stay readable.
+- If the token service does not answer, Application Default Credentials from a file fail with a
+  temporary `IO` error, which the driver retries, and not with a message that there are none.
+- If a submission to Dataproc or Vertex AI fails and `adbc.bigquery.dataproc.pooling_timeout` leaves
+  no time for another attempt, the service's failure is returned at once. The driver used to wait
+  for the timeout and report that instead.
+- A query whose submission was lost is looked for five times instead of three, and a submission or
+  change that never left the machine is sent again.
+- A result whose Storage Read schema does not decode is read over REST, with a warning, instead of
+  failing.
+- Errors say more:
+  - An unknown option gets a suggestion if it resembles a standard ADBC option too, and otherwise a
+    link to the list of options.
+  - When IAM refuses a token for the service account that a credential document impersonates, the
+    error gives IAM's reason, as it does with `bigquery.impersonate.target_principal`.
+  - A credential document without a required field is refused with the name of that field.
+  - A query whose answer the driver could not read may still have run, and the error always says so.
+  - `bigquery.error.reason` is also set when a Google API gives its reason only as
+    `google.rpc.ErrorInfo`.
+  - Bulk ingest refuses a value in the same words for every type: `BigQuery ingest field "day" holds
+    a value at row 4 outside BigQuery's calendar, years 1 to 9999`. The error for a result value that
+    cannot be decoded also names the row before the column.
+  - The error for table or dataset metadata that cannot be decoded names the field.
+- C: the errno of a failed read from a result stream always follows its ADBC status. Two kinds of
+  Arrow errors had `ENOSYS` and `ENOMEM`, and now have `ENOTSUP` and `EIO`.
+- dbt: a seed column declared as `NUMERIC(0)` or `BIGNUMERIC(0)` is refused with `NOT_IMPLEMENTED`,
+  as `STRING(0)` is, and not with `INVALID_ARGUMENT`.
+- dbt: the installer prints errors to standard error.
+- The license notices no longer list optional dependencies that the driver does not use.
 
 ## [0.9.0] - 2026-12-10
 
