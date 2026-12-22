@@ -141,7 +141,7 @@ fn a_stuck_rebuild_stalls_no_request_and_starts_no_other() {
             for _ in 0..10 {
                 tokio::task::yield_now().await;
             }
-            tokio::time::advance(TIMEOUT).await;
+            tokio::time::advance(REBUILD_TIMEOUT).await;
             for request in requests {
                 assert!(!request.await.unwrap().unwrap_err().is_transient());
             }

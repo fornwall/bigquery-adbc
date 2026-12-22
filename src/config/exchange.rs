@@ -22,10 +22,12 @@ use crate::diag::diag;
 use crate::error::{TokenSource, redacted, token_service_outage};
 use crate::lock;
 
-/// Bounds one token request, and the wait for a rebuilt credential, whose file can be on a network
-/// mount that never answers. It exceeds the library's own retry budgets, so an exchange that keeps
+/// Bounds one token request. It exceeds the library's own retry budgets, so an exchange that keeps
 /// failing still reports its cause.
 const TIMEOUT: Duration = Duration::from_secs(120);
+/// Bounds the wait for a rebuilt credential, whose file can be on a network mount that never answers.
+/// Every refused request waits this long while a build hangs.
+const REBUILD_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The credential that `build` makes from `settings`, now and again whenever it is refused.
 ///
@@ -112,7 +114,7 @@ impl CredentialsProvider for TokenExchange {
         let (number, credentials) = lock(&self.current).clone();
         let mut answer = self.request(&credentials, extensions.clone()).await;
         if answer.as_ref().is_err_and(|failure| !failure.is_transient())
-            && let Ok(Some(replacement)) = tokio::time::timeout(TIMEOUT, self.replace(number)).await
+            && let Ok(Some(replacement)) = tokio::time::timeout(REBUILD_TIMEOUT, self.replace(number)).await
         {
             answer = self.request(&replacement, extensions).await;
         }
