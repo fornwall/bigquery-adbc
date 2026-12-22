@@ -46,13 +46,12 @@ pub(crate) fn normalize_schema(schema: &Schema) -> Result<Schema> {
     Ok(Schema::new_with_metadata(fields, schema.metadata().clone()))
 }
 
-/// The Arrow schema Storage Write receives for rows of `normalized`: every decimal that is a
-/// direct array element widened to its BigQuery type's full `(38, 9)` or `(76, 38)` shape.
+/// The Arrow schema Storage Write receives for rows of `normalized`, whose table keeps the decimal
+/// parameters it declares.
 ///
-/// Storage Write reads a `REPEATED` NUMERIC or BIGNUMERIC element at that full scale, whatever
-/// scale its Arrow type declares, so `0.01` sent as `Decimal128(10, 2)` would be stored as
-/// `0.000000001`. A scalar or STRUCT field keeps its declared scale. The table schema still comes
-/// from `normalized`, so the column keeps its declared parameters.
+/// Storage Write reads a decimal that is directly in an array at the full scale of its BigQuery type,
+/// whatever its Arrow type says: `0.01` sent as `Decimal128(10, 2)` would become `0.000000001`. So
+/// those are widened to `(38, 9)` or `(76, 38)`.
 pub(super) fn storage_write_schema(normalized: &Schema) -> Schema {
     let fields = normalized
         .fields()
@@ -99,11 +98,9 @@ fn normalize_field(field: &Field) -> Result<Field> {
     Ok(Field::new(field.name(), data_type, field.is_nullable()).with_metadata(metadata))
 }
 
-/// The column type that `BIGQUERY:precision` and `BIGQUERY:scale` metadata declare for a decimal
-/// field, as `GetTableSchema` reports a parameterized NUMERIC or BIGNUMERIC column under its
-/// family's full Arrow type. The field's values are converted to it exactly, so the shape
-/// survives a read and an ingest back. The shape is NUMERIC's or BIGNUMERIC's as the metadata
-/// names, else that of the narrowest one it fits.
+/// The type that `BIGQUERY:precision` and `BIGQUERY:scale` metadata declare for a decimal field, so
+/// that a column with parameters, which `GetTableSchema` reports with the full Arrow type, survives
+/// a read and an ingest back. Without `BIGQUERY:type` it is NUMERIC if the shape fits.
 fn declared_decimal_type(field: &Field) -> Result<Option<DataType>> {
     let metadata = field.metadata();
     let Some(precision) = metadata
@@ -144,10 +141,9 @@ fn is_decimal(data_type: &DataType) -> bool {
     }
 }
 
-/// Normalizes the item field of an Arrow list, after giving it what the list field's metadata says
-/// of its elements and its own does not: their type, which [`array_item_field`] resolves, and the
-/// decimal shape and maximum length that `GetTableSchema` reports on the array column. Table
-/// schema conversion and [`crate::ingest::normalize`] then read the item alone.
+/// Normalizes the item field of an Arrow list, after giving it what only the list field's metadata
+/// says of the elements: their type, decimal shape and maximum length, which `GetTableSchema` reports
+/// on the array column. What follows then reads the item alone.
 fn normalize_array_item(list: &Field, item: &Field) -> Result<Field> {
     let mut element = array_item_field(list, item)?;
     for keys in [&[metadata::PRECISION, metadata::SCALE][..], &[metadata::MAX_LENGTH]] {
@@ -242,10 +238,8 @@ fn validate_field_name(name: &str) -> Result<()> {
 
 /// Why Storage Write cannot write a column named `name`; `None` if it can, or if `name` is empty.
 ///
-/// BigQuery tables also take flexible column names (spaces, dashes, a leading digit, other
-/// scripts), but Storage Write refuses every append to a table that has one, at any depth, even
-/// an append that leaves that column out. It applies the original rule: an ASCII letter
-/// or underscore, then ASCII letters, digits and underscores, at most 300 characters.
+/// BigQuery tables also take flexible names, with other characters, but Storage Write refuses every
+/// append to a table that has one, at any depth, even an append that leaves that column out.
 fn unwritable_name(name: &str) -> Option<String> {
     let mut characters = name.chars();
     let first = characters.next()?;
@@ -422,14 +416,11 @@ fn declared_max_length(field: &Field, kind: BigQueryType) -> Result<i64> {
     })
 }
 
-/// Rejects an ingest target that exists but cannot take rows.
+/// Refuses a target that is not a table, such as a view, which has a schema too. Only `TABLE` is
+/// admitted, since `replace` destroys whatever is there. An empty type is left to the schema check.
 ///
-/// Views and external tables carry schemas like tables, so without this check a view would fail
-/// inside Storage Write, or be offered the `replace` remedy that runs `CREATE OR REPLACE TABLE`
-/// over it. Only `TABLE` is admitted, since a wrong guess in `replace` mode destroys the object.
-///
-/// The status is `INVALID_ARGUMENT`, not the schema mismatch's `ALREADY_EXISTS`: no mode or
-/// schema makes this target writable. An empty type is left to the schema check.
+/// The status is not the `ALREADY_EXISTS` of a schema mismatch, as no mode or schema makes this target
+/// writable.
 pub(super) fn validate_ingestible_target(table: TableId<'_>, table_type: &str) -> Result<()> {
     if table_type.is_empty() || table_type == "TABLE" {
         return Ok(());
@@ -440,12 +431,11 @@ pub(super) fn validate_ingestible_target(table: TableId<'_>, table_type: &str) -
     )))
 }
 
-/// Reports whether an existing table can accept the bound data, naming the columns that cannot.
+/// Checks that an existing table can take the bound data, or names the columns at fault.
 ///
 /// The status is `ALREADY_EXISTS`, as adbc.h requires for a target that exists "but the schema
-/// does not match the schema of the data to append"; the message names the columns at fault and
-/// the remedy. A target with a column Storage Write cannot write is `NOT_IMPLEMENTED`, since no
-/// bound schema helps.
+/// does not match the schema of the data to append". A column that Storage Write cannot write is
+/// `NOT_IMPLEMENTED`, since no bound schema helps.
 pub(super) fn validate_existing_schema(table: TableId<'_>, actual: &TableSchema, expected: &TableSchema) -> Result<()> {
     if let Some((path, reason)) = find_field(&actual.fields, &|field| unwritable_name(&field.name)) {
         return Err(not_implemented(format!(
@@ -471,10 +461,8 @@ pub(super) fn validate_existing_schema(table: TableId<'_>, actual: &TableSchema,
     ))
 }
 
-/// The schema of an existing append target, refusing one that cannot take rows.
-///
-/// A real table always has a schema, so a target without one is some other object whose type
-/// BigQuery did not report to [`validate_ingestible_target`], and `replace` is no remedy for it.
+/// The schema of an existing append target. Every table has one, so a target without one is some other
+/// object, whose type BigQuery did not report to [`validate_ingestible_target`].
 pub(super) fn appendable_schema<'a>(table: TableId<'_>, existing: &'a Table) -> Result<&'a TableSchema> {
     validate_ingestible_target(table, &existing.table_type)?;
     existing.schema.as_ref().ok_or_else(|| {
@@ -507,17 +495,14 @@ pub(super) fn resolve_column<'a>(
     fields.get(index).filter(named).or_else(|| fields.iter().find(named))
 }
 
-/// Walks the bound fields the way the Storage Write API resolves them, appending one message per
-/// column it would refuse. `path` is the dotted prefix of the enclosing struct, reused across the
-/// walk so a matching schema allocates nothing.
+/// Appends a message for each column that Storage Write would refuse. `path` is the dotted prefix of
+/// the enclosing struct.
 ///
 /// Storage Write matches Arrow fields to table columns by name, ignoring case and order, at every
-/// struct level, and writes an omitted NULLABLE column as NULL and an omitted REPEATED one as an
-/// empty array. It refuses a bound field the table lacks and an omitted REQUIRED column.
+/// struct level. It refuses a bound field the table lacks and an omitted REQUIRED column.
 ///
-/// A `REQUIRED`/`NULLABLE` difference is not refused: Arrow nullability only says a column may
-/// hold nulls, DuckDB, pyarrow and pandas mark every field nullable, and the service rejects a
-/// null that reaches a `REQUIRED` column. Repeatedness stays strict.
+/// A nullable field fits a `REQUIRED` column: DuckDB, pyarrow and pandas mark every field nullable, and
+/// the service refuses a null that reaches one.
 fn collect_append_differences(
     path: &mut String,
     actual: &[TableFieldSchema],
@@ -599,11 +584,9 @@ impl FieldShape<'_> {
     /// Whether a table column of this shape can take every value of a bound column of shape
     /// `data` unchanged.
     ///
-    /// Storage Write enforces neither column parameter (observed, not documented): it silently
-    /// rounds a decimal to the column's scale and stores an over-long `STRING(L)` value. So a
-    /// parameterized column accepts only data whose declared domain fits inside it (no more
-    /// fractional or integer digits, no longer declared length), which also admits narrower data
-    /// into a wider column, such as `NUMERIC(10, 2)` into plain `NUMERIC`.
+    /// Storage Write enforces no column parameter (observed, not documented): it silently rounds a
+    /// decimal to the column's scale and stores a `STRING(L)` value that is too long. So the declared
+    /// domain of the data has to fit in the column's.
     fn accepts(&self, data: &FieldShape<'_>) -> bool {
         let decimal_fits = match (self.decimal, data.decimal) {
             (Some((precision, scale)), Some((data_precision, data_scale))) => {
@@ -653,8 +636,8 @@ fn googlesql_type_name(value: &str) -> &str {
     }
 }
 
-/// Decimal constraints, treating plain NUMERIC as (38, 9). Plain BIGNUMERIC has no
-/// equivalent parameterized domain, so it is `None` and compares separately.
+/// The precision and scale of a decimal column. Plain NUMERIC is (38, 9), but plain BIGNUMERIC holds
+/// more than any parameters allow, so it is `None`.
 fn decimal_shape(field: &TableFieldSchema) -> Option<(i64, i64)> {
     match BigQueryType::from_rest(&field.r#type)? {
         BigQueryType::Numeric if field.precision == 0 => Some((NUMERIC_PRECISION.into(), NUMERIC_SCALE.into())),
