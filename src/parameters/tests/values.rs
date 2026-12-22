@@ -7,6 +7,8 @@ use super::*;
 /// `INTERVAL '0-0 0 87840000:0:0'` is accepted (observed).
 const MAX_INTERVAL_MICROS: i64 = 316_224_000_000_000_000;
 
+const OUTSIDE_CALENDAR: &str = "outside BigQuery's supported year range 1 to 9999";
+
 #[track_caller]
 fn assert_renders(array: ArrayRef, expected_type: &str, expected: &str) {
     let label = format!("{} -> {expected}", array.data_type());
@@ -15,11 +17,18 @@ fn assert_renders(array: ArrayRef, expected_type: &str, expected: &str) {
     assert_eq!(value_of(&parameter), Some(expected), "{label}");
 }
 
+/// Compares the whole message, which must not contain the value.
 #[track_caller]
-fn assert_refused(array: ArrayRef, fragment: &str) {
-    let label = array.data_type().to_string();
-    let message = one_parameter_error(array);
-    assert!(message.contains(fragment), "{label}: {message}");
+fn assert_refused(array: ArrayRef, reason: &str) {
+    let data_type = array.data_type().to_string();
+    let error = parameters_for_row(&one_column_batch(array), 0, ParameterMode::Positional).unwrap_err();
+    assert_eq!(error.status, Status::InvalidData);
+    let refusal = error
+        .message
+        .strip_prefix("bound BigQuery parameter 0 \"value\" at row 0 is ");
+    let refusal = refusal.unwrap_or(&error.message);
+    let cast = format!("an Arrow {data_type} that BigQuery cannot hold: ");
+    assert_eq!(refusal.strip_prefix(&cast).unwrap_or(refusal), reason, "{data_type}");
 }
 
 /// Floats spell their non-finite values and keep a signed zero. A narrower float widens exactly,
@@ -59,16 +68,16 @@ fn dates_and_times_stay_within_bigquerys_range() {
     }
     assert_renders(col(Date64Array::from(vec![86_400_000])), "DATE", "1970-01-02");
     for days in [-719_163, 2_932_897] {
-        assert_refused(
-            col(Date32Array::from(vec![days])),
-            "outside BigQuery's supported year range 1 to 9999",
-        );
+        assert_refused(col(Date32Array::from(vec![days])), OUTSIDE_CALENDAR);
     }
     for millis in [86_400_001, -1, i64::MIN] {
-        assert_refused(col(Date64Array::from(vec![millis])), "not aligned");
+        assert_refused(
+            col(Date64Array::from(vec![millis])),
+            "value is not aligned to an Arrow Date64 day",
+        );
     }
     let aligned = i64::MIN / 86_400_000 * 86_400_000;
-    assert_refused(col(Date64Array::from(vec![aligned])), "out of range");
+    assert_refused(col(Date64Array::from(vec![aligned])), "value is out of range");
 
     let times: [(ArrayRef, &str, ArrayRef, ArrayRef); 5] = [
         (
@@ -104,8 +113,8 @@ fn dates_and_times_stay_within_bigquerys_range() {
     ];
     for (last, expected, past_end, negative) in times {
         assert_renders(last, "TIME", expected);
-        assert_refused(past_end, "outside a day");
-        assert_refused(negative, "outside a day");
+        assert_refused(past_end, "a time outside a day");
+        assert_refused(negative, "a time outside a day");
     }
 }
 
@@ -137,12 +146,12 @@ fn timestamps_round_down_to_microseconds() {
         assert_renders(col(array), expected_type, expected);
     }
     for value in [i64::MIN, i64::MAX] {
-        assert_refused(col(TimestampSecondArray::from(vec![value])), "out of range");
-        assert_refused(col(TimestampMillisecondArray::from(vec![value])), "out of range");
+        assert_refused(col(TimestampSecondArray::from(vec![value])), "value is out of range");
         assert_refused(
-            col(TimestampMicrosecondArray::from(vec![value])),
-            "supported year range",
+            col(TimestampMillisecondArray::from(vec![value])),
+            "value is out of range",
         );
+        assert_refused(col(TimestampMicrosecondArray::from(vec![value])), OUTSIDE_CALENDAR);
     }
 }
 
@@ -208,7 +217,10 @@ fn intervals_and_durations_render_as_googlesql() {
         col(DurationMicrosecondArray::from(vec![MAX_INTERVAL_MICROS + 1])),
         col(DurationMicrosecondArray::from(vec![-MAX_INTERVAL_MICROS - 1])),
     ] {
-        assert_refused(refused, "outside BigQuery's INTERVAL");
+        assert_refused(
+            refused,
+            "outside BigQuery's INTERVAL, which holds 120000 months, 3660000 days and 87840000 hours",
+        );
     }
 }
 
@@ -279,13 +291,21 @@ fn bignumeric_parameters_accept_the_whole_i256_domain() {
     let expected_one_e38 = format!("1{}.{}", "0".repeat(38), "0".repeat(38));
     assert_renders(bignumeric(one_e38), "BIGNUMERIC", &expected_one_e38);
 
-    // The exemption is exactly BIGNUMERIC's own shape: any other Decimal256 still has its
-    // declared precision enforced.
-    assert_refused(decimal256(12_345_678, 5, 2), "precision 5");
-
+    // Only that shape is exempt.
+    for (array, width) in [
+        (decimal_array(Decimal32Array::from(vec![654_321]), 5, 2), 32),
+        (decimal_array(Decimal64Array::from(vec![654_321]), 5, 2), 64),
+        (decimal128(654_321, 5, 2), 128),
+        (decimal256(654_321, 5, 2), 256),
+    ] {
+        assert_refused(
+            array,
+            &format!("an Arrow Decimal{width} outside its declared precision 5"),
+        );
+    }
     let outside_precision = i256::from_string(&format!("1{}", "0".repeat(75))).unwrap();
     let ordinary = decimal_array(Decimal256Array::from(vec![outside_precision]), 75, 38);
-    assert_refused(ordinary, "precision 75");
+    assert_refused(ordinary, "an Arrow Decimal256 outside its declared precision 75");
 }
 
 /// Base64 pads to a multiple of four characters, so a byte string's length modulo three picks the
@@ -488,86 +508,6 @@ fn arrays_reject_null_elements_in_either_layout() {
             Status::InvalidData,
             &[&format!("{name:?}"), "at row 1", "element 1 is NULL"],
         );
-    }
-}
-
-#[test]
-fn invalid_parameter_values_do_not_appear_in_errors() {
-    let future_day = crate::types::temporal::days_from_civil(31_337, 1, 1);
-    let cases = [
-        (col(UInt64Array::from(vec![u64::MAX])), "18446744073709551615", "UInt64"),
-        (
-            col(Date32Array::from(vec![i32::try_from(future_day).unwrap()])),
-            "31337",
-            "year range",
-        ),
-        (col(Date64Array::from(vec![86_411_223])), "86411223", "not aligned"),
-        (
-            col(Time32SecondArray::from(vec![123_456])),
-            "123456000000",
-            "outside a day",
-        ),
-        (
-            col(Time32MillisecondArray::from(vec![123_456_789])),
-            "123456789000",
-            "outside a day",
-        ),
-        (
-            col(Time64MicrosecondArray::from(vec![123_456_789_012])),
-            "123456789012",
-            "outside a day",
-        ),
-        (
-            col(Time64NanosecondArray::from(vec![123_456_789_012_345])),
-            "123456789012345",
-            "outside a day",
-        ),
-        (
-            col(TimestampMicrosecondArray::from(vec![future_day * 86_400_000_000])),
-            "31337",
-            "year range",
-        ),
-        (
-            col(DurationMicrosecondArray::from(vec![MAX_INTERVAL_MICROS + 123])),
-            "316224000000000123",
-            "outside BigQuery's INTERVAL",
-        ),
-        (
-            col(IntervalYearMonthArray::from(vec![234_567])),
-            "234567",
-            "outside BigQuery's INTERVAL",
-        ),
-        (
-            col(IntervalDayTimeArray::from(vec![IntervalDayTime::new(4_567_890, 0)])),
-            "4567890",
-            "outside BigQuery's INTERVAL",
-        ),
-        (
-            col(IntervalMonthDayNanoArray::from(vec![IntervalMonthDayNano::new(
-                234_567, 0, 0,
-            )])),
-            "234567",
-            "outside BigQuery's INTERVAL",
-        ),
-        (
-            decimal_array(Decimal32Array::from(vec![654_321]), 3, 0),
-            "654321",
-            "precision 3",
-        ),
-        (
-            decimal_array(Decimal64Array::from(vec![654_321]), 3, 0),
-            "654321",
-            "precision 3",
-        ),
-        (decimal128(654_321, 3, 0), "654321", "precision 3"),
-        (decimal256(654_321, 3, 0), "654321", "precision 3"),
-    ];
-    for (array, secret, reason) in cases {
-        let data_type = array.data_type().clone();
-        let message = one_parameter_error(array);
-        assert!(message.contains("\"value\" at row 0"), "{data_type}: {message}");
-        assert!(message.contains(reason), "{data_type}: {message}");
-        assert!(!message.contains(secret), "{data_type}: {message}");
     }
 }
 

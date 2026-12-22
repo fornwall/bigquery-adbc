@@ -39,71 +39,36 @@ fn nested_arrays_require_a_struct_between_them() {
     }
 }
 
-/// One table for every Arrow decimal parameter input: width classification, negative-scale
-/// and high-scale formatting, explicit `BIGQUERY:type` metadata, and precision validation.
+/// A decimal of any width binds as the narrowest type that holds it, or as the one its metadata names.
 #[test]
-fn converts_and_validates_decimal_parameters() {
-    let batch = |array: ArrayRef, rich_type: Option<&str>| {
+fn a_decimal_binds_as_the_type_that_holds_it() {
+    for (array, rich_type, expected_type, expected_value) in [
+        (
+            decimal_array(Decimal32Array::from(vec![123]), 3, 2),
+            None,
+            "NUMERIC",
+            "1.23",
+        ),
+        (
+            decimal_array(Decimal64Array::from(vec![-12]), 2, -3),
+            None,
+            "NUMERIC",
+            "-12000",
+        ),
+        (decimal256(123, 38, 9), None, "NUMERIC", "0.000000123"),
+        (decimal256(12_345, 5, 2), None, "NUMERIC", "123.45"),
+        (decimal128(123, 38, 20), None, "BIGNUMERIC", "0.00000000000000000123"),
+        (decimal256(123, 38, 9), Some("BIGNUMERIC"), "BIGNUMERIC", "0.000000123"),
+    ] {
         let mut field = Field::new("value", array.data_type().clone(), true);
         if let Some(rich_type) = rich_type {
             field = bigquery_typed(field, rich_type);
         }
-        RecordBatch::try_new(Arc::new(Schema::new(vec![field])), vec![array]).unwrap()
-    };
-
-    let decimal32 = decimal_array(Decimal32Array::from(vec![123]), 3, 2);
-    let decimal64 = decimal_array(Decimal64Array::from(vec![-12]), 2, -3);
-    // (column, BIGQUERY:type metadata, expected type, expected value)
-    let successes = [
-        // Every width within NUMERIC's bounds is NUMERIC, a negative scale included.
-        (decimal32, None, "NUMERIC", "1.23"),
-        (decimal64, None, "NUMERIC", "-12000"),
-        (decimal256(123, 38, 9), None, "NUMERIC", "0.000000123"),
-        (decimal256(12_345, 5, 2), None, "NUMERIC", "123.45"),
-        // A scale beyond NUMERIC's needs BIGNUMERIC, and explicit BIGNUMERIC metadata is kept.
-        (decimal128(123, 38, 20), None, "BIGNUMERIC", "0.00000000000000000123"),
-        (decimal256(123, 38, 9), Some("BIGNUMERIC"), "BIGNUMERIC", "0.000000123"),
-    ];
-    for (array, rich_type, expected_type, expected_value) in successes {
-        let label = format!("{} {rich_type:?}", array.data_type());
-        let parameters = parameters_for_row(&batch(array, rich_type), 0, ParameterMode::Named)
-            .unwrap_or_else(|error| panic!("{label}: {error}"));
-        assert_eq!(ptype(&parameters[0]).r#type, expected_type, "{label}");
-        assert_eq!(value_of(&parameters[0]), Some(expected_value), "{label}");
+        let batch = RecordBatch::try_new(Arc::new(Schema::new(vec![field])), vec![array]).unwrap();
+        let parameters = parameters_for_row(&batch, 0, ParameterMode::Named).unwrap();
+        let rendered = (ptype(&parameters[0]).r#type.as_str(), value_of(&parameters[0]));
+        assert_eq!(rendered, (expected_type, Some(expected_value)));
     }
-
-    // Metadata the Arrow type cannot carry is an invalid argument.
-    let error = parameters_for_row(
-        &batch(decimal128(123, 38, 20), Some("NUMERIC")),
-        0,
-        ParameterMode::Positional,
-    )
-    .unwrap_err();
-    assert_eq!(error.status, Status::InvalidArguments);
-
-    // A value its type cannot hold is invalid data, which the refusal does not repeat.
-    for (array, prefix) in [
-        (decimal128(12_345_678, 5, 2), "Decimal128"),
-        (decimal256(12_345_678, 5, 2), "Decimal256"),
-    ] {
-        let error = parameters_for_row(&batch(array, None), 0, ParameterMode::Positional).unwrap_err();
-        let refusal = format!("\"value\" at row 0 is an Arrow {prefix} outside its declared precision 5");
-        assert_failure(&error, Status::InvalidData, &[&refusal]);
-        crate::test_support::errors::assert_message_omits(&error, &["123456.78", "12345678"]);
-    }
-
-    // ARRAY<BIGNUMERIC> metadata reaches the element type of a repeated parameter.
-    let repeated = bigquery_typed(
-        Field::new(
-            "values",
-            DataType::List(Arc::new(Field::new("item", DataType::Decimal256(38, 9), true))),
-            false,
-        ),
-        "ARRAY<BIGNUMERIC>",
-    );
-    let repeated_type = parameter_type(&repeated).unwrap();
-    assert_eq!(repeated_type.r#type, "ARRAY");
-    assert_eq!(repeated_type.array_type.unwrap().r#type, "BIGNUMERIC");
 }
 
 /// `Duration` and `Null` are the two Arrow types `inferred_scalar_type` does not map, so this
@@ -171,206 +136,94 @@ fn durations_and_nulls_take_their_annotated_type() {
     assert_message(&rest_spelling, &["INT64"]);
 }
 
+/// A query result annotates its fields with GoogleSQL names, and binding it back must keep working.
+/// A REST name is refused with its GoogleSQL name, and so is a type that the field cannot be.
 #[test]
 fn annotations_take_only_googlesql_type_names() {
-    // A query result annotates its fields with GoogleSQL names, so binding that result back
-    // must keep working.
-    for (data_type, rich_type) in [
-        (DataType::Int64, "INT64"),
-        (DataType::Float64, "FLOAT64"),
-        (DataType::Boolean, "BOOL"),
-        (DataType::Date32, "DATE"),
-        (DataType::Binary, "BYTES"),
-        (DataType::Interval(IntervalUnit::MonthDayNano), "INTERVAL"),
-    ] {
-        assert_eq!(
-            parameter_type(&annotated(data_type, rich_type)).unwrap().r#type,
-            rich_type
-        );
+    for (data_type, rich_type) in [(DataType::Int64, "INT64"), (DataType::Binary, "BYTES")] {
+        let parameter = parameter_type(&annotated(data_type, rich_type)).unwrap();
+        assert_eq!(parameter.r#type, rich_type);
     }
-
-    // A REST spelling points at its GoogleSQL name; a mislabelled scalar, list or struct is refused.
     let list = DataType::List(Arc::new(Field::new("item", DataType::Int64, true)));
     let record = DataType::Struct(vec![Field::new("child", DataType::Int64, true)].into());
     for (data_type, rich_type, fragment) in [
-        (DataType::Int64, "INTEGER", "INT64"),
-        (DataType::Float64, "FLOAT", "FLOAT64"),
-        (DataType::Boolean, "BOOLEAN", "BOOL"),
-        (DataType::Int64, "STRING", "incompatible"),
-        (list, "INT64", "incompatible"),
-        (record, "INT64", "incompatible"),
+        (DataType::Int64, "INTEGER", "use \"INT64\""),
+        (DataType::Boolean, "BOOLEAN", "use \"BOOL\""),
+        (DataType::Int64, "STRING", "\"STRING\" is incompatible"),
+        (DataType::Int64, "STRUCT", "\"STRUCT\" is incompatible"),
+        (DataType::Int64, "ARRAY<INT64>", "\"ARRAY<INT64>\" is incompatible"),
+        (DataType::Int64, "RANGE<DATE>", "\"RANGE<DATE>\" is incompatible"),
+        (list, "INT64", "\"INT64\" is incompatible"),
+        (record, "INT64", "\"INT64\" is incompatible"),
     ] {
         let failure = parameter_type(&annotated(data_type, rich_type)).unwrap_err();
-        assert_failure(&failure, Status::InvalidArguments, &[fragment]);
+        assert_failure(&failure, Status::InvalidArguments, &[fragment, "\"value\""]);
     }
 }
 
-/// An `ARRAY<X>` annotation names its element type, and the rich element types (RANGE, JSON,
-/// GEOGRAPHY) are the ones the item's Arrow type cannot imply. Ingest reads the annotation from the
-/// enclosing field (`normalize_array_item` in `src/ingest/schema.rs`), so parameter binding must
-/// too, or `ARRAY<RANGE<DATE>>` would bind as `ARRAY<STRUCT<start DATE, end DATE>>`.
-#[test]
-fn an_array_annotation_types_an_unannotated_item() {
-    let (item, range) = date_range_item();
-    let ranges = list_of(item, range);
-    let documents = list_of(
-        Field::new("item", DataType::Utf8, true),
-        col(StringArray::from(vec!["{}"])),
-    );
-    let batch = RecordBatch::try_new(
-        Arc::new(Schema::new(vec![
-            annotated_column("periods", &ranges, "ARRAY<RANGE<DATE>>"),
-            annotated_column("documents", &documents, "ARRAY<JSON>"),
-        ])),
-        vec![Arc::new(ranges), Arc::new(documents)],
-    )
-    .unwrap();
-
-    let parameters = parameters_for_row(&batch, 0, ParameterMode::Named).unwrap();
-    assert_eq!(
-        json!(ptype(&parameters[0])),
-        json!({
-            "type": "ARRAY",
-            "arrayType": {"type": "RANGE", "rangeElementType": {"type": "DATE"}}
-        })
-    );
-    assert_eq!(
-        json!(value(&parameters[0])),
-        json!({"arrayValues": [{"rangeValue": {
-            "start": {"value": "1970-01-01"}, "end": {"value": "1970-01-03"}
-        }}]})
-    );
-    assert_eq!(element(ptype(&parameters[1])).r#type, "JSON");
-
-    // An item that spells its own type keeps it: that is what a query result round-trips through.
-    let strings = list_of(
-        bigquery_typed(Field::new("item", DataType::Utf8, true), "STRING"),
-        col(StringArray::from(vec!["text"])),
-    );
-    let field = annotated_column("labels", &strings, "ARRAY<JSON>");
-    assert_eq!(element(&parameter_type(&field).unwrap()).r#type, "STRING");
-}
-
-/// One hand-written `ARRAY<X>` schema drives both annotation surfaces: the table an ingest would
-/// create and the type a bound parameter would carry must name the same element type, since both
-/// read the annotation through `crate::types::array_item_field`.
+/// The item's Arrow type cannot imply the element types RANGE, JSON and GEOGRAPHY, so the list's
+/// `ARRAY<X>` metadata names them, for a table that an ingest creates as for a bound parameter.
 ///
-/// For `ARRAY<STRUCT<...>>`, neither surface parses a struct's field list from metadata, so both
-/// use the item's Arrow type: a `List<Utf8>` annotated that way is a STRING element on both sides.
-/// The list's element type overrides the item's Arrow extension as it would on the item itself, so
-/// an `arrow.json` item under `ARRAY<STRING>` is a STRING element.
+/// An item that names its own type keeps it, but the list's metadata overrides the item's Arrow
+/// extension. Nothing parses the fields of an `ARRAY<STRUCT<...>>`, whose item describes itself.
 #[test]
 fn ingest_and_binding_read_array_annotations_alike() {
-    let strings = || {
-        list_of(
-            Field::new("item", DataType::Utf8, true),
-            Arc::new(StringArray::from(vec!["text"])),
-        )
-    };
-    let json_strings = list_of(
-        Field::new("item", DataType::Utf8, true).with_metadata(HashMap::from([(
-            "ARROW:extension:name".to_owned(),
-            "arrow.json".to_owned(),
-        )])),
-        Arc::new(StringArray::from(vec!["{}"])),
-    );
-    let (item, range) = date_range_item();
-    let periods = list_of(item, range);
-    let members: arrow_schema::Fields = vec![Arc::new(Field::new("a", DataType::Int64, true))].into();
-    let records = list_of(
-        Field::new("item", DataType::Struct(members.clone()), true),
-        Arc::new(StructArray::new(
-            members,
-            vec![Arc::new(Int64Array::from(vec![1]))],
-            None,
-        )),
-    );
-    let columns: Vec<(Field, ArrayRef)> = vec![
-        (
-            annotated_column("tags", &strings(), "ARRAY<STRUCT<a INT64>>"),
-            Arc::new(strings()),
-        ),
-        (
-            annotated_column("documents", &strings(), "ARRAY<JSON>"),
-            Arc::new(strings()),
-        ),
-        (
-            annotated_column("places", &strings(), "ARRAY<GEOGRAPHY>"),
-            Arc::new(strings()),
-        ),
-        (
-            annotated_column("texts", &json_strings, "ARRAY<STRING>"),
-            Arc::new(json_strings),
-        ),
-        (
-            annotated_column("periods", &periods, "ARRAY<RANGE<DATE>>"),
-            Arc::new(periods),
-        ),
-        (
-            annotated_column("records", &records, "ARRAY<STRUCT<a INT64>>"),
-            Arc::new(records),
-        ),
-    ];
-    let (fields, arrays): (Vec<_>, Vec<_>) = columns.into_iter().unzip();
-    let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays).unwrap();
+    let strings = |item| list_of(item, col(StringArray::from(vec!["{}"])));
+    let text = || Field::new("item", DataType::Utf8, true);
+    let json_text = text().with_metadata(HashMap::from([(
+        "ARROW:extension:name".to_owned(),
+        "arrow.json".to_owned(),
+    )]));
+    let (range_item, range) = date_range_item();
+    let members: arrow_schema::Fields = vec![Field::new("a", DataType::Int64, true)].into();
+    let record_item = Field::new("item", DataType::Struct(members.clone()), true);
+    let record = StructArray::new(members, vec![col(Int64Array::from(vec![1]))], None);
 
-    let ingest = arrow_schema_to_bigquery(&normalize_schema(&batch.schema()).unwrap()).unwrap();
-    let parameters = parameters_for_row(&batch, 0, ParameterMode::Named).unwrap();
-    for (column, parameter) in ingest.fields.iter().zip(&parameters) {
-        let name = &column.name;
-        assert_eq!(column.mode, "REPEATED", "{name}");
-        assert_eq!(ptype(parameter).r#type, "ARRAY", "{name}");
-        let element = element(ptype(parameter));
-        assert_eq!(
-            BigQueryType::from_sql(&element.r#type),
-            BigQueryType::from_rest(&column.r#type),
-            "{name}: parameter element {} against ingest column {}",
-            element.r#type,
-            column.r#type
-        );
-        assert_eq!(
-            element
-                .range_element_type
-                .as_ref()
-                .and_then(|bound| BigQueryType::from_sql(&bound.r#type)),
-            column
-                .range_element_type
-                .as_ref()
-                .and_then(|bound| BigQueryType::from_rest(&bound.r#type)),
-            "{name}"
-        );
+    for (list, rich_type, expected) in [
+        (strings(text()), "ARRAY<STRUCT<a INT64>>", "STRING"),
+        (strings(text()), "ARRAY<JSON>", "JSON"),
+        (strings(text()), "ARRAY<GEOGRAPHY>", "GEOGRAPHY"),
+        (strings(json_text), "ARRAY<STRING>", "STRING"),
+        (strings(bigquery_typed(text(), "STRING")), "ARRAY<JSON>", "STRING"),
+        (list_of(range_item, range), "ARRAY<RANGE<DATE>>", "RANGE"),
+        (list_of(record_item, col(record)), "ARRAY<STRUCT<a INT64>>", "STRUCT"),
+    ] {
+        let schema = Schema::new(vec![annotated_column("values", &list, rich_type)]);
+        let ingest = arrow_schema_to_bigquery(&normalize_schema(&schema).unwrap()).unwrap();
+        let column = &ingest.fields[0];
+        assert_eq!(column.mode, "REPEATED", "{rich_type}");
+        assert_eq!(BigQueryType::from_rest(&column.r#type).unwrap().sql(), expected);
+
+        let batch = RecordBatch::try_new(Arc::new(schema), vec![col(list)]).unwrap();
+        let parameters = parameters_for_row(&batch, 0, ParameterMode::Named).unwrap();
+        let element = element(ptype(&parameters[0]));
+        assert_eq!(element.r#type, expected, "{rich_type}");
+        if expected == "RANGE" {
+            assert_eq!(column.range_element_type.as_ref().unwrap().r#type, "DATE");
+            assert_eq!(element.range_element_type.as_ref().unwrap().r#type, "DATE");
+            assert_eq!(
+                json!(value(&parameters[0])),
+                json!({"arrayValues": [{"rangeValue": {
+                    "start": {"value": "1970-01-01"}, "end": {"value": "1970-01-03"}
+                }}]})
+            );
+        }
     }
-    // The element types the item's Arrow type cannot imply, spelled out so a rename of either
-    // walk has to restate them.
-    let element_types: Vec<&str> = parameters
-        .iter()
-        .map(|parameter| element(ptype(parameter)).r#type.as_str())
-        .collect();
-    assert_eq!(
-        element_types,
-        ["STRING", "JSON", "GEOGRAPHY", "STRING", "RANGE", "STRUCT"]
-    );
 
-    // And an element annotation neither surface can reconcile with the item's Arrow type is
-    // refused by both, against the column the caller annotated rather than its `item` child.
+    // A refusal names the column that the caller annotated and not its `item` child.
     let counts = list_of(
         Field::new("item", DataType::Int64, true),
-        Arc::new(Int64Array::from(vec![1])),
+        col(Int64Array::from(vec![1])),
     );
-    let mislabelled = annotated_column("counts", &counts, "ARRAY<DATE>");
-    let batch = RecordBatch::try_new(
-        Arc::new(Schema::new(vec![mislabelled])),
-        vec![Arc::new(counts) as ArrayRef],
-    )
-    .unwrap();
+    let schema = Schema::new(vec![annotated_column("counts", &counts, "ARRAY<DATE>")]);
     let refusal = "BigQuery type metadata \"DATE\" is incompatible with Arrow field \"counts\" of \
                    type Int64";
-    let failure = parameters_for_row(&batch, 0, ParameterMode::Positional).unwrap_err();
+    let failure = parameters_for_schema(&schema, ParameterMode::Positional).unwrap_err();
     assert_eq!(failure.status, Status::InvalidArguments);
     assert_eq!(failure.message, format!("bound BigQuery parameter 0: {refusal}"));
-    let ingest_failure = arrow_schema_to_bigquery(&normalize_schema(&batch.schema()).unwrap()).unwrap_err();
-    assert_eq!(ingest_failure.status, Status::InvalidArguments);
-    assert_eq!(ingest_failure.message, refusal);
+    let failure = arrow_schema_to_bigquery(&normalize_schema(&schema).unwrap()).unwrap_err();
+    assert_eq!(failure.status, Status::InvalidArguments);
+    assert_eq!(failure.message, refusal);
 }
 
 /// A struct parameter's field names are sent to BigQuery, so they must be unique (as

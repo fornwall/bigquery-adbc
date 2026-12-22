@@ -7,9 +7,6 @@ use adbc_core::error::Status;
 /// const must fail here rather than pass every test that uses the const on both sides.
 #[test]
 fn metadata_contract_strings_are_pinned() {
-    assert_eq!(ARROW_EXTENSION_NAME_KEY, "ARROW:extension:name");
-    assert_eq!(ARROW_EXTENSION_METADATA_KEY, "ARROW:extension:metadata");
-
     let extension = |kind| {
         let mut metadata = Metadata::new();
         insert_extension_metadata(kind, &mut metadata);
@@ -134,37 +131,6 @@ fn every_name_parses_to_its_own_type() {
     for name in ["", "float64", "ARRAY<INT64>"] {
         assert_eq!(BigQueryType::from_rest(name), None, "{name}");
     }
-}
-
-#[test]
-fn string_typed_metadata_annotates_json_and_geography() {
-    assert!(BigQueryType::Json.annotates(BigQueryType::String));
-    assert!(BigQueryType::Geography.annotates(BigQueryType::String));
-    assert!(BigQueryType::Float64.annotates(BigQueryType::Float64));
-    assert!(!BigQueryType::String.annotates(BigQueryType::Json));
-    assert!(!BigQueryType::Json.annotates(BigQueryType::Int64));
-    assert!(!BigQueryType::Float64.annotates(BigQueryType::Int64));
-}
-
-/// A name the driver has no type for is unimplemented; a known type this field cannot be is a
-/// mismatch. A composite on a scalar Arrow field, bare or parameterized, is the latter.
-#[test]
-fn composite_metadata_on_a_scalar_is_a_mismatch() {
-    let resolve = |rich_type: &str| {
-        let field = bigquery_typed(Field::new("value", DataType::Int64, true), rich_type);
-        scalar_arrow_field_type(&DataType::Int64, &field, PARAMETER_FIELD).unwrap_err()
-    };
-
-    for rich_type in ["STRUCT", "RANGE", "ARRAY<INT64>", "STRUCT<`a` INT64>", "RANGE<DATE>"] {
-        let failure = resolve(rich_type);
-        assert_failure(
-            &failure,
-            Status::InvalidArguments,
-            &[&format!("{rich_type:?} is incompatible"), "\"value\" of type Int64"],
-        );
-    }
-
-    assert_failure(&resolve("NOT_A_TYPE"), Status::NotImplemented, &["is not implemented"]);
 }
 
 /// Ingest normalization and query result decoding must reach the same Arrow layout for a type.

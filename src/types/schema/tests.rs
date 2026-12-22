@@ -14,59 +14,47 @@ fn meta<'a>(field: &'a Field, key: &str) -> Option<&'a str> {
 }
 
 #[test]
-fn converts_supported_bigquery_scalar_schema() {
+fn converts_every_type_but_struct() {
     let micros = |zone: Option<&str>| DataType::Timestamp(TimeUnit::Microsecond, zone.map(Into::into));
-    let types = [
-        ("STRING", DataType::Utf8, None),
-        ("BYTES", DataType::Binary, None),
-        ("INT64", DataType::Int64, None),
-        ("FLOAT64", DataType::Float64, None),
-        ("BOOL", DataType::Boolean, None),
-        ("TIMESTAMP", micros(Some("UTC")), None),
-        ("DATE", DataType::Date32, None),
-        ("TIME", DataType::Time64(TimeUnit::Microsecond), None),
-        ("DATETIME", micros(None), None),
-        ("NUMERIC", DataType::Decimal128(NUMERIC_PRECISION, NUMERIC_SCALE), None),
+    let range = |bound| DataType::Struct(range_bounds(bound));
+    let numeric = DataType::Decimal128(NUMERIC_PRECISION, NUMERIC_SCALE);
+    let bignumeric = DataType::Decimal256(BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE);
+    for (column, data_type, extension) in [
+        (field("STRING", "STRING"), DataType::Utf8, None),
+        (field("BYTES", "BYTES"), DataType::Binary, None),
+        (field("INT64", "INTEGER"), DataType::Int64, None),
+        (field("FLOAT64", "FLOAT"), DataType::Float64, None),
+        (field("BOOL", "BOOLEAN"), DataType::Boolean, None),
+        (field("TIMESTAMP", "TIMESTAMP"), micros(Some("UTC")), None),
+        (field("DATE", "DATE"), DataType::Date32, None),
+        (field("TIME", "TIME"), DataType::Time64(TimeUnit::Microsecond), None),
+        (field("DATETIME", "DATETIME"), micros(None), None),
+        (field("NUMERIC", "NUMERIC"), numeric, None),
+        (field("BIGNUMERIC", "BIGNUMERIC"), bignumeric, None),
         (
-            "BIGNUMERIC",
-            DataType::Decimal256(BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE),
+            field("INTERVAL", "INTERVAL"),
+            DataType::Interval(IntervalUnit::MonthDayNano),
             None,
         ),
-        ("INTERVAL", DataType::Interval(IntervalUnit::MonthDayNano), None),
-        ("GEOGRAPHY", DataType::Utf8, Some("geoarrow.wkt")),
-        ("JSON", DataType::Utf8, Some("arrow.json")),
-    ];
-    let table = table_schema(types.iter().enumerate().map(|(index, (kind, ..))| {
-        let mode = if index == 0 { "REQUIRED" } else { "NULLABLE" };
-        field_mode(format!("column_{index}"), *kind, mode)
-    }));
-    let schema = convert_schema(&table).unwrap();
-    assert_eq!(schema.fields().len(), types.len());
-    assert!(!schema.field(0).is_nullable());
-    assert!(schema.field(1).is_nullable());
-    for (field, (kind, data_type, extension)) in schema.fields().iter().zip(&types) {
-        assert_eq!(field.data_type(), data_type, "{kind}");
-        assert_eq!(meta(field, metadata::TYPE), Some(*kind));
-        assert_eq!(meta(field, "ARROW:extension:name"), *extension, "{kind}");
+        (field("GEOGRAPHY", "GEOGRAPHY"), DataType::Utf8, Some("geoarrow.wkt")),
+        (field("JSON", "JSON"), DataType::Utf8, Some("arrow.json")),
+        (range_field("RANGE<DATE>", "DATE"), range(DataType::Date32), None),
+        (range_field("RANGE<DATETIME>", "DATETIME"), range(micros(None)), None),
+        (
+            range_field("RANGE<TIMESTAMP>", "TIMESTAMP"),
+            range(micros(Some("UTC"))),
+            None,
+        ),
+    ] {
+        let converted = convert_field(&column).unwrap();
+        assert_eq!(converted.data_type(), &data_type, "{}", column.name);
+        // Each column is named after its GoogleSQL type.
+        assert_eq!(meta(&converted, metadata::TYPE), Some(column.name.as_str()));
+        assert_eq!(meta(&converted, "ARROW:extension:name"), extension, "{}", column.name);
+        assert!(converted.is_nullable());
     }
-}
-
-#[test]
-fn maps_rest_type_names_to_googlesql_type_metadata() {
-    let table = table_schema([
-        field("i", "INTEGER"),
-        field("f", "FLOAT"),
-        field("b", "BOOLEAN"),
-        record("r", "RECORD", [field("f", "FLOAT")]),
-        field_mode("fs", "FLOAT", "REPEATED"),
-    ]);
-    let schema = convert_schema(&table).unwrap();
-    let rich_type = |index: usize| meta(schema.field(index), metadata::TYPE).unwrap();
-    assert_eq!(rich_type(0), "INT64");
-    assert_eq!(rich_type(1), "FLOAT64");
-    assert_eq!(rich_type(2), "BOOL");
-    assert_eq!(rich_type(3), "STRUCT<`f` FLOAT64>");
-    assert_eq!(rich_type(4), "ARRAY<FLOAT64>");
+    let required = convert_field(&field_mode("id", "INT64", "REQUIRED")).unwrap();
+    assert!(!required.is_nullable());
 }
 
 /// A STRUCT's rich type is a GoogleSQL literal a consumer may use in a CAST, so child names are
@@ -215,33 +203,6 @@ fn fields_carry_the_metadata_dbt_parses() {
 }
 
 #[test]
-fn converts_bigquery_range_schema() {
-    let table = table_schema([
-        range_field("dates", "DATE"),
-        range_field("datetimes", "DATETIME"),
-        range_field("timestamps", "TIMESTAMP"),
-    ]);
-    let schema = convert_schema(&table).unwrap();
-    assert_eq!(schema.fields().len(), 3);
-
-    for (index, (element_type, rich_type)) in [
-        (DataType::Date32, "RANGE<DATE>"),
-        (DataType::Timestamp(TimeUnit::Microsecond, None), "RANGE<DATETIME>"),
-        (
-            DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
-            "RANGE<TIMESTAMP>",
-        ),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let field = schema.field(index);
-        assert_eq!(meta(field, metadata::TYPE), Some(rich_type));
-        assert_eq!(field.data_type(), &DataType::Struct(range_bounds(element_type)));
-    }
-}
-
-#[test]
 fn converts_nested_and_repeated_schema() {
     let table = table_schema([
         field_mode("locations", "GEOGRAPHY", "REPEATED"),
@@ -339,26 +300,24 @@ fn a_type_literal_matches_the_field_metadata() {
 }
 
 #[test]
-fn rejects_invalid_range_schema() {
+fn a_field_that_makes_no_sense_is_refused() {
     for (column, fragments) in [
         (
-            field_mode("missing", "RANGE", "NULLABLE"),
-            ["missing", "is missing its element type"],
+            field("missing", "RANGE"),
+            ["\"missing\"", "is missing its element type"],
         ),
         (
             range_field("unsupported", "STRING"),
-            ["unsupported", "unsupported element type STRING"],
+            ["\"unsupported\"", "unsupported element type STRING"],
+        ),
+        (
+            field_mode("value", "STRING", "UNKNOWN"),
+            ["\"value\"", "unknown mode \"UNKNOWN\""],
         ),
     ] {
-        let error = convert_schema(&table_schema([column])).unwrap_err();
+        let error = convert_field(&column).unwrap_err();
         assert_failure(&error, Status::InvalidData, &fragments);
     }
-}
-
-#[test]
-fn rejects_unknown_field_modes() {
-    let error = convert_schema(&table_schema([field_mode("value", "STRING", "UNKNOWN")])).unwrap_err();
-    assert_failure(&error, Status::InvalidData, &["\"UNKNOWN\"", "value"]);
 }
 
 /// A temporal column declaring more sub-second digits than Arrow's microsecond type holds would

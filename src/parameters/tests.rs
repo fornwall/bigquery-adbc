@@ -84,12 +84,6 @@ fn one_parameter(array: ArrayRef) -> QueryParameter {
         .swap_remove(0)
 }
 
-fn one_parameter_error(array: ArrayRef) -> String {
-    let error = parameters_for_row(&one_column_batch(array), 0, ParameterMode::Positional).unwrap_err();
-    assert_eq!(error.status, Status::InvalidData);
-    error.message
-}
-
 fn col(array: impl Array + 'static) -> ArrayRef {
     Arc::new(array)
 }

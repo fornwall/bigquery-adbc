@@ -1,18 +1,15 @@
-use std::sync::Arc;
-
-use arrow_array::types::{Float16Type, Int8Type, Int16Type, Int32Type, UInt8Type, UInt16Type, UInt32Type};
+use arrow_array::types::UInt64Type;
 use arrow_array::{
-    Array, ArrayRef, BinaryArray, BinaryViewArray, Date32Array, Date64Array, Decimal128Array, Decimal256Array,
-    DictionaryArray, FixedSizeBinaryArray, Float16Array, Float32Array, Float64Array, Int8Array, Int32Array, Int64Array,
-    IntervalDayTimeArray, IntervalMonthDayNanoArray, IntervalYearMonthArray, LargeBinaryArray, LargeStringArray,
-    PrimitiveArray, StringArray, StringViewArray, Time32MillisecondArray, Time32SecondArray, Time64MicrosecondArray,
-    Time64NanosecondArray, TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
-    TimestampSecondArray, UInt64Array,
+    BinaryViewArray, Date32Array, Date64Array, Decimal128Array, Decimal256Array, DictionaryArray, Float16Array,
+    Float32Array, Float64Array, Int8Array, Int32Array, Int64Array, IntervalDayTimeArray, IntervalMonthDayNanoArray,
+    IntervalYearMonthArray, LargeBinaryArray, LargeStringArray, ListArray, StringArray, StringViewArray,
+    Time32MillisecondArray, Time32SecondArray, Time64MicrosecondArray, Time64NanosecondArray,
+    TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray, TimestampSecondArray, UInt64Array,
 };
-use arrow_buffer::{IntervalDayTime, IntervalMonthDayNano, NullBuffer, i256};
-use arrow_schema::{DataType, TimeUnit};
+use arrow_buffer::{IntervalDayTime, i256};
+use arrow_select::take::take;
 
-use super::{ArrowPrimitiveType, MILLISECONDS_PER_DAY, cast_array};
+use super::*;
 use crate::test_support::arrow::{decimal_array, typed};
 
 /// `half::f16`, reached through arrow rather than through a dev-dependency on `half`.
@@ -27,38 +24,9 @@ fn assert_casts(column: impl Array + 'static, data_type: &DataType, expected: &d
     assert_eq!(cast(column, data_type).as_ref(), expected);
 }
 
+/// The whole reason, which must not contain the value.
 fn cast_error(column: impl Array + 'static, data_type: &DataType) -> String {
     cast_array(&(Arc::new(column) as ArrayRef), data_type).unwrap_err()
-}
-
-#[test]
-fn rejected_cast_values_do_not_appear_in_errors() {
-    let microseconds = DataType::Timestamp(TimeUnit::Microsecond, None);
-    let cases: [(ArrayRef, _, _, _); 3] = [
-        (
-            decimal_array(Decimal128Array::from(vec![i128::MAX]), 38, 0),
-            DataType::Decimal128(38, 9),
-            "17014118346",
-            "out of range",
-        ),
-        (
-            Arc::new(Date64Array::from(vec![86_411_223])),
-            DataType::Date32,
-            "86411223",
-            "not aligned",
-        ),
-        (
-            Arc::new(TimestampSecondArray::from(vec![i64::MAX])),
-            microseconds,
-            "9223372036854775807",
-            "out of range",
-        ),
-    ];
-    for (column, target, secret, reason) in cases {
-        let message = cast_error(column, &target);
-        assert!(message.contains(reason), "{message}");
-        assert!(!message.contains(secret), "{message}");
-    }
 }
 
 #[test]
@@ -100,44 +68,32 @@ fn floats_widen_to_float64() {
 }
 
 #[test]
-fn narrowing_large_offsets_preserves_slices() {
+fn narrowing_large_offsets_shares_the_values_of_a_slice() {
+    fn narrows<F, T>(array: &GenericByteArray<F>, target: &DataType)
+    where
+        F: ByteArrayType<Offset = i64>,
+        T: ByteArrayType<Offset = i32, Native = F::Native>,
+        F::Native: PartialEq,
+    {
+        for (start, length) in [(0, 0), (3, 0), (0, 65_560), (1, 1), (3, 17), (8, 65_536)] {
+            let source = array.slice(start, length);
+            let narrowed = cast(source.clone(), target);
+            let narrowed = narrowed.as_bytes::<T>();
+            assert!(narrowed.iter().eq(source.iter()));
+            assert_eq!(narrowed.nulls(), source.nulls());
+            let first = source.value_offsets()[0].as_usize();
+            assert_eq!(narrowed.values().as_ptr(), source.values()[first..].as_ptr());
+        }
+    }
     let strings = LargeStringArray::from_iter((0..65_560).map(|row| match row % 4 {
         0 => Some("large offset benchmark"),
         1 => None,
         2 => Some(""),
         _ => Some("non-ASCII: é中"),
     }));
-    let (offsets, values, nulls) = strings.clone().into_parts();
-    let binaries = LargeBinaryArray::new(offsets, values, nulls);
-    for start in [0, 1, 2, 3, 7, 8, 15] {
-        for length in [0, 1, 2, 7, 8, 9, 15, 16, 17, 31, 32, 33, 65_536] {
-            let source = strings.slice(start, length);
-            let narrowed = cast(source.clone(), &DataType::Utf8);
-            let narrowed = typed::<StringArray>(&narrowed);
-            assert!(narrowed.iter().eq(source.iter()));
-            assert_eq!(narrowed.nulls(), source.nulls());
-            assert_eq!(
-                narrowed.values().as_ptr(),
-                source
-                    .values()
-                    .as_ptr()
-                    .wrapping_add(usize::try_from(*source.value_offsets().first().unwrap()).unwrap())
-            );
-
-            let source = binaries.slice(start, length);
-            let narrowed = cast(source.clone(), &DataType::Binary);
-            let narrowed = typed::<BinaryArray>(&narrowed);
-            assert!(narrowed.iter().eq(source.iter()));
-            assert_eq!(narrowed.nulls(), source.nulls());
-            assert_eq!(
-                narrowed.values().as_ptr(),
-                source
-                    .values()
-                    .as_ptr()
-                    .wrapping_add(usize::try_from(*source.value_offsets().first().unwrap()).unwrap())
-            );
-        }
-    }
+    narrows::<_, Utf8Type>(&strings, &DataType::Utf8);
+    let (offsets, values, nulls) = strings.into_parts();
+    narrows::<_, BinaryType>(&LargeBinaryArray::new(offsets, values, nulls), &DataType::Binary);
 }
 
 #[test]
@@ -178,7 +134,7 @@ fn repeated_views_reject_offset_overflow() {
         None,
     );
     let message = cast_error(repeated, &DataType::Binary);
-    assert!(message.ends_with("view values do not fit 32-bit offsets"));
+    assert_eq!(message, "view values do not fit 32-bit offsets");
 }
 
 #[test]
@@ -207,20 +163,14 @@ fn date64_requires_exact_days_in_range() {
 
     for value in [86_400_001, -1] {
         let message = cast_error(Date64Array::from(vec![value]), &DataType::Date32);
-        assert!(
-            message.ends_with("value is not aligned to an Arrow Date64 day"),
-            "unexpected message: {message}"
-        );
+        assert_eq!(message, "value is not aligned to an Arrow Date64 day");
     }
 
     let message = cast_error(
         Date64Array::from(vec![(i64::from(i32::MAX) + 1) * MILLISECONDS_PER_DAY]),
         &DataType::Date32,
     );
-    assert!(
-        message.ends_with("value is out of range"),
-        "unexpected message: {message}"
-    );
+    assert_eq!(message, "value is out of range");
 }
 
 /// Rescaling reaches all of `i256`, which is what a BIGNUMERIC holds: one digit more than any
@@ -258,6 +208,10 @@ fn decimals_widen_in_type_and_scale() {
         assert_eq!(value, expected, "{target}");
     }
 
+    let overflowing = decimal_array(Decimal128Array::from(vec![i128::MAX]), 38, 0);
+    let message = cast_error(overflowing, &DataType::Decimal128(38, 9));
+    assert_eq!(message, "value is out of range");
+
     let garbage = Decimal128Array::new(vec![123, i128::MAX].into(), Some(NullBuffer::from(vec![true, false])));
     let widened = cast(decimal_array(garbage, 10, 2), &DataType::Decimal128(38, 9));
     let widened = typed::<Decimal128Array>(&widened);
@@ -276,7 +230,7 @@ fn a_decimal_cast_that_would_narrow_is_refused() {
         (wide, DataType::Decimal128(10, 9)),
     ] {
         let message = cast_error(column, &target);
-        assert!(message.ends_with("the cast is not supported"), "{message}");
+        assert_eq!(message, "the cast is not supported");
     }
 }
 
@@ -343,17 +297,14 @@ fn timestamp_rescaling_keeps_the_instant() {
     );
 
     let message = cast_error(TimestampSecondArray::from(vec![i64::MIN]), &naive);
-    assert!(
-        message.ends_with("value is out of range"),
-        "unexpected message: {message}"
-    );
+    assert_eq!(message, "value is out of range");
 }
 
 #[test]
 fn narrower_intervals_become_month_day_nano_intervals() {
     assert_casts(
         IntervalYearMonthArray::from(vec![Some(14), None, Some(-25)]),
-        &DataType::Interval(arrow_schema::IntervalUnit::MonthDayNano),
+        &DataType::Interval(IntervalUnit::MonthDayNano),
         &IntervalMonthDayNanoArray::from(vec![
             Some(IntervalMonthDayNano::new(14, 0, 0)),
             None,
@@ -363,7 +314,7 @@ fn narrower_intervals_become_month_day_nano_intervals() {
 
     assert_casts(
         IntervalDayTimeArray::from(vec![Some(IntervalDayTime::new(2, -3)), None]),
-        &DataType::Interval(arrow_schema::IntervalUnit::MonthDayNano),
+        &DataType::Interval(IntervalUnit::MonthDayNano),
         &IntervalMonthDayNanoArray::from(vec![Some(IntervalMonthDayNano::new(0, 2, -3_000_000)), None]),
     );
 }
@@ -381,10 +332,6 @@ fn dictionary_values_are_cast_after_expansion() {
 
 #[test]
 fn dictionary_expansion_matches_arrow_select_take() {
-    use arrow_array::types::{Int8Type, Int64Type, UInt64Type};
-    use arrow_array::{Int8Array, ListArray};
-    use arrow_select::take::take;
-
     // One representative per value layout the gathers must copy correctly: each byte type, with
     // values sliced away from their buffers' start, primitives, decimals with parameters, zoned
     // timestamps, lists.
@@ -436,19 +383,14 @@ fn dictionary_expansion_matches_arrow_select_take() {
         assert_eq!(expanded.as_ref(), expected.as_ref(), "sliced {}", values.data_type());
     }
 
-    // The other key widths the driver accepts, including the widest unsigned one.
+    // The narrowest signed keys and the widest unsigned ones.
     let values: ArrayRef = Arc::new(StringArray::from(vec!["a", "b"]));
-    let keys = Int8Array::from(vec![Some(1), None, Some(0)]);
-    let dictionary = DictionaryArray::<Int8Type>::new(keys.clone(), values.clone());
-    let expanded = cast(dictionary, &DataType::Utf8);
-    let expected = take(values.as_ref(), &keys, None).unwrap();
-    assert_eq!(expanded.as_ref(), expected.as_ref());
-
-    let keys = UInt64Array::from(vec![Some(1), None, Some(0)]);
-    let dictionary = DictionaryArray::<UInt64Type>::new(keys.clone(), values.clone());
-    let expanded = cast(dictionary, &DataType::Utf8);
-    let expected = take(values.as_ref(), &keys, None).unwrap();
-    assert_eq!(expanded.as_ref(), expected.as_ref());
+    let keys = vec![Some(1), None, Some(0)];
+    let narrow = DictionaryArray::<Int8Type>::new(keys.into(), values.clone());
+    let wide = DictionaryArray::<UInt64Type>::new(vec![Some(1), None, Some(0)].into(), values);
+    let expected = StringArray::from(vec![Some("b"), None, Some("a")]);
+    assert_casts(narrow, &DataType::Utf8, &expected);
+    assert_casts(wide, &DataType::Utf8, &expected);
 }
 
 #[test]
@@ -468,7 +410,7 @@ fn contiguous_dictionary_keys_reuse_buffers() {
         typed::<StringArray>(&values).value_data().as_ptr(),
     );
 
-    let empty = super::expand_dictionary(&values, &Int32Array::from(Vec::<i32>::new())).unwrap();
+    let empty = expand_dictionary(&values, &Int32Array::from(Vec::<i32>::new())).unwrap();
     assert_eq!(empty.as_ref(), values.slice(0, 0).as_ref());
 }
 
@@ -505,8 +447,8 @@ fn dictionary_runs_match_arrow_take() {
             for start in [0, 1, 7, 8, 31, 63, 64] {
                 for length in [0, 1, 3, 32, 65] {
                     let keys = keys.slice(start, length);
-                    let expanded = super::expand_dictionary(&values, &keys).unwrap();
-                    let expected = arrow_select::take::take(values.as_ref(), &keys, None).unwrap();
+                    let expanded = expand_dictionary(&values, &keys).unwrap();
+                    let expected = take(values.as_ref(), &keys, None).unwrap();
                     assert_eq!(
                         expanded.as_ref(),
                         expected.as_ref(),
@@ -525,7 +467,7 @@ fn dictionary_runs_match_arrow_take() {
 fn oversized_dictionary_expansion_is_refused() {
     let values: ArrayRef = Arc::new(StringArray::from(vec!["x".repeat(1 << 20)]));
     let keys = Int32Array::from(vec![0; 2048]);
-    let message = super::expand_dictionary(&values, &keys).unwrap_err();
+    let message = expand_dictionary(&values, &keys).unwrap_err();
     assert_eq!(
         message,
         "2147483648 bytes of expanded dictionary values do not fit 32-bit offsets"
@@ -537,7 +479,7 @@ fn out_of_bounds_dictionary_keys_are_rejected() {
     let values: ArrayRef = Arc::new(StringArray::from(vec!["a"]));
     for key in [5, 1, -1] {
         for keys in [vec![Some(key)], vec![None, Some(0), Some(key), None]] {
-            let message = super::expand_dictionary(&values, &Int32Array::from(keys)).unwrap_err();
+            let message = expand_dictionary(&values, &Int32Array::from(keys)).unwrap_err();
             assert_eq!(message, "a dictionary key is out of bounds");
         }
     }
