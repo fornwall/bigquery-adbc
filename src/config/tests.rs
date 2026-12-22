@@ -37,14 +37,6 @@ fn idle_runtime() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
-/// The environment variable that `gcloud`'s configuration directory is found by, and the directory
-/// below it.
-const GCLOUD_HOME: (&str, &str) = if cfg!(windows) {
-    ("APPDATA", "gcloud")
-} else {
-    ("HOME", ".config/gcloud")
-};
-
 struct TemporaryFile(std::path::PathBuf);
 
 impl TemporaryFile {
@@ -98,12 +90,20 @@ fn json_credential_file(path: &str) -> DatabaseConfig {
     config
 }
 
-/// Settings reading `document` as a string, and as a file while the returned guard lives. Lib
-/// tests share one process, so `label` must be unique to the calling test.
-fn in_both_credential_modes(label: &str, document: &serde_json::Value) -> (TemporaryFile, [DatabaseConfig; 2]) {
-    let file = TemporaryFile::new(label, document.to_string());
-    let from_file = json_credential_file(file.path());
-    (file, [json_credentials(document), from_file])
+/// Runs `test` again in a child process, whose environment decides where Application Default
+/// Credentials are.
+fn run_in_child(test: &str, configure: impl FnOnce(&mut std::process::Command)) {
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child
+        .args(["--exact", &format!("config::tests::{test}")])
+        .env_remove("GOOGLE_APPLICATION_CREDENTIALS")
+        .env_remove("GOOGLE_CLOUD_QUOTA_PROJECT");
+    configure(&mut child);
+    let output = child.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let passed = output.status.success() && stdout.contains("1 passed");
+    assert!(passed, "{child:?}: {stdout}{stderr}");
 }
 
 fn user_authentication_via(token_endpoint: &str, opt_in: bool) -> DatabaseConfig {

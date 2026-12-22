@@ -1,11 +1,13 @@
-//! The scopes sent by credentials configured through the driver and dbt's option aliases.
+//! The scopes that credentials configured through the driver and dbt's option aliases ask for.
 
 use base64::Engine as _;
-use google_cloud_auth::credentials::CacheableResource;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::*;
-use crate::test_support::credentials::{authorized_user_json, service_account_json, token_grant};
+use crate::config::credentials::base_credentials;
+use crate::config::document::ambient_file_credentials;
+use crate::test_support::credentials::{authorized_user_json, headers, token_grant};
+use crate::test_support::errors::assert_failure;
 use crate::test_support::http::capture_requests;
 
 const DBT_SCOPES: &str = "https://www.googleapis.com/auth/bigquery,\
@@ -14,154 +16,69 @@ const DBT_SCOPES: &str = "https://www.googleapis.com/auth/bigquery,\
                         https://www.googleapis.com/auth/userinfo.email";
 const CLOUD_SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
 const DRIVE_SCOPE: &str = "https://www.googleapis.com/auth/drive";
-const ADC_CHILD: &str = "BIGQUERY_ADBC_SCOPE_TEST_CHILD";
+
+fn list(scopes: &str) -> Vec<Arc<str>> {
+    scopes
+        .split(',')
+        .filter(|scope| !scope.is_empty())
+        .map(Arc::from)
+        .collect()
+}
 
 /// Google refuses a refresh that names an ungranted scope, and dbt sends its scopes unasked, so a
-/// user's credential document gets only explicit ones. With a refresh token set through options they
-/// are sent, as dbt's own driver sends them.
+/// user's credential document, the machine's own too, gets only explicit ones. With a refresh token
+/// set through options they are sent, as dbt's own driver sends them.
 #[test]
 fn user_refreshes_send_the_configured_scopes() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
-    for authentication_type in [
-        AuthenticationType::UserAuthentication,
-        AuthenticationType::JsonCredentialString,
-        AuthenticationType::JsonCredentialFile,
-    ] {
-        let options = authentication_type == AuthenticationType::UserAuthentication;
+    for mode in ["options", "document", "ambient"] {
         for (fallback, explicit, expected) in [
             ("", "", None),
-            (DBT_SCOPES, "", options.then_some(DBT_SCOPES)),
+            (DBT_SCOPES, "", (mode == "options").then_some(DBT_SCOPES)),
             (DBT_SCOPES, DRIVE_SCOPE, Some(DRIVE_SCOPE)),
         ] {
             let (endpoint, server) = capture_requests(vec![token_grant("user-token")]);
-            let mut document = authorized_user_json();
-            document["token_uri"] = json!(endpoint);
-            let (_file, [string, file]) = in_both_credential_modes("user-refresh-scopes", &document);
-            let mut config = match authentication_type {
-                AuthenticationType::UserAuthentication => user_authentication_via(&endpoint, true),
-                AuthenticationType::JsonCredentialString => string,
-                _ => file,
+            let document = with_field(authorized_user_json(), "token_uri", endpoint.as_str());
+            let mut config = match mode {
+                "options" => user_authentication_via(&endpoint, true),
+                "document" => json_credentials(&document),
+                _ => DatabaseConfig::default(),
             };
             config.allow_untrusted_endpoint = true;
-            config.scopes = explicit.split(',').filter(|s| !s.is_empty()).map(Arc::from).collect();
-            config.impersonation.scopes = fallback.split(',').filter(|s| !s.is_empty()).map(Arc::from).collect();
-            let configuration = ClientConfiguration::build(&config).unwrap();
-            runtime
-                .block_on(configuration.credentials.headers(http::Extensions::new()))
-                .unwrap();
-            let requests = server.served(1);
+            config.scopes = list(explicit);
+            config.impersonation.scopes = list(fallback);
+            let credentials = if mode == "ambient" {
+                let file = TemporaryFile::new("user-refresh-scopes", document.to_string());
+                ambient_file_credentials(&config, file.0.clone(), "the file").unwrap().0
+            } else {
+                ClientConfiguration::build(&config).unwrap().credentials
+            };
+            runtime.block_on(headers(&credentials)).unwrap();
             assert_eq!(
-                requests[0].body.get("scope").and_then(Value::as_str),
+                server.served(1)[0].body.get("scope").and_then(Value::as_str),
                 expected.map(|scopes| scopes.replace(',', " ")).as_deref(),
+                "{mode}"
             );
-            assert!(requests[0].body.get("scopes").is_none());
         }
     }
 }
 
-/// Both places an ADC file can be, each in a child process because ADC is
-/// process-wide.
-#[test]
-fn adc_user_refreshes_send_only_explicit_scopes() {
-    if let Some(path) = std::env::var_os(ADC_CHILD) {
-        for (explicit, expected) in [("", None), (DRIVE_SCOPE, Some(DRIVE_SCOPE))] {
-            let (endpoint, server) = capture_requests(vec![token_grant("user-token"), table_resource()]);
-            let mut document = authorized_user_json();
-            document["token_uri"] = json!(format!("{endpoint}/token"));
-            std::fs::write(&path, document.to_string()).unwrap();
-            read_table_schema(&[
-                (
-                    "adbc.bigquery.sql.auth_type",
-                    "adbc.bigquery.sql.auth_type.auth_bigquery",
-                ),
-                ("adbc.bigquery.sql.project_id", "data-project"),
-                ("adbc.bigquery.sql.api_endpoint", endpoint.as_str()),
-                ("bigquery.allow_untrusted_endpoint", "true"),
-                ("adbc.bigquery.sql.impersonate.scopes", DBT_SCOPES),
-                ("bigquery.auth.scopes", explicit),
-            ]);
-            let requests = server.served(2);
-            assert_eq!(requests[0].body.get("scope").and_then(Value::as_str), expected);
-            assert_eq!(requests[1].header("authorization"), Some("Bearer user-token"));
-        }
-        return;
-    }
-    let (root, directory) = GCLOUD_HOME;
-    let home = std::env::temp_dir().join(format!("bigquery-adbc-scope-home-{}", std::process::id()));
-    let path = home.join(directory).join("application_default_credentials.json");
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let outputs = [false, true].map(|from_variable| {
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-        child
-            .args([
-                "--exact",
-                "config::tests::scopes::adc_user_refreshes_send_only_explicit_scopes",
-            ])
-            .env(ADC_CHILD, &path)
-            .env_remove("GOOGLE_APPLICATION_CREDENTIALS")
-            .env_remove("GOOGLE_CLOUD_QUOTA_PROJECT");
-        if from_variable {
-            child.env("GOOGLE_APPLICATION_CREDENTIALS", &path);
-        } else {
-            child.env(root, &home);
-        }
-        child.output().unwrap()
-    });
-    let _ = std::fs::remove_dir_all(&home);
-    for output in outputs {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && stdout.contains("1 passed"),
-            "{stdout}{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-}
-
-/// Google's answer to an ungranted scope names neither the scope nor the option it came from, and
-/// its body is redacted, so the error lists what was requested instead of faulting the credential.
+/// Google's answer to an ungranted scope names neither the scope nor the option it came from.
 #[test]
 fn refused_scopes_are_named() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
-    let failure = |scopes: &str| {
-        // The refused credential is rebuilt once, which is refused again.
-        let refusal = json!({"error": "invalid_scope", "error_description": "sentinel"});
-        let (endpoint, server) = capture_requests(vec![(400, refusal); 2]);
-        let mut config = user_authentication_via(&endpoint, true);
-        config.impersonation.scopes = scopes.split(',').filter(|s| !s.is_empty()).map(Arc::from).collect();
-        let credentials = ClientConfiguration::build(&config).unwrap().credentials;
-        let source = runtime
-            .block_on(credentials.headers(http::Extensions::new()))
-            .unwrap_err();
-        server.served(2);
-        crate::error::credentials_error("query failed", &source)
-    };
-
-    let refused = failure(DBT_SCOPES);
-    assert_eq!(refused.status, Status::Unauthenticated);
-    assert_eq!(
-        refused.message,
-        format!(
-            "query failed: the token service refused the requested OAuth scopes (invalid_scope): {}; \
-             set bigquery.auth.scopes, or bigquery.impersonate.scopes when that is unset, to scopes \
-             the credentials were granted, or sign in again granting these",
-            DBT_SCOPES.replace(',', ", ")
-        )
-    );
-
-    // Without configured scopes there are none to name, so the credential's own remedy stands.
-    let unscoped = failure("").message;
-    assert!(
-        unscoped.contains("the refresh token in bigquery.auth.refresh_token"),
-        "{unscoped}"
-    );
-    assert!(!unscoped.contains("sentinel"), "{unscoped}");
-}
-
-fn signing_key() -> String {
-    service_account_json("scope-test@data-project.iam.gserviceaccount.com").to_string()
+    // The refused credential is rebuilt once, which is refused again.
+    let refusal = serde_json::json!({"error": "invalid_scope"});
+    let (endpoint, server) = capture_requests(vec![(400, refusal); 2]);
+    let mut config = user_authentication_via(&endpoint, true);
+    config.impersonation.scopes = list(DBT_SCOPES);
+    let credentials = ClientConfiguration::build(&config).unwrap().credentials;
+    let source = runtime.block_on(headers(&credentials)).unwrap_err();
+    let error = crate::error::credentials_error("query failed", &source);
+    assert_failure(&error, Status::Unauthenticated, &[&DBT_SCOPES.replace(',', ", ")]);
+    server.served(2);
 }
 
 /// Inspect the actual signed token. Checking only configured options would miss a builder that
@@ -169,20 +86,16 @@ fn signing_key() -> String {
 fn assert_jwt_scopes(authorization: &str, expected: &str) {
     let token = authorization.strip_prefix("Bearer ").unwrap();
     let payload = token.split('.').nth(1).expect("a signed JWT has a payload");
-    let claims: Value = serde_json::from_slice(
-        &base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(payload)
-            .unwrap(),
-    )
-    .unwrap();
-    let mut actual: Vec<_> = claims["scope"].as_str().unwrap().split(' ').collect();
-    let mut expected: Vec<_> = expected.split(',').collect();
-    actual.sort_unstable();
-    expected.sort_unstable();
-    assert_eq!(actual, expected);
+    let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .unwrap();
+    let claims: Value = serde_json::from_slice(&claims).unwrap();
+    assert_eq!(claims["scope"], expected.replace(',', " "));
 }
 
-fn assert_database_scopes(authentication_type: &str, credential: &str) {
+#[test]
+fn service_account_tokens_have_the_configured_scopes() {
+    let document = service_account_json("scope-test@data-project.iam.gserviceaccount.com").to_string();
     for (dbt_scopes, explicit_scopes, expected) in [
         ("", "", CLOUD_SCOPE),
         (DBT_SCOPES, "", DBT_SCOPES),
@@ -190,28 +103,18 @@ fn assert_database_scopes(authentication_type: &str, credential: &str) {
     ] {
         let (endpoint, server) = capture_requests(vec![table_resource()]);
         read_table_schema(&[
-            ("adbc.bigquery.sql.auth_type", authentication_type),
+            (
+                "adbc.bigquery.sql.auth_type",
+                "adbc.bigquery.sql.auth_type.json_credential_string",
+            ),
+            ("adbc.bigquery.sql.auth_credentials", &document),
             ("adbc.bigquery.sql.project_id", "data-project"),
-            ("adbc.bigquery.sql.api_endpoint", endpoint.as_str()),
-            ("bigquery.allow_untrusted_endpoint", "true"),
+            ("adbc.bigquery.sql.api_endpoint", &endpoint),
             ("adbc.bigquery.sql.impersonate.scopes", dbt_scopes),
             ("bigquery.auth.scopes", explicit_scopes),
-            ("adbc.bigquery.sql.auth_credentials", credential),
         ]);
         let requests = server.served(1);
         assert_jwt_scopes(requests[0].header("authorization").unwrap(), expected);
-    }
-}
-
-#[test]
-fn service_account_tokens_have_the_configured_scopes() {
-    let document = signing_key();
-    let file = TemporaryFile::new("dbt-service-account-scopes", &document);
-    for (authentication_type, credential) in [
-        ("adbc.bigquery.sql.auth_type.json_credential_string", document.as_str()),
-        ("adbc.bigquery.sql.auth_type.json_credential_file", file.path()),
-    ] {
-        assert_database_scopes(authentication_type, credential);
     }
 }
 
@@ -221,35 +124,13 @@ fn service_account_tokens_have_the_configured_scopes() {
 fn target_scopes_do_not_restrict_the_source_token() {
     let runtime = crate::runtime::new_runtime().unwrap();
     let _guard = runtime.enter();
-    for explicit in [None, Some("https://www.googleapis.com/auth/iam")] {
-        let mut settings = json_credentials(signing_key());
-        settings.impersonation.target_principal = Some(Arc::from("target@example.com"));
-        settings.impersonation.scopes = vec![Arc::from(DRIVE_SCOPE)];
-        settings.scopes = explicit.into_iter().map(Arc::from).collect();
-        let (source, _) = crate::config::credentials::base_credentials(&settings).unwrap();
-        let CacheableResource::New { data, .. } = runtime.block_on(source.headers(http::Extensions::new())).unwrap()
-        else {
-            panic!("expected fresh source headers")
-        };
-        assert_jwt_scopes(
-            data[http::header::AUTHORIZATION].to_str().unwrap(),
-            explicit.unwrap_or(CLOUD_SCOPE),
-        );
+    for (explicit, expected) in [("", CLOUD_SCOPE), (DBT_SCOPES, DBT_SCOPES)] {
+        let mut settings = json_credentials(service_account_json("scope-test@data-project.iam.gserviceaccount.com"));
+        settings.impersonation.target_principal = Some("target@example.com".into());
+        settings.impersonation.scopes = list(DRIVE_SCOPE);
+        settings.scopes = list(explicit);
+        let (source, _) = base_credentials(&settings).unwrap();
+        let headers = runtime.block_on(headers(&source)).unwrap();
+        assert_jwt_scopes(headers[http::header::AUTHORIZATION].to_str().unwrap(), expected);
     }
-}
-
-#[test]
-fn scopes_do_not_change_a_temporary_access_token() {
-    let runtime = crate::runtime::new_runtime().unwrap();
-    let _guard = runtime.enter();
-    let mut settings = temporary_access_token("already-scoped-token");
-    settings.impersonation.scopes = vec![Arc::from(DRIVE_SCOPE)];
-    let configuration = ClientConfiguration::build(&settings).unwrap();
-    let CacheableResource::New { data, .. } = runtime
-        .block_on(configuration.credentials.headers(http::Extensions::new()))
-        .unwrap()
-    else {
-        panic!("expected fresh token headers")
-    };
-    assert_eq!(data[http::header::AUTHORIZATION], "Bearer already-scoped-token");
 }

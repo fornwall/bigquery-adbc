@@ -1,10 +1,10 @@
 //! Where Application Default Credentials are looked for.
 
-use google_cloud_auth::credentials::CacheableResource;
 use serde_json::json;
 
 use super::*;
 use crate::config::document::application_default_credentials;
+use crate::test_support::credentials::headers;
 use crate::test_support::http::{capture_requests_until_stopped, ok};
 
 /// Set in a child process, to what its case expects.
@@ -24,15 +24,13 @@ fn discover() -> String {
         Ok((credentials, None)) => credentials,
         Err(error) => return error.message,
     };
-    match runtime.block_on(credentials.headers(http::Extensions::new())) {
-        Ok(CacheableResource::New { data, .. }) => format!(
-            "{:?} for {:?} in {}",
-            data[http::header::AUTHORIZATION].to_str().unwrap(),
-            data.get("x-goog-user-project"),
-            runtime.block_on(credentials.universe_domain()).unwrap_or_default()
-        ),
-        other => format!("{other:?}"),
-    }
+    let headers = runtime.block_on(headers(&credentials)).unwrap();
+    format!(
+        "{:?} for {:?} in {}",
+        headers[http::header::AUTHORIZATION].to_str().unwrap(),
+        headers["x-goog-user-project"].to_str().unwrap(),
+        runtime.block_on(credentials.universe_domain()).unwrap()
+    )
 }
 
 /// A source that is there but cannot be used is an error, since the next one could be another
@@ -45,8 +43,12 @@ fn adc_comes_from_the_first_source_there_is() {
         assert!(found.contains(&expected), "expected {expected:?}, found {found:?}");
         return;
     }
-    let from_metadata_server = r#""Bearer metadata-token" for Some("quota-project") in "apis.example""#;
-    let (home_variable, gcloud_directory) = GCLOUD_HOME;
+    let from_metadata_server = r#""Bearer metadata-token" for "quota-project" in "apis.example""#;
+    let (home_variable, gcloud_directory) = if cfg!(windows) {
+        ("APPDATA", "gcloud")
+    } else {
+        ("HOME", ".config/gcloud")
+    };
     let root = std::env::temp_dir().join(format!("bigquery-adbc-discovery-{}", std::process::id()));
     let gcloud_file = |home: &str| {
         let directory = root.join(home).join(gcloud_directory);
@@ -85,34 +87,18 @@ fn adc_comes_from_the_first_source_there_is() {
     let token = json!({"access_token": "metadata-token", "expires_in": 3600, "token_type": "Bearer"});
     let answers = vec![[ok(token), ok(json!("apis.example"))]; cases.len()];
     let (metadata_server, requests) = capture_requests_until_stopped(answers.concat());
-    let outputs: Vec<_> = cases
-        .iter()
-        .map(|(home, variable, expected)| {
-            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    for (home, variable, expected) in cases {
+        run_in_child("discovery::adc_comes_from_the_first_source_there_is", |child| {
             child
-                .args([
-                    "--exact",
-                    "config::tests::discovery::adc_comes_from_the_first_source_there_is",
-                ])
                 .env(EXPECTED, expected)
                 .env(home_variable, root.join(home))
                 .env("GCE_METADATA_HOST", metadata_server.trim_start_matches("http://"))
                 .env("GOOGLE_CLOUD_QUOTA_PROJECT", "quota-project")
-                .env_remove("GOOGLE_APPLICATION_CREDENTIALS")
                 .envs(variable.map(|path| ("GOOGLE_APPLICATION_CREDENTIALS", path)));
-            child.output().unwrap()
-        })
-        .collect();
-    let requests = requests.stop();
-    std::fs::remove_dir_all(&root).unwrap();
-    for (case, output) in cases.iter().zip(outputs) {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && stdout.contains("1 passed"),
-            "{case:?}: {stdout}{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        });
     }
+    std::fs::remove_dir_all(&root).unwrap();
+    let requests = requests.stop();
     let paths: Vec<_> = requests.iter().map(|request| request.path()).collect();
     let token = "/computeMetadata/v1/instance/service-accounts/default/token?scopes=scope-one%2Cscope-two";
     let universe = "/computeMetadata/v1/universe/universe-domain";
