@@ -1,271 +1,66 @@
 use std::sync::Arc;
 
 use adbc_core::error::Status;
+use arrow_array::StringArray;
 use arrow_array::cast::AsArray as _;
-use arrow_array::types::{Float64Type, IntervalMonthDayNanoType};
-use arrow_array::{
-    Array as _, ArrayRef, Date32Array, Float32Array, IntervalMonthDayNanoArray, LargeStringArray, StringArray,
-};
-use arrow_buffer::{Buffer, IntervalMonthDayNano};
-use arrow_schema::{DataType, Field, IntervalUnit, Schema};
+use arrow_buffer::Buffer;
 
 use super::*;
-use crate::arrow_ipc_bigquery::reader::{decode_record_batch_message, decode_schema};
-use crate::test_support::errors::assert_message;
+use crate::arrow_ipc_bigquery::reader::decode_record_batch_message;
 
-/// An encoder with explicit budgets and a fresh Arrow IPC stream state.
-fn limited_encoder(schema: SchemaRef, target: usize, max: usize) -> ChunkEncoder {
-    ChunkEncoder {
-        schema,
-        target_batch_bytes: target,
-        max_batch_bytes: max,
-        last_chunk: None,
-    }
+fn encoder_and_batch(values: Vec<String>, max_chunk_bytes: usize) -> (ChunkEncoder, RecordBatch) {
+    let batch = RecordBatch::try_from_iter([("value", Arc::new(StringArray::from(values)) as _)]).unwrap();
+    let mut encoder = ChunkEncoder::new(batch.schema()).unwrap();
+    encoder.max_chunk_bytes = max_chunk_bytes;
+    (encoder, batch)
 }
 
+/// The limit is small enough for the metadata of a message to matter, which only its plan knows, and
+/// the size of the rows jumps, so that the last chunk suggests far too many of them.
 #[test]
-fn encoded_chunks_release_their_normalized_window() {
-    let input = RecordBatch::try_from_iter([(
-        "value",
-        Arc::new(Float32Array::from(vec![1.25; 1024 * 1024])) as ArrayRef,
-    )])
-    .unwrap();
-    let normalized = Arc::new(crate::ingest::schema::normalize_schema(&input.schema()).unwrap());
-    for reject in [false, true] {
-        let (mut encoder, _) = ChunkEncoder::new(normalized.clone()).unwrap();
-        let window = encoder.window(&input, 0, 0, encoder.target_batch_bytes).unwrap();
-        let observer = window.column(0).to_data().buffers()[0].clone();
-        assert_eq!(observer.capacity(), 8 * 1024 * 1024);
-        assert!(observer.strong_count() > 1);
-        if reject {
-            encoder.target_batch_bytes = 0;
-            encoder.max_batch_bytes = 0;
-        }
-
-        let chunk = encoder.encode(window, 0);
-        assert_eq!(
-            observer.strong_count(),
-            1,
-            "only the observer may retain the normalization buffer after encoding"
+fn chunks_have_every_row_once_and_fit_a_request() {
+    const LIMIT: usize = 4_000;
+    let values: Vec<_> = (0..2_000)
+        .map(|row| format!("{row}{}", "x".repeat(if row < 1_000 { 0 } else { row % 300 })))
+        .collect();
+    let (mut encoder, batch) = encoder_and_batch(values.clone(), LIMIT);
+    let (mut decoded, mut sizes) = (Vec::new(), Vec::new());
+    while decoded.len() < batch.num_rows() {
+        let offset = decoded.len();
+        let (chunk, rows) = encoder.encode(&batch, offset, offset, CHUNK_TARGET_BYTES).unwrap();
+        sizes.push(chunk.len());
+        let chunk = decode_record_batch_message(&Buffer::from(chunk), batch.schema()).unwrap();
+        assert_eq!(chunk.num_rows(), rows);
+        decoded.extend(
+            chunk
+                .column(0)
+                .as_string::<i32>()
+                .iter()
+                .map(|value| value.unwrap().to_owned()),
         );
-        if reject {
-            assert_eq!(chunk.unwrap_err().status, Status::InvalidArguments);
-            continue;
-        }
-        let chunk = chunk.unwrap();
-        let decoded = decode_record_batch_message(&Buffer::from(chunk.batch), normalized.clone()).unwrap();
-        assert_eq!(decoded.num_rows(), input.num_rows());
-        assert_eq!(chunk.row_count, input.num_rows());
-        let values = decoded.column(0).as_primitive::<Float64Type>();
-        assert!(values.iter().all(|value| value == Some(1.25)));
     }
-}
-
-/// A reader that changes its schema mid-stream is unfixable without knowing which schema arrived.
-#[test]
-fn a_batch_with_a_foreign_schema_reports_both_schemas() {
-    let bound = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
-    let batch = RecordBatch::try_new(
-        Arc::new(Schema::new(vec![Field::new("id", DataType::Utf8, false)])),
-        vec![Arc::new(StringArray::from(vec!["1"])) as ArrayRef],
-    )
-    .unwrap();
-
-    let error = read_batch(Ok(batch), &bound).unwrap_err();
-    assert_eq!(error.status, Status::InvalidData);
-    assert!(
-        error
-            .message
-            .starts_with("BigQuery ingest input changed schema mid-stream: expected "),
-        "{}",
-        error.message
-    );
-    assert_message(&error, &["Int64", "Utf8"]);
+    assert_eq!(decoded, values);
+    assert!(sizes.iter().all(|&size| size <= LIMIT), "{sizes:?}");
+    assert!(sizes.iter().sum::<usize>() > sizes.len() * LIMIT / 2, "{sizes:?}");
 }
 
 #[test]
-fn batches_are_split_by_size_without_losing_rows() {
-    let values = (0..8)
-        .map(|index| format!("{index}:{}", "x".repeat(4096)))
-        .collect::<Vec<_>>();
-    // A month-day-nano interval column proves the standalone IPC messages carry non-trivial Arrow
-    // layouts through the split, not just variable-length strings.
-    let intervals = (0..8)
-        .map(|index| IntervalMonthDayNano::new(2 - index, 3 - index, 14_706_000 - i64::from(index) * 4_000_000))
-        .collect::<Vec<_>>();
-    let schema = Arc::new(Schema::new(vec![
-        Field::new("value", DataType::Utf8, false),
-        Field::new("interval", DataType::Interval(IntervalUnit::MonthDayNano), false),
-    ]));
-    let batch = RecordBatch::try_new(
-        schema.clone(),
-        vec![
-            Arc::new(StringArray::from(values.clone())),
-            Arc::new(IntervalMonthDayNanoArray::from(intervals.clone())),
-        ],
-    )
-    .unwrap();
-    let one_row_size = limited_encoder(schema.clone(), usize::MAX, usize::MAX)
-        .encode(batch.slice(0, 1), 0)
-        .unwrap()
-        .batch
-        .len();
-    let target_size = one_row_size + 1;
+fn a_row_may_exceed_the_target_but_not_the_request() {
+    let (mut encoder, batch) = encoder_and_batch(vec!["x".repeat(4_096)], usize::MAX);
+    let (chunk, _) = encoder.encode(&batch, 0, 7, 1).unwrap();
+    encoder.max_chunk_bytes = chunk.len();
+    assert_eq!(encoder.encode(&batch, 0, 7, 1).unwrap(), (chunk.clone(), 1));
 
-    let (mut encoder, arrow_schema) = ChunkEncoder::new(schema).unwrap();
-    encoder.target_batch_bytes = target_size;
-    encoder.max_batch_bytes = target_size;
-    let schema_bytes = arrow_schema.to_vec();
-    let mut chunks = Vec::new();
-    let mut offset = 0;
-    assert!(window_rows(&batch, &batch.schema(), 0, batch.num_rows(), target_size) < batch.num_rows());
-    // Start with the whole skewed candidate: the encoder must shrink it without
-    // materializing the oversized framed payload it discards.
-    let mut window = batch.clone();
-    RECORD_BATCH_SERIALIZATIONS.with(|count| count.set(0));
-    REJECTED_CANDIDATE_BYTES.with(|bytes| bytes.set(0));
-    loop {
-        let chunk = encoder.encode(window, offset).unwrap();
-        offset += chunk.row_count;
-        chunks.push(chunk);
-        if offset == batch.num_rows() {
-            break;
-        }
-        window = encoder.window(&batch, offset, offset, target_size).unwrap();
-    }
-
-    assert!(chunks.len() > 1);
-    RECORD_BATCH_SERIALIZATIONS.with(|count| assert_eq!(count.get(), chunks.len()));
-    REJECTED_CANDIDATE_BYTES.with(|bytes| {
-        assert!(
-            bytes.get() > target_size,
-            "at least one oversized candidate must be rejected before materialization"
-        );
-    });
-    assert_eq!(
-        chunks.iter().map(|chunk| chunk.row_count).sum::<usize>(),
-        batch.num_rows()
-    );
-    assert!(chunks.iter().all(|chunk| chunk.batch.len() <= target_size));
-
-    let decoded_schema = decode_schema(&schema_bytes).unwrap();
-    let mut round_trip_values = Vec::new();
-    let mut round_trip_intervals = Vec::new();
-    for chunk in chunks {
-        let batch = decode_record_batch_message(&Buffer::from(chunk.batch), Arc::clone(&decoded_schema)).unwrap();
-        let values = batch.column(0).as_string::<i32>();
-        round_trip_values.extend(values.iter().map(|value| value.unwrap().to_owned()));
-        let intervals = batch.column(1).as_primitive::<IntervalMonthDayNanoType>();
-        round_trip_intervals.extend(intervals.iter().map(Option::unwrap));
-    }
-    assert_eq!(round_trip_values, values);
-    assert_eq!(round_trip_intervals, intervals);
-}
-
-#[test]
-fn one_row_may_exceed_the_target_but_not_the_limit() {
-    let schema = Arc::new(Schema::new(vec![Field::new("value", DataType::Utf8, false)]));
-    let batch = RecordBatch::try_new(
-        schema.clone(),
-        vec![Arc::new(StringArray::from(vec!["x".repeat(4096)]))],
-    )
-    .unwrap();
-    let encode =
-        |target_size, max_size| limited_encoder(schema.clone(), target_size, max_size).encode(batch.clone(), 0);
-    let serialized_size = encode(usize::MAX, usize::MAX).unwrap().batch.len();
-    let chunk = encode(serialized_size - 1, serialized_size).unwrap();
-    assert_eq!(chunk.row_count, 1);
-    assert_eq!(chunk.batch.len(), serialized_size);
-
-    let mut rejected_encoder = limited_encoder(schema.clone(), serialized_size - 1, serialized_size - 1);
-    let error = rejected_encoder.encode(batch, 0).unwrap_err();
-    assert_eq!(error.status, Status::InvalidArguments);
-    assert_eq!(
-        error.message,
-        format!(
-            "BigQuery ingest input row 0 serializes to {serialized_size} bytes, \
-             more than the {} bytes of row data an AppendRows request can carry; shorten its \
-             STRING or BYTES values, or split them across rows",
-            serialized_size - 1
-        )
-    );
-}
-
-#[test]
-fn append_sizes_leave_room_for_the_schema() {
-    let payload_room = APPEND_ROWS_REQUEST_LIMIT_BYTES - APPEND_ROWS_REQUEST_ENVELOPE_BYTES;
-    assert_eq!(
-        append_batch_size_limits(0).unwrap(),
-        (APPEND_ROWS_TARGET_BATCH_BYTES, payload_room)
-    );
-    let remaining = APPEND_ROWS_TARGET_BATCH_BYTES / 2;
-    let schema_size = payload_room - remaining;
-    assert_eq!(append_batch_size_limits(schema_size).unwrap(), (remaining, remaining));
-    let refused = append_batch_size_limits(payload_room).unwrap_err();
+    encoder.max_chunk_bytes = chunk.len() - 1;
+    let refused = encoder.encode(&batch, 0, 7, 1).unwrap_err();
     assert_eq!(refused.status, Status::InvalidArguments);
     assert_eq!(
         refused.message,
         format!(
-            "BigQuery ingest Arrow schema serializes to {payload_room} bytes, leaving no room for \
-             rows in a 10000000-byte AppendRows request; ingest fewer columns, or shorten column \
-             names and field metadata"
-        )
-    );
-}
-
-/// A large input batch is normalized one request-sized window at a time, never whole: a
-/// `LargeUtf8` column over 2 GiB in one batch (pandas 3 and Polars produce them) would not fit the
-/// 32-bit offsets of its normalized `Utf8` form, and a whole-batch copy would double the memory
-/// an ingest needs. A rejection in a later window still names the row of the input batch.
-#[test]
-fn a_large_batch_is_normalized_in_windows() {
-    const ROWS: usize = 20_000;
-    const BAD_ROW: usize = 15_000;
-    let label = "x".repeat(100);
-    let input = RecordBatch::try_from_iter([
-        (
-            "label",
-            Arc::new(LargeStringArray::from_iter_values((0..ROWS).map(|_| &label))) as ArrayRef,
-        ),
-        (
-            "day",
-            Arc::new(Date32Array::from_iter_values(
-                (0..ROWS).map(|row| if row == BAD_ROW { 3_000_000 } else { 19_000 }),
-            )) as ArrayRef,
-        ),
-    ])
-    .unwrap();
-    let normalized = Arc::new(Schema::new(vec![
-        Field::new("label", DataType::Utf8, false),
-        Field::new("day", DataType::Date32, false),
-    ]));
-    let target = 100_000;
-    let mut encoder = limited_encoder(normalized, target, 2 * target);
-
-    let mut offset = 0;
-    let mut windows = 0;
-    let failure = loop {
-        let window = match encoder.window(&input, offset, offset, target) {
-            Ok(window) => window,
-            Err(failure) => break failure,
-        };
-        let labels = window.column(0).as_string::<i32>();
-        assert!(
-            labels.value_data().len() <= 2 * target,
-            "a window addressed {} bytes of labels",
-            labels.value_data().len()
-        );
-        offset += encoder.encode(window, offset).unwrap().row_count;
-        windows += 1;
-    };
-    assert!(windows > 10, "only {windows} windows preceded the rejection");
-    assert!(offset <= BAD_ROW);
-    assert_eq!(failure.status, Status::InvalidData);
-    assert_eq!(
-        failure.message,
-        format!(
-            "BigQuery ingest field \"day\" holds a value at row {BAD_ROW} outside BigQuery's calendar, \
-             years 1 to 9999"
+            "BigQuery ingest input row 7 serializes to {} bytes, more than the {} bytes of row data an AppendRows \
+             request can carry; shorten its STRING or BYTES values, or split them across rows",
+            chunk.len(),
+            chunk.len() - 1
         )
     );
 }

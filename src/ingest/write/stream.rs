@@ -1,4 +1,4 @@
-//! One pending write stream: its creation, its pipelined appends and their replay.
+//! One pending write stream, from its creation to its commit.
 //!
 //! Every append carries its offset in the stream, so one whose outcome is unknown is sent again:
 //! BigQuery refuses the copy if the first landed. An `AppendRows` call ends with its first failure,
@@ -7,15 +7,19 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use adbc_core::error::{Error, Result};
+use adbc_core::error::{Error, Result, Status};
 use bytes::Bytes;
 use google_cloud_gax::error::rpc::Code;
 
 use crate::cancellation::Operation;
 use crate::diag::diag;
-use crate::error::{driver_defect, invalid_data, rpc_error, summarize_errors};
+use crate::error::{
+    driver_defect, error, invalid_data, rpc_error, storage_error_status, summarize_errors, with_remedy,
+};
 use crate::rest::retry::Schedule;
-use crate::storage_api::{AppendRowsResponse, Appends, Retries, RowError, RpcError, StorageClient, retrying};
+use crate::storage_api::{
+    AppendRowsResponse, Appends, Retries, RowError, RpcError, StorageClient, StorageError, retrying,
+};
 
 /// How much may be unacknowledged at once. Every append keeps its batch until it is acknowledged,
 /// so the bytes bound memory (three full requests); the count lets small appends overlap their
@@ -47,13 +51,23 @@ enum AppendError {
     Rows(Vec<RowError>),
 }
 
-pub(super) struct PendingStream<'a> {
+/// A commit that did not succeed.
+pub(in crate::ingest) struct CommitFailure {
+    pub(in crate::ingest) error: Error,
+    /// The commit ended without BigQuery's verdict, so every row may be committed. A caller must
+    /// then not suggest writing the rows again.
+    pub(in crate::ingest) outcome_unknown: bool,
+}
+
+pub(in crate::ingest) struct PendingStream<'a> {
     client: StorageClient,
     operation: &'a Operation,
     table_path: &'a str,
     /// The IPC schema message its batches follow.
     schema: Bytes,
     name: String,
+    /// The rows appended, which is also the offset of the next one.
+    rows: usize,
     /// The open call. Failures close it, and the next answer awaited opens another.
     call: Option<Appends>,
     /// In stream order, which is also the order BigQuery answers in.
@@ -66,14 +80,12 @@ pub(super) struct PendingStream<'a> {
 }
 
 impl<'a> PendingStream<'a> {
-    /// Creates a pending stream in the table and appends `first` at offset zero, waiting for a new
-    /// table to become visible.
-    pub(super) async fn open(
+    /// Creates a pending stream, waiting for a new table to become visible.
+    pub(super) async fn create(
         client: StorageClient,
         operation: &'a Operation,
         table_path: &'a str,
         schema: Bytes,
-        first: Bytes,
     ) -> Result<Self> {
         let mut visibility_waits = 0;
         let name = loop {
@@ -91,60 +103,143 @@ impl<'a> PendingStream<'a> {
                 }
             }
         };
-        let mut stream = Self {
+        Ok(Self {
             client,
             operation,
             table_path,
             schema,
             name,
+            rows: 0,
             call: None,
             unacknowledged: VecDeque::new(),
             unacknowledged_bytes: 0,
             sent: 0,
             visibility_waits,
-        };
-        stream.append(first, 0).await?;
-        match stream.flush().await {
-            Ok(()) => Ok(stream),
-            Err(failure) => {
-                stream.abandon().await;
-                Err(failure)
-            }
-        }
+        })
     }
 
-    pub(super) fn name(&self) -> &str {
-        &self.name
+    pub(super) fn rows(&self) -> usize {
+        self.rows
     }
 
-    /// Queues rows at `offset`, after waiting for room among the unacknowledged appends.
-    pub(super) async fn append(&mut self, batch: Bytes, offset: i64) -> Result<()> {
+    /// The rows as BigQuery counts them. No ingest lives to send `i64::MAX` of them.
+    fn offset(&self) -> i64 {
+        i64::try_from(self.rows).expect("an ingest's rows fit a stream offset")
+    }
+
+    /// Queues a chunk of `rows` rows, after waiting for room among the unacknowledged appends. The
+    /// first one is awaited, since a new table can still be invisible to appends.
+    pub(super) async fn append(&mut self, batch: Bytes, rows: usize) -> Result<()> {
         while !pipeline_has_room(self.unacknowledged.len(), self.unacknowledged_bytes, batch.len()) {
             self.acknowledge_oldest().await?;
         }
+        let offset = self.offset();
         self.unacknowledged_bytes += batch.len();
         self.unacknowledged.push_back(Append {
             offset,
             batch,
             replayed: false,
         });
+        self.rows += rows;
         self.send_queued();
+        if offset == 0 {
+            self.flush().await?;
+        }
         Ok(())
     }
 
     /// Waits until every append is acknowledged.
-    pub(super) async fn flush(&mut self) -> Result<()> {
+    async fn flush(&mut self) -> Result<()> {
         while !self.unacknowledged.is_empty() {
             self.acknowledge_oldest().await?;
         }
         Ok(())
     }
 
-    /// Finalizes a stream whose ingest failed, as far as possible: BigQuery bills its rows until it
-    /// expires. Unanswered appends are dropped rather than awaited.
+    /// Finalizes the stream once every append is acknowledged, and checks that it holds the rows
+    /// appended to it. It needs no cleanup from here on if it is not committed: BigQuery expires it.
+    pub(super) async fn finalize(&mut self) -> Result<()> {
+        self.flush().await?;
+        self.call = None;
+        let (stream, table_path, total_rows) = (&self.name, self.table_path, self.offset());
+        let finalizing = retrying(|| self.client.finalize_write_stream(stream), Retries::again);
+        let finalized = self.operation.wait(finalizing).await?.map_err(|source| {
+            let context = format!("failed to finalize BigQuery ingest stream {stream} for {table_path}");
+            rpc_error(&context, &source)
+        })?;
+        // The last chance to stop a `replace`, which empties its table next.
+        self.operation.check()?;
+        if finalized != total_rows {
+            return Err(invalid_data(format!(
+                "BigQuery finalized ingest stream {stream} for {table_path} with {finalized} rows, but \
+                 {total_rows} were appended; no rows were committed, so the ingest can be retried"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Finalizes the stream of a failed ingest, as far as possible: BigQuery bills its rows until it
+    /// expires. Unanswered appends are dropped rather than awaited. Finalizing twice does no harm.
     pub(super) async fn abandon(mut self) {
         self.call = None;
         let _ = tokio::time::timeout(ABANDON_TIMEOUT, self.client.finalize_write_stream(&self.name)).await;
+    }
+
+    /// Commits all rows of the finalized stream atomically and returns their count.
+    ///
+    /// Callers check cancellation before entering. A call under way is not raced against it:
+    /// reporting a commit that landed as cancelled could make a caller retry and duplicate rows. A
+    /// cancel of `operation` only keeps a call without a verdict from being repeated.
+    pub(in crate::ingest) async fn commit(&self, operation: &Operation) -> std::result::Result<i64, CommitFailure> {
+        let (stream, table_path, total_rows) = (&self.name, self.table_path, self.offset());
+        let unknown = |error| CommitFailure {
+            error,
+            outcome_unknown: true,
+        };
+        let check_first =
+            format!("whether its {total_rows} rows were committed is unknown; check {table_path} before retrying");
+        let mut repeated = false;
+        let response = retrying(
+            || self.client.commit_write_stream(table_path, stream),
+            async |retries, source| {
+                repeated = operation.wait(retries.again(source)).await.unwrap_or(false);
+                repeated
+            },
+        )
+        .await
+        .map_err(|source| {
+            let context = format!("failed to commit BigQuery ingest stream {stream} for {table_path}");
+            unknown(with_remedy(rpc_error(&context, &source), &check_first))
+        })?;
+        let Some(first) = response.stream_errors.first() else {
+            if response.commit_time.is_some() {
+                return Ok(total_rows);
+            }
+            let message = format!(
+                "BigQuery reported no commit time for ingest stream {stream} on {table_path}, so {check_first}"
+            );
+            return Err(unknown(error(message, Status::IO)));
+        };
+        // Only this ingest knows the stream, so an earlier attempt whose answer was lost landed.
+        let landed = |source: &StorageError| source.code() == "STREAM_ALREADY_COMMITTED";
+        if response.stream_errors.iter().all(landed) {
+            return Ok(total_rows);
+        }
+        // Cap the service-supplied list before crossing the FFI boundary.
+        let messages = summarize_errors(&mut response.stream_errors.iter().map(format_storage_error));
+        // An earlier attempt without a verdict can land even after this one was refused.
+        let outcome = if repeated {
+            format!("an earlier attempt ended without a verdict, so {check_first}")
+        } else {
+            format!("none of its {total_rows} rows were written, so the ingest can be retried")
+        };
+        Err(CommitFailure {
+            error: error(
+                format!("BigQuery refused to commit ingest stream {stream} for {table_path}: {messages}; {outcome}"),
+                storage_error_status(&first.code()).unwrap_or(Status::Unknown),
+            ),
+            outcome_unknown: repeated,
+        })
     }
 
     /// Sends the appends `call` has not, if it is open.
@@ -293,6 +388,14 @@ fn append_failure(table_path: &str, source: &AppendError, offset: i64) -> Error 
             if rows.len() == 1 { "row" } else { "rows" },
             summarize_errors(&mut rows.iter().map(|row| format_row_error(row, offset))),
         )),
+    }
+}
+
+fn format_storage_error(source: &StorageError) -> String {
+    if source.entity.is_empty() {
+        format!("{}: {}", source.code(), source.error_message)
+    } else {
+        format!("{} on {}: {}", source.code(), source.entity, source.error_message)
     }
 }
 

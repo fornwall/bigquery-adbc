@@ -4,55 +4,83 @@ use std::time::Duration;
 
 use adbc_core::CancelHandle as _;
 use adbc_core::error::Status;
-use arrow_array::{Int64Array, RecordBatch};
-use arrow_schema::{DataType, Field, Schema};
+use arrow_array::{Int64Array, RecordBatch, RecordBatchIterator};
 use tokio::time::{Instant, advance};
 
 use super::*;
 use crate::cancellation::{Cancellation, OperationCancelHandle};
 use crate::clients::ClientState;
-use crate::runtime::SharedRuntime;
+use crate::ingest::write::{ChunkEncoder, upload};
+use crate::runtime::{SharedRuntime, new_runtime};
 use crate::storage_api::{APPEND_TIMEOUT, RETRY_TIME, Status as RpcStatus};
-use crate::test_support::grpc::{Gate, MockPlan, NOT_FOUND, StorageMock, UNAVAILABLE, ipc_messages};
+use crate::test_support::block_on_paused_clock;
+use crate::test_support::grpc::{Gate, MockPlan, NOT_FOUND, StorageMock, UNAVAILABLE};
 
 const TABLE: &str = "projects/p/datasets/d/tables/t";
 
-/// A serialized schema and a one-row batch that follows it.
-fn one_row() -> (Bytes, Bytes) {
-    let schema = Arc::new(Schema::new(vec![Field::new("n", DataType::Int64, false)]));
-    let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(vec![1]))]).unwrap();
-    let (schema, mut batches) = ipc_messages(&schema, &[batch]);
-    (schema.into(), batches.remove(0).into())
+/// A mock that follows `plan`, a client of it, and what cancels the operations of a statement.
+fn mock(plan: MockPlan) -> (SharedRuntime, StorageMock, StorageClient, Arc<Cancellation>) {
+    let runtime = new_runtime().unwrap();
+    let mock = StorageMock::start(&runtime, plan);
+    let clients = ClientState::for_test_storage_at(mock.endpoint());
+    let client = runtime.block_on(clients.write_client(&runtime)).unwrap();
+    let cancellation = Cancellation::new(runtime.clone(), clients, "statement");
+    (runtime, mock, client, cancellation)
 }
 
-/// A client of `mock`, and an operation to run it under.
-fn client(runtime: &SharedRuntime, mock: &StorageMock) -> (StorageClient, Arc<Cancellation>) {
-    let clients = ClientState::for_test_storage_at(mock.endpoint());
-    let client = runtime.block_on(clients.write_client(runtime)).unwrap();
-    (client, Cancellation::new(runtime.clone(), clients, "statement"))
+fn one_row() -> (ChunkEncoder, RecordBatch) {
+    let batch = RecordBatch::try_from_iter([("n", Arc::new(Int64Array::from(vec![1])) as _)]).unwrap();
+    (ChunkEncoder::new(batch.schema()).unwrap(), batch)
+}
+
+/// Appends one row to a new stream in `table` and finalizes it.
+async fn upload_one_row<'a>(
+    client: StorageClient,
+    operation: &'a Operation,
+    table: &'a str,
+) -> Result<PendingStream<'a>> {
+    let (encoder, batch) = one_row();
+    let rest = Box::new(RecordBatchIterator::new([], batch.schema()));
+    upload(client, operation, table, encoder, batch, rest).await
+}
+
+/// Lets `milliseconds` pass for the mock while the clock of the driver stands still.
+async fn passing(milliseconds: u32) {
+    for _ in 0..milliseconds {
+        std::thread::sleep(Duration::from_millis(1));
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Moves the paused clock by `pace` in each real millisecond.
+async fn passing_time(pace: &Cell<Duration>) {
+    loop {
+        std::thread::sleep(Duration::from_millis(1));
+        advance(pace.get()).await;
+    }
 }
 
 /// BigQuery table names may contain spaces and Unicode letters, which a header value may not, so
 /// every call percent-encodes the name that routes it.
 #[test]
 fn calls_for_a_table_with_a_non_ascii_name_are_routed() {
-    let runtime = crate::runtime::new_runtime().unwrap();
-    let mock = StorageMock::start(&runtime, MockPlan::default());
-    let (client, cancellation) = client(&runtime, &mock);
+    let (runtime, mock, client, cancellation) = mock(MockPlan::default());
     let operation = cancellation.begin();
-    let (schema, batch) = one_row();
     let table = "projects/p/datasets/d/tables/naïve table";
-    let stream = runtime
-        .block_on(PendingStream::open(client, &operation, table, schema, batch))
-        .ok()
-        .unwrap();
-    assert_eq!(stream.name(), format!("{table}/streams/mock"));
-    let encoded = "projects%2Fp%2Fdatasets%2Fd%2Ftables%2Fna%C3%AFve%20table";
+    let committed = runtime.block_on(async {
+        let stream = upload_one_row(client, &operation, table).await.ok().unwrap();
+        stream.commit(&operation).await.ok().unwrap()
+    });
+    assert_eq!(committed, 1);
+    let table = "projects%2Fp%2Fdatasets%2Fd%2Ftables%2Fna%C3%AFve%20table";
+    let stream = format!("{table}%2Fstreams%2Fmock");
     assert_eq!(
         mock.routing(),
         [
-            format!("parent={encoded}"),
-            format!("write_stream={encoded}%2Fstreams%2Fmock")
+            format!("parent={table}"),
+            format!("write_stream={stream}"),
+            format!("name={stream}"),
+            format!("parent={table}"),
         ]
     );
 }
@@ -61,20 +89,14 @@ fn calls_for_a_table_with_a_non_ascii_name_are_routed() {
 /// the same stream again, and a cancel while it waits for an answer finalizes that stream.
 #[test]
 fn a_cancelled_first_append_finalizes_its_stream() {
-    let runtime = crate::runtime::new_runtime().unwrap();
     let gate = Gate::default();
-    let mock = StorageMock::start(
-        &runtime,
-        MockPlan {
-            create_refusals: vec![NOT_FOUND],
-            reject_at: Some((0, NOT_FOUND)),
-            append_gate: Some((0, gate.clone())),
-            ..MockPlan::default()
-        },
-    );
-    let (client, cancellation) = client(&runtime, &mock);
+    let (runtime, mock, client, cancellation) = mock(MockPlan {
+        create_refusals: vec![NOT_FOUND],
+        reject_at: Some((0, NOT_FOUND)),
+        append_gate: Some((0, gate.clone())),
+        ..MockPlan::default()
+    });
     let operation = cancellation.begin();
-    let (schema, batch) = one_row();
     let outcome = runtime.block_on(async {
         let cancelling = async {
             gate.0.notified().await;
@@ -83,10 +105,10 @@ fn a_cancelled_first_append_finalizes_its_stream() {
             gate.0.notified().await;
             OperationCancelHandle(cancellation).try_cancel().unwrap();
         };
-        let opening = PendingStream::open(client, &operation, TABLE, schema, batch);
-        tokio::time::timeout(Duration::from_secs(15), async { tokio::join!(opening, cancelling).0 })
-            .await
-            .expect("the cancelled open did not finish")
+        let uploading = upload_one_row(client, &operation, TABLE);
+        let both = async { tokio::join!(uploading, cancelling).0 };
+        let outcome = tokio::time::timeout(Duration::from_secs(15), both).await;
+        outcome.expect("the cancelled upload did not finish")
     });
     assert_eq!(outcome.err().unwrap().status, Status::Cancelled);
     assert_eq!(mock.write_calls(), (2, 2));
@@ -94,32 +116,50 @@ fn a_cancelled_first_append_finalizes_its_stream() {
     assert!(!mock.finalized().1);
 }
 
+/// Appends are not awaited while the pipeline has room, so the upload itself has to notice a cancel, or
+/// it would read an endless source for ever.
+#[test]
+fn a_cancel_stops_reading_the_source() {
+    let (runtime, mock, client, cancellation) = mock(MockPlan::default());
+    let operation = cancellation.begin();
+    let (encoder, batch) = one_row();
+    let (schema, first) = (batch.schema(), batch.clone());
+    let source = (1..100).map(move |read| {
+        assert_eq!(read, 1, "the source was read after the cancel");
+        OperationCancelHandle(cancellation.clone()).try_cancel().unwrap();
+        Ok(batch.clone())
+    });
+    let rest = Box::new(RecordBatchIterator::new(source, schema));
+    let outcome = runtime.block_on(upload(client, &operation, TABLE, encoder, first, rest));
+    assert_eq!(outcome.err().unwrap().status, Status::Cancelled);
+    assert_eq!(mock.finalized(), (Some(1), false));
+}
+
 /// An outage may last a minute, and another one may follow once rows were acknowledged.
 #[test]
 fn an_append_is_retried_for_a_minute() {
-    let runtime = crate::runtime::new_runtime().unwrap();
     let outages = [vec![(0, UNAVAILABLE), (1, UNAVAILABLE)], vec![(2, UNAVAILABLE); 500]];
-    let plan = MockPlan {
+    let (_runtime, mock, client, cancellation) = mock(MockPlan {
         append_refusals: outages.concat(),
         ..MockPlan::default()
-    };
-    let mock = StorageMock::start(&runtime, plan);
-    let (client, cancellation) = client(&runtime, &mock);
-    crate::test_support::block_on_paused_clock(async {
+    });
+    block_on_paused_clock(async {
         // Slow enough for the mock, which keeps real time, to answer long before a limit.
         let pace = Cell::new(Duration::from_millis(10));
         let operation = cancellation.begin();
-        let (schema, batch) = one_row();
+        let (mut encoder, batch) = one_row();
+        let (chunk, rows) = encoder.encode(&batch, 0, 0, 1).unwrap();
         let appending = async {
-            let opening = PendingStream::open(client, &operation, TABLE, schema, batch.clone());
-            let mut stream = opening.await.ok().unwrap();
+            let creating = PendingStream::create(client, &operation, TABLE, encoder.schema_message);
+            let mut stream = creating.await.ok().unwrap();
+            stream.append(chunk.clone(), rows).await.unwrap();
             advance(RETRY_TIME).await;
-            stream.append(batch.clone(), 1).await.unwrap();
+            stream.append(chunk.clone(), rows).await.unwrap();
             stream.flush().await.unwrap();
 
             pace.set(Duration::from_millis(200));
             let started = Instant::now();
-            stream.append(batch, 2).await.unwrap();
+            stream.append(chunk, rows).await.unwrap();
             assert_eq!(stream.flush().await.unwrap_err().status, Status::IO);
             // The wait that would have ended too late lasts up to 4 s.
             assert!(started.elapsed() >= RETRY_TIME - Duration::from_secs(4));
@@ -134,25 +174,15 @@ fn an_append_is_retried_for_a_minute() {
 
 /// The clock stands still, so that only the cancel can end the wait for another attempt.
 #[test]
-fn a_cancel_ends_the_wait_to_repeat_an_append() {
-    let runtime = crate::runtime::new_runtime().unwrap();
-    let plan = MockPlan {
+fn a_cancel_ends_the_wait_for_another_attempt() {
+    let (_runtime, server, client, cancellation) = mock(MockPlan {
         append_refusals: vec![(0, UNAVAILABLE)],
         ..MockPlan::default()
-    };
-    let mock = StorageMock::start(&runtime, plan);
-    let (client, cancellation) = client(&runtime, &mock);
-    let outcome = crate::test_support::block_on_paused_clock(async {
+    });
+    let outcome = block_on_paused_clock(async {
         let operation = cancellation.begin();
-        let (schema, batch) = one_row();
-        let passing = async |milliseconds| {
-            for _ in 0..milliseconds {
-                std::thread::sleep(Duration::from_millis(1));
-                tokio::task::yield_now().await;
-            }
-        };
         let cancelling = async {
-            while mock.write_calls().1 == 0 {
+            while server.write_calls().1 == 0 {
                 passing(1).await;
             }
             // The refusal arrives, and the wait begins.
@@ -161,43 +191,50 @@ fn a_cancel_ends_the_wait_to_repeat_an_append() {
             passing(5_000).await;
         };
         tokio::select! {
-            outcome = PendingStream::open(client, &operation, TABLE, schema, batch) => outcome.map(drop),
+            outcome = upload_one_row(client, &operation, TABLE) => outcome.map(drop),
             () = cancelling => panic!("the append is still waiting"),
         }
     });
     assert_eq!(outcome.unwrap_err().status, Status::Cancelled);
-    assert_eq!((mock.write_calls(), mock.finalize_calls()), ((1, 1), 1));
-}
+    assert_eq!((server.write_calls(), server.finalize_calls()), ((1, 1), 1));
 
-/// Moves the paused clock by `pace` in each real millisecond.
-async fn passing_time(pace: &Cell<Duration>) {
-    loop {
-        std::thread::sleep(Duration::from_millis(1));
-        advance(pace.get()).await;
-    }
+    // The rows may be committed by the attempt that failed.
+    let (_runtime, mock, client, cancellation) = mock(MockPlan {
+        commit_failures: vec![UNAVAILABLE],
+        ..MockPlan::default()
+    });
+    let failure = block_on_paused_clock(async {
+        let operation = cancellation.begin();
+        let stream = upload_one_row(client, &operation, TABLE).await.ok().unwrap();
+        let cancelling = async {
+            while mock.commit_calls() == 0 {
+                passing(1).await;
+            }
+            OperationCancelHandle(cancellation.clone()).try_cancel().unwrap();
+            passing(5_000).await;
+        };
+        tokio::select! {
+            outcome = stream.commit(&operation) => outcome.err().unwrap(),
+            () = cancelling => panic!("the commit is still waiting"),
+        }
+    });
+    assert!(failure.outcome_unknown, "{}", failure.error);
+    assert_eq!(mock.commit_calls(), 1);
 }
 
 /// The time for another attempt starts with the failure: a call that stayed silent until its limit
 /// has used none of it.
 #[test]
 fn a_silent_append_is_sent_again() {
-    let runtime = crate::runtime::new_runtime().unwrap();
     let gate = Gate::default();
-    let plan = MockPlan {
+    let (_runtime, mock, client, cancellation) = mock(MockPlan {
         append_gate: Some((0, gate.clone())),
         ..MockPlan::default()
-    };
-    let mock = StorageMock::start(&runtime, plan);
-    let (client, cancellation) = client(&runtime, &mock);
-    crate::test_support::block_on_paused_clock(async {
+    });
+    block_on_paused_clock(async {
         let slow = Duration::from_millis(10);
         let pace = Cell::new(slow);
         let operation = cancellation.begin();
-        let (schema, batch) = one_row();
-        let opening = async {
-            let opening = PendingStream::open(client, &operation, TABLE, schema, batch);
-            assert!(opening.await.is_ok(), "the append was not sent again");
-        };
         let answering = async {
             gate.0.notified().await;
             pace.set(Duration::from_secs(1));
@@ -210,7 +247,9 @@ fn a_silent_append_is_sent_again() {
             std::future::pending::<()>().await;
         };
         tokio::select! {
-            () = opening => {}
+            outcome = upload_one_row(client, &operation, TABLE) => {
+                assert!(outcome.is_ok(), "the append was not sent again");
+            }
             () = answering => {}
             () = passing_time(&pace) => {}
         }

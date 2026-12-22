@@ -35,7 +35,7 @@ use schema::{
 };
 #[cfg(feature = "internals")]
 pub(crate) use write::encode_for_benchmark;
-use write::{CommitFailure, FirstBatch, check_append_schema, read_batch, write_batches};
+use write::{ChunkEncoder, CommitFailure, next_batch, upload};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct IngestOptions {
@@ -72,15 +72,12 @@ impl IngestContext<'_> {
 
 /// Checks the target, schema and ingest mode for `bigquery.query.dry_run`.
 /// Reads table metadata but preserves the bound stream, so row values are not validated.
-///
-/// The checks run in the ingest's order: a schema that leaves an AppendRows request no room for
-/// rows is refused before a `create` or `replace` reads its target, though an ingest of an empty
-/// stream, which sends no append, would not refuse it.
+/// The checks run in the ingest's order.
 pub(crate) fn validate_ingest(context: IngestContext<'_>, options: &IngestOptions, schema: &Schema) -> Result<()> {
     let target = Target::resolve(context, options)?;
     let settled = target.settle_schema(schema)?;
+    ChunkEncoder::new(settled.normalized_schema)?;
     context.write_client()?;
-    check_append_schema(settled.normalized_schema)?;
     if settled.plan.is_none() {
         target.plan(&settled.table_schema)?;
     }
@@ -95,22 +92,18 @@ pub(crate) fn execute_ingest(
     let target = Target::resolve(context, options)?;
     let input_schema = reader.schema();
     let settled = target.settle_schema(&input_schema)?;
-    // Build the client and check the first batch whole before CREATE or REPLACE can mutate the
-    // target. An append into an existing table changes nothing before its commit, so it checks each
-    // row once, as it is sent.
-    let check_first_rows = settled.plan != Some(TablePlan::Reuse);
-    let first = loop {
-        context.operation.check()?;
-        let Some(batch) = reader.next() else {
-            break None;
-        };
-        let batch = read_batch(batch, &input_schema)?;
-        if batch.num_rows() != 0 {
+    let mut encoder = ChunkEncoder::new(settled.normalized_schema)?;
+    let first = match next_batch(reader.as_mut(), &input_schema, context.operation)? {
+        Some(batch) => {
             let client = context.write_client()?;
-            let schema = settled.normalized_schema;
-            let first = FirstBatch::new(schema, batch, check_first_rows, context.operation)?;
-            break Some((client, first));
+            // Before CREATE or REPLACE changes the target. An append into an existing table changes
+            // nothing before its commit, so it checks each row once, as it is sent.
+            if settled.plan != Some(TablePlan::Reuse) {
+                encoder.check(&batch, context.operation)?;
+            }
+            Some((client, batch))
         }
+        None => None,
     };
     let table_schema = settled.table_schema;
     let plan = match settled.plan {
@@ -132,17 +125,8 @@ pub(crate) fn execute_ingest(
             }
             return Ok(None);
         };
-        let stream = context.execution.runtime.block_on(write_batches(
-            write_client,
-            &table_path,
-            input_schema,
-            first,
-            reader,
-            context.operation,
-        ))?;
-        // Check cancellation before Truncate removes the old rows.
-        context.operation.check()?;
-        Ok(Some(stream))
+        let uploading = upload(write_client, context.operation, &table_path, encoder, first, reader);
+        context.execution.runtime.block_on(uploading).map(Some)
     })();
     let stream = match staged {
         Ok(Some(stream)) => stream,
@@ -173,7 +157,7 @@ pub(crate) fn execute_ingest(
     context
         .execution
         .runtime
-        .block_on(stream.commit(&table_path, operation))
+        .block_on(stream.commit(operation))
         .map_err(|failure: CommitFailure| match plan {
             TablePlan::Truncate => with_remedy(failure.error, &format!("this replace had already emptied {table}")),
             TablePlan::Recreate => recreated(failure.error, table),

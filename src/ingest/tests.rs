@@ -13,7 +13,6 @@ use arrow_schema::{ArrowError, DataType, Field, Fields, Schema, SchemaRef, TimeU
 use serde_json::{Value as JsonValue, json};
 use tokio::sync::Notify;
 
-use super::write::{FirstBatch, NORMALIZED_ROWS, write_batches};
 use crate::cancellation::{Cancellation, Operation, OperationCancelHandle, UNCANCELLABLE};
 use crate::clients::ClientState;
 use crate::connection::Namespace;
@@ -405,48 +404,6 @@ fn a_cancel_counts_until_the_commit() {
         let truncated = mode == IngestMode::Replace && committing;
         assert_eq!(methods(&requests).len(), 1 + usize::from(truncated), "{case}");
     }
-}
-
-/// The clock stands still, so that only the cancel can end the wait for another attempt.
-#[test]
-fn a_cancel_ends_the_wait_to_repeat_a_commit() {
-    let runtime = new_runtime().unwrap();
-    let plan = MockPlan {
-        commit_failures: vec![UNAVAILABLE],
-        ..MockPlan::default()
-    };
-    let mock = StorageMock::start(&runtime, plan);
-    let clients = ClientState::for_test_storage_at(mock.endpoint());
-    let client = runtime.block_on(clients.write_client(&runtime)).unwrap();
-    let (cancellation, operation) = operation(&runtime, clients);
-    let failure = crate::test_support::block_on_paused_clock(async {
-        let batch = one_id_batch();
-        let schema = batch.schema();
-        let first = FirstBatch::new(schema.clone(), batch, false, &operation).unwrap();
-        let rest = Box::new(RecordBatchIterator::new([], schema.clone()));
-        let written = write_batches(client, TABLE, schema, first, rest, &operation).await;
-        let stream = written.ok().unwrap();
-        let passing = async || {
-            std::thread::sleep(Duration::from_millis(1));
-            tokio::task::yield_now().await;
-        };
-        let cancelling = async {
-            while mock.commit_calls() == 0 {
-                passing().await;
-            }
-            OperationCancelHandle(cancellation).try_cancel().unwrap();
-            for _ in 0..5_000 {
-                passing().await;
-            }
-        };
-        tokio::select! {
-            outcome = stream.commit(TABLE, &operation) => outcome.err().unwrap(),
-            () = cancelling => panic!("the commit is still waiting"),
-        }
-    });
-    operation.finish();
-    assert!(failure.outcome_unknown, "{}", failure.error);
-    assert_eq!(mock.commit_calls(), 1);
 }
 
 /// A refusal for the configuration needs no answer from BigQuery, so it comes before any change. A
@@ -1088,25 +1045,38 @@ fn an_append_into_a_mismatched_table_reads_no_rows() {
     assert_eq!(storage.write_calls(), (0, 0));
 }
 
-/// Only an ingest that creates or replaces its target normalizes its first batch whole before
-/// preparing the target. An append into an existing table changes nothing before its commit, so
-/// it normalizes each row once, as it is sent.
 #[test]
-fn first_batches_are_checked_before_table_changes() {
+fn every_mode_prepares_its_table_and_commits() {
     let existing = table(&json!([{"name": "id", "type": "INTEGER", "mode": "REQUIRED"}]));
-    for (mode, responses, normalized_rows) in [
-        (IngestMode::Append, vec![ok(existing.clone())], 1),
-        (IngestMode::CreateAppend, vec![ok(existing.clone())], 1),
-        (IngestMode::CreateAppend, vec![missing_table(), ok(json!({}))], 2),
-        (IngestMode::Create, vec![ok(json!({}))], 2),
-        (IngestMode::Replace, vec![ok(existing), ddl_answer()], 2),
+    for (mode, responses, sent) in [
+        (IngestMode::Append, vec![ok(existing.clone())], &["GET"][..]),
+        (IngestMode::CreateAppend, vec![ok(existing.clone())], &["GET"]),
+        (
+            IngestMode::CreateAppend,
+            vec![missing_table(), ok(json!({}))],
+            &["GET", "POST"],
+        ),
+        (IngestMode::Create, vec![ok(json!({}))], &["POST"]),
+        (IngestMode::Replace, vec![ok(existing), ddl_answer()], &["GET", "POST"]),
     ] {
-        NORMALIZED_ROWS.with(|rows| rows.set(0));
-        let (outcome, _, storage) = ingest_against_mocks(responses, MockPlan::default(), mode, reading(one_id_batch()));
+        let (outcome, requests, storage) =
+            ingest_against_mocks(responses, MockPlan::default(), mode, reading(one_id_batch()));
         assert_eq!(outcome.unwrap(), 1, "{mode:?}");
-        assert_eq!(NORMALIZED_ROWS.with(std::cell::Cell::get), normalized_rows, "{mode:?}");
+        assert_eq!(methods(&requests), sent, "{mode:?}");
         assert_eq!(storage.finalized(), (Some(1), true), "{mode:?}");
     }
+}
+
+/// The schema that arrived is the clue to what the source did.
+#[test]
+fn a_batch_of_another_schema_ends_the_ingest() {
+    let other = RecordBatch::try_from_iter([("id", Arc::new(StringArray::from(vec!["1"])) as ArrayRef)]).unwrap();
+    let batches = [Ok(one_id_batch()), Ok(other)];
+    let reader = RecordBatchIterator::new(batches, one_id_batch().schema());
+    let (outcome, storage) = ingest_from(MockPlan::default(), Box::new(reader));
+    let cause = "changed schema mid-stream: expected ";
+    assert_failure(&outcome.unwrap_err(), Status::InvalidData, &[cause, "Int64", "Utf8"]);
+    assert_eq!(storage.finalized(), (Some(1), false));
 }
 
 /// An append finds a refused value as it sends the row, after the rows before it are on the
