@@ -36,10 +36,12 @@ jobs:
           persist-credentials: false
 
       # rust-toolchain.toml pins the channel and the rustfmt/clippy components.
-      - name: Install the pinned toolchain
+      - &toolchain
+        name: Install the pinned toolchain
         run: rustup toolchain install
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - &rust-cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Format
         if: runner.os == 'Linux'
@@ -83,7 +85,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [miri, fuzz]
+        # fuzz.yml fuzzes pushes to main, for longer.
+        check: ${{ fromJSON(github.ref == 'refs/heads/main' && '["miri"]' || '["miri", "fuzz"]') }}
     env:
       RUSTUP_TOOLCHAIN: nightly-2026-12-09
 
@@ -106,7 +109,6 @@ jobs:
           MIRIFLAGS: -Zmiri-disable-isolation -Zmiri-ignore-leaks
         run: "cargo miri test --locked --lib ffi::"
 
-      # Pushes to main also fuzz each target for longer in fuzz.yml.
       - name: Fuzz
         if: matrix.check == 'fuzz'
         run: |
@@ -171,10 +173,9 @@ jobs:
 
       - *setup-uv
 
-      - name: Install the pinned toolchain
-        run: rustup toolchain install
+      - *toolchain
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - *rust-cache
 
       # A dependency without complete license text fails here.
       - name: Generate the dependency license notices

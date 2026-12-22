@@ -1,6 +1,6 @@
 name: Deep fuzz
 
-# CI fuzzes each target for a minute on every run. Each push to main also fuzzes every target for
+# CI fuzzes each target of a pull request or release for a minute. Each push to main fuzzes them for
 # 15 minutes on all of the runner's cores, starting from the corpus the previous run grew.
 on:
   push:

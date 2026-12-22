@@ -99,7 +99,7 @@ MIRIFLAGS="-Zmiri-disable-isolation -Zmiri-ignore-leaks" cargo +"$nightly" miri 
 Tests that open sockets are ignored under Miri. The command ignores leaks because the shared runtime
 outlives the tests, so a test of ownership must assert that its inputs were released.
 
-CI fuzzes each target for a minute. After each push to `main`, a
+CI fuzzes each target of a pull request for a minute. After each push to `main`, a
 [longer run](.github/workflows/fuzz.yml) gives each target 15 minutes on every core, starting from
 the inputs that earlier runs found. Inputs that crash are attached to the workflow run.
 
