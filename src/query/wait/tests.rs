@@ -24,8 +24,8 @@ fn reference() -> JobReference {
     JobReference::new("project", Some("EU"), "polled-job".to_owned())
 }
 
-type Outcome = std::result::Result<QueryPage, QueryFailure>;
-type Polled = (Outcome, Vec<CapturedRequest>, QueryMetadata);
+type Outcome = std::result::Result<(), QueryFailure>;
+type Polled = (Outcome, Vec<CapturedRequest>, QueryResponse);
 
 /// Polls the fixture job to completion through `client`.
 fn poll_through(
@@ -34,7 +34,7 @@ fn poll_through(
     results: ResultMode,
     operation: Option<&Operation>,
     progress: &ExecutionProgress,
-) -> (Outcome, QueryMetadata) {
+) -> (Outcome, QueryResponse) {
     let execution = Execution {
         runtime,
         client,
@@ -42,9 +42,9 @@ fn poll_through(
         progress,
         what: "BigQuery query execution failed",
     };
-    let mut metadata = QueryMetadata::default();
-    let outcome = runtime.block_on(execution.wait(&reference(), results, &mut metadata));
-    (outcome, metadata)
+    let mut complete = QueryResponse::naming(reference());
+    let outcome = runtime.block_on(execution.wait(results, &mut complete));
+    (outcome, complete)
 }
 
 /// Polls the fixture job for its rows. See [`poll_in`].
@@ -56,8 +56,8 @@ fn poll(responses: Vec<(u16, serde_json::Value)>) -> Polled {
 fn poll_in(results: ResultMode, responses: Vec<(u16, serde_json::Value)>) -> Polled {
     let (endpoint, requests) = capture_requests(responses);
     let (runtime, client) = job_client(&endpoint);
-    let (outcome, metadata) = poll_through(&runtime, &client, results, None, &ExecutionProgress::default());
-    (outcome, requests.join().unwrap(), metadata)
+    let (outcome, complete) = poll_through(&runtime, &client, results, None, &ExecutionProgress::default());
+    (outcome, requests.join().unwrap(), complete)
 }
 
 /// How many identical reads the transport loop spends before the rejection reaches the caller.
@@ -132,13 +132,13 @@ fn verified_terminal_jobs_are_not_cancelled_again() {
             what: "test",
         };
         match runtime.block_on(execution.verify(&reference, "SELECT")).unwrap() {
-            JobVerdict::Failed(terminal) => {
+            JobOutcome::Failed(terminal) => {
                 assert!(failed);
                 assert_eq!(terminal.job.unwrap().location.as_deref(), Some("EU"));
             }
-            JobVerdict::Succeeded(_) => assert_eq!((state, failed), ("DONE", false)),
-            JobVerdict::Running => assert_eq!(state, "RUNNING"),
-            JobVerdict::Unverified => panic!("the job was fetched"),
+            JobOutcome::Succeeded(_) => assert_eq!((state, failed), ("DONE", false)),
+            JobOutcome::Running => assert_eq!(state, "RUNNING"),
+            JobOutcome::Unverified => panic!("the job was fetched"),
         }
         OperationCancelHandle(cancellation).try_cancel().unwrap();
         operation.finish();
@@ -265,15 +265,12 @@ fn a_finished_job_with_nothing_to_read_completes() {
             .as_str()
             .map(|rows| rows.parse().unwrap());
 
-        let (outcome, requests, metadata) = poll_in(mode, after_rejected_reads(finished_with(&statistics)));
+        let (outcome, requests, complete) = poll_in(mode, after_rejected_reads(finished_with(&statistics)));
 
-        let Ok(page) = outcome else {
-            panic!("{what}: a job proven successful was reported failed");
-        };
-        assert!(page.rows.is_empty() && page.page_token.is_none(), "{what}");
+        assert!(outcome.is_ok(), "{what}: a job proven successful was reported failed");
         assert_eq!(requests.len(), READS + 1, "{what}");
-        assert_eq!(metadata.statement_type, expected_type, "{what}");
-        assert_eq!(metadata.num_dml_affected_rows, expected_rows, "{what}");
+        assert_eq!(complete.statement_type, expected_type, "{what}");
+        assert_eq!(complete.num_dml_affected_rows, expected_rows, "{what}");
     }
 }
 
@@ -306,10 +303,10 @@ fn a_finished_job_waits_for_rows_or_a_schema() {
     // needs the result's schema.
     let mut responses = vec![(403, error_body("responseTooLarge", "exceeds max row limit"))];
     responses.extend(after_rejected_reads(statement("SCRIPT")));
-    let (outcome, requests, metadata) = poll(responses);
+    let (outcome, requests, complete) = poll(responses);
     assert!(matches!(outcome, Err(QueryFailure::Request(_))));
     assert_eq!(requests.len(), READS + 2);
-    assert!(metadata.rows_exceed_rest);
+    assert!(complete.rows_exceed_rest);
 }
 
 /// A job finished this way never reaches the read that normally publishes its cost.
@@ -366,7 +363,7 @@ fn a_wait_outlasts_failed_requests() {
         let (runtime, mut client) = job_client(&endpoint);
         client.timing.outage = Duration::from_secs(600);
         let (cancellation, operation) = tracked_job(&runtime, &endpoint);
-        let (outcome, _) = poll_through(
+        let (outcome, complete) = poll_through(
             &runtime,
             &client,
             ResultMode::Rows,
@@ -374,10 +371,8 @@ fn a_wait_outlasts_failed_requests() {
             &ExecutionProgress::default(),
         );
 
-        let Ok(page) = outcome else {
-            panic!("{what} ended the wait");
-        };
-        assert_eq!(page.rows.len(), 1, "{what}");
+        assert!(outcome.is_ok(), "{what} ended the wait");
+        assert_eq!(complete.rows.0.len(), 1, "{what}");
         // Delivers synchronously any cancellation still claimable, so none can be missed below.
         OperationCancelHandle(cancellation).try_cancel().unwrap();
         operation.finish();
@@ -487,7 +482,7 @@ fn a_final_rejection_ends_the_wait() {
             let (outcome, requests, _) = poll(responses);
             assert_eq!(requests.len(), reads + 1, "{reason}");
             let ended = match outcome {
-                Ok(_) => "succeeded",
+                Ok(()) => "succeeded",
                 Err(QueryFailure::Job(failed)) => {
                     assert!(!failed.may_reissue(), "{failed:?}");
                     "job failed"
@@ -508,7 +503,7 @@ fn a_final_rejection_ends_the_wait() {
 /// rather than a single attempt.
 #[test]
 fn a_transient_verification_failure_is_retried() {
-    let (outcome, requests, metadata) = poll(vec![
+    let (outcome, requests, complete) = poll(vec![
         ok(json!({
             "jobComplete": true,
             "jobReference": {"projectId": "project", "jobId": "polled-job", "location": "EU"},
@@ -521,9 +516,9 @@ fn a_transient_verification_failure_is_retried() {
         job_in("DONE"),
     ]);
 
-    let page = outcome.unwrap();
-    assert_eq!(page.rows.len(), 1);
-    assert_eq!(metadata.total_rows, Some(1));
+    outcome.unwrap();
+    assert_eq!(complete.rows.0.len(), 1);
+    assert_eq!(complete.total_rows, Some(1));
     assert_eq!(requests.len(), 3, "the results read and two job fetches");
 }
 
@@ -574,7 +569,7 @@ fn an_unfinished_jobs_warnings_are_not_a_failure() {
         })),
     ]);
     let completed = run(&endpoint, plan_at(StatementQueryOptions::default(), None)).unwrap();
-    assert_eq!(completed.metadata.job_reference.as_ref().unwrap().location, None);
+    assert_eq!(completed.job_reference.as_ref().unwrap().location, None);
 
     let captured = captured.served(2);
     assert!(captured[0].line.starts_with("POST "));
@@ -606,9 +601,9 @@ fn a_row_too_large_for_rest_is_left_to_storage_read() {
     ]);
     let completed = run(&endpoint, plan(StatementQueryOptions::default())).unwrap();
 
-    assert!(completed.metadata.rows_exceed_rest);
-    assert_eq!(completed.metadata.total_rows, Some(2));
-    assert!(completed.page.rows.is_empty() && completed.page.page_token.is_none());
+    assert!(completed.rows_exceed_rest);
+    assert_eq!(completed.total_rows, Some(2));
+    assert!(completed.rows.0.is_empty() && completed.page_token.is_empty());
     let captured = captured.served(4);
     assert_eq!(captured[0].raw_body, captured[1].raw_body);
     assert!(
@@ -670,7 +665,7 @@ fn a_completed_jobs_warnings_are_not_a_failure() {
             ok(json!({"jobReference":reference,"status":{"state":"DONE","errors":warnings}})),
         ]);
         let completed = run(&endpoint, plan(StatementQueryOptions::default())).unwrap();
-        assert_eq!(completed.metadata.schema.is_some(), has_schema);
+        assert_eq!(completed.schema.is_some(), has_schema);
         let captured = captured.served(2);
         assert!(captured[0].line.starts_with("POST "));
         assert!(captured[1].line.starts_with("GET "));

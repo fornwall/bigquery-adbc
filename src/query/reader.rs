@@ -12,8 +12,7 @@ use crate::pipeline::spawn_result_reader;
 use crate::rest::jobs::JobReference;
 use crate::storage_read::{self, Opened, ResultTable};
 
-use super::execute::CompletedQuery;
-use super::response::{INLINE_RESULT_BYTES, INLINE_RESULT_ROWS, JobResponse};
+use super::response::{INLINE_RESULT_BYTES, INLINE_RESULT_ROWS, JobResponse, QueryResponse};
 use super::rest_reader::{Pager, ResidentReader, deliver_pages, empty_reader};
 use super::wait::fetch_job;
 use super::{ExecutionContext, ExecutionProgress};
@@ -21,65 +20,60 @@ use super::{ExecutionContext, ExecutionProgress};
 /// Returns the reader for a completed query's rows.
 pub(super) fn result_reader(
     execution: &ExecutionContext,
-    complete: CompletedQuery,
+    complete: QueryResponse,
     operation: &Operation,
     progress: Option<&ExecutionProgress>,
 ) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
-    let reference = complete.metadata.job_reference.clone();
+    let reference = complete.job_reference.clone();
     open(execution, complete, operation, progress).map_err(|failure| with_job_link(failure, reference.as_ref()))
 }
 
 fn open(
     execution: &ExecutionContext,
-    complete: CompletedQuery,
+    mut complete: QueryResponse,
     operation: &Operation,
     progress: Option<&ExecutionProgress>,
 ) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
-    let CompletedQuery {
-        mut metadata,
-        page,
-        mut job,
-    } = complete;
-    let reference = metadata.job_reference.clone();
-    let rows_exceed_rest = metadata.rows_exceed_rest;
+    let reference = complete.job_reference.clone();
+    let rows_exceed_rest = complete.rows_exceed_rest;
+    let last_page = complete.page_token.is_empty();
     // Later rows can exceed REST's row limit even when the first page is narrow. Choose the
     // reader before emitting any rows: switching midway would require matching row order across
     // the two APIs to avoid omissions or duplicates.
     let storage_read = reference.as_ref().filter(|reference| {
-        (rows_exceed_rest || page.page_token.is_some())
+        (rows_exceed_rest || !last_page)
             && execution.result_options.use_storage_read
-            && metadata.schema.as_ref().is_some_and(|schema| !schema.fields.is_empty())
+            && complete.schema.as_ref().is_some_and(|schema| !schema.fields.is_empty())
             && !execution.state.storage_read_disabled(&reference.project_id)
     });
 
     // The job names the table that Storage Read reads, the statement type if no response did, and
     // the costs that a completing poll omits. BigQuery omits zero-valued statistics, so a missing
     // cost alone does not justify the request and stays unreported.
-    if job.is_none()
+    if complete.job.is_none()
         && let Some(reference) = &reference
-        && (storage_read.is_some() || metadata.statement_type.is_empty() || metadata.completed_by_poll)
+        && (storage_read.is_some() || complete.statement_type.is_empty() || complete.completed_by_poll)
+        && let Some(job) = describe_job(execution, operation, reference)?
     {
-        job = describe_job(execution, operation, reference)?;
-        if let Some(job) = &mut job {
-            metadata.absorb_job(job);
-            if job.is_done()
-                && let Some(progress) = progress
-            {
-                progress.complete(job.total_bytes_processed());
-            }
+        if job.is_done()
+            && let Some(progress) = progress
+        {
+            progress.complete(job.total_bytes_processed());
         }
+        complete.absorb_job(job);
     }
-    let schema = metadata.described_schema()?;
+    let schema = complete.described_schema()?;
+    let rows = complete.rows.0;
 
     // DML, DDL, metadata-only and empty SELECT results need no producer, queue or conversion
     // permits. An empty page with a continuation token can still lead to rows.
-    if page.rows.is_empty() && page.page_token.is_none() && !rows_exceed_rest {
+    if rows.is_empty() && last_page && !rows_exceed_rest {
         return Ok(empty_reader(schema));
     }
 
     let refusal = match storage_read {
         None => None,
-        Some(reference) => match open_storage_read(execution, operation, reference, job.as_ref(), &schema)? {
+        Some(reference) => match open_storage_read(execution, operation, reference, complete.job.as_ref(), &schema)? {
             Opened::Reader(reader) => {
                 diag!(
                     Debug,
@@ -100,18 +94,16 @@ fn open(
 
     // Only a terminal page proves that all rows are resident; totalRows may be stale. Bound
     // both rows and encoded bytes so a wide single row still uses the buffered pipeline.
-    if page.page_token.is_none() && page.rows.len() <= INLINE_RESULT_ROWS && page.encoded_len <= INLINE_RESULT_BYTES {
+    if last_page && rows.len() <= INLINE_RESULT_ROWS && complete.encoded_len <= INLINE_RESULT_BYTES {
         return Ok(Box::new(ResidentReader {
             runtime: execution.runtime.clone(),
             schema,
             operation: operation.clone(),
-            rows: Some(page.rows),
+            rows: Some(rows),
         }));
     }
 
-    if page.page_token.is_some()
-        && let Some(reference) = &reference
-    {
+    if !last_page && let Some(reference) = &reference {
         diag!(
             Debug,
             "fetching further REST pages of BigQuery job {}",
@@ -121,8 +113,8 @@ fn open(
     let pager = Pager {
         client: execution.state.rest_client(&execution.runtime)?.clone(),
         reference,
-        rows: page.rows.into_iter(),
-        page_token: page.page_token,
+        rows: rows.into_iter(),
+        page_token: complete.page_token,
     };
     Ok(spawn_result_reader(
         execution.runtime.clone(),

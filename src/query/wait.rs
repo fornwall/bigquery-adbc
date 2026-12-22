@@ -11,7 +11,7 @@ use adbc_core::error::{Result, Status};
 use tokio::time::Instant;
 
 use crate::cancellation::{self, Operation};
-use crate::error::{failure_reason, query_error};
+use crate::error::{failure_reason, invalid_data, query_error};
 use crate::rest::client::RestClient;
 use crate::rest::jobs::{JobReference, QueryResultsRead};
 use crate::rest::json::decode_json;
@@ -19,7 +19,7 @@ use crate::rest::retry::retryable_failure;
 
 use super::execute::{Execution, JobFailure, QueryFailure};
 use super::request::{FIRST_JOB_PAGE_ROWS, ResultMode};
-use super::response::{JobResponse, QueryMetadata, QueryPage, QueryResponse, decode_response};
+use super::response::{JobResponse, QueryResponse, decode_response};
 
 /// Minimum interval between completion polls.
 ///
@@ -30,14 +30,17 @@ use super::response::{JobResponse, QueryMetadata, QueryPage, QueryResponse, deco
 const MINIMUM_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 impl Execution<'_> {
-    /// Polls the job's results until it completes, and returns their first page.
+    /// Polls the results of the job `complete` names until it completes, adding what the polls
+    /// report and the first page of rows.
     pub(super) async fn wait(
         self,
-        reference: &JobReference,
         results: ResultMode,
-        metadata: &mut QueryMetadata,
-    ) -> std::result::Result<QueryPage, QueryFailure> {
-        let mut reference = reference.clone();
+        complete: &mut QueryResponse,
+    ) -> std::result::Result<(), QueryFailure> {
+        let mut reference = complete
+            .job_reference
+            .clone()
+            .ok_or_else(|| invalid_data("an incomplete BigQuery jobs.query response has no job reference to poll"))?;
         let mut max_results = results.max_results(FIRST_JOB_PAGE_ROWS);
         let mut outage = self.client.wait_outage(self.operation);
         async {
@@ -56,7 +59,7 @@ impl Execution<'_> {
                     // without rows and leave them to Storage Read.
                     Err(failure) if max_results > 0 && failure_reason(&failure) == Some("responseTooLarge") => {
                         max_results = 0;
-                        metadata.rows_exceed_rest = true;
+                        complete.rows_exceed_rest = true;
                         continue;
                     }
                     Err(failure) if failure.status == Status::Cancelled => return Err(failure.into()),
@@ -70,19 +73,20 @@ impl Execution<'_> {
                     // The rejection's own reason is not trusted, since a `rateLimitExceeded` may
                     // concern the read itself. Only `verify` decides.
                     Err(failure) => {
-                        let running = match self.verify(&reference, &metadata.statement_type).await? {
-                            JobVerdict::Failed(failed) => return Err(QueryFailure::Job(failed)),
-                            JobVerdict::Succeeded(mut job) => {
-                                metadata.absorb_job(&mut job);
-                                if read_adds_nothing(metadata, max_results) {
-                                    metadata.job_reference = job.job_reference;
-                                    self.progress.complete(metadata.total_bytes_processed);
-                                    return Ok(QueryPage::default());
+                        let running = match self.verify(&reference, &complete.statement_type).await? {
+                            JobOutcome::Failed(failed) => return Err(QueryFailure::Job(failed)),
+                            JobOutcome::Succeeded(mut job) => {
+                                let canonical = job.job_reference.take();
+                                complete.absorb_job(*job);
+                                if read_adds_nothing(complete, max_results) {
+                                    complete.job_reference = canonical;
+                                    self.progress.complete(complete.total_bytes_processed);
+                                    return Ok(());
                                 }
                                 false
                             }
-                            JobVerdict::Running => true,
-                            JobVerdict::Unverified => false,
+                            JobOutcome::Running => true,
+                            JobOutcome::Unverified => false,
                         };
                         // Waiting cannot fix a denial, a malformed request or a missing job.
                         if !retryable_failure(failure.status) {
@@ -108,19 +112,19 @@ impl Execution<'_> {
                 )
                 .await?;
                 let canonical = response.confirm_polled_job(&reference)?;
-                metadata.absorb_query(&mut response);
-                metadata.job_reference = Some(canonical.clone());
-                self.progress.publish_current(metadata.total_bytes_processed);
-                if response.job_complete || canonical != reference {
-                    cancellation::register_job(self.operation, &canonical, response.job_complete)?;
+                response.job_reference = Some(canonical.clone());
+                let processed = response.total_bytes_processed;
+                complete.absorb(response);
+                self.progress.publish_current(processed);
+                if complete.job_complete || canonical != reference {
+                    cancellation::register_job(self.operation, &canonical, complete.job_complete)?;
                 }
                 reference = canonical;
-                self.check_errors(&response, Some(&reference), &metadata.statement_type)
-                    .await?;
-                if response.job_complete {
-                    self.progress.complete(response.total_bytes_processed);
-                    metadata.completed_by_poll = true;
-                    return Ok(response.page());
+                self.check_errors(complete).await?;
+                if complete.job_complete {
+                    self.progress.complete(processed);
+                    complete.completed_by_poll = true;
+                    return Ok(());
                 }
                 self.pace(started).await?;
             }
@@ -137,31 +141,26 @@ impl Execution<'_> {
         }
     }
 
-    /// Fails for a response whose `errors` are the job's failure rather than warnings.
+    /// Fails if the `errors` of the latest response are the job's failure rather than warnings.
     ///
     /// An incomplete response carries only warnings. A complete job-backed response is verified
     /// against `status.errorResult`; if verification is unavailable, the HTTP-200 error is reported
     /// without permitting a rerun.
-    pub(super) async fn check_errors(
-        self,
-        response: &QueryResponse,
-        reference: Option<&JobReference>,
-        statement_type: &str,
-    ) -> std::result::Result<(), QueryFailure> {
+    pub(super) async fn check_errors(self, response: &QueryResponse) -> std::result::Result<(), QueryFailure> {
         if response.errors.is_empty() || !response.job_complete {
             return Ok(());
         }
-        let Some(reference) = reference else {
+        let Some(reference) = &response.job_reference else {
             // `jobs.query` reports validation failures as HTTP errors, so a complete jobless 200
             // response succeeded, even for DDL and scripts without a result schema; its `errors`
             // are warnings.
             return Ok(());
         };
-        match self.verify(reference, statement_type).await? {
-            JobVerdict::Failed(failed) => Err(QueryFailure::Job(failed)),
+        match self.verify(reference, &response.statement_type).await? {
+            JobOutcome::Failed(failed) => Err(QueryFailure::Job(failed)),
             // A DONE job without `errorResult` succeeded; its `errors` are warnings.
-            JobVerdict::Succeeded(_) => Ok(()),
-            JobVerdict::Running | JobVerdict::Unverified => {
+            JobOutcome::Succeeded(_) => Ok(()),
+            JobOutcome::Running | JobOutcome::Unverified => {
                 Err(query_error(self.what, Some(reference), &response.errors).into())
             }
         }
@@ -173,22 +172,22 @@ impl Execution<'_> {
     /// Only cancellation fails, replacing the failure being verified.
     ///
     /// `statement_type` applies when the job resource names none.
-    async fn verify(self, reference: &JobReference, statement_type: &str) -> Result<JobVerdict> {
+    async fn verify(self, reference: &JobReference, statement_type: &str) -> Result<JobOutcome> {
         let mut job = match fetch_job(self.client, self.operation, reference, "failed query").await {
             Ok(job) if job.is_done() => job,
-            Ok(_) => return Ok(JobVerdict::Running),
+            Ok(_) => return Ok(JobOutcome::Running),
             Err(source) if source.status == Status::Cancelled => return Err(source),
-            Err(_) => return Ok(JobVerdict::Unverified),
+            Err(_) => return Ok(JobOutcome::Unverified),
         };
         let Some(errors) = job.take_terminal_errors() else {
-            return Ok(JobVerdict::Succeeded(Box::new(job)));
+            return Ok(JobOutcome::Succeeded(Box::new(job)));
         };
         let reference = job.job_reference.take();
         let statement_type = match job.statement_type() {
             "" => statement_type,
             reported => reported,
         };
-        Ok(JobVerdict::Failed(JobFailure::new(errors, reference, statement_type)))
+        Ok(JobOutcome::Failed(JobFailure::new(errors, reference, statement_type)))
     }
 }
 
@@ -198,16 +197,16 @@ impl Execution<'_> {
 /// A read returns the rows, so asking for them needs one unless the statement cannot return any.
 /// With no rows asked for, it can still supply a schema: a `SELECT` requires one, and Storage Read
 /// needs one for the rows it is left to read. The job resource may not carry either.
-fn read_adds_nothing(metadata: &QueryMetadata, max_results: u32) -> bool {
-    let statement = metadata.statement_type.as_str();
+fn read_adds_nothing(complete: &QueryResponse, max_results: u32) -> bool {
+    let statement = complete.statement_type.as_str();
     if max_results > 0 {
         return !matches!(statement, "" | "SELECT" | "SCRIPT" | "CALL");
     }
-    metadata.schema.is_some() || !(metadata.rows_exceed_rest || statement == "SELECT")
+    complete.schema.is_some() || !(complete.rows_exceed_rest || statement == "SELECT")
 }
 
 /// What one `jobs.get` established about a job whose results answered ambiguously.
-enum JobVerdict {
+enum JobOutcome {
     /// The job is `DONE` with a `status.errorResult`.
     Failed(JobFailure),
     /// The job is `DONE` with no `errorResult`.

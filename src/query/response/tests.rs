@@ -7,7 +7,7 @@ use serde_json::json;
 
 #[test]
 fn query_response_accepts_string_and_number_int64s() {
-    let mut response = QueryResponse::decode(
+    let response = QueryResponse::decode(
         br#"{
             "jobComplete": true,
             "totalRows": "3",
@@ -19,20 +19,20 @@ fn query_response_accepts_string_and_number_int64s() {
         "test query response",
     )
     .unwrap();
-    let mut metadata = QueryMetadata::default();
-    metadata.absorb_query(&mut response);
-    assert_eq!(metadata.total_rows, Some(3));
-    assert_eq!(metadata.total_bytes_processed, Some(4));
-    assert_eq!(metadata.total_bytes_billed, Some(5));
-    assert_eq!(metadata.total_slot_ms, Some(6));
-    assert_eq!(metadata.num_dml_affected_rows, Some(7));
+    assert_eq!(response.total_rows, Some(3));
+    assert_eq!(response.total_bytes_processed, Some(4));
+    assert_eq!(response.total_bytes_billed, Some(5));
+    assert_eq!(response.total_slot_ms, Some(6));
+    assert_eq!(response.num_dml_affected_rows, Some(7));
 }
 
 #[test]
-fn metadata_keeps_what_a_poll_response_omits() {
-    let mut initial = QueryResponse::decode(
+fn a_poll_keeps_what_it_omits() {
+    let mut complete = QueryResponse::decode(
         br#"{
             "jobComplete": false,
+            "errors": [{"reason": "stopped"}],
+            "pageToken": "stale",
             "queryId": "query-id",
             "jobReference": {"projectId":"p","jobId":"j"},
             "statementType": "SCRIPT",
@@ -43,7 +43,7 @@ fn metadata_keeps_what_a_poll_response_omits() {
         "initial response",
     )
     .unwrap();
-    let mut final_response = QueryResponse::decode(
+    let poll = QueryResponse::decode(
         br#"{
             "jobComplete": true,
             "totalRows": "1",
@@ -54,21 +54,23 @@ fn metadata_keeps_what_a_poll_response_omits() {
         "poll response",
     )
     .unwrap();
-    let mut metadata = QueryMetadata::default();
-    metadata.absorb_query(&mut initial);
-    metadata.absorb_query(&mut final_response);
-    assert_eq!(metadata.query_id, "query-id");
-    assert_eq!(metadata.statement_type, "SCRIPT");
-    assert_eq!(metadata.job_reference.unwrap().job_id, "j");
-    assert_eq!(metadata.total_bytes_billed, Some(11));
-    assert_eq!(metadata.total_slot_ms, Some(12));
-    assert_eq!(metadata.total_bytes_processed, Some(10));
-    assert_eq!(metadata.session_id.as_deref(), Some("session"));
+    complete.rows_exceed_rest = true;
+    complete.absorb(poll);
+    assert_eq!(complete.query_id, "query-id");
+    assert_eq!(complete.statement_type, "SCRIPT");
+    assert_eq!(complete.job_reference.as_ref().unwrap().job_id, "j");
+    assert_eq!(complete.total_bytes_billed, Some(11));
+    assert_eq!(complete.total_slot_ms, Some(12));
+    assert_eq!(complete.total_bytes_processed, Some(10));
+    assert_eq!(complete.session_id(), Some("session"));
+    assert!(complete.rows_exceed_rest);
+    // Completion, errors and the page are the latest response's alone.
+    assert!(complete.job_complete && complete.errors.is_empty() && complete.page_token.is_empty());
 }
 
 #[test]
 fn a_job_response_reads_what_the_driver_uses() {
-    let mut response = decode_json::<JobResponse>(
+    let response = decode_json::<JobResponse>(
         br#"{
             "jobReference":{"projectId":"p","jobId":"j","location":"us"},
             "configuration":{"dryRun":true,"query":{"destinationTable":{"projectId":"p","datasetId":"d","tableId":"t"}}},
@@ -89,26 +91,16 @@ fn a_job_response_reads_what_the_driver_uses() {
         "job response",
     )
     .unwrap();
-    let mut metadata = QueryMetadata::default();
-    metadata.absorb_job(&mut response);
-    assert!(
-        response
-            .configuration
-            .as_ref()
-            .unwrap()
-            .query
-            .as_ref()
-            .unwrap()
-            .destination_table
-            .is_some()
-    );
-    assert_eq!(metadata.total_bytes_processed, Some(21));
-    assert_eq!(metadata.total_slot_ms, Some(22));
-    assert_eq!(metadata.total_bytes_billed, Some(23));
-    assert_eq!(metadata.num_dml_affected_rows, Some(24));
-    assert_eq!(metadata.statement_type, "SELECT");
-    assert_eq!(metadata.session_id.as_deref(), Some("s"));
-    assert!(metadata.schema.is_some());
+    let mut complete = QueryResponse::default();
+    complete.absorb_job(response);
+    assert_eq!(complete.total_bytes_processed, Some(21));
+    assert_eq!(complete.total_slot_ms, Some(22));
+    assert_eq!(complete.total_bytes_billed, Some(23));
+    assert_eq!(complete.num_dml_affected_rows, Some(24));
+    assert_eq!(complete.statement_type, "SELECT");
+    assert_eq!(complete.session_id(), Some("s"));
+    assert!(complete.schema.is_some());
+    assert!(complete.job.unwrap().destination_table().is_some());
 }
 
 #[test]
@@ -208,6 +200,13 @@ fn a_poll_keeps_the_jobs_location_and_id() {
     );
 }
 
+fn finished() -> QueryResponse {
+    QueryResponse {
+        job_complete: true,
+        ..QueryResponse::default()
+    }
+}
+
 #[test]
 fn omitted_parameters_are_empty_only_with_statistics() {
     for (body, expected) in [
@@ -219,45 +218,37 @@ fn omitted_parameters_are_empty_only_with_statistics() {
             Some(Vec::new()),
         ),
     ] {
-        let mut response = decode_json::<JobResponse>(body.as_bytes(), "parameter discovery").unwrap();
-        let mut metadata = QueryMetadata::default();
-        metadata.absorb_job(&mut response);
-        assert_eq!(metadata.undeclared_query_parameters, expected, "{body}");
+        let mut complete = finished();
+        complete.absorb_job(decode_json(body.as_bytes(), "parameter discovery").unwrap());
+        assert_eq!(complete.undeclared_query_parameters, expected, "{body}");
     }
 }
 
 #[test]
 fn an_omitted_list_keeps_the_known_parameters() {
-    let mut response = decode_json::<JobResponse>(
-        br#"{"statistics":{"query":{"undeclaredQueryParameters":[{"name":"value","parameterType":{"type":"INT64"}}]}}}"#,
-        "discovered parameters",
-    )
-    .unwrap();
-    let mut metadata = QueryMetadata::default();
-    metadata.absorb_job(&mut response);
-    let expected = metadata.undeclared_query_parameters.clone();
-
-    let mut later = decode_json::<JobResponse>(
-        br#"{"statistics":{"query":{"totalBytesProcessed":"1"}}}"#,
-        "later statistics",
-    )
-    .unwrap();
-    metadata.absorb_job(&mut later);
-    assert_eq!(metadata.undeclared_query_parameters, expected);
-    assert_eq!(metadata.total_bytes_processed, Some(1));
+    let mut complete = finished();
+    for statistics in [
+        r#"{"undeclaredQueryParameters":[{"name":"value","parameterType":{"type":"INT64"}}]}"#,
+        r#"{"totalBytesProcessed":"1"}"#,
+    ] {
+        let job = format!(r#"{{"statistics":{{"query":{statistics}}}}}"#);
+        complete.absorb_job(decode_json(job.as_bytes(), "parameter discovery").unwrap());
+    }
+    assert_eq!(complete.undeclared_query_parameters.unwrap().len(), 1);
+    assert_eq!(complete.total_bytes_processed, Some(1));
 }
 
 #[test]
 fn a_described_schema_carries_the_reported_statistics() {
-    let described = |metadata: &QueryMetadata| metadata.described_schema().unwrap();
-    let metadata = QueryMetadata {
+    let described = |metadata: &QueryResponse| metadata.described_schema().unwrap();
+    let metadata = QueryResponse {
         query_id: "query-id".to_owned(),
         statement_type: "UPDATE".to_owned(),
         total_bytes_billed: Some(11),
         total_bytes_processed: Some(12),
         total_slot_ms: Some(13),
         num_dml_affected_rows: Some(14),
-        ..QueryMetadata::default()
+        ..QueryResponse::default()
     };
     let schema = described(&metadata);
     for (key, expected) in [
@@ -283,10 +274,10 @@ fn a_described_schema_carries_the_reported_statistics() {
     }
 
     // An unreported statistic has no key, unlike a reported zero.
-    assert!(described(&QueryMetadata::default()).metadata().is_empty());
-    let zero = described(&QueryMetadata {
+    assert!(described(&QueryResponse::default()).metadata().is_empty());
+    let zero = described(&QueryResponse {
         num_dml_affected_rows: Some(0),
-        ..QueryMetadata::default()
+        ..QueryResponse::default()
     });
     assert_eq!(zero.metadata().len(), 2);
     assert_eq!(zero.metadata()[metadata::NUM_DML_AFFECTED_ROWS], "0");
@@ -295,9 +286,9 @@ fn a_described_schema_carries_the_reported_statistics() {
 #[test]
 fn only_a_select_must_have_a_result_schema() {
     let schema_of = |statement_type: &str| {
-        QueryMetadata {
+        QueryResponse {
             statement_type: statement_type.to_owned(),
-            ..QueryMetadata::default()
+            ..QueryResponse::default()
         }
         .result_schema()
     };

@@ -61,9 +61,9 @@ pub(crate) fn execute_query(
             ResultMode::Rows
         },
     )?;
-    let rows_affected = reported_rows(&complete.metadata, context.options);
+    let rows_affected = reported_rows(&complete, context.options);
     if context.options.dry_run {
-        return Ok((empty_reader(dry_run_schema(&complete.metadata)?), None));
+        return Ok((empty_reader(dry_run_schema(&complete)?), None));
     }
     let reader = result_reader(context.execution, complete, context.operation, context.progress)?;
     Ok((reader, rows_affected))
@@ -82,16 +82,15 @@ pub(crate) fn execute_partition(
     parameters: Option<QueryParameters>,
 ) -> Result<QueryPartition> {
     let complete = execute::execute_statement(context, sql, parameters, ResultMode::Job)?;
-    let metadata = &complete.metadata;
-    let job_reference = metadata
+    let job_reference = complete
         .job_reference
         .as_ref()
         .expect("`ResultMode::Job` rejects a response that names no job");
     let descriptor = encode_partition(job_reference, context.execution.result_options)?;
     Ok(QueryPartition {
         descriptor,
-        schema: metadata.result_schema()?.as_ref().clone(),
-        rows_affected: reported_rows(metadata, context.options),
+        schema: complete.result_schema()?.as_ref().clone(),
+        rows_affected: reported_rows(&complete, context.options),
     })
 }
 
@@ -101,7 +100,7 @@ pub(crate) fn execute_partition(
 /// BigQuery sends `totalRows` on every completed response that describes a result, including
 /// `maxResults=0` and a script's final `SELECT`, and omits it for DML, DDL and other scripts. For a
 /// query with a destination table it counts the whole table, so the result's count is unknown.
-fn reported_rows(metadata: &response::QueryMetadata, options: &StatementQueryOptions) -> Option<i64> {
+fn reported_rows(metadata: &response::QueryResponse, options: &StatementQueryOptions) -> Option<i64> {
     if let Some(affected) = metadata.num_dml_affected_rows {
         return known_count(affected);
     }
@@ -175,7 +174,6 @@ pub(crate) fn execute_update(
 ) -> Result<Option<i64>> {
     let complete = execute::execute_statement(context, sql, parameters, ResultMode::Metadata)?;
     Ok(complete
-        .metadata
         .num_dml_affected_rows
         .and_then(known_count)
         .filter(|_| !context.options.dry_run))
@@ -217,7 +215,7 @@ fn describe_query(
     context: StatementQueryContext<'_>,
     sql: &Arc<str>,
     parameters: Option<QueryParameters>,
-) -> Result<response::QueryMetadata> {
+) -> Result<response::QueryResponse> {
     let options = StatementQueryOptions {
         dry_run: true,
         ..context.options.clone()
@@ -231,10 +229,9 @@ fn describe_query(
         parameters,
         ResultMode::Metadata,
     )
-    .map(|complete| complete.metadata)
 }
 
-fn dry_run_schema(metadata: &response::QueryMetadata) -> Result<arrow_schema::SchemaRef> {
+fn dry_run_schema(metadata: &response::QueryResponse) -> Result<arrow_schema::SchemaRef> {
     if metadata.schema.is_none() && metadata.statement_type.is_empty() {
         return Err(invalid_data("a BigQuery dry run completed without a result schema"));
     }
@@ -273,8 +270,7 @@ pub(crate) fn begin_in_new_session(
         "beginning a BigQuery transaction in a new session failed",
     )?;
     metadata
-        .session_id
-        .as_deref()
+        .session_id()
         .map(Arc::from)
         .ok_or_else(|| invalid_data("BigQuery began a transaction in a new session without returning the session's ID"))
 }

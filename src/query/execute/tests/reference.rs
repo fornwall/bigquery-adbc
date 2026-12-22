@@ -106,7 +106,6 @@ fn both_routes_use_the_location_bigquery_returns() {
 
         assert_eq!(
             completed
-                .metadata
                 .job_reference
                 .as_ref()
                 .and_then(|reference| reference.location.as_deref()),
@@ -164,7 +163,7 @@ fn both_routes_use_the_project_id_bigquery_returns() {
         let (endpoint, captured) = capture_requests(responses);
         let completed = run(&endpoint, plan).unwrap();
         assert_eq!(
-            completed.metadata.job_reference.unwrap(),
+            completed.job_reference.unwrap(),
             JobReference::new("canonical-project", Some("EU"), job_id.clone())
         );
 

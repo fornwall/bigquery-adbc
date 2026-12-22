@@ -4,9 +4,8 @@ use arrow_array::RecordBatch;
 use bytes::Bytes;
 use std::sync::Arc;
 
-use super::execute::CompletedQuery;
 use super::request::{QueryIdentity, QueryPlan, ResultMode};
-use super::response::{QueryMetadata, QueryResponse, decode_response};
+use super::response::{QueryResponse, decode_response};
 use super::{ExecutionContext, QueryDefaults, QueryScope, StatementQueryOptions, result_reader};
 use crate::cancellation::{Cancellation, Operation, operation_reader};
 use crate::clients::ClientState;
@@ -162,14 +161,7 @@ impl QueryResultFixture {
 
     /// Reads the decoded response to EOF through the production reader selection and pipeline.
     pub fn read(&self, input: QueryResultInput) -> Vec<RecordBatch> {
-        let QueryResultInput(mut response, operation) = input;
-        let mut metadata = QueryMetadata::default();
-        metadata.absorb_query(&mut response);
-        let complete = CompletedQuery {
-            metadata,
-            page: response.page(),
-            job: None,
-        };
+        let QueryResultInput(complete, operation) = input;
         let reader = result_reader(&self.execution, complete, &operation, None).expect("the benchmark reader opens");
         operation_reader(reader, operation)
             .collect::<Result<_, _>>()

@@ -20,7 +20,7 @@ use crate::rest::client::RestClient;
 use crate::rest::jobs::JobReference;
 use crate::rest::json::decode_json;
 
-use super::response::QueryMetadata;
+use super::response::QueryResponse;
 
 /// Whether `sql` could end the transaction it runs in, before it failed or by failing.
 ///
@@ -51,12 +51,12 @@ pub(super) fn may_end_transaction(sql: &str) -> bool {
 pub(super) async fn ended_transaction(
     client: &RestClient,
     operation: Option<&Operation>,
-    metadata: &QueryMetadata,
+    complete: &QueryResponse,
 ) -> Result<Option<bool>> {
-    match metadata.statement_type.as_str() {
+    match complete.statement_type.as_str() {
         "COMMIT_TRANSACTION" | "ROLLBACK_TRANSACTION" => Ok(Some(true)),
         "" => Ok(None),
-        "SCRIPT" | "CALL" => match &metadata.job_reference {
+        "SCRIPT" | "CALL" => match &complete.job_reference {
             Some(script) => script_ended_transaction(client, operation, script).await,
             None => Ok(None),
         },

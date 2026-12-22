@@ -69,7 +69,7 @@ fn job_id(plan: &QueryPlan) -> &str {
     }
 }
 
-fn complete(runtime: &SharedRuntime, client: &RestClient, plan: QueryPlan) -> Result<CompletedQuery> {
+fn complete(runtime: &SharedRuntime, client: &RestClient, plan: QueryPlan) -> Result<QueryResponse> {
     complete_reporting(runtime, client, plan, None, &ExecutionProgress::default())
 }
 
@@ -79,7 +79,7 @@ fn complete_reporting(
     mut plan: QueryPlan,
     operation: Option<&Operation>,
     progress: &ExecutionProgress,
-) -> Result<CompletedQuery> {
+) -> Result<QueryResponse> {
     let execution = Execution {
         runtime,
         client,
@@ -92,7 +92,7 @@ fn complete_reporting(
         .map_err(|failure| failure.into_error("test"))
 }
 
-pub(in crate::query) fn run(endpoint: &str, plan: QueryPlan) -> Result<CompletedQuery> {
+pub(in crate::query) fn run(endpoint: &str, plan: QueryPlan) -> Result<QueryResponse> {
     let (runtime, client) = job_client(endpoint);
     complete(&runtime, &client, plan)
 }

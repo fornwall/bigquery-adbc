@@ -44,7 +44,7 @@ fn row_pages_wait_for_the_decode_permit() {
         thread::sleep(Duration::from_millis(100));
         assert!(!execute.is_finished(), "decoded a page without a permit (poll={poll})");
         drop(permit);
-        assert_eq!(execute.join().unwrap().unwrap().page.rows.len(), row_count);
+        assert_eq!(execute.join().unwrap().unwrap().rows.0.len(), row_count);
     }
 }
 
@@ -73,9 +73,9 @@ fn a_response_without_rows_needs_no_decode_permit() {
     execute.join().unwrap();
     let completed = completed.expect("the query waited for the decode permit").unwrap();
 
-    assert!(completed.metadata.schema.is_some());
-    assert!(completed.page.rows.is_empty());
-    assert!(completed.page.page_token.is_none());
+    assert!(completed.schema.is_some());
+    assert!(completed.rows.0.is_empty());
+    assert!(completed.page_token.is_empty());
     assert_eq!(captured.served(1)[0].body["maxResults"], 0);
 }
 
@@ -113,7 +113,7 @@ fn every_response_publishes_its_progress() {
         release.send(()).unwrap();
     }
     let completed = execute.join().unwrap().unwrap();
-    assert_eq!(completed.metadata.total_bytes_processed, Some(29));
+    assert_eq!(completed.total_bytes_processed, Some(29));
     assert_eq!(progress.current(), 29.0);
     assert_eq!(progress.maximum(), 29.0);
 

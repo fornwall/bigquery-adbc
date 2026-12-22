@@ -75,7 +75,8 @@ pub(super) struct Pager {
     pub(super) client: RestClient,
     pub(super) reference: Option<JobReference>,
     pub(super) rows: std::vec::IntoIter<RestRow>,
-    pub(super) page_token: Option<String>,
+    /// Empty after the last page.
+    pub(super) page_token: String,
 }
 
 impl Pager {
@@ -96,9 +97,10 @@ impl Pager {
                     self.rows.by_ref().take(BATCH_SIZE).collect()
                 });
             }
-            let Some(page_token) = self.page_token.take() else {
+            let page_token = std::mem::take(&mut self.page_token);
+            if page_token.is_empty() {
                 return Ok(Vec::new());
-            };
+            }
             self.fetch(&page_token, sink)
                 .await
                 .map_err(|failure| stream_error(with_job_link(failure, self.reference.as_ref())))?;
@@ -125,7 +127,7 @@ impl Pager {
                 Some("responseTooLarge") => with_remedy(failure, &storage_read_remedy()),
                 _ => failure,
             })?;
-        let mut response = decode_response(
+        let response = decode_response(
             &sink.conversion_permits,
             ResultMode::Rows,
             body,
@@ -141,13 +143,12 @@ impl Pager {
         // A later page's `errors` are ignored: the job has completed, and the field also
         // carries warnings that must not fail it.
         let canonical = response.confirm_polled_job(reference)?;
-        let page = response.page();
-        if page.page_token.as_deref() == Some(page_token) {
+        if response.page_token == page_token {
             return Err(invalid_data("BigQuery repeated a query result page token"));
         }
         self.reference = Some(canonical);
-        self.rows = page.rows.into_iter();
-        self.page_token = page.page_token;
+        self.rows = response.rows.0.into_iter();
+        self.page_token = response.page_token;
         Ok(())
     }
 }

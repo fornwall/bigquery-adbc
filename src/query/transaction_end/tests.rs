@@ -9,11 +9,11 @@ use crate::runtime::new_runtime;
 use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::http::{capture_requests, error_body, ok};
 
-fn metadata(statement_type: &str, job: bool) -> QueryMetadata {
-    QueryMetadata {
+fn metadata(statement_type: &str, job: bool) -> QueryResponse {
+    QueryResponse {
         statement_type: statement_type.to_owned(),
         job_reference: job.then(|| JobReference::new("project", Some("US"), "script".to_owned())),
-        ..QueryMetadata::default()
+        ..QueryResponse::default()
     }
 }
 
@@ -28,7 +28,7 @@ fn child(statement_type: &str, in_transaction: bool) -> Value {
 
 /// Decides for `metadata` against a mock answering `responses`, and returns the decision with
 /// the number of requests made.
-fn decide(metadata: &QueryMetadata, responses: Vec<(u16, Value)>) -> (Result<Option<bool>>, usize) {
+fn decide(metadata: &QueryResponse, responses: Vec<(u16, Value)>) -> (Result<Option<bool>>, usize) {
     let (endpoint, captured) = capture_requests(responses);
     let runtime = new_runtime().unwrap();
     let decision = runtime.block_on(ended_transaction(&RestClient::for_test(&endpoint), None, metadata));

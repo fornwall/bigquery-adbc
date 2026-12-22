@@ -35,7 +35,7 @@ fn pager(client: RestClient, rows: Vec<RestRow>, page_token: Option<&str>) -> Pa
         client,
         reference: page_token.map(|_| JobReference::new("project", Some("EU"), "job".to_owned())),
         rows: rows.into_iter(),
-        page_token: page_token.map(ToOwned::to_owned),
+        page_token: page_token.unwrap_or_default().to_owned(),
     }
 }
 
@@ -294,12 +294,10 @@ fn a_skewed_page_charges_its_wide_batch() {
         "x".repeat(PAYLOAD_BYTES),
         r#",{"f":[{"v":null}]}"#.repeat(ROWS - 1),
     );
-    let page = crate::query::response::QueryResponse::decode(body.as_bytes(), "skewed fixture")
-        .unwrap()
-        .page();
-    let previous_charge = (page.encoded_len / page.rows.len()) * BATCH_SIZE;
+    let page = crate::query::response::QueryResponse::decode(body.as_bytes(), "skewed fixture").unwrap();
+    let previous_charge = (page.encoded_len / ROWS) * BATCH_SIZE;
     let runtime = new_runtime().unwrap();
-    let mut pager = pager(RestClient::for_test(UNREACHABLE_ENDPOINT), page.rows, None);
+    let mut pager = pager(RestClient::for_test(UNREACHABLE_ENDPOINT), page.rows.0, None);
     let batch = runtime.block_on(pager.next_batch(&ResultSink::for_test())).unwrap();
     assert_eq!(batch.len(), BATCH_SIZE);
     // The first row's initially unsized cell vector has capacity four; every later row learns

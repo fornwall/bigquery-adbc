@@ -14,7 +14,6 @@ use crate::pipeline::QueryResultOptions;
 use crate::runtime::SharedRuntime;
 use crate::test_support::http::{capture_requests_until_stopped, ok};
 
-use super::super::response::{QueryMetadata, QueryResponse};
 use super::*;
 
 fn execution_at(runtime: &SharedRuntime, endpoint: &str) -> ExecutionContext {
@@ -47,18 +46,11 @@ fn offline_execution() -> ExecutionContext {
 }
 
 /// A query that completed with `body` as its only response.
-fn completed(body: &[u8]) -> CompletedQuery {
-    let mut response = QueryResponse::decode(body, "query response").unwrap();
-    let mut metadata = QueryMetadata::default();
-    metadata.absorb_query(&mut response);
-    CompletedQuery {
-        metadata,
-        page: response.page(),
-        job: None,
-    }
+fn completed(body: &[u8]) -> QueryResponse {
+    QueryResponse::decode(body, "query response").unwrap()
 }
 
-fn integer_result(values: &[&str]) -> CompletedQuery {
+fn integer_result(values: &[&str]) -> QueryResponse {
     let body = json!({
         "jobComplete": true,
         "statementType": "SELECT",
@@ -70,7 +62,7 @@ fn integer_result(values: &[&str]) -> CompletedQuery {
 }
 
 /// Reads `complete` as a statement does.
-fn read(execution: &ExecutionContext, complete: CompletedQuery) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
+fn read(execution: &ExecutionContext, complete: QueryResponse) -> Result<Box<dyn RecordBatchReader + Send + 'static>> {
     let cancellation = Cancellation::new(execution.runtime.clone(), execution.state.clone(), "statement");
     let operation = cancellation.begin();
     let reader = result_reader(execution, complete, &operation, None)?;
@@ -337,7 +329,7 @@ fn a_result_too_large_for_rest_needs_storage_read() {
     let mut complete = completed(
         br#"{"jobComplete":true,"jobReference":{"projectId":"project","jobId":"job","location":"US"},"statementType":"SELECT","schema":{"fields":[{"name":"big","type":"STRING"}]},"totalRows":"2"}"#,
     );
-    complete.metadata.rows_exceed_rest = true;
+    complete.rows_exceed_rest = true;
 
     let failure = read(&execution, complete).err().unwrap();
     assert_eq!(failure.status, Status::InvalidArguments);

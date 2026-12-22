@@ -20,10 +20,10 @@ fn a_replayed_query_reads_its_first_attempts_job() {
     let completed = run(&endpoint, plan(StatementQueryOptions::default())).unwrap();
 
     assert_eq!(
-        completed.metadata.job_reference,
+        completed.job_reference,
         Some(JobReference::new("project", Some("EU"), "job_first".to_owned()))
     );
-    assert_eq!(completed.page.rows.len(), 1);
+    assert_eq!(completed.rows.0.len(), 1);
     let captured = captured.served(3);
     assert_eq!(captured[0].raw_body, captured[1].raw_body);
     assert!(
@@ -65,9 +65,9 @@ fn a_dry_run_names_no_job() {
         "status":{"state":"DONE"}
     }))]);
     let completed = run(&endpoint, dry_run_plan()).unwrap();
-    assert!(completed.metadata.job_reference.is_none());
-    assert!(completed.metadata.schema.is_some());
-    assert_eq!(completed.metadata.undeclared_query_parameters, Some(Vec::new()));
+    assert!(completed.job_reference.is_none());
+    assert!(completed.schema.is_some());
+    assert_eq!(completed.undeclared_query_parameters, Some(Vec::new()));
 
     let captured = captured.served(1);
     assert!(captured[0].path().starts_with("/bigquery/v2/projects/project/jobs"));
@@ -99,9 +99,9 @@ fn an_inserted_job_is_read_by_the_id_it_was_given() {
     ]);
     let completed = run(&endpoint, plan).unwrap();
     assert!(completed.job.is_some());
-    assert_eq!(completed.metadata.total_bytes_billed, Some(9));
-    assert_eq!(completed.page.rows.len(), 1);
-    assert_eq!(completed.page.page_token.as_deref(), Some("next-page"));
+    assert_eq!(completed.total_bytes_billed, Some(9));
+    assert_eq!(completed.rows.0.len(), 1);
+    assert_eq!(completed.page_token, "next-page");
 
     let captured = captured.served(2);
     assert_eq!(captured[0].body["jobReference"]["jobId"], job_id);
@@ -147,9 +147,9 @@ fn a_running_job_gives_its_session_but_no_cost() {
     ]);
     let completed = run(&endpoint, plan).unwrap();
 
-    assert_eq!(completed.metadata.session_id.as_deref(), Some("created-session"));
+    assert_eq!(completed.session_id(), Some("created-session"));
     assert_eq!(
-        completed.metadata.total_bytes_processed,
+        completed.total_bytes_processed,
         Some(2),
         "the RUNNING insert's partial costs must not replace the completed poll"
     );
