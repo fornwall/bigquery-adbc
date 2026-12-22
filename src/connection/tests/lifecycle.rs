@@ -7,14 +7,14 @@ use crate::test_support::errors::assert_message_omits;
 use crate::test_support::http::{capture_statements, capture_statements_responding, done_job};
 use crate::test_support::options::{option_string, set_option, set_option_error};
 
-/// What every [`connection_with_open_transaction`] exchange opens with: the `BEGIN` that creates
-/// the session, and one statement in its transaction.
-const PREAMBLE: [&str; 2] = ["BEGIN TRANSACTION", "INSERT dataset.table VALUES (42)"];
+/// What a test runs once it has [opened a transaction](open_transaction).
+const INSERT: &str = "INSERT dataset.table VALUES (43)";
 
 /// A connection carrying an open transaction with one statement already executed inside it,
 /// and the handle that yields the requests the mock captured.
 ///
-/// The four queued responses answer the preamble's two requests and the two a release can issue.
+/// The four queued responses answer [`open_transaction`]'s two requests and the two a release can
+/// issue.
 fn connection_with_open_transaction() -> (crate::BigQueryConnection, CapturedServer) {
     connection_with_open_transaction_then(vec![(200, complete()), (200, complete())])
 }
@@ -39,7 +39,8 @@ fn creates_a_session(request: &CapturedRequest) -> bool {
     request.body["configuration"]["query"]["createSession"] == true
 }
 
-/// [`connection_with_open_transaction`], with `then` answering the requests after the preamble.
+/// [`connection_with_open_transaction`], with `then` answering the requests after
+/// [`open_transaction`]'s.
 fn connection_with_open_transaction_then(
     then: Vec<(u16, serde_json::Value)>,
 ) -> (crate::BigQueryConnection, CapturedServer) {
@@ -51,10 +52,10 @@ fn connection_with_open_transaction_then(
     (connection, requests)
 }
 
-/// Disables autocommit and runs the [`PREAMBLE`]'s statement, which begins the transaction.
+/// Disables autocommit and runs a statement, whose `BEGIN` creates the session.
 fn open_transaction(connection: &mut crate::BigQueryConnection) {
     set_option(connection, OptionConnection::AutoCommit, false);
-    execute(connection, PREAMBLE[1]).unwrap();
+    execute(connection, "INSERT dataset.table VALUES (42)").unwrap();
 }
 
 /// Runs `sql` in a statement of its own.
@@ -64,29 +65,25 @@ fn execute(connection: &mut crate::BigQueryConnection, sql: &str) -> adbc_core::
     statement.execute_update()
 }
 
-/// Asserts that the exchange was exactly the preamble, `finish` (the statement that ended the
-/// transaction), and the session abort.
-fn assert_transaction_cleanup(requests: CapturedServer, finish: &str) {
-    assert_sql_after_preamble(requests, &[finish, "CALL BQ.ABORT_SESSION('mock-session')"]);
+/// Asserts the statements after [`open_transaction`]'s, as [`exchange`] writes them.
+#[track_caller]
+fn assert_exchange(requests: CapturedServer, rest: &str) {
+    assert_eq!(exchange(&requests.join().unwrap()), format!("BEGIN, INSERT 42, {rest}"));
 }
 
-/// [`assert_sql`] for an exchange that opens with [`PREAMBLE`].
-fn assert_sql_after_preamble(requests: CapturedServer, rest: &[&str]) {
-    assert_sql(requests, &[&PREAMBLE, rest].concat());
-}
-
-/// Asserts the SQL of every statement the mock captured, in order.
-fn assert_sql(requests: CapturedServer, expected: &[&str]) {
-    assert_eq!(statements(&requests.join().unwrap()), expected);
-}
-
-/// The SQL of every statement in `requests`, in order.
-fn statements(requests: &[CapturedRequest]) -> Vec<&str> {
-    requests
-        .iter()
-        .filter(|request| request.line.starts_with("POST"))
-        .map(CapturedRequest::sql)
-        .collect()
+/// The SQL of every statement in `requests`, in order. `END mock` stands for the call that ends
+/// `mock-session`, and the other statements of these tests leave out what they have in common.
+fn exchange(requests: &[CapturedRequest]) -> String {
+    let within = |sql: &str, prefix, suffix| Some(sql.strip_prefix(prefix)?.strip_suffix(suffix)?.to_owned());
+    let statements = requests.iter().filter(|request| request.line.starts_with("POST"));
+    let labels = statements.map(|request| match request.sql() {
+        sql @ ("BEGIN TRANSACTION" | "COMMIT TRANSACTION" | "ROLLBACK TRANSACTION") => sql.replace(" TRANSACTION", ""),
+        sql => within(sql, "INSERT dataset.table VALUES (", ")")
+            .map(|value| format!("INSERT {value}"))
+            .or_else(|| Some(format!("END {}", within(sql, "CALL BQ.ABORT_SESSION('", "-session')")?)))
+            .unwrap_or_else(|| sql.to_owned()),
+    });
+    labels.collect::<Vec<_>>().join(", ")
 }
 
 /// Asserts that `failure` ends with its job's console link, after everything the driver said
@@ -118,7 +115,7 @@ fn release_rolls_back_an_open_transaction() {
         } else {
             drop(connection);
         }
-        assert_transaction_cleanup(requests, "ROLLBACK TRANSACTION");
+        assert_exchange(requests, "ROLLBACK, END mock");
     }
 }
 
@@ -146,7 +143,7 @@ fn release_waits_for_its_rollback() {
     held.resume.send(()).unwrap();
     release_returned.recv().unwrap();
     releaser.join().unwrap();
-    assert_transaction_cleanup(requests, "ROLLBACK TRANSACTION");
+    assert_exchange(requests, "ROLLBACK, END mock");
 }
 
 /// A committed transaction leaves its session for the next one, so release still ends it, with
@@ -156,7 +153,7 @@ fn release_ends_an_idle_session() {
     let (mut connection, requests) = connection_with_open_transaction();
     connection.commit().unwrap();
     drop(connection);
-    assert_transaction_cleanup(requests, "COMMIT TRANSACTION");
+    assert_exchange(requests, "COMMIT, END mock");
 }
 
 /// A `fork` child inherits the connection but not the session, which the parent may still be
@@ -249,18 +246,11 @@ fn a_lost_transaction_ends_the_session() {
         );
         connection.rollback().unwrap();
 
-        execute(&mut connection, "INSERT dataset.table VALUES (43)").unwrap();
+        execute(&mut connection, INSERT).unwrap();
         drop(connection);
-        assert_sql_after_preamble(
+        assert_exchange(
             requests,
-            &[
-                &format!("{finish} TRANSACTION"),
-                "CALL BQ.ABORT_SESSION('mock-session')",
-                "BEGIN TRANSACTION",
-                "INSERT dataset.table VALUES (43)",
-                "ROLLBACK TRANSACTION",
-                "CALL BQ.ABORT_SESSION('fresh-session')",
-            ],
+            &format!("{finish}, END mock, BEGIN, INSERT 43, ROLLBACK, END fresh"),
         );
     }
 }
@@ -284,7 +274,7 @@ fn a_dry_run_leaves_an_expired_session() {
     );
     connection.commit().unwrap();
     let mut statement = connection.new_statement().unwrap();
-    statement.set_sql_query("INSERT dataset.table VALUES (43)").unwrap();
+    statement.set_sql_query(INSERT).unwrap();
     assert!(statement.execute_schema().unwrap().fields().is_empty());
     statement.execute_update().unwrap();
     drop(statement);
@@ -296,18 +286,8 @@ fn a_dry_run_leaves_an_expired_session() {
     assert_eq!(session(3), json!([{"key": "session_id", "value": "mock-session"}]));
     assert_eq!(session(4), serde_json::Value::Null);
     assert_eq!(
-        statements(&requests),
-        [
-            "BEGIN TRANSACTION",
-            "INSERT dataset.table VALUES (42)",
-            "COMMIT TRANSACTION",
-            "INSERT dataset.table VALUES (43)",
-            "INSERT dataset.table VALUES (43)",
-            "BEGIN TRANSACTION",
-            "INSERT dataset.table VALUES (43)",
-            "ROLLBACK TRANSACTION",
-            "CALL BQ.ABORT_SESSION('fresh-session')",
-        ]
+        exchange(&requests),
+        "BEGIN, INSERT 42, COMMIT, INSERT 43, INSERT 43, BEGIN, INSERT 43, ROLLBACK, END fresh"
     );
 }
 
@@ -321,20 +301,10 @@ fn an_expired_session_is_replaced_at_begin() {
     );
     connection.commit().unwrap();
 
-    execute(&mut connection, "INSERT dataset.table VALUES (43)").unwrap();
+    execute(&mut connection, INSERT).unwrap();
     drop(connection);
 
-    assert_sql_after_preamble(
-        requests,
-        &[
-            "COMMIT TRANSACTION",
-            "BEGIN TRANSACTION",
-            "BEGIN TRANSACTION",
-            "INSERT dataset.table VALUES (43)",
-            "ROLLBACK TRANSACTION",
-            "CALL BQ.ABORT_SESSION('fresh-session')",
-        ],
-    );
+    assert_exchange(requests, "COMMIT, BEGIN, BEGIN, INSERT 43, ROLLBACK, END fresh");
 }
 
 /// BigQuery ends a session asynchronously, so it can accept a transaction's `BEGIN` and then refuse
@@ -359,7 +329,7 @@ fn a_session_that_ends_after_begin_fails_the_statement() {
             .concat(),
         );
         connection.commit().unwrap();
-        let failure = execute(&mut connection, "INSERT dataset.table VALUES (43)").unwrap_err();
+        let failure = execute(&mut connection, INSERT).unwrap_err();
         assert_message(
             &failure,
             &[
@@ -382,22 +352,12 @@ fn a_session_that_ends_after_begin_fails_the_statement() {
                 "next statement starts a new transaction",
             ],
         );
-        execute(&mut connection, "INSERT dataset.table VALUES (43)").unwrap();
+        execute(&mut connection, INSERT).unwrap();
         drop(connection);
 
-        assert_sql_after_preamble(
+        assert_exchange(
             requests,
-            &[
-                "COMMIT TRANSACTION",
-                "BEGIN TRANSACTION",
-                "INSERT dataset.table VALUES (43)",
-                &format!("{finish} TRANSACTION"),
-                "CALL BQ.ABORT_SESSION('mock-session')",
-                "BEGIN TRANSACTION",
-                "INSERT dataset.table VALUES (43)",
-                "ROLLBACK TRANSACTION",
-                "CALL BQ.ABORT_SESSION('fresh-session')",
-            ],
+            &format!("COMMIT, BEGIN, INSERT 43, {finish}, END mock, BEGIN, INSERT 43, ROLLBACK, END fresh"),
         );
     }
 }
@@ -407,10 +367,10 @@ fn a_session_that_ends_after_begin_fails_the_statement() {
 #[test]
 fn an_ended_session_may_have_run_the_statement() {
     let script = "INSERT dataset.table VALUES (43); COMMIT TRANSACTION";
-    let insert = "INSERT dataset.table VALUES (43)";
-    for (sql, answers) in [
+    for (sql, sent, answers) in [
         (
             script,
+            "INSERT dataset.table VALUES (43); COMMIT TRANSACTION, ",
             vec![(
                 400,
                 error_body(
@@ -420,22 +380,22 @@ fn an_ended_session_may_have_run_the_statement() {
             )],
         ),
         (
-            insert,
+            INSERT,
+            "INSERT 43, ",
             vec![
                 (503, error_body("backendError", "unavailable")),
                 (400, session_expired()),
             ],
         ),
     ] {
-        let sent = answers.len();
+        let attempts = answers.len();
         let (mut connection, requests) =
             connection_with_open_transaction_then([answers, vec![(200, complete()); 2]].concat());
         let failure = execute(&mut connection, sql).unwrap_err();
         assert_message(&failure, &["has expired and is no longer available"]);
         assert_message_omits(&failure, &["before this query ran"]);
         drop(connection);
-        let cleanup = ["ROLLBACK TRANSACTION", "CALL BQ.ABORT_SESSION('mock-session')"];
-        assert_sql_after_preamble(requests, &[&vec![sql; sent][..], &cleanup].concat());
+        assert_exchange(requests, &format!("{}ROLLBACK, END mock", sent.repeat(attempts)));
     }
 }
 
@@ -484,15 +444,7 @@ fn a_session_starts_in_the_default_datasets_location() {
             "{}",
             requests[0].path()
         );
-        assert_eq!(
-            statements(&requests),
-            [
-                PREAMBLE[0],
-                PREAMBLE[1],
-                "ROLLBACK TRANSACTION",
-                "CALL BQ.ABORT_SESSION('mock-session')",
-            ]
-        );
+        assert_eq!(exchange(&requests), "BEGIN, INSERT 42, ROLLBACK, END mock");
         assert!(creates_a_session(&requests[1]));
         assert_eq!(requests[1].body["jobReference"]["location"].as_str(), location);
         for request in &requests[2..] {
@@ -561,19 +513,10 @@ fn a_cancel_during_commit_waits_for_its_outcome() {
 
     connection.commit().unwrap();
     canceller.join().unwrap();
-    execute(&mut connection, "INSERT dataset.table VALUES (43)").unwrap();
+    execute(&mut connection, INSERT).unwrap();
     drop(connection);
 
-    assert_sql_after_preamble(
-        requests,
-        &[
-            "COMMIT TRANSACTION",
-            "BEGIN TRANSACTION",
-            "INSERT dataset.table VALUES (43)",
-            "ROLLBACK TRANSACTION",
-            "CALL BQ.ABORT_SESSION('mock-session')",
-        ],
-    );
+    assert_exchange(requests, "COMMIT, BEGIN, INSERT 43, ROLLBACK, END mock");
 }
 
 /// A `BEGIN` BigQuery refuses in the session a committed transaction left leaves nothing
@@ -589,22 +532,11 @@ fn a_refused_begin_keeps_the_session() {
         .concat(),
     );
     connection.commit().unwrap();
-    let sql = "INSERT dataset.table VALUES (43)";
-    assert_message(&execute(&mut connection, sql).unwrap_err(), &["mock refusal"]);
-    execute(&mut connection, sql).unwrap();
+    assert_message(&execute(&mut connection, INSERT).unwrap_err(), &["mock refusal"]);
+    execute(&mut connection, INSERT).unwrap();
     drop(connection);
 
-    assert_sql_after_preamble(
-        requests,
-        &[
-            "COMMIT TRANSACTION",
-            "BEGIN TRANSACTION",
-            "BEGIN TRANSACTION",
-            "INSERT dataset.table VALUES (43)",
-            "ROLLBACK TRANSACTION",
-            "CALL BQ.ABORT_SESSION('mock-session')",
-        ],
-    );
+    assert_exchange(requests, "COMMIT, BEGIN, BEGIN, INSERT 43, ROLLBACK, END mock");
 }
 
 /// A cancel that lands while `BEGIN` is in flight in the session a committed transaction left
@@ -618,7 +550,7 @@ fn a_cancel_during_begin_keeps_its_transaction() {
     open_transaction(&mut connection);
     connection.commit().unwrap();
     let mut statement = connection.new_statement().unwrap();
-    statement.set_sql_query("INSERT dataset.table VALUES (43)").unwrap();
+    statement.set_sql_query(INSERT).unwrap();
     let canceller = held.cancel_with(statement.get_cancel_handle());
 
     let failure = statement.execute_update().unwrap_err();
@@ -628,16 +560,7 @@ fn a_cancel_during_begin_keeps_its_transaction() {
     drop(statement);
     drop(connection);
 
-    assert_sql_after_preamble(
-        requests,
-        &[
-            "COMMIT TRANSACTION",
-            "BEGIN TRANSACTION",
-            "INSERT dataset.table VALUES (43)",
-            "ROLLBACK TRANSACTION",
-            "CALL BQ.ABORT_SESSION('mock-session')",
-        ],
-    );
+    assert_exchange(requests, "COMMIT, BEGIN, INSERT 43, ROLLBACK, END mock");
 }
 
 /// The answers to a `COMMIT` that meets a server error on every attempt and whose job never
@@ -677,10 +600,7 @@ fn enabling_autocommit_reports_a_failed_commit() {
             ADBC_OPTION_VALUE_ENABLED
         );
         drop(connection);
-        assert_eq!(
-            statements(&requests.join().unwrap()).last(),
-            Some(&"CALL BQ.ABORT_SESSION('mock-session')")
-        );
+        assert!(exchange(&requests.join().unwrap()).ends_with(", END mock"));
     }
 }
 
@@ -832,19 +752,14 @@ fn assert_a_commit_without_a_verdict_ends_the_session(
             "next statement starts a new transaction",
         ],
     );
-    execute(&mut connection, "INSERT dataset.table VALUES (43)").unwrap();
+    execute(&mut connection, INSERT).unwrap();
     drop(connection);
 
-    let mut expected = PREAMBLE.to_vec();
-    expected.extend(vec!["COMMIT TRANSACTION"; commits]);
-    expected.extend([
-        "CALL BQ.ABORT_SESSION('mock-session')",
-        "BEGIN TRANSACTION",
-        "INSERT dataset.table VALUES (43)",
-        "ROLLBACK TRANSACTION",
-        "CALL BQ.ABORT_SESSION('fresh-session')",
-    ]);
-    assert_sql(requests, &expected);
+    let commits = "COMMIT, ".repeat(commits);
+    assert_exchange(
+        requests,
+        &format!("{commits}END mock, BEGIN, INSERT 43, ROLLBACK, END fresh"),
+    );
 }
 
 /// The 409 proves the job exists, so a job `jobs.get` cannot see yet says nothing about the commit.
@@ -885,24 +800,14 @@ fn a_begin_without_a_verdict_ends_the_session() {
     open_transaction(&mut connection);
     connection.commit().unwrap();
 
-    let sql = "INSERT dataset.table VALUES (43)";
-    let failure = execute(&mut connection, sql).unwrap_err();
+    let failure = execute(&mut connection, INSERT).unwrap_err();
     assert_failure(&failure, Status::IO, &["whether the transaction began is unknown"]);
     assert_job_link_last(&failure);
-    execute(&mut connection, sql).unwrap();
+    execute(&mut connection, INSERT).unwrap();
     drop(connection);
-    assert_sql_after_preamble(
+    assert_exchange(
         requests,
-        &[
-            "COMMIT TRANSACTION",
-            "BEGIN TRANSACTION",
-            "BEGIN TRANSACTION",
-            "CALL BQ.ABORT_SESSION('mock-session')",
-            "BEGIN TRANSACTION",
-            sql,
-            "ROLLBACK TRANSACTION",
-            "CALL BQ.ABORT_SESSION('fresh-session')",
-        ],
+        "COMMIT, BEGIN, BEGIN, END mock, BEGIN, INSERT 43, ROLLBACK, END fresh",
     );
 }
 
@@ -916,17 +821,9 @@ fn a_commit_bigquery_refused_keeps_the_transaction() {
     let failure = connection.commit().unwrap_err();
     assert_message(&failure, &["mock refusal"]);
     assert_message_omits(&failure, &["session was ended"]);
-    execute(&mut connection, "INSERT dataset.table VALUES (43)").unwrap();
+    execute(&mut connection, INSERT).unwrap();
     drop(connection);
-    assert_sql_after_preamble(
-        requests,
-        &[
-            "COMMIT TRANSACTION",
-            "INSERT dataset.table VALUES (43)",
-            "ROLLBACK TRANSACTION",
-            "CALL BQ.ABORT_SESSION('mock-session')",
-        ],
-    );
+    assert_exchange(requests, "COMMIT, INSERT 43, ROLLBACK, END mock");
 }
 
 /// A `COMMIT TRANSACTION` in the caller's SQL runs on `jobs.query`, so losing its answer reports
@@ -948,19 +845,9 @@ fn a_lost_transaction_makes_the_next_statement_begin() {
         ],
     );
     assert_message_omits(&failure, &["BigQuery rejected the query"]);
-    execute(&mut connection, "INSERT dataset.table VALUES (43)").unwrap();
+    execute(&mut connection, INSERT).unwrap();
     drop(connection);
-    assert_sql_after_preamble(
-        requests,
-        &[
-            "COMMIT TRANSACTION",
-            "COMMIT TRANSACTION",
-            "BEGIN TRANSACTION",
-            "INSERT dataset.table VALUES (43)",
-            "ROLLBACK TRANSACTION",
-            "CALL BQ.ABORT_SESSION('mock-session')",
-        ],
-    );
+    assert_exchange(requests, "COMMIT, COMMIT, BEGIN, INSERT 43, ROLLBACK, END mock");
 }
 
 /// `CALL BQ.ABORT_SESSION` queues behind whatever its session is running, and no one can cancel
@@ -991,7 +878,7 @@ fn an_unanswered_session_end_does_not_block() {
         &["could not confirm that the session ended", "keeps its locks"],
     );
     assert_message_omits(&failure, &["session was ended", "could not end the session"]);
-    assert_transaction_cleanup(requests, "COMMIT TRANSACTION");
+    assert_exchange(requests, "COMMIT, END mock");
 }
 
 /// BigQuery refusing to end the session proves it lives on, unlike a wait that ran out.
@@ -1003,7 +890,7 @@ fn a_refused_session_end_says_the_session_lives_on() {
     ]);
     let failure = connection.commit().unwrap_err();
     assert_message(&failure, &["could not end the session", "keeps its locks"]);
-    assert_transaction_cleanup(requests, "COMMIT TRANSACTION");
+    assert_exchange(requests, "COMMIT, END mock");
 }
 
 /// A session placed by its default dataset's location runs its jobs there, where `jobs.get`
@@ -1038,10 +925,8 @@ fn a_lost_regional_commit_is_found() {
     connection.commit().unwrap();
     drop(connection);
 
-    let mut expected = PREAMBLE.to_vec();
-    expected.extend(vec!["COMMIT TRANSACTION"; crate::rest::retry::MAX_ATTEMPTS as usize]);
-    expected.push("CALL BQ.ABORT_SESSION('mock-session')");
-    assert_sql(requests, &expected);
+    let commits = "COMMIT, ".repeat(crate::rest::retry::MAX_ATTEMPTS as usize);
+    assert_exchange(requests, &format!("{commits}END mock"));
 }
 
 /// A `COMMIT TRANSACTION` statement in the caller's SQL ends BigQuery's transaction, so the next
@@ -1052,19 +937,10 @@ fn a_commit_statement_makes_the_next_one_begin() {
     then[0].1["statementType"] = json!("COMMIT_TRANSACTION");
     let (mut connection, requests) = connection_with_open_transaction_then(then);
     execute(&mut connection, "COMMIT TRANSACTION").unwrap();
-    execute(&mut connection, "INSERT dataset.table VALUES (43)").unwrap();
+    execute(&mut connection, INSERT).unwrap();
     drop(connection);
 
-    assert_sql_after_preamble(
-        requests,
-        &[
-            "COMMIT TRANSACTION",
-            "BEGIN TRANSACTION",
-            "INSERT dataset.table VALUES (43)",
-            "ROLLBACK TRANSACTION",
-            "CALL BQ.ABORT_SESSION('mock-session')",
-        ],
-    );
+    assert_exchange(requests, "COMMIT, BEGIN, INSERT 43, ROLLBACK, END mock");
 }
 
 #[test]
@@ -1083,21 +959,13 @@ fn an_uninspectable_script_blocks_further_sql() {
         ok(complete()),
     ]);
     execute(&mut connection, script).unwrap();
-    let failure = execute(&mut connection, "INSERT dataset.table VALUES (43)").unwrap_err();
+    let failure = execute(&mut connection, INSERT).unwrap_err();
     assert_failure(&failure, Status::InvalidState, &["transaction state is unknown"]);
     assert_eq!(connection.rollback().unwrap_err().status, Status::InvalidState);
     execute(&mut connection, "INSERT dataset.table VALUES (44)").unwrap();
     drop(connection);
-    assert_sql_after_preamble(
+    assert_exchange(
         requests,
-        &[
-            script,
-            "ROLLBACK TRANSACTION",
-            "CALL BQ.ABORT_SESSION('mock-session')",
-            "BEGIN TRANSACTION",
-            "INSERT dataset.table VALUES (44)",
-            "ROLLBACK TRANSACTION",
-            "CALL BQ.ABORT_SESSION('new-session')",
-        ],
+        "COMMIT TRANSACTION; SELECT 1, ROLLBACK, END mock, BEGIN, INSERT 44, ROLLBACK, END new",
     );
 }
