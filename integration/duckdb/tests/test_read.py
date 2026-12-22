@@ -76,7 +76,8 @@ def test_attached_tables(duck: Duck) -> None:
     dataset, secondary = owned_datasets.PRIMARY, owned_datasets.SECONDARY
     duck.execute("CREATE TABLE people AS SELECT 1 AS id, [10, 20] AS tags, STRUCT('x' AS b) AS info")
     duck.execute("CREATE TABLE nobody (id INT64)")
-    duck.execute("CREATE VIEW ids AS SELECT id FROM people")
+    # BigQuery resolves the names in a view without the default dataset of the query that reads it.
+    duck.execute(f"CREATE VIEW ids AS SELECT id FROM {dataset}.people")
     duck.attach()
 
     schemas = duck.sql("SELECT schema_name FROM duckdb_schemas() WHERE database_name = 'bq'")

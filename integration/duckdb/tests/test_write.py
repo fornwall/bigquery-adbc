@@ -27,11 +27,9 @@ TYPES = (
     ("TIMESTAMPTZ '2024-06-01 12:00:00+02'", "TIMESTAMP", datetime(2024, 6, 1, 10, tzinfo=UTC)),
     ("(-1.25)::DECIMAL(10, 2)", "NUMERIC(10, 2)", Decimal("-1.25")),
     ("[10, 20]::BIGINT[]", "ARRAY<INT64>", [10, 20]),
-    (
-        "{'a': 1::BIGINT, 'c': [{'b': 'x'}]}",
-        "STRUCT<a INT64, c ARRAY<STRUCT<b STRING>>>",
-        {"a": 1, "c": [{"b": "x"}]},
-    ),
+    ("[{'b': 'x'}]", "ARRAY<STRUCT<b STRING>>", [{"b": "x"}]),
+    # Without an array inside, which Storage Write refuses in a NULL struct.
+    ("{'a': 1::BIGINT, 'c': {'b': 'x'}}", "STRUCT<a INT64, c STRUCT<b STRING>>", {"a": 1, "c": {"b": "x"}}),
 )
 
 
