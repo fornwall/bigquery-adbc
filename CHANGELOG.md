@@ -31,6 +31,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
   value at row 4 outside BigQuery's calendar, years 1 to 9999`.
 - Bulk ingest checks a decimal against the precision and scale of its column only. It used to refuse
   a value beyond the precision of its Arrow type even if the column could store it.
+- Partition descriptors have a new format, and a descriptor from an earlier version is refused.
+  Machines that divide the partitions of a query need the same driver version.
 
 ## [0.9.0] - 2026-12-10
 

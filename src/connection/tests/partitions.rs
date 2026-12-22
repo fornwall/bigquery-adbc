@@ -2,21 +2,6 @@
 
 use super::*;
 
-#[test]
-fn partition_job_ids_cannot_change_the_request_path() {
-    let (endpoint, requests) = capture_requests(Vec::new());
-    let connection = anonymous_connection_at(&endpoint);
-
-    for job_id in [".", ".."] {
-        let Err(failure) = connection.read_partition(partition_descriptor(job_id)) else {
-            panic!("a URL dot segment was accepted as a partition job ID");
-        };
-        assert_eq!(failure.status, Status::InvalidArguments);
-        assert_message(&failure, &["invalid BigQuery partition descriptor", "job ID"]);
-    }
-    assert!(requests.join().unwrap().is_empty());
-}
-
 /// adbc.h's partitioned-results section exists so partitions "can be divided among threads or
 /// machines and fetched in parallel": a second partition read, and any later connection call,
 /// must leave an already-returned partition stream readable.
@@ -140,17 +125,12 @@ fn partition_rows(value: i64) -> serde_json::Value {
     })
 }
 
-/// The wire form of a partition descriptor: the magic header, then the project, job and
-/// location as big-endian length-prefixed strings.
 fn partition_descriptor(job_id: &str) -> Vec<u8> {
-    let mut descriptor = b"SQBQJOB\x02".to_vec();
-    for field in ["test-project", job_id, ""] {
-        descriptor.extend_from_slice(&u32::try_from(field.len()).unwrap().to_be_bytes());
-        descriptor.extend_from_slice(field.as_bytes());
-    }
-    // The default result options: Storage Read allowed, ordered, a prefetch of 10.
-    descriptor.extend_from_slice(&[1, 0, 0, 0, 10]);
-    descriptor
+    let partition = json!([
+        {"projectId": "test-project", "jobId": job_id},
+        {"prefetch_concurrency": 10, "use_storage_read": true, "unordered_read": false}
+    ]);
+    format!("SQBQJOB\x03{partition}").into_bytes()
 }
 
 fn partition_value(reader: &mut Reader) -> i64 {

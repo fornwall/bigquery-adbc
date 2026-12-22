@@ -18,7 +18,7 @@ use crate::error::{driver_defect, stream_error};
 use crate::runtime::{SharedRuntime, block_in_place};
 
 /// Result delivery options shared by REST and Storage Read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub(crate) struct QueryResultOptions {
     /// How many batches of REST rows one reader converts at once: a positive number.
     pub(crate) prefetch_concurrency: i64,
