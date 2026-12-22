@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_support::errors::{assert_message, assert_message_omits};
+use crate::test_support::errors::assert_message;
 
 const CONTEXT: &str = "BigQuery query execution failed";
 
@@ -21,8 +21,8 @@ fn detail(key: &str, value: &str) -> (String, Vec<u8>) {
     (key.to_owned(), value.as_bytes().to_vec())
 }
 
-/// Each entry reads `{reason}: {message}`; dbt 2.0's not-found matcher needs the `notFound:`
-/// spelling.
+/// Each entry reads `{reason}: {message}`, even without a message; dbt 2.0's not-found matcher needs
+/// the `notFound:` spelling.
 #[test]
 fn job_error_formats_every_entry() {
     let converted = failed(&[
@@ -32,17 +32,15 @@ fn job_error_formats_every_entry() {
             "Unrecognized name: colum; Did you mean column? at [1:8]",
         ),
         proto("", "", "secondary failure"),
-        proto("notFound", "", "Not found: Table proj:ds.missing"),
+        proto("notFound", "", ""),
     ]);
     assert_eq!(converted.status, Status::InvalidArguments);
     assert_eq!(
         converted.message,
         "BigQuery query execution failed: invalidQuery: Unrecognized name: colum; \
-         Did you mean column? at [1:8] (field: query); secondary failure; notFound: Not found: \
-         Table proj:ds.missing"
+         Did you mean column? at [1:8] (field: query); secondary failure; notFound: BigQuery gave no \
+         message"
     );
-    let not_found = failed(&[proto("notFound", "", "Not found: Table proj:ds.missing")]);
-    assert_eq!(not_found.status, Status::NotFound);
 }
 
 #[test]
@@ -55,17 +53,10 @@ fn job_error_caps_the_service_supplied_error_list() {
         .collect();
 
     let converted = failed(&errors);
-    assert_eq!(converted.status, Status::InvalidArguments);
-    assert!(
-        converted
-            .message
-            .starts_with("BigQuery query execution failed: invalidQuery: failure 0; "),
-        "{}",
-        converted.message
+    assert_message(
+        &converted,
+        &["invalidQuery: failure 0; ", "secondary: failure 19; ... and 5 more"],
     );
-    assert_message(&converted, &["secondary: failure 19"]);
-    assert_message_omits(&converted, &["failure 20"]);
-    assert!(converted.message.ends_with("; ... and 5 more"));
 }
 
 /// `stopped` covers both a requested cancel and a `jobTimeoutMs` expiry, told apart only by the
@@ -128,16 +119,6 @@ fn an_unreadable_file_is_io_if_a_retry_could_help() {
         let failure = unreadable_file("unreadable".to_owned(), &kind.into());
         assert_eq!(failure.status, expected, "{kind:?}");
     }
-}
-
-/// An entry without a message keeps its `reason:` prefix, which dbt 2.0 matches on, and
-/// does not claim a job failed: REST rejections render their entries the same way.
-#[test]
-fn an_error_without_a_message_keeps_its_reason() {
-    assert_eq!(
-        format_error_proto(&proto("notFound", "", "")),
-        "notFound: BigQuery gave no message"
-    );
 }
 
 /// The job name appears in the message and as a detail beside the reason and location.

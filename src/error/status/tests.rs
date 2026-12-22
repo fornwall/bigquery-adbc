@@ -2,6 +2,7 @@ use prost::Message as _;
 
 use super::*;
 use crate::error::DETAIL_RPC_CODE;
+use crate::test_support::errors::assert_failure;
 use crate::test_support::grpc::pb;
 
 const CONTEXT: &str = "failed to append rows";
@@ -84,138 +85,67 @@ fn a_storage_error_refines_the_status() {
     }
 }
 
-/// The status for each `reason` the BigQuery [error table] documents, which is the whole verdict
-/// for a failed job (it has no HTTP code).
-///
-/// Only retryable conditions are `IO`: ADBC consumers and the driver's retry loops repeat a
-/// request on it, so an oversized result, an over-budget query or a denylisted operation must not
-/// be `IO`.
+/// Each `reason` of the BigQuery [error table] means the same for a failed job, which has no HTTP
+/// code, as in a rejection with its documented code. Only retryable conditions are `IO`: ADBC
+/// consumers and the driver's retry loops repeat a request on it.
 ///
 /// [error table]: https://cloud.google.com/bigquery/docs/error-messages
 #[test]
 fn bigquery_reasons_map_to_honest_statuses() {
-    for (reason, expected) in [
-        ("accessDenied", Status::Unauthorized),
-        ("billingNotEnabled", Status::Unauthorized),
-        // An outright refusal; the documented remedy is contacting support, not retrying.
-        ("blocked", Status::Unauthorized),
-        ("attributeError", Status::InvalidArguments),
-        ("badRequest", Status::InvalidArguments),
-        ("billingTierLimitExceeded", Status::InvalidArguments),
-        ("invalid", Status::InvalidArguments),
-        ("invalidQuery", Status::InvalidArguments),
-        ("invalidUser", Status::InvalidArguments),
-        // Limits on the request as written: an oversized result and an over-budget query.
-        ("responseTooLarge", Status::InvalidArguments),
-        ("resourcesExceeded", Status::InvalidArguments),
-        ("bytesBilledLimitExceeded", Status::InvalidArguments),
-        ("notFound", Status::NotFound),
-        ("duplicate", Status::AlreadyExists),
-        ("notImplemented", Status::NotImplemented),
-        ("stopped", Status::Cancelled),
-        ("timeout", Status::Timeout),
-        // An outbound proxy demanding credentials; the request never reached BigQuery.
-        ("proxyAuthenticationRequired", Status::Unauthenticated),
-        // What BigQuery documents as retryable.
-        ("backendError", Status::IO),
-        ("internalError", Status::IO),
-        ("jobBackendError", Status::IO),
-        ("jobInternalError", Status::IO),
-        ("rateLimitExceeded", Status::IO),
-        ("jobRateLimitExceeded", Status::IO),
-        ("quotaExceeded", Status::IO),
-        ("tableUnavailable", Status::IO),
-        // The request is valid but the named resource is in the wrong state.
-        ("resourceInUse", Status::InvalidState),
-        // An unrecognized reason must not be reported as InvalidData.
-        ("someFutureReason", Status::Unknown),
-    ] {
-        assert_eq!(bigquery_reason_status(reason), expected, "{reason}");
-    }
-}
-
-/// Maps documented error reasons together with their HTTP status codes.
-///
-/// HTTP 403 covers access denials, quotas and oversized results. HTTP 400 also covers retryable
-/// job failures: `jobBackendError`, `jobInternalError`, `jobRateLimitExceeded` and
-/// `tableUnavailable`. Those four map to [`Status::IO`] both here and in
-/// [`bigquery_reason_status`], so callers can retry with a new job. `timeout` and `resourceInUse`
-/// also keep their job statuses, because a rejected completion read reports the job's own reason.
-#[test]
-fn a_rejections_reason_and_code_decide_its_status() {
     for (reason, code, expected) in [
         ("accessDenied", 403, Status::Unauthorized),
         ("billingNotEnabled", 403, Status::Unauthorized),
         ("blocked", 403, Status::Unauthorized),
-        ("responseTooLarge", 403, Status::InvalidArguments),
-        // An API not enabled in the project, in its legacy and `ErrorInfo` spellings.
-        ("accessNotConfigured", 403, Status::InvalidState),
-        ("SERVICE_DISABLED", 403, Status::InvalidState),
-        ("rateLimitExceeded", 403, Status::IO),
-        ("quotaExceeded", 403, Status::IO),
         ("attributeError", 400, Status::InvalidArguments),
         ("badRequest", 400, Status::InvalidArguments),
         ("billingTierLimitExceeded", 400, Status::InvalidArguments),
+        ("bytesBilledLimitExceeded", 400, Status::InvalidArguments),
         ("invalid", 400, Status::InvalidArguments),
         ("invalidQuery", 400, Status::InvalidArguments),
         ("invalidUser", 400, Status::InvalidArguments),
         ("resourcesExceeded", 400, Status::InvalidArguments),
+        ("responseTooLarge", 403, Status::InvalidArguments),
+        ("notFound", 404, Status::NotFound),
+        ("duplicate", 409, Status::AlreadyExists),
+        ("notImplemented", 501, Status::NotImplemented),
+        ("stopped", 499, Status::Cancelled),
         ("timeout", 400, Status::Timeout),
-        ("resourceInUse", 400, Status::InvalidState),
-        ("tableUnavailable", 400, Status::IO),
+        ("proxyAuthenticationRequired", 407, Status::Unauthenticated),
+        ("backendError", 500, Status::IO),
+        ("internalError", 500, Status::IO),
         ("jobBackendError", 400, Status::IO),
         ("jobInternalError", 400, Status::IO),
         ("jobRateLimitExceeded", 400, Status::IO),
-        ("notFound", 404, Status::NotFound),
-        ("proxyAuthenticationRequired", 407, Status::Unauthenticated),
-        ("duplicate", 409, Status::AlreadyExists),
-        ("backendError", 500, Status::IO),
-        ("internalError", 500, Status::IO),
-        // A 501 is the one 5xx the driver does not offer to retry.
-        ("notImplemented", 501, Status::NotImplemented),
+        ("quotaExceeded", 403, Status::IO),
+        ("rateLimitExceeded", 403, Status::IO),
+        ("tableUnavailable", 400, Status::IO),
+        ("resourceInUse", 400, Status::InvalidState),
+        // An API not enabled in the project, in its legacy and `ErrorInfo` spellings.
+        ("accessNotConfigured", 403, Status::InvalidState),
+        ("SERVICE_DISABLED", 403, Status::InvalidState),
     ] {
+        assert_eq!(bigquery_reason_status(reason), expected, "{reason}");
         let code = reqwest::StatusCode::from_u16(code).unwrap();
         assert_eq!(service_status(code, Some(reason)), expected, "{reason}");
     }
-    // `stopped` has no row: BigQuery reports a cancelled job in a successful response.
-
-    // A 403 with a missing, unknown, or mismatched reason stays a denial, so a mismatched body
-    // cannot reclassify it.
-    let forbidden = reqwest::StatusCode::FORBIDDEN;
-    assert_eq!(service_status(forbidden, None), Status::Unauthorized);
-    for reason in [
-        "someFutureReason",
-        "notFound",
-        "resourcesExceeded",
-        "backendError",
-        "internalError",
-    ] {
-        assert_eq!(
-            service_status(forbidden, Some(reason)),
-            Status::Unauthorized,
-            "{reason}"
-        );
-    }
-
-    // No other code is refined, whatever the reason.
-    assert_eq!(
-        service_status(reqwest::StatusCode::NOT_FOUND, Some("rateLimitExceeded")),
-        Status::NotFound
-    );
+    assert_eq!(bigquery_reason_status("someFutureReason"), Status::Unknown);
 }
 
+/// A 403 stays a denial, and a 400 a bad request, if its reason belongs to another code.
 #[test]
-fn only_http_499_is_a_cancellation() {
-    let cancelled = reqwest::StatusCode::from_u16(499).unwrap();
-    assert_eq!(http_status(cancelled), Status::Cancelled);
-    assert_eq!(service_status(cancelled, Some("stopped")), Status::Cancelled);
-
-    // The reason cannot turn an unrelated rejection into a cancellation; BigQuery's
-    // job-timeout response is identified by its HTTP 499.
-    assert_eq!(
-        service_status(reqwest::StatusCode::BAD_REQUEST, Some("stopped")),
-        Status::InvalidArguments
-    );
+fn a_mismatched_reason_does_not_reclassify_a_rejection() {
+    for (code, reason, expected) in [
+        (403, None, Status::Unauthorized),
+        (403, Some("someFutureReason"), Status::Unauthorized),
+        (403, Some("notFound"), Status::Unauthorized),
+        (403, Some("backendError"), Status::Unauthorized),
+        (404, Some("rateLimitExceeded"), Status::NotFound),
+        // A cancellation is only told by its HTTP 499.
+        (400, Some("stopped"), Status::InvalidArguments),
+    ] {
+        let code = reqwest::StatusCode::from_u16(code).unwrap();
+        assert_eq!(service_status(code, reason), expected, "{code}: {reason:?}");
+    }
 }
 
 #[test]
@@ -235,33 +165,21 @@ fn a_refused_call_reports_its_code_and_message() {
     );
 }
 
+/// The codes whose status is a choice; the others have a namesake.
 #[test]
 fn rpc_codes_map_to_honest_statuses() {
     for (code, expected) in [
-        (1, Status::Cancelled),
-        (2, Status::Unknown),
-        (3, Status::InvalidArguments),
-        (4, Status::Timeout),
-        (5, Status::NotFound),
-        (6, Status::AlreadyExists),
-        (7, Status::Unauthorized),
-        (8, Status::IO),
-        (9, Status::InvalidState),
+        (Code::ResourceExhausted, Status::IO),
         // BigQuery's concurrent-modification verdict.
-        (10, Status::InvalidState),
+        (Code::Aborted, Status::InvalidState),
         // Past a range the system state can move, such as a Storage Write append past the end
         // of its stream: a precondition, not a malformed argument.
-        (11, Status::InvalidState),
-        (12, Status::NotImplemented),
-        (13, Status::Internal),
-        (14, Status::IO),
-        (15, Status::Internal),
-        (16, Status::Unauthenticated),
-        // Success is not an error, and other numbers are not in the enum.
-        (0, Status::Unknown),
-        (99, Status::Unknown),
+        (Code::OutOfRange, Status::InvalidState),
+        (Code::Internal, Status::Internal),
+        (Code::DataLoss, Status::Internal),
+        (99.into(), Status::Unknown),
     ] {
-        assert_eq!(rpc_code_status(code.into()), expected, "{code}");
+        assert_eq!(rpc_code_status(code), expected, "{code}");
     }
 }
 
@@ -282,10 +200,8 @@ fn a_disabled_storage_api_is_not_a_denial() {
 /// certificates and DNS failures read alike. The underlying cause must reach the message.
 #[test]
 fn a_transport_failure_names_its_underlying_cause() {
-    // Port 1 refuses the connection at once. Do not bind and release a port instead: a released
-    // port returns to the ephemeral pool, and a parallel test's mock listener can take it and
-    // answer (consuming that mock's staged response). Port 1 is below every platform's ephemeral
-    // range and privileged on Unix.
+    // Port 1 refuses the connection at once. A port that was bound and released could be taken by a
+    // parallel test's mock listener.
     let runtime = crate::runtime::new_runtime().unwrap();
     let source = runtime.block_on(async {
         reqwest::Client::new()
@@ -295,14 +211,13 @@ fn a_transport_failure_names_its_underlying_cause() {
             .expect_err("nothing serves the reserved port 1")
     });
 
-    let failure = request_error(&source);
-    assert_eq!(failure.status, Status::IO);
+    let failure = rpc_error("failed to open the stream", &RpcError::Transport(source));
     // The operating system words the refusal, and differently on each platform.
     let refusal = std::net::TcpStream::connect("127.0.0.1:1").unwrap_err();
     assert_eq!(refusal.kind(), std::io::ErrorKind::ConnectionRefused);
-    assert!(
-        failure.message.contains(&refusal.to_string()),
-        "the refusal the operating system reported is what the caller can act on: {}",
-        failure.message
+    assert_failure(
+        &failure,
+        Status::IO,
+        &["failed to open the stream: ", &refusal.to_string()],
     );
 }

@@ -47,10 +47,8 @@ pub(crate) fn stream_error(failure: Error) -> ArrowError {
     ArrowError::ExternalError(Box::new(failure))
 }
 
-/// `detail` named by `context`, as `{context}: {detail}`, or alone when `context` is empty.
-///
-/// An empty context marks a request whose caller names the failure itself, with
-/// `crate::rest::retry::RequestFailure::into_error`, so the operation is named once.
+/// `detail` named by `context`, as `{context}: {detail}`, or alone when `context` is empty, as for a
+/// request whose caller names the failure itself.
 pub(crate) fn named(context: &str, detail: impl std::fmt::Display) -> String {
     if context.is_empty() {
         detail.to_string()
@@ -79,18 +77,14 @@ pub(crate) fn invalid_data(message: impl Into<String>) -> Error {
     error(message, Status::InvalidData)
 }
 
-/// The failure to read a file the caller named, such as a credential file or a dbt seed.
-///
-/// A path that names nothing readable, or a file that is not what the option describes, does not
-/// clear on its own, so it is `INVALID_ARGUMENT`; only a fault of the filesystem itself is the
-/// retryable [`Status::IO`].
+/// The failure to read a file the caller named, such as a credential file or a dbt seed. Only a fault
+/// of the filesystem itself, which can clear on its own, is the retryable [`Status::IO`].
 pub(crate) fn unreadable_file(message: String, source: &std::io::Error) -> Error {
     use std::io::ErrorKind as Kind;
 
     let status = match source.kind() {
-        // `InvalidInput` is a path with an interior NUL, and `InvalidData` a file whose contents
-        // are not what the reader takes, such as a non-UTF-8 key: values the caller chose rather
-        // than filesystem conditions.
+        // `InvalidInput` is a path with an interior NUL, and `InvalidData` a file of the wrong kind,
+        // such as a non-UTF-8 key.
         Kind::NotFound
         | Kind::PermissionDenied
         | Kind::IsADirectory
@@ -103,11 +97,8 @@ pub(crate) fn unreadable_file(message: String, source: &std::io::Error) -> Error
     error(message, status)
 }
 
-/// The canonical JSON spelling of one option's configured payload.
-///
-/// Callers pass maps or arrays of strings the driver built, which `serde_json` cannot fail to
-/// render, so a failure is reported as a driver defect. `what` names the payload, such as "job
-/// labels". Shared by the dbt 2.0 options and the statement's `labels` readback.
+/// The canonical JSON spelling of an option's payload, which `what` names. Callers pass maps or arrays
+/// of strings, which `serde_json` cannot fail to render.
 pub(crate) fn option_value_json<T: serde::Serialize + ?Sized>(
     payload: &T,
     what: &str,
@@ -118,9 +109,6 @@ pub(crate) fn option_value_json<T: serde::Serialize + ?Sized>(
 
 /// Convert BigQuery's structured error entries into one ADBC error with `status`, keeping the first
 /// entry's `reason` and `location` as details.
-///
-/// Jobs derive `status` from the `reason`; REST responses from the HTTP status, with the reason
-/// refining an ambiguous 403.
 pub(crate) fn bigquery_errors(context: &str, errors: &[ErrorProto], mut status: Status) -> Error {
     let Some(first) = errors.first() else {
         return error(named(context, "the job failed without error details"), status);
@@ -265,28 +253,28 @@ pub(crate) fn add_detail(failure: &mut Error, key: impl Into<String>, value: imp
     failure.details.get_or_insert_default().push((key.into(), value.into()));
 }
 
-/// The ADBC 1.1.0 detail key carrying BigQuery's own machine-readable `reason`.
+// The detail keys that `docs/ERRORS.md` describes.
+
+/// BigQuery's own machine-readable `reason`.
 pub(crate) const DETAIL_REASON: &str = "bigquery.error.reason";
 
-/// The ADBC 1.1.0 detail key carrying the part of the request the service blamed.
+/// The part of the request the service blamed.
 pub(crate) const DETAIL_LOCATION: &str = "bigquery.error.location";
 
-/// The ADBC 1.1.0 detail key carrying the job a failure came from, as [`job_name`] spells it.
+/// The job a failure came from, as [`job_name`] spells it.
 pub(crate) const DETAIL_JOB_ID: &str = "bigquery.job_id";
 
-/// The ADBC 1.1.0 detail key of a [`JobVerdict`].
+/// A [`JobVerdict`].
 pub(crate) const DETAIL_JOB_VERDICT: &str = "bigquery.job.verdict";
 
-/// The dbt-compatible detail carrying `status.errorResult.reason` only for a confirmed `DONE`
-/// and failed job. A request failure or unverified result must never carry this retry signal.
+/// `status.errorResult.reason` of a confirmed `DONE` and failed job, on which dbt retries. A request
+/// failure or unverified result must never carry it.
 pub(crate) const DETAIL_JOB_ERROR_REASON: &str = "adbc.bigquery.job.error_reason";
 
-/// The ADBC 1.1.0 detail key carrying, in decimal, the HTTP status the service answered with.
+/// The HTTP status the service answered with, in decimal.
 pub(crate) const DETAIL_HTTP_STATUS: &str = "bigquery.error.http_status";
 
-/// The ADBC 1.1.0 detail key carrying, in decimal, the [`google.rpc.Code`] a gRPC failure named.
-///
-/// [`google.rpc.Code`]: https://github.com/googleapis/googleapis/blob/master/google/rpc/code.proto
+/// The `google.rpc.Code` a gRPC failure named, in decimal.
 pub(crate) const DETAIL_RPC_CODE: &str = "bigquery.error.rpc_code";
 
 /// Record the numeric status a failure arrived with, as `vendor_code` and as the detail `key`:
@@ -356,16 +344,10 @@ fn format_error_proto(source: &ErrorProto) -> String {
     } else {
         &source.message
     };
-    let mut text = if source.reason.is_empty() {
-        message.to_owned()
-    } else {
-        format!("{}: {message}", source.reason)
-    };
+    let mut text = named(&source.reason, message);
     // Not "location": beside "not found in location US" that would read as a region.
     if !source.location.is_empty() {
-        text.push_str(" (field: ");
-        text.push_str(&source.location);
-        text.push(')');
+        text = format!("{text} (field: {})", source.location);
     }
     text
 }

@@ -6,7 +6,7 @@ use google_cloud_gax::error::rpc::Code;
 use serde_json::{Value as Json, json};
 
 use super::credentials::{chain, credentials_error};
-use super::{DETAIL_RPC_CODE, error, invalid_data, record_code, record_json_status_details};
+use super::{DETAIL_RPC_CODE, error, invalid_data, named, record_code, record_json_status_details};
 use crate::rest::retry::retryable_failure;
 use crate::storage_api::{RpcError, Status as RpcStatus};
 
@@ -16,12 +16,9 @@ pub(crate) fn rpc_error(context: &str, source: &RpcError) -> Error {
     match source {
         RpcError::Credentials(source) => credentials_error(context, source),
         RpcError::Transport(source) => {
-            let status = if source.is_timeout() {
-                Status::Timeout
-            } else {
-                Status::IO
-            };
-            error(format!("{context}: {source}{}", transport_causes(source)), status)
+            let mut failure = request_error(source);
+            failure.message = named(context, failure.message);
+            failure
         }
         RpcError::Truncated => error(
             format!("{context}: BigQuery ended the call without a status"),
@@ -87,20 +84,15 @@ pub(crate) fn storage_error_status(code: &str) -> Option<Status> {
     })
 }
 
-/// Converts a REST request that got no answer.
+/// Converts a request that got no answer, naming the causes that reqwest's Display omits, such as DNS,
+/// TLS and connection errors. Credentials travel in headers, which this chain does not render.
+/// Credential-builder errors are handled separately because their causes may quote secrets.
 pub(crate) fn request_error(source: &reqwest::Error) -> Error {
     let status = if source.is_timeout() {
         Status::Timeout
     } else {
         Status::IO
     };
-    error(format!("{source}{}", transport_causes(source)), status)
-}
-
-/// Appends transport causes that reqwest's Display omits, such as DNS, TLS and connection errors.
-/// Credentials travel in headers, which this chain does not render. Credential-builder errors
-/// are handled separately because their causes may quote secrets.
-fn transport_causes(source: &reqwest::Error) -> String {
     let mut causes: Vec<String> = Vec::new();
     for text in chain(source).skip(1).map(ToString::to_string) {
         // Hyper's wrappers often repeat their source's text; skip causes already reported.
@@ -108,11 +100,11 @@ fn transport_causes(source: &reqwest::Error) -> String {
             causes.push(text);
         }
     }
-    if causes.is_empty() {
-        String::new()
-    } else {
-        format!(" (caused by: {})", causes.join(": "))
+    let mut detail = source.to_string();
+    if !causes.is_empty() {
+        detail = format!("{detail} (caused by: {})", causes.join(": "));
     }
+    error(detail, status)
 }
 
 /// Maps a REST status code to the status [`rpc_code_status`] gives the gRPC code it canonically
