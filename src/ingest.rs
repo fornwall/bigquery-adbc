@@ -172,8 +172,7 @@ pub(crate) fn execute_ingest(
 /// driver abandoning it, so no `TRUNCATE` stays queued to land after a rerun's commit.
 const UNCANCELLABLE_DDL_TIMEOUT_MS: i64 = 600_000;
 
-/// Table action derived from read-only metadata and schema comparison.
-/// Create-only execution skips this lookup and lets the insert check existence.
+/// What an ingest does with its table, which only a `create` decides without reading it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TablePlan {
     /// The target exists and its schema already accepts the bound data.
@@ -318,16 +317,10 @@ impl<'a> Target<'a> {
         Ok(plan)
     }
 
-    /// The table name as a GoogleSQL statement has to spell it: one backtick-quoted
-    /// `project.dataset.table`.
+    /// The table name as GoogleSQL spells it: `project.dataset.table` between backticks.
     fn quoted_name(&self) -> String {
-        let TableId {
-            project_id,
-            dataset_id,
-            table_id,
-        } = self.table;
-        let mut quoted = String::new();
-        write_quoted_identifier(&mut quoted, &[project_id, dataset_id, table_id]);
+        let (table, mut quoted) = (self.table, String::new());
+        write_quoted_identifier(&mut quoted, &[table.project_id, table.dataset_id, table.table_id]);
         quoted
     }
 
@@ -342,14 +335,11 @@ impl<'a> Target<'a> {
         self.run_ddl(self.context.operation, &ddl, ("replace", "replaced"))
     }
 
-    /// Runs ingest DDL with only the configured location. User query options such as
-    /// destination tables, batch priority and session creation do not apply to these statements.
-    /// `verb` and `done` say what the statement does to its target's rows. A statement that no
+    /// Runs a statement that empties or replaces the target, as `verb` and `done` say. One that no
     /// cancel can stop carries [`UNCANCELLABLE_DDL_TIMEOUT_MS`].
     ///
-    /// A statement that was sent and then cancelled or left unanswered cannot say the target is
-    /// untouched: BigQuery can finish a statement it was asked to cancel, or whose answer was
-    /// lost. A cancel that arrived before it was sent changed nothing, and says nothing more.
+    /// Once it was sent, a cancel or a lost answer leaves open whether the target is untouched. A
+    /// cancel that came before changed nothing, and says nothing more.
     fn run_ddl(&self, operation: &Operation, statement: &str, (verb, done): (&str, &str)) -> Result<()> {
         let Self { context, table, .. } = self;
         let labelled = |mut source: adbc_core::error::Error| {
@@ -399,9 +389,7 @@ impl<'a> Target<'a> {
                 if *mode != IngestMode::Create {
                     return Ok(false);
                 }
-                // Create mode skips the preflight read, so the insert's conflict is where it
-                // learns the table exists. The rendered rejection is kept only for its reason and
-                // HTTP details.
+                // The rejection is kept only for its reason and HTTP details.
                 let mut failure = source.error;
                 failure.message = format!("{} (HTTP 409)", already_exists(*table));
                 failure.status = Status::AlreadyExists;
@@ -411,9 +399,7 @@ impl<'a> Target<'a> {
                 let may_have_created = source.unsettled;
                 let mut failure = source.into_error(&format!("failed to create BigQuery ingest target {table}"));
                 // The insert is resent only while it certainly created nothing (see
-                // `RestClient::call`), so a rerun is the retry, and a `create` rerun would only
-                // meet the table if this one landed. One that never reached BigQuery, or that
-                // BigQuery refused on every attempt, created nothing and says nothing more.
+                // `RestClient::call`). If this one landed, another `create` would only meet its table.
                 if may_have_created && without_verdict(failure.status) {
                     failure = with_remedy(failure, &format!("BigQuery may still have created {table}"));
                     if *mode == IngestMode::Create {
