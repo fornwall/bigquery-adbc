@@ -304,8 +304,8 @@ fn a_failed_append_names_the_table_and_the_cause() {
     }
 }
 
-/// A rejected row is reported by both the caller's row number and the service's index in the
-/// append, and by the latter alone when the sum overflows. The list is capped.
+/// A rejected row is reported by both the caller's row number and the service's index in the append.
+/// The list is capped, and an index that makes no sense does not end in a panic.
 #[test]
 fn rejected_rows_have_the_callers_row_numbers() {
     let row = |index| RowError {
@@ -317,18 +317,13 @@ fn rejected_rows_have_the_callers_row_numbers() {
             vec![row(7)],
             40_960,
             "rejected 1 row and appended none; correct or remove them and retry: \
-             input row 40967 (row 7 of the append at stream offset 40960): bad value"
-                .to_owned(),
+             input row 40967 (row 7 of the append at stream offset 40960): bad value",
         ),
-        (
-            vec![row(i64::MAX)],
-            1,
-            format!("retry: row {} of the append at stream offset 1: bad value", i64::MAX),
-        ),
-        ((0..25).map(row).collect(), 0, "; ... and 5 more".to_owned()),
+        (vec![row(i64::MAX)], 1, "of the append at stream offset 1): bad value"),
+        ((0..25).map(row).collect(), 0, "; ... and 5 more"),
     ] {
         let failure = append_failure(TABLE, &AppendError::Rows(rows), offset);
         assert_eq!(failure.status, Status::InvalidData);
-        assert!(failure.message.ends_with(&expected), "{}", failure.message);
+        assert!(failure.message.ends_with(expected), "{}", failure.message);
     }
 }

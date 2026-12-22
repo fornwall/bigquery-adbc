@@ -273,10 +273,15 @@ impl<'a> PendingStream<'a> {
             let (offset, replayed) = (oldest.offset, oldest.replayed);
             let answer = self.operation.wait(self.oldest_answer()).await?;
             let failure = match answer {
-                Ok(acknowledged) => {
-                    check_acknowledged_offset(acknowledged, offset, self.table_path)?;
-                    break;
+                // The offset of the append's first row, not the position after its last.
+                Ok(Some(acknowledged)) if acknowledged != offset => {
+                    return Err(driver_defect(format_args!(
+                        "BigQuery acknowledged an ingest append to {} at stream offset {acknowledged}, but it was \
+                         sent at offset {offset}",
+                        self.table_path
+                    )));
                 }
+                Ok(_) => break,
                 // Offsets are never reused, so only this append's earlier copy can be there. On a
                 // first send it would mean the driver miscounted.
                 Err(AppendError::Rpc(source)) if replayed && source.code() == Some(Code::AlreadyExists) => break,
@@ -376,17 +381,6 @@ fn pipeline_has_room(appends: usize, bytes: usize, size: usize) -> bool {
     appends == 0 || (appends < PIPELINE_APPENDS && bytes + size <= PIPELINE_BYTES)
 }
 
-/// The acknowledged offset is the append's first row, not the position after it.
-fn check_acknowledged_offset(acknowledged: Option<i64>, offset: i64, table_path: &str) -> Result<()> {
-    match acknowledged {
-        Some(acknowledged) if acknowledged != offset => Err(driver_defect(format_args!(
-            "BigQuery acknowledged an ingest append to {table_path} at stream offset \
-             {acknowledged}, but it was sent at offset {offset}"
-        ))),
-        _ => Ok(()),
-    }
-}
-
 /// dbt matches on how this message starts.
 fn append_failure(table_path: &str, source: &AppendError, offset: i64) -> Error {
     let context = format!("failed to append rows to BigQuery ingest target {table_path}");
@@ -416,11 +410,8 @@ fn format_row_error(source: &RowError, offset: i64) -> String {
     } else {
         &source.message
     };
-    let index = source.index;
-    match offset.checked_add(index) {
-        Some(row) => format!("input row {row} (row {index} of the append at stream offset {offset}): {message}"),
-        None => format!("row {index} of the append at stream offset {offset}: {message}"),
-    }
+    let (index, row) = (source.index, offset.saturating_add(source.index));
+    format!("input row {row} (row {index} of the append at stream offset {offset}): {message}")
 }
 
 #[cfg(test)]
