@@ -84,9 +84,11 @@ A closed database passes its HTTP connections on to the next one that the same d
 
 | Measurement | New connections | Reused connections |
 | --- | ---: | ---: |
-| User-mode instructions for 50 databases, against a local server | 816 million | 23.8 million |
+| User-mode instructions for each later database, against a local server | 15.3 million | 0.15 million |
 | Extra time of a later database's first `SELECT 1` over its second, on BigQuery with user ADC | 160 ms | 125 ms |
 
+The first row is what 50 databases take beyond a single one, divided by 49. The first database takes
+458 million instructions, nearly all of them for the entropy that AWS-LC collects once per process.
 The second row is the median of four runs with eleven databases each. Both were measured on Linux
 x86-64.
 
