@@ -382,18 +382,23 @@ async fn serve_call(
         let _ = responder.send_response(refusal, true);
         return;
     }
+    let report_closed = || {
+        if let Some(events) = plan.read_events.as_ref().filter(|_| method == "ReadRows") {
+            let _ = events.send(ReadEvent::Closed(call));
+        }
+    };
     let mut response = Response::new(());
     response.headers_mut().insert("content-type", GRPC);
     let Ok(mut sender) = responder.send_response(response, false) else {
+        // The driver dropped the call before its response began.
+        report_closed();
         return;
     };
 
     let status = match method.as_str() {
         "ReadRows" => {
             let status = read_rows(&request, &mut sender, &plan, call).await;
-            if let Some(events) = &plan.read_events {
-                let _ = events.send(ReadEvent::Closed(call));
-            }
+            report_closed();
             status
         }
         "AppendRows" => append_rows(request, buffer, &mut body, &mut sender, &plan, &state).await,
