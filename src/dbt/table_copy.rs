@@ -17,7 +17,7 @@ use crate::statement::OptionOnlyOutcome;
 
 /// Submits the copy job and waits for it, answering the rows BigQuery reports copying, if any, and
 /// the job.
-pub(super) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
+pub(crate) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
     let table = |option: Key| QualifiedTableName::parse_option(option.as_str(), run.required(option)?, None, None);
     let source = table(Key::CopyTableSource)?;
     let destination = table(Key::CopyTableDestination)?;

@@ -56,7 +56,7 @@ const CLUSTER_JOB: Verdict = Verdict {
 
 /// Creates a Dataproc batch from the configured `batch_yml` and waits for it, answering the batch's
 /// resource name. `batch_id` is optional: Dataproc names the batch when it is unset.
-pub(super) fn run_batch(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
+pub(crate) fn run_batch(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
     let parent = resource_path(run.required(Key::CreateBatchParent)?, Key::CreateBatchParent)?;
     let batch = batch_resource(run.required(Key::CreateBatchBatchYml)?)?;
     let (target, batch_id) = match run.options.text(Key::CreateBatchBatchId) {
@@ -76,7 +76,7 @@ pub(super) fn run_batch(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
 
 /// Submits a PySpark job to an existing Dataproc cluster and waits for it, answering the job ID. No
 /// option sets jars, arguments, properties or labels.
-pub(super) fn run_cluster_job(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
+pub(crate) fn run_cluster_job(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
     let cluster_name = run.required(Key::DataprocSubmitJobClusterName)?;
     let gcs_path = run.required(Key::DataprocSubmitJobGcsPath)?;
     let region = run.required(Key::DataprocComputeRegion)?;

@@ -40,7 +40,7 @@ const ONE_CLICK_FILTER: &str = "notebookRuntimeType%20%3D%20ONE_CLICK";
 ///
 /// `pooling_timeout` covers template resolution, creation and job polling. Requests already in
 /// flight may overrun it; no further submission or poll starts after expiry.
-pub(super) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
+pub(crate) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
     let gsc_path = run.required(Key::NotebookExecuteJobGscPath)?;
     let gsc_bucket = run.required(Key::NotebookExecuteJobGscBucket)?;
     let model_file_name = run.required(Key::NotebookExecuteJobModelFileName)?;

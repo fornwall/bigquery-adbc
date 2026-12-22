@@ -211,7 +211,7 @@ impl BigQueryStatement {
             _ => {
                 let defaults = self.context.statement_defaults(&self.query_options);
                 if let Some(selected) = self.dbt.set(option, value, defaults)? {
-                    self.enter_mode(Some(OptionOnlyOperation::Dbt(selected)));
+                    self.enter_mode(Some(selected));
                 }
             }
         }

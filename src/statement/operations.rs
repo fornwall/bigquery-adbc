@@ -6,45 +6,82 @@ use adbc_core::error::Result;
 use arrow_array::{RecordBatch, RecordBatchIterator, RecordBatchReader};
 use arrow_schema::{Fields, Metadata, Schema};
 
-use crate::dbt::statement::{DbtExecution, DbtOperation};
-use crate::error::invalid_state;
+use crate::dbt::statement::Run;
+use crate::dbt::{
+    csv_seed, dataproc, dataset_authorization, dataset_location, gcs, table_copy, table_mutation, vertex,
+};
+use crate::error::{invalid_state, not_implemented};
 use crate::ingest::{execute_ingest, validate_ingest};
 use crate::metadata;
+use crate::options::BigQueryStatementOption as Key;
 use crate::query::empty_reader;
 
 use super::BigQueryStatement;
+use super::sql_text::has_no_statement;
 
-/// What a statement runs instead of a SQL query.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum OptionOnlyOperation {
-    /// An ADBC bulk ingest into `adbc.ingest.target_table`.
+/// What a statement runs instead of a SQL query: an operation that options alone configure. They
+/// can select several, and the first in this order runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum OptionOnlyOperation {
+    /// An ADBC bulk ingest into `adbc.ingest.target_table`. The others are dbt's.
     Ingest,
-    Dbt(DbtOperation),
+    DatasetAuthorization,
+    DatasetLocation,
+    CsvSeed,
+    TableCopy,
+    DataprocBatch,
+    DataprocJob,
+    Notebook,
+    GcsWrite,
+    /// Unlike the others it is not exclusive: no option or query clears it, because it shares
+    /// `bigquery.query.destination_table` with queries. Executing it beside another operation or a
+    /// query is refused instead.
+    TableMutation,
 }
 
 impl OptionOnlyOperation {
-    /// The operation's name in error messages.
+    pub(crate) fn runs_python_model(self) -> bool {
+        matches!(
+            self,
+            Self::DataprocBatch | Self::DataprocJob | Self::Notebook | Self::GcsWrite
+        )
+    }
+
+    /// The operation's name in messages.
     pub(super) fn subject(self) -> &'static str {
         match self {
             Self::Ingest => "bulk ingest",
-            Self::Dbt(operation) => operation.subject(),
+            Self::DatasetAuthorization => "authorized-view update",
+            Self::DatasetLocation => "dataset location lookup",
+            Self::CsvSeed => "CSV load",
+            Self::TableCopy => "table copy",
+            Self::DataprocBatch => "Dataproc batch",
+            Self::DataprocJob => "Dataproc job",
+            Self::Notebook => "Vertex AI notebook execution job",
+            Self::GcsWrite => "Cloud Storage object write",
+            Self::TableMutation => "table metadata update",
         }
     }
 
-    /// The options that select the operation.
+    /// The options that select the operation, and that clearing deselects it.
     pub(super) fn options(self) -> &'static str {
         match self {
             Self::Ingest => "adbc.ingest.*",
-            Self::Dbt(operation) => operation.options(),
+            Self::DatasetAuthorization => Key::AuthorizeViewToDatasets.as_str(),
+            Self::DatasetLocation => Key::GetDatasetLocation.as_str(),
+            Self::CsvSeed => "adbc.bigquery.ingest.csv_*",
+            Self::TableCopy => "adbc.bigquery.copy_table.*",
+            Self::DataprocBatch => "adbc.bigquery.create_batch.*",
+            Self::DataprocJob => "adbc.bigquery.dataproc.submit_job.*",
+            Self::Notebook => "adbc.bigquery.notebook_execute_job.*",
+            Self::GcsWrite => "adbc.bigquery.write_gcs.*",
+            Self::TableMutation => "adbc.bigquery.table.update_*",
         }
     }
 
     /// The schema of the rows this operation returns; `None` when it returns none.
     pub(super) fn result_schema(self) -> Option<Schema> {
-        match self {
-            Self::Ingest => None,
-            Self::Dbt(operation) => operation.result_schema(),
-        }
+        (self == Self::DatasetLocation).then(dataset_location::schema)
     }
 }
 
@@ -100,12 +137,78 @@ impl OptionOnlyOutcome {
 }
 
 impl BigQueryStatement {
+    /// The operation this statement runs, or `None` when it runs its SQL query. Shared by every
+    /// execute entry point.
+    pub(super) fn active_option_only_operation(&self) -> Option<OptionOnlyOperation> {
+        let ingest = self.ingest.target_table.is_some();
+        ingest
+            .then_some(OptionOnlyOperation::Ingest)
+            .or_else(|| self.dbt.active_operation())
+    }
+
+    /// Runs `operation`, which [`Self::active_option_only_operation`] selected.
+    pub(super) fn execute_option_only_operation(
+        &mut self,
+        operation: OptionOnlyOperation,
+    ) -> Result<OptionOnlyOutcome> {
+        use OptionOnlyOperation::{CsvSeed, DatasetLocation, Ingest, TableMutation};
+        // No setter clears a metadata update for another operation or the reverse, and running one
+        // would silently drop the other.
+        let updates = self.dbt.table_mutation_options();
+        if operation == TableMutation {
+            if self.sql.as_deref().is_some_and(|sql| !has_no_statement(sql)) {
+                return Err(invalid_state(format!(
+                    "a SQL query cannot be combined with {updates} on one BigQuery statement; clear the query or the \
+                     option"
+                )));
+            }
+        } else if !updates.is_empty() {
+            return Err(invalid_state(format!(
+                "the {} options cannot be combined with {updates} on one BigQuery statement",
+                operation.options()
+            )));
+        }
+        // None of these can join a transaction: Storage Write has no session, for one. A read has
+        // nothing for a later commit or rollback to appear to cover.
+        if operation != DatasetLocation {
+            self.transaction.require_autocommit(operation.subject())?;
+        }
+        // A dry run validates without executing, and only these have something to validate.
+        if self.query_options.dry_run && !matches!(operation, Ingest | DatasetLocation | CsvSeed) {
+            return Err(not_implemented(format!(
+                "a BigQuery {} cannot be dry-run, since only running it can validate it; clear BigQuery option {} to \
+                 run it",
+                operation.subject(),
+                Key::DryRun.as_str()
+            )));
+        }
+        let run = match operation {
+            Ingest => {
+                let rows_affected = self.execute_ingest()?;
+                return Ok(OptionOnlyOutcome::rows(Some(rows_affected)));
+            }
+            OptionOnlyOperation::DatasetAuthorization => dataset_authorization::run,
+            DatasetLocation => dataset_location::run,
+            CsvSeed => csv_seed::run,
+            OptionOnlyOperation::TableCopy => table_copy::run,
+            OptionOnlyOperation::DataprocBatch => dataproc::run_batch,
+            OptionOnlyOperation::DataprocJob => dataproc::run_cluster_job,
+            OptionOnlyOperation::Notebook => vertex::run,
+            OptionOnlyOperation::GcsWrite => gcs::run,
+            TableMutation => table_mutation::run,
+        };
+        self.cancellation.run(|cancel| {
+            run(&Run {
+                what: operation.subject(),
+                options: &self.dbt,
+                query_options: &self.query_options,
+                context: &self.context,
+                operation: cancel,
+            })
+        })
+    }
+
     fn execute_ingest(&mut self) -> Result<i64> {
-        self.dbt
-            .reject_pending_table_mutation(OptionOnlyOperation::Ingest.options())?;
-        // Storage Write has no session, and BigQuery rejects the table DDL inside a transaction.
-        // A dry run is refused too: it could only report this same failure.
-        self.transaction.require_autocommit("bulk ingest")?;
         // A dry run borrows the bound reader for its schema, so the statement stays bound for
         // the real ingest.
         if self.query_options.dry_run {
@@ -120,38 +223,6 @@ impl BigQueryStatement {
             .run(|operation| execute_ingest(self.ingest_context(operation), &self.ingest, parameters))
     }
 
-    /// The option-only operation this statement runs, or `None` when it runs its SQL query. Shared
-    /// by every execute entry point; a bulk ingest takes precedence over any dbt operation.
-    pub(super) fn active_option_only_operation(&self) -> Option<OptionOnlyOperation> {
-        if self.ingest.target_table.is_some() {
-            Some(OptionOnlyOperation::Ingest)
-        } else {
-            self.dbt.active_operation().map(OptionOnlyOperation::Dbt)
-        }
-    }
-
-    pub(super) fn execute_option_only_operation(
-        &mut self,
-        operation: OptionOnlyOperation,
-    ) -> Result<OptionOnlyOutcome> {
-        match operation {
-            OptionOnlyOperation::Ingest => {
-                let rows_affected = self.execute_ingest()?;
-                Ok(OptionOnlyOutcome::rows(Some(rows_affected)))
-            }
-            OptionOnlyOperation::Dbt(operation) => self.dbt.execute(
-                operation,
-                &DbtExecution {
-                    context: &self.context,
-                    query_options: &self.query_options,
-                    transaction: &self.transaction,
-                    cancellation: &self.cancellation,
-                    sql: self.sql.as_deref(),
-                },
-            ),
-        }
-    }
-
     /// Makes `selected` the statement's one execution mode, `None` being a SQL query, by clearing
     /// the options and the query of every other.
     ///
@@ -164,10 +235,7 @@ impl BigQueryStatement {
             self.ingest.target_catalog = None;
             self.ingest.target_db_schema = None;
         }
-        self.dbt.keep_only(match selected {
-            Some(OptionOnlyOperation::Dbt(operation)) => Some(operation),
-            Some(OptionOnlyOperation::Ingest) | None => None,
-        });
+        self.dbt.keep_only(selected);
         if selected.is_some() {
             self.sql = None;
         }

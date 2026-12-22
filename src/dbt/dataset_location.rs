@@ -42,7 +42,7 @@ pub(super) fn parse(payload: &str) -> Result<(ProjectIdentifier, String)> {
 
 /// One `location` row for an existing dataset, none for a missing one. Any other failure, including
 /// a missing project, is an error: it says nothing about the dataset.
-pub(super) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
+pub(crate) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
     let (project_id, dataset_id) = parse(run.required(OPTION)?)?;
     let dataset = DatasetId {
         project_id: project_id.as_str(),
@@ -74,7 +74,7 @@ pub(super) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
 }
 
 /// The result schema of the lookup, known without a request.
-pub(super) fn schema() -> Schema {
+pub(crate) fn schema() -> Schema {
     Schema::new(vec![Field::new("location", DataType::Utf8, false)])
 }
 

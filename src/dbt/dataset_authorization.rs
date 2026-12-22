@@ -23,7 +23,7 @@ const OPTION: BigQueryStatementOption = BigQueryStatementOption::AuthorizeViewTo
 
 /// Adds each view to the access control list of every dataset it is configured for. Views already
 /// listed are skipped, so a re-run issues no patch.
-pub(super) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
+pub(crate) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
     let views = parse_json_object(run.required(OPTION)?, OPTION, invalid_payload)?;
     let runtime = &run.context.runtime;
     let client = run.context.state.rest_client(runtime)?;

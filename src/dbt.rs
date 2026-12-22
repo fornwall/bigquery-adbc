@@ -3,18 +3,18 @@
 //! See `docs/DBT.md` for the supported operations and their option contracts.
 
 mod csv_schema;
-mod csv_seed;
-mod dataproc;
-mod dataset_authorization;
-mod dataset_location;
-mod gcs;
+pub(crate) mod csv_seed;
+pub(crate) mod dataproc;
+pub(crate) mod dataset_authorization;
+pub(crate) mod dataset_location;
+pub(crate) mod gcs;
 mod jobs;
 mod lro;
 mod resource;
 pub(crate) mod statement;
-mod table_copy;
-mod table_mutation;
-mod vertex;
+pub(crate) mod table_copy;
+pub(crate) mod table_mutation;
+pub(crate) mod vertex;
 
 use adbc_core::error::{Error, Result};
 use serde_json::{Map, Value as JsonValue};

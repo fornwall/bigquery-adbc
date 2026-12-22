@@ -2,7 +2,6 @@
 //! allowed to say about a rejected value.
 
 use super::*;
-use crate::dbt::statement::DbtOperation;
 use crate::options::StringEnum as _;
 
 #[test]
@@ -465,7 +464,10 @@ fn a_query_replaces_a_csv_seed() {
         set_option(&mut statement, option, option_sample(option));
     }
     statement.set_sql_query("").unwrap();
-    assert_eq!(statement.dbt.active_operation(), Some(DbtOperation::CsvSeed));
+    assert_eq!(
+        statement.dbt.active_operation(),
+        Some(crate::statement::OptionOnlyOperation::CsvSeed)
+    );
 
     statement.set_sql_query("SELECT 1").unwrap();
     assert_string_option(&statement, BqOption::CsvFilepath, None);

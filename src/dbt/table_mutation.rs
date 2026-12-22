@@ -51,7 +51,7 @@ pub(super) fn checked_policy_tags(payload: &str) -> Result<String> {
 }
 
 /// Applies column metadata before the table description, as dbt's `persist_docs` does.
-pub(super) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
+pub(crate) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
     let table = run.destination_table()?.id();
     let text = |option| run.options.text(option).unwrap_or_default();
     let descriptions = descriptions(text(Key::UpdateColumnsDescription))?;

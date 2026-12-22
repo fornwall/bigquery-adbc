@@ -19,7 +19,7 @@ use crate::statement::OptionOnlyOutcome;
 ///
 /// Both the bucket and the object name are required: the job submitted next reads the object, so
 /// writing another one would silently run stale code.
-pub(super) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
+pub(crate) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
     // The bucket is a path segment, which `.` or `..` would resolve away. The object name travels
     // in the query string, where no segment is resolved.
     let bucket = resource_segment(run.required(Key::WriteGcsBucket)?, Key::WriteGcsBucket)?;

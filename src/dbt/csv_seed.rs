@@ -26,7 +26,7 @@ use crate::rest::upload::multipart_related_file;
 use crate::statement::OptionOnlyOutcome;
 
 /// Uploads the seed as one load job and waits for it, answering the rows it loaded and the job.
-pub(super) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
+pub(crate) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
     let destination = run.destination_table()?;
     let path = run.required(Key::CsvFilepath)?;
     let schema = run.options.csv_schema().ok_or_else(|| run.missing(Key::CsvSchema))?;

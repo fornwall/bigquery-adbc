@@ -31,8 +31,7 @@ use crate::query::{
 use crate::transaction::TransactionState;
 use crate::types::validate_schema_nesting;
 
-use operations::OptionOnlyOperation;
-pub(crate) use operations::OptionOnlyOutcome;
+pub(crate) use operations::{OptionOnlyOperation, OptionOnlyOutcome};
 use parameter_stream::{
     BoundStream, ParameterBinding, ParameterRows, ParameterizedRecordBatchReader, add_rows_affected,
     explain_parameters, require_same_result_schema,

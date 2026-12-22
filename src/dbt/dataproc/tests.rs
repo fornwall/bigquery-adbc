@@ -7,8 +7,8 @@ use serde_json::{Value as JsonValue, json};
 
 use super::{BATCH, CLUSTER_JOB, batch_resource, cancel_url, finished};
 use crate::BigQueryStatement;
-use crate::dbt::statement::DbtOperation::{self, DataprocBatch, DataprocJob};
 use crate::options::{BigQueryDatabaseOption, BigQueryStatementOption as Key};
+use crate::statement::OptionOnlyOperation::{self, DataprocBatch, DataprocJob};
 use crate::test_support::driver::{execute_option_only, test_connection_with};
 use crate::test_support::errors::{assert_failure, assert_message_omits};
 use crate::test_support::http::{
@@ -36,7 +36,7 @@ const JOB_OPERATION: &str = "projects/exec-project/regions/us-central1/operation
 
 /// A statement submitting a python model as dbt does, the `SELECT 1` placeholder included, to a
 /// Dataproc host at `endpoint`. The wait is unbounded unless `pooling_timeout` is set.
-fn submit(endpoint: &str, submission: DbtOperation, pooling_timeout: &str) -> BigQueryStatement {
+fn submit(endpoint: &str, submission: OptionOnlyOperation, pooling_timeout: &str) -> BigQueryStatement {
     let host = (BigQueryDatabaseOption::DataprocEndpoint.into(), endpoint.into());
     let mut statement = test_connection_with(endpoint, [host]).new_statement().unwrap();
     let options: &[(Key, &str)] = match submission {
