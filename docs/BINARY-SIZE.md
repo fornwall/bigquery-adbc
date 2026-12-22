@@ -75,14 +75,15 @@ The release profile in [Cargo.toml](../Cargo.toml) uses `opt-level = "z"`. It ke
 the C interface needs to contain panics, and overflow checks where Arrow's arithmetic leads to
 unsafe indexing.
 
-| Level | Bytes | Cycles for REST, 16 columns | Cycles for Arrow IPC, nested with LZ4 |
+| Level | Bytes | Instructions for REST, 16 columns | Instructions for Arrow IPC, nested with LZ4 |
 | --- | ---: | ---: | ---: |
-| `"z"` | 5,849,528 | 100% | 100% |
-| `"s"` | 6,292,480 | 81% (68% to 94%) | 89% (65% to 132%) |
-| `3` | 8,603,888 | 70% (57% to 91%) | 79% (49% to 122%) |
+| `"z"` | 5,546,080 | 100% | 100% |
+| `"s"` | 5,997,616 | 75% | 82% |
+| `3` | 8,244,872 | 61% | 55% |
 
-The cases are `wide/convert` and `deep/decode-lz4`. With `"z"`, they take 1.6 ms and 0.06 ms of CPU
-time for a batch. To build another level, set `CARGO_PROFILE_RELEASE_OPT_LEVEL`.
+These figures are from a build on top of commit `789290f0`. The cases are `wide/convert` and
+`deep/decode-lz4`. With `"z"`, they take about 0.9 ms and less than 0.1 ms of CPU time for a batch.
+To build another level, set `CARGO_PROFILE_RELEASE_OPT_LEVEL`.
 
 No crate has a level of its own. `arrow-data` at `"s"` would add 45,888 bytes, and only validate the
 data of an ingest faster: 1,024 rows of a number and a string take 66,000 instructions instead of
