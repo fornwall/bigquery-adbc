@@ -15,14 +15,13 @@
 
 ## Known problems
 
-- **Cancelling a short query can come too late.** The driver can cancel a job only after BigQuery
-  has answered its submission, and only while the program is running. See
-  [cancelling](QUERIES.md#cancelling).
-- **A row over 20 MiB needs Storage Read.** If that is turned off or not permitted, the read fails.
-  See [how results are read](QUERIES.md#how-results-are-read).
-- **[Table statistics](METADATA.md#statistics) trail writes**, as BigQuery's metadata does.
-- **Bulk ingest and dbt seeds need an upload speed of about 35 KB/s.** On a slower connection the
-  upload times out, and the operation fails.
+- [Cancelling](QUERIES.md#cancelling) a short query can come too late, and a job can go on after the
+  program has exited.
+- A row over 20 MiB can be read only with
+  [Storage Read](QUERIES.md#when-storage-read-is-not-available).
+- [Table statistics](METADATA.md#statistics) trail writes, as BigQuery's metadata does.
+- Bulk ingest and dbt seeds need an upload speed of about 35 KB/s. On a slower connection they time
+  out.
 
 See also [upstream issues](UPSTREAM.md).
 

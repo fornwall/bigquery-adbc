@@ -56,13 +56,18 @@ driver manifest for each platform. [Using the C library](docs/NATIVE.md) explain
 
 ## Rust
 
-This project is strictly an ADBC driver. It is also published as a crate, whose Rust interface is the
-[adbc_core](https://docs.rs/adbc_core) traits and nothing more. To query BigQuery from a Rust program,
-use Google's own [client library](https://docs.rs/google-cloud-bigquery) instead.
+This project is strictly an ADBC driver. It is also published as a
+[crate](https://docs.rs/bigquery-adbc), for programs that are written against the traits of
+[adbc_core](https://docs.rs/adbc_core). To query BigQuery from a Rust program, use Google's own
+[client library](https://docs.rs/google-cloud-bigquery) instead.
 
 ```toml
 bigquery-adbc = { version = "0.9", default-features = false }
 ```
+
+Without its default features, the crate leaves out the C interface, which would turn off the `log`
+and `tracing` crates in release builds of the whole program. Either way, it pins `idna_adapter` to a
+version that supports only ASCII host names.
 
 ## Documentation
 

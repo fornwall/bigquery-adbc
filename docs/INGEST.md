@@ -69,19 +69,14 @@ Check the table before retrying, or you may write every row twice.
 Temporary failures are retried without duplicating rows. An interrupted upload continues where it
 stopped, if BigQuery accepts rows again within about a minute, or within four attempts if those take
 longer. Every append that is accepted starts the limit again, so a long ingest survives many
-interruptions.
-
-An upload also counts as interrupted if BigQuery does not answer for five minutes. If it accepts no
-more rows, the ingest fails after at most about 11 minutes of silence, or 20 minutes if the
-connection keeps breaking. The calls that open, finish and commit the upload give up after a minute.
-
-The driver waits up to about three minutes for a new table to become visible to Storage Write. Each
-time BigQuery answers that it does not find the table, the limits above start again.
+interruptions. If BigQuery stops answering, the ingest fails after at most about 11 minutes, or 20
+minutes if the connection keeps breaking. The driver also waits up to about three minutes for a new
+table to become visible to Storage Write.
 
 A cancel stops the upload and commits nothing. It comes too late once the commit is sent. The driver
-then waits for the answer, but does not send the commit again if there is none, and the error says
-that the outcome is unknown. Once a `replace` starts to empty the table, a cancel has no effect,
-because stopping there would leave the table empty.
+then waits for the answer, and if there is none, the error says that the outcome is unknown. Once a
+`replace` starts to empty the table, a cancel has no effect, because stopping there would leave the
+table empty.
 
 ## Appending to an existing table
 
@@ -141,9 +136,6 @@ Arrow maps have no BigQuery type. Ingest them as a list of key and value structs
   SELECT id, ARRAY(SELECT item.ts FROM UNNEST(ts) AS item WITH OFFSET AS pos ORDER BY pos)
   FROM staging
   ```
-
-Temporary tables (`adbc.ingest.temporary=true`) and load jobs (`bigquery.bulk_ingest.method=load`)
-return `NOT_IMPLEMENTED`.
 
 ## Dry run
 

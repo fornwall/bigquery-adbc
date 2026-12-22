@@ -142,17 +142,12 @@ one request, and a larger one returns `INVALID_ARGUMENT`.
 ## How results are read
 
 BigQuery's REST API returns rows as JSON pages, which suits small results. Its Storage Read API
-streams Arrow data over gRPC, which suits large ones. The driver picks one, and both give the same
-schema and values.
+streams Arrow data over gRPC, which suits large ones. Both give the same schema and values, and the
+driver picks one before it returns a row.
 
-1. A query starts as a REST request (`jobs.query`), which waits up to ten seconds and returns a
-   first page of up to 10,000 rows. BigQuery can answer a short query without creating a job. Dry
-   runs and the options for destination tables and batch priority exist only on jobs, so they are
-   submitted with `jobs.insert` instead.
-2. If there is a job to read from, because the query took longer, was submitted with `jobs.insert`
-   or is read as a partition, the first page has up to 1,000 rows.
-3. If the first page does not hold the whole result, the driver switches to Storage Read before it
-   returns any row. [Performance](PERFORMANCE.md#first-page) shows what that costs and saves.
+It uses REST if the first page holds the whole result, and Storage Read otherwise. The first page has
+up to 10,000 rows, or 1,000 for a query that takes over ten seconds or has batch priority, and for a
+partition. [Performance](PERFORMANCE.md#first-page) shows what the switch costs and saves.
 
 ### When Storage Read is not available
 
@@ -188,18 +183,15 @@ the same time. The default is 10, and the number of CPUs also limits it. Storage
 ### Memory
 
 A reader works ahead of you, up to 200 finished batches or 64 MiB, whichever comes first, plus 64
-MiB of REST data waiting for conversion. A batch larger than the limit is allowed through on its
-own. The page being downloaded, batches being converted and batches you hold come on top.
+MiB of REST data waiting for conversion. The page being downloaded, batches being converted and
+batches you hold come on top.
 
 ### Interrupted streams
 
-Opening a Storage Read session is retried for up to a minute. A stream that breaks continues where
-it stopped, if rows arrive again within about a minute, or within four attempts if those take
-longer. Every row that arrives starts the limit again, so a long read survives many interruptions.
-
-A stream also counts as broken after at most 55 seconds on a dead connection, and after two minutes
-of silence on a working one while the driver waits for data. If no more rows arrive, the read fails
-after at most about 5 minutes of silence, or 8 minutes if the stream keeps breaking.
+A Storage Read stream that breaks continues where it stopped, if rows arrive again within about a
+minute, or within four attempts if those take longer. Every row that arrives starts the limit again,
+so a long read survives many interruptions. If BigQuery sends nothing while the driver waits for
+data, the read fails after at most about 5 minutes, or 8 minutes if the stream keeps breaking.
 
 ## Partitioned results
 

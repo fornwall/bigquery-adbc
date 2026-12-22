@@ -34,7 +34,7 @@ of 1,024 rows. Decoding IPC is so fast that `COUNTED_ITERATIONS` was raised to 5
 The options are in [.cargo/config.toml](../.cargo/config.toml). Cargo ignores its `rustflags` if the
 `RUSTFLAGS` environment variable is set, but still applies the flags for AWS-LC. CI sets it, so only
 the wheel jobs of the [release workflow](../.github/workflows/release.yml) test merging and frame
-pointers. The [dbt build](../tools/dbt-build/build.sh) turns all the options off. The source
+pointers. The [dbt build](../tools/dbt-build/build.sh) turns all the options off, and the source
 distribution leaves the file out, because other linkers refuse the flags.
 
 | Library | Bytes | Difference |
@@ -53,11 +53,9 @@ there, cannot merge, and frame pointers would make the library larger. Cross-bui
 bytes, but the file only in steps of 64 KiB, the alignment of its segments.
 
 **Merging** gives functions, or constants, with the same content the same address. That matters only
-to code that tells them apart by address. The named constants that are merged are zeros, numbers and
-assertion texts in AWS-LC, which nothing compares this way. In the other dependencies and the
-standard library, only `bytes` and `Waker::will_wake` could be affected. Both compare tables of
-functions, which are merged only if their functions are the same, so the code also behaves the same.
-The driver itself recognizes its streams by the address of their release function, as
+to code that tells them apart by address. No code compares the merged constants this way. `bytes` and
+`Waker::will_wake` compare tables of functions, which are merged only if their functions are the
+same. The driver recognizes its own streams by the address of their release function, as
 [stream.rs](../src/ffi/stream.rs) explains. To list what is merged, append
 `-- -Clink-arg=-Wl,--print-icf-sections` to the build command.
 
@@ -66,15 +64,10 @@ Reading REST results takes 9% to 14% fewer CPU cycles with them, depending on th
 Arrow IPC takes up to 2% more, which is less than the variation between runs.
 
 **AWS-LC** has a second implementation of X25519 and RSA for CPUs with ADX. Leaving it out does not
-affect AES-GCM, which encrypts the data. The times are medians of nine runs of 1,001 operations with
-rustls on a Ryzen 9 7950X3D:
-
-| Operation | With ADX | Without |
-| --- | ---: | ---: |
-| TLS 1.3 handshake, the client's part, RSA-2048 certificate | 131 µs | 231 µs |
-| TLS 1.3 handshake, the client's part, P-256 certificate | 441 µs | 482 µs |
-| RSA-2048 signature, once for each service account token | 424 µs | 590 µs |
-| Receiving with AES-256-GCM | 2,333 MB/s | 2,303 MB/s |
+affect AES-GCM, which encrypts the data. On a Ryzen 9 7950X3D, the client's part of a TLS 1.3
+handshake takes 231 µs instead of 131 µs with an RSA-2048 certificate and 482 µs instead of 441 µs
+with a P-256 one. The RSA-2048 signature for each service account token takes 590 µs instead of
+424 µs.
 
 ## Release optimization level
 
@@ -110,7 +103,7 @@ These figures are from paired builds at the time of each choice.
 - REST messages are read from JSON through a [trait object](../src/rest/json.rs), and not by code
   that `serde` derives for each type. That saved 85,056 bytes, and a page of `tables.list` takes a
   quarter of the instructions. Result rows have a [reader](../src/rows/rest.rs) of their own, which
-  takes a quarter of the CPU cycles that `serde_json` does at `"z"`.
+  takes a quarter of the CPU cycles that `serde_json` does.
 - Arrow arrays are gathered with `arrow-data`, which does not have a copy of the code for each type,
   as `arrow-select` does.
 - Trait objects keep generic code from being compiled for every caller: `DriverRuntime::block_on`

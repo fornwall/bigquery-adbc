@@ -32,9 +32,8 @@ A wheel built this way on Linux needs the C library version of your machine or a
    The text up to the next version becomes the release notes on GitHub, where relative links do not
    work, so use complete URLs.
 3. Push to `main` and wait until CI and the wheel jobs of the release workflow have passed on every
-   platform. CI sets `RUSTFLAGS`, which turns off the compiler flags that make the x86-64 Linux
-   library [smaller](BINARY-SIZE.md#build-options), so only the wheel jobs test a library built with
-   them.
+   platform. Only the wheel jobs test the x86-64 Linux library
+   [as it is released](BINARY-SIZE.md#build-options).
 4. Tag the commit:
 
    ```sh

@@ -51,8 +51,7 @@ driver only passes on to dbt's own tests.
 [run.py](run.py) lists the phases and how many nodes each must run. [checks.py](checks.py) reads the
 results back without the tested driver: column types, row counts, descriptions, grants, and the
 labels, timeouts and statistics of the jobs. The suite reads results both as REST pages and with
-Storage Read, uploads a Python model to Cloud Storage and has Dataproc refuse to run it. Only mock
-tests cover a Python model that runs.
+Storage Read, uploads a Python model to Cloud Storage and has Dataproc refuse to run it.
 
 [compare.py](compare.py) accepts one difference: dbt's drivers lose the precision and scale of a
 seed's decimal column. The [adapter macro](macros/adapter_surface.sql) skips its REST pagination

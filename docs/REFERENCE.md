@@ -35,16 +35,3 @@ itself, see [contributing](../CONTRIBUTING.md) and the [architecture](ARCHITECTU
   the Google Cloud console.
 - **Storage Read** and **Storage Write** are BigQuery's APIs for large amounts of data. The driver
   uses them for large results and for bulk ingest.
-
-## Rust API
-
-The driver does not target Rust programs that just want to query BigQuery: Google's own
-[client library](https://docs.rs/google-cloud-bigquery) serves them better. The crate implements the
-[adbc_core](https://docs.rs/adbc_core) traits, for programs written against those, and adds only
-enums of the option names and values and constants for the metadata keys. The
-[crate documentation](https://docs.rs/bigquery-adbc) has an example and describes use with Tokio. A
-minor release may break the Rust interface.
-
-Set `default-features = false` to leave out the C interface, which also turns off the `log` and
-`tracing` crates in release builds of the whole program. With or without it, the driver pins
-`idna_adapter` to a version that supports only ASCII host names.

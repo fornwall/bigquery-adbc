@@ -34,10 +34,9 @@ with dbapi.connect(project="my-project", dataset="my_dataset", autocommit=True) 
         print(cursor.fetchone())  # (7,)
 ```
 
-Use `fetch_arrow_table()` for an Arrow table. Each bound parameter row runs the query once.
-For independent queries use `autocommit=True`. With the default `False`, call `conn.commit()`
-to keep changes before leaving the connection context. BigQuery rejects permanent-table DDL
-inside a transaction.
+Use `fetch_arrow_table()` for an Arrow table. With `autocommit=True`, each statement takes effect by
+itself. With the default `False`, call `conn.commit()` to keep changes before leaving the connection
+context. BigQuery rejects permanent-table DDL inside a transaction.
 
 ## Bulk ingestion
 
@@ -53,9 +52,6 @@ with dbapi.connect(project="my-project", autocommit=True) as conn:
     with conn.cursor() as cursor:
         cursor.adbc_ingest("example", data, mode="create", db_schema_name="my_dataset")
 ```
-
-On a reused cursor, omitted catalog and schema arguments retain their previous values. Pass an
-empty string to restore the connection default.
 
 ## Options and low-level access
 
