@@ -12,12 +12,9 @@ use arrow_array::RecordBatchReader;
 use arrow_schema::Schema;
 
 use crate::cancellation::{Operation, UNCANCELLABLE};
-use crate::clients::ClientState;
 use crate::error::invalid_data;
-use crate::identifiers::ProjectIdentifier;
 use crate::options::ParameterMode;
 use crate::parameters::{QueryParameters, parameter_schema};
-use crate::runtime::SharedRuntime;
 
 mod context;
 mod execute;
@@ -38,7 +35,7 @@ use partition::{decode_partition, encode_partition};
 use reader::result_reader;
 use request::ResultMode;
 
-pub(crate) use context::{ExecutionContext, QueryScope, StatementQueryContext};
+pub(crate) use context::{ExecutionContext, StatementQueryContext};
 pub(crate) use options::{QualifiedTableName, QueryDefaults, StatementQueryOptions};
 pub(crate) use progress::ExecutionProgress;
 pub(crate) use rest_reader::empty_reader;
@@ -48,14 +45,14 @@ pub(crate) use rest_reader::empty_reader;
 /// writes to a destination table.
 pub(crate) fn execute_query(
     context: StatementQueryContext<'_>,
-    sql: &Arc<str>,
+    sql: &str,
     parameters: QueryParameters,
 ) -> Result<(Box<dyn RecordBatchReader + Send + 'static>, Option<i64>)> {
     let complete = execute::execute_statement(
         context,
         sql,
         parameters,
-        if context.options.dry_run || context.options.destination_table.is_some() {
+        if context.options.destination_table.is_some() {
             ResultMode::Metadata
         } else {
             ResultMode::Rows
@@ -78,7 +75,7 @@ pub(crate) struct QueryPartition {
 
 pub(crate) fn execute_partition(
     context: StatementQueryContext<'_>,
-    sql: &Arc<str>,
+    sql: &str,
     parameters: QueryParameters,
 ) -> Result<QueryPartition> {
     let complete = execute::execute_statement(context, sql, parameters, ResultMode::Job)?;
@@ -137,39 +134,31 @@ pub(crate) fn read_query_partition(
 
 /// Runs a statement the driver issues itself (session control, ingest DDL) for its effect.
 /// A nonzero `job_timeout_ms` has BigQuery stop the job at that age.
-///
-/// Session control runs as a named job. BigQuery does not deduplicate `BEGIN`, `COMMIT` or
-/// `ROLLBACK TRANSACTION` by `jobs.query` request ID, so replaying one whose answer was lost runs
-/// it again, and that run's failure hides that the first took effect. A replayed job ID answers
-/// 409, which leaves the first job's own verdict to read.
 pub(crate) fn execute_driver_statement(
-    runtime: &SharedRuntime,
-    state: &Arc<ClientState>,
-    scope: QueryScope<'_>,
+    context: &ExecutionContext,
     operation: &Operation,
+    session_id: Option<&str>,
     sql: &str,
     job_timeout_ms: i64,
 ) -> Result<()> {
     let options = StatementQueryOptions {
         job_timeout_ms,
-        named_job: scope.session_id.is_some(),
         ..StatementQueryOptions::default()
     };
     execute::execute_driver_query(
-        runtime,
-        state,
-        scope,
+        context,
         operation,
+        session_id,
         sql,
         &options,
         "BigQuery query execution failed",
-    )?;
-    Ok(())
+    )
+    .map(drop)
 }
 
 pub(crate) fn execute_update(
     context: StatementQueryContext<'_>,
-    sql: &Arc<str>,
+    sql: &str,
     parameters: QueryParameters,
 ) -> Result<Option<i64>> {
     let complete = execute::execute_statement(context, sql, parameters, ResultMode::Metadata)?;
@@ -181,54 +170,29 @@ pub(crate) fn execute_update(
 
 pub(crate) fn execute_schema(
     context: StatementQueryContext<'_>,
-    sql: &Arc<str>,
+    sql: &str,
     parameters: QueryParameters,
 ) -> Result<Schema> {
-    let metadata = describe_query(context, sql, parameters)?;
+    let metadata = execute::execute_statement(context, sql, parameters, ResultMode::DryRun)?;
     dry_run_schema(&metadata).map(|schema| schema.as_ref().clone())
 }
 
 pub(crate) fn execute_parameter_schema(
     context: StatementQueryContext<'_>,
-    sql: &Arc<str>,
+    sql: &str,
     mode: ParameterMode,
 ) -> Result<Schema> {
-    let metadata = describe_query(
-        context,
-        sql,
-        QueryParameters {
-            mode: Some(mode),
-            values: Vec::new(),
-        },
-    )?;
+    // Without values, BigQuery infers the type of every placeholder.
+    let placeholders = QueryParameters {
+        mode: Some(mode),
+        values: Vec::new(),
+    };
+    let metadata = execute::execute_statement(context, sql, placeholders, ResultMode::DryRun)?;
     let parameters = metadata
         .undeclared_query_parameters
         .as_deref()
         .ok_or_else(|| invalid_data("BigQuery parameter schema dry run completed without query statistics"))?;
     parameter_schema(parameters)
-}
-
-/// Both schema discovery calls describe the query without consuming rows or changing the
-/// statement's configured dry-run setting. An empty parameter list leaves placeholders for
-/// BigQuery to infer; typed parameters constrain the result schema.
-fn describe_query(
-    context: StatementQueryContext<'_>,
-    sql: &Arc<str>,
-    parameters: QueryParameters,
-) -> Result<response::QueryResponse> {
-    let options = StatementQueryOptions {
-        dry_run: true,
-        ..context.options.clone()
-    };
-    execute::execute_statement(
-        StatementQueryContext {
-            options: &options,
-            ..context
-        },
-        sql,
-        parameters,
-        ResultMode::Metadata,
-    )
 }
 
 fn dry_run_schema(metadata: &response::QueryResponse) -> Result<arrow_schema::SchemaRef> {
@@ -242,29 +206,18 @@ fn dry_run_schema(metadata: &response::QueryResponse) -> Result<arrow_schema::Sc
 /// cancellation, and returns the session's ID: one job both creates the session and begins the
 /// transaction in it.
 ///
-/// The job is named, as the driver's other session control is (see [`execute_driver_statement`]),
-/// so a lost answer recovers this job and its session rather than creating another. Its response
-/// names the session while the job still runs, and a recovered job resource names it too.
-pub(crate) fn begin_in_new_session(
-    runtime: &SharedRuntime,
-    state: &Arc<ClientState>,
-    billing_project_id: Option<&ProjectIdentifier>,
-    location: Option<&str>,
-) -> Result<Arc<str>> {
+/// The job is named, so a lost answer recovers this job and its session rather than creating
+/// another. Its response names the session while the job still runs, and a recovered job resource
+/// names it too.
+pub(crate) fn begin_in_new_session(context: &ExecutionContext) -> Result<Arc<str>> {
     let options = StatementQueryOptions {
         create_session: true,
-        named_job: true,
         ..StatementQueryOptions::default()
     };
     let metadata = execute::execute_driver_query(
-        runtime,
-        state,
-        QueryScope {
-            billing_project_id,
-            location,
-            ..QueryScope::default()
-        },
+        context,
         &UNCANCELLABLE,
+        None,
         "BEGIN TRANSACTION",
         &options,
         "beginning a BigQuery transaction in a new session failed",

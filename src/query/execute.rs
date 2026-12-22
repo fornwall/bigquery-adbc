@@ -6,13 +6,9 @@
 //! and its statement type rules out partly committed work, and once in another session when
 //! BigQuery refused the query because its session had ended.
 
-use std::sync::Arc;
-
 use adbc_core::error::{Error, Result, Status};
 
 use crate::cancellation::{Operation, UNCANCELLABLE};
-use crate::clients::ClientState;
-use crate::diag::diag;
 use crate::error::{JobVerdict, failure_reason, invalid_data, job_error, job_verdict, with_job_link, with_remedy};
 use crate::options::BigQueryStatementOption;
 use crate::parameters::QueryParameters;
@@ -20,80 +16,78 @@ use crate::rest::client::RestClient;
 use crate::rest::jobs::{JobReference, QueryAnswer};
 use crate::rest::json::decode_json;
 use crate::rest::model::ErrorProto;
-use crate::runtime::SharedRuntime;
 use crate::transaction::{execution_session, no_active_transaction, session_expired};
 
 use super::request::{QueryIdentity, QueryPlan, ResultMode};
 use super::response::{JobResponse, QueryResponse, decode_response};
 use super::transaction_end::{ended_transaction, may_end_transaction};
-use super::wait::fetch_job;
-use super::{ExecutionContext, ExecutionProgress, QueryScope, StatementQueryContext, StatementQueryOptions};
+use super::wait::describe_job;
+use super::{ExecutionContext, ExecutionProgress, StatementQueryContext, StatementQueryOptions};
 
 /// How many times a query may run again after its initial execution.
 const MAX_JOB_REISSUES: u32 = 3;
 
 /// Runs a caller's statement in its transaction's session, if autocommit is disabled. The first
-/// query of a transaction begins it.
+/// query of a transaction begins it. A dry run, which the statement's options can also ask for,
+/// opens no transaction.
 pub(super) fn execute_statement(
     context: StatementQueryContext<'_>,
-    sql: &Arc<str>,
+    sql: &str,
     parameters: QueryParameters,
     results: ResultMode,
 ) -> Result<QueryResponse> {
-    let session_id = execution_session(context)?;
-    let scope = QueryScope {
-        billing_project_id: context.execution.billing_project_id.as_ref(),
-        defaults: context.execution.statement_defaults(context.options),
-        location: context.execution.location.as_deref(),
+    let dry_run = context.options.dry_run || results == ResultMode::DryRun;
+    let (results, session_id) = if dry_run {
+        (ResultMode::DryRun, context.transaction.session_id()?)
+    } else {
+        (results, execution_session(context)?)
+    };
+    let mut plan = QueryPlan {
+        default_dataset: context.execution.statement_defaults(context.options).dataset(),
         session_id: session_id.as_deref(),
+        parameters,
+        ..QueryPlan::new(context.execution, sql, context.options, results)?
     };
-    let mut plan = QueryPlan::new(scope, sql.clone(), parameters, context.options, results)?;
-    let (session_id, failure) = match (session_id, execute_in_session(context, &mut plan)) {
-        (Some(session_id), Err(failure)) => (session_id, failure),
-        (_, outcome) => return outcome,
+    let outcome = execute_in_session(context, &mut plan);
+    let (Err(failure), Some(session_id)) = (&outcome, &session_id) else {
+        return outcome;
     };
-    if no_active_transaction(&failure) {
+    if no_active_transaction(failure) {
         // The caller's COMMIT may have ended the transaction even if its answer was lost.
-        context.transaction.ended_by_statement(&session_id);
-    } else if context.options.dry_run
-        && session_expired(&failure)
-        && context.transaction.forget_ended_session(&session_id)
-    {
+        context.transaction.ended_by_statement(session_id);
+    } else if dry_run && session_expired(failure) && context.transaction.forget_ended_session(session_id) {
         // The idle session a committed transaction left has ended, and the dry run describes the
         // statement as well outside it.
         plan.reissue();
         plan.session_id = None;
         return execute_in_session(context, &mut plan);
     }
-    Err(failure)
+    outcome
 }
 
-fn execute_in_session(context: StatementQueryContext<'_>, plan: &mut QueryPlan) -> Result<QueryResponse> {
-    let runtime = &context.execution.runtime;
-    let client = context.execution.state.rest_client(runtime)?;
-    context.operation.check()?;
-    let dry_run = plan.options.dry_run;
+fn execute_in_session(context: StatementQueryContext<'_>, plan: &mut QueryPlan<'_>) -> Result<QueryResponse> {
+    let dry_run = plan.results == ResultMode::DryRun;
     // A dry run reports an estimate rather than work, and describing parameters can run beside an
     // earlier execution, whose progress stays.
     let unreported = ExecutionProgress::default();
-    let execution = Execution {
-        runtime,
-        client,
-        operation: context.operation,
-        progress: context.progress.filter(|_| !dry_run).unwrap_or(&unreported),
-        what: if dry_run {
+    let execution = Execution::new(
+        context.execution,
+        context.operation,
+        context.progress.filter(|_| !dry_run).unwrap_or(&unreported),
+        if dry_run {
             "BigQuery dry run failed"
         } else {
             "BigQuery query execution failed"
         },
-    };
+    )?;
+    context.operation.check()?;
     // A statement carries a session only inside the driver's transaction. When the caller's SQL
     // ends that transaction, the next statement must begin a new one.
-    let session_id = plan.session_id.clone().filter(|_| !dry_run);
-    let outcome: std::result::Result<_, QueryFailure> = runtime.block_on(async {
+    let session_id = plan.session_id.filter(|_| !dry_run);
+    let outcome: std::result::Result<_, QueryFailure> = context.execution.runtime.block_on(async {
         let complete = execution.run(plan).await?;
-        if let Some(session_id) = &session_id {
-            match ended_transaction(client, context.operation, &complete).await? {
+        if let Some(session_id) = session_id {
+            match ended_transaction(execution.client, context.operation, &complete).await? {
                 Some(true) => context.transaction.ended_by_statement(session_id),
                 Some(false) => {}
                 None => context.transaction.mark_uncertain(session_id),
@@ -106,13 +100,13 @@ fn execute_in_session(context: StatementQueryContext<'_>, plan: &mut QueryPlan) 
         // first. Any other failure may hide a statement that still runs or succeeded.
         let still_open = match &failure {
             QueryFailure::Request(_) => false,
-            QueryFailure::Rejected(_) => !may_end_transaction(&plan.sql),
-            QueryFailure::Job(job) => job.atomic || !may_end_transaction(&plan.sql),
+            QueryFailure::Rejected(_) => !may_end_transaction(plan.sql),
+            QueryFailure::Job(job) => job.atomic || !may_end_transaction(plan.sql),
         };
         let answered = !matches!(&failure, QueryFailure::Request(_));
         let mut failure = explain_job_timeout(failure.into_error(execution.what), plan.options.job_timeout_ms);
         let not_created = job_verdict(&failure) == Some(JobVerdict::NotCreated);
-        let Some(session_id) = &session_id else {
+        let Some(session_id) = session_id else {
             return failure;
         };
         if session_expired(&failure) {
@@ -156,31 +150,31 @@ fn explain_job_timeout(mut failure: Error, job_timeout_ms: i64) -> Error {
 
 /// Runs a statement the driver issues itself (session control, ingest DDL) for its metadata. A
 /// failed job's error starts with `what`.
+///
+/// Session control runs as a named job. BigQuery does not deduplicate `BEGIN`, `COMMIT` or
+/// `ROLLBACK TRANSACTION` by `jobs.query` request ID, so replaying one whose answer was lost runs
+/// it again, and that run's failure hides that the first took effect. A replayed job ID answers
+/// 409, which leaves the first job's own verdict to read.
 pub(super) fn execute_driver_query(
-    runtime: &SharedRuntime,
-    state: &Arc<ClientState>,
-    scope: QueryScope<'_>,
+    context: &ExecutionContext,
     operation: &Operation,
+    session_id: Option<&str>,
     sql: &str,
     options: &StatementQueryOptions,
     what: &str,
 ) -> Result<QueryResponse> {
-    let mut plan = QueryPlan::new(
-        scope,
-        Arc::from(sql),
-        QueryParameters::default(),
-        options,
-        ResultMode::Metadata,
-    )?;
-    let client = state.rest_client(runtime)?;
-    let execution = Execution {
-        runtime,
-        client,
-        operation,
-        progress: &ExecutionProgress::default(),
-        what,
-    };
-    runtime
+    let mut plan = QueryPlan::new(context, sql, options, ResultMode::Metadata)?;
+    if session_id.is_some() || options.create_session {
+        plan.identity = QueryIdentity::job();
+    }
+    if session_id.is_some() {
+        plan.session_id = session_id;
+        plan.default_dataset = context.statement_defaults(options).dataset();
+    }
+    let progress = ExecutionProgress::default();
+    let execution = Execution::new(context, operation, &progress, what)?;
+    context
+        .runtime
         .block_on(execution.run(&mut plan))
         .map_err(|failure| failure.into_error(what))
 }
@@ -196,14 +190,8 @@ pub(super) fn attach(
     operation: &Operation,
 ) -> Result<QueryResponse> {
     operation.check()?;
-    let client = context.state.rest_client(&context.runtime)?;
-    let execution = Execution {
-        runtime: &context.runtime,
-        client,
-        operation,
-        progress: &ExecutionProgress::default(),
-        what: "reading BigQuery query partition failed",
-    };
+    let progress = ExecutionProgress::default();
+    let execution = Execution::new(context, operation, &progress, "reading BigQuery query partition failed")?;
     let mut complete = QueryResponse::naming(reference.clone());
     context
         .runtime
@@ -215,7 +203,7 @@ pub(super) fn attach(
 /// What every request of one query execution shares.
 #[derive(Clone, Copy)]
 pub(super) struct Execution<'a> {
-    pub(super) runtime: &'a SharedRuntime,
+    pub(super) context: &'a ExecutionContext,
     pub(super) client: &'a RestClient,
     pub(super) operation: &'a Operation,
     pub(super) progress: &'a ExecutionProgress,
@@ -223,9 +211,24 @@ pub(super) struct Execution<'a> {
     pub(super) what: &'a str,
 }
 
-impl Execution<'_> {
+impl<'a> Execution<'a> {
+    pub(super) fn new(
+        context: &'a ExecutionContext,
+        operation: &'a Operation,
+        progress: &'a ExecutionProgress,
+        what: &'a str,
+    ) -> Result<Self> {
+        Ok(Self {
+            context,
+            client: context.state.rest_client(&context.runtime)?,
+            operation,
+            progress,
+            what,
+        })
+    }
+
     /// Runs `plan` to completion, again under a fresh identity after a failure that permits it.
-    async fn run(self, plan: &mut QueryPlan) -> std::result::Result<QueryResponse, QueryFailure> {
+    async fn run(self, plan: &mut QueryPlan<'_>) -> std::result::Result<QueryResponse, QueryFailure> {
         self.operation.check()?;
         self.progress.begin_job();
         let mut reissues = 0;
@@ -236,8 +239,14 @@ impl Execution<'_> {
             };
             match outcome {
                 Ok(mut complete) => {
-                    if plan.session_id.is_some() || plan.options.create_session {
-                        self.describe_in_session(&mut complete).await?;
+                    // Both the session and the state of its transaction depend on the statement
+                    // type. Outside a session only the result's reader may need the job, and
+                    // fetches it itself.
+                    if (plan.session_id.is_some() || plan.options.create_session)
+                        && complete.job.is_none()
+                        && complete.statement_type.is_empty()
+                    {
+                        describe_job(self.context, self.operation, &mut complete).await?;
                     }
                     // `maxResults=0` returns no rows, but can still return a page token.
                     if plan.results != ResultMode::Rows {
@@ -262,7 +271,11 @@ impl Execution<'_> {
 
     /// One `jobs.query` submission, whose response may be the whole result. Only a job-backed
     /// response has an identity to register for cancellation or to verify a failure against.
-    async fn run_query(self, plan: &QueryPlan, request_id: &str) -> std::result::Result<QueryResponse, QueryFailure> {
+    async fn run_query(
+        self,
+        plan: &QueryPlan<'_>,
+        request_id: &str,
+    ) -> std::result::Result<QueryResponse, QueryFailure> {
         let mut complete = self.submit_query(plan, request_id).await?;
         if complete.job_reference.is_none() && plan.results == ResultMode::Job {
             return Err(QueryFailure::Request(invalid_data(
@@ -285,15 +298,16 @@ impl Execution<'_> {
     /// so a cancel leaves the submission to finish: only its answer says which job to cancel.
     async fn submit_query(
         self,
-        plan: &QueryPlan,
+        plan: &QueryPlan<'_>,
         request_id: &str,
     ) -> std::result::Result<QueryResponse, QueryFailure> {
         let body = plan.query_request(request_id)?.into();
-        let permits = self.runtime.result_conversion_permits.clone();
+        let permits = self.context.runtime.result_conversion_permits.clone();
         let (client, operation) = (self.client.clone(), self.operation.clone());
-        let (project_id, location, results) = (plan.project_id.clone(), plan.location.clone(), plan.results);
+        let (project_id, location) = (plan.project_id.to_owned(), plan.location.map(str::to_owned));
+        let results = plan.results;
         let submission = async move {
-            let mut response = match client.query(&operation, project_id.as_str(), body).await? {
+            let mut response = match client.query(&operation, &project_id, body).await? {
                 QueryAnswer::Response(body) => {
                     decode_response(
                         &permits,
@@ -308,7 +322,7 @@ impl Execution<'_> {
                 QueryAnswer::Replayed(job) => QueryResponse::naming(job),
                 QueryAnswer::Rejected(failure) => return Ok(Err(QueryFailure::Rejected(failure))),
             };
-            response.confirm_submitted_job(project_id.as_str(), location.as_deref())?;
+            response.confirm_submitted_job(&project_id, location.as_deref())?;
             if let Some(reference) = &response.job_reference {
                 operation
                     .register_job(reference, response.job_complete)
@@ -321,9 +335,10 @@ impl Execution<'_> {
 
     /// One `jobs.insert` submission: the only route that can dry-run, and the only one whose
     /// response is a job resource rather than a result.
-    async fn run_job(self, plan: &QueryPlan, job_id: &str) -> std::result::Result<QueryResponse, QueryFailure> {
+    async fn run_job(self, plan: &QueryPlan<'_>, job_id: &str) -> std::result::Result<QueryResponse, QueryFailure> {
         let request = plan.job_request(job_id)?;
-        let (reference, body) = if plan.options.dry_run {
+        let dry_run = plan.results == ResultMode::DryRun;
+        let (reference, body) = if dry_run {
             (None, self.client.dry_run(self.operation, &request, "query").await?)
         } else {
             let (reference, body) = self.client.insert_job(self.operation, request, "query").await?;
@@ -353,7 +368,7 @@ impl Execution<'_> {
             ..QueryResponse::default()
         };
         complete.absorb_job(job);
-        if !plan.options.dry_run {
+        if !dry_run {
             self.wait(plan.results, &mut complete).await?;
         } else if !done {
             return Err(QueryFailure::Request(invalid_data(
@@ -361,33 +376,6 @@ impl Execution<'_> {
             )));
         }
         Ok(complete)
-    }
-
-    /// Fetches the job of a query that ran in a session, or created one, if no response named its
-    /// statement type. Both the session and the state of its transaction depend on it, and
-    /// `jobs.getQueryResults`, which completed the job, does not carry it. Outside a session only
-    /// the result's reader may need the job, and fetches it itself.
-    ///
-    /// Best effort, since the query already ran: only cancellation propagates.
-    async fn describe_in_session(self, complete: &mut QueryResponse) -> Result<()> {
-        let Some(reference) = &complete.job_reference else {
-            return Ok(());
-        };
-        if complete.job.is_some() || !complete.statement_type.is_empty() {
-            return Ok(());
-        }
-        match fetch_job(self.client, self.operation, reference, "query").await {
-            Ok(job) => complete.absorb_job(job),
-            Err(source) if source.status == Status::Cancelled => {
-                return Err(with_job_link(source, Some(reference)));
-            }
-            Err(source) => diag!(
-                Warn,
-                "the BigQuery query's statement type and session are unknown: failed to describe \
-                 its job ({source})"
-            ),
-        }
-        Ok(())
     }
 }
 

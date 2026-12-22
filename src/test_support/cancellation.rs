@@ -9,6 +9,7 @@ use reqwest::StatusCode;
 
 use crate::cancellation::{Cancellation, Operation};
 use crate::clients::ClientState;
+use crate::query::ExecutionContext;
 use crate::rest::client::{RestClient, USER_AGENT};
 use crate::rest::request::Request;
 use crate::runtime::{SharedRuntime, new_runtime};
@@ -29,6 +30,21 @@ impl RestClient {
     /// Sends `request` once.
     pub(crate) async fn send_once(&self, operation: &Operation, request: Request<'_>) -> Result<(StatusCode, Bytes)> {
         self.send(operation, &request, &mut false).await
+    }
+}
+
+impl ExecutionContext {
+    /// The settings of a connection billed to `project`, on a fresh runtime, whose REST requests
+    /// reach `endpoint`.
+    pub(crate) fn for_test(endpoint: &str) -> Self {
+        Self {
+            runtime: new_runtime().unwrap(),
+            state: ClientState::for_test_at(endpoint),
+            billing_project_id: Some(super::identifiers::project("project")),
+            namespace: Default::default(),
+            location: None,
+            result_options: Default::default(),
+        }
     }
 }
 

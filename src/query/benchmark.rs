@@ -4,27 +4,26 @@ use arrow_array::RecordBatch;
 use bytes::Bytes;
 use std::sync::Arc;
 
-use super::request::{QueryIdentity, QueryPlan, ResultMode};
+use super::request::{QueryPlan, ResultMode};
 use super::response::{QueryResponse, decode_response};
-use super::{ExecutionContext, QueryDefaults, QueryScope, StatementQueryOptions, result_reader};
+use super::{ExecutionContext, StatementQueryOptions, result_reader};
 use crate::cancellation::{Cancellation, Operation, operation_reader};
 use crate::clients::ClientState;
 use crate::config::DatabaseConfig;
+use crate::connection::Namespace;
 use crate::identifiers::ProjectIdentifier;
-use crate::parameters::QueryParameters;
 use crate::rest::retry::Timing;
 
 /// A query submission with dbt-style labels and a configurable SQL length.
 #[derive(Debug)]
-pub struct QueryRequestFixture(QueryPlan);
+pub struct QueryRequestFixture {
+    context: ExecutionContext,
+    sql: String,
+    options: StatementQueryOptions,
+}
 
 impl QueryRequestFixture {
-    /// Builds a fresh execution plan from already-stored statement SQL and options.
-    pub fn plan(&self) -> impl std::fmt::Debug {
-        dbt_plan(&self.0.project_id, self.0.sql.clone(), &self.0.options)
-    }
-
-    /// Prepares a SELECT and its plan outside the measured serialization work.
+    /// Prepares a SELECT on a connection with a default dataset and a location, as dbt has.
     pub fn new(sql_bytes: usize) -> Self {
         let mut sql = "SELECT 0 AS failures, false AS should_warn, false AS should_error".to_owned();
         if sql_bytes > sql.len() + 6 {
@@ -33,43 +32,53 @@ impl QueryRequestFixture {
             sql.push_str("*/");
         }
         let labels = [("dbt_invocation_id".to_owned(), "benchmark-invocation".to_owned())];
-        let options = StatementQueryOptions {
-            labels: Some(Arc::new(labels.into_iter().collect())),
-            ..Default::default()
-        };
         let project = ProjectIdentifier::try_new("benchmark-project").expect("a valid project");
-        Self(dbt_plan(&project, sql.into(), &options))
+        Self {
+            context: ExecutionContext {
+                billing_project_id: Some(project.clone()),
+                namespace: Namespace {
+                    catalog: Some(project),
+                    schema: Some("dbt_benchmark".into()),
+                },
+                location: Some("US".into()),
+                ..anonymous_context()
+            },
+            sql,
+            options: StatementQueryOptions {
+                labels: Some(Arc::new(labels.into_iter().collect())),
+                ..Default::default()
+            },
+        }
     }
 
-    /// Serializes the production jobs.query request, without HTTP or server work.
+    /// Plans the query and serializes the production jobs.query request, without HTTP or server
+    /// work.
     pub fn encode(&self) -> Vec<u8> {
-        let QueryIdentity::Request(request_id) = &self.0.identity else {
-            unreachable!("the fixture uses jobs.query");
-        };
-        self.0
-            .query_request(request_id)
+        let mut plan = QueryPlan::new(&self.context, &self.sql, &self.options, ResultMode::Rows)
+            .expect("the benchmark query plans");
+        plan.default_dataset = self.context.statement_defaults(&self.options).dataset();
+        plan.query_request("benchmark-request")
             .expect("the benchmark query serializes")
     }
 }
 
-/// Plans `sql` as a dbt connection with a default dataset and a location does.
-fn dbt_plan(project: &ProjectIdentifier, sql: Arc<str>, options: &StatementQueryOptions) -> QueryPlan {
-    QueryPlan::new(
-        QueryScope {
-            billing_project_id: Some(project),
-            defaults: QueryDefaults {
-                catalog: Some(project),
-                db_schema: Some("dbt_benchmark"),
-            },
-            location: Some("US"),
-            session_id: None,
-        },
-        sql,
-        QueryParameters::default(),
-        options,
-        ResultMode::Rows,
-    )
-    .expect("the benchmark query plans")
+/// The settings of a connection whose anonymous client is ready, without network requests.
+fn anonymous_context() -> ExecutionContext {
+    let runtime = crate::runtime::new_runtime().expect("the benchmark runtime starts");
+    let config = DatabaseConfig {
+        authentication_type: crate::options::AuthenticationType::Anonymous,
+        ..Default::default()
+    };
+    let state = ClientState::new(&config, None, Timing::default());
+    state.rest_client(&runtime).expect("the anonymous client initializes");
+    ExecutionContext {
+        runtime,
+        state,
+        billing_project_id: None,
+        namespace: Namespace::default(),
+        location: None,
+        result_options: Default::default(),
+    }
 }
 
 /// A resident query result, with the integer and two booleans a dbt data test returns.
@@ -115,24 +124,11 @@ impl QueryResultFixture {
             "rows": rows
         }))
         .expect("the benchmark response serializes");
-        let runtime = crate::runtime::new_runtime().expect("the benchmark runtime starts");
-        let config = DatabaseConfig {
-            authentication_type: crate::options::AuthenticationType::Anonymous,
-            ..Default::default()
-        };
-        let state = ClientState::new(&config, None, Timing::default());
-        state.rest_client(&runtime).expect("the anonymous client initializes");
+        let execution = anonymous_context();
         Self {
             body: Bytes::from(body),
-            cancellation: Cancellation::new(runtime.clone(), state.clone(), "benchmark"),
-            execution: ExecutionContext {
-                runtime,
-                state,
-                billing_project_id: None,
-                namespace: Default::default(),
-                location: None,
-                result_options: Default::default(),
-            },
+            cancellation: Cancellation::new(execution.runtime.clone(), execution.state.clone(), "benchmark"),
+            execution,
         }
     }
 

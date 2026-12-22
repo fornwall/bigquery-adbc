@@ -6,10 +6,11 @@ use crate::test_support::errors::unique_detail;
 
 #[test]
 fn a_failed_job_carries_its_error_reason() {
-    let plan = plan(StatementQueryOptions {
+    let options = StatementQueryOptions {
         priority: QueryPriority::Batch,
         ..StatementQueryOptions::default()
-    });
+    };
+    let plan = plan(&options);
     let (endpoint, captured) = capture_requests(vec![ok(json!({
         "jobReference": {"projectId": "project", "jobId": job_id(&plan), "location": "EU"},
         "status": {
@@ -44,7 +45,7 @@ fn request_errors_never_carry_a_job_error_reason() {
             let (endpoint, captured) = capture_requests(vec![(status, error_body(reason, "request failed")); attempts]);
             let failure = run(
                 &endpoint,
-                plan(StatementQueryOptions {
+                plan(&StatementQueryOptions {
                     priority,
                     ..StatementQueryOptions::default()
                 }),
@@ -80,7 +81,7 @@ fn only_a_done_and_failed_job_gives_an_error_reason() {
                 }
             })),
         ]);
-        let failure = run(&endpoint, plan(StatementQueryOptions::default())).unwrap_err();
+        let failure = run(&endpoint, plan(&StatementQueryOptions::default())).unwrap_err();
 
         assert_eq!(
             unique_detail(&failure, DETAIL_JOB_ERROR_REASON),
@@ -99,10 +100,11 @@ fn only_a_done_and_failed_job_gives_an_error_reason() {
 #[test]
 fn an_unfinished_job_gives_no_error_reason() {
     for state in ["PENDING", "RUNNING", ""] {
-        let plan = plan(StatementQueryOptions {
+        let options = StatementQueryOptions {
             priority: QueryPriority::Batch,
             ..StatementQueryOptions::default()
-        });
+        };
+        let plan = plan(&options);
         let (endpoint, captured) = capture_requests(vec![
             ok(json!({
                 "jobReference": {"projectId": "project", "jobId": job_id(&plan), "location": "EU"},
@@ -124,14 +126,7 @@ fn a_failed_dry_run_gives_no_job_error_reason() {
     let (endpoint, captured) = capture_requests(vec![ok(json!({
         "status": {"state": "DONE", "errorResult": {"reason": "invalidQuery"}}
     }))]);
-    let failure = run(
-        &endpoint,
-        plan(StatementQueryOptions {
-            dry_run: true,
-            ..StatementQueryOptions::default()
-        }),
-    )
-    .unwrap_err();
+    let failure = run(&endpoint, dry_run_plan(&StatementQueryOptions::default())).unwrap_err();
 
     assert_eq!(failure.status, Status::InvalidArguments);
     assert_eq!(unique_detail(&failure, DETAIL_JOB_ERROR_REASON), None);

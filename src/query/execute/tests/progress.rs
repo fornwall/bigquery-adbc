@@ -30,14 +30,14 @@ fn row_pages_wait_for_the_decode_permit() {
                 "schema": {"fields": [{"name":"value","type":"INTEGER"}]}, "rows": rows
             })))
         });
-        let (runtime, client) = client_with_one_result_worker(&endpoint);
+        let context = execution_with_one_result_worker(&endpoint);
+        let runtime = context.runtime.clone();
         let acquire = || runtime.result_conversion_permits.clone().try_acquire_owned().unwrap();
         // Polling must release the first response's permit before requesting the next page.
         let permit = (!poll).then(acquire);
-        let worker = runtime.clone();
         let execute = thread::spawn(move || {
-            let plan = plan_at(StatementQueryOptions::default(), poll.then_some("EU"));
-            complete(&worker, &client, plan)
+            let options = StatementQueryOptions::default();
+            complete(&context, plan_at(&options, poll.then_some("EU")))
         });
         wait_for_page.recv_timeout(Duration::from_secs(5)).unwrap();
         let permit = permit.unwrap_or_else(acquire);
@@ -63,12 +63,18 @@ fn a_response_without_rows_needs_no_decode_permit() {
         "pageToken": "must-not-be-fetched",
         "statementType": "SELECT"
     }))]);
-    let (runtime, client) = client_with_one_result_worker(&endpoint);
-    let permit = runtime.result_conversion_permits.clone().try_acquire_owned().unwrap();
+    let context = execution_with_one_result_worker(&endpoint);
+    let permit = context
+        .runtime
+        .result_conversion_permits
+        .clone()
+        .try_acquire_owned()
+        .unwrap();
     let (finished, completion) = mpsc::channel();
     let execute = thread::spawn(move || {
-        let plan = metadata_only(plan_at(StatementQueryOptions::default(), None));
-        finished.send(complete(&runtime, &client, plan)).unwrap();
+        let options = StatementQueryOptions::default();
+        let plan = metadata_only(plan_at(&options, None));
+        finished.send(complete(&context, plan)).unwrap();
     });
     let completed = completion.recv_timeout(Duration::from_secs(5));
     // Released before asserting, so that a query that did wait for the permit ends.
@@ -101,12 +107,12 @@ fn every_response_publishes_its_progress() {
         responses.next().map(ok)
     });
 
-    let (runtime, client) = job_client(&endpoint);
+    let context = ExecutionContext::for_test(&endpoint);
     let progress = Arc::new(ExecutionProgress::default());
     let executing_progress = Arc::clone(&progress);
     let execute = thread::spawn(move || {
-        let plan = plan(StatementQueryOptions::default());
-        complete_reporting(&runtime, &client, plan, &UNCANCELLABLE, &executing_progress)
+        let options = StatementQueryOptions::default();
+        complete_reporting(&context, plan(&options), &UNCANCELLABLE, &executing_progress)
     });
 
     for current in [17.0, 23.0] {

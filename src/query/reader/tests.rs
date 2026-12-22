@@ -9,7 +9,6 @@ use serde_json::json;
 
 use crate::cancellation::{Cancellation, OperationCancelHandle, operation_reader};
 use crate::clients::ClientState;
-use crate::pipeline::QueryResultOptions;
 use crate::runtime::SharedRuntime;
 use crate::test_support::http::{capture_requests, ok};
 
@@ -18,11 +17,7 @@ use super::*;
 fn execution_at(runtime: &SharedRuntime, endpoint: &str) -> ExecutionContext {
     ExecutionContext {
         runtime: runtime.clone(),
-        state: ClientState::for_test_at(endpoint),
-        billing_project_id: None,
-        namespace: Default::default(),
-        location: None,
-        result_options: QueryResultOptions::default(),
+        ..ExecutionContext::for_test(endpoint)
     }
 }
 
@@ -39,8 +34,7 @@ fn execution_with_storage(runtime: &SharedRuntime, endpoint: &str, storage: &str
 
 /// An execution for results that need no further request.
 fn offline_execution() -> ExecutionContext {
-    let runtime = crate::runtime::new_runtime().unwrap();
-    execution_at(&runtime, crate::test_support::UNREACHABLE_ENDPOINT)
+    ExecutionContext::for_test(crate::test_support::UNREACHABLE_ENDPOINT)
 }
 
 /// A query that completed with `body` as its only response.

@@ -14,7 +14,7 @@ use crate::storage_read::{self, Opened, ResultTable};
 
 use super::response::{INLINE_RESULT_BYTES, JobResponse, QueryResponse};
 use super::rest_reader::{Pager, ResidentReader, deliver_pages, empty_reader};
-use super::wait::fetch_job;
+use super::wait::describe_job;
 use super::{ExecutionContext, ExecutionProgress};
 
 /// Returns the reader for a completed query's rows.
@@ -51,16 +51,16 @@ fn open(
     // the costs that a completing poll omits. BigQuery omits zero-valued statistics, so a missing
     // cost alone does not justify the request and stays unreported.
     if complete.job.is_none()
-        && let Some(reference) = &reference
         && (storage_read.is_some() || complete.statement_type.is_empty() || complete.completed_by_poll)
-        && let Some(job) = describe_job(execution, operation, reference)?
     {
-        if job.is_done()
-            && let Some(progress) = progress
+        execution
+            .runtime
+            .block_on(describe_job(execution, operation, &mut complete))?;
+        if let Some(progress) = progress
+            && let Some(job) = complete.job.as_ref().filter(|job| job.is_done())
         {
             progress.complete(job.total_bytes_processed());
         }
-        complete.absorb_job(job);
     }
     let schema = complete.described_schema()?;
     let mut rows = complete.rows;
@@ -178,31 +178,6 @@ pub(super) fn storage_read_remedy() -> String {
          bigquery.readsessions.create",
         crate::options::BigQueryStatementOption::UseStorageApiDisabledClient.as_str()
     )
-}
-
-/// Fetches the job of a query that has already run, so only cancellation fails: anything else must
-/// not report executed DML as failed. The request is retried, so that one transient error does not
-/// cost a large result its Storage Read.
-fn describe_job(
-    execution: &ExecutionContext,
-    operation: &Operation,
-    reference: &JobReference,
-) -> Result<Option<JobResponse>> {
-    let client = execution.state.rest_client(&execution.runtime)?;
-    let job = fetch_job(client, operation, reference, "query metadata");
-    match execution.runtime.block_on(job) {
-        Ok(job) => Ok(Some(job)),
-        Err(source) if source.status == Status::Cancelled => Err(source),
-        Err(source) => {
-            // Storage Read needs this request for its table, and a denial would recur on every
-            // query, so stop trying for the project rather than pay for the denial per query.
-            if source.status == Status::Unauthorized {
-                execution.state.disable_storage_read(&reference.project_id);
-            }
-            diag!(Warn, "a BigQuery result lacks some of its job's statistics: {source}");
-            Ok(None)
-        }
-    }
 }
 
 #[cfg(test)]

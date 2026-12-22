@@ -1,20 +1,16 @@
 //! One resolved query, and the request bodies that submit it.
 //!
-//! A [`QueryPlan`] owns everything that can change what BigQuery executes, including the identity
-//! by which BigQuery recognizes a resent request. An HTTP retry resends the same bytes; running the
+//! A [`QueryPlan`] has everything that can change what BigQuery executes, including the identity by
+//! which BigQuery recognizes a resent request. An HTTP retry resends the same bytes; running the
 //! query again takes a fresh identity.
 //!
 //! The bodies borrow the plan and omit fields at BigQuery's default, except `useLegacySql: false`:
 //! the REST API defaults to legacy SQL.
 
-use std::sync::Arc;
-
 use adbc_core::error::Result;
 use serde::Serialize;
 
-use crate::clients::DatasetKey;
 use crate::error::invalid_state;
-use crate::identifiers::ProjectIdentifier;
 use crate::options::{CreateDisposition, ParameterMode, QueryPriority, WriteDisposition};
 use crate::parameters::QueryParameters;
 use crate::rest::jobs::{JobReference, JobRequest, next_identity};
@@ -22,7 +18,7 @@ use crate::rest::json::{JsonInt, encode_failure};
 use crate::rest::metadata::{DatasetId, TableId};
 use crate::rest::model::{JobOptions, QueryParameter};
 
-use super::{QualifiedTableName, QueryScope, StatementQueryOptions};
+use super::{ExecutionContext, QualifiedTableName, StatementQueryOptions};
 
 /// What the caller takes from a completed query.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,23 +29,23 @@ pub(super) enum ResultMode {
     Metadata,
     /// A job that outlives the request, for a partition descriptor to name. Requests no page.
     Job,
+    /// A description of the query, which does not run.
+    DryRun,
 }
 
 impl ResultMode {
     /// How many rows to ask for, if a page is to hold `page_rows`.
     pub(super) const fn max_results(self, page_rows: u32) -> u32 {
-        match self {
-            Self::Rows => page_rows,
-            Self::Metadata | Self::Job => 0,
-        }
+        if matches!(self, Self::Rows) { page_rows } else { 0 }
     }
 
     /// Unless the caller needs a job, BigQuery may skip creating one for a query that completes
     /// within the submit request.
     const fn job_creation_mode(self) -> &'static str {
-        match self {
-            Self::Rows | Self::Metadata => "JOB_CREATION_OPTIONAL",
-            Self::Job => "JOB_CREATION_REQUIRED",
+        if matches!(self, Self::Job) {
+            "JOB_CREATION_REQUIRED"
+        } else {
+            "JOB_CREATION_OPTIONAL"
         }
     }
 }
@@ -82,71 +78,77 @@ pub(super) enum QueryIdentity {
 }
 
 impl QueryIdentity {
+    pub(super) fn request() -> Self {
+        Self::Request(next_identity("req_"))
+    }
+
+    pub(super) fn job() -> Self {
+        Self::Job(next_identity("job_"))
+    }
+
     /// A default disposition or priority means the same as none, so it does not need
     /// `jobs.insert`.
-    fn new(options: &StatementQueryOptions) -> Self {
-        if options.dry_run
-            || options.named_job
+    pub(super) fn new(options: &StatementQueryOptions, results: ResultMode) -> Self {
+        if results == ResultMode::DryRun
             || options.destination_table.is_some()
             || options.create_disposition != CreateDisposition::default()
             || options.write_disposition != WriteDisposition::default()
             || options.priority != QueryPriority::default()
         {
-            Self::Job(next_identity("job_"))
+            Self::job()
         } else {
-            Self::Request(next_identity("req_"))
+            Self::request()
         }
     }
 }
 
 #[derive(Debug)]
-pub(super) struct QueryPlan {
-    pub(super) project_id: ProjectIdentifier,
-    pub(super) sql: Arc<str>,
-    pub(super) default_dataset: Option<DatasetKey>,
-    pub(super) location: Option<Arc<str>>,
-    pub(super) session_id: Option<Arc<str>>,
+pub(super) struct QueryPlan<'a> {
+    pub(super) project_id: &'a str,
+    pub(super) sql: &'a str,
+    pub(super) default_dataset: Option<DatasetId<'a>>,
+    pub(super) location: Option<&'a str>,
+    pub(super) session_id: Option<&'a str>,
     pub(super) parameters: QueryParameters,
-    /// The statement's options; its default project and dataset are already resolved into
-    /// `default_dataset`.
-    pub(super) options: StatementQueryOptions,
+    /// The statement's options. `default_dataset` already resolves its default project and dataset,
+    /// and `results` its dry run.
+    pub(super) options: &'a StatementQueryOptions,
     pub(super) results: ResultMode,
     pub(super) identity: QueryIdentity,
 }
 
-impl QueryPlan {
+impl<'a> QueryPlan<'a> {
+    /// Plans `sql` without parameters, a session or a default dataset.
     pub(super) fn new(
-        scope: QueryScope<'_>,
-        sql: Arc<str>,
-        parameters: QueryParameters,
-        options: &StatementQueryOptions,
+        context: &'a ExecutionContext,
+        sql: &'a str,
+        options: &'a StatementQueryOptions,
         results: ResultMode,
     ) -> Result<Self> {
-        let project_id = scope.billing_project_id.cloned().ok_or_else(|| {
+        let project_id = context.billing_project_id.as_ref().ok_or_else(|| {
             invalid_state(
                 "a BigQuery project must be configured with the uri or bigquery.project_id database option before executing SQL",
             )
         })?;
-        let default_dataset = scope.defaults.db_schema.map(|dataset_id| {
-            let project_id = scope.defaults.catalog.unwrap_or(&project_id).clone();
-            (project_id, Arc::from(dataset_id))
-        });
         Ok(Self {
-            project_id,
+            project_id: project_id.as_str(),
             sql,
-            default_dataset,
-            location: scope.location.map(Arc::from),
-            session_id: scope.session_id.map(Arc::from),
-            parameters,
-            options: options.clone(),
+            default_dataset: None,
+            location: context.location.as_deref(),
+            session_id: None,
+            parameters: QueryParameters::default(),
+            options,
             results,
-            identity: QueryIdentity::new(options),
+            identity: QueryIdentity::new(options, results),
         })
     }
 
     /// Takes a fresh identity, to run the SQL again.
     pub(super) fn reissue(&mut self) {
-        self.identity = QueryIdentity::new(&self.options);
+        self.identity = match self.identity {
+            QueryIdentity::Request(_) => QueryIdentity::request(),
+            QueryIdentity::Job(_) => QueryIdentity::job(),
+        };
     }
 
     /// The `jobs.query` body.
@@ -165,7 +167,7 @@ impl QueryPlan {
             // cancellation needs the job reference returned after this wait.
             timeout_ms: 10_000,
             max_results: self.results.max_results(QUERY_PAGE_ROWS),
-            location: self.location.as_deref(),
+            location: self.location,
             job: self.job_options(),
         };
         serde_json::to_writer(&mut body, &request)
@@ -175,7 +177,7 @@ impl QueryPlan {
 
     /// The `jobs.insert` request.
     pub(super) fn job_request(&self, job_id: &str) -> Result<JobRequest> {
-        let options = &self.options;
+        let options = self.options;
         let destination = options.destination_table.as_ref();
         let configuration = JobConfiguration {
             query: QueryJob {
@@ -187,11 +189,11 @@ impl QueryPlan {
                     .then_some(options.write_disposition.as_str()),
                 priority: (options.priority != QueryPriority::default()).then_some(options.priority.as_str()),
             },
-            dry_run: options.dry_run,
+            dry_run: self.results == ResultMode::DryRun,
             job: self.job_options(),
         };
         let request = JobRequest::new(
-            JobReference::new(self.project_id.as_str(), self.location.as_deref(), job_id.to_owned()),
+            JobReference::new(self.project_id, self.location, job_id.to_owned()),
             &configuration,
             "BigQuery query job request",
         )?;
@@ -281,16 +283,13 @@ struct QueryFields<'a> {
 }
 
 impl<'a> QueryFields<'a> {
-    fn new(plan: &'a QueryPlan) -> Self {
-        let options = &plan.options;
+    fn new(plan: &'a QueryPlan<'_>) -> Self {
+        let options = plan.options;
         Self {
-            query: &plan.sql,
+            query: plan.sql,
             use_legacy_sql: false,
-            default_dataset: plan.default_dataset.as_ref().map(|(project_id, dataset_id)| DatasetId {
-                project_id: project_id.as_str(),
-                dataset_id,
-            }),
-            connection_properties: plan.session_id.as_deref().map(|value| {
+            default_dataset: plan.default_dataset,
+            connection_properties: plan.session_id.map(|value| {
                 [ConnectionProperty {
                     key: "session_id",
                     value,

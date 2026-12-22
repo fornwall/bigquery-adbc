@@ -10,7 +10,7 @@ use crate::identifiers::{ProjectIdentifier, validate_catalog_component, validate
 use crate::options::{
     BigQueryDatabaseOption, BigQueryStatementOption, CreateDisposition, QueryPriority, WriteDisposition,
 };
-use crate::rest::metadata::TableId;
+use crate::rest::metadata::{DatasetId, TableId};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct QueryDefaults<'a> {
@@ -18,7 +18,15 @@ pub(crate) struct QueryDefaults<'a> {
     pub(crate) db_schema: Option<&'a str>,
 }
 
-impl QueryDefaults<'_> {
+impl<'a> QueryDefaults<'a> {
+    /// The dataset in which a query resolves unqualified names, if there is one.
+    pub(crate) fn dataset(self) -> Option<DatasetId<'a>> {
+        Some(DatasetId {
+            project_id: self.catalog?.as_str(),
+            dataset_id: self.db_schema?,
+        })
+    }
+
     /// Resolves a table option against these defaults; an empty value clears it.
     pub(crate) fn table_option(self, key: &str, value: &str) -> Result<Option<QualifiedTableName>> {
         if value.is_empty() {
@@ -28,7 +36,7 @@ impl QueryDefaults<'_> {
     }
 }
 
-/// How to run one query. The caller's options set all but `named_job`.
+/// How to run one query.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct StatementQueryOptions {
     pub(crate) default_project_id: Option<ProjectIdentifier>,
@@ -49,9 +57,6 @@ pub(crate) struct StatementQueryOptions {
     pub(crate) create_session: bool,
     pub(crate) disable_query_cache: bool,
     pub(crate) dry_run: bool,
-    /// Submit through `jobs.insert` under a driver-chosen job ID, whatever else is set. Only the
-    /// driver's own statements ask for it.
-    pub(crate) named_job: bool,
 }
 
 /// A validated `project.dataset.table` name set through an option: a destination, a table copy's

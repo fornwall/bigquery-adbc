@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use adbc_core::error::Status;
 use serde_json::{Value, json};
 
@@ -7,38 +9,42 @@ use crate::query::QueryDefaults;
 use crate::rest::model::{QueryParameterType, QueryParameterValue};
 use crate::test_support::errors::assert_message_omits;
 use crate::test_support::http::job_reference;
-use crate::test_support::identifiers::project;
 
 const SQL: &str = "SELECT @answer AS answer";
 
-fn plan(options: &StatementQueryOptions, parameters: QueryParameters) -> QueryPlan {
-    let scope = QueryScope {
-        billing_project_id: Some(&project("billing-project")),
-        ..QueryScope::default()
-    };
-    QueryPlan::new(scope, SQL.into(), parameters, options, ResultMode::Rows).unwrap()
+fn plan(options: &StatementQueryOptions, results: ResultMode, parameters: QueryParameters) -> QueryPlan<'_> {
+    QueryPlan {
+        project_id: "billing-project",
+        sql: SQL,
+        default_dataset: None,
+        location: None,
+        session_id: None,
+        parameters,
+        options,
+        results,
+        identity: QueryIdentity::new(options, results),
+    }
 }
 
 /// `plan` with a default dataset, a location and a session.
-fn scoped_plan(options: &StatementQueryOptions, parameters: QueryParameters, results: ResultMode) -> QueryPlan {
-    let scope = QueryScope {
-        billing_project_id: Some(&project("billing-project")),
-        defaults: QueryDefaults {
-            catalog: Some(&project("data-project")),
-            db_schema: Some("data_dataset"),
-        },
+fn scoped_plan(options: &StatementQueryOptions, results: ResultMode, parameters: QueryParameters) -> QueryPlan<'_> {
+    QueryPlan {
+        default_dataset: Some(DatasetId {
+            project_id: "data-project",
+            dataset_id: "data_dataset",
+        }),
         location: Some("EU"),
         session_id: Some("session-123"),
-    };
-    QueryPlan::new(scope, SQL.into(), parameters, options, results).unwrap()
+        ..plan(options, results, parameters)
+    }
 }
 
-fn identity(plan: &QueryPlan) -> &str {
+fn identity<'a>(plan: &'a QueryPlan<'_>) -> &'a str {
     let (QueryIdentity::Request(id) | QueryIdentity::Job(id)) = &plan.identity;
     id
 }
 
-fn body(plan: &QueryPlan) -> Value {
+fn body(plan: &QueryPlan<'_>) -> Value {
     match &plan.identity {
         QueryIdentity::Request(id) => serde_json::from_slice(&plan.query_request(id).unwrap()).unwrap(),
         QueryIdentity::Job(id) => serde_json::from_slice(plan.job_request(id).unwrap().body()).unwrap(),
@@ -67,7 +73,8 @@ fn parameter(name: &str, value: &str) -> QueryParameter {
 
 #[test]
 fn default_query_body() {
-    let plan = plan(&StatementQueryOptions::default(), QueryParameters::default());
+    let options = StatementQueryOptions::default();
+    let plan = plan(&options, ResultMode::Rows, QueryParameters::default());
     assert_eq!(
         body(&plan),
         json!({
@@ -102,8 +109,8 @@ fn full_query_body() {
         mode: Some(ParameterMode::Named),
         values: vec![parameter("answer", &value)],
     };
-    let mut plan = scoped_plan(&options, parameters, ResultMode::Job);
-    plan.sql = sql.as_str().into();
+    let mut plan = scoped_plan(&options, ResultMode::Job, parameters);
+    plan.sql = &sql;
     assert_eq!(
         body(&plan),
         json!({
@@ -146,14 +153,13 @@ fn full_job_body() {
         priority: QueryPriority::Batch,
         create_session: true,
         disable_query_cache: true,
-        dry_run: true,
         ..StatementQueryOptions::default()
     };
     let parameters = QueryParameters {
         mode: Some(ParameterMode::Positional),
         values: vec![parameter("", "42")],
     };
-    let plan = scoped_plan(&options, parameters, ResultMode::Metadata);
+    let plan = scoped_plan(&options, ResultMode::DryRun, parameters);
     assert_eq!(
         body(&plan),
         json!({
@@ -191,9 +197,7 @@ fn full_job_body() {
 
 #[test]
 fn options_that_need_jobs_insert() {
-    let cases: [fn(&mut StatementQueryOptions); 6] = [
-        |options| options.dry_run = true,
-        |options| options.named_job = true,
+    let cases: [fn(&mut StatementQueryOptions); 4] = [
         |options| {
             options.destination_table = QueryDefaults::default()
                 .table_option("destination", "project.dataset.table")
@@ -206,7 +210,7 @@ fn options_that_need_jobs_insert() {
     for set in cases {
         let mut options = StatementQueryOptions::default();
         set(&mut options);
-        let plan = plan(&options, QueryParameters::default());
+        let plan = plan(&options, ResultMode::Rows, QueryParameters::default());
         assert!(matches!(plan.identity, QueryIdentity::Job(_)), "{options:?}");
     }
 }
@@ -214,19 +218,15 @@ fn options_that_need_jobs_insert() {
 /// Parameter discovery sends a mode without values.
 #[test]
 fn empty_parameters_keep_their_mode() {
-    for (mode, dry_run, pointer) in [
-        (ParameterMode::Named, false, ""),
-        (ParameterMode::Positional, true, "/configuration/query"),
+    for (mode, results, pointer) in [
+        (ParameterMode::Named, ResultMode::Rows, ""),
+        (ParameterMode::Positional, ResultMode::DryRun, "/configuration/query"),
     ] {
-        let options = StatementQueryOptions {
-            dry_run,
-            ..StatementQueryOptions::default()
-        };
         let parameters = QueryParameters {
             mode: Some(mode),
             values: Vec::new(),
         };
-        let body = body(&plan(&options, parameters));
+        let body = body(&plan(&StatementQueryOptions::default(), results, parameters));
         let query = body.pointer(pointer).unwrap();
         assert_eq!(query["parameterMode"], mode.as_bigquery_value());
         assert!(query.get("queryParameters").is_none(), "{query}");
@@ -243,7 +243,7 @@ fn reissue_changes_only_the_identity() {
             priority,
             ..Default::default()
         };
-        let mut plan = plan(&options, QueryParameters::default());
+        let mut plan = plan(&options, ResultMode::Rows, QueryParameters::default());
         let mut expected = body(&plan);
         let first = expected.pointer_mut(pointer).unwrap();
         assert!(first.as_str().unwrap().starts_with(prefix));
@@ -259,14 +259,11 @@ fn reissue_changes_only_the_identity() {
 fn a_query_needs_a_billing_project() {
     let secret = "SELECT 'sql-secret-sentinel'";
     let options = StatementQueryOptions::default();
-    let error = QueryPlan::new(
-        QueryScope::default(),
-        secret.into(),
-        QueryParameters::default(),
-        &options,
-        ResultMode::Rows,
-    )
-    .unwrap_err();
+    let context = ExecutionContext {
+        billing_project_id: None,
+        ..ExecutionContext::for_test(crate::test_support::UNREACHABLE_ENDPOINT)
+    };
+    let error = QueryPlan::new(&context, secret, &options, ResultMode::Rows).unwrap_err();
     assert_eq!(error.status, Status::InvalidState);
     assert_message_omits(&error, &[secret]);
 }

@@ -12,12 +12,9 @@ use serde_json::json;
 
 use super::*;
 use crate::cancellation::{Cancellation, OperationCancelHandle, UNCANCELLABLE};
-use crate::clients::ClientState;
-use crate::identifiers::ProjectIdentifier;
 use crate::options::QueryPriority;
 use crate::query::StatementQueryOptions;
-use crate::runtime::{SharedRuntime, new_runtime, single_conversion_runtime};
-use crate::test_support::cancellation::job_client;
+use crate::runtime::single_conversion_runtime;
 use crate::test_support::errors::assert_failure;
 use crate::test_support::http::{CapturedRequest, capture_requests, capture_requests_gated, error_body, ok};
 
@@ -30,71 +27,64 @@ mod reissue;
 mod session;
 mod unnamed;
 
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "test call sites construct distinct option fixtures inline"
-)]
-pub(in crate::query) fn plan_at(options: StatementQueryOptions, location: Option<&str>) -> QueryPlan {
-    QueryPlan::new(
-        QueryScope {
-            billing_project_id: Some(&ProjectIdentifier::try_new_from("test", "project").unwrap()),
-            location,
-            ..QueryScope::default()
-        },
-        "SELECT 1".into(),
-        QueryParameters::default(),
-        &options,
-        ResultMode::Rows,
-    )
-    .unwrap()
+/// A plan for `SELECT 1` in `project` that takes its rows.
+pub(in crate::query) fn plan_at<'a>(options: &'a StatementQueryOptions, location: Option<&'a str>) -> QueryPlan<'a> {
+    QueryPlan {
+        project_id: "project",
+        sql: "SELECT 1",
+        default_dataset: None,
+        location,
+        session_id: None,
+        parameters: QueryParameters::default(),
+        options,
+        results: ResultMode::Rows,
+        identity: QueryIdentity::new(options, ResultMode::Rows),
+    }
 }
 
-pub(in crate::query) fn plan(options: StatementQueryOptions) -> QueryPlan {
+pub(in crate::query) fn plan(options: &StatementQueryOptions) -> QueryPlan<'_> {
     plan_at(options, Some("EU"))
 }
 
-fn client_with_one_result_worker(endpoint: &str) -> (SharedRuntime, RestClient) {
-    (single_conversion_runtime(), RestClient::for_test(endpoint))
+/// Connection settings whose results are decoded one at a time.
+fn execution_with_one_result_worker(endpoint: &str) -> ExecutionContext {
+    ExecutionContext {
+        runtime: single_conversion_runtime(),
+        ..ExecutionContext::for_test(endpoint)
+    }
 }
 
 /// The ID of the job `plan` inserts.
-fn job_id(plan: &QueryPlan) -> &str {
+fn job_id(plan: &QueryPlan<'_>) -> String {
     match &plan.identity {
-        QueryIdentity::Job(job_id) => job_id,
+        QueryIdentity::Job(job_id) => job_id.clone(),
         QueryIdentity::Request(_) => panic!("the plan uses jobs.query"),
     }
 }
 
-fn complete(runtime: &SharedRuntime, client: &RestClient, plan: QueryPlan) -> Result<QueryResponse> {
-    complete_reporting(runtime, client, plan, &UNCANCELLABLE, &ExecutionProgress::default())
+fn complete(context: &ExecutionContext, plan: QueryPlan<'_>) -> Result<QueryResponse> {
+    complete_reporting(context, plan, &UNCANCELLABLE, &ExecutionProgress::default())
 }
 
 fn complete_reporting(
-    runtime: &SharedRuntime,
-    client: &RestClient,
-    mut plan: QueryPlan,
+    context: &ExecutionContext,
+    mut plan: QueryPlan<'_>,
     operation: &Operation,
     progress: &ExecutionProgress,
 ) -> Result<QueryResponse> {
-    let execution = Execution {
-        runtime,
-        client,
-        operation,
-        progress,
-        what: "test",
-    };
-    runtime
+    let execution = Execution::new(context, operation, progress, "test")?;
+    context
+        .runtime
         .block_on(execution.run(&mut plan))
         .map_err(|failure| failure.into_error("test"))
 }
 
-pub(in crate::query) fn run(endpoint: &str, plan: QueryPlan) -> Result<QueryResponse> {
-    let (runtime, client) = job_client(endpoint);
-    complete(&runtime, &client, plan)
+pub(in crate::query) fn run(endpoint: &str, plan: QueryPlan<'_>) -> Result<QueryResponse> {
+    complete(&ExecutionContext::for_test(endpoint), plan)
 }
 
 /// `plan`, with no rows asked for.
-fn metadata_only(plan: QueryPlan) -> QueryPlan {
+fn metadata_only(plan: QueryPlan<'_>) -> QueryPlan<'_> {
     QueryPlan {
         results: ResultMode::Metadata,
         ..plan
@@ -102,14 +92,12 @@ fn metadata_only(plan: QueryPlan) -> QueryPlan {
 }
 
 /// A dry run without a location.
-fn dry_run_plan() -> QueryPlan {
-    metadata_only(plan_at(
-        StatementQueryOptions {
-            dry_run: true,
-            ..StatementQueryOptions::default()
-        },
-        None,
-    ))
+fn dry_run_plan(options: &StatementQueryOptions) -> QueryPlan<'_> {
+    QueryPlan {
+        results: ResultMode::DryRun,
+        identity: QueryIdentity::new(options, ResultMode::DryRun),
+        ..plan_at(options, None)
+    }
 }
 
 /// The job ID a `jobs.get` or `jobs.getQueryResults` request names.

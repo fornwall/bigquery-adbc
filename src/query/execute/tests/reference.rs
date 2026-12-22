@@ -4,7 +4,6 @@
 use super::*;
 use crate::query::response::QueryResponse;
 use crate::test_support::errors::{assert_failure, assert_message_omits};
-use crate::test_support::identifiers::project;
 
 #[test]
 fn failed_jobs_link_to_their_server_returned_location() {
@@ -25,7 +24,7 @@ fn failed_jobs_link_to_their_server_returned_location() {
             })),
         ]);
         let (endpoint, captured) = capture_requests(responses);
-        let failure = run(&endpoint, plan_at(StatementQueryOptions::default(), None)).unwrap_err();
+        let failure = run(&endpoint, plan_at(&StatementQueryOptions::default(), None)).unwrap_err();
         assert_failure(
             &failure,
             Status::InvalidArguments,
@@ -53,7 +52,7 @@ fn only_a_failure_after_submission_links_to_a_job() {
             json!({"error":{"errors":[{"reason":"accessDenied","message":"access denied"}]}}),
         ));
         let (endpoint, captured) = capture_requests(responses);
-        let failure = run(&endpoint, plan(StatementQueryOptions::default())).unwrap_err();
+        let failure = run(&endpoint, plan(&StatementQueryOptions::default())).unwrap_err();
         assert_failure(&failure, Status::Unauthorized, &["access denied"]);
         if polled {
             assert!(failure.message.ends_with(" (Query: https://console.cloud.google.com/bigquery?project=project&j=bq:EU:running-job&page=queryresults)"));
@@ -69,20 +68,18 @@ fn only_a_failure_after_submission_links_to_a_job() {
 #[test]
 fn both_routes_use_the_location_bigquery_returns() {
     for priority in [QueryPriority::Interactive, QueryPriority::Batch] {
-        let plan = plan_at(
-            StatementQueryOptions {
-                priority,
-                ..StatementQueryOptions::default()
-            },
-            Some("us"),
-        );
+        let options = StatementQueryOptions {
+            priority,
+            ..StatementQueryOptions::default()
+        };
+        let plan = plan_at(&options, Some("us"));
         // Assert each priority's route rather than reading it off the plan, so a routing
         // regression cannot send both cases down the same arm.
         let inserts = priority == QueryPriority::Batch;
         assert_eq!(matches!(plan.identity, QueryIdentity::Job(_)), inserts, "{priority:?}");
         // Only the insert route names its job before submitting, which is also the only route
         // that has a second request to check the canonical casing on.
-        let job_id = inserts.then(|| job_id(&plan).to_owned());
+        let job_id = inserts.then(|| job_id(&plan));
         let reference = json!({
             "projectId": "project",
             "jobId": job_id.as_deref().unwrap_or("job-1"),
@@ -130,13 +127,14 @@ fn both_routes_use_the_location_bigquery_returns() {
 #[test]
 fn both_routes_use_the_project_id_bigquery_returns() {
     for priority in [QueryPriority::Interactive, QueryPriority::Batch] {
-        let mut plan = plan(StatementQueryOptions {
+        let options = StatementQueryOptions {
             priority,
             ..StatementQueryOptions::default()
-        });
-        plan.project_id = project("123456789");
+        };
+        let mut plan = plan(&options);
+        plan.project_id = "123456789";
         let job_id = match priority {
-            QueryPriority::Batch => job_id(&plan).to_owned(),
+            QueryPriority::Batch => job_id(&plan),
             QueryPriority::Interactive => "query-job".to_owned(),
         };
         let canonical = json!({

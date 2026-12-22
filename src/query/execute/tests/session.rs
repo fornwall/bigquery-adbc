@@ -6,14 +6,10 @@ use crate::test_support::http::{capture_requests_responding, ok};
 
 /// Begins a transaction in a new session at `endpoint`, in `location`.
 fn begin_in_new_session_at(endpoint: &str, location: Option<&str>) -> Result<Arc<str>> {
-    let runtime = new_runtime().unwrap();
-    let state = ClientState::for_test_at(endpoint);
-    crate::query::begin_in_new_session(
-        &runtime,
-        &state,
-        Some(&ProjectIdentifier::try_new_from("test", "project").unwrap()),
-        location,
-    )
+    crate::query::begin_in_new_session(&ExecutionContext {
+        location: location.map(Arc::from),
+        ..ExecutionContext::for_test(endpoint)
+    })
 }
 
 /// One `BEGIN` job creates the session: its RUNNING answer already names the session and the

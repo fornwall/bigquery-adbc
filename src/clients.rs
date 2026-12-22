@@ -329,13 +329,17 @@ mod tests {
         }
 
         fn ingest(runtime: &SharedRuntime, state: &Arc<ClientState>, operation: &Operation) -> Result<()> {
+            let execution = crate::query::ExecutionContext {
+                runtime: runtime.clone(),
+                state: state.clone(),
+                ..crate::query::ExecutionContext::for_test(crate::test_support::UNREACHABLE_ENDPOINT)
+            };
             let context = crate::ingest::IngestContext {
-                runtime,
-                state,
-                billing_project_id: None,
-                current_catalog: None,
-                current_schema: Some("d"),
-                location: None,
+                execution: &execution,
+                defaults: crate::query::QueryDefaults {
+                    catalog: None,
+                    db_schema: Some("d"),
+                },
                 operation,
             };
             let project = project("data-project");

@@ -15,18 +15,13 @@ fn assert_no_request(listener: TcpListener) {
     retire(listener);
 }
 
-/// Submits a `jobs.query` through `client` under `operation`, which must end cancelled.
-fn submit_query(runtime: &SharedRuntime, client: &RestClient, operation: &Operation) -> Error {
-    let execution = Execution {
-        runtime,
-        client,
-        operation,
-        progress: &ExecutionProgress::default(),
-        what: "test",
-    };
-    let plan = plan(StatementQueryOptions::default());
+/// Submits a `jobs.query` of `execution`, which must end cancelled.
+fn submit_query(execution: Execution<'_>) -> Error {
+    let options = StatementQueryOptions::default();
+    let plan = plan(&options);
     let submission = execution.submit_query(&plan, "request");
-    runtime.block_on(submission).unwrap_err().into_error("test")
+    let failure = execution.context.runtime.block_on(submission).unwrap_err();
+    failure.into_error("test")
 }
 
 #[derive(Debug)]
@@ -58,12 +53,13 @@ impl CredentialsProvider for CancelDuringCredentials {
 #[test]
 fn a_cancelled_query_sends_no_request() {
     let (listener, endpoint) = mock_listener();
-    let (runtime, client) = job_client(&endpoint);
-    let cancellation = cancellation_at(&runtime, &endpoint);
+    let context = ExecutionContext::for_test(&endpoint);
+    let cancellation = cancellation_at(&context.runtime, &endpoint);
     let operation = cancellation.begin();
     OperationCancelHandle(cancellation).try_cancel().unwrap();
 
-    let failure = submit_query(&runtime, &client, &operation);
+    let progress = ExecutionProgress::default();
+    let failure = submit_query(Execution::new(&context, &operation, &progress, "test").unwrap());
     operation.finish();
 
     assert_eq!(failure.status, Status::Cancelled);
@@ -76,8 +72,8 @@ fn a_cancelled_query_sends_no_request() {
 #[test]
 fn a_cancel_outranks_a_failed_connection() {
     let (endpoint, connecting, release) = crate::test_support::http::stalled_tls_handshake();
-    let (runtime, client) = job_client(&endpoint);
-    let cancellation = cancellation_at(&runtime, &endpoint);
+    let context = ExecutionContext::for_test(&endpoint);
+    let cancellation = cancellation_at(&context.runtime, &endpoint);
     let operation = cancellation.begin();
     let canceller = thread::spawn(move || {
         connecting.recv().unwrap();
@@ -85,7 +81,8 @@ fn a_cancel_outranks_a_failed_connection() {
         release.send(()).unwrap();
     });
 
-    let failure = submit_query(&runtime, &client, &operation);
+    let progress = ExecutionProgress::default();
+    let failure = submit_query(Execution::new(&context, &operation, &progress, "test").unwrap());
     canceller.join().unwrap();
     operation.finish();
 
@@ -95,12 +92,16 @@ fn a_cancel_outranks_a_failed_connection() {
 #[test]
 fn cancellation_during_credentials_sends_no_request() {
     let (listener, endpoint) = mock_listener();
-    let runtime = new_runtime().unwrap();
-    let cancellation = cancellation_at(&runtime, &endpoint);
+    let context = ExecutionContext::for_test(&endpoint);
+    let cancellation = cancellation_at(&context.runtime, &endpoint);
     let operation = cancellation.begin();
     let client = RestClient::for_test_with(Credentials::from(CancelDuringCredentials(cancellation)), &endpoint);
 
-    let failure = submit_query(&runtime, &client, &operation);
+    let progress = ExecutionProgress::default();
+    let failure = submit_query(Execution {
+        client: &client,
+        ..Execution::new(&context, &operation, &progress, "test").unwrap()
+    });
     operation.finish();
 
     assert_eq!(failure.status, Status::Cancelled);
@@ -125,12 +126,17 @@ fn a_cancelled_query_cancels_the_job_it_created() {
             true
         },
     );
-    let (runtime, client) = client_with_one_result_worker(&endpoint);
+    let context = execution_with_one_result_worker(&endpoint);
     // Cancellation wins after the POST while its response's row-capable decode is still unable to
     // start. The detached continuation must retain both the body and job-registration duty until
     // this permit is released, otherwise the remote job escapes cancellation.
-    let decode_permit = runtime.result_conversion_permits.clone().try_acquire_owned().unwrap();
-    let cancellation = cancellation_at(&runtime, &endpoint);
+    let decode_permit = context
+        .runtime
+        .result_conversion_permits
+        .clone()
+        .try_acquire_owned()
+        .unwrap();
+    let cancellation = cancellation_at(&context.runtime, &endpoint);
     let operation = cancellation.begin();
     let handle = OperationCancelHandle(cancellation);
     let cancel = thread::spawn(move || {
@@ -139,8 +145,8 @@ fn a_cancelled_query_cancels_the_job_it_created() {
         release_response.send(()).unwrap();
     });
 
-    let plan = plan(StatementQueryOptions::default());
-    let failure = complete_reporting(&runtime, &client, plan, &operation, &ExecutionProgress::default()).unwrap_err();
+    let options = StatementQueryOptions::default();
+    let failure = complete_reporting(&context, plan(&options), &operation, &ExecutionProgress::default()).unwrap_err();
     drop(decode_permit);
     operation.finish();
     cancel.join().unwrap();
@@ -171,16 +177,8 @@ fn a_partition_reader_never_cancels_the_job_it_reads() {
         })),
         ok(json!({})),
     ]);
-    let runtime = new_runtime().unwrap();
-    let execution = ExecutionContext {
-        runtime: runtime.clone(),
-        state: ClientState::for_test_at(&endpoint),
-        billing_project_id: None,
-        namespace: Default::default(),
-        location: None,
-        result_options: crate::pipeline::QueryResultOptions::default(),
-    };
-    let cancellation = cancellation_at(&runtime, &endpoint);
+    let execution = ExecutionContext::for_test(&endpoint);
+    let cancellation = cancellation_at(&execution.runtime, &endpoint);
     let operation = cancellation.begin_concurrent();
 
     let reference = JobReference::new("project", Some("EU"), "partition-job".to_owned());

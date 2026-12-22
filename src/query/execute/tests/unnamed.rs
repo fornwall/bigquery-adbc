@@ -3,7 +3,8 @@
 //! which carries neither.
 
 use super::*;
-use crate::query::{ExecutionContext, StatementQueryContext};
+use crate::query::StatementQueryContext;
+use crate::test_support::cancellation::operation_at;
 use crate::test_support::http::{capture_requests_responding, ok};
 use crate::transaction::TransactionState;
 use crate::transaction::tests::{is_open_in, open_in};
@@ -17,17 +18,11 @@ fn active_transaction() -> TransactionState {
 
 /// Runs `COMMIT TRANSACTION` in the transaction's session against `endpoint`.
 fn run_commit(endpoint: &str, options: &StatementQueryOptions, transaction: &TransactionState) {
-    let runtime = new_runtime().unwrap();
-    let state = ClientState::for_test_at(endpoint);
     let execution = ExecutionContext {
-        runtime: runtime.clone(),
-        state: state.clone(),
-        billing_project_id: Some(ProjectIdentifier::try_new_from("test", "project").unwrap()),
-        namespace: Default::default(),
         location: Some(Arc::from("EU")),
-        result_options: crate::pipeline::QueryResultOptions::default(),
+        ..ExecutionContext::for_test(endpoint)
     };
-    let operation = Cancellation::new(runtime, state, "statement").begin();
+    let (_cancellation, operation) = operation_at(&execution.runtime, endpoint);
     let context = StatementQueryContext {
         execution: &execution,
         operation: &operation,
@@ -35,8 +30,8 @@ fn run_commit(endpoint: &str, options: &StatementQueryOptions, transaction: &Tra
         transaction,
         progress: None,
     };
-    let sql = Arc::from("COMMIT TRANSACTION");
-    execute_statement(context, &sql, QueryParameters::default(), ResultMode::Metadata).unwrap();
+    let parameters = QueryParameters::default();
+    execute_statement(context, "COMMIT TRANSACTION", parameters, ResultMode::Metadata).unwrap();
 }
 
 /// A lost answer, the replay's 409 naming its job, and that job's results.

@@ -12,9 +12,7 @@ use crate::cancellation::{Operation, UNCANCELLABLE};
 use crate::clients::DatasetKey;
 use crate::diag::diag;
 use crate::error::{driver_defect, error, invalid_state, job_verdict, with_remedy};
-use crate::query::{
-    self, ExecutionContext, QueryDefaults, QueryScope, StatementQueryContext, execute_driver_statement,
-};
+use crate::query::{self, ExecutionContext, QueryDefaults, StatementQueryContext, execute_driver_statement};
 use crate::rest::retry::retryable_failure;
 
 #[derive(Debug, Default)]
@@ -421,10 +419,6 @@ fn uncertain_transaction() -> adbc_core::error::Error {
 /// The session one query of a statement, such as a bound parameter row, runs in. The first query
 /// of a manual-commit transaction begins it.
 pub(crate) fn execution_session(context: StatementQueryContext<'_>) -> Result<Option<Arc<str>>> {
-    // Describing a query must not open a transaction.
-    if context.options.dry_run {
-        return context.transaction.session_id();
-    }
     let (session_id, starting) = context.transaction.begin_query()?;
     let Some(starting) = starting else {
         return Ok(session_id);
@@ -507,23 +501,17 @@ fn begin_in_new_session(
     timeout: Duration,
 ) -> Result<Arc<str>> {
     operation.check()?;
-    let context = execution.clone();
+    let mut context = execution.clone();
     let default_dataset = defaults
         .catalog
         .zip(defaults.db_schema)
         .map(|(project_id, dataset_id)| (project_id.clone(), Arc::from(dataset_id)));
     let (created, mut receiver) = oneshot::channel();
     execution.runtime.spawn_detached_blocking(move || {
-        let location = context
-            .location
-            .clone()
-            .or_else(|| dataset_location(&context, &default_dataset?));
-        let session = query::begin_in_new_session(
-            &context.runtime,
-            &context.state,
-            context.billing_project_id.as_ref(),
-            location.as_deref(),
-        );
+        if context.location.is_none() {
+            context.location = default_dataset.and_then(|dataset| dataset_location(&context, &dataset));
+        }
+        let session = query::begin_in_new_session(&context);
         if let Err(Ok(session_id)) = created.send(session) {
             abort(&context, &session_id);
         }
@@ -569,19 +557,7 @@ fn run_within(execution: &ExecutionContext, timeout: Duration, session_id: &Arc<
     let statement = sql.to_owned();
     let (finished, receiver) = oneshot::channel();
     execution.runtime.spawn_detached_blocking(move || {
-        let outcome = execute_driver_statement(
-            &context.runtime,
-            &context.state,
-            QueryScope {
-                billing_project_id: context.billing_project_id.as_ref(),
-                defaults: context.defaults(),
-                location: context.location.as_deref(),
-                session_id: Some(&session_id),
-            },
-            &UNCANCELLABLE,
-            &statement,
-            0,
-        );
+        let outcome = execute_driver_statement(&context, &UNCANCELLABLE, Some(&session_id), &statement, 0);
         // The caller stopped waiting at the deadline and reports the outcome as unknown.
         let _ = finished.send(outcome);
     });

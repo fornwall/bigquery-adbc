@@ -178,14 +178,9 @@ impl BigQueryStatement {
     /// An unqualified ingest target lands where an unqualified name in this statement's SQL
     /// resolves, so the statement's default project and dataset shadow the connection's.
     fn ingest_context<'a>(&'a self, operation: &'a Operation) -> IngestContext<'a> {
-        let defaults = self.query_defaults();
         IngestContext {
-            runtime: &self.context.runtime,
-            state: &self.context.state,
-            billing_project_id: self.context.billing_project_id.as_ref(),
-            current_catalog: defaults.catalog,
-            current_schema: defaults.db_schema,
-            location: self.context.location.as_deref(),
+            execution: &self.context,
+            defaults: self.query_defaults(),
             operation,
         }
     }
@@ -254,7 +249,7 @@ impl BigQueryStatement {
     /// The result schema that a dry run reports for typed nulls of the bound `schema`, so no row is
     /// read. Without one the placeholders are left undeclared for the dry run to type, as
     /// `get_parameter_schema` does; without the parameter mode BigQuery refuses `?`.
-    fn describe(&self, operation: &Operation, sql: &Arc<str>, schema: Option<&SchemaRef>) -> Result<Schema> {
+    fn describe(&self, operation: &Operation, sql: &str, schema: Option<&SchemaRef>) -> Result<Schema> {
         let mode = Some(self.parameter_mode);
         let values = match schema {
             Some(schema) => parameters_for_schema(schema, self.parameter_mode)?,

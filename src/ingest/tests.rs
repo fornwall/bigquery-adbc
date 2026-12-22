@@ -19,6 +19,7 @@ use crate::clients::ClientState;
 use crate::error::{DETAIL_HTTP_STATUS, DETAIL_REASON};
 use crate::identifiers::ProjectIdentifier;
 use crate::ingest::{IngestContext, IngestOptions, TablePlan, Target, execute_ingest, resolve_table, validate_ingest};
+use crate::query::{ExecutionContext, QueryDefaults};
 use crate::rest::metadata::TableId;
 use crate::rest::model::TableSchema;
 use crate::runtime::{SharedRuntime, new_runtime};
@@ -35,7 +36,7 @@ use crate::test_support::schema::{field_mode, table_schema};
 fn target<'a>(context: &IngestContext<'a>, mode: IngestMode) -> Target<'a> {
     Target {
         context: *context,
-        client: context.state.rest_client(context.runtime).unwrap(),
+        client: context.execution.state.rest_client(&context.execution.runtime).unwrap(),
         table: TARGET,
         mode,
     }
@@ -87,13 +88,19 @@ fn in_context<T>(
     run: impl FnOnce(&IngestContext<'_>) -> T,
 ) -> T {
     let billing_project = ProjectIdentifier::try_new("billing-project").unwrap();
+    let execution = ExecutionContext {
+        runtime: runtime.clone(),
+        state: clients.clone(),
+        billing_project_id: Some(billing_project),
+        location: Some("EU".into()),
+        ..ExecutionContext::for_test(crate::test_support::UNREACHABLE_ENDPOINT)
+    };
     run(&IngestContext {
-        runtime,
-        state: clients,
-        billing_project_id: Some(&billing_project),
-        current_catalog: Some(&billing_project),
-        current_schema: None,
-        location: Some("EU"),
+        execution: &execution,
+        defaults: QueryDefaults {
+            catalog: execution.billing_project_id.as_ref(),
+            db_schema: None,
+        },
         operation,
     })
 }

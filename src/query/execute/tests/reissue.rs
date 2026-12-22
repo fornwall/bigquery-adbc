@@ -38,7 +38,7 @@ fn a_transient_job_failure_is_rerun_three_times() {
     let (endpoint, captured) = capture_requests(responses);
     let failure = run(
         &endpoint,
-        plan(StatementQueryOptions {
+        plan(&StatementQueryOptions {
             reservation: Some(Arc::from("none")),
             ..StatementQueryOptions::default()
         }),
@@ -81,7 +81,7 @@ fn a_failed_script_is_reported_rather_than_run_again() {
     ] {
         // Only one attempt's worth of responses: a second submission has nothing to answer it.
         let (endpoint, captured) = capture_requests(failed_attempt("job-0", "backendError", statement_type));
-        let failure = run(&endpoint, plan(StatementQueryOptions::default())).unwrap_err();
+        let failure = run(&endpoint, plan(&StatementQueryOptions::default())).unwrap_err();
 
         assert_eq!(failure.status, Status::IO, "{what}");
         assert!(failure.message.contains("backendError: temporary"), "{what}");

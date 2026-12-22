@@ -17,7 +17,7 @@ fn a_replayed_query_reads_its_first_attempts_job() {
             "totalRows": "1"
         })),
     ]);
-    let completed = run(&endpoint, plan(StatementQueryOptions::default())).unwrap();
+    let completed = run(&endpoint, plan(&StatementQueryOptions::default())).unwrap();
 
     assert_eq!(
         completed.job_reference,
@@ -45,9 +45,10 @@ fn a_needed_job_reference_must_be_returned() {
     ] {
         let (endpoint, captured) =
             capture_requests(vec![ok(json!({"jobComplete": complete, "queryId": "jobless-query"}))]);
+        let options = StatementQueryOptions::default();
         let plan = QueryPlan {
             results,
-            ..plan(StatementQueryOptions::default())
+            ..plan(&options)
         };
         let failure = run(&endpoint, plan).unwrap_err();
 
@@ -64,7 +65,7 @@ fn a_dry_run_names_no_job() {
         "statistics":{"query":{"schema":{"fields":[]},"undeclaredQueryParameters":[]}},
         "status":{"state":"DONE"}
     }))]);
-    let completed = run(&endpoint, dry_run_plan()).unwrap();
+    let completed = run(&endpoint, dry_run_plan(&StatementQueryOptions::default())).unwrap();
     assert!(completed.job_reference.is_none());
     assert!(completed.schema.is_some());
     assert_eq!(completed.undeclared_query_parameters, Some(Vec::new()));
@@ -77,12 +78,13 @@ fn a_dry_run_names_no_job() {
 
 #[test]
 fn an_inserted_job_is_read_by_the_id_it_was_given() {
-    let plan = plan(StatementQueryOptions {
+    let options = StatementQueryOptions {
         priority: QueryPriority::Batch,
         reservation: Some(Arc::from("projects/project/locations/EU/reservations/analytics")),
         ..StatementQueryOptions::default()
-    });
-    let job_id = job_id(&plan).to_owned();
+    };
+    let plan = plan(&options);
+    let job_id = job_id(&plan);
     let (endpoint, captured) = capture_requests(vec![
         ok(json!({
             "jobReference":{"projectId":"project","jobId":job_id,"location":"EU"},
@@ -122,12 +124,13 @@ fn an_inserted_job_is_read_by_the_id_it_was_given() {
 
 #[test]
 fn a_running_job_gives_its_session_but_no_cost() {
-    let plan = plan(StatementQueryOptions {
+    let options = StatementQueryOptions {
         priority: QueryPriority::Batch,
         create_session: true,
         ..StatementQueryOptions::default()
-    });
-    let job_id = job_id(&plan).to_owned();
+    };
+    let plan = plan(&options);
+    let job_id = job_id(&plan);
     let (endpoint, captured) = capture_requests(vec![
         ok(json!({
             "jobReference":{"projectId":"project","jobId":job_id,"location":"EU"},
@@ -161,7 +164,7 @@ fn a_dry_run_must_be_done() {
     let (endpoint, captured) = capture_requests(vec![ok(
         json!({"configuration":{"dryRun":true},"status":{"state":"RUNNING"}}),
     )]);
-    let failure = run(&endpoint, dry_run_plan()).unwrap_err();
+    let failure = run(&endpoint, dry_run_plan(&StatementQueryOptions::default())).unwrap_err();
     assert_eq!(failure.status, Status::InvalidData);
     captured.served(1);
 }
@@ -183,7 +186,7 @@ fn a_job_timeout_is_a_timeout_naming_the_option() {
         let (endpoint, captured) = capture_requests(vec![(499, error_body("stopped", message))]);
         let failure = run(
             &endpoint,
-            plan(StatementQueryOptions {
+            plan(&StatementQueryOptions {
                 job_timeout_ms: 2000,
                 ..StatementQueryOptions::default()
             }),

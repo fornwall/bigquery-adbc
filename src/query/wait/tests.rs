@@ -15,7 +15,7 @@ use crate::query::StatementQueryOptions;
 use crate::query::execute::tests::{plan, plan_at, run};
 use crate::rest::retry::MAX_ATTEMPTS;
 use crate::runtime::SharedRuntime;
-use crate::test_support::cancellation::{job_client, operation_at};
+use crate::test_support::cancellation::operation_at;
 use crate::test_support::errors::unique_detail;
 use crate::test_support::http::{CapturedRequest, capture_requests, error_body, ok};
 
@@ -27,23 +27,13 @@ fn reference() -> JobReference {
 type Outcome = std::result::Result<(), QueryFailure>;
 type Polled = (Outcome, Vec<CapturedRequest>, QueryResponse);
 
-/// Polls the fixture job to completion through `client`.
-fn poll_through(
-    runtime: &SharedRuntime,
-    client: &RestClient,
-    results: ResultMode,
-    operation: &Operation,
-    progress: &ExecutionProgress,
-) -> (Outcome, QueryResponse) {
-    let execution = Execution {
-        runtime,
-        client,
-        operation,
-        progress,
-        what: "BigQuery query execution failed",
-    };
+/// Polls the fixture job of `execution` to completion.
+fn poll_through(execution: Execution<'_>, results: ResultMode) -> (Outcome, QueryResponse) {
     let mut complete = QueryResponse::naming(reference());
-    let outcome = runtime.block_on(execution.wait(results, &mut complete));
+    let outcome = execution
+        .context
+        .runtime
+        .block_on(execution.wait(results, &mut complete));
     (outcome, complete)
 }
 
@@ -55,14 +45,10 @@ fn poll(responses: Vec<(u16, serde_json::Value)>) -> Polled {
 /// Polls the fixture job to completion, ungated, and returns the outcome and what was requested.
 fn poll_in(results: ResultMode, responses: Vec<(u16, serde_json::Value)>) -> Polled {
     let (endpoint, requests) = capture_requests(responses);
-    let (runtime, client) = job_client(&endpoint);
-    let (outcome, complete) = poll_through(
-        &runtime,
-        &client,
-        results,
-        &UNCANCELLABLE,
-        &ExecutionProgress::default(),
-    );
+    let context = ExecutionContext::for_test(&endpoint);
+    let progress = ExecutionProgress::default();
+    let execution = Execution::new(&context, &UNCANCELLABLE, &progress, "BigQuery query execution failed").unwrap();
+    let (outcome, complete) = poll_through(execution, results);
     (outcome, requests.join().unwrap(), complete)
 }
 
@@ -126,18 +112,14 @@ fn verified_terminal_jobs_are_not_cancelled_again() {
             })),
             ok(json!({})),
         ]);
-        let (runtime, client) = job_client(&endpoint);
-        let (cancellation, operation) = operation_at(&runtime, &endpoint);
+        let context = ExecutionContext::for_test(&endpoint);
+        let (cancellation, operation) = operation_at(&context.runtime, &endpoint);
         let reference = JobReference::new("project", None, "polled-job".to_owned());
         operation.register_job(&reference, false).unwrap();
-        let execution = Execution {
-            runtime: &runtime,
-            client: &client,
-            operation: &operation,
-            progress: &ExecutionProgress::default(),
-            what: "test",
-        };
-        match runtime.block_on(execution.verify(&reference, "SELECT")).unwrap() {
+        let progress = ExecutionProgress::default();
+        let execution = Execution::new(&context, &operation, &progress, "test").unwrap();
+        let verdict = context.runtime.block_on(execution.verify(&reference, "SELECT"));
+        match verdict.unwrap() {
             JobOutcome::Failed(terminal) => {
                 assert!(failed);
                 assert_eq!(terminal.job.unwrap().location.as_deref(), Some("EU"));
@@ -321,9 +303,10 @@ fn a_job_finished_without_a_read_publishes_its_cost() {
     let (endpoint, requests) = capture_requests(after_rejected_reads(finished_with(&json!({
         "query": {"statementType": "DELETE", "totalBytesProcessed": "42"}
     }))));
-    let (runtime, client) = job_client(&endpoint);
+    let context = ExecutionContext::for_test(&endpoint);
     let progress = ExecutionProgress::default();
-    let (outcome, _) = poll_through(&runtime, &client, ResultMode::Metadata, &UNCANCELLABLE, &progress);
+    let execution = Execution::new(&context, &UNCANCELLABLE, &progress, "test").unwrap();
+    let (outcome, _) = poll_through(execution, ResultMode::Metadata);
 
     assert!(outcome.is_ok());
     assert_eq!((progress.current(), progress.maximum()), (42.0, 42.0));
@@ -366,16 +349,16 @@ fn a_wait_outlasts_failed_requests() {
         responses.push(complete.clone());
         let staged = responses.len();
         let (endpoint, server) = capture_requests(responses);
-        let (runtime, mut client) = job_client(&endpoint);
+        let context = ExecutionContext::for_test(&endpoint);
+        let mut client = RestClient::for_test(&endpoint);
         client.timing.outage = Duration::from_secs(600);
-        let (cancellation, operation) = tracked_job(&runtime, &endpoint);
-        let (outcome, complete) = poll_through(
-            &runtime,
-            &client,
-            ResultMode::Rows,
-            &operation,
-            &ExecutionProgress::default(),
-        );
+        let (cancellation, operation) = tracked_job(&context.runtime, &endpoint);
+        let progress = ExecutionProgress::default();
+        let execution = Execution {
+            client: &client,
+            ..Execution::new(&context, &operation, &progress, "test").unwrap()
+        };
+        let (outcome, complete) = poll_through(execution, ResultMode::Rows);
 
         assert!(outcome.is_ok(), "{what} ended the wait");
         assert_eq!(complete.rows.len(), 1, "{what}");
@@ -418,15 +401,11 @@ fn an_abandoned_wait_says_the_job_may_still_run() {
     let mut responses = failed_round();
     responses.push(ok(json!({})));
     let (endpoint, requests) = capture_requests(responses);
-    let (runtime, client) = job_client(&endpoint);
-    let (_cancellation, operation) = tracked_job(&runtime, &endpoint);
-    let (outcome, _) = poll_through(
-        &runtime,
-        &client,
-        ResultMode::Rows,
-        &operation,
-        &ExecutionProgress::default(),
-    );
+    let context = ExecutionContext::for_test(&endpoint);
+    let (_cancellation, operation) = tracked_job(&context.runtime, &endpoint);
+    let progress = ExecutionProgress::default();
+    let execution = Execution::new(&context, &operation, &progress, "test").unwrap();
+    let (outcome, _) = poll_through(execution, ResultMode::Rows);
 
     let Err(QueryFailure::Request(failure)) = outcome else {
         panic!("a spent outage budget must end the wait");
@@ -574,7 +553,7 @@ fn an_unfinished_jobs_warnings_are_not_a_failure() {
             "rows": []
         })),
     ]);
-    let completed = run(&endpoint, plan_at(StatementQueryOptions::default(), None)).unwrap();
+    let completed = run(&endpoint, plan_at(&StatementQueryOptions::default(), None)).unwrap();
     assert_eq!(completed.job_reference.as_ref().unwrap().location, None);
 
     let captured = captured.served(2);
@@ -605,7 +584,7 @@ fn a_row_too_large_for_rest_is_left_to_storage_read() {
             "totalRows": "2"
         })),
     ]);
-    let completed = run(&endpoint, plan(StatementQueryOptions::default())).unwrap();
+    let completed = run(&endpoint, plan(&StatementQueryOptions::default())).unwrap();
 
     assert!(completed.rows_exceed_rest);
     assert_eq!(completed.total_rows, Some(2));
@@ -645,7 +624,7 @@ fn instant_incomplete_answers_are_paced() {
         })),
     ]);
     let started = std::time::Instant::now();
-    run(&endpoint, plan(StatementQueryOptions::default())).unwrap();
+    run(&endpoint, plan(&StatementQueryOptions::default())).unwrap();
     let elapsed = started.elapsed();
 
     captured.served(3);
@@ -670,7 +649,7 @@ fn a_completed_jobs_warnings_are_not_a_failure() {
             ok(response),
             ok(json!({"jobReference":reference,"status":{"state":"DONE","errors":warnings}})),
         ]);
-        let completed = run(&endpoint, plan(StatementQueryOptions::default())).unwrap();
+        let completed = run(&endpoint, plan(&StatementQueryOptions::default())).unwrap();
         assert_eq!(completed.schema.is_some(), has_schema);
         let captured = captured.served(2);
         assert!(captured[0].line.starts_with("POST "));

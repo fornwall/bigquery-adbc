@@ -29,14 +29,6 @@ pub(crate) struct ExecutionContext {
 }
 
 impl ExecutionContext {
-    /// The connection's default catalog and schema.
-    pub(crate) fn defaults(&self) -> QueryDefaults<'_> {
-        QueryDefaults {
-            catalog: self.namespace.catalog.as_ref(),
-            db_schema: self.namespace.schema.as_deref(),
-        }
-    }
-
     /// Resolves statement overrides against connection defaults.
     ///
     /// The billing project is the final catalog fallback: BigQuery requires a project alongside
@@ -54,16 +46,6 @@ impl ExecutionContext {
                 .or(self.namespace.schema.as_deref()),
         }
     }
-}
-
-/// Where a query runs: the project that pays for it, what its unqualified names resolve to, and
-/// its location and session.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct QueryScope<'a> {
-    pub(crate) billing_project_id: Option<&'a ProjectIdentifier>,
-    pub(crate) defaults: QueryDefaults<'a>,
-    pub(crate) location: Option<&'a str>,
-    pub(crate) session_id: Option<&'a str>,
 }
 
 /// Settings, cancellation and transaction state for a user statement.
@@ -88,22 +70,16 @@ mod tests {
     #[test]
     fn debug_output_names_no_credential() {
         const TOKEN: &str = "ya29.credential-that-must-not-leak";
-        let runtime = crate::runtime::new_runtime().unwrap();
         let config = DatabaseConfig {
             authentication_type: crate::options::AuthenticationType::TemporaryAccessToken,
             access_token: Some(TOKEN.into()),
             ..DatabaseConfig::default()
         };
-        let state = ClientState::for_test_with(&config);
-        state.rest_client(&runtime).unwrap();
         let context = ExecutionContext {
-            runtime,
-            state,
-            billing_project_id: None,
-            namespace: Namespace::default(),
-            location: None,
-            result_options: QueryResultOptions::default(),
+            state: ClientState::for_test_with(&config),
+            ..ExecutionContext::for_test(crate::test_support::UNREACHABLE_ENDPOINT)
         };
+        context.state.rest_client(&context.runtime).unwrap();
         let debug = format!("{context:?} {context:#?}");
         assert!(!debug.contains(TOKEN), "{debug}");
     }

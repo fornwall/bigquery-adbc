@@ -13,14 +13,12 @@ use arrow_array::RecordBatchReader;
 use arrow_schema::{Schema, SchemaRef};
 
 use crate::cancellation::{Operation, UNCANCELLABLE};
-use crate::clients::ClientState;
 use crate::error::{error, invalid_state, not_found, with_remedy};
 use crate::identifiers::{ProjectIdentifier, write_quoted_identifier};
-use crate::query::{QueryScope, execute_driver_statement};
+use crate::query::{ExecutionContext, QueryDefaults, execute_driver_statement};
 use crate::rest::client::RestClient;
 use crate::rest::metadata::{Table, TableId, TableView};
 use crate::rest::model::TableSchema;
-use crate::runtime::SharedRuntime;
 use crate::storage_api::StorageClient;
 
 mod align;
@@ -59,24 +57,17 @@ impl Default for IngestOptions {
 
 #[derive(Clone, Copy)]
 pub(crate) struct IngestContext<'a> {
-    pub(crate) runtime: &'a SharedRuntime,
-    pub(crate) state: &'a Arc<ClientState>,
-    pub(crate) billing_project_id: Option<&'a ProjectIdentifier>,
-    /// The project an unqualified target lands in: the statement's default project, else the
-    /// connection's current catalog, else the billing project.
-    pub(crate) current_catalog: Option<&'a ProjectIdentifier>,
-    /// The dataset an unqualified target lands in: the statement's default dataset, else the
-    /// connection's current schema.
-    pub(crate) current_schema: Option<&'a str>,
-    /// The database location: the one execution setting ingest DDL carries (see [`Target::run_ddl`]).
-    pub(crate) location: Option<&'a str>,
+    pub(crate) execution: &'a ExecutionContext,
+    /// Where an unqualified target lands.
+    pub(crate) defaults: QueryDefaults<'a>,
     pub(crate) operation: &'a Operation,
 }
 
 impl IngestContext<'_> {
     fn write_client(&self) -> Result<StorageClient> {
-        let client = self.state.write_client(self.runtime);
-        self.runtime.block_on(self.operation.wait(client))?
+        let ExecutionContext { runtime, state, .. } = self.execution;
+        let client = state.write_client(runtime);
+        runtime.block_on(self.operation.wait(client))?
     }
 }
 
@@ -142,7 +133,7 @@ pub(crate) fn execute_ingest(
             }
             return Ok(None);
         };
-        let stream = context.runtime.block_on(write_batches(
+        let stream = context.execution.runtime.block_on(write_batches(
             write_client,
             &table_path,
             input_schema,
@@ -181,6 +172,7 @@ pub(crate) fn execute_ingest(
         context.operation
     };
     context
+        .execution
         .runtime
         .block_on(stream.commit(&table_path, operation))
         .map_err(|failure: CommitFailure| match plan {
@@ -274,10 +266,10 @@ struct Target<'a> {
 impl<'a> Target<'a> {
     fn resolve(context: IngestContext<'a>, options: &'a IngestOptions) -> Result<Self> {
         context.operation.check()?;
-        let table = resolve_table(context.current_catalog, context.current_schema, options)?;
+        let table = resolve_table(context.defaults.catalog, context.defaults.db_schema, options)?;
         Ok(Self {
             context,
-            client: context.state.rest_client(context.runtime)?,
+            client: context.execution.state.rest_client(&context.execution.runtime)?,
             table,
             mode: options.mode,
         })
@@ -323,6 +315,7 @@ impl<'a> Target<'a> {
         let Self { context, table, .. } = self;
         // Basic includes the object type, needed to reject views and external tables.
         match context
+            .execution
             .runtime
             .block_on(self.client.get_table(context.operation, *table, TableView::Basic))
         {
@@ -423,14 +416,9 @@ impl<'a> Target<'a> {
         };
         operation.check().map_err(labelled)?;
         execute_driver_statement(
-            context.runtime,
-            context.state,
-            QueryScope {
-                billing_project_id: context.billing_project_id,
-                location: context.location,
-                ..QueryScope::default()
-            },
+            context.execution,
             operation,
+            None,
             statement,
             if operation.is_cancellable() {
                 0
@@ -460,6 +448,7 @@ impl<'a> Target<'a> {
             context, table, mode, ..
         } = self;
         match context
+            .execution
             .runtime
             .block_on(self.client.insert_table(context.operation, *table, schema))
         {
