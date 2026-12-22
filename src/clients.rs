@@ -12,8 +12,8 @@ use crate::error::invalid_argument;
 use crate::identifiers::ProjectIdentifier;
 use crate::lock;
 use crate::rest::client::{IdlePools, RestClient, user_agent};
-use crate::rest::metadata::{DatasetId, MetadataError};
-use crate::rest::retry::Timing;
+use crate::rest::metadata::DatasetId;
+use crate::rest::retry::{RequestFailure, Timing};
 use crate::runtime::SharedRuntime;
 use crate::storage_api::StorageClient;
 
@@ -160,7 +160,7 @@ impl ClientState {
         runtime: &SharedRuntime,
         operation: &Operation,
         dataset: &DatasetKey,
-    ) -> std::result::Result<Arc<str>, MetadataError> {
+    ) -> std::result::Result<Arc<str>, RequestFailure> {
         if let Some(location) = self.dataset_location(dataset) {
             return Ok(location);
         }

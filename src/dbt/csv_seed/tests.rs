@@ -12,7 +12,7 @@ use crate::error::{DETAIL_JOB_ID, DETAIL_JOB_VERDICT};
 use crate::options::{BigQueryStatementOption as Key, CreateDisposition, WriteDisposition};
 use crate::query::{QualifiedTableName, StatementQueryOptions};
 use crate::rest::client::RestClient;
-use crate::rest::jobs::{JobReference, MAX_LOOKUP_ATTEMPTS};
+use crate::rest::jobs::JobReference;
 use crate::rest::model::{TableFieldSchema, TableSchema};
 use crate::rest::request::Request;
 use crate::rest::retry::MAX_ATTEMPTS;
@@ -226,7 +226,7 @@ fn a_cancel_during_reconciliation_cancels_the_job() {
 /// that does not decode, and after a fetched job that does not decode.
 #[test]
 fn an_unrecovered_upload_says_its_job_may_still_run() {
-    let attempts = MAX_LOOKUP_ATTEMPTS as usize;
+    let attempts = MAX_ATTEMPTS as usize;
     let unavailable = || vec![(503, error_body("backendError", "reconcile")); attempts];
     let lost = (500, error_body("backendError", "ambiguous"));
     let malformed = ok(json!({"jobReference": 5}));
@@ -310,7 +310,7 @@ fn a_resend_that_finds_its_job_reports_that_job() {
         "jobReference": job_reference("example-project", "csv-job"),
         "status": {"state": "DONE", "errorResult": {"reason": "jobInternalError", "message": "failed"}},
     }));
-    let mut invisible = vec![(404, error_body("notFound", "Not found: Job")); MAX_LOOKUP_ATTEMPTS as usize];
+    let mut invisible = vec![(404, error_body("notFound", "Not found: Job")); MAX_ATTEMPTS as usize];
     invisible.push(ok(json!({})));
     for (fetched, status, reported) in [
         (vec![failed], Status::IO, "jobInternalError: failed"),

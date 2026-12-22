@@ -22,7 +22,6 @@ use crate::test_support::errors::assert_detail;
 use crate::test_support::http::{CapturedRequest, CapturedServer, capture_requests_responding, error_body};
 
 const MAX_ATTEMPTS: usize = crate::rest::retry::MAX_ATTEMPTS as usize;
-const LOOKUPS: usize = super::MAX_LOOKUP_ATTEMPTS as usize;
 
 /// The region of a job that `jobs.get` finds only when told where to look.
 const REGION: &str = "asia-northeast1";
@@ -302,7 +301,7 @@ fn a_job_whose_answer_was_lost_is_found() {
             vec![
                 (1, "POST", unavailable()),
                 (1, "POST", exists("something")),
-                (LOOKUPS, GET, invisible()),
+                (MAX_ATTEMPTS, GET, invisible()),
                 (1, "LIST", listed(&[], "")),
                 (1, "LIST", unavailable()),
                 (
@@ -397,14 +396,17 @@ fn a_job_that_cannot_be_found_may_still_run() {
     for (location, steps, status, reported, named) in [
         (
             eu,
-            vec![(MAX_ATTEMPTS, "POST", unavailable()), (LOOKUPS, GET_IN_EU, invisible())],
+            vec![
+                (MAX_ATTEMPTS, "POST", unavailable()),
+                (MAX_ATTEMPTS, GET_IN_EU, invisible()),
+            ],
             Status::IO,
             "backendError: try later (HTTP 503)",
             "EU.job-a",
         ),
         (
             eu,
-            vec![(MAX_ATTEMPTS, "POST", unavailable()), (LOOKUPS, GET_IN_EU, Lost)],
+            vec![(MAX_ATTEMPTS, "POST", unavailable()), (MAX_ATTEMPTS, GET_IN_EU, Lost)],
             Status::IO,
             "backendError: try later (HTTP 503)",
             "EU.job-a",
@@ -415,7 +417,7 @@ fn a_job_that_cannot_be_found_may_still_run() {
             vec![
                 (MAX_ATTEMPTS - 1, "POST", unavailable()),
                 (1, "POST", limited()),
-                (LOOKUPS, GET_IN_EU, invisible()),
+                (MAX_ATTEMPTS, GET_IN_EU, invisible()),
             ],
             Status::IO,
             "rateLimitExceeded: slow down (HTTP 429)",
@@ -426,7 +428,7 @@ fn a_job_that_cannot_be_found_may_still_run() {
             vec![
                 (1, "POST", unavailable()),
                 (1, "POST", refused(403, "accessDenied", "denied")),
-                (LOOKUPS, GET_IN_EU, invisible()),
+                (MAX_ATTEMPTS, GET_IN_EU, invisible()),
             ],
             Status::Unauthorized,
             "accessDenied: denied (HTTP 403)",
@@ -462,7 +464,7 @@ fn a_job_that_cannot_be_found_may_still_run() {
             None,
             vec![
                 (MAX_ATTEMPTS, "POST", unavailable()),
-                (LOOKUPS, GET, invisible()),
+                (MAX_ATTEMPTS, GET, invisible()),
                 (1, "LIST", found_in_region()),
                 (1, GET_IN_REGION, refused(403, "accessDenied", "denied")),
             ],
@@ -475,8 +477,8 @@ fn a_job_that_cannot_be_found_may_still_run() {
             None,
             vec![
                 (MAX_ATTEMPTS, "POST", unavailable()),
-                (LOOKUPS, GET, invisible()),
-                (LOOKUPS, "LIST", listed(&[], "")),
+                (MAX_ATTEMPTS, GET, invisible()),
+                (MAX_ATTEMPTS, "LIST", listed(&[], "")),
             ],
             Status::IO,
             "backendError: try later (HTTP 503)",
@@ -486,7 +488,7 @@ fn a_job_that_cannot_be_found_may_still_run() {
             None,
             vec![
                 (MAX_ATTEMPTS, "POST", unavailable()),
-                (LOOKUPS, GET, invisible()),
+                (MAX_ATTEMPTS, GET, invisible()),
                 (1, "LIST", refused(403, "accessDenied", "denied")),
             ],
             Status::IO,
@@ -497,7 +499,7 @@ fn a_job_that_cannot_be_found_may_still_run() {
             None,
             vec![
                 (MAX_ATTEMPTS, "POST", unavailable()),
-                (LOOKUPS, GET, invisible()),
+                (MAX_ATTEMPTS, GET, invisible()),
                 (1, "LIST", Json(200, json!({"jobs": "invalid"}))),
             ],
             Status::IO,
@@ -730,7 +732,10 @@ fn a_job_submitted_while_cancelling_is_cancelled() {
             Some("EU"),
             vec![(1, "POST", unavailable()), (1, GET_IN_EU, job_in("EU"))],
         ),
-        (Some("EU"), vec![(1, "POST", Lost), (LOOKUPS, GET_IN_EU, invisible())]),
+        (
+            Some("EU"),
+            vec![(1, "POST", Lost), (MAX_ATTEMPTS, GET_IN_EU, invisible())],
+        ),
         (
             None,
             vec![
@@ -742,7 +747,7 @@ fn a_job_submitted_while_cancelling_is_cancelled() {
             None,
             vec![
                 (1, "POST", Lost),
-                (LOOKUPS, GET, invisible()),
+                (MAX_ATTEMPTS, GET, invisible()),
                 (1, "LIST", listed(&[resource("billing/project", "job-a", REGION)], "")),
                 (1, GET_IN_REGION, job_in(REGION)),
             ],
@@ -876,7 +881,7 @@ fn the_listing_starts_before_the_submission() {
     let earliest = |time: SystemTime| (time.duration_since(UNIX_EPOCH).unwrap() - JOB_SEARCH_CLOCK_SKEW).as_millis();
     let script = Script::new(vec![
         (1, "POST", exists("something")),
-        (LOOKUPS, GET, invisible()),
+        (MAX_ATTEMPTS, GET, invisible()),
         (1, "LIST", refused(403, "accessDenied", "denied")),
         (1, "POST /job-a/cancel", Json(200, json!({}))),
     ]);
@@ -884,7 +889,10 @@ fn the_listing_starts_before_the_submission() {
     insert(&script.endpoint, None).unwrap_err();
     let after = earliest(SystemTime::now());
     let requests = script.played();
-    let (_, sent) = requests[1 + LOOKUPS].path().split_once("minCreationTime=").unwrap();
+    let (_, sent) = requests[1 + MAX_ATTEMPTS]
+        .path()
+        .split_once("minCreationTime=")
+        .unwrap();
     assert!((before..=after).contains(&sent.parse().unwrap()), "{sent}");
 }
 
@@ -957,6 +965,18 @@ fn a_replayed_query_names_the_job_it_started() {
             ],
             Some("job_large"),
         ),
+        // A rate limit can be the failure of a job that ran, which the caller then reads.
+        (
+            vec![
+                (
+                    1,
+                    QUERIES,
+                    refused(403, "rateLimitExceeded", "too many table update operations"),
+                ),
+                (1, QUERIES, exists("Job p:US.job_failed")),
+            ],
+            Some("job_failed"),
+        ),
     ] {
         let script = Script::new(steps);
         let (runtime, client) = job_client(&script.endpoint);
@@ -998,6 +1018,13 @@ fn a_failed_query_says_whether_it_may_have_run() {
             Status::AlreadyExists,
             REJECTED,
             "duplicate: Already Exists: Job p:US.job-a (HTTP 409)",
+        ),
+        // The refused attempt started no job, or the 409 would name it.
+        (
+            vec![(1, limited()), (1, exists("Table p:d.t"))],
+            Status::AlreadyExists,
+            REJECTED,
+            "duplicate: Already Exists: Table p:d.t (HTTP 409)",
         ),
         (
             vec![(1, too_large())],

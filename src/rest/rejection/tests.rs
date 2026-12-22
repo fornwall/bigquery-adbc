@@ -2,8 +2,8 @@
 
 use adbc_core::error::Status;
 
-use super::{precondition_error, service_error};
-use crate::error::{DETAIL_HTTP_STATUS, DETAIL_LOCATION, DETAIL_REASON};
+use super::service_error;
+use crate::error::{DETAIL_HTTP_STATUS, DETAIL_LOCATION, DETAIL_REASON, failure_reason};
 use crate::test_support::errors::{assert_detail, assert_message_omits};
 
 /// A rate limit and a permission failure are both 403; the `reason` tells them apart.
@@ -111,9 +111,9 @@ fn a_disabled_api_is_not_a_permission_failure() {
         (&dataproc[..], "SERVICE_DISABLED"),
         (&bigquery[..], "accessNotConfigured"),
     ] {
-        let (failure, reason) = super::service_failure("failed to submit it", reqwest::StatusCode::FORBIDDEN, body);
+        let failure = service_error("failed to submit it", reqwest::StatusCode::FORBIDDEN, body);
         assert_eq!(failure.status, Status::InvalidState, "{}", failure.message);
-        assert_eq!(reason.as_deref(), Some(expected_reason));
+        assert_eq!(failure_reason(&failure), Some(expected_reason));
         assert!(failure.message.contains("has not been used"), "{}", failure.message);
     }
 }
@@ -125,9 +125,9 @@ fn only_error_info_details_classify_a_rejection() {
         r#"{"reason":"SERVICE_DISABLED"}"#,
     ] {
         let body = format!(r#"{{"error":{{"message":"Forbidden","details":[{detail}]}}}}"#);
-        let (failure, reason) = super::service_failure("", reqwest::StatusCode::FORBIDDEN, body.as_bytes());
+        let failure = service_error("", reqwest::StatusCode::FORBIDDEN, body.as_bytes());
         assert_eq!(failure.status, Status::Unauthorized);
-        assert!(reason.is_none());
+        assert!(failure_reason(&failure).is_none());
     }
 }
 
@@ -178,42 +178,6 @@ fn every_rejection_carries_its_numeric_http_status() {
         assert_eq!(failure.vendor_code, i32::from(status), "HTTP {status}");
         assert_detail(&failure, DETAIL_HTTP_STATUS, status.to_string().as_bytes());
     }
-}
-
-/// A 412 reports the concurrent change; every other status falls through to the ordinary
-/// rejection.
-#[test]
-fn a_failed_precondition_reports_what_changed() {
-    let body = br#"{
-        "error": {
-            "code": 412,
-            "message": "Precondition check failed.",
-            "errors": [{"reason": "conditionNotMet", "message": "Precondition check failed."}]
-        }
-    }"#;
-    let failure = precondition_error(
-        "failed to authorize view v on BigQuery dataset p.d",
-        reqwest::StatusCode::PRECONDITION_FAILED,
-        body,
-        "the dataset access list changed concurrently; retry the authorization",
-    );
-    assert_eq!(failure.status, Status::InvalidState);
-    assert_eq!(
-        failure.message,
-        "failed to authorize view v on BigQuery dataset p.d: the dataset access list \
-         changed concurrently; retry the authorization"
-    );
-
-    // Every other status is an ordinary rejection, rendered like any other.
-    let body = br#"{"error": {"code": 403, "message": "Access Denied"}}"#;
-    let failure = precondition_error(
-        "failed to authorize view v on BigQuery dataset p.d",
-        reqwest::StatusCode::FORBIDDEN,
-        body,
-        "the dataset access list changed concurrently; retry the authorization",
-    );
-    assert_eq!(failure.status, Status::Unauthorized);
-    assert!(failure.message.ends_with(": Access Denied (HTTP 403)"));
 }
 
 /// A structured entry that names only its reason borrows the envelope's message rather than

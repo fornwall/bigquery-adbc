@@ -1,86 +1,68 @@
-//! The retry classification and the schedules, pinned against the tables they depend on.
+//! What is sent again and when, and what a failure tells.
 
 use std::collections::HashSet;
+use std::sync::mpsc;
 use std::time::Duration;
 
-use adbc_core::error::Status;
+use adbc_core::CancelHandle as _;
+use adbc_core::error::{Error, Status};
+use reqwest::StatusCode;
+use serde_json::{Value as JsonValue, json};
 
-use super::{MAX_ATTEMPTS, RATE_LIMIT_REASONS, RetryClass, Schedule, Timing, retry_class};
+use super::{MAX_ATTEMPTS, RetryClass, RetryDelays, Schedule, Timing, retry_class};
+use crate::cancellation::{OperationCancelHandle, UNCANCELLABLE};
+use crate::error::error;
+use crate::rest::rejection::service_error;
+use crate::rest::request::Request;
+use crate::test_support::cancellation::{job_client, operation_at};
+use crate::test_support::http::{capture_requests, capture_requests_responding, error_body};
 
-/// 403 pacing depends on [`RATE_LIMIT_REASONS`] agreeing with `service_status` in `crate::error`,
-/// which sets the status [`retry_class`] checks first. Every rate-limit reason must refine to a
-/// retryable status and classify as `RateLimited`; every other documented 403 reason is final.
-#[test]
-fn only_rate_limit_reasons_make_a_403_retryable() {
-    let forbidden = reqwest::StatusCode::FORBIDDEN;
-    for reason in [
-        "rateLimitExceeded",
-        "jobRateLimitExceeded",
-        "quotaExceeded",
-        "accessDenied",
-        "billingNotEnabled",
-        "blocked",
-        "responseTooLarge",
-        "someFutureReason",
-    ] {
-        let status = crate::error::service_status(forbidden, Some(reason));
-        let expected = if RATE_LIMIT_REASONS.contains(&reason) {
-            RetryClass::RateLimited
-        } else {
-            RetryClass::Final
-        };
-        assert_eq!(
-            retry_class(Some(forbidden), Some(reason), status),
-            expected,
-            "{reason} reported as {status:?}"
-        );
-    }
+fn rejection(status: u16, body: &str) -> Error {
+    service_error("", StatusCode::from_u16(status).unwrap(), body.as_bytes())
 }
 
-/// Only the four retryable 400 reasons in the error table are retried; any other 400 is final.
-/// `jobRateLimitExceeded` takes the rate-limit schedule, the three backend failures the transient
-/// one.
+/// The error table decides which rejections pass, by HTTP status and reason together: a reason that
+/// BigQuery documents for another status, or that this driver has never seen, says nothing. No
+/// reason makes a 409 pass, since a dry run's is about what the job would write.
 #[test]
-fn only_four_reasons_make_a_400_retryable() {
-    let bad_request = reqwest::StatusCode::BAD_REQUEST;
-    for (reason, expected) in [
-        ("jobRateLimitExceeded", RetryClass::RateLimited),
-        ("jobBackendError", RetryClass::Transient),
-        ("jobInternalError", RetryClass::Transient),
-        ("tableUnavailable", RetryClass::Transient),
-        ("invalidQuery", RetryClass::Final),
-        ("resourcesExceeded", RetryClass::Final),
-        ("badRequest", RetryClass::Final),
-        ("timeout", RetryClass::Final),
-        // A reason BigQuery documents for another code may not reclassify this one, and neither
-        // may a reason this driver has never seen.
-        ("rateLimitExceeded", RetryClass::Final),
-        ("backendError", RetryClass::Final),
-        ("someFutureReason", RetryClass::Final),
+fn a_rejection_is_classified_by_its_status_and_reason() {
+    use RetryClass::{Final, RateLimited, Transient};
+
+    for (status, reason, expected) in [
+        (403, "rateLimitExceeded", RateLimited),
+        (403, "jobRateLimitExceeded", RateLimited),
+        (403, "quotaExceeded", RateLimited),
+        (403, "accessDenied", Final),
+        (403, "billingNotEnabled", Final),
+        (403, "blocked", Final),
+        (403, "responseTooLarge", Final),
+        (403, "someFutureReason", Final),
+        (400, "jobRateLimitExceeded", RateLimited),
+        (400, "jobBackendError", Transient),
+        (400, "jobInternalError", Transient),
+        (400, "tableUnavailable", Transient),
+        (400, "invalidQuery", Final),
+        (400, "resourcesExceeded", Final),
+        (400, "badRequest", Final),
+        (400, "timeout", Final),
+        (400, "rateLimitExceeded", Final),
+        (400, "backendError", Final),
+        (400, "someFutureReason", Final),
+        (409, "duplicate", Final),
+        (409, "rateLimitExceeded", Final),
+        (409, "backendError", Final),
     ] {
-        let status = crate::error::service_status(bad_request, Some(reason));
-        assert_eq!(
-            retry_class(Some(bad_request), Some(reason), status),
-            expected,
-            "{reason} reported as {status:?}"
-        );
+        let failure = rejection(status, &error_body(reason, "refused").to_string());
+        assert_eq!(retry_class(&failure), expected, "{status} {reason}: {failure:?}");
     }
-    // A 400 with no structured reason at all stays the malformed request its code claims.
-    let status = crate::error::service_status(bad_request, None);
-    assert_eq!(status, Status::InvalidArguments);
-    assert_eq!(retry_class(Some(bad_request), None, status), RetryClass::Final);
+    let cancelled = error("the statement was cancelled", Status::Cancelled);
+    assert_eq!(retry_class(&cancelled), Final);
 }
 
 /// A job stopped by `bigquery.query.job_timeout` answers HTTP 499 `stopped`. It reads TIMEOUT,
 /// not a cancel, and unlike other timeouts is not retried: a retry would hit the same deadline.
 #[test]
 fn a_stopped_job_timed_out_or_was_cancelled() {
-    let stopped = reqwest::StatusCode::from_u16(499).unwrap();
-    let body = |message: &str| {
-        bytes::Bytes::from(format!(
-            r#"{{"error":{{"errors":[{{"reason":"stopped","message":"{message}"}}]}}}}"#
-        ))
-    };
     for (message, expected) in [
         (
             "Job execution was cancelled: Job timed out after 2 sec",
@@ -91,41 +73,9 @@ fn a_stopped_job_timed_out_or_was_cancelled() {
             Status::Cancelled,
         ),
     ] {
-        let (class, failure) =
-            super::classify(Ok((stopped, body(message))), "BigQuery rejected the query").unwrap_err();
+        let failure = rejection(499, &error_body("stopped", message).to_string());
         assert_eq!(failure.status, expected, "{message}");
-        assert_eq!(class, RetryClass::Final, "{message}");
-    }
-}
-
-/// `RestClient::retrying` has no cancellation arm of its own: it relies on a cancelled attempt
-/// classifying as final, with the failure as raised.
-#[test]
-fn a_cancelled_attempt_is_final_and_keeps_its_failure() {
-    assert_eq!(retry_class(None, None, Status::Cancelled), RetryClass::Final);
-    let cancelled = crate::error::error("the statement was cancelled", Status::Cancelled);
-    let (class, failure) = super::classify(Err(cancelled), "BigQuery rejected the job").unwrap_err();
-    assert_eq!(class, RetryClass::Final);
-    assert_eq!(failure.status, Status::Cancelled);
-    assert_eq!(failure.message, "the statement was cancelled");
-}
-
-/// Only a 400 or 403 is refined by its reason, so no body can make a 409 retryable. A dry run
-/// depends on this: its 409 is about what the job would write, and repeats on every attempt.
-#[test]
-fn a_conflict_is_final_whatever_its_body_says() {
-    for body in [
-        r#"{"error":{"errors":[{"reason":"duplicate","message":"Already Exists"}]}}"#,
-        r#"{"error":{"errors":[{"reason":"rateLimitExceeded","message":"slow down"}]}}"#,
-        r#"{"error":{"errors":[{"reason":"backendError","message":"later"}]}}"#,
-        r#"{"error":{"message":"no entries"}}"#,
-        "not a Google API error",
-        "",
-    ] {
-        let answer = Ok((reqwest::StatusCode::CONFLICT, bytes::Bytes::from(body)));
-        let (class, failure) = super::classify(answer, "BigQuery rejected the job").unwrap_err();
-        assert_eq!(class, RetryClass::Final, "{body}");
-        assert_eq!(failure.status, Status::AlreadyExists, "{body}");
+        assert_eq!(retry_class(&failure), RetryClass::Final, "{message}");
     }
 }
 
@@ -147,6 +97,8 @@ fn a_bare_rejection_is_classified_by_its_status() {
             "Service Unavailable",
         ),
         (500, "", RetryClass::Transient, "Internal Server Error"),
+        (400, "", RetryClass::Final, "Bad Request"),
+        (409, "not a Google API error", RetryClass::Final, "Conflict"),
         (
             429,
             "<html>secret-throttle</html>",
@@ -161,14 +113,159 @@ fn a_bare_rejection_is_classified_by_its_status() {
             "Forbidden",
         ),
     ] {
-        let answer = Ok((reqwest::StatusCode::from_u16(status).unwrap(), bytes::Bytes::from(body)));
-        let (actual, failure) = super::classify(answer, "failed to read it").unwrap_err();
-        assert_eq!(actual, class, "{body}");
-        assert_eq!(
-            failure.message,
-            format!("failed to read it: {expected} (HTTP {status})")
-        );
+        let failure = rejection(status, body);
+        assert_eq!(retry_class(&failure), class, "{body}");
+        assert_eq!(failure.message, format!("{expected} (HTTP {status})"));
         assert_eq!(failure.vendor_code, i32::from(status));
+    }
+}
+
+/// `None` closes the connection once the request is read.
+type Answer = Option<(u16, JsonValue)>;
+
+/// A request that must not run twice is sent again only while every attempt certainly had no effect.
+/// Whether one may have had an effect is remembered, whatever the attempts after it are answered.
+#[test]
+fn an_attempt_that_may_have_taken_effect_is_replayed_only_if_harmless() {
+    let lost = || None;
+    let unavailable = || Some((503, error_body("backendError", "later")));
+    let timed_out = || Some((408, json!({})));
+    let limited = || Some((429, error_body("rateLimitExceeded", "slow down")));
+    let refused = || Some((400, error_body("jobInternalError", "try again")));
+    let denied = || Some((403, error_body("accessDenied", "denied")));
+    let exists = || Some((409, error_body("duplicate", "Already Exists")));
+    let all = usize::try_from(MAX_ATTEMPTS).unwrap();
+    let cases: [(bool, Vec<Answer>, Status, bool); 14] = [
+        (false, vec![lost()], Status::IO, true),
+        (false, vec![unavailable()], Status::IO, true),
+        (false, vec![timed_out()], Status::Timeout, true),
+        (false, vec![limited(), unavailable()], Status::IO, true),
+        (false, vec![refused(), limited(), denied()], Status::Unauthorized, false),
+        (false, vec![limited(); all], Status::IO, false),
+        (false, vec![exists()], Status::AlreadyExists, false),
+        (true, vec![lost(); all], Status::IO, true),
+        (true, vec![timed_out(), denied()], Status::Unauthorized, true),
+        (true, vec![lost(), denied()], Status::Unauthorized, true),
+        (
+            true,
+            vec![unavailable(), limited(), exists()],
+            Status::AlreadyExists,
+            true,
+        ),
+        (true, vec![limited(); all], Status::IO, false),
+        (true, vec![denied()], Status::Unauthorized, false),
+        (true, vec![exists()], Status::AlreadyExists, false),
+    ];
+    for (replayable, answers, status, unsettled) in cases {
+        let sent = answers.len();
+        let what = format!("replayable={replayable}, {answers:?}");
+        // One more request than expected would succeed.
+        let mut answers = answers.into_iter();
+        let (endpoint, server) = capture_requests_responding(sent + 1, move |_| match answers.next() {
+            Some(answer) => answer,
+            None => Some((200, json!({}))),
+        });
+        let (runtime, client) = job_client(&endpoint);
+        let request = || {
+            let request = Request::post_json(&endpoint, "{}", "");
+            if replayable { request.replayable() } else { request }
+        };
+        let failure = runtime
+            .block_on(client.call(&UNCANCELLABLE, &request, client.timing.service))
+            .expect_err(&what);
+        assert_eq!(server.stop().len(), sent, "{what}");
+        assert_eq!(failure.error.status, status, "{what}");
+        assert_eq!(failure.unsettled, unsettled, "{what}");
+        assert_eq!(failure.replayed, sent > 1, "{what}");
+    }
+}
+
+/// A connection that is never established sends nothing, so even a request that must not run twice
+/// is tried again, and in the end changed nothing.
+#[test]
+fn an_attempt_that_never_left_is_settled() {
+    let (runtime, mut client) = job_client(crate::test_support::UNREACHABLE_ENDPOINT);
+    let request = || Request::post_json(crate::test_support::UNREACHABLE_ENDPOINT, "{}", "");
+    let pause = Duration::from_millis(20);
+    client.timing.service = RetryDelays::uniform(Schedule::new(pause, pause, 1.0));
+    let failure = runtime
+        .block_on(client.call(&UNCANCELLABLE, &request, client.timing.service))
+        .unwrap_err();
+    assert_eq!(failure.error.status, Status::IO);
+    assert!(failure.rejection.is_none() && !failure.unsettled && !failure.replayed);
+}
+
+/// A cancel ends the wait for an answer at once, unless only the answer says what was started.
+#[test]
+fn a_cancel_ends_a_request_in_flight() {
+    for run_to_answer in [false, true] {
+        let (submitting, submitted) = mpsc::channel::<OperationCancelHandle>();
+        let (returning, returned) = mpsc::channel::<()>();
+        let (endpoint, server) = capture_requests_responding(1, move |_| {
+            submitted.recv().unwrap().try_cancel().unwrap();
+            if !run_to_answer {
+                returned.recv().unwrap();
+            }
+            Some((200, json!({})))
+        });
+        let (runtime, client) = job_client(&endpoint);
+        let (cancellation, operation) = operation_at(&runtime, &endpoint);
+        submitting.send(OperationCancelHandle(cancellation)).unwrap();
+        let request = || {
+            let request = Request::post_json(&endpoint, "{}", "");
+            if run_to_answer {
+                request.run_to_answer()
+            } else {
+                request
+            }
+        };
+        let answer = runtime.block_on(client.call(&operation, &request, client.timing.service));
+        let _ = returning.send(());
+        if run_to_answer {
+            assert_eq!(answer.unwrap(), "{}");
+        } else {
+            let failure = answer.unwrap_err();
+            assert_eq!(failure.error.status, Status::Cancelled);
+            assert!(failure.unsettled);
+        }
+        server.served(1);
+    }
+}
+
+/// The hour between the attempts would otherwise outlast the test, and no kind of request is sent
+/// again once cancelled.
+#[test]
+fn a_cancel_ends_the_wait_between_attempts() {
+    for run_to_answer in [false, true] {
+        let (endpoint, server) = capture_requests(vec![(503, error_body("backendError", "later"))]);
+        let (runtime, client) = job_client(&endpoint);
+        let (cancellation, operation) = operation_at(&runtime, &endpoint);
+        let hour = Duration::from_secs(3600);
+        let request = || {
+            let request = Request::post_json(&endpoint, "{}", "").replayable();
+            if run_to_answer {
+                request.run_to_answer()
+            } else {
+                request
+            }
+        };
+        let sending = client.call(
+            &operation,
+            &request,
+            RetryDelays::uniform(Schedule::new(hour, hour, 2.0)),
+        );
+        let cancelling = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            OperationCancelHandle(cancellation).try_cancel().unwrap();
+        };
+        let both = async { tokio::join!(sending, cancelling) };
+        let (answer, ()) = runtime
+            .block_on(async { tokio::time::timeout(Duration::from_secs(30), both).await })
+            .expect("a cancel must end the backoff");
+        let failure = answer.unwrap_err();
+        assert_eq!(failure.error.status, Status::Cancelled);
+        assert!(failure.unsettled && failure.rejection.is_none());
+        server.served(1);
     }
 }
 

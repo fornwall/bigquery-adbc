@@ -18,9 +18,8 @@ use crate::error::{error, invalid_state, not_found, with_remedy};
 use crate::identifiers::{ProjectIdentifier, write_quoted_identifier};
 use crate::query::{QueryScope, execute_driver_statement};
 use crate::rest::client::RestClient;
-use crate::rest::metadata::{MetadataError, Table, TableId, TableView};
+use crate::rest::metadata::{Table, TableId, TableView};
 use crate::rest::model::TableSchema;
-use crate::rest::rejection::service_error;
 use crate::runtime::SharedRuntime;
 use crate::storage_api::StorageClient;
 
@@ -465,26 +464,25 @@ impl<'a> Target<'a> {
             .block_on(self.client.insert_table(context.operation, *table, schema))
         {
             Ok(()) => Ok(true),
-            Err(MetadataError::Rejected(status, body)) if status == reqwest::StatusCode::CONFLICT => {
+            Err(source) if source.answered(reqwest::StatusCode::CONFLICT).is_some() => {
                 if *mode != IngestMode::Create {
                     return Ok(false);
                 }
                 // Create mode skips the preflight read, so the insert's conflict is where it
                 // learns the table exists. The rendered rejection is kept only for its reason and
                 // HTTP details.
-                let mut failure = service_error("", status, &body);
+                let mut failure = source.error;
                 failure.message = format!("{} (HTTP 409)", already_exists(*table));
                 failure.status = Status::AlreadyExists;
                 Err(failure)
             }
             Err(source) => {
-                let may_have_created = source.may_have_applied();
+                let may_have_created = source.unsettled;
                 let mut failure = source.into_error(&format!("failed to create BigQuery ingest target {table}"));
-                // The insert is resent only after a refusal that created nothing (see
-                // `send_with_retry`), so a rerun is the retry, and a `create` rerun would only
-                // meet the table if this one landed. An insert that never reached BigQuery
-                // (cancelled before it was sent, or unable to connect), or that BigQuery refused
-                // on every attempt, created nothing and says nothing more.
+                // The insert is resent only while it certainly created nothing (see
+                // `RestClient::call`), so a rerun is the retry, and a `create` rerun would only
+                // meet the table if this one landed. One that never reached BigQuery, or that
+                // BigQuery refused on every attempt, created nothing and says nothing more.
                 if may_have_created && without_verdict(failure.status) {
                     failure = with_remedy(failure, &format!("BigQuery may still have created {table}"));
                     if *mode == IngestMode::Create {

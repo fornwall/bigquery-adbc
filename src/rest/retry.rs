@@ -1,4 +1,4 @@
-//! Failure classification and backoff for directly issued REST requests.
+//! The one loop that sends REST requests, what it resends and when, and what a failure tells.
 
 use std::time::Duration;
 
@@ -7,8 +7,14 @@ use bytes::Bytes;
 use google_cloud_gax::backoff_policy::BackoffPolicy;
 use google_cloud_gax::exponential_backoff::ExponentialBackoffBuilder;
 use google_cloud_gax::retry_state::RetryState;
+use reqwest::StatusCode;
 
-use crate::rest::rejection::service_failure;
+use crate::cancellation::Operation;
+use crate::diag::diag;
+use crate::error::{failure_reason, named};
+use crate::rest::client::RestClient;
+use crate::rest::rejection::service_error;
+use crate::rest::request::{Request, Submission, refused};
 
 #[cfg(test)]
 mod tests;
@@ -36,35 +42,156 @@ pub(crate) enum RetryClass {
 /// Capacity limits; `jobRateLimitExceeded` can accompany HTTP 400.
 const RATE_LIMIT_REASONS: [&str; 3] = ["rateLimitExceeded", "jobRateLimitExceeded", "quotaExceeded"];
 
-/// HTTP status and reason are absent for transport failures.
-pub(crate) fn retry_class(http: Option<reqwest::StatusCode>, reason: Option<&str>, status: Status) -> RetryClass {
+/// Classifies `failure` by the HTTP status and the reason it carries, if the service answered.
+fn retry_class(failure: &Error) -> RetryClass {
+    let reason = failure_reason(failure);
     // Retrying a job that ran out of time would hit the same deadline.
-    if !retryable_failure(status) || matches!(reason, Some("stopped" | "timeout")) {
+    if !retryable_failure(failure.status) || matches!(reason, Some("stopped" | "timeout")) {
         return RetryClass::Final;
     }
-    let Some(http) = http else {
-        return RetryClass::Transient;
-    };
     let rate_limited = reason.is_some_and(|reason| RATE_LIMIT_REASONS.contains(&reason));
-    match http {
-        reqwest::StatusCode::TOO_MANY_REQUESTS => RetryClass::RateLimited,
-        reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::BAD_REQUEST if rate_limited => RetryClass::RateLimited,
-        reqwest::StatusCode::FORBIDDEN => RetryClass::Final,
+    match failure.vendor_code {
+        429 => RetryClass::RateLimited,
+        400 | 403 if rate_limited => RetryClass::RateLimited,
+        403 => RetryClass::Final,
         _ => RetryClass::Transient,
     }
 }
 
 /// Return a successful response body or a classified failure, rendered under `context`.
 pub(crate) fn classify(
-    answer: Result<(reqwest::StatusCode, Bytes)>,
+    answer: Result<(StatusCode, Bytes)>,
     context: &str,
 ) -> std::result::Result<Bytes, (RetryClass, Error)> {
-    let (status, body) = answer.map_err(|failure| (retry_class(None, None, failure.status), failure))?;
-    if status.is_success() {
-        return Ok(body);
+    let failure = match answer {
+        Ok((status, body)) if status.is_success() => return Ok(body),
+        Ok((status, body)) => service_error(context, status, &body),
+        Err(failure) => failure,
+    };
+    Err((retry_class(&failure), failure))
+}
+
+/// Why a request came to nothing.
+#[derive(Debug)]
+pub(crate) struct RequestFailure {
+    /// Names neither the request nor its purpose: [`Self::into_error`] adds the caller's words.
+    pub(crate) error: Error,
+    /// What the service answered the last attempt, if it rejected that.
+    pub(crate) rejection: Option<(StatusCode, Bytes)>,
+    /// Whether any attempt may have taken effect unseen: it was sent, and was answered with nothing,
+    /// a 408 or a 5xx. A later rejection says nothing about such an attempt.
+    pub(crate) unsettled: bool,
+    /// Whether an attempt before the last one was sent. A 409 may then name what that one created,
+    /// even if it was refused: BigQuery also answers `jobs.query` with the failure of a job that ran,
+    /// such as a 403 `rateLimitExceeded`.
+    pub(crate) replayed: bool,
+}
+
+impl RequestFailure {
+    /// The service rejected the only attempt. That settles it if the service did nothing (see
+    /// [`refused`]) or found it done already.
+    pub(crate) fn rejected(status: StatusCode, body: Bytes) -> Self {
+        Self {
+            error: service_error("", status, &body),
+            rejection: Some((status, body)),
+            unsettled: !refused(status) && status != StatusCode::CONFLICT,
+            replayed: false,
+        }
     }
-    let (failure, reason) = service_failure(context, status, &body);
-    Err((retry_class(Some(status), reason.as_deref(), failure.status), failure))
+
+    /// The body of the rejection, if its status was `status`.
+    pub(crate) fn answered(&self, status: StatusCode) -> Option<&Bytes> {
+        let (rejected, body) = self.rejection.as_ref()?;
+        (*rejected == status).then_some(body)
+    }
+
+    /// The error, led by the caller's `context` ("failed to get BigQuery table metadata for p.d.t").
+    pub(crate) fn into_error(self, context: &str) -> Error {
+        let mut error = self.error;
+        error.message = named(context, &error.message);
+        error
+    }
+}
+
+/// A 2xx answer that could not be read, or a request body that could not be encoded.
+impl From<Error> for RequestFailure {
+    fn from(error: Error) -> Self {
+        Self {
+            error,
+            rejection: None,
+            unsettled: true,
+            replayed: false,
+        }
+    }
+}
+
+impl RestClient {
+    /// Sends a request and returns the body of its 2xx answer. A failure that another attempt may
+    /// not meet is retried, up to [`MAX_ATTEMPTS`] in all and `delays` apart.
+    ///
+    /// A request that is not [replayable](Request::replayable) is sent again only after attempts
+    /// that certainly had no effect: they were never sent, or were refused, as for a rate limit.
+    /// BigQuery allows about five metadata updates per table or dataset every ten seconds, and dbt
+    /// sends them back to back.
+    ///
+    /// A cancel of `operation` ends the wait for an answer, within the limit
+    /// [`Request::run_to_answer`] sets, and the wait between attempts.
+    pub(crate) async fn call<'r>(
+        &self,
+        operation: &Operation,
+        request: &(dyn Fn() -> Request<'r> + Sync),
+        delays: RetryDelays,
+    ) -> std::result::Result<Bytes, RequestFailure> {
+        let (mut unsettled, mut replayed) = (false, false);
+        let mut attempt = 1;
+        loop {
+            let request = request();
+            let Request {
+                url,
+                replayable,
+                existing_job,
+                ..
+            } = request;
+            let Submission { answer, sent } = self.submit(operation, request).await;
+            let mut failure = match answer {
+                Ok((status, body)) if status.is_success() => return Ok(body),
+                Ok((status, body)) => RequestFailure::rejected(status, body),
+                Err(error) => RequestFailure {
+                    // `exchange` turns a 401 into an error, to add its remedy.
+                    unsettled: sent && error.vendor_code != 401,
+                    rejection: None,
+                    replayed: false,
+                    error,
+                },
+            };
+            let class = match failure.error.vendor_code {
+                // BigQuery accepted the job, which can take a moment to appear.
+                404 if existing_job => RetryClass::Transient,
+                // The job's own failure, mapped onto the read: asking again only repeats it.
+                400 if existing_job => RetryClass::Final,
+                _ => retry_class(&failure.error),
+            };
+            let resend = class != RetryClass::Final && (replayable || !failure.unsettled);
+            unsettled |= failure.unsettled;
+            failure.unsettled = unsettled;
+            failure.replayed = replayed;
+            replayed |= sent;
+            if !resend || attempt == MAX_ATTEMPTS {
+                return Err(failure);
+            }
+            diag!(
+                Debug,
+                "resending a BigQuery request to {url} after attempt {attempt} ({:?})",
+                failure.error.status
+            );
+            if let Err(cancelled) = operation.sleep(delays.delay(class, attempt)).await {
+                failure.error = cancelled;
+                failure.rejection = None;
+                return Err(failure);
+            }
+            attempt += 1;
+        }
+    }
 }
 
 /// Exponential backoff with full jitter to spread concurrent retries.

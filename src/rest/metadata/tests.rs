@@ -269,66 +269,6 @@ fn a_read_retries_transient_failures_only() {
     }
 }
 
-/// A request that never reached an answer is named by the caller's context, and keeps the
-/// status, details and vendor code it was already classified with.
-#[test]
-fn a_failed_read_keeps_its_classification() {
-    let mut failure = crate::error::error("refused", Status::IO);
-    crate::error::record_code(&mut failure, crate::error::DETAIL_HTTP_STATUS, 503);
-    let converted = super::MetadataError::from(failure).into_error("failed to check ingest target p.d.t");
-    assert_eq!(converted.message, "failed to check ingest target p.d.t: refused");
-    assert_eq!(converted.status, Status::IO);
-    assert_eq!(converted.vendor_code, 503);
-    assert_eq!(
-        converted.details,
-        Some(vec![(crate::error::DETAIL_HTTP_STATUS.to_owned(), b"503".to_vec())])
-    );
-}
-
-/// A blind patch waiting out its backoff after a 503 stops as soon as its operation is cancelled.
-/// The hour-long backoff would otherwise outlast the test's wait.
-#[test]
-fn a_patch_can_be_cancelled_during_its_backoff() {
-    use std::sync::mpsc;
-    use std::time::Duration;
-
-    use adbc_core::CancelHandle as _;
-
-    use crate::cancellation::OperationCancelHandle;
-
-    use crate::rest::retry::{RetryDelays, Schedule};
-
-    let (endpoint, captured) = capture_requests(vec![(503, error_body("backendError", "Backend error."))]);
-    let runtime = crate::runtime::new_runtime().unwrap();
-    let mut client = RestClient::for_test(&endpoint);
-    let hour = Duration::from_secs(3600);
-    client.timing.service = RetryDelays::uniform(Schedule::new(hour, hour, 2.0));
-    let (cancellation, operation) =
-        crate::test_support::cancellation::operation(&runtime, crate::clients::ClientState::for_test());
-    let (finished, result) = mpsc::channel();
-    let patch_operation = operation.clone();
-    let patch = std::thread::spawn(move || {
-        let outcome =
-            runtime.block_on(client.patch_table_description(&patch_operation, TABLE, "A documented relation."));
-        finished
-            .send(outcome.err().map(|failure| failure.into_error("update p.d.t")))
-            .unwrap();
-    });
-
-    // The mock has written the 503; give the driver a moment to read it and start its backoff.
-    captured.served(1);
-    std::thread::sleep(Duration::from_millis(100));
-    OperationCancelHandle(cancellation).try_cancel().unwrap();
-
-    let failure = result
-        .recv_timeout(Duration::from_secs(30))
-        .expect("cancellation must end the backoff")
-        .expect("a cancelled patch must not succeed");
-    assert_eq!(failure.status, Status::Cancelled, "{failure:?}");
-    patch.join().unwrap();
-    operation.finish();
-}
-
 /// A read that never got an answer is named once, by the caller's context, and not again by the
 /// request beneath it.
 #[test]
@@ -353,48 +293,45 @@ fn an_unanswered_read_is_named_once() {
     captured.served(attempts);
 }
 
-/// `tables.insert` is resent only after a rate-limit rejection, which applied nothing: a replay
-/// after a 5xx might follow an unseen success and turn it into a 409. A failure made of rate limits
-/// alone says that no table was created. The mock has an answer to spare, which a resend would use.
+/// A write that would be refused if it were repeated, a creation or a patch under an ETag, is not
+/// sent again after a server error, which may follow an unseen success. The others are.
 #[test]
-fn a_table_insert_is_resent_only_after_a_rate_limit() {
-    let schema = crate::rest::model::TableSchema::default();
-    let limited = || (429, error_body("rateLimitExceeded", "slow down"));
-    let budget = usize::try_from(crate::rest::retry::MAX_ATTEMPTS).unwrap();
-    for (mut responses, expected) in [
-        (
-            vec![
-                limited(),
-                (403, error_body("rateLimitExceeded", "slow down")),
-                ok(serde_json::json!({"etag": "e"})),
-            ],
-            None,
-        ),
-        (
-            vec![limited(), (503, error_body("backendError", "unavailable"))],
-            Some((Status::IO, true)),
-        ),
-        (vec![limited(); budget], Some((Status::IO, false))),
-        (
-            vec![(409, error_body("duplicate", "Already Exists: Table p:d.t"))],
-            Some((Status::AlreadyExists, true)),
-        ),
+fn only_a_harmless_write_is_repeated() {
+    use crate::rest::client::RestClient as Client;
+    type Write = fn(&crate::runtime::SharedRuntime, &Client) -> bool;
+
+    let create: Write = |runtime, client| {
+        let schema = crate::rest::model::TableSchema::default();
+        runtime
+            .block_on(client.insert_table(&UNCANCELLABLE, TABLE, &schema))
+            .is_ok()
+    };
+    let guarded: Write = |runtime, client| {
+        let patch = client.patch_dataset_access(&UNCANCELLABLE, DATASET, "e", b"{}".to_vec(), "grant it", "changed");
+        runtime.block_on(patch).is_ok()
+    };
+    let blind: Write = |runtime, client| {
+        runtime
+            .block_on(client.patch_table_description(&UNCANCELLABLE, TABLE, "described"))
+            .is_ok()
+    };
+    for (write, path, repeated) in [
+        (create, "/bigquery/v2/projects/p/datasets/d/tables?fields=etag", false),
+        (guarded, "/bigquery/v2/projects/p/datasets/d?fields=etag", false),
+        (blind, "/bigquery/v2/projects/p/datasets/d/tables/t?fields=etag", true),
     ] {
         let runtime = crate::runtime::new_runtime().unwrap();
-        let requests = responses.len();
-        responses.push(limited());
-        let (endpoint, server) = capture_requests_until_stopped(responses);
-        let answer = runtime.block_on(RestClient::for_test(&endpoint).insert_table(&UNCANCELLABLE, TABLE, &schema));
-        let failure = answer.err().map(|failure| {
-            let may_have_applied = failure.may_have_applied();
-            (failure.into_error("failed to create p.d.t").status, may_have_applied)
-        });
+        let (endpoint, server) = capture_requests_until_stopped(vec![
+            (429, error_body("rateLimitExceeded", "slow down")),
+            (503, error_body("backendError", "unavailable")),
+            ok(serde_json::json!({"etag": "e"})),
+        ]);
+        assert_eq!(write(&runtime, &RestClient::for_test(&endpoint)), repeated, "{path}");
         let captured = server.stop();
-        assert_eq!(captured.len(), requests, "the insert was sent again: {expected:?}");
-        assert_eq!(failure, expected);
+        assert_eq!(captured.len(), if repeated { 3 } else { 2 }, "{path}");
         for request in &captured {
             assert_eq!(request.raw_body, captured[0].raw_body);
-            assert_eq!(request.path(), "/bigquery/v2/projects/p/datasets/d/tables?fields=etag");
+            assert_eq!(request.path(), path);
         }
     }
 }

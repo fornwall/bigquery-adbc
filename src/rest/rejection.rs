@@ -10,7 +10,9 @@ use adbc_core::error::Error;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use crate::error::{DETAIL_HTTP_STATUS, bigquery_errors, error, http_status, named, record_code, service_status};
+use crate::error::{
+    DETAIL_HTTP_STATUS, DETAIL_REASON, add_detail, bigquery_errors, error, named, record_code, service_status,
+};
 use crate::rest::model::ErrorProto;
 
 #[cfg(test)]
@@ -20,37 +22,29 @@ mod tests;
 /// account alone under an empty context (see [`crate::error::named`]).
 ///
 /// Structured entries render as a failed job's errors do, `{reason}: {message} (field: ...)`
-/// joined with `; `, so a 404 reads the same from a metadata `PATCH` and from a query job.
+/// joined with `; `, so a 404 reads the same from a metadata `PATCH` and from a query job. The
+/// error carries the first entry's `reason`, or else that of a `google.rpc.ErrorInfo`.
 pub(crate) fn service_error(context: &str, status: reqwest::StatusCode, body: &[u8]) -> Error {
-    service_failure(context, status, body).0
-}
-
-/// [`service_error`], also returning the first entry's BigQuery `reason`, or the fallback
-/// `google.rpc.ErrorInfo` reason, for retry and metadata-discovery classification.
-/// See `crate::rest::retry::retry_class`.
-pub(crate) fn service_failure(context: &str, status: reqwest::StatusCode, body: &[u8]) -> (Error, Option<String>) {
     let Rejection {
         errors,
         message,
         error_info_reason,
     } = Rejection::read(body);
-    let (mut failure, reason) = match errors.first() {
+    let mut failure = if let Some(first) = errors.first() {
         // Refining by the first entry's reason keeps a 403 rate limit from reading as a
         // permission failure.
-        Some(first) => {
-            let refined = service_status(status, Some(&first.reason));
-            let failure = bigquery_errors(context, &errors, refined);
-            (failure, Some(first.reason.clone()))
+        bigquery_errors(context, &errors, service_status(status, Some(&first.reason)))
+    } else {
+        let detail = message
+            .as_deref()
+            .or_else(|| status.canonical_reason())
+            .unwrap_or("the service sent no message");
+        let refined = service_status(status, error_info_reason.as_deref());
+        let mut failure = error(named(context, detail), refined);
+        if let Some(reason) = error_info_reason {
+            add_detail(&mut failure, DETAIL_REASON, reason);
         }
-        // Without `errors` entries, a `google.rpc.ErrorInfo` reason is the one refinement.
-        None => {
-            let refined = service_status(status, error_info_reason.as_deref());
-            let detail = message
-                .as_deref()
-                .or_else(|| status.canonical_reason())
-                .unwrap_or("the service sent no message");
-            (error(named(context, detail), refined), error_info_reason)
-        }
+        failure
     };
     // Every rendered rejection ends with the numeric status and shows it nowhere else.
     write!(failure.message, " (HTTP {})", status.as_u16()).expect("writing to a String cannot fail");
@@ -65,7 +59,7 @@ pub(crate) fn service_failure(context: &str, status: reqwest::StatusCode, body: 
         .expect("writing to a String cannot fail");
     }
     record_code(&mut failure, DETAIL_HTTP_STATUS, status.as_u16().into());
-    (failure, reason)
+    failure
 }
 
 /// The message of the first error entry whose `reason` is `reason`, if the body has one.
@@ -80,20 +74,6 @@ pub(crate) fn reason_message(body: &[u8], reason: &str) -> Option<String> {
 /// The flat `error.message`, if the body has one.
 pub(crate) fn service_message(body: &[u8]) -> Option<String> {
     Rejection::read(body).message
-}
-
-/// Renders a request whose `If-Match` precondition the service refused.
-///
-/// A 412 means the resource changed between the read and the write, so it reports `changed`
-/// (what moved and what to do) instead of the service's message. Any other status is an ordinary
-/// rejection.
-pub(super) fn precondition_error(context: &str, status: reqwest::StatusCode, body: &[u8], changed: &str) -> Error {
-    if status == reqwest::StatusCode::PRECONDITION_FAILED {
-        let mut failure = error(format!("{context}: {changed}"), http_status(status));
-        record_code(&mut failure, DETAIL_HTTP_STATUS, status.as_u16().into());
-        return failure;
-    }
-    service_error(context, status, body)
 }
 
 /// A Google error document.

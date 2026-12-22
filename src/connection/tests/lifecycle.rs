@@ -570,7 +570,7 @@ fn commit_without_a_verdict() -> Vec<(u16, serde_json::Value)> {
     let mut answers = vec![(503, unavailable); crate::rest::retry::MAX_ATTEMPTS as usize];
     answers.extend(vec![
         (404, not_found_response());
-        crate::rest::jobs::MAX_LOOKUP_ATTEMPTS as usize
+        crate::rest::retry::MAX_ATTEMPTS as usize
     ]);
     answers
 }
@@ -766,7 +766,7 @@ fn assert_a_commit_without_a_verdict_ends_the_session(
 #[test]
 fn a_commit_whose_job_stays_invisible_has_no_verdict() {
     let (endpoint, requests) =
-        bigquery_giving_no_verdict_on("COMMIT TRANSACTION", 0, 12, a_lost_answer_and_an_invisible_job());
+        bigquery_giving_no_verdict_on("COMMIT TRANSACTION", 0, 14, a_lost_answer_and_an_invisible_job());
     assert_a_commit_without_a_verdict_ends_the_session(test_connection_at(&endpoint), requests, 2);
 }
 
@@ -774,7 +774,7 @@ fn a_commit_whose_job_stays_invisible_has_no_verdict() {
 /// refused the search. That refusal is about the listing, not the commit.
 #[test]
 fn a_refused_search_for_a_commit_is_no_verdict() {
-    let (endpoint, requests) = bigquery_giving_no_verdict_on("COMMIT TRANSACTION", 0, 16, |request| {
+    let (endpoint, requests) = bigquery_giving_no_verdict_on("COMMIT TRANSACTION", 0, 18, |request| {
         Some(if !request.line.starts_with("GET") {
             (503, error_body("backendError", "Service unavailable"))
         } else if request.path().contains("/jobs/") {
@@ -795,7 +795,7 @@ fn a_refused_search_for_a_commit_is_no_verdict() {
 #[test]
 fn a_begin_without_a_verdict_ends_the_session() {
     let (endpoint, requests) =
-        bigquery_giving_no_verdict_on("BEGIN TRANSACTION", 0, 13, a_lost_answer_and_an_invisible_job());
+        bigquery_giving_no_verdict_on("BEGIN TRANSACTION", 0, 15, a_lost_answer_and_an_invisible_job());
     let mut connection = test_connection_at(&endpoint);
     open_transaction(&mut connection);
     connection.commit().unwrap();
@@ -899,7 +899,7 @@ fn a_refused_session_end_says_the_session_lives_on() {
 #[test]
 fn a_lost_regional_commit_is_found() {
     let mut job = String::new();
-    let (endpoint, requests) = bigquery_giving_no_verdict_on("COMMIT TRANSACTION", 0, 14, move |request| {
+    let (endpoint, requests) = bigquery_giving_no_verdict_on("COMMIT TRANSACTION", 0, 16, move |request| {
         let path = request.path();
         let resource = |job: &str| {
             json!({

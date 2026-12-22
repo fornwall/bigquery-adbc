@@ -31,6 +31,10 @@ pub(crate) struct Request<'a> {
     timeout: TimeoutBudget,
     /// See [`Self::run_to_answer`].
     run_to_answer: bool,
+    /// See [`Self::replayable`].
+    pub(super) replayable: bool,
+    /// See [`Self::of_existing_job`].
+    pub(super) existing_job: bool,
 }
 
 impl<'a> Request<'a> {
@@ -45,6 +49,8 @@ impl<'a> Request<'a> {
             context,
             timeout: TimeoutBudget::Request,
             run_to_answer: false,
+            replayable: true,
+            existing_job: false,
         }
     }
 
@@ -53,6 +59,8 @@ impl<'a> Request<'a> {
         Self {
             method: reqwest::Method::PATCH,
             etag,
+            // A replay of a guarded patch that took effect unseen would be refused with 412.
+            replayable: etag.is_empty(),
             ..Self::post_json(url, body, context)
         }
     }
@@ -62,6 +70,7 @@ impl<'a> Request<'a> {
         Self {
             method: reqwest::Method::POST,
             body: Some(("application/json", RequestBody::from(body))),
+            replayable: false,
             ..Self::get(url, context)
         }
     }
@@ -77,6 +86,7 @@ impl<'a> Request<'a> {
             method: reqwest::Method::POST,
             body: Some((content_type, body.into())),
             timeout: TimeoutBudget::MediaUpload,
+            replayable: false,
             ..Self::get(url, context)
         }
     }
@@ -85,6 +95,20 @@ impl<'a> Request<'a> {
     /// names what it started, so it is awaited.
     pub(crate) fn run_to_answer(mut self) -> Self {
         self.run_to_answer = true;
+        self
+    }
+
+    /// Says that sending this `POST` twice does no more than sending it once, as every `GET` and
+    /// every `PATCH` without a precondition does.
+    pub(super) fn replayable(mut self) -> Self {
+        self.replayable = true;
+        self
+    }
+
+    /// Says that the request is about a job BigQuery accepted: a 404 means that the job is not yet
+    /// visible, and a 400 is the job's own failure.
+    pub(super) fn of_existing_job(mut self) -> Self {
+        self.existing_job = true;
         self
     }
 
@@ -158,6 +182,7 @@ impl RestClient {
             context,
             timeout,
             run_to_answer,
+            ..
         } = request;
         let headers = operation
             .wait(self.credentials.headers(http::Extensions::new()))

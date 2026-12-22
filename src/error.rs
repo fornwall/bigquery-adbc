@@ -20,7 +20,7 @@ pub(crate) use credentials::{
     CREDENTIAL_TYPES, CredentialFailure, CredentialLayer, TokenFailure, chain, credentials_error,
 };
 pub(crate) use options::{option_get_refusal, option_not_set, option_set_refusal};
-pub(crate) use status::{http_status, request_error, rpc_code_status, rpc_error, service_status, storage_error_status};
+pub(crate) use status::{request_error, rpc_code_status, rpc_error, service_status, storage_error_status};
 
 use status::bigquery_reason_status;
 
@@ -49,8 +49,8 @@ pub(crate) fn stream_error(failure: Error) -> ArrowError {
 
 /// `detail` named by `context`, as `{context}: {detail}`, or alone when `context` is empty.
 ///
-/// An empty context marks a request whose caller names the failure itself, as
-/// `crate::rest::metadata::MetadataError::into_error` does, so the operation is named once.
+/// An empty context marks a request whose caller names the failure itself, with
+/// `crate::rest::retry::RequestFailure::into_error`, so the operation is named once.
 pub(crate) fn named(context: &str, detail: impl std::fmt::Display) -> String {
     if context.is_empty() {
         detail.to_string()
@@ -270,7 +270,7 @@ fn detail<'a>(failure: &'a Error, key: &str) -> Option<&'a [u8]> {
     details.find_map(|(found, value)| (found == key).then_some(value.as_slice()))
 }
 
-fn add_detail(failure: &mut Error, key: impl Into<String>, value: impl Into<Vec<u8>>) {
+pub(crate) fn add_detail(failure: &mut Error, key: impl Into<String>, value: impl Into<Vec<u8>>) {
     failure.details.get_or_insert_default().push((key.into(), value.into()));
 }
 

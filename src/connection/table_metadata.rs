@@ -6,6 +6,7 @@ use std::fmt::Arguments;
 use adbc_core::error::{Error, Result, Status};
 use adbc_core::options::ObjectDepth;
 use futures_util::stream::{self, StreamExt as _, TryStreamExt as _};
+use reqwest::StatusCode;
 use tokio::sync::Semaphore;
 
 use super::BigQueryConnection;
@@ -13,11 +14,12 @@ use crate::cancellation::Operation;
 use crate::connection::info::{MATERIALIZED_VIEW, TABLE, TABLE_TYPES};
 use crate::connection::sql_pattern::SqlPattern;
 use crate::diag::diag;
-use crate::error::invalid_data;
+use crate::error::{failure_reason, invalid_data};
 use crate::identifiers::ProjectIdentifier;
 use crate::rest::client::RestClient;
-use crate::rest::metadata::{DatasetId, METADATA_PAGE_SIZE, MetadataError, Table, TableId, TableView};
-use crate::rest::rejection::{reason_message, service_error, service_failure};
+use crate::rest::metadata::{DatasetId, METADATA_PAGE_SIZE, Table, TableId, TableView};
+use crate::rest::rejection::reason_message;
+use crate::rest::retry::RequestFailure;
 
 /// The metadata requests one walk keeps in flight, across all of its datasets.
 ///
@@ -458,9 +460,10 @@ impl TableWalk<'_> {
 
 /// Whether BigQuery answered 400 `invalid` rather than 404, as it does for a name that cannot be an
 /// object ID. Other 400s are requests the driver got wrong.
-fn rejected_as_invalid(source: &MetadataError) -> bool {
-    matches!(source, MetadataError::Rejected(status, body)
-        if *status == reqwest::StatusCode::BAD_REQUEST && reason_message(body, "invalid").is_some())
+fn rejected_as_invalid(source: &RequestFailure) -> bool {
+    source
+        .answered(StatusCode::BAD_REQUEST)
+        .is_some_and(|body| reason_message(body, "invalid").is_some())
 }
 
 /// The ID BigQuery reported for an object, or the requested one when the response named none. The
@@ -481,17 +484,13 @@ fn resolved_name(reported: String, requested: &str) -> String {
 /// datasets whose tables a custom role without `bigquery.tables.list` cannot enumerate. HTTP 403 also
 /// covers quota, billing and service restrictions, so only an `accessDenied` reason, or none, hides
 /// an object.
-fn skip_unreadable(source: MetadataError, context: &str) -> Result<()> {
-    match source {
-        source if source.is_not_found() => Ok(()),
-        MetadataError::Rejected(status, body) if status == reqwest::StatusCode::FORBIDDEN => {
-            match service_failure(context, status, &body) {
-                (failure, Some(reason)) if reason != "accessDenied" => Err(failure),
-                _ => Ok(()),
-            }
-        }
-        source => Err(source.into_error(context)),
+fn skip_unreadable(source: RequestFailure, context: &str) -> Result<()> {
+    let denied = source.answered(StatusCode::FORBIDDEN).is_some()
+        && failure_reason(&source.error).is_none_or(|reason| reason == "accessDenied");
+    if source.is_not_found() || denied {
+        return Ok(());
     }
+    Err(source.into_error(context))
 }
 
 /// The error for a failed `tables.get` that names what the caller asked for.
@@ -499,24 +498,21 @@ fn skip_unreadable(source: MetadataError, context: &str) -> Result<()> {
 /// dbt 2.0 detects a missing relation by the text `404 Not Found:` (`is_bigquery_not_found_error` in
 /// `crates/dbt-adapter/src/metadata/bigquery/mod.rs`), not by the ADBC status. The service's own
 /// account and status still follow.
-pub(super) fn table_metadata_error(table: TableId<'_>, source: MetadataError) -> Error {
+pub(super) fn table_metadata_error(table: TableId<'_>, source: RequestFailure) -> Error {
     let context = format!("failed to get BigQuery table metadata for {table}");
-    let invalid_name = rejected_as_invalid(&source);
-    match source {
-        MetadataError::Rejected(status, body) if status == reqwest::StatusCode::NOT_FOUND => {
-            service_error(&format!("{context}: 404 Not Found"), status, &body)
-        }
-        // An invalid dataset or table ID, or a partition decorator on an unpartitioned table
-        // (verified live). ADBC treats an invalid object name as a missing object.
-        MetadataError::Rejected(status, body) if invalid_name => {
-            let context = format!("{context}: 404 Not Found: BigQuery rejected the dataset or table ID");
-            Error {
-                status: Status::NotFound,
-                ..service_error(&context, status, &body)
-            }
-        }
-        source => source.into_error(&context),
+    if source.is_not_found() {
+        return source.into_error(&format!("{context}: 404 Not Found"));
     }
+    // An invalid dataset or table ID, or a partition decorator on an unpartitioned table (verified
+    // live). ADBC treats an invalid object name as a missing object.
+    if rejected_as_invalid(&source) {
+        let context = format!("{context}: 404 Not Found: BigQuery rejected the dataset or table ID");
+        return Error {
+            status: Status::NotFound,
+            ..source.into_error(&context)
+        };
+    }
+    source.into_error(&context)
 }
 
 /// `name` as [`TABLE_TYPES`] spells it, if it is the REST API's name for a materialized view, which

@@ -2,17 +2,17 @@
 //!
 //! [`document`] decodes the responses.
 
-use adbc_core::error::{Error, Result};
+use adbc_core::error::Result;
+use reqwest::StatusCode;
 
 use super::model::{DatasetReference, TableReference, TableSchema};
 use crate::cancellation::Operation;
-use crate::diag::diag;
-use crate::error::{invalid_data, named};
+use crate::error::invalid_data;
 use crate::rest::client::RestClient;
 use crate::rest::json::encode_json;
-use crate::rest::rejection::{precondition_error, service_error, service_failure};
-use crate::rest::request::{Request, refused};
-use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, retry_class};
+use crate::rest::rejection::{reason_message, service_message};
+use crate::rest::request::Request;
+use crate::rest::retry::{RequestFailure, RetryClass};
 use crate::rest::{append_parameter, escape_url_component};
 
 mod document;
@@ -124,115 +124,30 @@ impl TableView {
 /// The partial response of a write, which reads nothing back.
 const ETAG_FIELDS: &str = "etag";
 
-/// Why one metadata request produced no document.
-///
-/// Kept apart because each call site words its own failure, and several treat a rejection (a
-/// missing table, a dropped dataset) as an ordinary outcome. Metadata requests are sent unnamed,
-/// so the call site's context is the only name a failure carries.
-pub(crate) enum MetadataError {
-    /// The request never reached an answer: cancelled, unauthenticated, a transport failure, or
-    /// a response the driver could not decode. Worded without naming the request.
-    Failed {
-        error: Error,
-        /// See [`crate::rest::request::Submission::may_have_created`].
-        may_have_applied: bool,
-    },
-    /// The service refused the request.
-    Rejected(reqwest::StatusCode, bytes::Bytes),
-}
-
-impl MetadataError {
-    /// Whether the request may still have changed what it was sent to change.
-    pub(crate) fn may_have_applied(&self) -> bool {
-        match self {
-            Self::Failed { may_have_applied, .. } => *may_have_applied,
-            Self::Rejected(status, _) => !refused(*status),
-        }
-    }
-
+impl RequestFailure {
     /// Whether the service answered that the named object does not exist.
     pub(crate) fn is_not_found(&self) -> bool {
-        matches!(self, Self::Rejected(status, _) if *status == reqwest::StatusCode::NOT_FOUND)
+        self.answered(StatusCode::NOT_FOUND).is_some()
     }
 
     /// Whether `datasets.get` answered that the dataset is missing. A missing project is a 404
     /// with the same `notFound` reason, so only the message tells the two apart.
     pub(crate) fn is_missing_dataset(&self) -> bool {
-        match self {
-            Self::Rejected(status, body) if *status == reqwest::StatusCode::NOT_FOUND => {
-                super::rejection::service_message(body).is_some_and(|message| message.starts_with("Not found: Dataset"))
-            }
-            _ => false,
-        }
+        self.answered(StatusCode::NOT_FOUND)
+            .and_then(|body| service_message(body))
+            .is_some_and(|message| message.starts_with("Not found: Dataset"))
     }
 
     /// BigQuery rejects an invalid project spelling with 400 rather than 404. Such a catalog
     /// filter matches nothing; unrelated request errors must still reach the caller.
     pub(crate) fn is_invalid_project(&self) -> bool {
-        match self {
-            Self::Rejected(status, body) if *status == reqwest::StatusCode::BAD_REQUEST => {
-                super::rejection::reason_message(body, "invalid")
-                    .is_some_and(|message| message.starts_with("Invalid project ID "))
-            }
-            _ => false,
-        }
-    }
-
-    /// The ADBC error, led by the caller's `context` ("failed to get BigQuery table metadata for
-    /// p.d.t").
-    ///
-    /// A [`Self::Failed`] message names neither the request nor the operation, so `context` is
-    /// prepended; its status, details, and SQLSTATE are kept. An empty `context` leaves the error
-    /// unnamed (see [`crate::error::named`]).
-    pub(crate) fn into_error(self, context: &str) -> Error {
-        match self {
-            Self::Failed { mut error, .. } => {
-                error.message = named(context, &error.message);
-                error
-            }
-            Self::Rejected(status, body) => service_error(context, status, &body),
-        }
+        self.answered(StatusCode::BAD_REQUEST)
+            .and_then(|body| reason_message(body, "invalid"))
+            .is_some_and(|message| message.starts_with("Invalid project ID "))
     }
 }
 
-/// A request body that could not be encoded, or a 2xx response that could not be read.
-impl From<Error> for MetadataError {
-    fn from(error: Error) -> Self {
-        Self::Failed {
-            error,
-            may_have_applied: true,
-        }
-    }
-}
-
-type MetadataResult<T> = std::result::Result<T, MetadataError>;
-
-/// One request [`RestClient::send_with_retry`] sends, and may resend.
-#[derive(Clone, Copy)]
-enum Call<'a> {
-    Get,
-    /// A `PATCH` of `body`, guarded by `etag` as an `If-Match` precondition unless it is empty.
-    Patch {
-        etag: &'a str,
-        body: &'a bytes::Bytes,
-    },
-    /// A `POST` of `body` that creates a resource.
-    Create {
-        body: &'a bytes::Bytes,
-    },
-}
-
-impl Call<'_> {
-    /// Whether a replay after a success that went unseen leaves the same state. A replayed
-    /// creation would be refused with 409, and a replayed guarded patch with 412.
-    fn idempotent(self) -> bool {
-        match self {
-            Self::Get => true,
-            Self::Patch { etag, .. } => etag.is_empty(),
-            Self::Create { .. } => false,
-        }
-    }
-}
+type MetadataResult<T> = std::result::Result<T, RequestFailure>;
 
 /// BigQuery's datasets and tables.
 impl RestClient {
@@ -305,17 +220,16 @@ impl RestClient {
         }
         let url = response_fields(self.dataset_url(dataset), ETAG_FIELDS);
         let body = bytes::Bytes::from(body);
-        let context = format!("failed to {action}");
-        match self
-            .send_with_retry(operation, &url, Call::Patch { etag, body: &body })
-            .await
-        {
-            Ok(_) => Ok(()),
-            Err(MetadataError::Rejected(status, response)) => {
-                Err(precondition_error(&context, status, &response, changed))
+        let patched = self
+            .write(operation, &|| Request::patch(&url, etag, body.clone(), ""))
+            .await;
+        patched.map_err(|mut failure| {
+            // The resource changed between the read and the write: say what to do about that.
+            if failure.answered(StatusCode::PRECONDITION_FAILED).is_some() {
+                changed.clone_into(&mut failure.error.message);
             }
-            Err(failure) => Err(failure.into_error(&context)),
-        }
+            failure.into_error(&format!("failed to {action}"))
+        })
     }
 
     /// Backs off before `round` + 1 of a read-modify-write the caller repeats itself.
@@ -324,65 +238,13 @@ impl RestClient {
         operation.sleep(delay).await
     }
 
-    /// The body of one successful `call`, resent after failures that say nothing about the
-    /// resource (5xx, quota, transport, timeout), as the Go client's `runWithRetry` does. The last
-    /// failure is returned whole.
-    ///
-    /// A call that is not [idempotent](Call::idempotent) is resent only after a rate-limit
-    /// rejection, which applied nothing. BigQuery allows about five metadata updates per table or
-    /// dataset every ten seconds, and dbt sends them back to back, such as one access-list patch
-    /// per authorized view.
-    async fn send_with_retry(&self, operation: &Operation, url: &str, call: Call<'_>) -> MetadataResult<bytes::Bytes> {
-        let mut attempt = 1;
-        let mut may_have_applied = false;
-        loop {
-            let request = match call {
-                Call::Get => Request::get(url, ""),
-                Call::Patch { etag, body } => Request::patch(url, etag, body.clone(), ""),
-                Call::Create { body } => Request::post_json(url, body.clone(), ""),
-            };
-            let submission = self.submit(operation, request).await;
-            may_have_applied |= submission.may_have_created();
-            let (cause, class, failure) = match submission.answer {
-                Ok((status, body)) if status.is_success() => return Ok(body),
-                Ok((status, body)) => {
-                    let (rendered, reason) = service_failure("", status, &body);
-                    (
-                        rendered.status,
-                        retry_class(Some(status), reason.as_deref(), rendered.status),
-                        MetadataError::Rejected(status, body),
-                    )
-                }
-                Err(error) => (
-                    error.status,
-                    retry_class(None, None, error.status),
-                    MetadataError::Failed {
-                        error,
-                        may_have_applied,
-                    },
-                ),
-            };
-            let resend = match class {
-                RetryClass::Final => false,
-                RetryClass::Transient => call.idempotent(),
-                RetryClass::RateLimited => true,
-            };
-            if !resend || attempt == MAX_ATTEMPTS {
-                return Err(failure);
-            }
-            diag!(
-                Debug,
-                "resending a BigQuery metadata request to {url} after attempt {attempt} ({cause:?})"
-            );
-            operation
-                .sleep(self.timing.service.delay(class, attempt))
-                .await
-                .map_err(|error| MetadataError::Failed {
-                    error,
-                    may_have_applied,
-                })?;
-            attempt += 1;
-        }
+    async fn read(&self, operation: &Operation, url: &str) -> MetadataResult<bytes::Bytes> {
+        self.call(operation, &|| Request::get(url, ""), self.timing.service)
+            .await
+    }
+
+    async fn write<'r>(&self, operation: &Operation, request: &(dyn Fn() -> Request<'r> + Sync)) -> MetadataResult<()> {
+        self.call(operation, request, self.timing.service).await.map(|_| ())
     }
 
     /// `tables.get`, asking BigQuery for exactly the fields `view`'s consumer reads.
@@ -393,7 +255,7 @@ impl RestClient {
         view: TableView,
     ) -> MetadataResult<Table> {
         let url = self.table_get_url(table, view);
-        let body = self.send_with_retry(operation, &url, Call::Get).await?;
+        let body = self.read(operation, &url).await?;
         Ok(Table::decode(&body)?)
     }
 
@@ -409,7 +271,7 @@ impl RestClient {
             format!("{}/tables?maxResults=1", self.dataset_url(dataset)),
             "tables(tableReference(projectId))",
         );
-        let body = self.send_with_retry(operation, &url, Call::Get).await?;
+        let body = self.read(operation, &url).await?;
         let page = Page::decode(&body, "BigQuery table listing", "tables", |document| {
             Ok(document
                 .value::<TableReference>("tableReference")?
@@ -432,10 +294,9 @@ impl RestClient {
             table_reference: Some(table),
             schema,
         };
-        let body = encode_json(&definition, "the BigQuery table definition")?.into();
-        self.send_with_retry(operation, &url, Call::Create { body: &body })
+        let body = bytes::Bytes::from(encode_json(&definition, "the BigQuery table definition")?);
+        self.write(operation, &|| Request::post_json(&url, body.clone(), ""))
             .await
-            .map(|_| ())
     }
 
     /// `tables.patch` of the table schema alone, sent blind: see the caller for why it carries no
@@ -467,14 +328,12 @@ impl RestClient {
         self.patch_table(operation, table, body).await
     }
 
-    /// One `tables.patch` without a precondition, resent like a read, with the last rejection
-    /// handed back whole. See [`Self::send_with_retry`].
+    /// One `tables.patch` without a precondition, resent like a read.
     async fn patch_table(&self, operation: &Operation, table: TableId<'_>, body: Vec<u8>) -> MetadataResult<()> {
         let url = response_fields(self.table_url(table), ETAG_FIELDS);
-        let body = body.into();
-        self.send_with_retry(operation, &url, Call::Patch { etag: "", body: &body })
+        let body = bytes::Bytes::from(body);
+        self.write(operation, &|| Request::patch(&url, "", body.clone(), ""))
             .await
-            .map(|_| ())
     }
 
     /// One page of `datasets.list`, continuing `page_token` when the caller has one.
@@ -490,13 +349,13 @@ impl RestClient {
         hidden: bool,
     ) -> MetadataResult<Page<String>> {
         let url = self.dataset_list_url(project_id, max_results, page_token, hidden);
-        let body = self.send_with_retry(operation, &url, Call::Get).await?;
+        let body = self.read(operation, &url).await?;
         Page::decode(&body, "BigQuery dataset listing", "datasets", |entry| {
             Ok(entry
                 .value::<DatasetReference>("datasetReference")?
                 .map_or_default(|reference| reference.dataset_id))
         })
-        .map_err(MetadataError::from)
+        .map_err(RequestFailure::from)
     }
 
     /// One page of `tables.list`, continuing `page_token` when the caller has one.
@@ -507,14 +366,14 @@ impl RestClient {
         page_token: &str,
     ) -> MetadataResult<Page<ListedTable>> {
         let url = self.table_list_url(dataset, page_token);
-        let body = self.send_with_retry(operation, &url, Call::Get).await?;
+        let body = self.read(operation, &url).await?;
         Page::decode(&body, "BigQuery table listing", "tables", |entry| {
             Ok(ListedTable {
                 reference: entry.value("tableReference")?,
                 table_type: entry.value_or_default("type")?,
             })
         })
-        .map_err(MetadataError::from)
+        .map_err(RequestFailure::from)
     }
 
     /// `datasets.get`, which proves that the named dataset exists and is readable.
@@ -523,7 +382,7 @@ impl RestClient {
     /// the request only in case, in a case-insensitive dataset; empty if the response omits it.
     pub(crate) async fn get_dataset(&self, operation: &Operation, dataset: DatasetId<'_>) -> MetadataResult<String> {
         let url = response_fields(self.dataset_url(dataset), "datasetReference(datasetId)");
-        let body = self.send_with_retry(operation, &url, Call::Get).await?;
+        let body = self.read(operation, &url).await?;
         let reference =
             Document::decode(&body, "BigQuery dataset metadata")?.value::<DatasetReference>("datasetReference")?;
         Ok(reference.map_or_default(|reference| reference.dataset_id))
@@ -536,7 +395,7 @@ impl RestClient {
         dataset: DatasetId<'_>,
     ) -> MetadataResult<String> {
         let url = response_fields(self.dataset_url(dataset), "location");
-        let body = self.send_with_retry(operation, &url, Call::Get).await?;
+        let body = self.read(operation, &url).await?;
         let location = Document::decode(&body, "BigQuery dataset metadata")?.value_or_default::<String>("location")?;
         if location.is_empty() {
             return Err(invalid_data("BigQuery returned dataset metadata without a location").into());
@@ -551,7 +410,7 @@ impl RestClient {
         dataset: DatasetId<'_>,
     ) -> MetadataResult<Dataset> {
         let url = response_fields(self.dataset_url(dataset), "access,etag");
-        let body = self.send_with_retry(operation, &url, Call::Get).await?;
+        let body = self.read(operation, &url).await?;
         Ok(Dataset::decode(&body)?)
     }
 }

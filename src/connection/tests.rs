@@ -14,7 +14,8 @@ use super::table_metadata::{ScannedCatalog, ScannedSchema, ScannedTable, reporte
 use super::{table_metadata_error, table_schema_metadata};
 use crate::BigQueryDriver;
 use crate::options::{AuthenticationType, BigQueryDatabaseOption};
-use crate::rest::metadata::{MetadataError, Table, TableId};
+use crate::rest::metadata::{Table, TableId};
+use crate::rest::retry::RequestFailure;
 use crate::test_support::arrow::{child_structs, list, string_at, strings, typed};
 use crate::test_support::driver::test_connection_at;
 use crate::test_support::errors::{assert_failure, assert_message};

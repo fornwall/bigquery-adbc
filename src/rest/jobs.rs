@@ -6,14 +6,13 @@
 
 use std::time::Duration;
 
-use adbc_core::error::{Result, Status};
+use adbc_core::error::Result;
 
 use crate::cancellation::{Operation, UNCANCELLABLE};
-use crate::diag::diag;
 use crate::error::{failure_reason, job_name, with_remedy};
 use crate::rest::client::RestClient;
 use crate::rest::request::Request;
-use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, RetryDelays, classify, retryable_failure};
+use crate::rest::retry::{RetryClass, retryable_failure};
 use crate::rest::{append_parameter, escape_url_component};
 
 mod reference;
@@ -62,9 +61,6 @@ const JOB_VERDICT_REASONS: [&str; 7] = [
     "stopped",
     "timeout",
 ];
-
-/// Attempts to fetch a job that may exist: one BigQuery accepted can take a moment to appear.
-pub(crate) const MAX_LOOKUP_ATTEMPTS: u32 = 3;
 
 /// The failed requests of one wait for a job to finish. See [`Timing::outage`](crate::rest::retry::Timing::outage).
 pub(crate) struct WaitOutage {
@@ -146,27 +142,20 @@ impl RestClient {
         read: QueryResultsRead,
     ) -> Result<bytes::Bytes> {
         let url = self.query_results_url(reference, page_token, max_results);
-        let send_context = format!("get the BigQuery {read}");
-        let error_context = format!("failed to get the BigQuery {read}");
-        let plan = Retry::for_job(self.timing.service, &error_context);
-        let mut failure = match self
-            .retrying(operation, plan, &mut || {
-                Request::get(&url, &send_context).with_query_result()
-            })
+        let request = || Request::get(&url, "").with_query_result().of_existing_job();
+        self.call(operation, &request, self.timing.service)
             .await
-        {
-            Ok(body) => return Ok(body),
-            Err(failure) => failure,
-        };
-        // BigQuery maps a failed job's `errorResult` onto every read of its results, so a
-        // completion read rejected with a job-only reason reports the job's failure.
-        if matches!(read, QueryResultsRead::Completion)
-            && failure_reason(&failure).is_some_and(|reason| JOB_VERDICT_REASONS.contains(&reason))
-        {
-            let lead = format!("BigQuery query job {} failed", job_name(reference));
-            relead(&mut failure, &error_context, &lead);
-        }
-        Err(failure)
+            .map_err(|failure| {
+                // BigQuery maps a failed job's `errorResult` onto every read of its results, so a
+                // completion read rejected with a job-only reason reports the job's failure.
+                let job_failed = matches!(read, QueryResultsRead::Completion)
+                    && failure_reason(&failure.error).is_some_and(|reason| JOB_VERDICT_REASONS.contains(&reason));
+                failure.into_error(&if job_failed {
+                    format!("BigQuery query job {} failed", job_name(reference))
+                } else {
+                    format!("failed to get the BigQuery {read}")
+                })
+            })
     }
 
     /// Polls one job. A failed read says nothing about the job and a 404 means it is not yet
@@ -178,11 +167,15 @@ impl RestClient {
         what: &str,
     ) -> Result<bytes::Bytes> {
         let url = self.job_url(reference, "");
-        let send_context = format!("poll the BigQuery {what} job {}", job_name(reference));
-        let error_context = format!("failed to {send_context}");
-        let plan = Retry::for_job(self.timing.poll, &error_context);
-        self.retrying(operation, plan, &mut || Request::get(&url, &send_context))
+        let request = || Request::get(&url, "").of_existing_job();
+        self.call(operation, &request, self.timing.poll)
             .await
+            .map_err(|failure| {
+                failure.into_error(&format!(
+                    "failed to poll the BigQuery {what} job {}",
+                    job_name(reference)
+                ))
+            })
     }
 
     /// Lists the most recent child job of a script or procedure job; `jobs.list` sorts newest
@@ -193,69 +186,31 @@ impl RestClient {
             self.jobs_url(parent),
             escape_url_component(&parent.job_id)
         );
-        let send_context = format!("list the child jobs of BigQuery job {}", job_name(parent));
-        let error_context = format!("failed to {send_context}");
-        let plan = Retry::new(self.timing.poll, &error_context);
-        self.retrying(operation, plan, &mut || Request::get(&url, &send_context))
+        self.call(operation, &|| Request::get(&url, ""), self.timing.poll)
             .await
+            .map_err(|failure| {
+                failure.into_error(&format!(
+                    "failed to list the child jobs of BigQuery job {}",
+                    job_name(parent)
+                ))
+            })
     }
 
     /// Requests cancellation of one exact job, ungated: a remote cancel is issued because the
     /// local operation was cancelled, so that same signal cannot stop it.
     pub(crate) async fn cancel_job(&self, reference: &JobReference, what: &str) -> Result<()> {
         let url = self.job_url(reference, "/cancel");
-        let send_context = format!("cancel the BigQuery {what} job");
-        let error_context = format!("failed to {send_context}");
-        let plan = Retry::for_job(self.timing.prompt, &error_context);
         // BigQuery answers an unframed POST with 411 Length Required; an empty body makes reqwest
         // send `Content-Length: 0`.
-        self.retrying(&UNCANCELLABLE, plan, &mut || {
-            Request::post_json(&url, bytes::Bytes::new(), &send_context)
-        })
-        .await
-        .map(|_| ())
-    }
-
-    /// One bounded send/[`classify`]/retry loop, each backoff gated by `operation`.
-    /// The borrowed request factory shares this async state machine across REST endpoints.
-    /// For requests that start nothing; those that may are in [`submission`].
-    async fn retrying<'r>(
-        &self,
-        operation: &Operation,
-        plan: Retry<'_>,
-        request: &mut (dyn FnMut() -> Request<'r> + Send),
-    ) -> Result<bytes::Bytes> {
-        for attempt in 1..=plan.attempts {
-            let attempted = request();
-            let url = attempted.url;
-            let response = self.send(operation, attempted).await;
-            let (rejected, failure) = match classify(response, plan.error_context) {
-                Ok(body) => return Ok(body),
-                Err(rejected) => rejected,
-            };
-            // A 404 for an accepted job is propagation delay; only `existing_job` callers know
-            // one was accepted.
-            let class = if plan.existing_job && failure.status == Status::NotFound {
-                RetryClass::Transient
-            } else if plan.existing_job && failure.vendor_code == 400 {
-                // On an existing job, a 400 is the job's own failure mapped onto the read, so a
-                // repeat only repeats the verdict. The Go client also retries these reasons only
-                // on submission.
-                RetryClass::Final
-            } else {
-                rejected
-            };
-            if class == RetryClass::Final || attempt == plan.attempts {
-                return Err(failure);
-            }
-            diag!(
-                Debug,
-                "resending a BigQuery request to {url} after attempt {attempt} ({:?})",
-                failure.status
-            );
-            operation.sleep(plan.delays.delay(class, attempt)).await?;
+        let request = || {
+            Request::post_json(&url, bytes::Bytes::new(), "")
+                .replayable()
+                .of_existing_job()
+        };
+        match self.call(&UNCANCELLABLE, &request, self.timing.prompt).await {
+            Ok(_) => Ok(()),
+            Err(failure) => Err(failure.into_error(&format!("failed to cancel the BigQuery {what} job"))),
         }
-        unreachable!("the bounded retry loop returns on its final attempt")
     }
 
     fn jobs_url(&self, reference: &JobReference) -> String {
@@ -284,44 +239,6 @@ impl RestClient {
         append_parameter(&mut url, "location", reference.location.as_deref().unwrap_or_default());
         append_parameter(&mut url, "pageToken", page_token.unwrap_or_default());
         url
-    }
-}
-
-/// Parameters of one [`RestClient::retrying`] loop.
-struct Retry<'a> {
-    /// Total attempts, including the first.
-    attempts: u32,
-    /// How the attempts are spaced. See [`RetryDelays`].
-    delays: RetryDelays,
-    /// The loop addresses a job known to be accepted, so a 404 means not yet visible and a 400
-    /// is final.
-    existing_job: bool,
-    /// How a rejected attempt is reported: "failed to cancel the BigQuery copy job".
-    error_context: &'a str,
-}
-
-impl<'a> Retry<'a> {
-    fn new(delays: RetryDelays, error_context: &'a str) -> Self {
-        Self {
-            attempts: MAX_ATTEMPTS,
-            delays,
-            existing_job: false,
-            error_context,
-        }
-    }
-
-    fn for_job(delays: RetryDelays, error_context: &'a str) -> Self {
-        Self {
-            existing_job: true,
-            ..Self::new(delays, error_context)
-        }
-    }
-}
-
-/// Replaces the `from` that leads a rejection's message; a transport failure's has none.
-fn relead(failure: &mut adbc_core::error::Error, from: &str, to: &str) {
-    if failure.message.starts_with(from) {
-        failure.message.replace_range(..from.len(), to);
     }
 }
 

@@ -91,7 +91,7 @@ fn missing_table_errors_say_404_not_found() {
              dataset or table ID: invalid: Invalid dataset ID \"d\" (HTTP 400)",
         ),
     ] {
-        let source = MetadataError::Rejected(status, bytes::Bytes::from_static(body));
+        let source = RequestFailure::rejected(status, bytes::Bytes::from_static(body));
         let converted = table_metadata_error(TABLE, source);
         assert_eq!(converted.status, Status::NotFound);
         assert_eq!(converted.message, message);
@@ -110,7 +110,7 @@ fn missing_table_errors_say_404_not_found() {
         );
     }
 
-    let source = MetadataError::Rejected(
+    let source = RequestFailure::rejected(
         reqwest::StatusCode::FORBIDDEN,
         bytes::Bytes::from_static(br#"{"error": {"message": "Access Denied"}}"#),
     );
@@ -122,7 +122,7 @@ fn missing_table_errors_say_404_not_found() {
     // own account of the operation that was running.
     let converted = table_metadata_error(
         TABLE,
-        MetadataError::from(crate::error::error("the statement was cancelled", Status::Cancelled)),
+        RequestFailure::from(crate::error::error("the statement was cancelled", Status::Cancelled)),
     );
     assert_eq!(converted.status, Status::Cancelled);
     assert_eq!(

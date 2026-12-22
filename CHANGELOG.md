@@ -15,6 +15,9 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - Reading results over REST takes a third to a half of the CPU time that it did, depending on the
   columns.
 - The error for a result value that cannot be decoded names the row before the column.
+- `bigquery.error.reason` is also set when a Google API gives its reason only as `google.rpc.ErrorInfo`.
+- A query that was sent once, and whose answer the driver could not read, also says that BigQuery may
+  still have run it.
 
 ## [0.9.0] - 2026-12-10
 
