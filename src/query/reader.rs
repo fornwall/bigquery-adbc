@@ -9,7 +9,7 @@ use crate::diag::diag;
 use crate::error::{error, invalid_argument, job_name, with_job_link};
 use crate::pipeline::spawn_result_reader;
 use crate::rest::jobs::JobReference;
-use crate::storage_read::{self, Opened, ResultTable};
+use crate::storage_read::{self, ResultTable, Unopened};
 
 use super::ExecutionContext;
 use super::execute::Execution;
@@ -65,10 +65,10 @@ fn open(execution: Execution<'_>, mut complete: QueryResponse) -> Result<Box<dyn
         return Ok(empty_reader(schema));
     }
 
-    let refusal = match storage_read {
-        None => None,
-        Some(reference) => match open_storage_read(execution, reference, complete.job.as_ref(), &schema)? {
-            Opened::Reader(reader) => {
+    let mut refusal = None;
+    if let Some(reference) = storage_read {
+        match open_storage_read(execution, reference, complete.job.as_ref(), &schema) {
+            Ok(reader) => {
                 diag!(
                     Debug,
                     "reading BigQuery job {} through Storage Read",
@@ -76,9 +76,10 @@ fn open(execution: Execution<'_>, mut complete: QueryResponse) -> Result<Box<dyn
                 );
                 return Ok(reader);
             }
-            Opened::Fallback(reason) => Some(reason),
-        },
-    };
+            Err(Unopened::Failed(failure)) => return Err(failure),
+            Err(Unopened::Refused(reason)) => refusal = Some(reason),
+        }
+    }
     if rows_exceed_rest {
         return Err(rows_exceed_rest_error(refusal));
     }
@@ -126,7 +127,7 @@ fn open_storage_read(
     reference: &JobReference,
     job: Option<&JobResponse>,
     schema: &SchemaRef,
-) -> Result<Opened> {
+) -> std::result::Result<Box<dyn RecordBatchReader + Send + 'static>, Unopened> {
     let table = job.and_then(|job| {
         Some(ResultTable {
             table: job.destination_table()?.clone(),
@@ -134,7 +135,7 @@ fn open_storage_read(
         })
     });
     let Some(table) = table else {
-        return Ok(Opened::Fallback(error(
+        return Err(Unopened::Refused(error(
             "the table that holds the result is unknown",
             Status::IO,
         )));
@@ -145,7 +146,7 @@ fn open_storage_read(
         execution.operation,
         storage_read::max_stream_count(execution.context.result_options.unordered_read),
         reference,
-        table,
+        &table,
         schema.clone(),
     )
 }

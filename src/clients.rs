@@ -315,8 +315,10 @@ mod tests {
         }
 
         fn read(runtime: &SharedRuntime, state: &Arc<ClientState>, operation: &Operation) -> Result<()> {
+            use crate::storage_read::{ResultTable, Unopened};
+
             let job = crate::rest::jobs::JobReference::new("p", None, "job".to_owned());
-            let table = crate::storage_read::ResultTable {
+            let table = ResultTable {
                 table: crate::rest::model::TableReference {
                     project_id: "p".to_owned(),
                     dataset_id: "d".to_owned(),
@@ -325,7 +327,10 @@ mod tests {
                 job_end: None,
             };
             let schema = Arc::new(arrow_schema::Schema::empty());
-            crate::storage_read::reader(runtime, state, operation, 1, &job, table, schema).map(drop)
+            match crate::storage_read::reader(runtime, state, operation, 1, &job, &table, schema) {
+                Err(Unopened::Failed(failure) | Unopened::Refused(failure)) => Err(failure),
+                Ok(_) => Ok(()),
+            }
         }
 
         fn ingest(runtime: &SharedRuntime, state: &Arc<ClientState>, operation: &Operation) -> Result<()> {

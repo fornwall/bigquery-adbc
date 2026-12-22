@@ -12,6 +12,8 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - The license notices no longer list optional dependencies that the driver does not use.
 - Cancelling a connection ends its open metadata streams, such as an unread `GetObjects` result, with
   `ECANCELED`, as ADBC specifies. They used to accept the cancel and stay readable.
+- A result whose Storage Read schema does not decode is read over REST, with a warning, instead of
+  failing.
 - Reading results over REST takes a third to a half of the CPU time that it did, depending on the
   columns.
 - The error for a result value that cannot be decoded names the row before the column.

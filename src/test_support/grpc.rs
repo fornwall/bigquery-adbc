@@ -9,7 +9,6 @@
 //! Requests must name a stream that this server issued, so recovery has to resume the original one.
 
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -798,7 +797,6 @@ pub(crate) enum BodyStep {
 pub(crate) struct ScriptedBody {
     steps: Box<dyn Iterator<Item = BodyStep> + Send + Sync>,
     waiting: Option<Pin<Box<tokio::time::Sleep>>>,
-    polls: Arc<AtomicUsize>,
 }
 
 impl ScriptedBody {
@@ -806,12 +804,7 @@ impl ScriptedBody {
         Self {
             steps: Box::new(steps),
             waiting: None,
-            polls: Arc::default(),
         }
-    }
-
-    pub(crate) fn counting_polls(self, polls: Arc<AtomicUsize>) -> Self {
-        Self { polls, ..self }
     }
 }
 
@@ -823,7 +816,6 @@ impl http_body::Body for ScriptedBody {
         mut self: Pin<&mut Self>,
         context: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
-        self.polls.fetch_add(1, Ordering::Relaxed);
         loop {
             if let Some(waiting) = &mut self.waiting {
                 std::task::ready!(waiting.as_mut().poll(context));
