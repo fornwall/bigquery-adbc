@@ -23,6 +23,10 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 - When IAM refuses a token for the service account that a credential document impersonates, the error
   gives IAM's reason, as it does with `bigquery.impersonate.target_principal`.
 - The error for a credential document without a required field names that field.
+- A dbt seed column declared as `NUMERIC(0)` or `BIGNUMERIC(0)` is refused with `NOT_IMPLEMENTED`, as
+  `STRING(0)` is, and not with `INVALID_ARGUMENTS`.
+- The errno of a failed read from a result stream always follows its ADBC status. Two kinds of Arrow
+  errors had `ENOSYS` and `ENOMEM`, and now have `ENOTSUP` and `EIO`.
 - Bulk ingest refuses a value in the same words for every type: `BigQuery ingest field "day" holds a
   value at row 4 outside BigQuery's calendar, years 1 to 9999`.
 - Bulk ingest checks a decimal against the precision and scale of its column only. It used to refuse
