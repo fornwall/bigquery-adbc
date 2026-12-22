@@ -18,6 +18,6 @@ package = false
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # owned_datasets.py is in integration/.
-pythonpath = ["..", "."]
+pythonpath = [".."]
 addopts = ["-ra", "--strict-config", "--strict-markers"]
 filterwarnings = ["error"]

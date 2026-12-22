@@ -101,9 +101,6 @@ project-includes = [
     # Type-checks the public API's accepted argument types.
     "python/tests/test_api.py",
     "tools/generate_licenses.py",
-    "integration/duckdb/extension.py",
-    "integration/duckdb/profiles.py",
-    "integration/duckdb/sql.py",
     "integration/dbt/benchmark.py",
     "integration/dbt/checks.py",
     "integration/dbt/common.py",
@@ -116,10 +113,9 @@ search-path = [
     "python/src",
     "integration/foundry-validation",
     "integration/dbt",
-    "integration/duckdb",
 ]
 # The integration suites are uv projects of their own, whose dependencies are not installed here.
-ignore-missing-imports = ["adbc_drivers_validation.*", "duckdb.*", "google.*"]
+ignore-missing-imports = ["adbc_drivers_validation.*", "google.*"]
 
 [tool.pyrefly.errors]
 direct-abstract-base-instantiation = "error"
@@ -142,7 +138,7 @@ markers = [
 [tool.ruff]
 # Long enough for the generated `_options.py`, whose longest constant lines exceed 100.
 line-length = 120
-src = ["python/src", "integration/dbt", "integration/duckdb"]
+src = ["python/src", "integration/dbt"]
 
 [tool.ruff.lint]
 select = [
