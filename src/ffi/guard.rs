@@ -97,11 +97,8 @@ pub(super) unsafe fn required_str<'a>(ptr: *const c_char, name: &str) -> Result<
 /// # Safety
 /// `ptr` must satisfy [`required_str`]'s allocation and borrowing contract for `'a`.
 pub(super) unsafe fn optional_str<'a>(ptr: *const c_char, name: &str) -> Result<Option<&'a str>> {
-    if ptr.is_null() {
-        return Ok(None);
-    }
     // SAFETY: the caller supplies the same string allocation and lifetime required by required_str.
-    unsafe { required_str(ptr, name) }.map(Some)
+    (!ptr.is_null()).then(|| unsafe { required_str(ptr, name) }).transpose()
 }
 
 /// Borrow a NULL-terminated array of C strings, as `AdbcConnectionGetObjects` takes for
