@@ -70,12 +70,7 @@ pub(super) unsafe fn export_error(out: *mut FFI_AdbcError, error: Error) {
     unsafe {
         // Another driver's release callback may zero the whole struct, so save what must survive
         // it: the sentinel, and the vtable the driver manager routes AdbcErrorGetDetail by.
-        let extended = has_private_data(out);
-        let private_driver = if extended {
-            (*out).private_driver
-        } else {
-            std::ptr::null()
-        };
+        let private_driver = has_private_data(out).then(|| (*out).private_driver);
         if let Some(release) = (*out).release {
             release(out);
         }
@@ -83,7 +78,7 @@ pub(super) unsafe fn export_error(out: *mut FFI_AdbcError, error: Error) {
         (*out).message = sanitized_cstring(&error.message).into_raw();
         (*out).sqlstate = error.sqlstate;
         (*out).release = Some(release_error);
-        if extended {
+        if let Some(private_driver) = private_driver {
             // ADBC requires non-null private_data in a populated error, even without details.
             let details: ErrorDetails = error
                 .details

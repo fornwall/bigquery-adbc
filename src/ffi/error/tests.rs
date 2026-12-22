@@ -4,7 +4,7 @@ use std::mem::ManuallyDrop;
 use adbc_core::error::Status;
 
 use super::*;
-use crate::ffi::test_support::{c_string, error_message, null};
+use crate::ffi::test_support::{details_of, error_message, null};
 
 fn export(out: &mut FFI_AdbcError, error: Error) {
     // SAFETY: `out` is initialized, exclusively borrowed and sized for the revision its vendor
@@ -14,25 +14,6 @@ fn export(out: &mut FFI_AdbcError, error: Error) {
 
 fn io_error(message: &str) -> Error {
     Error::with_message_and_status(message, Status::IO)
-}
-
-/// The details `error_get_detail_count` and `error_get_detail` report, copied out.
-fn details_of(error: &FFI_AdbcError) -> Vec<(String, Vec<u8>)> {
-    // SAFETY: Test callers pass an error this driver populated or left empty.
-    let count = unsafe { error_get_detail_count(error) };
-    (0..count)
-        .map(|index| {
-            // SAFETY: As above. The unreleased error owns the NUL-terminated key and the
-            // `value_length` bytes of the value.
-            unsafe {
-                let detail = error_get_detail(error, index);
-                (
-                    c_string(detail.key).unwrap(),
-                    std::slice::from_raw_parts(detail.value, detail.value_length).to_vec(),
-                )
-            }
-        })
-        .collect()
 }
 
 #[test]

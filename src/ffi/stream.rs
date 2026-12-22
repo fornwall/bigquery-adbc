@@ -13,7 +13,7 @@ use arrow_array::ffi::{FFI_ArrowArray, FFI_ArrowSchema};
 use arrow_array::ffi_stream::FFI_ArrowArrayStream;
 use arrow_array::{Array, RecordBatchReader, StructArray};
 use arrow_schema::{ArrowError, Schema};
-use libc::{EACCES, ECANCELED, EEXIST, EINVAL, EIO, ENOENT, ENOMEM, ENOSYS, ENOTSUP, ETIMEDOUT};
+use libc::{EACCES, ECANCELED, EEXIST, EINVAL, EIO, ENOENT, ENOTSUP, ETIMEDOUT};
 
 use super::error::export_error;
 use super::guard::{catch, write_out};
@@ -139,33 +139,24 @@ unsafe extern "C" fn get_schema(stream: *mut FFI_ArrowArrayStream, out: *mut FFI
 /// # Safety
 /// `stream` must satisfy [`private_data`]'s contract. `out` must be null or writable array storage.
 unsafe extern "C" fn get_next(stream: *mut FFI_ArrowArrayStream, out: *mut FFI_ArrowArray) -> c_int {
-    // SAFETY: The caller grants exclusive access to the stream.
-    let Some(private) = (unsafe { private_data(stream) }) else {
-        return EINVAL;
-    };
-    if !private.unusable {
-        // Not in `get_schema`: it may follow a failed `get_next`, and says nothing about the read.
-        private.clear_error();
-    }
-    let mut arrow_errno = None;
-    // SAFETY: The caller supplies null or writable storage.
-    let code = private.call(|reader| unsafe {
-        write_out(out, "array", || {
-            let next = reader.next().transpose().map_err(|error| {
-                // Plain Arrow errors with a code of their own, more precise than their ADBC status.
-                arrow_errno = match error {
-                    ArrowError::MemoryError(_) => Some(ENOMEM),
-                    ArrowError::NotYetImplemented(_) => Some(ENOSYS),
-                    _ => None,
-                };
-                adbc_error(&error)
-            })?;
-            Ok(next.map_or_else(FFI_ArrowArray::empty, |batch| {
-                FFI_ArrowArray::new(&StructArray::from(batch).into_data())
-            }))
+    // SAFETY: As in `get_schema`.
+    unsafe {
+        private_data(stream).map_or(EINVAL, |private| {
+            let code = private.call(|reader| {
+                write_out(out, "array", || {
+                    let batch = reader.next().transpose().map_err(|error| adbc_error(&error))?;
+                    Ok(batch.map_or_else(FFI_ArrowArray::empty, |batch| {
+                        FFI_ArrowArray::new(&StructArray::from(batch).into_data())
+                    }))
+                })
+            });
+            // Not in `get_schema`: it may follow a failed `get_next`, and says nothing about the read.
+            if code == 0 {
+                private.clear_error();
+            }
+            code
         })
-    });
-    arrow_errno.unwrap_or(code)
+    }
 }
 
 /// # Safety
@@ -239,36 +230,28 @@ fn adbc_error(error: &ArrowError) -> Error {
     if let Some(embedded) = chain(error).find_map(|source| source.downcast_ref::<Error>()) {
         return embedded.clone();
     }
-    // Only these variants say what failed: the driver also raises `ComputeError` for cancellation
-    // and `SchemaError` for unsupported types.
     let status = match error {
         ArrowError::NotYetImplemented(_) => Status::NotImplemented,
         ArrowError::MemoryError(_) => Status::Internal,
         ArrowError::IoError(_, _) => Status::IO,
-        ArrowError::ParseError(_)
-        | ArrowError::CastError(_)
-        | ArrowError::IpcError(_)
-        | ArrowError::DivideByZero
-        | ArrowError::ArithmeticOverflow(_)
-        | ArrowError::DictionaryKeyOverflowError
-        | ArrowError::RunEndIndexOverflowError
-        | ArrowError::OffsetOverflowError(_) => Status::InvalidData,
-        _ => Status::Unknown,
+        // These do not say what failed: the driver raises `ComputeError` for cancellation and
+        // `SchemaError` for unsupported types.
+        ArrowError::ComputeError(_) | ArrowError::SchemaError(_) | ArrowError::ExternalError(_) => Status::Unknown,
+        _ => Status::InvalidData,
     };
     Error::with_message_and_status(error.to_string(), status)
 }
 
 fn errno(status: Status) -> c_int {
     match status {
-        Status::Ok | Status::Unknown => EIO,
         Status::NotImplemented => ENOTSUP,
         Status::NotFound => ENOENT,
         Status::AlreadyExists => EEXIST,
         Status::InvalidArguments | Status::InvalidState => EINVAL,
-        Status::InvalidData | Status::Integrity | Status::Internal | Status::IO => EIO,
         Status::Cancelled => ECANCELED,
         Status::Timeout => ETIMEDOUT,
         Status::Unauthenticated | Status::Unauthorized => EACCES,
+        _ => EIO,
     }
 }
 

@@ -1,25 +1,41 @@
 //! Helpers shared by the test modules across this export layer.
 
 use std::ffi::{CStr, CString, c_char, c_void};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
-use adbc_core::CancelHandle;
 use adbc_core::constants::ADBC_STATUS_OK;
-use adbc_core::error::{AdbcStatusCode, Result};
+use adbc_core::error::AdbcStatusCode;
 use adbc_ffi::{FFI_AdbcDatabase, FFI_AdbcError};
 use arrow_array::ffi::FFI_ArrowSchema;
 use arrow_array::ffi_stream::FFI_ArrowArrayStream;
 
 use super::database::database_init;
+use super::error::{error_get_detail, error_get_detail_count};
 use super::handle::Handle;
-use super::import::BoundStreamReader;
 use super::options::{get_option, new_handle, release_handle, set_option};
 
 /// The message the driver exported into an out parameter, or `None` when it set none.
 pub(super) fn error_message(error: &FFI_AdbcError) -> Option<String> {
     // SAFETY: Test callers retain the unreleased driver error, which owns any message it holds.
     unsafe { c_string(error.message) }
+}
+
+/// The details `error_get_detail_count` and `error_get_detail` report, copied out.
+pub(super) fn details_of(error: &FFI_AdbcError) -> Vec<(String, Vec<u8>)> {
+    // SAFETY: Test callers pass an error this driver populated or left empty.
+    let count = unsafe { error_get_detail_count(error) };
+    (0..count)
+        .map(|index| {
+            // SAFETY: As above. The unreleased error owns the NUL-terminated key and the
+            // `value_length` bytes of the value.
+            unsafe {
+                let detail = error_get_detail(error, index);
+                (
+                    c_string(detail.key).unwrap(),
+                    std::slice::from_raw_parts(detail.value, detail.value_length).to_vec(),
+                )
+            }
+        })
+        .collect()
 }
 
 /// A database or connection as `New` leaves it: allocated and not yet initialized.
@@ -83,10 +99,7 @@ pub(super) fn set<H: Handle>(handle: &mut H, key: &str, value: &str) -> (AdbcSta
 
 /// `Adbc*GetOption`, first asking for the size as a caller does, or the failing call's status and
 /// message.
-pub(super) fn get<H: Handle>(
-    handle: &mut H,
-    key: &str,
-) -> std::result::Result<String, (AdbcStatusCode, Option<String>)> {
+pub(super) fn get<H: Handle>(handle: &mut H, key: &str) -> Result<String, (AdbcStatusCode, Option<String>)> {
     let key = CString::new(key).unwrap();
     let mut buffer: Vec<c_char> = Vec::new();
     let mut length = 0;
@@ -135,29 +148,11 @@ pub(super) unsafe fn c_string(ptr: *const c_char) -> Option<String> {
     Some(unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned())
 }
 
-/// A cancel handle that records whether the export layer reached it.
-pub(super) struct RecordingCancel(pub(super) Arc<AtomicBool>);
-
-impl CancelHandle for RecordingCancel {
-    fn try_cancel(&self) -> Result<()> {
-        self.0.store(true, Ordering::SeqCst);
-        Ok(())
-    }
-}
-
 /// A typed null for whichever pointer parameter a call leaves unset.
 ///
 /// `*mut T` coerces to `*const T` at a call site, so this spells both.
 pub(super) fn null<T>() -> *mut T {
     std::ptr::null_mut()
-}
-
-/// Take `stream` as a bind does, and validate it into a reader.
-pub(super) fn bound_reader(stream: &mut FFI_ArrowArrayStream) -> Result<BoundStreamReader> {
-    let taken = std::mem::replace(stream, FFI_ArrowArrayStream::empty());
-    // SAFETY: Test streams keep their producer's ownership and valid callback outputs, whose
-    // declared shape the reader checks before using a batch.
-    unsafe { BoundStreamReader::new(taken) }
 }
 
 /// An Arrow C stream's callback table and private data, for [`edit_stream`].

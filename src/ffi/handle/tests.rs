@@ -7,9 +7,19 @@ use adbc_ffi::{FFI_AdbcConnection, FFI_AdbcDatabase};
 use super::*;
 use crate::ffi::guard::entry;
 use crate::ffi::options::{cancel_handle, release_handle};
-use crate::ffi::test_support::{RecordingCancel, allocated, assert_refused, call, null, release as release_ok, set};
+use crate::ffi::test_support::{allocated, assert_refused, call, null, release as release_ok, set};
 
 const AUTOCOMMIT: &str = "adbc.connection.autocommit";
+
+/// A cancel handle that records whether the export layer reached it.
+struct RecordingCancel(Arc<AtomicBool>);
+
+impl CancelHandle for RecordingCancel {
+    fn try_cancel(&self) -> Result<()> {
+        self.0.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+}
 
 /// A pending connection that can be cancelled, which sets the flag. The connection holds a
 /// reference to the flag, so the count tells whether it was freed.

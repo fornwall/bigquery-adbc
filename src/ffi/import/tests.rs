@@ -10,7 +10,7 @@ use arrow_buffer::{ArrowNativeType, Buffer, MutableBuffer, OffsetBuffer};
 use arrow_schema::{Field, Fields, UnionMode};
 
 use super::*;
-use crate::ffi::test_support::{bound_reader, edit_stream, null};
+use crate::ffi::test_support::{edit_stream, null};
 use crate::test_support::errors::assert_failure;
 
 /// An Arrow C array's fields, which `FFI_ArrowArray` keeps private, for [`import_edited`].
@@ -526,6 +526,14 @@ fn the_nesting_limit_agrees_with_validate_schema_nesting() {
         }
         assert!(accepted && refused, "{kinds:?} never crossed the limit");
     }
+}
+
+/// Take `stream` as a bind does, and validate it into a reader.
+fn bound_reader(stream: &mut FFI_ArrowArrayStream) -> Result<BoundStreamReader> {
+    let taken = std::mem::replace(stream, FFI_ArrowArrayStream::empty());
+    // SAFETY: Test streams keep their producer's ownership and valid callback outputs, whose
+    // declared shape the reader checks before using a batch.
+    unsafe { BoundStreamReader::new(taken) }
 }
 
 #[test]
