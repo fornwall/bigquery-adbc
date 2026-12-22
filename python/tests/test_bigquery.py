@@ -1,13 +1,12 @@
+"""The low-level and DB-API modules, pandas and Polars on BigQuery. Rust tests cover the driver itself."""
+
 from __future__ import annotations
 
-import contextlib
-import secrets
-import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from datetime import UTC, date, datetime
 from datetime import time as datetime_time
 from decimal import Decimal
-from typing import Any, TypeVar
+from typing import Any
 
 import adbc_driver_manager
 import owned_datasets
@@ -20,121 +19,58 @@ from bigquery_adbc import dbapi
 
 pytestmark = pytest.mark.bigquery
 
-_METADATA_TIMEOUT_SECONDS = 45
-_QUERY_ID_KEY = b"BIGQUERY:query_id"
-_STATEMENT_TYPE_KEY = b"BIGQUERY:statistics:query:statement_type"
-_Value = TypeVar("_Value")
+# Scalar columns that pandas and Polars both represent, and the row that they return.
+SCALARS = """
+    42 AS value,
+    NUMERIC '123.456789012' AS decimal_value,
+    FROM_HEX('0001ff') AS binary_value,
+    DATE '2024-02-29' AS date_value,
+    TIME '23:59:58.123456' AS time_value,
+    DATETIME '2024-02-29 23:59:58.123456' AS datetime_value,
+    TIMESTAMP '2024-02-29 23:59:58.123456+00' AS timestamp_value
+"""
+SCALAR_ROW = {
+    "value": 42,
+    "decimal_value": Decimal("123.456789012"),
+    "binary_value": b"\x00\x01\xff",
+    "date_value": date(2024, 2, 29),
+    "time_value": datetime_time(23, 59, 58, 123456),
+    "datetime_value": datetime.fromisoformat("2024-02-29 23:59:58.123456"),
+    "timestamp_value": datetime(2024, 2, 29, 23, 59, 58, 123456, UTC),
+}
 
 
-def _identifier(value: str) -> str:
-    if not value or "`" in value:
-        raise ValueError(f"unsafe BigQuery identifier: {value!r}")
-    return f"`{value}`"
+def _connect(**options: Any) -> dbapi.Connection:
+    uri = f"bigquery:///{owned_datasets.project()}"
+    database = {**owned_datasets.backend_options(), driver.DatabaseOptions.DATASET_ID: owned_datasets.PRIMARY}
+    return dbapi.connect(uri, database, **options)
 
 
-def _uri(project: str) -> str:
-    return f"bigquery:///{project}"
-
-
-def _db_options(dataset: str | None = None) -> dict[str, str]:
-    options = owned_datasets.backend_options()
-    if dataset is not None:
-        options[driver.DatabaseOptions.DATASET_ID] = dataset
-    return options
-
-
-def _connect(project: str, dataset: str | None = None) -> dbapi.Connection:
-    return dbapi.connect(_uri(project), _db_options(dataset), autocommit=True)
-
-
-@pytest.fixture(scope="session")
-def bigquery_dataset(datasets: None) -> tuple[str, str]:  # noqa: F811
-    return owned_datasets.project(), owned_datasets.PRIMARY
-
-
-@contextlib.contextmanager
-def _low_level_connection(project: str, dataset: str) -> Iterator[adbc_driver_manager.AdbcConnection]:
-    with (
-        driver.connect(_uri(project), _db_options(dataset)) as database,
-        adbc_driver_manager.AdbcConnection(database) as connection,
-    ):
+@pytest.fixture
+def connection(datasets: None) -> Iterator[dbapi.Connection]:  # noqa: F811
+    with _connect(autocommit=True) as connection:
         yield connection
 
 
-@contextlib.contextmanager
-def _cursor(project: str, dataset: str) -> Iterator[dbapi.Cursor]:
-    with _connect(project, dataset) as connection, connection.cursor() as cursor:
+@pytest.fixture
+def cursor(connection: dbapi.Connection) -> Iterator[dbapi.Cursor]:
+    with connection.cursor() as cursor:
         yield cursor
 
 
-def _read_stream(stream: adbc_driver_manager.ArrowArrayStreamHandle) -> pa.Table:
-    return pa.RecordBatchReader.from_stream(stream).read_all()
-
-
-def _table_object(
-    connection: dbapi.Connection, project: str, dataset: str, table: str, **filters: Any
-) -> dict[str, Any] | None:
-    objects = connection.adbc_get_objects(
-        catalog_filter=project, db_schema_filter=dataset, table_name_filter=table, **filters
-    )
-    for catalog in objects.read_all().to_pylist():
-        for schema in catalog.get("catalog_db_schemas") or []:
-            if schema["db_schema_name"] != dataset:
-                continue
-            for candidate in schema.get("db_schema_tables") or []:
-                if candidate["table_name"] == table:
-                    return candidate
-    return None
-
-
-def _wait_for_metadata(call: Callable[[], _Value], predicate: Callable[[_Value], bool]) -> _Value:
-    deadline = time.monotonic() + _METADATA_TIMEOUT_SECONDS
-    value: _Value | None = None
-    last_error: Exception | None = None
-    while time.monotonic() < deadline:
-        try:
-            value = call()
-            if predicate(value):
-                return value
-        except Exception as error:  # noqa: BLE001 - retry transient metadata failures
-            last_error = error
-        time.sleep(1)
-    if last_error is not None:
-        raise AssertionError("BigQuery metadata did not propagate") from last_error
-    raise AssertionError(f"BigQuery metadata did not propagate; last value: {value!r}")
-
-
-def _wait_for_table(
-    connection: dbapi.Connection, project: str, dataset: str, table: str, depth: str = "tables"
-) -> dict[str, Any]:
-    return _wait_for_metadata(
-        lambda: _table_object(connection, project, dataset, table, depth=depth), lambda value: value is not None
-    )
-
-
-def test_select_through_low_level_and_dbapi(bigquery_dataset: tuple[str, str]) -> None:
-    project, dataset = bigquery_dataset
+def test_low_level_query() -> None:
     with (
-        _low_level_connection(project, dataset) as connection,
+        driver.connect(f"bigquery:///{owned_datasets.project()}", owned_datasets.backend_options()) as database,
+        adbc_driver_manager.AdbcConnection(database) as connection,
         adbc_driver_manager.AdbcStatement(connection) as statement,
     ):
         statement.set_sql_query("SELECT 1 AS answer")
-        stream, rows_affected = statement.execute_query()
-        table = _read_stream(stream)
-    # The query completed before execute returned, so its result's size is known.
-    assert rows_affected == 1
-    assert table.to_pylist() == [{"answer": 1}]
-
-    with _cursor(project, dataset) as cursor:
-        cursor.execute("SELECT 1 AS answer")
-        # PEP 249: rowcount is the number of rows the execute produced.
-        assert cursor.rowcount == 1
-        assert cursor.fetchone() == (1,)
-        assert cursor.fetchone() is None
+        stream, rows = statement.execute_query()
+        assert pa.RecordBatchReader.from_stream(stream).read_all().to_pylist() == [{"answer": 1}]
+        assert rows == 1
 
 
-def test_description_type_codes_match_pep249_type_objects(bigquery_dataset: tuple[str, str]) -> None:
-    project, dataset = bigquery_dataset
+def test_description_type_codes_match_pep249_type_objects(cursor: dbapi.Cursor) -> None:
     columns = {
         "string": ("'a'", dbapi.STRING),
         "json": ("JSON '{}'", dbapi.STRING),
@@ -149,338 +85,56 @@ def test_description_type_codes_match_pep249_type_objects(bigquery_dataset: tupl
         "datetime": ("DATETIME '2026-01-02 03:04:05'", dbapi.DATETIME),
         "timestamp": ("TIMESTAMP '2026-01-02 03:04:05+00'", dbapi.DATETIME),
     }
-    with _cursor(project, dataset) as cursor:
-        cursor.execute("SELECT " + ", ".join(f"{sql} AS {name}" for name, (sql, _) in columns.items()))
-        type_codes = {name: type_code for name, type_code, *_ in cursor.description}
+    cursor.execute("SELECT " + ", ".join(f"{sql} AS {name}" for name, (sql, _) in columns.items()))
+    type_codes = {name: type_code for name, type_code, *_ in cursor.description}
     assert [name for name, (_, type_object) in columns.items() if type_codes[name] != type_object] == []
 
 
-def test_rowcount_reports_result_size_and_dml_count(bigquery_dataset: tuple[str, str]) -> None:
-    project, dataset = bigquery_dataset
-    table = _identifier(f"rowcount_{secrets.token_hex(8)}")
-    with _cursor(project, dataset) as cursor:
-        # DDL reports no count, even when it runs a query.
-        cursor.execute(f"CREATE TABLE {table} AS SELECT x FROM UNNEST([1, 2, 3]) AS x")
-        assert cursor.rowcount == -1
-        cursor.execute(f"SELECT x FROM {table}")
-        assert cursor.rowcount == 3
-        assert len(cursor.fetchall()) == 3
-        cursor.execute(f"SELECT x FROM {table} WHERE x > 3")
-        assert cursor.rowcount == 0
-        # DML reports the rows it affected, not the table's size.
-        cursor.execute(f"UPDATE {table} SET x = x + 10 WHERE x = 1")
-        assert cursor.rowcount == 1
-        cursor.execute(f"DELETE FROM {table} WHERE x > 100")
-        assert cursor.rowcount == 0
+def test_rowcount_and_executemany(cursor: dbapi.Cursor) -> None:
+    # DDL reports no count.
+    cursor.execute("CREATE TABLE counted (value INT64)")
+    assert cursor.rowcount == -1
+    cursor.executemany("INSERT INTO counted VALUES (?)", [(3,), (1,), (2,)])
+    assert cursor.rowcount == 3
+    cursor.execute("UPDATE counted SET value = value + 10 WHERE value = 1")
+    assert cursor.rowcount == 1
+    cursor.execute("SELECT value FROM counted ORDER BY value")
+    assert cursor.rowcount == 3
+    assert cursor.fetchone() == (2,)
+    assert cursor.fetchall() == [(3,), (11,)]
 
 
-def test_go_compatible_host_uri_connects(bigquery_dataset: tuple[str, str]) -> None:
-    project, dataset = bigquery_dataset
-    uri = f"bigquery://bigquery.googleapis.com/{project}?DatasetId={dataset}"
-    with (
-        dbapi.connect(uri, _db_options(), autocommit=True) as connection,
-        connection.cursor() as cursor,
-    ):
-        cursor.execute("SELECT 1")
-        assert cursor.fetchone() == (1,)
+def test_scripts_return_the_result_of_their_last_statement(cursor: dbapi.Cursor) -> None:
+    cursor.execute("SELECT 1 AS first_value; SELECT 'foobar' AS second_value")
+    assert cursor.rowcount == 1
+    assert cursor.fetch_arrow_table().to_pylist() == [{"second_value": "foobar"}]
+
+    # A last statement without a result discards the earlier SELECT's.
+    cursor.execute("CREATE TEMP TABLE staging AS SELECT 1 AS id; SELECT * FROM staging; DROP TABLE staging;")
+    assert not cursor.description
+    assert cursor.rowcount == -1
+    assert cursor.fetch_arrow_table().num_rows == 0
 
 
-@pytest.mark.parametrize(
-    "option",
-    [
-        driver.DatabaseOptions.IMPERSONATION_DELEGATES,
-        driver.DatabaseOptions.IMPERSONATION_SCOPES,
-    ],
-)
-def test_empty_impersonation_lists_do_not_enable_impersonation(bigquery_dataset: tuple[str, str], option: str) -> None:
-    project, dataset = bigquery_dataset
-    with driver.connect(_uri(project), {**_db_options(dataset), option: ""}) as database:
-        for unset_option in (
-            option,
-            driver.DatabaseOptions.IMPERSONATION_LIFETIME,
-            driver.DatabaseOptions.IMPERSONATION_TARGET_PRINCIPAL,
-        ):
-            with pytest.raises(adbc_driver_manager.ProgrammingError) as error:
-                database.get_option(unset_option)
-            assert error.value.status_code == adbc_driver_manager.AdbcStatusCode.NOT_FOUND
-
-        with (
-            adbc_driver_manager.AdbcConnection(database) as connection,
-            adbc_driver_manager.AdbcStatement(connection) as statement,
-        ):
-            statement.set_sql_query("SELECT 1 AS value")
-            stream, _ = statement.execute_query()
-            assert _read_stream(stream).to_pylist() == [{"value": 1}]
+def test_arrow_fetching_and_parameter_binding(cursor: dbapi.Cursor) -> None:
+    cursor.execute("SELECT 'batch' AS kind")
+    assert cursor.fetch_record_batch().read_next_batch().to_pylist() == [{"kind": "batch"}]
+    cursor.execute("SELECT ? * 2 AS doubled", pa.record_batch([pa.array([7, 8])], names=[""]))
+    assert cursor.fetch_arrow_table().column("doubled").to_pylist() == [14, 16]
+    cursor.execute("SELECT @number AS number, @text AS text", {"number": 42, "text": "named"})
+    assert cursor.fetchone() == (42, "named")
 
 
-def test_arrow_fetching_and_parameter_binding(bigquery_dataset: tuple[str, str]) -> None:
-    project, dataset = bigquery_dataset
-    with _connect(project, dataset) as connection:
-        with connection.cursor() as cursor:
-            cursor.execute("SELECT 7 AS value UNION ALL SELECT 8 ORDER BY value")
-            assert cursor.fetch_arrow_table().to_pylist() == [{"value": 7}, {"value": 8}]
-
-            cursor.execute("SELECT 'batch' AS kind")
-            reader = cursor.fetch_record_batch()
-            assert reader.read_next_batch().to_pylist() == [{"kind": "batch"}]
-
-        positional = pa.record_batch([pa.array([7, 8])], names=[""])
-        with connection.cursor() as cursor:
-            cursor.execute("SELECT ? * 2 AS doubled", positional)
-            assert cursor.fetch_arrow_table().column("doubled").to_pylist() == [14, 16]
-
-        with connection.cursor() as cursor:
-            cursor.execute("SELECT @number AS number, @text AS text", {"number": 42, "text": "named"})
-            # One bound row has run in full when execute returns, so its count is known.
-            assert cursor.rowcount == 1
-            assert cursor.fetchone() == (42, "named")
-
-        with connection.cursor() as cursor:
-            cursor.executemany("CREATE TABLE multirow_values (value INT64)", None)
-            cursor.executemany("INSERT INTO multirow_values VALUES (?)", [(3,), (1,), (2,)])
-            assert cursor.rowcount == 3
-            cursor.execute("SELECT value FROM multirow_values ORDER BY value")
-            assert cursor.fetchall() == [(1,), (2,), (3,)]
+def test_bulk_ingest(cursor: dbapi.Cursor) -> None:
+    data = pa.table({"id": [1, 2, 3], "name": ["one", "two", None]})
+    options = {"catalog_name": owned_datasets.project(), "db_schema_name": owned_datasets.PRIMARY}
+    assert cursor.adbc_ingest("ingested", data, mode="create", **options) == 3
+    cursor.execute("SELECT id, name FROM ingested ORDER BY id")
+    assert cursor.fetch_arrow_table().to_pylist() == data.to_pylist()
 
 
-def test_parameter_bind_execution_shapes(bigquery_dataset: tuple[str, str]) -> None:
-    project, dataset = bigquery_dataset
-    parameter_schema = pa.schema([pa.field("", pa.int64(), nullable=False)])
-
-    def batch(values: list[int]) -> pa.RecordBatch:
-        return pa.RecordBatch.from_arrays([pa.array(values, type=pa.int64())], schema=parameter_schema)
-
-    def stream(*batches: pa.RecordBatch) -> pa.RecordBatchReader:
-        return pa.RecordBatchReader.from_batches(parameter_schema, batches)
-
-    def statement(sql: str, parameters: pa.RecordBatch | pa.RecordBatchReader) -> adbc_driver_manager.AdbcStatement:
-        result = adbc_driver_manager.AdbcStatement(connection)
-        result.set_sql_query(sql)
-        if isinstance(parameters, pa.RecordBatch):
-            result.bind(parameters)
-        else:
-            result.bind_stream(parameters)
-        return result
-
-    with _low_level_connection(project, dataset) as connection:
-        with statement("SELECT ? AS value", stream(batch([7]), batch([8, 9]))) as query:
-            results, rows_affected = query.execute_query()
-            result = _read_stream(results)
-        # Later parameter rows run while the stream is drained, so the total is unknown.
-        assert rows_affected == -1
-        assert result.column("value").to_pylist() == [7, 8, 9]
-
-        empty_inputs = [
-            ("batch", batch([])),
-            ("empty stream", stream()),
-            ("stream with empty batch", stream(batch([]))),
-        ]
-        for input_name, parameters in empty_inputs:
-            with statement("SELECT ? AS value", parameters) as query:
-                results, rows_affected = query.execute_query()
-                result = _read_stream(results)
-            # Nothing executed, so the count is known.
-            assert rows_affected == 0, input_name
-            assert result.num_rows == 0, input_name
-            assert result.schema.names == ["value"], input_name
-            assert result.schema.field("value").type == pa.int64(), input_name
-
-        table_name = "bind_execution_shapes"
-        with adbc_driver_manager.AdbcStatement(connection) as create:
-            create.set_sql_query(f"CREATE TABLE {_identifier(table_name)} (value INT64)")
-            assert create.execute_update() == -1
-
-        inserts = [
-            ("batch", batch([1, 2]), 2),
-            ("stream", stream(batch([3]), batch([4, 5])), 3),
-            ("empty stream", stream(), 0),
-        ]
-        for input_name, parameters, expected_rows in inserts:
-            with statement(f"INSERT INTO {_identifier(table_name)} VALUES (?)", parameters) as insert:
-                assert insert.execute_update() == expected_rows, input_name
-
-        with adbc_driver_manager.AdbcStatement(connection) as query:
-            query.set_sql_query(f"SELECT value FROM {_identifier(table_name)} ORDER BY value")
-            result = _read_stream(query.execute_query()[0])
-        assert result.column("value").to_pylist() == [1, 2, 3, 4, 5]
-
-
-def test_dry_run_reports_schema_without_query_id(bigquery_dataset: tuple[str, str]) -> None:
-    project, dataset = bigquery_dataset
-    with _cursor(project, dataset) as cursor:
-        cursor.adbc_statement.set_options(**{driver.StatementOptions.QUERY_DRY_RUN: True})
-        cursor.execute("SELECT 1 AS a, 'foobar' AS b")
-        assert [description[0] for description in cursor.description] == ["a", "b"]
-        # A dry run executes nothing, so it has no count.
-        assert cursor.rowcount == -1
-        # PEP 249 fixes the shape of a description entry at seven items.
-        assert all(len(description) == 7 for description in cursor.description)
-
-        cursor.execute("SELECT ? AS a, 'foobar' AS b", pa.record_batch([pa.array([1, 2])], names=[""]))
-        assert [description[0] for description in cursor.description] == ["a", "b"]
-
-        result = cursor.fetch_arrow_table()
-        assert result.num_rows == 0
-        assert result.schema.metadata[_STATEMENT_TYPE_KEY] == b"SELECT"
-        assert _QUERY_ID_KEY not in result.schema.metadata
-
-
-def test_script_without_results_returns_empty_arrow_result(bigquery_dataset: tuple[str, str]) -> None:
-    project, dataset = bigquery_dataset
-    table_name = f"script_no_results_{secrets.token_hex(8)}"
-    with _cursor(project, dataset) as cursor:
-        cursor.execute(f"CREATE TABLE {_identifier(table_name)} (idx INT64, val INT64)")
-        # The MERGE and DROP discard the standalone SELECT's result, though its child job still
-        # names a result table, which is what Go's SDK falls back to reading.
-        cursor.execute(
-            f"""
-                CREATE TEMP TABLE staging AS SELECT 1 AS idx, 2 AS val;
-                SELECT * FROM staging;
-                MERGE INTO {_identifier(table_name)} AS destination
-                USING (SELECT * FROM staging) AS source
-                ON destination.idx = source.idx
-                WHEN MATCHED THEN
-                    UPDATE SET val = source.val
-                WHEN NOT MATCHED THEN
-                    INSERT (idx, val) VALUES (source.idx, source.val);
-                DROP TABLE IF EXISTS staging;
-            """
-        )
-        assert not cursor.description
-        # A script ending in neither a query nor DML reports no count.
-        assert cursor.rowcount == -1
-        result = cursor.fetch_arrow_table()
-        assert result.num_rows == 0
-        assert result.schema.metadata[_STATEMENT_TYPE_KEY] == b"SCRIPT"
-
-        cursor.execute(f"SELECT val FROM {_identifier(table_name)} WHERE idx = 1")
-        assert cursor.fetchone() == (2,)
-
-
-def test_script_with_results_returns_one_result_set(bigquery_dataset: tuple[str, str]) -> None:
-    project, dataset = bigquery_dataset
-    with _cursor(project, dataset) as cursor:
-        cursor.execute("SELECT 1 AS first_value; SELECT 'foobar' AS second_value")
-        # A script counts its final result.
-        assert cursor.rowcount == 1
-        result = cursor.fetch_arrow_table()
-
-    assert result.num_rows == 1
-    assert result.column_names == ["second_value"]
-    assert result.column("second_value").to_pylist() == ["foobar"]
-    assert result.schema.metadata[_STATEMENT_TYPE_KEY] == b"SCRIPT"
-
-
-def test_query_id_metadata_is_present_and_unique(bigquery_dataset: tuple[str, str]) -> None:
-    project, dataset = bigquery_dataset
-    query_ids = []
-    with _cursor(project, dataset) as cursor:
-        for sql, parameters in (("SELECT 1 AS value", None), ("SELECT 1 AS value", None), ("SELECT ? AS value", (1,))):
-            cursor.execute(sql, parameters)
-            query_ids.append(cursor.fetch_arrow_table().schema.metadata[_QUERY_ID_KEY])
-    assert all(query_ids)
-    assert len(set(query_ids)) == 3
-
-
-def test_bulk_ingest_and_metadata(bigquery_dataset: tuple[str, str]) -> None:
-    project, dataset = bigquery_dataset
-    table_name = "ingested_values"
-    data = pa.table(
-        {"id": pa.array([1, 2, 3], type=pa.int64()), "name": pa.array(["one", "two", None], type=pa.string())}
-    )
-
-    with _connect(project, dataset) as connection:
-        with connection.cursor() as cursor:
-            assert (
-                cursor.adbc_ingest(table_name, data, mode="create", catalog_name=project, db_schema_name=dataset) == 3
-            )
-            cursor.execute(f"SELECT id, name FROM {_identifier(table_name)} ORDER BY id")
-            assert cursor.fetch_arrow_table().to_pylist() == data.to_pylist()
-
-        info = connection.adbc_get_info()
-        assert info["driver_name"] == "bigquery-adbc"
-        assert info["driver_version"]
-        assert info["vendor_name"] == "Google BigQuery"
-
-        schema = _wait_for_metadata(
-            lambda: connection.adbc_get_table_schema(table_name, catalog_filter=project, db_schema_filter=dataset),
-            lambda value: value.names == ["id", "name"],
-        )
-        assert schema.field("id").type == pa.int64()
-        assert schema.field("name").type == pa.string()
-
-        metadata = _wait_for_table(connection, project, dataset, table_name, depth="all")
-        common = {
-            "xdbc_nullable": 1,
-            "xdbc_is_nullable": "YES",
-            "xdbc_is_autoincrement": False,
-            "xdbc_is_generatedcolumn": False,
-        }
-        assert [
-            {key: column[key] for key in ("column_name", "xdbc_type_name", *common)}
-            for column in metadata["table_columns"]
-        ] == [
-            {"column_name": "id", "xdbc_type_name": "INT64", **common},
-            {"column_name": "name", "xdbc_type_name": "STRING", **common},
-        ]
-
-        def filtered_type(table_types: list[str]) -> str | None:
-            table = _table_object(
-                connection, project, dataset, table_name, depth="tables", table_types_filter=table_types
-            )
-            return None if table is None else table["table_type"]
-
-        assert filtered_type(["VIEW"]) is None
-        assert filtered_type(["TABLE"]) == "TABLE"
-        assert filtered_type(["TABLE", "VIEW"]) == "TABLE"
-        # INFORMATION_SCHEMA.TABLES's name for a table.
-        assert filtered_type(["BASE TABLE"]) == "TABLE"
-
-        statistics = _wait_for_metadata(
-            lambda: (
-                connection.adbc_get_statistics(
-                    catalog_filter=project, db_schema_filter=dataset, table_name_filter=table_name, approximate=True
-                )
-                .read_all()
-                .to_pylist()
-            ),
-            bool,
-        )
-        assert statistics[0]["catalog_name"] == project
-
-
-def test_current_catalog_and_schema_changes(bigquery_dataset: tuple[str, str]) -> None:
-    project, dataset = bigquery_dataset
-    with _connect(project, dataset) as connection:
-        assert connection.adbc_current_catalog == project
-        assert connection.adbc_current_db_schema == dataset
-
-        # A cursor keeps one statement, so one opened before the change must still see it.
-        with connection.cursor() as cursor:
-            connection.adbc_current_catalog = "bigquery-public-data"
-            connection.adbc_current_db_schema = "utility_us"
-            with pytest.raises(adbc_driver_manager.Error) as excinfo:
-                connection.adbc_current_catalog = "thiscatalogdoesnotexist"
-            assert excinfo.value.status_code == adbc_driver_manager.AdbcStatusCode.NOT_FOUND
-            assert connection.adbc_current_catalog == "bigquery-public-data"
-            cursor.execute("SELECT COUNT(*) FROM country_code_iso")
-            assert cursor.fetchone()[0] == 278
-
-        connection.adbc_current_catalog = project
-        connection.adbc_current_db_schema = dataset
-        assert connection.adbc_current_catalog == project
-        assert connection.adbc_current_db_schema == dataset
-
-        # The empty string clears the catalog, so names resolve in the billing project, which
-        # is then the current catalog.
-        connection.adbc_current_catalog = ""
-        assert connection.adbc_current_catalog == project
-        assert connection.adbc_current_db_schema == dataset
-
-
-def test_commit_and_rollback(bigquery_dataset: tuple[str, str]) -> None:
-    project, dataset = bigquery_dataset
-    connection = dbapi.connect(_uri(project), _db_options(dataset), autocommit=False)
+def test_commit_and_rollback(datasets: None) -> None:  # noqa: F811
+    connection = _connect()
     try:
         with connection.cursor() as cursor:
             cursor.executemany("CREATE TEMP TABLE transaction_values (value INT64)", None)
@@ -500,299 +154,112 @@ def test_commit_and_rollback(bigquery_dataset: tuple[str, str]) -> None:
         connection.close()
 
 
-def test_partitioned_execution(bigquery_dataset: tuple[str, str]) -> None:
-    project, dataset = bigquery_dataset
-    parameters = pa.record_batch([pa.array([7, 8])], names=[""])
-    with _connect(project, dataset) as connection:
-        with connection.cursor() as cursor:
-            partitions, schema = cursor.adbc_execute_partitions("SELECT ? AS value", parameters)
-        assert schema.field("value").type == pa.int64()
-        assert len(partitions) == 2
-
-        values = []
-        for partition in partitions:
-            with connection.cursor() as cursor:
-                cursor.adbc_read_partition(partition)
-                values.append(cursor.fetchone()[0])
-                assert cursor.fetchone() is None
-        assert values == [7, 8]
-
-
-def test_driver_manager_fetch_frame_helpers(bigquery_dataset: tuple[str, str]) -> None:
-    import pandas
-    import polars
-
-    project, dataset = bigquery_dataset
-    with _cursor(project, dataset) as cursor:
-        cursor.execute("SELECT 1 AS value")
-        frame = cursor.fetch_df()
-        assert isinstance(frame, pandas.DataFrame)
-        assert frame.to_dict(orient="records") == [{"value": 1}]
-
-        cursor.execute("SELECT 2 AS value")
-        frame = cursor.fetch_polars()
-        assert isinstance(frame, polars.DataFrame)
-        assert frame.to_dicts() == [{"value": 2}]
-
-
-def test_pandas_read_sql(bigquery_dataset: tuple[str, str]) -> None:
+def test_pandas_read_sql(connection: dbapi.Connection, cursor: dbapi.Cursor) -> None:
     import pandas
 
-    project, dataset = bigquery_dataset
-    with _connect(project, dataset) as connection:
-        frame = pandas.read_sql(
-            """
-                SELECT
-                    42 AS value,
-                    NUMERIC '123.456789012' AS decimal_value,
-                    BIGNUMERIC '1.00000000000000000000000000000000000001'
-                        AS big_decimal_value,
-                    FROM_HEX('0001ff') AS binary_value,
-                    DATE '2024-02-29' AS date_value,
-                    TIME '23:59:58.123456' AS time_value,
-                    DATETIME '2024-02-29 23:59:58.123456' AS datetime_value,
-                    TIMESTAMP '2024-02-29 23:59:58.123456+00' AS timestamp_value,
-                    CAST(NULL AS STRING) AS optional_text
-            """,
-            connection,
-            dtype_backend="pyarrow",
-        )
-        empty_frame = pandas.read_sql(
-            """
-                SELECT
-                    CAST(NULL AS INT64) AS value,
-                    CAST(NULL AS NUMERIC) AS decimal_value,
-                    CAST(NULL AS BIGNUMERIC) AS big_decimal_value,
-                    CAST(NULL AS BYTES) AS binary_value,
-                    CAST(NULL AS DATE) AS date_value,
-                    CAST(NULL AS TIME) AS time_value,
-                    CAST(NULL AS DATETIME) AS datetime_value,
-                    CAST(NULL AS TIMESTAMP) AS timestamp_value
-                FROM UNNEST([0])
-                WHERE FALSE
-            """,
-            connection,
-            dtype_backend="pyarrow",
-        )
-
-        with connection.cursor() as cursor:
-            cursor.execute("SELECT 1")
-            assert cursor.fetchone() == (1,)
-
-    assert frame.drop(columns="optional_text").iloc[0].to_dict() == {
-        "value": 42,
-        "decimal_value": Decimal("123.456789012"),
-        "big_decimal_value": Decimal("1.00000000000000000000000000000000000001"),
-        "binary_value": b"\x00\x01\xff",
-        "date_value": date(2024, 2, 29),
-        "time_value": datetime_time(23, 59, 58, 123456),
-        "datetime_value": datetime.fromisoformat("2024-02-29 23:59:58.123456"),
-        "timestamp_value": datetime(2024, 2, 29, 23, 59, 58, 123456, UTC),
-    }
+    frame = pandas.read_sql(
+        f"""SELECT {SCALARS}, BIGNUMERIC '1.00000000000000000000000000000000000001' AS big_decimal_value,
+            CAST(NULL AS STRING) AS optional_text""",
+        connection,
+        dtype_backend="pyarrow",
+    )
     assert pandas.isna(frame.at[0, "optional_text"])
+    assert frame.drop(columns="optional_text").iloc[0].to_dict() == {
+        **SCALAR_ROW,
+        "big_decimal_value": Decimal("1.00000000000000000000000000000000000001"),
+    }
+    assert {name: dtype.pyarrow_dtype for name, dtype in frame.dtypes.items()} == {
+        "value": pa.int64(),
+        "decimal_value": pa.decimal128(38, 9),
+        "binary_value": pa.binary(),
+        "date_value": pa.date32(),
+        "time_value": pa.time64("us"),
+        "datetime_value": pa.timestamp("us"),
+        "timestamp_value": pa.timestamp("us", "UTC"),
+        "big_decimal_value": pa.decimal256(76, 38),
+        "optional_text": pa.string(),
+    }
 
-    def arrow_types(result: pandas.DataFrame) -> list[tuple[str, pa.DataType]]:
-        return [(name, dtype.pyarrow_dtype) for name, dtype in result.dtypes.items()]
-
-    assert arrow_types(frame) == [
-        ("value", pa.int64()),
-        ("decimal_value", pa.decimal128(38, 9)),
-        ("big_decimal_value", pa.decimal256(76, 38)),
-        ("binary_value", pa.binary()),
-        ("date_value", pa.date32()),
-        ("time_value", pa.time64("us")),
-        ("datetime_value", pa.timestamp("us")),
-        ("timestamp_value", pa.timestamp("us", "UTC")),
-        ("optional_text", pa.string()),
-    ]
-    # An empty result has the same columns and types, from its schema alone.
-    assert empty_frame.empty
-    assert arrow_types(empty_frame) == arrow_types(frame)[:-1]
+    cursor.execute("SELECT 1 AS value")
+    assert cursor.fetch_df().to_dict(orient="records") == [{"value": 1}]
 
 
-def test_pandas_to_sql(bigquery_dataset: tuple[str, str]) -> None:
+def test_pandas_to_sql(connection: dbapi.Connection, cursor: dbapi.Cursor) -> None:
     import pandas
 
-    project, dataset = bigquery_dataset
-    table_name = "pandas_to_sql_values"
-    first = pandas.DataFrame(
+    frame = pandas.DataFrame(
         {
-            "id": pandas.array([2, 1], dtype="int64[pyarrow]"),
-            "name": pandas.array(["two", "one"], dtype="string[pyarrow]"),
-            "exact": pandas.array(
-                [Decimal("2.5"), Decimal("1.25")],
-                dtype=pandas.ArrowDtype(pa.decimal128(38, 9)),
-            ),
-            "payload": pandas.array([b"\x02", b"\x01"], dtype=pandas.ArrowDtype(pa.binary())),
-        }
-    )
-    empty = first.iloc[:0]
-    second = pandas.DataFrame(
-        {
-            "id": pandas.array([3], dtype="int64[pyarrow]"),
-            "name": pandas.array([None], dtype="string[pyarrow]"),
-            "exact": pandas.array([None], dtype=pandas.ArrowDtype(pa.decimal128(38, 9))),
-            "payload": pandas.array([None], dtype=pandas.ArrowDtype(pa.binary())),
+            "id": pandas.array([2, 1, 3], dtype="int64[pyarrow]"),
+            "name": pandas.array(["two", "one", None], dtype="string[pyarrow]"),
+            "exact": pandas.array([Decimal("2.5"), Decimal("1.25"), None], pandas.ArrowDtype(pa.decimal128(38, 9))),
+            "payload": pandas.array([b"\x02", b"\x01", None], pandas.ArrowDtype(pa.binary())),
         }
     )
 
-    with _connect(project, dataset) as connection:
+    def to_sql(rows: pandas.DataFrame, if_exists: str) -> int | None:
+        return rows.to_sql("pandas_values", connection, schema=owned_datasets.PRIMARY, if_exists=if_exists, index=False)
 
-        def to_sql(frame: pandas.DataFrame, if_exists: str) -> int | None:
-            return frame.to_sql(table_name, connection, schema=dataset, if_exists=if_exists, index=False)
+    # An empty frame creates the table from its schema.
+    assert to_sql(frame.iloc[:0], "fail") == 0
+    with pytest.raises(ValueError, match="Table 'pandas_values' already"):
+        to_sql(frame, "fail")
+    assert to_sql(frame, "append") == 3
 
-        assert to_sql(empty, "fail") == 0
-        _wait_for_table(connection, project, dataset, table_name)
-        with pytest.raises(ValueError, match=r"Table 'pandas_to_sql_values' already"):
-            to_sql(first.head(1), "fail")
-        assert to_sql(first, "append") == 2
-        assert to_sql(second, "append") == 1
-
-    with _cursor(project, dataset) as cursor:
-        cursor.execute(f"SELECT id, name, exact, payload FROM {_identifier(table_name)} ORDER BY id")
-        assert cursor.fetchall() == [
-            (1, "one", Decimal("1.25"), b"\x01"),
-            (2, "two", Decimal("2.5"), b"\x02"),
-            (3, None, None, None),
-        ]
+    cursor.execute("SELECT id, name, exact, payload FROM pandas_values ORDER BY id")
+    assert cursor.fetchall() == [
+        (1, "one", Decimal("1.25"), b"\x01"),
+        (2, "two", Decimal("2.5"), b"\x02"),
+        (3, None, None, None),
+    ]
 
 
-def test_polars_read_database(bigquery_dataset: tuple[str, str]) -> None:
+def test_polars_read_database(connection: dbapi.Connection) -> None:
     import polars
 
-    project, dataset = bigquery_dataset
-    with _connect(project, dataset) as connection:
-        frame = polars.read_database(
-            """
-                SELECT
-                    @value AS value,
-                    ['alpha', 'beta'] AS tags,
-                    STRUCT(TRUE AS enabled, 3 AS count) AS metadata,
-                    NUMERIC '12.34' AS decimal_value,
-                    FROM_HEX('0001ff') AS binary_value,
-                    DATE '2024-02-29' AS date_value,
-                    TIME '23:59:58.123456' AS time_value,
-                    DATETIME '2024-02-29 23:59:58.123456' AS datetime_value,
-                    TIMESTAMP '2024-02-29 23:59:58.123456+00' AS timestamp_value
-            """,
-            connection,
-            execute_options={"parameters": {"value": 42}},
-        )
-        empty_frame = polars.read_database(
-            """
-                SELECT
-                    CAST(NULL AS INT64) AS value,
-                    CAST(NULL AS NUMERIC) AS decimal_value,
-                    CAST(NULL AS BYTES) AS binary_value,
-                    CAST(NULL AS DATE) AS date_value,
-                    CAST(NULL AS TIME) AS time_value,
-                    CAST(NULL AS DATETIME) AS datetime_value,
-                    CAST(NULL AS TIMESTAMP) AS timestamp_value
-                FROM UNNEST([0])
-                WHERE FALSE
-            """,
-            connection,
-        )
-
-        with connection.cursor() as cursor:
-            cursor.execute("SELECT 1")
-            assert cursor.fetchone() == (1,)
-
-    assert frame.to_dicts() == [
-        {
-            "value": 42,
-            "tags": ["alpha", "beta"],
-            "metadata": {"enabled": True, "count": 3},
-            "decimal_value": Decimal("12.340000000"),
-            "binary_value": b"\x00\x01\xff",
-            "date_value": date(2024, 2, 29),
-            "time_value": datetime_time(23, 59, 58, 123456),
-            "datetime_value": datetime.fromisoformat("2024-02-29 23:59:58.123456"),
-            "timestamp_value": datetime(2024, 2, 29, 23, 59, 58, 123456, UTC),
-        }
-    ]
+    frame = polars.read_database(
+        f"""SELECT {SCALARS}, @parameter AS parameter, ['alpha', 'beta'] AS tags,
+            STRUCT(TRUE AS enabled, 3 AS count) AS metadata""",
+        connection,
+        execute_options={"parameters": {"parameter": 7}},
+    )
+    nested = {"parameter": 7, "tags": ["alpha", "beta"], "metadata": {"enabled": True, "count": 3}}
+    assert frame.to_dicts() == [SCALAR_ROW | nested]
     assert frame.schema == {
         "value": polars.Int64,
-        "tags": polars.List(polars.String),
-        "metadata": polars.Struct({"enabled": polars.Boolean, "count": polars.Int64}),
         "decimal_value": polars.Decimal(38, 9),
         "binary_value": polars.Binary,
         "date_value": polars.Date,
         "time_value": polars.Time,
         "datetime_value": polars.Datetime("us"),
         "timestamp_value": polars.Datetime("us", "UTC"),
-    }
-    # An empty result has the same types, from its schema alone.
-    assert empty_frame.is_empty()
-    assert empty_frame.schema == {
-        name: type_ for name, type_ in frame.schema.items() if name not in {"tags", "metadata"}
+        "parameter": polars.Int64,
+        "tags": polars.List(polars.String),
+        "metadata": polars.Struct({"enabled": polars.Boolean, "count": polars.Int64}),
     }
 
-
-def test_polars_read_database_batches(bigquery_dataset: tuple[str, str]) -> None:
-    import polars
-
-    project, dataset = bigquery_dataset
-    with _connect(project, dataset) as connection:
-        batches = list(
-            polars.read_database(
-                """
-                    SELECT value
-                    FROM UNNEST(GENERATE_ARRAY(0, 256)) AS value
-                    ORDER BY value
-                """,
-                connection,
-                iter_batches=True,
-                batch_size=4,
-            )
-        )
-
-        with connection.cursor() as cursor:
-            cursor.execute("SELECT 1")
-            assert cursor.fetchone() == (1,)
-
-    assert batches
-    assert all(isinstance(batch, polars.DataFrame) for batch in batches)
-    assert all(batch.schema == {"value": polars.Int64} for batch in batches)
+    sql = "SELECT value FROM UNNEST(GENERATE_ARRAY(0, 256)) AS value ORDER BY value"
+    batches = polars.read_database(sql, connection, iter_batches=True, batch_size=4)
     assert polars.concat(batches).get_column("value").to_list() == list(range(257))
 
 
-def test_polars_write_database(bigquery_dataset: tuple[str, str]) -> None:
+def test_polars_write_database(connection: dbapi.Connection, cursor: dbapi.Cursor) -> None:
     import polars
 
-    project, dataset = bigquery_dataset
-    table_name = "polars_write_database_values"
-    append_missing_table_name = "polars_append_missing_values"
-    schema = {"id": polars.Int64, "name": polars.String}
-    first = polars.DataFrame({"id": [2, 1], "name": ["two", "one"]}, schema=schema)
-    second = polars.DataFrame({"id": [3], "name": [None]}, schema=schema)
-    empty_replacement = polars.DataFrame(schema={"replacement_id": polars.Int64, "payload": polars.Binary})
+    frame = polars.DataFrame({"id": [2, 1, 3], "name": ["two", "one", None]})
+    table = f"{owned_datasets.project()}.{owned_datasets.PRIMARY}.polars_values"
 
-    def write(frame: polars.DataFrame, connection: dbapi.Connection, mode: str, table: str = table_name) -> int:
-        return frame.write_database(f"{project}.{dataset}.{table}", connection, if_table_exists=mode, engine="adbc")
+    def write(rows: polars.DataFrame, mode: str) -> int:
+        return rows.write_database(table, connection, if_table_exists=mode, engine="adbc")
 
-    with _connect(project, dataset) as connection:
-        assert write(first.head(1), connection, "append", append_missing_table_name) == 1
-        _wait_for_table(connection, project, dataset, append_missing_table_name)
-        assert write(first, connection, "fail") == 2
-        _wait_for_table(connection, project, dataset, table_name)
-        with pytest.raises(adbc_driver_manager.Error) as error:
-            write(first.head(1), connection, "fail")
-        assert error.value.status_code == adbc_driver_manager.AdbcStatusCode.ALREADY_EXISTS
-        assert write(second, connection, "append") == 1
+    # Appending creates a missing table.
+    assert write(frame.head(1), "append") == 1
+    assert write(frame.tail(2), "append") == 2
+    with pytest.raises(adbc_driver_manager.Error) as error:
+        write(frame, "fail")
+    assert error.value.status_code == adbc_driver_manager.AdbcStatusCode.ALREADY_EXISTS
+    cursor.execute("SELECT id, name FROM polars_values ORDER BY id")
+    assert cursor.fetchall() == [(1, "one"), (2, "two"), (3, None)]
 
-    with _connect(project, dataset) as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(f"SELECT id, name FROM {_identifier(table_name)} ORDER BY id")
-            assert cursor.fetchall() == [(1, "one"), (2, "two"), (3, None)]
-
-            cursor.execute(f"SELECT id, name FROM {_identifier(append_missing_table_name)}")
-            assert cursor.fetchall() == [(2, "two")]
-
-        assert write(empty_replacement, connection, "replace") == 0
-
-        with connection.cursor() as cursor:
-            cursor.execute(f"SELECT replacement_id, payload FROM {_identifier(table_name)}")
-            assert cursor.fetchall() == []
-            cursor.execute("SELECT 1")
-            assert cursor.fetchone() == (1,)
+    assert write(polars.DataFrame(schema={"replacement": polars.Binary}), "replace") == 0
+    cursor.execute("SELECT replacement FROM polars_values")
+    assert cursor.fetchall() == []

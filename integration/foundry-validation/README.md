@@ -26,5 +26,5 @@ uv run --directory integration/foundry-validation --locked pytest --show-queries
 [bigquery.py](tests/bigquery.py) declares what the driver supports, and [queries](queries/bigquery)
 replaces upstream's queries with GoogleSQL or gives the reason to skip one. A test that skips for
 another reason [fails](tests/conftest.py). BigQuery lacks some output types, CHECK and UNIQUE
-constraints, and temporary ingest tables. The [Python suite](../../python/tests/test_bigquery.py)
+constraints, and temporary ingest tables. A [Rust live test](../../tests/bigquery/connection.rs)
 covers switching projects.
