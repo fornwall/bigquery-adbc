@@ -91,18 +91,11 @@ unsafe indexing.
 The cases are `wide/convert` and `deep/decode-lz4`. With `"z"`, they take 1.6 ms and 0.06 ms of CPU
 time for a batch. To build another level, set `CARGO_PROFILE_RELEASE_OPT_LEVEL`.
 
-Only `arrow-data`, which validates decoded Arrow IPC, always uses `"s"`. That adds 46,592 bytes:
-
-| Arrow IPC | Cycles with `arrow-data` at `"s"` instead of `"z"` |
-| --- | ---: |
-| Scalar columns | 45% (35% to 51%) |
-| Nested columns | 32% (22% to 53%) |
-| Nested columns with LZ4 | 64% (63% to 74%) |
-
-Levels 1, 2 and 3 make `arrow-data` larger still. The other hot crates did not gain from a level of
-their own, when tried on commit `b239b019`. `lz4_flex` compiles to the same inner loop. `serde_json`
-is no faster at `"s"` and slower at `3`, as much of it is generic code that is compiled with the
-driver.
+No crate has a level of its own. `arrow-data` at `"s"` would add 45,888 bytes, and only validate the
+data of an ingest faster: 1,024 rows of a number and a string take 66,000 instructions instead of
+115,000. The other hot crates did not gain when tried on commit `b239b019`. `lz4_flex` compiles to
+the same inner loop. `serde_json` is no faster at `"s"` and slower at `3`, as much of it is generic
+code that is compiled with the driver.
 
 ## Choices in the code
 
