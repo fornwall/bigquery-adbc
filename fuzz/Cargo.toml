@@ -18,6 +18,8 @@ arrow-array = "60.2.0"
 arrow-buffer = "60.2.0"
 arrow-schema = "60.2.0"
 libfuzzer-sys = "0.4.13"
+serde = "1.0.230"
+serde_json = "1.0.157"
 
 [dependencies.bigquery-adbc]
 path = ".."
@@ -48,6 +50,13 @@ bench = false
 [[bin]]
 name = "ipc_lz4"
 path = "fuzz_targets/ipc_lz4.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rest_messages"
+path = "fuzz_targets/rest_messages.rs"
 test = false
 doc = false
 bench = false

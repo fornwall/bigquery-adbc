@@ -196,6 +196,8 @@ dependencies = [
  "arrow-schema",
  "bigquery-adbc",
  "libfuzzer-sys",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

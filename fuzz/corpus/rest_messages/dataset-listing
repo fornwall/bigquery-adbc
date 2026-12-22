@@ -1,0 +1,1 @@
+{"datasets":[{"datasetReference":{"datasetId":"d"},"location":"EU","etag":"e","access":[{"role":"READER","view":{"projectId":"p","datasetId":"d","tableId":"t"}}]}],"nextPageToken":"n"}

@@ -7,13 +7,14 @@ use std::sync::Arc;
 use super::ExecutionProgress;
 use super::execute::Execution;
 use super::request::{QueryPlan, ResultMode};
-use super::response::{QueryResponse, decode_response};
+use super::response::{JobResponse, QueryResponse, decode_response};
 use super::{ExecutionContext, StatementQueryOptions, result_reader};
 use crate::cancellation::{Cancellation, Operation, operation_reader};
 use crate::clients::ClientState;
 use crate::config::DatabaseConfig;
 use crate::connection::Namespace;
 use crate::identifiers::ProjectIdentifier;
+use crate::rest::json::decode_message;
 use crate::rest::retry::Timing;
 
 /// A query submission with dbt-style labels and a configurable SQL length.
@@ -168,4 +169,10 @@ impl QueryResultFixture {
             .collect::<Result<_, _>>()
             .expect("the benchmark rows convert")
     }
+}
+
+/// Decodes `body` as the answer to a query and as its job. Returns whether it is the job.
+pub(crate) fn decode_job(body: &[u8]) -> bool {
+    let _ = QueryResponse::decode(body, "the answer").and_then(|answer| answer.described_schema());
+    decode_message::<JobResponse>(body, "the job").is_ok()
 }

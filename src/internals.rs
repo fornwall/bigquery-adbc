@@ -10,6 +10,8 @@ use arrow_schema::{ArrowError, SchemaRef};
 use crate::arrow_ipc_bigquery::{decompress_buffer, reader, writer};
 use crate::cancellation::CancelFlag;
 use crate::rest::json::decode_message;
+use crate::rest::metadata::{DatasetPage, Table, TablePage};
+use crate::rest::rejection::service_error;
 use crate::rows::{RestRows, read_rows, rest_rows_to_record_batch};
 use crate::types::schema::convert_schema;
 
@@ -59,6 +61,20 @@ pub fn rest_convert_rows(rows: &DecodedRows, schema: &SchemaRef) -> Result<Vec<R
         batch
     };
     rows.0.iter().map(convert).collect()
+}
+
+/// Decodes an answer of the REST API as every message about tables, datasets, jobs and refusals.
+/// Returns whether it is one of the first three.
+pub fn rest_decode_messages(body: &[u8]) -> bool {
+    let _ = service_error("", reqwest::StatusCode::BAD_REQUEST, body);
+    let table = decode_message::<Table>(body, "the table");
+    if let Some(schema) = table.as_ref().ok().and_then(|table| table.schema.as_ref()) {
+        let _ = convert_schema(schema);
+    }
+    table.is_ok()
+        | decode_message::<TablePage>(body, "the tables").is_ok()
+        | decode_message::<DatasetPage>(body, "the datasets").is_ok()
+        | crate::query::benchmark::decode_job(body)
 }
 
 /// Normalizes a batch to the `schema` of an ingest.
