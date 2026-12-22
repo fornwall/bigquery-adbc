@@ -15,7 +15,7 @@ use crate::config::external_account::ExternalAccountConfig;
 use crate::config::secret::Secret;
 use crate::error::invalid_argument;
 use crate::identifiers::ProjectIdentifier;
-use crate::options::{AuthenticationType, BigQueryDatabaseOption, CredentialsType, or_list};
+use crate::options::{AuthenticationType, BigQueryDatabaseOption, CredentialsType, quoted_list};
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct UserAuthenticationConfig {
@@ -201,13 +201,12 @@ impl DatabaseConfig {
             (impersonation.lifetime.is_some(), O::ImpersonationLifetime, ANY),
         ] {
             if set && !readers.contains(&self.authentication_type) {
-                let readers: Vec<String> = readers.iter().map(|value| format!("{:?}", value.as_str())).collect();
                 return Err(invalid_argument(format!(
                     "BigQuery option {} is set but has no effect with bigquery.auth_type {:?}; unset it, or set {} to {}",
                     name_in_options_and_uri(option),
                     self.authentication_type.as_str(),
                     name_in_options_and_uri(O::AuthenticationType),
-                    or_list(&readers),
+                    quoted_list(readers.iter().map(|value| value.as_str())),
                 )));
             }
         }

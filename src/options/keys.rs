@@ -1,11 +1,18 @@
-//! The BigQuery-specific option keys.
+//! Every option, with its type, aliases and documentation.
 //!
 //! The `adbc.bigquery.sql.` aliases are the older names the Go BigQuery driver and dbt send. The
 //! documentation here is also that of the Python enums, so it is plain text without rustdoc links.
 
+use adbc_core::constants::{
+    ADBC_CONNECTION_OPTION_AUTOCOMMIT, ADBC_CONNECTION_OPTION_CURRENT_CATALOG,
+    ADBC_CONNECTION_OPTION_CURRENT_DB_SCHEMA, ADBC_CONNECTION_OPTION_ISOLATION_LEVEL, ADBC_CONNECTION_OPTION_READ_ONLY,
+    ADBC_INGEST_OPTION_MODE, ADBC_INGEST_OPTION_TARGET_CATALOG, ADBC_INGEST_OPTION_TARGET_DB_SCHEMA,
+    ADBC_INGEST_OPTION_TARGET_TABLE, ADBC_INGEST_OPTION_TEMPORARY, ADBC_OPTION_URI, ADBC_STATEMENT_OPTION_INCREMENTAL,
+    ADBC_STATEMENT_OPTION_MAX_PROGRESS, ADBC_STATEMENT_OPTION_PROGRESS,
+};
 use adbc_core::options::{OptionConnection, OptionDatabase, OptionStatement};
 
-use super::{OptionKind, StringEnum};
+use super::{Definition, OptionKind, StringEnum, position};
 
 string_enum! {
     /// BigQuery-specific database options: the project, credentials and endpoints.
@@ -165,7 +172,7 @@ string_enum! {
             | "adbc.bigquery.sql.query.use_storage_api_disabled_client",
         /// How many batches of a result read with the REST API to convert to Arrow at once, as a
         /// positive integer. The default is 10, and the number of CPUs limits it further.
-        PrefetchConcurrency =>
+        PrefetchConcurrency: Int =>
             "bigquery.query.prefetch_concurrency" | "adbc.bigquery.sql.query.prefetch_concurrency",
         /// How bulk ingest writes rows. Only `storage_write`, the Storage Write API, is supported.
         BulkIngestMethod => "bigquery.bulk_ingest.method",
@@ -222,10 +229,10 @@ string_enum! {
         Priority => "bigquery.query.priority" | "adbc.bigquery.sql.query.priority",
         /// The time after which BigQuery stops the job, in milliseconds. Zero, the default, sets no
         /// limit.
-        JobTimeout => "bigquery.query.job_timeout" | "adbc.bigquery.sql.query.job_timeout",
+        JobTimeout: Int => "bigquery.query.job_timeout" | "adbc.bigquery.sql.query.job_timeout",
         /// The most bytes the query may bill. BigQuery fails a query that would bill more, without
         /// charge. Zero, the default, sets no limit.
-        MaximumBytesBilled =>
+        MaximumBytesBilled: Int =>
             "bigquery.query.max_bytes_billed" | "adbc.bigquery.sql.query.max_bytes_billed",
         /// Labels for the query's job, as a JSON object of strings such as `{"team":"data"}`.
         Labels => "bigquery.query.labels" | "adbc.bigquery.sql.query.labels",
@@ -247,7 +254,7 @@ string_enum! {
             "bigquery.query.use_storage_api_disabled_client"
             | "adbc.bigquery.sql.query.use_storage_api_disabled_client",
         /// Overrides the connection's `bigquery.query.prefetch_concurrency` for this statement.
-        PrefetchConcurrency =>
+        PrefetchConcurrency: Int =>
             "bigquery.query.prefetch_concurrency" | "adbc.bigquery.sql.query.prefetch_concurrency",
         /// How bulk ingest writes rows. Only `storage_write`, the Storage Write API, is supported.
         BulkIngestMethod => "bigquery.bulk_ingest.method",
@@ -256,7 +263,7 @@ string_enum! {
         LinkFailedJob => "bigquery.query.link_failed_job" | "adbc.bigquery.sql.query.link_failed_job",
         /// Not supported, because Google deprecated billing tiers. Use
         /// `bigquery.query.max_bytes_billed`.
-        MaximumBillingTier =>
+        MaximumBillingTier: Int =>
             "bigquery.query.max_billing_tier" | "adbc.bigquery.sql.query.max_billing_tier",
 
         /// Look up a dataset's location: the dataset, as a JSON object
@@ -278,7 +285,7 @@ string_enum! {
         /// Load a CSV file: its field delimiter.
         CsvDelimiter => "adbc.bigquery.ingest.csv_delimiter",
         /// Load a CSV file: the table's schema, as the bytes of an Arrow IPC stream.
-        CsvSchema => "adbc.bigquery.ingest.csv_schema",
+        CsvSchema: Bytes => "adbc.bigquery.ingest.csv_schema",
         /// Describe the table `bigquery.query.destination_table` names: its new description. An
         /// empty string clears this option, not the table's description.
         UpdateDescription => "adbc.bigquery.table.update_description",
@@ -303,7 +310,7 @@ string_enum! {
         DataprocComputeRegion => "adbc.bigquery.dataproc.compute_region",
         /// Run Dataproc or Vertex AI work: how long to wait for it, in seconds. Zero waits without
         /// limit.
-        DataprocPoolingTimeout => "adbc.bigquery.dataproc.pooling_timeout",
+        DataprocPoolingTimeout: Int => "adbc.bigquery.dataproc.pooling_timeout",
         /// Run a PySpark file on a Dataproc cluster: the cluster.
         DataprocSubmitJobClusterName => "adbc.bigquery.dataproc.submit_job.cluster_name",
         /// Run a PySpark file on a Dataproc cluster: the file's `gs://` URI.
@@ -340,29 +347,89 @@ string_enum! {
     into OptionStatement::Other;
 }
 
-impl BigQueryConnectionOption {
-    pub(crate) const fn option_kind(self) -> OptionKind {
-        match self {
-            Self::PrefetchConcurrency => OptionKind::Int,
-            _ => OptionKind::String,
-        }
-    }
-}
-
-impl BigQueryStatementOption {
-    pub(crate) const fn option_kind(self) -> OptionKind {
-        match self {
-            Self::CsvSchema => OptionKind::Bytes,
-            Self::DataprocPoolingTimeout
-            | Self::JobTimeout
-            | Self::MaximumBillingTier
-            | Self::MaximumBytesBilled
-            | Self::PrefetchConcurrency => OptionKind::Int,
-            _ => OptionKind::String,
-        }
-    }
-}
-
 /// The boolean form of [`BigQueryStatementOption::ParameterMode`], which the Python driver manager
 /// sets for every driver.
 pub(crate) const OPTION_BIND_BY_NAME: &str = "adbc.statement.bind_by_name";
+
+/// The options one kind of ADBC object takes.
+pub(crate) struct Scope {
+    /// The object, as errors name it.
+    pub(crate) name: &'static str,
+    /// The standard ADBC options, whose names match exactly, as `adbc_core` parses them.
+    pub(crate) standard: &'static [Definition],
+    /// BigQuery's own options.
+    pub(crate) own: &'static [Definition],
+}
+
+impl Scope {
+    /// The type of the option called `key`, if the object takes it.
+    pub(crate) fn option_kind(&self, key: &str) -> Option<OptionKind> {
+        let standard = self.standard.iter().find(|option| option.name() == key);
+        standard
+            .or_else(|| self.own.get(position(self.own, key)?))
+            .map(|option| option.kind)
+    }
+}
+
+pub(crate) static SCOPES: [&Scope; 3] = [&DATABASE, &CONNECTION, &STATEMENT];
+
+pub(crate) static DATABASE: Scope = Scope {
+    name: "database",
+    own: BigQueryDatabaseOption::DEFINITIONS,
+    standard: definitions! {
+        /// The connection URI, such as `bigquery:///my-project?DatasetId=my_dataset`. Other options
+        /// override its settings.
+        URI => ADBC_OPTION_URI,
+    },
+};
+
+pub(crate) static CONNECTION: Scope = Scope {
+    name: "connection",
+    own: BigQueryConnectionOption::DEFINITIONS,
+    standard: definitions! {
+        /// Whether each statement commits on its own, instead of joining a transaction that lasts
+        /// until a commit or rollback. Default `true`.
+        AUTOCOMMIT => ADBC_CONNECTION_OPTION_AUTOCOMMIT,
+        /// The project unqualified names resolve in. The default is the database's
+        /// `bigquery.project_id`.
+        CURRENT_CATALOG => ADBC_CONNECTION_OPTION_CURRENT_CATALOG,
+        /// The dataset unqualified names resolve in. The default is the database's
+        /// `bigquery.dataset_id`.
+        CURRENT_DB_SCHEMA => ADBC_CONNECTION_OPTION_CURRENT_DB_SCHEMA,
+        /// Only `false` is supported. Use IAM permissions to restrict writes.
+        READ_ONLY => ADBC_CONNECTION_OPTION_READ_ONLY,
+        /// The isolation level of transactions. BigQuery has only
+        /// `adbc.connection.transaction.isolation.snapshot`, which
+        /// `adbc.connection.transaction.isolation.default` also selects.
+        ISOLATION_LEVEL => ADBC_CONNECTION_OPTION_ISOLATION_LEVEL,
+    },
+};
+
+pub(crate) static STATEMENT: Scope = Scope {
+    name: "statement",
+    own: BigQueryStatementOption::DEFINITIONS,
+    standard: definitions! {
+        /// Whether parameters match `@name` placeholders by field name, instead of `?` placeholders
+        /// in order. The standard ADBC form of `bigquery.query.parameter_mode`. Default `false`.
+        BIND_BY_NAME => OPTION_BIND_BY_NAME,
+        /// Whether bulk ingest creates the table, appends to it, replaces it, or creates it if
+        /// missing and appends.
+        INGEST_MODE => ADBC_INGEST_OPTION_MODE,
+        /// The table bulk ingest writes to.
+        INGEST_TARGET_TABLE => ADBC_INGEST_OPTION_TARGET_TABLE,
+        /// The project of the table bulk ingest writes to. The default is the connection's current
+        /// catalog.
+        INGEST_TARGET_CATALOG => ADBC_INGEST_OPTION_TARGET_CATALOG,
+        /// The dataset of the table bulk ingest writes to. The default is the connection's current
+        /// schema.
+        INGEST_TARGET_DB_SCHEMA => ADBC_INGEST_OPTION_TARGET_DB_SCHEMA,
+        /// Only `false` is supported: bulk ingest cannot write to a temporary table.
+        INGEST_TEMPORARY => ADBC_INGEST_OPTION_TEMPORARY,
+        /// Only `false` is supported: a partitioned execution returns all partitions together.
+        INCREMENTAL => ADBC_STATEMENT_OPTION_INCREMENTAL,
+        /// The bytes processed so far. Read it with `get_option_float`.
+        PROGRESS: Double => ADBC_STATEMENT_OPTION_PROGRESS,
+        /// The bytes processed once finished, or zero until then. Read it with `get_option_float`.
+        MAX_PROGRESS: Double => ADBC_STATEMENT_OPTION_MAX_PROGRESS,
+    },
+};

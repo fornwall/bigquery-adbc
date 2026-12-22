@@ -179,7 +179,7 @@ fn option_sample(option: BqOption) -> OptionValue {
 /// Each option gets its own statement because setters can switch execution modes.
 #[test]
 fn every_statement_option_round_trips() {
-    use crate::options::OptionKind;
+    use crate::options::{OptionKind, STATEMENT};
 
     let mut connection = test_connection();
     for &option in BqOption::ALL {
@@ -207,15 +207,15 @@ fn every_statement_option_round_trips() {
                     BqOption::DestinationTable => "fixture-project.data_set.result",
                     _ => &value,
                 };
-                assert_eq!(option.option_kind(), OptionKind::String, "{name}");
+                assert_eq!(STATEMENT.option_kind(name).unwrap(), OptionKind::String, "{name}");
                 assert_eq!(option_string(&statement, option), expected, "{name}");
             }
             OptionValue::Int(value) => {
-                assert_eq!(option.option_kind(), OptionKind::Int, "{name}");
+                assert_eq!(STATEMENT.option_kind(name).unwrap(), OptionKind::Int, "{name}");
                 assert_eq!(option_int(&statement, option), value, "{name}");
             }
             OptionValue::Bytes(value) => {
-                assert_eq!(option.option_kind(), OptionKind::Bytes, "{name}");
+                assert_eq!(STATEMENT.option_kind(name).unwrap(), OptionKind::Bytes, "{name}");
                 assert_eq!(statement.get_option_bytes(option.into()).unwrap(), value);
             }
             other => panic!("unexpected sample for {name}: {other:?}"),
@@ -403,7 +403,7 @@ fn python_model_options_clear_under_dbt_spellings() {
     for key in keys {
         let option = BqOption::from_name(key).unwrap();
         assert_eq!(option.as_str(), key);
-        assert!(BqOption::ALIASES[option as usize].is_empty(), "{key}");
+        assert_eq!(BqOption::DEFINITIONS[option as usize].names, [key]);
         assert_string_option(&statement, option, None);
         set_option(&mut statement, option, option_sample(option));
     }
@@ -651,7 +651,6 @@ fn unreadable_options_are_reported_by_their_key() {
     }
     assert_eq!(
         statement.get_option_int(OptionStatement::Progress).unwrap_err().message,
-        "BigQuery option adbc.statement.exec.progress has type double, but was requested as an \
-         integer"
+        "BigQuery option adbc.statement.exec.progress has type double, not integer"
     );
 }

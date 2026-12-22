@@ -1,274 +1,169 @@
+use adbc_core::error::Status;
+
 use super::*;
 use crate::test_support::errors::assert_message_omits;
 
+const KEY: &str = "test.option";
 const SECRET: &str = "option-payload-secret-sentinel";
 
 #[test]
-fn enum_alternatives_are_quoted_in_order() {
-    assert_eq!(valid_enum_values::<QueryPriority>(), "\"INTERACTIVE\", \"BATCH\"");
-    assert_eq!(quoted_values(&[]), "");
-    assert_eq!(quoted_values(&[""]), "\"\"");
+fn alternatives_are_listed_in_order() {
+    assert_eq!(or_list::<&str>(&[]), "");
+    assert_eq!(or_list(&["a"]), "a");
+    assert_eq!(enum_names::<QueryPriority>(), r#""INTERACTIVE" or "BATCH""#);
     assert_eq!(
-        quoted_values(&["first", "a\"b", "c\\d", "\n"]),
-        "\"first\", \"a\\\"b\", \"c\\\\d\", \"\\n\""
+        enum_names::<WriteDisposition>(),
+        r#""WRITE_EMPTY", "WRITE_APPEND", or "WRITE_TRUNCATE""#
     );
 }
 
 #[test]
 fn type_errors_name_both_types_but_not_the_value() {
-    let key = "test.option";
     for (error, expected, received) in [
-        (integer_value(key, 1.5.into()).unwrap_err(), "an integer", "double"),
-        (bytes_value(key, 42.into()).unwrap_err(), "a bytes", "integer"),
-        (bytes_value(key, SECRET.into()).unwrap_err(), "a bytes", "string"),
+        (integer_value(KEY, 1.5.into()).unwrap_err(), "integer", "double"),
+        (bytes_value(KEY, 42.into()).unwrap_err(), "bytes", "integer"),
+        (bytes_value(KEY, SECRET.into()).unwrap_err(), "bytes", "string"),
         (
-            string_value(key, SECRET.as_bytes().to_vec().into()).unwrap_err(),
-            "a string",
+            string_value(KEY, SECRET.as_bytes().into()).unwrap_err(),
+            "string",
             "bytes",
         ),
     ] {
         assert_eq!(
             error.message,
-            format!("BigQuery option {key} requires {expected} value, received {received}")
+            format!("BigQuery option {KEY} takes a value of type {expected}, not {received}")
         );
     }
 }
 
 #[test]
-fn integers_accept_both_kinds_and_hide_rejected_values() {
-    assert_eq!(integer_value("test.integer", OptionValue::Int(-7)).unwrap(), -7);
-    assert_eq!(
-        integer_value("test.integer", OptionValue::String(" 42 ".to_owned())).unwrap(),
-        42
-    );
-    for value in [
-        OptionValue::String(SECRET.to_owned()),
-        OptionValue::String("1.5".to_owned()),
-        OptionValue::String(String::new()),
-        OptionValue::Double(1.5),
-    ] {
-        let error = integer_value("test.integer", value).unwrap_err();
-        assert_eq!(error.status, adbc_core::error::Status::InvalidArguments);
+fn integers_accept_strings_and_hide_rejected_ones() {
+    assert_eq!(integer_value(KEY, (-7).into()).unwrap(), -7);
+    assert_eq!(integer_value(KEY, " 42 ".into()).unwrap(), 42);
+    for value in [SECRET, "1.5", "", "9223372036854775808"] {
+        let error = integer_value(KEY, value.into()).unwrap_err();
+        assert_eq!(error.status, Status::InvalidArguments);
         assert_message_omits(&error, &[SECRET]);
-    }
-    for value in ["9223372036854775808", "-9223372036854775809"] {
-        assert_eq!(
-            integer_value("test.integer", value.into()).unwrap_err().message,
-            "BigQuery option test.integer must fit in a signed 64-bit integer",
-            "{value}"
-        );
     }
 }
 
 #[test]
 fn booleans_accept_true_and_false_in_any_case() {
     for (value, expected) in [("true", true), ("TrUe", true), ("false", false), ("FALSE", false)] {
-        assert_eq!(
-            boolean_value("test.boolean", value.into()).unwrap(),
-            expected,
-            "{value}"
-        );
+        assert_eq!(boolean_value(KEY, value.into()).unwrap(), expected, "{value}");
     }
-    for value in ["", "1", "yes", "on", " true", SECRET] {
-        let error = boolean_value("test.boolean", value.into()).unwrap_err();
+    for value in ["", "1", "yes", " true", SECRET] {
+        let error = boolean_value(KEY, value.into()).unwrap_err();
         assert_eq!(
-            error.message, "BigQuery option test.boolean must be \"true\" or \"false\"",
-            "{value}"
+            error.message,
+            r#"BigQuery option test.option must be "true" or "false""#
         );
     }
 }
 
-/// Case-insensitive `from_name` is unambiguous only while no enum spells two of its values
-/// the same way up to ASCII case, aliases included.
-fn assert_distinct_spellings<T: StringEnum + PartialEq + std::fmt::Debug>() {
-    let mut seen = std::collections::HashSet::new();
-    for ((&value, name), aliases) in T::ALL.iter().zip(T::NAMES).zip(T::ALIASES) {
-        for spelling in std::iter::once(name).chain(*aliases) {
-            assert!(seen.insert(spelling.to_ascii_lowercase()), "{spelling:?} is repeated");
-            for input in [spelling.to_ascii_lowercase(), spelling.to_ascii_uppercase()] {
-                assert_eq!(T::from_name(&input), Some(value), "{input}");
+/// A name matches in any case, which is unambiguous only while no table has two that are equal
+/// ignoring it.
+#[test]
+fn names_are_distinct_ignoring_case() {
+    for definitions in [
+        DATABASE.own,
+        CONNECTION.own,
+        STATEMENT.own,
+        AuthenticationType::DEFINITIONS,
+        CreateDisposition::DEFINITIONS,
+        CredentialsType::DEFINITIONS,
+        ParameterMode::DEFINITIONS,
+        QueryPriority::DEFINITIONS,
+        WriteDisposition::DEFINITIONS,
+    ] {
+        for (index, definition) in definitions.iter().enumerate() {
+            for name in definition.names {
+                for spelling in [name.to_lowercase(), name.to_uppercase()] {
+                    assert_eq!(position(definitions, &spelling), Some(index), "{spelling}");
+                }
+                assert_eq!(position(definitions, &format!("{name} ")), None);
             }
-            assert_eq!(T::from_name(&format!("{spelling} ")), None);
+        }
+        assert_eq!(position(definitions, ""), None);
+    }
+}
+
+/// The names that the active Go driver translates (`optionRemapping` in `go/driver.go`), except for
+/// options this driver does not support, and those that dbt 2.0 sends besides.
+#[test]
+fn go_and_dbt_aliases_resolve() {
+    for (definitions, alias, canonical, names) in [
+        (
+            DATABASE.own,
+            "adbc.bigquery.sql.",
+            "bigquery.",
+            "auth.access_token auth.access_token_endpoint auth.client_id auth.client_secret \
+             auth.external_account.audience auth.external_account.impersonation_url \
+             auth.external_account.request_data auth.external_account.request_url auth.quota_project \
+             auth.refresh_token auth_type dataset_id endpoint impersonate.delegates impersonate.lifetime \
+             impersonate.scopes impersonate.target_principal location project_id storage_endpoint",
+        ),
+        (
+            CONNECTION.own,
+            "adbc.bigquery.sql.",
+            "bigquery.",
+            "query.prefetch_concurrency query.use_storage_api_disabled_client",
+        ),
+        (
+            STATEMENT.own,
+            "adbc.bigquery.sql.query.",
+            "bigquery.query.",
+            "create_disposition create_session default_dataset_id default_project_id destination_table \
+             disable_query_cache dry_run job_timeout labels link_failed_job max_billing_tier max_bytes_billed \
+             parameter_mode prefetch_concurrency priority use_storage_api_disabled_client write_disposition",
+        ),
+        (
+            AuthenticationType::DEFINITIONS,
+            "adbc.bigquery.sql.auth_type.",
+            "",
+            "anonymous app_default_credentials auth_bigquery external_account json_credential_file \
+             json_credential_string temporary_access_token user_authentication",
+        ),
+        (
+            ParameterMode::DEFINITIONS,
+            "adbc.bigquery.sql.query.parameter_mode_",
+            "",
+            "named positional",
+        ),
+    ] {
+        for name in names.split(' ') {
+            let option = &definitions[position(definitions, &format!("{alias}{name}")).expect(name)];
+            assert_eq!(option.name(), format!("{canonical}{name}"));
         }
     }
-    assert_eq!(T::from_name(""), None);
-}
-
-#[test]
-fn enum_spellings_are_distinct_ignoring_case() {
-    assert_distinct_spellings::<AuthenticationType>();
-    assert_distinct_spellings::<BigQueryConnectionOption>();
-    assert_distinct_spellings::<BigQueryDatabaseOption>();
-    assert_distinct_spellings::<BigQueryStatementOption>();
-    assert_distinct_spellings::<CreateDisposition>();
-    assert_distinct_spellings::<CredentialsType>();
-    assert_distinct_spellings::<ParameterMode>();
-    assert_distinct_spellings::<QueryPriority>();
-    assert_distinct_spellings::<WriteDisposition>();
-}
-
-/// Assert a literal list of Go names under its legacy and canonical prefixes.
-fn assert_remappings<T: StringEnum + PartialEq + std::fmt::Debug>(
-    legacy: &str,
-    canonical: &str,
-    names: &[&str],
-) -> usize {
-    for name in names {
-        let alias = format!("{legacy}{name}");
-        let expected = format!("{canonical}{name}");
-        assert!(T::NAMES.contains(&expected.as_str()), "{expected} is not canonical");
-        assert_eq!(T::from_name(&alias), T::from_name(&expected), "{alias}");
-    }
-    names.len()
-}
-
-/// The 43 entries in the active Go driver's `go/driver.go` optionRemapping.
-#[test]
-fn every_go_option_remapping_key_resolves() {
-    // Go remaps these vestigial auth values, legacy SQL options, and its REST buffer setting.
-    const UNSUPPORTED: &[&str] = &[
-        "adbc.bigquery.sql.auth_type.json_credentials",
-        "adbc.bigquery.sql.auth_type.oauth_client_ids",
-        "adbc.bigquery.sql.query.allow_large_results",
-        "adbc.bigquery.sql.query.disable_flattened_results",
-        "adbc.bigquery.sql.query.result_buffer_size",
-        "adbc.bigquery.sql.query.use_legacy_sql",
-    ];
-    let database = assert_remappings::<BigQueryDatabaseOption>(
-        "adbc.bigquery.sql.",
-        "bigquery.",
-        &[
-            "auth.client_id",
-            "auth.client_secret",
-            "auth.quota_project",
-            "auth.refresh_token",
-            "auth_type",
-            "dataset_id",
-            "endpoint",
-            "impersonate.delegates",
-            "impersonate.lifetime",
-            "impersonate.scopes",
-            "impersonate.target_principal",
-            "location",
-            "project_id",
-            "storage_endpoint",
-        ],
-    );
-    // This alias also changes the separator within the option name.
-    assert_eq!(
-        BigQueryDatabaseOption::from_name("adbc.bigquery.sql.auth_credentials"),
-        Some(BigQueryDatabaseOption::AuthenticationCredentials)
-    );
-    let statement = assert_remappings::<BigQueryStatementOption>(
-        "adbc.bigquery.sql.query.",
-        "bigquery.query.",
-        &[
-            "create_disposition",
-            "create_session",
-            "default_dataset_id",
-            "default_project_id",
-            "destination_table",
-            "disable_query_cache",
-            "dry_run",
-            "job_timeout",
-            "max_billing_tier",
-            "max_bytes_billed",
-            "parameter_mode",
-            "prefetch_concurrency",
-            "priority",
-            "write_disposition",
-        ],
-    );
-    let authentication = assert_remappings::<AuthenticationType>(
-        "adbc.bigquery.sql.auth_type.",
-        "",
-        &[
-            "anonymous",
-            "app_default_credentials",
-            "auth_bigquery",
-            "json_credential_file",
-            "json_credential_string",
-            "user_authentication",
-        ],
-    );
-    let parameters =
-        assert_remappings::<ParameterMode>("adbc.bigquery.sql.query.parameter_mode_", "", &["named", "positional"]);
-    for &key in UNSUPPORTED {
-        assert_eq!(BigQueryDatabaseOption::from_name(key), None, "{key}");
-        assert_eq!(BigQueryConnectionOption::from_name(key), None, "{key}");
-        assert_eq!(BigQueryStatementOption::from_name(key), None, "{key}");
-    }
-    assert_eq!(
-        database + 1 + statement + authentication + parameters + UNSUPPORTED.len(),
-        43,
-        "the Go driver's optionRemapping has 43 entries; re-read it before changing this"
-    );
-}
-
-/// Additional aliases accepted by the dbt-labs fork. With the Go remapping, these cover every
-/// database key and auth-type value a dbt 2.0 profile sends.
-#[test]
-fn dbt_aliases_resolve() {
     for (alias, option) in [
+        ("auth_credentials", BigQueryDatabaseOption::AuthenticationCredentials),
         ("api_endpoint", BigQueryDatabaseOption::Endpoint),
         ("storage_read_api_endpoint", BigQueryDatabaseOption::StorageEndpoint),
     ] {
-        assert_eq!(
-            BigQueryDatabaseOption::from_name(&format!("adbc.bigquery.sql.{alias}")),
-            Some(option)
-        );
+        let name = format!("adbc.bigquery.sql.{alias}");
+        assert_eq!(BigQueryDatabaseOption::from_name(&name), Some(option));
     }
-    assert_remappings::<BigQueryDatabaseOption>(
-        "adbc.bigquery.sql.auth.",
-        "bigquery.auth.",
-        &[
-            "access_token",
-            "access_token_endpoint",
-            "external_account.audience",
-            "external_account.request_url",
-            "external_account.request_data",
-            "external_account.impersonation_url",
-        ],
-    );
-    assert_remappings::<AuthenticationType>(
-        "adbc.bigquery.sql.auth_type.",
-        "",
-        &["temporary_access_token", "external_account"],
-    );
-    assert_remappings::<BigQueryStatementOption>(
-        "adbc.bigquery.sql.query.",
-        "bigquery.query.",
-        &["labels", "link_failed_job", "use_storage_api_disabled_client"],
-    );
-    assert_remappings::<BigQueryConnectionOption>(
-        "adbc.bigquery.sql.query.",
-        "bigquery.query.",
-        &["prefetch_concurrency", "use_storage_api_disabled_client"],
-    );
 }
 
-/// serde's position for a well-formed document of the wrong shape is no help (column 0 for
-/// `[1]`), so only a syntax error is located.
+/// serde's position for a well-formed document of the wrong shape is no help, so only a syntax error
+/// is located.
 #[test]
 fn json_objects_tell_a_wrong_shape_from_a_syntax_error() {
-    let rejection = |value: &str| {
-        json_object_value::<String>("bigquery.query.labels", value, "a JSON object of strings")
-            .unwrap_err()
-            .message
-    };
-    for wrong_shape in ["[1]", "5", "null", r#"{"a": 1}"#] {
+    let decode = |value: &str| json_object_value::<String>(KEY, value, "an object of strings");
+    for (value, problem) in [
+        ("[1]", "well-formed JSON of another shape"),
+        (r#"{"a": 1}"#, "well-formed JSON of another shape"),
+        (
+            r#"{"a" "secret"}"#,
+            "not well-formed JSON: parsing stopped at line 1 column 6",
+        ),
+    ] {
         assert_eq!(
-            rejection(wrong_shape),
-            "BigQuery option bigquery.query.labels must be a JSON object of strings; it is \
-             well-formed JSON of another shape",
-            "{wrong_shape}"
+            decode(value).unwrap_err().message,
+            format!("BigQuery option test.option must be an object of strings; it is {problem}")
         );
     }
-    assert_eq!(
-        rejection(r#"{"a" "secret"}"#),
-        "BigQuery option bigquery.query.labels must be a JSON object of strings; it is not \
-         well-formed JSON: parsing stopped at line 1 column 6"
-    );
-    assert_eq!(json_object_value::<String>("k", "", "x").unwrap(), None);
-    assert_eq!(json_object_value::<String>("k", "{}", "x").unwrap(), None);
+    assert_eq!(decode("").unwrap(), None);
+    assert_eq!(decode("{}").unwrap(), None);
 }

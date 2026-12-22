@@ -85,8 +85,8 @@ fn user_authentication_redacts_its_secrets() {
         ),
     ] {
         let previous_clients = database.clients().clone();
-        let key = Key::ALIASES[option as usize].first().copied();
-        set_option(&mut database, key.unwrap_or(option.as_str()), value);
+        let names = Key::DEFINITIONS[option as usize].names;
+        set_option(&mut database, *names.last().unwrap(), value);
         assert!(!Arc::ptr_eq(&previous_clients, database.clients()));
     }
 
@@ -275,7 +275,7 @@ fn external_account_option_values_are_checked_when_set() {
             "bigquery.auth.credentials",
         ),
     ] {
-        for key in [option.as_str()].iter().chain(Key::ALIASES[option as usize]) {
+        for key in Key::DEFINITIONS[option as usize].names {
             let error = set_option_error(&mut database, *key, value);
             assert_failure(&error, Status::InvalidArguments, &[key, requirement]);
             assert_message_omits(&error, &["secret"]);

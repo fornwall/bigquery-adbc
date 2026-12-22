@@ -6,7 +6,7 @@ use adbc_core::constants::{
 use super::*;
 use crate::ffi::options::{get_option_int, new_handle, release_handle};
 use crate::ffi::test_support::{allocated, assert_refused, call, get, initialized_database, null, release, set};
-use crate::options::{BigQueryDatabaseOption, StringEnum as _};
+use crate::options::DATABASE;
 
 fn init(database: &mut FFI_AdbcDatabase) -> AdbcStatusCode {
     // SAFETY: The handle is exclusively borrowed; the error output is optional.
@@ -139,34 +139,24 @@ fn a_typo_before_init_is_reported_at_the_call_that_made_it() {
     release(&mut database);
 }
 
-/// Pre-`Init` recognition must agree with an initialized database for standard, vendor and
-/// unknown keys; the live setter supplies the expected answer.
+/// A key is refused before `Init` exactly if an initialized database refuses it.
 #[test]
-#[cfg_attr(miri, ignore = "compares classifiers; unknown keys are slow in Miri")]
+#[cfg_attr(miri, ignore = "unknown keys are slow in Miri")]
 fn recognition_matches_the_live_database_across_init() {
     let mut live = initialized_database();
-    let keys = [
-        OptionDatabase::Uri,
-        OptionDatabase::Username,
-        OptionDatabase::Password,
-        OptionDatabase::Other("adbc.bigquery.no.such.option".to_owned()),
-    ]
-    .into_iter()
-    .chain(
-        BigQueryDatabaseOption::ALL
-            .iter()
-            .map(|option| OptionDatabase::from(option.as_str())),
-    );
-    for key in keys {
+    let options = DATABASE.standard.iter().chain(DATABASE.own);
+    for name in options
+        .map(|option| option.name())
+        .chain(["username", "password", "adbc.bigquery.no.such.option"])
+    {
         let mut pending: FFI_AdbcDatabase = allocated();
-        let (before, _) = set(&mut pending, key.as_ref(), "");
+        let (before, _) = set(&mut pending, name, "");
         release(&mut pending);
-        let (after, _) = set(&mut live, key.as_ref(), "");
+        let (after, _) = set(&mut live, name, "");
         assert_eq!(
             before == ADBC_STATUS_NOT_IMPLEMENTED,
             after == ADBC_STATUS_NOT_IMPLEMENTED,
-            "{}: pre-init {before}, live {after}",
-            key.as_ref()
+            "{name}: pre-init {before}, live {after}",
         );
     }
     release(&mut live);

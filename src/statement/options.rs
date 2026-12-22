@@ -4,19 +4,19 @@ use std::sync::Arc;
 
 use adbc_core::Optionable;
 use adbc_core::constants::ADBC_OPTION_VALUE_DISABLED;
-use adbc_core::error::{Error, Result};
+use adbc_core::error::Result;
 use adbc_core::options::{OptionStatement, OptionValue};
 
 use crate::dbt::statement::dbt_statement_option;
 use crate::error::{
-    invalid_argument, invalid_state, not_found, not_implemented, option_not_set, option_set_refusal, option_value_json,
-    unknown_or_wrong_type, wrong_option_type,
+    invalid_argument, invalid_state, not_found, not_implemented, option_get_refusal, option_not_set,
+    option_set_refusal, option_value_json,
 };
 use crate::identifiers::{ProjectIdentifier, validate_dataset_id, validate_table_id};
 use crate::options::{
-    BigQueryStatementOption as BqOption, OPTION_BIND_BY_NAME, OptionKind, ParameterMode, STORAGE_WRITE,
-    StringEnum as _, boolean_option, boolean_value, dataset_needs_a_project, enum_value, ingest_mode_value,
-    integer_value, json_object_value, positive_integer_value, refuse_enabling, string_value, validate_ingest_method,
+    BigQueryStatementOption as BqOption, OPTION_BIND_BY_NAME, OptionKind, ParameterMode, STATEMENT, STORAGE_WRITE,
+    StringEnum as _, boolean_value, dataset_needs_a_project, enum_value, ingest_mode_value, integer_value,
+    json_object_value, positive_integer_value, refuse_enabling, string_value, validate_ingest_method,
 };
 use crate::query::QualifiedTableName;
 
@@ -79,21 +79,21 @@ impl Optionable for BigQueryStatement {
                 "AdbcStatementExecutePartitions returns all partitions together once the query \
                  completes",
             )?,
-            _ => return Err(option_set_refusal("statement", name)),
+            _ => return Err(option_set_refusal(&STATEMENT, name)),
         }
         Ok(())
     }
 
     fn get_option_string(&self, key: Self::Option) -> Result<String> {
         let value = match &key {
-            key if is_bind_by_name_option(key) => Some(boolean_option(self.parameter_mode == ParameterMode::Named)),
+            key if is_bind_by_name_option(key) => Some((self.parameter_mode == ParameterMode::Named).to_string()),
             key if let Some(option) = statement_option_key(key) => self.bigquery_option_string(option, key.as_ref())?,
             OptionStatement::IngestMode => Some(String::from(self.ingest.mode)),
             OptionStatement::TargetTable => self.ingest.target_table.clone(),
             OptionStatement::TargetCatalog => self.ingest.target_catalog.as_deref().map(str::to_owned),
             OptionStatement::TargetDbSchema => self.ingest.target_db_schema.clone(),
             OptionStatement::Temporary | OptionStatement::Incremental => Some(ADBC_OPTION_VALUE_DISABLED.to_owned()),
-            _ => return Err(wrong_accessor(&key, "a string")),
+            _ => return Err(option_get_refusal(&STATEMENT, key.as_ref(), OptionKind::String)),
         };
         value.ok_or_else(|| option_not_set(key.as_ref()))
     }
@@ -106,7 +106,7 @@ impl Optionable for BigQueryStatement {
                 .encoded_schema()
                 .map(<[u8]>::to_vec)
                 .ok_or_else(|| option_not_set(key.as_ref())),
-            _ => Err(wrong_accessor(&key, "bytes")),
+            _ => Err(option_get_refusal(&STATEMENT, key.as_ref(), OptionKind::Bytes)),
         }
     }
 
@@ -118,7 +118,7 @@ impl Optionable for BigQueryStatement {
             Some(BqOption::MaximumBillingTier) => Err(not_found(maximum_billing_tier_unsupported(key.as_ref()))),
             Some(BqOption::PrefetchConcurrency) => Ok(results.prefetch_concurrency),
             Some(BqOption::DataprocPoolingTimeout) => Ok(self.dbt.python_model.pooling_timeout_seconds),
-            _ => Err(wrong_accessor(&key, "an integer")),
+            _ => Err(option_get_refusal(&STATEMENT, key.as_ref(), OptionKind::Int)),
         }
     }
 
@@ -130,7 +130,7 @@ impl Optionable for BigQueryStatement {
         match key {
             OptionStatement::Progress => Ok(self.progress.current()),
             OptionStatement::MaxProgress => Ok(self.progress.maximum()),
-            key => Err(wrong_accessor(&key, "a double")),
+            key => Err(option_get_refusal(&STATEMENT, key.as_ref(), OptionKind::Double)),
         }
     }
 }
@@ -246,24 +246,24 @@ impl BigQueryStatement {
             BqOption::CreateDisposition => Some(query.create_disposition.as_str().to_owned()),
             BqOption::WriteDisposition => Some(query.write_disposition.as_str().to_owned()),
             BqOption::Priority => Some(query.priority.as_str().to_owned()),
-            BqOption::CreateSession => Some(boolean_option(query.create_session)),
-            BqOption::DisableQueryCache => Some(boolean_option(query.disable_query_cache)),
-            BqOption::DryRun => Some(boolean_option(query.dry_run)),
+            BqOption::CreateSession => Some(query.create_session.to_string()),
+            BqOption::DisableQueryCache => Some(query.disable_query_cache.to_string()),
+            BqOption::DryRun => Some(query.dry_run.to_string()),
             BqOption::Reservation => query.reservation.as_deref().map(str::to_owned),
             BqOption::Labels => query
                 .labels
                 .as_ref()
                 .map(|labels| option_value_json(labels.as_ref(), "job labels"))
                 .transpose()?,
-            BqOption::LinkFailedJob => Some(boolean_option(self.link_failed_job)),
-            BqOption::UnorderedRead => Some(boolean_option(results.unordered_read)),
-            BqOption::UseStorageApiDisabledClient => Some(boolean_option(!results.use_storage_read)),
+            BqOption::LinkFailedJob => Some(self.link_failed_job.to_string()),
+            BqOption::UnorderedRead => Some(results.unordered_read.to_string()),
+            BqOption::UseStorageApiDisabledClient => Some((!results.use_storage_read).to_string()),
             // The integer options, which read back through `get_option_int`.
             BqOption::JobTimeout
             | BqOption::MaximumBillingTier
             | BqOption::MaximumBytesBilled
             | BqOption::PrefetchConcurrency => {
-                return Err(wrong_option_type(name, option.option_kind(), "a string"));
+                return Err(option_get_refusal(&STATEMENT, name, OptionKind::String));
             }
         })
     }
@@ -289,23 +289,6 @@ fn statement_option_key(key: &OptionStatement) -> Option<BqOption> {
 
 fn is_bind_by_name_option(key: &OptionStatement) -> bool {
     matches!(key, OptionStatement::Other(name) if name == OPTION_BIND_BY_NAME)
-}
-
-/// A getter's refusal of a key it does not serve: a known option of another type reports both
-/// types, anything else is an unknown option.
-fn wrong_accessor(key: &OptionStatement, requested: &str) -> Error {
-    let kind = match key {
-        OptionStatement::Progress | OptionStatement::MaxProgress => Some(OptionKind::Double),
-        OptionStatement::IngestMode
-        | OptionStatement::TargetTable
-        | OptionStatement::TargetCatalog
-        | OptionStatement::TargetDbSchema
-        | OptionStatement::Temporary
-        | OptionStatement::Incremental => Some(OptionKind::String),
-        key if is_bind_by_name_option(key) => Some(OptionKind::String),
-        key => statement_option_key(key).map(BqOption::option_kind),
-    };
-    unknown_or_wrong_type("statement", key.as_ref(), kind, requested)
 }
 
 /// The deprecated option's refusal: `NOT_IMPLEMENTED` from the setter, and `NOT_FOUND` from the

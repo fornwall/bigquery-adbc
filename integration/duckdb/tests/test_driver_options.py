@@ -152,7 +152,7 @@ def test_a_valid_database_option_is_accepted(
             {"bigquery.datasset_id": "whatever"},
             'unknown BigQuery database option "bigquery.datasset_id"; did you mean "bigquery.dataset_id"?',
         ),
-        ({"bigquery.auth_type": "nope"}, 'BigQuery option bigquery.auth_type must be one of "auth_bigquery"'),
+        ({"bigquery.auth_type": "nope"}, 'BigQuery option bigquery.auth_type must be "auth_bigquery"'),
         (
             {"bigquery.storage_endpoint": "http://127.0.0.1:9", "bigquery.allow_untrusted_endpoint": False},
             "BigQuery option bigquery.storage_endpoint would send a credential in cleartext",
@@ -160,7 +160,7 @@ def test_a_valid_database_option_is_accepted(
         # No database option accepts integers; the wrong-type error proves TOML did not stringify it.
         (
             {"bigquery.allow_untrusted_endpoint": 1},
-            "BigQuery option bigquery.allow_untrusted_endpoint requires a string value, received integer",
+            "BigQuery option bigquery.allow_untrusted_endpoint takes a value of type string, not integer",
         ),
         # URI validation fails during database initialization, before contacting BigQuery.
         ({"uri": "not a uri"}, "BigQuery URI scheme must be bigquery://"),

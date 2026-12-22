@@ -19,9 +19,7 @@ mod status;
 pub(crate) use credentials::{
     CREDENTIAL_TYPES, CredentialFailure, CredentialLayer, TokenFailure, chain, credentials_error,
 };
-pub(crate) use options::{
-    option_get_refusal, option_not_set, option_set_refusal, unknown_or_wrong_type, wrong_option_type,
-};
+pub(crate) use options::{option_get_refusal, option_not_set, option_set_refusal};
 pub(crate) use status::{http_status, request_error, rpc_code_status, rpc_error, service_status, storage_error_status};
 
 use status::bigquery_reason_status;

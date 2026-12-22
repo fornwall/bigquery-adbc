@@ -16,8 +16,10 @@ use super::python_model::PythonModelOptions;
 use super::table_copy::TableCopyOptions;
 use super::table_mutation::TableMutationOptions;
 use crate::cancellation::Cancellation;
-use crate::error::{invalid_state, not_implemented, option_value_json, wrong_option_type};
-use crate::options::{BigQueryStatementOption, bytes_value, enum_value, json_object_value, string_value};
+use crate::error::{invalid_state, not_implemented, option_get_refusal, option_value_json};
+use crate::options::{
+    BigQueryStatementOption, OptionKind, STATEMENT, bytes_value, enum_value, json_object_value, string_value,
+};
 use crate::query::{ExecutionContext, QualifiedTableName, QueryDefaults, StatementQueryOptions};
 use crate::statement::OptionOnlyOutcome;
 use crate::statement::sql_text::{has_no_statement, skip_comments};
@@ -263,7 +265,7 @@ impl DbtStatementState {
             Key::UpdateDescription => self.table_mutation.description.clone(),
             // These read back as bytes and as an integer.
             Key::CsvSchema | Key::DataprocPoolingTimeout => {
-                return Err(wrong_option_type(key, option.option_kind(), "a string"));
+                return Err(option_get_refusal(&STATEMENT, key, OptionKind::String));
             }
             _ => self.python_model.get(option).map(str::to_owned),
         })

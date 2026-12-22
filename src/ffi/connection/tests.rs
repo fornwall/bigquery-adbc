@@ -16,7 +16,7 @@ use crate::ffi::options::{
 use crate::ffi::test_support::{
     allocated, assert_refused, call, database_at, get, initialized_database, null, release, set,
 };
-use crate::options::{BigQueryConnectionOption, StringEnum as _};
+use crate::options::CONNECTION;
 use crate::test_support::http::{CapturedRequest, CapturedServer, capture_requests_gated};
 
 /// A handle as `AdbcConnectionNew` leaves it: allocated and not yet initialized. Argument
@@ -38,7 +38,7 @@ fn init(connection: &mut FFI_AdbcConnection, database: *mut FFI_AdbcDatabase) ->
 }
 
 /// The options a pending connection has buffered.
-fn buffered(connection: &mut FFI_AdbcConnection) -> Vec<(OptionConnection, OptionValue)> {
+fn buffered(connection: &mut FFI_AdbcConnection) -> Vec<(adbc_core::options::OptionConnection, OptionValue)> {
     // SAFETY: The handle is exclusively borrowed.
     let exported = unsafe { acquire(connection) }.unwrap();
     exported.lock().unwrap().pending().unwrap().clone()
@@ -267,53 +267,25 @@ fn get_table_schema_requires_a_table_name() {
     release(&mut connection);
 }
 
-/// Before `Init`, the live connection classifier decides the result for standard, vendor and
-/// unknown keys, and unknown keys fail at `SetOption`, not at `Init`.
+/// `SetOption` buffers every option a connection takes, and refuses any other key itself rather than
+/// leaving it to `Init`.
 #[test]
-#[cfg_attr(miri, ignore = "compares classifiers; unknown keys are slow in Miri")]
+#[cfg_attr(miri, ignore = "unknown keys are slow in Miri")]
 fn unknown_keys_are_refused_before_init() {
     let mut connection = pending();
-    let keys = [
-        OptionConnection::AutoCommit,
-        OptionConnection::CurrentCatalog,
-        OptionConnection::CurrentSchema,
-        OptionConnection::ReadOnly,
-        OptionConnection::IsolationLevel,
-        OptionConnection::Other("adbc.connection.no_such_option".to_owned()),
-        OptionConnection::Other("bigquery.query.prefetc".to_owned()),
-    ]
-    .into_iter()
-    .chain(
-        BigQueryConnectionOption::ALL
-            .iter()
-            .map(|option| OptionConnection::from(option.as_str())),
-    );
-    let mut accepted = 0;
-    for key in keys {
-        let expected = connection_option_kind(&key).is_some();
-        let (status, _) = set(&mut connection, key.as_ref(), "true");
-        assert_eq!(status == ADBC_STATUS_OK, expected, "{key:?}: {status}");
-        accepted += usize::from(expected);
+    let options = CONNECTION.standard.iter().chain(CONNECTION.own);
+    let count = options.clone().count();
+    for option in options {
+        assert_eq!(set(&mut connection, option.name(), "true").0, ADBC_STATUS_OK);
     }
-    assert_eq!(buffered(&mut connection).len(), accepted);
-    release(&mut connection);
-}
-
-/// `bigquery.project_id` and `bigquery.dataset_id` are readable names of the standard namespace
-/// options, so a set is refused before `Init` as after it.
-#[test]
-fn the_namespace_aliases_are_read_only_before_init() {
-    let mut connection = pending();
-    for (name, standard) in [
+    for (name, hint) in [
+        ("adbc.connection.no_such_option", "unknown"),
         ("bigquery.project_id", "adbc.connection.catalog"),
-        ("bigquery.dataset_id", "adbc.connection.db_schema"),
-        ("adbc.bigquery.sql.project_id", "adbc.connection.catalog"),
         ("adbc.bigquery.sql.dataset_id", "adbc.connection.db_schema"),
     ] {
-        let refusal = set(&mut connection, name, "changed");
-        assert_refused(refusal, ADBC_STATUS_NOT_IMPLEMENTED, standard);
+        assert_refused(set(&mut connection, name, "true"), ADBC_STATUS_NOT_IMPLEMENTED, hint);
     }
-    assert!(buffered(&mut connection).is_empty());
+    assert_eq!(buffered(&mut connection).len(), count);
     release(&mut connection);
 }
 

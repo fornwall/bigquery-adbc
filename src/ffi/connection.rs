@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::ffi::{c_char, c_int};
 
 use adbc_core::error::{AdbcStatusCode, Result};
-use adbc_core::options::{InfoCode, ObjectDepth, OptionConnection};
+use adbc_core::options::{InfoCode, ObjectDepth};
 use adbc_core::{Connection, Database};
 use adbc_ffi::{FFI_AdbcConnection, FFI_AdbcDatabase, FFI_AdbcError};
 use arrow_array::RecordBatchReader;
@@ -14,23 +14,14 @@ use arrow_array::ffi_stream::FFI_ArrowArrayStream;
 use super::guard::{byte_slice, entry, optional_str, optional_str_list, required_output, required_str};
 use super::handle::{Handle, State, acquire};
 use super::stream::{export_reader, write_schema};
-use crate::connection::{BigQueryConnection, connection_option_kind, connection_set_refusal};
-use crate::error::{invalid_argument, option_set_refusal};
+use crate::connection::BigQueryConnection;
+use crate::error::invalid_argument;
+use crate::options::{CONNECTION, Scope};
 
 // SAFETY: `FFI_AdbcConnection` is repr(C) with `private_data` first.
 unsafe impl Handle for FFI_AdbcConnection {
     type Object = BigQueryConnection;
-    const KIND: &'static str = "connection";
-
-    fn check_pending_key(key: &OptionConnection) -> Result<()> {
-        if let Some(read_only) = connection_set_refusal(key) {
-            return Err(read_only);
-        }
-        match connection_option_kind(key) {
-            Some(_) => Ok(()),
-            None => Err(option_set_refusal(Self::KIND, key.as_ref())),
-        }
-    }
+    const SCOPE: &'static Scope = &CONNECTION;
 }
 
 /// [`entry`] for a call that answers with a result stream. A null `out` is refused before `call`

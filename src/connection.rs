@@ -13,8 +13,6 @@ mod table_schema;
 mod transactions;
 
 pub(crate) use namespace::{CurrentNamespace, Namespace};
-#[cfg(feature = "ffi")]
-pub(crate) use options::{connection_option_kind, connection_set_refusal};
 pub(crate) use table_metadata::HiddenObjects;
 
 use std::collections::HashSet;

@@ -18,7 +18,8 @@ use adbc_core::options::OptionValue;
 use adbc_core::{CancelHandle, Optionable};
 
 use super::guard::missing_argument;
-use crate::error::{invalid_state, not_found};
+use crate::error::{invalid_state, not_found, option_set_refusal};
+use crate::options::Scope;
 use crate::query::ExecutionProgress;
 use crate::runtime::INHERITED_ACROSS_FORK;
 
@@ -29,14 +30,8 @@ use crate::runtime::INHERITED_ACROSS_FORK;
 pub(super) unsafe trait Handle: Sized {
     type Object: Optionable<Option: for<'a> From<&'a str> + Clone + PartialEq + Send> + Send;
 
-    /// The object's name in diagnostics: "database", "connection" or "statement".
-    const KIND: &'static str;
-
-    /// Refuse a key that `SetOption` cannot buffer until `Init`: adbc.h has that call, not `Init`,
-    /// report an unrecognized one.
-    fn check_pending_key(_key: &OptionKey<Self>) -> Result<()> {
-        Ok(())
-    }
+    /// The options the object takes, and its name in diagnostics.
+    const SCOPE: &'static Scope;
 }
 
 pub(super) type OptionKey<H> = <<H as Handle>::Object as Optionable>::Option;
@@ -54,7 +49,7 @@ impl<H: Handle> State<H> {
     pub(super) fn ready(&mut self) -> Result<&mut H::Object> {
         match self {
             Self::Ready(object) => Ok(object),
-            Self::Pending(_) => Err(uninitialized(H::KIND)),
+            Self::Pending(_) => Err(uninitialized(H::SCOPE.name)),
         }
     }
 
@@ -65,7 +60,7 @@ impl<H: Handle> State<H> {
             Self::Ready(_) => Err(invalid_state(format!(
                 "{} is already initialized; call Init only once, since options set after it take \
                  effect immediately",
-                H::KIND
+                H::SCOPE.name
             ))),
         }
     }
@@ -74,7 +69,10 @@ impl<H: Handle> State<H> {
         match self {
             Self::Ready(object) => object.set_option(key, value),
             Self::Pending(options) => {
-                H::check_pending_key(&key)?;
+                // adbc.h has `SetOption`, not `Init`, report an unrecognized key.
+                if H::SCOPE.option_kind(key.as_ref()).is_none() {
+                    return Err(option_set_refusal(H::SCOPE, key.as_ref()));
+                }
                 options.retain(|(existing, _)| *existing != key);
                 options.push((key, value));
                 Ok(())
@@ -89,7 +87,7 @@ impl<H: Handle> State<H> {
             Self::Ready(object) => Ok(object),
             Self::Pending(_) => Err(not_found(format!(
                 "BigQuery {kind} options cannot be read before the {kind} is initialized",
-                kind = H::KIND
+                kind = H::SCOPE.name
             ))),
         }
     }
@@ -125,12 +123,15 @@ impl<H: Handle> Exported<H> {
 
     /// Wait for this call's turn on the object.
     pub(super) fn lock(&self) -> Result<MutexGuard<'_, State<H>>> {
-        self.state.lock().map_err(|_| poisoned(H::KIND))
+        self.state.lock().map_err(|_| poisoned(H::SCOPE.name))
     }
 
     /// Cancel whatever runs on the object.
     pub(super) fn cancel(&self) -> Result<()> {
-        self.cancel.get().ok_or_else(|| uninitialized(H::KIND))?.try_cancel()
+        self.cancel
+            .get()
+            .ok_or_else(|| uninitialized(H::SCOPE.name))?
+            .try_cancel()
     }
 }
 
@@ -200,7 +201,7 @@ impl SlotLock {
 /// The [shared FFI safety contracts](super) apply.
 pub(super) unsafe fn install<H: Handle>(handle: *mut H, exported: Exported<H>) -> Result<()> {
     if handle.is_null() {
-        return Err(missing_argument(H::KIND));
+        return Err(missing_argument(H::SCOPE.name));
     }
     let slot = handle.cast::<*const Exported<H>>();
     let object = Arc::into_raw(Arc::new(exported));
@@ -222,7 +223,7 @@ pub(super) unsafe fn install<H: Handle>(handle: *mut H, exported: Exported<H>) -
     drop(unsafe { Arc::from_raw(object) });
     Err(invalid_state(format!(
         "{} already holds a driver object; release it first, or pass a zero-initialized struct",
-        H::KIND
+        H::SCOPE.name
     )))
 }
 
@@ -232,7 +233,7 @@ pub(super) unsafe fn install<H: Handle>(handle: *mut H, exported: Exported<H>) -
 /// The [shared FFI safety contracts](super) apply.
 pub(super) unsafe fn acquire<H: Handle>(handle: *mut H) -> Result<Arc<Exported<H>>> {
     if handle.is_null() {
-        return Err(missing_argument(H::KIND));
+        return Err(missing_argument(H::SCOPE.name));
     }
     let slot = handle.cast::<*const Exported<H>>();
     let process = std::process::id();
@@ -248,7 +249,7 @@ pub(super) unsafe fn acquire<H: Handle>(handle: *mut H) -> Result<Arc<Exported<H
         }
     });
     if object.is_null() {
-        return Err(uninitialized(H::KIND));
+        return Err(uninitialized(H::SCOPE.name));
     }
     // SAFETY: This is the reference counted above.
     let exported = unsafe { Arc::from_raw(object) };
@@ -264,14 +265,14 @@ pub(super) unsafe fn acquire<H: Handle>(handle: *mut H) -> Result<Arc<Exported<H
 /// The [shared FFI safety contracts](super) apply.
 pub(super) unsafe fn release<H: Handle>(handle: *mut H) -> Result<()> {
     if handle.is_null() {
-        return Err(missing_argument(H::KIND));
+        return Err(missing_argument(H::SCOPE.name));
     }
     let slot = handle.cast::<*const Exported<H>>();
     let process = std::process::id();
     // SAFETY: As in `install`.
     let object = SLOTS.with(process, || unsafe { slot.replace(std::ptr::null()) });
     if object.is_null() {
-        return Err(uninitialized(H::KIND));
+        return Err(uninitialized(H::SCOPE.name));
     }
     // SAFETY: A non-null field owned this reference, which emptying it transferred here.
     unsafe {

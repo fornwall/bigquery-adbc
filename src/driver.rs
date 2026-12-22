@@ -19,8 +19,6 @@ use crate::rest::client::IdlePools;
 use crate::rest::retry::Timing;
 use crate::runtime::{SharedRuntime, new_runtime};
 
-#[cfg(feature = "ffi")]
-pub(crate) use options::database_option_kind;
 pub(crate) use uri::uri_parameter;
 
 /// The ADBC driver, which creates databases through the [`Driver`] trait.

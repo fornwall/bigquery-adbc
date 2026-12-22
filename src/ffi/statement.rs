@@ -13,12 +13,13 @@ use super::handle::{Exported, Handle, State, acquire, install};
 use super::import::{BoundStreamReader, import_batch, import_schema, take};
 use super::stream::{export_reader, write_schema};
 use crate::error::invalid_argument;
+use crate::options::{STATEMENT, Scope};
 use crate::statement::BigQueryStatement;
 
 // SAFETY: `FFI_AdbcStatement` is repr(C) with `private_data` first.
 unsafe impl Handle for FFI_AdbcStatement {
     type Object = BigQueryStatement;
-    const KIND: &'static str = "statement";
+    const SCOPE: &'static Scope = &STATEMENT;
 }
 
 /// # Safety

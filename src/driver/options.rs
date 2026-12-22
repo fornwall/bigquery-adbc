@@ -13,12 +13,10 @@ use crate::config::secret::Secret;
 use crate::config::{DatabaseConfig, ServiceEndpointKind, valid_service_account_principal};
 use crate::driver::uri::{parse_uri, redact_uri};
 use crate::duration::{format_go_duration, parse_impersonation_lifetime};
-use crate::error::{
-    invalid_argument, not_found, option_get_refusal, option_not_set, option_set_refusal, unknown_or_wrong_type,
-};
+use crate::error::{invalid_argument, not_found, option_get_refusal, option_not_set, option_set_refusal};
 use crate::identifiers::{ProjectIdentifier, validate_dataset_id};
 use crate::options::{
-    BigQueryDatabaseOption, OptionKind, StringEnum as _, boolean_option, parse_boolean, parse_enum, string_value,
+    BigQueryDatabaseOption, DATABASE, OptionKind, StringEnum as _, boolean_value, enum_value, string_value,
 };
 
 impl BigQueryDatabase {
@@ -77,16 +75,16 @@ fn apply_option(config: &mut DatabaseConfig, option: BigQueryDatabaseOption, key
             reject_whitespace(key, &value, "a location name such as US, EU, or us-central1")?;
             config.location = nonempty(value);
         }
-        O::SkipHiddenDatasets => config.hidden_objects.skip_hidden_datasets = parse_boolean(key, &value)?,
-        O::SkipQueryResultTables => config.hidden_objects.skip_query_result_tables = parse_boolean(key, &value)?,
-        O::AllowUntrustedEndpoint => config.allow_untrusted_endpoint = parse_boolean(key, &value)?,
-        O::AuthenticationType => config.authentication_type = parse_enum(key, &value)?,
+        O::SkipHiddenDatasets => config.hidden_objects.skip_hidden_datasets = boolean_value(key, value.into())?,
+        O::SkipQueryResultTables => config.hidden_objects.skip_query_result_tables = boolean_value(key, value.into())?,
+        O::AllowUntrustedEndpoint => config.allow_untrusted_endpoint = boolean_value(key, value.into())?,
+        O::AuthenticationType => config.authentication_type = enum_value(key, value.into())?,
         O::AuthenticationCredentials => {
             config.credentials = nonempty(value);
             config.credentials_from_uri = false;
         }
         O::AuthenticationCredentialsType => {
-            config.credentials_type = (!value.is_empty()).then(|| parse_enum(key, &value)).transpose()?;
+            config.credentials_type = (!value.is_empty()).then(|| enum_value(key, value.into())).transpose()?;
         }
         O::AuthenticationClientId => config.user_authentication.client_id = nonempty(value),
         O::AuthenticationClientSecret => config.user_authentication.client_secret = nonempty(value),
@@ -198,9 +196,9 @@ fn read_option(config: &DatabaseConfig, option: BigQueryDatabaseOption) -> Resul
         O::ProjectId => config.project_id.as_deref(),
         O::DatasetId => config.dataset_id.as_deref(),
         O::Location => config.location.as_deref(),
-        O::AllowUntrustedEndpoint => return Ok(boolean_option(config.allow_untrusted_endpoint)),
-        O::SkipHiddenDatasets => return Ok(boolean_option(config.hidden_objects.skip_hidden_datasets)),
-        O::SkipQueryResultTables => return Ok(boolean_option(config.hidden_objects.skip_query_result_tables)),
+        O::AllowUntrustedEndpoint => return Ok(config.allow_untrusted_endpoint.to_string()),
+        O::SkipHiddenDatasets => return Ok(config.hidden_objects.skip_hidden_datasets.to_string()),
+        O::SkipQueryResultTables => return Ok(config.hidden_objects.skip_query_result_tables.to_string()),
         O::AuthenticationType => Some(config.authentication_type.as_str()),
         O::AuthenticationCredentialsType => config.credentials_type.map(|value| value.as_str()),
         O::AuthenticationClientId => user.client_id.as_deref(),
@@ -231,7 +229,7 @@ impl Optionable for BigQueryDatabase {
         if key == OptionDatabase::Uri {
             return self.set_uri(&string_value(key.as_ref(), value)?);
         }
-        match database_option_key(&key) {
+        match BigQueryDatabaseOption::from_name(key.as_ref()) {
             Some(option) => {
                 let value = string_value(key.as_ref(), value)?;
                 apply_option(&mut self.config, option, key.as_ref(), value)?;
@@ -240,7 +238,7 @@ impl Optionable for BigQueryDatabase {
                 }
                 Ok(())
             }
-            None => Err(option_set_refusal("database", key.as_ref())),
+            None => Err(option_set_refusal(&DATABASE, key.as_ref())),
         }
     }
 
@@ -252,43 +250,22 @@ impl Optionable for BigQueryDatabase {
                 .map(str::to_owned)
                 .ok_or_else(|| option_not_set(key.as_ref()));
         }
-        match database_option_key(&key) {
+        match BigQueryDatabaseOption::from_name(key.as_ref()) {
             Some(option) => read_option(&self.config, option),
-            None => Err(option_get_refusal("database", key.as_ref())),
+            None => Err(option_get_refusal(&DATABASE, key.as_ref(), OptionKind::String)),
         }
     }
 
     fn get_option_bytes(&self, key: Self::Option) -> Result<Vec<u8>> {
-        Err(not_a_string(&key, "bytes"))
+        Err(option_get_refusal(&DATABASE, key.as_ref(), OptionKind::Bytes))
     }
 
     fn get_option_int(&self, key: Self::Option) -> Result<i64> {
-        Err(not_a_string(&key, "an integer"))
+        Err(option_get_refusal(&DATABASE, key.as_ref(), OptionKind::Int))
     }
 
     fn get_option_double(&self, key: Self::Option) -> Result<f64> {
-        Err(not_a_string(&key, "a double"))
-    }
-}
-
-/// Every readable database option is a string, so a typed read fails as unknown or mistyped.
-fn not_a_string(key: &OptionDatabase, requested: &str) -> adbc_core::error::Error {
-    unknown_or_wrong_type("database", key.as_ref(), database_option_kind(key), requested)
-}
-
-fn database_option_key(key: &OptionDatabase) -> Option<BigQueryDatabaseOption> {
-    match key {
-        OptionDatabase::Other(name) => BigQueryDatabaseOption::from_name(name),
-        _ => None,
-    }
-}
-
-/// Classifies known options so FFI calls can reject unknown keys before `Init`.
-pub(crate) fn database_option_kind(key: &OptionDatabase) -> Option<OptionKind> {
-    if key == &OptionDatabase::Uri {
-        Some(OptionKind::String)
-    } else {
-        database_option_key(key).map(|_| OptionKind::String)
+        Err(option_get_refusal(&DATABASE, key.as_ref(), OptionKind::Double))
     }
 }
 

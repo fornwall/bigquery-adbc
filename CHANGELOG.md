@@ -4,6 +4,9 @@ Release notes for bigquery-adbc. The project is experimental and releases may br
 
 ## [Unreleased]
 
+- The error for an unknown option suggests misspelled standard ADBC options too, and otherwise links
+  to the list of options.
+
 ## [0.9.0] - 2026-12-10
 
 ### Breaking changes

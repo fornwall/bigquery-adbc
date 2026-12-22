@@ -223,8 +223,8 @@ fn check_type(settings: &DatabaseConfig, document: &Value) -> Result<()> {
         .and_then(|name| CredentialsType::ALL.iter().find(|candidate| candidate.as_str() == name))
         .ok_or_else(|| {
             unusable_document(&format!(
-                "its type field must be exactly one of {}",
-                crate::options::valid_enum_values::<CredentialsType>()
+                "its type field must be exactly {}",
+                crate::options::enum_names::<CredentialsType>()
             ))
         })?;
     match settings.credentials_type {

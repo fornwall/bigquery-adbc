@@ -4,25 +4,17 @@ use std::sync::OnceLock;
 
 use adbc_core::Driver;
 use adbc_core::error::{AdbcStatusCode, Result};
-use adbc_core::options::OptionDatabase;
 use adbc_ffi::{FFI_AdbcDatabase, FFI_AdbcError};
 
 use super::guard::entry;
 use super::handle::{Handle, State, acquire};
-use crate::driver::{BigQueryDatabase, BigQueryDriver, database_option_kind};
-use crate::error::option_set_refusal;
+use crate::driver::{BigQueryDatabase, BigQueryDriver};
+use crate::options::{DATABASE, Scope};
 
 // SAFETY: `FFI_AdbcDatabase` is repr(C) with `private_data` first.
 unsafe impl Handle for FFI_AdbcDatabase {
     type Object = BigQueryDatabase;
-    const KIND: &'static str = "database";
-
-    fn check_pending_key(key: &OptionDatabase) -> Result<()> {
-        match database_option_kind(key) {
-            Some(_) => Ok(()),
-            None => Err(option_set_refusal(Self::KIND, key.as_ref())),
-        }
-    }
+    const SCOPE: &'static Scope = &DATABASE;
 }
 
 /// One driver, and so one Tokio runtime, shared by every database in the process, except that

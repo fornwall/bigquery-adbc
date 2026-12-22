@@ -123,13 +123,10 @@ fn unusable_credentials_are_explained_but_not_echoed() {
         ),
         (
             json_credentials(r#"{"type":"secret"}"#),
-            &["type field must be exactly one of \"service_account\""],
+            &["type field must be exactly \"service_account\""],
         ),
         // Google matches the type exactly, unlike an option value.
-        (
-            json_credentials(r#"{"type":"Service_Account"}"#),
-            &["must be exactly one of"],
-        ),
+        (json_credentials(r#"{"type":"Service_Account"}"#), &["must be exactly"]),
         (
             mismatched,
             &["credentials_type is \"authorized_user\"", "type \"service_account\""],

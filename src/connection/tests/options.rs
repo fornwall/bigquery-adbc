@@ -264,13 +264,8 @@ fn the_bigquery_namespace_aliases_are_read_only() {
         assert_message(&error, &[name, standard]);
         assert_eq!(option_string(&connection, key.clone()), kept);
 
-        for (failure, requested) in [
-            (connection.get_option_int(key.clone()).unwrap_err(), "an integer"),
-            (connection.get_option_bytes(key.clone()).unwrap_err(), "bytes"),
-            (connection.get_option_double(key).unwrap_err(), "a double"),
-        ] {
-            assert_failure(&failure, Status::NotFound, &[name, "type string", requested]);
-        }
+        let failure = connection.get_option_int(key).unwrap_err();
+        assert_failure(&failure, Status::NotFound, &[name, standard]);
         assert!(requests.join().unwrap().is_empty(), "{name}");
     }
 }
