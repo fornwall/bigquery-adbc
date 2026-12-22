@@ -5,8 +5,9 @@ use adbc_core::error::Status;
 use adbc_core::{Connection as _, Statement as _};
 use serde_json::{Value as JsonValue, json};
 
-use super::{RunningOperation, Submission, batch_resource, finished};
+use super::{BATCH, CLUSTER_JOB, batch_resource, cancel_url, finished};
 use crate::BigQueryStatement;
+use crate::dbt::statement::DbtOperation::{self, DataprocBatch, DataprocJob};
 use crate::options::{BigQueryDatabaseOption, BigQueryStatementOption as Key};
 use crate::test_support::driver::{execute_option_only, test_connection_with};
 use crate::test_support::errors::{assert_failure, assert_message_omits};
@@ -35,12 +36,12 @@ const JOB_OPERATION: &str = "projects/exec-project/regions/us-central1/operation
 
 /// A statement submitting a python model as dbt does, the `SELECT 1` placeholder included, to a
 /// Dataproc host at `endpoint`. The wait is unbounded unless `pooling_timeout` is set.
-fn submit(endpoint: &str, submission: Submission, pooling_timeout: &str) -> BigQueryStatement {
+fn submit(endpoint: &str, submission: DbtOperation, pooling_timeout: &str) -> BigQueryStatement {
     let host = (BigQueryDatabaseOption::DataprocEndpoint.into(), endpoint.into());
     let mut statement = test_connection_with(endpoint, [host]).new_statement().unwrap();
     let options: &[(Key, &str)] = match submission {
-        Submission::Batch => &[(Key::CreateBatchParent, PARENT), (Key::CreateBatchBatchYml, BATCH_YML)],
-        Submission::ClusterJob => &[
+        DataprocBatch => &[(Key::CreateBatchParent, PARENT), (Key::CreateBatchBatchYml, BATCH_YML)],
+        _ => &[
             (Key::DataprocProject, "exec-project"),
             (Key::DataprocSubmitJobClusterName, "dbt-cluster"),
             (Key::DataprocSubmitJobGcsPath, "gs://dbt-python/analytics/model.py"),
@@ -72,7 +73,7 @@ fn succeeded_batch() -> (u16, JsonValue) {
 #[test]
 fn a_serverless_model_creates_one_batch_and_waits_for_it() {
     let (endpoint, captured) = capture_requests(vec![running_batch(), succeeded_batch()]);
-    let mut statement = submit(&endpoint, Submission::Batch, "86400");
+    let mut statement = submit(&endpoint, DataprocBatch, "86400");
     // Escaped, so that it cannot set the request ID.
     set_option(&mut statement, Key::CreateBatchBatchId, "batch-42&requestId=x");
 
@@ -101,7 +102,7 @@ fn a_cluster_model_runs_one_pyspark_job() {
     let done = json!({"name": JOB_OPERATION, "done": true, "response": {"status": {"state": "DONE"}}});
     let (endpoint, captured) = capture_requests(vec![running(JOB_OPERATION), ok(done)]);
 
-    let mut statement = submit(&endpoint, Submission::ClusterJob, "86400");
+    let mut statement = submit(&endpoint, DataprocJob, "86400");
     let result = statement.execute_partitions().unwrap();
     assert!(result.partitions.is_empty());
     assert_eq!(result.rows_affected, -1);
@@ -147,34 +148,33 @@ fn a_malformed_batch_document_is_not_echoed() {
 /// success. An operation's own error keeps the status the service gave it.
 #[test]
 fn only_the_success_state_succeeds() {
-    use Submission::{Batch, ClusterJob};
     let batch = |state| json!({"response": {"state": state, "stateMessage": "driver exited"}});
     let job = |state| json!({"response": {"status": {"state": state, "details": "driver exited"}}});
-    finished(Batch, &batch("SUCCEEDED"), OPERATION).unwrap();
-    finished(ClusterJob, &job("DONE"), OPERATION).unwrap();
-    for (submission, completed, status, expected) in [
-        (Batch, batch("FAILED"), Status::InvalidData, "FAILED: driver exited"),
-        (Batch, batch("CANCELLED"), Status::Cancelled, "CANCELLED"),
-        (Batch, batch("PENDING"), Status::InvalidData, "PENDING"),
-        (Batch, batch(""), Status::InvalidData, "terminal state"),
-        (Batch, json!({"response": {}}), Status::InvalidData, "terminal state"),
-        (Batch, json!({}), Status::InvalidData, "terminal state"),
-        (ClusterJob, job("ERROR"), Status::InvalidData, "ERROR: driver exited"),
-        (ClusterJob, job("CANCELLED"), Status::Cancelled, "CANCELLED"),
+    finished("batch", &BATCH, &batch("SUCCEEDED"), OPERATION).unwrap();
+    finished("job", &CLUSTER_JOB, &job("DONE"), OPERATION).unwrap();
+    for (verdict, completed, status, expected) in [
+        (&BATCH, batch("FAILED"), Status::InvalidData, "FAILED: driver exited"),
+        (&BATCH, batch("CANCELLED"), Status::Cancelled, "CANCELLED"),
+        (&BATCH, batch("PENDING"), Status::InvalidData, "PENDING"),
+        (&BATCH, batch(""), Status::InvalidData, "terminal state"),
+        (&BATCH, json!({"response": {}}), Status::InvalidData, "terminal state"),
+        (&BATCH, json!({}), Status::InvalidData, "terminal state"),
+        (&CLUSTER_JOB, job("ERROR"), Status::InvalidData, "ERROR: driver exited"),
+        (&CLUSTER_JOB, job("CANCELLED"), Status::Cancelled, "CANCELLED"),
         (
-            ClusterJob,
+            &CLUSTER_JOB,
             job("ATTEMPT_FAILURE"),
             Status::InvalidData,
             "ATTEMPT_FAILURE",
         ),
         (
-            Batch,
+            &BATCH,
             json!({"error": {"code": 7, "message": "denied"}}),
             Status::Unauthorized,
             "denied",
         ),
     ] {
-        let failure = finished(submission, &completed, OPERATION).unwrap_err();
+        let failure = finished("work", verdict, &completed, OPERATION).unwrap_err();
         assert_failure(&failure, status, &[OPERATION, expected]);
     }
 }
@@ -184,7 +184,7 @@ fn only_the_success_state_succeeds() {
 fn an_expired_pooling_timeout_cancels_the_batch() {
     let (endpoint, captured) = capture_requests(vec![running_batch(), ok(json!({}))]);
 
-    let failure = submit(&endpoint, Submission::Batch, "1").execute_update().unwrap_err();
+    let failure = submit(&endpoint, DataprocBatch, "1").execute_update().unwrap_err();
 
     let expected = [Key::DataprocPoolingTimeout.as_str(), OPERATION, "was asked to stop"];
     assert_failure(&failure, Status::Timeout, &expected);
@@ -200,17 +200,12 @@ fn an_expired_pooling_timeout_cancels_the_batch() {
 fn a_fatal_poll_says_the_job_may_still_run() {
     for (submission, operation, poll, status) in [
         (
-            Submission::Batch,
+            DataprocBatch,
             OPERATION,
             (403, error_body("accessDenied", "denied")),
             Status::Unauthorized,
         ),
-        (
-            Submission::ClusterJob,
-            JOB_OPERATION,
-            ok(json!([])),
-            Status::InvalidData,
-        ),
+        (DataprocJob, JOB_OPERATION, ok(json!([])), Status::InvalidData),
     ] {
         // The last response answers a repeated poll or a cancel, which must never be sent.
         let (endpoint, server) = capture_requests_until_stopped(vec![running(operation), poll, ok(json!({}))]);
@@ -225,10 +220,10 @@ fn a_refused_submission_is_not_sent_again() {
     let denied = (403, error_body("accessDenied", "the API is disabled"));
     for (submission, target) in [
         (
-            Submission::ClusterJob,
+            DataprocJob,
             "cluster dbt-cluster in projects/exec-project/regions/us-central1",
         ),
-        (Submission::Batch, PARENT),
+        (DataprocBatch, PARENT),
     ] {
         let (endpoint, captured) = capture_requests(vec![denied.clone()]);
         let failure = submit(&endpoint, submission, "0").execute_update().unwrap_err();
@@ -251,8 +246,8 @@ fn an_unanswered_submission_keeps_its_request_id() {
         succeeded_batch(),
     ]);
 
-    submit(&endpoint, Submission::ClusterJob, "0").execute_update().unwrap();
-    submit(&endpoint, Submission::Batch, "0").execute_update().unwrap();
+    submit(&endpoint, DataprocJob, "0").execute_update().unwrap();
+    submit(&endpoint, DataprocBatch, "0").execute_update().unwrap();
 
     let requests = captured.served(4);
     assert_eq!(requests[0].line, requests[1].line);
@@ -273,7 +268,7 @@ fn cancelling_the_statement_cancels_the_job() {
         server_step.wait();
         true
     });
-    let mut statement = submit(&endpoint, Submission::ClusterJob, "0");
+    let mut statement = submit(&endpoint, DataprocJob, "0");
     let handle = statement.get_cancel_handle();
     let canceller = thread::spawn(move || {
         step.wait();
@@ -293,20 +288,19 @@ fn cancelling_the_statement_cancels_the_job() {
 /// The job ID and the operation name come from the service, so neither may redirect the cancel.
 #[test]
 fn the_remote_cancel_escapes_the_segments_it_addresses() {
-    let running = RunningOperation {
-        name: "projects/p/regions/r?x/operations/op".to_owned(),
-        job_id: Some("job#f?x=1/../../other".to_owned()),
+    let cancel = |job_id| {
+        cancel_url(
+            "https://dataproc.example",
+            "projects/p/regions/r?x/operations/op",
+            job_id,
+        )
     };
     assert_eq!(
-        running.cancel_url("https://dataproc.example"),
+        cancel(Some("job#f?x=1/../../other")),
         "https://dataproc.example/v1/projects/p/regions/r%3Fx/jobs/job%23f%3Fx%3D1%2F..%2F..%2Fother:cancel"
     );
-    let batch = RunningOperation {
-        job_id: None,
-        ..running
-    };
     assert_eq!(
-        batch.cancel_url("https://dataproc.example"),
+        cancel(None),
         "https://dataproc.example/v1/projects/p/regions/r%3Fx/operations/op:cancel"
     );
 }

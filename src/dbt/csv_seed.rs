@@ -9,12 +9,11 @@ use serde::Serialize;
 
 use super::csv_schema::load_schema;
 use super::jobs::{JobConfiguration, JobOperation, LoadOrCopyJob, in_job_location, wait_for_submitted};
-use super::missing_option;
-use super::statement::{DbtExecution, DbtOperation};
+use super::statement::Run;
 use crate::cancellation::{self, Operation};
 use crate::diag::diag;
 use crate::error::{JobVerdict, invalid_argument, job_name, unreadable_file, with_job_verdict};
-use crate::options::BigQueryStatementOption;
+use crate::options::BigQueryStatementOption as Key;
 use crate::query::{QualifiedTableName, StatementQueryOptions};
 use crate::rest::client::RestClient;
 use crate::rest::escape_url_component;
@@ -26,115 +25,57 @@ use crate::rest::retry::{MAX_ATTEMPTS, RetryClass, classify};
 use crate::rest::upload::multipart_related_file;
 use crate::statement::OptionOnlyOutcome;
 
-/// The job's name in error messages.
-const WHAT: &str = "CSV load";
-
-const DEFAULT_DELIMITER: char = ',';
-
-#[derive(Debug)]
-pub(crate) struct CsvSeedOptions {
-    pub(super) filepath: Option<String>,
-    pub(super) delimiter: char,
-    /// Keep the original IPC bytes for option read-back alongside the validated load schema.
-    schema: Option<(Vec<u8>, TableSchema)>,
-}
-
-impl Default for CsvSeedOptions {
-    fn default() -> Self {
-        Self {
-            filepath: None,
-            delimiter: DEFAULT_DELIMITER,
-            schema: None,
-        }
+/// Uploads the seed as one load job and waits for it, answering the rows it loaded and the job.
+pub(super) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
+    let destination = run.destination_table()?;
+    let path = run.required(Key::CsvFilepath)?;
+    let schema = run.options.csv_schema().ok_or_else(|| run.missing(Key::CsvSchema))?;
+    let schema = load_schema(schema)?;
+    // Report an unusable file before any request. Each upload opens it again, so that a resend
+    // reads it from the start.
+    open_seed(path)?;
+    // A dry run stops here, reading and sending nothing. Nothing is loaded, so the count is
+    // unknown rather than 0.
+    if run.query_options.dry_run {
+        return Ok(OptionOnlyOutcome::rows(None));
     }
-}
-
-impl CsvSeedOptions {
-    pub(super) fn set_delimiter(&mut self, value: &str) -> Result<()> {
-        self.delimiter = match value.as_bytes() {
-            [] => DEFAULT_DELIMITER,
-            [byte] if byte.is_ascii() => char::from(*byte),
-            _ => {
-                return Err(invalid_argument(format!(
-                    "BigQuery option {} must be one ASCII character",
-                    BigQueryStatementOption::CsvDelimiter.as_str()
-                )));
-            }
+    let context = run.context;
+    in_job_location(run, destination, "csv", |reference| {
+        let delimiter = run.required(Key::CsvDelimiter)?;
+        let request = build_load_request(run.query_options, destination, &schema, delimiter, reference)?;
+        let configuration = context.state.configuration(&context.runtime)?;
+        let endpoint = configuration.endpoints.bigquery();
+        let url = format!(
+            "{endpoint}/upload/bigquery/v2/projects/{}/jobs?uploadType=multipart",
+            escape_url_component(&request.reference().project_id)
+        );
+        let boundary = format!("adbc_csv_boundary_{}", request.reference().job_id);
+        let content_type = format!("multipart/related; boundary={boundary}");
+        let job = format!(
+            "{} job {} into {}",
+            run.what,
+            job_name(request.reference()),
+            destination.id()
+        );
+        let send_context = format!("submit the BigQuery {job}");
+        let mut upload_request = || {
+            let (file, length) = open_seed(path)?;
+            let body = multipart_related_file(&boundary, request.body(), file, length, "text/csv")?;
+            Ok(Request::post_media(&url, &content_type, body, &send_context))
         };
-        Ok(())
-    }
 
-    /// Empty bytes clear the schema, as an empty string clears the other dbt options.
-    pub(super) fn set_schema(&mut self, encoded: Vec<u8>) -> Result<()> {
-        self.schema = if encoded.is_empty() {
-            None
-        } else {
-            let schema = load_schema(&encoded)?;
-            Some((encoded, schema))
-        };
-        Ok(())
-    }
-
-    pub(crate) fn encoded_schema(&self) -> Option<&[u8]> {
-        self.schema.as_ref().map(|(encoded, _)| encoded.as_slice())
-    }
-
-    /// Uploads the seed as one load job and waits for it, answering the rows it loaded and the job.
-    pub(super) fn execute(&self, statement: &DbtExecution<'_>, operation: &Operation) -> Result<OptionOnlyOutcome> {
-        let destination = statement.destination_table(DbtOperation::CsvSeed)?;
-        let missing = |option| missing_option(DbtOperation::CsvSeed.subject(), option);
-        let path = self
-            .filepath
-            .as_deref()
-            .ok_or_else(|| missing(BigQueryStatementOption::CsvFilepath))?;
-        let (_, schema) = self
-            .schema
-            .as_ref()
-            .ok_or_else(|| missing(BigQueryStatementOption::CsvSchema))?;
-        // Report an unusable file before any request. Each upload opens it again, so that a resend
-        // reads it from the start.
-        open_seed(path)?;
-        // A dry run stops here, reading and sending nothing. Nothing is loaded, so the count is
-        // unknown rather than 0.
-        if statement.query_options.dry_run {
-            return Ok(OptionOnlyOutcome::rows(None));
-        }
-        let execution = statement.context;
-        in_job_location(execution, operation, destination, "csv", WHAT, |reference| {
-            let request = build_load_request(statement.query_options, destination, schema, self.delimiter, reference)?;
-            let configuration = execution.state.configuration(&execution.runtime)?;
-            let endpoint = configuration.endpoints.bigquery();
-            let url = format!(
-                "{endpoint}/upload/bigquery/v2/projects/{}/jobs?uploadType=multipart",
-                escape_url_component(&request.reference().project_id)
-            );
-            let boundary = format!("adbc_csv_boundary_{}", request.reference().job_id);
-            let content_type = format!("multipart/related; boundary={boundary}");
-            let job = format!(
-                "CSV load job {} into {}",
-                job_name(request.reference()),
-                destination.id()
-            );
-            let context = format!("submit the BigQuery {job}");
-            let mut upload_request = || {
-                let (file, length) = open_seed(path)?;
-                let body = multipart_related_file(&boundary, request.body(), file, length, "text/csv")?;
-                Ok(Request::post_media(&url, &content_type, body, &context))
-            };
-
-            let loaded = execution.runtime.block_on(submit_csv_load(
-                operation,
-                execution.state.rest_client(&execution.runtime)?,
-                &mut upload_request,
-                request.reference(),
-                &job,
-            ))?;
-            Ok(OptionOnlyOutcome::job(
-                loaded.output_rows(),
-                request.reference().job_id.clone(),
-            ))
-        })
-    }
+        let loaded = context.runtime.block_on(submit_csv_load(
+            run.operation,
+            context.state.rest_client(&context.runtime)?,
+            &mut upload_request,
+            request.reference(),
+            &job,
+        ))?;
+        Ok(OptionOnlyOutcome::job(
+            loaded.output_rows(),
+            request.reference().job_id.clone(),
+        ))
+    })
 }
 
 /// Opens the seed at `path` without reading it, with the length that frames the streamed upload.
@@ -161,6 +102,9 @@ fn open_seed(path: &str) -> Result<(std::fs::File, u64)> {
     }
     Ok((file, metadata.len()))
 }
+
+/// The job's name in the messages of [`submit_csv_load`].
+const WHAT: &str = "CSV load";
 
 /// Sends the media `jobs.insert` and waits for the load it submitted.
 ///
@@ -244,7 +188,7 @@ fn build_load_request(
     options: &StatementQueryOptions,
     destination: &QualifiedTableName,
     schema: &TableSchema,
-    delimiter: char,
+    delimiter: &str,
     reference: JobReference,
 ) -> Result<JobRequest> {
     let configuration = JobConfiguration::new(
@@ -271,7 +215,7 @@ pub(super) struct LoadConfiguration<'a> {
     destination_table: TableId<'a>,
     create_disposition: &'static str,
     write_disposition: &'static str,
-    field_delimiter: char,
+    field_delimiter: &'a str,
     skip_leading_rows: i32,
     allow_quoted_newlines: bool,
     source_format: &'static str,

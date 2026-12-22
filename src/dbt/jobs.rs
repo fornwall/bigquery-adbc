@@ -8,11 +8,12 @@ use serde::{Deserialize, Serialize};
 
 use super::csv_seed::LoadConfiguration;
 use super::lro::PollBackoff;
+use super::statement::Run;
 use super::table_copy::CopyConfiguration;
 use crate::cancellation::{Operation, register_job};
 use crate::error::{invalid_data, job_error, job_name, with_job_link, with_remedy};
 use crate::options::BigQueryDatabaseOption;
-use crate::query::{ExecutionContext, QualifiedTableName, StatementQueryOptions};
+use crate::query::{QualifiedTableName, StatementQueryOptions};
 use crate::rest::client::RestClient;
 use crate::rest::jobs::{JobReference, may_still_run, next_identity};
 use crate::rest::json::decode_json;
@@ -26,13 +27,12 @@ use crate::rest::model::{JobOptions, JobStatus};
 /// location, in case the dataset was recreated elsewhere, so the next job looks it up again. The
 /// failed job is not resubmitted, since a failure does not show that the location was wrong.
 pub(super) fn in_job_location<T>(
-    context: &ExecutionContext,
-    operation: &Operation,
+    run: &Run<'_>,
     destination: &QualifiedTableName,
     kind: &str,
-    what: &str,
     submit: impl FnOnce(JobReference) -> Result<T>,
 ) -> Result<T> {
+    let context = run.context;
     let project_id = context
         .billing_project_id
         .as_ref()
@@ -43,7 +43,7 @@ pub(super) fn in_job_location<T>(
         return submit(JobReference::new(project_id, Some(location), job_id));
     }
     let dataset = destination.dataset_key();
-    let location = dataset_location(context, operation, destination, what)?;
+    let location = dataset_location(run, destination)?;
     let result = submit(JobReference::new(project_id, Some(&location), job_id));
     if result.is_err() {
         context.state.forget_dataset_location(&dataset);
@@ -51,12 +51,8 @@ pub(super) fn in_job_location<T>(
     result
 }
 
-fn dataset_location(
-    context: &ExecutionContext,
-    operation: &Operation,
-    destination: &QualifiedTableName,
-    what: &str,
-) -> Result<Arc<str>> {
+fn dataset_location(run: &Run<'_>, destination: &QualifiedTableName) -> Result<Arc<str>> {
+    let context = run.context;
     let dataset = DatasetId {
         project_id: destination.project_id().as_str(),
         dataset_id: destination.dataset_id(),
@@ -64,10 +60,11 @@ fn dataset_location(
     let key = destination.dataset_key();
     let location = context
         .state
-        .find_dataset_location(&context.runtime, Some(operation), &key);
+        .find_dataset_location(&context.runtime, Some(run.operation), &key);
     context.runtime.block_on(location).map_err(|failure| {
         let failure = failure.into_error(&format!(
-            "failed to find the location of BigQuery dataset {dataset} for the {what} job"
+            "failed to find the location of BigQuery dataset {dataset} for the {} job",
+            run.what
         ));
         with_remedy(
             failure,

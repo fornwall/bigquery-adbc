@@ -118,7 +118,7 @@ fn changes_refuse_dry_runs_and_transactions() {
             ],
         ),
         (
-            "Dataproc batch submission",
+            "Dataproc batch",
             &[
                 REGION,
                 (Key::CreateBatchParent, PARENT),
@@ -126,7 +126,7 @@ fn changes_refuse_dry_runs_and_transactions() {
             ],
         ),
         (
-            "Dataproc job submission",
+            "Dataproc job",
             &[
                 REGION,
                 (Key::DataprocProject, "exec-project"),
@@ -147,14 +147,14 @@ fn changes_refuse_dry_runs_and_transactions() {
                 (Key::NotebookExecuteJobTemplateId, "1234"),
             ],
         ),
-        ("CSV seed", &[(Key::CsvFilepath, "/tmp/seed.csv")]),
+        ("CSV load", &[(Key::CsvFilepath, "/tmp/seed.csv")]),
     ];
     for ((subject, options), dry_run) in operations
         .into_iter()
         .flat_map(|operation| [(operation, true), (operation, false)])
     {
         // A seed's dry run checks its schema instead.
-        if dry_run && subject == "CSV seed" {
+        if dry_run && subject == "CSV load" {
             continue;
         }
         // Every service is the mock, which expects no request at all.
@@ -201,7 +201,7 @@ fn a_seed_names_the_option_it_is_missing() {
             &error,
             Status::InvalidState,
             &[&format!(
-                "BigQuery option {} is required by the BigQuery CSV seed load",
+                "BigQuery option {} is required by the BigQuery CSV load",
                 missing.as_str()
             )],
         );

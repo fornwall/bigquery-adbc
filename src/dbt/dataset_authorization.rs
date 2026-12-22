@@ -1,18 +1,17 @@
 //! The authorized-view update behind dbt's `grant_access_to` model config: a view that reads
 //! another dataset must be listed in that dataset's access control list.
 
-use std::collections::BTreeMap;
-
 use adbc_core::error::{Result, Status};
-use serde::ser::SerializeStruct as _;
+use serde_json::{Map, Value as JsonValue, json};
 
+use super::statement::Run;
 use super::{dataset_reference, parse_json_object};
 use crate::cancellation::Operation;
 use crate::diag::diag;
 use crate::error::{invalid_argument, invalid_data, option_value_json};
 use crate::identifiers::{ProjectIdentifier, validate_dataset_id};
 use crate::options::BigQueryStatementOption;
-use crate::query::{ExecutionContext, QualifiedTableName};
+use crate::query::{QualifiedTableName, QueryDefaults};
 use crate::rest::client::RestClient;
 use crate::rest::json::{encode_failure, encode_json};
 use crate::rest::metadata::{DatasetId, TableId};
@@ -20,62 +19,29 @@ use crate::rest::model::TableReference;
 use crate::rest::retry::retryable_failure;
 use crate::statement::OptionOnlyOutcome;
 
-/// The datasets each resolved view is authorized on.
-///
-/// Both levels are sorted and deduplicated, so requests and read-back are deterministic and a
-/// repeated entry is sent once. Sorted vectors rather than B-trees: a payload holds a handful of
-/// entries, and the B-tree insert and drop code costs kilobytes of binary.
-pub(crate) type ViewAuthorizations = Vec<(QualifiedTableName, Vec<SourceDataset>)>;
-
 const OPTION: BigQueryStatementOption = BigQueryStatementOption::AuthorizeViewToDatasets;
 
-/// A dataset whose tables an authorized view is granted read access to.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct SourceDataset {
-    project_id: ProjectIdentifier,
-    dataset_id: String,
-}
-
-impl serde::Serialize for SourceDataset {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        let mut dataset = serializer.serialize_struct("SourceDataset", 2)?;
-        dataset.serialize_field("dataset", &self.dataset_id)?;
-        dataset.serialize_field("project", self.project_id.as_str())?;
-        dataset.end()
-    }
-}
-
-/// The option value of `views`: fully qualified names in sorted order.
-pub(crate) fn view_authorizations_value(views: &ViewAuthorizations) -> Result<String> {
-    // Sort by the rendered name, which can differ from component ordering (p-1 before p).
-    let object: BTreeMap<_, _> = views
-        .iter()
-        .map(|(view, datasets)| (view.as_option_value(), datasets))
-        .collect();
-    option_value_json(&object, "view authorizations")
-}
-
-/// Adds each view to the access control list of every dataset it is configured for. Views
-/// already listed are skipped, so a re-run issues no patch.
-pub(crate) fn authorize_views(
-    views: &[(QualifiedTableName, Vec<SourceDataset>)],
-    context: &ExecutionContext,
-    operation: &Operation,
-) -> Result<OptionOnlyOutcome> {
-    let client = context.state.rest_client(&context.runtime)?;
-    context.runtime.block_on(async {
-        for (view, datasets) in views {
-            let project = canonical_view_project(client, operation, view).await?;
+/// Adds each view to the access control list of every dataset it is configured for. Views already
+/// listed are skipped, so a re-run issues no patch.
+pub(super) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
+    let views = parse_json_object(run.required(OPTION)?, OPTION, invalid_payload)?;
+    let runtime = &run.context.runtime;
+    let client = run.context.state.rest_client(runtime)?;
+    runtime.block_on(async {
+        for (view, datasets) in &views {
+            let view = QualifiedTableName::parse_option(OPTION.as_str(), view, None, None)?;
+            let project = canonical_view_project(client, run.operation, &view).await?;
             let view = TableId {
                 project_id: project.as_str(),
                 ..view.id()
             };
-            for dataset in datasets {
+            for dataset in datasets.as_array().into_iter().flatten() {
+                let (project, dataset_id) = source_dataset(dataset)?;
                 let dataset = DatasetId {
-                    project_id: dataset.project_id.as_str(),
-                    dataset_id: &dataset.dataset_id,
+                    project_id: project.as_str(),
+                    dataset_id,
                 };
-                Box::pin(authorize(client, operation, view, dataset)).await?;
+                Box::pin(authorize(client, run.operation, view, dataset)).await?;
             }
         }
         Ok(OptionOnlyOutcome::rows(Some(0)))
@@ -222,65 +188,50 @@ fn authorized_view(entry: &serde_json::value::RawValue) -> Option<TableReference
     serde_json::from_slice::<Entry>(entry.get().as_bytes()).ok()?.view
 }
 
-/// Parses `{"[[project.]dataset.]view": [{"project": ..., "dataset": ...}, ...]}`, where a view
-/// may also be `project.catalog.namespace.view`, resolving every view name against the statement
-/// defaults exactly as a destination table resolves.
+/// Checks `{"[[project.]dataset.]view": [{"project": ..., "dataset": ...}, ...]}`, where a view may
+/// also be `project.catalog.namespace.view`, and returns it as it reads back: each view name
+/// resolved against the statement defaults exactly as a destination table resolves, and two
+/// spellings of one view merged.
 ///
 /// An empty payload clears the option, as does one whose every view lists no source dataset.
-pub(crate) fn parse_view_authorizations(
-    value: &str,
-    default_project_id: Option<&ProjectIdentifier>,
-    default_dataset_id: Option<&str>,
-) -> Result<Option<ViewAuthorizations>> {
-    if value.is_empty() {
-        return Ok(None);
+pub(super) fn checked(payload: &str, defaults: QueryDefaults<'_>) -> Result<String> {
+    if payload.is_empty() {
+        return Ok(String::new());
     }
-    let object = parse_json_object(value, OPTION, invalid_payload)?;
-    let mut views = ViewAuthorizations::new();
-    for (view_name, datasets) in object {
-        let view =
-            QualifiedTableName::parse_option(OPTION.as_str(), &view_name, default_project_id, default_dataset_id)?;
-        let serde_json::Value::Array(datasets) = datasets else {
-            return Err(invalid_payload());
-        };
+    let mut views = Map::new();
+    for (name, datasets) in parse_json_object(payload, OPTION, invalid_payload)? {
+        let view = QualifiedTableName::parse_option(OPTION.as_str(), &name, defaults.catalog, defaults.db_schema)?;
+        let datasets = datasets.as_array().ok_or_else(invalid_payload)?;
         // A view with no source datasets grants nothing. Dropping it keeps an all-empty payload
         // from selecting this operation (deselecting any other one configured) only to send no
-        // request; such a payload clears the option, as `{}` does.
+        // request.
         if datasets.is_empty() {
             continue;
         }
-        let index = match views.binary_search_by(|(existing, _)| existing.cmp(&view)) {
-            // Two spellings of one view, such as `view` and `project.dataset.view`, merge.
-            Ok(index) => index,
-            Err(index) => {
-                views.insert(index, (view, Vec::with_capacity(datasets.len())));
-                index
-            }
-        };
-        let (_, sources) = views.get_mut(index).expect("the view was found or inserted");
+        let sources = views.entry(view.as_option_value()).or_insert_with(|| json!([]));
+        let sources = sources.as_array_mut().expect("each view maps to an array");
         for dataset in datasets {
-            let dataset = parse_source_dataset(&dataset)?;
-            if let Err(index) = sources.binary_search(&dataset) {
-                sources.insert(index, dataset);
+            let (project, dataset) = source_dataset(dataset)?;
+            let source = json!({"project": project.as_str(), "dataset": dataset});
+            if !sources.contains(&source) {
+                sources.push(source);
             }
         }
     }
-    Ok((!views.is_empty()).then_some(views))
+    if views.is_empty() {
+        return Ok(String::new());
+    }
+    option_value_json(&views, "view authorizations")
 }
 
-fn parse_source_dataset(value: &serde_json::Value) -> Result<SourceDataset> {
-    let serde_json::Value::Object(object) = value else {
-        return Err(invalid_payload());
-    };
+fn source_dataset(value: &JsonValue) -> Result<(ProjectIdentifier, &str)> {
+    let object = value.as_object().ok_or_else(invalid_payload)?;
     let (project_id, dataset_id) = dataset_reference(object, OPTION)?;
     validate_dataset_id(
         &format!("the dataset in BigQuery option {}", OPTION.as_str()),
         dataset_id,
     )?;
-    Ok(SourceDataset {
-        project_id,
-        dataset_id: dataset_id.to_owned(),
-    })
+    Ok((project_id, dataset_id))
 }
 
 fn invalid_payload() -> adbc_core::error::Error {

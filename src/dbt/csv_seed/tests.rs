@@ -1,15 +1,15 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use adbc_core::CancelHandle as _;
 use adbc_core::error::{Result, Status};
+use adbc_core::{CancelHandle as _, Optionable as _};
 use arrow_schema::{DataType, Field, Schema};
 use serde_json::{Value as JsonValue, json};
 
-use super::{CsvSeedOptions, build_load_request, open_seed, submit_csv_load};
+use super::{build_load_request, open_seed, submit_csv_load};
 use crate::cancellation::{Cancellation, Operation, OperationCancelHandle};
 use crate::error::{DETAIL_JOB_ID, DETAIL_JOB_VERDICT};
-use crate::options::{CreateDisposition, WriteDisposition};
+use crate::options::{BigQueryStatementOption as Key, CreateDisposition, WriteDisposition};
 use crate::query::{QualifiedTableName, StatementQueryOptions};
 use crate::rest::client::RestClient;
 use crate::rest::jobs::{JobReference, MAX_LOOKUP_ATTEMPTS};
@@ -21,10 +21,12 @@ use crate::runtime::{SharedRuntime, new_runtime};
 use crate::test_support::UNREACHABLE_ENDPOINT;
 use crate::test_support::arrow::ipc_schema;
 use crate::test_support::cancellation::operation_at;
+use crate::test_support::driver::test_statement;
 use crate::test_support::errors::{assert_detail, assert_failure, assert_message, assert_message_omits};
 use crate::test_support::http::{
     capture_requests, capture_requests_gated, capture_requests_until_stopped, error_body, job_reference, ok,
 };
+use crate::test_support::options::{assert_string_option, set_option, set_option_error};
 
 fn reference() -> JobReference {
     JobReference::new("example-project", Some("EU"), "csv-job".to_owned())
@@ -112,7 +114,7 @@ fn a_load_job_has_its_schema_and_job_options() {
         ..StatementQueryOptions::default()
     };
     let destination = QualifiedTableName::parse_option("seed", "example-project.sq_scratch.seed", None, None).unwrap();
-    let request = build_load_request(&options, &destination, &schema, ';', reference()).unwrap();
+    let request = build_load_request(&options, &destination, &schema, ";", reference()).unwrap();
     let body: JsonValue = serde_json::from_slice(request.body()).unwrap();
 
     assert_eq!(
@@ -144,7 +146,7 @@ fn a_load_job_has_its_schema_and_job_options() {
 
     // Without a disposition the load replaces nothing.
     let defaults = StatementQueryOptions::default();
-    let request = build_load_request(&defaults, &destination, &schema, ';', reference()).unwrap();
+    let request = build_load_request(&defaults, &destination, &schema, ";", reference()).unwrap();
     let body: JsonValue = serde_json::from_slice(request.body()).unwrap();
     assert_eq!(body["configuration"]["load"]["writeDisposition"], "WRITE_EMPTY");
 }
@@ -386,28 +388,23 @@ fn an_unusable_seed_file_is_an_invalid_argument() {
 /// An empty value clears either option, as it does every other dbt option.
 #[test]
 fn delimiter_and_schema_are_validated_when_set() {
-    let mut options = CsvSeedOptions::default();
-    assert_eq!(options.delimiter, ',');
-    options.set_delimiter("|").unwrap();
-    assert_eq!(options.delimiter, '|');
-    options.set_delimiter("").unwrap();
-    assert_eq!(options.delimiter, ',');
+    let mut statement = test_statement();
+    let schema = ipc_schema(&Schema::new(vec![Field::new("id", DataType::Int64, true)]));
+    for (delimiter, read_back) in [("|", "|"), ("", ",")] {
+        set_option(&mut statement, Key::CsvDelimiter, delimiter);
+        assert_string_option(&statement, Key::CsvDelimiter, Some(read_back));
+    }
+    set_option(&mut statement, Key::CsvSchema, schema.clone());
     for delimiter in ["::", "\u{a7}"] {
-        assert_failure(
-            &options.set_delimiter(delimiter).unwrap_err(),
-            Status::InvalidArguments,
-            &["adbc.bigquery.ingest.csv_delimiter"],
-        );
+        let failure = set_option_error(&mut statement, Key::CsvDelimiter, delimiter);
+        assert_failure(&failure, Status::InvalidArguments, &[Key::CsvDelimiter.as_str()]);
     }
     for encoded in [b"not IPC".to_vec(), ipc_schema(&Schema::empty())] {
-        assert_eq!(
-            options.set_schema(encoded).unwrap_err().status,
-            Status::InvalidArguments
-        );
+        let failure = set_option_error(&mut statement, Key::CsvSchema, encoded);
+        assert_eq!(failure.status, Status::InvalidArguments);
     }
-    let schema = ipc_schema(&Schema::new(vec![Field::new("id", DataType::Int64, true)]));
-    options.set_schema(schema.clone()).unwrap();
-    assert_eq!(options.encoded_schema(), Some(schema.as_slice()));
-    options.set_schema(Vec::new()).unwrap();
-    assert_eq!(options.encoded_schema(), None);
+    assert_eq!(statement.get_option_bytes(Key::CsvSchema.into()).unwrap(), schema);
+    set_option(&mut statement, Key::CsvSchema, Vec::new());
+    let unset = statement.get_option_bytes(Key::CsvSchema.into()).unwrap_err();
+    assert_eq!(unset.status, Status::NotFound);
 }

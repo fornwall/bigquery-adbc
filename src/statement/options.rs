@@ -7,7 +7,6 @@ use adbc_core::constants::ADBC_OPTION_VALUE_DISABLED;
 use adbc_core::error::Result;
 use adbc_core::options::{OptionStatement, OptionValue};
 
-use crate::dbt::statement::dbt_statement_option;
 use crate::error::{
     invalid_argument, invalid_state, not_found, not_implemented, option_get_refusal, option_not_set,
     option_set_refusal, option_value_json,
@@ -102,8 +101,7 @@ impl Optionable for BigQueryStatement {
         match statement_option_key(&key) {
             Some(BqOption::CsvSchema) => self
                 .dbt
-                .csv_seed
-                .encoded_schema()
+                .csv_schema()
                 .map(<[u8]>::to_vec)
                 .ok_or_else(|| option_not_set(key.as_ref())),
             _ => Err(option_get_refusal(&STATEMENT, key.as_ref(), OptionKind::Bytes)),
@@ -117,7 +115,7 @@ impl Optionable for BigQueryStatement {
             Some(BqOption::JobTimeout) => Ok(self.query_options.job_timeout_ms),
             Some(BqOption::MaximumBillingTier) => Err(not_found(maximum_billing_tier_unsupported(key.as_ref()))),
             Some(BqOption::PrefetchConcurrency) => Ok(results.prefetch_concurrency),
-            Some(BqOption::DataprocPoolingTimeout) => Ok(self.dbt.python_model.pooling_timeout_seconds),
+            Some(BqOption::DataprocPoolingTimeout) => Ok(self.dbt.pooling_timeout()),
             _ => Err(option_get_refusal(&STATEMENT, key.as_ref(), OptionKind::Int)),
         }
     }
@@ -139,12 +137,6 @@ impl BigQueryStatement {
     fn set_bigquery_option(&mut self, option: BqOption, name: &str, value: OptionValue) -> Result<()> {
         let query = &mut self.query_options;
         match option {
-            dbt_statement_option!() => {
-                let defaults = self.context.statement_defaults(&self.query_options);
-                if let Some(selected) = self.dbt.set_option(option, name, value, defaults)? {
-                    self.enter_mode(Some(OptionOnlyOperation::Dbt(selected)));
-                }
-            }
             BqOption::BulkIngestMethod => validate_ingest_method(name, value)?,
             BqOption::ParameterMode => self.parameter_mode = enum_value(name, value)?,
             BqOption::DestinationTable => {
@@ -216,6 +208,12 @@ impl BigQueryStatement {
             BqOption::CreateSession => query.create_session = boolean_value(name, value)?,
             BqOption::DisableQueryCache => query.disable_query_cache = boolean_value(name, value)?,
             BqOption::DryRun => query.dry_run = boolean_value(name, value)?,
+            _ => {
+                let defaults = self.context.statement_defaults(&self.query_options);
+                if let Some(selected) = self.dbt.set(option, value, defaults)? {
+                    self.enter_mode(Some(OptionOnlyOperation::Dbt(selected)));
+                }
+            }
         }
         Ok(())
     }
@@ -225,7 +223,6 @@ impl BigQueryStatement {
         let query = &self.query_options;
         let results = &self.context.result_options;
         Ok(match option {
-            dbt_statement_option!() => return self.dbt.option_string(option, name),
             BqOption::BulkIngestMethod => Some(STORAGE_WRITE.to_owned()),
             BqOption::ParameterMode => Some(self.parameter_mode.as_str().to_owned()),
             BqOption::DestinationTable => query
@@ -258,13 +255,16 @@ impl BigQueryStatement {
             BqOption::LinkFailedJob => Some(self.link_failed_job.to_string()),
             BqOption::UnorderedRead => Some(results.unordered_read.to_string()),
             BqOption::UseStorageApiDisabledClient => Some((!results.use_storage_read).to_string()),
-            // The integer options, which read back through `get_option_int`.
-            BqOption::JobTimeout
+            // These read back through `get_option_int` or `get_option_bytes`.
+            BqOption::CsvSchema
+            | BqOption::DataprocPoolingTimeout
+            | BqOption::JobTimeout
             | BqOption::MaximumBillingTier
             | BqOption::MaximumBytesBilled
             | BqOption::PrefetchConcurrency => {
                 return Err(option_get_refusal(&STATEMENT, name, OptionKind::String));
             }
+            _ => self.dbt.text(option).map(str::to_owned),
         })
     }
 }

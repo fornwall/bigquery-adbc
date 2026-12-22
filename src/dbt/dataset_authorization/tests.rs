@@ -7,7 +7,6 @@ use crate::options::BigQueryStatementOption;
 use crate::test_support::driver::{execute_option_only, test_statement, test_statement_at};
 use crate::test_support::http::{capture_requests, capture_requests_responding, error_body, ok};
 
-use super::{ViewAuthorizations, parse_view_authorizations};
 use crate::test_support::errors::{assert_failure, assert_message_omits};
 use crate::test_support::options::{assert_string_option, option_string, set_option, set_option_error};
 
@@ -16,12 +15,6 @@ const OPTION: BigQueryStatementOption = BigQueryStatementOption::AuthorizeViewTo
 /// The option value authorizing one view on one dataset, which is what dbt sends.
 fn payload(view: &str, project: &str, dataset: &str) -> String {
     json!({view: [{"project": project, "dataset": dataset}]}).to_string()
-}
-
-/// Parses `value` with the `data-project` default project and `dataset`, if any.
-fn parse(value: &str, dataset: Option<&str>) -> adbc_core::error::Result<Option<ViewAuthorizations>> {
-    let project = crate::identifiers::ProjectIdentifier::try_new("data-project").unwrap();
-    parse_view_authorizations(value, Some(&project), dataset)
 }
 
 /// A statement against `endpoint` that authorizes `view` on `data-project.raw`.
@@ -55,7 +48,7 @@ fn view_authorizations_read_back_in_canonical_form() {
     set_option(&mut statement, OPTION, unsorted.to_string());
     assert_eq!(
         option_string(&statement, OPTION),
-        r#"{"data-project.analytics.a_view":[{"dataset":"raw_first","project":"other-project"}],"data-project.analytics.z_view":[{"dataset":"raw_first","project":"data-project"},{"dataset":"raw_second","project":"data-project"}]}"#
+        r#"{"data-project.analytics.a_view":[{"dataset":"raw_first","project":"other-project"}],"data-project.analytics.z_view":[{"dataset":"raw_second","project":"data-project"},{"dataset":"raw_first","project":"data-project"}]}"#
     );
 
     for value in ["", "{}", r#"{"data-project.analytics.empty_view":[]}"#] {
@@ -111,7 +104,7 @@ fn malformed_payloads_are_rejected_without_echo() {
     );
 
     // A payload that is not JSON reports where parsing stopped, without quoting the payload.
-    let error = parse_view_authorizations("{\n  \"data-project.analytics.v\": [oops]\n}", None, None).unwrap_err();
+    let error = set_option_error(&mut statement, OPTION, "{\n  \"data-project.analytics.v\": [oops]\n}");
     assert_eq!(
         error.message,
         format!(
@@ -123,37 +116,33 @@ fn malformed_payloads_are_rejected_without_echo() {
 
 #[test]
 fn view_names_resolve_one_two_and_three_part_spellings() {
-    let views = parse(
-        &json!({
-            "solo_view": [{"project": "data-project", "dataset": "raw"}],
-            "other_dataset.paired_view": [{"project": "data-project", "dataset": "raw"}],
-            "other-project.other_dataset.full_view": [
-                {"project": "data-project", "dataset": "raw"}
-            ],
-        })
-        .to_string(),
-        Some("analytics"),
-    )
-    .unwrap()
-    .unwrap();
-    let names = views.iter().map(|(view, _)| view.as_option_value()).collect::<Vec<_>>();
-    assert_eq!(
-        names,
-        vec![
-            "data-project.analytics.solo_view",
-            "data-project.other_dataset.paired_view",
-            "other-project.other_dataset.full_view",
-        ]
-    );
+    let mut statement = test_statement();
+    let raw = json!([{"project": "data-project", "dataset": "raw"}]);
+    let names = json!({
+        "other_dataset.paired_view": raw,
+        "other-project.other_dataset.full_view": raw,
+        "fixture-project.other_dataset.paired_view": raw,
+    });
+    set_option(&mut statement, OPTION, names.to_string());
+    let resolved = json!({
+        "fixture-project.other_dataset.paired_view": raw,
+        "other-project.other_dataset.full_view": raw,
+    });
+    assert_eq!(option_string(&statement, OPTION), resolved.to_string());
 
-    // A one-part name needs both defaults, a two-part name only the project. A view mapped to no
-    // datasets is still named, so one a bare name cannot resolve is reported too.
+    // A one-part name needs a default dataset too. A view mapped to no datasets is still named, so
+    // one that a bare name cannot resolve is reported too.
     for value in [
         payload("solo_view", "data-project", "raw"),
         json!({"solo_view": []}).to_string(),
     ] {
-        assert_eq!(parse(&value, None).unwrap_err().status, Status::InvalidArguments);
+        let failure = set_option_error(&mut statement, OPTION, value);
+        assert_eq!(failure.status, Status::InvalidArguments);
     }
+    set_option(&mut statement, BigQueryStatementOption::DefaultDatasetId, "analytics");
+    set_option(&mut statement, OPTION, payload("solo_view", "data-project", "raw"));
+    let resolved = json!({"fixture-project.analytics.solo_view": raw});
+    assert_eq!(option_string(&statement, OPTION), resolved.to_string());
 }
 
 /// The patch replaces the whole list under the fetched ETag, so existing entries survive it and a

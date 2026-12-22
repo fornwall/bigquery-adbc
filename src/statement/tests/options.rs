@@ -371,7 +371,7 @@ fn statement_options_reject_invalid_values() {
         assert_string_option(&statement, option, None);
     }
     assert_string_option(&statement, BqOption::Reservation, Some("none"));
-    assert!(statement.dbt.csv_seed.encoded_schema().is_none());
+    assert!(statement.dbt.csv_schema().is_none());
 }
 
 // Keep dbt's literal key spellings here, including its `gsc` spelling for GCS.
@@ -469,7 +469,7 @@ fn a_query_replaces_a_csv_seed() {
 
     statement.set_sql_query("SELECT 1").unwrap();
     assert_string_option(&statement, BqOption::CsvFilepath, None);
-    assert!(statement.dbt.csv_seed.encoded_schema().is_none());
+    assert!(statement.dbt.csv_schema().is_none());
 }
 
 #[test]

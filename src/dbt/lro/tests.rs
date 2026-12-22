@@ -38,13 +38,14 @@ fn fixture() -> (SharedRuntime, Arc<Cancellation>, Operation, RestClient) {
 
 /// A poller whose delays are short enough that a whole budget of failures costs milliseconds.
 fn test_poller<'a>(operation: &'a Operation, client: &'a RestClient, endpoint: &str) -> LroPoller<'a> {
-    LroPoller::new(
+    LroPoller {
         operation,
         client,
-        endpoint.to_owned(),
-        "test wait",
-        PollBackoff::new(Duration::from_millis(1), Duration::from_millis(1), 0),
-    )
+        endpoint: endpoint.to_owned(),
+        backoff: PollBackoff::new(Duration::from_millis(1), Duration::from_millis(1), 0),
+        what: "test wait",
+        name: None,
+    }
 }
 
 /// A runtime whose clock only the test advances.

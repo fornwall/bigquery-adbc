@@ -1,9 +1,8 @@
 //! The Vertex AI notebook execution job: a dbt python model with `submission_method: bigframes`
-//! is compiled to a notebook in Cloud Storage and executed by Vertex AI. Any `adbc.bigquery.notebook_execute_job.*` option selects
-//! the operation. Two inputs arrive under Dataproc keys (`src/dbt/dataproc.rs`):
-//! `adbc.bigquery.create_batch.batch_id` is the display name and
+//! is compiled to a notebook in Cloud Storage and executed by Vertex AI. Two inputs arrive under
+//! Dataproc keys: `adbc.bigquery.create_batch.batch_id` is the display name and
 //! `adbc.bigquery.dataproc.pooling_timeout` bounds the wait. The `gsc` misspellings are part of
-//! the dbt 2.0 option contract. `model_name` is accepted but unused: no request carries it.
+//! the dbt 2.0 option contract. No request carries `model_name`.
 //!
 //! The create returns a long-running operation, polled until `done`; the job is then polled until
 //! a terminal `JOB_STATE_*`, because the operation reports only that the create finished. One
@@ -17,17 +16,14 @@ use adbc_core::error::{Result, Status};
 use serde_json::Value as JsonValue;
 
 use super::lro::{Delivery, LroPoller, PollBackoff, operation_failure, resource_name, rpc_status_error};
-use super::python_model::{PythonModelOptions, region_segment, resource_path, resource_segment};
-use crate::cancellation::Operation;
-use crate::error::{error, invalid_data, invalid_state, not_found};
-use crate::options::BigQueryStatementOption;
-use crate::query::ExecutionContext;
+use super::resource::{region_segment, resource_path, resource_segment};
+use super::statement::Run;
+use crate::error::{error, invalid_data, not_found};
+use crate::options::BigQueryStatementOption as Key;
 use crate::rest::escape_url_component;
 use crate::rest::json::encode_json;
 use crate::rest::request::Request;
 use crate::statement::OptionOnlyOutcome;
-
-const OPERATION: &str = "Vertex AI notebook execution job";
 
 /// Detect startup failures quickly, then back off to avoid exhausting the polling quota
 /// when several dbt threads run notebooks concurrently.
@@ -39,83 +35,73 @@ const NO_FAILURE_DETAIL: &str = "the service reported no failure detail";
 /// The template filter `notebookRuntimeType = ONE_CLICK`, percent-encoded for the query string.
 const ONE_CLICK_FILTER: &str = "notebookRuntimeType%20%3D%20ONE_CLICK";
 
-impl PythonModelOptions {
-    /// Returns the job resource name for `BIGQUERY:query_id` and the Colab Enterprise console.
-    /// `pooling_timeout` covers template resolution, creation and job polling. Requests already
-    /// in flight may overrun it; no further submission or poll starts after expiry.
-    pub(crate) fn execute_notebook(
-        &self,
-        context: &ExecutionContext,
-        operation: &Operation,
-    ) -> Result<OptionOnlyOutcome> {
-        use BigQueryStatementOption as Key;
-        let required = |key| self.required(OPERATION, key);
-        let parent = required(Key::NotebookExecuteJobParent)?;
-        let gsc_path = required(Key::NotebookExecuteJobGscPath)?;
-        let gsc_bucket = required(Key::NotebookExecuteJobGscBucket)?;
-        let model_file_name = required(Key::NotebookExecuteJobModelFileName)?;
-        let project = required(Key::NotebookExecuteJobProject)?;
-        let region = required(Key::NotebookExecuteJobRegion)?;
-        // These reach the request path, and the region also the host, so a value that would
-        // redirect the credentialed request is refused.
-        let parent = resource_path(parent, Key::NotebookExecuteJobParent)?;
-        let project = resource_segment(project, Key::NotebookExecuteJobProject)?;
-        let region = region_segment(region, Key::NotebookExecuteJobRegion)?;
-        // The display name arrives under a Dataproc key, so the error explains its role here. It
-        // is required because it is how the job is found in the Colab Enterprise console.
-        let display_name = self.get(Key::CreateBatchBatchId).ok_or_else(|| {
-            invalid_state(format!(
-                "BigQuery option {} is required for submission_method: bigframes, as the \
-                 Vertex AI notebook execution job's display name in the Colab Enterprise \
-                 console",
-                Key::CreateBatchBatchId.as_str()
-            ))
-        })?;
+/// Creates the notebook job and waits for it, answering its resource name, which the Colab Enterprise
+/// console shows.
+///
+/// `pooling_timeout` covers template resolution, creation and job polling. Requests already in
+/// flight may overrun it; no further submission or poll starts after expiry.
+pub(super) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
+    let gsc_path = run.required(Key::NotebookExecuteJobGscPath)?;
+    let gsc_bucket = run.required(Key::NotebookExecuteJobGscBucket)?;
+    let model_file_name = run.required(Key::NotebookExecuteJobModelFileName)?;
+    // These reach the request path, and the region also the host, so a value that would redirect
+    // the credentialed request is refused.
+    let checked = |option, check: fn(_, _) -> Result<_>| check(run.required(option)?, option);
+    let parent = checked(Key::NotebookExecuteJobParent, resource_path)?;
+    let project = checked(Key::NotebookExecuteJobProject, resource_segment)?;
+    let region = checked(Key::NotebookExecuteJobRegion, region_segment)?;
+    let template = match run.options.text(Key::NotebookExecuteJobTemplateId) {
+        // Interpolated into a resource name, so a `/` would name a different resource.
+        Some(id) => Some(format!(
+            "projects/{project}/locations/{region}/notebookRuntimeTemplates/{}",
+            resource_segment(id, Key::NotebookExecuteJobTemplateId)?
+        )),
+        None => None,
+    };
+    let display_name = run.required(Key::CreateBatchBatchId)?;
 
-        let configuration = context.state.configuration(&context.runtime)?;
-        // An explicit principal overrides the one derived from the credentials, which may name a
-        // different principal or none.
-        let service_account = self
-            .get(Key::NotebookExecuteJobServiceAccount)
-            .or(configuration.execution_principal.as_deref());
-        let request = NotebookExecutionJob {
-            parent,
-            project,
-            region,
-            template_id: self.get(Key::NotebookExecuteJobTemplateId),
-            gcs_notebook_uri: gsc_path,
-            gcs_output_uri: format!("gs://{gsc_bucket}/{model_file_name}/logs"),
-            display_name,
-            service_account,
+    let runtime = &run.context.runtime;
+    let configuration = run.context.state.configuration(runtime)?;
+    let endpoint = configuration.endpoints.vertex(region, Key::NotebookExecuteJobRegion)?;
+    let backoff = PollBackoff::new(INITIAL_POLL_DELAY, MAX_POLL_DELAY, run.options.pooling_timeout());
+    let mut poller = LroPoller::new(run, endpoint, backoff)?;
+    let job = runtime.block_on(Box::pin(async {
+        let template = match template {
+            Some(template) => template,
+            None => Box::pin(one_click_template(&poller, parent)).await?,
         };
-        let mut poller = LroPoller::new(
-            operation,
-            context.state.rest_client(&context.runtime)?,
-            configuration.endpoints.vertex(region, Key::NotebookExecuteJobRegion)?,
-            OPERATION,
-            PollBackoff::new(INITIAL_POLL_DELAY, MAX_POLL_DELAY, self.pooling_timeout_seconds),
-        );
-        let job = context.runtime.block_on(Box::pin(run(&mut poller, &request)))?;
-        // The model's own writes are not reported, so the row count is unknown.
-        Ok(OptionOnlyOutcome::job(None, job))
-    }
+        // No `executionTimeout` is set: `pooling_timeout` is a client-side deadline. The display
+        // name is how the job is found in the Colab Enterprise console.
+        let mut job = serde_json::json!({
+            "gcsNotebookSource": {"uri": gsc_path},
+            "gcsOutputUri": format!("gs://{gsc_bucket}/{model_file_name}/logs"),
+            "displayName": display_name,
+            "notebookRuntimeTemplateResourceName": template,
+        });
+        // An explicit principal overrides the one derived from the credentials, which may name a
+        // different principal or none. This is one half of the `execution_identity` oneof; without
+        // it the runtime template decides. `executionUser` is never sent: no option names one, and
+        // the driver does not guess the execution principal.
+        let service_account = run.options.text(Key::NotebookExecuteJobServiceAccount);
+        if let Some(service_account) = service_account.or(configuration.execution_principal.as_deref())
+            && let Some(fields) = job.as_object_mut()
+        {
+            fields.insert("serviceAccount".to_owned(), service_account.into());
+        }
+        execute(&mut poller, parent, display_name, &job).await
+    }))?;
+    // The model's own writes are not reported, so the row count is unknown.
+    Ok(OptionOnlyOutcome::job(None, job))
 }
 
-struct NotebookExecutionJob<'a> {
-    parent: &'a str,
-    project: &'a str,
-    region: &'a str,
-    template_id: Option<&'a str>,
-    gcs_notebook_uri: &'a str,
-    gcs_output_uri: String,
-    display_name: &'a str,
-    /// The `execution_identity` to send, or `None` to leave the choice to the runtime template.
-    service_account: Option<&'a str>,
-}
-
-async fn run(poller: &mut LroPoller<'_>, request: &NotebookExecutionJob<'_>) -> Result<String> {
-    let template = Box::pin(runtime_template(poller, request)).await?;
-    let submitted = Box::pin(create(poller, request, &template)).await?;
+/// Creates `job` in `parent` and waits until it succeeded, answering its resource name.
+async fn execute(poller: &mut LroPoller<'_>, parent: &str, display_name: &str, job: &JsonValue) -> Result<String> {
+    let what = poller.what;
+    let url = poller.resource_url(parent, "/notebookExecutionJobs");
+    let context = format!("create the BigQuery {what} {display_name} in {parent}");
+    let body = bytes::Bytes::from(encode_json(job, "the BigQuery Vertex AI notebook execution job")?);
+    let submitted =
+        Box::pin(poller.request(Delivery::Once, &|| Request::post_json(&url, body.clone(), &context))).await?;
     let operation_name = resource_name(&submitted, "Vertex AI notebook execution operation")?;
     // The operation is nested under the job it created. Under any other resource, polling that
     // resource would find no `jobState` and might never end.
@@ -126,7 +112,7 @@ async fn run(poller: &mut LroPoller<'_>, request: &NotebookExecutionJob<'_>) -> 
         .ok_or_else(|| {
             invalid_data(format!(
                 "the BigQuery Vertex AI notebook execution operation {operation_name} does not \
-                 name a job; the BigQuery {OPERATION} may still be running"
+                 name a job; the BigQuery {what} may still be running"
             ))
         })?
         .to_owned();
@@ -141,7 +127,7 @@ async fn run(poller: &mut LroPoller<'_>, request: &NotebookExecutionJob<'_>) -> 
     .await?;
     operation_failure(
         &created,
-        &format!("the BigQuery {OPERATION} {job_name} failed"),
+        &format!("the BigQuery {what} {job_name} failed"),
         NO_FAILURE_DETAIL,
     )?;
     // A done operation cannot be cancelled, and Vertex AI has no method that cancels a notebook
@@ -161,7 +147,8 @@ async fn run(poller: &mut LroPoller<'_>, request: &NotebookExecutionJob<'_>) -> 
 
 async fn wait_for_job(poller: &mut LroPoller<'_>, job_name: &str) -> Result<()> {
     let url = poller.resource_url(job_name, "");
-    let context = format!("read the BigQuery {OPERATION} {job_name}");
+    let what = format!("the BigQuery {} {job_name}", poller.what);
+    let context = format!("read {what}");
     loop {
         let job = poller.poll(&url, &context).await?;
         // Proto3 JSON omits an enum's zero value and reads `null` as it, so either is the
@@ -170,36 +157,21 @@ async fn wait_for_job(poller: &mut LroPoller<'_>, job_name: &str) -> Result<()> 
             None | Some(JsonValue::Null) => "JOB_STATE_UNSPECIFIED",
             Some(state) => state.as_str().unwrap_or_default(),
         };
-        if let Some(outcome) = job_outcome(state, &job, job_name) {
+        if let Some(outcome) = job_outcome(state, &job, &what) {
             return outcome;
         }
     }
 }
 
-/// The runtime template the job runs on: the configured one, or the first `ONE_CLICK`
-/// template the project already has.
+/// The first `ONE_CLICK` runtime template in `parent`, for a job without a configured one.
 ///
 /// A project without one fails rather than being given one: a template outlives the job and
 /// decides the network it runs on.
-async fn runtime_template(poller: &LroPoller<'_>, request: &NotebookExecutionJob<'_>) -> Result<String> {
-    if let Some(template_id) = request.template_id {
-        // Interpolated into a resource name, so a `/` would name a different resource.
-        let template_id = resource_segment(template_id, BigQueryStatementOption::NotebookExecuteJobTemplateId)?;
-        return Ok(format!(
-            "projects/{}/locations/{}/notebookRuntimeTemplates/{template_id}",
-            request.project, request.region
-        ));
-    }
-    let mut url = poller.resource_url(
-        request.parent,
-        &format!("/notebookRuntimeTemplates?filter={ONE_CLICK_FILTER}"),
-    );
+async fn one_click_template(poller: &LroPoller<'_>, parent: &str) -> Result<String> {
+    let mut url = poller.resource_url(parent, &format!("/notebookRuntimeTemplates?filter={ONE_CLICK_FILTER}"));
     let first_page_url_len = url.len();
     let mut page_tokens = HashSet::new();
-    let context = format!(
-        "list the BigQuery Vertex AI notebook runtime templates in {}",
-        request.parent
-    );
+    let context = format!("list the BigQuery Vertex AI notebook runtime templates in {parent}");
     loop {
         let listed = Box::pin(poller.request(Delivery::Idempotent, &|| Request::get(&url, &context))).await?;
         let templates = match listed.get("notebookRuntimeTemplates") {
@@ -233,37 +205,10 @@ async fn runtime_template(poller: &LroPoller<'_>, request: &NotebookExecutionJob
         }
     }
     Err(not_found(format!(
-        "{} has no ONE_CLICK notebook runtime template; set {} to an existing \
+        "{parent} has no ONE_CLICK notebook runtime template; set {} to an existing \
          template, or create a ONE_CLICK template in that project and region",
-        request.parent,
-        BigQueryStatementOption::NotebookExecuteJobTemplateId.as_str()
+        Key::NotebookExecuteJobTemplateId.as_str()
     )))
-}
-
-async fn create(poller: &LroPoller<'_>, request: &NotebookExecutionJob<'_>, template: &str) -> Result<JsonValue> {
-    // No `executionTimeout` is set: `pooling_timeout` is a client-side deadline.
-    let mut body = serde_json::json!({
-        "gcsNotebookSource": {"uri": request.gcs_notebook_uri},
-        "gcsOutputUri": request.gcs_output_uri,
-        "displayName": request.display_name,
-        "notebookRuntimeTemplateResourceName": template,
-    });
-    // One half of the `execution_identity` oneof, sent only when a principal is named; otherwise
-    // the runtime template decides. `executionUser` is never sent: no option names one, and the
-    // driver does not guess the execution principal.
-    if let Some(service_account) = request.service_account
-        && let Some(fields) = body.as_object_mut()
-    {
-        fields.insert("serviceAccount".to_owned(), service_account.into());
-    }
-    let url = poller.resource_url(request.parent, "/notebookExecutionJobs");
-    let body = encode_json(&body, "the BigQuery Vertex AI notebook execution job")?;
-    let context = format!(
-        "create the BigQuery {OPERATION} {} in {}",
-        request.display_name, request.parent
-    );
-    let body = bytes::Bytes::from(body);
-    Box::pin(poller.request(Delivery::Once, &|| Request::post_json(&url, body.clone(), &context))).await
 }
 
 /// The `JobState` values while the job may still progress. Any other state, known or not, ends
@@ -282,25 +227,23 @@ const NON_TERMINAL_JOB_STATES: [&str; 7] = [
 ///
 /// `JOB_STATE_PARTIALLY_SUCCEEDED` is a failure: some cells raised, so the relation is not what
 /// the model describes.
-fn job_outcome(state: &str, job: &JsonValue, job_name: &str) -> Option<Result<()>> {
-    let context = || format!("the BigQuery {OPERATION} {job_name}");
+fn job_outcome(state: &str, job: &JsonValue, what: &str) -> Option<Result<()>> {
     match state {
         "JOB_STATE_SUCCEEDED" => Some(Ok(())),
-        "JOB_STATE_CANCELLED" => Some(Err(error(format!("{} was cancelled", context()), Status::Cancelled))),
+        "JOB_STATE_CANCELLED" => Some(Err(error(format!("{what} was cancelled"), Status::Cancelled))),
         "JOB_STATE_EXPIRED" => Some(Err(error(
-            format!("{} expired before it finished", context()),
+            format!("{what} expired before it finished"),
             Status::Timeout,
         ))),
         "JOB_STATE_FAILED" | "JOB_STATE_PARTIALLY_SUCCEEDED" => Some(Err(rpc_status_error(
-            &format!("{} finished as {state}", context()),
+            &format!("{what} finished as {state}"),
             job.get("status"),
             NO_FAILURE_DETAIL,
         ))),
         state if NON_TERMINAL_JOB_STATES.contains(&state) => None,
         state => Some(Err(invalid_data(format!(
-            "{} reported the unrecognized state {state:?}; the driver knows no outcome for \
+            "{what} reported the unrecognized state {state:?}; the driver knows no outcome for \
              it and waits only on {}",
-            context(),
             NON_TERMINAL_JOB_STATES.join(", "),
         )))),
     }

@@ -18,7 +18,7 @@ use arrow_schema::Schema;
 
 use crate::cancellation::{Cancellation, Operation, OperationCancelHandle, operation_reader};
 use crate::connection::{CurrentNamespace, Namespace};
-use crate::dbt::statement::DbtStatementState;
+use crate::dbt::statement::DbtOptions;
 use crate::error::{invalid_state, not_implemented};
 use crate::ingest::{IngestContext, IngestOptions};
 use crate::metadata;
@@ -59,7 +59,7 @@ pub struct BigQueryStatement {
     cancellation: Arc<Cancellation>,
     sql: Option<Arc<str>>,
     ingest: IngestOptions,
-    dbt: DbtStatementState,
+    dbt: DbtOptions,
     parameter_mode: ParameterMode,
     parameters: ParameterBinding,
     /// The memoized [`Statement::get_parameter_schema`] dry run, with the namespace and session it
@@ -106,7 +106,7 @@ impl BigQueryStatement {
             cancellation,
             sql: None,
             ingest: IngestOptions::default(),
-            dbt: DbtStatementState::default(),
+            dbt: DbtOptions::default(),
             parameter_mode: ParameterMode::default(),
             parameters: ParameterBinding::default(),
             parameter_schema: RefCell::new(None),

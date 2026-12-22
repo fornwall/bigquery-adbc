@@ -10,7 +10,7 @@ mod dataset_location;
 mod gcs;
 mod jobs;
 mod lro;
-mod python_model;
+mod resource;
 pub(crate) mod statement;
 mod table_copy;
 mod table_mutation;
@@ -19,21 +19,9 @@ mod vertex;
 use adbc_core::error::{Error, Result};
 use serde_json::{Map, Value as JsonValue};
 
-use crate::error::{invalid_argument, invalid_state};
+use crate::error::invalid_argument;
 use crate::identifiers::ProjectIdentifier;
 use crate::options::BigQueryStatementOption;
-
-/// Reports the option a half-configured operation is missing.
-///
-/// `operation` ("Dataproc batch", "table copy") must be named because operations share option
-/// keys: the key alone would tell a bigframes model to set a Dataproc option.
-#[cold]
-fn missing_option(operation: &str, key: BigQueryStatementOption) -> Error {
-    invalid_state(format!(
-        "BigQuery option {} is required by the BigQuery {operation}",
-        key.as_str()
-    ))
-}
 
 /// Parses the JSON object payload of option `key`, failing with `shape()` for any other value. A
 /// syntax error reports its position, never the value.

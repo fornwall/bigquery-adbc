@@ -7,10 +7,9 @@ use std::sync::Arc;
 
 use adbc_core::error::Result;
 
-use super::statement::{DbtExecution, DbtOperation};
-use crate::cancellation::Operation;
-use crate::error::invalid_data;
-use crate::options::BigQueryStatementOption;
+use super::statement::Run;
+use crate::error::{invalid_data, option_value_json};
+use crate::options::{BigQueryStatementOption as Key, json_object_value};
 use crate::rest::metadata::TableView;
 use crate::rest::model::{PolicyTagList, TableFieldSchema, TableSchema};
 use crate::statement::OptionOnlyOutcome;
@@ -19,76 +18,82 @@ use crate::types::{BigQueryType, folded_name};
 type ColumnDescriptions = BTreeMap<String, String>;
 type ColumnPolicyTags = BTreeMap<String, Vec<String>>;
 
-/// Parsed table metadata options; sorted maps give deterministic JSON read-back.
-#[derive(Debug, Default)]
-pub(crate) struct TableMutationOptions {
-    pub(super) description: Option<String>,
-    pub(super) descriptions: Option<Arc<ColumnDescriptions>>,
-    pub(super) policy_tags: Option<Arc<ColumnPolicyTags>>,
+fn descriptions(payload: &str) -> Result<Option<Arc<ColumnDescriptions>>> {
+    json_object_value(
+        Key::UpdateColumnsDescription.as_str(),
+        payload,
+        "a JSON object mapping column paths to string descriptions",
+    )
 }
 
-impl TableMutationOptions {
-    pub(crate) fn is_active(&self) -> bool {
-        self.description.is_some() || self.descriptions.is_some() || self.policy_tags.is_some()
-    }
+fn policy_tags(payload: &str) -> Result<Option<Arc<ColumnPolicyTags>>> {
+    json_object_value(
+        Key::UpdateColumnsPolicyTags.as_str(),
+        payload,
+        "a JSON object mapping column paths to arrays of policy tag names",
+    )
+}
 
-    /// The option keys currently selecting this operation, for a message that has to name them.
-    pub(crate) fn active_option_keys(&self) -> Vec<&'static str> {
-        let mut keys = Vec::with_capacity(3);
-        if self.description.is_some() {
-            keys.push(BigQueryStatementOption::UpdateDescription.as_str());
-        }
-        if self.descriptions.is_some() {
-            keys.push(BigQueryStatementOption::UpdateColumnsDescription.as_str());
-        }
-        if self.policy_tags.is_some() {
-            keys.push(BigQueryStatementOption::UpdateColumnsPolicyTags.as_str());
-        }
-        keys
-    }
+/// The descriptions in `payload` as they read back: with sorted paths, or empty if there are none.
+pub(super) fn checked_descriptions(payload: &str) -> Result<String> {
+    descriptions(payload)?.map_or_else(
+        || Ok(String::new()),
+        |columns| option_value_json(&*columns, "column descriptions"),
+    )
+}
 
-    /// Applies column metadata before the table description, as dbt's `persist_docs` does.
-    pub(crate) fn execute(&self, statement: &DbtExecution<'_>, operation: &Operation) -> Result<OptionOnlyOutcome> {
-        let table = statement.destination_table(DbtOperation::TableMutation)?.id();
-        let context = statement.context;
-        let client = context.state.rest_client(&context.runtime)?;
-        context.runtime.block_on(async {
-            if self.descriptions.is_some() || self.policy_tags.is_some() {
-                let metadata = client
-                    .get_table(Some(operation), table, TableView::Schema)
-                    .await
-                    .map_err(|source| {
-                        source.into_error(&format!(
-                            "failed to fetch BigQuery table metadata for {table} before updating its \
-                             columns"
-                        ))
-                    })?;
-                let mut schema = metadata.schema.ok_or_else(|| {
-                    invalid_data(format!("BigQuery returned table metadata without a schema for {table}"))
+/// Like [`checked_descriptions`], for policy tags.
+pub(super) fn checked_policy_tags(payload: &str) -> Result<String> {
+    policy_tags(payload)?.map_or_else(
+        || Ok(String::new()),
+        |columns| option_value_json(&*columns, "column policy tags"),
+    )
+}
+
+/// Applies column metadata before the table description, as dbt's `persist_docs` does.
+pub(super) fn run(run: &Run<'_>) -> Result<OptionOnlyOutcome> {
+    let table = run.destination_table()?.id();
+    let text = |option| run.options.text(option).unwrap_or_default();
+    let descriptions = descriptions(text(Key::UpdateColumnsDescription))?;
+    let policy_tags = policy_tags(text(Key::UpdateColumnsPolicyTags))?;
+    let context = run.context;
+    let operation = Some(run.operation);
+    let client = context.state.rest_client(&context.runtime)?;
+    context.runtime.block_on(async {
+        if descriptions.is_some() || policy_tags.is_some() {
+            let metadata = client
+                .get_table(operation, table, TableView::Schema)
+                .await
+                .map_err(|source| {
+                    source.into_error(&format!(
+                        "failed to fetch BigQuery table metadata for {table} before updating its columns"
+                    ))
                 })?;
-                apply_column_metadata(&mut schema, self.descriptions.as_deref(), self.policy_tags.as_deref());
-                // The patch replaces the schema, so it carries every field as fetched, REPEATED
-                // modes included. There is no ETag precondition: the last writer wins.
-                client
-                    .patch_table_schema(Some(operation), table, &schema)
-                    .await
-                    .map_err(|source| {
-                        source.into_error(&format!("failed to update BigQuery column metadata for {table}"))
-                    })?;
-            }
-            if let Some(description) = self.description.as_deref() {
-                // Last write wins for this scalar field. An ETag precondition can fail after
-                // a materialized view's automatic refresh while reads still return its old ETag.
-                client
-                    .patch_table_description(Some(operation), table, description)
-                    .await
-                    .map_err(|source| {
-                        source.into_error(&format!("failed to update the description of BigQuery table {table}"))
-                    })?;
-            }
-            Ok(OptionOnlyOutcome::rows(Some(0)))
-        })
-    }
+            let mut schema = metadata.schema.ok_or_else(|| {
+                invalid_data(format!("BigQuery returned table metadata without a schema for {table}"))
+            })?;
+            apply_column_metadata(&mut schema, descriptions.as_deref(), policy_tags.as_deref());
+            // The patch replaces the schema, so it carries every field as fetched, REPEATED
+            // modes included. There is no ETag precondition: the last writer wins.
+            client
+                .patch_table_schema(operation, table, &schema)
+                .await
+                .map_err(|source| {
+                    source.into_error(&format!("failed to update BigQuery column metadata for {table}"))
+                })?;
+        }
+        if let Some(description) = run.options.text(Key::UpdateDescription) {
+            // Last write wins for this scalar field. An ETag precondition can fail after
+            // a materialized view's automatic refresh while reads still return its old ETag.
+            client
+                .patch_table_description(operation, table, description)
+                .await
+                .map_err(|source| {
+                    source.into_error(&format!("failed to update the description of BigQuery table {table}"))
+                })?;
+        }
+        Ok(OptionOnlyOutcome::rows(Some(0)))
+    })
 }
 
 /// The configured description and policy tags of each column, keyed by [`folded_name`] path. One

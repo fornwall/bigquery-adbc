@@ -7,6 +7,7 @@ use adbc_core::error::{Error, Result, Status};
 use serde_json::Value as JsonValue;
 use tokio::time::Instant;
 
+use super::statement::Run;
 use crate::cancellation::Operation;
 use crate::diag::diag;
 use crate::error::{DETAIL_RPC_CODE, error, invalid_data, record_code, record_json_status_details, rpc_code_status};
@@ -89,27 +90,21 @@ pub(super) struct LroPoller<'a> {
     pub(super) endpoint: String,
     backoff: PollBackoff,
     /// The kind of work waited on, such as "Dataproc batch".
-    what: &'a str,
+    pub(super) what: &'a str,
     /// The submitted resource, once the submission response names it.
     pub(super) name: Option<String>,
 }
 
 impl<'a> LroPoller<'a> {
-    pub(super) fn new(
-        operation: &'a Operation,
-        client: &'a RestClient,
-        endpoint: String,
-        what: &'a str,
-        backoff: PollBackoff,
-    ) -> Self {
-        Self {
-            operation,
-            client,
+    pub(super) fn new(run: &Run<'a>, endpoint: String, backoff: PollBackoff) -> Result<Self> {
+        Ok(Self {
+            operation: run.operation,
+            client: run.context.state.rest_client(&run.context.runtime)?,
             endpoint,
             backoff,
-            what,
+            what: run.what,
             name: None,
-        }
+        })
     }
 
     pub(super) fn resource_url(&self, name: &str, suffix: &str) -> String {
