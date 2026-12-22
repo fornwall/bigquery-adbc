@@ -34,7 +34,6 @@ fn pager(client: RestClient, rows: Vec<RestRow>, page_token: Option<&str>) -> Pa
     Pager {
         client,
         reference: page_token.map(|_| JobReference::new("project", Some("EU"), "job".to_owned())),
-        operation: None,
         rows: rows.into_iter(),
         page_token: page_token.map(ToOwned::to_owned),
     }
@@ -59,7 +58,7 @@ fn a_short_page_reuses_its_row_allocation() {
     let allocation = rows.as_ptr();
     let mut pager = pager(client, rows, None);
     let sink = ResultSink::for_test();
-    let batch = runtime.block_on(pager.next_batch(&sink)).unwrap().unwrap();
+    let batch = runtime.block_on(pager.next_batch(&sink)).unwrap();
     assert_eq!(batch.as_ptr(), allocation);
     assert_eq!(values(batch), ["first", "second"]);
 }
@@ -72,7 +71,7 @@ fn a_page_splits_into_batches_in_order() {
         let sink = ResultSink::for_test();
         let mut actual = Vec::new();
         loop {
-            let batch = runtime.block_on(pager.next_batch(&sink)).unwrap().unwrap();
+            let batch = runtime.block_on(pager.next_batch(&sink)).unwrap();
             if batch.is_empty() {
                 assert_eq!(batch.capacity(), 0);
                 break;
@@ -110,10 +109,10 @@ fn further_pages_follow_their_tokens() {
     let mut pager = pager(client, vec![row("first")], Some("first/token ?"));
     let sink = ResultSink::for_test();
     for expected in ["first", "second", "third"] {
-        let rows = runtime.block_on(pager.next_batch(&sink)).unwrap().unwrap();
+        let rows = runtime.block_on(pager.next_batch(&sink)).unwrap();
         assert_eq!(values(rows), [expected]);
     }
-    let rows = runtime.block_on(pager.next_batch(&sink)).unwrap().unwrap();
+    let rows = runtime.block_on(pager.next_batch(&sink)).unwrap();
     assert!(rows.is_empty(), "the last page has no token to follow");
 
     let captured = captured.served(3);
@@ -133,7 +132,7 @@ fn a_repeated_page_token_is_rejected() {
     let (runtime, client) = job_client(&endpoint);
     let mut pager = pager(client, vec![row("first")], Some("same"));
     let sink = ResultSink::for_test();
-    let rows = runtime.block_on(pager.next_batch(&sink)).unwrap().unwrap();
+    let rows = runtime.block_on(pager.next_batch(&sink)).unwrap();
     assert_eq!(values(rows), ["first"]);
     let failure = runtime.block_on(pager.next_batch(&sink)).unwrap_err();
     assert!(failure.to_string().contains("repeated a query result page token"));
@@ -167,7 +166,7 @@ fn a_page_of_another_job_is_rejected() {
 
     // The refusal comes before the page is handed on: the rejected page's rows are dropped
     // rather than buffered, so the pager has nothing left to deliver and no token to follow.
-    let rows = runtime.block_on(pager.next_batch(&sink)).unwrap().unwrap();
+    let rows = runtime.block_on(pager.next_batch(&sink)).unwrap();
     assert!(rows.is_empty(), "a rejected page delivered its rows");
     captured.served(1);
 }
@@ -193,8 +192,10 @@ fn rows_at_hand_do_not_wait_for_the_next_page() {
             let pager = pager(RestClient::for_test(&endpoint), rows, Some("next"));
             let schema = integer_schema();
             let (sink, mut batches) = ResultSink::for_test_reading(schema);
-            let mut options = QueryResultOptions::default();
-            options.set_prefetch_concurrency("prefetch", concurrency).unwrap();
+            let options = QueryResultOptions {
+                prefetch_concurrency: concurrency,
+                ..QueryResultOptions::default()
+            };
             let producer = runtime.spawn(deliver_pages(pager, sink, options));
             runtime.block_on(async {
                 tokio::time::timeout(Duration::from_secs(5), request_received)
@@ -240,46 +241,23 @@ fn a_bad_value_is_named_by_its_result_row() {
     captured.served(1);
 }
 
-/// A started blocking conversion stops cooperatively when its tasks are dropped or its operation
-/// is cancelled, and a cancelled one reports no batch.
+/// A conversion that already started stops when its operation ends.
 #[test]
-fn a_started_conversion_stops_on_drop_or_cancel() {
+fn a_started_conversion_stops_on_cancel() {
     let runtime = new_runtime().unwrap();
-    for drop_tasks in [true, false] {
-        let operation_cancellation = crate::cancellation::Cancellation::new(
-            runtime.clone(),
-            crate::clients::ClientState::for_test(),
-            "statement",
-        );
-        let cancellation = ResultPipelineCancellation::new(Some(operation_cancellation.begin()));
-        let conversion_cancellation = cancellation.clone();
-        let (started_sender, started_receiver) = mpsc::channel();
-        let (stopped_sender, stopped_receiver) = mpsc::channel();
-        let mut conversions = ConversionTasks::new(cancellation);
-        conversions.push(
-            runtime.spawn_blocking(move || {
-                started_sender.send(()).unwrap();
-                while !conversion_cancellation.is_cancelled() {
-                    std::thread::yield_now();
-                }
-                stopped_sender.send(()).unwrap();
-                Ok(None)
-            }),
-            0,
-        );
-        started_receiver.recv_timeout(Duration::from_secs(5)).unwrap();
-
-        if drop_tasks {
-            drop(conversions);
-            stopped_receiver.recv_timeout(Duration::from_secs(5)).unwrap();
-            continue;
+    let (sink, _batches) = ResultSink::for_test_reading(integer_schema());
+    let (operation, schema) = (sink.operation.clone(), sink.schema.clone());
+    let (started_sender, started) = mpsc::channel();
+    let conversion = runtime.spawn_blocking(move || {
+        started_sender.send(()).unwrap();
+        while !operation.is_cancelled() {
+            std::thread::yield_now();
         }
-        adbc_core::CancelHandle::try_cancel(&crate::cancellation::OperationCancelHandle(operation_cancellation))
-            .unwrap();
-        stopped_receiver.recv_timeout(Duration::from_secs(5)).unwrap();
-        let converted = runtime.block_on(conversions.next()).unwrap().unwrap();
-        assert!(converted.unwrap().is_none());
-    }
+        rest_rows_to_record_batch(vec![row(1)], 0, schema, operation.flag())
+    });
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    sink.operation.finish();
+    runtime.block_on(conversion).unwrap().unwrap_err();
 }
 
 /// One conversion always proceeds; beyond it, neither the prefetch width nor the byte window may
@@ -287,8 +265,9 @@ fn a_started_conversion_stops_on_drop_or_cancel() {
 #[test]
 fn the_conversion_window_bounds_count_and_bytes() {
     let runtime = new_runtime().unwrap();
-    let spawn = || runtime.spawn(async { Ok(None) });
-    let mut conversions = ConversionTasks::new(ResultPipelineCancellation::new(None));
+    let empty = || RecordBatch::new_empty(integer_schema());
+    let spawn = || runtime.spawn(async move { Ok(empty()) });
+    let mut conversions = ConversionTasks::default();
     assert!(conversions.may_start(1));
     conversions.push(spawn(), 2 * CONVERSION_WINDOW_BYTES);
     assert!(!conversions.may_start(10), "a full byte window admitted a conversion");
@@ -315,14 +294,13 @@ fn a_skewed_page_charges_its_wide_batch() {
         "x".repeat(PAYLOAD_BYTES),
         r#",{"f":[{"v":null}]}"#.repeat(ROWS - 1),
     );
-    let page = QueryResponse::decode(body.as_bytes(), "skewed fixture").unwrap().page();
+    let page = crate::query::response::QueryResponse::decode(body.as_bytes(), "skewed fixture")
+        .unwrap()
+        .page();
     let previous_charge = (page.encoded_len / page.rows.len()) * BATCH_SIZE;
     let runtime = new_runtime().unwrap();
     let mut pager = pager(RestClient::for_test(UNREACHABLE_ENDPOINT), page.rows, None);
-    let batch = runtime
-        .block_on(pager.next_batch(&ResultSink::for_test()))
-        .unwrap()
-        .unwrap();
+    let batch = runtime.block_on(pager.next_batch(&ResultSink::for_test())).unwrap();
     assert_eq!(batch.len(), BATCH_SIZE);
     // The first row's initially unsized cell vector has capacity four; every later row learns
     // its single-cell width. Inline nulls allocate nothing outside those vectors.
@@ -331,12 +309,7 @@ fn a_skewed_page_charges_its_wide_batch() {
     assert_eq!(charged, expected);
     assert!(previous_charge < PAYLOAD_BYTES / 8);
 
-    let mut conversions = ConversionTasks::new(ResultPipelineCancellation::new(None));
-    for _ in 0..8 {
-        assert!(conversions.may_start(10));
-        conversions.push(runtime.spawn(async { Ok(None) }), charged);
-    }
-    assert!(!conversions.may_start(10));
+    assert!(8 * charged >= CONVERSION_WINDOW_BYTES);
     assert!(8 * previous_charge < CONVERSION_WINDOW_BYTES);
 }
 
@@ -346,14 +319,9 @@ fn a_skewed_page_charges_its_wide_batch() {
 fn a_panicked_conversion_is_a_driver_defect() {
     let runtime = new_runtime().unwrap();
     let (sink, _batches) = ResultSink::for_test_reading(Arc::new(Schema::empty()));
-    let mut conversions = ConversionTasks::new(sink.cancellation.clone());
-    conversions.push(
-        runtime.spawn_blocking(|| -> ConversionResult { panic!("conversion exploded") }),
-        0,
-    );
-
+    let conversion = runtime.spawn_blocking(|| panic!("conversion exploded"));
     let failure = runtime
-        .block_on(async { deliver_conversion(conversions.next().await, &sink).await })
+        .block_on(async { deliver_conversion(Some(conversion.await), &sink).await })
         .unwrap_err();
     let error = driver_error(&failure);
     assert_eq!(error.status, adbc_core::error::Status::Internal);
@@ -422,7 +390,7 @@ fn a_paused_reader_does_not_repeat_a_page_request() {
     let values = runtime.block_on(async move {
         // Fill the reader's queue, so the first converted batch waits for the reader.
         for _ in 0..QUERY_RESULT_BUFFER_SIZE {
-            assert!(sink.deliver(filler.clone()).await);
+            sink.deliver(filler.clone()).await.unwrap();
         }
         let producer = tokio::spawn(deliver_pages(pager, sink, QueryResultOptions::default()));
         tokio::task::spawn_blocking(move || received.recv_timeout(EVENT_TIMEOUT))

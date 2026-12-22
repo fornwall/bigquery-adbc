@@ -7,6 +7,7 @@ use std::ffi::c_char;
 use std::fmt::Write as _;
 
 use adbc_core::error::{Error, Status};
+use arrow_schema::ArrowError;
 
 use crate::rest::jobs::JobReference;
 use crate::rest::model::ErrorProto;
@@ -41,6 +42,11 @@ pub(crate) const DRIVER_DEFECT: &str =
 #[cold]
 pub(crate) fn driver_defect(what: std::fmt::Arguments<'_>) -> Error {
     error(format!("{what}; {DRIVER_DEFECT}"), Status::Internal)
+}
+
+/// `failure` as a result stream reports it.
+pub(crate) fn stream_error(failure: Error) -> ArrowError {
+    ArrowError::ExternalError(Box::new(failure))
 }
 
 /// `detail` named by `context`, as `{context}: {detail}`, or alone when `context` is empty.

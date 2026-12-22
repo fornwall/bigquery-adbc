@@ -46,7 +46,7 @@ pub(super) fn encode_partition(reference: &JobReference, options: QueryResultOpt
     }
     partition.push(flags);
     // A prefetch wider than `u32` reads the same as the widest that fits.
-    let prefetch = u32::try_from(options.prefetch_concurrency()).unwrap_or(u32::MAX);
+    let prefetch = u32::try_from(options.prefetch_concurrency).unwrap_or(u32::MAX);
     partition.extend_from_slice(&prefetch.to_be_bytes());
     Ok(partition)
 }
@@ -75,12 +75,14 @@ pub(super) fn decode_partition(mut partition: &[u8]) -> Result<(JobReference, Qu
     if flags & !(USE_STORAGE_READ | UNORDERED_READ) != 0 {
         return Err(invalid_partition("unknown result option flags"));
     }
-    let mut options = QueryResultOptions::default();
-    options.use_storage_read = flags & USE_STORAGE_READ != 0;
-    options.unordered_read = flags & UNORDERED_READ != 0;
-    options
-        .set_prefetch_concurrency("", i64::from(u32::from_be_bytes([p0, p1, p2, p3])))
-        .map_err(|_| invalid_partition("its prefetch concurrency is zero"))?;
+    let options = QueryResultOptions {
+        prefetch_concurrency: u32::from_be_bytes([p0, p1, p2, p3]).into(),
+        use_storage_read: flags & USE_STORAGE_READ != 0,
+        unordered_read: flags & UNORDERED_READ != 0,
+    };
+    if options.prefetch_concurrency == 0 {
+        return Err(invalid_partition("its prefetch concurrency is zero"));
+    }
     let project_id = ProjectIdentifier::try_new_from("the partition descriptor", project_id)?;
 
     Ok((

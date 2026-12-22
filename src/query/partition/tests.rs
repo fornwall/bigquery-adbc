@@ -6,12 +6,12 @@ use crate::rest::jobs::JobReference;
 use super::{decode_partition, encode_partition};
 use crate::test_support::errors::assert_failure;
 
-fn options(use_storage_read: bool, unordered_read: bool, prefetch: i64) -> QueryResultOptions {
-    let mut options = QueryResultOptions::default();
-    options.use_storage_read = use_storage_read;
-    options.unordered_read = unordered_read;
-    options.set_prefetch_concurrency("prefetch", prefetch).unwrap();
-    options
+fn options(use_storage_read: bool, unordered_read: bool, prefetch_concurrency: i64) -> QueryResultOptions {
+    QueryResultOptions {
+        prefetch_concurrency,
+        use_storage_read,
+        unordered_read,
+    }
 }
 
 /// The descriptor carries the creating statement's result options, so its partitions read the

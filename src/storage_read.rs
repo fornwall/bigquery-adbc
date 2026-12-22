@@ -14,9 +14,9 @@ use arrow_schema::{ArrowError, SchemaRef};
 use google_cloud_gax::error::rpc::Code;
 
 use crate::arrow_ipc_bigquery::reader::{decode_record_batch_message, decode_schema};
-use crate::cancellation::{Operation, gate};
+use crate::cancellation::Operation;
 use crate::clients::ClientState;
-use crate::error::{invalid_data, not_implemented, rpc_error};
+use crate::error::{invalid_data, not_implemented, rpc_error, stream_error};
 use crate::pipeline::{ProducerTask, ResultSink, spawn_result_reader, task_failure};
 use crate::rest::jobs::JobReference;
 use crate::rest::metadata::TableId;
@@ -62,7 +62,7 @@ pub(crate) struct ResultTable {
 pub(crate) fn reader(
     runtime: &SharedRuntime,
     clients: &Arc<ClientState>,
-    operation: Option<&Operation>,
+    operation: &Operation,
     max_streams: i32,
     job_reference: &JobReference,
     destination: ResultTable,
@@ -76,7 +76,7 @@ pub(crate) fn reader(
         )));
     }
     runtime.block_on(async move {
-        let read_client = match gate(operation, clients.read_client(runtime)).await? {
+        let read_client = match operation.wait(clients.read_client(runtime)).await? {
             Ok(client) => client,
             Err(refusal) => return Ok(Opened::Fallback(refusal)),
         };
@@ -138,7 +138,7 @@ pub(crate) fn reader(
         Ok(Opened::Reader(spawn_result_reader(
             runtime.clone(),
             schema,
-            operation.cloned(),
+            operation.clone(),
             |sink| read_streams(read_client, session.streams, session_schema, plan, sink),
         )))
     })
@@ -218,7 +218,7 @@ fn session_refusal(source: &RpcError) -> Option<SessionRefusal> {
 async fn create_read_session(
     client: &StorageClient,
     clients: &Arc<ClientState>,
-    operation: Option<&Operation>,
+    operation: &Operation,
     job_reference: &JobReference,
     destination: &ResultTable,
     max_streams: i32,
@@ -235,7 +235,7 @@ async fn create_read_session(
         || client.create_read_session(&job_reference.project_id, &table, destination.job_end, max_streams),
         async |retries, source| session_refusal(source).is_none() && retries.again(source).await,
     );
-    match gate(operation, creating).await? {
+    match operation.wait(creating).await? {
         Ok(session) => Ok(Ok(session)),
         Err(source) => match session_refusal(&source) {
             Some(refusal) => {
@@ -290,7 +290,7 @@ where
         // single queued payload still waits for decoding.
         let slot = tokio::select! {
             biased;
-            () = sink.cancellation.cancelled() => return Ok(()),
+            () = sink.operation.cancelled() => return Ok(()),
             slot = sender.reserve() => match slot {
                 Ok(slot) => slot,
                 Err(_) => return Ok(()),
@@ -298,7 +298,7 @@ where
         };
         let response = tokio::select! {
             biased;
-            () = sink.cancellation.cancelled() => Ok(None),
+            () = sink.operation.cancelled() => Ok(None),
             () = sender.closed() => Ok(None),
             response = next_response(&mut responses, sink, &mut retries) => response,
         };
@@ -387,17 +387,17 @@ where
     };
     tokio::select! {
         biased;
-        () = sink.cancellation.cancelled() => Ok(None),
+        () = sink.operation.cancelled() => Ok(None),
         opened = opening => opened,
     }
 }
 
 /// An inconsistent response cannot be resumed safely: its row count determines the next offset.
 fn dropped_rows_failure(stream: &str, first_row: i64, rows: i64, what: &str) -> ArrowError {
-    ArrowError::ExternalError(Box::new(invalid_data(format!(
+    stream_error(invalid_data(format!(
         "BigQuery Storage Read stream {stream} reported {rows} rows at offset {first_row} in \
          a response that {what}"
-    ))))
+    )))
 }
 
 fn read_rows_failure(source: &RpcError) -> ArrowError {
@@ -409,7 +409,7 @@ fn read_rows_failure(source: &RpcError) -> ArrowError {
     if unconvertible {
         failure.status = Status::InvalidData;
     }
-    ArrowError::ExternalError(Box::new(failure))
+    stream_error(failure)
 }
 
 /// Decode and reshape one stream's batches in order, reusing its session schema.
@@ -422,45 +422,33 @@ async fn decode_batches(
     loop {
         let serialized = tokio::select! {
             biased;
-            () = sink.cancellation.cancelled() => return Ok(()),
+            () = sink.operation.cancelled() => return Ok(()),
             serialized = batches.recv() => serialized,
         };
         let Some((serialized, row_count)) = serialized else {
             return Ok(());
         };
 
-        // Hold a delivery slot until the decoded batch is charged to the byte budget. Take it
-        // before the conversion permit to avoid deadlock; see `ResultSink::delivery_slot`.
-        let Some(_slot) = sink.delivery_slot().await? else {
-            return Ok(());
-        };
-
         // Decompression and array construction are CPU work, bounded by the same driver-wide
-        // limit the REST path uses so concurrent readers cannot oversubscribe the machine.
-        let Some(permit) = sink.conversion_permit().await? else {
-            return Ok(());
-        };
-
+        // limit the REST path uses so concurrent readers cannot oversubscribe the machine. Outside
+        // the byte budget, each stream holds the one batch it waits to deliver.
+        let permit = sink.conversion_permit().await?;
         let target = sink.schema.clone();
         let source = Arc::clone(&session_schema);
         let plan = plan.clone();
         let decoded = crate::runtime::run_bounded_result_work(permit, move || {
             let batch = decode_record_batch_message(&serialized, source)?;
             if i64::try_from(batch.num_rows()) != Ok(row_count) {
-                return Err(ArrowError::ExternalError(Box::new(invalid_data(format!(
+                return Err(stream_error(invalid_data(format!(
                     "BigQuery Storage Read reported {row_count} rows but its Arrow batch contains {}",
                     batch.num_rows()
-                )))));
+                ))));
             }
             reshape(batch, &target, &plan)
         })
         .await
         .map_err(|source| task_failure("Storage Read decoding", &source))?;
-        let batch = decoded?;
-
-        if !sink.deliver(batch).await {
-            return Ok(());
-        }
+        sink.deliver(decoded?).await?;
     }
 }
 

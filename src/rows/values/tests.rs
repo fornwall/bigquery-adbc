@@ -25,8 +25,8 @@ fn text(value: &str) -> RestValue {
     RestValue::String(value.to_owned())
 }
 
-fn uncancelled() -> ResultPipelineCancellation {
-    ResultPipelineCancellation::new(None)
+fn uncancelled() -> CancelFlag {
+    CancelFlag::default()
 }
 
 /// Appends one value to a builder a test drives directly, located at [`TEST_COLUMN`].
@@ -41,8 +41,8 @@ fn append(builder: &mut ColumnBuilder, value: RestValue) -> Result<(), ArrowErro
 fn decoded_rows_to_record_batch(
     rows: Vec<Vec<RestValue>>,
     schema: SchemaRef,
-    cancellation: &ResultPipelineCancellation,
-) -> Result<Option<RecordBatch>, ArrowError> {
+    cancellation: &CancelFlag,
+) -> Result<RecordBatch, ArrowError> {
     rest_rows_to_record_batch(
         rows.into_iter().map(|cells| RestRow { cells }).collect(),
         0,
@@ -93,9 +93,7 @@ fn decodes_every_column_type_beside_a_null() {
     let nulls = row(vec!["null"; columns.len()]);
     let rows: RestRows = serde_json::from_str(&format!("[{values},{nulls}]")).unwrap();
     let schema = convert_schema(&table_schema(columns.map(|(field, _)| field))).unwrap();
-    let batch = rest_rows_to_record_batch(rows.0, 0, schema, &uncancelled())
-        .unwrap()
-        .unwrap();
+    let batch = rest_rows_to_record_batch(rows.0, 0, schema, &uncancelled()).unwrap();
 
     let column = |name: &str| batch.column_by_name(name).unwrap();
     let string = |name: &str| column(name).as_string::<i32>().value(0);
@@ -175,9 +173,7 @@ fn decodes_text_columns_of_any_length_and_encoding() {
         })
     };
     let rows = texts.iter().map(|text| (0..3).map(|_| cell(*text)).collect()).collect();
-    let batch = decoded_rows_to_record_batch(rows, schema, &uncancelled())
-        .unwrap()
-        .unwrap();
+    let batch = decoded_rows_to_record_batch(rows, schema, &uncancelled()).unwrap();
     for column in batch.columns() {
         assert_eq!(column.as_string::<i32>().iter().collect::<Vec<_>>(), texts);
     }
@@ -198,9 +194,7 @@ fn decodes_extreme_integers_and_non_finite_floats() {
         .map(|(number, value)| vec![RestValue::String(number.to_string()), text(value)])
         .collect();
 
-    let batch = decoded_rows_to_record_batch(rows, schema, &cancellation)
-        .unwrap()
-        .unwrap();
+    let batch = decoded_rows_to_record_batch(rows, schema, &cancellation).unwrap();
 
     let numbers = batch.column(0).as_primitive::<Int64Type>();
     assert_eq!(numbers.values(), &[i64::MIN, i64::MAX, 0, 1]);
@@ -220,9 +214,7 @@ fn decodes_exactly_the_two_bool_spellings() {
         .into_iter()
         .map(|cell| vec![cell])
         .collect();
-    let batch = decoded_rows_to_record_batch(rows, schema.clone(), &uncancelled())
-        .unwrap()
-        .unwrap();
+    let batch = decoded_rows_to_record_batch(rows, schema.clone(), &uncancelled()).unwrap();
     let flags = batch.column(0).as_boolean();
     assert_eq!(flags.iter().collect::<Vec<_>>(), [Some(true), Some(false), Some(true)]);
 
@@ -524,9 +516,7 @@ fn decodes_bignumeric_to_its_physical_extremes() {
     let table = table_schema([field_mode("value", "BIGNUMERIC", "REQUIRED")]);
     let schema = convert_schema(&table).unwrap();
     let rows = vec![vec![text(maximum)], vec![text(minimum)]];
-    let batch = decoded_rows_to_record_batch(rows, schema.clone(), &uncancelled())
-        .unwrap()
-        .unwrap();
+    let batch = decoded_rows_to_record_batch(rows, schema.clone(), &uncancelled()).unwrap();
     let values = batch.column(0).as_primitive::<Decimal256Type>();
     assert_eq!(values.value(0), i256::MAX);
     assert_eq!(values.value(1), i256::MIN);
@@ -547,9 +537,7 @@ fn preserves_row_count_for_zero_column_batches() {
     let schema = convert_schema(&table_schema([])).unwrap();
     for row_count in [0, 3] {
         let rows = (0..row_count).map(|_| RestRow { cells: Vec::new() }).collect();
-        let batch = rest_rows_to_record_batch(rows, 0, schema.clone(), &uncancelled())
-            .unwrap()
-            .unwrap();
+        let batch = rest_rows_to_record_batch(rows, 0, schema.clone(), &uncancelled()).unwrap();
         assert_eq!(batch.num_columns(), 0);
         assert_eq!(batch.num_rows(), row_count);
     }
@@ -574,17 +562,9 @@ fn rejects_top_level_rows_with_missing_or_extra_cells() {
 fn a_cancelled_conversion_yields_no_batch() {
     let schema = convert_schema(&table_schema([field("value", "INT64")])).unwrap();
     let cancellation = uncancelled();
-    cancellation.cancel_local();
-    let converted = rest_rows_to_record_batch(
-        vec![RestRow {
-            cells: vec![RestValue::Integer(1)],
-        }],
-        0,
-        schema,
-        &cancellation,
-    )
-    .unwrap();
-    assert!(converted.is_none());
+    cancellation.set();
+    let rows = vec![vec![RestValue::Integer(1)]];
+    decoded_rows_to_record_batch(rows, schema, &cancellation).unwrap_err();
 }
 
 /// Anything but a shape schema conversion produces is a defect here, reported rather than decoded
@@ -609,7 +589,7 @@ fn a_long_array_is_polled_for_cancellation() {
     let schema = convert_schema(&table_schema([field_mode("numbers", "INT64", "REPEATED")])).unwrap();
     let mut builder = ColumnBuilder::new(schema.field(0), 1).unwrap();
     let cancellation = uncancelled();
-    cancellation.cancel_local();
+    cancellation.set();
     let error = builder
         .append(
             &RestValue::Repeated(vec![RestValue::Integer(1)]),

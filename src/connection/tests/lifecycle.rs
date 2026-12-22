@@ -90,7 +90,7 @@ fn statements(requests: &[CapturedRequest]) -> Vec<&str> {
 }
 
 /// Asserts that `failure` ends with its job's console link, after everything the driver said
-/// about the transaction and session, as `append_remedy` keeps it.
+/// about the transaction and session, as `with_remedy` keeps it.
 fn assert_job_link_last(failure: &adbc_core::error::Error) {
     let message = &failure.message;
     let link = message

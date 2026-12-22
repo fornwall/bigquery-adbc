@@ -483,7 +483,7 @@ fn a_reader_inherited_across_fork_fails() {
     let runtime = crate::runtime::orphaned_runtime();
     let (_cancellation, operation) = crate::test_support::cancellation::operation(&runtime, ClientState::for_test());
     let schema = Arc::new(Schema::empty());
-    let reader = crate::pipeline::spawn_result_reader(runtime, schema, None, |sink| async move {
+    let reader = crate::pipeline::spawn_result_reader(runtime, schema, operation.clone(), |sink| async move {
         let _sink = sink;
         std::future::pending::<Result<(), arrow_schema::ArrowError>>().await
     });

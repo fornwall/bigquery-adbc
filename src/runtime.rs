@@ -29,10 +29,8 @@ pub(crate) struct DriverRuntime {
     runtime: Option<Runtime>,
     /// The process that started the workers. See [`Self::orphaned`].
     process: u32,
+    /// How many result batches may convert at once, across all readers.
     pub(crate) result_conversion_permits: Arc<Semaphore>,
-    /// How many result batches may convert at once. A semaphore reports only its *free* permits,
-    /// which is whatever concurrent queries have left, so the count is carried alongside it.
-    pub(crate) result_conversion_concurrency: usize,
 }
 
 impl DriverRuntime {
@@ -182,7 +180,6 @@ pub(crate) fn new_runtime_with_result_conversion_concurrency(
                 runtime: Some(runtime),
                 process: std::process::id(),
                 result_conversion_permits: Arc::new(Semaphore::new(result_conversion_concurrency)),
-                result_conversion_concurrency,
             })
         })
         .map_err(|source| {

@@ -150,7 +150,7 @@ fn a_stopped_stage_polls_no_further_responses() {
 
                 let polls = reads.polls();
                 if cancel {
-                    sink.cancellation.cancel_local();
+                    sink.operation.finish();
                 } else {
                     receiver.close();
                 }
@@ -240,7 +240,7 @@ fn a_cancel_ends_the_wait_to_resume() {
         let cancelled_after = RETRY_TIME / 2;
         let cancelling = async {
             tokio::time::sleep(cancelled_after).await;
-            sink.cancellation.cancel_local();
+            sink.operation.finish();
         };
         let (result, ()) = tokio::join!(reads.receive(sender, &sink), cancelling);
         result.unwrap();
@@ -273,7 +273,7 @@ fn a_slow_reader_does_not_stall_its_stream() {
         paused_runtime().block_on(async {
             let (sink, mut delivered) = ResultSink::for_test_reading(schema.clone());
             for batch in batches {
-                assert!(sink.deliver(batch).await);
+                sink.deliver(batch).await.unwrap();
             }
             // Room for the payload and for the reservation that then finds the stream's end.
             let (sender, _receiver) = tokio::sync::mpsc::channel(2);
@@ -360,6 +360,7 @@ mod mock_reads {
     use super::*;
     use crate::cancellation::{Cancellation, OperationCancelHandle, operation_reader};
     use crate::config::ServiceEndpointKind;
+    use crate::test_support::cancellation::operation;
     use crate::test_support::grpc::{
         GOAWAY, INVALID_ARGUMENT, MockPlan, RESET, RESOURCE_EXHAUSTED, ReadEvent, SILENCE, StorageMock, UNAVAILABLE,
         ipc_messages,
@@ -431,19 +432,19 @@ mod mock_reads {
         }
     }
 
-    /// Opens the reader one scripted session of at most `max_streams` hands out, under `operation`
-    /// when the test is about what cancelling it does.
-    fn storage_reader(
+    /// Opens the reader one scripted session of at most `max_streams` hands out, as a statement
+    /// returns it, with the scope that cancels it.
+    fn cancellable_reader(
         runtime: &SharedRuntime,
         clients: &Arc<ClientState>,
-        operation: Option<&Operation>,
         max_streams: i32,
         schema: SchemaRef,
-    ) -> Box<dyn RecordBatchReader + Send + 'static> {
+    ) -> (Arc<Cancellation>, Box<dyn RecordBatchReader + Send + 'static>) {
+        let (cancellation, operation) = operation(runtime, clients.clone());
         match reader(
             runtime,
             clients,
-            operation,
+            &operation,
             max_streams,
             &JobReference::new("project", None, "job".to_owned()),
             destination(),
@@ -451,9 +452,18 @@ mod mock_reads {
         )
         .unwrap()
         {
-            Opened::Reader(reader) => reader,
+            Opened::Reader(reader) => (cancellation, operation_reader(reader, operation)),
             Opened::Fallback(reason) => panic!("the scripted session fell back: {reason:?}"),
         }
+    }
+
+    fn storage_reader(
+        runtime: &SharedRuntime,
+        clients: &Arc<ClientState>,
+        max_streams: i32,
+        schema: SchemaRef,
+    ) -> Box<dyn RecordBatchReader + Send + 'static> {
+        cancellable_reader(runtime, clients, max_streams, schema).1
     }
 
     /// The status a read that fell back to REST would report if REST could not read it either.
@@ -492,7 +502,7 @@ mod mock_reads {
             reader(
                 &self.runtime,
                 clients,
-                None,
+                &operation(&self.runtime, clients.clone()).1,
                 max_streams,
                 &JobReference::new("project", None, "job".to_owned()),
                 table,
@@ -514,7 +524,7 @@ mod mock_reads {
 
         /// The same for a session of up to `max_streams`.
         fn read_streams(&self, mock: &StorageMock, max_streams: i32) -> Result<Vec<RecordBatch>, ArrowError> {
-            storage_reader(&self.runtime, &clients(mock), None, max_streams, self.schema.clone()).collect()
+            storage_reader(&self.runtime, &clients(mock), max_streams, self.schema.clone()).collect()
         }
     }
 
@@ -556,7 +566,7 @@ mod mock_reads {
 
                 let (runtime, clients) = (runtime.clone(), clients.clone());
                 let batches = tokio::task::spawn_blocking(move || {
-                    storage_reader(&runtime, &clients, None, 1, schema).collect::<Result<Vec<_>, ArrowError>>()
+                    storage_reader(&runtime, &clients, 1, schema).collect::<Result<Vec<_>, ArrowError>>()
                 })
                 .await
                 .unwrap()
@@ -675,7 +685,7 @@ mod mock_reads {
                     .endpoints
                     .set(ServiceEndpointKind::Storage, Some(mock.endpoint()));
                 let clients = ClientState::for_test_with(&config);
-                let batches = storage_reader(&fixture.runtime, &clients, None, 3, fixture.schema.clone())
+                let batches = storage_reader(&fixture.runtime, &clients, 3, fixture.schema.clone())
                     .collect::<Result<Vec<_>, _>>()
                     .unwrap();
 
@@ -743,6 +753,7 @@ mod mock_reads {
         let endpoint = format!("https://{}", listener.local_addr().unwrap());
         let clients = ClientState::for_test_at(ServiceEndpointKind::Storage, &endpoint);
         let runtime = crate::runtime::new_runtime().unwrap();
+        let (_cancellation, operation) = operation(&runtime, clients.clone());
         let paused = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .start_paused(true)
@@ -752,7 +763,7 @@ mod mock_reads {
         let table = destination();
         let failure = paused.block_on(async {
             let client = clients.read_client(&runtime).await.unwrap();
-            let creating = create_read_session(&client, &clients, None, &job, &table, 1);
+            let creating = create_read_session(&client, &clients, &operation, &job, &table, 1);
             tokio::time::timeout(Duration::from_secs(3600), creating)
                 .await
                 .expect("the stalled call was never bounded")
@@ -896,62 +907,6 @@ mod mock_reads {
         assert_eq!(mock.read_offsets(), [0; 3]);
     }
 
-    /// A stream delivers nothing without the pipeline's delivery slot.
-    ///
-    /// The byte budget cannot charge a decoded batch until it exists, so the slot keeps every
-    /// stream of a parallel read from holding one at once. This checks that the slot is on the
-    /// path; that it is taken before decoding is documented on `ResultSink::delivery_slot`.
-    ///
-    /// The wire channel holds one buffer, so the second send completes only after the decode has
-    /// taken the first. From then on the decode holds a batch it cannot deliver without the slot,
-    /// regardless of scheduling.
-    #[test]
-    fn a_stream_decodes_only_in_its_delivery_slot() {
-        let runtime = crate::runtime::new_runtime().unwrap();
-        let schema = fixture_schema();
-        let batches = fixture_batches(&schema);
-        let (_, messages) = ipc_messages(&schema, &batches[..2]);
-        let (sink, mut delivered) = ResultSink::for_test_reading(schema.clone());
-        let plan: Arc<ReshapePlan> = Arc::new(reshape_plans(&schema, &schema).unwrap());
-
-        runtime.block_on(async move {
-            let (sender, receiver) = tokio::sync::mpsc::channel(1);
-            sender
-                .send((Buffer::from(messages[0].clone()), BATCH_ROWS[0]))
-                .await
-                .unwrap();
-
-            let slot = sink.delivery_slot().await.unwrap().unwrap();
-            let decoding = tokio::spawn(async move { decode_batches(receiver, schema, &plan, &sink).await });
-
-            // The rendezvous: this returns only once the decode has dequeued the first buffer.
-            sender
-                .send((Buffer::from(messages[1].clone()), BATCH_ROWS[1]))
-                .await
-                .unwrap();
-            drop(sender);
-
-            // The decode is inside the loop holding a batch's worth of wire bytes and no slot, so
-            // nothing can reach the reader until the slot is released. A decode loop that never
-            // took the slot would deliver both batches and end here.
-            assert!(
-                tokio::time::timeout(Duration::from_millis(250), delivered.next())
-                    .await
-                    .is_err(),
-                "a batch was decoded without the pipeline's delivery slot"
-            );
-
-            drop(slot);
-            tokio::time::timeout(Duration::from_secs(5), decoding)
-                .await
-                .expect("the decode did not resume once the slot was free")
-                .unwrap()
-                .unwrap();
-            assert_eq!(delivered.next().await.unwrap(), batches[0]);
-            assert_eq!(delivered.next().await.unwrap(), batches[1]);
-        });
-    }
-
     /// A response that reports rows and carries no Arrow batch is a short read, not a stats-only
     /// response.
     ///
@@ -986,7 +941,7 @@ mod mock_reads {
                 plan.read_responses.truncate(1);
                 plan.read_responses[0].0 = row_count;
             });
-            let mut reader = storage_reader(&fixture.runtime, &clients(&mock), None, 1, fixture.schema.clone());
+            let mut reader = storage_reader(&fixture.runtime, &clients(&mock), 1, fixture.schema.clone());
             let failure = reader.next().expect("invalid count must fail").unwrap_err();
             assert_failure(
                 adbc_failure(&failure),
@@ -1030,11 +985,8 @@ mod mock_reads {
     fn a_cancelled_read_is_not_a_short_result() {
         let fixture = Fixture::new();
         let mock = fixture.mock(|_| ());
-        let clients = clients(&mock);
-        let cancellation = Cancellation::new(fixture.runtime.clone(), clients.clone(), "statement");
-        let operation = cancellation.begin();
-        let inner = storage_reader(&fixture.runtime, &clients, Some(&operation), 1, fixture.schema.clone());
-        let mut reader = operation_reader(inner, operation);
+        let (cancellation, mut reader) =
+            cancellable_reader(&fixture.runtime, &clients(&mock), 1, fixture.schema.clone());
 
         let first = reader
             .next()

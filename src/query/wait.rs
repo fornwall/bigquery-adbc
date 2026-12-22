@@ -100,7 +100,7 @@ impl Execution<'_> {
                 };
                 outage.end();
                 let mut response = decode_response(
-                    self.runtime,
+                    &self.runtime.result_conversion_permits,
                     results,
                     body,
                     "the BigQuery jobs.getQueryResults response",

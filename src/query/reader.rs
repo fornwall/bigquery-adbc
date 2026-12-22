@@ -14,7 +14,7 @@ use crate::storage_read::{self, Opened, ResultTable};
 
 use super::execute::CompletedQuery;
 use super::response::{INLINE_RESULT_BYTES, INLINE_RESULT_ROWS, JobResponse};
-use super::rest_reader::{Pager, deliver_pages, empty_reader, resident_reader};
+use super::rest_reader::{Pager, ResidentReader, deliver_pages, empty_reader};
 use super::wait::fetch_job;
 use super::{ExecutionContext, ExecutionProgress};
 
@@ -101,12 +101,12 @@ fn open(
     // Only a terminal page proves that all rows are resident; totalRows may be stale. Bound
     // both rows and encoded bytes so a wide single row still uses the buffered pipeline.
     if page.page_token.is_none() && page.rows.len() <= INLINE_RESULT_ROWS && page.encoded_len <= INLINE_RESULT_BYTES {
-        return Ok(resident_reader(
-            execution.runtime.clone(),
+        return Ok(Box::new(ResidentReader {
+            runtime: execution.runtime.clone(),
             schema,
-            Some(operation.clone()),
-            page.rows,
-        ));
+            operation: operation.clone(),
+            rows: Some(page.rows),
+        }));
     }
 
     if page.page_token.is_some()
@@ -121,14 +121,13 @@ fn open(
     let pager = Pager {
         client: execution.state.rest_client(&execution.runtime)?.clone(),
         reference,
-        operation: Some(operation.clone()),
         rows: page.rows.into_iter(),
         page_token: page.page_token,
     };
     Ok(spawn_result_reader(
         execution.runtime.clone(),
         schema,
-        Some(operation.clone()),
+        operation.clone(),
         |sink| deliver_pages(pager, sink, execution.result_options),
     ))
 }
@@ -156,7 +155,7 @@ fn open_storage_read(
     storage_read::reader(
         &execution.runtime,
         &execution.state,
-        Some(operation),
+        operation,
         storage_read::max_stream_count(execution.result_options.unordered_read),
         reference,
         table,

@@ -214,6 +214,18 @@ pub(crate) fn integer_value(key: &str, value: OptionValue) -> Result<i64> {
     }
 }
 
+/// [`integer_value`] for an option that must be positive.
+pub(crate) fn positive_integer_value(key: &str, value: OptionValue) -> Result<i64> {
+    let value = integer_value(key, value)?;
+    if value > 0 {
+        Ok(value)
+    } else {
+        Err(invalid_argument(format!(
+            "BigQuery option {key} must be a positive integer"
+        )))
+    }
+}
+
 /// Decode a JSON object option, `{"key": value, ...}`, into a map of typed values.
 ///
 /// The empty string and the empty object both mean "not configured", which is how such an option

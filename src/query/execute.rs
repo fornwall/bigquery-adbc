@@ -304,13 +304,14 @@ impl Execution<'_> {
         request_id: &str,
     ) -> std::result::Result<QueryResponse, QueryFailure> {
         let body = plan.query_request(request_id)?.into();
-        let (runtime, client, registrant) = (self.runtime.clone(), self.client.clone(), self.operation.cloned());
+        let permits = self.runtime.result_conversion_permits.clone();
+        let (client, registrant) = (self.client.clone(), self.operation.cloned());
         let (project_id, location, results) = (plan.project_id.clone(), plan.location.clone(), plan.results);
         let submission = async move {
             let operation = registrant.as_ref();
             let mut response = match client.query(operation, project_id.as_str(), body).await? {
                 QueryAnswer::Response(body) => {
-                    decode_response(&runtime, results, body, "the BigQuery jobs.query response", None).await?
+                    decode_response(&permits, results, body, "the BigQuery jobs.query response", None).await?
                 }
                 // The job an earlier attempt created, whose results the wait reads instead.
                 QueryAnswer::Replayed(job) => QueryResponse::naming(job),

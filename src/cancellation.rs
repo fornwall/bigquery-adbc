@@ -233,7 +233,12 @@ pub(crate) struct Operation {
 
 impl Operation {
     pub(crate) fn is_cancelled(&self) -> bool {
-        self.inner.cancelled.is_set()
+        self.flag().is_set()
+    }
+
+    /// The signal alone, for work that needs nothing else of the operation.
+    pub(crate) fn flag(&self) -> &CancelFlag {
+        &self.inner.cancelled
     }
 
     pub(crate) fn check(&self) -> Result<()> {
@@ -254,7 +259,7 @@ impl Operation {
     }
 
     pub(crate) async fn cancelled(&self) {
-        self.inner.cancelled.wait().await;
+        self.flag().wait().await;
     }
 
     /// Awaits `submission`, which registers the job it starts. A cancel ends only this wait: the

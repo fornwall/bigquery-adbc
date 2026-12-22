@@ -7,15 +7,17 @@ use adbc_core::error::Result;
 use arrow_schema::{Schema, SchemaRef};
 use bytes::Bytes;
 use serde::Deserialize;
+use tokio::sync::Semaphore;
 
 use crate::cancellation::{Operation, gate};
 use crate::error::{driver_defect, invalid_data};
 use crate::metadata::{self, legacy};
+use crate::pipeline::conversion_permit;
 use crate::rest::jobs::JobReference;
 use crate::rest::json::{decode_failure, optional_json_int};
 use crate::rest::model::{ErrorProto, JobStatus, QueryParameter, TableReference, TableSchema};
 use crate::rows::{RestRow, RestRows};
-use crate::runtime::SharedRuntime;
+use crate::runtime::run_bounded_result_work;
 use crate::types::schema::convert_schema;
 
 use super::request::ResultMode;
@@ -87,18 +89,6 @@ impl QueryResponse {
         Ok(response)
     }
 
-    /// Decodes a response that may contain a full REST row page on the blocking pool, under one
-    /// already-acquired driver-wide result-work permit.
-    pub(super) async fn decode_bounded(
-        body: Bytes,
-        what: &'static str,
-        permit: tokio::sync::OwnedSemaphorePermit,
-    ) -> Result<Self> {
-        crate::runtime::run_bounded_result_work(permit, move || Self::decode(&body, what))
-            .await
-            .map_err(|source| driver_defect(format_args!("the driver's task decoding {what} failed: {source}")))?
-    }
-
     /// An incomplete response naming only `job`, for a job whose own response was lost.
     pub(super) fn naming(job: JobReference) -> Self {
         Self {
@@ -149,7 +139,7 @@ impl QueryResponse {
 /// moves to the blocking pool. Cancellation interrupts both waits; abandoned blocking work holds its
 /// permit until it ends.
 pub(super) async fn decode_response(
-    runtime: &SharedRuntime,
+    conversion_permits: &Arc<Semaphore>,
     results: ResultMode,
     body: Bytes,
     what: &'static str,
@@ -157,18 +147,15 @@ pub(super) async fn decode_response(
 ) -> Result<QueryResponse> {
     let check = || operation.map_or(Ok(()), Operation::check);
     let response = if results == ResultMode::Rows {
-        let permit = gate(operation, runtime.result_conversion_permits.clone().acquire_owned())
-            .await?
-            .map_err(|_| {
-                driver_defect(format_args!(
-                    "BigQuery result decoding stopped because the driver's result-work limit shut down"
-                ))
-            })?;
+        let permit = conversion_permit(conversion_permits, operation).await?;
         if body.len() <= INLINE_RESULT_BYTES {
             let _permit = permit;
             QueryResponse::decode(&body, what)?
         } else {
-            gate(operation, QueryResponse::decode_bounded(body, what, permit)).await??
+            let decoding = run_bounded_result_work(permit, move || QueryResponse::decode(&body, what));
+            gate(operation, decoding)
+                .await?
+                .map_err(|source| driver_defect(format_args!("the driver's task decoding {what} failed: {source}")))??
         }
     } else {
         check()?;

@@ -16,7 +16,7 @@ use arrow_schema::{ArrowError, DataType, Field, Fields, IntervalUnit, SchemaRef,
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
-use crate::pipeline::ResultPipelineCancellation;
+use crate::cancellation::CancelFlag;
 use crate::types::decimal::{BIGNUMERIC_PRECISION, BIGNUMERIC_SCALE, NUMERIC_PRECISION, NUMERIC_SCALE};
 use crate::types::{ValueAt, range_metadata, timestamp_is_zoned};
 
@@ -51,13 +51,14 @@ fn estimated_child_capacity(capacity: usize) -> usize {
 ///
 /// Values stay positional from the JSON decoder through Arrow construction, preserving duplicate
 /// and anonymous nested fields without rebuilding name-keyed maps. `first_row` is the result row
-/// number of `rows[0]`, so a failure names the row within the whole result, not within the batch.
+/// number of `rows[0]`, so a failure names the row within the whole result, not within the batch. A
+/// conversion that `cancellation` ends fails too.
 pub(crate) fn rest_rows_to_record_batch(
     rows: Vec<RestRow>,
     first_row: usize,
     schema: SchemaRef,
-    cancellation: &ResultPipelineCancellation,
-) -> Result<Option<RecordBatch>, ArrowError> {
+    cancellation: &CancelFlag,
+) -> Result<RecordBatch, ArrowError> {
     let capacity = rows.len();
     let fields = schema.fields();
     let mut builders = fields
@@ -65,19 +66,14 @@ pub(crate) fn rest_rows_to_record_batch(
         .map(|field| ColumnBuilder::new(field, capacity))
         .collect::<Result<Vec<_>, ArrowError>>()?;
     for (row, RestRow { cells }) in (first_row..).zip(rows) {
-        if cancellation.is_cancelled() {
-            return Ok(None);
+        if cancellation.is_set() {
+            return Err(conversion_cancelled());
         }
         if cells.len() != builders.len() {
             return Err(row_width_error(row, builders.len(), cells.len()));
         }
         for ((builder, field), value) in builders.iter_mut().zip(fields).zip(cells) {
-            if let Err(source) = append_cell(builder, field, &value, row, cancellation) {
-                if cancellation.is_cancelled() {
-                    return Ok(None);
-                }
-                return Err(source);
-            }
+            append_cell(builder, field, &value, row, cancellation)?;
         }
     }
     let arrays = builders
@@ -94,7 +90,12 @@ pub(crate) fn rest_rows_to_record_batch(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let options = RecordBatchOptions::new().with_row_count(Some(capacity));
-    RecordBatch::try_new_with_options(schema, arrays, &options).map(Some)
+    RecordBatch::try_new_with_options(schema, arrays, &options)
+}
+
+/// Ends a conversion whose result nobody reads any more.
+fn conversion_cancelled() -> ArrowError {
+    ArrowError::ComputeError("BigQuery result conversion was cancelled".to_owned())
 }
 
 /// Appends one cell of a result row to its column.
@@ -107,7 +108,7 @@ fn append_cell(
     field: &Field,
     value: &RestValue,
     row: usize,
-    cancellation: &ResultPipelineCancellation,
+    cancellation: &CancelFlag,
 ) -> Result<(), ArrowError> {
     let column = ColumnAt {
         name: field.name(),
@@ -436,13 +437,11 @@ impl ColumnBuilder {
         &mut self,
         elements: &[RestValue],
         at: &ValueAt<'_>,
-        cancellation: &ResultPipelineCancellation,
+        cancellation: &CancelFlag,
     ) -> Result<(), ArrowError> {
         for (chunk_index, chunk) in elements.chunks(CANCELLATION_STRIDE).enumerate() {
-            if cancellation.is_cancelled() {
-                return Err(ArrowError::ComputeError(
-                    "BigQuery result conversion was cancelled".to_owned(),
-                ));
+            if cancellation.is_set() {
+                return Err(conversion_cancelled());
             }
             let first = chunk_index * CANCELLATION_STRIDE;
             if let Self::Leaf(leaf) = self {
@@ -458,12 +457,7 @@ impl ColumnBuilder {
     }
 
     /// Appends one REST value.
-    fn append(
-        &mut self,
-        value: &RestValue,
-        at: &ValueAt<'_>,
-        cancellation: &ResultPipelineCancellation,
-    ) -> Result<(), ArrowError> {
+    fn append(&mut self, value: &RestValue, at: &ValueAt<'_>, cancellation: &CancelFlag) -> Result<(), ArrowError> {
         if value.is_null() {
             self.append_null();
             return Ok(());

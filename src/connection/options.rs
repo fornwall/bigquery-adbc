@@ -13,7 +13,7 @@ use crate::error::{
 };
 use crate::options::{
     BigQueryConnectionOption, BigQueryDatabaseOption, OptionKind, STORAGE_WRITE, StringEnum as _, boolean_option,
-    boolean_value, integer_value, refuse_enabling, string_value, validate_ingest_method,
+    boolean_value, positive_integer_value, refuse_enabling, string_value, validate_ingest_method,
 };
 use crate::transaction::FinishAction;
 
@@ -42,9 +42,7 @@ impl Optionable for BigQueryConnection {
                     validate_ingest_method(key.as_ref(), value)?;
                 }
                 BigQueryConnectionOption::PrefetchConcurrency => {
-                    self.context
-                        .result_options
-                        .set_prefetch_concurrency(key.as_ref(), integer_value(key.as_ref(), value)?)?;
+                    self.context.result_options.prefetch_concurrency = positive_integer_value(key.as_ref(), value)?;
                 }
                 BigQueryConnectionOption::UnorderedRead => {
                     self.context.result_options.unordered_read = boolean_value(key.as_ref(), value)?;
@@ -148,9 +146,7 @@ impl Optionable for BigQueryConnection {
 
     fn get_option_int(&self, key: Self::Option) -> Result<i64> {
         match connection_option_key(&key) {
-            Some(BigQueryConnectionOption::PrefetchConcurrency) => {
-                Ok(self.context.result_options.prefetch_concurrency_option_value())
-            }
+            Some(BigQueryConnectionOption::PrefetchConcurrency) => Ok(self.context.result_options.prefetch_concurrency),
             _ => Err(wrong_accessor(&key, "an integer")),
         }
     }

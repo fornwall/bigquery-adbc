@@ -315,7 +315,7 @@ mod tests {
                 job_end: None,
             };
             let schema = Arc::new(arrow_schema::Schema::empty());
-            crate::storage_read::reader(runtime, state, Some(operation), 1, &job, table, schema).map(drop)
+            crate::storage_read::reader(runtime, state, operation, 1, &job, table, schema).map(drop)
         }
 
         fn ingest(runtime: &SharedRuntime, state: &Arc<ClientState>, operation: &Operation) -> Result<()> {

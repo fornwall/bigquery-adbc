@@ -16,7 +16,7 @@ use crate::identifiers::{ProjectIdentifier, validate_dataset_id, validate_table_
 use crate::options::{
     BigQueryStatementOption as BqOption, OPTION_BIND_BY_NAME, OptionKind, ParameterMode, STORAGE_WRITE,
     StringEnum as _, boolean_option, boolean_value, dataset_needs_a_project, enum_value, ingest_mode_value,
-    integer_value, json_object_value, refuse_enabling, string_value, validate_ingest_method,
+    integer_value, json_object_value, positive_integer_value, refuse_enabling, string_value, validate_ingest_method,
 };
 use crate::query::QualifiedTableName;
 
@@ -116,7 +116,7 @@ impl Optionable for BigQueryStatement {
             Some(BqOption::MaximumBytesBilled) => Ok(self.query_options.maximum_bytes_billed),
             Some(BqOption::JobTimeout) => Ok(self.query_options.job_timeout_ms),
             Some(BqOption::MaximumBillingTier) => Err(not_found(maximum_billing_tier_unsupported(key.as_ref()))),
-            Some(BqOption::PrefetchConcurrency) => Ok(results.prefetch_concurrency_option_value()),
+            Some(BqOption::PrefetchConcurrency) => Ok(results.prefetch_concurrency),
             Some(BqOption::DataprocPoolingTimeout) => Ok(self.dbt.python_model.pooling_timeout_seconds),
             _ => Err(wrong_accessor(&key, "an integer")),
         }
@@ -203,10 +203,9 @@ impl BigQueryStatement {
             BqOption::MaximumBillingTier => {
                 return Err(not_implemented(maximum_billing_tier_unsupported(name)));
             }
-            BqOption::PrefetchConcurrency => self
-                .context
-                .result_options
-                .set_prefetch_concurrency(name, integer_value(name, value)?)?,
+            BqOption::PrefetchConcurrency => {
+                self.context.result_options.prefetch_concurrency = positive_integer_value(name, value)?;
+            }
             BqOption::UnorderedRead => {
                 self.context.result_options.unordered_read = boolean_value(name, value)?;
             }

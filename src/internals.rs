@@ -8,7 +8,7 @@ use arrow_buffer::Buffer;
 use arrow_schema::{ArrowError, SchemaRef};
 
 use crate::arrow_ipc_bigquery::{decompress_buffer, reader, writer};
-use crate::pipeline::ResultPipelineCancellation;
+use crate::cancellation::CancelFlag;
 use crate::rows::{RestRows, rest_rows_to_record_batch};
 
 pub use crate::query::benchmark::{QueryRequestFixture, QueryResultFixture, QueryResultInput};
@@ -56,9 +56,7 @@ pub fn rest_decode_rows(rows: &[u8]) -> Result<DecodedRows, String> {
 
 /// Converts the decoded rows of a REST result page into a batch of `schema`.
 pub fn rest_convert_rows(rows: DecodedRows, schema: SchemaRef) -> Result<RecordBatch, ArrowError> {
-    let cancellation = ResultPipelineCancellation::new(None);
-    let batch = rest_rows_to_record_batch(rows.0.0, 0, schema, &cancellation)?;
-    Ok(batch.expect("nothing cancels this conversion"))
+    rest_rows_to_record_batch(rows.0.0, 0, schema, &CancelFlag::default())
 }
 
 /// Normalizes a batch to the `schema` of an ingest.

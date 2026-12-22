@@ -142,7 +142,7 @@ impl QueryResultFixture {
         let operation = self.cancellation.begin();
         let runtime = &self.execution.runtime;
         let decode = decode_response(
-            runtime,
+            &runtime.result_conversion_permits,
             ResultMode::Rows,
             self.body.clone(),
             "benchmark response",

@@ -98,7 +98,7 @@ fn a_statement_inherits_the_prefetch_concurrency() {
     let mut connection = test_connection();
     assert_eq!(
         option_int(&connection, connection_option),
-        crate::pipeline::QueryResultOptions::default().prefetch_concurrency_option_value()
+        crate::pipeline::QueryResultOptions::default().prefetch_concurrency
     );
 
     set_option(&mut connection, connection_option, 3);
